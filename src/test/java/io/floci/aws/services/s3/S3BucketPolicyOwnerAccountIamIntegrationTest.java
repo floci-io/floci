@@ -1,6 +1,7 @@
 package io.floci.aws.services.s3;
 
 import io.floci.aws.core.common.AwsCanonicalUserId;
+import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcedServiceSettingsProfile;
 import io.floci.aws.testing.PartitionCleanup;
@@ -19,6 +20,7 @@ import java.util.UUID;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.not;
 
 /**
  * Under IAM enforcement alone, which decides a signed request before S3 sees it, the operations botocore's S3 model
@@ -271,12 +273,55 @@ class S3BucketPolicyOwnerAccountIamIntegrationTest {
     }
 
     /**
-     * A bucket ACL granting another account's canonical user READ and WRITE lets that account's root list the bucket
-     * and create objects in it, and overwrite the one it created, but not the owner's: the ACL overview lets WRITE
-     * delete or overwrite only "for the bucket and object owners of existing objects".
+     * {@code RestrictPublicBuckets} "blocks all cross-account access to the access point or bucket (except by AWS
+     * service principals)" whose policy is public: an access point whose policy grants another account beside a public
+     * statement refuses that account, its owner still reading through it, and the account reads once the public
+     * statement goes. The bucket delegates to its account's access points, so only the access point's own setting and
+     * policy decide.
      */
     @Test
-    void aBucketAclGrantingAnotherAccountLetsItsRootListAndCreateNewObjects() {
+    void restrictPublicBucketsOnAnAccessPointRefusesAnAccountItsPublicPolicyDelegatesTo() {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String bucket = "ap-restricted-" + suffix;
+        String name = "ap-restricted-" + suffix;
+        createBucketWithAcls(bucket);
+        removeObjectAfter(bucket, "shared.txt", OWNER_ACCOUNT);
+        String owner = auth(OWNER_ACCOUNT, "s3");
+        given().header("Authorization", owner).body("shared").put("/" + bucket + "/shared.txt").then().statusCode(200);
+        putBucketPolicy(bucket, """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":"*"},"Action":"*",
+                  "Resource":["arn:aws:s3:::%1$s","arn:aws:s3:::%1$s/*"],
+                  "Condition":{"StringEquals":{"s3:DataAccessPointAccount":"%2$s"}}}]}"""
+                .formatted(bucket, OWNER_ACCOUNT), OWNER_ACCOUNT);
+        String alias = createAccessPoint(name, bucket, "<PublicAccessBlockConfiguration>"
+                + "<BlockPublicPolicy>false</BlockPublicPolicy><RestrictPublicBuckets>true</RestrictPublicBuckets>"
+                + "</PublicAccessBlockConfiguration>");
+        String arn = "arn:aws:s3:" + REGION + ":" + OWNER_ACCOUNT + ":accesspoint/" + name;
+        String delegated = """
+                  {"Effect":"Allow","Principal":{"AWS":"arn:aws:iam::%s:root"},"Action":"s3:GetObject",
+                   "Resource":"%s/object/*"}""".formatted(OTHER_ACCOUNT, arn);
+        putAccessPointPolicy(name, """
+                {"Version":"2012-10-17","Statement":[%s,
+                  {"Effect":"Allow","Principal":"*","Action":"s3:ListBucket","Resource":"%s"}
+                ]}""".formatted(delegated, arn));
+        String other = auth(OTHER_ACCOUNT, "s3");
+
+        given().header("Authorization", other).get("/" + alias + "/shared.txt").then().statusCode(403);
+        given().header("Authorization", owner).get("/" + alias + "/shared.txt").then().statusCode(200);
+
+        putAccessPointPolicy(name, """
+                {"Version":"2012-10-17","Statement":[%s]}""".formatted(delegated));
+        given().header("Authorization", other).get("/" + alias + "/shared.txt").then().statusCode(200);
+    }
+
+    /**
+     * A bucket ACL granting another account's canonical user READ and WRITE lets that account's root list the bucket
+     * and create objects in it, and overwrite and delete the ones it created, but not the owner's: the ACL overview
+     * lets WRITE delete or overwrite only "for the bucket and object owners of existing objects". A DeleteObjects
+     * naming both deletes the account's own and answers the owner's with AccessDenied.
+     */
+    @Test
+    void aBucketAclGrantingAnotherAccountLetsItsRootListCreateAndDeleteItsOwnObjects() {
         String suffix = UUID.randomUUID().toString().substring(0, 8);
         String bucket = "acl-account-" + suffix;
         createBucketWithAcls(bucket);
@@ -297,6 +342,49 @@ class S3BucketPolicyOwnerAccountIamIntegrationTest {
         given().header("Authorization", other).body("other").put("/" + bucket + "/fresh.txt").then().statusCode(200);
         given().header("Authorization", other).body("again").put("/" + bucket + "/fresh.txt").then().statusCode(200);
         given().header("Authorization", other).body("other").put("/" + bucket + "/owned.txt").then().statusCode(403);
+
+        given().header("Authorization", other).delete("/" + bucket + "/owned.txt").then().statusCode(403);
+        given().header("Authorization", other).delete("/" + bucket + "/fresh.txt").then().statusCode(204);
+        given().header("Authorization", owner).get("/" + bucket + "/owned.txt").then().statusCode(200);
+        given().header("Authorization", owner).get("/" + bucket + "/fresh.txt").then().statusCode(404);
+
+        given().header("Authorization", other).body("other").put("/" + bucket + "/fresh.txt").then().statusCode(200);
+        given().header("Authorization", other).contentType("application/xml")
+                .body("<Delete><Object><Key>fresh.txt</Key></Object><Object><Key>owned.txt</Key></Object></Delete>")
+                .post("/" + bucket + "?delete").then().statusCode(200)
+                .body(containsString("<Deleted><Key>fresh.txt</Key>"))
+                .body(containsString("<Key>owned.txt</Key><Code>AccessDenied</Code>"));
+        given().header("Authorization", owner).get("/" + bucket + "/owned.txt").then().statusCode(200);
+    }
+
+    /**
+     * A deletion a bucket policy allows on its own does not rest on the WRITE grant beside it, so nothing checks the
+     * grant again when it runs: a DeleteObjects naming the account's own object twice deletes it on both entries.
+     */
+    @Test
+    void aDeletionTheBucketPolicyAllowsDoesNotRestOnTheWriteGrant() {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String bucket = "acl-policy-" + suffix;
+        createBucketWithAcls(bucket);
+        removeObjectAfter(bucket, "twice.txt", OWNER_ACCOUNT);
+        String owner = auth(OWNER_ACCOUNT, "s3");
+        String other = auth(OTHER_ACCOUNT, "s3");
+        String grantee = "id=\"" + AwsCanonicalUserId.forAccount(OTHER_ACCOUNT) + "\"";
+        given().header("Authorization", owner).header("x-amz-grant-write", grantee)
+                .put("/" + bucket + "?acl").then().statusCode(200);
+        putBucketPolicy(bucket, """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Principal":{"AWS":"arn:aws:iam::%1$s:root"},
+                   "Action":"s3:DeleteObject","Resource":"arn:aws:s3:::%2$s/*"}
+                ]}""".formatted(OTHER_ACCOUNT, bucket), OWNER_ACCOUNT);
+        given().header("Authorization", other).body("other").put("/" + bucket + "/twice.txt").then().statusCode(200);
+
+        given().header("Authorization", other).contentType("application/xml")
+                .body("<Delete><Object><Key>twice.txt</Key></Object><Object><Key>twice.txt</Key></Object></Delete>")
+                .post("/" + bucket + "?delete").then().statusCode(200)
+                .body(not(containsString("<Error>")))
+                .body(containsString("<Deleted><Key>twice.txt</Key>"));
+        given().header("Authorization", owner).get("/" + bucket + "/twice.txt").then().statusCode(404);
     }
 
     /** Creates the bucket as the owner's root with ACLs enabled and no Block Public Access, removing it as it ends. */
@@ -334,6 +422,33 @@ class S3BucketPolicyOwnerAccountIamIntegrationTest {
         .then()
                 .statusCode(200);
         cleanup.register(() -> given().header("Authorization", auth(accountId, "s3")).delete("/" + bucket));
+    }
+
+    /**
+     * Creates the access point {@code name} on {@code bucket} as the owner's root with the given members, removing it
+     * as the test ends, before its bucket, and answers its alias.
+     */
+    private String createAccessPoint(String name, String bucket, String members) {
+        String created = given().header("Authorization", auth(OWNER_ACCOUNT, "s3"))
+                .header("x-amz-account-id", OWNER_ACCOUNT).contentType("application/xml")
+                .body("""
+                        <CreateAccessPointRequest xmlns="http://awss3control.amazonaws.com/doc/2018-08-20/">
+                          <Bucket>%s</Bucket>%s
+                        </CreateAccessPointRequest>""".formatted(bucket, members))
+                .put("/v20180820/accesspoint/" + name).then().statusCode(200).extract().asString();
+        cleanup.register(() -> given().header("Authorization", auth(OWNER_ACCOUNT, "s3"))
+                .header("x-amz-account-id", OWNER_ACCOUNT).delete("/v20180820/accesspoint/" + name));
+        return XmlParser.extractFirst(created, "Alias", null);
+    }
+
+    private static void putAccessPointPolicy(String name, String policyDocument) {
+        given().header("Authorization", auth(OWNER_ACCOUNT, "s3")).header("x-amz-account-id", OWNER_ACCOUNT)
+                .contentType("application/xml")
+                .body("""
+                        <PutAccessPointPolicyRequest xmlns="http://awss3control.amazonaws.com/doc/2018-08-20/">
+                          <Policy>%s</Policy>
+                        </PutAccessPointPolicyRequest>""".formatted(policyDocument))
+                .put("/v20180820/accesspoint/" + name + "/policy").then().statusCode(200);
     }
 
     private static void putBucketPolicy(String bucket, String policyDocument, String accountId) {

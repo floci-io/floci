@@ -2286,8 +2286,98 @@ class NativeDynamoDbJsonHandlerTest {
                     "ExpressionAttributeNames": {"#s": "status"}
                 }
                 """));
-        assertEquals("ExpressionAttributeNames can only be specified when using expressions: "
-                + "UpdateExpression is null, ConditionExpression is null", ex.getMessage());
+        assertEquals("1 validation error detected: ExpressionAttributeNames can only be specified when using "
+                + "expressions", ex.getMessage());
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+            PutItem    | "Item":{"userId":{"S":"a"}},"ConditionExpression":"a = =","ExpressionAttributeNames":{"n":"p"},"ExpressionAttributeValues":{"v":{"S":"x"}} | 1 validation error detected: ExpressionAttributeNames contains invalid key: Syntax error; key: "n"
+            DeleteItem | "Key":{"userId":{"S":"a"}},"ConditionExpression":"a = :v","ExpressionAttributeValues":{"v":{"S":"x"}} | 1 validation error detected: ExpressionAttributeValues contains invalid key: Syntax error; key: "v"
+            UpdateItem | "Key":{"userId":{"S":"a"}},"UpdateExpression":"SET SET","ExpressionAttributeValues":{"v":{"S":"x"}},"ExpressionAttributeNames":{"n":"p"} | 1 validation error detected: ExpressionAttributeNames contains invalid key: Syntax error; key: "n"
+            UpdateItem | "Key":{"userId":{"S":"a"}},"UpdateExpression":"SET SET","ExpressionAttributeValues":{"v":{"S":"x"}} | 1 validation error detected: ExpressionAttributeValues contains invalid key: Syntax error; key: "v"
+            UpdateItem | "Key":{"userId":{"S":"a"}},"ExpressionAttributeNames":{"n":"p"} | 1 validation error detected: ExpressionAttributeNames contains invalid key: Syntax error; key: "n"
+            UpdateItem | "Key":{"userId":{"S":"a"}},"UpdateExpression":"SET a = b","ExpressionAttributeNames":{} | 1 validation error detected: ExpressionAttributeNames must not be empty
+            UpdateItem | "Key":{"userId":{"S":"a"}},"UpdateExpression":"SET a = b","ExpressionAttributeValues":{} | 1 validation error detected: ExpressionAttributeValues must not be empty
+            UpdateItem | "Key":{"userId":{"S":"a"}},"UpdateExpression":"SET SET","Expected":{"q":{"Exists":false}},"ExpressionAttributeNames":{"n":"p"} | 1 validation error detected: Can not use both expression and non-expression parameters in the same request: Non-expression parameters: {Expected} Expression parameters: {UpdateExpression}
+            UpdateItem | "Key":{"userId":{"S":"a"}},"ExpressionAttributeValues":{":v":{"S":"x"}},"ExpressionAttributeNames":{"#n":"p"} | 1 validation error detected: ExpressionAttributeNames can only be specified when using expressions
+            GetItem    | "Key":{"userId":{"S":"a"}},"ProjectionExpression":"a,,b","ExpressionAttributeNames":{"n":"p"} | ExpressionAttributeNames contains invalid key: Syntax error; key: "n"
+            GetItem    | "Key":{"userId":{"S":"a"}},"ExpressionAttributeNames":{"#n":"p"} | ExpressionAttributeNames can only be specified when using expressions
+            Query      | "KeyConditionExpression":"a = =","ExpressionAttributeNames":{"n":"p"},"ExpressionAttributeValues":{"v":{"S":"x"}} | ExpressionAttributeNames contains invalid key: Syntax error; key: "n"
+            Query      | "KeyConditionExpression":"a = =","ExpressionAttributeValues":{"v":{"S":"x"}} | ExpressionAttributeValues contains invalid key: Syntax error; key: "v"
+            Query      | "ConditionalOperator":"AND","ExpressionAttributeNames":{"n":"p"} | ExpressionAttributeNames contains invalid key: Syntax error; key: "n"
+            Query      | "ExpressionAttributeValues":{":v":{"S":"x"}} | ExpressionAttributeValues can only be specified when using expressions
+            Scan       | "FilterExpression":"a = =","ExpressionAttributeNames":{"n":"p"},"ExpressionAttributeValues":{"v":{"S":"x"}} | ExpressionAttributeNames contains invalid key: Syntax error; key: "n"
+            Scan       | "FilterExpression":"a = =","ExpressionAttributeValues":{"v":{"S":"x"}} | ExpressionAttributeValues contains invalid key: Syntax error; key: "v"
+            Scan       | "ConditionalOperator":"AND","ExpressionAttributeNames":{"n":"p"} | ExpressionAttributeNames contains invalid key: Syntax error; key: "n"
+            Scan       | "ExpressionAttributeValues":{":v":{"S":"x"}} | ExpressionAttributeValues can only be specified when using expressions
+            """)
+    void checksThePlaceholdersBeforeTheExpressionAndTheTable(String action, String members, String message) {
+        AwsException e = expectValidationException(action, json("{\"TableName\":\"Missing\"," + members + "}"));
+
+        assertEquals(message, e.getMessage());
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+            PutItem    | "Item":{"userId":{"S":"a"},"":{"S":"x"}},"ConditionExpression":"a = :v","Expected":{"a":{"Exists":false}} | 1 validation error detected: Empty attribute name
+            PutItem    | "Item":{"userId":{"S":"a"},"m":{"M":{"":{"S":"x"}}}},"ConditionExpression":"a = :v","ExpressionAttributeNames":{"n":"p"} | 1 validation error detected: Empty attribute name
+            DeleteItem | "Key":{"userId":{"S":"a"},"":{"S":"x"}},"ConditionExpression":"a = :v","ExpressionAttributeNames":{"n":"p"} | 1 validation error detected: Empty attribute name
+            UpdateItem | "Key":{"userId":{"S":"a"},"":{"S":"x"}},"UpdateExpression":"SET a = :v","ReturnConsumedCapacity":"X" | 1 validation error detected: Empty attribute name
+            GetItem    | "Key":{"userId":{"S":"a"},"":{"S":"x"}},"ProjectionExpression":"a","ExpressionAttributeNames":{"n":"p"} | Empty attribute name
+            PutItem    | "Item":{"userId":{"S":"a"}},"ConditionExpression":"a = = b","ExpressionAttributeValues":{"v":{"N":"abc"}} | 1 validation error detected: The parameter cannot be converted to a numeric value: abc
+            DeleteItem | "Key":{"userId":{"S":"a"}},"ExpressionAttributeValues":{"v":{"M":{"":{"S":"x"}}}} | 1 validation error detected: Empty attribute name
+            UpdateItem | "Key":{"userId":{"S":"a"}},"ExpressionAttributeValues":{":v":{"N":"abc"}} | 1 validation error detected: The parameter cannot be converted to a numeric value: abc
+            UpdateItem | "Key":{"userId":{"S":"a"}},"UpdateExpression":"SET SET","ExpressionAttributeValues":{"v":{"SS":[]}} | 1 validation error detected: One or more parameter values were invalid: An string set  may not be empty
+            Query      | "KeyConditionExpression":"a = :v","ExpressionAttributeValues":{"v":{"N":"abc"}} | The parameter cannot be converted to a numeric value: abc
+            Scan       | "FilterExpression":"a = :v","ExpressionAttributeValues":{"v":{"M":{"":{"S":"x"}}}} | Empty attribute name
+            PutItem    | "Item":{"userId":{"S":"a"}},"ConditionExpression":"a = :v","ExpressionAttributeValues":{":w":{"N":"abc"},":v":null} | ExpressionAttributeValues contains invalid value: The supplied Item contains a null AttributeValue for key :v
+            DeleteItem | "Key":{"userId":{"S":"a"}},"ExpressionAttributeValues":{":v":null} | ExpressionAttributeValues can only be specified when using expressions: ConditionExpression is null
+            UpdateItem | "Key":{"userId":{"S":"a"}},"UpdateExpression":"SET a = :v","ExpressionAttributeValues":{":v":null,"w":{"S":"x"}} | ExpressionAttributeValues contains invalid key: Syntax error; key: "w"
+            UpdateItem | "Key":{"userId":{"S":"a"}},"UpdateExpression":"SET a = :v","ExpressionAttributeNames":{"#x":null},"ExpressionAttributeValues":{":v":{"N":"abc"}} | ExpressionAttributeValues contains invalid value: The parameter cannot be converted to a numeric value: abc for key :v
+            PutItem    | "Item":{"userId":{"S":"a","Foo":"y"}},"ConditionExpression":"a = :v","ExpressionAttributeValues":{":v":{"M":{"b":{"N":"abc"},"":{"S":"x"}}}} | ExpressionAttributeValues contains invalid value: Empty attribute name for key :v
+            PutItem    | "Item":{"userId":{"S":"a"}},"ConditionExpression":"a = b","ExpressionAttributeNames":{"#x":null} | ExpressionAttributeNames contains invalid value: Empty attribute name for key #x
+            Query      | "KeyConditionExpression":"a = :v","ExpressionAttributeValues":{":v":null} | ExpressionAttributeValues contains invalid value: The supplied Item contains a null AttributeValue for key :v
+            Scan       | "FilterExpression":"a = :v","ExpressionAttributeValues":{":v":null} | ExpressionAttributeValues contains invalid value: The supplied Item contains a null AttributeValue for key :v
+            GetItem    | "Key":{"userId":{"S":"a"}},"ProjectionExpression":"#x","ExpressionAttributeNames":{"#x":null} | ExpressionAttributeNames contains invalid value: Empty attribute name for key #x
+            SearchVectors | "IndexName":"vix","SearchVector":[{"N":"1"}],"TopK":1,"ExpressionAttributeValues":{"v":{"N":"abc"}} | The parameter cannot be converted to a numeric value: abc
+            Query      | "KeyConditionExpression":"a = :v","Select":"X","ExpressionAttributeNames":{"#u":"u"},"ExpressionAttributeValues":{":v":{"S":"x"}} | Value provided in ExpressionAttributeNames unused in expressions: keys: {#u}
+            """)
+    void readsTheItemAndTheValuesInFullBeforeThePlaceholderKeys(String action, String members, String message) {
+        AwsException e = expectValidationException(action, json("{\"TableName\":\"Missing\"," + members + "}"));
+
+        assertEquals(message, e.getMessage());
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+            {"v":{"N":"abc"}}             | The parameter cannot be converted to a numeric value: abc
+            {":v":null,":w":{"N":"abc"}}  | ExpressionAttributeValues contains invalid value: The supplied Item contains a null AttributeValue for key :v
+            """)
+    void readsTheValuesOfATransactionActionBeforeTheKeys(String values, String message) {
+        createUsersTable("eu-west-1");
+        AwsException e = expectValidationException("TransactWriteItems", json("""
+                {"TransactItems":[{"Put":{"TableName":"Users","Item":{"userId":{"S":"a"}},
+                 "ConditionExpression":"a = :v","ExpressionAttributeValues":%s}}]}
+                """.formatted(values)));
+
+        assertEquals(message, e.getMessage());
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+            BatchGetItem       | {"RequestItems":{"Users":{"Keys":[{"userId":{"S":"a"}}],"ProjectionExpression":"a,,b",NAMES}}}
+            BatchGetItem       | {"RequestItems":{"Users":{"Keys":[{"userId":{"S":"a"}}],NAMES}}}
+            TransactGetItems   | {"TransactItems":[{"Get":{"TableName":"Users","Key":{"userId":{"S":"a"}},"ProjectionExpression":"a,,b",NAMES}},{"Get":{"TableName":"Users","Key":{"userId":{}}}}]}
+            TransactWriteItems | {"TransactItems":[{"Put":{"TableName":"Users","Item":{"userId":{"S":"a"}},"ConditionExpression":"a = =",NAMES}}]}
+            TransactWriteItems | {"TransactItems":[{"Update":{"TableName":"Users","Key":{"userId":{"S":"a"}},"UpdateExpression":"SET SET",NAMES}}]}
+            """)
+    void checksThePlaceholdersOfEachBatchOrTransactionMember(String action, String request) {
+        createUsersTable("eu-west-1");
+        AwsException e = expectValidationException(action,
+                json(request.replace("NAMES", "\"ExpressionAttributeNames\":{\"n\":\"p\"}")));
+
+        assertEquals("ExpressionAttributeNames contains invalid key: Syntax error; key: \"n\"", e.getMessage());
     }
 
     @Test
@@ -2805,8 +2895,89 @@ class NativeDynamoDbJsonHandlerTest {
         AwsException ex = assertThrows(AwsException.class,
                 () -> handler.handle("UpdateItem", request, "eu-west-1"));
         assertEquals("ValidationException", ex.getErrorCode());
-        assertTrue(ex.getMessage().startsWith("1 validation error detected:"), ex.getMessage());
-        assertTrue(ex.getMessage().contains("'returnValues'"), ex.getMessage());
+        assertEquals("1 validation error detected: Failed to satisfy constraint: Member must satisfy enum value set: "
+                + "[ALL_OLD, UPDATED_OLD, ALL_NEW, UPDATED_NEW, NONE]", ex.getMessage());
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+            PutItem    | "Item":{"userId":{"S":"a"}},"ReturnValues":"X" | 1 validation error detected: Failed to satisfy constraint: Member must satisfy enum value set: [ALL_OLD, UPDATED_OLD, ALL_NEW, UPDATED_NEW, NONE]
+            UpdateItem | "Key":{"userId":{"S":"a"}},"ReturnValues":"X","ReturnValuesOnConditionCheckFailure":"X" | 1 validation error detected: Failed to satisfy constraint: Member must satisfy enum value set: [ALL_OLD, UPDATED_OLD, ALL_NEW, UPDATED_NEW, NONE]
+            UpdateItem | "Key":{"userId":{"S":"a"}},"ReturnValuesOnConditionCheckFailure":"X","ReturnItemCollectionMetrics":"X" | Value 'X' at 'returnValuesOnConditionCheckFailure' failed to satisfy constraint: Member must satisfy enum value set: [ALL_OLD, NONE]
+            UpdateItem | "Key":{"userId":{"N":"abc"}},"ReturnItemCollectionMetrics":"X","ReturnConsumedCapacity":"X" | 1 validation error detected: Value 'X' at 'returnItemCollectionMetrics' failed to satisfy constraint: Member must satisfy enum value set: [SIZE, NONE]
+            UpdateItem | "Key":{"userId":{"S":"a"}},"ReturnConsumedCapacity":"X" | Value 'X' at 'returnConsumedCapacity' failed to satisfy constraint: Member must satisfy enum value set: [INDEXES, TOTAL, NONE]
+            PutItem    | "Item":{"userId":{"S":"a"}},"ConditionalOperator":"X" | 1 validation error detected: ConditionalOperator cannot be used without Filter or Expected
+            DeleteItem | "Key":{"userId":{"S":"a"}},"ConditionalOperator":"AND","Expected":{} | 1 validation error detected: ConditionalOperator cannot be used without Filter or Expected
+            UpdateItem | "Key":{"userId":{"S":"a"}},"ConditionalOperator":"AND","AttributeUpdates":{"a":{"Value":{"S":"x"}}} | 1 validation error detected: ConditionalOperator cannot be used without Filter or Expected
+            PutItem    | "Item":{"userId":{"S":"a"}},"ConditionalOperator":"AND","Expected":{"a":{"Exists":false}} | 1 validation error detected: ConditionalOperator can only be used when Filter or Expected has two or more elements
+            UpdateItem | "Key":{"userId":{"S":"a"}},"ConditionalOperator":"X","Expected":{"a":{"Exists":false}} | 1 validation error detected: ConditionalOperator can only be used when Filter or Expected has two or more elements
+            DeleteItem | "Key":{"userId":{"S":"a"}},"ConditionalOperator":"X","Expected":{"a":{"Exists":false},"b":{"Exists":false}} | 1 validation error detected: Value 'X' at 'conditionalOperator' failed to satisfy constraint: Member must satisfy enum value set: [AND, OR]
+            PutItem    | "Item":{"userId":{"S":"a"}},"ConditionalOperator":"AND","ExpressionAttributeNames":{"#n":"p"} | 1 validation error detected: ExpressionAttributeNames can only be specified when using expressions
+            UpdateItem | "Key":{"userId":{"S":"a"}},"ConditionalOperator":"AND","AttributeUpdates":{"a":{"Value":{"N":"abc"}}} | 1 validation error detected: The parameter cannot be converted to a numeric value: abc
+            """)
+    void checksTheEnumsAndTheConditionalOperatorOfAWriteBeforeTheTable(String action, String members, String message) {
+        AwsException e = expectValidationException(action, json("{\"TableName\":\"Missing\"," + members + "}"));
+
+        assertEquals(message, e.getMessage());
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+            PutItem            | {"TableName":"Users","Item":{"userId":PK,"v":X,"m":{"M":{"x":X}},"l":{"L":[X]}},"ConditionExpression":"v = :v","ExpressionAttributeValues":{":v":X}}
+            PutItem            | {"TableName":"Users","Item":{"userId":PK,"v":X},"Expected":{"v":{"ComparisonOperator":"IN","AttributeValueList":[X]}}}
+            UpdateItem         | {"TableName":"Users","Key":{"userId":PK},"UpdateExpression":"SET w = :v","ConditionExpression":"v = :v","ExpressionAttributeValues":{":v":X}}
+            UpdateItem         | {"TableName":"Users","Key":{"userId":PK},"AttributeUpdates":{"w":{"Value":X}},"Expected":{"v":{"Value":X}}}
+            TransactWriteItems | {"TransactItems":[{"Put":{"TableName":"Users","Item":{"userId":PK,"v":X},"ConditionExpression":"v = :v","ExpressionAttributeValues":{":v":X}}}]}
+            TransactWriteItems | {"TransactItems":[{"Update":{"TableName":"Users","Key":{"userId":PK},"UpdateExpression":"SET w = :v","ExpressionAttributeValues":{":v":X}}}]}
+            BatchWriteItem     | {"RequestItems":{"Users":[{"PutRequest":{"Item":{"userId":PK,"v":X}}}]}}
+            ExecuteStatement   | {"Statement":"UPDATE Users SET w = ? WHERE userId = ?","Parameters":[X,PK]}
+            """)
+    void storesAValueWithoutItsUnknownAndNullMembers(String action, String request) throws Exception {
+        for (String member : UNKNOWN_MEMBERS) {
+            createTableWithV();
+
+            assertEquals(200, handler.handle(action, withMember(request, member), "eu-west-1").getStatus());
+
+            JsonNode stored = service.getItem("Users", item("userId", "u1"), "eu-west-1");
+            assertFalse(stored.toString().contains("Foo") || stored.toString().contains("null"), stored.toString());
+            assertEquals(json("{\"S\":\"x\"}"), stored.get("v"));
+            service.deleteTable("Users", "eu-west-1");
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+            GetItem          | {"TableName":"Users","Key":{"userId":PK}}
+            Query            | {"TableName":"Users","KeyConditionExpression":"userId = :u","FilterExpression":"v = :v","ExpressionAttributeValues":{":u":PK,":v":X}}
+            Query            | {"TableName":"Users","KeyConditions":{"userId":{"ComparisonOperator":"EQ","AttributeValueList":[PK]}},"QueryFilter":{"v":{"ComparisonOperator":"EQ","AttributeValueList":[X]}}}
+            Scan             | {"TableName":"Users","FilterExpression":"v = :v","ExpressionAttributeValues":{":v":X}}
+            Scan             | {"TableName":"Users","ScanFilter":{"v":{"ComparisonOperator":"EQ","AttributeValueList":[X]}}}
+            BatchGetItem     | {"RequestItems":{"Users":{"Keys":[{"userId":PK}]}}}
+            TransactGetItems | {"TransactItems":[{"Get":{"TableName":"Users","Key":{"userId":PK}}}]}
+            ExecuteStatement | {"Statement":"SELECT * FROM Users WHERE userId = ?","Parameters":[PK]}
+            DeleteItem       | {"TableName":"Users","Key":{"userId":PK},"ConditionExpression":"v = :v","ExpressionAttributeValues":{":v":X},"ReturnValues":"ALL_OLD"}
+            """)
+    void findsTheItemByAValueWithUnknownAndNullMembers(String action, String request) throws Exception {
+        for (String member : UNKNOWN_MEMBERS) {
+            createTableWithV();
+
+            Response response = handler.handle(action, withMember(request, member), "eu-west-1");
+
+            assertEquals(200, response.getStatus());
+            assertTrue(mapper.writeValueAsString(response.getEntity()).contains("\"v\":{\"S\":\"x\"}"));
+            service.deleteTable("Users", "eu-west-1");
+        }
+    }
+
+    private static final List<String> UNKNOWN_MEMBERS = List.of("\"Foo\":\"y\"", "\"N\":null", "\"Foo\":null");
+
+    private void createTableWithV() throws Exception {
+        createUsersTable("eu-west-1");
+        service.putItem("Users", json("{\"userId\":{\"S\":\"u1\"},\"v\":{\"S\":\"x\"}}"), "eu-west-1");
+    }
+
+    private JsonNode withMember(String request, String member) throws Exception {
+        return json(request.replace("PK", "{\"S\":\"u1\"," + member + "}").replace("X", "{\"S\":\"x\"," + member + "}"));
     }
 
     private static String nameOfBytes(int bytes) {
@@ -2819,7 +2990,7 @@ class NativeDynamoDbJsonHandlerTest {
 
     // Defines each placeholder the expression uses: :v and :s a string, :n a number, :l a list,
     // :ss a string set and :m a map.
-    private ObjectNode valuesFor(String expression) {
+    private void addValuesFor(ObjectNode request, String expression) {
         ObjectNode values = mapper.createObjectNode();
         Matcher placeholder = Pattern.compile(":[a-z]+").matcher(expression);
         while (placeholder.find()) {
@@ -2832,7 +3003,9 @@ class NativeDynamoDbJsonHandlerTest {
                 default -> { }
             }
         }
-        return values;
+        if (!values.isEmpty()) {
+            request.set("ExpressionAttributeValues", values);
+        }
     }
 
     @Test
@@ -2910,7 +3083,7 @@ class NativeDynamoDbJsonHandlerTest {
         ObjectNode request = updateUserRequest();
         request.put("TableName", "Missing");
         request.put("UpdateExpression", expression);
-        request.set("ExpressionAttributeValues", valuesFor(expression));
+        addValuesFor(request, expression);
 
         AwsException ex = assertThrows(AwsException.class,
                 () -> handler.handle("UpdateItem", request, "eu-west-1"));
@@ -3007,7 +3180,7 @@ class NativeDynamoDbJsonHandlerTest {
         request.put("TableName", "Missing");
         request.put("UpdateExpression", expression);
         if (expression.contains(":")) {
-            request.set("ExpressionAttributeValues", valuesFor(expression));
+            addValuesFor(request, expression);
         }
 
         AwsException ex = assertThrows(AwsException.class,
@@ -3088,7 +3261,7 @@ class NativeDynamoDbJsonHandlerTest {
         ObjectNode request = updateUserRequest();
         request.put("TableName", "Missing");
         request.put("UpdateExpression", expression);
-        request.set("ExpressionAttributeValues", valuesFor(expression));
+        addValuesFor(request, expression);
 
         AwsException ex = assertThrows(AwsException.class,
                 () -> handler.handle("UpdateItem", request, "eu-west-1"));
@@ -3120,7 +3293,7 @@ class NativeDynamoDbJsonHandlerTest {
         ObjectNode request = updateUserRequest();
         request.put("TableName", "Missing");
         request.put("UpdateExpression", expression);
-        request.set("ExpressionAttributeValues", valuesFor(expression));
+        addValuesFor(request, expression);
 
         AwsException ex = assertThrows(AwsException.class,
                 () -> handler.handle("UpdateItem", request, "eu-west-1"));
@@ -3136,7 +3309,7 @@ class NativeDynamoDbJsonHandlerTest {
         ObjectNode request = updateUserRequest();
         request.put("TableName", "Missing");
         request.put("UpdateExpression", expression);
-        request.set("ExpressionAttributeValues", valuesFor(expression));
+        addValuesFor(request, expression);
 
         AwsException ex = assertThrows(AwsException.class,
                 () -> handler.handle("UpdateItem", request, "eu-west-1"));
@@ -3155,7 +3328,7 @@ class NativeDynamoDbJsonHandlerTest {
         ObjectNode update = mapper.createObjectNode();
         update.set("Key", item("userId", "u1"));
         update.put("UpdateExpression", expression);
-        update.set("ExpressionAttributeValues", valuesFor(expression));
+        addValuesFor(update, expression);
         ObjectNode request = transactWrite("Update", update);
         update.put("TableName", "Missing");
 
@@ -3286,7 +3459,7 @@ class NativeDynamoDbJsonHandlerTest {
     private ObjectNode overlapRequest(String expression) {
         ObjectNode request = updateUserRequest();
         request.put("UpdateExpression", expression);
-        request.set("ExpressionAttributeValues", valuesFor(expression));
+        addValuesFor(request, expression);
         Map<String, String> aliases = Map.of("#m", "parent", "#k", "child", "#d", "parent.child");
         ObjectNode names = mapper.createObjectNode();
         aliases.forEach((alias, name) -> {
@@ -3362,7 +3535,7 @@ class NativeDynamoDbJsonHandlerTest {
         ObjectNode update = mapper.createObjectNode();
         update.set("Key", key);
         update.put("UpdateExpression", "SET parent = :m, parent.child = :v");
-        update.set("ExpressionAttributeValues", valuesFor("SET parent = :m, parent.child = :v"));
+        addValuesFor(update, "SET parent = :m, parent.child = :v");
 
         AwsException ex = expectValidationException("TransactWriteItems", transactWrite("Update", update));
         assertEquals(400, ex.getHttpStatus());
@@ -3719,6 +3892,7 @@ class NativeDynamoDbJsonHandlerTest {
             UpdateItem | {"TableName":"Users","Key":{"userId":{"S":"u1"}},"UpdateExpression":"SET t = :t","ConditionExpression":"#d = :deep","ExpressionAttributeNames":{"#d":"d"},"ExpressionAttributeValues":{":t":{"S":"y"},":deep":"DEEP"}}
             PutItem    | {"TableName":"Users","Item":{"userId":{"S":"u1"}},"ConditionExpression":"#d = :deep","ExpressionAttributeNames":{"#d":"d"},"ExpressionAttributeValues":{":deep":"DEEP"}}
             DeleteItem | {"TableName":"Users","Key":{"userId":{"S":"u1"}},"ConditionExpression":"#d = :deep","ExpressionAttributeNames":{"#d":"d"},"ExpressionAttributeValues":{":deep":"DEEP"}}
+            PutItem    | {"TableName":"Users","Item":{"userId":{"S":"u1"}},"ConditionExpression":"#d = :deep OR #d = :x","ExpressionAttributeNames":{"#d":"d"},"ExpressionAttributeValues":{":deep":"DEEP",":x":{"S":"y","Foo":"z"}}}
             PutItem    | {"TableName":"Users","Item":{"userId":{"S":"u1"}},"Expected":{"d":{"Value":"DEEP"}}}
             """)
     void aConditionValueWithALeafAtLevel33IsEvaluated(String operation, String request) throws Exception {
@@ -4429,10 +4603,37 @@ class NativeDynamoDbJsonHandlerTest {
         assertTrue(response.getEntity().toString().contains("Users"), response.getEntity().toString());
     }
 
+    /**
+     * A caller that asks for no page size still gets the page AWS gives it, at most 100 names with the
+     * last one as the start of the page after, because the absence of that member is what tells a
+     * client the listing is over.
+     */
+    @Test
+    void listTablesWithoutALimitAnswersWithAPageOf100NamesAndTheStartAfterIt() throws Exception {
+        for (int suffix = 1; suffix <= 101; suffix++) {
+            service.createTable(String.format("Table%03d", suffix),
+                    List.of(new KeySchemaElement("pk", "HASH")),
+                    List.of(new AttributeDefinition("pk", "S")),
+                    5L, 5L, "eu-west-1");
+        }
+
+        JsonNode first = mapper.readTree(
+                handler.handle("ListTables", mapper.readTree("{}"), "eu-west-1").getEntity().toString());
+        assertEquals(100, first.path("TableNames").size(), "AWS sends at most 100 names on a page");
+        assertEquals("Table100", first.path("LastEvaluatedTableName").asString());
+
+        JsonNode second = mapper.readTree(handler.handle("ListTables",
+                mapper.readTree("{\"ExclusiveStartTableName\":\"Table100\"}"), "eu-west-1")
+                .getEntity().toString());
+        assertEquals(1, second.path("TableNames").size());
+        assertEquals("Table101", second.path("TableNames").get(0).asString());
+        assertFalse(second.has("LastEvaluatedTableName"), "the page that ends the list says so");
+    }
+
     @ParameterizedTest
     @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
             PutItem    | {"TableName":"Missing","Item":{},"ReturnValues":"ALL_NEW"} | 1 validation error detected: ReturnValues can only be ALL_OLD or NONE
-            DeleteItem | {"TableName":"Missing","Key":{},"ReturnValues":"BOGUS"} | 1 validation error detected: Failed to satisfy constraint: Member must satisfy enum value set: [ALL_OLD, UPDATED_OLD, ALL_NEW, UPDATE_NEW, NONE]
+            DeleteItem | {"TableName":"Missing","Key":{},"ReturnValues":"BOGUS"} | 1 validation error detected: Failed to satisfy constraint: Member must satisfy enum value set: [ALL_OLD, UPDATED_OLD, ALL_NEW, UPDATED_NEW, NONE]
             DeleteItem | {"TableName":"bad!name","Key":{},"ReturnValuesOnConditionCheckFailure":"BOGUS","ReturnItemCollectionMetrics":"BOGUS","ReturnValues":"UPDATED_NEW","ReturnConsumedCapacity":"BOGUS"} | 5 validation errors detected: Value 'bad!name' at 'tableName' failed to satisfy constraint: Member must satisfy regular expression pattern: [a-zA-Z0-9_.-]+; Value 'BOGUS' at 'returnConsumedCapacity' failed to satisfy constraint: Member must satisfy enum value set: [INDEXES, TOTAL, NONE]; ReturnValues can only be ALL_OLD or NONE; Value 'BOGUS' at 'returnItemCollectionMetrics' failed to satisfy constraint: Member must satisfy enum value set: [SIZE, NONE]; Value 'BOGUS' at 'returnValuesOnConditionCheckFailure' failed to satisfy constraint: Member must satisfy enum value set: [ALL_OLD, NONE]
             PutItem    | {"TableName":"a!","Item":{},"ReturnValuesOnConditionCheckFailure":"ALL_NEW"} | 2 validation errors detected: Value 'a!' at 'tableName' failed to satisfy constraint: Member must have length greater than or equal to 3; Value 'ALL_NEW' at 'returnValuesOnConditionCheckFailure' failed to satisfy constraint: Member must satisfy enum value set: [ALL_OLD, NONE]
             """)
@@ -4481,10 +4682,10 @@ class NativeDynamoDbJsonHandlerTest {
             DeleteItem | 63 | {"TableName":"Missing","Key":{"pk":{"S":"a"}},"ConditionExpression":"d = :deep","ExpressionAttributeValues":{":deep":"DEEP"}} | ExpressionAttributeValues contains invalid value: Nesting Levels have exceeded supported limits: Attributes in the item have nested levels beyond supported limit for key :deep
             DeleteItem | 63 | {"TableName":"Missing","Key":{"pk":{"S":"a"}},"Expected":{"d":{"Value":"DEEP"}},"ConditionalOperator":"AND"} | Nesting Levels have exceeded supported limits: Attributes in the item have nested levels beyond supported limit
             DeleteItem | 62 | {"TableName":"Missing","Key":{"pk":{"S":"a"}},"Expected":{"d":{"Value":"DEEP"}},"ReturnValues":"BOGUS"} | 1 validation error detected: Value 'BOGUS' at 'returnValues' failed to satisfy constraint: Member must satisfy enum value set: [ALL_NEW, UPDATED_OLD, ALL_OLD, NONE, UPDATED_NEW]
-            DeleteItem | 62 | {"TableName":"Missing","Key":{"pk":"DEEP"},"ReturnValues":"BOGUS"} | 1 validation error detected: Failed to satisfy constraint: Member must satisfy enum value set: [ALL_OLD, UPDATED_OLD, ALL_NEW, UPDATE_NEW, NONE]
+            DeleteItem | 62 | {"TableName":"Missing","Key":{"pk":"DEEP"},"ReturnValues":"BOGUS"} | 1 validation error detected: Failed to satisfy constraint: Member must satisfy enum value set: [ALL_OLD, UPDATED_OLD, ALL_NEW, UPDATED_NEW, NONE]
             PutItem    | 0  | {"TableName":"Missing","Item":{"pk":{"S":"a"},"d":{"L":[{"S":"x","Foo":"y"}]}},"ReturnValues":"BOGUS"} | 1 validation error detected: Value 'BOGUS' at 'returnValues' failed to satisfy constraint: Member must satisfy enum value set: [ALL_NEW, UPDATED_OLD, ALL_OLD, NONE, UPDATED_NEW]
             DeleteItem | 0  | {"TableName":"Missing","Key":{"pk":{"S":"a"}},"Expected":{"d":{"ComparisonOperator":"IN","AttributeValueList":[{"S":"x","Foo":"y"}]}},"ReturnValues":"BOGUS"} | 1 validation error detected: Value 'BOGUS' at 'returnValues' failed to satisfy constraint: Member must satisfy enum value set: [ALL_NEW, UPDATED_OLD, ALL_OLD, NONE, UPDATED_NEW]
-            DeleteItem | 63 | {"TableName":"Missing","Key":{"pk":{"S":"a"}},"Expected":{"d":{"Value":{"S":"x"},"Foo":"DEEP"}},"ReturnValues":"BOGUS"} | 1 validation error detected: Failed to satisfy constraint: Member must satisfy enum value set: [ALL_OLD, UPDATED_OLD, ALL_NEW, UPDATE_NEW, NONE]
+            DeleteItem | 63 | {"TableName":"Missing","Key":{"pk":{"S":"a"}},"Expected":{"d":{"Value":{"S":"x"},"Foo":"DEEP"}},"ReturnValues":"BOGUS"} | 1 validation error detected: Failed to satisfy constraint: Member must satisfy enum value set: [ALL_OLD, UPDATED_OLD, ALL_NEW, UPDATED_NEW, NONE]
             PutItem    | 63 | {"TableName":"Missing","Item":{"pk":"DEEP","n":{"N":"x"}}} | The parameter cannot be converted to a numeric value: x
             DeleteItem | 63 | {"TableName":"Missing","Key":{"pk":{"S":"a"}},"ConditionExpression":"#d = :a OR #d = :b","ExpressionAttributeNames":{"#d":"d"},"ExpressionAttributeValues":{":a":"DEEP",":b":"DEEP"}} | ExpressionAttributeValues contains invalid value: Nesting Levels have exceeded supported limits: Attributes in the item have nested levels beyond supported limit for key :b
             UpdateItem | 0  | {"TableName":"","AttributeUpdates":{"b":{"Action":"BOGUS2"},"a":{"Action":"BOGUS"}},"Expected":{"k":{"ComparisonOperator":"BOGUS2"},"i":{"ComparisonOperator":"BOGUS"}},"ReturnValues":"BOGUS","ConditionalOperator":"XOR","ReturnValuesOnConditionCheckFailure":"BOGUS","ReturnConsumedCapacity":"BOGUS","ReturnItemCollectionMetrics":"BOGUS"} | 10 validation errors detected: Value 'BOGUS' at 'expected.i.member.comparisonOperator' failed to satisfy constraint: Member must satisfy enum value set: [IN, NULL, BETWEEN, LT, NOT_CONTAINS, EQ, GT, NOT_NULL, NE, LE, BEGINS_WITH, GE, CONTAINS]; Value 'BOGUS2' at 'expected.k.member.comparisonOperator' failed to satisfy constraint: Member must satisfy enum value set: [IN, NULL, BETWEEN, LT, NOT_CONTAINS, EQ, GT, NOT_NULL, NE, LE, BEGINS_WITH, GE, CONTAINS]; Value 'BOGUS' at 'returnConsumedCapacity' failed to satisfy constraint: Member must satisfy enum value set: [INDEXES, TOTAL, NONE]; Value '' at 'tableName' failed to satisfy constraint: Member must have length greater than or equal to 1; Value 'BOGUS' at 'returnValues' failed to satisfy constraint: Member must satisfy enum value set: [ALL_NEW, UPDATED_OLD, ALL_OLD, NONE, UPDATED_NEW]; Value 'XOR' at 'conditionalOperator' failed to satisfy constraint: Member must satisfy enum value set: [OR, AND]; Value 'BOGUS' at 'returnValuesOnConditionCheckFailure' failed to satisfy constraint: Member must satisfy enum value set: [ALL_OLD, NONE]; Value 'BOGUS' at 'attributeUpdates.a.member.action' failed to satisfy constraint: Member must satisfy enum value set: [ADD, DELETE, PUT]; Value 'BOGUS2' at 'attributeUpdates.b.member.action' failed to satisfy constraint: Member must satisfy enum value set: [ADD, DELETE, PUT]; Value 'BOGUS' at 'returnItemCollectionMetrics' failed to satisfy constraint: Member must satisfy enum value set: [SIZE, NONE]
@@ -4512,6 +4713,42 @@ class NativeDynamoDbJsonHandlerTest {
         AwsException ex = assertThrows(AwsException.class, () -> handler.handle(operation, body, "eu-west-1"));
         assertEquals("ValidationException", ex.getErrorCode());
         assertEquals(message, ex.getMessage());
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+            GetItem | {"TableName":"Missing","Key":{"pk":{"S":"a"}},"ProjectionExpression":"a","ExpressionAttributeNames":{"#a":"b"}} | Value provided in ExpressionAttributeNames unused in expressions: keys: {#a}
+            GetItem | {"TableName":"Missing","Key":{"pk":{"S":"a"}},"ProjectionExpression":"#ab","ExpressionAttributeNames":{"#ab":"b","#a":"c"}} | Value provided in ExpressionAttributeNames unused in expressions: keys: {#a}
+            GetItem | {"TableName":"Missing","Key":{"pk":{"S":"a"}},"ProjectionExpression":"#c","ExpressionAttributeNames":{"#a":"b"}} | Invalid ProjectionExpression: An expression attribute name used in the document path is not defined; attribute name: #c
+            GetItem | {"TableName":"Missing","Key":{"pk":{"S":"a"}},"ProjectionExpression":"a, a","ExpressionAttributeNames":{"#a":"b"}} | Invalid ProjectionExpression: Two document paths overlap with each other; must remove or rewrite one of these paths; path one: [a], path two: [a]
+            GetItem | {"TableName":"Missing","Key":{"pk":{"N":"abc"}},"ProjectionExpression":"a","ExpressionAttributeNames":{"#a":"b"}} | The parameter cannot be converted to a numeric value: abc
+            BatchGetItem | {"RequestItems":{"Missing":{"Keys":[{"pk":{"S":"a"}}],"ProjectionExpression":"a","ExpressionAttributeNames":{"#a":"b"}}}} | Value provided in ExpressionAttributeNames unused in expressions: keys: {#a}
+            BatchGetItem | {"RequestItems":{"Missing":{"Keys":[{"pk":{"S":"a"}}],"ProjectionExpression":"#ab","ExpressionAttributeNames":{"#ab":"b","#a":"c"}}}} | Value provided in ExpressionAttributeNames unused in expressions: keys: {#a}
+            BatchGetItem | {"RequestItems":{"Missing":{"Keys":[{"pk":{"S":"a"}}],"ProjectionExpression":"#c","ExpressionAttributeNames":{"#a":"b"}}}} | Invalid ProjectionExpression: An expression attribute name used in the document path is not defined; attribute name: #c
+            BatchGetItem | {"RequestItems":{"Missing":{"Keys":[{"pk":{"S":"a"}}],"ProjectionExpression":"a, a","ExpressionAttributeNames":{"#a":"b"}}}} | Invalid ProjectionExpression: Two document paths overlap with each other; must remove or rewrite one of these paths; path one: [a], path two: [a]
+            BatchGetItem | {"RequestItems":{"Missing":{"Keys":[{"pk":{"N":"abc"}}],"ProjectionExpression":"a","ExpressionAttributeNames":{"#a":"b"}}}} | Value provided in ExpressionAttributeNames unused in expressions: keys: {#a}
+            TransactGetItems | {"TransactItems":[{"Get":{"TableName":"Missing","Key":{"pk":{"S":"a"}},"ProjectionExpression":"a","ExpressionAttributeNames":{"#a":"b"}}}]} | Value provided in ExpressionAttributeNames unused in expressions: keys: {#a}
+            TransactGetItems | {"TransactItems":[{"Get":{"TableName":"Missing","Key":{"pk":{"S":"a"}},"ProjectionExpression":"#ab","ExpressionAttributeNames":{"#ab":"b","#a":"c"}}}]} | Value provided in ExpressionAttributeNames unused in expressions: keys: {#a}
+            TransactGetItems | {"TransactItems":[{"Get":{"TableName":"Missing","Key":{"pk":{"S":"a"}},"ProjectionExpression":"#c","ExpressionAttributeNames":{"#a":"b"}}}]} | Invalid ProjectionExpression: An expression attribute name used in the document path is not defined; attribute name: #c
+            TransactGetItems | {"TransactItems":[{"Get":{"TableName":"Missing","Key":{"pk":{"S":"a"}},"ProjectionExpression":"a, a","ExpressionAttributeNames":{"#a":"b"}}}]} | Invalid ProjectionExpression: Two document paths overlap with each other; must remove or rewrite one of these paths; path one: [a], path two: [a]
+            TransactGetItems | {"TransactItems":[{"Get":{"TableName":"Missing","Key":{"pk":{"N":"abc"}},"ProjectionExpression":"a","ExpressionAttributeNames":{"#a":"b"}}}]} | The parameter cannot be converted to a numeric value: abc
+            """)
+    void aReadRefusesAnExpressionAttributeNameItsProjectionDoesNotUse(String operation, String request,
+            String message) throws Exception {
+        assertEquals(message, expectValidationException(operation, mapper.readTree(request)).getMessage());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"{\"#a\":\"b\"}", "{\"a\":\"b\"}", "{}"})
+    void transactGetItemsIgnoresTheNamesOfAGetWithoutAProjection(String names) throws Exception {
+        JsonNode request = mapper.readTree("""
+                {"TransactItems":[{"Get":{"TableName":"Missing","Key":{"pk":{"S":"a"}},"ExpressionAttributeNames":%s}}]}
+                """.formatted(names));
+
+        AwsException ex = assertThrows(AwsException.class,
+                () -> handler.handle("TransactGetItems", request, "eu-west-1"));
+
+        assertEquals("ResourceNotFoundException", ex.getErrorCode(), ex.getMessage());
     }
 
     @ParameterizedTest

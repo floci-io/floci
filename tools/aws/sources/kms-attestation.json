@@ -1,0 +1,838 @@
+{
+  "_source": {
+    "pages": [
+      "https://docs.aws.amazon.com/service-authorization/latest/reference/list_kms.html",
+      "https://docs.aws.amazon.com/kms/latest/developerguide/conditions-attestation-common.md",
+      "https://docs.aws.amazon.com/kms/latest/developerguide/conditions-nitro-enclave.md",
+      "https://docs.aws.amazon.com/kms/latest/developerguide/conditions-nitro-tpm.md",
+      "https://docs.aws.amazon.com/enclaves/latest/user/verify-root.md",
+      "https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/nitrotpm-attestation-document-validate.md",
+      "https://aws-nitro-enclaves.amazonaws.com/AWS_NitroEnclaves_Root-G1.zip"
+    ],
+    "fetcher": "tools/aws/fetch_kms_attestation.py",
+    "retrieved": "2026-12-23",
+    "note": "Each attestation condition key the Service Authorization Reference lists, with the operations its section of the KMS developer guide names and where in the attestation document of the request it is read; and the document, as the Nitro Enclaves and EC2 user guides give it, with the ages KMS refuses one at and the root certificate it chains to, of the fingerprint both guides give."
+  },
+  "keys": [
+    {
+      "key": "kms:RecipientAttestation:ImageSha384",
+      "path": "Recipient.AttestationDocument#pcrs.0",
+      "operations": [
+        "Decrypt",
+        "DeriveSharedSecret",
+        "GenerateDataKey",
+        "GenerateDataKeyPair",
+        "GenerateRandom"
+      ],
+      "section": "kms:RecipientAttestation:ImageSha384",
+      "page": "https://docs.aws.amazon.com/kms/latest/developerguide/conditions-nitro-enclave.md"
+    },
+    {
+      "key": "kms:RecipientAttestation:NitroTPMPCR0",
+      "path": "Recipient.AttestationDocument#nitrotpm_pcrs.0",
+      "operations": [
+        "Decrypt",
+        "DeriveSharedSecret",
+        "GenerateDataKey",
+        "GenerateDataKeyPair",
+        "GenerateRandom"
+      ],
+      "section": "kms:RecipientAttestation:NitroTPMPCR<PCR_ID>",
+      "page": "https://docs.aws.amazon.com/kms/latest/developerguide/conditions-nitro-tpm.md"
+    },
+    {
+      "key": "kms:RecipientAttestation:NitroTPMPCR1",
+      "path": "Recipient.AttestationDocument#nitrotpm_pcrs.1",
+      "operations": [
+        "Decrypt",
+        "DeriveSharedSecret",
+        "GenerateDataKey",
+        "GenerateDataKeyPair",
+        "GenerateRandom"
+      ],
+      "section": "kms:RecipientAttestation:NitroTPMPCR<PCR_ID>",
+      "page": "https://docs.aws.amazon.com/kms/latest/developerguide/conditions-nitro-tpm.md"
+    },
+    {
+      "key": "kms:RecipientAttestation:NitroTPMPCR10",
+      "path": "Recipient.AttestationDocument#nitrotpm_pcrs.10",
+      "operations": [
+        "Decrypt",
+        "DeriveSharedSecret",
+        "GenerateDataKey",
+        "GenerateDataKeyPair",
+        "GenerateRandom"
+      ],
+      "section": "kms:RecipientAttestation:NitroTPMPCR<PCR_ID>",
+      "page": "https://docs.aws.amazon.com/kms/latest/developerguide/conditions-nitro-tpm.md"
+    },
+    {
+      "key": "kms:RecipientAttestation:NitroTPMPCR11",
+      "path": "Recipient.AttestationDocument#nitrotpm_pcrs.11",
+      "operations": [
+        "Decrypt",
+        "DeriveSharedSecret",
+        "GenerateDataKey",
+        "GenerateDataKeyPair",
+        "GenerateRandom"
+      ],
+      "section": "kms:RecipientAttestation:NitroTPMPCR<PCR_ID>",
+      "page": "https://docs.aws.amazon.com/kms/latest/developerguide/conditions-nitro-tpm.md"
+    },
+    {
+      "key": "kms:RecipientAttestation:NitroTPMPCR12",
+      "path": "Recipient.AttestationDocument#nitrotpm_pcrs.12",
+      "operations": [
+        "Decrypt",
+        "DeriveSharedSecret",
+        "GenerateDataKey",
+        "GenerateDataKeyPair",
+        "GenerateRandom"
+      ],
+      "section": "kms:RecipientAttestation:NitroTPMPCR<PCR_ID>",
+      "page": "https://docs.aws.amazon.com/kms/latest/developerguide/conditions-nitro-tpm.md"
+    },
+    {
+      "key": "kms:RecipientAttestation:NitroTPMPCR13",
+      "path": "Recipient.AttestationDocument#nitrotpm_pcrs.13",
+      "operations": [
+        "Decrypt",
+        "DeriveSharedSecret",
+        "GenerateDataKey",
+        "GenerateDataKeyPair",
+        "GenerateRandom"
+      ],
+      "section": "kms:RecipientAttestation:NitroTPMPCR<PCR_ID>",
+      "page": "https://docs.aws.amazon.com/kms/latest/developerguide/conditions-nitro-tpm.md"
+    },
+    {
+      "key": "kms:RecipientAttestation:NitroTPMPCR14",
+      "path": "Recipient.AttestationDocument#nitrotpm_pcrs.14",
+      "operations": [
+        "Decrypt",
+        "DeriveSharedSecret",
+        "GenerateDataKey",
+        "GenerateDataKeyPair",
+        "GenerateRandom"
+      ],
+      "section": "kms:RecipientAttestation:NitroTPMPCR<PCR_ID>",
+      "page": "https://docs.aws.amazon.com/kms/latest/developerguide/conditions-nitro-tpm.md"
+    },
+    {
+      "key": "kms:RecipientAttestation:NitroTPMPCR15",
+      "path": "Recipient.AttestationDocument#nitrotpm_pcrs.15",
+      "operations": [
+        "Decrypt",
+        "DeriveSharedSecret",
+        "GenerateDataKey",
+        "GenerateDataKeyPair",
+        "GenerateRandom"
+      ],
+      "section": "kms:RecipientAttestation:NitroTPMPCR<PCR_ID>",
+      "page": "https://docs.aws.amazon.com/kms/latest/developerguide/conditions-nitro-tpm.md"
+    },
+    {
+      "key": "kms:RecipientAttestation:NitroTPMPCR16",
+      "path": "Recipient.AttestationDocument#nitrotpm_pcrs.16",
+      "operations": [
+        "Decrypt",
+        "DeriveSharedSecret",
+        "GenerateDataKey",
+        "GenerateDataKeyPair",
+        "GenerateRandom"
+      ],
+      "section": "kms:RecipientAttestation:NitroTPMPCR<PCR_ID>",
+      "page": "https://docs.aws.amazon.com/kms/latest/developerguide/conditions-nitro-tpm.md"
+    },
+    {
+      "key": "kms:RecipientAttestation:NitroTPMPCR17",
+      "path": "Recipient.AttestationDocument#nitrotpm_pcrs.17",
+      "operations": [
+        "Decrypt",
+        "DeriveSharedSecret",
+        "GenerateDataKey",
+        "GenerateDataKeyPair",
+        "GenerateRandom"
+      ],
+      "section": "kms:RecipientAttestation:NitroTPMPCR<PCR_ID>",
+      "page": "https://docs.aws.amazon.com/kms/latest/developerguide/conditions-nitro-tpm.md"
+    },
+    {
+      "key": "kms:RecipientAttestation:NitroTPMPCR18",
+      "path": "Recipient.AttestationDocument#nitrotpm_pcrs.18",
+      "operations": [
+        "Decrypt",
+        "DeriveSharedSecret",
+        "GenerateDataKey",
+        "GenerateDataKeyPair",
+        "GenerateRandom"
+      ],
+      "section": "kms:RecipientAttestation:NitroTPMPCR<PCR_ID>",
+      "page": "https://docs.aws.amazon.com/kms/latest/developerguide/conditions-nitro-tpm.md"
+    },
+    {
+      "key": "kms:RecipientAttestation:NitroTPMPCR19",
+      "path": "Recipient.AttestationDocument#nitrotpm_pcrs.19",
+      "operations": [
+        "Decrypt",
+        "DeriveSharedSecret",
+        "GenerateDataKey",
+        "GenerateDataKeyPair",
+        "GenerateRandom"
+      ],
+      "section": "kms:RecipientAttestation:NitroTPMPCR<PCR_ID>",
+      "page": "https://docs.aws.amazon.com/kms/latest/developerguide/conditions-nitro-tpm.md"
+    },
+    {
+      "key": "kms:RecipientAttestation:NitroTPMPCR2",
+      "path": "Recipient.AttestationDocument#nitrotpm_pcrs.2",
+      "operations": [
+        "Decrypt",
+        "DeriveSharedSecret",
+        "GenerateDataKey",
+        "GenerateDataKeyPair",
+        "GenerateRandom"
+      ],
+      "section": "kms:RecipientAttestation:NitroTPMPCR<PCR_ID>",
+      "page": "https://docs.aws.amazon.com/kms/latest/developerguide/conditions-nitro-tpm.md"
+    },
+    {
+      "key": "kms:RecipientAttestation:NitroTPMPCR20",
+      "path": "Recipient.AttestationDocument#nitrotpm_pcrs.20",
+      "operations": [
+        "Decrypt",
+        "DeriveSharedSecret",
+        "GenerateDataKey",
+        "GenerateDataKeyPair",
+        "GenerateRandom"
+      ],
+      "section": "kms:RecipientAttestation:NitroTPMPCR<PCR_ID>",
+      "page": "https://docs.aws.amazon.com/kms/latest/developerguide/conditions-nitro-tpm.md"
+    },
+    {
+      "key": "kms:RecipientAttestation:NitroTPMPCR21",
+      "path": "Recipient.AttestationDocument#nitrotpm_pcrs.21",
+      "operations": [
+        "Decrypt",
+        "DeriveSharedSecret",
+        "GenerateDataKey",
+        "GenerateDataKeyPair",
+        "GenerateRandom"
+      ],
+      "section": "kms:RecipientAttestation:NitroTPMPCR<PCR_ID>",
+      "page": "https://docs.aws.amazon.com/kms/latest/developerguide/conditions-nitro-tpm.md"
+    },
+    {
+      "key": "kms:RecipientAttestation:NitroTPMPCR22",
+      "path": "Recipient.AttestationDocument#nitrotpm_pcrs.22",
+      "operations": [
+        "Decrypt",
+        "DeriveSharedSecret",
+        "GenerateDataKey",
+        "GenerateDataKeyPair",
+        "GenerateRandom"
+      ],
+      "section": "kms:RecipientAttestation:NitroTPMPCR<PCR_ID>",
+      "page": "https://docs.aws.amazon.com/kms/latest/developerguide/conditions-nitro-tpm.md"
+    },
+    {
+      "key": "kms:RecipientAttestation:NitroTPMPCR23",
+      "path": "Recipient.AttestationDocument#nitrotpm_pcrs.23",
+      "operations": [
+        "Decrypt",
+        "DeriveSharedSecret",
+        "GenerateDataKey",
+        "GenerateDataKeyPair",
+        "GenerateRandom"
+      ],
+      "section": "kms:RecipientAttestation:NitroTPMPCR<PCR_ID>",
+      "page": "https://docs.aws.amazon.com/kms/latest/developerguide/conditions-nitro-tpm.md"
+    },
+    {
+      "key": "kms:RecipientAttestation:NitroTPMPCR3",
+      "path": "Recipient.AttestationDocument#nitrotpm_pcrs.3",
+      "operations": [
+        "Decrypt",
+        "DeriveSharedSecret",
+        "GenerateDataKey",
+        "GenerateDataKeyPair",
+        "GenerateRandom"
+      ],
+      "section": "kms:RecipientAttestation:NitroTPMPCR<PCR_ID>",
+      "page": "https://docs.aws.amazon.com/kms/latest/developerguide/conditions-nitro-tpm.md"
+    },
+    {
+      "key": "kms:RecipientAttestation:NitroTPMPCR4",
+      "path": "Recipient.AttestationDocument#nitrotpm_pcrs.4",
+      "operations": [
+        "Decrypt",
+        "DeriveSharedSecret",
+        "GenerateDataKey",
+        "GenerateDataKeyPair",
+        "GenerateRandom"
+      ],
+      "section": "kms:RecipientAttestation:NitroTPMPCR<PCR_ID>",
+      "page": "https://docs.aws.amazon.com/kms/latest/developerguide/conditions-nitro-tpm.md"
+    },
+    {
+      "key": "kms:RecipientAttestation:NitroTPMPCR5",
+      "path": "Recipient.AttestationDocument#nitrotpm_pcrs.5",
+      "operations": [
+        "Decrypt",
+        "DeriveSharedSecret",
+        "GenerateDataKey",
+        "GenerateDataKeyPair",
+        "GenerateRandom"
+      ],
+      "section": "kms:RecipientAttestation:NitroTPMPCR<PCR_ID>",
+      "page": "https://docs.aws.amazon.com/kms/latest/developerguide/conditions-nitro-tpm.md"
+    },
+    {
+      "key": "kms:RecipientAttestation:NitroTPMPCR6",
+      "path": "Recipient.AttestationDocument#nitrotpm_pcrs.6",
+      "operations": [
+        "Decrypt",
+        "DeriveSharedSecret",
+        "GenerateDataKey",
+        "GenerateDataKeyPair",
+        "GenerateRandom"
+      ],
+      "section": "kms:RecipientAttestation:NitroTPMPCR<PCR_ID>",
+      "page": "https://docs.aws.amazon.com/kms/latest/developerguide/conditions-nitro-tpm.md"
+    },
+    {
+      "key": "kms:RecipientAttestation:NitroTPMPCR7",
+      "path": "Recipient.AttestationDocument#nitrotpm_pcrs.7",
+      "operations": [
+        "Decrypt",
+        "DeriveSharedSecret",
+        "GenerateDataKey",
+        "GenerateDataKeyPair",
+        "GenerateRandom"
+      ],
+      "section": "kms:RecipientAttestation:NitroTPMPCR<PCR_ID>",
+      "page": "https://docs.aws.amazon.com/kms/latest/developerguide/conditions-nitro-tpm.md"
+    },
+    {
+      "key": "kms:RecipientAttestation:NitroTPMPCR8",
+      "path": "Recipient.AttestationDocument#nitrotpm_pcrs.8",
+      "operations": [
+        "Decrypt",
+        "DeriveSharedSecret",
+        "GenerateDataKey",
+        "GenerateDataKeyPair",
+        "GenerateRandom"
+      ],
+      "section": "kms:RecipientAttestation:NitroTPMPCR<PCR_ID>",
+      "page": "https://docs.aws.amazon.com/kms/latest/developerguide/conditions-nitro-tpm.md"
+    },
+    {
+      "key": "kms:RecipientAttestation:NitroTPMPCR9",
+      "path": "Recipient.AttestationDocument#nitrotpm_pcrs.9",
+      "operations": [
+        "Decrypt",
+        "DeriveSharedSecret",
+        "GenerateDataKey",
+        "GenerateDataKeyPair",
+        "GenerateRandom"
+      ],
+      "section": "kms:RecipientAttestation:NitroTPMPCR<PCR_ID>",
+      "page": "https://docs.aws.amazon.com/kms/latest/developerguide/conditions-nitro-tpm.md"
+    },
+    {
+      "key": "kms:RecipientAttestation:PCR0",
+      "path": "Recipient.AttestationDocument#pcrs.0",
+      "operations": [
+        "Decrypt",
+        "DeriveSharedSecret",
+        "GenerateDataKey",
+        "GenerateDataKeyPair",
+        "GenerateRandom"
+      ],
+      "section": "kms:RecipientAttestation:PCR<PCR_ID>",
+      "page": "https://docs.aws.amazon.com/kms/latest/developerguide/conditions-nitro-enclave.md"
+    },
+    {
+      "key": "kms:RecipientAttestation:PCR1",
+      "path": "Recipient.AttestationDocument#pcrs.1",
+      "operations": [
+        "Decrypt",
+        "DeriveSharedSecret",
+        "GenerateDataKey",
+        "GenerateDataKeyPair",
+        "GenerateRandom"
+      ],
+      "section": "kms:RecipientAttestation:PCR<PCR_ID>",
+      "page": "https://docs.aws.amazon.com/kms/latest/developerguide/conditions-nitro-enclave.md"
+    },
+    {
+      "key": "kms:RecipientAttestation:PCR10",
+      "path": "Recipient.AttestationDocument#pcrs.10",
+      "operations": [
+        "Decrypt",
+        "DeriveSharedSecret",
+        "GenerateDataKey",
+        "GenerateDataKeyPair",
+        "GenerateRandom"
+      ],
+      "section": "kms:RecipientAttestation:PCR<PCR_ID>",
+      "page": "https://docs.aws.amazon.com/kms/latest/developerguide/conditions-nitro-enclave.md"
+    },
+    {
+      "key": "kms:RecipientAttestation:PCR11",
+      "path": "Recipient.AttestationDocument#pcrs.11",
+      "operations": [
+        "Decrypt",
+        "DeriveSharedSecret",
+        "GenerateDataKey",
+        "GenerateDataKeyPair",
+        "GenerateRandom"
+      ],
+      "section": "kms:RecipientAttestation:PCR<PCR_ID>",
+      "page": "https://docs.aws.amazon.com/kms/latest/developerguide/conditions-nitro-enclave.md"
+    },
+    {
+      "key": "kms:RecipientAttestation:PCR12",
+      "path": "Recipient.AttestationDocument#pcrs.12",
+      "operations": [
+        "Decrypt",
+        "DeriveSharedSecret",
+        "GenerateDataKey",
+        "GenerateDataKeyPair",
+        "GenerateRandom"
+      ],
+      "section": "kms:RecipientAttestation:PCR<PCR_ID>",
+      "page": "https://docs.aws.amazon.com/kms/latest/developerguide/conditions-nitro-enclave.md"
+    },
+    {
+      "key": "kms:RecipientAttestation:PCR13",
+      "path": "Recipient.AttestationDocument#pcrs.13",
+      "operations": [
+        "Decrypt",
+        "DeriveSharedSecret",
+        "GenerateDataKey",
+        "GenerateDataKeyPair",
+        "GenerateRandom"
+      ],
+      "section": "kms:RecipientAttestation:PCR<PCR_ID>",
+      "page": "https://docs.aws.amazon.com/kms/latest/developerguide/conditions-nitro-enclave.md"
+    },
+    {
+      "key": "kms:RecipientAttestation:PCR14",
+      "path": "Recipient.AttestationDocument#pcrs.14",
+      "operations": [
+        "Decrypt",
+        "DeriveSharedSecret",
+        "GenerateDataKey",
+        "GenerateDataKeyPair",
+        "GenerateRandom"
+      ],
+      "section": "kms:RecipientAttestation:PCR<PCR_ID>",
+      "page": "https://docs.aws.amazon.com/kms/latest/developerguide/conditions-nitro-enclave.md"
+    },
+    {
+      "key": "kms:RecipientAttestation:PCR15",
+      "path": "Recipient.AttestationDocument#pcrs.15",
+      "operations": [
+        "Decrypt",
+        "DeriveSharedSecret",
+        "GenerateDataKey",
+        "GenerateDataKeyPair",
+        "GenerateRandom"
+      ],
+      "section": "kms:RecipientAttestation:PCR<PCR_ID>",
+      "page": "https://docs.aws.amazon.com/kms/latest/developerguide/conditions-nitro-enclave.md"
+    },
+    {
+      "key": "kms:RecipientAttestation:PCR16",
+      "path": "Recipient.AttestationDocument#pcrs.16",
+      "operations": [
+        "Decrypt",
+        "DeriveSharedSecret",
+        "GenerateDataKey",
+        "GenerateDataKeyPair",
+        "GenerateRandom"
+      ],
+      "section": "kms:RecipientAttestation:PCR<PCR_ID>",
+      "page": "https://docs.aws.amazon.com/kms/latest/developerguide/conditions-nitro-enclave.md"
+    },
+    {
+      "key": "kms:RecipientAttestation:PCR17",
+      "path": "Recipient.AttestationDocument#pcrs.17",
+      "operations": [
+        "Decrypt",
+        "DeriveSharedSecret",
+        "GenerateDataKey",
+        "GenerateDataKeyPair",
+        "GenerateRandom"
+      ],
+      "section": "kms:RecipientAttestation:PCR<PCR_ID>",
+      "page": "https://docs.aws.amazon.com/kms/latest/developerguide/conditions-nitro-enclave.md"
+    },
+    {
+      "key": "kms:RecipientAttestation:PCR18",
+      "path": "Recipient.AttestationDocument#pcrs.18",
+      "operations": [
+        "Decrypt",
+        "DeriveSharedSecret",
+        "GenerateDataKey",
+        "GenerateDataKeyPair",
+        "GenerateRandom"
+      ],
+      "section": "kms:RecipientAttestation:PCR<PCR_ID>",
+      "page": "https://docs.aws.amazon.com/kms/latest/developerguide/conditions-nitro-enclave.md"
+    },
+    {
+      "key": "kms:RecipientAttestation:PCR19",
+      "path": "Recipient.AttestationDocument#pcrs.19",
+      "operations": [
+        "Decrypt",
+        "DeriveSharedSecret",
+        "GenerateDataKey",
+        "GenerateDataKeyPair",
+        "GenerateRandom"
+      ],
+      "section": "kms:RecipientAttestation:PCR<PCR_ID>",
+      "page": "https://docs.aws.amazon.com/kms/latest/developerguide/conditions-nitro-enclave.md"
+    },
+    {
+      "key": "kms:RecipientAttestation:PCR2",
+      "path": "Recipient.AttestationDocument#pcrs.2",
+      "operations": [
+        "Decrypt",
+        "DeriveSharedSecret",
+        "GenerateDataKey",
+        "GenerateDataKeyPair",
+        "GenerateRandom"
+      ],
+      "section": "kms:RecipientAttestation:PCR<PCR_ID>",
+      "page": "https://docs.aws.amazon.com/kms/latest/developerguide/conditions-nitro-enclave.md"
+    },
+    {
+      "key": "kms:RecipientAttestation:PCR20",
+      "path": "Recipient.AttestationDocument#pcrs.20",
+      "operations": [
+        "Decrypt",
+        "DeriveSharedSecret",
+        "GenerateDataKey",
+        "GenerateDataKeyPair",
+        "GenerateRandom"
+      ],
+      "section": "kms:RecipientAttestation:PCR<PCR_ID>",
+      "page": "https://docs.aws.amazon.com/kms/latest/developerguide/conditions-nitro-enclave.md"
+    },
+    {
+      "key": "kms:RecipientAttestation:PCR21",
+      "path": "Recipient.AttestationDocument#pcrs.21",
+      "operations": [
+        "Decrypt",
+        "DeriveSharedSecret",
+        "GenerateDataKey",
+        "GenerateDataKeyPair",
+        "GenerateRandom"
+      ],
+      "section": "kms:RecipientAttestation:PCR<PCR_ID>",
+      "page": "https://docs.aws.amazon.com/kms/latest/developerguide/conditions-nitro-enclave.md"
+    },
+    {
+      "key": "kms:RecipientAttestation:PCR22",
+      "path": "Recipient.AttestationDocument#pcrs.22",
+      "operations": [
+        "Decrypt",
+        "DeriveSharedSecret",
+        "GenerateDataKey",
+        "GenerateDataKeyPair",
+        "GenerateRandom"
+      ],
+      "section": "kms:RecipientAttestation:PCR<PCR_ID>",
+      "page": "https://docs.aws.amazon.com/kms/latest/developerguide/conditions-nitro-enclave.md"
+    },
+    {
+      "key": "kms:RecipientAttestation:PCR23",
+      "path": "Recipient.AttestationDocument#pcrs.23",
+      "operations": [
+        "Decrypt",
+        "DeriveSharedSecret",
+        "GenerateDataKey",
+        "GenerateDataKeyPair",
+        "GenerateRandom"
+      ],
+      "section": "kms:RecipientAttestation:PCR<PCR_ID>",
+      "page": "https://docs.aws.amazon.com/kms/latest/developerguide/conditions-nitro-enclave.md"
+    },
+    {
+      "key": "kms:RecipientAttestation:PCR24",
+      "path": "Recipient.AttestationDocument#pcrs.24",
+      "operations": [
+        "Decrypt",
+        "DeriveSharedSecret",
+        "GenerateDataKey",
+        "GenerateDataKeyPair",
+        "GenerateRandom"
+      ],
+      "section": "kms:RecipientAttestation:PCR<PCR_ID>",
+      "page": "https://docs.aws.amazon.com/kms/latest/developerguide/conditions-nitro-enclave.md"
+    },
+    {
+      "key": "kms:RecipientAttestation:PCR25",
+      "path": "Recipient.AttestationDocument#pcrs.25",
+      "operations": [
+        "Decrypt",
+        "DeriveSharedSecret",
+        "GenerateDataKey",
+        "GenerateDataKeyPair",
+        "GenerateRandom"
+      ],
+      "section": "kms:RecipientAttestation:PCR<PCR_ID>",
+      "page": "https://docs.aws.amazon.com/kms/latest/developerguide/conditions-nitro-enclave.md"
+    },
+    {
+      "key": "kms:RecipientAttestation:PCR26",
+      "path": "Recipient.AttestationDocument#pcrs.26",
+      "operations": [
+        "Decrypt",
+        "DeriveSharedSecret",
+        "GenerateDataKey",
+        "GenerateDataKeyPair",
+        "GenerateRandom"
+      ],
+      "section": "kms:RecipientAttestation:PCR<PCR_ID>",
+      "page": "https://docs.aws.amazon.com/kms/latest/developerguide/conditions-nitro-enclave.md"
+    },
+    {
+      "key": "kms:RecipientAttestation:PCR27",
+      "path": "Recipient.AttestationDocument#pcrs.27",
+      "operations": [
+        "Decrypt",
+        "DeriveSharedSecret",
+        "GenerateDataKey",
+        "GenerateDataKeyPair",
+        "GenerateRandom"
+      ],
+      "section": "kms:RecipientAttestation:PCR<PCR_ID>",
+      "page": "https://docs.aws.amazon.com/kms/latest/developerguide/conditions-nitro-enclave.md"
+    },
+    {
+      "key": "kms:RecipientAttestation:PCR28",
+      "path": "Recipient.AttestationDocument#pcrs.28",
+      "operations": [
+        "Decrypt",
+        "DeriveSharedSecret",
+        "GenerateDataKey",
+        "GenerateDataKeyPair",
+        "GenerateRandom"
+      ],
+      "section": "kms:RecipientAttestation:PCR<PCR_ID>",
+      "page": "https://docs.aws.amazon.com/kms/latest/developerguide/conditions-nitro-enclave.md"
+    },
+    {
+      "key": "kms:RecipientAttestation:PCR29",
+      "path": "Recipient.AttestationDocument#pcrs.29",
+      "operations": [
+        "Decrypt",
+        "DeriveSharedSecret",
+        "GenerateDataKey",
+        "GenerateDataKeyPair",
+        "GenerateRandom"
+      ],
+      "section": "kms:RecipientAttestation:PCR<PCR_ID>",
+      "page": "https://docs.aws.amazon.com/kms/latest/developerguide/conditions-nitro-enclave.md"
+    },
+    {
+      "key": "kms:RecipientAttestation:PCR3",
+      "path": "Recipient.AttestationDocument#pcrs.3",
+      "operations": [
+        "Decrypt",
+        "DeriveSharedSecret",
+        "GenerateDataKey",
+        "GenerateDataKeyPair",
+        "GenerateRandom"
+      ],
+      "section": "kms:RecipientAttestation:PCR<PCR_ID>",
+      "page": "https://docs.aws.amazon.com/kms/latest/developerguide/conditions-nitro-enclave.md"
+    },
+    {
+      "key": "kms:RecipientAttestation:PCR30",
+      "path": "Recipient.AttestationDocument#pcrs.30",
+      "operations": [
+        "Decrypt",
+        "DeriveSharedSecret",
+        "GenerateDataKey",
+        "GenerateDataKeyPair",
+        "GenerateRandom"
+      ],
+      "section": "kms:RecipientAttestation:PCR<PCR_ID>",
+      "page": "https://docs.aws.amazon.com/kms/latest/developerguide/conditions-nitro-enclave.md"
+    },
+    {
+      "key": "kms:RecipientAttestation:PCR31",
+      "path": "Recipient.AttestationDocument#pcrs.31",
+      "operations": [
+        "Decrypt",
+        "DeriveSharedSecret",
+        "GenerateDataKey",
+        "GenerateDataKeyPair",
+        "GenerateRandom"
+      ],
+      "section": "kms:RecipientAttestation:PCR<PCR_ID>",
+      "page": "https://docs.aws.amazon.com/kms/latest/developerguide/conditions-nitro-enclave.md"
+    },
+    {
+      "key": "kms:RecipientAttestation:PCR4",
+      "path": "Recipient.AttestationDocument#pcrs.4",
+      "operations": [
+        "Decrypt",
+        "DeriveSharedSecret",
+        "GenerateDataKey",
+        "GenerateDataKeyPair",
+        "GenerateRandom"
+      ],
+      "section": "kms:RecipientAttestation:PCR<PCR_ID>",
+      "page": "https://docs.aws.amazon.com/kms/latest/developerguide/conditions-nitro-enclave.md"
+    },
+    {
+      "key": "kms:RecipientAttestation:PCR5",
+      "path": "Recipient.AttestationDocument#pcrs.5",
+      "operations": [
+        "Decrypt",
+        "DeriveSharedSecret",
+        "GenerateDataKey",
+        "GenerateDataKeyPair",
+        "GenerateRandom"
+      ],
+      "section": "kms:RecipientAttestation:PCR<PCR_ID>",
+      "page": "https://docs.aws.amazon.com/kms/latest/developerguide/conditions-nitro-enclave.md"
+    },
+    {
+      "key": "kms:RecipientAttestation:PCR6",
+      "path": "Recipient.AttestationDocument#pcrs.6",
+      "operations": [
+        "Decrypt",
+        "DeriveSharedSecret",
+        "GenerateDataKey",
+        "GenerateDataKeyPair",
+        "GenerateRandom"
+      ],
+      "section": "kms:RecipientAttestation:PCR<PCR_ID>",
+      "page": "https://docs.aws.amazon.com/kms/latest/developerguide/conditions-nitro-enclave.md"
+    },
+    {
+      "key": "kms:RecipientAttestation:PCR7",
+      "path": "Recipient.AttestationDocument#pcrs.7",
+      "operations": [
+        "Decrypt",
+        "DeriveSharedSecret",
+        "GenerateDataKey",
+        "GenerateDataKeyPair",
+        "GenerateRandom"
+      ],
+      "section": "kms:RecipientAttestation:PCR<PCR_ID>",
+      "page": "https://docs.aws.amazon.com/kms/latest/developerguide/conditions-nitro-enclave.md"
+    },
+    {
+      "key": "kms:RecipientAttestation:PCR8",
+      "path": "Recipient.AttestationDocument#pcrs.8",
+      "operations": [
+        "Decrypt",
+        "DeriveSharedSecret",
+        "GenerateDataKey",
+        "GenerateDataKeyPair",
+        "GenerateRandom"
+      ],
+      "section": "kms:RecipientAttestation:PCR<PCR_ID>",
+      "page": "https://docs.aws.amazon.com/kms/latest/developerguide/conditions-nitro-enclave.md"
+    },
+    {
+      "key": "kms:RecipientAttestation:PCR8:ServiceName",
+      "path": "Recipient.AttestationDocument#service_names.8",
+      "operations": [
+        "Decrypt",
+        "DeriveSharedSecret",
+        "GenerateDataKey",
+        "GenerateDataKeyPair",
+        "GenerateRandom"
+      ],
+      "section": "kms:RecipientAttestation:PCR8:ServiceName",
+      "page": "https://docs.aws.amazon.com/kms/latest/developerguide/conditions-nitro-enclave.md"
+    },
+    {
+      "key": "kms:RecipientAttestation:PCR9",
+      "path": "Recipient.AttestationDocument#pcrs.9",
+      "operations": [
+        "Decrypt",
+        "DeriveSharedSecret",
+        "GenerateDataKey",
+        "GenerateDataKeyPair",
+        "GenerateRandom"
+      ],
+      "section": "kms:RecipientAttestation:PCR<PCR_ID>",
+      "page": "https://docs.aws.amazon.com/kms/latest/developerguide/conditions-nitro-enclave.md"
+    },
+    {
+      "key": "kms:RecipientAttestationDocumentAgeInSeconds",
+      "path": "Recipient.AttestationDocument#age_in_seconds",
+      "operations": [
+        "Decrypt",
+        "DeriveSharedSecret",
+        "GenerateDataKey",
+        "GenerateDataKeyPair",
+        "GenerateRandom"
+      ],
+      "section": "kms:RecipientAttestationDocumentAgeInSeconds",
+      "page": "https://docs.aws.amazon.com/kms/latest/developerguide/conditions-attestation-common.md"
+    }
+  ],
+  "document": {
+    "registers": [
+      "pcrs",
+      "nitrotpm_pcrs"
+    ],
+    "required": [
+      "cabundle",
+      "certificate",
+      "digest",
+      "module_id",
+      "timestamp"
+    ],
+    "optional": [
+      "nonce",
+      "public_key",
+      "user_data"
+    ],
+    "certificateLength": {
+      "min": 1,
+      "max": 1024
+    },
+    "dataLength": {
+      "min": 0,
+      "max": 1024
+    },
+    "registerLengths": [
+      32,
+      48,
+      64
+    ],
+    "lastRegister": 31,
+    "digest": "SHA384",
+    "signatureAlgorithm": -35,
+    "rootFingerprint": "64:1A:03:21:A3:E2:44:EF:E4:56:46:31:95:D6:06:31:7E:D7:CD:CC:3C:17:56:E0:98:93:F3:C6:8F:79:BB:5B",
+    "refusedAgeSeconds": 300,
+    "allowedSkewSeconds": 150,
+    "rootCertificate": [
+      "-----BEGIN CERTIFICATE-----",
+      "MIICETCCAZagAwIBAgIRAPkxdWgbkK/hHUbMtOTn+FYwCgYIKoZIzj0EAwMwSTEL",
+      "MAkGA1UEBhMCVVMxDzANBgNVBAoMBkFtYXpvbjEMMAoGA1UECwwDQVdTMRswGQYD",
+      "VQQDDBJhd3Mubml0cm8tZW5jbGF2ZXMwHhcNMTkxMDI4MTMyODA1WhcNNDkxMDI4",
+      "MTQyODA1WjBJMQswCQYDVQQGEwJVUzEPMA0GA1UECgwGQW1hem9uMQwwCgYDVQQL",
+      "DANBV1MxGzAZBgNVBAMMEmF3cy5uaXRyby1lbmNsYXZlczB2MBAGByqGSM49AgEG",
+      "BSuBBAAiA2IABPwCVOumCMHzaHDimtqQvkY4MpJzbolL//Zy2YlES1BR5TSksfbb",
+      "48C8WBoyt7F2Bw7eEtaaP+ohG2bnUs990d0JX28TcPQXCEPZ3BABIeTPYwEoCWZE",
+      "h8l5YoQwTcU/9KNCMEAwDwYDVR0TAQH/BAUwAwEB/zAdBgNVHQ4EFgQUkCW1DdkF",
+      "R+eWw5b6cp3PmanfS5YwDgYDVR0PAQH/BAQDAgGGMAoGCCqGSM49BAMDA2kAMGYC",
+      "MQCjfy+Rocm9Xue4YnwWmNJVA44fA0P5W2OpYow9OYCVRaEevL8uO1XYru5xtMPW",
+      "rfMCMQCi85sWBbJwKKXdS6BptQFuZbT73o/gBh1qUxl/nNr12UO8Yfwr6wPLb+6N",
+      "IwLz3/Y=",
+      "-----END CERTIFICATE-----"
+    ]
+  }
+}

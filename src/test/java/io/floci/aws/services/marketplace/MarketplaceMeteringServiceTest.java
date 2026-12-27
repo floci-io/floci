@@ -22,6 +22,7 @@ class MarketplaceMeteringServiceTest {
     @BeforeEach
     void setUp() {
         service = new MarketplaceMeteringService(mapper, null,
+                new MarketplaceIntegrationCalls(mapper, AccountAwareStorageBackend.inMemory("000000000000")),
                 AccountAwareStorageBackend.inMemory("000000000000"),
                 AccountAwareStorageBackend.inMemory("000000000000"),
                 AccountAwareStorageBackend.inMemory("000000000000"),

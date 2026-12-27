@@ -110,6 +110,18 @@ public interface ResourcePolicyProvider {
     }
 
     /**
+     * As {@link #resolveResourceArn(String, String)}, for a request checked as {@code action}: a provider whose service
+     * reaches a resource another account holds by the name a request gives for some actions alone returns it as that
+     * account's for those (an AMP workspace, which a caller the workspace's policy names reaches by its id for the
+     * actions that policy gives). The default is the two-argument resolution.
+     *
+     * @param action the action being checked, e.g. "aps:QueryMetrics"; null when none is
+     */
+    default String resolveResourceArn(String credentialScope, String action, String resourceArn) {
+        return resolveResourceArn(credentialScope, resourceArn);
+    }
+
+    /**
      * The Region the resource lives in, as this service keeps it, for a resource whose ARN names none (an S3
      * bucket's). The default is null, a service that does not know it.
      *
@@ -137,6 +149,18 @@ public interface ResourcePolicyProvider {
     default List<String> grantees(String resourceArn, String action, Map<String, List<String>> context,
                                   Supplier<JsonNode> request) {
         return List.of();
+    }
+
+    /**
+     * Told that the grants allowed a caller of {@code account} the request for {@code action} on
+     * {@code resourceArn}, which the resource's policies alone did not allow, so the request rests on them. Nothing
+     * by default, for a service that keeps no grant whose answer can change before the request acts.
+     *
+     * @param resourceArn the resource the request is decided on
+     * @param action      the action the request is decided for
+     * @param account     the account of the caller
+     */
+    default void decidedByGrants(String resourceArn, String action, String account) {
     }
 
     /**

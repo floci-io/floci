@@ -120,9 +120,11 @@ import io.floci.aws.services.cloudformation.provisioners.PipesCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.RdsCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.RedshiftClusterCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.RedshiftEventSubscriptionCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.RedshiftScheduledActionCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.RedshiftServerlessCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.Route53CfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.S3CfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.S3TablesCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.S3VectorsCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.SchedulerScheduleCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.SchedulerScheduleGroupCfnProvisioner;
@@ -197,10 +199,12 @@ import io.floci.aws.services.observabilityadmin.ObservabilityAdminService;
 import io.floci.aws.services.organizations.OrganizationsService;
 import io.floci.aws.services.pipes.PipesService;
 import io.floci.aws.services.rds.RdsService;
+import io.floci.aws.services.redshift.RedshiftScheduledActionService;
 import io.floci.aws.services.redshift.RedshiftService;
 import io.floci.aws.services.redshiftserverless.RedshiftServerlessService;
 import io.floci.aws.services.route53.Route53Service;
 import io.floci.aws.services.s3.S3Service;
+import io.floci.aws.services.s3tables.S3TablesService;
 import io.floci.aws.services.s3vectors.S3VectorsService;
 import io.floci.aws.services.scheduler.SchedulerService;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
@@ -261,6 +265,7 @@ final class CfnProvisionerFixture {
         private SignerService signerService;
         private S3Service s3Service;
         private S3VectorsService s3VectorsService;
+        private S3TablesService s3TablesService;
         private SnsService snsService;
         private SesService sesService;
         private SesConfigurationSetService sesConfigurationSetService;
@@ -341,6 +346,7 @@ final class CfnProvisionerFixture {
         private MwaaService mwaaService;
         private RedshiftService redshiftService;
         private RedshiftServerlessService redshiftServerlessService;
+        private RedshiftScheduledActionService redshiftScheduledActionService;
         private CloudMapService cloudMapService;
         private EventBridgeV2Service eventBridgeV2Service;
         private GuardDutyService guardDutyService;
@@ -406,6 +412,9 @@ final class CfnProvisionerFixture {
             }
             if (s3VectorsService != null) {
                 discovered.add(new S3VectorsCfnProvisioner(s3VectorsService));
+            }
+            if (s3TablesService != null) {
+                discovered.add(new S3TablesCfnProvisioner(s3TablesService));
             }
             if (s3Service != null) {
                 discovered.add(new S3CfnProvisioner(s3Service));
@@ -657,6 +666,9 @@ final class CfnProvisionerFixture {
                 discovered.add(new RedshiftClusterCfnProvisioner(redshiftService));
                 discovered.add(new RedshiftEventSubscriptionCfnProvisioner(redshiftService));
             }
+            if (redshiftScheduledActionService != null) {
+                discovered.add(new RedshiftScheduledActionCfnProvisioner(redshiftScheduledActionService));
+            }
             if (redshiftServerlessService != null) {
                 discovered.add(new RedshiftServerlessCfnProvisioner(redshiftServerlessService));
             }
@@ -682,6 +694,11 @@ final class CfnProvisionerFixture {
 
         public Builder s3Vectors(S3VectorsService v) {
             this.s3VectorsService = v;
+            return this;
+        }
+
+        public Builder s3Tables(S3TablesService v) {
+            this.s3TablesService = v;
             return this;
         }
 
@@ -1083,6 +1100,11 @@ final class CfnProvisionerFixture {
 
         public Builder redshift(RedshiftService s) {
             return redshiftService(s);
+        }
+
+        public Builder redshiftScheduledActionService(RedshiftScheduledActionService s) {
+            this.redshiftScheduledActionService = s;
+            return this;
         }
 
         public Builder redshiftServerlessService(RedshiftServerlessService s) {

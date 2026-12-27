@@ -1,4 +1,16 @@
 {
+  "AWS::Amplify::App": [],
+  "AWS::Amplify::Branch": [
+    "AppId",
+    "BranchName"
+  ],
+  "AWS::Amplify::Domain": [
+    "AppId",
+    "DomainName"
+  ],
+  "AWS::Amplify::Webhook": [
+    "AppId"
+  ],
   "AWS::ApiGateway::Account": [],
   "AWS::ApiGateway::ApiKey": [
     "GenerateDistinctId",
@@ -1013,6 +1025,9 @@
   "AWS::Redshift::EventSubscription": [
     "SubscriptionName"
   ],
+  "AWS::Redshift::ScheduledAction": [
+    "ScheduledActionName"
+  ],
   "AWS::RedshiftServerless::Namespace": [
     "NamespaceName"
   ],
@@ -1045,6 +1060,13 @@
   ],
   "AWS::S3::BucketPolicy": [
     "Bucket"
+  ],
+  "AWS::S3Tables::Namespace": [
+    "TableBucketARN",
+    "Namespace"
+  ],
+  "AWS::S3Tables::TableBucket": [
+    "TableBucketName"
   ],
   "AWS::S3Vectors::Index": [
     "DataType",

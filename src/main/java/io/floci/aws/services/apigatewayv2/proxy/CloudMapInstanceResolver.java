@@ -1,6 +1,7 @@
 package io.floci.aws.services.apigatewayv2.proxy;
 
 import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.cloudmap.CloudMapService;
 import io.floci.aws.services.cloudmap.model.Instance;
 import io.floci.aws.services.cloudmap.model.Service;
@@ -49,19 +50,23 @@ public class CloudMapInstanceResolver {
         return integrationUri != null && CLOUD_MAP_SERVICE_ARN.matcher(integrationUri).matches();
     }
 
-    public Optional<Endpoint> pickInstance(String serviceArn) {
+    public Optional<Endpoint> pickInstance(String serviceArn, String region) {
         Matcher arn = CLOUD_MAP_SERVICE_ARN.matcher(serviceArn);
         if (!arn.matches()) {
             throw new IllegalArgumentException("Not a Cloud Map service ARN: " + serviceArn);
         }
-        Service service = cloudMapService.getService(arn.group(1));
+        String baseArn = serviceArn.split("\\?", 2)[0];
+        if (AwsArnUtils.regionIfArn(baseArn).filter(region::equals).isEmpty()) {
+            throw new AwsException("ServiceNotFound", "Service not found: " + arn.group(1), 404);
+        }
+        Service service = cloudMapService.getService(arn.group(1), region);
         // DiscoverInstances HealthStatus: a service without a health check reports none, so all instances count
         boolean healthChecked = isPresent(service.getHealthCheckConfig())
                 || isPresent(service.getHealthCheckCustomConfig());
         String healthFilter = healthChecked ? HEALTHY : ALL;
 
         List<Endpoint> candidates = new ArrayList<>();
-        for (Instance instance : cloudMapService.filterInstances(service.getId(), healthFilter, parseQuery(arn.group(2)))) {
+        for (Instance instance : cloudMapService.filterInstances(service.getId(), healthFilter, parseQuery(arn.group(2)), region)) {
             toEndpoint(instance.getAttributes() != null ? instance.getAttributes() : Map.of()).ifPresent(candidates::add);
         }
         if (candidates.isEmpty()) {

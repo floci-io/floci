@@ -1075,10 +1075,7 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
         String invocationEndpoint = ctx.resolveOptional(props, "InvocationEndpoint");
         String httpMethod = ctx.resolveOptional(props, "HttpMethod");
         String description = ctx.resolveOptional(props, "Description");
-        Integer rateLimit = null;
-        if (props != null && props.has("InvocationRateLimitPerSecond") && !props.get("InvocationRateLimitPerSecond").isNull()) {
-            rateLimit = JsonNodes.asInt(props.get("InvocationRateLimitPerSecond"), 0);
-        }
+        Integer rateLimit = ctx.resolveOptionalInt(props, "InvocationRateLimitPerSecond");
 
         // A snapshot describes the update in flight; one an earlier update left behind is stale
         r.getAttributes().remove(CfnRollback.API_DESTINATION_UPDATE_SNAPSHOT_ATTR);

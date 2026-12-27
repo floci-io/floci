@@ -1,0 +1,71 @@
+{
+  "_source": {
+    "generator": "tools/aws/fetch_kinesis_kms_permissions.py",
+    "pages": [
+      "https://docs.aws.amazon.com/streams/latest/dev/permissions-user-key-KMS.html",
+      "https://docs.aws.amazon.com/streams/latest/dev/what-is-sse.html",
+      "https://docs.aws.amazon.com/streams/latest/dev/controlling-access.html"
+    ],
+    "retrieved": "2026-12-27"
+  },
+  "callers": [
+    {
+      "callers": "producers",
+      "action": "kms:GenerateDataKey",
+      "actions": [
+        "kinesis:PutRecord",
+        "kinesis:PutRecords"
+      ],
+      "sentence": "Your Kinesis stream producers must have the kms:GenerateDataKey permission."
+    },
+    {
+      "callers": "consumers",
+      "action": "kms:Decrypt",
+      "actions": [
+        "kinesis:GetRecords",
+        "kinesis:DescribeStream"
+      ],
+      "sentence": "Your Kinesis stream consumers must have the kms:Decrypt permission."
+    }
+  ],
+  "consumptionPaths": [
+    {
+      "path": "Shared-throughput stream consumers",
+      "actions": [
+        "kinesis:GetShardIterator",
+        "kinesis:GetRecords",
+        "kinesis:ListShards",
+        "kinesis:DescribeStreamSummary"
+      ]
+    },
+    {
+      "path": "Enhanced fan-out stream consumers",
+      "actions": [
+        "kinesis:RegisterStreamConsumer",
+        "kinesis:DescribeStreamConsumer",
+        "kinesis:SubscribeToShard"
+      ]
+    }
+  ],
+  "queueConsumers": {
+    "operations": [
+      "ReceiveQueueRecords",
+      "ReceiveDeadLetterQueueRecords"
+    ],
+    "action": "kms:Decrypt",
+    "sentence": "Because a queue delivers stream data to its consumer, a queue consumer that calls ReceiveQueueRecords or ReceiveDeadLetterQueueRecords on an encrypted stream needs kms:Decrypt permission on the stream's AWS KMS key."
+  },
+  "context": {
+    "key": "aws:kinesis:arn",
+    "arnOf": "stream",
+    "sentence": "Kinesis Data Streams uses the stream ARN as the encryption context in all AWS KMS calls."
+  },
+  "keys": {
+    "default": "AWS",
+    "own": "customer",
+    "sentences": [
+      "The use of the default service key for encryption does not require application of custom IAM permissions.",
+      "If you have enabled server-side encryption for a data stream with AWS managed KMS key and want to share access via a resource policy, you must switch to using customer-managed key (CMK), as shown following:"
+    ]
+  }
+}

@@ -16,6 +16,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 /**
  * The catalog of every AWS partition, read once from the vendored {@code aws/partitions.json}.
@@ -95,6 +96,17 @@ public final class AwsPartitions {
             return Set.of();
         }
         return Holder.CATALOG.endpointPrefixesBySigningName().getOrDefault(signingName, Set.of());
+    }
+
+    /**
+     * The SigV4 signing names that cover {@code endpointPrefix} where the two differ, the reverse of
+     * {@link #endpointPrefixes}: {@code appconfigdata} is signed {@code appconfig}. Empty when they do not.
+     */
+    static Set<String> signingNames(String endpointPrefix) {
+        return Holder.CATALOG.endpointPrefixesBySigningName().entrySet().stream()
+                .filter(entry -> entry.getValue().contains(endpointPrefix))
+                .map(Map.Entry::getKey)
+                .collect(Collectors.toUnmodifiableSet());
     }
 
     /**

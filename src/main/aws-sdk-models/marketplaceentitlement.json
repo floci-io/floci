@@ -1,0 +1,11 @@
+{
+ "metadata": {"jsonVersion": "1.1", "targetPrefix": "AWSMPEntitlementService", "endpointPrefix": "entitlement.marketplace", "signingName": "aws-marketplace"},
+ "operations": {
+  "getEntitlements": {"input": "GetEntitlementsRequest"}
+ },
+ "shapes": {
+  "FilterValueList": {"type": "list", "member": "string"},
+  "GetEntitlementFilters": {"type": "map", "value": "FilterValueList"},
+  "GetEntitlementsRequest": {"type": "structure", "members": {"ProductCode": {"shape": "string"}, "Filter": {"shape": "GetEntitlementFilters"}, "NextToken": {"shape": "string"}, "MaxResults": {"shape": "integer"}}}
+ }
+}

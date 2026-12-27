@@ -53,6 +53,21 @@ public class SchedulerTagHandler implements TagHandler {
     }
 
     @Override
+    public int tagResourceSuccessStatus() {
+        return 200;
+    }
+
+    @Override
+    public int untagResourceSuccessStatus() {
+        return 200;
+    }
+
+    @Override
+    public boolean emptyObjectOnSuccess() {
+        return true;
+    }
+
+    @Override
     public Map<String, String> listTags(String region, String arn) {
         return service.getScheduleGroupTags(groupNameFromArn(arn), region);
     }

@@ -5,6 +5,7 @@ import org.jboss.logmanager.ExtLogRecord;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
@@ -52,6 +53,38 @@ public final class LogCapture {
      */
     public static List<String> formattedFromThisThread(Class<?> source, Runnable action) {
         return captureFromThisThread(source, action).stream().map(LogCapture::formatted).toList();
+    }
+
+    /**
+     * The text of each record {@code source} logged while {@code action} ran, from any thread, as {@link #formatted}
+     * reads it: what a server thread logs for a request the action sends.
+     */
+    public static List<String> formatted(Class<?> source, Runnable action) {
+        return capture(source, action).stream().map(LogCapture::formatted).toList();
+    }
+
+    /**
+     * As {@link #formatted(Class, Runnable)}, for an action that may throw a checked exception, as a signed request
+     * does: the exception is rethrown wrapped in an {@link IllegalStateException}.
+     */
+    public static List<String> formattedCalling(Class<?> source, Callable<?> action) {
+        return formatted(source, () -> {
+            try {
+                action.call();
+            } catch (RuntimeException e) {
+                throw e;
+            } catch (Exception e) {
+                throw new IllegalStateException(e);
+            }
+        });
+    }
+
+    /**
+     * The lines of {@link #formattedCalling} that contain {@code needle}: what a server thread logs for the one request
+     * a test names by it, such as its role, access key or target.
+     */
+    public static List<String> formattedContaining(Class<?> source, String needle, Callable<?> action) {
+        return formattedCalling(source, action).stream().filter(line -> line.contains(needle)).toList();
     }
 
     /**

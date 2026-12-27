@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.testing.CfnStackWaits;
+import io.floci.aws.testing.NestedTemplates;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
@@ -8,6 +9,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 import static io.floci.aws.testing.CfnRequests.cfn;
+import static io.floci.aws.testing.SqsQueueAssertions.visibilityTimeout;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
@@ -427,7 +429,7 @@ class CloudFormationParameterValuesIntegrationTest {
         String suffix = Long.toString(System.nanoTime(), 36);
         String bucket = "cfn-param-nested-" + suffix;
         String stackName = "cfn-param-nested-" + suffix;
-        String templateUrl = putChildTemplate(bucket);
+        String templateUrl = hostChildTemplate(bucket);
         try {
             cfn("CreateStack", stackName)
                 .formParam("TemplateBody", parentTemplate(templateUrl, "{}"))
@@ -448,7 +450,7 @@ class CloudFormationParameterValuesIntegrationTest {
         } finally {
             deleteStack(stackName);
             CfnStackWaits.awaitStackDeleted(stackName);
-            deleteChildTemplate(bucket);
+            NestedTemplates.delete(bucket);
         }
     }
 
@@ -461,7 +463,7 @@ class CloudFormationParameterValuesIntegrationTest {
         String suffix = Long.toString(System.nanoTime(), 36);
         String bucket = "cfn-param-nested-update-" + suffix;
         String stackName = "cfn-param-nested-update-" + suffix;
-        String templateUrl = putChildTemplate(bucket);
+        String templateUrl = hostChildTemplate(bucket);
         try {
             cfn("CreateStack", stackName)
                 .formParam("TemplateBody", parentTemplate(templateUrl, "{\"Env\": \"dev\"}"))
@@ -491,7 +493,7 @@ class CloudFormationParameterValuesIntegrationTest {
         } finally {
             deleteStack(stackName);
             CfnStackWaits.awaitStackDeleted(stackName);
-            deleteChildTemplate(bucket);
+            NestedTemplates.delete(bucket);
         }
     }
 
@@ -505,7 +507,7 @@ class CloudFormationParameterValuesIntegrationTest {
         String suffix = Long.toString(System.nanoTime(), 36);
         String bucket = "cfn-param-nested-if-" + suffix;
         String stackName = "cfn-param-nested-if-" + suffix;
-        String templateUrl = putChildTemplate(bucket);
+        String templateUrl = hostChildTemplate(bucket);
         try {
             cfn("CreateStack", stackName)
                 .formParam("TemplateBody", """
@@ -532,7 +534,7 @@ class CloudFormationParameterValuesIntegrationTest {
         } finally {
             deleteStack(stackName);
             CfnStackWaits.awaitStackDeleted(stackName);
-            deleteChildTemplate(bucket);
+            NestedTemplates.delete(bucket);
         }
     }
 
@@ -588,26 +590,14 @@ class CloudFormationParameterValuesIntegrationTest {
         }
     }
 
-    /** Puts a child template declaring Env (no Default) and Size (Default 1) in a new bucket. */
-    private static String putChildTemplate(String bucket) {
-        given().when().put("/" + bucket).then().statusCode(200);
-        given().contentType("application/json")
-            .body("""
-                    {
-                      "Parameters": {"Env": {"Type": "String"}, "Size": {"Type": "Number", "Default": "1"}},
-                      "Resources": {"Queue": {"Type": "AWS::SQS::Queue"}}
-                    }
-                    """)
-        .when()
-            .put("/" + bucket + "/child.json")
-        .then()
-            .statusCode(200);
-        return "http://localhost/" + bucket + "/child.json";
-    }
-
-    private static void deleteChildTemplate(String bucket) {
-        given().when().delete("/" + bucket + "/child.json");
-        given().when().delete("/" + bucket);
+    /** Hosts a child template declaring Env (no Default) and Size (Default 1) in a new bucket. */
+    private static String hostChildTemplate(String bucket) {
+        return NestedTemplates.host(bucket, """
+                {
+                  "Parameters": {"Env": {"Type": "String"}, "Size": {"Type": "Number", "Default": "1"}},
+                  "Resources": {"Queue": {"Type": "AWS::SQS::Queue"}}
+                }
+                """);
     }
 
     private static String parentTemplate(String templateUrl, String parameters) {
@@ -638,21 +628,5 @@ class CloudFormationParameterValuesIntegrationTest {
             .formParam("QueueName", queueName)
         .when()
             .post("/");
-    }
-
-    private static String visibilityTimeout(String queueName) {
-        String queueUrl = getQueueUrl(queueName).then().statusCode(200).extract().xmlPath()
-                .getString("GetQueueUrlResponse.GetQueueUrlResult.QueueUrl");
-        return given()
-            .contentType("application/x-www-form-urlencoded")
-            .formParam("Action", "GetQueueAttributes")
-            .formParam("QueueUrl", queueUrl)
-            .formParam("AttributeName.1", "VisibilityTimeout")
-        .when()
-            .post("/")
-        .then()
-            .statusCode(200)
-            .extract().xmlPath()
-            .getString("**.find { it.Name == 'VisibilityTimeout' }.Value");
     }
 }

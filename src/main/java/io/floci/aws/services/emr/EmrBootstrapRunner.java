@@ -8,19 +8,19 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.S3Uri;
 import io.floci.aws.core.common.docker.ContainerBuilder;
-import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.core.common.docker.ContainerLaunches;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
-import io.floci.aws.core.common.docker.RetryingTarCopier;
 import io.floci.aws.services.common.container.LaunchedContainerAwsEnv;
 import io.floci.aws.services.emrserverless.EmrServerlessSparkRunner;
 import io.floci.aws.services.iam.model.SessionCreds;
 import io.floci.aws.services.lambda.launcher.LambdaExecutionRoleCredentials;
 import io.floci.aws.services.s3.S3Service;
+import io.floci.core.docker.ContainerExec;
 import io.floci.core.docker.ContainerTeardown;
+import io.floci.core.docker.RetryingTarCopier;
 import jakarta.enterprise.context.ApplicationScoped;
 import org.jboss.logging.Logger;
 
@@ -327,10 +327,9 @@ public class EmrBootstrapRunner implements BootstrapRunner, ContainerTeardown {
      */
     private String commit(DockerClient docker, String containerId, Map<String, String> labels, Bootstrap bootstrap) {
         String released = docker.inspectContainerCmd(containerId).exec().getImageId();
-        String user = docker.inspectImageCmd(released).exec().getConfig().getUser();
         String repository = ContainerStorageHelper.dockerName(config, COMPONENT);
-        lifecycleManager.commit(containerId, repository, bootstrap.name(),
-                user == null || user.isBlank() ? "root" : user, labels);
+        lifecycleManager.commit(containerId, repository, bootstrap.name(), EmrMadeImages.user(docker, released),
+                labels);
         String tag = repository + ":" + bootstrap.name();
         String committed = docker.inspectImageCmd(tag).exec().getId();
         LOG.infov("Kept the bootstrap of EMR cluster {0} as image {1} ({2})", bootstrap.clusterId(), tag, committed);

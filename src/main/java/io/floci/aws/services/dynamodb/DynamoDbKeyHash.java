@@ -130,7 +130,13 @@ final class DynamoDbKeyHash {
             }
         }
         if (value.has("N")) {
-            return numberBytes(new BigDecimal(JsonNodes.asText(value.get("N"))));
+            String text = JsonNodes.asText(value.get("N"));
+            try {
+                return numberBytes(new BigDecimal(text));
+            } catch (NumberFormatException ignored) {
+                // A stored item can hold an N that is not a number: an import takes one beside another type.
+                return text.getBytes(StandardCharsets.UTF_8);
+            }
         }
         return new byte[0];
     }

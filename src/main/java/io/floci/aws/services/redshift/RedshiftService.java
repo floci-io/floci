@@ -18,6 +18,7 @@ import io.floci.aws.services.dynamodb.backend.DynamoDbStreamReader;
 import io.floci.aws.services.dynamodb.model.TableDefinition;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.Subnet;
+import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
 import io.floci.aws.services.rds.proxy.PasswordValidator;
 import io.floci.aws.services.redshift.RedshiftEventCatalog.EventInfo;
@@ -1189,6 +1190,10 @@ public class RedshiftService implements ManagedSecretRotator {
         return clusters.getForAccount(accountId, identifier).map(this::clusterRegion);
     }
 
+    public Optional<String> clusterDefaultIamRoleArn(String accountId, String identifier) {
+        return clusters.getForAccount(accountId, identifier).map(Cluster::getDefaultIamRoleArn);
+    }
+
     /** A failing listener must not abort the removal: the cluster is already gone by now. */
     private void notifyClusterRemoved(String identifier) {
         for (BiConsumer<String, String> listener : clusterRemovalListeners) {
@@ -1723,9 +1728,12 @@ public class RedshiftService implements ManagedSecretRotator {
                     "cluster:" + cluster.getClusterIdentifier()).toString();
             Map<String, List<String>> requestKeys = IamConditionContextResolver.regionCalledContext(region);
 
-            Decision getAcl = serviceCallAuthorizer.authorize("redshift", "s3:GetBucketAcl", bucketArn, clusterArn, accountId, requestKeys);
-            Decision putObj = serviceCallAuthorizer.authorize("redshift", "s3:PutObject", objectArn, clusterArn, accountId, requestKeys);
-            if (getAcl != Decision.ALLOW || putObj != Decision.ALLOW) {
+            List<String> actions = IamAuthorizedActions.grantedTo("redshift", "s3");
+            boolean granted = !actions.isEmpty() && actions.stream()
+                    .allMatch(action -> serviceCallAuthorizer.authorize("redshift", action,
+                            S3ResourceArns.isOnObject(action) ? objectArn : bucketArn, clusterArn, accountId,
+                            requestKeys) == Decision.ALLOW);
+            if (!granted) {
                 throw new AwsException("InsufficientS3BucketPolicyFault",
                         "The cluster does not have read bucket or put object permissions on the S3 bucket specified when enabling logging.", 400);
             }

@@ -4,6 +4,7 @@ import io.floci.aws.services.cloudfront.model.Distribution;
 import io.floci.aws.services.s3.S3PresignRelay;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.testing.ValidateSignaturesProfile;
+import io.floci.aws.testutil.AwsRequestSigner;
 import io.floci.aws.testutil.S3SigV4aRequestSigner;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
@@ -434,6 +435,23 @@ class CloudFrontS3PresignedServingTest {
             .get("/page.html")
         .then()
             .statusCode(403);
+    }
+
+    @Test
+    void viewerAuthorizationHeaderNamesTheServiceOfTheOrigin() throws Exception {
+        String bucket = bucket("viewersigned");
+        Distribution distribution = uploadDistribution(cloudFrontService, s3Service, bucket);
+        s3Service.putObject(bucket, "page.html", "page".getBytes(StandardCharsets.UTF_8), "text/html", Map.of());
+        URI viewed = URI.create("http://" + distribution.getDomainName() + "/page.html");
+
+        given()
+            .header("Host", distribution.getDomainName())
+            .headers(AwsRequestSigner.signedAs("test", "test", "s3").headersFor("GET", viewed, Map.of(), new byte[0]))
+        .when()
+            .get("/page.html")
+        .then()
+            .statusCode(200)
+            .body(equalTo("page"));
     }
 
     @Test

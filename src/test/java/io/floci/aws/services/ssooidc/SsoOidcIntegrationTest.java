@@ -3,16 +3,24 @@ package io.floci.aws.services.ssooidc;
 import io.floci.aws.core.common.Base64Url;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.services.ssoadmin.SsoAdminService;
+import io.floci.aws.testing.EnforcementFixtures;
+import io.floci.aws.testing.EnforcementFixtures.Session;
+import io.floci.aws.testing.PartitionCleanup;
 import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.RestAssured;
 import io.restassured.response.Response;
+import io.restassured.response.ValidatableResponse;
 import jakarta.inject.Inject;
 import org.hamcrest.Matchers;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.UUID;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
@@ -24,6 +32,9 @@ class SsoOidcIntegrationTest {
     private static final String AUTH_HEADER =
             "AWS4-HMAC-SHA256 Credential=AKID/20260101/us-east-1/sso-oauth/aws4_request";
     private static final String DEVICE_CODE_GRANT = "urn:ietf:params:oauth:grant-type:device_code";
+
+    @RegisterExtension
+    final PartitionCleanup cleanup = new PartitionCleanup();
 
     @Inject
     SsoAdminService ssoAdminService;
@@ -172,6 +183,57 @@ class SsoOidcIntegrationTest {
                 .body("accessToken", matchesPattern("[0-9a-f]{64}"))
                 .body("idToken", Matchers.not(Matchers.blankOrNullString()))
                 .body("awsAdditionalDetails.identityContext", Matchers.not(Matchers.blankOrNullString()));
+    }
+
+    /**
+     * The user guide's application policy, "Allow an IAM role to create access and refresh tokens": a session of the
+     * role it names gets past it, here to an application configured for no grant, and another role's is refused by it.
+     */
+    @Test
+    void anApplicationPolicyNamingARoleLetsOnlyThatRolesSessionsCreateTokens() {
+        String account = "000000000000";
+        ObjectNode create = mapper.createObjectNode();
+        create.put("InstanceArn", ssoAdminService.getInstanceArn());
+        create.put("ApplicationProviderArn", "arn:aws:sso::aws:applicationProvider/custom");
+        create.put("Name", "Role Policy " + UUID.randomUUID());
+        String applicationArn = ssoAdminService.createApplication(create, account, "us-east-1").applicationArn();
+        cleanup.register(() -> ssoAdminService.deleteApplication(applicationArn));
+        String named = role(account);
+
+        ObjectNode authentication = mapper.createObjectNode();
+        authentication.put("ApplicationArn", applicationArn);
+        authentication.put("AuthenticationMethodType", "IAM");
+        ObjectNode policy = authentication.putObject("AuthenticationMethod").putObject("Iam").putObject("ActorPolicy");
+        policy.put("Version", "2012-10-17");
+        ObjectNode statement = policy.putArray("Statement").addObject();
+        statement.put("Effect", "Allow").put("Action", "sso-oauth:CreateTokenWithIAM").put("Resource", "*");
+        statement.putObject("Principal").put("AWS", named);
+        ssoAdminService.putApplicationAuthenticationMethod(authentication);
+
+        tokenAs(account, named, applicationArn).body("error", equalTo("unauthorized_client"));
+        tokenAs(account, role(account), applicationArn).body("error", equalTo("access_denied"));
+
+        ObjectNode deny = ((ArrayNode) policy.get("Statement")).addObject();
+        deny.put("Effect", "Deny").put("Action", "sso-oauth:CreateTokenWithIAM").put("Resource", "*");
+        deny.put("Principal", "*");
+        deny.putObject("Condition").putObject("IpAddress").putArray("aws:SourceIp").add("127.0.0.1/32").add("::1/128");
+        ssoAdminService.putApplicationAuthenticationMethod(authentication);
+        tokenAs(account, named, applicationArn).body("error", equalTo("access_denied"));
+    }
+
+    private String role(String account) {
+        return EnforcementFixtures.createRole(cleanup, RestAssured.port, account, "/", "sso-app-" + UUID.randomUUID(),
+                "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Action\":\"*\","
+                        + "\"Resource\":\"*\"}]}");
+    }
+
+    private static ValidatableResponse tokenAs(String account, String roleArn, String applicationArn) {
+        Session session = EnforcementFixtures.assumeRole(RestAssured.port, account, roleArn);
+        return given().contentType("application/json")
+                .header("Authorization", EnforcementFixtures.auth(session.accessKeyId(), "sso-oauth"))
+                .header("X-Amz-Security-Token", session.sessionToken())
+                .body("{\"clientId\":\"" + applicationArn + "\",\"grantType\":\"authorization_code\"}")
+                .when().post("/token?aws_iam=t").then().statusCode(400);
     }
 
     @Test

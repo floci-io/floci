@@ -34,9 +34,17 @@ Sign-in by a disabled user fails with `NotAuthorizedException` (`User is disable
 and `Attribute does not exist in the schema.`. Declare custom attributes with `CreateUserPool`
 or `AddCustomAttributes` before writing them. Validation runs before creating a user or changing
 any attributes, so a rejected request does not save partial changes.
+
 `NEW_PASSWORD_REQUIRED` responses, including custom SRP flows and administrative responses, also
 validate custom attributes before changing the password or consuming the challenge session. An
 undeclared attribute leaves both unchanged, so the client can correct the attributes and retry.
+
+`sub` cannot be written or deleted: `UpdateUserAttributes`, `DeleteUserAttributes`, `AdminUpdateUserAttributes`,
+`AdminDeleteUserAttributes` and `SignUp` refuse it with `InvalidParameterException` and
+`Cannot modify the non-mutable attribute sub`. A `NEW_PASSWORD_REQUIRED` response that names `sub` is refused
+the same way, before the password is changed or the challenge session is consumed. AWS records that answer for
+`DeleteUserAttributes`; Floci gives the same answer to the other operations. `AdminCreateUser` and a migration
+trigger may give a new user a `sub` that no user of the pool has, but not one that a user of the pool already has.
 
 `CreateUserPool` supports overriding several values using user-pool tags **only** at creation time:
 * `floci:override-id`, to pin the resulting `UserPool.Id`. Because a pinned id is caller-chosen it can be reused, which AWS never does. `DeleteUserPool` therefore deletes everything the pool owns (users, groups, app clients, resource servers, revoked token records and outstanding verification codes) so a pool recreated on the same id starts empty rather than inheriting the deleted pool's password hashes and client secrets.
@@ -322,9 +330,9 @@ the account that created it, since these requests carry no AWS credential: a `cl
 another pool is refused with `invalid_client`, and an access token issued by another pool with
 `invalid_token`. Domain names are unique across all accounts, as on AWS. The pool's `openid-configuration` advertises the custom-domain
 URLs when one exists. Prefix domains (`<prefix>.auth.<region>.amazoncognito.com`) are stored but not
-routed, since that hostname never reaches Floci. `/login`, `/logout` and `/confirmUser` are served at
-the root only on a custom-domain host; on Floci's own host they are `/cognito-idp/login`,
-`/cognito-idp/logout` and `/cognito-idp/confirmUser`.
+routed, since that hostname never reaches Floci. The paths `/login`, `/signup`, `/confirm`,
+`/forgotPassword`, `/confirmforgotPassword`, `/logout` and `/confirmUser` are served at the root
+only on a custom-domain host. On Floci’s own host, prefix these paths with `/cognito-idp`.
 On a custom-domain host, any other path under `/oauth2/` is answered with AWS's JSON 404, and a
 served path called with a method it does not serve with an empty 405 whose `Allow` header lists
 the methods it does serve. HEAD is answered as GET, as on AWS, except on `/logout`, which AWS
@@ -441,7 +449,7 @@ passwordless pool generates a password. `TemporaryPasswordValidityDays` is not e
 | Action | Description |
 |--------|-------------|
 | SignUp | Creates a self-service user for an app client. With `VerificationMessageTemplate.DefaultEmailOption` of `CONFIRM_WITH_LINK`, the confirmation email carries a link instead of a code. |
-| ConfirmSignUp | Confirms a pending self-service signup. |
+| ConfirmSignUp | Confirms a pending self-service signup and returns a first sign-in session for eligible OTP users. |
 | ResendConfirmationCode | Issues a new sign-up confirmation to an unconfirmed user, replacing the previous one, and returns where it was sent. A `CONFIRM_WITH_LINK` pool sends another confirmation link. |
 | GetUser | Returns attributes for the authenticated access-token user, and the MFA settings (`UserMFASettingList`, `PreferredMfaSetting`) once any is turned on. |
 | GetUserAuthFactors | Returns the authenticated access-token user's sign-in factors: `PASSWORD` when the user has a password, `EMAIL_OTP` and `SMS_OTP` when the email or phone number is verified, whatever the pool's `AllowedFirstAuthFactors` allows, as on AWS, `WEB_AUTHN` once the user has registered a passkey, and `SOFTWARE_TOKEN` once `VerifySoftwareToken` has confirmed an authenticator. The access token must carry the `aws.cognito.signin.user.admin` scope. `UserMFASettingList` and `PreferredMfaSetting` report the SMS, email and software-token MFA preferences set with `SetUserMFAPreference`. |
@@ -575,7 +583,7 @@ factor:
 
 Not emulated: the rule that an attribute used for account recovery cannot also receive MFA codes,
 `MFA_SETUP` for SMS or email in a pool that requires MFA without offering software tokens (the
-user signs in without a challenge there), and managed-login MFA.
+API user signs in without a challenge there). Managed login refuses that sign-in.
 
 ### Passkeys
 
@@ -642,7 +650,8 @@ challenge. The list keeps only the first factors the pool's
 `Policies.SignInPolicy.AllowedFirstAuthFactors` allows: its `PASSWORD` covers both `PASSWORD` and
 `PASSWORD_SRP`, so a pool that allows only `EMAIL_OTP` offers `["EMAIL_OTP"]`. `EMAIL_OTP` and
 `SMS_OTP` need an `email` or a `phone_number`, verified or not, and a correct code marks that
-attribute as verified, unless the attribute changed after the code was sent or another user signs in with that value. A user with no
+attribute as verified, unless the attribute changed after the code was sent or another user signs in with that value. A correct code
+also confirms an `UNCONFIRMED` user, who is refused every other first factor. A user with no
 password is never offered a password challenge. A pool created without a `SignInPolicy` gets
 `{"AllowedFirstAuthFactors": ["PASSWORD"]}`, on any tier, as `DescribeUserPool` reports on AWS, so it
 offers password challenges alone. `UpdateUserPool` keeps the policy when the request omits `Policies`,
@@ -650,8 +659,17 @@ and puts the default back when its `Policies` has no `SignInPolicy`. A `PREFERRE
 the list, because the policy leaves it out or the user has not set it up, gets `SELECT_CHALLENGE` and
 the list, as on AWS; one that names no challenge Cognito supports fails with
 `InvalidParameterException`. A `SELECT_CHALLENGE` answer outside the list fails with
-`InvalidParameterException`. It requires the user pool's tier to be Essentials or higher. The `ConfirmSignUp` session as a first-factor
-shortcut is not implemented yet.
+`InvalidParameterException`. It requires the user pool's tier to be Essentials or higher.
+
+After a successful email or SMS code confirmation, `ConfirmSignUp` returns a `Session` when the
+client allows `USER_AUTH` and the user can sign in with that OTP factor. Pass it as the top-level
+`Session` in `InitiateAuth` or `AdminInitiateAuth` with `AuthFlow=USER_AUTH`. The session identifies
+the user and factor and expires according to the client's `AuthSessionValidity`. It can be used
+once, with the original pool and client. Floci checks the user, verified contact and current
+sign-in policy again before authentication. A valid session supplies proof of authentication.
+As described in the [Cognito sign-in guide](https://docs.aws.amazon.com/cognito/latest/developerguide/amazon-cognito-user-pools-authentication-flow-methods.html),
+Floci ignores `AuthParameters` in this case, including `USERNAME` and `SECRET_HASH`, even for clients
+with a secret.
 
 Any other `AuthFlow` value is rejected with `InvalidParameterException` and no tokens are issued.
 
@@ -845,6 +863,10 @@ plain, so branding is stored and returned rather than rendered. Two divergences 
 | `GET /cognito-idp/oauth2/authorize`                  | Authorization-code start endpoint, for managed login and OIDC    |
 | `GET /cognito-idp/oauth2/idpresponse`                | OIDC provider callback endpoint                                  |
 | `GET`, `POST /cognito-idp/login`                     | Managed login sign-in form                                       |
+| `GET`, `POST /cognito-idp/signup`                    | Register with email and password                                 |
+| `GET`, `POST /cognito-idp/confirm`                   | Confirm registration or resend the email code                    |
+| `GET`, `POST /cognito-idp/forgotPassword`            | Request a password reset code                                    |
+| `GET`, `POST /cognito-idp/confirmforgotPassword`     | Set a new password or request another code                       |
 | `GET /cognito-idp/logout`                            | Managed login sign-out                                           |
 | `GET /cognito-idp/confirmUser`                       | Confirms a sign-up from a `CONFIRM_WITH_LINK` email              |
 | `POST /cognito-idp/oauth2/token`                     | OAuth code, refresh-token and client-credentials token endpoint  |
@@ -972,10 +994,10 @@ they have, or whether they can sign in:
    try again until the session (the client's `AuthSessionValidity`) or the code runs out.
 
 Only a user who can sign in and has an email address is sent a code, and a correct code marks the
-address as verified. Anyone else, an unknown user
+address as verified and confirms an unconfirmed user. Anyone else, an unknown user
 included, gets the same code field, but no message is sent and every code is wrong. Asking again
 within 30 seconds, before Floci sends another code, shows the code field for the code already
-sent. Why a user cannot sign in (disabled, unconfirmed, a password reset or a new password
+sent. Why a user cannot sign in (disabled, a password reset or a new password
 required) shows only after a correct code. A correct code uses up the session, so when the user
 cannot sign in or the post authentication trigger fails, the page goes back to the username with
 the reason. A code signs in once: of several requests that answer with it at once, from one session
@@ -983,6 +1005,26 @@ or several, one signs in and the others are told the code is wrong, or go back t
 their session is already spent. A password posted to a pool whose policy leaves out `PASSWORD` is
 refused. Without choice-based sign-in, the page is the username and password form above, whatever
 the policy says.
+
+For self-service pools with email as the sole username attribute and automatic email
+verification by code, both sign-in forms link to `/signup`. It accepts the same authorization
+parameters as `/oauth2/authorize`. The form collects email, password and name, requiring
+name when the pool does. Pools requiring other fields or confirmation by link are excluded.
+The `/confirm` page accepts the email code and offers resend. Both pages link back to
+sign-in with the original OAuth request. When email OTP is an eligible first factor, managed
+login uses the confirmation code for the first sign-in and returns the authorization code
+without sending a second email. Otherwise confirmation returns to the sign-in form.
+
+When password sign-in and self-service recovery are available, **Forgot password?** links
+to `/forgotPassword`. It calls `ForgotPassword` and redirects to `/confirmforgotPassword`
+for the code and new password. Unknown users and requests during the resend cooldown
+see the same page. A successful `ConfirmForgotPassword` redirects to `/login` with the
+original authorization parameters. The user must still sign in and complete any required MFA.
+
+Password sign-in uses the pool's MFA policy, including optional enrolled
+factors, SMS, email, authenticator setup by manual key and factor selection.
+A failed challenge returns to sign-in. No browser session is opened before
+verification and token issuance remains at the code exchange.
 
 PKCE follows AWS: `code_challenge_method` must be `S256`, and discovery advertises
 `code_challenge_methods_supported: ["S256"]`. A code issued with a `code_challenge` is
@@ -993,9 +1035,9 @@ recommends. A failed PKCE check spends the code; a request naming the wrong clie
 
 Differences from AWS:
 
-- **No challenge pages.** A user who must change or reset their password, or who is not
-  confirmed, sees an error on the form instead. Sign-up, forgot-password, MFA and passkey
-  pages are not served, choice-based sign-in offers no `SMS_OTP` or `WEB_AUTHN` factor, and
+- **Limited challenge pages.** A user who must change or reset their password, or who is not
+  confirmed, sees an error on the form instead. Passkey pages are not served,
+  choice-based sign-in offers no `SMS_OTP` or `WEB_AUTHN` factor, and
   `prompt`, `lang` and `idp_identifier` are ignored.
 - **Errors are JSON.** An authorization request error returns `400` with an OAuth error body,
   even after `redirect_uri` is validated, where AWS redirects the error to the callback. The

@@ -528,8 +528,20 @@ public class SageMakerService {
         return endpointStore.get(regionKey(region, name));
     }
 
+    /** The endpoint of an account named outright, for a caller outside any request, as a Redshift session is. */
+    public Optional<EndpointResource> endpoint(String accountId, String region, String name) {
+        return getInAccount(endpointStore, accountId, regionKey(region, name));
+    }
+
     Optional<TrainingJobResource> trainingJob(String region, String name) {
         return trainingJobStore.get(regionKey(region, name));
+    }
+
+    /** The name of the variant {@link #modelForEndpoint} takes the model of, empty when the configuration is gone. */
+    Optional<String> firstVariant(EndpointResource ep) {
+        return getInAccount(endpointConfigStore, ep.accountId, regionKey(ep.region, ep.endpointConfigName))
+                .map(config -> config.productionVariants.getFirst().get("VariantName"))
+                .map(String::valueOf);
     }
 
     public ModelResource modelForEndpoint(EndpointResource ep) {
@@ -591,6 +603,7 @@ public class SageMakerService {
         ep.containerId = null;
         ep.invokeHost = null;
         ep.invokePort = 0;
+        ep.hostedVariant = null;
         ep.generation++;
         putInAccount(endpointStore, accountId, key, ep);
         endpointManager.startEndpointAsync(startRun(ep), this);
@@ -623,6 +636,7 @@ public class SageMakerService {
         run.containerId = ep.containerId;
         run.invokeHost = ep.invokeHost;
         run.invokePort = ep.invokePort;
+        run.hostedVariant = ep.hostedVariant;
         run.generation = ep.generation;
         run.tags = new LinkedHashMap<>(ep.tags);
         return run;
@@ -646,6 +660,7 @@ public class SageMakerService {
         current.containerId = run.containerId;
         current.invokeHost = run.invokeHost;
         current.invokePort = run.invokePort;
+        current.hostedVariant = run.hostedVariant;
         current.lastModifiedTime = nowMillis();
         putInAccount(endpointStore, run.accountId, key, current);
         return true;

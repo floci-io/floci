@@ -147,6 +147,53 @@ class IamServiceTest {
         assertFalse(service.isRoleSession("ASIACHAIN", "token"));
     }
 
+    /** A policy keeps a role or user by the unique id IAM holds it under at the exact ARN it names, path included. */
+    @Test
+    void aPrincipalArnGivesTheUniqueIdOfTheRoleOrUserIamHoldsUnderIt() {
+        AccountAwareStorageBackend<IamRole> roles =
+                new AccountAwareStorageBackend<>(new InMemoryStorage<>(), null, "000000000000");
+        IamService service = iamServiceOn(roles, new InMemoryStorage<>());
+        IamRole role = service.createRole("reader", "/team/", EMPTY_POLICY_DOCUMENT, null, 3600, null);
+        IamUser user = service.createUser("writer", "/");
+
+        assertEquals(Optional.of(role.getRoleId()),
+                service.heldPrincipalId("arn:aws:iam::000000000000:role/team/reader"));
+        assertEquals(Optional.of(user.getUserId()), service.heldPrincipalId("arn:aws:iam::000000000000:user/writer"));
+        assertEquals(Optional.empty(), service.heldPrincipalId("arn:aws:iam::000000000000:role/reader"));
+        assertEquals(Optional.empty(), service.heldPrincipalId("arn:aws:iam::000000000000:root"));
+        service.deleteUser("writer");
+        assertEquals(Optional.empty(), service.heldPrincipalId("arn:aws:iam::000000000000:user/writer"));
+        IamUser again = service.createUser("writer", "/");
+        assertNotEquals(user.getUserId(), again.getUserId());
+        assertEquals(Optional.of(again.getUserId()), service.heldPrincipalId("arn:aws:iam::000000000000:user/writer"));
+    }
+
+    /**
+     * A kept id maps back to the ARN IAM holds its role or user under now: the kept ARN while it is held there, a
+     * renamed user's new name and path, and none once it is deleted, whoever is created under its name.
+     */
+    @Test
+    void aKeptIdMapsBackToTheArnIamHoldsItsPrincipalUnderNow() {
+        AccountAwareStorageBackend<IamRole> roles =
+                new AccountAwareStorageBackend<>(new InMemoryStorage<>(), null, "000000000000");
+        IamService service = iamServiceOn(roles, new InMemoryStorage<>());
+        IamRole role = service.createRole("reader", "/team/", EMPTY_POLICY_DOCUMENT, null, 3600, null);
+        IamUser user = service.createUser("writer", "/");
+        String kept = "arn:aws:iam::000000000000:user/writer";
+        String renamed = "arn:aws:iam::000000000000:user/docs/author";
+
+        assertEquals(Optional.of("arn:aws:iam::000000000000:role/team/reader"),
+                service.heldPrincipalArnById("arn:aws:iam::000000000000:role/reader", role.getRoleId()));
+        assertEquals(Optional.of(kept), service.heldPrincipalArnById(kept, user.getUserId()));
+        service.updateUser("writer", "author", "/docs/");
+        assertEquals(Optional.of(renamed), service.heldPrincipalArnById(kept, user.getUserId()));
+        service.createUser("writer", "/");
+        assertEquals(Optional.of(renamed), service.heldPrincipalArnById(kept, user.getUserId()));
+        service.deleteUser("author");
+        assertEquals(Optional.empty(), service.heldPrincipalArnById(kept, user.getUserId()));
+        assertEquals(Optional.empty(), service.heldPrincipalArnById("arn:aws:iam::000000000000:root", "AIDAROOT"));
+    }
+
     @Test
     void aPrincipalArnNamesTheRootOrTheRoleOrUserIamHoldsAtItsOwnPath() {
         AccountAwareStorageBackend<IamRole> roles =
@@ -1004,6 +1051,12 @@ class IamServiceTest {
         // and GetSessionToken from it, and both operations turn it away themselves.
         assertTrue(service.sessionTokenRefusal("ASIAROLESESSION", "iam:ListUsers").isEmpty());
         assertTrue(service.sessionTokenRefusal("ASIAROLESESSION", "sts:GetAccessKeyInfo").isEmpty());
+        // An operation called with long-term credentials alone takes no session at all.
+        for (String session : List.of("ASIAROLESESSION", "ASIAFEDERATED")) {
+            assertEquals("Cannot call GetFederationToken with session credentials",
+                    service.sessionTokenRefusal(session, "sts:GetFederationToken").orElseThrow());
+        }
+        assertTrue(service.sessionTokenRefusal(aliceKey, "sts:GetFederationToken").isEmpty());
         // A federated session carries limits of its own, as the Deny in the context it resolves to.
         assertTrue(service.sessionTokenRefusal("ASIAFEDERATED", "iam:ListUsers").isEmpty());
         // A long-term key carries none, and neither does a key no session matches.
@@ -1971,6 +2024,20 @@ class IamServiceTest {
         assertEquals(1, iamService.listRoles("/aws-service-role/").size());
     }
 
+    /** The role a service's first use would create is named, and found, before it is: by its ARN, then itself. */
+    @Test
+    void aServiceLinkedRoleIsFoundByItsServiceAndNamedBeforeItIsCreated() {
+        String arn = iamService.serviceLinkedRoleArn("guardduty.amazonaws.com");
+        assertTrue(iamService.serviceLinkedRole("guardduty.amazonaws.com").isEmpty());
+
+        IamRole created = iamService.ensureServiceLinkedRole("guardduty.amazonaws.com", null, null);
+
+        assertEquals(created.getArn(), arn);
+        assertEquals(created.getRoleId(), iamService.serviceLinkedRole("guardduty.amazonaws.com")
+                .map(IamRole::getRoleId).orElseThrow());
+        assertTrue(iamService.serviceLinkedRole("macie.amazonaws.com").isEmpty());
+    }
+
     @Test
     void aServiceLinkedRoleTheAccountDeletedIsCreatedAgainOnTheNextUse() {
         IamRole first = iamService.ensureServiceLinkedRole("macie.amazonaws.com", null, null);
@@ -2354,7 +2421,7 @@ class IamServiceTest {
     void aRestoreIsNotHeldToTheReadingAWriteIsHeldTo() {
         // A document an earlier version stored, which the writes refuse now. The rollback of a
         // failed CloudFormation update puts exactly this back, and refusing it there would leave
-        // the role or the policy without what the rollback had removed.
+        // the role or the policy on what the failed update wrote.
         String legacy = "{}";
         iamService.createRole("R", "/", EMPTY_POLICY_DOCUMENT, null, 3600, null);
         assertThrows(AwsException.class, () -> iamService.updateAssumeRolePolicy("R", legacy, null));

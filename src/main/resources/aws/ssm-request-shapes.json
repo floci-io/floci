@@ -1,7 +1,7 @@
 {
   "_source": {
     "generator": "tools/aws/regen_ssm_shapes.py",
-    "botocore": "botocore 1.45.5 (local/aws/botocore)"
+    "botocore": "botocore 1.45.5 (installed package)"
   },
   "operations": {
     "AddTagsToResource": "AddTagsToResourceRequest",
@@ -3740,6 +3740,17 @@
         "CloudConnectorId": "CloudConnectorId",
         "MaxResults": "ValidateCloudConnectorMaxResults",
         "NextToken": "NextToken"
+      }
+    }
+  },
+  "sessionTags": {
+    "idPattern": "[\\p{L}0-9 _.:/=+\\-@\\\\]*",
+    "tags": {
+      "aws:ssmmessages:session-id": {
+        "policyVariable": "aws:userid"
+      },
+      "aws:ssmmessages:target-id": {
+        "member": "Target"
       }
     }
   }

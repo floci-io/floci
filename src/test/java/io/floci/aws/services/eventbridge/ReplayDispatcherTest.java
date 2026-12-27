@@ -82,6 +82,26 @@ class ReplayDispatcherTest {
         assertEquals(List.of(putTime, Instant.EPOCH.plusSeconds(1)), times);
     }
 
+    @Test
+    void replayedEntriesCarryTheReplayName() throws InterruptedException {
+        List<Object> otherFields = Collections.synchronizedList(new ArrayList<>());
+        CountDownLatch completed = new CountDownLatch(1);
+
+        dispatcher.dispatch(
+                replay("arn:aws:events:us-east-1:111111111111:replay/shared"),
+                List.of(archivedEvent()),
+                events -> otherFields.add(events.get(0).get(EventBridgeService.OTHER_FIELDS).toString()),
+                (ignoredName, state) -> {
+                    if (state == ReplayState.COMPLETED) {
+                        completed.countDown();
+                    }
+                },
+                ignoredTime -> { });
+
+        assertTrue(completed.await(5, TimeUnit.SECONDS));
+        assertEquals(List.of("{\"replay-name\":\"shared\"}"), otherFields);
+    }
+
     private void dispatch(Replay replay,
                           CountDownLatch firstEventStarted,
                           CountDownLatch releaseEvents,

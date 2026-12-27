@@ -6,6 +6,8 @@ import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.cloudcontrol.CloudControlHandlerAuthorizer.CreateAuthorization;
+import io.floci.aws.services.cloudcontrol.CloudControlHandlerAuthorizer.Refusal;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.provisioners.CfnResourceDispatcher;
 import io.floci.aws.services.cloudformation.provisioners.CfnRollback;
@@ -44,6 +46,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ArrayBlockingQueue;
@@ -55,6 +58,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Function;
 
 @ApplicationScoped
 public class CloudControlService {
@@ -62,6 +66,10 @@ public class CloudControlService {
     private static final Logger LOG = Logger.getLogger(CloudControlService.class);
     private static final String DEFAULT_ACCOUNT = "000000000000";
     private static final String CLEANUP_KEY_PREFIX = "cleanup/";
+    /** The handler error code of a call the handler's credentials may not make, as a create or a read reports it. */
+    private static final String HANDLER_ACCESS_DENIED = "AccessDenied";
+    /** The handler error code of a downstream error a handler maps to no other, a delete's refused call included. */
+    private static final String HANDLER_GENERAL_SERVICE_EXCEPTION = "GeneralServiceException";
 
     private final S3Service s3Service;
     private final Ec2Service ec2Service;
@@ -322,6 +330,16 @@ public class CloudControlService {
     }
 
     public ProgressEvent createResource(String region, String accountId, String typeName, String desiredStateJson) {
+        return createResource(region, accountId, typeName, desiredStateJson, desiredState -> Optional.empty());
+    }
+
+    /**
+     * {@link #createResource(String, String, String, String)}, with {@code authorization} deciding the call the
+     * type's create handler makes for the desired state. A refused create is accepted as any other, ends FAILED and
+     * makes nothing, since the handler is what the service it calls refuses.
+     */
+    ProgressEvent createResource(String region, String accountId, String typeName, String desiredStateJson,
+                                 CreateAuthorization authorization) {
         // DesiredState is a required member of CreateResourceInput. Defaulting an absent one to an
         // empty object provisioned a resource the caller never described.
         if (desiredStateJson == null || desiredStateJson.isBlank()) {
@@ -333,11 +351,17 @@ public class CloudControlService {
         } catch (Exception e) {
             throw new AwsException("InvalidRequestException", "DesiredState is not valid JSON.", 400);
         }
+        JsonNode named = authorization.named(props);
+        Optional<Refusal> refusal = authorization.refusal(named);
         String token = UUID.randomUUID().toString();
         ProgressEvent pending = new ProgressEvent(typeName, null, token, "CREATE", "IN_PROGRESS", null, null, accountId);
-        persistRequest(new PersistedRequest(pending, region, desiredStateJson, System.currentTimeMillis()));
+        if (refusal.isPresent()) {
+            record(pending.failed(HANDLER_ACCESS_DENIED, deniedCreateMessage(refusal.get())));
+            return pending;
+        }
+        persistRequest(new PersistedRequest(pending, region, named.toString(), System.currentTimeMillis()));
         remember(pending);
-        submitCreate(region, pending, props, null, false);
+        submitCreate(region, pending, named, null, false);
         return pending;
     }
 
@@ -529,9 +553,12 @@ public class CloudControlService {
         }
         // A policy template's physical id is <PolicyStoreId>|<PolicyTemplateId>; its model names the template alone.
         int separator = physicalId.indexOf('|');
-        model.put(primaryIdentifierField(typeName),
-                "AWS::VerifiedPermissions::PolicyTemplate".equals(typeName) && separator >= 0
-                        ? physicalId.substring(separator + 1) : physicalId);
+        // A namespace is identified by two of its own properties, which the desired state already names.
+        if (!"AWS::S3Tables::Namespace".equals(typeName)) {
+            model.put(primaryIdentifierField(typeName),
+                    "AWS::VerifiedPermissions::PolicyTemplate".equals(typeName) && separator >= 0
+                            ? physicalId.substring(separator + 1) : physicalId);
+        }
         return propertiesString(model);
     }
 
@@ -569,6 +596,7 @@ public class CloudControlService {
             case "AWS::VerifiedPermissions::PolicyStore" -> "PolicyStoreId";
             case "AWS::VerifiedPermissions::PolicyTemplate" -> "PolicyTemplateId";
             case "AWS::VerifiedPermissions::Policy" -> "PolicyId";
+            case "AWS::S3Tables::TableBucket" -> "TableBucketARN";
             default -> "Id";
         };
     }
@@ -580,8 +608,24 @@ public class CloudControlService {
 
     /** Cloud Control {@code DeleteResource}. Deletes are quick, so this stays synchronous. */
     public ProgressEvent deleteResource(String region, String accountId, String typeName, String identifier) {
+        return deleteResource(region, accountId, typeName, identifier, model -> Optional.empty());
+    }
+
+    /**
+     * {@link #deleteResource(String, String, String, String)}, with {@code authorization} deciding the call the
+     * type's delete handler makes, given the model the resource was created with, or null when Cloud Control holds
+     * none. A refused delete ends FAILED and leaves the resource as it is.
+     */
+    ProgressEvent deleteResource(String region, String accountId, String typeName, String identifier,
+                                 Function<JsonNode, Optional<Refusal>> authorization) {
         String key = createdKey(accountId, region, typeName, identifier);
         CreatedResource state = created.get(key);
+        Optional<Refusal> refusal = authorization.apply(modelOf(state));
+        if (refusal.isPresent()) {
+            return record(new ProgressEvent(typeName, identifier, UUID.randomUUID().toString(), "DELETE",
+                    "IN_PROGRESS", null, null, accountId)
+                    .failed(HANDLER_GENERAL_SERVICE_EXCEPTION, failedCallMessage(refusal.get())));
+        }
         Map<String, String> attributes = state == null ? Map.of() : state.attributes();
         List<PersistedRequest> matching = partialCreates.values().stream()
                 .filter(request -> region.equals(request.region()) && typeName.equals(request.event().typeName())
@@ -624,6 +668,26 @@ public class CloudControlService {
                 UUID.randomUUID().toString(), "DELETE", "SUCCESS", null, null, accountId));
     }
 
+    private JsonNode modelOf(CreatedResource state) {
+        return state == null || state.model() == null ? null : mapper.readTree(state.model());
+    }
+
+    /**
+     * What a create handler reports of a call it was refused: the called service's own message, in the SDK client's
+     * account of the call, where the handler relays it, or else which call failed.
+     */
+    private static String deniedCreateMessage(Refusal refusal) {
+        String client = refusal.request().client();
+        return client == null ? failedCallMessage(refusal)
+                : refusal.message() + " (Service: " + client + ", Status Code: 403, Request ID: " + UUID.randomUUID()
+                        + ") (SDK Attempt Count: 1)";
+    }
+
+    private static String failedCallMessage(Refusal refusal) {
+        String call = refusal.request().call();
+        return "Error occurred during operation '" + call.substring(call.indexOf(':') + 1) + "'.";
+    }
+
     /** Compatibility entry point for direct callers without request account context. */
     public ProgressEvent requestStatus(String requestToken) {
         return requestStatus(DEFAULT_ACCOUNT, requestToken);
@@ -646,6 +710,22 @@ public class CloudControlService {
 
     /** Cloud Control {@code GetResource}: a single resource from the read side, by identifier. */
     public ResourceDescription getResource(String region, String accountId, String typeName, String identifier) {
+        return getResource(region, accountId, typeName, identifier, model -> Optional.empty());
+    }
+
+    /**
+     * {@link #getResource(String, String, String, String)}, with {@code authorization} deciding the call the type's
+     * read handler makes, asked before the resource is looked for, so a refusal does not say whether it exists.
+     */
+    ResourceDescription getResource(String region, String accountId, String typeName, String identifier,
+                                    Function<JsonNode, Optional<Refusal>> authorization) {
+        authorization.apply(modelOf(created.get(createdKey(accountId, region, typeName, identifier))))
+                .ifPresent(refusal -> {
+                    throw new AwsException("AccessDeniedException", typeName
+                            + " Handler returned status FAILED: Access denied for operation '"
+                            + refusal.request().call() + "'. (HandlerErrorCode: " + HANDLER_ACCESS_DENIED
+                            + ", RequestToken: " + UUID.randomUUID() + ")", 400);
+                });
         List<ResourceDescription> listed = RequestScopes.callAs(accountId,
                 () -> resourcesForType(region, typeName));
         if (listed != null) {
@@ -727,7 +807,14 @@ public class CloudControlService {
     @RegisterForReflection
     public record ProgressEvent(String typeName, String identifier, String requestToken,
                                 String operation, String operationStatus, String statusMessage,
-                                String resourceModel, String accountId) {
+                                String resourceModel, String accountId, String errorCode) {
+        public ProgressEvent(String typeName, String identifier, String requestToken,
+                             String operation, String operationStatus, String statusMessage,
+                             String resourceModel, String accountId) {
+            this(typeName, identifier, requestToken, operation, operationStatus, statusMessage,
+                    resourceModel, accountId, null);
+        }
+
         public ProgressEvent(String typeName, String identifier, String requestToken,
                              String operation, String operationStatus, String statusMessage,
                              String resourceModel) {
@@ -736,12 +823,18 @@ public class CloudControlService {
         }
 
         ProgressEvent failed(String message) {
-            return new ProgressEvent(typeName, identifier, requestToken, operation, "FAILED", message, resourceModel, accountId);
+            return failed(null, message);
+        }
+
+        /** The event ended FAILED with {@code handlerErrorCode}, or with none when the failure gives none. */
+        ProgressEvent failed(String handlerErrorCode, String message) {
+            return new ProgressEvent(typeName, identifier, requestToken, operation, "FAILED", message, resourceModel,
+                    accountId, handlerErrorCode);
         }
 
         ProgressEvent withIdentifier(String resourceIdentifier) {
             return new ProgressEvent(typeName, resourceIdentifier, requestToken, operation, operationStatus,
-                    statusMessage, resourceModel, accountId);
+                    statusMessage, resourceModel, accountId, errorCode);
         }
     }
 

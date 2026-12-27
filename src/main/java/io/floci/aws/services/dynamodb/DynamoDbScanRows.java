@@ -47,11 +47,10 @@ final class DynamoDbScanRows implements Iterator<DynamoDbScanRows.Row> {
     }
 
     /** The rows of a page of a global secondary index, and the one after them. */
-    static Iterator<Row> of(DynamoDbGsiRows.Page page) {
-        List<Row> rows = new ArrayList<>(page.rows().size() + 1);
-        page.rows().forEach(row -> rows.add(new Row(row.hash(), row.item())));
+    static Iterator<Row> of(DynamoDbPage page) {
+        List<Row> rows = new ArrayList<>(page.rows());
         if (page.next() != null) {
-            rows.add(new Row(page.next().hash(), page.next().item()));
+            rows.add(page.next());
         }
         return rows.iterator();
     }

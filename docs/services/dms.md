@@ -223,8 +223,10 @@ Redshift target (see the sections below). Every other pair takes the first path 
     `Stop Reason FULL_LOAD_ONLY_FINISHED`, even when some tables failed to load. A
     `full-load-and-cdc` task stays `running` after its full load, and a `cdc` task loads
     nothing. A worker that replicates changes (see
-    [PostgreSQL changes to Redshift](#postgresql-changes-to-redshift)) keeps applying them until
-    the task is stopped; any other worker leaves such a task `running` without moving a change.
+    [PostgreSQL changes to Redshift](#postgresql-changes-to-redshift) and
+    [MySQL and MariaDB changes to Redshift](#mysql-and-mariadb-changes-to-redshift)) keeps
+    applying them until the task is stopped; any other worker leaves such a task `running`
+    without moving a change.
   - A failure the task cannot get past, such as an unreachable source, makes it `failed` with
     `Stop Reason FATAL_ERROR` and the cause in `LastFailureMessage`.
   - `StopReplicationTask` makes it `stopping` until the table being loaded is abandoned, and
@@ -271,6 +273,10 @@ From `ReplicationTaskSettings` the run reads these members:
 - `TargetMetadata.TargetSchema`, where an empty value keeps the source schema.
 - `TargetMetadata.LobMaxSize`, in kilobytes, default 32, at most 102400. It sizes the columns LOBs become on a
   target without LOB types; 0 leaves only the target's own limit.
+- `ErrorBehavior.RecoverableErrorCount` (default -1), `RecoverableErrorInterval` (default 5 seconds),
+  `RecoverableErrorThrottling` (default `true`), `RecoverableErrorThrottlingMax` (default 1800 seconds)
+  and `RecoverableErrorStopRetryAfterThrottlingMax` (default `true`), for a lost binary log connection
+  of a MySQL or MariaDB source.
 
 `DescribeTableStatistics` returns the statistics of each table the latest run selected, ordered
 by schema and table name. It takes the `schema-name`, `table-name` and `table-state` filters and
@@ -385,6 +391,59 @@ the load runs as it does for PostgreSQL, with these differences:
 - Invisible columns are not migrated, as in DMS. Neither are the `AUTO_INCREMENT` attribute
   and indexes other than the primary key.
 
+### MySQL and MariaDB changes to Redshift
+
+A `cdc` or `full-load-and-cdc` task from a `mysql`, `mariadb` or `aurora` (Aurora MySQL) source
+to a `redshift` target replicates changes from the source's row-based binary log, after the full
+load for `full-load-and-cdc`:
+
+- The source needs `log_bin = ON`, `binlog_format = ROW`, `binlog_row_image = FULL` and
+  `server_id >= 1`, with `REPLICATION CLIENT` and `REPLICATION SLAVE` privileges on the user.
+  A task on a source missing any of these fails with `Stop Reason FATAL_ERROR` and reports the
+  cause in `LastFailureMessage`. Both `binlog_checksum = NONE` and `CRC32` are accepted. As in
+  AWS DMS, compressed binary logs (`binlog_transaction_compression = ON` on MySQL,
+  `log_bin_compress = ON` on MariaDB) are not read, and the task fails on a source using them.
+  The binary log of a MySQL source is read over TLS, like its full load.
+- A dropped binary log connection is opened again from the end of the last whole transaction
+  read, as the task's `ErrorBehavior` settings say: after `RecoverableErrorInterval` seconds, then
+  twice as long each time up to `RecoverableErrorThrottlingMax` while `RecoverableErrorThrottling` is
+  on. The task fails after `RecoverableErrorCount` attempts, 9 for the default of -1 as in AWS DMS, or
+  after the attempt that waited the maximum unless `RecoverableErrorStopRetryAfterThrottlingMax` is
+  `false`. The count starts again only once a whole transaction was read or the source had nothing
+  more to send. An error the source reports fails the task at once.
+- For `full-load-and-cdc`, Floci records the current binary log position before the full load
+  begins (using `SHOW BINARY LOG STATUS` on MySQL 8.4+ or `SHOW MASTER STATUS` on MySQL 8.0 and
+  MariaDB), so no change committed during the full load is lost.
+- Whole transactions are applied together through the same S3 CSV staging, work table, and
+  `awsdms_txn_state` control table path used for PostgreSQL CDC. A resumed task skips any
+  transaction the target already committed.
+- `CdcStartPosition` accepts `<file>:<position>` (such as `mysql-bin-changelog.000024:373`), a
+  DMS checkpoint string (`checkpoint:V1#...#<file>:<position>:...`), or an ISO-8601 UTC timestamp
+  (such as `2018-03-08T12:12:12`). `CdcStartTime` scans from the first retained binary log file
+  and skips transactions committed before that time (at second precision).
+- `CdcStopPosition` supports `server_time:<timestamp>` and `commit_time:<timestamp>` in UTC,
+  stopping with `Stop Reason STOPPED_AT_SERVER_TIME` or `Stop Reason STOPPED_AT_COMMIT_TIME`.
+- `RecoveryCheckpoint` is stored as `<file>:<position>`. When resuming a task or starting from a
+  `CdcStartPosition` whose binary log file has been purged from the source, the task fails with
+  `Stop Reason FATAL_ERROR`; start it again with `reload-target`.
+- Invisible columns and columns removed by transformation rules are mapped by physical
+  `ORDINAL_POSITION` so row events stay aligned. `ENUM` and `SET` values are decoded from
+  `COLUMN_TYPE`.
+- Every table map in the binary log is checked against the column layout read from the source:
+  its column count and types, and its column names when the source sets
+  `binlog_row_metadata = FULL`. After a DDL statement naming a replicated table, or a table map
+  that no longer matches, Floci reads the layout from the source again. A table map that still
+  does not match, as when the task reads past an `ALTER TABLE` the source has since undone or
+  changed again, fails the task with `Stop Reason FATAL_ERROR`, and so does a change to a table
+  that no longer has a column the task replicates, or whose replicated column changed to or from a
+  binary or `BIT` type; start it again with `reload-target`. After any other type change the value is
+  written as its new type reads, so a `CHAR` column changed to an `ENUM` still replicates labels. A new
+  source column is not added to the target. Set `binlog_row_metadata = FULL` so a column renamed
+  without a type change is detected exactly.
+- `TRUNCATE TABLE` empties the target table. Other DDL statements are not replicated, so `Ddls`
+  stays 0. A table without a primary key on the source (or whose key column a transformation rule
+  removes) is loaded but its changes are skipped and logged.
+
 ### Transformation rules
 
 A Redshift full load applies the `transformation` rules of `TableMappings` to the target, for
@@ -423,11 +482,9 @@ both the PostgreSQL and the MySQL and MariaDB sources:
 
 - **Serverless replications do not run a migration.** `StartReplication` moves a config's replication to
   `running` and it stays so until stopped; only replication tasks use migration workers.
-- **Only RDS/Aurora PostgreSQL, MySQL and MariaDB to Redshift full loads move data, and only
-  PostgreSQL replicates changes.** Other source and target pairs have no migration worker yet, so a
-  started task stays `running` until stopped and has no `ReplicationTaskStats` or table
-  statistics. A MySQL or MariaDB task of type `cdc` or `full-load-and-cdc` loads its tables and
-  then stays `running` without moving a change.
+- **Only RDS/Aurora PostgreSQL, MySQL and MariaDB to Redshift tasks move data.** Other source
+  and target pairs have no migration worker yet, so a started task stays `running` until stopped
+  and has no `ReplicationTaskStats` or table statistics.
 - **A MySQL source endpoint's `SslMode` is not read.** Floci always uses TLS to MySQL and never
   to MariaDB, whatever the endpoint asks for, and checks no CA certificate.
 - **`RedshiftSettings.BucketName` is required.** AWS DMS creates a default staging bucket
@@ -437,9 +494,11 @@ both the PostgreSQL and the MySQL and MariaDB sources:
   connection fields, and a task without `ReplicationTaskSettings` reports none rather than
   the AWS defaults. Instances report no private or public IP addresses.
 - **`CdcStartTime` is not stored or returned.** `CreateReplicationTask`, `ModifyReplicationTask` and
-  `StartReplicationTask` accept it; only a task of a worker that replicates changes reads it, and a
-  PostgreSQL source fails the task. `CdcStartPosition` and `CdcStopPosition` are stored by create,
-  modify and start, and a start overrides what the task was created with.
+  `StartReplicationTask` accept it; only a task of a worker that replicates changes reads it.
+  A PostgreSQL source fails the task when it is given, while a MySQL or MariaDB source scans from
+  its earliest retained binary log file and skips earlier commits. `CdcStartPosition` and
+  `CdcStopPosition` are stored by create, modify and start, and a start overrides what the task was
+  created with.
 - **Not implemented:** `TestConnection`, `DescribeConnections`, `MoveReplicationTask`,
   `DescribeEndpointTypes`, `DescribeOrderableReplicationInstances`, event subscriptions and the
   `WithoutSettings` flag of `DescribeReplicationTasks`.

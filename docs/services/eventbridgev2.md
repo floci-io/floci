@@ -226,8 +226,10 @@ connection that `ConfluentPublicRegistryConfiguration.ConnectionArn` names, as A
   type or an import that one would supply leaves the schema malformed, as on AWS.
 - The record becomes JSON as with Glue. `SystemMetadata` gains `aws:SchemaId`, the id in decimal, and
   `aws:RegistryType`, `Confluent`.
-- With IAM enforcement on, the caller needs `events:RetrieveConnectionCredentials` on the connection, as AWS
-  documents.
+- With IAM enforcement on, the caller needs `events:RetrieveConnectionCredentials` on the connection, and
+  `secretsmanager:GetSecretValue` and `secretsmanager:DescribeSecret` on the connection's secret, which it reads
+  with `aws:ViaAWSService` true, as AWS documents. `kms:Decrypt` on the customer managed key of a secret is not
+  checked.
 - Each schema is fetched once per request.
 
 An entry that cannot be read fails alone with `ValidationError` and AWS's message, checked in this order. The

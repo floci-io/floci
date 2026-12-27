@@ -34,7 +34,6 @@ import io.quarkus.runtime.annotations.RegisterForReflection;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
-import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
@@ -216,21 +215,7 @@ public class SsmJsonHandler {
         }
 
         // Null when the request has no Policies, so an overwrite keeps the existing ones.
-        List<JsonNode> policies = null;
-        String policiesText = optionalText(request, "Policies");
-        if (policiesText != null) {
-            JsonNode parsed;
-            try {
-                parsed = objectMapper.readTree(policiesText);
-            } catch (JacksonException e) {
-                throw new AwsException("ValidationException", "Invalid policies input: " + e.getOriginalMessage(), 400);
-            }
-            if (!parsed.isArray()) {
-                throw new AwsException("ValidationException", "Invalid policies input: expected a JSON array.", 400);
-            }
-            policies = new ArrayList<>();
-            parsed.forEach(policies::add);
-        }
+        List<JsonNode> policies = SsmService.parsePolicies(optionalText(request, "Policies"));
 
         // The version reports its writer as LastModifiedUser: the caller GetCallerIdentity would name.
         String lastModifiedUser = CallerIdentityArn.of(iamService, regionResolver, requestContext.getAccessKeyId(),

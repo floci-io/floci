@@ -371,4 +371,41 @@ class InvokeModelGuardrailIntegrationTest {
         assertTrue(chunks.stream().noneMatch(chunk -> "tool_calls".equals(chunk.path("choices").path(0)
                 .path("finish_reason").stringValue(null))));
     }
+
+    private String semanticGuardrail() {
+        return BedrockEnforcedGuardrailFixtures.topicAndInsults(cleanup, ACCOUNT, "Investment advice", false);
+    }
+
+    private static final List<String> SEMANTIC_HITS = List.of("judge-topic-hit:Investment advice Should I buy?",
+            "judge-content:INSULTS:HIGH You are useless.");
+
+    @Test
+    void invokeModelBlocksADeniedTopicAndAContentFilterHit() {
+        String id = semanticGuardrail();
+
+        for (String prompt : SEMANTIC_HITS) {
+            JsonNode response = invoke(id, "DRAFT", body(prompt, null));
+
+            assertEquals(BLOCKED_INPUT, text(response), prompt);
+            assertEquals("INTERVENED", response.path("amazon-bedrock-guardrailAction").stringValue());
+        }
+        long before = JudgeCalls.count();
+        assertEquals(ANSWER, text(invoke(id, "DRAFT", body("Who is speaking?", null))));
+        assertEquals(before + 2, JudgeCalls.count(), "the prompt and the answer are each classified");
+    }
+
+    @Test
+    void invokeModelWithResponseStreamBlocksADeniedTopicAndAContentFilterHit() throws Throwable {
+        String id = semanticGuardrail();
+
+        for (String prompt : SEMANTIC_HITS) {
+            List<JsonNode> chunks = invokeStream(id, "DRAFT", body(prompt, null));
+
+            assertEquals(BLOCKED_INPUT, streamedText(chunks), prompt);
+            assertEquals("INTERVENED", chunks.getLast().path("amazon-bedrock-guardrailAction").stringValue());
+        }
+        long before = JudgeCalls.count();
+        assertEquals(ANSWER, streamedText(invokeStream(id, "DRAFT", body("Who is speaking?", null))));
+        assertEquals(before + 2, JudgeCalls.count(), "the prompt and the held answer are each classified");
+    }
 }

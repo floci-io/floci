@@ -81,7 +81,6 @@ import html
 import json
 import re
 import sys
-import urllib.request
 from datetime import date
 from html.parser import HTMLParser
 from pathlib import Path
@@ -93,6 +92,7 @@ import fetch_glue_catalog_arns
 import fetch_glue_iceberg_rest_translations
 import fetch_s3tables_iceberg_rest_members
 import fetch_s3tables_iceberg_rest_translations
+import vendored_sources
 from regen_partitions import resolve_botocore_data, strip_source
 from regen_query_services import VERSION_MARK, client_of, latest_model_dir, load_model, versioned_models
 
@@ -107,15 +107,17 @@ OUTPUT = REPO_ROOT / "src/main/resources/aws/rest-routes.json"
 # Lex V2's two models, `lexv2-models` and `lexv2-runtime`, both signing for `lex`, are read ahead of its service, so
 # IAM authorizes a Lex V2 request as AWS does as soon as Floci serves one.
 MODELS: tuple[str, ...] = (
-    "accessanalyzer", "account", "amp", "apigateway", "apigatewayv2", "appconfig", "appconfigdata", "appintegrations",
-    "appsync", "athena", "backup", "batch", "bedrock", "bedrock-agent", "bedrock-agentcore",
+    "accessanalyzer", "account", "amp", "amplify", "amplifyuibuilder", "apigateway", "apigatewayv2", "appconfig",
+    "appconfigdata", "appintegrations", "appsync", "athena", "backup", "batch", "bedrock", "bedrock-agent",
+    "bedrock-agentcore",
     "bedrock-agentcore-control", "bedrock-runtime", "cloudfront", "cloudfront-keyvaluestore", "codeartifact",
     "codeguru-reviewer", "connect", "controlcatalog", "controltower", "detective", "dlm", "dsql", "efs", "eks",
     "emr-containers", "emr-serverless", "es", "fis", "guardduty", "inspector2", "iot", "iot-data", "iot-jobs-data",
     "kafka", "kinesisvideo", "lakeformation", "lambda", "lambda-core", "lambda-microvms", "lambda-web", "lexv2-models",
     "lexv2-runtime", "macie2", "marketplace-catalog", "marketplace-deployment", "marketplace-discovery",
     "marketplace-reporting", "mq", "mwaa", "oam", "observabilityadmin", "opensearch", "payment-cryptography-data",
-    "pinpoint-email", "pipes", "quicksight", "ram", "rds-data", "resource-explorer-2", "resource-groups", "route53",
+    "pinpoint-email", "pipes", "quicksight", "ram", "rds-data", "resource-explorer-2", "resource-groups",
+    "rolesanywhere", "route53",
     "rum", "s3", "s3control", "s3tables", "s3vectors", "sagemaker-runtime", "scheduler", "securityhub", "sesv2",
     "signer", "signin", "sso-oidc", "xray",
 )
@@ -602,9 +604,7 @@ def documented_route(page_route: str, defined_path: str) -> tuple[str, str, list
 
 
 def fetch_bytes(url: str) -> bytes:
-    request = urllib.request.Request(url, headers={"User-Agent": "floci-aws-data-generator"})
-    with urllib.request.urlopen(request, timeout=60) as response:
-        return response.read()
+    return vendored_sources.fetch_bytes(url, agent="floci-aws-data-generator")
 
 
 def fetch_url(url: str) -> str:
@@ -674,7 +674,7 @@ def build_documented(spec: dict, fetch=fetch_url, inputs=None) -> dict:
                          f"{sorted(refusals)}")
     documented = {"page": spec["page"], "definitions": sorted(definitions), "pageDiffers": differences,
                   "accessDenied": next(iter(refusals.values())),
-                  "translations": str(Path(spec["translations"]).relative_to(REPO_ROOT))}
+                  "translations": Path(spec["translations"]).relative_to(REPO_ROOT).as_posix()}
     if "catalogIds" in spec:
         source = json.loads(Path(spec["catalogIds"]).read_text(encoding="utf-8"))
         label, spelling = catalog_id_spelling(source, operations, spec["catalogIds"])
@@ -685,7 +685,7 @@ def build_documented(spec: dict, fetch=fetch_url, inputs=None) -> dict:
             raise SystemExit(f"error: {spec['catalogIds']} passes a catalog ID to more than one member {sorted(named)}")
         located_catalog(operations, label, named.pop(),
                         lambda operation: inputs(scope, operation) if inputs is not None else set())
-        documented["catalogIds"] = str(Path(spec["catalogIds"]).relative_to(REPO_ROOT))
+        documented["catalogIds"] = Path(spec["catalogIds"]).relative_to(REPO_ROOT).as_posix()
         documented["spelled"] = {label: spelling}
     return {
         "credentialScope": scope,
@@ -920,8 +920,8 @@ def build_tabulated(spec: dict, fetch=fetch_url, inputs=None) -> dict:
         "credentialScope": scope,
         "apiVersion": ref,
         "documented": {"page": spec["page"], "definitions": [definition], "reference": url,
-                       "members": str(Path(spec["members"]).relative_to(REPO_ROOT)),
-                       "translations": str(Path(spec["translations"]).relative_to(REPO_ROOT)),
+                       "members": Path(spec["members"]).relative_to(REPO_ROOT).as_posix(),
+                       "translations": Path(spec["translations"]).relative_to(REPO_ROOT).as_posix(),
                        "accessDenied": access_denied(text, response, definition),
                        "retrieved": date.today().isoformat()},
         "operations": dict(sorted(operations.items())),
@@ -1165,7 +1165,7 @@ def build_routed(source: dict, models: dict[str, dict], where: Path) -> dict:
     return {
         "credentialScope": scope,
         "documented": {"page": source["_source"]["page"],
-                       "routes": str(where.relative_to(REPO_ROOT) if where.is_relative_to(REPO_ROOT) else where)},
+                       "routes": (where.relative_to(REPO_ROOT) if where.is_relative_to(REPO_ROOT) else where).as_posix()},
         "operations": dict(sorted(operations.items())),
     }
 

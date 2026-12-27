@@ -26,24 +26,33 @@ final class ExternalFunctionTypes {
             Map.entry("boolean", "boolean"), Map.entry("bool", "boolean"),
             Map.entry("date", "date"),
             Map.entry("timestamp", "timestamp"), Map.entry("timestamp without time zone", "timestamp"));
+    private static final String SUPER_TYPE = "pg_catalog.super";
 
     private ExternalFunctionTypes() {
     }
 
     /** The canonical base name, with no length or precision; what identifies an argument in a signature. */
     static String base(String declared) {
-        return resolve(declared).base();
+        return base(declared, false);
+    }
+
+    static String base(String declared, boolean allowSuper) {
+        return resolve(declared, allowSuper).base();
     }
 
     /** The canonical name with the length or precision the declaration gave, for a return type. */
     static String declared(String declared) {
-        Resolved type = resolve(declared);
+        return declared(declared, false);
+    }
+
+    static String declared(String declared, boolean allowSuper) {
+        Resolved type = resolve(declared, allowSuper);
         return type.modifier() == null ? type.base() : type.base() + type.modifier();
     }
 
     private record Resolved(String base, String modifier) { }
 
-    private static Resolved resolve(String declared) {
+    private static Resolved resolve(String declared, boolean allowSuper) {
         String text = declared.trim().replaceAll("\\s+", " ").toLowerCase(Locale.ROOT);
         String modifier = null;
         int precision = -1;
@@ -55,7 +64,7 @@ final class ExternalFunctionTypes {
             modifier = "(" + matcher.group(1) + (matcher.group(2) == null ? "" : "," + matcher.group(2)) + ")";
             text = text.substring(0, matcher.start());
         }
-        String base = CANONICAL.get(text);
+        String base = allowSuper && isSuperName(text) ? SUPER_TYPE : CANONICAL.get(text);
         if (base == null) {
             throw new SpectrumSqlException("0A000", "Data type \"" + declared.trim()
                     + "\" is not supported for a Lambda UDF");
@@ -79,11 +88,20 @@ final class ExternalFunctionTypes {
 
     /** True when the text names a supported type, which tells an argument name from the start of a type. */
     static boolean isType(String declared) {
+        return isType(declared, false);
+    }
+
+    static boolean isType(String declared, boolean allowSuper) {
         try {
-            resolve(declared);
+            resolve(declared, allowSuper);
             return true;
         } catch (SpectrumSqlException unsupported) {
             return false;
         }
+    }
+
+    private static boolean isSuperName(String text) {
+        return "super".equals(text) || SUPER_TYPE.equals(text) || "\"super\"".equals(text)
+                || text.matches("^\"?pg_catalog\"?\\s*\\.\\s*\"?super\"?$");
     }
 }

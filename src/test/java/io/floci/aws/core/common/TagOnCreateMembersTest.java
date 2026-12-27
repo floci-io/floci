@@ -301,6 +301,12 @@ class TagOnCreateMembersTest {
             assertThrows(IllegalStateException.class, () -> parse("{\"operations\":{\"a:B\":{\"tagging\":[\"a:T\"],"
                     + keys + ",\"tags\":[{\"member\":\"Tags{}\"}]}}}"), keys);
         }
+        // A key of a namespace for a request's tags is a prefix with the actions of that namespace taking it.
+        for (String keyed : List.of("{\"a:req-tag\":[\"a:B\"]}", "{\"a:req-tag/\":[]}", "{\"a:req-tag/\":\"a:B\"}",
+                "{\"a:req-tag/\":[\"b:B\"]}", "{\"a:req-tag/\":[1]}")) {
+            assertThrows(IllegalStateException.class, () -> parse("{\"requestTagActions\":" + keyed
+                    + ",\"operations\":{\"a:B\":{\"tagging\":[\"a:T\"],\"tags\":[{\"member\":\"Tags{}\"}]}}}"), keyed);
+        }
         // A resource type belongs to a list of tag specifications, and its namespace's types need ARNs.
         assertThrows(IllegalStateException.class, () -> member("{\"member\":\"Tags[]\",\"key\":\"K\",\"value\":\"V\","
                 + "\"resourceType\":\"ResourceType\"}"));
@@ -363,7 +369,7 @@ class TagOnCreateMembersTest {
                             Entry entry = operation.getValue();
                             Optional<TagOnCreate.Tagging> expected = Optional.of(new TagOnCreate.Tagging(
                                     actions(entry), List.of(), List.of(), entry.createAction(), entry.requestTags(),
-                                    entry.requestTagKeys(), entry.anyResource(), entry.anyTagging(),
+                                    entry.requestTagKeys(), entry.ownTagKeys(), entry.anyResource(), entry.anyTagging(),
                                     List.of(List.of("team", "env")), List.of(), entry.requestTagNames(),
                                     entry.onOperation(), through(entry)));
                             if (operation.getKey().startsWith("cloudfront:")) {
@@ -438,8 +444,9 @@ class TagOnCreateMembersTest {
         List<TagOnCreate.Scoped> scoped = member.tagging().stream().map(action -> new TagOnCreate.Scoped(action, set))
                 .toList();
         return Optional.of(new TagOnCreate.Tagging(actions(entry), scoped.isEmpty() ? set : List.of(), List.of(),
-                entry.createAction(), entry.requestTags(), entry.requestTagKeys(), entry.anyResource(),
-                entry.anyTagging(), List.of(), scoped, entry.requestTagNames(), entry.onOperation(), through(entry)));
+                entry.createAction(), entry.requestTags(), entry.requestTagKeys(), entry.ownTagKeys(),
+                entry.anyResource(), entry.anyTagging(), List.of(), scoped, entry.requestTagNames(),
+                entry.onOperation(), through(entry)));
     }
 
     /**

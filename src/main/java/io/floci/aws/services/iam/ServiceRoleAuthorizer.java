@@ -51,6 +51,11 @@ public class ServiceRoleAuthorizer {
         this.scpProvider = scpProvider;
     }
 
+    /** Whether roles are checked at all: IAM enforcement is on. */
+    public boolean enforces() {
+        return config.services().iam().enforcementEnabled();
+    }
+
     /**
      * Returns why {@code roleArn} may not be used by {@code servicePrincipal}, or empty when it may.
      *
@@ -62,7 +67,7 @@ public class ServiceRoleAuthorizer {
      */
     public Optional<String> refusal(String roleArn, String accountId, String servicePrincipal,
                                     String sourceArn, List<Permission> permissions) {
-        if (!config.services().iam().enforcementEnabled()) {
+        if (!enforces()) {
             return Optional.empty();
         }
         AwsArnUtils.Arn parsed;
@@ -86,6 +91,9 @@ public class ServiceRoleAuthorizer {
         if (!trustEvaluator.allowsService(role.get(), servicePrincipal,
                 sourceArn, accountId)) {
             return Optional.of("The role " + roleArn + " does not trust " + servicePrincipal + ".");
+        }
+        if (permissions.isEmpty()) {
+            return Optional.empty();
         }
         CallerContext caller = iamService.resolvePrincipalContext(role.get().getArn());
         List<List<String>> scpLevels = scpProvider.isResolvable()

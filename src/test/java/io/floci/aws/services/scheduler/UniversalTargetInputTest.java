@@ -86,6 +86,26 @@ class UniversalTargetInputTest {
         assertReason(action + " API is not supported.", service + ":" + action, input);
     }
 
+    @ParameterizedTest
+    @CsvSource({
+            "sqs:addPermission, 'QueueUrl, Label, AwsAccountIds, Actions'",
+            "ec2instanceconnect:sendSSHPublicKey, 'InstanceId, InstanceOSUser, SshPublicKey'",
+            "iam:createServiceLinkedRole, AwsServiceName"})
+    void aMissingMemberIsNamedAsTheSdkForJavaNamesIt(String action, String members) {
+        assertReason("Request payload is missing the following field(s): " + members + ".", action, "{}");
+    }
+
+    @Test
+    void aSynchronousExecutionIsNotSupportedOnceItsRequiredMembersAreThere() {
+        String action = "sfn:startSyncExecution";
+        assertReason("StartSyncExecution API is not supported.", action, "{\"StateMachineArn\":\"a\"}");
+        assertReason("StartSyncExecution API is not supported.", action, "{\"StateMachineArn\":1}");
+        assertReason("Request payload is missing the following field(s): StateMachineArn.", action, "{}");
+        assertReason("The request json provided is invalid.", action, "{");
+        assertReason("The api StartSyncExecution is not valid for the service aws-sdk:sfn.",
+                "sfn:StartSyncExecution", "{\"StateMachineArn\":\"a\"}");
+    }
+
     @Test
     void aReadWithoutItsRequiredMembersIsMissingThem() {
         assertReason("Request payload is missing the following field(s): QueueUrl.", "sqs:receiveMessage", "{}");

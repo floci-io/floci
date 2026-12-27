@@ -1,3 +1,7 @@
+AWS::Amplify::App	AmplifyCfnProvisioner
+AWS::Amplify::Branch	AmplifyCfnProvisioner
+AWS::Amplify::Domain	AmplifyCfnProvisioner
+AWS::Amplify::Webhook	AmplifyCfnProvisioner
 AWS::ApiGateway::Account	ApiGatewayAccountCfnProvisioner
 AWS::ApiGateway::ApiKey	ApiGatewayApiKeyCfnProvisioner
 AWS::ApiGateway::Authorizer	ApiGatewayRestApiCfnProvisioner
@@ -204,6 +208,7 @@ AWS::Redshift::ClusterParameterGroup	RedshiftClusterCfnProvisioner
 AWS::Redshift::ClusterSecurityGroup	RedshiftClusterCfnProvisioner
 AWS::Redshift::ClusterSubnetGroup	RedshiftClusterCfnProvisioner
 AWS::Redshift::EventSubscription	RedshiftEventSubscriptionCfnProvisioner
+AWS::Redshift::ScheduledAction	RedshiftScheduledActionCfnProvisioner
 AWS::RedshiftServerless::Namespace	RedshiftServerlessCfnProvisioner
 AWS::RedshiftServerless::Workgroup	RedshiftServerlessCfnProvisioner
 AWS::Route53::HealthCheck	Route53CfnProvisioner
@@ -212,6 +217,8 @@ AWS::Route53::RecordSet	Route53CfnProvisioner
 AWS::Route53::RecordSetGroup	Route53CfnProvisioner
 AWS::S3::Bucket	S3CfnProvisioner
 AWS::S3::BucketPolicy	S3CfnProvisioner
+AWS::S3Tables::Namespace	S3TablesCfnProvisioner
+AWS::S3Tables::TableBucket	S3TablesCfnProvisioner
 AWS::S3Vectors::Index	S3VectorsCfnProvisioner
 AWS::S3Vectors::VectorBucket	S3VectorsCfnProvisioner
 AWS::SES::ConfigurationSet	SesCfnProvisioner

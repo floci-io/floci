@@ -11,9 +11,11 @@ import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 /**
@@ -27,8 +29,8 @@ final class DynamoDbVectorSearch {
 
     private DynamoDbVectorSearch() {}
 
-    /** One search result: the projected item and its distance score. */
-    record Hit(ObjectNode item, double score) {}
+    /** One search result: the projected item, its distance score and the table item behind it. */
+    record Hit(ObjectNode item, double score, JsonNode source) {}
 
     /** A scored candidate, before the top-K cut decides whether it is worth projecting. */
     private record Candidate(JsonNode item, double score) {}
@@ -44,6 +46,7 @@ final class DynamoDbVectorSearch {
                             String projectionExpression) {
         float[] query = parseSearchVector(searchVector, index);
         checkConditionAgainstIndex(table, index, condition, exprAttrNames, exprAttrValues);
+        ItemFilter filter = new ItemFilter(table, index, condition, exprAttrNames, exprAttrValues);
 
         String hashAttribute = index.getHashAttributeName();
         String distanceFunction = index.getDistanceFunction();
@@ -54,7 +57,7 @@ final class DynamoDbVectorSearch {
             if (hashAttribute != null && !item.hasNonNull(hashAttribute)) {
                 continue;
             }
-            if (!ExpressionEvaluator.evaluate(condition, item, exprAttrNames, exprAttrValues)) {
+            if (!filter.accepts(item)) {
                 continue;
             }
             float[] stored = storedVector(item, index);
@@ -74,14 +77,48 @@ final class DynamoDbVectorSearch {
             return hits;
         }
         Set<String> projectedAttributes = projectedAttributeNames(table, index);
-        boolean rendersVector = projectionExpression != null && !projectionExpression.isBlank()
-                && ProjectionEvaluator.topLevelAttributes(projectionExpression, exprAttrNames)
-                        .contains(index.getVectorAttributeName());
+        boolean rendersVector = rendersVector(index, projectionExpression, exprAttrNames);
         for (Candidate candidate : top) {
             hits.add(new Hit(projectHit(candidate.item(), index, projectedAttributes,
-                    projectionExpression, exprAttrNames, rendersVector), candidate.score()));
+                    projectionExpression, exprAttrNames, rendersVector), candidate.score(), candidate.item()));
         }
         return hits;
+    }
+
+    private static boolean rendersVector(VectorIndex index, String projectionExpression, JsonNode exprAttrNames) {
+        return projectionExpression != null && !projectionExpression.isBlank()
+                && ProjectionEvaluator.topLevelAttributes(projectionExpression, exprAttrNames)
+                        .contains(index.getVectorAttributeName());
+    }
+
+    // ── Consumed capacity ──
+
+    private static final int MIN_REQUEST_BYTES = 1024;
+    private static final int RESULT_OVERHEAD_BYTES = 66;
+    private static final int LONG_VALUE_BYTES = 128;
+
+    /**
+     * What a search is billed: each result at the size of its index entry, whatever the projection returns.
+     * AWS adds a part that varies between identical searches. Floci adds the size of the search vector instead.
+     */
+    static double requestBytes(TableDefinition table, VectorIndex index, List<Hit> hits,
+                               String projectionExpression, JsonNode exprAttrNames) {
+        long vectorBytes = index.getDimensions() * DynamoDbItemSize.VECTOR_COMPONENT_BYTES;
+        long perResult = RESULT_OVERHEAD_BYTES
+                + (rendersVector(index, projectionExpression, exprAttrNames) ? vectorBytes + 1 : 0);
+        Set<String> projected = "ALL".equals(index.getProjectionType()) ? null : projectedAttributeNames(table, index);
+        long total = vectorBytes;
+        for (Hit hit : hits) {
+            total += perResult;
+            for (Map.Entry<String, JsonNode> attribute : hit.source().properties()) {
+                String name = attribute.getKey();
+                if (!name.equals(index.getVectorAttributeName()) && (projected == null || projected.contains(name))) {
+                    int size = DynamoDbItemSize.attributeValueSize(attribute.getValue());
+                    total += size + (size < LONG_VALUE_BYTES ? 2 : 3);
+                }
+            }
+        }
+        return Math.max(MIN_REQUEST_BYTES, total);
     }
 
     // ── Search vector ──
@@ -110,6 +147,8 @@ final class DynamoDbVectorSearch {
 
     // ── SearchConditionExpression ──
 
+    private static final int MAX_CONDITIONS = 50;
+
     /**
      * Parses the condition and checks it without the table, returning null when there is none.
      * AWS does this before it looks up the table: syntax, then the generic checks in written
@@ -129,6 +168,10 @@ final class DynamoDbVectorSearch {
         collectLeaves(condition, false, leaves);
         for (Leaf leaf : leaves) {
             checkLeafShape(leaf.expr());
+        }
+        if (MAX_CONDITIONS < leaves.size()) {
+            throw invalidCondition("The expression contains too many conditions; number of conditions: "
+                    + leaves.size() + ", maximum: " + MAX_CONDITIONS);
         }
         return condition;
     }
@@ -226,6 +269,17 @@ final class DynamoDbVectorSearch {
                 throw invalidCondition("SearchConditionExpression cannot have conditions on "
                         + "nested attributes");
             }
+        }
+        if (leaf instanceof ExpressionEvaluator.InExpr in && in.candidates().stream()
+                .anyMatch(ExpressionEvaluator.PathOperand.class::isInstance)) {
+            throw invalidCondition("The IN operator list must contain only expression attribute values "
+                    + "(:value), not attribute names");
+        }
+        if (leaf instanceof ExpressionEvaluator.BetweenExpr between
+                && (between.low() instanceof ExpressionEvaluator.PathOperand
+                || between.high() instanceof ExpressionEvaluator.PathOperand)) {
+            throw invalidCondition("The BETWEEN operator bounds must be expression attribute values "
+                    + "(:value), not attribute names");
         }
         if (paths.isEmpty()) {
             throw invalidCondition("Invalid condition in SearchConditionExpression: No attribute "
@@ -339,6 +393,67 @@ final class DynamoDbVectorSearch {
     }
 
     // ── Candidates ──
+
+    /** Compares Number attributes as doubles, except the HASH attribute, which has to match exactly. */
+    private static final class ItemFilter {
+
+        // Decimals of up to 15 digits stay distinct as doubles.
+        private static final int EXACT_DOUBLE_LENGTH = 15;
+
+        private final ExpressionEvaluator.Expr condition;
+        private final ExpressionEvaluator.Expr hashCondition;
+        private final List<String> numberAttributes;
+        private final JsonNode names;
+        private final JsonNode values;
+        private final JsonNode roundedValues;
+
+        ItemFilter(TableDefinition table, VectorIndex index, ExpressionEvaluator.Expr condition, JsonNode names,
+                   JsonNode values) {
+            this.condition = condition;
+            this.names = names;
+            this.values = values;
+            this.numberAttributes = condition == null ? List.of() : index.getSearchSchemaAttributeNames().stream()
+                    .filter(attribute -> "N".equals(table.attributeType(attribute)))
+                    .toList();
+            String hashAttribute = index.getHashAttributeName();
+            this.hashCondition = hashAttribute != null && numberAttributes.contains(hashAttribute)
+                    ? hashCondition(condition, hashAttribute, names) : null;
+            this.roundedValues = numberAttributes.isEmpty() || values == null
+                    ? values : withDoubles(values, values.propertyNames());
+        }
+
+        private static ExpressionEvaluator.Expr hashCondition(ExpressionEvaluator.Expr condition,
+                                                              String hashAttribute, JsonNode names) {
+            List<Leaf> leaves = new ArrayList<>();
+            collectLeaves(condition, false, leaves);
+            return leaves.stream().map(Leaf::expr)
+                    .filter(leaf -> leafAttribute(leaf, names).equals(hashAttribute))
+                    .findFirst().orElse(null);
+        }
+
+        boolean accepts(JsonNode item) {
+            if (hashCondition != null && !ExpressionEvaluator.evaluate(hashCondition, item, names, values)) {
+                return false;
+            }
+            return ExpressionEvaluator.evaluate(condition, withDoubles(item, numberAttributes), names, roundedValues);
+        }
+
+        private static JsonNode withDoubles(JsonNode attributes, Collection<String> candidates) {
+            ObjectNode rounded = null;
+            for (String name : candidates) {
+                JsonNode number = attributes.path(name).path("N");
+                if (!number.isValueNode() || JsonNodes.asText(number).length() <= EXACT_DOUBLE_LENGTH) {
+                    continue;
+                }
+                if (rounded == null) {
+                    rounded = shallowCopy((ObjectNode) attributes);
+                }
+                rounded.set(name, JsonNodeFactory.instance.objectNode()
+                        .put("N", Double.toString(Double.parseDouble(JsonNodes.asText(number)))));
+            }
+            return rounded != null ? rounded : attributes;
+        }
+    }
 
     /**
      * The item's vector narrowed to f32, or null when the item is not in the index at all. A

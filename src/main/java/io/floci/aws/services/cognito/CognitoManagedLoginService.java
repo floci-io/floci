@@ -45,16 +45,6 @@ public class CognitoManagedLoginService {
     }
 
     /**
-     * Signs a user in to the client's pool with their password and opens a session for them.
-     *
-     * @return the session's id, the value of the browser's session cookie
-     * @throws AwsException when the user cannot sign in, with the reason in its message
-     */
-    public String signIn(UserPoolClient client, String username, String password) {
-        return openSession(client, cognitoService.authenticateManagedLogin(client, username, password));
-    }
-
-    /**
      * The factors the sign-in page offers after the username, the same for every username, or an empty
      * list when the page is the plain username and password form. Choice-based sign-in applies when the
      * pool's sign-in policy allows EMAIL_OTP and the client allows USER_AUTH; the page offers the
@@ -92,7 +82,7 @@ public class CognitoManagedLoginService {
         return openSession(client, cognitoService.completeManagedLoginEmailOtp(client, userAuthSession, code));
     }
 
-    private String openSession(UserPoolClient client, CognitoUser user) {
+    String openSession(UserPoolClient client, CognitoUser user) {
         Instant signedInAt = clock.instant();
         return stateStore.putSession(new CognitoManagedLoginSession(
                 client.getUserPoolId(), user.getUsername(), signedInAt, signedInAt.plus(SESSION_LIFETIME)));

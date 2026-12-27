@@ -110,8 +110,8 @@ public class MwaaLogShipper {
     /**
      * Applies the environment's {@code LoggingConfiguration}: "Amazon MWAA creates a log group for each Airflow logging
      * option you enable" (user guide), whose ARN the option then names. A disabled option names none, and a group it
-     * had stays. An option that {@code previous} had enabled already keeps its group, which is not made again if it
-     * was deleted.
+     * had stays. A new group is encrypted with the environment's KMS key, if it has one. An option that
+     * {@code previous} had enabled already keeps its group, which is not made again if it was deleted.
      */
     public void configure(Environment environment, LoggingConfiguration previous) {
         LoggingConfiguration logging = environment.getLoggingConfiguration();
@@ -138,7 +138,7 @@ public class MwaaLogShipper {
         String group = type.groupOf(environment.getName());
         String account = MwaaEnvironmentManager.environmentAccount(environment);
         String region = regionResolver.regionOf(environment.getArn());
-        sink.ensureGroup(account, group, region);
+        sink.ensureGroup(account, group, MwaaKmsKey.arnOf(environment), region);
         return AwsArnUtils.Arn.of("logs", region, account, "log-group:" + group + ":*").toString();
     }
 

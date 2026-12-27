@@ -2279,6 +2279,49 @@ class SqsServiceTest {
     }
 
     @Test
+    void createQueue_redrivePolicyNamingAMissingQueueIsRejectedAndTheQueueIsNotCreated() {
+        String policy = redrivePolicy(queueArn("no-such-dlq"));
+
+        AwsException ex = assertThrows(AwsException.class, () -> sqsService.createQueue("orders",
+                Map.of("RedrivePolicy", policy), "us-east-1"));
+
+        assertEquals("InvalidParameterValue", ex.getErrorCode());
+        assertEquals("Value " + policy + " for parameter RedrivePolicy is invalid. "
+                + "Reason: Dead letter target does not exist.", ex.getMessage());
+        assertThrows(AwsException.class, () -> sqsService.getQueueUrl("orders", "us-east-1"));
+    }
+
+    @Test
+    void setQueueAttributes_redrivePolicyNamingAMissingQueueIsRejectedAndChangesNothing() {
+        Queue source = sqsService.createQueue("orders", null, "us-east-1");
+
+        String policy = redrivePolicy(queueArn("no-such-dlq"));
+
+        AwsException ex = assertThrows(AwsException.class, () -> sqsService.setQueueAttributes(source.getQueueUrl(),
+                Map.of("VisibilityTimeout", "7", "RedrivePolicy", policy), "us-east-1"));
+
+        assertEquals("InvalidParameterValue", ex.getErrorCode());
+        assertEquals("Value " + policy + " for parameter RedrivePolicy is invalid. "
+                + "Reason: Dead letter target does not exist.", ex.getMessage());
+        Map<String, String> stored = sqsService.getQueueAttributes(source.getQueueUrl(), List.of("All"), "us-east-1");
+        assertFalse(stored.containsKey("RedrivePolicy"));
+        assertEquals("30", stored.get("VisibilityTimeout"));
+    }
+
+    @Test
+    void receiveMessage_deadLetterQueueDeletedAfterThePolicyWasSet_keepsTheMessage() {
+        Queue dlq = sqsService.createQueue("deleted-dlq", null, "us-east-1");
+        Queue source = sqsService.createQueue("deleted-dlq-source",
+                Map.of("RedrivePolicy", redrivePolicy(queueArn("deleted-dlq"), 1)), "us-east-1");
+        sqsService.sendMessage(source.getQueueUrl(), "m", 0, null, null, "us-east-1");
+        assertEquals(1, sqsService.receiveMessage(source.getQueueUrl(), 1, 0, 0, "us-east-1").size());
+        sqsService.deleteQueue(dlq.getQueueUrl(), "us-east-1");
+
+        assertEquals(1, sqsService.receiveMessage(source.getQueueUrl(), 1, 0, 0, "us-east-1").size());
+        assertEquals(List.of("m"), bodies(sqsService.peekMessages(source.getQueueUrl(), "us-east-1")));
+    }
+
+    @Test
     void receiveMessage_redrivePolicyChangedAfterFirstReceive_usesNewMaxReceiveCount() {
         Queue dlq = sqsService.createQueue("chg-dlq", null, "us-east-1");
         String dlqArn = queueArn("chg-dlq");

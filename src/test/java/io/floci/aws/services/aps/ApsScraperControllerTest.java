@@ -4,7 +4,6 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.aps.model.Scraper;
-import jakarta.ws.rs.core.HttpHeaders;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
@@ -42,7 +41,7 @@ class ApsScraperControllerTest {
         created.setStatus("CREATING");
         when(service.createScraper(eq("us-east-1"), any())).thenReturn(created);
 
-        assertEquals(202, controller.createScraper(Mockito.mock(HttpHeaders.class), request(CONFIGURATION))
+        assertEquals(202, controller.createScraper(request(CONFIGURATION))
                 .getStatus());
 
         ArgumentCaptor<ObjectNode> sent = ArgumentCaptor.forClass(ObjectNode.class);
@@ -54,7 +53,7 @@ class ApsScraperControllerTest {
     @Test
     void aConfigurationBlobThatIsNotBase64IsAValidationException() {
         AwsException refused = assertThrows(AwsException.class,
-                () -> controller.createScraper(Mockito.mock(HttpHeaders.class), request("not base64!")));
+                () -> controller.createScraper(request("not base64!")));
 
         assertEquals("ValidationException", refused.getErrorCode());
         Mockito.verifyNoInteractions(service);
@@ -68,7 +67,7 @@ class ApsScraperControllerTest {
                 "cloudWatchConfiguration", Map.of("datasetArn", "arn:aws:cloudwatch:us-east-1:000000000000:dataset/d")));
 
         AwsException refused = assertThrows(AwsException.class,
-                () -> controller.createScraper(Mockito.mock(HttpHeaders.class), request));
+                () -> controller.createScraper(request));
 
         assertEquals("ValidationException", refused.getErrorCode());
         assertEquals("FIELD_VALIDATION_FAILED", refused.getExtendedData().get("reason"));
@@ -82,7 +81,7 @@ class ApsScraperControllerTest {
         for (Map<String, Object> exporter : List.<Map<String, Object>>of(Map.of(),
                 Map.of("domainArn", ""), Map.of("domainArn", "arn:aws:es:us-east-1:000000000000:collection/logs"))) {
             AwsException refused = assertThrows(AwsException.class, () -> controller.createScraper(
-                    Mockito.mock(HttpHeaders.class), withOpenSearchExporter(exporter)), exporter.toString());
+                    withOpenSearchExporter(exporter)), exporter.toString());
 
             assertEquals("ValidationException", refused.getErrorCode(), exporter.toString());
             assertEquals("FIELD_VALIDATION_FAILED", refused.getExtendedData().get("reason"), exporter.toString());
@@ -94,7 +93,7 @@ class ApsScraperControllerTest {
         created.setArn("arn:aws:aps:us-east-1:000000000000:scraper/s-1");
         created.setStatus("CREATING");
         when(service.createScraper(eq("us-east-1"), any())).thenReturn(created);
-        assertEquals(202, controller.createScraper(Mockito.mock(HttpHeaders.class), withOpenSearchExporter(
+        assertEquals(202, controller.createScraper(withOpenSearchExporter(
                 Map.of("domainArn", "arn:aws:es:us-east-1:000000000000:domain/logs"))).getStatus());
     }
 
@@ -109,7 +108,7 @@ class ApsScraperControllerTest {
         for (Map<String, Object> destination : List.<Map<String, Object>>of(Map.of(),
                 Map.of("unknownDestination", Map.of()))) {
             AwsException refused = assertThrows(AwsException.class, () -> controller.updateScraperLoggingConfiguration(
-                    Mockito.mock(HttpHeaders.class), "s-1", Map.of("loggingDestination", destination)));
+                    "s-1", Map.of("loggingDestination", destination)));
 
             assertEquals("ValidationException", refused.getErrorCode(), destination.toString());
         }

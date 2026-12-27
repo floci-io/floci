@@ -556,7 +556,8 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
 
     /**
      * Version counters and event-invoke configs are durable Lambda state: a counter
-     * lost on restart re-issues already-used version numbers from PublishVersion.
+     * lost on restart re-issues already-used version numbers from PublishVersion, and
+     * so would one dropped with its function, which is why it outlives DeleteFunction.
      * Wrapped through the same "lambda" storage key as the function store.
      */
     void initializeStorage() {
@@ -1592,8 +1593,8 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
                 executorService.dropPending(fn);
             }
             reclaimLegacyCodeDirectoryIfUnused(functionName);
-            versionCounters.remove(versionCounterKey(region, fn));
-            versionCounters.remove(legacyVersionCounterKey(region, functionName));
+            // versionCounters keeps its entry: AWS never reuses a version number, even for a function
+            // deleted and created again, so an ARN ending in :1 cannot come to name other code.
             failedReactiveSyncs.remove(arn);
             eventInvokeEntries(region, arn).forEach(entry -> eventInvokeConfigs.remove(entry.getKey()));
             if (aliasStore != null) {
@@ -2077,7 +2078,8 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         // The model documents a per-source default: 10 for SQS, 100 for every other source type.
         int defaultBatchSize = AwsArnUtils.isArnFor(eventSourceArn, "sqs")
                 ? DEFAULT_SQS_BATCH_SIZE : DEFAULT_STREAM_BATCH_SIZE;
-        int batchSize = toInt(request.get("BatchSize"), defaultBatchSize);
+        Integer requestedBatchSize = parseBatchSize("CreateEventSourceMapping", request);
+        int batchSize = requestedBatchSize != null ? requestedBatchSize : defaultBatchSize;
         Integer maximumBatchingWindowInSeconds = parseMaximumBatchingWindow(request);
         boolean enabled = !Boolean.FALSE.equals(request.get("Enabled"));
 
@@ -2540,6 +2542,16 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         return boundedInteger(request.get("MaximumBatchingWindowInSeconds"), "MaximumBatchingWindowInSeconds", 0, 300);
     }
 
+    private Integer parseBatchSize(String operation, Map<String, Object> request) {
+        Object raw = request.get("BatchSize");
+        if (raw == null) {
+            return null;
+        }
+        JsonNode batchSize = objectMapper.valueToTree(raw);
+        LambdaEventSourceMappingRequestShapes.checkBatchSize(operation, batchSize);
+        return batchSize.intValue();
+    }
+
     private Integer parseMaximumRetryAttempts(Map<String, Object> request) {
         return boundedInteger(request.get("MaximumRetryAttempts"), "MaximumRetryAttempts", -1, 10000);
     }
@@ -2702,7 +2714,8 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         List<Consumer<EventSourceMapping>> changes = new ArrayList<>();
 
         if (request.containsKey("BatchSize")) {
-            int batchSize = toInt(request.get("BatchSize"), esm.getBatchSize());
+            Integer requestedBatchSize = parseBatchSize("UpdateEventSourceMapping", request);
+            int batchSize = requestedBatchSize != null ? requestedBatchSize : esm.getBatchSize();
             changes.add(m -> m.setBatchSize(batchSize));
         }
         if (request.containsKey("MaximumBatchingWindowInSeconds")) {

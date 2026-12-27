@@ -46,6 +46,12 @@ public class EmrCluster {
     // Whether its security configuration turned on runtime roles as it was created; null for a cluster stored before
     // Floci kept it.
     private Boolean runtimeRoleEnabled;
+    // Whether its security configuration allowed only IMDSv2 as it was created; null for a cluster stored before Floci
+    // kept it.
+    private Boolean imdsV2Only;
+    // The configurations its security configuration gave its nodes as it was created, raw JSON; null where it gave
+    // none, or for a cluster stored before Floci kept them.
+    private String securityConfigurations;
     private int normalizedInstanceHours;
     private int stepConcurrencyLevel = 1;
     private int ebsRootVolumeSize;
@@ -76,6 +82,10 @@ public class EmrCluster {
     private boolean bootstrapImageHasFlink;
     // Whether that image holds Floci's Sqoop, which one made while Floci had it off does not; Floci's own.
     private boolean bootstrapImageHasSqoop;
+    // Whether that image holds Floci's Zeppelin, which one made while Floci had it off does not; Floci's own.
+    private boolean bootstrapImageHasZeppelin;
+    // Whether that image holds Floci's Oozie, which one made while Floci had it off does not; Floci's own.
+    private boolean bootstrapImageHasOozie;
     // The image each core or task node's own bootstrap left, which it runs from, by node id, and those of the nodes the
     // cluster no longer has, which one being decommissioned may still run from, until the cluster ends; Floci's own.
     private Map<String, String> nodeBootstrapImages = new LinkedHashMap<>();
@@ -276,6 +286,16 @@ public class EmrCluster {
         this.bootstrapImageHasSqoop = bootstrapImageHasSqoop;
     }
 
+    public boolean isBootstrapImageHasZeppelin() { return bootstrapImageHasZeppelin; }
+    public void setBootstrapImageHasZeppelin(boolean bootstrapImageHasZeppelin) {
+        this.bootstrapImageHasZeppelin = bootstrapImageHasZeppelin;
+    }
+
+    public boolean isBootstrapImageHasOozie() { return bootstrapImageHasOozie; }
+    public void setBootstrapImageHasOozie(boolean bootstrapImageHasOozie) {
+        this.bootstrapImageHasOozie = bootstrapImageHasOozie;
+    }
+
     public boolean isStorageCreated() { return storageCreated; }
     public void setStorageCreated(boolean storageCreated) { this.storageCreated = storageCreated; }
 
@@ -341,4 +361,12 @@ public class EmrCluster {
 
     public Boolean getRuntimeRoleEnabled() { return runtimeRoleEnabled; }
     public void setRuntimeRoleEnabled(Boolean runtimeRoleEnabled) { this.runtimeRoleEnabled = runtimeRoleEnabled; }
+
+    public Boolean getImdsV2Only() { return imdsV2Only; }
+    public void setImdsV2Only(Boolean imdsV2Only) { this.imdsV2Only = imdsV2Only; }
+
+    public String getSecurityConfigurations() { return securityConfigurations; }
+    public void setSecurityConfigurations(String securityConfigurations) {
+        this.securityConfigurations = securityConfigurations;
+    }
 }

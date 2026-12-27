@@ -128,6 +128,20 @@ class AthenaTrinoJsonFunctionsSidecarIntegrationTest {
     }
 
     @Test
+    void arrayTypesWrittenAfterTheirElementAndCallsWithACommentRun() {
+        Map<String, Object> row = row(duck, "SELECT typeof(CAST(json_parse('[[1]]') AS bigint array array)) AS nested, "
+                + "typeof(CAST(json_parse('[[1]]') AS array(json) array)) AS mixed, "
+                + "typeof(CAST(NULL AS ROW(a bigint array, t timestamp(3) with time zone array) array)) AS named, "
+                + "typeof(CAST(NULL AS ROW(bigint array, double precision array))) AS unnamed, "
+                + "typeof(CAST /* a (note) */ (json_parse('[1]') AS ARRAY<JSON>)) AS commented, "
+                + "json_extract_scalar -- a (note\n ('{\"a b\":1}', '$[\"a b\"]') AS path");
+
+        assertEquals(Map.of("nested", "BIGINT[][]", "mixed", "JSON[][]",
+                "named", "STRUCT(a BIGINT[], t TIMESTAMP WITH TIME ZONE[])[]",
+                "unnamed", "STRUCT(field0 BIGINT[], field1 DOUBLE[])", "commented", "JSON[]", "path", "1"), row);
+    }
+
+    @Test
     void cardinalityCountsTheElementsOfAnArrayAndTheEntriesOfAMap() {
         Map<String, Object> row = row(duck, "SELECT cardinality(ARRAY[1, 2, 3]) AS arr, "
                 + "cardinality(CAST(json_parse('[]') AS ARRAY(varchar))) AS empty_arr, "

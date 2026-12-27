@@ -9,6 +9,7 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.LongNode;
 import tools.jackson.databind.node.StringNode;
 
+import java.util.Collection;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Consumer;
@@ -57,6 +58,14 @@ public interface CfnResourceProvisioner {
         return StringNode.valueOf(value);
     }
 
+    /**
+     * The name a resource of {@code properties} that give it none is created under, made of {@code generated}, the one
+     * the stack generates for it.
+     */
+    default String generatedName(String resourceType, JsonNode properties, String generated) {
+        return generated;
+    }
+
     void provision(StackResource resource, JsonNode properties, ProvisionContext ctx);
 
     /**
@@ -84,6 +93,15 @@ public interface CfnResourceProvisioner {
      */
     default void delete(StackResource resource, String region) {
         delete(resource.getResourceType(), resource.getPhysicalId(), region);
+    }
+
+    /**
+     * Whether another of {@code stackResources}, the stack's resources as they are now, still
+     * declares what this one made. The stack then drops the resource without deleting anything.
+     */
+    default boolean isDeclaredElsewhere(StackResource resource, String region,
+                                        Collection<StackResource> stackResources) {
+        return false;
     }
 
     /**

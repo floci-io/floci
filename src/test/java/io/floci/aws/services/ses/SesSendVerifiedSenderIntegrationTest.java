@@ -457,12 +457,44 @@ class SesSendVerifiedSenderIntegrationTest {
         assertMessageRejected(sendEmail(DELEGATE_AUTH_V1, OWNER_ADDRESS), OWNER_ADDRESS);
     }
 
+    /**
+     * An identity ARN of the caller's own account is checked as the identity it names there, which the delegate never
+     * verified, and the refusal names the ARN, as AWS's does ("The following identities failed the check in region
+     * US-WEST-2: arn:aws:ses:...:identity/example.com", wire capture).
+     */
     @Test
-    void v1SendEmail_sourceArnOfTheCallersOwnAccount_returnsMessageRejected() {
+    void v1SendEmail_sourceArnOfTheCallersOwnAccount_returnsMessageRejectedNamingTheArn() {
         verifyOwnerAddress();
 
         assertMessageRejected(sendEmail(DELEGATE_AUTH_V1, OWNER_ADDRESS)
-            .formParam("SourceArn", DELEGATE_IDENTITY_ARN), OWNER_ADDRESS);
+            .formParam("SourceArn", DELEGATE_IDENTITY_ARN), DELEGATE_IDENTITY_ARN);
+    }
+
+    /**
+     * The delegate sender "must send the emails from the AWS Region in which the identity owner's identity is
+     * verified" (developer guide, sending authorization): an identity of another account its owner never verified
+     * refuses the send, named by its ARN.
+     */
+    @Test
+    void v1SendEmail_sourceArnOfAnotherAccountsUnverifiedIdentity_returnsMessageRejectedNamingTheArn() {
+        String address = "pending@owner-unverified.floci.test";
+        String arn = "arn:aws:ses:us-east-1:" + OWNER_ACCOUNT + ":identity/" + address;
+
+        assertMessageRejected(sendEmail(DELEGATE_AUTH_V1, address).formParam("SourceArn", arn), arn);
+    }
+
+    /**
+     * A nominated identity is checked itself: a domain of the caller's own account it never verified refuses the send,
+     * though the address in it is verified, and the refusal names the domain's ARN (wire capture of v1 SendEmail).
+     */
+    @Test
+    void v1SendEmail_sourceArnOfAnUnverifiedDomain_returnsMessageRejectedThoughTheAddressIsVerified() {
+        String address = "self@own-nominated.floci.test";
+        String arn = "arn:aws:ses:us-east-1:000000000000:identity/own-nominated.floci.test";
+        verifyEmailIdentity(address);
+
+        assertMessageRejected(sendEmail(SesV1Requests.AUTH, address).formParam("SourceArn", arn), arn);
+        assertSent(sendEmail(SesV1Requests.AUTH, address), "SendEmail");
     }
 
     @Test
@@ -496,14 +528,17 @@ class SesSendVerifiedSenderIntegrationTest {
                 "The address '" + OWNER_ADDRESS + "' does not align with the given ARN '" + arn + "'.");
     }
 
+    /**
+     * The ARN of the Source's domain or a parent of it aligns, so the send reaches the check of that identity, which
+     * the owner never verified, rather than the refusal of an ARN that does not align.
+     */
     @Test
     void v1SendEmail_sourceArnOfTheSourcesDomainOrAParentOfIt_aligns() {
         verifyOwnerAddress();
 
         for (String domain : List.of("owner.floci.test", "OWNER.Floci.test", "floci.test")) {
-            assertSent(sendEmail(DELEGATE_AUTH_V1, OWNER_ADDRESS)
-                .formParam("SourceArn", "arn:aws:ses:us-east-1:" + OWNER_ACCOUNT + ":identity/" + domain),
-                    "SendEmail");
+            String arn = "arn:aws:ses:us-east-1:" + OWNER_ACCOUNT + ":identity/" + domain;
+            assertMessageRejected(sendEmail(DELEGATE_AUTH_V1, OWNER_ADDRESS).formParam("SourceArn", arn), arn);
         }
     }
 
@@ -511,11 +546,10 @@ class SesSendVerifiedSenderIntegrationTest {
     @Test
     void v1SendEmail_sourceArnOfTheDomainOfAQuotedLocalPartHoldingAnAt_aligns() {
         String quoted = "\"a@b\"@owner.floci.test";
+        String arn = "arn:aws:ses:us-east-1:" + OWNER_ACCOUNT + ":identity/owner.floci.test";
         verifyOwnerAddress(quoted);
 
-        assertSent(sendEmail(DELEGATE_AUTH_V1, quoted)
-            .formParam("SourceArn", "arn:aws:ses:us-east-1:" + OWNER_ACCOUNT + ":identity/owner.floci.test"),
-                "SendEmail");
+        assertMessageRejected(sendEmail(DELEGATE_AUTH_V1, quoted).formParam("SourceArn", arn), arn);
     }
 
     @Test
@@ -581,11 +615,11 @@ class SesSendVerifiedSenderIntegrationTest {
         assertMessageRejectedV2(v2(SesV2Requests.AUTH).body(rawBody(from,
                 rawMessage("raw-header@unverified-sender.floci.test", "X-SES-RETURN-PATH-ARN: not-an-arn-header"))),
                 from);
+        String fromArn = "arn:aws:ses:us-east-1:000000000000:identity/" + from;
         String overriding = rawBody(from, rawMessage("raw-header@unverified-sender.floci.test",
                 "X-SES-FROM-ARN: not-an-arn-header")).replace("\"FromEmailAddress\"",
-                "\"FromEmailAddressIdentityArn\": \"arn:aws:ses:us-east-1:000000000000:identity/" + from
-                        + "\", \"FromEmailAddress\"");
-        assertMessageRejectedV2(v2(SesV2Requests.AUTH).body(overriding), from);
+                "\"FromEmailAddressIdentityArn\": \"" + fromArn + "\", \"FromEmailAddress\"");
+        assertMessageRejectedV2(v2(SesV2Requests.AUTH).body(overriding), fromArn);
     }
 
     @Test
@@ -733,6 +767,16 @@ class SesSendVerifiedSenderIntegrationTest {
                     "Content": {"Simple": {"Subject": {"Data": "s"}, "Body": {"Text": {"Data": "b"}}}}
                 }
                 """.formatted(OWNER_ADDRESS, OWNER_IDENTITY_ARN, OWNER_ADDRESS, OWNER_IDENTITY_ARN)));
+    }
+
+    /** v2 checks a nominated identity of another account in that account too, and names its ARN. */
+    @Test
+    void v2SendEmail_fromIdentityArnOfAnotherAccountsUnverifiedIdentity_returnsMessageRejectedNamingTheArn() {
+        String address = "pending-v2@owner-unverified.floci.test";
+        String arn = "arn:aws:ses:us-east-1:" + OWNER_ACCOUNT + ":identity/" + address;
+
+        assertMessageRejectedV2(v2(DELEGATE_AUTH_V2).body(simpleBody(address).replace("\"FromEmailAddress\"",
+                "\"FromEmailAddressIdentityArn\": \"" + arn + "\", \"FromEmailAddress\"")), arn);
     }
 
     @Test

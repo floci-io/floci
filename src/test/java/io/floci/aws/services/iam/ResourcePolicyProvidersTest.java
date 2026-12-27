@@ -139,6 +139,21 @@ class ResourcePolicyProvidersTest {
         verify(kms, never()).resourceRegion("kms", key);
     }
 
+    @Test
+    void theProvidersAreToldARequestRestsOnTheGrantsOnlyWhereThePolicyAloneDidNotAllowIt() {
+        when(kms.grantees(anyString(), anyString(), any(), any())).thenReturn(List.of(ROLE));
+
+        ResourcePolicyProviders.withGrants(providers, evaluator, ResourcePolicyDecision.ALLOW, SESSION, "kms:Decrypt",
+                KEY, callerIn(ACCOUNT), null);
+        ResourcePolicyProviders.withGrants(providers, evaluator, ResourcePolicyDecision.ALLOW_ACCOUNT, SESSION,
+                "kms:Decrypt", KEY, callerIn(ACCOUNT), null);
+        verify(kms, never()).decidedByGrants(anyString(), anyString(), any());
+
+        assertEquals(ResourcePolicyDecision.GRANT, ResourcePolicyProviders.withGrants(providers, evaluator,
+                ResourcePolicyDecision.MISSING_REQUIRED_ALLOW, SESSION, "kms:Decrypt", KEY, callerIn(ACCOUNT), null));
+        verify(kms).decidedByGrants(KEY, "kms:Decrypt", ACCOUNT);
+    }
+
     private static Map<String, List<String>> callerIn(String account) {
         return Map.of(IamGlobalConditionKeys.key(IamGlobalConditionKeys.ValueSource.PRINCIPAL_ACCOUNT),
                 List.of(account));

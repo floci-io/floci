@@ -2,7 +2,11 @@ package io.floci.aws.services.paymentcryptography;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.paymentcryptography.crypto.BlockMode;
+import io.floci.aws.services.paymentcryptography.crypto.Bytes;
+import io.floci.aws.services.paymentcryptography.crypto.Ciphers;
 import io.floci.aws.services.paymentcryptography.crypto.DukptCrypto;
+import io.floci.aws.services.paymentcryptography.crypto.EmvCrypto;
 import io.floci.aws.services.paymentcryptography.crypto.PinBlockFormat;
 import io.floci.aws.services.paymentcryptography.crypto.PinCrypto;
 import io.floci.aws.services.paymentcryptography.model.PaymentCryptographyKey;
@@ -11,13 +15,16 @@ import jakarta.inject.Inject;
 import tools.jackson.databind.JsonNode;
 
 import java.security.SecureRandom;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
 import static io.floci.aws.services.paymentcryptography.PaymentCryptographyAttributes.soleVariant;
 import static io.floci.aws.services.paymentcryptography.PaymentCryptographyAttributes.text;
+import static io.floci.aws.services.paymentcryptography.PaymentCryptographyKeyRules.material;
 import static io.floci.aws.services.paymentcryptography.PaymentCryptographyKeyRules.materialHex;
+import static io.floci.aws.services.paymentcryptography.PaymentCryptographyKeyRules.requireAlgorithm;
 import static io.floci.aws.services.paymentcryptography.PaymentCryptographyKeyRules.requireFamily;
 import static io.floci.aws.services.paymentcryptography.PaymentCryptographyKeyRules.requireMode;
 import static io.floci.aws.services.paymentcryptography.PaymentCryptographyKeyRules.requireUsage;
@@ -37,7 +44,10 @@ import static io.floci.aws.services.paymentcryptography.PaymentCryptographyKeyRu
  * builds it. The format decides the cipher, so a format and a key from different families are refused
  * together rather than producing a garbled PIN.
  *
- * <p>The IBM 3624 variants, the AS2805 translation and the EMV PIN change MAC are not made.
+ * <p>GenerateMacEmvPinChange writes the new PIN as the block an EMV card reads, and MACs the
+ * issuer script that carries it.
+ *
+ * <p>The IBM 3624 variants and the AS2805 translation are not made.
  * A request that asks for one of them is refused with the error that says so, rather than
  * answered with something of another kind.
  */
@@ -55,11 +65,25 @@ public class PaymentCryptographyPinOperations {
     private static final List<String> VISA_VERIFICATION_USAGES = List.of(
             "TR31_V2_VISA_PIN_VERIFICATION_KEY");
 
+    /** The usages a key may have for the MAC of an issuer script. */
+    private static final List<String> INTEGRITY_USAGES = List.of("TR31_E2_EMV_MKEY_INTEGRITY");
+
+    /** The usages a key may have for the PIN block of an issuer script. */
+    private static final List<String> CONFIDENTIALITY_USAGES = List.of(
+            "TR31_E1_EMV_MKEY_CONFIDENTIALITY");
+
+    /** The usages a key may have for the application cryptogram. */
+    private static final List<String> CRYPTOGRAM_USAGES = List.of(
+            "TR31_E0_EMV_MKEY_APP_CRYPTOGRAMS");
+
     /** The usages a key may have for the derivation a DUKPT PIN key is made by. */
     private static final List<String> DERIVATION_USAGES = List.of(
             "TR31_B0_BASE_DERIVATION_KEY");
 
-    /** The source of the random fill of the format 3 blocks and the format 4 pads. */
+    /** The hexadecimal the blocks and the MACs are written in. */
+    private static final HexFormat HEX = HexFormat.of().withUpperCase();
+
+    /** The source of the random fill of the format 1 and 3 blocks and the format 4 pads. */
     private final SecureRandom random;
 
     private final PaymentCryptographyService service;
@@ -138,21 +162,7 @@ public class PaymentCryptographyPinOperations {
         // The Visa PVV is defined over Triple DES, so the key is one.
         requireFamily(pvk, false, "verifying a PIN");
 
-        String pin;
-        try {
-            pin = PinCrypto.decipherPinBlock(format, text(request, "EncryptedPinBlock"), pan,
-                    pek.keyBytes);
-        } catch (IllegalArgumentException e) {
-            // The block did not decipher into a well-formed PIN field: the key is another one,
-            // the account number is another one, or the block is corrupted. The reference
-            // answers that with the error that says the block is invalid.
-            throw invalidPinBlock();
-        }
-        // A wrong key, or a wrong KSN, deciphers to garble, and what the block carries is
-        // then not a PIN. That is an invalid block rather than a PIN that does not verify.
-        if (!isRecoveredPin(pin)) {
-            throw invalidPinBlock();
-        }
+        String pin = recoverPin(format, text(request, "EncryptedPinBlock"), pan, pek);
         // The Visa verification value is a four digit number, so a block that deciphers to a
         // longer PIN has no value to be compared with.
         if (pin.length() != VISA_PIN_LENGTH) {
@@ -181,7 +191,7 @@ public class PaymentCryptographyPinOperations {
         String encryptionKeyIdentifier = text(request, "EncryptionKeyIdentifier");
         String generationKeyIdentifier = text(request, "GenerationKeyIdentifier");
         refuseWrappedKey(request, "EncryptionWrappedKey");
-        PinBlockFormat format = format(text(request, "PinBlockFormat"));
+        PinBlockFormat format = generationFormat(text(request, "PinBlockFormat"));
         String pan = requirePan(text(request, "PrimaryAccountNumber"),
                 "PrimaryAccountNumber is required");
 
@@ -222,16 +232,7 @@ public class PaymentCryptographyPinOperations {
             requireExactLength(givenBlock, format.blockHexLength(),
                     "EncryptedPinBlock must be " + format.blockHexLength()
                             + " characters (one " + format.label() + " block)");
-            try {
-                pin = PinCrypto.decipherPinBlock(format, givenBlock, pan, pek.keyBytes);
-            } catch (IllegalArgumentException e) {
-                // The caller's block did not decipher into a well-formed PIN field under the
-                // key it named: the block and the key do not go together.
-                throw invalidPinBlock();
-            }
-            if (!isRecoveredPin(pin)) {
-                throw invalidPinBlock();
-            }
+            pin = recoverPin(format, givenBlock, pan, pek);
             encryptedPinBlock = givenBlock;
         } else {
             pin = randomPin(VISA_PIN_LENGTH);
@@ -264,20 +265,155 @@ public class PaymentCryptographyPinOperations {
     // ---- GenerateMacEmvPinChange ---------------------------------------------
 
     /**
-     * The EMV PIN change MAC.
+     * Writes the new PIN as the block an EMV card reads, and MACs the issuer script.
      *
-     * <p>The MAC of an EMV PIN change is taken over the command message with a session key
-     * that the EMV secure messaging rules define, and this service does not make that
-     * session key. The request is refused with the error that says so, rather than answered
-     * with a MAC of another kind.
-     *
-     * <p>The route answers, so a client that calls the operation learns why it is refused,
-     * but the action is not one the service lists as supported.
+     * <p>The PIN is recovered from the block the PEK protects and enciphered under a session
+     * key of the confidentiality master key. The MAC is taken over the message data followed by
+     * that enciphered block, under a session key of the integrity master key.
      */
     Map<String, Object> generateMacEmvPinChange(JsonNode request, String region) {
-        // The request is checked against the constraints the model states for it.
         PaymentCryptographyDataRequestShapes.check("GenerateMacEmvPinChange", request);
-        throw validation("the EMV PIN change MAC is not supported by this service");
+        JsonNode methods = request.get("DerivationMethodAttributes");
+        String method = soleVariant(methods);
+        if (method == null) {
+            throw validation("DerivationMethodAttributes must specify exactly one variant");
+        }
+        JsonNode card = methods.get(method);
+        boolean visaBlock = "Visa".equals(method) || "Amex".equals(method);
+        PinBlockFormat format = PinBlockFormat.from(text(request, "PinBlockFormat"));
+        String pan = text(card, "PrimaryAccountNumber");
+
+        PinLeg newPek = resolvePinLeg(text(request, "NewPinPekIdentifier"), null, region,
+                "Decrypt", "decrypting a PIN block");
+        requireKeyMatchesFormat(newPek, format, "NewPinPekIdentifier");
+        PaymentCryptographyKey integrityKey = emvMasterKey(
+                text(request, "SecureMessagingIntegrityKeyIdentifier"), INTEGRITY_USAGES, region);
+        PaymentCryptographyKey confidentialityKey = derivationOnly(emvMasterKey(
+                text(request, "SecureMessagingConfidentialityKeyIdentifier"), CONFIDENTIALITY_USAGES,
+                region));
+        String newPin = recoverPin(format, text(request, "NewEncryptedPinBlock"), pan, newPek);
+
+        Map<String, Object> visaOutputs = new LinkedHashMap<>();
+        byte[] pinBlock = visaBlock
+                ? visaPinBlock(card, format, newPin, region, visaOutputs)
+                : PinCrypto.iso2PinBlock(newPin);
+        byte[] encryptedPinBlock = encipherForCard(method, card, pinBlock,
+                sessionKey(method, card, confidentialityKey));
+        byte[] mac = EmvCrypto.retailMac(sessionKey(method, card, integrityKey),
+                Bytes.concat(HEX.parseHex(text(request, "MessageData")), encryptedPinBlock),
+                EmvCrypto.Padding.METHOD2);
+
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("NewPinPekArn", newPek.record.getArn());
+        out.put("SecureMessagingIntegrityKeyArn", integrityKey.getArn());
+        out.put("SecureMessagingConfidentialityKeyArn", confidentialityKey.getArn());
+        out.put("Mac", HEX.formatHex(mac));
+        out.put("EncryptedPinBlock", HEX.formatHex(encryptedPinBlock));
+        out.put("NewPinPekKeyCheckValue", newPek.record.getKeyCheckValue());
+        out.put("SecureMessagingIntegrityKeyCheckValue", integrityKey.getKeyCheckValue());
+        out.put("SecureMessagingConfidentialityKeyCheckValue", confidentialityKey.getKeyCheckValue());
+        if (visaBlock) {
+            out.put("VisaAmexDerivationOutputs", visaOutputs);
+        }
+        return out;
+    }
+
+    /**
+     * The clear PIN block of the Visa and American Express methods, which the card's application
+     * cryptogram key and the current PIN, when the request carries it, go into.
+     *
+     * @param outputs where the keys the answer names are put
+     */
+    private byte[] visaPinBlock(JsonNode card, PinBlockFormat format, String newPin, String region,
+                                Map<String, Object> outputs) {
+        PaymentCryptographyKey cryptogramKey = derivationOnly(emvMasterKey(
+                text(card, "AuthorizationRequestKeyIdentifier"), CRYPTOGRAM_USAGES, region));
+        outputs.put("AuthorizationRequestKeyArn", cryptogramKey.getArn());
+        outputs.put("AuthorizationRequestKeyCheckValue", cryptogramKey.getKeyCheckValue());
+        String currentPin = null;
+        JsonNode current = card.get("CurrentPinAttributes");
+        if (current != null && !current.isNull()) {
+            PinLeg currentPek = resolvePinLeg(text(current, "CurrentPinPekIdentifier"), null, region,
+                    "Decrypt", "decrypting a PIN block");
+            requireKeyMatchesFormat(currentPek, format, "CurrentPinPekIdentifier");
+            currentPin = recoverPin(format, text(current, "CurrentEncryptedPinBlock"),
+                    text(card, "PrimaryAccountNumber"), currentPek);
+            outputs.put("CurrentPinPekArn", currentPek.record.getArn());
+            outputs.put("CurrentPinPekKeyCheckValue", currentPek.record.getKeyCheckValue());
+        }
+        return PinCrypto.visaPinBlock(cardMasterKey(card, cryptogramKey), newPin, currentPin);
+    }
+
+    /**
+     * Enciphers the clear PIN block the way the method sends it to the card.
+     *
+     * <p>Visa puts the length before the block and pads it, and the EMV common method does what
+     * the request says. The others send the block as it is.
+     */
+    private static byte[] encipherForCard(String method, JsonNode card, byte[] pinBlock, byte[] key) {
+        boolean withLength = "Visa".equals(method);
+        boolean padded = withLength;
+        BlockMode mode = BlockMode.ECB;
+        if ("EmvCommon".equals(method)) {
+            withLength = "FRONT_OF_PIN_BLOCK".equals(text(card, "PinBlockLengthPosition"));
+            padded = "ISO_IEC_7816_4".equals(text(card, "PinBlockPaddingType"));
+            mode = BlockMode.valueOf(text(card, "Mode"));
+            if (withLength && !padded) {
+                throw validation("PinBlockPaddingType must be ISO_IEC_7816_4 when "
+                        + "PinBlockLengthPosition is FRONT_OF_PIN_BLOCK");
+            }
+        }
+        byte[] data = withLength
+                ? Bytes.concat(new byte[] {(byte) pinBlock.length}, pinBlock)
+                : pinBlock;
+        return Ciphers.tdesEncrypt(padded ? EmvCrypto.pad80(data) : data, key,
+                mode == BlockMode.ECB ? null : new byte[8], mode);
+    }
+
+    /** The secure messaging session key the method derives from an issuer master key. */
+    private static byte[] sessionKey(String method, JsonNode card, PaymentCryptographyKey issuerKey) {
+        byte[] masterKey = cardMasterKey(card, issuerKey);
+        return switch (method) {
+            case "EmvCommon", "Mastercard" -> EmvCrypto.deriveSecureMessagingKey(masterKey,
+                    HEX.parseHex(text(card, "ApplicationCryptogram")));
+            case "Emv2000" -> EmvCrypto.deriveEmv2000SessionKey(masterKey,
+                    HEX.parseHex(text(card, "ApplicationTransactionCounter")));
+            case "Visa", "Amex" -> EmvCrypto.deriveVisaSecureMessagingKey(masterKey,
+                    HEX.parseHex(text(card, "ApplicationTransactionCounter")));
+            default -> throw validation("DerivationMethodAttributes." + method
+                    + " is not a recognized variant");
+        };
+    }
+
+    /** The card's own master key, derived from the issuer's by the option the request names. */
+    private static byte[] cardMasterKey(JsonNode card, PaymentCryptographyKey issuerKey) {
+        try {
+            return EmvCrypto.deriveIccMasterKey(material(issuerKey), text(card, "PrimaryAccountNumber"),
+                    text(card, "PanSequenceNumber"),
+                    "EMV_OPTION_B".equals(text(card, "MajorKeyDerivationMode")));
+        } catch (IllegalArgumentException e) {
+            throw validation(e.getMessage());
+        }
+    }
+
+    private PaymentCryptographyKey emvMasterKey(String identifier, List<String> usages, String region) {
+        PaymentCryptographyKey key = requiredKey(service, identifier, region);
+        requireMode(key, "DeriveKey", "derive a card key");
+        requireUsage(key, usages, "derive a card key");
+        requireAlgorithm(key, "TDES_2KEY", "deriving a card key");
+        return key;
+    }
+
+    /**
+     * Refuses a key with no restrictions. The guide's key table allows only DeriveKey for the
+     * confidentiality key and for the application cryptogram key.
+     */
+    private static PaymentCryptographyKey derivationOnly(PaymentCryptographyKey key) {
+        if (!Boolean.TRUE.equals(key.getKeyModesOfUse().get("DeriveKey"))) {
+            throw validation("the key " + key.getArn() + " does not have the mode of use DeriveKey, "
+                    + "which it needs to derive a card key");
+        }
+        return key;
     }
 
     // ---- TranslatePinData -----------------------------------------------------
@@ -327,10 +463,16 @@ public class PaymentCryptographyPinOperations {
         JsonNode outAttrs = outgoing.get(outVariant);
         String inPan = inAttrs == null ? "" : text(inAttrs, "PrimaryAccountNumber");
         String outPan = outAttrs == null ? "" : text(outAttrs, "PrimaryAccountNumber");
+        // The reference: a "PIN block format that requires PAN (example, formats 0,3,4) cannot be
+        // translated to a format (format 1) that does not require a PAN for generation".
+        if (inFormat.bindsAccount() && !outFormat.bindsAccount()) {
+            throw validation("a " + inFormat.label() + " PIN block cannot be translated to "
+                    + outFormat.label() + ", which carries no PrimaryAccountNumber");
+        }
         // For PCI compliance the incoming and the outgoing account number are the same one,
-        // and a PIN is not translated from one account number to another. The model states
-        // that the attributes carry the account number, so the two are read and compared.
-        if (!inPan.equals(outPan)) {
+        // and a PIN is not translated from one account number to another. A format 1 block
+        // carries none, so there is nothing to compare.
+        if (inFormat.bindsAccount() && !inPan.equals(outPan)) {
             throw validation("the incoming and the outgoing PrimaryAccountNumber must be the "
                     + "same one, and a PIN is not translated from one account number to another");
         }
@@ -495,11 +637,14 @@ public class PaymentCryptographyPinOperations {
         PaymentCryptographyAttributes.refuseWrappedKey(request, member);
     }
 
-    private static PinBlockFormat format(String wireName) {
+    /**
+     * The PIN block format a generation makes, which the reference says is the format 0, 3 or 4.
+     */
+    private static PinBlockFormat generationFormat(String wireName) {
         PinBlockFormat format = PinBlockFormat.from(wireName);
-        if (format == null) {
-            throw validation("PinBlockFormat '" + wireName + "' not supported by this service ("
-                    + PinBlockFormat.supported() + ")");
+        if (format == null || !format.bindsAccount()) {
+            throw validation("PinBlockFormat '" + wireName + "' is not a format the reference "
+                    + "generates (" + PinBlockFormat.generated() + ")");
         }
         return format;
     }
@@ -559,6 +704,25 @@ public class PaymentCryptographyPinOperations {
         if (value == null || value.length() != length) {
             throw validation(message);
         }
+    }
+
+    /**
+     * The PIN a block carries.
+     *
+     * <p>A wrong key, a wrong account number and a corrupted block all decipher to something
+     * that is not a PIN, and that is an invalid block rather than a PIN that does not verify.
+     */
+    private static String recoverPin(PinBlockFormat format, String block, String pan, PinLeg pek) {
+        String pin;
+        try {
+            pin = PinCrypto.decipherPinBlock(format, block, pan, pek.keyBytes);
+        } catch (IllegalArgumentException e) {
+            throw invalidPinBlock();
+        }
+        if (!isRecoveredPin(pin)) {
+            throw invalidPinBlock();
+        }
+        return pin;
     }
 
     /**

@@ -23,11 +23,13 @@ import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Future;
 import java.util.function.Supplier;
 import java.util.stream.Stream;
 
+import static io.floci.aws.services.aps.ApsValidationAssertions.assertInvalidField;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -52,6 +54,7 @@ class ApsAnomalyDetectorServiceTest {
 
     private final List<Scheduled> scheduled = new ArrayList<>();
     private final AnomalyDetectorScoring scoring = Mockito.mock(AnomalyDetectorScoring.class);
+    private final AnomalyDetectorActivity activity = new AnomalyDetectorActivity(true);
     private long now = NOW;
     private ApsAnomalyDetectorStore store;
     private ApsAnomalyDetectorService service;
@@ -89,7 +92,7 @@ class ApsAnomalyDetectorServiceTest {
                     @Override
                     public void shutdown() {
                     }
-                }, () -> now, true);
+                }, () -> now, activity, true);
         workspaceId = aps.createWorkspace(REGION, "detectors", Map.of(), null).getWorkspaceId();
         answerQuery(matrix(points(NOW, 3)));
         when(scoring.score(anyList(), any())).thenAnswer(invocation -> {
@@ -186,13 +189,109 @@ class ApsAnomalyDetectorServiceTest {
     }
 
     @Test
+    void eachEvaluationIsCountedWithItsFailureAndSecondsAndCountedAgainFromNothingOnceRead() {
+        AnomalyDetector created = service.createAnomalyDetector(REGION, workspaceId,
+                request("latency", "avg(latency_seconds)"));
+        when(scoring.rangeQuery(any(), anyString(), anyString(), anyString(), anyString(), anyString()))
+                .thenAnswer(invocation -> {
+                    now += 1_500;
+                    return new QueryReply(200, matrix(points(NOW, 3)));
+                })
+                .thenAnswer(invocation -> {
+                    now += 500;
+                    throw new AwsException("InternalServerException", "Cortex did not answer", 500);
+                });
+
+        scheduled.get(0).run();
+        now += 60_000;
+        scheduled.get(0).run();
+
+        ApsAnomalyDetectorService.DetectorActivity read = onlyActivity();
+        assertEquals(created.getArn(), read.detector().getArn());
+        assertEquals(ACCOUNT, read.accountId());
+        assertEquals(REGION, read.region());
+        assertEquals(new AnomalyDetectorActivity.Snapshot(2, 1, 0, 2, 2.0, 0.5, 1.5), read.activity());
+        assertEquals(new AnomalyDetectorActivity.Snapshot(0, 0, 0, 0, 0, 0, 0), onlyActivity().activity());
+    }
+
+    @Test
+    void anIntervalThatPassesWithoutAnEvaluationStartingIsMissedAndAPutStartsTheCountAgain() {
+        AnomalyDetector created = service.createAnomalyDetector(REGION, workspaceId,
+                request("latency", "avg(latency_seconds)"));
+        scheduled.get(0).run();
+        now += 3 * 60_000 + 59_000;
+        scheduled.get(0).run();
+        assertEquals(2, onlyActivity().activity().missed());
+
+        ObjectNode put = configurationOnly("avg(latency_seconds)");
+        put.put("evaluationIntervalInSeconds", 60);
+        now += 10 * 60_000;
+        service.putAnomalyDetector(REGION, workspaceId, created.getAnomalyDetectorId(), put);
+        scheduled.get(1).run();
+
+        assertEquals(0, onlyActivity().activity().missed());
+    }
+
+    // Catches: a detector queued behind another's evaluation reporting no misses until it first starts, and that
+    // start forgetting the wait.
+    @Test
+    void theIntervalsADetectorWaitsForItsFirstStartAreMissed() {
+        AnomalyDetector created = service.createAnomalyDetector(REGION, workspaceId,
+                request("latency", "avg(latency_seconds)"));
+        now += 3 * 60_000 + 30_000;
+        assertEquals(3, onlyActivity().activity().missed());
+        scheduled.get(0).run();
+        assertEquals(0, onlyActivity().activity().missed());
+
+        ObjectNode put = configurationOnly("avg(latency_seconds)");
+        put.put("evaluationIntervalInSeconds", 60);
+        service.putAnomalyDetector(REGION, workspaceId, created.getAnomalyDetectorId(), put);
+        now += 2 * 60_000 + 5_000;
+        scheduled.get(1).run();
+        assertEquals(2, onlyActivity().activity().missed());
+    }
+
+    @Test
+    void theCountsOfADeletedDetectorAreDroppedAndAFlociWithoutMetricsCountsNothing() {
+        AnomalyDetector created = service.createAnomalyDetector(REGION, workspaceId,
+                request("latency", "avg(latency_seconds)"));
+        scheduled.get(0).run();
+        service.deleteAnomalyDetector(REGION, workspaceId, created.getAnomalyDetectorId(), null);
+
+        assertEquals(List.of(), service.collectActivity());
+        assertEquals(Map.of(), activity.drain(Set.of(ApsAnomalyDetectorService.scheduleId(ACCOUNT,
+                ApsAnomalyDetectorStore.key(REGION, workspaceId, created.getAnomalyDetectorId()))), Map.of(), now));
+        AnomalyDetectorActivity off = new AnomalyDetectorActivity(false);
+        off.started("detector", "1", NOW, 60);
+        off.ended("detector", true, 1_000);
+        assertEquals(Map.of(), off.drain(Set.of("detector"), Map.of("detector", "1"), NOW + 600_000));
+    }
+
+    // Catches: the intervals an evaluation that never ends keeps others from starting reported only once one starts,
+    // so a thread stuck for good reports none, or counted again when the next evaluation starts.
+    @Test
+    void theIntervalsMissedWhileNoEvaluationStartsAreCountedAtEachReadAndOnlyOnce() {
+        service.createAnomalyDetector(REGION, workspaceId, request("latency", "avg(latency_seconds)"));
+        scheduled.get(0).run();
+        assertEquals(0, onlyActivity().activity().missed());
+
+        now += 2 * 60_000 + 30_000;
+        assertEquals(1, onlyActivity().activity().missed());
+        now += 2 * 60_000;
+        assertEquals(2, onlyActivity().activity().missed());
+
+        now += 10_000;
+        scheduled.get(0).run();
+        assertEquals(0, onlyActivity().activity().missed());
+    }
+
+    @Test
     void aQueryNotWrappedByAnAggregationOperatorIsRefused() {
         AwsException refused = assertThrows(AwsException.class, () -> service.createAnomalyDetector(REGION,
                 workspaceId, request("raw", "rate(requests_total[5m])")));
 
-        assertEquals("ValidationException", refused.getErrorCode());
         assertTrue(refused.getMessage().contains("aggregation operator"), refused.getMessage());
-        assertEquals(Map.of("reason", "FIELD_VALIDATION_FAILED"), refused.getExtendedData());
+        assertInvalidField("configuration.randomCutForest.query", refused);
         assertTrue(scheduled.isEmpty());
     }
 
@@ -461,6 +560,12 @@ class ApsAnomalyDetectorServiceTest {
         ArgumentCaptor<List<PrometheusRemoteWrite.Sample>> samples = ArgumentCaptor.forClass(List.class);
         verify(scoring).write(any(), anyString(), samples.capture());
         return samples.getValue();
+    }
+
+    private ApsAnomalyDetectorService.DetectorActivity onlyActivity() {
+        List<ApsAnomalyDetectorService.DetectorActivity> activities = service.collectActivity();
+        assertEquals(1, activities.size());
+        return activities.get(0);
     }
 
     private void answerQuery(ObjectNode body) {

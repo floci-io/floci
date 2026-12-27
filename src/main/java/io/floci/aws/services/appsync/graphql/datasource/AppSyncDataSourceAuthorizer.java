@@ -11,6 +11,7 @@ import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.services.appsync.model.DataSource;
 import io.floci.aws.services.appsync.model.DataSourceType;
 import io.floci.aws.services.iam.AssumeRolePolicyEvaluator;
+import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.model.CallerContext;
@@ -137,14 +138,14 @@ public class AppSyncDataSourceAuthorizer {
         }
         String action = switch (operation) {
             case "GetItem", "PutItem", "UpdateItem", "DeleteItem", "Query", "Scan" ->
-                    "dynamodb:" + operation;
+                    IamAuthorizedActions.actionFor("dynamodb", operation);
             default -> throw denied(dataSource, "DynamoDB operation is not supported for role authorization");
         };
         String resource = new AwsArnUtils.Arn(roleId.partition(), "dynamodb", region,
                 roleId.accountId(), "table/" + table).toString();
         String index = JsonNodes.asText(normalized.path("index"), null);
         if (index != null && !index.isBlank()
-                && ("dynamodb:Query".equals(action) || "dynamodb:Scan".equals(action))) {
+                && ("Query".equals(operation) || "Scan".equals(operation))) {
             resource += "/index/" + index;
         }
         return List.of(new Permission(action, resource));
@@ -152,7 +153,8 @@ public class AppSyncDataSourceAuthorizer {
 
     private List<Permission> lambdaPermissions(DataSource dataSource) {
         String functionArn = text(dataSource.getLambdaConfig(), "lambdaFunctionArn");
-        return functionArn == null ? List.of() : List.of(new Permission("lambda:InvokeFunction", functionArn));
+        return functionArn == null ? List.of()
+                : List.of(new Permission(IamAuthorizedActions.actionFor("lambda", "Invoke"), functionArn));
     }
 
     private List<Permission> relationalPermissions(DataSource dataSource, String region) {
@@ -171,8 +173,8 @@ public class AppSyncDataSourceAuthorizer {
                 : AwsArnUtils.Arn.of("rds", endpointRegion == null ? region : endpointRegion,
                         regionResolver.getAccountId(), "cluster:" + cluster).toString();
         List<Permission> permissions = new ArrayList<>();
-        permissions.add(new Permission("rds-data:ExecuteStatement", clusterArn));
-        permissions.add(new Permission("secretsmanager:GetSecretValue", secret));
+        permissions.add(new Permission(IamAuthorizedActions.actionFor("rds-data", "ExecuteStatement"), clusterArn));
+        permissions.add(new Permission(IamAuthorizedActions.actionFor("secretsmanager", "GetSecretValue"), secret));
         return permissions;
     }
 

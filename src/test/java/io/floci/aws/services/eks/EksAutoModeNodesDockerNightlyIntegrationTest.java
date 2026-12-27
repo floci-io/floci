@@ -2,7 +2,6 @@ package io.floci.aws.services.eks;
 
 import com.github.dockerjava.api.DockerClient;
 import io.floci.aws.core.common.RequestScopes;
-import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.ec2.model.Tag;
@@ -14,6 +13,7 @@ import io.floci.aws.services.iam.IamService;
 import io.floci.aws.testing.DockerAvailability;
 import io.floci.aws.testing.EksTestNode;
 import io.floci.aws.testing.RdsMockProfile;
+import io.floci.core.docker.ContainerExec;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import jakarta.inject.Inject;

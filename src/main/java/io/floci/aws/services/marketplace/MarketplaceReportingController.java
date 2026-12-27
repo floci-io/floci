@@ -15,17 +15,23 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.ObjectReader;
 
-@Path("/")
+@Path(MarketplaceReportingRouteFilter.INTERNAL_PREFIX)
 @Consumes(MediaType.APPLICATION_JSON)
 @Produces(MediaTypes.APPLICATION_JSON_UTF8)
 public class MarketplaceReportingController {
     private final MarketplaceReportingService service;
+    private final MarketplaceDataSubscriptionService subscriptions;
+    private final ObjectMapper mapper;
     private final ObjectReader strictReader;
     private final RequestContext context;
 
     @Inject
-    public MarketplaceReportingController(MarketplaceReportingService service, ObjectMapper mapper, RequestContext context) {
+    public MarketplaceReportingController(MarketplaceReportingService service,
+                                          MarketplaceDataSubscriptionService subscriptions, ObjectMapper mapper,
+                                          RequestContext context) {
         this.service = service;
+        this.subscriptions = subscriptions;
+        this.mapper = mapper;
         this.strictReader = mapper.reader().with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
         this.context = context;
     }
@@ -34,6 +40,51 @@ public class MarketplaceReportingController {
     @Path("/getBuyerDashboard")
     public Response getBuyerDashboard(String body) {
         return Response.ok(service.getBuyerDashboard(parse(body), accountId())).build();
+    }
+
+    @POST
+    @Path("/createDataSubscription")
+    public Response createDataSubscription(String body) {
+        return Response.ok(subscriptions.create(parse(body), accountId())).build();
+    }
+
+    @POST
+    @Path("/getDataSubscription")
+    public Response getDataSubscription(String body) {
+        return Response.ok(subscriptions.get(parse(body))).build();
+    }
+
+    @POST
+    @Path("/listDataSubscriptions")
+    public Response listDataSubscriptions(String body) {
+        return Response.ok(subscriptions.list(parse(body), accountId())).build();
+    }
+
+    @POST
+    @Path("/deleteDataSubscription")
+    public Response deleteDataSubscription(String body) {
+        subscriptions.delete(parse(body));
+        return Response.ok(mapper.createObjectNode()).build();
+    }
+
+    @POST
+    @Path("/listTagsForResource")
+    public Response listTagsForResource(String body) {
+        return Response.ok(subscriptions.listTags(parse(body))).build();
+    }
+
+    @POST
+    @Path("/tagResource")
+    public Response tagResource(String body) {
+        subscriptions.tag(parse(body));
+        return Response.ok(mapper.createObjectNode()).build();
+    }
+
+    @POST
+    @Path("/untagResource")
+    public Response untagResource(String body) {
+        subscriptions.untag(parse(body));
+        return Response.ok(mapper.createObjectNode()).build();
     }
 
     private JsonNode parse(String body) {

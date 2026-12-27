@@ -29,6 +29,8 @@ public class AwsException extends RuntimeException {
             Map.entry("AWS.SimpleQueueService.TooManyEntriesInBatchRequest", "TooManyEntriesInBatchRequest"),
             Map.entry("AWS.SimpleQueueService.EmptyBatchRequest", "EmptyBatchRequest"),
             Map.entry("BatchEntryIdNotUnique", "BatchEntryIdNotDistinct"),
+            Map.entry("AWS.SimpleQueueService.BatchEntryIdsNotDistinct", "BatchEntryIdsNotDistinct"),
+            Map.entry("AWS.SimpleQueueService.InvalidBatchEntryId", "InvalidBatchEntryId"),
             Map.entry("AWS.SimpleQueueService.UnsupportedOperation", "UnsupportedOperation"),
             Map.entry("AWS.SimpleQueueService.BatchRequestTooLong", "BatchRequestTooLong")
     );

@@ -29,7 +29,8 @@ class ControlTowerServiceTest {
 
     private final ObjectMapper objectMapper = JacksonConfig.jsonMapper();
     private final ControlTowerService service =
-            new ControlTowerService(new InMemoryStorage<>(), new InMemoryStorage<>());
+            new ControlTowerService(new InMemoryStorage<>(), new InMemoryStorage<>(),
+                    new ControlTowerControlService(new InMemoryStorage<>()));
 
     @Test
     void listLandingZonesAlwaysReturnsExactlyOneSeededLandingZone() {
@@ -54,7 +55,7 @@ class ControlTowerServiceTest {
 
         assertTrue(result.arn().startsWith("arn:aws:controltower:" + REGION + ":" + ACCOUNT + ":landingzone/"));
         assertTrue(result.operationIdentifier().matches("^[a-f0-9-]{36}$"));
-        assertEquals("CREATE", service.getOperationType(ACCOUNT, REGION, result.operationIdentifier()));
+        assertEquals("CREATE", service.landingZoneOperation(ACCOUNT, REGION, result.operationIdentifier()).type());
         assertEquals(request.get("manifest"), service.getOrSeedLandingZone(ACCOUNT, REGION).getManifest());
     }
 
@@ -181,7 +182,7 @@ class ControlTowerServiceTest {
         String opId = service.deleteLandingZone(ACCOUNT, REGION,
                 objectMapper.readTree("{\"landingZoneIdentifier\":\"FLOCISEEDEDLZ1\"}"));
 
-        assertEquals("DELETE", service.getOperationType(ACCOUNT, REGION, opId));
+        assertEquals("DELETE", service.landingZoneOperation(ACCOUNT, REGION, opId).type());
     }
 
     @Test
@@ -228,13 +229,13 @@ class ControlTowerServiceTest {
         String opId = service.createLandingZone(ACCOUNT, REGION, createRequest).operationIdentifier();
 
         assertEquals(List.of(opId), operationIdentifiers(ACCOUNT, REGION));
-        assertEquals("CREATE", service.getOperationType(ACCOUNT, REGION, opId));
+        assertEquals("CREATE", service.landingZoneOperation(ACCOUNT, REGION, opId).type());
 
         // Another account, and another region of the same account, must not see it at all.
         assertTrue(operationIdentifiers("000000000102", REGION).isEmpty());
         assertTrue(operationIdentifiers(ACCOUNT, "us-west-2").isEmpty());
         AwsException foreign = assertThrows(AwsException.class,
-                () -> service.getOperationType("000000000102", REGION, opId));
+                () -> service.landingZoneOperation("000000000102", REGION, opId));
         assertEquals("ResourceNotFoundException", foreign.getErrorCode());
     }
 
@@ -283,7 +284,7 @@ class ControlTowerServiceTest {
                 objectMapper.readTree("{\"landingZoneIdentifier\":\"" + SEEDED_ARN + "\"}"));
 
         assertTrue(opId.matches("^[a-f0-9-]{36}$"));
-        assertEquals("DELETE", service.getOperationType(ACCOUNT, REGION, opId));
+        assertEquals("DELETE", service.landingZoneOperation(ACCOUNT, REGION, opId).type());
         assertEquals(SEEDED_ARN, service.getOrSeedLandingZone(ACCOUNT, REGION).getArn());
     }
 
@@ -322,7 +323,7 @@ class ControlTowerServiceTest {
                 objectMapper.readTree("{\"landingZoneIdentifier\":\"" + SEEDED_ARN + "\"}"));
 
         assertTrue(opId.matches("^[a-f0-9-]{36}$"));
-        assertEquals("RESET", service.getOperationType(ACCOUNT, REGION, opId));
+        assertEquals("RESET", service.landingZoneOperation(ACCOUNT, REGION, opId).type());
         assertEquals(SEEDED_ARN, service.getOrSeedLandingZone(ACCOUNT, REGION).getArn());
     }
 
@@ -348,12 +349,12 @@ class ControlTowerServiceTest {
                 """.formatted(SEEDED_ARN));
         String opId = service.updateLandingZone(ACCOUNT, REGION, request);
 
-        assertEquals("UPDATE", service.getOperationType(ACCOUNT, REGION, opId));
+        assertEquals("UPDATE", service.landingZoneOperation(ACCOUNT, REGION, opId).type());
         AwsException invalid = assertThrows(AwsException.class,
-                () -> service.getOperationType(ACCOUNT, REGION, "never-issued"));
+                () -> service.landingZoneOperation(ACCOUNT, REGION, "never-issued"));
         assertEquals("ValidationException", invalid.getErrorCode());
         AwsException unknown = assertThrows(AwsException.class,
-                () -> service.getOperationType(ACCOUNT, REGION, "11111111-1111-4111-8111-111111111111"));
+                () -> service.landingZoneOperation(ACCOUNT, REGION, "11111111-1111-4111-8111-111111111111"));
         assertEquals("ResourceNotFoundException", unknown.getErrorCode());
     }
 
@@ -455,7 +456,7 @@ class ControlTowerServiceTest {
         assertEquals("5.0", stored.getBaselineVersion());
         assertEquals("SUCCEEDED", stored.getStatus());
 
-        assertEquals("ENABLE_BASELINE", service.getBaselineOperationType(ACCOUNT, REGION, result.operationIdentifier()));
+        assertEquals("ENABLE_BASELINE", service.baselineOperation(ACCOUNT, REGION, result.operationIdentifier()).type());
     }
 
     @Test
@@ -589,7 +590,8 @@ class ControlTowerServiceTest {
         EnabledBaseline legacy = new EnabledBaseline(
                 enabledArn, baselineArn, "5.0", targetArn, "SUCCEEDED", null);
         baselines.put(REGION + "::" + targetArn, legacy);
-        ControlTowerService migrated = new ControlTowerService(new InMemoryStorage<>(), baselines);
+        ControlTowerService migrated = new ControlTowerService(new InMemoryStorage<>(), baselines,
+                new ControlTowerControlService(new InMemoryStorage<>()));
 
         long matching = migrated.listEnabledBaselines(ACCOUNT, REGION).stream()
                 .filter(entry -> targetArn.equals(entry.getTargetIdentifier()))
@@ -640,7 +642,50 @@ class ControlTowerServiceTest {
         String opId = service.resetEnabledBaseline(ACCOUNT, REGION, enabled.getArn());
         assertNotNull(opId);
         assertFalse(opId.isBlank());
-        assertEquals("RESET_ENABLED_BASELINE", service.getBaselineOperationType(ACCOUNT, REGION, opId));
+        assertEquals("RESET_ENABLED_BASELINE", service.baselineOperation(ACCOUNT, REGION, opId).type());
+    }
+
+    @Test
+    void disabledIdentityCenterBaselineStaysOffAfterItWasReset() throws Exception {
+        String arn = "arn:aws:controltower:us-east-1:000000000101:enabledbaseline/FLOCIIDCBASELINE1";
+        service.resetEnabledBaseline(ACCOUNT, REGION, arn);
+
+        String opId = service.disableBaseline(ACCOUNT, REGION,
+                objectMapper.readTree("{\"enabledBaselineIdentifier\":\"%s\"}".formatted(arn)));
+
+        assertEquals("DISABLE_BASELINE", service.baselineOperation(ACCOUNT, REGION, opId).type());
+        assertTrue(service.listEnabledBaselines(ACCOUNT, REGION).isEmpty());
+        assertFalse(service.getOrSeedLandingZone(ACCOUNT, REGION).getManifest()
+                .path("accessManagement").path("enabled").asBoolean(true));
+    }
+
+    @Test
+    void anIdentityCenterBaselineARequestEnabledStaysOffOnceDisabled() throws Exception {
+        String opId = enableAndDisableIdentityCenter(service);
+
+        assertEquals("SUCCEEDED", service.baselineOperation(ACCOUNT, REGION, opId).status());
+        assertTrue(service.listEnabledBaselines(ACCOUNT, REGION).isEmpty());
+    }
+
+    @Test
+    void anIdentityCenterBaselineIsDisabledWithoutALandingZone() throws Exception {
+        ControlTowerService unseeded = new ControlTowerService(new InMemoryStorage<>(), new InMemoryStorage<>(), null,
+                new ControlTowerControlService(new InMemoryStorage<>()), false);
+
+        String opId = enableAndDisableIdentityCenter(unseeded);
+
+        assertEquals("SUCCEEDED", unseeded.baselineOperation(ACCOUNT, REGION, opId).status());
+        assertTrue(unseeded.listEnabledBaselines(ACCOUNT, REGION).isEmpty());
+    }
+
+    private String enableAndDisableIdentityCenter(ControlTowerService controlTower) throws Exception {
+        String arn = controlTower.enableBaseline(ACCOUNT, REGION, objectMapper.readTree("""
+                {"baselineIdentifier":"arn:aws:controltower:us-east-1::baseline/LN25R72TTG6IGPTQ",
+                 "baselineVersion":"1.0",
+                 "targetIdentifier":"arn:aws:organizations::000000000101:ou/o-floci0001/ou-identity-00000001"}
+                """)).arn();
+        return controlTower.disableBaseline(ACCOUNT, REGION,
+                objectMapper.readTree("{\"enabledBaselineIdentifier\":\"%s\"}".formatted(arn)));
     }
 
     @Test
@@ -694,7 +739,7 @@ class ControlTowerServiceTest {
         EnabledBaseline updated = service.getEnabledBaseline(ACCOUNT, REGION, enabled.getArn());
         assertEquals("4.0", updated.getBaselineVersion());
         assertEquals(true, updated.getParameters().path(0).path("value").path("enabled").asBoolean());
-        assertEquals("UPDATE_ENABLED_BASELINE", service.getBaselineOperationType(ACCOUNT, REGION, opId));
+        assertEquals("UPDATE_ENABLED_BASELINE", service.baselineOperation(ACCOUNT, REGION, opId).type());
     }
 
     @Test

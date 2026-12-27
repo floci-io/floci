@@ -17,6 +17,7 @@ import org.mockito.Mockito;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -37,6 +38,7 @@ class MwaaLogShipperTest {
     /** What the shipper sent, as {@code group|stream without its time|message}. */
     private final List<String> sent = new ArrayList<>();
     private final Set<String> groups = new LinkedHashSet<>();
+    private final List<String> groupKeys = new ArrayList<>();
     private final Set<String> streams = new LinkedHashSet<>();
     private final Environment environment = new Environment();
     private ContainerLogStreamer streamer;
@@ -67,6 +69,18 @@ class MwaaLogShipperTest {
         assertEquals("arn:aws-cn:logs:cn-north-1:111111111111:log-group:airflow-my-env-DAGProcessing:*",
                 environment.getLoggingConfiguration().getDagProcessingLogs().getCloudWatchLogGroupArn());
         assertNull(disabled.getCloudWatchLogGroupArn());
+        assertEquals(Arrays.asList(null, null), groupKeys);
+    }
+
+    @Test
+    void aLogGroupIsEncryptedWithTheEnvironmentsKey() {
+        environment.setKmsKey("11111111-2222-3333-4444-555555555555");
+        environment.getLoggingConfiguration().setTaskLogs(module(true, "INFO"));
+
+        shipper.configure(environment, null);
+
+        assertEquals(List.of("arn:aws-cn:kms:cn-north-1:111111111111:key/11111111-2222-3333-4444-555555555555"),
+                groupKeys);
     }
 
     @Test
@@ -296,8 +310,9 @@ class MwaaLogShipperTest {
 
     private final class RecordingSink implements ContainerLogSink {
         @Override
-        public void ensureGroup(String accountId, String logGroup, String region) {
+        public void ensureGroup(String accountId, String logGroup, String kmsKeyArn, String region) {
             groups.add(accountId + "/" + region + "/" + logGroup);
+            groupKeys.add(kmsKeyArn);
         }
 
         @Override

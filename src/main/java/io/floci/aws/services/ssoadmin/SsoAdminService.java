@@ -66,7 +66,6 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
-import java.util.function.Predicate;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -293,7 +292,12 @@ public class SsoAdminService implements Resettable, StoredResourceArns {
 
     /** The account whose IAM Identity Center instance holds the identity store; empty for a store no instance holds. */
     public Optional<String> identityStoreOwner(String identityStoreId) {
-        return instanceHoldingIdentityStore(identityStoreId, defaultAccountId).map(SsoInstance::ownerAccountId);
+        return instanceOfIdentityStore(identityStoreId).map(SsoInstance::ownerAccountId);
+    }
+
+    /** The IAM Identity Center instance that holds the identity store, whichever account it is in. */
+    public Optional<SsoInstance> instanceOfIdentityStore(String identityStoreId) {
+        return instanceHoldingIdentityStore(identityStoreId, defaultAccountId);
     }
 
     /**
@@ -320,6 +324,36 @@ public class SsoAdminService implements Resettable, StoredResourceArns {
                 .map(account -> account.getDelegatedServices().containsKey(SSO_SERVICE_PRINCIPAL))
                 .orElse(false);
         return delegated ? IdentityStoreAccess.FULL : IdentityStoreAccess.READ;
+    }
+
+    /**
+     * The instances whose identity stores the account may at least read ({@link #identityStoreAccess}): its own, and
+     * its organization's.
+     */
+    public List<SsoInstance> instancesWithReadableIdentityStore(String callerAccountId) {
+        List<SsoInstance> readable = new ArrayList<>(listInstances(callerAccountId));
+        organizationsService.findManagementAccountForResource(callerAccountId)
+                .filter(management -> !management.equals(callerAccountId))
+                .flatMap(management -> {
+                    if (management.equals(defaultAccountId)) {
+                        ensureBootstrapInstance(defaultAccountId, defaultRegion);
+                    }
+                    return AccountAwareStorageBackend.getInAccount(instances, management, management);
+                })
+                .filter(instance -> !instance.accountInstance())
+                .ifPresent(readable::add);
+        return readable;
+    }
+
+    /**
+     * The ARN of the identity store in the account whose instance holds it, or in {@code callerAccountId} and the
+     * partition of {@code region} for a store no instance holds.
+     */
+    public String identityStoreArn(String identityStoreId, String callerAccountId, String region) {
+        return instanceHoldingIdentityStore(identityStoreId, callerAccountId)
+                .map(instance -> identityStoreArn(instance, callerAccountId))
+                .orElseGet(() -> globalArn("identitystore", region, callerAccountId,
+                        "identitystore/" + identityStoreId));
     }
 
     /**
@@ -415,7 +449,7 @@ public class SsoAdminService implements Resettable, StoredResourceArns {
                 .findFirst();
     }
 
-    private static String identityStoreArn(SsoInstance instance, String accountId) {
+    public static String identityStoreArn(SsoInstance instance, String accountId) {
         String ownerAccountId = instance.ownerAccountId() == null ? accountId : instance.ownerAccountId();
         String partition = AwsArnUtils.partitionOrDefault(
                 instance.instanceArn(), AwsRegions.partitionFor(instance.primaryRegion()));
@@ -1065,89 +1099,19 @@ public class SsoAdminService implements Resettable, StoredResourceArns {
                 .toList();
     }
 
-    public boolean iamActorPolicyAllows(String applicationArn, String callerAccountId) {
+    /**
+     * The policy of the application's IAM authentication method ({@code ActorPolicy}), as a document; empty when it
+     * has none, or one of another version than the user guide requires ("The policy must include a Version element set
+     * to "2012-10-17"").
+     */
+    public Optional<String> iamActorPolicy(String applicationArn) {
         validateApplicationArn(applicationArn);
         getApplication(applicationArn);
-        ApplicationAuthenticationMethod method = applicationAuthenticationMethods.get(
-                        applicationAuthenticationMethodKey(applicationArn, "IAM"))
-                .orElse(null);
-        if (method == null || method.authenticationMethod() == null) {
-            return false;
-        }
-        JsonNode policy = method.authenticationMethod().path("Iam").path("ActorPolicy");
-        if (!policy.isObject() || !"2012-10-17".equals(JsonNodes.asText(policy.path("Version")))) {
-            return false;
-        }
-        JsonNode statements = policy.get("Statement");
-        if (statements == null) {
-            return false;
-        }
-        List<JsonNode> statementList = new ArrayList<>();
-        if (statements.isArray()) {
-            statements.forEach(statementList::add);
-        } else if (statements.isObject()) {
-            statementList.add(statements);
-        } else {
-            return false;
-        }
-        boolean allowed = false;
-        for (JsonNode statement : statementList) {
-            if (!statement.isObject() || !policyActionMatches(statement.get("Action"))
-                    || !policyResourceMatches(statement.get("Resource"))
-                    || !policyPrincipalMatches(statement.get("Principal"), callerAccountId)) {
-                continue;
-            }
-            if ("Deny".equals(JsonNodes.asText(statement.path("Effect")))) {
-                return false;
-            }
-            if ("Allow".equals(JsonNodes.asText(statement.path("Effect")))) {
-                allowed = true;
-            }
-        }
-        return allowed;
-    }
-
-    private static boolean policyActionMatches(JsonNode action) {
-        return policyStringOrArrayMatches(action, value -> "*".equals(value)
-                || "sso-oauth:*".equalsIgnoreCase(value)
-                || "sso-oauth:CreateTokenWithIAM".equalsIgnoreCase(value));
-    }
-
-    private static boolean policyResourceMatches(JsonNode resource) {
-        return policyStringOrArrayMatches(resource, "*"::equals);
-    }
-
-    private static boolean policyPrincipalMatches(JsonNode principal, String accountId) {
-        if (principal == null || accountId == null) {
-            return false;
-        }
-        if (principal.isString()) {
-            return "*".equals(principal.stringValue(null));
-        }
-        if (!principal.isObject()) {
-            return false;
-        }
-        JsonNode aws = principal.get("AWS");
-        Pattern rootArn = Pattern.compile("arn:" + AwsArnUtils.PARTITION_REGEX + ":iam::" + accountId + ":root");
-        return policyStringOrArrayMatches(aws, value -> "*".equals(value)
-                || accountId.equals(value) || rootArn.matcher(value).matches());
-    }
-
-    private static boolean policyStringOrArrayMatches(JsonNode node, Predicate<String> predicate) {
-        if (node == null) {
-            return false;
-        }
-        if (node.isString()) {
-            return predicate.test(node.stringValue(null));
-        }
-        if (node.isArray()) {
-            for (JsonNode value : node) {
-                if (value.isString() && predicate.test(value.stringValue(null))) {
-                    return true;
-                }
-            }
-        }
-        return false;
+        return applicationAuthenticationMethods.get(applicationAuthenticationMethodKey(applicationArn, "IAM"))
+                .map(ApplicationAuthenticationMethod::authenticationMethod)
+                .map(method -> method.path("Iam").path("ActorPolicy"))
+                .filter(policy -> policy.isObject() && "2012-10-17".equals(JsonNodes.asText(policy.path("Version"))))
+                .map(JsonNode::toString);
     }
 
     public PaginatedResult<ApplicationAccessScope> listApplicationAccessScopes(JsonNode request) {
@@ -2765,7 +2729,7 @@ public class SsoAdminService implements Resettable, StoredResourceArns {
     }
 
     private static String globalArn(String service, String region, String accountId, String resource) {
-        return new AwsArnUtils.Arn(AwsRegions.partitionFor(region), service, "", accountId, resource).toString();
+        return AwsArnUtils.Arn.global(AwsRegions.partitionFor(region), service, accountId, resource).toString();
     }
 
     private static String shortId() { return UUID.randomUUID().toString().replace("-", "").substring(0, 16); }

@@ -548,6 +548,28 @@ public class SesIdentityService implements SesTaggable {
                 identityValue, notificationType, enabled);
     }
 
+    /**
+     * The default configuration set the identity records in the account, read in place as {@link #storedTags} reads
+     * the identity, as {@link #defaultConfigurationSetName} reads it; empty where it records none, or for a value
+     * naming no identity, blank or with leading or trailing whitespace, which an identity's name never has.
+     */
+    public Optional<String> storedConfigurationSetName(String identityValue, String region, String accountId) {
+        if (identityValue == null || identityValue.isBlank() || !identityValue.equals(identityValue.strip())) {
+            return Optional.empty();
+        }
+        return AccountAwareStorageBackend.readInAccount(identityStore, accountId, identityKey(region, identityValue))
+                .flatMap(SesIdentityService::defaultConfigurationSetName);
+    }
+
+    /**
+     * The default configuration set {@code identity} records, the one a send from it naming none uses; empty where it
+     * records none. The send's reading and IAM's ({@link #storedConfigurationSetName}) both take it from here, so
+     * they pick the same set.
+     */
+    public static Optional<String> defaultConfigurationSetName(Identity identity) {
+        return Optional.ofNullable(identity.getConfigurationSetName()).filter(name -> !name.isEmpty());
+    }
+
     @Override
     public List<Tag> storedTags(String identityValue, String region, String accountId) {
         return AccountAwareStorageBackend.readInAccount(identityStore, accountId, identityKey(region, identityValue))

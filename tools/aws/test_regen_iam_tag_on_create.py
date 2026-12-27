@@ -5,6 +5,7 @@ Run with: pytest tools/aws -q  (or: make iam-tag-on-create-test)
 from __future__ import annotations
 
 import json
+from types import SimpleNamespace
 
 import pytest
 
@@ -53,7 +54,8 @@ TAG_SHAPES = {
 @pytest.fixture
 def corrections(monkeypatch, tmp_path):
     """No vendored sources at all, so a test sees the rule alone and sets what it needs."""
-    for name in ("TAG_ACTION_SOURCES", "REQUEST_TAG_KEY_SOURCES", "QUERY_SERVICES", "MEASURED_ON_OPERATION"):
+    for name in ("TAG_ACTION_SOURCES", "REQUEST_TAG_KEY_SOURCES", "REQUEST_TAG_ACTION_SOURCES", "QUERY_SERVICES",
+                 "MEASURED_ON_OPERATION", "GUIDE_TAGGING_FETCHERS"):
         monkeypatch.setattr(r, name, {})
     monkeypatch.setattr(r, "NAMESPACES", ("svc",))
     descriptions(monkeypatch, tmp_path)
@@ -677,6 +679,54 @@ def test_a_document_gives_the_request_s_tags_only_the_keys_its_source_names(corr
     assert r.validate(document) == [problem.format([])]
 
 
+def request_tag_action_source(corrections, tmp_path, prefix: str = "svc:req-tag/"):
+    path = tmp_path / "svc-condition-keys.json"
+    path.write_text(json.dumps({"requestTagKey": {"prefix": prefix}}), encoding="utf-8")
+    corrections.setattr(r, "REQUEST_TAG_ACTION_SOURCES", {"svc": path})
+
+
+def test_a_namespace_s_key_for_a_request_s_tags_is_given_the_actions_the_reference_lists_it_on(corrections, tmp_path):
+    request_tag_action_source(corrections, tmp_path)
+    write_models(tmp_path, SIMPLE)
+    documents = [reference("svc", {"CreateThing": ["svc:TagResource"]},
+                           tagging={"TagResource": ["svc:req-tag/${TagKey}"], "TagOther": ["svc:req-tag/${TagKey}"]},
+                           keys={"CreateThing": ["aws:RequestTag/${TagKey}"]})]
+    document = r.build(documents, "test", tmp_path, "botocore test")
+    # Neither a create the reference does not list the key on, nor an action the file checks for no operation.
+    assert document["requestTagActions"] == {"svc:req-tag/": ["svc:TagResource"]}
+    assert json.loads(r.render(document)) == document
+    assert r.validate(document) == []
+    assert r.request_tag_action_changes(documents, document) == []
+    documents[0]["Actions"][-1]["ActionConditionKeys"].append("svc:req-tag/${TagKey}")
+    assert r.build(documents, "test", tmp_path, "botocore test")["requestTagActions"] == {
+        "svc:req-tag/": ["svc:CreateThing", "svc:TagResource"]}
+    assert r.request_tag_action_changes(documents, document) == [
+        "AWS lists svc:req-tag/${TagKey} otherwise than the file for svc:CreateThing"]
+
+
+def test_a_document_gives_only_a_source_s_key_and_only_actions_it_checks_with_tags(corrections, tmp_path):
+    document = good_document()
+    request_tag_action_source(corrections, tmp_path)
+    assert r.validate(document) == ["requestTagActions gives [], not the keys REQUEST_TAG_ACTION_SOURCES gives, "
+                                    "['svc:req-tag/']"]
+    for actions in ([], ["svc:Unread"], ["svc:TagResource", "svc:A"], "svc:A"):
+        document["requestTagActions"] = {"svc:req-tag/": actions}
+        assert r.validate(document) == [
+            "requestTagActions gives svc:req-tag/ no sorted list of actions the file checks with tags"]
+    document["requestTagActions"] = {"svc:req-tag/": ["svc:A"]}
+    assert r.validate(document) == []
+    request_tag_action_source(corrections, tmp_path, "other:req-tag/")
+    with pytest.raises(ValueError, match="gives other:req-tag/, not a key of svc"):
+        r.validate(document)
+
+
+def test_a_key_the_reference_lists_on_no_action_checked_with_tags_fails(corrections, tmp_path):
+    request_tag_action_source(corrections, tmp_path)
+    write_models(tmp_path, SIMPLE)
+    with pytest.raises(ValueError, match="on no action the file checks with tags"):
+        r.build([reference("svc", {"CreateThing": ["svc:TagResource"]})], "test", tmp_path, "botocore test")
+
+
 def test_verify_fails_when_a_vendored_source_s_page_says_something_else(corrections, tmp_path):
     tag_action_source(corrections, tmp_path, [{"operation": "CreateThing", "tagging": ["svc:TagResource"]}])
 
@@ -1041,6 +1091,34 @@ def test_a_stated_tagging_action_the_reference_does_not_list_as_only_tagging_fai
         "action that only tags",
         "tag-member-descriptions.json gives svc:Gone a tagging action, while the reference lists no tagging action for "
         "it nor gives its own action the request's tags"]
+
+
+def test_an_operation_its_user_guide_says_needs_a_tagging_action_needs_the_one_named_that_only_tags(
+        corrections, monkeypatch, tmp_path):
+    # S3's page on tagging access points: "To allow tagging during the CreateAccessPoint API operation, you must create
+    # a policy that includes both the s3:TagResource and s3:CreateAccessPoint actions".
+    source = tmp_path / "svc-guide.json"
+    source.write_text(json.dumps({"tagOnCreate": [{"sentence": "To allow tagging during the CreatePlain API operation",
+                                                   "operation": "CreatePlain",
+                                                   "actions": ["svc:TagResource", "svc:CreatePlain"]}]}),
+                      encoding="utf-8")
+    monkeypatch.setattr(r, "GUIDE_TAGGING_FETCHERS", {"svc": SimpleNamespace(OUTPUT=source)})
+    documents = [reference("svc", {"CreatePlain": [], "CreateOther": []})]
+    upstream = {"svc:CreatePlain": {"tagging": [], "createAction": False, "requestTags": True, "clients": ["svc"]},
+                "svc:CreateOther": {"tagging": [], "createAction": False, "requestTags": True, "clients": ["svc"]}}
+    found = r.with_stated_tagging(upstream, documents)
+    assert found["svc:CreatePlain"]["tagging"] == ["svc:TagResource"]
+    assert found["svc:CreateOther"] == upstream["svc:CreateOther"]
+    assert r.stated_tagging_problems(documents, upstream) == []
+    # A sentence for an operation the reference does not list needing a tagging action is a problem.
+    assert r.stated_tagging_problems(documents, {"svc:CreateOther": upstream["svc:CreateOther"]}) == [
+        "svc-guide.json says 'To allow tagging during the CreatePlain API operation', while the reference lists no "
+        "svc:CreatePlain needing a tagging action, or no action it names as one that only tags"]
+
+
+def test_s3s_create_access_point_needs_s3_tag_resource_for_its_tags():
+    document = json.loads(r.OUTPUT.read_text(encoding="utf-8"))
+    assert document["operations"]["s3:CreateAccessPoint"]["tagging"] == ["s3:TagResource"]
 
 
 TYPED_KEYS = ["svc:RequestThingTag/<key>", "svc:RequestThingTagKeys"]

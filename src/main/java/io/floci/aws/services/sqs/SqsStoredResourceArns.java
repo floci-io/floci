@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.StoredResourceArns;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.databind.JsonNode;
 
 import java.util.List;
 import java.util.Map;
@@ -51,7 +52,8 @@ public class SqsStoredResourceArns implements StoredResourceArns {
      * no task, which CancelMessageMoveTask refuses.
      */
     @Override
-    public Optional<String> described(String member, String value, String described, String region) {
+    public Optional<String> described(String member, String value, String described, JsonNode request,
+                                      String region) {
         if (!"TaskHandle".equals(member)) {
             return Optional.empty();
         }

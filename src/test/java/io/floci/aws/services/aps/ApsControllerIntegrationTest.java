@@ -4,10 +4,13 @@ import io.floci.aws.testing.LogsRequests;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.junit.QuarkusTest;
 import org.hamcrest.Matchers;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Base64;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
@@ -29,14 +32,22 @@ class ApsControllerIntegrationTest {
     @InjectMock
     CortexAdminClient cortex;
 
+    /** The workspaces the test created, deleted after it, as an account's workspaces in a Region are counted. */
+    private final List<String> created = new ArrayList<>();
+
     // Region comes from the SigV4 credential scope; requests without the header use the default us-east-1.
     private static String auth(String region) {
         return "AWS4-HMAC-SHA256 Credential=AKID/20260827/" + region
                 + "/aps/aws4_request, SignedHeaders=host, Signature=abc";
     }
 
+    @AfterEach
+    void deleteCreatedWorkspaces() {
+        created.forEach(workspaceId -> ApsSignedRequests.deleteWorkspace(auth("us-east-1"), workspaceId));
+    }
+
     private String createWorkspace(String alias) {
-        return given()
+        String workspaceId = given()
             .contentType("application/json")
             .body("""
                 {"alias": "%s", "tags": {"team": "devops"}, "clientToken": "%s"}
@@ -50,6 +61,8 @@ class ApsControllerIntegrationTest {
             .body("status.statusCode", equalTo("ACTIVE"))
             .body("tags.team", equalTo("devops"))
             .extract().path("workspaceId");
+        created.add(workspaceId);
+        return workspaceId;
     }
 
     @Test
@@ -121,7 +134,9 @@ class ApsControllerIntegrationTest {
             .get("/workspaces?maxResults=0")
         .then()
             .statusCode(400)
-            .header("X-Amzn-Errortype", equalTo("ValidationException"));
+            .header("X-Amzn-Errortype", equalTo("ValidationException"))
+            .body("reason", equalTo("FIELD_VALIDATION_FAILED"))
+            .body("fieldList[0].name", equalTo("maxResults"));
     }
 
     @Test
@@ -361,6 +376,114 @@ class ApsControllerIntegrationTest {
             .header("X-Amzn-Errortype", equalTo("ResourceNotFoundException"));
     }
 
+    // Catches: a token in a body or a query string not reaching the service, so a retry repeats its request: a put
+    // undoing a later one, an alias set again, a delete of a deleted workspace answered 404.
+    @Test
+    void aRetryWithItsClientTokenAnswersWhatTheRequestDidAndChangesNothing() {
+        String workspaceId = createWorkspace("retries");
+        String path = "/workspaces/{workspaceId}/rulegroupsnamespaces/{name}";
+        String updated = Base64.getEncoder().encodeToString(
+                "groups:\n- name: updated\n  rules: []\n".getBytes(StandardCharsets.UTF_8));
+        given().contentType("application/json").body("{\"name\": \"alerts\", \"data\": \"%s\"}".formatted(RULES))
+            .when().post("/workspaces/{workspaceId}/rulegroupsnamespaces", workspaceId)
+            .then().statusCode(202);
+        String first = "{\"data\": \"%s\", \"clientToken\": \"put-1\"}".formatted(RULES);
+        given().contentType("application/json").body(first)
+            .when().put(path, workspaceId, "alerts").then().statusCode(202);
+        given().contentType("application/json")
+            .body("{\"data\": \"%s\", \"clientToken\": \"put-2\"}".formatted(updated))
+            .when().put(path, workspaceId, "alerts").then().statusCode(202);
+
+        given().contentType("application/json").body(first)
+        .when().put(path, workspaceId, "alerts")
+        .then()
+            .statusCode(202)
+            .body("arn", containsString(":rulegroupsnamespace/" + workspaceId + "/alerts"))
+            .body("status.statusCode", equalTo("ACTIVE"));
+
+        given().when().get(path, workspaceId, "alerts")
+            .then().statusCode(200).body("ruleGroupsNamespace.data", equalTo(updated));
+        given().contentType("application/json")
+            .body("{\"data\": \"%s\", \"clientToken\": \"put-1\"}".formatted(updated))
+        .when().put(path, workspaceId, "alerts")
+        .then()
+            .statusCode(409)
+            .header("X-Amzn-Errortype", equalTo("ConflictException"));
+
+        String alias = "/workspaces/{workspaceId}/alias";
+        given().contentType("application/json").body("{\"alias\": \"second\", \"clientToken\": \"alias-1\"}")
+            .when().post(alias, workspaceId).then().statusCode(204);
+        given().contentType("application/json").body("{\"alias\": \"third\", \"clientToken\": \"alias-2\"}")
+            .when().post(alias, workspaceId).then().statusCode(204);
+        given().contentType("application/json").body("{\"alias\": \"second\", \"clientToken\": \"alias-1\"}")
+            .when().post(alias, workspaceId).then().statusCode(204);
+        given().when().get("/workspaces/{workspaceId}", workspaceId)
+            .then().statusCode(200).body("workspace.alias", equalTo("third"));
+
+        // A token of this workspace's own: a DeleteWorkspace receipt outlives the workspace, for its account's Region.
+        String delete = "/workspaces/{workspaceId}?clientToken=delete-" + workspaceId;
+        given().when().delete(delete, workspaceId)
+            .then().statusCode(202);
+        given().when().delete(delete, workspaceId)
+            .then().statusCode(202).body(emptyString());
+        given().when().get("/workspaces/{workspaceId}", workspaceId)
+            .then().statusCode(404);
+    }
+
+    // Catches: a client token the controller does not hand on for a namespace's create or delete, the alert manager
+    // definition's create, put or delete, or a workspace configuration update, so a retry is taken as a new request:
+    // 409 for what its first try made, 404 for what it deleted, or a later update undone.
+    @Test
+    void aRetryOfEachOperationWithAClientTokenIsAnsweredAsItsFirstTry() {
+        String workspaceId = createWorkspace("token-paths");
+        String namespaces = "/workspaces/{workspaceId}/rulegroupsnamespaces";
+        String create = "{\"name\": \"alerts\", \"data\": \"%s\", \"clientToken\": \"create-1\"}".formatted(RULES);
+        for (int attempt = 0; attempt < 2; attempt++) {
+            given().contentType("application/json").body(create)
+                .when().post(namespaces, workspaceId).then().statusCode(202);
+        }
+        for (int attempt = 0; attempt < 2; attempt++) {
+            given().when().delete(namespaces + "/{name}?clientToken=delete-1", workspaceId, "alerts")
+                .then().statusCode(202);
+        }
+        given().when().get(namespaces + "/{name}", workspaceId, "alerts").then().statusCode(404);
+
+        String definition = "/workspaces/{workspaceId}/alertmanager/definition";
+        String pager = Base64.getEncoder().encodeToString(new String(Base64.getDecoder().decode(DEFINITION),
+                StandardCharsets.UTF_8).replace("default", "pager").getBytes(StandardCharsets.UTF_8));
+        String first = "{\"data\": \"%s\", \"clientToken\": \"create-1\"}".formatted(DEFINITION);
+        for (int attempt = 0; attempt < 2; attempt++) {
+            given().contentType("application/json").body(first)
+                .when().post(definition, workspaceId).then().statusCode(202);
+        }
+        String toPager = "{\"data\": \"%s\", \"clientToken\": \"put-1\"}".formatted(pager);
+        given().contentType("application/json").body(toPager)
+            .when().put(definition, workspaceId).then().statusCode(202);
+        given().contentType("application/json")
+            .body("{\"data\": \"%s\", \"clientToken\": \"put-2\"}".formatted(DEFINITION))
+            .when().put(definition, workspaceId).then().statusCode(202);
+        given().contentType("application/json").body(toPager)
+            .when().put(definition, workspaceId).then().statusCode(202);
+        given().when().get(definition, workspaceId)
+            .then().statusCode(200).body("alertManagerDefinition.data", equalTo(DEFINITION));
+        for (int attempt = 0; attempt < 2; attempt++) {
+            given().when().delete(definition + "?clientToken=delete-1", workspaceId)
+                .then().statusCode(202);
+        }
+        given().when().get(definition, workspaceId).then().statusCode(404);
+
+        String configuration = "/workspaces/{workspaceId}/configuration";
+        String thirty = "{\"retentionPeriodInDays\": 30, \"clientToken\": \"update-1\"}";
+        given().contentType("application/json").body(thirty)
+            .when().patch(configuration, workspaceId).then().statusCode(202);
+        given().contentType("application/json").body("{\"retentionPeriodInDays\": 60, \"clientToken\": \"update-2\"}")
+            .when().patch(configuration, workspaceId).then().statusCode(202);
+        given().contentType("application/json").body(thirty)
+            .when().patch(configuration, workspaceId).then().statusCode(202);
+        given().when().get(configuration, workspaceId)
+            .then().statusCode(200).body("workspaceConfiguration.retentionPeriodInDays", equalTo(60));
+    }
+
     @Test
     void ruleGroupsNamespaceTagsRoundTripThroughSharedTagsDispatcher() {
         String workspaceId = createWorkspace("rules-tags");
@@ -505,6 +628,22 @@ class ApsControllerIntegrationTest {
             .body("workspaceConfiguration.limitsPerLabelSet[0].limits.maxSeries", equalTo(1000))
             .body("workspaceConfiguration.limitsPerLabelSet[0].labelSet.team", equalTo("metrics"))
             .body("workspaceConfiguration.limitsPerLabelSet[1].labelSet", equalTo(Map.of()));
+    }
+
+    // Catches: an entry of limitsPerLabelSet missing a member it requires refused as the list, not as that member.
+    @Test
+    void aLabelSetLimitMissingAMemberIsRefusedAsThatMember() {
+        String workspaceId = createWorkspace("configuration-entry");
+
+        Map.of("{\"limits\": {}}", "limitsPerLabelSet.labelSet", "{\"labelSet\": {}}", "limitsPerLabelSet.limits")
+            .forEach((entry, field) -> given().contentType("application/json")
+                .body("{\"limitsPerLabelSet\": [" + entry + "]}")
+            .when().patch("/workspaces/{workspaceId}/configuration", workspaceId)
+            .then()
+                .statusCode(400)
+                .header("X-Amzn-Errortype", equalTo("ValidationException"))
+                .body("reason", equalTo("FIELD_VALIDATION_FAILED"))
+                .body("fieldList[0].name", equalTo(field)));
     }
 
     @Test

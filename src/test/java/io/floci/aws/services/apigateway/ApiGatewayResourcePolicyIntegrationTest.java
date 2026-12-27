@@ -1,10 +1,12 @@
 package io.floci.aws.services.apigateway;
 
+import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.EnforcementFixtures.SignedSession;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testutil.ExecuteApiRequestSigner;
+import io.floci.aws.testutil.LogCapture;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import io.restassured.RestAssured;
@@ -19,6 +21,7 @@ import java.time.Instant;
 import java.util.ArrayDeque;
 import java.util.Deque;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
@@ -28,6 +31,7 @@ import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.endsWith;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.startsWith;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
  * With IAM enforcement on, a REST API's resource policy decides who may call its methods, as measured on AWS
@@ -222,6 +226,33 @@ class ApiGatewayResourcePolicyIntegrationTest {
         given().when().get(userRequestPath(apiId, "open")).then()
                 .statusCode(403)
                 .header("x-amzn-ErrorType", "AccessDeniedException");
+    }
+
+    @Test
+    void anAnonymousCallerThePolicyRefusesIsLogged() {
+        String roleA = role("policy-role-a", NO_EXECUTE_API_GRANT);
+        String apiId = measuredApi(roleA, CALLER_ADDRESS);
+
+        List<String> logged = LogCapture.formattedContaining(IamEnforcementFilter.class, apiId,
+                () -> given().when().get(executePath(apiId, "open")).then().statusCode(403));
+
+        assertEquals(List.of("IAM enforcement DENY: anonymous action=execute-api:Invoke resource="
+                + methodArn(apiId, "GET", "open")), logged);
+    }
+
+    @Test
+    void aSignedCallerThePolicyRefusesIsLoggedByItsSession() throws Exception {
+        String roleA = role("policy-role-a", NO_EXECUTE_API_GRANT);
+        String roleB = role("policy-role-b", NO_EXECUTE_API_GRANT);
+        String apiId = measuredApi(roleA, CALLER_ADDRESS);
+        SignedSession session = session(roleB);
+
+        List<String> logged = LogCapture.formattedContaining(IamEnforcementFilter.class, apiId,
+                () -> signedGet(apiId, "x", session).statusCode(403));
+
+        assertEquals(List.of("IAM enforcement DENY: akid=" + session.accessKeyId() + " caller=arn:aws:sts::" + ACCOUNT
+                + ":assumed-role/" + roleName(roleB) + "/" + SESSION + " action=execute-api:Invoke resource="
+                + methodArn(apiId, "GET", "x")), logged);
     }
 
     @Test
@@ -449,8 +480,16 @@ class ApiGatewayResourcePolicyIntegrationTest {
         return "/restapis/" + apiId + "/" + STAGE + "/_user_request_/" + pathPart;
     }
 
+    private static String methodArn(String apiId, String verb, String pathPart) {
+        return methodArn(ACCOUNT, apiId, verb, pathPart);
+    }
+
     private static String maskedMethodArn(String apiId, String verb, String pathPart) {
-        return "arn:aws:execute-api:" + REGION + ":" + MASKED_ACCOUNT + ":" + apiId + "/" + STAGE + "/" + verb + "/"
+        return methodArn(MASKED_ACCOUNT, apiId, verb, pathPart);
+    }
+
+    private static String methodArn(String account, String apiId, String verb, String pathPart) {
+        return "arn:aws:execute-api:" + REGION + ":" + account + ":" + apiId + "/" + STAGE + "/" + verb + "/"
                 + pathPart;
     }
 

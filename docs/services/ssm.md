@@ -239,6 +239,32 @@ caller's account and request region, even when the document has yet to be create
 Session Manager actions the caller uses. For a client that signs its stream upgrade, grant
 `ssmmessages:OpenDataChannel` on the session ARN.
 
+### Limit users to their own sessions
+
+Floci tags each session it starts as AWS does. `aws:ssmmessages:target-id` holds the instance ID, and
+`aws:ssmmessages:session-id` holds the `aws:userid` of the caller that started the session. A policy can use either
+tag to choose the sessions a user can resume, join and end:
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Action": ["ssm:TerminateSession", "ssm:ResumeSession", "ssmmessages:OpenDataChannel"],
+      "Resource": "*",
+      "Condition": {
+        "StringEquals": {"ssm:resourceTag/aws:ssmmessages:session-id": "${aws:userid}"}
+      }
+    }
+  ]
+}
+```
+
+AWS applies the tags only when the ID holds Unicode letters, digits, spaces and `_ . : / = + - @ \`. A role session
+name can also hold a comma, and a session started under such a name has no tags. A session stored by an earlier
+version of Floci has none either.
+
 ### Session documents and transport
 
 When `DocumentName` is omitted, `StartSession` uses the account's `SSM-SessionManagerRunShell` document

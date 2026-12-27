@@ -43,6 +43,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.logging.Level;
 import java.util.logging.LogRecord;
 
+import static io.floci.aws.services.autoscaling.AutoScalingGroupFixtures.CAUSE_TIME;
 import static io.floci.aws.services.autoscaling.TargetMatchers.onlyTarget;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.*;
@@ -65,7 +66,6 @@ class AutoScalingStandbyTest {
     private static final String EXITED = "ExitStandbyResponse.ExitStandbyResult.Activities.member";
     private static final String ACTIVITIES =
             "DescribeScalingActivitiesResponse.DescribeScalingActivitiesResult.Activities.member";
-    private static final String CAUSE_TIME = "At \\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z ";
 
     private AutoScalingService service;
     private AutoScalingQueryHandler handler;
@@ -577,7 +577,7 @@ class AutoScalingStandbyTest {
     }
 
     @Test
-    void returningFromStandbyKeepsTheHealthStatus() {
+    void anInstanceMarkedUnhealthyInStandbyKeepsItsHealthOnReturnAndIsThenReplaced() {
         ok(enterStandby(true, "i-a"));
         reconciler.reconcile(group());
         MultivaluedHashMap<String, String> health = new MultivaluedHashMap<>();
@@ -593,6 +593,11 @@ class AutoScalingStandbyTest {
 
         assertEquals("InService", lifecycle("i-a"));
         assertEquals("Unhealthy", healthOf("i-a"));
+
+        reconciler.reconcile(group());
+
+        assertEquals(List.of("i-b", "i-replacement-1"), memberIds());
+        verify(ec2).terminateInstances(REGION, List.of("i-a"));
     }
 
     @ParameterizedTest

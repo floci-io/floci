@@ -13,6 +13,11 @@ import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
 import jakarta.ws.rs.core.Response;
 
+import java.util.List;
+import java.util.Set;
+import java.util.function.Function;
+import java.util.function.Supplier;
+
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.Mockito.mock;
 
@@ -36,19 +41,48 @@ public final class Ec2QueryHandlerFixtures {
 
     /** Sends {@code action} with {@code params}, given as name and value pairs, and returns the answer. */
     public static Response send(Ec2QueryHandler handler, String action, String... params) {
+        return sendIn(REGION, handler, action, params);
+    }
+
+    /** As {@link #send}, in {@code region}. */
+    public static Response sendIn(String region, Ec2QueryHandler handler, String action, String... params) {
         MultivaluedMap<String, String> form = new MultivaluedHashMap<>();
         for (int i = 0; i < params.length; i += 2) {
             form.add(params[i], params[i + 1]);
         }
-        return handler.handle(action, form, REGION);
+        return handler.handle(action, form, region);
     }
 
     /** As {@link #send}, asserting that the call succeeds, and returns the response body. */
     public static String ok(Ec2QueryHandler handler, String action, String... params) {
-        Response response = send(handler, action, params);
+        return okIn(REGION, handler, action, params);
+    }
+
+    /** As {@link #ok}, in {@code region}. */
+    public static String okIn(String region, Ec2QueryHandler handler, String action, String... params) {
+        Response response = sendIn(region, handler, action, params);
         String body = String.valueOf(response.getEntity());
         assertEquals(200, response.getStatus(), action + ": " + body);
         return body;
+    }
+
+    /** Asserts that {@code response} is a dry run's {@code DryRunOperation}: the request would have succeeded. */
+    public static void assertDryRunOperation(Response response) {
+        String body = String.valueOf(response.getEntity());
+        assertEquals(412, response.getStatus(), body);
+        assertEquals("DryRunOperation", XmlParser.extractFirst(body, "Code", null), body);
+    }
+
+    /** The ids of the volumes DescribeVolumes lists in the handler's Region, sorted. */
+    public static List<String> describedVolumeIds(Ec2QueryHandler handler) {
+        return XmlParser.extractAll(ok(handler, "DescribeVolumes"), "volumeId").stream().sorted().toList();
+    }
+
+    /** The id of the volume a successful CreateVolume {@code response} made. */
+    public static String volumeId(Response response) {
+        String body = String.valueOf(response.getEntity());
+        assertEquals(200, response.getStatus(), body);
+        return XmlParser.extractFirst(body, "volumeId", null);
     }
 
     /** Asserts that {@code response} is a 400 error with {@code code} and {@code message}. */
@@ -57,5 +91,29 @@ public final class Ec2QueryHandlerFixtures {
         assertEquals(400, response.getStatus(), body);
         assertEquals(code, XmlParser.extractFirst(body, "Code", null), body);
         assertEquals(message, XmlParser.extractFirst(body, "Message", null), body);
+    }
+
+    /**
+     * Asserts that creates racing with one {@code ClientToken} make one resource: in each of {@code rounds} rounds, on
+     * a new service, eight threads send the same create at once, all get the same id, and only that id is described.
+     *
+     * @param create       given the round's handler, sets up what the create needs and returns the call the threads
+     *                     make, which answers with the id of the resource; it sends the token itself
+     * @param describedIds the ids of the resources the handler describes
+     */
+    public static void assertConcurrentCreatesMakeOne(int rounds, Function<Ec2QueryHandler, Supplier<String>> create,
+                                                      Function<Ec2QueryHandler, List<String>> describedIds)
+            throws InterruptedException {
+        for (int round = 0; round < rounds; round++) {
+            Ec2QueryHandler racing = queryHandler(Ec2ServiceFixtures.mockModeService());
+            Supplier<String> call = create.apply(racing);
+
+            StartGate.Results<String> results = StartGate.runConcurrently(8, index -> call.get());
+
+            assertEquals(List.of(), results.errors(), "round " + round);
+            Set<String> distinct = Set.copyOf(results.values());
+            assertEquals(1, distinct.size(), "round " + round + ": " + distinct);
+            assertEquals(List.copyOf(distinct), describedIds.apply(racing), "round " + round);
+        }
     }
 }

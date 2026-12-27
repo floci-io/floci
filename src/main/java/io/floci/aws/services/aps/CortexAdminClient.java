@@ -79,6 +79,25 @@ public class CortexAdminClient {
         return manager.isStarted();
     }
 
+    /** The Cortex in use, without starting one: empty while none is. */
+    Optional<CortexSidecarManager.InUse> inUse() {
+        return manager.inUse();
+    }
+
+    /**
+     * Cortex's own metrics, every tenant's, in the Prometheus text format {@code /metrics} serves them in; empty when
+     * Cortex does not give them. They are read once a minute, so a Cortex that does not answer is logged at debug
+     * level, and one that answers with an error as {@link #send} logs it.
+     */
+    Optional<String> metrics(String url) {
+        try {
+            return Optional.of(send(url, null, "GET", "/metrics", null, false).body());
+        } catch (AwsException e) {
+            LOG.debugv("Cortex's metrics could not be read: {0}", e.getMessage());
+            return Optional.empty();
+        }
+    }
+
     /**
      * Whether Cortex keeps what it holds from one container to the next, so what was deleted while none ran is deleted
      * from it when it is next used.
@@ -216,6 +235,18 @@ public class CortexAdminClient {
             }
         }
         return deleted;
+    }
+
+    /**
+     * Deletes the tenant's samples, its blocks, and nothing else of it: the data a workspace whose key AMP lost the use
+     * of loses for good. A refusal is logged.
+     */
+    void deleteSamples(String url, String tenant) {
+        try {
+            send(url, tenant, "POST", "/purger/delete_tenant", null, false);
+        } catch (AwsException e) {
+            LOG.warnv("Cortex did not delete tenant {0}''s samples: {1}", tenant, e.getMessage());
+        }
     }
 
     /** What Cortex answered: its status and its body. */

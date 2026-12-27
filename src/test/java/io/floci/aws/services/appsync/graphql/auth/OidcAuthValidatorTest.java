@@ -2,7 +2,6 @@ package io.floci.aws.services.appsync.graphql.auth;
 
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
-import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.Base64Url;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.apigatewayv2.JwtSignatureVerifier;
@@ -36,8 +35,6 @@ import java.util.Map;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.when;
 
 /**
  * Follows {@code JwtSignatureVerifierTest}'s pattern: a real local {@code com.sun.net.httpserver}
@@ -72,12 +69,7 @@ class OidcAuthValidatorTest {
         server.start();
         issuer = "http://127.0.0.1:" + server.getAddress().getPort();
 
-        EmulatorConfig config = mock(EmulatorConfig.class);
-        EmulatorConfig.SecurityConfig securityConfig = mock(EmulatorConfig.SecurityConfig.class);
-        when(config.security()).thenReturn(securityConfig);
-        when(securityConfig.allowPrivateJwtTargets()).thenReturn(true);
-        when(config.tls()).thenReturn(mock(EmulatorConfig.TlsConfig.class));
-        signatureVerifier = new JwtSignatureVerifier(mapper, config);
+        signatureVerifier = AuthTestFixtures.loopbackVerifier(mapper);
         validator = new OidcAuthValidator(new JwtClaimsDecoder(mapper), signatureVerifier,
                 Clock.fixed(NOW, ZoneOffset.UTC));
     }

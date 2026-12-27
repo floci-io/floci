@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Regenerate CloudFormation create-only property metadata from the published resource schemas.
+"""Regenerate CloudFormation replacement and primary identifier metadata from the published resource schemas.
 
 `CfnCreateOnlyProperties` answers, for a change set, whether editing a property replaces the resource.
 For a resource type with an entry the answer is the type's `createOnlyProperties` in the CloudFormation
@@ -17,6 +17,9 @@ with no schema in the archive has no entry and is declared in SCHEMALESS, which 
 that implement their replacement semantics. Other conditional schema pointers do not automatically
 force replacement in Floci.
 
+`primary-identifiers.json` lists each type's non-empty `primaryIdentifier` in schema order,
+excluding types whose identifier includes a member of `readOnlyProperties`.
+
 The schemas are the ones AWS publishes for us-east-1, the same `describe-type` returns:
 
     https://schema.cloudformation.us-east-1.amazonaws.com/CloudformationSchema.zip
@@ -25,8 +28,8 @@ The archive is live and keeps no older copy, so, as with `regen_cfn_property_typ
 online and exits 2 when the archive cannot be read.
 
 Run from anywhere in the repo:
-    python3 tools/aws/regen_cfn_create_only.py            # fetch and rewrite the vendored file
-    python3 tools/aws/regen_cfn_create_only.py --verify   # online: the vendored file matches AWS
+    python3 tools/aws/regen_cfn_create_only.py            # fetch and rewrite the vendored files
+    python3 tools/aws/regen_cfn_create_only.py --verify   # check that the vendored files match AWS
     python3 tools/aws/regen_cfn_create_only.py --source-dir <dir of aws-<service>-<type>.json>
 """
 from __future__ import annotations
@@ -45,6 +48,7 @@ from regen_cfn_schema_surface import SCHEMALESS, file_name, inventory_types
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "src/main/resources/cloudformation/create-only-properties.json"
 CONDITIONAL_OUTPUT = REPO_ROOT / "src/main/resources/cloudformation/conditional-create-only-properties.json"
+PRIMARY_OUTPUT = REPO_ROOT / "src/main/resources/cloudformation/primary-identifiers.json"
 INVENTORY = REPO_ROOT / "src/test/resources/cloudformation/supported-resource-types.tsv"
 ARCHIVE_URL = "https://schema.cloudformation.us-east-1.amazonaws.com/CloudformationSchema.zip"
 FETCH_TIMEOUT_SECONDS = 60
@@ -128,6 +132,15 @@ def render_conditional(schemas: dict[str, dict]) -> str:
     return json.dumps(document, indent=2) + "\n"
 
 
+def render_primary(schemas: dict[str, dict]) -> str:
+    document = {}
+    for resource_type, schema in sorted(schemas.items()):
+        primary = property_paths(schema, "primaryIdentifier")
+        if primary and set(primary).isdisjoint(property_paths(schema, "readOnlyProperties")):
+            document[resource_type] = primary
+    return json.dumps(document, indent=2) + "\n"
+
+
 def _shown(path: Path) -> Path:
     try:
         return path.resolve().relative_to(REPO_ROOT)
@@ -137,14 +150,16 @@ def _shown(path: Path) -> Path:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--verify", action="store_true", help="online: the vendored file matches AWS's schemas")
+    parser.add_argument("--verify", action="store_true", help="check the vendored files against AWS's schemas")
     parser.add_argument("--source-dir", type=Path, default=None,
                         help="read saved aws-<service>-<type>.json schemas instead of fetching the archive")
     parser.add_argument("--output", type=Path, default=OUTPUT, help=argparse.SUPPRESS)
     parser.add_argument("--conditional-output", type=Path, default=None, help=argparse.SUPPRESS)
+    parser.add_argument("--primary-output", type=Path, default=None, help=argparse.SUPPRESS)
     parser.add_argument("--inventory", type=Path, default=INVENTORY, help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     conditional_output = args.conditional_output or args.output.with_name(CONDITIONAL_OUTPUT.name)
+    primary_output = args.primary_output or args.output.with_name(PRIMARY_OUTPUT.name)
 
     resource_types = inventory_types(args.inventory)
     try:
@@ -163,26 +178,23 @@ def main(argv: list[str] | None = None) -> int:
     try:
         for resource_type in sorted(schemas):
             check_schema(resource_type, schemas[resource_type])
-        document = render(schemas)
-        conditional_document = render_conditional(schemas)
+        outputs = {args.output: render(schemas), conditional_output: render_conditional(schemas),
+                   primary_output: render_primary(schemas)}
     except (AttributeError, TypeError, ValueError) as e:
         print(f"error: could not read the CloudFormation resource schemas ({e})", file=sys.stderr)
         return 2
 
-    if args.verify:
-        if (not args.output.exists() or args.output.read_text(encoding="utf-8") != document
-                or not conditional_output.exists()
-                or conditional_output.read_text(encoding="utf-8") != conditional_document):
-            print(f"error: {_shown(args.output)} or {_shown(conditional_output)} no longer matches "
-                  f"{provenance}; run "
-                  f"'make cfn-create-only-sync' and commit the result.", file=sys.stderr)
-            return 1
-        print(f"{_shown(args.output)} matches {provenance}.")
-        return 0
-
-    args.output.write_text(document, encoding="utf-8")
-    conditional_output.write_text(conditional_document, encoding="utf-8")
-    print(f"wrote {_shown(args.output)} ({len(schemas)} types, from {provenance}); "
+    for path, document in outputs.items():
+        if args.verify:
+            if not path.exists() or path.read_text(encoding="utf-8") != document:
+                print(f"error: {_shown(path)} no longer matches {provenance}; run "
+                      f"'make cfn-create-only-sync' and commit the result.", file=sys.stderr)
+                return 1
+        else:
+            path.write_text(document, encoding="utf-8")
+    paths = ", ".join(str(_shown(path)) for path in outputs)
+    action = "verified" if args.verify else "wrote"
+    print(f"{action} {paths} ({len(schemas)} types, from {provenance}); "
           f"no schema: {', '.join(schemaless) if schemaless else 'none'}")
     return 0
 

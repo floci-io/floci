@@ -2,6 +2,7 @@ package io.floci.aws.services.kms;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.IamConditionContextResolver;
+import io.floci.aws.core.common.ResourcePolicyRequirements;
 import io.floci.aws.services.iam.ResourcePolicyProvider;
 import io.floci.aws.services.kms.model.KmsGrant;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -25,7 +26,6 @@ public class KmsResourcePolicyProvider implements ResourcePolicyProvider {
 
     private static final String KEY_PREFIX = "key/";
     private static final String NAMESPACE = "kms:";
-    private static final String RETIRE_GRANT = "kms:RetireGrant";
 
     private final KmsService kms;
 
@@ -59,8 +59,9 @@ public class KmsResourcePolicyProvider implements ResourcePolicyProvider {
             return List.of();
         }
         JsonNode body = request == null ? null : request.get();
-        if (RETIRE_GRANT.equalsIgnoreCase(action)) {
-            return retiredGrant(resourceArn, context, body).map(KmsGrantAuthorization::retirers).orElse(List.of());
+        if (ResourcePolicyRequirements.givenByGrant(action)) {
+            return retiredGrant(resourceArn, context, body)
+                    .map(grant -> KmsGrantAuthorization.retirers(grant, action)).orElse(List.of());
         }
         return kms.findKeyGrants(resourceArn).stream()
                 .filter(grant -> KmsGrantAuthorization.allows(grant, action, context, body))

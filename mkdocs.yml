@@ -89,6 +89,7 @@ nav:
     - Ports Reference: configuration/ports.md
     - Control-Plane Endpoints: configuration/endpoints.md
     - Multi-Account Isolation: configuration/multi-account.md
+    - Regions and Isolation: configuration/regions.md
     - AWS Partitions: configuration/partitions.md
     - Storage Modes: configuration/storage.md
     - TLS / HTTPS: configuration/tls.md
@@ -179,6 +180,9 @@ nav:
     - Amazon Data Lifecycle Manager: services/dlm.md
     - ACM: services/acm.md
     - AWS Signer: services/signer.md
+    - IAM Roles Anywhere: services/rolesanywhere.md
+    - AWS Amplify: services/amplify.md
+    - AWS Amplify UI Builder: services/amplifyuibuilder.md
     - Payment Cryptography: services/payment-cryptography.md
     - Payment Cryptography data plane: services/payment-cryptography-data.md
     - ECS: services/ecs.md

@@ -4,6 +4,7 @@
       "https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_condition-keys.html",
       "https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_variables.html#principaltable",
       "https://docs.aws.amazon.com/athena/latest/ug/odbc-v2-driver-release-notes.html",
+      "https://docs.aws.amazon.com/IAM/latest/UserGuide/access_forward_access_sessions.html",
       "https://docs.aws.amazon.com/IAM/latest/UserGuide/access_policies_testing-policies.html",
       "https://docs.aws.amazon.com/AmazonS3/latest/userguide/VirtualHosting.html",
       "https://docs.aws.amazon.com/vpc/latest/privatelink/vpc-endpoints-s3.html",
@@ -12,8 +13,8 @@
       "https://docs.aws.amazon.com/vpc/latest/privatelink/vpc-endpoints-access.html"
     ],
     "fetcher": "tools/aws/fetch_iam_global_condition_keys.py",
-    "retrieved": "2026-12-22",
-    "note": "Every key entry of the IAM user guide's global condition keys page, with its section, availability, data type and value type as they stand, and the sentence stating each fact the entry gives: always in the request context, included or not for anonymous requests, its value for one, redacted on a call a service makes on a caller's behalf, provided by the caller in an HTTP header and which one, taking the requester's IP address, whether the request was sent using TLS or the Region called, and its value on a call a service makes with forward access sessions and on one the principal makes directly. Then every row of the policy variables page's principal key values table, and the row of the anonymous caller; each header the Athena ODBC driver's release notes say a key is matched against; and the sentence of each granted service's page saying it serves a resource only at the endpoint of the Region the resource is in. Then the policy simulator page's sentence saying which context keys it fills in itself, with every list of them by its context. Then, of the AWS PrivateLink guide, the endpoint service each gateway endpoint page names, with the sentences saying a gateway endpoint serves its own Region, sends the requests of the instances in the subnets of its route tables and has S3 see their addresses in the VPC; and the sentence saying an endpoint policy is checked beside the caller's policies, with the default one."
+    "retrieved": "2026-12-27",
+    "note": "Every key entry of the IAM user guide's global condition keys page, with its section, availability, data type and value type as they stand, and the sentence stating each fact the entry gives: always in the request context, included or not for anonymous requests, its value for one, redacted on a call a service makes on a caller's behalf, provided by the caller in an HTTP header and which one, taking the requester's IP address, whether the request was sent using TLS or the Region called, and its value on a call a service makes with forward access sessions and on one the principal makes directly. Then every row of the policy variables page's principal key values table, and the row of the anonymous caller; each header the Athena ODBC driver's release notes say a key is matched against; and the sentence of each granted service's page saying it serves a resource only at the endpoint of the Region the resource is in. Then the forward access sessions page's sentence naming the keys a call made with them holds the service principal of the service that made it in, with each key it names. Then the policy simulator page's sentence saying which context keys it fills in itself, with every list of them by its context. Then, of the AWS PrivateLink guide, the endpoint service each gateway endpoint page names, with the sentences saying a gateway endpoint serves its own Region, sends the requests of the instances in the subnets of its route tables and has S3 see their addresses in the VPC; and the sentence saying an endpoint policy is checked beside the caller's policies, with the default one."
   },
   "keys": {
     "aws:PrincipalArn": {
@@ -3727,19 +3728,31 @@
       "section": "Properties of the request",
       "availability": "This key is present in the request when a service that supports aws:CalledVia uses the credentials of an IAM principal to make a request to another service. This key is not present if the service uses a service role or service-linked role to make a call on the principal's behalf. This key is also not present when the principal makes the call directly.",
       "dataType": "String (list)",
-      "valueType": "Multivalued"
+      "valueType": "Multivalued",
+      "chainPosition": {
+        "position": "chain",
+        "sentence": "The aws:CalledVia key contains an ordered list of each service in the chain that made requests on the principal's behalf."
+      }
     },
     "aws:CalledViaFirst": {
       "section": "Properties of the request",
       "availability": "This key is present in the request when a service uses the credentials of an IAM principal to make at least one other request to a different service. This key is not present if the service uses a service role or service-linked role to make a call on the principal's behalf. This key is also not present when the principal makes the call directly.",
       "dataType": "String",
-      "valueType": "Single-valued"
+      "valueType": "Single-valued",
+      "chainPosition": {
+        "position": "first",
+        "sentence": "Use this key to compare the services in the policy with the first service that made a request on behalf of the IAM principal (user or role)."
+      }
     },
     "aws:CalledViaLast": {
       "section": "Properties of the request",
       "availability": "This key is present in the request when a service uses the credentials of an IAM principal to make at least one other request to a different service. This key is not present if the service uses a service role or service-linked role to make a call on the principal's behalf. This key is also not present when the principal makes the call directly.",
       "dataType": "String",
-      "valueType": "Single-valued"
+      "valueType": "Single-valued",
+      "chainPosition": {
+        "position": "last",
+        "sentence": "Use this key to compare the services in the policy with the last service that made a request on behalf of the IAM principal (user or role)."
+      }
     },
     "aws:ViaAWSService": {
       "section": "Properties of the request",
@@ -3969,6 +3982,15 @@
       "headerSentence": "This release changes the driver User-Agent header for Athena, AWS Glue, Amazon S3, and supported identity provider requests."
     }
   ],
+  "forwardedCallService": {
+    "page": "https://docs.aws.amazon.com/IAM/latest/UserGuide/access_forward_access_sessions.html",
+    "sentence": "When FAS requests are made, aws:CalledVia, aws:CalledViaFirst, and aws:CalledViaLast condition keys are populated with the service principal of the service that initiated the FAS call.",
+    "keys": [
+      "aws:CalledVia",
+      "aws:CalledViaFirst",
+      "aws:CalledViaLast"
+    ]
+  },
   "simulatorContext": {
     "page": "https://docs.aws.amazon.com/IAM/latest/UserGuide/access_policies_testing-policies.html",
     "sentence": "The simulator populates the following principal and organization context keys for the evaluation:",

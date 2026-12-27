@@ -21,6 +21,7 @@ import java.util.UUID;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static io.restassured.RestAssured.given;
+import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 
 /**
@@ -177,7 +178,7 @@ class SesV2IamEnforcementIntegrationTest {
      * v2's API version in its form is still a v1 request.
      */
     @Test
-    void aRequestOfTheV2ApiHoldsItsVersionAndAV1RequestHoldsNone() {
+    void aRequestOfTheV2ApiHoldsVersion2() {
         String from = identity();
         String accessKeyId = userWithPolicy("""
                 {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["ses:*"],"Resource":"*",
@@ -185,14 +186,44 @@ class SesV2IamEnforcementIntegrationTest {
 
         endpointSend(accessKeyId, from, null, false).then().statusCode(200);
         rawSendV2(accessKeyId, raw(from, "X-Mailer: test"), null).then().statusCode(200);
-        given().header("Authorization", auth(accessKeyId, "ses"))
-            .when().get("/v2/email/account").then().statusCode(200);
+        getAccount(accessKeyId).then().statusCode(200);
         assertDeniedV1(sendV1(accessKeyId, from, "to@example.com", null));
         assertDeniedV1(sendV1Declaring(accessKeyId, from, "2019-09-27"));
-        assertDeniedV1(given()
+        assertDeniedV1(getSendQuotaV1(accessKeyId));
+    }
+
+    /**
+     * A request of the SES API v1 holds {@code ses:ApiVersion} {@code 1}, as AWS answered in a second published
+     * measurement: a SendEmail through the {@code ses} client passed a policy on {@code 1} and one through
+     * {@code sesv2} was refused, and both were refused by one allowing them only where the key is absent. A v1 send
+     * declaring v2's API version in its form, or none, is still run as a v1 request, so it holds {@code 1} too.
+     */
+    @Test
+    void aRequestOfTheV1ApiHoldsVersion1() {
+        String from = identity();
+        String accessKeyId = userWithPolicy("""
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["ses:*"],"Resource":"*",
+                  "Condition":{"StringEquals":{"ses:ApiVersion":"1"}}}]}""");
+
+        sendV1(accessKeyId, from, "to@example.com", null).then().statusCode(200);
+        sendV1Declaring(accessKeyId, from, "2019-09-27").then().statusCode(200);
+        sendV1Declaring(accessKeyId, from, null).then().statusCode(200);
+        getSendQuotaV1(accessKeyId).then().statusCode(200);
+        assertAccessDenied(endpointSend(accessKeyId, from, null, false));
+        assertAccessDenied(getAccount(accessKeyId));
+
+        String absent = userWithPolicy("""
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["ses:*"],"Resource":"*",
+                  "Condition":{"Null":{"ses:ApiVersion":"true"}}}]}""");
+        assertDeniedV1(sendV1(absent, from, "to@example.com", null));
+        assertAccessDenied(endpointSend(absent, from, null, false));
+    }
+
+    private static Response getSendQuotaV1(String accessKeyId) {
+        return given()
             .formParam("Action", "GetSendQuota").formParam("Version", "2010-12-01")
             .header("Authorization", auth(accessKeyId, "ses"))
-            .when().post("/"));
+        .when().post("/");
     }
 
     /**
@@ -282,6 +313,178 @@ class SesV2IamEnforcementIntegrationTest {
         assertAccessDenied(rawSendV2With(accessKeyId, otherHeaders, ",\"FromEmailAddressIdentityArn\":\" \""));
         rawSendV2With(accessKeyId, raw(granted, "X-SES-SOURCE-ARN: " + identityArn(granted) + "\r\nX-SES-FROM-ARN: "
                 + identityArn(granted)), ",\"FromEmailAddressIdentityArn\":null").then().statusCode(200);
+    }
+
+    /**
+     * A v2 send naming no identity ARN is checked on the identity of the address its {@code FromEmailAddress} sends
+     * from, as AWS refused one in a published measurement on {@code identity/<FromEmailAddress>}: a statement scoped to
+     * that identity reaches a send from it and from no other, its display name aside, and one naming that identity by
+     * {@code FromEmailAddressIdentityArn} is checked on it. The refusal is worded as that measurement records it, as v1
+     * words one: "User '<caller>' is not authorized to perform 'ses:SendEmail' on resource '<identity ARN>'".
+     */
+    @Test
+    void aV2SendNamingNoIdentityIsCheckedOnTheIdentityItSendsFrom() {
+        String allowed = identity();
+        String other = identity();
+        String accessKeyId = userWithPolicy("""
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"ses:SendEmail",
+                  "Resource":"%s"}]}""".formatted(identityArn(allowed)));
+
+        endpointSend(accessKeyId, allowed, null, false).then().statusCode(200);
+        endpointSend(accessKeyId, "Allowed <" + allowed + ">", null, false).then().statusCode(200);
+        Response refused = endpointSend(accessKeyId, other, null, false);
+        assertAccessDenied(refused);
+        refused.then().body("message", equalTo("User '" + userArn(accessKeyId)
+                + "' is not authorized to perform 'ses:SendEmail' on resource '" + identityArn(other) + "'"));
+        trackingSend(accessKeyId, allowed, null, false).then().statusCode(200);
+        assertAccessDenied(trackingSend(accessKeyId, other, null, false));
+    }
+
+    /**
+     * A v2 send naming no configuration set uses its sending identity's default, which SES checks permission for on
+     * every send, as the developer guide's transactional email page grants it; a send naming a set is checked on that
+     * set instead, and one from an identity with no default on no set.
+     */
+    @Test
+    void aV2SendNamingNoConfigurationSetIsCheckedOnItsIdentitysDefault() {
+        String defaulted = createConfigurationSet();
+        String other = createConfigurationSet();
+        String from = identity();
+        String plain = identity();
+        putDefaultConfigurationSet(from, defaulted);
+        String identities = userWithPolicy("""
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"ses:SendEmail",
+                  "Resource":"arn:aws:ses:us-east-1:%s:identity/*"}]}""".formatted(ACCOUNT));
+        String withDefault = userWithPolicy("""
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"ses:SendEmail",
+                  "Resource":["arn:aws:ses:us-east-1:%1$s:identity/*",
+                              "arn:aws:ses:us-east-1:%1$s:configuration-set/%2$s"]}]}""".formatted(ACCOUNT, defaulted));
+
+        endpointSend(identities, plain, null, false).then().statusCode(200);
+        endpointSend(identities, from, null, false).then().statusCode(403)
+            .body("__type", equalTo("AccessDeniedException"))
+            .body("message", containsString(":configuration-set/" + defaulted + "'"));
+        endpointSend(withDefault, from, null, false).then().statusCode(200);
+        configuredSend(withDefault, from, defaulted).then().statusCode(200);
+        assertAccessDenied(configuredSend(withDefault, from, other));
+    }
+
+    /**
+     * A v1 send naming no configuration set uses its sending identity's default as a v2 one does, the developer
+     * guide's page on configuration sets applying it "to all messages that you send from the email identity": each of
+     * v1's sends is checked on it, a raw one from its message's From line, and is sent once the policy grants it.
+     */
+    @Test
+    void aV1SendNamingNoConfigurationSetIsCheckedOnItsIdentitysDefault() {
+        String defaulted = createConfigurationSet();
+        String from = identity();
+        putDefaultConfigurationSet(from, defaulted);
+        createTemplateV1("bulk-recipients");
+        String sends = "[\"ses:SendEmail\",\"ses:SendRawEmail\",\"ses:SendTemplatedEmail\","
+                + "\"ses:SendBulkTemplatedEmail\"]";
+        String identities = userWithPolicy("""
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":%1$s,
+                  "Resource":["arn:aws:ses:us-east-1:%2$s:identity/*",
+                              "arn:aws:ses:us-east-1:%2$s:template/*"]}]}""".formatted(sends, ACCOUNT));
+        String withDefault = userWithPolicy("""
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":%1$s,
+                  "Resource":["arn:aws:ses:us-east-1:%2$s:identity/*", "arn:aws:ses:us-east-1:%2$s:template/*",
+                              "arn:aws:ses:us-east-1:%2$s:configuration-set/%3$s"]}]}"""
+                .formatted(sends, ACCOUNT, defaulted));
+
+        for (String accessKeyId : List.of(identities, withDefault)) {
+            List<Response> sent = List.of(sendV1(accessKeyId, from, "to@example.com", null),
+                    rawSendV1(accessKeyId, raw(from, "X-Mailer: test"), null), templatedSendV1(accessKeyId, from),
+                    bulkSendV1(accessKeyId, from, "a@example.com", "b@example.com"));
+            for (Response response : sent) {
+                if (accessKeyId.equals(withDefault)) {
+                    response.then().statusCode(200);
+                    continue;
+                }
+                assertDeniedV1(response);
+                response.then().body("ErrorResponse.Error.Message",
+                        containsString(":configuration-set/" + defaulted + "'"));
+            }
+        }
+        // Members a SendEmail does not read, a raw message naming another set and another account's FromArn, leave the
+        // default its send uses checked.
+        Response stray = given()
+            .formParam("Action", "SendEmail").formParam("Version", "2010-12-01").formParam("Source", from)
+            .formParam("Destination.ToAddresses.member.1", "to@example.com")
+            .formParam("Message.Subject.Data", "s").formParam("Message.Body.Text.Data", "b")
+            .formParam("FromArn", "arn:aws:ses:us-east-1:111122223333:identity/" + from)
+            .formParam("RawMessage.Data", raw(from, "X-SES-CONFIGURATION-SET: " + createConfigurationSet()))
+            .header("Authorization", auth(identities, "ses"))
+        .when().post("/");
+        assertDeniedV1(stray);
+        stray.then().body("ErrorResponse.Error.Message", containsString(":configuration-set/" + defaulted + "'"));
+    }
+
+    /**
+     * A v2 raw send whose message names a configuration set in its {@code X-SES-CONFIGURATION-SET} header is sent
+     * with that set, as SES "only defaults to the assigned configuration set when no other set is specified at the time
+     * of sending", so it is not checked on its identity's default; one naming none in its header is.
+     */
+    @Test
+    void aV2RawSendNamingASetInItsHeaderIsNotCheckedOnItsIdentitysDefault() {
+        String defaulted = createConfigurationSet();
+        String named = createConfigurationSet();
+        String from = identity();
+        putDefaultConfigurationSet(from, defaulted);
+        String identities = userWithPolicy("""
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["ses:SendEmail","ses:SendRawEmail"],
+                  "Resource":"arn:aws:ses:us-east-1:%s:identity/*"}]}""".formatted(ACCOUNT));
+        String sender = ",\"FromEmailAddress\":\"" + from + "\"";
+
+        rawSendV2With(identities, raw(from, "X-SES-CONFIGURATION-SET: " + named), sender).then().statusCode(200);
+        Response refused = rawSendV2With(identities, raw(from, "X-Mailer: test"), sender);
+        refused.then().statusCode(403)
+            .body("__type", equalTo("AccessDeniedException"))
+            .body("message", containsString(":configuration-set/" + defaulted + "'"));
+    }
+
+    /**
+     * A v2 send carries the developer guide's sending keys too, read from the members the SES API v2 reference gives
+     * each address: {@code ses:FromAddress} and {@code ses:FromDisplayName} from its {@code FromEmailAddress}, the
+     * "From" address, {@code ses:Recipients} from its {@code Destination}'s "To", "CC" and "BCC" recipients, and
+     * {@code ses:FeedbackAddress} from its {@code FeedbackForwardingEmailAddress}, where bounces and complaints go.
+     */
+    @Test
+    void aV2SendIsCheckedWithItsAddresses() {
+        String from = identity();
+        String other = identity();
+        String bounce = identity();
+        String accessKeyId = userWithPolicy("""
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"ses:SendEmail","Resource":"*",
+                  "Condition":{"StringEquals":{"ses:FromAddress":"%s","ses:FromDisplayName":"Team"},
+                               "ForAllValues:StringLike":{"ses:Recipients":"*@example.com"}}},
+                 {"Effect":"Deny","Action":"ses:SendEmail","Resource":"*",
+                  "Condition":{"StringEquals":{"ses:FeedbackAddress":"%s"}}}]}""".formatted(from, bounce));
+
+        addressSend(accessKeyId, "Team <" + from + ">", "\"CcAddresses\":[\"cc@example.com\"]", null)
+                .then().statusCode(200);
+        assertAccessDenied(addressSend(accessKeyId, "Team <" + other + ">", null, null));
+        assertAccessDenied(addressSend(accessKeyId, "Other <" + from + ">", null, null));
+        assertAccessDenied(addressSend(accessKeyId, from, null, null));
+        assertAccessDenied(addressSend(accessKeyId, "Team <" + from + ">",
+                "\"BccAddresses\":[\"x@elsewhere.test\"]", null));
+        assertAccessDenied(addressSend(accessKeyId, "Team <" + from + ">", null, bounce));
+        addressSend(accessKeyId, "Team <" + from + ">", null, from).then().statusCode(200);
+    }
+
+    /**
+     * A v2 simple send from {@code from} to {@code to@example.com} and the {@code more} destination members, none for
+     * null, its feedback forwarded to {@code feedback}, none for null.
+     */
+    private static Response addressSend(String accessKeyId, String from, String more, String feedback) {
+        return given()
+            .contentType("application/json")
+            .header("Authorization", auth(accessKeyId, "ses"))
+            .body("{\"FromEmailAddress\":\"" + from + "\",\"Destination\":{\"ToAddresses\":[\"to@example.com\"]"
+                    + (more == null ? "" : "," + more) + "},\"Content\":{\"Simple\":{\"Subject\":{\"Data\":\"s\"},"
+                    + "\"Body\":{\"Text\":{\"Data\":\"b\"}}}}"
+                    + (feedback == null ? "" : ",\"FeedbackForwardingEmailAddress\":\"" + feedback + "\"") + "}")
+        .when().post("/v2/email/outbound-emails");
     }
 
     /**
@@ -529,8 +732,8 @@ class SesV2IamEnforcementIntegrationTest {
     }
 
     /**
-     * A v2 templated send is checked on the template its {@code Content.Template} names, by name or by ARN: a grant on
-     * one template reaches a send with that template and no other.
+     * A v2 templated send is checked on the template its {@code Content.Template} names, by name or by ARN, beside the
+     * identity it sends from: a grant on one template reaches a send with that template and no other.
      */
     @Test
     void aV2TemplatedSendIsCheckedOnTheTemplateItNames() {
@@ -539,7 +742,8 @@ class SesV2IamEnforcementIntegrationTest {
         String other = template();
         String accessKeyId = userWithPolicy("""
                 {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"ses:SendEmail",
-                  "Resource":"arn:aws:ses:us-east-1:%s:template/%s"}]}""".formatted(ACCOUNT, allowed));
+                  "Resource":["arn:aws:ses:us-east-1:%s:template/%s","%s"]}]}"""
+                .formatted(ACCOUNT, allowed, identityArn(sender)));
 
         templatedSend(accessKeyId, sender, "\"TemplateName\":\"" + allowed + "\"").then().statusCode(200);
         templatedSend(accessKeyId, sender, "\"TemplateArn\":\"arn:aws:ses:us-east-1:" + ACCOUNT + ":template/"
@@ -573,12 +777,85 @@ class SesV2IamEnforcementIntegrationTest {
         String other = template();
         String accessKeyId = userWithPolicy("""
                 {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"ses:SendBulkEmail",
-                  "Resource":"arn:aws:ses:us-east-1:%s:template/%s"}]}""".formatted(ACCOUNT, allowed));
+                  "Resource":["arn:aws:ses:us-east-1:%1$s:template/%2$s","arn:aws:ses:us-east-1:%1$s:identity/*"]}]}"""
+                .formatted(ACCOUNT, allowed));
 
         bulkSend(accessKeyId, sender, "\"TemplateName\":\"" + allowed + "\"").then().statusCode(200);
         bulkSend(accessKeyId, sender, "\"TemplateArn\":\"arn:aws:ses:us-east-1:" + ACCOUNT + ":template/"
                 + allowed + "\"").then().statusCode(200);
         assertAccessDenied(bulkSend(accessKeyId, sender, "\"TemplateName\":\"" + other + "\""));
+    }
+
+    /**
+     * A v2 bulk send is checked on the identity and configuration set it uses as a v2 send is, as the SES developer
+     * guide grants "ses:SendEmail or ses:SendBulkEmail on the identity and configuration set that the request uses":
+     * the identity of its {@code FromEmailAddress}, or the one its {@code FromEmailAddressIdentityArn} names, and,
+     * naming no configuration set, its sending identity's default, the refusal naming that resource.
+     */
+    @Test
+    void aV2BulkSendIsCheckedOnTheIdentityAndConfigurationSetItUses() {
+        String allowed = identity();
+        String other = identity();
+        String from = identity();
+        String defaulted = createConfigurationSet();
+        putDefaultConfigurationSet(from, defaulted);
+        String accessKeyId = userWithPolicy("""
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"ses:SendBulkEmail",
+                  "Resource":["%s","%s"]}]}""".formatted(identityArn(allowed), identityArn(from)));
+        String withDefault = userWithPolicy("""
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"ses:SendBulkEmail",
+                  "Resource":["%s","arn:aws:ses:us-east-1:%s:configuration-set/%s"]}]}"""
+                .formatted(identityArn(from), ACCOUNT, defaulted));
+
+        endpointSend(accessKeyId, allowed, null, true).then().statusCode(200);
+        trackingSend(accessKeyId, allowed, null, true).then().statusCode(200);
+        Response refused = endpointSend(accessKeyId, other, null, true);
+        assertAccessDenied(refused);
+        refused.then().body("message", containsString(" ses:SendBulkEmail on resource: " + identityArn(other) + " "));
+        assertAccessDenied(trackingSend(accessKeyId, other, null, true));
+        endpointSend(accessKeyId, from, null, true).then().statusCode(403)
+            .body("__type", equalTo("AccessDeniedException"))
+            .body("message", containsString(":configuration-set/" + defaulted + " "));
+        endpointSend(withDefault, from, null, true).then().statusCode(200);
+    }
+
+    /**
+     * A v2 raw send leaving its {@code FromEmailAddress} out sends from its message's From line, and one leaving its
+     * {@code Destination} out to its To, Cc and Bcc lines, as a capture on AWS shows ("a From header alone reaches the
+     * sender gate naming that address and an explicit FromEmailAddress overrides the header"): it is checked on the
+     * identity of that line and its default configuration set, and with the sending keys read from those lines, the
+     * request's members winning where it gives them.
+     */
+    @Test
+    void aV2RawSendLeavingItsAddressesOutIsCheckedWithItsMessagesLines() {
+        String allowed = identity();
+        String other = identity();
+        String from = identity();
+        String defaulted = createConfigurationSet();
+        putDefaultConfigurationSet(from, defaulted);
+        String onIdentity = userWithPolicy("""
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["ses:SendEmail","ses:SendRawEmail"],
+                  "Resource":["%s","%s"]}]}""".formatted(identityArn(allowed), identityArn(from)));
+        String keyed = userWithPolicy("""
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["ses:SendEmail","ses:SendRawEmail"],
+                  "Resource":"*","Condition":{"StringEquals":{"ses:FromAddress":"%s"},
+                               "ForAllValues:StringLike":{"ses:Recipients":"*@example.com"}}}]}""".formatted(allowed));
+
+        rawSendV2With(onIdentity, raw(allowed, "X-Note: n"), "").then().statusCode(200);
+        Response refused = rawSendV2With(onIdentity, raw(other, "X-Note: n"), "");
+        assertAccessDenied(refused);
+        refused.then().body("message", containsString(" on resource '" + identityArn(other) + "'"));
+        rawSendV2With(onIdentity, raw(other, "X-Note: n"), ",\"FromEmailAddress\":\"" + allowed + "\"")
+                .then().statusCode(200);
+        rawSendV2With(onIdentity, raw(from, "X-Note: n"), "").then().statusCode(403)
+            .body("__type", equalTo("AccessDeniedException"))
+            .body("message", containsString(":configuration-set/" + defaulted + "'"));
+
+        rawSendV2With(keyed, raw(allowed, "X-Note: n"), "").then().statusCode(200);
+        assertAccessDenied(rawSendV2With(keyed, raw(other, "X-Note: n"), ""));
+        assertAccessDenied(rawSendV2With(keyed, raw(allowed, "Cc: x@elsewhere.test"), ""));
+        rawSendV2With(keyed, raw(allowed, "Cc: x@elsewhere.test"),
+                ",\"Destination\":{\"ToAddresses\":[\"to@example.com\"]}").then().statusCode(200);
     }
 
     /**
@@ -655,6 +932,28 @@ class SesV2IamEnforcementIntegrationTest {
         .when().post(bulk ? "/v2/email/outbound-bulk-emails" : "/v2/email/outbound-emails");
     }
 
+    /** A v2 send from {@code from} naming the configuration set {@code configurationSet}. */
+    private static Response configuredSend(String accessKeyId, String from, String configurationSet) {
+        return given()
+            .contentType("application/json")
+            .header("Authorization", auth(accessKeyId, "ses"))
+            .body("""
+                {"FromEmailAddress":"%s","ConfigurationSetName":"%s","Destination":{"ToAddresses":["to@example.com"]},
+                  "Content":{"Simple":{"Subject":{"Data":"s"},"Body":{"Text":{"Data":"b"}}}}}"""
+                    .formatted(from, configurationSet))
+        .when().post("/v2/email/outbound-emails");
+    }
+
+    /** Makes {@code configurationSet} the default configuration set of the identity {@code identity}. */
+    private static void putDefaultConfigurationSet(String identity, String configurationSet) {
+        given()
+            .contentType("application/json")
+            .header("Authorization", auth(ACCOUNT, "ses"))
+            .body("{\"ConfigurationSetName\":\"" + configurationSet + "\"}")
+        .when().put("/v2/email/identities/" + identity + "/configuration-set")
+        .then().statusCode(200);
+    }
+
     private static Response bulkSend(String accessKeyId, String from, String selector) {
         return given()
             .contentType("application/json")
@@ -690,6 +989,15 @@ class SesV2IamEnforcementIntegrationTest {
             .formParam("Template.TemplateName", name).formParam("Template.SubjectPart", "s")
             .formParam("Template.TextPart", "b")
             .header("Authorization", auth(ACCOUNT, "ses"))
+        .when().post("/");
+    }
+
+    private static Response templatedSendV1(String accessKeyId, String from) {
+        return given()
+            .formParam("Action", "SendTemplatedEmail").formParam("Version", "2010-12-01")
+            .formParam("Source", from).formParam("Template", "bulk-recipients").formParam("TemplateData", "{}")
+            .formParam("Destination.ToAddresses.member.1", "to@example.com")
+            .header("Authorization", auth(accessKeyId, "ses"))
         .when().post("/");
     }
 

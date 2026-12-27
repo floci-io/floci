@@ -3,7 +3,7 @@ package io.floci.aws.services.apigatewayv2;
 import io.floci.aws.config.ContainerCaBundle;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.JsonNodes;
-import io.floci.aws.core.common.PublicKeys;
+import io.floci.aws.core.common.Rs256Jwk;
 import io.floci.aws.core.common.SsrfProtection;
 import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -26,7 +26,6 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 import javax.net.ssl.SSLContext;
-import java.math.BigInteger;
 import java.net.InetAddress;
 import java.net.URI;
 import java.net.UnknownHostException;
@@ -291,33 +290,12 @@ public class JwtSignatureVerifier implements AutoCloseable {
         return result;
     }
 
-    /** The RSA public key of {@code jwk} where nothing keeps it from verifying an RS256 signature, else null. */
-    private RSAPublicKey rs256Key(String issuer, String kid, JsonNode jwk) {
-        if (!"RSA".equals(JsonNodes.asText(jwk.path("kty"), "")) || !signsRs256(jwk)) {
-            return null;
+    private static RSAPublicKey rs256Key(String issuer, String kid, JsonNode jwk) {
+        RSAPublicKey key = Rs256Jwk.verificationKey(jwk);
+        if (key == null) {
+            LOG.debugv("Unusable RS256 JWKS entry for issuer {0}, kid {1}", issuer, kid);
         }
-        String n = JsonNodes.asText(jwk.path("n"), null);
-        String e = JsonNodes.asText(jwk.path("e"), null);
-        if (n == null || e == null) {
-            return null;
-        }
-        try {
-            return toRsaPublicKey(n, e);
-        } catch (GeneralSecurityException | IllegalArgumentException ex) {
-            LOG.debugv("Skipping unparsable JWKS entry for issuer {0}, kid {1}: {2}", issuer, kid, ex.getMessage());
-            return null;
-        }
-    }
-
-    /** Whether nothing {@code jwk} declares keeps it from verifying an RS256 signature. */
-    private static boolean signsRs256(JsonNode jwk) {
-        JsonNode use = jwk.path("use");
-        JsonNode operations = jwk.path("key_ops");
-        JsonNode alg = jwk.path("alg");
-        return (undeclared(use) || "sig".equals(JsonNodes.asText(use, null)))
-                && (undeclared(operations) || (operations.isArray() && operations.valueStream()
-                        .anyMatch(operation -> "verify".equals(JsonNodes.asText(operation, null)))))
-                && (undeclared(alg) || "RS256".equals(JsonNodes.asText(alg, null)));
+        return key;
     }
 
     /** Whether a key's member is absent or null, which declares nothing. */
@@ -437,11 +415,6 @@ public class JwtSignatureVerifier implements AutoCloseable {
         public String resolveCanonicalHostname(String host) {
             return host;
         }
-    }
-
-    private RSAPublicKey toRsaPublicKey(String n, String e) throws GeneralSecurityException {
-        return PublicKeys.rsa(new BigInteger(1, Base64.getUrlDecoder().decode(padBase64(n))),
-                new BigInteger(1, Base64.getUrlDecoder().decode(padBase64(e))));
     }
 
     private boolean signatureValid(String signingInput, String encodedSignature, RSAPublicKey publicKey) {

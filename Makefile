@@ -33,17 +33,19 @@
 # by tools/aws/regen_codebuild_shapes.py.
 # src/main/resources/aws/ssm-request-shapes.json, secretsmanager-request-shapes.json and
 # memorydb-request-shapes.json are generated from botocore's Systems Manager, Secrets Manager and MemoryDB
-# models by tools/aws/regen_ssm_shapes.py, regen_secretsmanager_shapes.py and regen_memorydb_shapes.py.
+# models by tools/aws/regen_ssm_shapes.py, regen_secretsmanager_shapes.py and regen_memorydb_shapes.py, the first
+# with the tags of a session the user guide gives, which tools/aws/fetch_ssm_conditions.py vendors.
 # src/main/resources/aws/organizations-request-shapes.json is generated from botocore's Organizations
 # model by tools/aws/regen_organizations_shapes.py.
 # src/main/resources/aws/ecr-request-shapes.json, the ECR request constraints, is generated
 # from botocore's ECR model by tools/aws/regen_ecr_shapes.py.
 # src/main/resources/aws/kms-request-shapes.json, the KMS request shapes, the key members KMS
-# refuses an alias in, the values it takes in a parameter, the quota each operation meets and the
-# key policy of an AWS managed key, is generated from botocore's KMS model, the API reference
-# sentences tools/aws/fetch_kms_parameter_windows.py vendors, the developer guide's resource quotas
-# tools/aws/fetch_kms_resource_quotas.py vendors and its AWS managed key statement
-# tools/aws/fetch_kms_conditions.py vendors by tools/aws/regen_kms_shapes.py.
+# refuses an alias in, the values it takes in a parameter, the quota each operation meets, the
+# key policy of an AWS managed key and the attestation document a request carries, is generated
+# from botocore's KMS model, the API reference sentences tools/aws/fetch_kms_parameter_windows.py
+# vendors, the developer guide's resource quotas tools/aws/fetch_kms_resource_quotas.py vendors,
+# its AWS managed key statement tools/aws/fetch_kms_conditions.py vendors and the attestation
+# document tools/aws/fetch_kms_attestation.py vendors by tools/aws/regen_kms_shapes.py.
 # src/main/resources/aws/codeartifact-request-shapes.json, the constraints of the CodeArtifact requests
 # Floci reads the values of and the values CodeArtifact takes in a parameter, is generated from
 # botocore's CodeArtifact model and the user guide sentences
@@ -65,24 +67,44 @@
 # tools/aws/regen_emr_containers_shapes.py.
 # src/main/resources/aws/bedrock-request-shapes.json, the Bedrock CreateGuardrail and UpdateGuardrail request
 # constraints, is generated from botocore's Bedrock model by tools/aws/regen_bedrock_shapes.py.
-# src/main/resources/aws/bedrock-runtime-request-shapes.json, the Bedrock Runtime ApplyGuardrail request
-# constraints, is generated from botocore's Bedrock Runtime model by tools/aws/regen_bedrock_runtime_shapes.py.
+# src/main/resources/aws/bedrock-runtime-request-shapes.json, the Bedrock Runtime ApplyGuardrail and InvokeModel
+# request constraints, is generated from botocore's Bedrock Runtime model by tools/aws/regen_bedrock_runtime_shapes.py.
 # src/main/resources/aws/account-request-shapes.json, the Account Management request constraints of the
 # contact, phone verification and account information operations, is generated from botocore's Account model by
 # tools/aws/regen_account_shapes.py.
+# src/main/resources/aws/bcm-data-exports-request-shapes.json, the BCM Data Exports request constraints of the tag
+# operations, is generated from botocore's model by tools/aws/regen_bcm_data_exports_shapes.py.
+# src/main/resources/aws/marketplace-reporting-request-shapes.json, the Marketplace Reporting request constraints of the
+# data subscription operations, is generated from botocore's model by tools/aws/regen_marketplace_reporting_shapes.py.
+# src/main/resources/aws/marketplace-discovery-request-shapes.json, the Marketplace Discovery request constraints of the
+# batch, listing attribute and principal offer operations, is generated from botocore's model by
+# tools/aws/regen_marketplace_discovery_shapes.py.
+# src/main/resources/aws/appintegrations-request-shapes.json, the AppIntegrations request constraints of the
+# application and data integration association operations, is generated from botocore's AppIntegrations model by
+# tools/aws/regen_appintegrations_shapes.py.
+# src/main/resources/aws/rum-request-shapes.json, the CloudWatch RUM request constraints of the event and resource
+# policy operations, is generated from botocore's RUM model by tools/aws/regen_rum_shapes.py.
 # src/main/resources/aws/mwaa-request-shapes.json, the Amazon MWAA request constraints of the environment
 # create, update and list operations, is generated from botocore's MWAA model by tools/aws/regen_mwaa_shapes.py.
+# src/main/resources/aws/amplify-request-shapes.json, the AWS Amplify request constraints for every operation, is
+# generated from botocore's Amplify model by tools/aws/regen_amplify_shapes.py.
+# src/main/resources/aws/amplifyuibuilder-request-shapes.json, the Amplify UI Builder request constraints for every
+# operation, is generated from botocore's UI Builder model by tools/aws/regen_amplifyuibuilder_shapes.py.
 # src/main/resources/aws/kinesisvideo-request-shapes.json, the Kinesis Video Streams request constraints of the
 # stream lifecycle operations, is generated from botocore's Kinesis Video model by
 # tools/aws/regen_kinesisvideo_shapes.py.
-# src/main/resources/aws/s3vectors-request-shapes.json, the S3 Vectors request constraints of the operations creating
-# a vector bucket or index, is generated from botocore's S3 Vectors model by tools/aws/regen_s3vectors_shapes.py.
+# src/main/resources/aws/s3vectors-request-shapes.json, the S3 Vectors request constraints of the operations taking
+# an encryption configuration or an index mode, is generated from botocore's S3 Vectors model by tools/aws/regen_s3vectors_shapes.py.
 # src/main/resources/aws/payment-cryptography-request-shapes.json, the Payment Cryptography
 # request constraints, is generated from botocore's model by
 # tools/aws/regen_payment_cryptography_shapes.py.
 # src/main/resources/aws/payment-cryptography-data-request-shapes.json, the Payment Cryptography
 # data plane request constraints, is generated from botocore's data plane model by
 # tools/aws/regen_payment_cryptography_data_shapes.py.
+# src/main/resources/aws/identitystore-request-shapes.json, the Identity Store request constraints of the
+# operations it lists, is generated from botocore's model by tools/aws/regen_identitystore_shapes.py.
+# src/main/resources/aws/cloudmap-request-shapes.json, the Cloud Map request constraints of the operations it lists,
+# is generated from botocore's servicediscovery model by tools/aws/regen_cloudmap_shapes.py.
 # src/main/resources/aws/cloudfront-keyvaluestore-request-shapes.json, the CloudFront KeyValueStore data plane
 # request constraints, is generated from botocore's model by tools/aws/regen_cloudfront_keyvaluestore_shapes.py.
 # src/main/resources/aws/rds-ca-certificates.json, each Region's RDS certificate authorities, is
@@ -96,6 +118,8 @@
 # src/main/resources/aws/emr-serverless-shapes.json, the shapes the Step Functions emr-serverless
 # integrations recase against, is generated from botocore's EMR Serverless model by
 # tools/aws/regen_emr_serverless_shapes.py.
+# src/main/aws-sdk-models/<service>.json, what a request to an action of an AWS JSON protocol service is written
+# from, is generated from the botocore model of each such service in the catalog by tools/aws/regen_sdk_models.py.
 # src/main/resources/aws/rest-routes.json, the REST routes IamActionRegistry checks a request no rule
 # maps by, and IamRestRouteCoverageTest checks the rules against, is generated from botocore's models
 # by tools/aws/regen_rest_routes.py. A model it adds also needs make iam-authorized-actions-sync, whose
@@ -114,6 +138,10 @@
 # under and whether it is read-only, is generated from botocore's S3 model, the S3 user guide's data
 # events table, which tools/aws/fetch_cloudtrail_s3_data_events.py vendors, and AWS's S3 service
 # reference by tools/aws/regen_cloudtrail_s3_data_events.py (make cloudtrail-s3-data-events-sync).
+# src/main/resources/aws/cloudtrail-read-only-operations.json, whether CloudTrail records each of its
+# own API operations read-only, is generated from botocore's CloudTrail model and AWS's CloudTrail
+# service reference by tools/aws/regen_cloudtrail_read_only_operations.py
+# (make cloudtrail-read-only-operations-sync).
 # src/main/resources/aws/cloudwatch-otel-enrichment.json, the vended metrics CloudWatch's OTel
 # enrichment republishes as OpenTelemetry time series, is generated from the CloudWatch user guide's
 # "Supported resources and metrics" page by tools/aws/regen_cloudwatch_otel_enrichment.py
@@ -135,6 +163,15 @@
 # src/main/resources/aws/aps-eks-access-entry.json, the authentication modes an EKS cluster needs for AMP to make a
 # scraper's access entry and the access entry policy AMP generates, is copied from the AMP user guide's managed
 # collector page by tools/aws/regen_aps_eks_access_entry.py (make aps-eks-access-entry-sync).
+# src/main/resources/aws/eks-access-policy-permissions.json, the Kubernetes permissions each EKS access policy gives,
+# is read from the EKS user guide's page reviewing them, its tables' rows keyed as the AMP guide prints an access
+# entry policy's rules, by tools/aws/regen_eks_access_policy_permissions.py (make eks-access-policy-permissions-sync).
+# src/main/resources/aws/aps-scraper-limitations.json, the limitations of AMP's scrapers and of their configurations,
+# is copied from the AMP user guide's managed collector page by tools/aws/regen_aps_scraper_limitations.py
+# (make aps-scraper-limitations-sync).
+# src/main/resources/aws/aps-cloudwatch-metrics.json, the metrics AMP vends to CloudWatch, is copied from the AMP user
+# guide's CloudWatch metrics page by tools/aws/regen_aps_cloudwatch_metrics.py, with the dimensions
+# src/main/resources/aws/cloudwatch-otel-enrichment.json gives them (make aps-cloudwatch-metrics-sync).
 # src/main/resources/aws/public-access-trusted-keys.json, the condition keys S3, Lambda and Aurora DSQL
 # trust to keep a resource policy that allows everyone from being public, is generated from each
 # service's block public access page and the data type AWS gives each key, which
@@ -161,11 +198,18 @@
 # tools/aws/fetch_iam_global_condition_keys.py vendors, by tools/aws/regen_iam_global_condition_keys.py
 # (make iam-global-condition-keys-sync).
 # src/main/resources/aws/iam-principal-types.json, the principal types a policy's Principal or NotPrincipal
-# may name, is generated from the IAM User Guide's policy grammar, which tools/aws/fetch_iam_principal_types.py
-# vendors, by tools/aws/regen_iam_principal_types.py (make iam-principal-types-sync).
-# src/main/resources/aws/iam-access-denied-forms.json, the form each API words an access denied message in, is
-# generated from the messages AWS's evaluation suite records, which tools/aws/fetch_access_denied_forms.py vendors, and
+# may name, the principals resolved when a policy is saved or never one, and the principal of a CloudFront origin
+# access identity, is generated from the IAM User Guide's policy grammar and its page on the Principal element and
+# the CloudFront Developer Guide's page on an S3 origin, which tools/aws/fetch_iam_principal_types.py vendors, by
+# tools/aws/regen_iam_principal_types.py (make iam-principal-types-sync).
+# src/main/resources/aws/iam-access-denied-forms.json, the form each API, or each action of it, words an access denied
+# message in, is generated from the messages AWS's evaluation suite records, which tools/aws/fetch_access_denied_forms.py
+# vendors, the refusals a published measurement on AWS records (tools/aws/fetch_ses_address_conditions.py), and
 # botocore, by tools/aws/regen_iam_access_denied_forms.py (make iam-access-denied-forms-sync).
+# src/main/resources/aws/cloudcontrol-handler-requests.json, the request each Cloud Control API resource handler makes,
+# is generated from the calls AWS's emulator publishes, which tools/aws/fetch_cloudcontrol_handler_calls.py vendors, the
+# vendored handler permissions and the request resources table, by tools/aws/regen_cloudcontrol_handler_requests.py
+# (make cloudcontrol-handler-requests-sync).
 # src/main/resources/aws/iot-policy-variables.json, the policy variables AWS IoT Core gives a connection
 # and where the connection carries each, is generated from the IoT developer guide's pages, which
 # tools/aws/fetch_iot_policy_variables.py vendors, and botocore's IoT model by
@@ -203,7 +247,7 @@ PREFIX ?= $(HOME)/.local
 .DEFAULT_GOAL := help
 .PHONY: help dev build test native native-host run-native native-install native-image compat-image native-up native-down native-logs clean-sidecars clean-volumes compat docker-tests \
         docs-sync docs-check docs-test partition-check partition-baseline partition-audit partition-test rename-test \
-        slr-check slr-table slr-fetch slr-verify slr-docs-fetch slr-docs-verify slr-refusals-fetch slr-refusals-verify resource-policy-requirements-fetch resource-policy-requirements-verify iam-access-denied-messages-fetch iam-access-denied-messages-verify stepfunctions-sdk-integrations-fetch stepfunctions-sdk-integrations-verify scheduler-templated-targets-fetch scheduler-templated-targets-verify scheduler-unsupported-actions-fetch scheduler-unsupported-actions-verify slr-audit slr-test snapshot-mine snapshot-mine-test \
+        slr-check slr-table slr-fetch slr-verify slr-docs-fetch slr-docs-verify slr-refusals-fetch slr-refusals-verify resource-policy-requirements-fetch resource-policy-requirements-verify iam-access-denied-messages-fetch iam-access-denied-messages-verify iam-quotas-fetch iam-quotas-verify sam-policies-fetch sam-policies-verify s3-policy-refusals-fetch s3-policy-refusals-verify stepfunctions-sdk-integrations-fetch stepfunctions-sdk-integrations-verify scheduler-templated-targets-fetch scheduler-templated-targets-verify scheduler-unsupported-actions-fetch scheduler-unsupported-actions-verify slr-audit slr-test snapshot-mine snapshot-mine-test dynamodb-stream-view-type-fetch dynamodb-stream-view-type-verify \
         aws-data-sync aws-data-sync-botocore aws-data-check aws-data-check-botocore aws-data-test aws-capture-test botocore-bump eks-addons-sync \
         iam-namespaces-sync iam-namespaces-check iam-namespaces-verify iam-namespaces-test \
         iam-action-resources-sync iam-action-resources-check iam-action-resources-verify \
@@ -211,6 +255,10 @@ PREFIX ?= $(HOME)/.local
         cfn-property-types-sync cfn-property-types-check cfn-property-types-verify cfn-property-types-test \
         cfn-schema-surface-sync cfn-schema-surface-verify cfn-schema-surface-test \
         cfn-create-only-sync cfn-create-only-verify cfn-create-only-test \
+        cfn-handler-permissions-sync cfn-handler-permissions-check cfn-handler-permissions-verify \
+        cfn-handler-permissions-test cfn-property-gaps-sync \
+        cloudcontrol-handler-requests-sync cloudcontrol-handler-requests-check \
+        cloudcontrol-handler-requests-verify cloudcontrol-handler-requests-test \
         iam-authorized-actions-verify iam-authorized-actions-test iam-passed-roles-sync iam-passed-roles-check \
         iam-passed-roles-verify iam-passed-roles-test iam-passed-network-connectors-sync \
         iam-passed-network-connectors-check iam-passed-network-connectors-verify \
@@ -218,6 +266,8 @@ PREFIX ?= $(HOME)/.local
         iam-tag-on-create-verify iam-tag-on-create-test iam-request-resources-sync iam-request-resources-check \
         iam-request-resources-verify iam-request-resources-test iam-data-verify \
         cloudtrail-s3-data-events-sync cloudtrail-s3-data-events-check cloudtrail-s3-data-events-verify \
+        cloudtrail-read-only-operations-sync cloudtrail-read-only-operations-check \
+        cloudtrail-read-only-operations-verify \
         cloudwatch-otel-enrichment-sync cloudwatch-otel-enrichment-check cloudwatch-otel-enrichment-verify \
         elasticache-otel-metrics-sync elasticache-otel-metrics-check elasticache-otel-metrics-verify \
         aps-prometheus-apis-sync aps-prometheus-apis-check aps-prometheus-apis-verify \
@@ -225,6 +275,9 @@ PREFIX ?= $(HOME)/.local
         aps-default-scraper-configuration-sync aps-default-scraper-configuration-check \
         aps-default-scraper-configuration-verify \
         aps-eks-access-entry-sync aps-eks-access-entry-check aps-eks-access-entry-verify \
+        eks-access-policy-permissions-sync eks-access-policy-permissions-check eks-access-policy-permissions-verify \
+        aps-scraper-limitations-sync aps-scraper-limitations-check aps-scraper-limitations-verify \
+        aps-cloudwatch-metrics-sync aps-cloudwatch-metrics-check aps-cloudwatch-metrics-verify \
         public-access-trusted-keys-sync public-access-trusted-keys-check public-access-trusted-keys-verify \
         sns-source-owner-sync sns-source-owner-check sns-source-owner-verify \
         lambda-permission-conditions-sync lambda-permission-conditions-check lambda-permission-conditions-verify \
@@ -416,13 +469,37 @@ iam-access-denied-messages-fetch: ## Read the policy types an access denied mess
 iam-access-denied-messages-verify: ## Fail when the page src/main/resources/aws/iam-access-denied-messages.json vendors no longer says what the file does (network)
 	$(PYTHON) tools/aws/fetch_iam_access_denied_messages.py --verify
 
+iam-quotas-fetch: ## Read IAM's quotas and character limits, as the IAM user guide and the General Reference give them, into src/main/resources/aws/iam-quotas.json (network; commit the result)
+	$(PYTHON) tools/aws/fetch_iam_quotas.py
+
+iam-quotas-verify: ## Fail when the pages src/main/resources/aws/iam-quotas.json vendors no longer say what the file does (network)
+	$(PYTHON) tools/aws/fetch_iam_quotas.py --verify
+
+sam-policies-fetch: ## Read the policies AWS's SAM translator writes into the template it generates, from its source, into src/main/resources/aws/sam-policies.json (network; commit the result)
+	$(PYTHON) tools/aws/fetch_sam_policies.py
+
+sam-policies-verify: ## Fail when the SAM translator no longer writes the policies src/main/resources/aws/sam-policies.json vendors (network)
+	$(PYTHON) tools/aws/fetch_sam_policies.py --verify
+
+s3-policy-refusals-fetch: ## Read the size the S3 user guide limits each kind of policy to, what AWS's evaluation suite records S3 answering a policy past it, and the detail AWS's emulator records S3 locating a refused statement with, into src/main/resources/aws/s3-policy-refusals.json (network; commit the result)
+	$(PYTHON) tools/aws/fetch_s3_policy_refusals.py
+
+s3-policy-refusals-verify: ## Fail when the pages, checks and record src/main/resources/aws/s3-policy-refusals.json vendors no longer say what the file does (network)
+	$(PYTHON) tools/aws/fetch_s3_policy_refusals.py --verify
+
+dynamodb-stream-view-type-fetch: ## Read what AWS says of changing a DynamoDB stream's view type into tools/aws/sources/dynamodb-stream-view-type.json (network; commit the result)
+	$(PYTHON) tools/aws/fetch_dynamodb_stream_view_type.py
+
+dynamodb-stream-view-type-verify: ## Fail when the pages tools/aws/sources/dynamodb-stream-view-type.json vendors no longer say what the file does (network)
+	$(PYTHON) tools/aws/fetch_dynamodb_stream_view_type.py --verify
+
 stepfunctions-sdk-integrations-fetch: ## Read the AWS SDK services and operations Step Functions integrates with, as its guide says, into tools/aws/sources/stepfunctions-sdk-integrations.json (network; commit the result, then make aws-data-sync-botocore)
 	$(PYTHON) tools/aws/fetch_stepfunctions_sdk_integrations.py
 
 stepfunctions-sdk-integrations-verify: ## Fail when the Step Functions guide no longer says what tools/aws/sources/stepfunctions-sdk-integrations.json does (network)
 	$(PYTHON) tools/aws/fetch_stepfunctions_sdk_integrations.py --verify
 
-scheduler-templated-targets-fetch: ## Read the templated targets of EventBridge Scheduler and their operations, as its guide says, into tools/aws/sources/scheduler-templated-targets.json (network; commit the result, then make aws-data-sync-botocore)
+scheduler-templated-targets-fetch: ## Read the templated targets of EventBridge Scheduler, their operations and parameters members, and the dead-letter queue permission, as its guide says, into tools/aws/sources/scheduler-templated-targets.json (network; commit the result, then make aws-data-sync-botocore)
 	$(PYTHON) tools/aws/fetch_scheduler_templated_targets.py
 
 scheduler-templated-targets-verify: ## Fail when the EventBridge Scheduler guide no longer says what tools/aws/sources/scheduler-templated-targets.json does (network)
@@ -477,10 +554,12 @@ aws-data-sync-botocore: ## Regenerate only the AWS data derived from botocore, s
 	$(PYTHON) tools/aws/regen_redshift_serverless_shapes.py
 	$(PYTHON) tools/aws/regen_resource_groups_shapes.py
 	$(PYTHON) tools/aws/regen_logs_delivery_shapes.py
+	$(PYTHON) tools/aws/regen_wafv2_shapes.py
 	$(PYTHON) tools/aws/regen_ecr_shapes.py
 	$(PYTHON) tools/aws/regen_kms_shapes.py
 	$(PYTHON) tools/aws/regen_codeartifact_shapes.py
 	$(PYTHON) tools/aws/regen_lambda_microvm_shapes.py
+	$(PYTHON) tools/aws/regen_lambda_event_source_mapping_shapes.py
 	$(PYTHON) tools/aws/regen_athena_shapes.py
 	$(PYTHON) tools/aws/regen_amp_shapes.py
 	$(PYTHON) tools/aws/regen_cur_shapes.py
@@ -491,12 +570,21 @@ aws-data-sync-botocore: ## Regenerate only the AWS data derived from botocore, s
 	$(PYTHON) tools/aws/regen_bedrock_shapes.py
 	$(PYTHON) tools/aws/regen_bedrock_runtime_shapes.py
 	$(PYTHON) tools/aws/regen_account_shapes.py
+	$(PYTHON) tools/aws/regen_bcm_data_exports_shapes.py
+	$(PYTHON) tools/aws/regen_marketplace_reporting_shapes.py
+	$(PYTHON) tools/aws/regen_marketplace_discovery_shapes.py
+	$(PYTHON) tools/aws/regen_appintegrations_shapes.py
+	$(PYTHON) tools/aws/regen_rum_shapes.py
 	$(PYTHON) tools/aws/regen_mwaa_shapes.py
+	$(PYTHON) tools/aws/regen_amplify_shapes.py
+	$(PYTHON) tools/aws/regen_amplifyuibuilder_shapes.py
 	$(PYTHON) tools/aws/regen_kinesisvideo_shapes.py
 	$(PYTHON) tools/aws/regen_s3vectors_shapes.py
 	$(PYTHON) tools/aws/regen_payment_cryptography_shapes.py
 	$(PYTHON) tools/aws/regen_payment_cryptography_data_shapes.py
+	$(PYTHON) tools/aws/regen_identitystore_shapes.py
 	$(PYTHON) tools/aws/regen_cloudfront_keyvaluestore_shapes.py
+	$(PYTHON) tools/aws/regen_cloudmap_shapes.py
 	$(PYTHON) tools/aws/regen_securityhub_shapes.py
 	$(PYTHON) tools/aws/regen_rekognition_shapes.py
 	$(PYTHON) tools/aws/regen_kinesis_shapes.py
@@ -522,6 +610,7 @@ aws-data-sync-botocore: ## Regenerate only the AWS data derived from botocore, s
 	$(PYTHON) tools/aws/regen_rpcv2_cbor_shapes.py
 	$(PYTHON) tools/aws/regen_query_services.py
 	$(PYTHON) tools/aws/regen_eventbridgev2_universal_targets.py
+	$(PYTHON) tools/aws/regen_sdk_models.py
 	$(PYTHON) tools/aws/regen_rest_routes.py
 	$(PYTHON) tools/aws/regen_iam_paginators.py
 	$(PYTHON) tools/aws/regen_iam_no_auth_operations.py
@@ -602,6 +691,10 @@ aws-data-check-botocore: ## The AWS data derived from botocore must match a fres
 		echo "error: Resource Groups request shapes are out of date; run 'make aws-data-sync'."; \
 		exit 1; \
 	}
+	@$(PYTHON) tools/aws/regen_wafv2_shapes.py --check || { \
+		echo "error: WAFv2 request shapes are out of date; run 'make aws-data-sync'."; \
+		exit 1; \
+	}
 	@$(PYTHON) tools/aws/regen_logs_delivery_shapes.py --check || { \
 		echo "error: Logs delivery request shapes are out of date; run 'make aws-data-sync'."; \
 		exit 1; \
@@ -626,6 +719,10 @@ aws-data-check-botocore: ## The AWS data derived from botocore must match a fres
 	}
 	@$(PYTHON) tools/aws/regen_lambda_microvm_shapes.py --check || { \
 		echo "error: MicroVM image request shapes are out of date; run 'make aws-data-sync'."; \
+		exit 1; \
+	}
+	@$(PYTHON) tools/aws/regen_lambda_event_source_mapping_shapes.py --check || { \
+		echo "error: Lambda event source mapping request shapes are out of date; run 'make aws-data-sync'."; \
 		exit 1; \
 	}
 	@$(PYTHON) tools/aws/regen_athena_shapes.py --check || { \
@@ -668,8 +765,36 @@ aws-data-check-botocore: ## The AWS data derived from botocore must match a fres
 		echo "error: Account Management request shapes are out of date; run 'make aws-data-sync'."; \
 		exit 1; \
 	}
+	@$(PYTHON) tools/aws/regen_bcm_data_exports_shapes.py --check || { \
+		echo "error: BCM Data Exports request shapes are out of date; run 'make aws-data-sync'."; \
+		exit 1; \
+	}
+	@$(PYTHON) tools/aws/regen_marketplace_reporting_shapes.py --check || { \
+		echo "error: Marketplace Reporting request shapes are out of date; run 'make aws-data-sync'."; \
+		exit 1; \
+	}
+	@$(PYTHON) tools/aws/regen_marketplace_discovery_shapes.py --check || { \
+		echo "error: Marketplace Discovery request shapes are out of date; run 'make aws-data-sync'."; \
+		exit 1; \
+	}
+	@$(PYTHON) tools/aws/regen_appintegrations_shapes.py --check || { \
+		echo "error: AppIntegrations request shapes are out of date; run 'make aws-data-sync'."; \
+		exit 1; \
+	}
+	@$(PYTHON) tools/aws/regen_rum_shapes.py --check || { \
+		echo "error: CloudWatch RUM request shapes are out of date; run 'make aws-data-sync'."; \
+		exit 1; \
+	}
 	@$(PYTHON) tools/aws/regen_mwaa_shapes.py --check || { \
 		echo "error: Amazon MWAA request shapes are out of date; run 'make aws-data-sync'."; \
+		exit 1; \
+	}
+	@$(PYTHON) tools/aws/regen_amplify_shapes.py --check || { \
+		echo "error: AWS Amplify request shapes are out of date; run 'make aws-data-sync'."; \
+		exit 1; \
+	}
+	@$(PYTHON) tools/aws/regen_amplifyuibuilder_shapes.py --check || { \
+		echo "error: Amplify UI Builder request shapes are out of date; run 'make aws-data-sync'."; \
 		exit 1; \
 	}
 	@$(PYTHON) tools/aws/regen_kinesisvideo_shapes.py --check || { \
@@ -690,6 +815,14 @@ aws-data-check-botocore: ## The AWS data derived from botocore must match a fres
 		echo ""; \
 		echo "error: src/main/resources/aws/payment-cryptography-data-request-shapes.json is out of date."; \
 		echo "       Run 'make aws-data-sync' and commit the result."; \
+		exit 1; \
+	}
+	@$(PYTHON) tools/aws/regen_identitystore_shapes.py --check || { \
+		echo "error: Identity Store request shapes are out of date; run 'make aws-data-sync'."; \
+		exit 1; \
+	}
+	@$(PYTHON) tools/aws/regen_cloudmap_shapes.py --check || { \
+		echo "error: Cloud Map request shapes are out of date; run 'make aws-data-sync'."; \
 		exit 1; \
 	}
 	@$(PYTHON) tools/aws/regen_cloudfront_keyvaluestore_shapes.py --check || { \
@@ -822,6 +955,12 @@ aws-data-check-botocore: ## The AWS data derived from botocore must match a fres
 		echo "       Run 'make aws-data-sync' and commit the result."; \
 		exit 1; \
 	}
+	@$(PYTHON) tools/aws/regen_sdk_models.py --check || { \
+		echo ""; \
+		echo "error: src/main/aws-sdk-models is out of date."; \
+		echo "       Run 'make aws-data-sync' and commit the result."; \
+		exit 1; \
+	}
 	@$(PYTHON) tools/aws/regen_rest_routes.py --check || { \
 		echo ""; \
 		echo "error: src/main/resources/aws/rest-routes.json is out of date."; \
@@ -853,6 +992,7 @@ aws-data-check-botocore: ## The AWS data derived from botocore must match a fres
 		exit 1; \
 	}
 	@$(MAKE) --no-print-directory cloudtrail-s3-data-events-check
+	@$(MAKE) --no-print-directory cloudtrail-read-only-operations-check
 	@$(MAKE) --no-print-directory public-access-trusted-keys-check
 	@$(MAKE) --no-print-directory sns-source-owner-check
 	@$(MAKE) --no-print-directory lambda-permission-conditions-check
@@ -860,6 +1000,7 @@ aws-data-check-botocore: ## The AWS data derived from botocore must match a fres
 	@$(MAKE) --no-print-directory iam-global-condition-keys-check
 	@$(MAKE) --no-print-directory iam-principal-types-check
 	@$(MAKE) --no-print-directory iam-access-denied-forms-check
+	@$(MAKE) --no-print-directory cloudcontrol-handler-requests-check
 	@$(MAKE) --no-print-directory iot-policy-variables-check
 	@$(MAKE) --no-print-directory cloudwatch-otel-enrichment-check
 	@$(MAKE) --no-print-directory elasticache-otel-metrics-check
@@ -867,6 +1008,9 @@ aws-data-check-botocore: ## The AWS data derived from botocore must match a fres
 	@$(MAKE) --no-print-directory aps-quotas-check
 	@$(MAKE) --no-print-directory aps-default-scraper-configuration-check
 	@$(MAKE) --no-print-directory aps-eks-access-entry-check
+	@$(MAKE) --no-print-directory eks-access-policy-permissions-check
+	@$(MAKE) --no-print-directory aps-scraper-limitations-check
+	@$(MAKE) --no-print-directory aps-cloudwatch-metrics-check
 	@$(PYTHON) tools/aws/regen_sts_cloudtrail_shapes.py --check || { \
 		echo ""; \
 		echo "error: src/main/resources/aws/sts-cloudtrail-shapes.json is out of date."; \
@@ -947,12 +1091,18 @@ iam-action-resources-verify: ## CI gate (online): every vendored IAM action reso
 # tools/aws/import_closure.py reads the imports from their source, so a list need not name a module
 # its scripts import.
 # CHANGED_FILE carries the same paths without putting a large diff in argv or the environment.
+# The Service Reference documents every one of those generators reads come through fetch_references, which gives a
+# namespace listing no operation those its vendored pages pair its actions with (S3 Express One Zone's) or those the
+# other documents list its actions for (S3 Object Lambda's).
 IAM_PASSED_ROLES_GENERATOR := tools/aws/regen_iam_passed_roles.py tools/aws/regen_iam_authorized_actions.py \
-	tools/aws/regen_partitions.py tools/aws/regen_query_services.py tools/aws/regen_rest_routes.py
+	tools/aws/regen_partitions.py tools/aws/regen_query_services.py tools/aws/regen_rest_routes.py \
+	tools/aws/sources/s3express-permissions.json tools/aws/sources/s3-object-lambda.json
 # The namespaces the passed-roles, tag-on-create and request-resources tables read are those Floci's service catalog
-# serves, each as the authorized-actions table's scopeNamespaces gives it.
+# serves, and those a served client signs an operation for (rest-routes' signedElsewhere), each as the
+# authorized-actions table's scopeNamespaces gives it.
 SERVED_NAMESPACES_PATHS := tools/aws/served_namespaces.py tools/aws/test_served_namespaces.py \
-	src/main/java/io/floci/aws/core/common/ResolvedServiceCatalog.java src/main/resources/aws/iam-authorized-actions.json
+	src/main/java/io/floci/aws/core/common/ResolvedServiceCatalog.java src/main/resources/aws/iam-authorized-actions.json \
+	src/main/resources/aws/rest-routes.json
 IAM_NAMESPACES_PATHS := src/main/resources/aws/iam-service-namespaces.json \
 	tools/aws/regen_service_namespaces.py tools/aws/test_regen_service_namespaces.py
 IAM_ACTION_RESOURCES_PATHS := src/main/resources/aws/iam-action-resources.json \
@@ -969,8 +1119,14 @@ IAM_AUTHORIZED_ACTIONS_PATHS := src/main/resources/aws/iam-authorized-actions.js
 	tools/aws/test_fetch_s3_api_permissions.py \
 	tools/aws/sources/s3tables-required-permissions.json tools/aws/fetch_s3tables_required_permissions.py \
 	tools/aws/test_fetch_s3tables_required_permissions.py \
+	tools/aws/sources/s3express-permissions.json tools/aws/fetch_s3express_permissions.py \
+	tools/aws/test_fetch_s3express_permissions.py \
+	tools/aws/sources/s3-object-lambda.json tools/aws/fetch_s3_object_lambda.py \
+	tools/aws/test_fetch_s3_object_lambda.py tools/aws/fetch_aps_prometheus_routes.py \
 	tools/aws/sources/dynamodb-required-permissions.json tools/aws/fetch_dynamodb_required_permissions.py \
 	tools/aws/test_fetch_dynamodb_required_permissions.py tools/aws/fetch_dynamodb_permissions.py \
+	tools/aws/sources/dynamodb-global-tables-permissions.json tools/aws/fetch_dynamodb_global_tables_permissions.py \
+	tools/aws/test_fetch_dynamodb_global_tables_permissions.py \
 	tools/aws/sources/stepfunctions-version-permissions.json tools/aws/fetch_stepfunctions_version_permissions.py \
 	tools/aws/test_fetch_stepfunctions_version_permissions.py \
 	tools/aws/sources/s3-post-object-permissions.json tools/aws/fetch_s3_post_object_permissions.py \
@@ -988,12 +1144,38 @@ IAM_AUTHORIZED_ACTIONS_PATHS := src/main/resources/aws/iam-authorized-actions.js
 	tools/aws/test_fetch_stepfunctions_task_permissions.py \
 	tools/aws/sources/rds-data-secret-permissions.json tools/aws/fetch_rds_data_secret_permissions.py \
 	tools/aws/test_fetch_rds_data_secret_permissions.py \
+	tools/aws/sources/vended-log-delivery-permissions.json tools/aws/fetch_vended_log_delivery_permissions.py \
+	tools/aws/test_fetch_vended_log_delivery_permissions.py \
+	tools/aws/sources/secretsmanager-kms-permissions.json tools/aws/fetch_secretsmanager_kms_permissions.py \
+	tools/aws/test_fetch_secretsmanager_kms_permissions.py \
 	tools/aws/sources/ssm-kms-permissions.json tools/aws/fetch_ssm_kms_permissions.py \
 	tools/aws/test_fetch_ssm_kms_permissions.py \
+	tools/aws/sources/aps-kms-permissions.json tools/aws/fetch_aps_kms_permissions.py \
+	tools/aws/test_fetch_aps_kms_permissions.py \
+	tools/aws/sources/aps-kafka-exporter-access.json tools/aws/fetch_aps_kafka_exporter_access.py \
+	tools/aws/test_fetch_aps_kafka_exporter_access.py \
+	tools/aws/sources/mwaa-kms-permissions.json tools/aws/fetch_mwaa_kms_permissions.py \
+	tools/aws/test_fetch_mwaa_kms_permissions.py src/main/resources/aws/cfn-handler-permissions.json \
+	tools/aws/sources/dynamodb-kms-permissions.json tools/aws/fetch_dynamodb_kms_permissions.py \
+	tools/aws/test_fetch_dynamodb_kms_permissions.py \
+	tools/aws/sources/kinesis-kms-permissions.json tools/aws/fetch_kinesis_kms_permissions.py \
+	tools/aws/test_fetch_kinesis_kms_permissions.py \
+	tools/aws/sources/dynamodb-request-keys.json tools/aws/fetch_dynamodb_request_keys.py \
+	tools/aws/test_fetch_dynamodb_request_keys.py tools/aws/sources/dynamodb-permissions.json \
+	tools/aws/test_fetch_dynamodb_permissions.py \
 	tools/aws/sources/ssm-secret-references.json tools/aws/fetch_ssm_secret_references.py \
 	tools/aws/test_fetch_ssm_secret_references.py \
 	tools/aws/sources/elbv2-access-log-delivery.json tools/aws/fetch_elbv2_access_log_delivery.py \
 	tools/aws/test_fetch_elbv2_access_log_delivery.py src/main/resources/aws/partitions.json \
+	tools/aws/sources/bedrock-guardrail-policies.json \
+	tools/aws/fetch_bedrock_guardrail_policies.py \
+	tools/aws/test_fetch_bedrock_guardrail_policies.py \
+	tools/aws/sources/iot-broker-permissions.json \
+	tools/aws/fetch_iot_broker_permissions.py \
+	tools/aws/test_fetch_iot_broker_permissions.py \
+	tools/aws/sources/appsync-graphql-permissions.json \
+	tools/aws/fetch_appsync_graphql_permissions.py \
+	tools/aws/test_fetch_appsync_graphql_permissions.py \
 	tools/aws/sources/cognito-ses-senders.json tools/aws/fetch_cognito_ses_senders.py \
 	tools/aws/test_fetch_cognito_ses_senders.py \
 	tools/aws/sources/ses-override-permissions.json tools/aws/fetch_ses_override_permissions.py \
@@ -1003,6 +1185,12 @@ IAM_AUTHORIZED_ACTIONS_PATHS := src/main/resources/aws/iam-authorized-actions.js
 	tools/aws/sources/eventbridgev2-target-permissions.json \
 	tools/aws/fetch_eventbridgev2_target_permissions.py \
 	tools/aws/test_fetch_eventbridgev2_target_permissions.py \
+	tools/aws/sources/eventbridge-rule-target-permissions.json \
+	tools/aws/fetch_eventbridge_rule_target_permissions.py \
+	tools/aws/test_fetch_eventbridge_rule_target_permissions.py \
+	tools/aws/sources/eventbridge-dead-letter-codes.json \
+	tools/aws/fetch_eventbridge_dead_letter_codes.py \
+	tools/aws/test_fetch_eventbridge_dead_letter_codes.py \
 	tools/aws/sources/sts-source-identity.json tools/aws/fetch_sts_source_identity.py \
 	tools/aws/test_fetch_sts_source_identity.py tools/aws/sources/sts-session-tags.json \
 	tools/aws/fetch_sts_session_tags.py tools/aws/test_fetch_sts_session_tags.py \
@@ -1078,16 +1266,31 @@ IAM_PASSED_NETWORK_CONNECTORS_PATHS := src/main/resources/aws/iam-passed-network
 IAM_TAG_ON_CREATE_PATHS := src/main/resources/aws/iam-tag-on-create.json tools/aws/regen_iam_tag_on_create.py \
 	$(SERVED_NAMESPACES_PATHS) \
 	$(IAM_PASSED_ROLES_GENERATOR) tools/aws/test_regen_iam_tag_on_create.py tools/aws/sources/rds-tag-actions.json \
+	tools/aws/sources/rds-condition-keys.json tools/aws/fetch_rds_conditions.py tools/aws/test_fetch_rds_conditions.py \
 	tools/aws/fetch_rds_tag_actions.py tools/aws/test_fetch_rds_tag_actions.py tools/aws/sources/s3tables-tag-keys.json \
 	tools/aws/fetch_s3tables_tag_keys.py tools/aws/test_fetch_s3tables_tag_keys.py \
 	tools/aws/sources/s3-object-tag-keys.json tools/aws/fetch_s3_object_tag_keys.py \
 	tools/aws/test_fetch_s3_object_tag_keys.py tools/aws/vendored_sources.py \
+	tools/aws/sources/s3-access-points.json tools/aws/fetch_s3_access_points.py \
+	tools/aws/test_fetch_s3_access_points.py \
+	tools/aws/sources/s3express-permissions.json tools/aws/fetch_s3express_permissions.py \
+	tools/aws/test_fetch_s3express_permissions.py \
+	tools/aws/sources/s3-object-lambda.json tools/aws/fetch_s3_object_lambda.py \
+	tools/aws/test_fetch_s3_object_lambda.py tools/aws/fetch_aps_prometheus_routes.py \
+	tools/aws/sources/s3-multi-region-access-points.json tools/aws/fetch_s3_multi_region_access_points.py \
+	tools/aws/test_fetch_s3_multi_region_access_points.py \
 	tools/aws/sources/tag-member-descriptions.json tools/aws/fetch_tag_member_descriptions.py \
 	tools/aws/test_fetch_tag_member_descriptions.py tools/aws/fetch_eks_conditions.py \
 	tools/aws/sources/query-member-names.json tools/aws/fetch_query_member_names.py \
 	tools/aws/test_fetch_query_member_names.py tools/aws/regen_rest_routes.py tools/aws/regen_iam_request_resources.py
 DYNAMODB_CONDITION_KEYS_PATHS := src/main/resources/aws/dynamodb-condition-keys.json \
 	tools/aws/regen_dynamodb_condition_keys.py tools/aws/test_regen_dynamodb_condition_keys.py \
+	tools/aws/sources/dynamodb-request-keys.json tools/aws/fetch_dynamodb_request_keys.py \
+	tools/aws/test_fetch_dynamodb_request_keys.py tools/aws/sources/dynamodb-permissions.json \
+	tools/aws/fetch_dynamodb_permissions.py tools/aws/test_fetch_dynamodb_permissions.py \
+	tools/aws/fetch_ses_sending_conditions.py \
+	tools/aws/fetch_eks_conditions.py tools/aws/request_shapes.py tools/aws/vendored_sources.py \
+	tools/aws/test_fetch_ses_sending_conditions.py tools/aws/test_vendored_sources.py tools/aws/requirements.txt \
 	tools/aws/regen_partitions.py tools/aws/regen_query_services.py
 IAM_CONDITION_KEYS_PATHS := src/main/resources/aws/iam-condition-keys.json \
 	src/main/resources/aws/iam-request-resources.json src/main/resources/aws/iam-tag-on-create.json \
@@ -1122,6 +1325,8 @@ REQUEST_CONDITION_KEYS_PATHS := src/main/resources/aws/request-condition-keys.js
 	tools/aws/fetch_apigateway_conditions.py tools/aws/test_fetch_apigateway_conditions.py \
 	tools/aws/sources/ec2-instance-connect-tunnel-parameters.json \
 	tools/aws/fetch_eic_tunnel_parameters.py tools/aws/test_fetch_eic_tunnel_parameters.py \
+	tools/aws/sources/mwaa-airflow-access.json \
+	tools/aws/fetch_mwaa_airflow_access.py tools/aws/test_fetch_mwaa_airflow_access.py \
 	tools/aws/sources/s3tables-condition-keys.json tools/aws/fetch_s3tables_conditions.py \
 	tools/aws/test_fetch_s3tables_conditions.py tools/aws/vendored_sources.py tools/aws/test_vendored_sources.py \
 	tools/aws/sources/bedrock-guardrail-condition-keys.json tools/aws/fetch_bedrock_guardrail_conditions.py \
@@ -1132,10 +1337,18 @@ REQUEST_CONDITION_KEYS_PATHS := src/main/resources/aws/request-condition-keys.js
 	tools/aws/sources/lambda-function-url-permissions.json tools/aws/fetch_lambda_function_url_permissions.py \
 	tools/aws/test_fetch_lambda_function_url_permissions.py \
 	tools/aws/sources/kms-condition-keys.json tools/aws/fetch_kms_conditions.py tools/aws/test_fetch_kms_conditions.py \
+	tools/aws/sources/kms-attestation.json tools/aws/fetch_kms_attestation.py \
+	tools/aws/test_fetch_kms_attestation.py \
+	tools/aws/sources/rds-condition-keys.json tools/aws/fetch_rds_conditions.py \
+	tools/aws/test_fetch_rds_conditions.py \
+	tools/aws/sources/bedrock-agentcore-condition-keys.json tools/aws/fetch_bedrock_agentcore_conditions.py \
+	tools/aws/test_fetch_bedrock_agentcore_conditions.py \
 	tools/aws/sources/emr-containers-condition-keys.json tools/aws/fetch_emr_containers_conditions.py \
 	tools/aws/test_fetch_emr_containers_conditions.py \
 	tools/aws/sources/ecs-condition-keys.json tools/aws/fetch_ecs_conditions.py tools/aws/test_fetch_ecs_conditions.py \
 	tools/aws/sources/s3-condition-keys.json tools/aws/fetch_s3_conditions.py tools/aws/test_fetch_s3_conditions.py \
+	tools/aws/sources/s3express-condition-keys.json tools/aws/fetch_s3express_conditions.py \
+	tools/aws/test_fetch_s3express_conditions.py \
 	tools/aws/sources/stepfunctions-version-permissions.json tools/aws/fetch_stepfunctions_version_permissions.py \
 	tools/aws/test_fetch_stepfunctions_version_permissions.py \
 	tools/aws/sources/ses-sending-conditions.json tools/aws/fetch_ses_sending_conditions.py \
@@ -1145,6 +1358,8 @@ REQUEST_CONDITION_KEYS_PATHS := src/main/resources/aws/request-condition-keys.js
 	tools/aws/sources/ses-endpoint-condition-keys.json tools/aws/fetch_ses_endpoint_conditions.py \
 	tools/aws/test_fetch_ses_endpoint_conditions.py \
 	tools/aws/sources/ses-api-versions.json tools/aws/fetch_ses_api_versions.py tools/aws/test_fetch_ses_api_versions.py \
+	tools/aws/sources/ses-address-condition-keys.json tools/aws/fetch_ses_address_conditions.py \
+	tools/aws/test_fetch_ses_address_conditions.py \
 	src/main/resources/aws/iam-request-resources.json src/main/resources/aws/iam-condition-keys.json \
 	src/main/resources/aws/dynamodb-condition-keys.json src/main/resources/aws/iam-authorized-actions.json
 DOCUMENTED_ROUTES_PATHS := src/main/resources/aws/rest-routes.json tools/aws/regen_rest_routes.py \
@@ -1189,6 +1404,10 @@ IAM_REQUEST_RESOURCES_PATHS := src/main/resources/aws/iam-request-resources.json
 	tools/aws/test_fetch_ec2_conditions.py \
 	tools/aws/sources/ssm-session-permissions.json tools/aws/fetch_ssm_session_permissions.py \
 	tools/aws/test_fetch_ssm_session_permissions.py \
+	tools/aws/sources/rds-condition-keys.json tools/aws/fetch_rds_conditions.py \
+	tools/aws/test_fetch_rds_conditions.py \
+	tools/aws/sources/ssm-condition-keys.json tools/aws/fetch_ssm_conditions.py \
+	tools/aws/test_fetch_ssm_conditions.py \
 	tools/aws/sources/sqs-redrive-permissions.json tools/aws/fetch_sqs_redrive_permissions.py \
 	tools/aws/test_fetch_sqs_redrive_permissions.py \
 	tools/aws/sources/resource-explorer-permissions.json tools/aws/fetch_resource_explorer_permissions.py \
@@ -1199,6 +1418,8 @@ IAM_REQUEST_RESOURCES_PATHS := src/main/resources/aws/iam-request-resources.json
 	tools/aws/test_fetch_sqs_owner_accounts.py \
 	tools/aws/sources/eks-access-entry-principals.json tools/aws/fetch_eks_access_entry_principals.py \
 	tools/aws/test_fetch_eks_access_entry_principals.py \
+	tools/aws/sources/mwaa-airflow-roles.json tools/aws/fetch_mwaa_airflow_roles.py \
+	tools/aws/test_fetch_mwaa_airflow_roles.py \
 	tools/aws/sources/eks-condition-keys.json tools/aws/fetch_eks_conditions.py \
 	tools/aws/test_fetch_eks_conditions.py \
 	tools/aws/sources/kms-condition-keys.json tools/aws/fetch_kms_conditions.py \
@@ -1207,6 +1428,10 @@ IAM_REQUEST_RESOURCES_PATHS := src/main/resources/aws/iam-request-resources.json
 	tools/aws/test_fetch_secretsmanager_required_permissions.py \
 	tools/aws/sources/ses-sending-conditions.json tools/aws/fetch_ses_sending_conditions.py \
 	tools/aws/test_fetch_ses_sending_conditions.py tools/aws/request_shapes.py \
+	tools/aws/sources/ses-address-condition-keys.json tools/aws/fetch_ses_address_conditions.py \
+	tools/aws/test_fetch_ses_address_conditions.py \
+	tools/aws/sources/ses-override-permissions.json tools/aws/fetch_ses_override_permissions.py \
+	tools/aws/test_fetch_ses_override_permissions.py \
 	tools/aws/sources/lambda-permissions.json tools/aws/fetch_lambda_permissions.py \
 	tools/aws/test_fetch_lambda_permissions.py tools/aws/vendored_sources.py tools/aws/test_vendored_sources.py \
 	tools/aws/sources/rds-cluster-group-permissions.json tools/aws/fetch_rds_cluster_group_permissions.py \
@@ -1220,6 +1445,14 @@ IAM_REQUEST_RESOURCES_PATHS := src/main/resources/aws/iam-request-resources.json
 	tools/aws/test_fetch_apigateway_tag_inheritance.py \
 	tools/aws/sources/s3-tag-inheritance.json tools/aws/fetch_s3_tag_inheritance.py \
 	tools/aws/test_fetch_s3_tag_inheritance.py \
+	tools/aws/sources/s3-access-points.json tools/aws/fetch_s3_access_points.py \
+	tools/aws/test_fetch_s3_access_points.py \
+	tools/aws/sources/s3express-access-points.json tools/aws/fetch_s3express_access_points.py \
+	tools/aws/test_fetch_s3express_access_points.py \
+	tools/aws/sources/s3-object-lambda.json tools/aws/fetch_s3_object_lambda.py \
+	tools/aws/test_fetch_s3_object_lambda.py \
+	tools/aws/sources/s3-multi-region-access-points.json tools/aws/fetch_s3_multi_region_access_points.py \
+	tools/aws/test_fetch_s3_multi_region_access_points.py \
 	tools/aws/sources/s3-typed-tag-keys.json tools/aws/fetch_s3_typed_tag_keys.py \
 	tools/aws/test_fetch_s3_typed_tag_keys.py \
 	tools/aws/sources/backup-arn-formats.json tools/aws/fetch_backup_arn_formats.py \
@@ -1236,11 +1469,15 @@ IAM_REQUEST_RESOURCES_PATHS := src/main/resources/aws/iam-request-resources.json
 	tools/aws/sources/bedrock-managed-agents-routes.json tools/aws/fetch_bedrock_managed_agents_routes.py \
 	tools/aws/test_fetch_bedrock_managed_agents_routes.py tools/aws/sources/aps-prometheus-routes.json \
 	tools/aws/fetch_aps_prometheus_routes.py tools/aws/test_fetch_aps_prometheus_routes.py \
-	src/main/resources/aws/aps-prometheus-apis.json tools/aws/regen_aps_prometheus_apis.py
+	src/main/resources/aws/aps-prometheus-apis.json tools/aws/regen_aps_prometheus_apis.py \
+	tools/aws/sources/cloudwatch-dataset-events.json tools/aws/fetch_cloudwatch_dataset_events.py \
+	tools/aws/test_fetch_cloudwatch_dataset_events.py
 CLOUDTRAIL_S3_DATA_EVENTS_PATHS := src/main/resources/aws/cloudtrail-s3-data-events.json \
 	tools/aws/sources/cloudtrail-s3-data-events.json tools/aws/fetch_cloudtrail_s3_data_events.py \
 	tools/aws/test_fetch_cloudtrail_s3_data_events.py tools/aws/regen_cloudtrail_s3_data_events.py \
 	tools/aws/test_regen_cloudtrail_s3_data_events.py
+CLOUDTRAIL_READ_ONLY_OPERATIONS_PATHS := src/main/resources/aws/cloudtrail-read-only-operations.json \
+	tools/aws/regen_cloudtrail_read_only_operations.py tools/aws/test_regen_cloudtrail_read_only_operations.py
 CLOUDWATCH_OTEL_ENRICHMENT_PATHS := src/main/resources/aws/cloudwatch-otel-enrichment.json \
 	tools/aws/regen_cloudwatch_otel_enrichment.py tools/aws/test_regen_cloudwatch_otel_enrichment.py
 ELASTICACHE_OTEL_METRICS_PATHS := src/main/resources/aws/elasticache-otel-metrics.json \
@@ -1257,6 +1494,21 @@ APS_DEFAULT_SCRAPER_CONFIGURATION_PATHS := src/main/resources/aws/aps-default-sc
 APS_EKS_ACCESS_ENTRY_PATHS := src/main/resources/aws/aps-eks-access-entry.json tools/aws/regen_aps_eks_access_entry.py \
 	tools/aws/test_regen_aps_eks_access_entry.py tools/aws/regen_aps_prometheus_apis.py tools/aws/request_shapes.py \
 	tools/aws/regen_partitions.py tools/aws/requirements.txt
+# The rules are keyed as the AMP guide prints its access entry policy's, so that file is a source too, the access
+# scopes are named as botocore's EKS model names them, and the page and botocore helpers are the access entry
+# generator's, which it imports.
+EKS_ACCESS_POLICY_PERMISSIONS_PATHS := src/main/resources/aws/eks-access-policy-permissions.json \
+	tools/aws/regen_eks_access_policy_permissions.py tools/aws/test_regen_eks_access_policy_permissions.py \
+	tools/aws/regen_aps_eks_access_entry.py tools/aws/regen_aps_prometheus_apis.py \
+	src/main/resources/aws/aps-eks-access-entry.json tools/aws/request_shapes.py tools/aws/regen_partitions.py \
+	tools/aws/requirements.txt
+APS_SCRAPER_LIMITATIONS_PATHS := src/main/resources/aws/aps-scraper-limitations.json \
+	tools/aws/regen_aps_scraper_limitations.py tools/aws/test_regen_aps_scraper_limitations.py \
+	tools/aws/regen_aps_prometheus_apis.py
+# The generator reads the dimensions from the OTel enrichment table, so that table is its source too.
+APS_CLOUDWATCH_METRICS_PATHS := src/main/resources/aws/aps-cloudwatch-metrics.json \
+	tools/aws/regen_aps_cloudwatch_metrics.py tools/aws/test_regen_aps_cloudwatch_metrics.py \
+	tools/aws/regen_aps_prometheus_apis.py src/main/resources/aws/cloudwatch-otel-enrichment.json
 SNS_SOURCE_OWNER_PATHS := src/main/resources/aws/sns-publisher-keys.json \
 	tools/aws/sources/sns-source-keys.json tools/aws/fetch_sns_source_keys.py \
 	tools/aws/test_fetch_sns_source_keys.py tools/aws/regen_sns_publisher_keys.py \
@@ -1288,7 +1540,9 @@ KMS_REQUEST_SHAPES_PATHS := src/main/resources/aws/kms-request-shapes.json \
 	tools/aws/fetch_kms_resource_quotas.py tools/aws/test_fetch_kms_resource_quotas.py tools/aws/regen_kms_shapes.py \
 	tools/aws/test_regen_kms_shapes.py tools/aws/fetch_iam_identifiers.py \
 	tools/aws/fetch_sqs_redrive_permissions.py tools/aws/sources/kms-condition-keys.json \
-	tools/aws/fetch_kms_conditions.py tools/aws/test_fetch_kms_conditions.py
+	tools/aws/fetch_kms_conditions.py tools/aws/test_fetch_kms_conditions.py \
+	tools/aws/sources/kms-attestation.json tools/aws/fetch_kms_attestation.py \
+	tools/aws/test_fetch_kms_attestation.py
 CODEARTIFACT_REQUEST_SHAPES_PATHS := src/main/resources/aws/codeartifact-request-shapes.json \
 	tools/aws/sources/codeartifact-token-lifetimes.json tools/aws/fetch_codeartifact_token_lifetimes.py \
 	tools/aws/test_fetch_codeartifact_token_lifetimes.py tools/aws/regen_codeartifact_shapes.py \
@@ -1318,6 +1572,18 @@ RESOURCE_POLICY_REQUIREMENTS_PATHS := src/main/resources/aws/resource-policy-req
 IAM_ACCESS_DENIED_MESSAGES_PATHS := src/main/resources/aws/iam-access-denied-messages.json \
 	tools/aws/fetch_iam_access_denied_messages.py tools/aws/test_fetch_iam_access_denied_messages.py \
 	tools/aws/vendored_sources.py tools/aws/fetch_eks_conditions.py
+IAM_QUOTAS_PATHS := src/main/resources/aws/iam-quotas.json tools/aws/fetch_iam_quotas.py \
+	tools/aws/test_fetch_iam_quotas.py tools/aws/vendored_sources.py tools/aws/fetch_eks_conditions.py \
+	tools/aws/fetch_glue_catalog_arns.py tools/aws/fetch_iam_identifiers.py
+# The fetcher names each operation as botocore's S3 model does, so the pin is its source too; the modules it imports
+# are reached through their importers.
+S3_POLICY_REFUSALS_PATHS := src/main/resources/aws/s3-policy-refusals.json tools/aws/fetch_s3_policy_refusals.py \
+	tools/aws/test_fetch_s3_policy_refusals.py tools/aws/requirements.txt
+SAM_POLICIES_PATHS := src/main/resources/aws/sam-policies.json tools/aws/fetch_sam_policies.py \
+	tools/aws/test_fetch_sam_policies.py tools/aws/vendored_sources.py
+DYNAMODB_STREAM_VIEW_TYPE_PATHS := tools/aws/sources/dynamodb-stream-view-type.json \
+	tools/aws/fetch_dynamodb_stream_view_type.py tools/aws/test_fetch_dynamodb_stream_view_type.py \
+	tools/aws/vendored_sources.py
 IAM_PRINCIPAL_TYPES_PATHS := src/main/resources/aws/iam-principal-types.json \
 	tools/aws/sources/iam-principal-types.json tools/aws/fetch_iam_principal_types.py \
 	tools/aws/test_fetch_iam_principal_types.py tools/aws/regen_iam_principal_types.py \
@@ -1325,7 +1591,9 @@ IAM_PRINCIPAL_TYPES_PATHS := src/main/resources/aws/iam-principal-types.json \
 IAM_ACCESS_DENIED_FORMS_PATHS := src/main/resources/aws/iam-access-denied-forms.json \
 	tools/aws/sources/access-denied-forms.json tools/aws/fetch_access_denied_forms.py \
 	tools/aws/test_fetch_access_denied_forms.py tools/aws/regen_iam_access_denied_forms.py \
-	tools/aws/test_regen_iam_access_denied_forms.py tools/aws/vendored_sources.py tools/aws/fetch_eks_conditions.py
+	tools/aws/test_regen_iam_access_denied_forms.py tools/aws/vendored_sources.py tools/aws/fetch_eks_conditions.py \
+	tools/aws/sources/ses-address-condition-keys.json tools/aws/fetch_ses_address_conditions.py \
+	tools/aws/test_fetch_ses_address_conditions.py
 STEPFUNCTIONS_SDK_INTEGRATIONS_PATHS := tools/aws/sources/stepfunctions-sdk-integrations.json \
 	tools/aws/fetch_stepfunctions_sdk_integrations.py tools/aws/test_fetch_stepfunctions_sdk_integrations.py \
 	tools/aws/vendored_sources.py tools/aws/fetch_eks_conditions.py
@@ -1340,7 +1608,7 @@ iam-data-verify: ## CI gate (online): every vendored IAM file must still match A
 	@# Every check runs even when an earlier one fails, so one file's drift cannot hide another's
 	@# state. Sequential steps in CI stop at the first failure, which once left the action
 	@# resource gate unexercised while the namespace list was stale.
-	@namespaces=0; actions=0; authorized=0; passed=0; connectors=0; tagged=0; requested=0; dynamodb=0; conditionkeys=0; s3control=0; requestkeys=0; routes=0; cloudtrail=0; otelenrichment=0; elasticacheotel=0; apsapis=0; apsquotas=0; apsscraperconfig=0; apseksaccess=0; publicaccess=0; iotvariables=0; globalkeys=0; kmswindows=0; catokens=0; stslimits=0; slrrecordings=0; slrdocs=0; slrrefusals=0; resourcepolicies=0; accessdenied=0; principaltypes=0; deniedforms=0; sfnintegrations=0; schedulertargets=0; schedulerunsupported=0; snssourceowner=0; lambdaconditions=0; snsdefaultpolicy=0; \
+	@namespaces=0; actions=0; authorized=0; passed=0; connectors=0; tagged=0; requested=0; dynamodb=0; conditionkeys=0; s3control=0; requestkeys=0; routes=0; cloudtrail=0; cloudtrailreadonly=0; otelenrichment=0; elasticacheotel=0; apsapis=0; apsquotas=0; apsscraperconfig=0; apseksaccess=0; eksaccesspolicies=0; apsscraperlimits=0; apscwmetrics=0; publicaccess=0; iotvariables=0; globalkeys=0; kmswindows=0; catokens=0; stslimits=0; slrrecordings=0; slrdocs=0; slrrefusals=0; resourcepolicies=0; accessdenied=0; iamquotas=0; streamviewtype=0; s3policyrefusals=0; sampolicies=0; principaltypes=0; deniedforms=0; sfnintegrations=0; schedulertargets=0; schedulerunsupported=0; snssourceowner=0; lambdaconditions=0; snsdefaultpolicy=0; \
 	changed="$(strip $(CHANGED))"; \
 	if [ -n "$(CHANGED_FILE)" ]; then changed=$$(cat "$(CHANGED_FILE)") || exit 1; fi; \
 	modules=$$(for path in $$changed; do case "$$path" in */test_*.py) ;; tools/*.py) echo "$$path";; esac; done); \
@@ -1395,6 +1663,9 @@ iam-data-verify: ## CI gate (online): every vendored IAM file must still match A
 	if covers "$(CLOUDTRAIL_S3_DATA_EVENTS_PATHS)" "the names CloudTrail records S3 data events under"; then \
 		$(MAKE) --no-print-directory cloudtrail-s3-data-events-verify || cloudtrail=$$?; \
 	fi; \
+	if covers "$(CLOUDTRAIL_READ_ONLY_OPERATIONS_PATHS)" "the CloudTrail operations it records read-only"; then \
+		$(MAKE) --no-print-directory cloudtrail-read-only-operations-verify || cloudtrailreadonly=$$?; \
+	fi; \
 	if covers "$(CLOUDWATCH_OTEL_ENRICHMENT_PATHS)" "the metrics CloudWatch's OTel enrichment republishes"; then \
 		$(MAKE) --no-print-directory cloudwatch-otel-enrichment-verify || otelenrichment=$$?; \
 	fi; \
@@ -1412,6 +1683,15 @@ iam-data-verify: ## CI gate (online): every vendored IAM file must still match A
 	fi; \
 	if covers "$(APS_EKS_ACCESS_ENTRY_PATHS)" "the access entry AMP makes for a scraper"; then \
 		$(MAKE) --no-print-directory aps-eks-access-entry-verify || apseksaccess=$$?; \
+	fi; \
+	if covers "$(EKS_ACCESS_POLICY_PERMISSIONS_PATHS)" "the Kubernetes permissions EKS access policies give"; then \
+		$(MAKE) --no-print-directory eks-access-policy-permissions-verify || eksaccesspolicies=$$?; \
+	fi; \
+	if covers "$(APS_SCRAPER_LIMITATIONS_PATHS)" "the limitations of AMP's scrapers"; then \
+		$(MAKE) --no-print-directory aps-scraper-limitations-verify || apsscraperlimits=$$?; \
+	fi; \
+	if covers "$(APS_CLOUDWATCH_METRICS_PATHS)" "the metrics AMP vends to CloudWatch"; then \
+		$(MAKE) --no-print-directory aps-cloudwatch-metrics-verify || apscwmetrics=$$?; \
 	fi; \
 	if covers "$(PUBLIC_ACCESS_TRUSTED_KEYS_PATHS)" "the condition keys services trust to keep a policy private"; then \
 		$(MAKE) --no-print-directory public-access-trusted-keys-verify || publicaccess=$$?; \
@@ -1446,6 +1726,18 @@ iam-data-verify: ## CI gate (online): every vendored IAM file must still match A
 	if covers "$(IAM_ACCESS_DENIED_MESSAGES_PATHS)" "the policy types an access denied message names"; then \
 		$(MAKE) --no-print-directory iam-access-denied-messages-verify || accessdenied=$$?; \
 	fi; \
+	if covers "$(IAM_QUOTAS_PATHS)" "IAM's quotas and character limits"; then \
+		$(MAKE) --no-print-directory iam-quotas-verify || iamquotas=$$?; \
+	fi; \
+	if covers "$(SAM_POLICIES_PATHS)" "the policies the SAM translator writes"; then \
+		$(MAKE) --no-print-directory sam-policies-verify || sampolicies=$$?; \
+	fi; \
+	if covers "$(S3_POLICY_REFUSALS_PATHS)" "what S3 answers a policy it refuses"; then \
+		$(MAKE) --no-print-directory s3-policy-refusals-verify || s3policyrefusals=$$?; \
+	fi; \
+	if covers "$(DYNAMODB_STREAM_VIEW_TYPE_PATHS)" "what a DynamoDB stream allows of its view type"; then \
+		$(MAKE) --no-print-directory dynamodb-stream-view-type-verify || streamviewtype=$$?; \
+	fi; \
 	if covers "$(IAM_PRINCIPAL_TYPES_PATHS)" "the principal types the IAM policy grammar gives"; then \
 		$(MAKE) --no-print-directory iam-principal-types-verify || principaltypes=$$?; \
 	fi; \
@@ -1473,12 +1765,14 @@ iam-data-verify: ## CI gate (online): every vendored IAM file must still match A
 	if [ $$namespaces -ne 0 ] || [ $$actions -ne 0 ] || [ $$authorized -ne 0 ] || [ $$passed -ne 0 ] \
 			|| [ $$connectors -ne 0 ] || [ $$tagged -ne 0 ] || [ $$requested -ne 0 ] || [ $$dynamodb -ne 0 ] \
 			|| [ $$conditionkeys -ne 0 ] || [ $$s3control -ne 0 ] || [ $$requestkeys -ne 0 ] || [ $$routes -ne 0 ] \
-			|| [ $$cloudtrail -ne 0 ] || [ $$otelenrichment -ne 0 ] || [ $$elasticacheotel -ne 0 ] || [ $$apsapis -ne 0 ] \
+			|| [ $$cloudtrail -ne 0 ] || [ $$cloudtrailreadonly -ne 0 ] || [ $$otelenrichment -ne 0 ] || [ $$elasticacheotel -ne 0 ] || [ $$apsapis -ne 0 ] \
 			|| [ $$apsquotas -ne 0 ] || [ $$apsscraperconfig -ne 0 ] || [ $$apseksaccess -ne 0 ] \
+			|| [ $$eksaccesspolicies -ne 0 ] || [ $$apsscraperlimits -ne 0 ] || [ $$apscwmetrics -ne 0 ] \
 			|| [ $$publicaccess -ne 0 ] || [ $$iotvariables -ne 0 ] || [ $$globalkeys -ne 0 ] \
 			|| [ $$kmswindows -ne 0 ] || [ $$catokens -ne 0 ] || [ $$stslimits -ne 0 ] \
 			|| [ $$slrrecordings -ne 0 ] || [ $$slrdocs -ne 0 ] \
-			|| [ $$slrrefusals -ne 0 ] || [ $$resourcepolicies -ne 0 ] || [ $$accessdenied -ne 0 ] \
+			|| [ $$slrrefusals -ne 0 ] || [ $$resourcepolicies -ne 0 ] || [ $$accessdenied -ne 0 ] || [ $$iamquotas -ne 0 ] \
+			|| [ $$s3policyrefusals -ne 0 ] || [ $$sampolicies -ne 0 ] || [ $$streamviewtype -ne 0 ] \
 			|| [ $$principaltypes -ne 0 ] || [ $$deniedforms -ne 0 ] \
 			|| [ $$sfnintegrations -ne 0 ] || [ $$schedulertargets -ne 0 ] || [ $$schedulerunsupported -ne 0 ] || [ $$snssourceowner -ne 0 ] || [ $$lambdaconditions -ne 0 ] \
 			|| [ $$snsdefaultpolicy -ne 0 ]; then \
@@ -1511,12 +1805,16 @@ iam-data-verify: ## CI gate (online): every vendored IAM file must still match A
 		if [ $$requestkeys -ne 0 ]; then echo "       the request condition key table"; fi; \
 		if [ $$routes -ne 0 ]; then echo "       the REST routes AWS documents, see its message above"; fi; \
 		if [ $$cloudtrail -ne 0 ]; then echo "       the names CloudTrail records S3 data events under, see its message above"; fi; \
+		if [ $$cloudtrailreadonly -ne 0 ]; then echo "       the CloudTrail operations it records read-only, see its message above"; fi; \
 		if [ $$otelenrichment -ne 0 ]; then echo "       the metrics CloudWatch's OTel enrichment republishes, see its message above"; fi; \
 		if [ $$elasticacheotel -ne 0 ]; then echo "       the OpenTelemetry metrics ElastiCache emits, see its message above"; fi; \
 		if [ $$apsapis -ne 0 ]; then echo "       the Prometheus-compatible APIs AMP serves, see its message above"; fi; \
 		if [ $$apsquotas -ne 0 ]; then echo "       the quotas AMP gives a workspace, see its message above"; fi; \
 		if [ $$apsscraperconfig -ne 0 ]; then echo "       the default scraper configuration AMP gives, see its message above"; fi; \
 		if [ $$apseksaccess -ne 0 ]; then echo "       the access entry AMP makes for a scraper, see its message above"; fi; \
+		if [ $$eksaccesspolicies -ne 0 ]; then echo "       the Kubernetes permissions EKS access policies give, see its message above"; fi; \
+		if [ $$apsscraperlimits -ne 0 ]; then echo "       the limitations of AMP's scrapers, see its message above"; fi; \
+		if [ $$apscwmetrics -ne 0 ]; then echo "       the metrics AMP vends to CloudWatch, see its message above"; fi; \
 		if [ $$publicaccess -ne 0 ]; then echo "       the condition keys services trust to keep a policy private, see its message above"; fi; \
 		if [ $$iotvariables -ne 0 ]; then echo "       the policy variables AWS IoT Core gives a connection, see its message above"; fi; \
 		if [ $$globalkeys -ne 0 ]; then echo "       the global condition keys the IAM user guide describes, see its message above"; fi; \
@@ -1528,6 +1826,10 @@ iam-data-verify: ## CI gate (online): every vendored IAM file must still match A
 		if [ $$slrrefusals -ne 0 ]; then echo "       the refusals around service-linked roles AWS's evaluation suite records, see its message above"; fi; \
 		if [ $$resourcepolicies -ne 0 ]; then echo "       the resources whose own policy must allow a request, see its message above"; fi; \
 		if [ $$accessdenied -ne 0 ]; then echo "       the policy types an access denied message names, see its message above"; fi; \
+		if [ $$iamquotas -ne 0 ]; then echo "       IAM's quotas and character limits, see its message above"; fi; \
+		if [ $$sampolicies -ne 0 ]; then echo "       the policies the SAM translator writes, see its message above"; fi; \
+		if [ $$s3policyrefusals -ne 0 ]; then echo "       what S3 answers a policy it refuses, see its message above"; fi; \
+		if [ $$streamviewtype -ne 0 ]; then echo "       what a DynamoDB stream allows of its view type, see its message above"; fi; \
 		if [ $$principaltypes -ne 0 ]; then echo "       the principal types the IAM policy grammar gives, see its message above"; fi; \
 		if [ $$deniedforms -ne 0 ]; then echo "       the access denied messages AWS's evaluation suite records, see its message above"; fi; \
 		if [ $$sfnintegrations -ne 0 ]; then echo "       the AWS SDK services and operations Step Functions integrates with, see its message above"; fi; \
@@ -1728,10 +2030,13 @@ cfn-schema-surface-verify: ## CI gate (online): the committed CloudFormation sch
 cfn-schema-surface-test: ## Run the CloudFormation schema surface generator's unit tests
 	$(PYTHON) -m pytest tools/aws/test_regen_cfn_schema_surface.py -q
 
-cfn-create-only-sync: ## Regenerate src/main/resources/cloudformation/create-only-properties.json from AWS's resource schemas (commit the result)
+cfn-property-gaps-sync: ## Regenerate the rows of writable-property-gaps.tsv from the schema surface and the provisioners (commit the result)
+	./mvnw test -Dtest=CfnSchemaCoverageTest#syncPropertyGaps -Dcfn.property-gaps.sync=true -Dsurefire.failIfNoSpecifiedTests=false
+
+cfn-create-only-sync: ## Regenerate CloudFormation create-only properties and primary identifiers from AWS's resource schemas
 	$(PYTHON) tools/aws/regen_cfn_create_only.py
 
-cfn-create-only-verify: ## CI gate (online): the committed CloudFormation create-only properties must still match AWS's schemas
+cfn-create-only-verify: ## CI gate (online): CloudFormation create-only properties and primary identifiers must match AWS's schemas
 	@$(PYTHON) tools/aws/regen_cfn_create_only.py --verify; status=$$?; \
 	if [ $$status -eq 2 ]; then \
 		echo ""; \
@@ -1739,21 +2044,63 @@ cfn-create-only-verify: ## CI gate (online): the committed CloudFormation create
 		exit 1; \
 	elif [ $$status -ne 0 ]; then \
 		echo ""; \
-		echo "error: AWS has changed a resource schema the CloudFormation create-only properties come from."; \
+		echo "error: Vendored CloudFormation create-only properties or primary identifiers differ from AWS's schemas."; \
 		echo "       Run 'make cfn-create-only-sync' and commit the result."; \
 		exit 1; \
 	fi
 
-cfn-create-only-test: ## Run the CloudFormation create-only generator's unit tests
+cfn-create-only-test: ## Run the CloudFormation create-only and primary identifier generator's unit tests
 	$(PYTHON) -m pytest tools/aws/test_regen_cfn_create_only.py -q
 
-.PHONY: dynamodb-condition-keys-sync dynamodb-condition-keys-check dynamodb-condition-keys-verify
+cfn-handler-permissions-sync: ## Regenerate src/main/resources/aws/cfn-handler-permissions.json from AWS's resource schemas (commit the result)
+	$(PYTHON) tools/aws/regen_cfn_handler_permissions.py
+
+cfn-handler-permissions-check: ## CI gate (offline): the vendored CloudFormation handler permissions must be well-formed
+	@$(PYTHON) tools/aws/regen_cfn_handler_permissions.py --check || { \
+		echo ""; \
+		echo "error: src/main/resources/aws/cfn-handler-permissions.json is malformed."; \
+		echo "       Run 'make cfn-handler-permissions-sync' and commit the result."; \
+		exit 1; \
+	}
+
+cfn-handler-permissions-verify: ## CI gate (online): the vendored CloudFormation handler permissions must still match AWS's schemas
+	@$(PYTHON) tools/aws/regen_cfn_handler_permissions.py --verify; status=$$?; \
+	if [ $$status -eq 2 ]; then \
+		echo ""; \
+		echo "error: could not read AWS's CloudFormation resource schemas, so nothing was verified."; \
+		exit 1; \
+	elif [ $$status -ne 0 ]; then \
+		echo ""; \
+		echo "error: AWS has changed a resource schema the vendored handler permissions come from."; \
+		echo "       Run 'make cfn-handler-permissions-sync' and commit the result."; \
+		exit 1; \
+	fi
+
+cfn-handler-permissions-test: ## Run the CloudFormation handler permission generator's unit tests
+	$(PYTHON) -m pytest tools/aws/test_regen_cfn_handler_permissions.py -q
+
+cloudcontrol-handler-requests-sync: ## Regenerate src/main/resources/aws/cloudcontrol-handler-requests.json from the vendored handler calls, handler permissions and request resources (commit the result)
+	$(PYTHON) tools/aws/regen_cloudcontrol_handler_requests.py
+
+cloudcontrol-handler-requests-check: ## CI gate (offline): the Cloud Control handler requests must be what their vendored sources give
+	@$(PYTHON) tools/aws/regen_cloudcontrol_handler_requests.py --check
+
+cloudcontrol-handler-requests-verify: ## CI gate (online): the vendored Cloud Control handler calls must still be what AWS's emulator publishes
+	@$(PYTHON) tools/aws/fetch_cloudcontrol_handler_calls.py --verify
+
+cloudcontrol-handler-requests-test: ## Run the unit tests of the Cloud Control handler call fetcher and handler request generator
+	$(PYTHON) -m pytest tools/aws/test_fetch_cloudcontrol_handler_calls.py tools/aws/test_regen_cloudcontrol_handler_requests.py -q
+
+.PHONY: dynamodb-condition-keys-sync dynamodb-condition-keys-check dynamodb-condition-keys-verify \
+	dynamodb-condition-keys-test
 dynamodb-condition-keys-sync: ## Regenerate DynamoDB IAM condition keys from AWS and botocore
 	$(PYTHON) tools/aws/regen_dynamodb_condition_keys.py
 dynamodb-condition-keys-check: ## Check DynamoDB condition request members against pinned botocore
 	$(PYTHON) tools/aws/regen_dynamodb_condition_keys.py --check
 dynamodb-condition-keys-verify: ## Check DynamoDB condition action keys against AWS
 	$(PYTHON) tools/aws/regen_dynamodb_condition_keys.py --verify
+dynamodb-condition-keys-test: ## Run the DynamoDB condition key generator's unit tests and those of the source it vendors
+	$(PYTHON) -m pytest $(filter tools/aws/test_%.py,$(DYNAMODB_CONDITION_KEYS_PATHS)) -q
 
 .PHONY: iam-condition-keys-sync iam-condition-keys-check iam-condition-keys-verify
 iam-condition-keys-sync: ## Regenerate the IAM condition keys requests carry from AWS and botocore
@@ -1812,6 +2159,20 @@ cloudtrail-s3-data-events-verify: ## CI gate (online): the S3 data event names a
 	$(PYTHON) tools/aws/fetch_cloudtrail_s3_data_events.py --verify || status=1; \
 	$(PYTHON) tools/aws/regen_cloudtrail_s3_data_events.py --verify || status=1; \
 	exit $$status
+
+cloudtrail-read-only-operations-sync: ## Regenerate src/main/resources/aws/cloudtrail-read-only-operations.json (online; commit the result)
+	$(PYTHON) tools/aws/regen_cloudtrail_read_only_operations.py
+
+cloudtrail-read-only-operations-check: ## CI gate (offline): the operations the CloudTrail read-only table lists must be botocore's
+	@$(PYTHON) tools/aws/regen_cloudtrail_read_only_operations.py --check || { \
+		echo ""; \
+		echo "error: src/main/resources/aws/cloudtrail-read-only-operations.json is out of date."; \
+		echo "       Run 'make cloudtrail-read-only-operations-sync' and commit the result."; \
+		exit 1; \
+	}
+
+cloudtrail-read-only-operations-verify: ## CI gate (online): the CloudTrail read-only flags must still be what AWS gives
+	$(PYTHON) tools/aws/regen_cloudtrail_read_only_operations.py --verify
 
 public-access-trusted-keys-sync: ## Regenerate src/main/resources/aws/public-access-trusted-keys.json from the vendored pages (commit the result)
 	$(PYTHON) tools/aws/regen_public_access_trusted_keys.py
@@ -1929,6 +2290,7 @@ kms-request-shapes-verify: ## CI gate (online): the vendored KMS API reference, 
 	$(PYTHON) tools/aws/fetch_kms_parameter_windows.py --verify
 	$(PYTHON) tools/aws/fetch_kms_resource_quotas.py --verify
 	$(PYTHON) tools/aws/fetch_kms_conditions.py --verify
+	$(PYTHON) tools/aws/fetch_kms_attestation.py --verify
 
 kms-request-shapes-test: ## Run the KMS request shape generator's unit tests and those of the pages it vendors
 	$(PYTHON) -m pytest $(filter tools/aws/test_%.py,$(KMS_REQUEST_SHAPES_PATHS)) -q
@@ -2028,3 +2390,45 @@ aps-eks-access-entry-check: ## CI gate (offline): the vendored access entry AMP 
 
 aps-eks-access-entry-verify: ## CI gate (online): the vendored access entry AMP makes for a scraper must still be what the AMP user guide says
 	$(PYTHON) tools/aws/regen_aps_eks_access_entry.py --verify
+
+eks-access-policy-permissions-sync: ## Regenerate src/main/resources/aws/eks-access-policy-permissions.json (online; commit the result)
+	$(PYTHON) tools/aws/regen_eks_access_policy_permissions.py
+
+eks-access-policy-permissions-check: ## CI gate (offline): the vendored permissions of the EKS access policies must be well formed
+	@$(PYTHON) tools/aws/regen_eks_access_policy_permissions.py --check || { \
+		echo ""; \
+		echo "error: src/main/resources/aws/eks-access-policy-permissions.json is malformed."; \
+		echo "       Run 'make eks-access-policy-permissions-sync' and commit the result."; \
+		exit 1; \
+	}
+
+eks-access-policy-permissions-verify: ## CI gate (online): the vendored permissions of the EKS access policies must still be what the EKS user guide says
+	$(PYTHON) tools/aws/regen_eks_access_policy_permissions.py --verify
+
+aps-scraper-limitations-sync: ## Regenerate src/main/resources/aws/aps-scraper-limitations.json (online; commit the result)
+	$(PYTHON) tools/aws/regen_aps_scraper_limitations.py
+
+aps-scraper-limitations-check: ## CI gate (offline): the vendored limitations of AMP's scrapers must be well formed
+	@$(PYTHON) tools/aws/regen_aps_scraper_limitations.py --check || { \
+		echo ""; \
+		echo "error: src/main/resources/aws/aps-scraper-limitations.json is malformed."; \
+		echo "       Run 'make aps-scraper-limitations-sync' and commit the result."; \
+		exit 1; \
+	}
+
+aps-scraper-limitations-verify: ## CI gate (online): the vendored limitations of AMP's scrapers must still be what the AMP user guide says
+	$(PYTHON) tools/aws/regen_aps_scraper_limitations.py --verify
+
+aps-cloudwatch-metrics-sync: ## Regenerate src/main/resources/aws/aps-cloudwatch-metrics.json (online; commit the result)
+	$(PYTHON) tools/aws/regen_aps_cloudwatch_metrics.py
+
+aps-cloudwatch-metrics-check: ## CI gate (offline): the vendored metrics AMP vends to CloudWatch must be well formed
+	@$(PYTHON) tools/aws/regen_aps_cloudwatch_metrics.py --check || { \
+		echo ""; \
+		echo "error: src/main/resources/aws/aps-cloudwatch-metrics.json is malformed."; \
+		echo "       Run 'make aps-cloudwatch-metrics-sync' and commit the result."; \
+		exit 1; \
+	}
+
+aps-cloudwatch-metrics-verify: ## CI gate (online): the vendored metrics AMP vends to CloudWatch must still be what the AMP user guide says
+	$(PYTHON) tools/aws/regen_aps_cloudwatch_metrics.py --verify

@@ -6,6 +6,7 @@ import io.vertx.core.Handler;
 import io.vertx.core.Promise;
 import io.vertx.core.Vertx;
 import io.vertx.core.http.HttpServer;
+import io.vertx.core.http.HttpServerOptions;
 import io.vertx.ext.web.Router;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
@@ -43,7 +44,7 @@ class NetworkListenersTest {
         HttpServer busy = server();
         HttpServer waiting = server();
         HttpServer current = server();
-        when(vertx.createHttpServer()).thenReturn(first, busy, waiting, current);
+        when(vertx.createHttpServer(any(HttpServerOptions.class))).thenReturn(first, busy, waiting, current);
         when(busy.listen(PORT, ADDRESS)).thenReturn(Future.failedFuture(new BindException("busy")));
         AtomicReference<Handler<Long>> timer = new AtomicReference<>();
         when(vertx.setTimer(eq(10L), any())).thenAnswer(call -> {
@@ -77,7 +78,7 @@ class NetworkListenersTest {
         HttpServer current = server();
         Promise<Void> closing = Promise.promise();
         when(first.close()).thenReturn(closing.future());
-        when(vertx.createHttpServer()).thenReturn(first, current);
+        when(vertx.createHttpServer(any(HttpServerOptions.class))).thenReturn(first, current);
         listeners.start(mock(Router.class), PORT).get(1, TimeUnit.SECONDS);
 
         addresses.set(List.of());

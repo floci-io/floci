@@ -7,6 +7,7 @@ import io.floci.aws.services.organizations.model.OrganizationalUnit;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
+import io.restassured.response.ValidatableResponse;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -19,6 +20,7 @@ import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.nullValue;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -510,6 +512,92 @@ class ControlTowerControllerIntegrationTest {
                 .body("enabledBaselineDetails.baselineVersion", equalTo("4.0"))
                 .body("enabledBaselineDetails.parameters[0].key", equalTo("Example"))
                 .body("enabledBaselineDetails.parameters[0].value.enabled", equalTo(true));
+    }
+
+    @Test
+    void disablingTheControlTowerBaselineDeregistersTheUnit() {
+        String accountId = "000000000231";
+        String authorization = auth(accountId, EAST);
+        Organization organization = organizationsService.createOrganization(accountId, "ALL");
+        OrganizationalUnit parent = organizationsService.createOrganizationalUnit(
+                accountId, organization.getRoot().getId(), "Workloads", Map.of());
+        OrganizationalUnit child = organizationsService.createOrganizationalUnit(
+                accountId, parent.getId(), "Production", Map.of());
+        String baseline = "arn:aws:controltower:us-east-1::baseline/17BSJV3IGJ2QSGA2";
+        post(authorization, "/get-baseline", "{\"baselineIdentifier\":\"" + baseline + "\"}")
+                .then().statusCode(200).body("arn", equalTo(baseline)).body("name", equalTo("AWSControlTowerBaseline"));
+        post(authorization, "/get-baseline",
+                "{\"baselineIdentifier\":\"arn:aws:controltower:us-east-1::baseline/AAAAAAAAAAAAAAAA\"}")
+                .then().statusCode(404).body("__type", containsString("ResourceNotFoundException"));
+
+        String parentBaseline = enable(authorization, baseline, parent.getArn());
+        String childBaseline = enable(authorization, baseline, child.getArn());
+        post(authorization, "/enable-control", "{\"controlIdentifier\":"
+                + "\"arn:aws:controltower:us-east-1::control/AWS-GR_ENCRYPTED_VOLUMES\",\"targetIdentifier\":\""
+                + parent.getArn() + "\"}").then().statusCode(200);
+        assertTrue(hasGuardrail(accountId, parent.getId()));
+
+        disable(authorization, parentBaseline)
+                .body("baselineOperation.status", equalTo("FAILED"))
+                .body("baselineOperation.statusMessage",
+                        equalTo("Can't perform DisableBaseline on a parent target with governed child OUs"));
+        post(authorization, "/get-enabled-baseline", "{\"enabledBaselineIdentifier\":\"" + parentBaseline + "\"}")
+                .then().statusCode(200);
+
+        disable(authorization, childBaseline).body("baselineOperation.status", equalTo("SUCCEEDED"));
+        String root = organization.getRoot().getId();
+        String member = organizationsService.createAccount(
+                accountId, "member@example.com", "Member", Map.of(), false).getAccountId();
+        organizationsService.moveAccount(accountId, member, root, parent.getId());
+        disable(authorization, parentBaseline).body("baselineOperation.status", equalTo("FAILED"));
+        organizationsService.moveAccount(accountId, member, parent.getId(), root);
+        disable(authorization, parentBaseline).body("baselineOperation.status", equalTo("SUCCEEDED"))
+                .body("baselineOperation.operationType", equalTo("DISABLE_BASELINE"));
+
+        post(authorization, "/get-enabled-baseline", "{\"enabledBaselineIdentifier\":\"" + parentBaseline + "\"}")
+                .then().statusCode(404);
+        post(authorization, "/list-enabled-controls", "{}").then().statusCode(200)
+                .body("enabledControls.size()", equalTo(0));
+        assertFalse(hasGuardrail(accountId, parent.getId()));
+        organizationsService.describeOrganizationalUnit(accountId, parent.getId());
+    }
+
+    @Test
+    void theSecurityUnitKeepsTheLandingZonesGuardrail() {
+        String accountId = "000000000232";
+        String authorization = auth(accountId, EAST);
+        Organization organization = organizationsService.createOrganization(accountId, "ALL");
+        OrganizationalUnit security = organizationsService.createOrganizationalUnit(
+                accountId, organization.getRoot().getId(), "Security", Map.of());
+        String enabled = enable(authorization, "arn:aws:controltower:us-east-1::baseline/17BSJV3IGJ2QSGA2",
+                security.getArn());
+
+        disable(authorization, enabled).body("baselineOperation.status", equalTo("SUCCEEDED"));
+
+        assertTrue(hasGuardrail(accountId, security.getId()));
+    }
+
+    private static String enable(String authorization, String baseline, String target) {
+        return post(authorization, "/enable-baseline", "{\"baselineIdentifier\":\"" + baseline
+                + "\",\"baselineVersion\":\"5.0\",\"targetIdentifier\":\"" + target + "\"}")
+                .then().statusCode(200).extract().path("arn");
+    }
+
+    private static ValidatableResponse disable(String authorization, String enabledBaseline) {
+        String operation = post(authorization, "/disable-baseline",
+                "{\"enabledBaselineIdentifier\":\"" + enabledBaseline + "\"}")
+                .then().statusCode(200).extract().path("operationIdentifier");
+        return post(authorization, "/get-baseline-operation", "{\"operationIdentifier\":\"" + operation + "\"}")
+                .then().statusCode(200);
+    }
+
+    private boolean hasGuardrail(String accountId, String targetId) {
+        return organizationsService.listPoliciesForTarget(accountId, targetId, "SERVICE_CONTROL_POLICY").stream()
+                .anyMatch(policy -> policy.getName().startsWith("aws-guardrails-"));
+    }
+
+    private static Response post(String authorization, String path, String body) {
+        return given().contentType("application/json").header("Authorization", authorization).body(body).post(path);
     }
 
     @Test

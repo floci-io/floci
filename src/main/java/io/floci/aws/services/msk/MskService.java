@@ -25,6 +25,7 @@ import io.floci.aws.services.msk.model.CreateClusterV2Request;
 import io.floci.aws.services.msk.model.EncryptionInTransit;
 import io.floci.aws.services.msk.model.EncryptionInfo;
 import io.floci.aws.services.msk.model.MskCluster;
+import io.floci.aws.services.msk.model.MskClusterPolicy;
 import io.floci.aws.services.msk.model.MskConfiguration;
 import io.floci.core.lifecycle.Resettable;
 import io.floci.core.storage.StorageBackend;
@@ -82,6 +83,8 @@ public class MskService implements ResourceProvider, Resettable {
     private static final Set<String> REBALANCING_STATUS_VALUES = Set.of("PAUSED", "ACTIVE");
     private final StorageBackend<String, MskCluster> storage;
     private final StorageBackend<String, MskConfiguration> configurationStorage;
+    /** Each cluster's policy, by the cluster's ARN. */
+    private final StorageBackend<String, MskClusterPolicy> policyStorage;
     private final EmulatorConfig config;
     private final RegionResolver regionResolver;
     private final RedpandaManager redpandaManager;
@@ -101,6 +104,8 @@ public class MskService implements ResourceProvider, Resettable {
         this.storage = storageFactory.create("msk", "msk-clusters.json", new TypeReference<Map<String, MskCluster>>() {});
         this.configurationStorage = storageFactory.create("msk", "msk-configurations.json",
                 new TypeReference<Map<String, MskConfiguration>>() {});
+        this.policyStorage = storageFactory.create("msk", "msk-cluster-policies.json",
+                new TypeReference<Map<String, MskClusterPolicy>>() {});
         this.config = config;
         this.regionResolver = regionResolver;
         this.redpandaManager = redpandaManager;
@@ -485,7 +490,7 @@ public class MskService implements ResourceProvider, Resettable {
 
     // MSK's Error schema is two members - message and invalidParameter, "the parameter that
     // caused the error" - so a validation failure names the member it rejected.
-    private AwsException badRequest(String invalidParameter, String message) {
+    static AwsException badRequest(String invalidParameter, String message) {
         return new AwsException("BadRequestException", message, 400,
                 Map.of("invalidParameter", invalidParameter));
     }
@@ -601,6 +606,61 @@ public class MskService implements ResourceProvider, Resettable {
                 redpandaManager.removeClusterStorage(cluster);
             }
             storage.delete(clusterArn);
+            policyStorage.delete(clusterArn);
+        }
+    }
+
+    /**
+     * PutClusterPolicy: keeps the cluster's policy ({@link MskClusterPolicies#check(String, MskCluster)}) under a new
+     * version, which it answers. Updating a policy takes the version it replaces, which the MSK developer guide
+     * requires ("If you're updating the policy, the currentVersion field is required"), and one that is no longer the
+     * current version is refused, as the put would otherwise drop a change made since the caller read the policy. So is
+     * one given when the cluster has no policy, which no version is current for: a put naming a policy deleted since it
+     * was read would otherwise bring it back. A version given is at least one character long, the API reference's
+     * {@code MinLength: 1} on the request's {@code currentVersion}.
+     */
+    public String putClusterPolicy(String clusterArn, String currentVersion, String policy) {
+        synchronized (clusterLocks.lockFor(clusterArn)) {
+            MskClusterPolicies.check(policy, describeCluster(clusterArn));
+            if (currentVersion != null && currentVersion.isEmpty()) {
+                throw badRequest("currentVersion", "currentVersion must be at least 1 character long.");
+            }
+            Optional<MskClusterPolicy> kept = policyStorage.get(clusterArn);
+            if (kept.isPresent() && currentVersion == null) {
+                throw badRequest("currentVersion", "currentVersion is required to update the cluster policy.");
+            }
+            if (currentVersion != null && (kept.isEmpty() || !kept.get().getCurrentVersion().equals(currentVersion))) {
+                throw badRequest("currentVersion", "currentVersion is not the cluster policy's current version.");
+            }
+            String version = MskClusterPolicies.newVersion();
+            policyStorage.put(clusterArn, new MskClusterPolicy(policy, version));
+            return version;
+        }
+    }
+
+    /** GetClusterPolicy: the cluster's policy and its version, or a NotFoundException when it has none. */
+    public MskClusterPolicy getClusterPolicy(String clusterArn) {
+        describeCluster(clusterArn);
+        return policyStorage.get(clusterArn).orElseThrow(() -> new AwsException("NotFoundException",
+                "Cluster policy not found: " + clusterArn, 404));
+    }
+
+    /**
+     * The policy of a cluster of {@code accountId}, for IAM policy evaluation of a caller of any account
+     * ({@link MskResourcePolicyProvider}).
+     */
+    public Optional<MskClusterPolicy> clusterPolicyForAccount(String accountId, String clusterArn) {
+        if (policyStorage instanceof AccountAwareStorageBackend<MskClusterPolicy> aware) {
+            return aware.getForAccount(accountId, clusterArn);
+        }
+        return policyStorage.get(clusterArn);
+    }
+
+    /** DeleteClusterPolicy: removes the cluster's policy, or a NotFoundException when it has none. */
+    public void deleteClusterPolicy(String clusterArn) {
+        synchronized (clusterLocks.lockFor(clusterArn)) {
+            getClusterPolicy(clusterArn);
+            policyStorage.delete(clusterArn);
         }
     }
 

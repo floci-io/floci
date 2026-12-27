@@ -1,6 +1,7 @@
 package io.floci.aws.core.common.docker;
 
 import com.github.dockerjava.transport.DockerHttpClient;
+import io.floci.core.docker.DockerRetry;
 import org.jboss.logging.Logger;
 
 import java.time.Duration;

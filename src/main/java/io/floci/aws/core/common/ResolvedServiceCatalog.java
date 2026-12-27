@@ -5,9 +5,13 @@ import io.floci.aws.core.storage.StorageCatalog;
 import io.floci.aws.services.accessanalyzer.AccessAnalyzerController;
 import io.floci.aws.services.account.AccountController;
 import io.floci.aws.services.amazonmq.AmazonMqController;
+import io.floci.aws.services.amplify.AmplifyController;
+import io.floci.aws.services.amplify.AmplifySiteController;
+import io.floci.aws.services.amplifyuibuilder.AmplifyUiBuilderController;
 import io.floci.aws.services.apigateway.ApiGatewayController;
 import io.floci.aws.services.appconfig.AppConfigController;
 import io.floci.aws.services.appconfig.AppConfigDataController;
+import io.floci.aws.services.appintegrations.AppIntegrationsApplicationsController;
 import io.floci.aws.services.appintegrations.AppIntegrationsController;
 import io.floci.aws.services.appsync.AppSyncController;
 import io.floci.aws.services.appsync.graphql.AppSyncExecutionController;
@@ -18,6 +22,7 @@ import io.floci.aws.services.aps.ApsDataPlaneController;
 import io.floci.aws.services.aps.ApsScraperController;
 import io.floci.aws.services.athena.AthenaRestController;
 import io.floci.aws.services.backup.BackupController;
+import io.floci.aws.services.backup.BackupRestoreTestingController;
 import io.floci.aws.services.batch.BatchController;
 import io.floci.aws.services.bedrock.BedrockController;
 import io.floci.aws.services.bedrockagentcore.BedrockAgentCoreController;
@@ -112,6 +117,7 @@ import io.floci.aws.services.ram.RamController;
 import io.floci.aws.services.rdsdata.RdsDataController;
 import io.floci.aws.services.resourceexplorer2.ResourceExplorer2Controller;
 import io.floci.aws.services.resourcegroups.ResourceGroupsController;
+import io.floci.aws.services.rolesanywhere.RolesAnywhereController;
 import io.floci.aws.services.route53.Route53Controller;
 import io.floci.aws.services.rum.RumController;
 import io.floci.aws.services.s3.S3Controller;
@@ -675,7 +681,8 @@ public class ResolvedServiceCatalog implements StorageCatalog {
                         "backup", storageMode(config.storage().services().backup().mode(), config.storage().mode()),
                         config.storage().services().backup().flushIntervalMs(), null, ServiceProtocol.REST_JSON,
                         protocols(ServiceProtocol.REST_JSON),
-                        Set.of(), Set.of("backup"), Set.of(), Set.of(BackupController.class)),
+                        Set.of(), Set.of("backup"), Set.of(),
+                        Set.of(BackupController.class, BackupRestoreTestingController.class)),
                 descriptor("resource-explorer-2", "resourceexplorer2",
                         config.services().resourceexplorer2().enabled(), true,
                         "resourceexplorer2",
@@ -843,7 +850,7 @@ public class ResolvedServiceCatalog implements StorageCatalog {
                         "appintegrations", config.storage().mode(), 5000L, null, ServiceProtocol.REST_JSON,
                         protocols(ServiceProtocol.REST_JSON),
                         Set.of(), Set.of("app-integrations"), Set.of(),
-                        Set.of(AppIntegrationsController.class)),
+                        Set.of(AppIntegrationsController.class, AppIntegrationsApplicationsController.class)),
                 descriptor("xray", "xray", config.services().xray().enabled(), true,
                         "xray", config.storage().mode(), 5000L, null, ServiceProtocol.REST_JSON,
                         protocols(ServiceProtocol.REST_JSON),
@@ -856,6 +863,19 @@ public class ResolvedServiceCatalog implements StorageCatalog {
                         "signer", config.storage().mode(), 5000L, null, ServiceProtocol.REST_JSON,
                         protocols(ServiceProtocol.REST_JSON),
                         Set.of(), Set.of("signer"), Set.of(), Set.of(SignerController.class)),
+                descriptor("rolesanywhere", "rolesanywhere", config.services().rolesanywhere().enabled(), true,
+                        "rolesanywhere", config.storage().mode(), 5000L, null, ServiceProtocol.REST_JSON,
+                        protocols(ServiceProtocol.REST_JSON),
+                        Set.of(), Set.of("rolesanywhere"), Set.of(), Set.of(RolesAnywhereController.class)),
+                descriptor("amplify", "amplify", config.services().amplify().enabled(), true,
+                        "amplify", config.storage().mode(), 5000L, null, ServiceProtocol.REST_JSON,
+                        protocols(ServiceProtocol.REST_JSON),
+                        Set.of(), Set.of("amplify"), Set.of(),
+                        Set.of(AmplifyController.class, AmplifySiteController.class)),
+                descriptor("amplifyuibuilder", "amplifyuibuilder", config.services().amplifyuibuilder().enabled(), true,
+                        "amplifyuibuilder", config.storage().mode(), 5000L, null, ServiceProtocol.REST_JSON,
+                        protocols(ServiceProtocol.REST_JSON),
+                        Set.of(), Set.of("amplifyuibuilder"), Set.of(), Set.of(AmplifyUiBuilderController.class)),
                 descriptor("cognito-identity", "cognitoidentity",
                         config.services().cognitoidentity().enabled(), true,
                         "cognitoidentity", config.storage().mode(), 5000L, null, ServiceProtocol.JSON,
@@ -982,6 +1002,21 @@ public class ResolvedServiceCatalog implements StorageCatalog {
      */
     public String canonicalCredentialScope(String credentialScope) {
         return IamAuthorizedActions.namespaceOf(credentialScope);
+    }
+
+    /**
+     * The names a request {@code service} receives may be signed under: the scopes it registers, with the signing
+     * name AWS publishes for one that is an endpoint prefix ({@link AwsPartitions#signingNames}), as AppConfig Data's
+     * {@code appconfigdata} is signed {@code appconfig}. A service registers none where another one holds its signing
+     * name, and then its name is the namespace of its key: {@code eventsv2} is signed {@code events}.
+     */
+    Set<String> signingNames(ServiceDescriptor service) {
+        if (service.credentialScopes().isEmpty()) {
+            return Set.of(canonicalCredentialScope(service.externalKey()));
+        }
+        Set<String> names = new HashSet<>(service.credentialScopes());
+        service.credentialScopes().forEach(scope -> names.addAll(AwsPartitions.signingNames(scope)));
+        return names;
     }
 
     public Optional<ServiceDescriptor> byResourceClass(Class<?> resourceClass) {

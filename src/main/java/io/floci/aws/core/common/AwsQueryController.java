@@ -272,6 +272,11 @@ public class AwsQueryController {
     /** The API version an ELBv2 (ALB/NLB) request declares. */
     private static final String ELB_V2_API_VERSION = "2015-12-01";
 
+    /** The version of the Elastic Load Balancing API a request runs in, which IAM reads its members by too. */
+    static String elbApiVersion(String action, MultivaluedMap<String, String> formParams) {
+        return isElbClassicRequest(action, formParams) ? ELB_CLASSIC_API_VERSION : ELB_V2_API_VERSION;
+    }
+
     /**
      * Whether an {@code elasticloadbalancing} request is for the Classic (2012-06-01) API.
      *
@@ -305,7 +310,7 @@ public class AwsQueryController {
             return false;
         }
         return formParams.getFirst("LoadBalancerName") != null
-                || formParams.getFirst("LoadBalancerNames.member.1") != null;
+                || !AwsQueryLists.members(formParams, "LoadBalancerNames", null).isEmpty();
     }
 
     /**
@@ -541,6 +546,11 @@ public class AwsQueryController {
             Map.entry("DescribeIntegrations", "redshift"),
             // Elastic Load Balancing v2 defines it too, but Floci's ELB does not serve it.
             Map.entry("GetResourcePolicy", "redshift"));
+
+    /** Whether some service defines the action, so {@link #inferServiceFromAction} does not fall back to SQS. */
+    static boolean definesAction(String action) {
+        return QUERY_SERVICES.stream().anyMatch(service -> service.serves(action));
+    }
 
     /**
      * The service a Query request goes to when its credential scope does not name one.

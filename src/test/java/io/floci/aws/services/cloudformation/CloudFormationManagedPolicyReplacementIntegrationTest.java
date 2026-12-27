@@ -6,6 +6,8 @@ import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 import software.amazon.awssdk.services.cloudformation.model.ResourceStatus;
@@ -13,14 +15,23 @@ import software.amazon.awssdk.services.cloudformation.model.Stack;
 import software.amazon.awssdk.services.cloudformation.model.StackEvent;
 import software.amazon.awssdk.services.iam.IamClient;
 import software.amazon.awssdk.services.iam.model.AttachedPolicy;
+import software.amazon.awssdk.services.iam.model.Group;
 import software.amazon.awssdk.services.iam.model.ListEntitiesForPolicyResponse;
 import software.amazon.awssdk.services.iam.model.Policy;
+import software.amazon.awssdk.services.iam.model.PolicyGroup;
+import software.amazon.awssdk.services.iam.model.PolicyRole;
 import software.amazon.awssdk.services.iam.model.PolicyScopeType;
+import software.amazon.awssdk.services.iam.model.PolicyUser;
+import software.amazon.awssdk.services.iam.model.PolicyVersion;
 
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
+import java.util.function.Function;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -29,11 +40,15 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /**
  * Updates of an {@code AWS::IAM::ManagedPolicy} that keep or replace its policy: a document change
  * keeps the generated name, and a create-only change moves to a new policy and removes the old one.
+ * When a later resource fails the update, the document and the attachments are as they were.
  */
 @QuarkusTest
 class CloudFormationManagedPolicyReplacementIntegrationTest {
 
     private static final String OTHER_PATH = "\"Path\": \"/other/\",";
+    private static final String ROLE_AND_USER = "\"Roles\": [{\"Ref\": \"Role\"}], \"Users\": [{\"Ref\": \"User\"}]";
+    /** The groups are made outside the stack: Floci has no provisioner for {@code AWS::IAM::Group}. */
+    private static final String TARGETS = ROLE_AND_USER + ", \"Groups\": [{\"Fn::Sub\": \"${AWS::StackName}-Group\"}]";
 
     @RegisterExtension
     final CfnTestStack stack = new CfnTestStack("cfn-mp-replace");
@@ -176,6 +191,110 @@ class CloudFormationManagedPolicyReplacementIntegrationTest {
         assertEquals(List.of(replacement), attachedTo(updated, "OtherRoleName"));
     }
 
+    @ParameterizedTest
+    @MethodSource("inPlaceChanges")
+    void failedUpdateRestoresAPolicyChangedInPlace(String properties, String action, String targets,
+                                                      Set<String> expectedLogicalIds) {
+        List<String> groups = List.of(stack.name() + "-Group", stack.name() + "-OtherGroup");
+        try {
+            groups.forEach(group -> iam().createGroup(r -> r.groupName(group)));
+            String arn = policyArn(stack.create(targetsTemplate(properties, "s3:GetObject", TARGETS, "")));
+            PolicyState original = state(arn);
+            assertEquals(Set.of("Role", "User", "Group"), logicalIds(original));
+
+            Stack rolledBack = stack.update(targetsTemplate(properties, action, targets,
+                    CfnStackWaits.failingResourceAfter("Policy")), "UPDATE_ROLLBACK_COMPLETE");
+
+            assertEquals(arn, policyArn(rolledBack));
+            String document = original.document();
+            assertEquals(new PolicyState("v3",
+                    Map.of("v1", document, "v2", document.replace("s3:GetObject", action), "v3", document),
+                    original.attachedTo()), state(arn));
+            assertEquals(List.of(arn), stackPolicyArns());
+
+            Stack updated = stack.update(targetsTemplate(properties, action, targets, ""), "UPDATE_COMPLETE");
+            assertEquals(arn, policyArn(updated));
+            PolicyState changed = state(arn);
+            assertTrue(changed.document().contains(action), changed.document());
+            assertEquals(expectedLogicalIds, logicalIds(changed));
+        } finally {
+            iam().listGroups().groups().stream().map(Group::groupName).filter(groups::contains)
+                    .forEach(this::deleteGroup);
+        }
+    }
+
+    private void deleteGroup(String group) {
+        iam().listAttachedGroupPolicies(r -> r.groupName(group)).attachedPolicies().forEach(policy ->
+                iam().detachGroupPolicy(r -> r.groupName(group).policyArn(policy.policyArn())));
+        iam().deleteGroup(r -> r.groupName(group));
+    }
+
+    private static Stream<Arguments> inPlaceChanges() {
+        String named = "\"ManagedPolicyName\": {\"Fn::Sub\": \"${AWS::StackName}-named\"},";
+        return Stream.of("", named).flatMap(properties -> Stream.of(
+                Arguments.of(properties, "s3:PutObject", TARGETS, Set.of("Role", "User", "Group")),
+                Arguments.of(properties, "s3:GetObject", TARGETS.replace("\"Role\"", "\"OtherRole\""),
+                        Set.of("OtherRole", "User", "Group")),
+                Arguments.of(properties, "s3:GetObject", TARGETS.replace("\"User\"", "\"OtherUser\""),
+                        Set.of("Role", "OtherUser", "Group")),
+                Arguments.of(properties, "s3:GetObject", TARGETS.replace("-Group", "-OtherGroup"),
+                        Set.of("Role", "User", "OtherGroup")),
+                Arguments.of(properties, "s3:PutObject", "\"Roles\": [{\"Ref\": \"Role\"}, {\"Ref\": \"OtherRole\"}]",
+                        Set.of("Role", "OtherRole"))));
+    }
+
+    /** The failed update and its rollback each delete the oldest of five versions to publish their own. */
+    @Test
+    void failedUpdateOfAPolicyAtTheVersionLimitStaysWithinIt() {
+        String arn = policyArn(stack.create(template("", "s3:Get1", "")));
+        for (int version = 2; version <= 5; version++) {
+            stack.update(template("", "s3:Get" + version, ""), "UPDATE_COMPLETE");
+        }
+        PolicyState original = state(arn);
+        assertEquals(Set.of("v1", "v2", "v3", "v4", "v5"), original.versions().keySet());
+        String document = original.document();
+        String failed = document.replace("s3:Get5", "s3:PutObject");
+
+        stack.update(template("", "s3:PutObject", CfnStackWaits.failingResourceAfter("Policy")),
+                "UPDATE_ROLLBACK_COMPLETE");
+        assertEquals(new PolicyState("v7", Map.of("v3", original.versions().get("v3"),
+                "v4", original.versions().get("v4"), "v5", document, "v6", failed, "v7", document),
+                original.attachedTo()), state(arn));
+
+        stack.update(template("", "s3:PutObject", CfnStackWaits.failingResourceAfter("Policy")),
+                "UPDATE_ROLLBACK_COMPLETE");
+        assertEquals(new PolicyState("v9",
+                Map.of("v5", document, "v6", failed, "v7", document, "v8", failed, "v9", document),
+                original.attachedTo()), state(arn));
+    }
+
+    /** The policy's documents by version ID, and the names of the principals it is attached to. */
+    private record PolicyState(String defaultVersionId, Map<String, String> versions, Set<String> attachedTo) {
+
+        private String document() {
+            return versions.get(defaultVersionId);
+        }
+    }
+
+    /** The logical ids in the principals' names, which are {@code <stack>-<logical id>} and a generated suffix. */
+    private Set<String> logicalIds(PolicyState state) {
+        return state.attachedTo().stream()
+                .map(name -> name.substring(stack.name().length() + 1).split("-")[0]).collect(Collectors.toSet());
+    }
+
+    private PolicyState state(String arn) {
+        ListEntitiesForPolicyResponse entities = iam().listEntitiesForPolicy(r -> r.policyArn(arn));
+        Map<String, String> versions = iam().listPolicyVersions(r -> r.policyArn(arn)).versions().stream()
+                .map(PolicyVersion::versionId)
+                .collect(Collectors.toMap(Function.identity(), versionId -> document(arn, versionId)));
+        Set<String> attachedTo = Stream.of(
+                        entities.policyRoles().stream().map(PolicyRole::roleName),
+                        entities.policyUsers().stream().map(PolicyUser::userName),
+                        entities.policyGroups().stream().map(PolicyGroup::groupName))
+                .flatMap(Function.identity()).collect(Collectors.toSet());
+        return new PolicyState(policy(arn).defaultVersionId(), versions, attachedTo);
+    }
+
     private void assertUserAttached(Stack current, String arn) {
         assertEquals(List.of(arn), iam().listAttachedUserPolicies(r -> r.userName(CfnStackWaits.output(current, "UserName")))
                 .attachedPolicies().stream().map(AttachedPolicy::policyArn).toList());
@@ -211,8 +330,12 @@ class CloudFormationManagedPolicyReplacementIntegrationTest {
     }
 
     private String document(String arn) {
-        return URLDecoder.decode(iam().getPolicyVersion(r -> r.policyArn(arn)
-                .versionId(policy(arn).defaultVersionId())).policyVersion().document(), StandardCharsets.UTF_8);
+        return document(arn, policy(arn).defaultVersionId());
+    }
+
+    private String document(String arn, String versionId) {
+        return URLDecoder.decode(iam().getPolicyVersion(r -> r.policyArn(arn).versionId(versionId))
+                .policyVersion().document(), StandardCharsets.UTF_8);
     }
 
     private static String policyArn(Stack stack) {
@@ -242,6 +365,10 @@ class CloudFormationManagedPolicyReplacementIntegrationTest {
         return template(properties, action, role, "", laterResource);
     }
 
+    private static String targetsTemplate(String properties, String action, String targets, String laterResource) {
+        return template(properties, action, "Role", "", laterResource).replace(ROLE_AND_USER, targets);
+    }
+
     private static String template(String properties, String action, String role, String otherRoleProperties,
                                    String laterResource) {
         String trust = """
@@ -257,6 +384,7 @@ class CloudFormationManagedPolicyReplacementIntegrationTest {
                       "Roles": [{"Ref": "%s"}], "Users": [{"Ref": "User"}]
                     }},
                     "User": {"Type": "AWS::IAM::User"},
+                    "OtherUser": {"Type": "AWS::IAM::User"},
                     "Role": {"Type": "AWS::IAM::Role", "Properties": {%s}},
                     "OtherRole": {"Type": "AWS::IAM::Role", "Properties": {%s %s}}%s
                   },

@@ -15,7 +15,7 @@ import static org.assertj.core.api.Assertions.*;
 class LambdaTest {
 
     private static LambdaClient lambda;
-    private static final String FUNCTION_NAME = "sdk-test-fn";
+    private static final String FUNCTION_NAME = TestFixtures.uniqueName("sdk-test-fn");
     private static final String FILE_SYSTEM_FUNCTION_NAME = "sdk-test-efs-fn";
     private static final String ROLE = "arn:aws:iam::000000000000:role/lambda-role";
     private static String functionArn;

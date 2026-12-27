@@ -218,4 +218,114 @@ class WafV2Test {
 
         waf.deleteWebACL(r -> r.name(name).scope(Scope.REGIONAL).id(id).lockToken(resp.lockToken()));
     }
+
+    @Test
+    @Order(13)
+    void webAclKeepsEveryConfigurationMember() {
+        String name = TestFixtures.uniqueName("waf-cfg");
+        DefaultAction allow = DefaultAction.builder().allow(AllowAction.builder().build()).build();
+        VisibilityConfig visibility = VisibilityConfig.builder()
+                .sampledRequestsEnabled(true).cloudWatchMetricsEnabled(true).metricName("cfg").build();
+        OnSourceDDoSProtectionConfig ddos = OnSourceDDoSProtectionConfig.builder()
+                .albLowReputationMode(LowReputationMode.ALWAYS_ON).build();
+        ApplicationConfig application = ApplicationConfig.builder()
+                .attributes(ApplicationAttribute.builder().name("category").values("retail").build())
+                .build();
+        MonetizationConfig monetization = MonetizationConfig.builder()
+                .currencyMode(CurrencyMode.TEST).build();
+        AnalyticsConfig analytics = AnalyticsConfig.builder().mode(AnalyticsMode.CROSS_REGION).build();
+        String id = waf.createWebACL(r -> r
+                .name(name).scope(Scope.REGIONAL)
+                .defaultAction(allow).visibilityConfig(visibility)
+                .onSourceDDoSProtectionConfig(ddos)
+                .applicationConfig(application)
+                .monetizationConfig(monetization)
+                .analyticsConfig(analytics)).summary().id();
+
+        GetWebAclResponse created = waf.getWebACL(r -> r.name(name).scope(Scope.REGIONAL).id(id));
+        assertThat(created.webACL().onSourceDDoSProtectionConfig()).isEqualTo(ddos);
+        assertThat(created.webACL().applicationConfig()).isEqualTo(application);
+        assertThat(created.webACL().monetizationConfig()).isEqualTo(monetization);
+        assertThat(created.webACL().analyticsConfig()).isEqualTo(analytics);
+
+        AnalyticsConfig disabled = AnalyticsConfig.builder().mode(AnalyticsMode.DISABLED).build();
+        waf.updateWebACL(r -> r
+                .name(name).scope(Scope.REGIONAL).id(id).lockToken(created.lockToken())
+                .defaultAction(allow).visibilityConfig(visibility)
+                .onSourceDDoSProtectionConfig(ddos)
+                .monetizationConfig(monetization)
+                .analyticsConfig(disabled));
+
+        GetWebAclResponse updated = waf.getWebACL(r -> r.name(name).scope(Scope.REGIONAL).id(id));
+        assertThat(updated.webACL().onSourceDDoSProtectionConfig()).isEqualTo(ddos);
+        assertThat(updated.webACL().applicationConfig()).isEqualTo(application);
+        assertThat(updated.webACL().monetizationConfig()).isEqualTo(monetization);
+        assertThat(updated.webACL().analyticsConfig()).isEqualTo(disabled);
+
+        waf.deleteWebACL(r -> r.name(name).scope(Scope.REGIONAL).id(id).lockToken(updated.lockToken()));
+    }
+
+    @Test
+    @Order(14)
+    void referencedResourcesCannotBeDeleted() {
+        String name = TestFixtures.uniqueName("waf-in-use");
+        VisibilityConfig visibility = VisibilityConfig.builder()
+                .sampledRequestsEnabled(false).cloudWatchMetricsEnabled(false).metricName("in-use").build();
+        IPSetSummary ips = waf.createIPSet(r -> r.name(name).scope(Scope.REGIONAL)
+                .ipAddressVersion(IPAddressVersion.IPV4).addresses("192.0.2.0/24")).summary();
+        RegexPatternSetSummary regex = waf.createRegexPatternSet(r -> r.name(name).scope(Scope.REGIONAL)
+                .regularExpressionList(Regex.builder().regexString("^a").build())).summary();
+        RuleGroupSummary group = waf.createRuleGroup(r -> r.name(name).scope(Scope.REGIONAL)
+                .capacity(10L).visibilityConfig(visibility)).summary();
+        Runnable deleteIps = () -> waf.deleteIPSet(r -> r
+                .name(name).scope(Scope.REGIONAL).id(ips.id()).lockToken(ips.lockToken()));
+        Runnable deleteRegex = () -> waf.deleteRegexPatternSet(r -> r
+                .name(name).scope(Scope.REGIONAL).id(regex.id()).lockToken(regex.lockToken()));
+        Runnable deleteGroup = () -> waf.deleteRuleGroup(r -> r
+                .name(name).scope(Scope.REGIONAL).id(group.id()).lockToken(group.lockToken()));
+        WebACLSummary acl = null;
+        try {
+            acl = waf.createWebACL(r -> r.name(name).scope(Scope.REGIONAL)
+                    .defaultAction(DefaultAction.builder().allow(AllowAction.builder().build()).build())
+                    .visibilityConfig(visibility)
+                    .rules(
+                            blockRule("ips", 0, visibility, Statement.builder()
+                                    .ipSetReferenceStatement(s -> s.arn(ips.arn())).build()),
+                            blockRule("regex", 1, visibility, Statement.builder()
+                                    .regexPatternSetReferenceStatement(s -> s.arn(regex.arn())
+                                            .fieldToMatch(f -> f.uriPath(u -> {}))
+                                            .textTransformations(t -> t.priority(0)
+                                                    .type(TextTransformationType.NONE)))
+                                    .build()),
+                            Rule.builder().name("group").priority(2).visibilityConfig(visibility)
+                                    .overrideAction(o -> o.none(n -> {}))
+                                    .statement(s -> s.ruleGroupReferenceStatement(g -> g.arn(group.arn())))
+                                    .build()))
+                    .summary();
+
+            for (Runnable delete : List.of(deleteIps, deleteRegex, deleteGroup)) {
+                assertThatThrownBy(delete::run).isInstanceOf(WafAssociatedItemException.class);
+            }
+        } finally {
+            if (acl != null) {
+                WebACLSummary created = acl;
+                waf.deleteWebACL(r -> r
+                        .name(name).scope(Scope.REGIONAL).id(created.id()).lockToken(created.lockToken()));
+            }
+            for (Runnable delete : List.of(deleteIps, deleteRegex, deleteGroup)) {
+                try {
+                    delete.run();
+                } catch (WafNonexistentItemException ignored) {
+                    // Already deleted by a delete that should have been refused; the assertion reports that.
+                }
+            }
+        }
+    }
+
+    private static Rule blockRule(String name, int priority, VisibilityConfig visibility, Statement statement) {
+        return Rule.builder().name(name).priority(priority).visibilityConfig(visibility)
+                .action(a -> a.block(b -> {}))
+                .statement(statement)
+                .build();
+    }
 }

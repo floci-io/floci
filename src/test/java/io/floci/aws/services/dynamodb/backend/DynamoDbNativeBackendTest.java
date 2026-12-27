@@ -24,6 +24,7 @@ import io.floci.aws.services.dynamodb.backend.DynamoDbOperations.Scope;
 import io.floci.aws.services.dynamodb.backend.DynamoDbTableAccess.TimeToLive;
 import io.floci.aws.services.dynamodb.model.AttributeDefinition;
 import io.floci.aws.services.dynamodb.model.KeySchemaElement;
+import io.floci.aws.services.iam.CreatedServiceLinkedRoles;
 import io.floci.aws.services.kinesis.KinesisService;
 import io.floci.core.storage.StorageBackend;
 import jakarta.ws.rs.core.Response;
@@ -81,10 +82,11 @@ class DynamoDbNativeBackendTest {
         DynamoDbStreamService streams = new DynamoDbStreamService(mapper, storageFactory, streamConfig);
         DynamoDbService service = new DynamoDbService(storageFactory, new RegionResolver(REGION, ACCOUNT), streams,
                 forwarder, null, mapper, mock(EmulatorConfig.class, RETURNS_DEEP_STUBS));
-        NativeDynamoDbTableService tables = new NativeDynamoDbTableService(service, streams, mock(KinesisService.class));
+        NativeDynamoDbTableService tables = new NativeDynamoDbTableService(service, streams,
+                mock(KinesisService.class), null);
         backend = new NativeDynamoDbBackend(new NativeDynamoDbJsonHandler(service, tables, mapper,
                         mock(EmulatorConfig.class, RETURNS_DEEP_STUBS), mock(DynamoDbBulkOperationService.class),
-                        mock(DynamoDbReplicaAutoScalingService.class)),
+                        mock(DynamoDbReplicaAutoScalingService.class), null),
                 new NativeDynamoDbStreamsJsonHandler(streams, service, new RegionResolver(REGION, ACCOUNT), mapper),
                 tables, service, streams, ttl, mapper);
     }
@@ -267,8 +269,29 @@ class DynamoDbNativeBackendTest {
                 () -> backend.updateItem(SCOPE, TABLE, key, null, expression.trim(), null, values, "NONE", null));
 
         assertEquals("ValidationException", refused.getErrorCode());
-        assertEquals("Invalid UpdateExpression: Two document paths overlap with each other; must remove or rewrite "
-                + "one of these paths; " + paths, refused.getMessage());
+        assertEquals("1 validation error detected: Invalid UpdateExpression: Two document paths overlap with each "
+                + "other; must remove or rewrite one of these paths; " + paths, refused.getMessage());
+        assertEquals(stored, backend.getItem(SCOPE, TABLE, key));
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            SET x = n = :v                    | token: "=", near: "n = :v"
+            SET x = (n + :v) + :v             | token: "+", near: ") + :v"
+            SET x = if_not_exists(m, n + :v)  | token: "+", near: "n + :v"
+            """)
+    void typedUpdateItemRefusesSyntaxOnlyPartiQLHas(String expression, String detail) throws Exception {
+        createTable("");
+        JsonNode key = json("{\"id\":{\"S\":\"k\"}}");
+        JsonNode stored = json("{\"id\":{\"S\":\"k\"},\"n\":{\"N\":\"1\"}}");
+        backend.putItem(SCOPE, TABLE, stored, null, null, null);
+
+        AwsException refused = assertThrows(AwsException.class, () -> backend.updateItem(SCOPE, TABLE, key, null,
+                expression, null, json("{\":v\":{\"N\":\"1\"}}"), "NONE", null));
+
+        assertEquals("ValidationException", refused.getErrorCode());
+        assertEquals("1 validation error detected: Invalid UpdateExpression: Syntax error; " + detail,
+                refused.getMessage());
         assertEquals(stored, backend.getItem(SCOPE, TABLE, key));
     }
 
@@ -424,8 +447,10 @@ class DynamoDbNativeBackendTest {
         RegionResolver resolver = new RegionResolver("eu-west-1", "111122223333");
         JsonNode request = mapper.createObjectNode();
 
-        Response response = new DynamoDbJsonHandler(recording, resolver).handle("GetItem", request, "ap-south-1");
-        new DynamoDbJsonHandler(recording, resolver).handle("GetItem", request, null);
+        CreatedServiceLinkedRoles roles = mock(CreatedServiceLinkedRoles.class);
+        Response response = new DynamoDbJsonHandler(recording, resolver, roles).handle("GetItem", request,
+                "ap-south-1");
+        new DynamoDbJsonHandler(recording, resolver, roles).handle("GetItem", request, null);
         new DynamoDbStreamsJsonHandler(recording, resolver).handle("ListStreams", request, "ap-south-1");
 
         assertEquals(new Call(new Scope("111122223333", "ap-south-1"), Api.DYNAMODB, "GetItem", request),

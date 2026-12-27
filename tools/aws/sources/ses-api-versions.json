@@ -3,11 +3,13 @@
     "pages": [
       "https://docs.aws.amazon.com/ses/latest/dg/control-user-access.html",
       "https://docs.aws.amazon.com/ses/latest/dg/creating-configuration-sets.html",
-      "https://github.com/ministackorg/ministack/issues/2963"
+      "https://github.com/ministackorg/ministack/issues/2963",
+      "https://github.com/radkawar/stackd/blob/9dc356f5e5cc49d2d334178a09c1398dd1c62617/testdata/aws/ses/classic-iam-version-values.json",
+      "https://github.com/radkawar/stackd/blob/9dc356f5e5cc49d2d334178a09c1398dd1c62617/scripts/aws/ses_classic_probe.py"
     ],
     "fetcher": "tools/aws/fetch_ses_api_versions.py",
     "retrieved": "2026-12-23",
-    "note": "The SES developer guide's sentence on what ses:ApiVersion restricts, each example allowing the actions of one version of the SES API with the value its policy gives, its note on the version the SMTP interface uses, and each sentence naming the CLI of a version, copied as they stand; and the calls a published measurement on AWS made under that policy, read from its code, with AWS's answer to each."
+    "note": "The SES developer guide's sentence on what ses:ApiVersion restricts, each example allowing the actions of one version of the SES API with the value its policy gives, its note on the version the SMTP interface uses, and each sentence naming the CLI of a version, copied as they stand; the calls a published measurement on AWS made under that policy, read from its code, with AWS's answer to each; and each session of a second published measurement on AWS, with its policy's condition on the key and AWS's answer to the SendEmail it made through each client."
   },
   "key": {
     "key": "ses:ApiVersion",
@@ -80,7 +82,137 @@
       }
     ]
   },
+  "measured": {
+    "page": "https://github.com/radkawar/stackd/blob/9dc356f5e5cc49d2d334178a09c1398dd1c62617/testdata/aws/ses/classic-iam-version-values.json",
+    "probe": "https://github.com/radkawar/stackd/blob/9dc356f5e5cc49d2d334178a09c1398dd1c62617/scripts/aws/ses_classic_probe.py",
+    "captured": "2026-09-28T13:36:32.158656+00:00",
+    "region": "us-east-1",
+    "sessions": [
+      {
+        "session": "classic-unconditional",
+        "condition": null,
+        "calls": [
+          {
+            "client": "ses",
+            "answer": "MessageRejected",
+            "passes": true
+          },
+          {
+            "client": "sesv2",
+            "answer": "MessageRejected",
+            "passes": true
+          }
+        ]
+      },
+      {
+        "session": "classic-2010-12-01",
+        "condition": {
+          "StringEquals": {
+            "ses:ApiVersion": "2010-12-01"
+          }
+        },
+        "calls": [
+          {
+            "client": "ses",
+            "answer": "AccessDenied",
+            "passes": false
+          },
+          {
+            "client": "sesv2",
+            "answer": "AccessDeniedException",
+            "passes": false
+          }
+        ]
+      },
+      {
+        "session": "classic-2019-09-27",
+        "condition": {
+          "StringEquals": {
+            "ses:ApiVersion": "2019-09-27"
+          }
+        },
+        "calls": [
+          {
+            "client": "ses",
+            "answer": "AccessDenied",
+            "passes": false
+          },
+          {
+            "client": "sesv2",
+            "answer": "AccessDeniedException",
+            "passes": false
+          }
+        ]
+      },
+      {
+        "session": "classic-1",
+        "condition": {
+          "StringEquals": {
+            "ses:ApiVersion": "1"
+          }
+        },
+        "calls": [
+          {
+            "client": "ses",
+            "answer": "MessageRejected",
+            "passes": true
+          },
+          {
+            "client": "sesv2",
+            "answer": "AccessDeniedException",
+            "passes": false
+          }
+        ]
+      },
+      {
+        "session": "classic-2",
+        "condition": {
+          "StringEquals": {
+            "ses:ApiVersion": "2"
+          }
+        },
+        "calls": [
+          {
+            "client": "ses",
+            "answer": "AccessDenied",
+            "passes": false
+          },
+          {
+            "client": "sesv2",
+            "answer": "MessageRejected",
+            "passes": true
+          }
+        ]
+      },
+      {
+        "session": "classic-version-absent",
+        "condition": {
+          "Null": {
+            "ses:ApiVersion": "true"
+          }
+        },
+        "calls": [
+          {
+            "client": "ses",
+            "answer": "AccessDenied",
+            "passes": false
+          },
+          {
+            "client": "sesv2",
+            "answer": "AccessDeniedException",
+            "passes": false
+          }
+        ]
+      }
+    ]
+  },
   "keys": [
+    {
+      "key": "ses:ApiVersion",
+      "apiValue": "1",
+      "client": "ses",
+      "version": "1"
+    },
     {
       "key": "ses:ApiVersion",
       "apiValue": "2",

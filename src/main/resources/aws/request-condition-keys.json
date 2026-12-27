@@ -13,6 +13,13 @@
     "acm:UpdateCertificateOptions": [
       "acm:ValidationMethod"
     ],
+    "airflow:AccessAirflowResource": [
+      "airflow:DagAccessEntity",
+      "airflow:ResourceAction",
+      "airflow:ResourceId",
+      "airflow:ResourceType",
+      "airflow:TeamNames"
+    ],
     "apigateway:CreateApi": [
       "apigateway:Request/DisableExecuteApiEndpoint"
     ],
@@ -112,8 +119,15 @@
     "batch:UpdateServiceJob": [
       "batch:SchedulingPriority"
     ],
+    "bedrock-agentcore:BatchCreateMemoryRecords": [
+      "bedrock-agentcore:namespace"
+    ],
     "bedrock-agentcore:BatchDeleteMemoryRecords": [
       "bedrock-agentcore:namespace"
+    ],
+    "bedrock-agentcore:BatchUpdateMemoryRecords": [
+      "bedrock-agentcore:namespace",
+      "bedrock-agentcore:sourceNamespace"
     ],
     "bedrock-agentcore:CompleteResourceTokenAuth": [
       "bedrock-agentcore:userid"
@@ -132,13 +146,22 @@
     ],
     "bedrock-agentcore:CreateEvent": [
       "bedrock-agentcore:actorId",
+      "bedrock-agentcore:namespaceVariable/${VariableName}",
       "bedrock-agentcore:sessionId"
     ],
     "bedrock-agentcore:CreatePaymentManager": [
       "bedrock-agentcore:DiscoveryUrl"
     ],
+    "bedrock-agentcore:DeleteEvent": [
+      "bedrock-agentcore:actorId",
+      "bedrock-agentcore:sessionId"
+    ],
     "bedrock-agentcore:DeleteMemoryRecord": [
       "bedrock-agentcore:namespace"
+    ],
+    "bedrock-agentcore:GetEvent": [
+      "bedrock-agentcore:actorId",
+      "bedrock-agentcore:sessionId"
     ],
     "bedrock-agentcore:GetMemoryRecord": [
       "bedrock-agentcore:namespace"
@@ -148,15 +171,28 @@
     ],
     "bedrock-agentcore:IngestData": [
       "bedrock-agentcore:actorId",
+      "bedrock-agentcore:namespaceVariable/${VariableName}",
+      "bedrock-agentcore:sessionId"
+    ],
+    "bedrock-agentcore:ListEvents": [
+      "bedrock-agentcore:actorId",
       "bedrock-agentcore:sessionId"
     ],
     "bedrock-agentcore:ListMemoryRecords": [
       "bedrock-agentcore:namespace",
-      "bedrock-agentcore:namespacePath"
+      "bedrock-agentcore:namespacePath",
+      "bedrock-agentcore:strategyId"
+    ],
+    "bedrock-agentcore:ListSessions": [
+      "bedrock-agentcore:actorId"
     ],
     "bedrock-agentcore:RetrieveMemoryRecords": [
       "bedrock-agentcore:namespace",
-      "bedrock-agentcore:namespacePath"
+      "bedrock-agentcore:namespacePath",
+      "bedrock-agentcore:strategyId"
+    ],
+    "bedrock-agentcore:StartMemoryExtractionJob": [
+      "bedrock-agentcore:strategyId"
     ],
     "bedrock-agentcore:UpdateAgentRuntime": [
       "bedrock-agentcore:securityGroups",
@@ -1312,6 +1348,7 @@
       "kms:CallerAccount",
       "kms:GrantConstraintSourceArn",
       "kms:GrantConstraintType",
+      "kms:GrantIsForAWSResource",
       "kms:GrantOperations",
       "kms:GranteePrincipal",
       "kms:GranteeServicePrincipal",
@@ -1337,6 +1374,65 @@
       "kms:EncryptionAlgorithm",
       "kms:EncryptionContext:${EncryptionContextKey}",
       "kms:EncryptionContextKeys",
+      "kms:RecipientAttestation:ImageSha384",
+      "kms:RecipientAttestation:NitroTPMPCR0",
+      "kms:RecipientAttestation:NitroTPMPCR1",
+      "kms:RecipientAttestation:NitroTPMPCR10",
+      "kms:RecipientAttestation:NitroTPMPCR11",
+      "kms:RecipientAttestation:NitroTPMPCR12",
+      "kms:RecipientAttestation:NitroTPMPCR13",
+      "kms:RecipientAttestation:NitroTPMPCR14",
+      "kms:RecipientAttestation:NitroTPMPCR15",
+      "kms:RecipientAttestation:NitroTPMPCR16",
+      "kms:RecipientAttestation:NitroTPMPCR17",
+      "kms:RecipientAttestation:NitroTPMPCR18",
+      "kms:RecipientAttestation:NitroTPMPCR19",
+      "kms:RecipientAttestation:NitroTPMPCR2",
+      "kms:RecipientAttestation:NitroTPMPCR20",
+      "kms:RecipientAttestation:NitroTPMPCR21",
+      "kms:RecipientAttestation:NitroTPMPCR22",
+      "kms:RecipientAttestation:NitroTPMPCR23",
+      "kms:RecipientAttestation:NitroTPMPCR3",
+      "kms:RecipientAttestation:NitroTPMPCR4",
+      "kms:RecipientAttestation:NitroTPMPCR5",
+      "kms:RecipientAttestation:NitroTPMPCR6",
+      "kms:RecipientAttestation:NitroTPMPCR7",
+      "kms:RecipientAttestation:NitroTPMPCR8",
+      "kms:RecipientAttestation:NitroTPMPCR9",
+      "kms:RecipientAttestation:PCR0",
+      "kms:RecipientAttestation:PCR1",
+      "kms:RecipientAttestation:PCR10",
+      "kms:RecipientAttestation:PCR11",
+      "kms:RecipientAttestation:PCR12",
+      "kms:RecipientAttestation:PCR13",
+      "kms:RecipientAttestation:PCR14",
+      "kms:RecipientAttestation:PCR15",
+      "kms:RecipientAttestation:PCR16",
+      "kms:RecipientAttestation:PCR17",
+      "kms:RecipientAttestation:PCR18",
+      "kms:RecipientAttestation:PCR19",
+      "kms:RecipientAttestation:PCR2",
+      "kms:RecipientAttestation:PCR20",
+      "kms:RecipientAttestation:PCR21",
+      "kms:RecipientAttestation:PCR22",
+      "kms:RecipientAttestation:PCR23",
+      "kms:RecipientAttestation:PCR24",
+      "kms:RecipientAttestation:PCR25",
+      "kms:RecipientAttestation:PCR26",
+      "kms:RecipientAttestation:PCR27",
+      "kms:RecipientAttestation:PCR28",
+      "kms:RecipientAttestation:PCR29",
+      "kms:RecipientAttestation:PCR3",
+      "kms:RecipientAttestation:PCR30",
+      "kms:RecipientAttestation:PCR31",
+      "kms:RecipientAttestation:PCR4",
+      "kms:RecipientAttestation:PCR5",
+      "kms:RecipientAttestation:PCR6",
+      "kms:RecipientAttestation:PCR7",
+      "kms:RecipientAttestation:PCR8",
+      "kms:RecipientAttestation:PCR8:ServiceName",
+      "kms:RecipientAttestation:PCR9",
+      "kms:RecipientAttestationDocumentAgeInSeconds",
       "kms:RequestAlias"
     ],
     "kms:DeleteAlias": [
@@ -1351,6 +1447,65 @@
     "kms:DeriveSharedSecret": [
       "kms:CallerAccount",
       "kms:KeyAgreementAlgorithm",
+      "kms:RecipientAttestation:ImageSha384",
+      "kms:RecipientAttestation:NitroTPMPCR0",
+      "kms:RecipientAttestation:NitroTPMPCR1",
+      "kms:RecipientAttestation:NitroTPMPCR10",
+      "kms:RecipientAttestation:NitroTPMPCR11",
+      "kms:RecipientAttestation:NitroTPMPCR12",
+      "kms:RecipientAttestation:NitroTPMPCR13",
+      "kms:RecipientAttestation:NitroTPMPCR14",
+      "kms:RecipientAttestation:NitroTPMPCR15",
+      "kms:RecipientAttestation:NitroTPMPCR16",
+      "kms:RecipientAttestation:NitroTPMPCR17",
+      "kms:RecipientAttestation:NitroTPMPCR18",
+      "kms:RecipientAttestation:NitroTPMPCR19",
+      "kms:RecipientAttestation:NitroTPMPCR2",
+      "kms:RecipientAttestation:NitroTPMPCR20",
+      "kms:RecipientAttestation:NitroTPMPCR21",
+      "kms:RecipientAttestation:NitroTPMPCR22",
+      "kms:RecipientAttestation:NitroTPMPCR23",
+      "kms:RecipientAttestation:NitroTPMPCR3",
+      "kms:RecipientAttestation:NitroTPMPCR4",
+      "kms:RecipientAttestation:NitroTPMPCR5",
+      "kms:RecipientAttestation:NitroTPMPCR6",
+      "kms:RecipientAttestation:NitroTPMPCR7",
+      "kms:RecipientAttestation:NitroTPMPCR8",
+      "kms:RecipientAttestation:NitroTPMPCR9",
+      "kms:RecipientAttestation:PCR0",
+      "kms:RecipientAttestation:PCR1",
+      "kms:RecipientAttestation:PCR10",
+      "kms:RecipientAttestation:PCR11",
+      "kms:RecipientAttestation:PCR12",
+      "kms:RecipientAttestation:PCR13",
+      "kms:RecipientAttestation:PCR14",
+      "kms:RecipientAttestation:PCR15",
+      "kms:RecipientAttestation:PCR16",
+      "kms:RecipientAttestation:PCR17",
+      "kms:RecipientAttestation:PCR18",
+      "kms:RecipientAttestation:PCR19",
+      "kms:RecipientAttestation:PCR2",
+      "kms:RecipientAttestation:PCR20",
+      "kms:RecipientAttestation:PCR21",
+      "kms:RecipientAttestation:PCR22",
+      "kms:RecipientAttestation:PCR23",
+      "kms:RecipientAttestation:PCR24",
+      "kms:RecipientAttestation:PCR25",
+      "kms:RecipientAttestation:PCR26",
+      "kms:RecipientAttestation:PCR27",
+      "kms:RecipientAttestation:PCR28",
+      "kms:RecipientAttestation:PCR29",
+      "kms:RecipientAttestation:PCR3",
+      "kms:RecipientAttestation:PCR30",
+      "kms:RecipientAttestation:PCR31",
+      "kms:RecipientAttestation:PCR4",
+      "kms:RecipientAttestation:PCR5",
+      "kms:RecipientAttestation:PCR6",
+      "kms:RecipientAttestation:PCR7",
+      "kms:RecipientAttestation:PCR8",
+      "kms:RecipientAttestation:PCR8:ServiceName",
+      "kms:RecipientAttestation:PCR9",
+      "kms:RecipientAttestationDocumentAgeInSeconds",
       "kms:RequestAlias"
     ],
     "kms:DescribeCustomKeyStores": [
@@ -1394,6 +1549,65 @@
       "kms:EncryptionAlgorithm",
       "kms:EncryptionContext:${EncryptionContextKey}",
       "kms:EncryptionContextKeys",
+      "kms:RecipientAttestation:ImageSha384",
+      "kms:RecipientAttestation:NitroTPMPCR0",
+      "kms:RecipientAttestation:NitroTPMPCR1",
+      "kms:RecipientAttestation:NitroTPMPCR10",
+      "kms:RecipientAttestation:NitroTPMPCR11",
+      "kms:RecipientAttestation:NitroTPMPCR12",
+      "kms:RecipientAttestation:NitroTPMPCR13",
+      "kms:RecipientAttestation:NitroTPMPCR14",
+      "kms:RecipientAttestation:NitroTPMPCR15",
+      "kms:RecipientAttestation:NitroTPMPCR16",
+      "kms:RecipientAttestation:NitroTPMPCR17",
+      "kms:RecipientAttestation:NitroTPMPCR18",
+      "kms:RecipientAttestation:NitroTPMPCR19",
+      "kms:RecipientAttestation:NitroTPMPCR2",
+      "kms:RecipientAttestation:NitroTPMPCR20",
+      "kms:RecipientAttestation:NitroTPMPCR21",
+      "kms:RecipientAttestation:NitroTPMPCR22",
+      "kms:RecipientAttestation:NitroTPMPCR23",
+      "kms:RecipientAttestation:NitroTPMPCR3",
+      "kms:RecipientAttestation:NitroTPMPCR4",
+      "kms:RecipientAttestation:NitroTPMPCR5",
+      "kms:RecipientAttestation:NitroTPMPCR6",
+      "kms:RecipientAttestation:NitroTPMPCR7",
+      "kms:RecipientAttestation:NitroTPMPCR8",
+      "kms:RecipientAttestation:NitroTPMPCR9",
+      "kms:RecipientAttestation:PCR0",
+      "kms:RecipientAttestation:PCR1",
+      "kms:RecipientAttestation:PCR10",
+      "kms:RecipientAttestation:PCR11",
+      "kms:RecipientAttestation:PCR12",
+      "kms:RecipientAttestation:PCR13",
+      "kms:RecipientAttestation:PCR14",
+      "kms:RecipientAttestation:PCR15",
+      "kms:RecipientAttestation:PCR16",
+      "kms:RecipientAttestation:PCR17",
+      "kms:RecipientAttestation:PCR18",
+      "kms:RecipientAttestation:PCR19",
+      "kms:RecipientAttestation:PCR2",
+      "kms:RecipientAttestation:PCR20",
+      "kms:RecipientAttestation:PCR21",
+      "kms:RecipientAttestation:PCR22",
+      "kms:RecipientAttestation:PCR23",
+      "kms:RecipientAttestation:PCR24",
+      "kms:RecipientAttestation:PCR25",
+      "kms:RecipientAttestation:PCR26",
+      "kms:RecipientAttestation:PCR27",
+      "kms:RecipientAttestation:PCR28",
+      "kms:RecipientAttestation:PCR29",
+      "kms:RecipientAttestation:PCR3",
+      "kms:RecipientAttestation:PCR30",
+      "kms:RecipientAttestation:PCR31",
+      "kms:RecipientAttestation:PCR4",
+      "kms:RecipientAttestation:PCR5",
+      "kms:RecipientAttestation:PCR6",
+      "kms:RecipientAttestation:PCR7",
+      "kms:RecipientAttestation:PCR8",
+      "kms:RecipientAttestation:PCR8:ServiceName",
+      "kms:RecipientAttestation:PCR9",
+      "kms:RecipientAttestationDocumentAgeInSeconds",
       "kms:RequestAlias"
     ],
     "kms:GenerateDataKeyPair": [
@@ -1402,6 +1616,65 @@
       "kms:EncryptionAlgorithm",
       "kms:EncryptionContext:${EncryptionContextKey}",
       "kms:EncryptionContextKeys",
+      "kms:RecipientAttestation:ImageSha384",
+      "kms:RecipientAttestation:NitroTPMPCR0",
+      "kms:RecipientAttestation:NitroTPMPCR1",
+      "kms:RecipientAttestation:NitroTPMPCR10",
+      "kms:RecipientAttestation:NitroTPMPCR11",
+      "kms:RecipientAttestation:NitroTPMPCR12",
+      "kms:RecipientAttestation:NitroTPMPCR13",
+      "kms:RecipientAttestation:NitroTPMPCR14",
+      "kms:RecipientAttestation:NitroTPMPCR15",
+      "kms:RecipientAttestation:NitroTPMPCR16",
+      "kms:RecipientAttestation:NitroTPMPCR17",
+      "kms:RecipientAttestation:NitroTPMPCR18",
+      "kms:RecipientAttestation:NitroTPMPCR19",
+      "kms:RecipientAttestation:NitroTPMPCR2",
+      "kms:RecipientAttestation:NitroTPMPCR20",
+      "kms:RecipientAttestation:NitroTPMPCR21",
+      "kms:RecipientAttestation:NitroTPMPCR22",
+      "kms:RecipientAttestation:NitroTPMPCR23",
+      "kms:RecipientAttestation:NitroTPMPCR3",
+      "kms:RecipientAttestation:NitroTPMPCR4",
+      "kms:RecipientAttestation:NitroTPMPCR5",
+      "kms:RecipientAttestation:NitroTPMPCR6",
+      "kms:RecipientAttestation:NitroTPMPCR7",
+      "kms:RecipientAttestation:NitroTPMPCR8",
+      "kms:RecipientAttestation:NitroTPMPCR9",
+      "kms:RecipientAttestation:PCR0",
+      "kms:RecipientAttestation:PCR1",
+      "kms:RecipientAttestation:PCR10",
+      "kms:RecipientAttestation:PCR11",
+      "kms:RecipientAttestation:PCR12",
+      "kms:RecipientAttestation:PCR13",
+      "kms:RecipientAttestation:PCR14",
+      "kms:RecipientAttestation:PCR15",
+      "kms:RecipientAttestation:PCR16",
+      "kms:RecipientAttestation:PCR17",
+      "kms:RecipientAttestation:PCR18",
+      "kms:RecipientAttestation:PCR19",
+      "kms:RecipientAttestation:PCR2",
+      "kms:RecipientAttestation:PCR20",
+      "kms:RecipientAttestation:PCR21",
+      "kms:RecipientAttestation:PCR22",
+      "kms:RecipientAttestation:PCR23",
+      "kms:RecipientAttestation:PCR24",
+      "kms:RecipientAttestation:PCR25",
+      "kms:RecipientAttestation:PCR26",
+      "kms:RecipientAttestation:PCR27",
+      "kms:RecipientAttestation:PCR28",
+      "kms:RecipientAttestation:PCR29",
+      "kms:RecipientAttestation:PCR3",
+      "kms:RecipientAttestation:PCR30",
+      "kms:RecipientAttestation:PCR31",
+      "kms:RecipientAttestation:PCR4",
+      "kms:RecipientAttestation:PCR5",
+      "kms:RecipientAttestation:PCR6",
+      "kms:RecipientAttestation:PCR7",
+      "kms:RecipientAttestation:PCR8",
+      "kms:RecipientAttestation:PCR8:ServiceName",
+      "kms:RecipientAttestation:PCR9",
+      "kms:RecipientAttestationDocumentAgeInSeconds",
       "kms:RequestAlias"
     ],
     "kms:GenerateDataKeyPairWithoutPlaintext": [
@@ -1425,7 +1698,66 @@
       "kms:RequestAlias"
     ],
     "kms:GenerateRandom": [
-      "kms:CallerAccount"
+      "kms:CallerAccount",
+      "kms:RecipientAttestation:ImageSha384",
+      "kms:RecipientAttestation:NitroTPMPCR0",
+      "kms:RecipientAttestation:NitroTPMPCR1",
+      "kms:RecipientAttestation:NitroTPMPCR10",
+      "kms:RecipientAttestation:NitroTPMPCR11",
+      "kms:RecipientAttestation:NitroTPMPCR12",
+      "kms:RecipientAttestation:NitroTPMPCR13",
+      "kms:RecipientAttestation:NitroTPMPCR14",
+      "kms:RecipientAttestation:NitroTPMPCR15",
+      "kms:RecipientAttestation:NitroTPMPCR16",
+      "kms:RecipientAttestation:NitroTPMPCR17",
+      "kms:RecipientAttestation:NitroTPMPCR18",
+      "kms:RecipientAttestation:NitroTPMPCR19",
+      "kms:RecipientAttestation:NitroTPMPCR2",
+      "kms:RecipientAttestation:NitroTPMPCR20",
+      "kms:RecipientAttestation:NitroTPMPCR21",
+      "kms:RecipientAttestation:NitroTPMPCR22",
+      "kms:RecipientAttestation:NitroTPMPCR23",
+      "kms:RecipientAttestation:NitroTPMPCR3",
+      "kms:RecipientAttestation:NitroTPMPCR4",
+      "kms:RecipientAttestation:NitroTPMPCR5",
+      "kms:RecipientAttestation:NitroTPMPCR6",
+      "kms:RecipientAttestation:NitroTPMPCR7",
+      "kms:RecipientAttestation:NitroTPMPCR8",
+      "kms:RecipientAttestation:NitroTPMPCR9",
+      "kms:RecipientAttestation:PCR0",
+      "kms:RecipientAttestation:PCR1",
+      "kms:RecipientAttestation:PCR10",
+      "kms:RecipientAttestation:PCR11",
+      "kms:RecipientAttestation:PCR12",
+      "kms:RecipientAttestation:PCR13",
+      "kms:RecipientAttestation:PCR14",
+      "kms:RecipientAttestation:PCR15",
+      "kms:RecipientAttestation:PCR16",
+      "kms:RecipientAttestation:PCR17",
+      "kms:RecipientAttestation:PCR18",
+      "kms:RecipientAttestation:PCR19",
+      "kms:RecipientAttestation:PCR2",
+      "kms:RecipientAttestation:PCR20",
+      "kms:RecipientAttestation:PCR21",
+      "kms:RecipientAttestation:PCR22",
+      "kms:RecipientAttestation:PCR23",
+      "kms:RecipientAttestation:PCR24",
+      "kms:RecipientAttestation:PCR25",
+      "kms:RecipientAttestation:PCR26",
+      "kms:RecipientAttestation:PCR27",
+      "kms:RecipientAttestation:PCR28",
+      "kms:RecipientAttestation:PCR29",
+      "kms:RecipientAttestation:PCR3",
+      "kms:RecipientAttestation:PCR30",
+      "kms:RecipientAttestation:PCR31",
+      "kms:RecipientAttestation:PCR4",
+      "kms:RecipientAttestation:PCR5",
+      "kms:RecipientAttestation:PCR6",
+      "kms:RecipientAttestation:PCR7",
+      "kms:RecipientAttestation:PCR8",
+      "kms:RecipientAttestation:PCR8:ServiceName",
+      "kms:RecipientAttestation:PCR9",
+      "kms:RecipientAttestationDocumentAgeInSeconds"
     ],
     "kms:GetKeyLastUsage": [
       "kms:CallerAccount"
@@ -1455,7 +1787,8 @@
       "kms:CallerAccount"
     ],
     "kms:ListGrants": [
-      "kms:CallerAccount"
+      "kms:CallerAccount",
+      "kms:GrantIsForAWSResource"
     ],
     "kms:ListKeyPolicies": [
       "kms:CallerAccount"
@@ -1498,7 +1831,8 @@
       "kms:CallerAccount"
     ],
     "kms:RevokeGrant": [
-      "kms:CallerAccount"
+      "kms:CallerAccount",
+      "kms:GrantIsForAWSResource"
     ],
     "kms:RotateKeyOnDemand": [
       "kms:CallerAccount"
@@ -1668,19 +2002,40 @@
     "payment-cryptography:ImportKey": [
       "payment-cryptography:PrivateKeyIdentifier"
     ],
-    "pi:GetResourceMetrics": [
-      "pi:Dimensions"
-    ],
     "quicksight:CreateAccountSubscription": [
       "quicksight:Edition"
+    ],
+    "rds:AddRoleToDBInstance": [
+      "rds:Vpc"
+    ],
+    "rds:AddTagsToResource": [
+      "rds:Vpc"
+    ],
+    "rds:ApplyPendingMaintenanceAction": [
+      "rds:Vpc"
     ],
     "rds:CopyDBSnapshot": [
       "rds:CopyOptionGroup"
     ],
+    "rds:CreateBlueGreenDeployment": [
+      "rds:DatabaseClass",
+      "rds:DatabaseEngine",
+      "rds:DatabaseName",
+      "rds:MultiAz",
+      "rds:Piops",
+      "rds:StorageEncrypted",
+      "rds:StorageSize",
+      "rds:Vpc"
+    ],
     "rds:CreateDBCluster": [
+      "rds:DatabaseClass",
+      "rds:DatabaseEngine",
       "rds:DatabaseName",
       "rds:ManageMasterUserPassword",
-      "rds:StorageEncrypted"
+      "rds:Piops",
+      "rds:StorageEncrypted",
+      "rds:StorageSize",
+      "rds:Vpc"
     ],
     "rds:CreateDBClusterEndpoint": [
       "rds:EndpointType"
@@ -1691,20 +2046,94 @@
     ],
     "rds:CreateDBInstance": [
       "rds:BackupTarget",
+      "rds:DatabaseClass",
+      "rds:DatabaseEngine",
+      "rds:DatabaseName",
       "rds:ManageMasterUserPassword",
-      "rds:PubliclyAccessible"
+      "rds:MultiAz",
+      "rds:Piops",
+      "rds:PubliclyAccessible",
+      "rds:StorageEncrypted",
+      "rds:StorageSize",
+      "rds:Vpc"
     ],
     "rds:CreateDBInstanceReadReplica": [
-      "rds:PubliclyAccessible"
+      "rds:DatabaseClass",
+      "rds:MultiAz",
+      "rds:Piops",
+      "rds:PubliclyAccessible",
+      "rds:StorageSize",
+      "rds:Vpc"
     ],
     "rds:CreateDBShardGroup": [
       "rds:PubliclyAccessible"
     ],
+    "rds:CreateDBSnapshot": [
+      "rds:Vpc"
+    ],
+    "rds:CreateIntegration": [
+      "rds:Vpc"
+    ],
     "rds:CreateTenantDatabase": [
-      "rds:ManageMasterUserPassword"
+      "rds:ManageMasterUserPassword",
+      "rds:Vpc"
+    ],
+    "rds:CrossRegionCommunication": [
+      "rds:Vpc"
+    ],
+    "rds:DeleteDBInstance": [
+      "rds:Vpc"
+    ],
+    "rds:DeleteTenantDatabase": [
+      "rds:Vpc"
+    ],
+    "rds:DeregisterDBProxyTargets": [
+      "rds:Vpc"
+    ],
+    "rds:DescribeDBInstanceAutomatedBackups": [
+      "rds:Vpc"
+    ],
+    "rds:DescribeDBInstances": [
+      "rds:Vpc"
+    ],
+    "rds:DescribeDBLogFiles": [
+      "rds:Vpc"
+    ],
+    "rds:DescribeDBSnapshotTenantDatabases": [
+      "rds:Vpc"
+    ],
+    "rds:DescribeDBSnapshots": [
+      "rds:Vpc"
+    ],
+    "rds:DescribePendingMaintenanceActions": [
+      "rds:Vpc"
+    ],
+    "rds:DescribeTenantDatabases": [
+      "rds:Vpc"
+    ],
+    "rds:DescribeValidDBInstanceModifications": [
+      "rds:Vpc"
+    ],
+    "rds:DownloadCompleteDBLogFile": [
+      "rds:Vpc"
+    ],
+    "rds:DownloadDBLogFilePortion": [
+      "rds:Vpc"
+    ],
+    "rds:FailoverDBCluster": [
+      "rds:Vpc"
+    ],
+    "rds:ListTagsForResource": [
+      "rds:Vpc"
+    ],
+    "rds:ModifyActivityStream": [
+      "rds:Vpc"
     ],
     "rds:ModifyDBCluster": [
-      "rds:ManageMasterUserPassword"
+      "rds:DatabaseClass",
+      "rds:ManageMasterUserPassword",
+      "rds:Piops",
+      "rds:StorageSize"
     ],
     "rds:ModifyDBClusterGroup": [
       "rds:BackupRetentionPeriod",
@@ -1712,15 +2141,42 @@
       "rds:EngineVersion"
     ],
     "rds:ModifyDBInstance": [
-      "rds:ManageMasterUserPassword"
+      "rds:DatabaseClass",
+      "rds:ManageMasterUserPassword",
+      "rds:MultiAz",
+      "rds:Piops",
+      "rds:StorageSize",
+      "rds:Vpc"
     ],
     "rds:ModifyTenantDatabase": [
-      "rds:ManageMasterUserPassword"
+      "rds:ManageMasterUserPassword",
+      "rds:Vpc"
+    ],
+    "rds:PromoteReadReplica": [
+      "rds:Vpc"
+    ],
+    "rds:RebootDBInstance": [
+      "rds:Vpc"
+    ],
+    "rds:RegisterDBProxyTargets": [
+      "rds:Vpc"
+    ],
+    "rds:RemoveRoleFromDBInstance": [
+      "rds:Vpc"
+    ],
+    "rds:RemoveTagsFromResource": [
+      "rds:Vpc"
     ],
     "rds:RestoreDBClusterFromS3": [
+      "rds:DatabaseEngine",
       "rds:DatabaseName",
       "rds:ManageMasterUserPassword",
       "rds:StorageEncrypted"
+    ],
+    "rds:RestoreDBClusterFromSnapshot": [
+      "rds:DatabaseClass",
+      "rds:Piops",
+      "rds:StorageSize"
     ],
     "rds:RestoreDBClusterGroupFromSnapshot": [
       "rds:DeletionProtection"
@@ -1728,19 +2184,67 @@
     "rds:RestoreDBClusterGroupToPointInTime": [
       "rds:DeletionProtection"
     ],
+    "rds:RestoreDBClusterToPointInTime": [
+      "rds:DatabaseClass",
+      "rds:Piops",
+      "rds:StorageSize"
+    ],
     "rds:RestoreDBInstanceFromDBSnapshot": [
       "rds:BackupTarget",
+      "rds:DatabaseClass",
+      "rds:DatabaseEngine",
+      "rds:DatabaseName",
       "rds:ManageMasterUserPassword",
-      "rds:PubliclyAccessible"
+      "rds:MultiAz",
+      "rds:Piops",
+      "rds:PubliclyAccessible",
+      "rds:StorageSize",
+      "rds:Vpc"
     ],
     "rds:RestoreDBInstanceFromS3": [
+      "rds:DatabaseClass",
+      "rds:DatabaseEngine",
+      "rds:DatabaseName",
       "rds:ManageMasterUserPassword",
-      "rds:PubliclyAccessible"
+      "rds:MultiAz",
+      "rds:Piops",
+      "rds:PubliclyAccessible",
+      "rds:StorageEncrypted",
+      "rds:StorageSize",
+      "rds:Vpc"
     ],
     "rds:RestoreDBInstanceToPointInTime": [
       "rds:BackupTarget",
+      "rds:DatabaseClass",
+      "rds:DatabaseEngine",
+      "rds:DatabaseName",
       "rds:ManageMasterUserPassword",
-      "rds:PubliclyAccessible"
+      "rds:MultiAz",
+      "rds:Piops",
+      "rds:PubliclyAccessible",
+      "rds:StorageSize",
+      "rds:Vpc"
+    ],
+    "rds:StartActivityStream": [
+      "rds:Vpc"
+    ],
+    "rds:StartDBInstance": [
+      "rds:Vpc"
+    ],
+    "rds:StartDBInstanceAutomatedBackupsReplication": [
+      "rds:Vpc"
+    ],
+    "rds:StopActivityStream": [
+      "rds:Vpc"
+    ],
+    "rds:StopDBInstance": [
+      "rds:Vpc"
+    ],
+    "rds:StopDBInstanceAutomatedBackupsReplication": [
+      "rds:Vpc"
+    ],
+    "rds:SwitchoverReadReplica": [
+      "rds:Vpc"
     ],
     "redshift-serverless:CreateRoleAssociation": [
       "redshift-serverless:roleType"
@@ -1977,6 +2481,34 @@
       "s3:x-amz-copy-source",
       "s3:x-amz-server-side-encryption-customer-algorithm"
     ],
+    "s3express:AbortMultipartUpload": [],
+    "s3express:CompleteMultipartUpload": [],
+    "s3express:CopyObject": [],
+    "s3express:CreateMultipartUpload": [],
+    "s3express:CreateSession": [
+      "s3express:SessionMode",
+      "s3express:x-amz-server-side-encryption-aws-kms-key-id"
+    ],
+    "s3express:DeleteBucketInventoryConfiguration": [],
+    "s3express:DeleteObject": [],
+    "s3express:DeleteObjects": [],
+    "s3express:GetObject": [],
+    "s3express:GetObjectAttributes": [],
+    "s3express:HeadBucket": [],
+    "s3express:HeadObject": [],
+    "s3express:ListMultipartUploads": [],
+    "s3express:ListObjectsV2": [],
+    "s3express:ListParts": [],
+    "s3express:PutBucketInventoryConfiguration": [
+      "s3express:InventoryAccessibleOptionalFields"
+    ],
+    "s3express:PutInventoryConfiguration": [
+      "s3express:InventoryAccessibleOptionalFields"
+    ],
+    "s3express:PutObject": [],
+    "s3express:RenameObject": [],
+    "s3express:UploadPart": [],
+    "s3express:UploadPartCopy": [],
     "s3tables:CompleteTableMigration": [
       "s3tables:tableName"
     ],
@@ -2321,10 +2853,16 @@
     "ses:CancelExportJob": [
       "ses:ApiVersion"
     ],
+    "ses:CloneReceiptRuleSet": [
+      "ses:ApiVersion"
+    ],
     "ses:CreateConfigurationSet": [
       "ses:ApiVersion"
     ],
     "ses:CreateConfigurationSetEventDestination": [
+      "ses:ApiVersion"
+    ],
+    "ses:CreateConfigurationSetTrackingOptions": [
       "ses:ApiVersion"
     ],
     "ses:CreateContact": [
@@ -2368,6 +2906,18 @@
     "ses:CreateMultiRegionEndpoint": [
       "ses:ApiVersion"
     ],
+    "ses:CreateReceiptFilter": [
+      "ses:ApiVersion"
+    ],
+    "ses:CreateReceiptRule": [
+      "ses:ApiVersion"
+    ],
+    "ses:CreateReceiptRuleSet": [
+      "ses:ApiVersion"
+    ],
+    "ses:CreateTemplate": [
+      "ses:ApiVersion"
+    ],
     "ses:CreateTenant": [
       "ses:ApiVersion"
     ],
@@ -2378,6 +2928,9 @@
       "ses:ApiVersion"
     ],
     "ses:DeleteConfigurationSetEventDestination": [
+      "ses:ApiVersion"
+    ],
+    "ses:DeleteConfigurationSetTrackingOptions": [
       "ses:ApiVersion"
     ],
     "ses:DeleteContact": [
@@ -2401,10 +2954,28 @@
     "ses:DeleteEmailTemplate": [
       "ses:ApiVersion"
     ],
+    "ses:DeleteIdentity": [
+      "ses:ApiVersion"
+    ],
+    "ses:DeleteIdentityPolicy": [
+      "ses:ApiVersion"
+    ],
     "ses:DeleteMultiRegionEndpoint": [
       "ses:ApiVersion"
     ],
+    "ses:DeleteReceiptFilter": [
+      "ses:ApiVersion"
+    ],
+    "ses:DeleteReceiptRule": [
+      "ses:ApiVersion"
+    ],
+    "ses:DeleteReceiptRuleSet": [
+      "ses:ApiVersion"
+    ],
     "ses:DeleteSuppressedDestination": [
+      "ses:ApiVersion"
+    ],
+    "ses:DeleteTemplate": [
       "ses:ApiVersion"
     ],
     "ses:DeleteTenant": [
@@ -2413,11 +2984,29 @@
     "ses:DeleteTenantResourceAssociation": [
       "ses:ApiVersion"
     ],
+    "ses:DeleteVerifiedEmailAddress": [
+      "ses:ApiVersion"
+    ],
+    "ses:DescribeActiveReceiptRuleSet": [
+      "ses:ApiVersion"
+    ],
+    "ses:DescribeConfigurationSet": [
+      "ses:ApiVersion"
+    ],
+    "ses:DescribeReceiptRule": [
+      "ses:ApiVersion"
+    ],
+    "ses:DescribeReceiptRuleSet": [
+      "ses:ApiVersion"
+    ],
     "ses:DisassociateEmailIdentityCertificate": [
       "ses:ApiVersion",
       "ses:FromAddress"
     ],
     "ses:GetAccount": [
+      "ses:ApiVersion"
+    ],
+    "ses:GetAccountSendingEnabled": [
       "ses:ApiVersion"
     ],
     "ses:GetBlacklistReports": [
@@ -2477,6 +3066,21 @@
     "ses:GetHealth": [
       "ses:ApiVersion"
     ],
+    "ses:GetIdentityDkimAttributes": [
+      "ses:ApiVersion"
+    ],
+    "ses:GetIdentityMailFromDomainAttributes": [
+      "ses:ApiVersion"
+    ],
+    "ses:GetIdentityNotificationAttributes": [
+      "ses:ApiVersion"
+    ],
+    "ses:GetIdentityPolicies": [
+      "ses:ApiVersion"
+    ],
+    "ses:GetIdentityVerificationAttributes": [
+      "ses:ApiVersion"
+    ],
     "ses:GetImportJob": [
       "ses:ApiVersion"
     ],
@@ -2492,7 +3096,16 @@
     "ses:GetReputationEntity": [
       "ses:ApiVersion"
     ],
+    "ses:GetSendQuota": [
+      "ses:ApiVersion"
+    ],
+    "ses:GetSendStatistics": [
+      "ses:ApiVersion"
+    ],
     "ses:GetSuppressedDestination": [
+      "ses:ApiVersion"
+    ],
+    "ses:GetTemplate": [
       "ses:ApiVersion"
     ],
     "ses:GetTenant": [
@@ -2532,10 +3145,22 @@
       "ses:ApiVersion",
       "ses:ExportSourceType"
     ],
+    "ses:ListIdentities": [
+      "ses:ApiVersion"
+    ],
+    "ses:ListIdentityPolicies": [
+      "ses:ApiVersion"
+    ],
     "ses:ListImportJobs": [
       "ses:ApiVersion"
     ],
     "ses:ListMultiRegionEndpoints": [
+      "ses:ApiVersion"
+    ],
+    "ses:ListReceiptFilters": [
+      "ses:ApiVersion"
+    ],
+    "ses:ListReceiptRuleSets": [
       "ses:ApiVersion"
     ],
     "ses:ListRecommendationEvents": [
@@ -2556,10 +3181,16 @@
     "ses:ListTagsForResource": [
       "ses:ApiVersion"
     ],
+    "ses:ListTemplates": [
+      "ses:ApiVersion"
+    ],
     "ses:ListTenantResources": [
       "ses:ApiVersion"
     ],
     "ses:ListTenants": [
+      "ses:ApiVersion"
+    ],
+    "ses:ListVerifiedEmailAddresses": [
       "ses:ApiVersion"
     ],
     "ses:PutAccountDedicatedIpWarmupAttributes": [
@@ -2631,10 +3262,16 @@
     "ses:PutEmailIdentityMailFromAttributes": [
       "ses:ApiVersion"
     ],
+    "ses:PutIdentityPolicy": [
+      "ses:ApiVersion"
+    ],
     "ses:PutSuppressedDestination": [
       "ses:ApiVersion"
     ],
     "ses:PutTenantSuppressionAttributes": [
+      "ses:ApiVersion"
+    ],
+    "ses:ReorderReceiptRuleSet": [
       "ses:ApiVersion"
     ],
     "ses:SendBounce": [
@@ -2682,19 +3319,55 @@
       "ses:FromDisplayName",
       "ses:Recipients"
     ],
+    "ses:SetActiveReceiptRuleSet": [
+      "ses:ApiVersion"
+    ],
+    "ses:SetIdentityDkimEnabled": [
+      "ses:ApiVersion"
+    ],
+    "ses:SetIdentityFeedbackForwardingEnabled": [
+      "ses:ApiVersion"
+    ],
+    "ses:SetIdentityHeadersInNotificationsEnabled": [
+      "ses:ApiVersion"
+    ],
+    "ses:SetIdentityMailFromDomain": [
+      "ses:ApiVersion"
+    ],
+    "ses:SetIdentityNotificationTopic": [
+      "ses:ApiVersion"
+    ],
+    "ses:SetReceiptRulePosition": [
+      "ses:ApiVersion"
+    ],
     "ses:TagResource": [
       "ses:ApiVersion"
     ],
     "ses:TestRenderEmailTemplate": [
       "ses:ApiVersion"
     ],
+    "ses:TestRenderTemplate": [
+      "ses:ApiVersion"
+    ],
     "ses:UntagResource": [
+      "ses:ApiVersion"
+    ],
+    "ses:UpdateAccountSendingEnabled": [
       "ses:ApiVersion"
     ],
     "ses:UpdateConfigurationSet": [
       "ses:ApiVersion"
     ],
     "ses:UpdateConfigurationSetEventDestination": [
+      "ses:ApiVersion"
+    ],
+    "ses:UpdateConfigurationSetReputationMetricsEnabled": [
+      "ses:ApiVersion"
+    ],
+    "ses:UpdateConfigurationSetSendingEnabled": [
+      "ses:ApiVersion"
+    ],
+    "ses:UpdateConfigurationSetTrackingOptions": [
       "ses:ApiVersion"
     ],
     "ses:UpdateContact": [
@@ -2716,6 +3389,9 @@
       "ses:MailManagerRuleSetArn",
       "ses:MailManagerTrafficPolicyArn"
     ],
+    "ses:UpdateReceiptRule": [
+      "ses:ApiVersion"
+    ],
     "ses:UpdateRecommendation": [
       "ses:ApiVersion"
     ],
@@ -2723,6 +3399,21 @@
       "ses:ApiVersion"
     ],
     "ses:UpdateReputationEntityPolicy": [
+      "ses:ApiVersion"
+    ],
+    "ses:UpdateTemplate": [
+      "ses:ApiVersion"
+    ],
+    "ses:VerifyDomainDkim": [
+      "ses:ApiVersion"
+    ],
+    "ses:VerifyDomainIdentity": [
+      "ses:ApiVersion"
+    ],
+    "ses:VerifyEmailAddress": [
+      "ses:ApiVersion"
+    ],
+    "ses:VerifyEmailIdentity": [
       "ses:ApiVersion"
     ],
     "signer:RevokeSigningProfile": [
@@ -2861,6 +3552,21 @@
     "acm:ValidationMethod": [
       "String"
     ],
+    "airflow:DagAccessEntity": [
+      "String"
+    ],
+    "airflow:ResourceAction": [
+      "String"
+    ],
+    "airflow:ResourceId": [
+      "String"
+    ],
+    "airflow:ResourceType": [
+      "String"
+    ],
+    "airflow:TeamNames": [
+      "ArrayOfString"
+    ],
     "apigateway:Request/AccessAssociationSource": [
       "String"
     ],
@@ -2936,10 +3642,19 @@
     "bedrock-agentcore:namespacePath": [
       "String"
     ],
+    "bedrock-agentcore:namespaceVariable/${VariableName}": [
+      "String"
+    ],
     "bedrock-agentcore:securityGroups": [
       "ArrayOfString"
     ],
     "bedrock-agentcore:sessionId": [
+      "String"
+    ],
+    "bedrock-agentcore:sourceNamespace": [
+      "String"
+    ],
+    "bedrock-agentcore:strategyId": [
       "String"
     ],
     "bedrock-agentcore:subnets": [
@@ -4028,6 +4743,9 @@
     "kms:GrantConstraintType": [
       "String"
     ],
+    "kms:GrantIsForAWSResource": [
+      "Bool"
+    ],
     "kms:GrantOperations": [
       "ArrayOfString"
     ],
@@ -4069,6 +4787,183 @@
     ],
     "kms:ReEncryptOnSameKey": [
       "Bool"
+    ],
+    "kms:RecipientAttestation:ImageSha384": [
+      "String"
+    ],
+    "kms:RecipientAttestation:NitroTPMPCR0": [
+      "String"
+    ],
+    "kms:RecipientAttestation:NitroTPMPCR1": [
+      "String"
+    ],
+    "kms:RecipientAttestation:NitroTPMPCR10": [
+      "String"
+    ],
+    "kms:RecipientAttestation:NitroTPMPCR11": [
+      "String"
+    ],
+    "kms:RecipientAttestation:NitroTPMPCR12": [
+      "String"
+    ],
+    "kms:RecipientAttestation:NitroTPMPCR13": [
+      "String"
+    ],
+    "kms:RecipientAttestation:NitroTPMPCR14": [
+      "String"
+    ],
+    "kms:RecipientAttestation:NitroTPMPCR15": [
+      "String"
+    ],
+    "kms:RecipientAttestation:NitroTPMPCR16": [
+      "String"
+    ],
+    "kms:RecipientAttestation:NitroTPMPCR17": [
+      "String"
+    ],
+    "kms:RecipientAttestation:NitroTPMPCR18": [
+      "String"
+    ],
+    "kms:RecipientAttestation:NitroTPMPCR19": [
+      "String"
+    ],
+    "kms:RecipientAttestation:NitroTPMPCR2": [
+      "String"
+    ],
+    "kms:RecipientAttestation:NitroTPMPCR20": [
+      "String"
+    ],
+    "kms:RecipientAttestation:NitroTPMPCR21": [
+      "String"
+    ],
+    "kms:RecipientAttestation:NitroTPMPCR22": [
+      "String"
+    ],
+    "kms:RecipientAttestation:NitroTPMPCR23": [
+      "String"
+    ],
+    "kms:RecipientAttestation:NitroTPMPCR3": [
+      "String"
+    ],
+    "kms:RecipientAttestation:NitroTPMPCR4": [
+      "String"
+    ],
+    "kms:RecipientAttestation:NitroTPMPCR5": [
+      "String"
+    ],
+    "kms:RecipientAttestation:NitroTPMPCR6": [
+      "String"
+    ],
+    "kms:RecipientAttestation:NitroTPMPCR7": [
+      "String"
+    ],
+    "kms:RecipientAttestation:NitroTPMPCR8": [
+      "String"
+    ],
+    "kms:RecipientAttestation:NitroTPMPCR9": [
+      "String"
+    ],
+    "kms:RecipientAttestation:PCR0": [
+      "String"
+    ],
+    "kms:RecipientAttestation:PCR1": [
+      "String"
+    ],
+    "kms:RecipientAttestation:PCR10": [
+      "String"
+    ],
+    "kms:RecipientAttestation:PCR11": [
+      "String"
+    ],
+    "kms:RecipientAttestation:PCR12": [
+      "String"
+    ],
+    "kms:RecipientAttestation:PCR13": [
+      "String"
+    ],
+    "kms:RecipientAttestation:PCR14": [
+      "String"
+    ],
+    "kms:RecipientAttestation:PCR15": [
+      "String"
+    ],
+    "kms:RecipientAttestation:PCR16": [
+      "String"
+    ],
+    "kms:RecipientAttestation:PCR17": [
+      "String"
+    ],
+    "kms:RecipientAttestation:PCR18": [
+      "String"
+    ],
+    "kms:RecipientAttestation:PCR19": [
+      "String"
+    ],
+    "kms:RecipientAttestation:PCR2": [
+      "String"
+    ],
+    "kms:RecipientAttestation:PCR20": [
+      "String"
+    ],
+    "kms:RecipientAttestation:PCR21": [
+      "String"
+    ],
+    "kms:RecipientAttestation:PCR22": [
+      "String"
+    ],
+    "kms:RecipientAttestation:PCR23": [
+      "String"
+    ],
+    "kms:RecipientAttestation:PCR24": [
+      "String"
+    ],
+    "kms:RecipientAttestation:PCR25": [
+      "String"
+    ],
+    "kms:RecipientAttestation:PCR26": [
+      "String"
+    ],
+    "kms:RecipientAttestation:PCR27": [
+      "String"
+    ],
+    "kms:RecipientAttestation:PCR28": [
+      "String"
+    ],
+    "kms:RecipientAttestation:PCR29": [
+      "String"
+    ],
+    "kms:RecipientAttestation:PCR3": [
+      "String"
+    ],
+    "kms:RecipientAttestation:PCR30": [
+      "String"
+    ],
+    "kms:RecipientAttestation:PCR31": [
+      "String"
+    ],
+    "kms:RecipientAttestation:PCR4": [
+      "String"
+    ],
+    "kms:RecipientAttestation:PCR5": [
+      "String"
+    ],
+    "kms:RecipientAttestation:PCR6": [
+      "String"
+    ],
+    "kms:RecipientAttestation:PCR7": [
+      "String"
+    ],
+    "kms:RecipientAttestation:PCR8": [
+      "String"
+    ],
+    "kms:RecipientAttestation:PCR8:ServiceName": [
+      "String"
+    ],
+    "kms:RecipientAttestation:PCR9": [
+      "String"
+    ],
+    "kms:RecipientAttestationDocumentAgeInSeconds": [
+      "Numeric"
     ],
     "kms:ReplicaRegion": [
       "String"
@@ -4160,9 +5055,6 @@
     "payment-cryptography:SigningKeyIdentifier": [
       "String"
     ],
-    "pi:Dimensions": [
-      "ArrayOfString"
-    ],
     "quicksight:Edition": [
       "String"
     ],
@@ -4174,6 +5066,12 @@
     ],
     "rds:CopyOptionGroup": [
       "Bool"
+    ],
+    "rds:DatabaseClass": [
+      "String"
+    ],
+    "rds:DatabaseEngine": [
+      "String"
     ],
     "rds:DatabaseName": [
       "String"
@@ -4190,10 +5088,22 @@
     "rds:ManageMasterUserPassword": [
       "Bool"
     ],
+    "rds:MultiAz": [
+      "Bool"
+    ],
+    "rds:Piops": [
+      "Numeric"
+    ],
     "rds:PubliclyAccessible": [
       "Bool"
     ],
     "rds:StorageEncrypted": [
+      "Bool"
+    ],
+    "rds:StorageSize": [
+      "Numeric"
+    ],
+    "rds:Vpc": [
       "Bool"
     ],
     "redshift-serverless:roleType": [
@@ -4312,6 +5222,15 @@
     ],
     "s3:x-amz-website-redirect-location": [
       "String"
+    ],
+    "s3express:InventoryAccessibleOptionalFields": [
+      "ArrayOfString"
+    ],
+    "s3express:SessionMode": [
+      "String"
+    ],
+    "s3express:x-amz-server-side-encryption-aws-kms-key-id": [
+      "ARN"
     ],
     "s3tables:KMSKeyArn": [
       "ARN"
@@ -4870,6 +5789,246 @@
       "ec2:Attribute/ResetPolicy": [
         "vpc-endpoint"
       ]
+    },
+    "rds:AddTagsToResource": {
+      "rds:Vpc": [
+        "db"
+      ]
+    },
+    "rds:ApplyPendingMaintenanceAction": {
+      "rds:Vpc": [
+        "db"
+      ]
+    },
+    "rds:CreateDBCluster": {
+      "rds:Vpc": [
+        "db"
+      ]
+    },
+    "rds:CreateDBInstance": {
+      "rds:DatabaseName": [
+        "db"
+      ],
+      "rds:StorageEncrypted": [
+        "db"
+      ],
+      "rds:StorageSize": [
+        "db"
+      ],
+      "rds:Vpc": [
+        "db"
+      ]
+    },
+    "rds:CreateDBInstanceReadReplica": {
+      "rds:DatabaseClass": [
+        "db"
+      ],
+      "rds:MultiAz": [
+        "db"
+      ],
+      "rds:Piops": [
+        "db"
+      ],
+      "rds:StorageSize": [
+        "db"
+      ],
+      "rds:Vpc": [
+        "db"
+      ]
+    },
+    "rds:CreateDBSnapshot": {
+      "rds:Vpc": [
+        "db"
+      ]
+    },
+    "rds:CreateIntegration": {
+      "rds:Vpc": [
+        "db"
+      ]
+    },
+    "rds:CreateTenantDatabase": {
+      "rds:Vpc": [
+        "db"
+      ]
+    },
+    "rds:CrossRegionCommunication": {
+      "rds:Vpc": [
+        "db"
+      ]
+    },
+    "rds:DeleteTenantDatabase": {
+      "rds:Vpc": [
+        "db"
+      ]
+    },
+    "rds:DeregisterDBProxyTargets": {
+      "rds:Vpc": [
+        "db"
+      ]
+    },
+    "rds:DescribeDBInstanceAutomatedBackups": {
+      "rds:Vpc": [
+        "db"
+      ]
+    },
+    "rds:DescribeDBSnapshotTenantDatabases": {
+      "rds:Vpc": [
+        "db"
+      ]
+    },
+    "rds:DescribeDBSnapshots": {
+      "rds:Vpc": [
+        "db"
+      ]
+    },
+    "rds:DescribePendingMaintenanceActions": {
+      "rds:Vpc": [
+        "db"
+      ]
+    },
+    "rds:DescribeTenantDatabases": {
+      "rds:Vpc": [
+        "db"
+      ]
+    },
+    "rds:FailoverDBCluster": {
+      "rds:Vpc": [
+        "db"
+      ]
+    },
+    "rds:ListTagsForResource": {
+      "rds:Vpc": [
+        "db"
+      ]
+    },
+    "rds:ModifyDBInstance": {
+      "rds:DatabaseClass": [
+        "db"
+      ],
+      "rds:MultiAz": [
+        "db"
+      ],
+      "rds:Piops": [
+        "db"
+      ],
+      "rds:StorageSize": [
+        "db"
+      ],
+      "rds:Vpc": [
+        "db"
+      ]
+    },
+    "rds:ModifyTenantDatabase": {
+      "rds:Vpc": [
+        "db"
+      ]
+    },
+    "rds:RegisterDBProxyTargets": {
+      "rds:Vpc": [
+        "db"
+      ]
+    },
+    "rds:RemoveTagsFromResource": {
+      "rds:Vpc": [
+        "db"
+      ]
+    },
+    "rds:RestoreDBInstanceFromDBSnapshot": {
+      "rds:DatabaseClass": [
+        "db"
+      ],
+      "rds:DatabaseEngine": [
+        "db"
+      ],
+      "rds:DatabaseName": [
+        "db"
+      ],
+      "rds:MultiAz": [
+        "db"
+      ],
+      "rds:Piops": [
+        "db"
+      ],
+      "rds:StorageSize": [
+        "db"
+      ],
+      "rds:Vpc": [
+        "db"
+      ]
+    },
+    "rds:RestoreDBInstanceFromS3": {
+      "rds:DatabaseClass": [
+        "db"
+      ],
+      "rds:DatabaseEngine": [
+        "db"
+      ],
+      "rds:DatabaseName": [
+        "db"
+      ],
+      "rds:MultiAz": [
+        "db"
+      ],
+      "rds:Piops": [
+        "db"
+      ],
+      "rds:StorageEncrypted": [
+        "db"
+      ],
+      "rds:StorageSize": [
+        "db"
+      ],
+      "rds:Vpc": [
+        "db"
+      ]
+    },
+    "rds:RestoreDBInstanceToPointInTime": {
+      "rds:DatabaseClass": [
+        "db"
+      ],
+      "rds:DatabaseEngine": [
+        "db"
+      ],
+      "rds:DatabaseName": [
+        "db"
+      ],
+      "rds:MultiAz": [
+        "db"
+      ],
+      "rds:Piops": [
+        "db"
+      ],
+      "rds:StorageSize": [
+        "db"
+      ],
+      "rds:Vpc": [
+        "db"
+      ]
+    },
+    "rds:StartActivityStream": {
+      "rds:Vpc": [
+        "db"
+      ]
+    },
+    "rds:StartDBInstance": {
+      "rds:Vpc": [
+        "db"
+      ]
+    },
+    "rds:StartDBInstanceAutomatedBackupsReplication": {
+      "rds:Vpc": [
+        "db"
+      ]
+    },
+    "rds:StopActivityStream": {
+      "rds:Vpc": [
+        "db"
+      ]
+    },
+    "rds:StopDBInstance": {
+      "rds:Vpc": [
+        "db"
+      ]
     }
   },
   "actionResourceTypes": {
@@ -5028,6 +6187,244 @@
       "security-group",
       "subnet",
       "vpc-endpoint"
+    ],
+    "rds:AddTagsToResource": [
+      "auto-backup",
+      "branch",
+      "cev",
+      "cluster",
+      "cluster-auto-backup",
+      "cluster-endpoint",
+      "cluster-group",
+      "cluster-group-auto-backup",
+      "cluster-group-snapshot",
+      "cluster-pg",
+      "cluster-snapshot",
+      "data-group",
+      "db",
+      "db-capacity-reservation",
+      "deployment",
+      "es",
+      "global-cluster",
+      "integration",
+      "og",
+      "pg",
+      "proxy",
+      "proxy-endpoint",
+      "ri",
+      "secgrp",
+      "shardgrp",
+      "snapshot",
+      "snapshot-tenant-database",
+      "subgrp",
+      "target-group",
+      "tenant-database"
+    ],
+    "rds:ApplyPendingMaintenanceAction": [
+      "cluster",
+      "db"
+    ],
+    "rds:CreateDBCluster": [
+      "cluster",
+      "cluster-pg",
+      "db",
+      "global-cluster",
+      "og",
+      "subgrp"
+    ],
+    "rds:CreateDBInstance": [
+      "cluster",
+      "db",
+      "db-capacity-reservation",
+      "og",
+      "pg",
+      "secgrp",
+      "subgrp"
+    ],
+    "rds:CreateDBInstanceReadReplica": [
+      "cluster",
+      "db",
+      "db-capacity-reservation",
+      "og",
+      "pg",
+      "subgrp"
+    ],
+    "rds:CreateDBSnapshot": [
+      "db",
+      "snapshot"
+    ],
+    "rds:CreateIntegration": [
+      "cluster",
+      "db",
+      "integration"
+    ],
+    "rds:CreateTenantDatabase": [
+      "db",
+      "tenant-database"
+    ],
+    "rds:CrossRegionCommunication": [
+      "cluster-snapshot",
+      "db",
+      "snapshot"
+    ],
+    "rds:DeleteTenantDatabase": [
+      "db",
+      "tenant-database"
+    ],
+    "rds:DeregisterDBProxyTargets": [
+      "cluster",
+      "db",
+      "proxy",
+      "target-group"
+    ],
+    "rds:DescribeDBInstanceAutomatedBackups": [
+      "auto-backup",
+      "db"
+    ],
+    "rds:DescribeDBSnapshotTenantDatabases": [
+      "db",
+      "snapshot",
+      "snapshot-tenant-database"
+    ],
+    "rds:DescribeDBSnapshots": [
+      "db",
+      "snapshot"
+    ],
+    "rds:DescribePendingMaintenanceActions": [
+      "cluster",
+      "db"
+    ],
+    "rds:DescribeTenantDatabases": [
+      "db",
+      "tenant-database"
+    ],
+    "rds:FailoverDBCluster": [
+      "cluster",
+      "db"
+    ],
+    "rds:ListTagsForResource": [
+      "auto-backup",
+      "branch",
+      "cev",
+      "cluster",
+      "cluster-auto-backup",
+      "cluster-endpoint",
+      "cluster-group",
+      "cluster-group-auto-backup",
+      "cluster-group-snapshot",
+      "cluster-pg",
+      "cluster-snapshot",
+      "data-group",
+      "db",
+      "db-capacity-reservation",
+      "es",
+      "global-cluster",
+      "integration",
+      "og",
+      "pg",
+      "proxy",
+      "proxy-endpoint",
+      "ri",
+      "secgrp",
+      "shardgrp",
+      "snapshot",
+      "snapshot-tenant-database",
+      "subgrp",
+      "target-group",
+      "tenant-database"
+    ],
+    "rds:ModifyDBInstance": [
+      "db",
+      "db-capacity-reservation",
+      "og",
+      "pg",
+      "secgrp",
+      "subgrp"
+    ],
+    "rds:ModifyTenantDatabase": [
+      "db",
+      "tenant-database"
+    ],
+    "rds:RegisterDBProxyTargets": [
+      "db",
+      "target-group"
+    ],
+    "rds:RemoveTagsFromResource": [
+      "auto-backup",
+      "branch",
+      "cev",
+      "cluster",
+      "cluster-auto-backup",
+      "cluster-endpoint",
+      "cluster-group",
+      "cluster-group-auto-backup",
+      "cluster-group-snapshot",
+      "cluster-pg",
+      "cluster-snapshot",
+      "data-group",
+      "db",
+      "db-capacity-reservation",
+      "deployment",
+      "es",
+      "global-cluster",
+      "integration",
+      "og",
+      "pg",
+      "proxy",
+      "proxy-endpoint",
+      "ri",
+      "secgrp",
+      "shardgrp",
+      "snapshot",
+      "snapshot-tenant-database",
+      "subgrp",
+      "target-group",
+      "tenant-database"
+    ],
+    "rds:RestoreDBInstanceFromDBSnapshot": [
+      "cluster-snapshot",
+      "db",
+      "db-capacity-reservation",
+      "og",
+      "pg",
+      "snapshot",
+      "subgrp"
+    ],
+    "rds:RestoreDBInstanceFromS3": [
+      "db",
+      "db-capacity-reservation",
+      "og",
+      "pg",
+      "secgrp",
+      "subgrp"
+    ],
+    "rds:RestoreDBInstanceToPointInTime": [
+      "auto-backup",
+      "db",
+      "db-capacity-reservation",
+      "og",
+      "pg",
+      "subgrp"
+    ],
+    "rds:StartActivityStream": [
+      "cluster",
+      "db"
+    ],
+    "rds:StartDBInstance": [
+      "db",
+      "db-capacity-reservation"
+    ],
+    "rds:StartDBInstanceAutomatedBackupsReplication": [
+      "auto-backup",
+      "db"
+    ],
+    "rds:StopActivityStream": [
+      "cluster",
+      "db"
+    ],
+    "rds:StopDBInstance": [
+      "db",
+      "snapshot"
     ]
   },
   "members": {
@@ -5042,6 +6439,23 @@
     "acm:UpdateCertificateOptions": {
       "acm:ValidationMethod": [
         "Options.ValidationMethod"
+      ]
+    },
+    "airflow:AccessAirflowResource": {
+      "airflow:DagAccessEntity": [
+        "?DagAccessEntity"
+      ],
+      "airflow:ResourceAction": [
+        "?ResourceAction"
+      ],
+      "airflow:ResourceId": [
+        "?ResourceId"
+      ],
+      "airflow:ResourceType": [
+        "?ResourceType"
+      ],
+      "airflow:TeamNames": [
+        "?TeamNames"
       ]
     },
     "apigateway:CreateApi": {
@@ -5221,9 +6635,22 @@
         "schedulingPriority"
       ]
     },
+    "bedrock-agentcore:BatchCreateMemoryRecords": {
+      "bedrock-agentcore:namespace": [
+        "records.*.namespaces.*"
+      ]
+    },
     "bedrock-agentcore:BatchDeleteMemoryRecords": {
       "bedrock-agentcore:namespace": [
         "records.*.namespace"
+      ]
+    },
+    "bedrock-agentcore:BatchUpdateMemoryRecords": {
+      "bedrock-agentcore:namespace": [
+        "records.*.namespaces.*"
+      ],
+      "bedrock-agentcore:sourceNamespace": [
+        "records.*.sourceNamespaces.*"
       ]
     },
     "bedrock-agentcore:CompleteResourceTokenAuth": {
@@ -5259,6 +6686,9 @@
       "bedrock-agentcore:actorId": [
         "actorId"
       ],
+      "bedrock-agentcore:namespaceVariable/${VariableName}": [
+        "extractionConfig.namespaceVariables.*()"
+      ],
       "bedrock-agentcore:sessionId": [
         "sessionId"
       ]
@@ -5268,9 +6698,25 @@
         "authorizerConfiguration.customJWTAuthorizer.discoveryUrl"
       ]
     },
+    "bedrock-agentcore:DeleteEvent": {
+      "bedrock-agentcore:actorId": [
+        "/actorId"
+      ],
+      "bedrock-agentcore:sessionId": [
+        "/sessionId"
+      ]
+    },
     "bedrock-agentcore:DeleteMemoryRecord": {
       "bedrock-agentcore:namespace": [
         "?namespace"
+      ]
+    },
+    "bedrock-agentcore:GetEvent": {
+      "bedrock-agentcore:actorId": [
+        "/actorId"
+      ],
+      "bedrock-agentcore:sessionId": [
+        "/sessionId"
       ]
     },
     "bedrock-agentcore:GetMemoryRecord": {
@@ -5287,8 +6733,19 @@
       "bedrock-agentcore:actorId": [
         "actorId"
       ],
+      "bedrock-agentcore:namespaceVariable/${VariableName}": [
+        "extractionConfig.namespaceVariables.*()"
+      ],
       "bedrock-agentcore:sessionId": [
         "sessionId"
+      ]
+    },
+    "bedrock-agentcore:ListEvents": {
+      "bedrock-agentcore:actorId": [
+        "/actorId"
+      ],
+      "bedrock-agentcore:sessionId": [
+        "/sessionId"
       ]
     },
     "bedrock-agentcore:ListMemoryRecords": {
@@ -5297,6 +6754,14 @@
       ],
       "bedrock-agentcore:namespacePath": [
         "namespacePath"
+      ],
+      "bedrock-agentcore:strategyId": [
+        "memoryStrategyId"
+      ]
+    },
+    "bedrock-agentcore:ListSessions": {
+      "bedrock-agentcore:actorId": [
+        "/actorId"
       ]
     },
     "bedrock-agentcore:RetrieveMemoryRecords": {
@@ -5305,6 +6770,9 @@
       ],
       "bedrock-agentcore:namespacePath": [
         "namespacePath"
+      ],
+      "bedrock-agentcore:strategyId": [
+        "searchCriteria.memoryStrategyId"
       ]
     },
     "bedrock-agentcore:UpdateAgentRuntime": {
@@ -7510,7 +8978,8 @@
         "SecurityGroups.member.*"
       ],
       "elasticloadbalancing:Subnet": [
-        "Subnets.member.*"
+        "Subnets.member.*",
+        "SubnetMappings.member.*.SubnetId"
       ]
     },
     "elasticloadbalancing:SetSecurityGroups": {
@@ -7520,7 +8989,8 @@
     },
     "elasticloadbalancing:SetSubnets": {
       "elasticloadbalancing:Subnet": [
-        "Subnets.member.*"
+        "Subnets.member.*",
+        "SubnetMappings.member.*.SubnetId"
       ]
     },
     "elasticmapreduce:AddJobFlowSteps": {
@@ -7753,6 +9223,183 @@
       "kms:EncryptionContextKeys": [
         "EncryptionContext.*()"
       ],
+      "kms:RecipientAttestation:ImageSha384": [
+        "Recipient.AttestationDocument#pcrs.0"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR0": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.0"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR1": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.1"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR10": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.10"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR11": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.11"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR12": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.12"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR13": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.13"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR14": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.14"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR15": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.15"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR16": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.16"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR17": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.17"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR18": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.18"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR19": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.19"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR2": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.2"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR20": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.20"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR21": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.21"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR22": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.22"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR23": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.23"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR3": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.3"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR4": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.4"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR5": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.5"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR6": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.6"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR7": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.7"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR8": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.8"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR9": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.9"
+      ],
+      "kms:RecipientAttestation:PCR0": [
+        "Recipient.AttestationDocument#pcrs.0"
+      ],
+      "kms:RecipientAttestation:PCR1": [
+        "Recipient.AttestationDocument#pcrs.1"
+      ],
+      "kms:RecipientAttestation:PCR10": [
+        "Recipient.AttestationDocument#pcrs.10"
+      ],
+      "kms:RecipientAttestation:PCR11": [
+        "Recipient.AttestationDocument#pcrs.11"
+      ],
+      "kms:RecipientAttestation:PCR12": [
+        "Recipient.AttestationDocument#pcrs.12"
+      ],
+      "kms:RecipientAttestation:PCR13": [
+        "Recipient.AttestationDocument#pcrs.13"
+      ],
+      "kms:RecipientAttestation:PCR14": [
+        "Recipient.AttestationDocument#pcrs.14"
+      ],
+      "kms:RecipientAttestation:PCR15": [
+        "Recipient.AttestationDocument#pcrs.15"
+      ],
+      "kms:RecipientAttestation:PCR16": [
+        "Recipient.AttestationDocument#pcrs.16"
+      ],
+      "kms:RecipientAttestation:PCR17": [
+        "Recipient.AttestationDocument#pcrs.17"
+      ],
+      "kms:RecipientAttestation:PCR18": [
+        "Recipient.AttestationDocument#pcrs.18"
+      ],
+      "kms:RecipientAttestation:PCR19": [
+        "Recipient.AttestationDocument#pcrs.19"
+      ],
+      "kms:RecipientAttestation:PCR2": [
+        "Recipient.AttestationDocument#pcrs.2"
+      ],
+      "kms:RecipientAttestation:PCR20": [
+        "Recipient.AttestationDocument#pcrs.20"
+      ],
+      "kms:RecipientAttestation:PCR21": [
+        "Recipient.AttestationDocument#pcrs.21"
+      ],
+      "kms:RecipientAttestation:PCR22": [
+        "Recipient.AttestationDocument#pcrs.22"
+      ],
+      "kms:RecipientAttestation:PCR23": [
+        "Recipient.AttestationDocument#pcrs.23"
+      ],
+      "kms:RecipientAttestation:PCR24": [
+        "Recipient.AttestationDocument#pcrs.24"
+      ],
+      "kms:RecipientAttestation:PCR25": [
+        "Recipient.AttestationDocument#pcrs.25"
+      ],
+      "kms:RecipientAttestation:PCR26": [
+        "Recipient.AttestationDocument#pcrs.26"
+      ],
+      "kms:RecipientAttestation:PCR27": [
+        "Recipient.AttestationDocument#pcrs.27"
+      ],
+      "kms:RecipientAttestation:PCR28": [
+        "Recipient.AttestationDocument#pcrs.28"
+      ],
+      "kms:RecipientAttestation:PCR29": [
+        "Recipient.AttestationDocument#pcrs.29"
+      ],
+      "kms:RecipientAttestation:PCR3": [
+        "Recipient.AttestationDocument#pcrs.3"
+      ],
+      "kms:RecipientAttestation:PCR30": [
+        "Recipient.AttestationDocument#pcrs.30"
+      ],
+      "kms:RecipientAttestation:PCR31": [
+        "Recipient.AttestationDocument#pcrs.31"
+      ],
+      "kms:RecipientAttestation:PCR4": [
+        "Recipient.AttestationDocument#pcrs.4"
+      ],
+      "kms:RecipientAttestation:PCR5": [
+        "Recipient.AttestationDocument#pcrs.5"
+      ],
+      "kms:RecipientAttestation:PCR6": [
+        "Recipient.AttestationDocument#pcrs.6"
+      ],
+      "kms:RecipientAttestation:PCR7": [
+        "Recipient.AttestationDocument#pcrs.7"
+      ],
+      "kms:RecipientAttestation:PCR8": [
+        "Recipient.AttestationDocument#pcrs.8"
+      ],
+      "kms:RecipientAttestation:PCR8:ServiceName": [
+        "Recipient.AttestationDocument#service_names.8"
+      ],
+      "kms:RecipientAttestation:PCR9": [
+        "Recipient.AttestationDocument#pcrs.9"
+      ],
+      "kms:RecipientAttestationDocumentAgeInSeconds": [
+        "Recipient.AttestationDocument#age_in_seconds"
+      ],
       "kms:RequestAlias": [
         "KeyId"
       ]
@@ -7760,6 +9407,183 @@
     "kms:DeriveSharedSecret": {
       "kms:KeyAgreementAlgorithm": [
         "KeyAgreementAlgorithm"
+      ],
+      "kms:RecipientAttestation:ImageSha384": [
+        "Recipient.AttestationDocument#pcrs.0"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR0": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.0"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR1": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.1"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR10": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.10"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR11": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.11"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR12": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.12"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR13": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.13"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR14": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.14"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR15": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.15"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR16": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.16"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR17": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.17"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR18": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.18"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR19": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.19"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR2": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.2"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR20": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.20"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR21": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.21"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR22": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.22"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR23": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.23"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR3": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.3"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR4": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.4"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR5": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.5"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR6": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.6"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR7": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.7"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR8": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.8"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR9": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.9"
+      ],
+      "kms:RecipientAttestation:PCR0": [
+        "Recipient.AttestationDocument#pcrs.0"
+      ],
+      "kms:RecipientAttestation:PCR1": [
+        "Recipient.AttestationDocument#pcrs.1"
+      ],
+      "kms:RecipientAttestation:PCR10": [
+        "Recipient.AttestationDocument#pcrs.10"
+      ],
+      "kms:RecipientAttestation:PCR11": [
+        "Recipient.AttestationDocument#pcrs.11"
+      ],
+      "kms:RecipientAttestation:PCR12": [
+        "Recipient.AttestationDocument#pcrs.12"
+      ],
+      "kms:RecipientAttestation:PCR13": [
+        "Recipient.AttestationDocument#pcrs.13"
+      ],
+      "kms:RecipientAttestation:PCR14": [
+        "Recipient.AttestationDocument#pcrs.14"
+      ],
+      "kms:RecipientAttestation:PCR15": [
+        "Recipient.AttestationDocument#pcrs.15"
+      ],
+      "kms:RecipientAttestation:PCR16": [
+        "Recipient.AttestationDocument#pcrs.16"
+      ],
+      "kms:RecipientAttestation:PCR17": [
+        "Recipient.AttestationDocument#pcrs.17"
+      ],
+      "kms:RecipientAttestation:PCR18": [
+        "Recipient.AttestationDocument#pcrs.18"
+      ],
+      "kms:RecipientAttestation:PCR19": [
+        "Recipient.AttestationDocument#pcrs.19"
+      ],
+      "kms:RecipientAttestation:PCR2": [
+        "Recipient.AttestationDocument#pcrs.2"
+      ],
+      "kms:RecipientAttestation:PCR20": [
+        "Recipient.AttestationDocument#pcrs.20"
+      ],
+      "kms:RecipientAttestation:PCR21": [
+        "Recipient.AttestationDocument#pcrs.21"
+      ],
+      "kms:RecipientAttestation:PCR22": [
+        "Recipient.AttestationDocument#pcrs.22"
+      ],
+      "kms:RecipientAttestation:PCR23": [
+        "Recipient.AttestationDocument#pcrs.23"
+      ],
+      "kms:RecipientAttestation:PCR24": [
+        "Recipient.AttestationDocument#pcrs.24"
+      ],
+      "kms:RecipientAttestation:PCR25": [
+        "Recipient.AttestationDocument#pcrs.25"
+      ],
+      "kms:RecipientAttestation:PCR26": [
+        "Recipient.AttestationDocument#pcrs.26"
+      ],
+      "kms:RecipientAttestation:PCR27": [
+        "Recipient.AttestationDocument#pcrs.27"
+      ],
+      "kms:RecipientAttestation:PCR28": [
+        "Recipient.AttestationDocument#pcrs.28"
+      ],
+      "kms:RecipientAttestation:PCR29": [
+        "Recipient.AttestationDocument#pcrs.29"
+      ],
+      "kms:RecipientAttestation:PCR3": [
+        "Recipient.AttestationDocument#pcrs.3"
+      ],
+      "kms:RecipientAttestation:PCR30": [
+        "Recipient.AttestationDocument#pcrs.30"
+      ],
+      "kms:RecipientAttestation:PCR31": [
+        "Recipient.AttestationDocument#pcrs.31"
+      ],
+      "kms:RecipientAttestation:PCR4": [
+        "Recipient.AttestationDocument#pcrs.4"
+      ],
+      "kms:RecipientAttestation:PCR5": [
+        "Recipient.AttestationDocument#pcrs.5"
+      ],
+      "kms:RecipientAttestation:PCR6": [
+        "Recipient.AttestationDocument#pcrs.6"
+      ],
+      "kms:RecipientAttestation:PCR7": [
+        "Recipient.AttestationDocument#pcrs.7"
+      ],
+      "kms:RecipientAttestation:PCR8": [
+        "Recipient.AttestationDocument#pcrs.8"
+      ],
+      "kms:RecipientAttestation:PCR8:ServiceName": [
+        "Recipient.AttestationDocument#service_names.8"
+      ],
+      "kms:RecipientAttestation:PCR9": [
+        "Recipient.AttestationDocument#pcrs.9"
+      ],
+      "kms:RecipientAttestationDocumentAgeInSeconds": [
+        "Recipient.AttestationDocument#age_in_seconds"
       ],
       "kms:RequestAlias": [
         "KeyId"
@@ -7804,6 +9628,183 @@
       "kms:EncryptionContextKeys": [
         "EncryptionContext.*()"
       ],
+      "kms:RecipientAttestation:ImageSha384": [
+        "Recipient.AttestationDocument#pcrs.0"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR0": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.0"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR1": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.1"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR10": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.10"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR11": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.11"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR12": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.12"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR13": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.13"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR14": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.14"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR15": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.15"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR16": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.16"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR17": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.17"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR18": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.18"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR19": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.19"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR2": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.2"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR20": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.20"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR21": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.21"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR22": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.22"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR23": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.23"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR3": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.3"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR4": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.4"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR5": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.5"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR6": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.6"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR7": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.7"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR8": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.8"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR9": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.9"
+      ],
+      "kms:RecipientAttestation:PCR0": [
+        "Recipient.AttestationDocument#pcrs.0"
+      ],
+      "kms:RecipientAttestation:PCR1": [
+        "Recipient.AttestationDocument#pcrs.1"
+      ],
+      "kms:RecipientAttestation:PCR10": [
+        "Recipient.AttestationDocument#pcrs.10"
+      ],
+      "kms:RecipientAttestation:PCR11": [
+        "Recipient.AttestationDocument#pcrs.11"
+      ],
+      "kms:RecipientAttestation:PCR12": [
+        "Recipient.AttestationDocument#pcrs.12"
+      ],
+      "kms:RecipientAttestation:PCR13": [
+        "Recipient.AttestationDocument#pcrs.13"
+      ],
+      "kms:RecipientAttestation:PCR14": [
+        "Recipient.AttestationDocument#pcrs.14"
+      ],
+      "kms:RecipientAttestation:PCR15": [
+        "Recipient.AttestationDocument#pcrs.15"
+      ],
+      "kms:RecipientAttestation:PCR16": [
+        "Recipient.AttestationDocument#pcrs.16"
+      ],
+      "kms:RecipientAttestation:PCR17": [
+        "Recipient.AttestationDocument#pcrs.17"
+      ],
+      "kms:RecipientAttestation:PCR18": [
+        "Recipient.AttestationDocument#pcrs.18"
+      ],
+      "kms:RecipientAttestation:PCR19": [
+        "Recipient.AttestationDocument#pcrs.19"
+      ],
+      "kms:RecipientAttestation:PCR2": [
+        "Recipient.AttestationDocument#pcrs.2"
+      ],
+      "kms:RecipientAttestation:PCR20": [
+        "Recipient.AttestationDocument#pcrs.20"
+      ],
+      "kms:RecipientAttestation:PCR21": [
+        "Recipient.AttestationDocument#pcrs.21"
+      ],
+      "kms:RecipientAttestation:PCR22": [
+        "Recipient.AttestationDocument#pcrs.22"
+      ],
+      "kms:RecipientAttestation:PCR23": [
+        "Recipient.AttestationDocument#pcrs.23"
+      ],
+      "kms:RecipientAttestation:PCR24": [
+        "Recipient.AttestationDocument#pcrs.24"
+      ],
+      "kms:RecipientAttestation:PCR25": [
+        "Recipient.AttestationDocument#pcrs.25"
+      ],
+      "kms:RecipientAttestation:PCR26": [
+        "Recipient.AttestationDocument#pcrs.26"
+      ],
+      "kms:RecipientAttestation:PCR27": [
+        "Recipient.AttestationDocument#pcrs.27"
+      ],
+      "kms:RecipientAttestation:PCR28": [
+        "Recipient.AttestationDocument#pcrs.28"
+      ],
+      "kms:RecipientAttestation:PCR29": [
+        "Recipient.AttestationDocument#pcrs.29"
+      ],
+      "kms:RecipientAttestation:PCR3": [
+        "Recipient.AttestationDocument#pcrs.3"
+      ],
+      "kms:RecipientAttestation:PCR30": [
+        "Recipient.AttestationDocument#pcrs.30"
+      ],
+      "kms:RecipientAttestation:PCR31": [
+        "Recipient.AttestationDocument#pcrs.31"
+      ],
+      "kms:RecipientAttestation:PCR4": [
+        "Recipient.AttestationDocument#pcrs.4"
+      ],
+      "kms:RecipientAttestation:PCR5": [
+        "Recipient.AttestationDocument#pcrs.5"
+      ],
+      "kms:RecipientAttestation:PCR6": [
+        "Recipient.AttestationDocument#pcrs.6"
+      ],
+      "kms:RecipientAttestation:PCR7": [
+        "Recipient.AttestationDocument#pcrs.7"
+      ],
+      "kms:RecipientAttestation:PCR8": [
+        "Recipient.AttestationDocument#pcrs.8"
+      ],
+      "kms:RecipientAttestation:PCR8:ServiceName": [
+        "Recipient.AttestationDocument#service_names.8"
+      ],
+      "kms:RecipientAttestation:PCR9": [
+        "Recipient.AttestationDocument#pcrs.9"
+      ],
+      "kms:RecipientAttestationDocumentAgeInSeconds": [
+        "Recipient.AttestationDocument#age_in_seconds"
+      ],
       "kms:RequestAlias": [
         "KeyId"
       ]
@@ -7817,6 +9818,183 @@
       ],
       "kms:EncryptionContextKeys": [
         "EncryptionContext.*()"
+      ],
+      "kms:RecipientAttestation:ImageSha384": [
+        "Recipient.AttestationDocument#pcrs.0"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR0": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.0"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR1": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.1"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR10": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.10"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR11": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.11"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR12": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.12"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR13": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.13"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR14": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.14"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR15": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.15"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR16": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.16"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR17": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.17"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR18": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.18"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR19": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.19"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR2": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.2"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR20": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.20"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR21": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.21"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR22": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.22"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR23": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.23"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR3": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.3"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR4": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.4"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR5": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.5"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR6": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.6"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR7": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.7"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR8": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.8"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR9": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.9"
+      ],
+      "kms:RecipientAttestation:PCR0": [
+        "Recipient.AttestationDocument#pcrs.0"
+      ],
+      "kms:RecipientAttestation:PCR1": [
+        "Recipient.AttestationDocument#pcrs.1"
+      ],
+      "kms:RecipientAttestation:PCR10": [
+        "Recipient.AttestationDocument#pcrs.10"
+      ],
+      "kms:RecipientAttestation:PCR11": [
+        "Recipient.AttestationDocument#pcrs.11"
+      ],
+      "kms:RecipientAttestation:PCR12": [
+        "Recipient.AttestationDocument#pcrs.12"
+      ],
+      "kms:RecipientAttestation:PCR13": [
+        "Recipient.AttestationDocument#pcrs.13"
+      ],
+      "kms:RecipientAttestation:PCR14": [
+        "Recipient.AttestationDocument#pcrs.14"
+      ],
+      "kms:RecipientAttestation:PCR15": [
+        "Recipient.AttestationDocument#pcrs.15"
+      ],
+      "kms:RecipientAttestation:PCR16": [
+        "Recipient.AttestationDocument#pcrs.16"
+      ],
+      "kms:RecipientAttestation:PCR17": [
+        "Recipient.AttestationDocument#pcrs.17"
+      ],
+      "kms:RecipientAttestation:PCR18": [
+        "Recipient.AttestationDocument#pcrs.18"
+      ],
+      "kms:RecipientAttestation:PCR19": [
+        "Recipient.AttestationDocument#pcrs.19"
+      ],
+      "kms:RecipientAttestation:PCR2": [
+        "Recipient.AttestationDocument#pcrs.2"
+      ],
+      "kms:RecipientAttestation:PCR20": [
+        "Recipient.AttestationDocument#pcrs.20"
+      ],
+      "kms:RecipientAttestation:PCR21": [
+        "Recipient.AttestationDocument#pcrs.21"
+      ],
+      "kms:RecipientAttestation:PCR22": [
+        "Recipient.AttestationDocument#pcrs.22"
+      ],
+      "kms:RecipientAttestation:PCR23": [
+        "Recipient.AttestationDocument#pcrs.23"
+      ],
+      "kms:RecipientAttestation:PCR24": [
+        "Recipient.AttestationDocument#pcrs.24"
+      ],
+      "kms:RecipientAttestation:PCR25": [
+        "Recipient.AttestationDocument#pcrs.25"
+      ],
+      "kms:RecipientAttestation:PCR26": [
+        "Recipient.AttestationDocument#pcrs.26"
+      ],
+      "kms:RecipientAttestation:PCR27": [
+        "Recipient.AttestationDocument#pcrs.27"
+      ],
+      "kms:RecipientAttestation:PCR28": [
+        "Recipient.AttestationDocument#pcrs.28"
+      ],
+      "kms:RecipientAttestation:PCR29": [
+        "Recipient.AttestationDocument#pcrs.29"
+      ],
+      "kms:RecipientAttestation:PCR3": [
+        "Recipient.AttestationDocument#pcrs.3"
+      ],
+      "kms:RecipientAttestation:PCR30": [
+        "Recipient.AttestationDocument#pcrs.30"
+      ],
+      "kms:RecipientAttestation:PCR31": [
+        "Recipient.AttestationDocument#pcrs.31"
+      ],
+      "kms:RecipientAttestation:PCR4": [
+        "Recipient.AttestationDocument#pcrs.4"
+      ],
+      "kms:RecipientAttestation:PCR5": [
+        "Recipient.AttestationDocument#pcrs.5"
+      ],
+      "kms:RecipientAttestation:PCR6": [
+        "Recipient.AttestationDocument#pcrs.6"
+      ],
+      "kms:RecipientAttestation:PCR7": [
+        "Recipient.AttestationDocument#pcrs.7"
+      ],
+      "kms:RecipientAttestation:PCR8": [
+        "Recipient.AttestationDocument#pcrs.8"
+      ],
+      "kms:RecipientAttestation:PCR8:ServiceName": [
+        "Recipient.AttestationDocument#service_names.8"
+      ],
+      "kms:RecipientAttestation:PCR9": [
+        "Recipient.AttestationDocument#pcrs.9"
+      ],
+      "kms:RecipientAttestationDocumentAgeInSeconds": [
+        "Recipient.AttestationDocument#age_in_seconds"
       ],
       "kms:RequestAlias": [
         "KeyId"
@@ -7853,6 +10031,185 @@
       ],
       "kms:RequestAlias": [
         "KeyId"
+      ]
+    },
+    "kms:GenerateRandom": {
+      "kms:RecipientAttestation:ImageSha384": [
+        "Recipient.AttestationDocument#pcrs.0"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR0": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.0"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR1": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.1"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR10": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.10"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR11": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.11"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR12": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.12"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR13": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.13"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR14": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.14"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR15": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.15"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR16": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.16"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR17": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.17"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR18": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.18"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR19": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.19"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR2": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.2"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR20": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.20"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR21": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.21"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR22": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.22"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR23": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.23"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR3": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.3"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR4": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.4"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR5": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.5"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR6": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.6"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR7": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.7"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR8": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.8"
+      ],
+      "kms:RecipientAttestation:NitroTPMPCR9": [
+        "Recipient.AttestationDocument#nitrotpm_pcrs.9"
+      ],
+      "kms:RecipientAttestation:PCR0": [
+        "Recipient.AttestationDocument#pcrs.0"
+      ],
+      "kms:RecipientAttestation:PCR1": [
+        "Recipient.AttestationDocument#pcrs.1"
+      ],
+      "kms:RecipientAttestation:PCR10": [
+        "Recipient.AttestationDocument#pcrs.10"
+      ],
+      "kms:RecipientAttestation:PCR11": [
+        "Recipient.AttestationDocument#pcrs.11"
+      ],
+      "kms:RecipientAttestation:PCR12": [
+        "Recipient.AttestationDocument#pcrs.12"
+      ],
+      "kms:RecipientAttestation:PCR13": [
+        "Recipient.AttestationDocument#pcrs.13"
+      ],
+      "kms:RecipientAttestation:PCR14": [
+        "Recipient.AttestationDocument#pcrs.14"
+      ],
+      "kms:RecipientAttestation:PCR15": [
+        "Recipient.AttestationDocument#pcrs.15"
+      ],
+      "kms:RecipientAttestation:PCR16": [
+        "Recipient.AttestationDocument#pcrs.16"
+      ],
+      "kms:RecipientAttestation:PCR17": [
+        "Recipient.AttestationDocument#pcrs.17"
+      ],
+      "kms:RecipientAttestation:PCR18": [
+        "Recipient.AttestationDocument#pcrs.18"
+      ],
+      "kms:RecipientAttestation:PCR19": [
+        "Recipient.AttestationDocument#pcrs.19"
+      ],
+      "kms:RecipientAttestation:PCR2": [
+        "Recipient.AttestationDocument#pcrs.2"
+      ],
+      "kms:RecipientAttestation:PCR20": [
+        "Recipient.AttestationDocument#pcrs.20"
+      ],
+      "kms:RecipientAttestation:PCR21": [
+        "Recipient.AttestationDocument#pcrs.21"
+      ],
+      "kms:RecipientAttestation:PCR22": [
+        "Recipient.AttestationDocument#pcrs.22"
+      ],
+      "kms:RecipientAttestation:PCR23": [
+        "Recipient.AttestationDocument#pcrs.23"
+      ],
+      "kms:RecipientAttestation:PCR24": [
+        "Recipient.AttestationDocument#pcrs.24"
+      ],
+      "kms:RecipientAttestation:PCR25": [
+        "Recipient.AttestationDocument#pcrs.25"
+      ],
+      "kms:RecipientAttestation:PCR26": [
+        "Recipient.AttestationDocument#pcrs.26"
+      ],
+      "kms:RecipientAttestation:PCR27": [
+        "Recipient.AttestationDocument#pcrs.27"
+      ],
+      "kms:RecipientAttestation:PCR28": [
+        "Recipient.AttestationDocument#pcrs.28"
+      ],
+      "kms:RecipientAttestation:PCR29": [
+        "Recipient.AttestationDocument#pcrs.29"
+      ],
+      "kms:RecipientAttestation:PCR3": [
+        "Recipient.AttestationDocument#pcrs.3"
+      ],
+      "kms:RecipientAttestation:PCR30": [
+        "Recipient.AttestationDocument#pcrs.30"
+      ],
+      "kms:RecipientAttestation:PCR31": [
+        "Recipient.AttestationDocument#pcrs.31"
+      ],
+      "kms:RecipientAttestation:PCR4": [
+        "Recipient.AttestationDocument#pcrs.4"
+      ],
+      "kms:RecipientAttestation:PCR5": [
+        "Recipient.AttestationDocument#pcrs.5"
+      ],
+      "kms:RecipientAttestation:PCR6": [
+        "Recipient.AttestationDocument#pcrs.6"
+      ],
+      "kms:RecipientAttestation:PCR7": [
+        "Recipient.AttestationDocument#pcrs.7"
+      ],
+      "kms:RecipientAttestation:PCR8": [
+        "Recipient.AttestationDocument#pcrs.8"
+      ],
+      "kms:RecipientAttestation:PCR8:ServiceName": [
+        "Recipient.AttestationDocument#service_names.8"
+      ],
+      "kms:RecipientAttestation:PCR9": [
+        "Recipient.AttestationDocument#pcrs.9"
+      ],
+      "kms:RecipientAttestationDocumentAgeInSeconds": [
+        "Recipient.AttestationDocument#age_in_seconds"
       ]
     },
     "kms:GetKeyPolicy": {
@@ -8143,11 +10500,6 @@
         "KeyMaterial.DiffieHellmanTr31KeyBlock.PrivateKeyIdentifier"
       ]
     },
-    "pi:GetResourceMetrics": {
-      "pi:Dimensions": [
-        "MetricQueries.*.GroupBy.Dimensions.*"
-      ]
-    },
     "quicksight:CreateAccountSubscription": {
       "quicksight:Edition": [
         "Edition"
@@ -8158,15 +10510,38 @@
         "CopyOptionGroup"
       ]
     },
+    "rds:CreateBlueGreenDeployment": {
+      "rds:DatabaseClass": [
+        "TargetDBInstanceClass"
+      ],
+      "rds:Piops": [
+        "TargetIops"
+      ],
+      "rds:StorageSize": [
+        "TargetAllocatedStorage"
+      ]
+    },
     "rds:CreateDBCluster": {
+      "rds:DatabaseClass": [
+        "DBClusterInstanceClass"
+      ],
+      "rds:DatabaseEngine": [
+        "Engine"
+      ],
       "rds:DatabaseName": [
         "DatabaseName"
       ],
       "rds:ManageMasterUserPassword": [
         "ManageMasterUserPassword"
       ],
+      "rds:Piops": [
+        "Iops"
+      ],
       "rds:StorageEncrypted": [
         "StorageEncrypted"
+      ],
+      "rds:StorageSize": [
+        "AllocatedStorage"
       ]
     },
     "rds:CreateDBClusterEndpoint": {
@@ -8186,16 +10561,49 @@
       "rds:BackupTarget": [
         "BackupTarget"
       ],
+      "rds:DatabaseClass": [
+        "DBInstanceClass"
+      ],
+      "rds:DatabaseEngine": [
+        "Engine"
+      ],
+      "rds:DatabaseName": [
+        "DBName"
+      ],
       "rds:ManageMasterUserPassword": [
         "ManageMasterUserPassword"
       ],
+      "rds:MultiAz": [
+        "MultiAZ"
+      ],
+      "rds:Piops": [
+        "Iops"
+      ],
       "rds:PubliclyAccessible": [
         "PubliclyAccessible"
+      ],
+      "rds:StorageEncrypted": [
+        "StorageEncrypted"
+      ],
+      "rds:StorageSize": [
+        "AllocatedStorage"
       ]
     },
     "rds:CreateDBInstanceReadReplica": {
+      "rds:DatabaseClass": [
+        "DBInstanceClass"
+      ],
+      "rds:MultiAz": [
+        "MultiAZ"
+      ],
+      "rds:Piops": [
+        "Iops"
+      ],
       "rds:PubliclyAccessible": [
         "PubliclyAccessible"
+      ],
+      "rds:StorageSize": [
+        "AllocatedStorage"
       ]
     },
     "rds:CreateDBShardGroup": {
@@ -8209,8 +10617,17 @@
       ]
     },
     "rds:ModifyDBCluster": {
+      "rds:DatabaseClass": [
+        "DBClusterInstanceClass"
+      ],
       "rds:ManageMasterUserPassword": [
         "ManageMasterUserPassword"
+      ],
+      "rds:Piops": [
+        "Iops"
+      ],
+      "rds:StorageSize": [
+        "AllocatedStorage"
       ]
     },
     "rds:ModifyDBClusterGroup": {
@@ -8225,8 +10642,20 @@
       ]
     },
     "rds:ModifyDBInstance": {
+      "rds:DatabaseClass": [
+        "DBInstanceClass"
+      ],
       "rds:ManageMasterUserPassword": [
         "ManageMasterUserPassword"
+      ],
+      "rds:MultiAz": [
+        "MultiAZ"
+      ],
+      "rds:Piops": [
+        "Iops"
+      ],
+      "rds:StorageSize": [
+        "AllocatedStorage"
       ]
     },
     "rds:ModifyTenantDatabase": {
@@ -8235,6 +10664,9 @@
       ]
     },
     "rds:RestoreDBClusterFromS3": {
+      "rds:DatabaseEngine": [
+        "Engine"
+      ],
       "rds:DatabaseName": [
         "DatabaseName"
       ],
@@ -8243,6 +10675,14 @@
       ],
       "rds:StorageEncrypted": [
         "StorageEncrypted"
+      ]
+    },
+    "rds:RestoreDBClusterFromSnapshot": {
+      "rds:DatabaseClass": [
+        "DBClusterInstanceClass"
+      ],
+      "rds:Piops": [
+        "Iops"
       ]
     },
     "rds:RestoreDBClusterGroupFromSnapshot": {
@@ -8255,34 +10695,99 @@
         "DeletionProtection"
       ]
     },
+    "rds:RestoreDBClusterToPointInTime": {
+      "rds:DatabaseClass": [
+        "DBClusterInstanceClass"
+      ],
+      "rds:Piops": [
+        "Iops"
+      ]
+    },
     "rds:RestoreDBInstanceFromDBSnapshot": {
       "rds:BackupTarget": [
         "BackupTarget"
       ],
+      "rds:DatabaseClass": [
+        "DBInstanceClass"
+      ],
+      "rds:DatabaseEngine": [
+        "Engine"
+      ],
+      "rds:DatabaseName": [
+        "DBName"
+      ],
       "rds:ManageMasterUserPassword": [
         "ManageMasterUserPassword"
       ],
+      "rds:MultiAz": [
+        "MultiAZ"
+      ],
+      "rds:Piops": [
+        "Iops"
+      ],
       "rds:PubliclyAccessible": [
         "PubliclyAccessible"
+      ],
+      "rds:StorageSize": [
+        "AllocatedStorage"
       ]
     },
     "rds:RestoreDBInstanceFromS3": {
+      "rds:DatabaseClass": [
+        "DBInstanceClass"
+      ],
+      "rds:DatabaseEngine": [
+        "Engine"
+      ],
+      "rds:DatabaseName": [
+        "DBName"
+      ],
       "rds:ManageMasterUserPassword": [
         "ManageMasterUserPassword"
       ],
+      "rds:MultiAz": [
+        "MultiAZ"
+      ],
+      "rds:Piops": [
+        "Iops"
+      ],
       "rds:PubliclyAccessible": [
         "PubliclyAccessible"
+      ],
+      "rds:StorageEncrypted": [
+        "StorageEncrypted"
+      ],
+      "rds:StorageSize": [
+        "AllocatedStorage"
       ]
     },
     "rds:RestoreDBInstanceToPointInTime": {
       "rds:BackupTarget": [
         "BackupTarget"
       ],
+      "rds:DatabaseClass": [
+        "DBInstanceClass"
+      ],
+      "rds:DatabaseEngine": [
+        "Engine"
+      ],
+      "rds:DatabaseName": [
+        "DBName"
+      ],
       "rds:ManageMasterUserPassword": [
         "ManageMasterUserPassword"
       ],
+      "rds:MultiAz": [
+        "MultiAZ"
+      ],
+      "rds:Piops": [
+        "Iops"
+      ],
       "rds:PubliclyAccessible": [
         "PubliclyAccessible"
+      ],
+      "rds:StorageSize": [
+        "AllocatedStorage"
       ]
     },
     "redshift-serverless:CreateRoleAssociation": {
@@ -8745,6 +11250,19 @@
       ],
       "s3:x-amz-server-side-encryption-customer-algorithm": [
         "^x-amz-server-side-encryption-customer-algorithm"
+      ]
+    },
+    "s3express:CreateSession": {
+      "s3express:SessionMode": [
+        "^x-amz-create-session-mode"
+      ],
+      "s3express:x-amz-server-side-encryption-aws-kms-key-id": [
+        "^x-amz-server-side-encryption-aws-kms-key-id"
+      ]
+    },
+    "s3express:PutBucketInventoryConfiguration": {
+      "s3express:InventoryAccessibleOptionalFields": [
+        "OptionalFields.Field"
       ]
     },
     "s3tables:CreateTable": {
@@ -9331,6 +11849,11 @@
         "ExportSourceType"
       ]
     },
+    "ses:SendBounce": {
+      "ses:FromAddress": [
+        "BounceSender"
+      ]
+    },
     "ses:SendBulkEmail": {
       "ses:MultiRegionEndpointId": [
         "EndpointId"
@@ -9357,13 +11880,16 @@
     },
     "ses:SendEmail": {
       "ses:FeedbackAddress": [
-        "ReturnPath"
+        "ReturnPath",
+        "FeedbackForwardingEmailAddress"
       ],
       "ses:FromAddress": [
-        "Source"
+        "Source",
+        "FromEmailAddress"
       ],
       "ses:FromDisplayName": [
-        "Source"
+        "Source",
+        "FromEmailAddress"
       ],
       "ses:MultiRegionEndpointId": [
         "EndpointId"
@@ -9371,7 +11897,10 @@
       "ses:Recipients": [
         "Destination.ToAddresses.member.*",
         "Destination.CcAddresses.member.*",
-        "Destination.BccAddresses.member.*"
+        "Destination.BccAddresses.member.*",
+        "Destination.ToAddresses.*",
+        "Destination.CcAddresses.*",
+        "Destination.BccAddresses.*"
       ],
       "ses:TenantName": [
         "TenantName"
@@ -9735,8 +12264,15 @@
     "batch:UpdateServiceJob": {
       "schedulingPriority": "Integer"
     },
+    "bedrock-agentcore:BatchCreateMemoryRecords": {
+      "records.*.namespaces.*": "Namespace"
+    },
     "bedrock-agentcore:BatchDeleteMemoryRecords": {
       "records.*.namespace": "Namespace"
+    },
+    "bedrock-agentcore:BatchUpdateMemoryRecords": {
+      "records.*.namespaces.*": "Namespace",
+      "records.*.sourceNamespaces.*": "Namespace"
     },
     "bedrock-agentcore:CompleteResourceTokenAuth": {
       "userIdentifier.userId": "UserIdType"
@@ -9755,13 +12291,22 @@
     },
     "bedrock-agentcore:CreateEvent": {
       "actorId": "ActorId",
+      "extractionConfig.namespaceVariables.*()": "NamespaceVariableValue",
       "sessionId": "SessionId"
     },
     "bedrock-agentcore:CreatePaymentManager": {
       "authorizerConfiguration.customJWTAuthorizer.discoveryUrl": "DiscoveryUrl"
     },
+    "bedrock-agentcore:DeleteEvent": {
+      "/actorId": "ActorId",
+      "/sessionId": "SessionId"
+    },
     "bedrock-agentcore:DeleteMemoryRecord": {
       "?namespace": "Namespace"
+    },
+    "bedrock-agentcore:GetEvent": {
+      "/actorId": "ActorId",
+      "/sessionId": "SessionId"
     },
     "bedrock-agentcore:GetMemoryRecord": {
       "?namespace": "Namespace"
@@ -9771,15 +12316,25 @@
     },
     "bedrock-agentcore:IngestData": {
       "actorId": "ActorId",
+      "extractionConfig.namespaceVariables.*()": "NamespaceVariableValue",
       "sessionId": "SessionId"
     },
+    "bedrock-agentcore:ListEvents": {
+      "/actorId": "ActorId",
+      "/sessionId": "SessionId"
+    },
     "bedrock-agentcore:ListMemoryRecords": {
+      "memoryStrategyId": "MemoryStrategyId",
       "namespace": "Namespace",
       "namespacePath": "Namespace"
+    },
+    "bedrock-agentcore:ListSessions": {
+      "/actorId": "ActorId"
     },
     "bedrock-agentcore:RetrieveMemoryRecords": {
       "namespace": "Namespace",
-      "namespacePath": "Namespace"
+      "namespacePath": "Namespace",
+      "searchCriteria.memoryStrategyId": "MemoryStrategyId"
     },
     "bedrock-agentcore:UpdateAgentRuntime": {
       "networkConfiguration.networkModeConfig.securityGroups.*": "SecurityGroupId",
@@ -10796,12 +13351,14 @@
     "elasticloadbalancing:CreateLoadBalancer": {
       "Scheme": "LoadBalancerScheme",
       "SecurityGroups.member.*": "SecurityGroupId",
+      "SubnetMappings.member.*.SubnetId": "SubnetId",
       "Subnets.member.*": "SubnetId"
     },
     "elasticloadbalancing:SetSecurityGroups": {
       "SecurityGroups.member.*": "SecurityGroupId"
     },
     "elasticloadbalancing:SetSubnets": {
+      "SubnetMappings.member.*.SubnetId": "SubnetId",
       "Subnets.member.*": "SubnetId"
     },
     "elasticmapreduce:AddJobFlowSteps": {
@@ -10921,11 +13478,127 @@
     "kms:Decrypt": {
       "EncryptionAlgorithm": "EncryptionAlgorithmSpec",
       "EncryptionContext.*()": "EncryptionContextValue",
-      "KeyId": "KeyIdType"
+      "KeyId": "KeyIdType",
+      "Recipient.AttestationDocument#age_in_seconds": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.0": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.1": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.10": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.11": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.12": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.13": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.14": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.15": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.16": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.17": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.18": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.19": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.2": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.20": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.21": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.22": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.23": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.3": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.4": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.5": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.6": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.7": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.8": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.9": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.0": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.1": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.10": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.11": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.12": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.13": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.14": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.15": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.16": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.17": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.18": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.19": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.2": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.20": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.21": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.22": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.23": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.24": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.25": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.26": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.27": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.28": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.29": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.3": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.30": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.31": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.4": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.5": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.6": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.7": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.8": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.9": "AttestationDocumentType",
+      "Recipient.AttestationDocument#service_names.8": "AttestationDocumentType"
     },
     "kms:DeriveSharedSecret": {
       "KeyAgreementAlgorithm": "KeyAgreementAlgorithmSpec",
-      "KeyId": "KeyIdType"
+      "KeyId": "KeyIdType",
+      "Recipient.AttestationDocument#age_in_seconds": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.0": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.1": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.10": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.11": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.12": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.13": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.14": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.15": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.16": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.17": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.18": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.19": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.2": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.20": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.21": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.22": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.23": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.3": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.4": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.5": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.6": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.7": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.8": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.9": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.0": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.1": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.10": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.11": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.12": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.13": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.14": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.15": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.16": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.17": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.18": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.19": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.2": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.20": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.21": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.22": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.23": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.24": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.25": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.26": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.27": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.28": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.29": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.3": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.30": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.31": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.4": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.5": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.6": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.7": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.8": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.9": "AttestationDocumentType",
+      "Recipient.AttestationDocument#service_names.8": "AttestationDocumentType"
     },
     "kms:DescribeKey": {
       "KeyId": "KeyIdType"
@@ -10944,12 +13617,128 @@
     },
     "kms:GenerateDataKey": {
       "EncryptionContext.*()": "EncryptionContextValue",
-      "KeyId": "KeyIdType"
+      "KeyId": "KeyIdType",
+      "Recipient.AttestationDocument#age_in_seconds": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.0": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.1": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.10": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.11": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.12": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.13": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.14": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.15": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.16": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.17": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.18": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.19": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.2": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.20": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.21": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.22": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.23": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.3": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.4": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.5": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.6": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.7": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.8": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.9": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.0": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.1": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.10": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.11": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.12": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.13": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.14": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.15": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.16": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.17": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.18": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.19": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.2": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.20": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.21": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.22": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.23": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.24": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.25": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.26": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.27": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.28": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.29": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.3": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.30": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.31": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.4": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.5": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.6": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.7": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.8": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.9": "AttestationDocumentType",
+      "Recipient.AttestationDocument#service_names.8": "AttestationDocumentType"
     },
     "kms:GenerateDataKeyPair": {
       "EncryptionContext.*()": "EncryptionContextValue",
       "KeyId": "KeyIdType",
-      "KeyPairSpec": "DataKeyPairSpec"
+      "KeyPairSpec": "DataKeyPairSpec",
+      "Recipient.AttestationDocument#age_in_seconds": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.0": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.1": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.10": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.11": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.12": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.13": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.14": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.15": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.16": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.17": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.18": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.19": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.2": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.20": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.21": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.22": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.23": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.3": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.4": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.5": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.6": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.7": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.8": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.9": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.0": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.1": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.10": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.11": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.12": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.13": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.14": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.15": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.16": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.17": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.18": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.19": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.2": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.20": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.21": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.22": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.23": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.24": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.25": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.26": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.27": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.28": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.29": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.3": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.30": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.31": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.4": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.5": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.6": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.7": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.8": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.9": "AttestationDocumentType",
+      "Recipient.AttestationDocument#service_names.8": "AttestationDocumentType"
     },
     "kms:GenerateDataKeyPairWithoutPlaintext": {
       "EncryptionContext.*()": "EncryptionContextValue",
@@ -10963,6 +13752,66 @@
     "kms:GenerateMac": {
       "KeyId": "KeyIdType",
       "MacAlgorithm": "MacAlgorithmSpec"
+    },
+    "kms:GenerateRandom": {
+      "Recipient.AttestationDocument#age_in_seconds": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.0": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.1": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.10": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.11": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.12": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.13": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.14": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.15": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.16": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.17": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.18": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.19": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.2": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.20": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.21": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.22": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.23": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.3": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.4": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.5": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.6": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.7": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.8": "AttestationDocumentType",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.9": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.0": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.1": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.10": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.11": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.12": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.13": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.14": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.15": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.16": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.17": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.18": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.19": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.2": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.20": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.21": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.22": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.23": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.24": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.25": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.26": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.27": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.28": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.29": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.3": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.30": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.31": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.4": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.5": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.6": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.7": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.8": "AttestationDocumentType",
+      "Recipient.AttestationDocument#pcrs.9": "AttestationDocumentType",
+      "Recipient.AttestationDocument#service_names.8": "AttestationDocumentType"
     },
     "kms:GetKeyPolicy": {
       "PolicyName": "PolicyNameType"
@@ -11114,17 +13963,23 @@
     "payment-cryptography:ImportKey": {
       "KeyMaterial.DiffieHellmanTr31KeyBlock.PrivateKeyIdentifier": "KeyArnOrKeyAliasType"
     },
-    "pi:GetResourceMetrics": {
-      "MetricQueries.*.GroupBy.Dimensions.*": "SanitizedString"
-    },
     "quicksight:CreateAccountSubscription": {
       "Edition": "Edition"
     },
     "rds:CopyDBSnapshot": {
       "CopyOptionGroup": "BooleanOptional"
     },
+    "rds:CreateBlueGreenDeployment": {
+      "TargetAllocatedStorage": "IntegerOptional",
+      "TargetDBInstanceClass": "TargetDBInstanceClass",
+      "TargetIops": "IntegerOptional"
+    },
     "rds:CreateDBCluster": {
+      "AllocatedStorage": "IntegerOptional",
+      "DBClusterInstanceClass": "String",
       "DatabaseName": "String",
+      "Engine": "String",
+      "Iops": "IntegerOptional",
       "ManageMasterUserPassword": "BooleanOptional",
       "StorageEncrypted": "BooleanOptional"
     },
@@ -11136,11 +13991,22 @@
       "DeletionProtection": "BooleanOptional"
     },
     "rds:CreateDBInstance": {
+      "AllocatedStorage": "IntegerOptional",
       "BackupTarget": "String",
+      "DBInstanceClass": "String",
+      "DBName": "String",
+      "Engine": "String",
+      "Iops": "IntegerOptional",
       "ManageMasterUserPassword": "BooleanOptional",
-      "PubliclyAccessible": "BooleanOptional"
+      "MultiAZ": "BooleanOptional",
+      "PubliclyAccessible": "BooleanOptional",
+      "StorageEncrypted": "BooleanOptional"
     },
     "rds:CreateDBInstanceReadReplica": {
+      "AllocatedStorage": "IntegerOptional",
+      "DBInstanceClass": "String",
+      "Iops": "IntegerOptional",
+      "MultiAZ": "BooleanOptional",
       "PubliclyAccessible": "BooleanOptional"
     },
     "rds:CreateDBShardGroup": {
@@ -11150,6 +14016,9 @@
       "ManageMasterUserPassword": "BooleanOptional"
     },
     "rds:ModifyDBCluster": {
+      "AllocatedStorage": "IntegerOptional",
+      "DBClusterInstanceClass": "String",
+      "Iops": "IntegerOptional",
       "ManageMasterUserPassword": "BooleanOptional"
     },
     "rds:ModifyDBClusterGroup": {
@@ -11158,15 +14027,24 @@
       "EngineVersion": "String"
     },
     "rds:ModifyDBInstance": {
-      "ManageMasterUserPassword": "BooleanOptional"
+      "AllocatedStorage": "IntegerOptional",
+      "DBInstanceClass": "String",
+      "Iops": "IntegerOptional",
+      "ManageMasterUserPassword": "BooleanOptional",
+      "MultiAZ": "BooleanOptional"
     },
     "rds:ModifyTenantDatabase": {
       "ManageMasterUserPassword": "BooleanOptional"
     },
     "rds:RestoreDBClusterFromS3": {
       "DatabaseName": "String",
+      "Engine": "String",
       "ManageMasterUserPassword": "BooleanOptional",
       "StorageEncrypted": "BooleanOptional"
+    },
+    "rds:RestoreDBClusterFromSnapshot": {
+      "DBClusterInstanceClass": "String",
+      "Iops": "IntegerOptional"
     },
     "rds:RestoreDBClusterGroupFromSnapshot": {
       "DeletionProtection": "BooleanOptional"
@@ -11174,18 +14052,41 @@
     "rds:RestoreDBClusterGroupToPointInTime": {
       "DeletionProtection": "BooleanOptional"
     },
+    "rds:RestoreDBClusterToPointInTime": {
+      "DBClusterInstanceClass": "String",
+      "Iops": "IntegerOptional"
+    },
     "rds:RestoreDBInstanceFromDBSnapshot": {
+      "AllocatedStorage": "IntegerOptional",
       "BackupTarget": "String",
+      "DBInstanceClass": "String",
+      "DBName": "String",
+      "Engine": "String",
+      "Iops": "IntegerOptional",
       "ManageMasterUserPassword": "BooleanOptional",
+      "MultiAZ": "BooleanOptional",
       "PubliclyAccessible": "BooleanOptional"
     },
     "rds:RestoreDBInstanceFromS3": {
+      "AllocatedStorage": "IntegerOptional",
+      "DBInstanceClass": "String",
+      "DBName": "String",
+      "Engine": "String",
+      "Iops": "IntegerOptional",
       "ManageMasterUserPassword": "BooleanOptional",
-      "PubliclyAccessible": "BooleanOptional"
+      "MultiAZ": "BooleanOptional",
+      "PubliclyAccessible": "BooleanOptional",
+      "StorageEncrypted": "BooleanOptional"
     },
     "rds:RestoreDBInstanceToPointInTime": {
+      "AllocatedStorage": "IntegerOptional",
       "BackupTarget": "String",
+      "DBInstanceClass": "String",
+      "DBName": "String",
+      "Engine": "String",
+      "Iops": "IntegerOptional",
       "ManageMasterUserPassword": "BooleanOptional",
+      "MultiAZ": "BooleanOptional",
       "PubliclyAccessible": "BooleanOptional"
     },
     "redshift-serverless:CreateRoleAssociation": {
@@ -11383,6 +14284,13 @@
     "s3:UploadPartCopy": {
       "^x-amz-copy-source": "CopySource",
       "^x-amz-server-side-encryption-customer-algorithm": "SSECustomerAlgorithm"
+    },
+    "s3express:CreateSession": {
+      "^x-amz-create-session-mode": "SessionMode",
+      "^x-amz-server-side-encryption-aws-kms-key-id": "SSEKMSKeyId"
+    },
+    "s3express:PutBucketInventoryConfiguration": {
+      "OptionalFields.Field": "InventoryOptionalField"
     },
     "s3tables:CreateTable": {
       "/namespace": "NamespaceName",
@@ -11684,6 +14592,9 @@
     "ses:ListExportJobs": {
       "ExportSourceType": "ExportSourceType"
     },
+    "ses:SendBounce": {
+      "BounceSender": "Address"
+    },
     "ses:SendBulkEmail": {
       "EndpointId": "EndpointId",
       "TenantName": "TenantName"
@@ -11696,10 +14607,15 @@
       "Source": "Address"
     },
     "ses:SendEmail": {
+      "Destination.BccAddresses.*": "EmailAddress",
       "Destination.BccAddresses.member.*": "Address",
+      "Destination.CcAddresses.*": "EmailAddress",
       "Destination.CcAddresses.member.*": "Address",
+      "Destination.ToAddresses.*": "EmailAddress",
       "Destination.ToAddresses.member.*": "Address",
       "EndpointId": "EndpointId",
+      "FeedbackForwardingEmailAddress": "EmailAddress",
+      "FromEmailAddress": "EmailAddress",
       "ReturnPath": "Address",
       "Source": "Address",
       "TenantName": "TenantName"
@@ -11946,8 +14862,15 @@
     "batch:UpdateServiceJob": {
       "schedulingPriority": "integer"
     },
+    "bedrock-agentcore:BatchCreateMemoryRecords": {
+      "records.*.namespaces.*": "string"
+    },
     "bedrock-agentcore:BatchDeleteMemoryRecords": {
       "records.*.namespace": "string"
+    },
+    "bedrock-agentcore:BatchUpdateMemoryRecords": {
+      "records.*.namespaces.*": "string",
+      "records.*.sourceNamespaces.*": "string"
     },
     "bedrock-agentcore:CompleteResourceTokenAuth": {
       "userIdentifier.userId": "string"
@@ -11966,13 +14889,22 @@
     },
     "bedrock-agentcore:CreateEvent": {
       "actorId": "string",
+      "extractionConfig.namespaceVariables.*()": "string",
       "sessionId": "string"
     },
     "bedrock-agentcore:CreatePaymentManager": {
       "authorizerConfiguration.customJWTAuthorizer.discoveryUrl": "string"
     },
+    "bedrock-agentcore:DeleteEvent": {
+      "/actorId": "string",
+      "/sessionId": "string"
+    },
     "bedrock-agentcore:DeleteMemoryRecord": {
       "?namespace": "string"
+    },
+    "bedrock-agentcore:GetEvent": {
+      "/actorId": "string",
+      "/sessionId": "string"
     },
     "bedrock-agentcore:GetMemoryRecord": {
       "?namespace": "string"
@@ -11982,15 +14914,25 @@
     },
     "bedrock-agentcore:IngestData": {
       "actorId": "string",
+      "extractionConfig.namespaceVariables.*()": "string",
       "sessionId": "string"
     },
+    "bedrock-agentcore:ListEvents": {
+      "/actorId": "string",
+      "/sessionId": "string"
+    },
     "bedrock-agentcore:ListMemoryRecords": {
+      "memoryStrategyId": "string",
       "namespace": "string",
       "namespacePath": "string"
+    },
+    "bedrock-agentcore:ListSessions": {
+      "/actorId": "string"
     },
     "bedrock-agentcore:RetrieveMemoryRecords": {
       "namespace": "string",
-      "namespacePath": "string"
+      "namespacePath": "string",
+      "searchCriteria.memoryStrategyId": "string"
     },
     "bedrock-agentcore:UpdateAgentRuntime": {
       "networkConfiguration.networkModeConfig.securityGroups.*": "string",
@@ -13007,12 +15949,14 @@
     "elasticloadbalancing:CreateLoadBalancer": {
       "Scheme": "string",
       "SecurityGroups.member.*": "string",
+      "SubnetMappings.member.*.SubnetId": "string",
       "Subnets.member.*": "string"
     },
     "elasticloadbalancing:SetSecurityGroups": {
       "SecurityGroups.member.*": "string"
     },
     "elasticloadbalancing:SetSubnets": {
+      "SubnetMappings.member.*.SubnetId": "string",
       "Subnets.member.*": "string"
     },
     "elasticmapreduce:AddJobFlowSteps": {
@@ -13132,11 +16076,127 @@
     "kms:Decrypt": {
       "EncryptionAlgorithm": "string",
       "EncryptionContext.*()": "string",
-      "KeyId": "string"
+      "KeyId": "string",
+      "Recipient.AttestationDocument#age_in_seconds": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.0": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.1": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.10": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.11": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.12": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.13": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.14": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.15": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.16": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.17": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.18": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.19": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.2": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.20": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.21": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.22": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.23": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.3": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.4": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.5": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.6": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.7": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.8": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.9": "blob",
+      "Recipient.AttestationDocument#pcrs.0": "blob",
+      "Recipient.AttestationDocument#pcrs.1": "blob",
+      "Recipient.AttestationDocument#pcrs.10": "blob",
+      "Recipient.AttestationDocument#pcrs.11": "blob",
+      "Recipient.AttestationDocument#pcrs.12": "blob",
+      "Recipient.AttestationDocument#pcrs.13": "blob",
+      "Recipient.AttestationDocument#pcrs.14": "blob",
+      "Recipient.AttestationDocument#pcrs.15": "blob",
+      "Recipient.AttestationDocument#pcrs.16": "blob",
+      "Recipient.AttestationDocument#pcrs.17": "blob",
+      "Recipient.AttestationDocument#pcrs.18": "blob",
+      "Recipient.AttestationDocument#pcrs.19": "blob",
+      "Recipient.AttestationDocument#pcrs.2": "blob",
+      "Recipient.AttestationDocument#pcrs.20": "blob",
+      "Recipient.AttestationDocument#pcrs.21": "blob",
+      "Recipient.AttestationDocument#pcrs.22": "blob",
+      "Recipient.AttestationDocument#pcrs.23": "blob",
+      "Recipient.AttestationDocument#pcrs.24": "blob",
+      "Recipient.AttestationDocument#pcrs.25": "blob",
+      "Recipient.AttestationDocument#pcrs.26": "blob",
+      "Recipient.AttestationDocument#pcrs.27": "blob",
+      "Recipient.AttestationDocument#pcrs.28": "blob",
+      "Recipient.AttestationDocument#pcrs.29": "blob",
+      "Recipient.AttestationDocument#pcrs.3": "blob",
+      "Recipient.AttestationDocument#pcrs.30": "blob",
+      "Recipient.AttestationDocument#pcrs.31": "blob",
+      "Recipient.AttestationDocument#pcrs.4": "blob",
+      "Recipient.AttestationDocument#pcrs.5": "blob",
+      "Recipient.AttestationDocument#pcrs.6": "blob",
+      "Recipient.AttestationDocument#pcrs.7": "blob",
+      "Recipient.AttestationDocument#pcrs.8": "blob",
+      "Recipient.AttestationDocument#pcrs.9": "blob",
+      "Recipient.AttestationDocument#service_names.8": "blob"
     },
     "kms:DeriveSharedSecret": {
       "KeyAgreementAlgorithm": "string",
-      "KeyId": "string"
+      "KeyId": "string",
+      "Recipient.AttestationDocument#age_in_seconds": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.0": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.1": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.10": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.11": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.12": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.13": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.14": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.15": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.16": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.17": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.18": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.19": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.2": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.20": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.21": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.22": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.23": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.3": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.4": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.5": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.6": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.7": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.8": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.9": "blob",
+      "Recipient.AttestationDocument#pcrs.0": "blob",
+      "Recipient.AttestationDocument#pcrs.1": "blob",
+      "Recipient.AttestationDocument#pcrs.10": "blob",
+      "Recipient.AttestationDocument#pcrs.11": "blob",
+      "Recipient.AttestationDocument#pcrs.12": "blob",
+      "Recipient.AttestationDocument#pcrs.13": "blob",
+      "Recipient.AttestationDocument#pcrs.14": "blob",
+      "Recipient.AttestationDocument#pcrs.15": "blob",
+      "Recipient.AttestationDocument#pcrs.16": "blob",
+      "Recipient.AttestationDocument#pcrs.17": "blob",
+      "Recipient.AttestationDocument#pcrs.18": "blob",
+      "Recipient.AttestationDocument#pcrs.19": "blob",
+      "Recipient.AttestationDocument#pcrs.2": "blob",
+      "Recipient.AttestationDocument#pcrs.20": "blob",
+      "Recipient.AttestationDocument#pcrs.21": "blob",
+      "Recipient.AttestationDocument#pcrs.22": "blob",
+      "Recipient.AttestationDocument#pcrs.23": "blob",
+      "Recipient.AttestationDocument#pcrs.24": "blob",
+      "Recipient.AttestationDocument#pcrs.25": "blob",
+      "Recipient.AttestationDocument#pcrs.26": "blob",
+      "Recipient.AttestationDocument#pcrs.27": "blob",
+      "Recipient.AttestationDocument#pcrs.28": "blob",
+      "Recipient.AttestationDocument#pcrs.29": "blob",
+      "Recipient.AttestationDocument#pcrs.3": "blob",
+      "Recipient.AttestationDocument#pcrs.30": "blob",
+      "Recipient.AttestationDocument#pcrs.31": "blob",
+      "Recipient.AttestationDocument#pcrs.4": "blob",
+      "Recipient.AttestationDocument#pcrs.5": "blob",
+      "Recipient.AttestationDocument#pcrs.6": "blob",
+      "Recipient.AttestationDocument#pcrs.7": "blob",
+      "Recipient.AttestationDocument#pcrs.8": "blob",
+      "Recipient.AttestationDocument#pcrs.9": "blob",
+      "Recipient.AttestationDocument#service_names.8": "blob"
     },
     "kms:DescribeKey": {
       "KeyId": "string"
@@ -13155,12 +16215,128 @@
     },
     "kms:GenerateDataKey": {
       "EncryptionContext.*()": "string",
-      "KeyId": "string"
+      "KeyId": "string",
+      "Recipient.AttestationDocument#age_in_seconds": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.0": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.1": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.10": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.11": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.12": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.13": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.14": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.15": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.16": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.17": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.18": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.19": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.2": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.20": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.21": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.22": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.23": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.3": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.4": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.5": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.6": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.7": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.8": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.9": "blob",
+      "Recipient.AttestationDocument#pcrs.0": "blob",
+      "Recipient.AttestationDocument#pcrs.1": "blob",
+      "Recipient.AttestationDocument#pcrs.10": "blob",
+      "Recipient.AttestationDocument#pcrs.11": "blob",
+      "Recipient.AttestationDocument#pcrs.12": "blob",
+      "Recipient.AttestationDocument#pcrs.13": "blob",
+      "Recipient.AttestationDocument#pcrs.14": "blob",
+      "Recipient.AttestationDocument#pcrs.15": "blob",
+      "Recipient.AttestationDocument#pcrs.16": "blob",
+      "Recipient.AttestationDocument#pcrs.17": "blob",
+      "Recipient.AttestationDocument#pcrs.18": "blob",
+      "Recipient.AttestationDocument#pcrs.19": "blob",
+      "Recipient.AttestationDocument#pcrs.2": "blob",
+      "Recipient.AttestationDocument#pcrs.20": "blob",
+      "Recipient.AttestationDocument#pcrs.21": "blob",
+      "Recipient.AttestationDocument#pcrs.22": "blob",
+      "Recipient.AttestationDocument#pcrs.23": "blob",
+      "Recipient.AttestationDocument#pcrs.24": "blob",
+      "Recipient.AttestationDocument#pcrs.25": "blob",
+      "Recipient.AttestationDocument#pcrs.26": "blob",
+      "Recipient.AttestationDocument#pcrs.27": "blob",
+      "Recipient.AttestationDocument#pcrs.28": "blob",
+      "Recipient.AttestationDocument#pcrs.29": "blob",
+      "Recipient.AttestationDocument#pcrs.3": "blob",
+      "Recipient.AttestationDocument#pcrs.30": "blob",
+      "Recipient.AttestationDocument#pcrs.31": "blob",
+      "Recipient.AttestationDocument#pcrs.4": "blob",
+      "Recipient.AttestationDocument#pcrs.5": "blob",
+      "Recipient.AttestationDocument#pcrs.6": "blob",
+      "Recipient.AttestationDocument#pcrs.7": "blob",
+      "Recipient.AttestationDocument#pcrs.8": "blob",
+      "Recipient.AttestationDocument#pcrs.9": "blob",
+      "Recipient.AttestationDocument#service_names.8": "blob"
     },
     "kms:GenerateDataKeyPair": {
       "EncryptionContext.*()": "string",
       "KeyId": "string",
-      "KeyPairSpec": "string"
+      "KeyPairSpec": "string",
+      "Recipient.AttestationDocument#age_in_seconds": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.0": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.1": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.10": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.11": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.12": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.13": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.14": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.15": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.16": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.17": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.18": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.19": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.2": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.20": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.21": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.22": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.23": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.3": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.4": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.5": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.6": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.7": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.8": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.9": "blob",
+      "Recipient.AttestationDocument#pcrs.0": "blob",
+      "Recipient.AttestationDocument#pcrs.1": "blob",
+      "Recipient.AttestationDocument#pcrs.10": "blob",
+      "Recipient.AttestationDocument#pcrs.11": "blob",
+      "Recipient.AttestationDocument#pcrs.12": "blob",
+      "Recipient.AttestationDocument#pcrs.13": "blob",
+      "Recipient.AttestationDocument#pcrs.14": "blob",
+      "Recipient.AttestationDocument#pcrs.15": "blob",
+      "Recipient.AttestationDocument#pcrs.16": "blob",
+      "Recipient.AttestationDocument#pcrs.17": "blob",
+      "Recipient.AttestationDocument#pcrs.18": "blob",
+      "Recipient.AttestationDocument#pcrs.19": "blob",
+      "Recipient.AttestationDocument#pcrs.2": "blob",
+      "Recipient.AttestationDocument#pcrs.20": "blob",
+      "Recipient.AttestationDocument#pcrs.21": "blob",
+      "Recipient.AttestationDocument#pcrs.22": "blob",
+      "Recipient.AttestationDocument#pcrs.23": "blob",
+      "Recipient.AttestationDocument#pcrs.24": "blob",
+      "Recipient.AttestationDocument#pcrs.25": "blob",
+      "Recipient.AttestationDocument#pcrs.26": "blob",
+      "Recipient.AttestationDocument#pcrs.27": "blob",
+      "Recipient.AttestationDocument#pcrs.28": "blob",
+      "Recipient.AttestationDocument#pcrs.29": "blob",
+      "Recipient.AttestationDocument#pcrs.3": "blob",
+      "Recipient.AttestationDocument#pcrs.30": "blob",
+      "Recipient.AttestationDocument#pcrs.31": "blob",
+      "Recipient.AttestationDocument#pcrs.4": "blob",
+      "Recipient.AttestationDocument#pcrs.5": "blob",
+      "Recipient.AttestationDocument#pcrs.6": "blob",
+      "Recipient.AttestationDocument#pcrs.7": "blob",
+      "Recipient.AttestationDocument#pcrs.8": "blob",
+      "Recipient.AttestationDocument#pcrs.9": "blob",
+      "Recipient.AttestationDocument#service_names.8": "blob"
     },
     "kms:GenerateDataKeyPairWithoutPlaintext": {
       "EncryptionContext.*()": "string",
@@ -13174,6 +16350,66 @@
     "kms:GenerateMac": {
       "KeyId": "string",
       "MacAlgorithm": "string"
+    },
+    "kms:GenerateRandom": {
+      "Recipient.AttestationDocument#age_in_seconds": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.0": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.1": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.10": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.11": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.12": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.13": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.14": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.15": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.16": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.17": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.18": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.19": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.2": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.20": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.21": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.22": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.23": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.3": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.4": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.5": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.6": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.7": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.8": "blob",
+      "Recipient.AttestationDocument#nitrotpm_pcrs.9": "blob",
+      "Recipient.AttestationDocument#pcrs.0": "blob",
+      "Recipient.AttestationDocument#pcrs.1": "blob",
+      "Recipient.AttestationDocument#pcrs.10": "blob",
+      "Recipient.AttestationDocument#pcrs.11": "blob",
+      "Recipient.AttestationDocument#pcrs.12": "blob",
+      "Recipient.AttestationDocument#pcrs.13": "blob",
+      "Recipient.AttestationDocument#pcrs.14": "blob",
+      "Recipient.AttestationDocument#pcrs.15": "blob",
+      "Recipient.AttestationDocument#pcrs.16": "blob",
+      "Recipient.AttestationDocument#pcrs.17": "blob",
+      "Recipient.AttestationDocument#pcrs.18": "blob",
+      "Recipient.AttestationDocument#pcrs.19": "blob",
+      "Recipient.AttestationDocument#pcrs.2": "blob",
+      "Recipient.AttestationDocument#pcrs.20": "blob",
+      "Recipient.AttestationDocument#pcrs.21": "blob",
+      "Recipient.AttestationDocument#pcrs.22": "blob",
+      "Recipient.AttestationDocument#pcrs.23": "blob",
+      "Recipient.AttestationDocument#pcrs.24": "blob",
+      "Recipient.AttestationDocument#pcrs.25": "blob",
+      "Recipient.AttestationDocument#pcrs.26": "blob",
+      "Recipient.AttestationDocument#pcrs.27": "blob",
+      "Recipient.AttestationDocument#pcrs.28": "blob",
+      "Recipient.AttestationDocument#pcrs.29": "blob",
+      "Recipient.AttestationDocument#pcrs.3": "blob",
+      "Recipient.AttestationDocument#pcrs.30": "blob",
+      "Recipient.AttestationDocument#pcrs.31": "blob",
+      "Recipient.AttestationDocument#pcrs.4": "blob",
+      "Recipient.AttestationDocument#pcrs.5": "blob",
+      "Recipient.AttestationDocument#pcrs.6": "blob",
+      "Recipient.AttestationDocument#pcrs.7": "blob",
+      "Recipient.AttestationDocument#pcrs.8": "blob",
+      "Recipient.AttestationDocument#pcrs.9": "blob",
+      "Recipient.AttestationDocument#service_names.8": "blob"
     },
     "kms:GetKeyPolicy": {
       "PolicyName": "string"
@@ -13325,17 +16561,23 @@
     "payment-cryptography:ImportKey": {
       "KeyMaterial.DiffieHellmanTr31KeyBlock.PrivateKeyIdentifier": "string"
     },
-    "pi:GetResourceMetrics": {
-      "MetricQueries.*.GroupBy.Dimensions.*": "string"
-    },
     "quicksight:CreateAccountSubscription": {
       "Edition": "string"
     },
     "rds:CopyDBSnapshot": {
       "CopyOptionGroup": "boolean"
     },
+    "rds:CreateBlueGreenDeployment": {
+      "TargetAllocatedStorage": "integer",
+      "TargetDBInstanceClass": "string",
+      "TargetIops": "integer"
+    },
     "rds:CreateDBCluster": {
+      "AllocatedStorage": "integer",
+      "DBClusterInstanceClass": "string",
       "DatabaseName": "string",
+      "Engine": "string",
+      "Iops": "integer",
       "ManageMasterUserPassword": "boolean",
       "StorageEncrypted": "boolean"
     },
@@ -13347,11 +16589,22 @@
       "DeletionProtection": "boolean"
     },
     "rds:CreateDBInstance": {
+      "AllocatedStorage": "integer",
       "BackupTarget": "string",
+      "DBInstanceClass": "string",
+      "DBName": "string",
+      "Engine": "string",
+      "Iops": "integer",
       "ManageMasterUserPassword": "boolean",
-      "PubliclyAccessible": "boolean"
+      "MultiAZ": "boolean",
+      "PubliclyAccessible": "boolean",
+      "StorageEncrypted": "boolean"
     },
     "rds:CreateDBInstanceReadReplica": {
+      "AllocatedStorage": "integer",
+      "DBInstanceClass": "string",
+      "Iops": "integer",
+      "MultiAZ": "boolean",
       "PubliclyAccessible": "boolean"
     },
     "rds:CreateDBShardGroup": {
@@ -13361,6 +16614,9 @@
       "ManageMasterUserPassword": "boolean"
     },
     "rds:ModifyDBCluster": {
+      "AllocatedStorage": "integer",
+      "DBClusterInstanceClass": "string",
+      "Iops": "integer",
       "ManageMasterUserPassword": "boolean"
     },
     "rds:ModifyDBClusterGroup": {
@@ -13369,15 +16625,24 @@
       "EngineVersion": "string"
     },
     "rds:ModifyDBInstance": {
-      "ManageMasterUserPassword": "boolean"
+      "AllocatedStorage": "integer",
+      "DBInstanceClass": "string",
+      "Iops": "integer",
+      "ManageMasterUserPassword": "boolean",
+      "MultiAZ": "boolean"
     },
     "rds:ModifyTenantDatabase": {
       "ManageMasterUserPassword": "boolean"
     },
     "rds:RestoreDBClusterFromS3": {
       "DatabaseName": "string",
+      "Engine": "string",
       "ManageMasterUserPassword": "boolean",
       "StorageEncrypted": "boolean"
+    },
+    "rds:RestoreDBClusterFromSnapshot": {
+      "DBClusterInstanceClass": "string",
+      "Iops": "integer"
     },
     "rds:RestoreDBClusterGroupFromSnapshot": {
       "DeletionProtection": "boolean"
@@ -13385,18 +16650,41 @@
     "rds:RestoreDBClusterGroupToPointInTime": {
       "DeletionProtection": "boolean"
     },
+    "rds:RestoreDBClusterToPointInTime": {
+      "DBClusterInstanceClass": "string",
+      "Iops": "integer"
+    },
     "rds:RestoreDBInstanceFromDBSnapshot": {
+      "AllocatedStorage": "integer",
       "BackupTarget": "string",
+      "DBInstanceClass": "string",
+      "DBName": "string",
+      "Engine": "string",
+      "Iops": "integer",
       "ManageMasterUserPassword": "boolean",
+      "MultiAZ": "boolean",
       "PubliclyAccessible": "boolean"
     },
     "rds:RestoreDBInstanceFromS3": {
+      "AllocatedStorage": "integer",
+      "DBInstanceClass": "string",
+      "DBName": "string",
+      "Engine": "string",
+      "Iops": "integer",
       "ManageMasterUserPassword": "boolean",
-      "PubliclyAccessible": "boolean"
+      "MultiAZ": "boolean",
+      "PubliclyAccessible": "boolean",
+      "StorageEncrypted": "boolean"
     },
     "rds:RestoreDBInstanceToPointInTime": {
+      "AllocatedStorage": "integer",
       "BackupTarget": "string",
+      "DBInstanceClass": "string",
+      "DBName": "string",
+      "Engine": "string",
+      "Iops": "integer",
       "ManageMasterUserPassword": "boolean",
+      "MultiAZ": "boolean",
       "PubliclyAccessible": "boolean"
     },
     "redshift-serverless:CreateRoleAssociation": {
@@ -13594,6 +16882,13 @@
     "s3:UploadPartCopy": {
       "^x-amz-copy-source": "string",
       "^x-amz-server-side-encryption-customer-algorithm": "string"
+    },
+    "s3express:CreateSession": {
+      "^x-amz-create-session-mode": "string",
+      "^x-amz-server-side-encryption-aws-kms-key-id": "string"
+    },
+    "s3express:PutBucketInventoryConfiguration": {
+      "OptionalFields.Field": "string"
     },
     "s3tables:CreateTable": {
       "/namespace": "string",
@@ -13895,6 +17190,9 @@
     "ses:ListExportJobs": {
       "ExportSourceType": "string"
     },
+    "ses:SendBounce": {
+      "BounceSender": "string"
+    },
     "ses:SendBulkEmail": {
       "EndpointId": "string",
       "TenantName": "string"
@@ -13907,10 +17205,15 @@
       "Source": "string"
     },
     "ses:SendEmail": {
+      "Destination.BccAddresses.*": "string",
       "Destination.BccAddresses.member.*": "string",
+      "Destination.CcAddresses.*": "string",
       "Destination.CcAddresses.member.*": "string",
+      "Destination.ToAddresses.*": "string",
       "Destination.ToAddresses.member.*": "string",
       "EndpointId": "string",
+      "FeedbackForwardingEmailAddress": "string",
+      "FromEmailAddress": "string",
       "ReturnPath": "string",
       "Source": "string",
       "TenantName": "string"
@@ -14099,17 +17402,52 @@
         "rest-json/2018-11-29"
       ]
     },
+    "elasticloadbalancing:CreateLoadBalancer": {
+      "Scheme": [
+        "query/2012-06-01",
+        "query/2015-12-01"
+      ],
+      "SecurityGroups.member.*": [
+        "query/2012-06-01",
+        "query/2015-12-01"
+      ],
+      "SubnetMappings.member.*.SubnetId": [
+        "query/2015-12-01"
+      ],
+      "Subnets.member.*": [
+        "query/2012-06-01",
+        "query/2015-12-01"
+      ]
+    },
     "ses:SendEmail": {
+      "Content.Raw.Data": [
+        "rest-json/2019-09-27"
+      ],
+      "Destination.BccAddresses.*": [
+        "rest-json/2019-09-27"
+      ],
       "Destination.BccAddresses.member.*": [
         "query/2010-12-01"
       ],
+      "Destination.CcAddresses.*": [
+        "rest-json/2019-09-27"
+      ],
       "Destination.CcAddresses.member.*": [
         "query/2010-12-01"
+      ],
+      "Destination.ToAddresses.*": [
+        "rest-json/2019-09-27"
       ],
       "Destination.ToAddresses.member.*": [
         "query/2010-12-01"
       ],
       "EndpointId": [
+        "rest-json/2019-09-27"
+      ],
+      "FeedbackForwardingEmailAddress": [
+        "rest-json/2019-09-27"
+      ],
+      "FromEmailAddress": [
         "rest-json/2019-09-27"
       ],
       "ReturnPath": [
@@ -14156,18 +17494,24 @@
     "backup:UpdateReportPlan": "rest-json",
     "batch:SubmitServiceJob": "rest-json",
     "batch:UpdateServiceJob": "rest-json",
+    "bedrock-agentcore:BatchCreateMemoryRecords": "rest-json",
     "bedrock-agentcore:BatchDeleteMemoryRecords": "rest-json",
+    "bedrock-agentcore:BatchUpdateMemoryRecords": "rest-json",
     "bedrock-agentcore:CompleteResourceTokenAuth": "rest-json",
     "bedrock-agentcore:CreateAgentRuntime": "rest-json",
     "bedrock-agentcore:CreateBrowser": "rest-json",
     "bedrock-agentcore:CreateCodeInterpreter": "rest-json",
     "bedrock-agentcore:CreateEvent": "rest-json",
     "bedrock-agentcore:CreatePaymentManager": "rest-json",
+    "bedrock-agentcore:DeleteEvent": "rest-json",
     "bedrock-agentcore:DeleteMemoryRecord": "rest-json",
+    "bedrock-agentcore:GetEvent": "rest-json",
     "bedrock-agentcore:GetMemoryRecord": "rest-json",
     "bedrock-agentcore:GetWorkloadAccessTokenForUserId": "rest-json",
     "bedrock-agentcore:IngestData": "rest-json",
+    "bedrock-agentcore:ListEvents": "rest-json",
     "bedrock-agentcore:ListMemoryRecords": "rest-json",
+    "bedrock-agentcore:ListSessions": "rest-json",
     "bedrock-agentcore:RetrieveMemoryRecords": "rest-json",
     "bedrock-agentcore:UpdateAgentRuntime": "rest-json",
     "bedrock-agentcore:UpdatePaymentManager": "rest-json",
@@ -14431,6 +17775,7 @@
     "kms:GenerateDataKeyPairWithoutPlaintext": "json",
     "kms:GenerateDataKeyWithoutPlaintext": "json",
     "kms:GenerateMac": "json",
+    "kms:GenerateRandom": "json",
     "kms:GetKeyPolicy": "json",
     "kms:GetParametersForImport": "json",
     "kms:GetPublicKey": "json",
@@ -14473,9 +17818,9 @@
     "payment-cryptography:CreateKey": "json",
     "payment-cryptography:ExportKey": "json",
     "payment-cryptography:ImportKey": "json",
-    "pi:GetResourceMetrics": "smithy-rpc-v2-cbor",
     "quicksight:CreateAccountSubscription": "rest-json",
     "rds:CopyDBSnapshot": "query",
+    "rds:CreateBlueGreenDeployment": "query",
     "rds:CreateDBCluster": "query",
     "rds:CreateDBClusterEndpoint": "query",
     "rds:CreateDBClusterGroup": "query",
@@ -14488,8 +17833,10 @@
     "rds:ModifyDBInstance": "query",
     "rds:ModifyTenantDatabase": "query",
     "rds:RestoreDBClusterFromS3": "query",
+    "rds:RestoreDBClusterFromSnapshot": "query",
     "rds:RestoreDBClusterGroupFromSnapshot": "query",
     "rds:RestoreDBClusterGroupToPointInTime": "query",
+    "rds:RestoreDBClusterToPointInTime": "query",
     "rds:RestoreDBInstanceFromDBSnapshot": "query",
     "rds:RestoreDBInstanceFromS3": "query",
     "rds:RestoreDBInstanceToPointInTime": "query",
@@ -14538,6 +17885,8 @@
     "s3:PutObjectVersionTagging": "rest-xml",
     "s3:UploadPart": "rest-xml",
     "s3:UploadPartCopy": "rest-xml",
+    "s3express:CreateSession": "rest-xml",
+    "s3express:PutBucketInventoryConfiguration": "rest-xml",
     "s3tables:CreateTable": "rest-json",
     "s3tables:CreateTableBucket": "rest-json",
     "s3tables:DeleteNamespace": "rest-json",
@@ -14617,6 +17966,7 @@
     "ses:CreateIngressPoint": "smithy-rpc-v2-cbor",
     "ses:DisassociateEmailIdentityCertificate": "rest-json",
     "ses:ListExportJobs": "rest-json",
+    "ses:SendBounce": "query",
     "ses:SendBulkEmail": "rest-json",
     "ses:SendBulkTemplatedEmail": "query",
     "ses:SendEmail": "query",
@@ -14692,6 +18042,141 @@
     "kms:ReEncryptTo": {
       "kms:EncryptionAlgorithm": "SYMMETRIC_DEFAULT"
     },
+    "rds:AddRoleToDBInstance": {
+      "rds:Vpc": "true"
+    },
+    "rds:AddTagsToResource": {
+      "rds:Vpc": "true"
+    },
+    "rds:ApplyPendingMaintenanceAction": {
+      "rds:Vpc": "true"
+    },
+    "rds:CreateBlueGreenDeployment": {
+      "rds:Vpc": "true"
+    },
+    "rds:CreateDBCluster": {
+      "rds:Vpc": "true"
+    },
+    "rds:CreateDBInstance": {
+      "rds:MultiAz": "false",
+      "rds:Piops": "0",
+      "rds:StorageEncrypted": "false",
+      "rds:Vpc": "true"
+    },
+    "rds:CreateDBInstanceReadReplica": {
+      "rds:Vpc": "true"
+    },
+    "rds:CreateDBSnapshot": {
+      "rds:Vpc": "true"
+    },
+    "rds:CreateIntegration": {
+      "rds:Vpc": "true"
+    },
+    "rds:CreateTenantDatabase": {
+      "rds:Vpc": "true"
+    },
+    "rds:CrossRegionCommunication": {
+      "rds:Vpc": "true"
+    },
+    "rds:DeleteDBInstance": {
+      "rds:Vpc": "true"
+    },
+    "rds:DeleteTenantDatabase": {
+      "rds:Vpc": "true"
+    },
+    "rds:DeregisterDBProxyTargets": {
+      "rds:Vpc": "true"
+    },
+    "rds:DescribeDBInstanceAutomatedBackups": {
+      "rds:Vpc": "true"
+    },
+    "rds:DescribeDBInstances": {
+      "rds:Vpc": "true"
+    },
+    "rds:DescribeDBLogFiles": {
+      "rds:Vpc": "true"
+    },
+    "rds:DescribeDBSnapshotTenantDatabases": {
+      "rds:Vpc": "true"
+    },
+    "rds:DescribeDBSnapshots": {
+      "rds:Vpc": "true"
+    },
+    "rds:DescribePendingMaintenanceActions": {
+      "rds:Vpc": "true"
+    },
+    "rds:DescribeTenantDatabases": {
+      "rds:Vpc": "true"
+    },
+    "rds:DescribeValidDBInstanceModifications": {
+      "rds:Vpc": "true"
+    },
+    "rds:DownloadCompleteDBLogFile": {
+      "rds:Vpc": "true"
+    },
+    "rds:DownloadDBLogFilePortion": {
+      "rds:Vpc": "true"
+    },
+    "rds:FailoverDBCluster": {
+      "rds:Vpc": "true"
+    },
+    "rds:ListTagsForResource": {
+      "rds:Vpc": "true"
+    },
+    "rds:ModifyActivityStream": {
+      "rds:Vpc": "true"
+    },
+    "rds:ModifyDBInstance": {
+      "rds:Vpc": "true"
+    },
+    "rds:ModifyTenantDatabase": {
+      "rds:Vpc": "true"
+    },
+    "rds:PromoteReadReplica": {
+      "rds:Vpc": "true"
+    },
+    "rds:RebootDBInstance": {
+      "rds:Vpc": "true"
+    },
+    "rds:RegisterDBProxyTargets": {
+      "rds:Vpc": "true"
+    },
+    "rds:RemoveRoleFromDBInstance": {
+      "rds:Vpc": "true"
+    },
+    "rds:RemoveTagsFromResource": {
+      "rds:Vpc": "true"
+    },
+    "rds:RestoreDBInstanceFromDBSnapshot": {
+      "rds:Vpc": "true"
+    },
+    "rds:RestoreDBInstanceFromS3": {
+      "rds:Vpc": "true"
+    },
+    "rds:RestoreDBInstanceToPointInTime": {
+      "rds:Vpc": "true"
+    },
+    "rds:StartActivityStream": {
+      "rds:Vpc": "true"
+    },
+    "rds:StartDBInstance": {
+      "rds:Vpc": "true"
+    },
+    "rds:StartDBInstanceAutomatedBackupsReplication": {
+      "rds:Vpc": "true"
+    },
+    "rds:StopActivityStream": {
+      "rds:Vpc": "true"
+    },
+    "rds:StopDBInstance": {
+      "rds:Vpc": "true"
+    },
+    "rds:StopDBInstanceAutomatedBackupsReplication": {
+      "rds:Vpc": "true"
+    },
+    "rds:SwitchoverReadReplica": {
+      "rds:Vpc": "true"
+    },
     "s3:CompleteMultipartUpload": {
       "s3:ObjectCreationOperation": "true"
     },
@@ -14721,628 +18206,1082 @@
   "apiValues": {
     "ses:AssociateEmailIdentityCertificate": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:BatchGetMetricData": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:CancelExportJob": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:CloneReceiptRuleSet": {
+      "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:CreateConfigurationSet": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:CreateConfigurationSetEventDestination": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:CreateConfigurationSetTrackingOptions": {
+      "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:CreateContact": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:CreateContactList": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:CreateCustomVerificationEmailTemplate": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:CreateDedicatedIpPool": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:CreateDeliverabilityTestReport": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:CreateDnsSetupUrl": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:CreateEmailIdentity": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:CreateEmailIdentityPolicy": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:CreateEmailTemplate": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:CreateExportJob": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:CreateImportJob": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:CreateMultiRegionEndpoint": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:CreateReceiptFilter": {
+      "ses:ApiVersion": {
+        "query/2010-12-01": "1",
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:CreateReceiptRule": {
+      "ses:ApiVersion": {
+        "query/2010-12-01": "1",
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:CreateReceiptRuleSet": {
+      "ses:ApiVersion": {
+        "query/2010-12-01": "1",
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:CreateTemplate": {
+      "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:CreateTenant": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:CreateTenantResourceAssociation": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:DeleteConfigurationSet": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:DeleteConfigurationSetEventDestination": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:DeleteConfigurationSetTrackingOptions": {
+      "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:DeleteContact": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:DeleteContactList": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:DeleteCustomVerificationEmailTemplate": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:DeleteDedicatedIpPool": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:DeleteEmailIdentity": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:DeleteEmailIdentityPolicy": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:DeleteEmailTemplate": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:DeleteIdentity": {
+      "ses:ApiVersion": {
+        "query/2010-12-01": "1",
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:DeleteIdentityPolicy": {
+      "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:DeleteMultiRegionEndpoint": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:DeleteReceiptFilter": {
+      "ses:ApiVersion": {
+        "query/2010-12-01": "1",
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:DeleteReceiptRule": {
+      "ses:ApiVersion": {
+        "query/2010-12-01": "1",
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:DeleteReceiptRuleSet": {
+      "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:DeleteSuppressedDestination": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:DeleteTemplate": {
+      "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:DeleteTenant": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:DeleteTenantResourceAssociation": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:DeleteVerifiedEmailAddress": {
+      "ses:ApiVersion": {
+        "query/2010-12-01": "1",
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:DescribeActiveReceiptRuleSet": {
+      "ses:ApiVersion": {
+        "query/2010-12-01": "1",
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:DescribeConfigurationSet": {
+      "ses:ApiVersion": {
+        "query/2010-12-01": "1",
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:DescribeReceiptRule": {
+      "ses:ApiVersion": {
+        "query/2010-12-01": "1",
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:DescribeReceiptRuleSet": {
+      "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:DisassociateEmailIdentityCertificate": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:GetAccount": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:GetAccountSendingEnabled": {
+      "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:GetBlacklistReports": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:GetConfigurationSet": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:GetConfigurationSetEventDestinations": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:GetContact": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:GetContactList": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:GetCustomVerificationEmailTemplate": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:GetDedicatedIp": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:GetDedicatedIpPool": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:GetDedicatedIps": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:GetDeliverabilityDashboardOptions": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:GetDeliverabilityTestReport": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:GetDomainDeliverabilityCampaign": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:GetDomainStatisticsReport": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:GetEmailAddressInsights": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:GetEmailIdentity": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:GetEmailIdentityPolicies": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:GetEmailTemplate": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:GetExportJob": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:GetHealth": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:GetIdentityDkimAttributes": {
+      "ses:ApiVersion": {
+        "query/2010-12-01": "1",
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:GetIdentityMailFromDomainAttributes": {
+      "ses:ApiVersion": {
+        "query/2010-12-01": "1",
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:GetIdentityNotificationAttributes": {
+      "ses:ApiVersion": {
+        "query/2010-12-01": "1",
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:GetIdentityPolicies": {
+      "ses:ApiVersion": {
+        "query/2010-12-01": "1",
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:GetIdentityVerificationAttributes": {
+      "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:GetImportJob": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:GetMessageInsights": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:GetMultiRegionEndpoint": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:GetRecommendation": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:GetReputationEntity": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:GetSendQuota": {
+      "ses:ApiVersion": {
+        "query/2010-12-01": "1",
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:GetSendStatistics": {
+      "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:GetSuppressedDestination": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:GetTemplate": {
+      "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:GetTenant": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:ListConfigurationSets": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:ListContactLists": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:ListContacts": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:ListCustomVerificationEmailTemplates": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:ListDedicatedIpPools": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:ListDeliverabilityTestReports": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:ListDomainDeliverabilityCampaigns": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:ListEmailIdentities": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:ListEmailIdentityCertificates": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:ListEmailTemplates": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:ListExportJobs": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:ListIdentities": {
+      "ses:ApiVersion": {
+        "query/2010-12-01": "1",
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:ListIdentityPolicies": {
+      "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:ListImportJobs": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:ListMultiRegionEndpoints": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:ListReceiptFilters": {
+      "ses:ApiVersion": {
+        "query/2010-12-01": "1",
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:ListReceiptRuleSets": {
+      "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:ListRecommendationEvents": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:ListRecommendations": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:ListReputationEntities": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:ListResourceTenants": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:ListSuppressedDestinations": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:ListTagsForResource": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:ListTemplates": {
+      "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:ListTenantResources": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:ListTenants": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:ListVerifiedEmailAddresses": {
+      "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:PutAccountDedicatedIpWarmupAttributes": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:PutAccountDeliveryAttributes": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:PutAccountDetails": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:PutAccountPricingAttributes": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:PutAccountSendingAttributes": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:PutAccountSuppressionAttributes": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:PutAccountVdmAttributes": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:PutConfigurationSetArchivingOptions": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:PutConfigurationSetDeliveryOptions": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:PutConfigurationSetReputationOptions": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:PutConfigurationSetSendingOptions": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:PutConfigurationSetSuppressionOptions": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:PutConfigurationSetTrackingOptions": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:PutConfigurationSetVdmOptions": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:PutDedicatedIpInPool": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:PutDedicatedIpPoolScalingAttributes": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:PutDedicatedIpWarmupAttributes": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:PutDeliverabilityDashboardOption": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:PutEmailIdentityConfigurationSetAttributes": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:PutEmailIdentityDkimAttributes": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:PutEmailIdentityDkimSigningAttributes": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:PutEmailIdentityFeedbackAttributes": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:PutEmailIdentityMailFromAttributes": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:PutIdentityPolicy": {
+      "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:PutSuppressedDestination": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:PutTenantSuppressionAttributes": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:ReorderReceiptRuleSet": {
+      "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:SendBulkEmail": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:SendBulkTemplatedEmail": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:SendCustomVerificationEmail": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:SendEmail": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:SendRawEmail": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:SendTemplatedEmail": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:SetActiveReceiptRuleSet": {
+      "ses:ApiVersion": {
+        "query/2010-12-01": "1",
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:SetIdentityDkimEnabled": {
+      "ses:ApiVersion": {
+        "query/2010-12-01": "1",
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:SetIdentityFeedbackForwardingEnabled": {
+      "ses:ApiVersion": {
+        "query/2010-12-01": "1",
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:SetIdentityHeadersInNotificationsEnabled": {
+      "ses:ApiVersion": {
+        "query/2010-12-01": "1",
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:SetIdentityMailFromDomain": {
+      "ses:ApiVersion": {
+        "query/2010-12-01": "1",
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:SetIdentityNotificationTopic": {
+      "ses:ApiVersion": {
+        "query/2010-12-01": "1",
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:SetReceiptRulePosition": {
+      "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:TagResource": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:TestRenderEmailTemplate": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:TestRenderTemplate": {
+      "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:UntagResource": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:UpdateAccountSendingEnabled": {
+      "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:UpdateConfigurationSet": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:UpdateConfigurationSetEventDestination": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:UpdateConfigurationSetReputationMetricsEnabled": {
+      "ses:ApiVersion": {
+        "query/2010-12-01": "1",
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:UpdateConfigurationSetSendingEnabled": {
+      "ses:ApiVersion": {
+        "query/2010-12-01": "1",
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:UpdateConfigurationSetTrackingOptions": {
+      "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:UpdateContact": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:UpdateContactList": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:UpdateCustomVerificationEmailTemplate": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:UpdateEmailIdentityPolicy": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:UpdateEmailTemplate": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:UpdateReceiptRule": {
+      "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:UpdateRecommendation": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:UpdateReputationEntityCustomerManagedStatus": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
     },
     "ses:UpdateReputationEntityPolicy": {
       "ses:ApiVersion": {
+        "query/2010-12-01": "1",
         "rest-json/2019-09-27": "2"
       }
+    },
+    "ses:UpdateTemplate": {
+      "ses:ApiVersion": {
+        "query/2010-12-01": "1",
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:VerifyDomainDkim": {
+      "ses:ApiVersion": {
+        "query/2010-12-01": "1",
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:VerifyDomainIdentity": {
+      "ses:ApiVersion": {
+        "query/2010-12-01": "1",
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:VerifyEmailAddress": {
+      "ses:ApiVersion": {
+        "query/2010-12-01": "1",
+        "rest-json/2019-09-27": "2"
+      }
+    },
+    "ses:VerifyEmailIdentity": {
+      "ses:ApiVersion": {
+        "query/2010-12-01": "1",
+        "rest-json/2019-09-27": "2"
+      }
+    }
+  },
+  "forwardedValues": {
+    "kms:CreateGrant": {
+      "kms:GrantIsForAWSResource": "true"
+    },
+    "kms:ListGrants": {
+      "kms:GrantIsForAWSResource": "true"
+    },
+    "kms:RevokeGrant": {
+      "kms:GrantIsForAWSResource": "true"
     }
   },
   "memberNames": {
@@ -15468,7 +19407,9 @@
   },
   "entryLists": {
     "aws-marketplace:StartChangeSet": "ChangeSet",
+    "bedrock-agentcore:BatchCreateMemoryRecords": "records",
     "bedrock-agentcore:BatchDeleteMemoryRecords": "records",
+    "bedrock-agentcore:BatchUpdateMemoryRecords": "records",
     "ecs:RegisterDaemonTaskDefinition": "containerDefinitions",
     "ecs:RegisterTaskDefinition": "containerDefinitions",
     "events:PutEvents": "Entries",
@@ -15512,7 +19453,68 @@
         ],
         "instances": "every"
       }
+    },
+    "ses:SendEmail": {
+      "ses:FromAddress": {
+        "in": "Content.Raw.Data",
+        "names": [
+          "From"
+        ],
+        "instances": "first"
+      },
+      "ses:FromDisplayName": {
+        "in": "Content.Raw.Data",
+        "names": [
+          "From"
+        ],
+        "instances": "first"
+      },
+      "ses:Recipients": {
+        "in": "Content.Raw.Data",
+        "names": [
+          "To",
+          "Cc",
+          "Bcc"
+        ],
+        "instances": "every"
+      }
     }
+  },
+  "keyValues": {
+    "airflow:DagAccessEntity": [
+      "AUDIT_LOG",
+      "CODE",
+      "DEPENDENCIES",
+      "HITL_DETAIL",
+      "RUN",
+      "TASK",
+      "TASK_INSTANCE",
+      "TASK_LOGS",
+      "VERSION",
+      "WARNING",
+      "XCOM"
+    ],
+    "airflow:ResourceAction": [
+      "GET",
+      "POST",
+      "PUT",
+      "DELETE",
+      "LIST"
+    ],
+    "airflow:ResourceType": [
+      "DAG",
+      "Connection",
+      "Variable",
+      "Pool",
+      "Asset",
+      "AssetAlias",
+      "Configuration",
+      "View",
+      "CustomView"
+    ]
+  },
+  "operationActions": {
+    "airflow:CheckAuthorization": "airflow:AccessAirflowResource"
   },
   "arnKeyResources": {
     "bedrock:Converse": {
@@ -15800,6 +19802,12 @@
     },
     "s3:PutObject": {
       "s3:x-amz-server-side-encryption-aws-kms-key-id": {
+        "namespace": "kms",
+        "type": "key"
+      }
+    },
+    "s3express:CreateSession": {
+      "s3express:x-amz-server-side-encryption-aws-kms-key-id": {
         "namespace": "kms",
         "type": "key"
       }

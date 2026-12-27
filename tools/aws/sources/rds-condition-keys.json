@@ -1,0 +1,327 @@
+{
+  "_source": {
+    "pages": [
+      "https://docs.aws.amazon.com/service-authorization/latest/reference/list_rds.html",
+      "https://servicereference.us-east-1.amazonaws.com/v1/rds/rds.json",
+      "https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/security_iam_id-based-policy-examples-create-and-modify-examples.html",
+      "https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/UsingWithRDS.IAM.Conditions.Examples.html",
+      "https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_VPC.WorkingWithRDSInstanceinaVPC.html"
+    ],
+    "fetcher": "tools/aws/fetch_rds_conditions.py",
+    "retrieved": "2026-12-24",
+    "note": "Each key the Service Reference lists on a DB instance, with its row, the request member botocore names for it on each operation listing it, and the member of the DB instance holding it; the keys whose rows give them a resource's tags; the key whose row gives it a request's; and the user guide's policy conditioning every resource of a create."
+  },
+  "keys": [
+    {
+      "key": "rds:DatabaseClass",
+      "path": "DBClusterInstanceClass",
+      "operations": [
+        "CreateDBCluster",
+        "ModifyDBCluster",
+        "RestoreDBClusterFromSnapshot",
+        "RestoreDBClusterToPointInTime"
+      ],
+      "row": "Filters access by the type of DB instance class"
+    },
+    {
+      "key": "rds:DatabaseClass",
+      "path": "DBInstanceClass",
+      "operations": [
+        "CreateDBInstance",
+        "CreateDBInstanceReadReplica",
+        "ModifyDBInstance",
+        "RestoreDBInstanceFromDBSnapshot",
+        "RestoreDBInstanceFromS3",
+        "RestoreDBInstanceToPointInTime"
+      ],
+      "row": "Filters access by the type of DB instance class"
+    },
+    {
+      "key": "rds:DatabaseClass",
+      "path": "TargetDBInstanceClass",
+      "operations": [
+        "CreateBlueGreenDeployment"
+      ],
+      "row": "Filters access by the type of DB instance class"
+    },
+    {
+      "key": "rds:DatabaseEngine",
+      "path": "Engine",
+      "operations": [
+        "CreateDBCluster",
+        "CreateDBInstance",
+        "RestoreDBClusterFromS3",
+        "RestoreDBInstanceFromDBSnapshot",
+        "RestoreDBInstanceFromS3",
+        "RestoreDBInstanceToPointInTime"
+      ],
+      "row": "Filters access by the database engine. For possible values refer to the engine parameter in CreateDBInstance API"
+    },
+    {
+      "key": "rds:DatabaseName",
+      "path": "DBName",
+      "operations": [
+        "CreateDBInstance",
+        "RestoreDBInstanceFromDBSnapshot",
+        "RestoreDBInstanceFromS3",
+        "RestoreDBInstanceToPointInTime"
+      ],
+      "row": "Filters access by the user-defined name of the database on the DB instance"
+    },
+    {
+      "key": "rds:DatabaseName",
+      "path": "DatabaseName",
+      "operations": [
+        "CreateDBCluster",
+        "RestoreDBClusterFromS3"
+      ],
+      "row": "Filters access by the user-defined name of the database on the DB instance"
+    },
+    {
+      "key": "rds:MultiAz",
+      "path": "MultiAZ",
+      "operations": [
+        "CreateDBInstance",
+        "CreateDBInstanceReadReplica",
+        "ModifyDBInstance",
+        "RestoreDBInstanceFromDBSnapshot",
+        "RestoreDBInstanceFromS3",
+        "RestoreDBInstanceToPointInTime"
+      ],
+      "row": "Filters access by the value that specifies whether the DB instance runs in multiple Availability Zones. To indicate that the DB instance is using Multi-AZ, specify true",
+      "default": "false",
+      "defaultSentence": "Grant permission to create a DB instance that uses a specific DB engine and isn't MultiAZ",
+      "defaultOperations": [
+        "CreateDBInstance"
+      ]
+    },
+    {
+      "key": "rds:Piops",
+      "path": "Iops",
+      "operations": [
+        "CreateDBCluster",
+        "CreateDBInstance",
+        "CreateDBInstanceReadReplica",
+        "ModifyDBCluster",
+        "ModifyDBInstance",
+        "RestoreDBClusterFromSnapshot",
+        "RestoreDBClusterToPointInTime",
+        "RestoreDBInstanceFromDBSnapshot",
+        "RestoreDBInstanceFromS3",
+        "RestoreDBInstanceToPointInTime"
+      ],
+      "row": "Filters access by the value that contains the number of Provisioned IOPS (PIOPS) that the instance supports. To indicate a DB instance that does not have PIOPS enabled, specify 0",
+      "default": "0",
+      "defaultSentence": "To indicate a DB instance that does not have PIOPS enabled, specify 0",
+      "defaultOperations": [
+        "CreateDBInstance"
+      ]
+    },
+    {
+      "key": "rds:Piops",
+      "path": "TargetIops",
+      "operations": [
+        "CreateBlueGreenDeployment"
+      ],
+      "row": "Filters access by the value that contains the number of Provisioned IOPS (PIOPS) that the instance supports. To indicate a DB instance that does not have PIOPS enabled, specify 0"
+    },
+    {
+      "key": "rds:StorageEncrypted",
+      "path": "StorageEncrypted",
+      "operations": [
+        "CreateDBCluster",
+        "CreateDBInstance",
+        "RestoreDBClusterFromS3",
+        "RestoreDBInstanceFromS3"
+      ],
+      "row": "Filters access by the value that specifies whether the DB instance storage should be encrypted. To enforce storage encryption, specify true",
+      "default": "false",
+      "defaultSentence": "By default, it isn't encrypted.",
+      "defaultOperations": [
+        "CreateDBInstance"
+      ]
+    },
+    {
+      "key": "rds:StorageSize",
+      "path": "AllocatedStorage",
+      "operations": [
+        "CreateDBCluster",
+        "CreateDBInstance",
+        "CreateDBInstanceReadReplica",
+        "ModifyDBCluster",
+        "ModifyDBInstance",
+        "RestoreDBInstanceFromDBSnapshot",
+        "RestoreDBInstanceFromS3",
+        "RestoreDBInstanceToPointInTime"
+      ],
+      "row": "Filters access by the storage volume size (in GB)"
+    },
+    {
+      "key": "rds:StorageSize",
+      "path": "TargetAllocatedStorage",
+      "operations": [
+        "CreateBlueGreenDeployment"
+      ],
+      "row": "Filters access by the storage volume size (in GB)"
+    },
+    {
+      "key": "rds:Vpc",
+      "operationValues": {
+        "AddRoleToDBInstance": "true",
+        "AddTagsToResource": "true",
+        "ApplyPendingMaintenanceAction": "true",
+        "CreateBlueGreenDeployment": "true",
+        "CreateDBCluster": "true",
+        "CreateDBInstance": "true",
+        "CreateDBInstanceReadReplica": "true",
+        "CreateDBSnapshot": "true",
+        "CreateIntegration": "true",
+        "CreateTenantDatabase": "true",
+        "CrossRegionCommunication": "true",
+        "DeleteDBInstance": "true",
+        "DeleteTenantDatabase": "true",
+        "DeregisterDBProxyTargets": "true",
+        "DescribeDBInstanceAutomatedBackups": "true",
+        "DescribeDBInstances": "true",
+        "DescribeDBLogFiles": "true",
+        "DescribeDBSnapshotTenantDatabases": "true",
+        "DescribeDBSnapshots": "true",
+        "DescribePendingMaintenanceActions": "true",
+        "DescribeTenantDatabases": "true",
+        "DescribeValidDBInstanceModifications": "true",
+        "DownloadCompleteDBLogFile": "true",
+        "DownloadDBLogFilePortion": "true",
+        "FailoverDBCluster": "true",
+        "ListTagsForResource": "true",
+        "ModifyActivityStream": "true",
+        "ModifyDBInstance": "true",
+        "ModifyTenantDatabase": "true",
+        "PromoteReadReplica": "true",
+        "RebootDBInstance": "true",
+        "RegisterDBProxyTargets": "true",
+        "RemoveRoleFromDBInstance": "true",
+        "RemoveTagsFromResource": "true",
+        "RestoreDBInstanceFromDBSnapshot": "true",
+        "RestoreDBInstanceFromS3": "true",
+        "RestoreDBInstanceToPointInTime": "true",
+        "StartActivityStream": "true",
+        "StartDBInstance": "true",
+        "StartDBInstanceAutomatedBackupsReplication": "true",
+        "StopActivityStream": "true",
+        "StopDBInstance": "true",
+        "StopDBInstanceAutomatedBackupsReplication": "true",
+        "SwitchoverReadReplica": "true"
+      },
+      "row": "Filters access by the value that specifies whether the DB instance runs in an Amazon Virtual Private Cloud (Amazon VPC). To indicate that the DB instance runs in an Amazon VPC, specify true",
+      "sentence": "Your DB instance is in a virtual private cloud (VPC)."
+    }
+  ],
+  "storedKeys": [
+    {
+      "key": "rds:DatabaseClass",
+      "member": "DBInstanceClass",
+      "requestFirst": true
+    },
+    {
+      "key": "rds:DatabaseEngine",
+      "member": "Engine",
+      "requestFirst": true
+    },
+    {
+      "key": "rds:DatabaseName",
+      "member": "DBName",
+      "requestFirst": true
+    },
+    {
+      "key": "rds:MultiAz",
+      "member": "MultiAZ",
+      "requestFirst": true
+    },
+    {
+      "key": "rds:Piops",
+      "member": "Iops",
+      "unset": "0",
+      "requestFirst": true
+    },
+    {
+      "key": "rds:StorageEncrypted",
+      "member": "StorageEncrypted",
+      "requestFirst": true
+    },
+    {
+      "key": "rds:StorageSize",
+      "member": "AllocatedStorage",
+      "requestFirst": true
+    }
+  ],
+  "tagKeys": [
+    {
+      "prefix": "rds:cluster-pg-tag/",
+      "resource": "DB cluster parameter group",
+      "row": "Filters access by the tag attached to a DB cluster parameter group"
+    },
+    {
+      "prefix": "rds:cluster-snapshot-tag/",
+      "resource": "DB cluster snapshot",
+      "row": "Filters access by the tag attached to a DB cluster snapshot"
+    },
+    {
+      "prefix": "rds:cluster-tag/",
+      "resource": "DB cluster",
+      "row": "Filters access by the tag attached to a DB cluster"
+    },
+    {
+      "prefix": "rds:db-tag/",
+      "resource": "DB instance",
+      "row": "Filters access by the tag attached to a DB instance"
+    },
+    {
+      "prefix": "rds:es-tag/",
+      "resource": "event subscription",
+      "row": "Filters access by the tag attached to an event subscription"
+    },
+    {
+      "prefix": "rds:og-tag/",
+      "resource": "DB option group",
+      "row": "Filters access by the tag attached to a DB option group"
+    },
+    {
+      "prefix": "rds:pg-tag/",
+      "resource": "DB parameter group",
+      "row": "Filters access by the tag attached to a DB parameter group"
+    },
+    {
+      "prefix": "rds:ri-tag/",
+      "resource": "reserved DB instance",
+      "row": "Filters access by the tag attached to a reserved DB instance"
+    },
+    {
+      "prefix": "rds:secgrp-tag/",
+      "resource": "DB security group",
+      "row": "Filters access by the tag attached to a DB security group"
+    },
+    {
+      "prefix": "rds:snapshot-tag/",
+      "resource": "DB snapshot",
+      "row": "Filters access by the tag attached to a DB snapshot"
+    },
+    {
+      "prefix": "rds:subgrp-tag/",
+      "resource": "DB subnet group",
+      "row": "Filters access by the tag attached to a DB subnet group"
+    }
+  ],
+  "requestTagKey": {
+    "prefix": "rds:req-tag/",
+    "row": "Filters access by the set of tag keys and values that can be used to tag a resource"
+  },
+  "everyResource": {
+    "operation": "CreateDBInstance",
+    "keys": [
+      "rds:DatabaseClass",
+      "rds:DatabaseEngine",
+      "rds:MultiAz",
+      "rds:Piops"
+    ]
+  }
+}

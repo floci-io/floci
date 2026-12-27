@@ -21,6 +21,63 @@ class ApsAlertManagerDefinitionFileTest {
     private static final ServicePrincipalKeys.Key WORKSPACE_KEY = new ServicePrincipalKeys().issue("aps",
             "arn:aws:aps:us-east-1:" + WORKSPACE_ACCOUNT + ":workspace/ws-1", WORKSPACE_ACCOUNT);
 
+    // Catches: a routing tree's nodes counted without its top route, without the routes nested under others, or without
+    // end for a route aliased into itself; the inhibition rules miscounted, or a definition Floci cannot read counted.
+    @Test
+    void aDefinitionsSizeCountsItsInhibitionRulesAndEveryRouteOfItsTree() {
+        String tree = """
+                alertmanager_config: |
+                  route:
+                    receiver: default
+                    routes:
+                      - receiver: default
+                        routes:
+                          - receiver: default
+                          - receiver: default
+                      - receiver: default
+                  inhibit_rules:
+                    - source_matchers: ['a="1"']
+                    - source_matchers: ['a="2"']
+                """;
+        String looped = """
+                alertmanager_config: |
+                  route: &top
+                    receiver: default
+                    routes:
+                      - *top
+                """;
+
+        assertEquals(new ApsAlertManagerDefinitionFile.Size(2, 5), size(tree, 100));
+        assertEquals(new ApsAlertManagerDefinitionFile.Size(0, 101), size(looped, 100));
+        assertEquals(new ApsAlertManagerDefinitionFile.Size(0, 0), size("alertmanager_config: [unclosed\n", 100));
+        assertEquals(new ApsAlertManagerDefinitionFile.Size(0, 0), size("template_files: {}\n", 100));
+    }
+
+    // Catches: inhibition rules or child routes a merge key gives left out of the count, which Alertmanager's yaml.v2
+    // decoder reads, so a definition past either quota is taken.
+    @Test
+    void inhibitionRulesAndRoutesAMergeKeyGivesAreCounted() {
+        String merged = """
+                alertmanager_config: |
+                  <<: {inhibit_rules: [{source_matchers: ['a="1"']}, {source_matchers: ['a="2"']}]}
+                  route:
+                    receiver: default
+                    routes:
+                      - &leaf
+                        receiver: default
+                        routes:
+                          - receiver: default
+                      - <<: *leaf
+                        receiver: other
+                """;
+
+        assertEquals(new ApsAlertManagerDefinitionFile.Size(2, 5), size(merged, 100));
+    }
+
+    private static ApsAlertManagerDefinitionFile.Size size(String definition, long most) {
+        return ApsAlertManagerDefinitionFile.size(definition.getBytes(StandardCharsets.UTF_8), most);
+    }
+
     @Test
     void anSnsReceiverPublishesToFlociWithTheKeyStandingForAmpActingForTheWorkspace() {
         String definition = forCortex("""

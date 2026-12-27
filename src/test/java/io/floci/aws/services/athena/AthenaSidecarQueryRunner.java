@@ -20,6 +20,7 @@ import java.time.Duration;
 import java.util.List;
 
 import static org.awaitility.Awaitility.await;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.Mockito.mock;
 
 /**
@@ -76,6 +77,14 @@ class AthenaSidecarQueryRunner {
                 .until(() -> RequestScopes.callAs(ACCOUNT, region, () -> athena.getQueryExecution(region, id)),
                         found -> found.getStatus().getState() != QueryExecutionState.RUNNING
                                 && found.getStatus().getState() != QueryExecutionState.QUEUED);
+    }
+
+    /** The first page of the results of {@code sql}, which has to succeed. */
+    ResultSet results(String sql) {
+        QueryExecution execution = execute(sql, null);
+        assertEquals(QueryExecutionState.SUCCEEDED, execution.getStatus().getState(),
+                execution.getStatus().getStateChangeReason());
+        return results(execution);
     }
 
     /** The first page of {@code execution}'s results, as {@code GetQueryResults} returns it. */

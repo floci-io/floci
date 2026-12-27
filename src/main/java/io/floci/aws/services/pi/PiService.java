@@ -265,8 +265,7 @@ public class PiService implements Resettable, AccountPurgeable {
         JsonNode requestedActions = request.path("AuthorizedActions");
         List<String> actions = requestedActions.isMissingNode() || requestedActions.isNull()
                 || (requestedActions.isArray() && requestedActions.isEmpty())
-                ? List.of() : PiDimensions.strings(requestedActions, "AuthorizedActions").stream()
-                        .map(action -> "pi:" + action).toList();
+                ? List.of() : PiDimensions.strings(requestedActions, "AuthorizedActions");
         if (!RequestResources.responseActions("pi:ListAvailableResourceDimensions").keySet().containsAll(actions)) {
             throw invalid("Unsupported AuthorizedActions");
         }

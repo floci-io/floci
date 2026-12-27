@@ -4,24 +4,44 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 
 import java.time.Instant;
+import java.util.Locale;
 import java.util.UUID;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * Backup ARNs: {@code <table ARN>/backup/<14-digit epoch millis>-<8 hex digits>}.
+ * Backup, export and import ARNs: {@code <table ARN>/<kind>/<14-digit epoch millis>-<8 hex digits>}.
  */
 final class DynamoDbBackupArns {
 
-    private static final Pattern RESOURCE = Pattern.compile("table/([a-zA-Z0-9_.\\-]{3,255})/backup/([^/]{3,})");
+    private static final Pattern RESOURCE =
+            Pattern.compile("table/([a-zA-Z0-9_.\\-]{3,255})/(backup|export|import)/([^/]{3,})");
     private static final Pattern BACKUP_ID = Pattern.compile("\\d{14}-[0-9a-fA-F]{8}");
+
+    enum Kind {
+        BACKUP("Backup"), EXPORT("Export"), IMPORT("Import");
+
+        private final String label;
+
+        Kind(String label) {
+            this.label = label;
+        }
+
+        String label() {
+            return label;
+        }
+
+        String segment() {
+            return name().toLowerCase(Locale.ROOT);
+        }
+    }
 
     private DynamoDbBackupArns() {}
 
     record BackupArn(String arn, String partition, String service, String region, String accountId,
                      String tableName, String backupId) {
 
-        /** AWS answers "Invalid Request: BackupArn is not valid" when this fails. */
+        /** AWS answers "Invalid Request: BackupArn is not valid", or its export or import form, when this fails. */
         boolean isValid(String regionPartition) {
             return "dynamodb".equals(service) && regionPartition.equals(partition) && !accountId.isEmpty()
                     && BACKUP_ID.matcher(backupId).matches();
@@ -33,38 +53,42 @@ final class DynamoDbBackupArns {
     }
 
     /**
-     * AWS answers "Invalid Backup ARN" when it cannot split the input into the ARN fields. It checks
-     * the account right after this, before the rest of the ARN.
+     * AWS answers "Invalid Backup ARN", "Invalid Export ARN" or "Invalid Import ARN" when it cannot split
+     * the input into the ARN fields. It checks the account right after this, before the rest of the ARN.
      */
-    static AwsArnUtils.Arn split(String input) {
+    static AwsArnUtils.Arn split(String input, Kind kind) {
         AwsArnUtils.Arn arn;
         try {
             arn = AwsArnUtils.parse(input);
         } catch (IllegalArgumentException e) {
-            throw invalidBackupArn();
+            throw invalidArn(kind);
         }
         if (arn.partition().isEmpty() || arn.service().isEmpty() || arn.resource().isEmpty()) {
-            throw invalidBackupArn();
+            throw invalidArn(kind);
         }
         return arn;
     }
 
-    /** AWS answers "Invalid Backup ARN" when the resource is not a table and a backup id. */
     static BackupArn parse(String input) {
-        AwsArnUtils.Arn arn = split(input);
+        return parse(input, Kind.BACKUP);
+    }
+
+    /** AWS gives the same answer as in {@link #split} when the resource is not a table and an id of that kind. */
+    static BackupArn parse(String input, Kind kind) {
+        AwsArnUtils.Arn arn = split(input, kind);
         Matcher resource = RESOURCE.matcher(arn.resource());
-        if (!resource.matches()) {
-            throw invalidBackupArn();
+        if (!resource.matches() || !kind.segment().equals(resource.group(2))) {
+            throw invalidArn(kind);
         }
         return new BackupArn(input, arn.partition(), arn.service(), arn.region(), arn.accountId(),
-                resource.group(1), resource.group(2));
+                resource.group(1), resource.group(3));
     }
 
     static String mint(String tableArn, Instant creationDateTime) {
         return tableArn + "/backup/" + timedId(creationDateTime);
     }
 
-    /** AWS ids a backup and an export by their time in milliseconds and 8 random hex digits. */
+    /** AWS ids a backup, an export and an import by their time in milliseconds and 8 random hex digits. */
     static String timedId(Instant time) {
         return String.format("%014d", time.toEpochMilli()) + "-" + UUID.randomUUID().toString().substring(0, 8);
     }
@@ -74,7 +98,7 @@ final class DynamoDbBackupArns {
         return tableArn + "/backup/" + String.format("%014d", creationDateTime.toEpochMilli()) + "-00000000";
     }
 
-    private static AwsException invalidBackupArn() {
-        return new AwsException("ValidationException", "Invalid Backup ARN", 400);
+    private static AwsException invalidArn(Kind kind) {
+        return new AwsException("ValidationException", "Invalid " + kind.label() + " ARN", 400);
     }
 }

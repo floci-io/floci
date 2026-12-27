@@ -3,7 +3,6 @@ package io.floci.aws.services.aps;
 import io.floci.aws.core.common.EpochSeconds;
 import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.PaginatedResult;
-import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.aps.model.AnomalyDetector;
 import jakarta.inject.Inject;
@@ -16,8 +15,6 @@ import jakarta.ws.rs.Path;
 import jakarta.ws.rs.PathParam;
 import jakarta.ws.rs.Produces;
 import jakarta.ws.rs.QueryParam;
-import jakarta.ws.rs.core.Context;
-import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import tools.jackson.databind.ObjectMapper;
@@ -53,17 +50,17 @@ public class ApsAnomalyDetectorController {
 
     @POST
     @Path(DETECTORS)
-    public Response createAnomalyDetector(@Context HttpHeaders headers, @PathParam("workspaceId") String workspaceId,
+    public Response createAnomalyDetector(@PathParam("workspaceId") String workspaceId,
                                           Map<String, Object> request) {
         ObjectNode checked = checked("CreateAnomalyDetector", workspaceId, null, request);
-        AnomalyDetector detector = service.createAnomalyDetector(regionResolver.resolveRegion(headers), workspaceId,
+        AnomalyDetector detector = service.createAnomalyDetector(regionResolver.getRegion(), workspaceId,
                 checked);
         return Response.status(202).entity(mutation(detector)).build();
     }
 
     @GET
     @Path(DETECTORS)
-    public Response listAnomalyDetectors(@Context HttpHeaders headers, @PathParam("workspaceId") String workspaceId,
+    public Response listAnomalyDetectors(@PathParam("workspaceId") String workspaceId,
                                          @QueryParam("alias") String alias,
                                          @QueryParam("maxResults") String maxResults,
                                          @QueryParam("nextToken") String nextToken) {
@@ -74,12 +71,12 @@ public class ApsAnomalyDetectorController {
         if (nextToken != null) {
             members.put("nextToken", nextToken);
         }
-        Integer pageSize = Pagination.parseMaxResults(maxResults, "ValidationException");
+        Integer pageSize = ApsRequestShapes.maxResults(maxResults);
         if (pageSize != null) {
             members.put("maxResults", pageSize);
         }
         checked("ListAnomalyDetectors", workspaceId, null, members);
-        PaginatedResult<AnomalyDetector> page = service.listAnomalyDetectors(regionResolver.resolveRegion(headers),
+        PaginatedResult<AnomalyDetector> page = service.listAnomalyDetectors(regionResolver.getRegion(),
                 workspaceId, alias, pageSize, nextToken);
         ObjectNode response = objectMapper.createObjectNode();
         response.set("anomalyDetectors", objectMapper.valueToTree(page.items().stream()
@@ -92,11 +89,10 @@ public class ApsAnomalyDetectorController {
 
     @GET
     @Path(DETECTORS + "/{anomalyDetectorId}")
-    public Response describeAnomalyDetector(@Context HttpHeaders headers,
-                                            @PathParam("workspaceId") String workspaceId,
+    public Response describeAnomalyDetector(@PathParam("workspaceId") String workspaceId,
                                             @PathParam("anomalyDetectorId") String detectorId) {
         checked("DescribeAnomalyDetector", workspaceId, detectorId, null);
-        AnomalyDetector detector = service.describeAnomalyDetector(regionResolver.resolveRegion(headers), workspaceId,
+        AnomalyDetector detector = service.describeAnomalyDetector(regionResolver.getRegion(), workspaceId,
                 detectorId);
         ObjectNode response = objectMapper.createObjectNode();
         response.set("anomalyDetector", description(detector, true));
@@ -105,23 +101,23 @@ public class ApsAnomalyDetectorController {
 
     @PUT
     @Path(DETECTORS + "/{anomalyDetectorId}")
-    public Response putAnomalyDetector(@Context HttpHeaders headers, @PathParam("workspaceId") String workspaceId,
+    public Response putAnomalyDetector(@PathParam("workspaceId") String workspaceId,
                                        @PathParam("anomalyDetectorId") String detectorId,
                                        Map<String, Object> request) {
         ObjectNode checked = checked("PutAnomalyDetector", workspaceId, detectorId, request);
-        AnomalyDetector detector = service.putAnomalyDetector(regionResolver.resolveRegion(headers), workspaceId,
+        AnomalyDetector detector = service.putAnomalyDetector(regionResolver.getRegion(), workspaceId,
                 detectorId, checked);
         return Response.status(202).entity(mutation(detector)).build();
     }
 
     @DELETE
     @Path(DETECTORS + "/{anomalyDetectorId}")
-    public Response deleteAnomalyDetector(@Context HttpHeaders headers, @PathParam("workspaceId") String workspaceId,
+    public Response deleteAnomalyDetector(@PathParam("workspaceId") String workspaceId,
                                           @PathParam("anomalyDetectorId") String detectorId,
                                           @QueryParam("clientToken") String clientToken) {
         checked("DeleteAnomalyDetector", workspaceId, detectorId,
                 clientToken == null ? null : Map.of("clientToken", clientToken));
-        service.deleteAnomalyDetector(regionResolver.resolveRegion(headers), workspaceId, detectorId, clientToken);
+        service.deleteAnomalyDetector(regionResolver.getRegion(), workspaceId, detectorId, clientToken);
         return Response.status(202).build();
     }
 

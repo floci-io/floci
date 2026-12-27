@@ -16,8 +16,8 @@
         <maven.compiler.source>17</maven.compiler.source>
         <maven.compiler.target>17</maven.compiler.target>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
-        <aws.sdk.version>2.59.16</aws.sdk.version>
-        <awsjavasdk.version>2.59.16</awsjavasdk.version>
+        <aws.sdk.version>2.61.6</aws.sdk.version>
+        <awsjavasdk.version>2.61.6</awsjavasdk.version>
         <jackson.version>2.18.8</jackson.version>
         <kafka.clients.version>3.9.2</kafka.clients.version>
         <netty.version>4.1.135.Final</netty.version>
@@ -690,6 +690,21 @@
         <dependency>
             <groupId>software.amazon.awssdk</groupId>
             <artifactId>signer</artifactId>
+        </dependency>
+        <!-- AWS Amplify client -->
+        <dependency>
+            <groupId>software.amazon.awssdk</groupId>
+            <artifactId>amplify</artifactId>
+        </dependency>
+        <!-- AWS Amplify UI Builder client -->
+        <dependency>
+            <groupId>software.amazon.awssdk</groupId>
+            <artifactId>amplifyuibuilder</artifactId>
+        </dependency>
+        <!-- IAM Roles Anywhere client -->
+        <dependency>
+            <groupId>software.amazon.awssdk</groupId>
+            <artifactId>rolesanywhere</artifactId>
         </dependency>
         <!-- X-Ray client -->
         <dependency>

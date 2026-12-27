@@ -69,7 +69,8 @@ class RequestChecksTest {
     /**
      * A create whose tags need several tagging actions is checked for each with the tags, on the resource the page
      * granting them names, as the Aurora User Guide has for a data group: "To add tags when you create a data group,
-     * grant rds:AddTagsToResource and rds:AddTagsToDataGroup on *". The create itself is checked on its cluster.
+     * grant rds:AddTagsToResource and rds:AddTagsToDataGroup on *". The create itself is checked on its cluster. The
+     * Service Reference lists {@code rds:req-tag/<key>} on the create and on rds:AddTagsToResource alone.
      */
     @Test
     void aCreateWhoseTagsNeedSeveralTaggingActionsIsCheckedForEach() throws Exception {
@@ -78,7 +79,9 @@ class RequestChecksTest {
                 + "\"DataGroupIdentifier\":\"g\",\"Tags\":[{\"Key\":\"team\",\"Value\":\"data\"}]}");
         assertEquals(List.of("rds:CreateDataGroup", "rds:AddTagsToDataGroup", "rds:AddTagsToResource"),
                 checks.stream().map(RequestChecks.Check::action).distinct().toList());
-        assertEquals(List.of(tagged), checks.stream().map(RequestChecks.Check::context).distinct().toList());
+        Map<String, List<String>> keyed = Map.of("aws:RequestTag/team", List.of("data"),
+                "rds:req-tag/team", List.of("data"), "aws:TagKeys", List.of("team"));
+        assertEquals(List.of(keyed, tagged, keyed), checks.stream().map(RequestChecks.Check::context).toList());
         assertEquals(List.of("arn:aws:rds:us-east-1:000000000000:cluster:c"), checks.stream()
                 .filter(check -> check.action().equals("rds:CreateDataGroup")).map(RequestChecks.Check::resource)
                 .toList());

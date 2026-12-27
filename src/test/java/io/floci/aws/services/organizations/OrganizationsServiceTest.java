@@ -570,9 +570,30 @@ class OrganizationsServiceTest {
                 service.describeEffectivePolicy(MANAGEMENT_ACCOUNT, "TAG_POLICY", accountId);
 
         assertEquals(accountId, effective.targetId());
-        assertTrue(effective.policyContent().contains("from-ou"), effective.policyContent());
-        assertFalse(effective.policyContent().contains("from-root"), effective.policyContent());
-        assertTrue(effective.policyContent().contains("platform"), effective.policyContent());
+        assertEquals("{\"tags\":{\"cost\":{\"tag_key\":\"from-ou\"},\"owner\":{\"tag_key\":\"platform\"}}}",
+                effective.policyContent());
+    }
+
+    @Test
+    void thePolicyAttachedFirstAssignsUntilItIsAttachedAgain() {
+        String rootId = service.createOrganization(MANAGEMENT_ACCOUNT, "ALL").getRoot().getId();
+        service.enablePolicyType(MANAGEMENT_ACCOUNT, rootId, "TAG_POLICY");
+        List<String> ids = new ArrayList<>();
+        for (String name : List.of("one", "two", "three")) {
+            String id = service.createPolicy(MANAGEMENT_ACCOUNT, "{\"tags\":{\"cost\":{\"tag_key\":{\"@@assign\":\""
+                    + name + "\"}}}}", null, name, "TAG_POLICY", null).getId();
+            service.attachPolicy(MANAGEMENT_ACCOUNT, id, rootId);
+            ids.add(id);
+        }
+
+        for (String first : List.of("one", "two", "three", "one")) {
+            assertEquals("{\"tags\":{\"cost\":{\"tag_key\":\"" + first + "\"}}}", service.describeEffectivePolicy(
+                    MANAGEMENT_ACCOUNT, "TAG_POLICY", rootId).policyContent());
+            String id = ids.removeFirst();
+            service.detachPolicy(MANAGEMENT_ACCOUNT, id, rootId);
+            service.attachPolicy(MANAGEMENT_ACCOUNT, id, rootId);
+            ids.add(id);
+        }
     }
 
     @Test

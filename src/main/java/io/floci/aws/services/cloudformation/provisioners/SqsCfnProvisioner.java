@@ -174,6 +174,12 @@ public class SqsCfnProvisioner implements CfnResourceProvisioner {
         return false;
     }
 
+    @Override
+    public String generatedName(String resourceType, JsonNode properties, String generated) {
+        return "true".equalsIgnoreCase(JsonNodes.asText(properties.path("FifoQueue"))) ? generated + ".fifo"
+                : generated;
+    }
+
     private void provisionQueue(StackResource r, JsonNode props, ProvisionContext ctx) {
         Map<String, String> attributesBefore = r.getAttributes() != null ? new HashMap<>(r.getAttributes()) : new HashMap<>();
         String fifoFlag = props != null && props.has("FifoQueue")

@@ -910,6 +910,84 @@ class DynamoDbPartiQLParserTest {
         assertEquals(message, e.getMessage());
     }
 
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+            b < 5                       | <
+            b != 5                      | <>
+            b * 2 + 3                   | *
+            b + 2 * 3                   | *
+            b BETWEEN 1 AND 5           | between
+            b BETWEEN 1 AND 5 AND true  | and
+            b IN (1, 2)                 | in
+            b LIKE 'x'                  | like
+            b NOT LIKE 'x'              | not
+            NOT b < 5                   | not
+            b IS NOT MISSING            | not
+            b < 5 OR size(c) = 1        | or
+            size(b) < 'x' + 1           | <
+            foo(b < 5)                  | <
+            'x' + 1, c = b < 5          | <
+            b < 5, c = foo(1)           | <
+            if_not_exists(b < 5, 1)     | <
+            set_add(a, <<'b'>>) < 1     | <
+            """)
+    void namesTheOutermostOperatorSetCannotRun(String value, String operator) {
+        assertSetRefused(value, "Unsupported operator in Update Expression. Operator: " + operator);
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+            (b IS MISSING) = true         | IS operator is not supported in update expressions
+            size(b) IS MISSING            | IS operator is not supported in update expressions
+            foo(1), c = b < 5             | Unrecognized function: foo at 1:20:3
+            set_add(a, <<'b'>>) + 1       | Unrecognized function: set_add at 1:20:7
+            (set_add(a, <<'b'>>)) = 1     | Unrecognized function: set_add at 1:21:7
+            (b + 1).c                     | Unexpected path component at 1:23:1
+            (b = 1).c                     | Unexpected path component at 1:23:1
+            (1).c                         | Unexpected path component at 1:21:1
+            -b                            | Incorrect number of operands for operator or function; operator or function: -, number of operands: 1
+            +(b + 1)                      | Incorrect number of operands for operator or function; operator or function: +, number of operands: 1
+            b + 1 + 'x'                   | Incorrect operand type for operator or function; operator or function: +, operand type: S
+            1 - (b = 1)                   | Incorrect operand type for operator or function; operator or function: -, operand type: BOOL
+            list_append(b, c + 1)         | Incorrect operand type for operator or function; operator or function: list_append, operand type: {DECIMAL,FLOAT,INT,N,HD,DOUBLE}
+            (b) = (b)                     | The first operand must be distinct from the remaining operands for this operator or function; operator: =, first operand: [b]
+            if_not_exists(b, (b))         | The first operand must be distinct from the remaining operands for this operator or function; operator: if_not_exists, first operand: [b]
+            if_not_exists(b = 1, 1)       | Operator or function requires a document path; operator or function: if_not_exists
+            (b                            | Statement wasn't well formed, can't be processed: Expected RIGHT_PAREN
+            ()                            | Statement wasn't well formed, can't be processed: Unexpected term
+            b =                           | Statement wasn't well formed, can't be processed: Unexpected keyword
+            """)
+    void refusesAMisusedOperatorInSet(String value, String message) {
+        assertSetRefused(value, message);
+    }
+
+    @Test
+    void countsTheOperatorsAndFunctionsOfEverySet() {
+        String most = "if_not_exists(b, 1" + " + 1".repeat(149) + "), c = 1" + " = 1".repeat(150);
+
+        assertDoesNotThrow(() -> DynamoDbPartiQLParser.parse(
+                "UPDATE \"t\" SET a = " + most + " WHERE pk = 1 AND d = 2", List.of()));
+        assertSetRefused(most + " = 1 = 1", "The expression contains too many operators; operator count: 301");
+        assertSetRefused(most + " = 1 + 'x'",
+                "Incorrect operand type for operator or function; operator or function: +, operand type: S");
+    }
+
+    @Test
+    void readsSetAddInParentheses() {
+        Stmt.Update update = assertInstanceOf(Stmt.Update.class, DynamoDbPartiQLParser.parse(
+                "UPDATE \"t\" SET a = ((set_add((a), (<<'b'>>)))), c = (1) WHERE pk = 1", List.of()));
+
+        assertEquals(2, update.sets().size());
+        assertInstanceOf(DynamoDbPartiQLParser.SetAdd.class, update.sets().getFirst());
+    }
+
+    private static void assertSetRefused(String value, String message) {
+        String statement = "UPDATE \"t\" SET a = " + value + " WHERE pk = 1";
+        AwsException e = assertThrows(AwsException.class, () -> DynamoDbPartiQLParser.parse(statement, List.of()));
+
+        assertEquals(message, e.getMessage());
+    }
+
     @Test
     void checksAParameterAsTheOperandOfAnUpdateFunction() {
         List<JsonNode> string = List.of(json("{\"S\":\"x\"}"));
@@ -2329,6 +2407,18 @@ class DynamoDbPartiQLParserTest {
 
         assertEquals("ValidationException", e.getErrorCode());
         assertNotEquals("The IN operator is provided with too many operands; number of operands: 101", e.getMessage());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"", "abc", "\n", "\nab", "ab\n", "a\n\nb", "\n\nab\n\ncd\n\n\nefg\n"})
+    void namesTheSamePositionAsCountingTheLineBreaksBeforeIt(String text) {
+        DynamoDbPartiQLParser.LineIndex index = new DynamoDbPartiQLParser.LineIndex(text);
+
+        for (int start = 0; start <= text.length(); start++) {
+            int lineStart = text.lastIndexOf('\n', start - 1) + 1;
+            long line = text.substring(0, start).chars().filter(c -> c == '\n').count() + 1;
+            assertEquals(line + ":" + (start - lineStart + 1) + ":7", index.position(start, 7), "offset " + start);
+        }
     }
 
     private static String inValues(int count) {

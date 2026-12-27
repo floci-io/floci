@@ -39,6 +39,7 @@ import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
+import static io.floci.aws.services.aps.ApsValidationAssertions.assertInvalidField;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -334,6 +335,57 @@ class ApsScraperServiceTest {
         assertTrue(unanchored.getMessage().startsWith("kafkaConfiguration.topicFilter"), unanchored.getMessage());
         assertTrue(withoutJob.getMessage().contains("kafka-exporter"), withoutJob.getMessage());
         assertTrue(service.listScrapers(REGION, Map.of(), null, null).items().isEmpty());
+    }
+
+    // Catches: an account's scraper past the user guide's "maximum of 10" per Region made, or refused as anything but
+    // the quota it is; a retry of a create, by its token, refused once the Region is full.
+    @Test
+    void anAccountsScrapersInARegionStopAtTheGuidesMaximum() {
+        long most = ScraperLimits.maxScrapers();
+        String first = service.createScraper(REGION, request(CLUSTER, WORKSPACE, "t-0")).getScraperId();
+        for (long made = 1; made < most; made++) {
+            service.createScraper(REGION, request(CLUSTER, WORKSPACE, "t-" + made));
+        }
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> service.createScraper(REGION, request(CLUSTER, WORKSPACE, "t-past")));
+
+        assertEquals("ServiceQuotaExceededException", refused.getErrorCode());
+        assertEquals(402, refused.getHttpStatus());
+        assertEquals("You can have a maximum of 10 Amazon Managed Service for Prometheus scrapers per region per "
+                + "account.", refused.getMessage());
+        assertEquals(Map.of("serviceCode", "aps"), refused.getExtendedData());
+        assertEquals(most, service.listScrapers(REGION, Map.of(), null, null).items().size());
+        assertEquals(first, service.createScraper(REGION, request(CLUSTER, WORKSPACE, "t-0")).getScraperId());
+    }
+
+    // Catches: a configuration the user guide says a scraper's can't be, a scrape interval under its 30 seconds or a
+    // target named by a host, accepted by a create or by an update, or refused as anything but a field's validation.
+    @Test
+    void aConfigurationPastTheGuidesLimitationsIsRefusedByACreateAndAnUpdate() {
+        ObjectNode fast = request(CLUSTER, WORKSPACE, null);
+        fast.putObject("scrapeConfiguration").put("configurationBlob", base64("global:\n  scrape_interval: 15s\n"));
+        AwsException created = assertThrows(AwsException.class, () -> service.createScraper(REGION, fast));
+        Scraper scraper = service.createScraper(REGION, request(CLUSTER, WORKSPACE, null));
+        ObjectNode named = JSON.createObjectNode();
+        named.putObject("scrapeConfiguration").put("configurationBlob", base64(
+                "scrape_configs:\n  - job_name: app\n    static_configs:\n      - targets: [app.internal:8080]\n"));
+        AwsException updated = assertThrows(AwsException.class,
+                () -> service.updateScraper(REGION, scraper.getScraperId(), named));
+
+        assertEquals("The global has scrape_interval 15s: The scraper config can't specify a scrape interval of less "
+                + "than 30 seconds.", created.getMessage());
+        assertInvalidField("scrapeConfiguration.configurationBlob", created);
+        assertEquals("ValidationException", updated.getErrorCode());
+        assertTrue(updated.getMessage().startsWith("The job app has the target app.internal:8080: Targets in the "
+                + "static_config must be specified as IP addresses."), updated.getMessage());
+        assertEquals(1, service.listScrapers(REGION, Map.of(), null, null).items().size());
+        assertEquals(CONFIGURATION, store.scrapers().get(ApsScraperStore.key(REGION, scraper.getScraperId()))
+                .orElseThrow().getConfigurationBlob());
+    }
+
+    private static String base64(String configuration) {
+        return Base64.getEncoder().encodeToString(configuration.getBytes(StandardCharsets.UTF_8));
     }
 
     // Catches: an update of the alias alone accepted while the exporter's cluster is gone, where AWS validates the
@@ -711,6 +763,10 @@ class ApsScraperServiceTest {
         assertEquals(List.of(scraperId, scraperId), collectors.started);
         assertEquals(1, collectors.refreshes);
         assertEquals("ACTIVE", service.describeScraper(REGION, scraperId).getStatus());
+        // Catches: a scraper whose entry was stored before its rules were kept with it never given them again, which
+        // leaves its collector allowed nothing once Floci is upgraded.
+        verify(accessEntries, times(2)).grant(eq(ACCOUNT), eq(REGION),
+                argThat(scraper -> scraperId.equals(scraper.getScraperId())));
     }
 
     @Test
@@ -724,6 +780,30 @@ class ApsScraperServiceTest {
         Scraper described = service.describeScraper(REGION, scraperId);
         assertEquals("UPDATE_FAILED", described.getStatus());
         assertEquals("The workspace " + WORKSPACE + " does not exist.", described.getStatusReason());
+        // The restart gives the entry before it starts the collector, as the create did.
+        verify(accessEntries, times(2)).grant(anyString(), anyString(), any());
+    }
+
+    // Catches: a collector restarted without its access entry, which a failed grant once left running with the
+    // scraper ACTIVE and no tick to try again, since a tick restarts only a scraper that runs no collector.
+    @Test
+    void aFailedGrantLeavesTheCollectorDownForTheNextTickToRestartWithItsEntry() {
+        String scraperId = service.createScraper(REGION, request(CLUSTER, WORKSPACE, null)).getScraperId();
+        collectors.running.clear();
+        doThrow(new IllegalStateException("storage")).doNothing().when(accessEntries)
+                .grant(anyString(), anyString(), any());
+
+        service.reconcile();
+
+        assertEquals(List.of(scraperId), collectors.started);
+        assertEquals("ACTIVE", service.describeScraper(REGION, scraperId).getStatus());
+
+        service.reconcile();
+
+        assertEquals(List.of(scraperId, scraperId), collectors.started);
+        assertEquals("ACTIVE", service.describeScraper(REGION, scraperId).getStatus());
+        verify(accessEntries, times(3)).grant(eq(ACCOUNT), eq(REGION),
+                argThat(scraper -> scraperId.equals(scraper.getScraperId())));
     }
 
     @Test

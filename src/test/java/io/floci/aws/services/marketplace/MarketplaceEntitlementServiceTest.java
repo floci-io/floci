@@ -19,7 +19,8 @@ class MarketplaceEntitlementServiceTest {
     @BeforeEach
     void setUp() {
         storage = AccountAwareStorageBackend.inMemory("000000000000");
-        service = new MarketplaceEntitlementService(mapper, storage);
+        service = new MarketplaceEntitlementService(mapper,
+                new MarketplaceIntegrationCalls(mapper, AccountAwareStorageBackend.inMemory("000000000000")), storage);
     }
 
     @Test

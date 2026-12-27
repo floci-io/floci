@@ -20,13 +20,13 @@ import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.common.XmlBuilder;
-import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.core.common.docker.ContainerLiveness;
 import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.resource.ResourceProvider;
 import io.floci.aws.core.resource.SupportedResourceType;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.account.AccountRegions;
 import io.floci.aws.services.ec2.Ec2InstanceTypeCatalog.CatalogDisk;
 import io.floci.aws.services.ec2.Ec2InstanceTypeCatalog.CatalogInstanceType;
 import io.floci.aws.services.ec2.model.Address;
@@ -117,6 +117,7 @@ import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.model.InstanceProfile;
 import io.floci.aws.services.ram.RamService;
 import io.floci.aws.services.resourcegroups.ResourceGroupsService;
+import io.floci.core.docker.ContainerExec;
 import io.floci.core.docker.ContainerTeardown;
 import io.floci.core.lifecycle.Resettable;
 import io.floci.core.storage.InMemoryStorage;
@@ -260,10 +261,27 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             "standard", new VolumeSizeRange(1, 1024),
             // The EBS Adaptive Volume types.
             "gp3a", new VolumeSizeRange(1, 65536), "io2a", new VolumeSizeRange(4, 65536));
+    /**
+     * The volume types CreateVolume takes {@code Iops} for, each with its IOPS range, the most IOPS per GiB of the
+     * volume's size, and the IOPS from which up to the 3000 baseline that limit is waived (all measured by dry run: a
+     * 1 GiB gp3 volume takes 3000 IOPS but not 2999 or 3001, a gp3a one 1000 to 3000 but not 999). A gp3 volume asking
+     * under 3000 IOPS passes the dry run, so Floci takes from 100 up there too.
+     */
+    private static final Map<String, VolumeIopsRange> VOLUME_IOPS_RANGES = Map.of(
+            "io1", new VolumeIopsRange(100, 64000, 50, Integer.MAX_VALUE),
+            "io2", new VolumeIopsRange(100, 256000, 1000, Integer.MAX_VALUE),
+            "io2a", new VolumeIopsRange(100, 256000, 1000, Integer.MAX_VALUE),
+            "gp3", new VolumeIopsRange(100, 80000, 500, Ec2Service.GP3_BASELINE_IOPS),
+            "gp3a", new VolumeIopsRange(100, 80000, 500, 1000));
+    /** The volume types CreateVolume refuses without {@code Iops} (measured). */
+    static final Set<String> IOPS_REQUIRED_VOLUME_TYPES = Set.of("io1", "io2", "io2a");
+    /** The volume types CreateVolume takes {@code Throughput} for, and its most (measured). */
+    private static final Set<String> THROUGHPUT_VOLUME_TYPES = Set.of("gp3", "gp3a");
+    private static final int MAX_VOLUME_THROUGHPUT_MIBPS = 2000;
+    /** CreateVolume's most throughput per IOPS, a quarter of a MiB/s (measured: 750 MiB/s on 3000 IOPS passes). */
+    private static final int VOLUME_IOPS_PER_MIBPS = 4;
     /** The size of a volume that gets neither a size nor a snapshot's. */
     private static final int DEFAULT_VOLUME_SIZE_GIB = 8;
-    /** The volume types whose IOPS are provisioned, and so the only ones a launch keeps Iops for. */
-    private static final Set<String> PROVISIONED_IOPS_VOLUME_TYPES = Set.of("gp3", "io1", "io2");
     /** The accounts behind the two non-self owner aliases DescribeImages accepts. */
     private static final String AMAZON_OWNER_ID = "137112412989";
     private static final String AWS_MARKETPLACE_OWNER_ID = "679593333241";
@@ -487,6 +505,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     private jakarta.enterprise.inject.Instance<Ec2TaggableResourceProvider> taggableResourceProviders;
     // Only the CDI constructor receives it; null on the hand-built constructors, which seed every account.
     private jakarta.enterprise.inject.Instance<ClosedAccountLookup> closedAccountLookup;
+    private AccountRegions accountRegions;
 
     public void addRouteTableListener(VpcRouteTableListener listener) {
         if (listener != null && !this.routeTableListeners.contains(listener)) {
@@ -935,7 +954,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                       RegionResolver regionResolver, RamService ramService, Clock clock,
                       VpcPeeringRouters peeringRouters, TransitGatewayRouters transitGatewayRouters,
                       jakarta.enterprise.inject.Instance<Ec2TaggableResourceProvider> taggableResourceProviders,
-                      jakarta.enterprise.inject.Instance<ClosedAccountLookup> closedAccountLookup) {
+                      jakarta.enterprise.inject.Instance<ClosedAccountLookup> closedAccountLookup,
+                      AccountRegions accountRegions) {
         this(config, containerManager, portForwardManager, amiImageResolver, imageCatalog,
                 instanceTypeCatalog, storageFactory, requestContextInstance, iamService, volumeBlockDeviceManager,
                 ramService);
@@ -950,6 +970,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         this.vpcDependencyProviders = vpcDependencyProviders;
         this.taggableResourceProviders = taggableResourceProviders;
         this.closedAccountLookup = closedAccountLookup;
+        this.accountRegions = accountRegions;
         this.resourceGroupsServices = resourceGroupsServices;
         this.launchTemplateSelections = launchTemplateSelections;
         this.regionResolver = regionResolver;
@@ -1769,6 +1790,17 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
     /** A volume type's smallest and largest size in GiB. */
     private record VolumeSizeRange(int min, int max) {}
+
+    /**
+     * A volume type's fewest and most IOPS, its most IOPS per GiB of the volume's size, and the IOPS from which up to
+     * the 3000 baseline that most is waived ({@link Integer#MAX_VALUE} for none).
+     */
+    private record VolumeIopsRange(int min, int max, int maxPerGib, int perGibWaivedFrom) {
+
+        boolean perGibWaived(int iops) {
+            return iops >= perGibWaivedFrom && iops <= GP3_BASELINE_IOPS;
+        }
+    }
 
     /**
      * A volume of {@code accountId}, stored under {@code storeKey}, attached to an instance as a block device, at
@@ -10011,26 +10043,27 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                                          List<VpcEndpointSubnetConfiguration> subnetConfigurations, String ipAddressType) {
         return createVpcEndpoint(region, vpcId, serviceName, endpointType, routeTableIds, subnetIds,
                 securityGroupIds, privateDnsEnabled, policyDocument, endpointTags, subnetConfigurations, ipAddressType,
-                false);
+                null, false);
     }
 
     /**
-     * As above; with {@code dryRun}, it answers DryRunOperation once the VPC and every route table, subnet and
+     * As above, with the request's ClientToken. A retry with the token and the request the first call made returns
+     * the endpoint that call created, while it is stored; the token with another request fails with
+     * IdempotentParameterMismatch. The request is compared as it was sent, with the defaults filled in and its ids in
+     * any order, so tags added or changes made later do not count.
+     *
+     * <p>With {@code dryRun}, it answers DryRunOperation once the VPC and every route table, subnet and
      * security group the request names pass the checks the real call makes, and creates nothing, as AWS answers a
-     * dry run after refusing an unknown VPC or route table (measured in us-east-1).
+     * dry run after refusing an unknown VPC or route table (measured in us-east-1). A dry run leaves the token alone.
      */
     public VpcEndpoint createVpcEndpoint(String region, String vpcId, String serviceName, String endpointType,
                                          List<String> routeTableIds, List<String> subnetIds,
                                          List<String> securityGroupIds, Boolean privateDnsEnabled,
                                          String policyDocument, List<Tag> endpointTags,
                                          List<VpcEndpointSubnetConfiguration> subnetConfigurations, String ipAddressType,
-                                         boolean dryRun) {
+                                         String clientToken, boolean dryRun) {
         validateVpcEndpointIpAddressType(ipAddressType);
         ensureDefaultResources(region);
-        getRequiredVpc(region, vpcId);
-        for (String routeTableId : routeTableIds) {
-            getRequiredRouteTable(region, routeTableId);
-        }
         // Every subnet a SubnetConfiguration names gets an endpoint interface, so it belongs to
         // the endpoint whether or not the flat SubnetId list repeats it. AWS expects the two to
         // agree; taking the union keeps a request that names a subnet only through its
@@ -10042,6 +10075,26 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             }
         }
         String effectiveType = endpointType != null && !endpointType.isBlank() ? endpointType : "Gateway";
+        String effectiveIpAddressType = ipAddressType != null ? ipAddressType : "ipv4";
+        boolean effectivePrivateDns = privateDnsEnabled != null ? privateDnsEnabled
+                : "Interface".equalsIgnoreCase(effectiveType);
+        String token = isSet(clientToken) ? clientToken : null;
+        List<String> requestParameters = Arrays.asList(vpcId, serviceName, effectiveType, effectiveIpAddressType,
+                String.valueOf(effectivePrivateDns), policyDocument, sortedIds(routeTableIds),
+                sortedIds(effectiveSubnetIds), sortedIds(securityGroupIds),
+                addressesBySubnet(subnetConfigurations));
+        Map<String, String> requestTags = tagMap(endpointTags);
+        // Looked up before the VPC and the ids the request names, so a retry still finds the endpoint after a route
+        // table, subnet or security group it was created with was taken off it and deleted.
+        Optional<VpcEndpoint> earlier = dryRun ? Optional.empty()
+                : vpcEndpointReplay(region, token, requestParameters, requestTags);
+        if (earlier.isPresent()) {
+            return earlier.get();
+        }
+        getRequiredVpc(region, vpcId);
+        for (String routeTableId : routeTableIds) {
+            getRequiredRouteTable(region, routeTableId);
+        }
         for (String subnetId : effectiveSubnetIds) {
             requireEndpointAddressSpace(effectiveType, requireSubnet(region, subnetId));
         }
@@ -10058,9 +10111,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         endpoint.setVpcId(vpcId);
         endpoint.setServiceName(serviceName);
         endpoint.setVpcEndpointType(effectiveType);
-        endpoint.setIpAddressType(ipAddressType != null ? ipAddressType : "ipv4");
-        boolean isInterface = "Interface".equalsIgnoreCase(endpoint.getVpcEndpointType());
-        endpoint.setPrivateDnsEnabled(privateDnsEnabled != null ? privateDnsEnabled : isInterface);
+        endpoint.setIpAddressType(effectiveIpAddressType);
+        endpoint.setPrivateDnsEnabled(effectivePrivateDns);
         endpoint.setCreationTimestamp(clock.instant());
         endpoint.setRegion(region);
         endpoint.setRouteTableIds(new ArrayList<>(routeTableIds));
@@ -10071,7 +10123,15 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         if (endpointTags != null && !endpointTags.isEmpty()) {
             endpoint.setTags(new ArrayList<>(endpointTags));
         }
+        endpoint.setClientToken(token);
+        endpoint.setRequestParameters(requestParameters);
+        endpoint.setRequestTags(requestTags);
         synchronized (attachmentTopologyLock(region)) {
+            // Again under the lock the endpoint is stored under, so concurrent calls with one token make one endpoint.
+            Optional<VpcEndpoint> replay = vpcEndpointReplay(region, token, requestParameters, requestTags);
+            if (replay.isPresent()) {
+                return replay.get();
+            }
             getRequiredVpc(region, vpcId);
             for (String securityGroupId : securityGroupIds) {
                 getRequiredSecurityGroup(region, securityGroupId);
@@ -10082,6 +10142,36 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             vpcEndpoints.put(key(region, endpoint.getVpcEndpointId()), endpoint);
         }
         return endpoint;
+    }
+
+    /**
+     * The stored endpoint an earlier CreateVpcEndpoint made with {@code token}, compared with that call's request. A
+     * record marked deleted, which a stale tag write can store back, no longer holds its token.
+     */
+    private Optional<VpcEndpoint> vpcEndpointReplay(String region, String token, List<String> requestParameters,
+                                                    Map<String, String> requestTags) {
+        return Ec2ClientTokens.replay(token,
+                () -> vpcEndpoints.scan(k -> k.startsWith(region + "::")).stream()
+                        .filter(existing -> !"deleted".equals(existing.getState())),
+                VpcEndpoint::getClientToken, requestParameters, requestTags,
+                VpcEndpoint::getRequestParameters, VpcEndpoint::getRequestTags);
+    }
+
+    /**
+     * The requested addresses in subnet order. A blank address is the same as none, and two entries for one subnet
+     * keep their order, as the endpoint takes the first one's address.
+     */
+    private static String addressesBySubnet(List<VpcEndpointSubnetConfiguration> configurations) {
+        return configurations.stream()
+                .sorted(Comparator.comparing(VpcEndpointSubnetConfiguration::getSubnetId,
+                        Comparator.nullsFirst(Comparator.naturalOrder())))
+                .map(config -> config.getSubnetId() + "/" + (isSet(config.getIpv4()) ? config.getIpv4() : "")
+                        + "/" + (isSet(config.getIpv6()) ? config.getIpv6() : ""))
+                .collect(Collectors.joining(","));
+    }
+
+    private static String sortedIds(List<String> ids) {
+        return ids.stream().distinct().sorted().collect(Collectors.joining(","));
     }
 
     private static void validateVpcEndpointIpAddressType(String ipAddressType) {
@@ -10310,6 +10400,19 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 .filter(endpoint -> endpointIds.isEmpty() || endpointIds.contains(endpoint.getVpcEndpointId()))
                 .filter(endpoint -> matchesFilters(endpoint, filters, region))
                 .collect(Collectors.toList());
+    }
+
+    /**
+     * The interface endpoints to {@code serviceName} in the Region, whichever account they are in: the owner of a
+     * shared VPC creates those of a participant's resources.
+     */
+    public List<VpcEndpoint> interfaceEndpointsTo(String region, String serviceName) {
+        return entriesOfEveryAccount(vpcEndpoints).stream()
+                .map(AccountAwareStorageBackend.AccountEntry::value)
+                .filter(endpoint -> region.equals(endpoint.getRegion()))
+                .filter(endpoint -> serviceName.equals(endpoint.getServiceName()))
+                .filter(endpoint -> "Interface".equalsIgnoreCase(endpoint.getVpcEndpointType()))
+                .toList();
     }
 
     /**
@@ -12924,9 +13027,11 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             }
             String volumeType = ebs.getVolumeType() != null ? ebs.getVolumeType()
                     : root ? DEFAULT_ROOT_VOLUME_TYPE : null;
-            boolean takesIops = volumeType != null && PROVISIONED_IOPS_VOLUME_TYPES.contains(volumeType);
+            // A launch keeps Iops and Throughput only for the types CreateVolume takes them for.
+            boolean takesIops = volumeType != null && VOLUME_IOPS_RANGES.containsKey(volumeType);
             int iops = takesIops && ebs.getIops() != null ? ebs.getIops() : 0;
-            Integer throughput = "gp3".equals(volumeType) ? ebs.getThroughput() : null;
+            boolean takesThroughput = volumeType != null && THROUGHPUT_VOLUME_TYPES.contains(volumeType);
+            Integer throughput = takesThroughput ? ebs.getThroughput() : null;
             planned.add(new LaunchVolume(mapping.getDeviceName(), snapshotId, size, volumeType, iops, throughput,
                     Boolean.TRUE.equals(ebs.getEncrypted()) || source != null && source.isEncrypted(),
                     ebs.getKmsKeyId(), !Boolean.FALSE.equals(ebs.getDeleteOnTermination())));
@@ -19466,23 +19571,30 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
     /**
      * The regions DescribeRegions lists for {@code partition}: the enabled ones by default, which
-     * on AWS means every region that needs no opt-in, or all published regions with
+     * on AWS means every region that needs no opt-in or was opted in, or all published regions with
      * {@code AllRegions}, narrowed to the ones every filter ({@code endpoint}, {@code opt-in-status},
-     * {@code region-name}) admits. Nothing in this emulator opts a region in, so the opt-in ones
-     * only ever report {@code not-opted-in}.
+     * {@code region-name}) admits. The opt-in ones the caller's account enabled through Account
+     * Management are listed with the others and report {@code opted-in}.
      */
     public List<AwsPartition.Region> describeRegions(AwsPartition partition, boolean allRegions,
                                                      List<Map.Entry<String, List<String>>> filters) {
         requireSupportedFilters(filters.stream().map(Map.Entry::getKey).toList(), REGION_FILTERS);
         return partition.regions().stream()
-                .filter(region -> allRegions || !region.optIn())
+                .filter(region -> allRegions || isRegionEnabled(region))
                 .filter(region -> filters.stream().allMatch(filter -> regionMatchesFilter(partition, region, filter)))
                 .toList();
     }
 
     /** The {@code optInStatus} DescribeRegions reports for {@code region}. */
-    static String regionOptInStatus(AwsPartition.Region region) {
-        return region.optIn() ? "not-opted-in" : "opt-in-not-required";
+    public String regionOptInStatus(AwsPartition.Region region) {
+        if (!region.optIn()) {
+            return "opt-in-not-required";
+        }
+        return isRegionEnabled(region) ? "opted-in" : "not-opted-in";
+    }
+
+    private boolean isRegionEnabled(AwsPartition.Region region) {
+        return !region.optIn() || accountRegions.isEnabled(regionResolver.getAccountId(), region);
     }
 
     private boolean regionMatchesFilter(AwsPartition partition, AwsPartition.Region region,
@@ -20252,7 +20364,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                                int size, boolean encrypted, String kmsKeyId, int iops, Integer throughput,
                                String snapshotId, List<Tag> volumeTags) {
         return createVolume(region, availabilityZone, volumeType, size, encrypted ? Boolean.TRUE : null, kmsKeyId,
-                iops, throughput, snapshotId, volumeTags, null);
+                iops > 0 ? iops : null, throughput, snapshotId, volumeTags, null);
     }
 
     /**
@@ -20261,10 +20373,11 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      * creation tags fails with IdempotentParameterMismatch. The EC2 idempotency guide exempts the
      * Availability Zone from that check, so the same token in another zone gets that zone's own volume.
      * Parameters are compared as requested, so a later ModifyVolume or CreateTags does not turn a
-     * retry into a mismatch. {@code encrypted} is {@code null} when the request leaves Encrypted out.
+     * retry into a mismatch. {@code encrypted}, {@code iops} and {@code throughput} are {@code null} when the request
+     * leaves them out.
      */
     public Volume createVolume(String region, String availabilityZone, String volumeType,
-                               int size, Boolean encrypted, String kmsKeyId, int iops, Integer throughput,
+                               int size, Boolean encrypted, String kmsKeyId, Integer iops, Integer throughput,
                                String snapshotId, List<Tag> volumeTags, String clientToken) {
         String token = isSet(clientToken) ? clientToken : null;
         // Held from the replay scan to the save, so two creates with one token see each other.
@@ -20275,7 +20388,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             // retries still match.
             boolean asksEncrypted = Boolean.TRUE.equals(encrypted);
             List<String> parameters = Arrays.asList(volumeType, String.valueOf(size > 0 ? size : 8),
-                    String.valueOf(asksEncrypted), kmsKeyId, String.valueOf(iops), String.valueOf(throughput), snapshotId);
+                    String.valueOf(asksEncrypted), kmsKeyId, String.valueOf(iops != null ? iops : 0),
+                    String.valueOf(throughput), snapshotId);
             Map<String, String> requestTags = tagMap(volumeTags);
             // Refused before a retry is answered: a retry that changes Encrypted to false would otherwise get the
             // first, encrypted volume, its recorded parameters not telling an omitted Encrypted from false.
@@ -20328,20 +20442,21 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     private Volume storeNewVolume(String region, String zone, String volumeType, int size, boolean asksEncrypted,
-                                  Boolean encrypted, String kmsKeyId, int iops, Integer throughput, String snapshotId,
+                                  Boolean encrypted, String kmsKeyId, Integer iops, Integer throughput, String snapshotId,
                                   List<Tag> volumeTags, String token, List<String> parameters,
                                   Map<String, String> requestTags) {
         // A volume from a snapshot is at least the snapshot's size: a smaller Size, or none, is raised to it
         // rather than refused (measured). It is encrypted when the snapshot is. Looked up only once the request
         // makes a volume, so a retry still gets the first one after the snapshot is deleted.
         Snapshot source = isSet(snapshotId)
-                ? requireVolumeSnapshot(region, snapshotId, encrypted, volumeType, size) : null;
+                ? requireVolumeSnapshot(region, snapshotId, encrypted, volumeType, size, iops, throughput) : null;
         if (source != null) {
             requireCompletedData(source);
         }
         int volumeSize = volumeSizeFrom(source, size);
         Volume vol = withGp3Baseline(newVolume(region, zone, volumeType, volumeSize,
-                asksEncrypted || source != null && source.isEncrypted(), kmsKeyId, iops, throughput, snapshotId));
+                asksEncrypted || source != null && source.isEncrypted(), kmsKeyId, iops != null ? iops : 0, throughput,
+                snapshotId));
         // Only once the request makes a volume: a retry answered with the first, or refused, makes none.
         withKeyArn(vol, region);
         vol.setClientToken(token);
@@ -20448,17 +20563,19 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     /**
-     * As above, and refused when the volume made from it would fall outside {@code volumeType}'s size range: the range
-     * applies to the size the volume gets, the snapshot's when {@code size} is smaller or unset (measured: an st1
-     * volume from an 8 GiB snapshot with no size is refused for its 8 GiB, an io1 one asking 3 GiB is not).
+     * As above, and refused when the volume made from it would fall outside {@code volumeType}'s size range, or its
+     * {@code iops} and {@code throughput} (null when the request leaves them out) do not suit it: both apply to the size
+     * the volume gets, the snapshot's when {@code size} is smaller or unset (measured: an st1 volume from an 8 GiB
+     * snapshot with no size is refused for its 8 GiB, an io1 one asking 3 GiB is not, and an io1 one asking 401 IOPS
+     * is refused for 50.125 IOPS per GiB of its 8). A snapshot the Region does not hold is refused first (measured).
      */
     public Snapshot requireVolumeSnapshot(String region, String snapshotId, Boolean encrypted, String volumeType,
-                                          int size) {
+                                          int size, Integer iops, Integer throughput) {
         Snapshot source = requireVolumeSnapshot(region, snapshotId, encrypted);
         int volumeSize = volumeSizeFrom(source, size);
         // 0 only for a snapshot recorded without a size (RegisterImage's, for a mapping naming none): the volume gets
         // the default size.
-        requireVolumeSizeInRange(volumeType, volumeSize > 0 ? volumeSize : DEFAULT_VOLUME_SIZE_GIB);
+        requireCreatableVolume(volumeType, volumeSize > 0 ? volumeSize : DEFAULT_VOLUME_SIZE_GIB, iops, throughput);
         return source;
     }
 
@@ -20484,7 +20601,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      */
     public static void requireVolumeSizeInRange(String volumeType, int size) {
         requireCreatableVolumeType(volumeType);
-        String type = volumeType != null ? volumeType.toLowerCase(Locale.ROOT) : "gp2";
+        String type = volumeTypeOrGp2(volumeType);
         VolumeSizeRange range = VOLUME_SIZE_RANGES_GIB.get(type);
         if (size < range.min()) {
             throw new AwsException("InvalidParameterValue", "The volume size is invalid for " + type + " volumes: "
@@ -20494,6 +20611,100 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         if (size > range.max()) {
             throw new AwsException("InvalidParameterValue", "Volume of " + size + "GiB is too large for volume type "
                     + type + "; maximum is " + range.max() + "GiB", 400);
+        }
+    }
+
+    /**
+     * Refuses a volume of {@code size} GiB that CreateVolume would not make with {@code iops} and {@code throughput}
+     * (null when the request leaves them out), with its errors and in its order (all measured by dry run, messages
+     * naming the type in lower case, gp2 when the request names none): {@code Iops} for a type that takes none, or none
+     * for an io1, io2 or io2a volume; then the size range; then the type's IOPS range and IOPS per GiB (waived for gp3
+     * at its 3000 baseline and for gp3a from 1000 to 3000); then
+     * {@code Throughput} for a type other than gp3 and gp3a, over 2000 MiB/s, or over a quarter of a MiB/s per IOPS,
+     * counting at least gp3's 3000 baseline IOPS.
+     */
+    public static void requireCreatableVolume(String volumeType, int size, Integer iops, Integer throughput) {
+        requireIopsCombination(volumeType, iops);
+        requireVolumeSizeInRange(volumeType, size);
+        requireIopsInRange(volumeType, size, iops);
+        requireThroughputInRange(volumeType, iops, throughput);
+    }
+
+    /**
+     * As {@link #requireCreatableVolume}, for the volume a ModifyVolume would make, with one difference in order
+     * (measured with real ModifyVolume calls): the IOPS range and IOPS per GiB come before the size range, so a 1 GiB
+     * gp3 volume changed to io1 with 100 IOPS is refused for 100 IOPS per GiB rather than for io1's 4 GiB minimum.
+     */
+    static void requireModifiableVolume(String volumeType, int size, Integer iops, Integer throughput) {
+        requireIopsCombination(volumeType, iops);
+        requireIopsInRange(volumeType, size, iops);
+        requireVolumeSizeInRange(volumeType, size);
+        requireThroughputInRange(volumeType, iops, throughput);
+    }
+
+    /** {@code volumeType} in lower case, as the checks and their messages read it, gp2 when the request names none. */
+    static String volumeTypeOrGp2(String volumeType) {
+        return volumeType != null ? volumeType.toLowerCase(Locale.ROOT) : "gp2";
+    }
+
+    /** Refuses {@code Iops} for a type that takes none, and none for an io1, io2 or io2a volume (measured). */
+    private static void requireIopsCombination(String volumeType, Integer iops) {
+        requireCreatableVolumeType(volumeType);
+        String type = volumeTypeOrGp2(volumeType);
+        if (iops != null && !VOLUME_IOPS_RANGES.containsKey(type)) {
+            throw new AwsException("InvalidParameterCombination",
+                    "The parameter iops is not supported for " + type + " volumes.", 400);
+        }
+        if (iops == null && IOPS_REQUIRED_VOLUME_TYPES.contains(type)) {
+            throw new AwsException("InvalidParameterCombination",
+                    "The parameter iops must be specified for " + type + " volumes.", 400);
+        }
+    }
+
+    /** Refuses IOPS outside the type's range or IOPS per GiB (measured), {@code iops} suiting the type. */
+    private static void requireIopsInRange(String volumeType, int size, Integer iops) {
+        String type = volumeTypeOrGp2(volumeType);
+        VolumeIopsRange iopsRange = VOLUME_IOPS_RANGES.get(type);
+        if (iops != null) {
+            if (iops < iopsRange.min()) {
+                throw new AwsException("InvalidParameterValue",
+                        "Volume iops of " + iops + " is too low; minimum is " + iopsRange.min() + ".", 400);
+            }
+            if (iops > iopsRange.max()) {
+                throw new AwsException("InvalidParameterValue",
+                        "Volume iops of " + iops + " is too high; maximum is " + iopsRange.max() + ".", 400);
+            }
+            if (iops > (long) size * iopsRange.maxPerGib() && !iopsRange.perGibWaived(iops)) {
+                throw new AwsException("InvalidParameterValue", "Iops to volume size ratio of "
+                        + String.format(Locale.ROOT, "%.6f", (double) iops / size) + " is too high; maximum is "
+                        + iopsRange.maxPerGib(), 400);
+            }
+        }
+    }
+
+    /**
+     * Refuses {@code Throughput} for a type other than gp3 and gp3a, over 2000 MiB/s, or over a quarter of a MiB/s per
+     * IOPS, counting at least gp3's 3000 baseline IOPS (measured).
+     */
+    private static void requireThroughputInRange(String volumeType, Integer iops, Integer throughput) {
+        String type = volumeTypeOrGp2(volumeType);
+        if (throughput == null) {
+            return;
+        }
+        if (!THROUGHPUT_VOLUME_TYPES.contains(type)) {
+            throw new AwsException("InvalidParameterCombination",
+                    "The throughput parameter is not supported for " + type + " volumes.", 400);
+        }
+        if (throughput > MAX_VOLUME_THROUGHPUT_MIBPS) {
+            throw new AwsException("InvalidParameterValue", "Volume throughput of " + throughput
+                    + " is too high; maximum is " + MAX_VOLUME_THROUGHPUT_MIBPS + ".", 400);
+        }
+        // Measured: 751 MiB/s is refused on 400 IOPS as on 3000, at 751/3000.
+        int ratioIops = Math.max(iops != null ? iops : 0, GP3_BASELINE_IOPS);
+        if ((long) throughput * VOLUME_IOPS_PER_MIBPS > ratioIops) {
+            throw new AwsException("InvalidParameterValue", "Throughput (MiBps) to iops ratio of "
+                    + String.format(Locale.ROOT, "%.6f", (double) throughput / ratioIops)
+                    + " is too high; maximum is 0.250000 MiBps per iops", 400);
         }
     }
 
@@ -20573,20 +20784,38 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         return vol;
     }
 
-    /** The IOPS and throughput (MiB/s) AWS gives a {@code gp3} volume that names none (measured). */
+    /**
+     * The IOPS and throughput (MiB/s) AWS gives a {@code gp3} or {@code gp3a} volume that names none, or less
+     * (measured).
+     */
     static final int GP3_BASELINE_IOPS = 3000;
     static final int GP3_BASELINE_THROUGHPUT = 125;
 
     /**
-     * Gives {@code volume}, made to be stored, AWS's 3000 IOPS baseline when it is {@code gp3} and names none (measured),
-     * as ModifyVolume gives a volume changed to gp3. The volumes a launch's IAM check plans are left without it, so
-     * their {@code ec2:VolumeIops} stays the request's, as CreateVolume's does.
+     * Gives {@code volume}, made to be stored, AWS's baseline of 3000 IOPS and 125 MiB/s when it is {@code gp3} or
+     * {@code gp3a} and names less or none, as ModifyVolume gives a volume changed to gp3. AWS raises rather than
+     * refuses less (measured with real calls: {@code Iops} 100 makes a volume with 3000, {@code Throughput} 124 or 0
+     * one with 125, {@code gp3a} included, from CreateVolume and from a launch's block device mapping alike), though the per-GiB limit still refuses more than the size takes. The
+     * volumes a launch's IAM check plans are left without it, so their {@code ec2:VolumeIops} stays the request's,
+     * as CreateVolume's does.
      */
     private static Volume withGp3Baseline(Volume volume) {
-        if ("gp3".equals(volume.getVolumeType()) && volume.getIops() <= 0) {
-            volume.setIops(GP3_BASELINE_IOPS);
+        String type = volume.getVolumeType() != null ? volume.getVolumeType().toLowerCase(Locale.ROOT) : null;
+        if (type != null && THROUGHPUT_VOLUME_TYPES.contains(type)) {
+            volume.setIops(atLeastGp3BaselineIops(volume.getIops()));
+            volume.setThroughput(atLeastGp3BaselineThroughput(volume.getThroughput()));
         }
         return volume;
+    }
+
+    /** {@code iops} for a {@code gp3} or {@code gp3a} volume, raised to the baseline when less or none. */
+    private static int atLeastGp3BaselineIops(Integer iops) {
+        return Math.max(iops != null ? iops : 0, GP3_BASELINE_IOPS);
+    }
+
+    /** {@code throughput} for a {@code gp3} or {@code gp3a} volume, raised to the baseline when less or none. */
+    private static int atLeastGp3BaselineThroughput(Integer throughput) {
+        return Math.max(throughput != null ? throughput : 0, GP3_BASELINE_THROUGHPUT);
     }
 
     private static final Set<String> DESCRIBE_VOLUMES_FILTER_NAMES = Set.of(
@@ -20796,33 +21025,28 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             ensureDefaultResources(region);
             Volume volume = getRequiredVolume(region, volumeId);
 
-            if (size != null && size <= 0) {
+            if (size != null && size < 0) {
                 throw new AwsException("InvalidParameterValue",
                         "Value (" + size + ") for parameter size is invalid.", 400);
             }
+            requireNotNegative("iops", iops);
+            requireNotNegative("throughput", throughput);
+            requireCreatableVolumeType(volumeType);
+            // Measured: Size 0 is refused as smaller, not as invalid.
             if (size != null && size < volume.getSize()) {
                 throw new AwsException("InvalidParameterValue",
                         "New size cannot be smaller than existing size", 400);
             }
 
-            String targetVolumeType = volumeType != null ? volumeType : volume.getVolumeType();
-            if (volumeType != null) {
-                requireValidVolumeType(volumeType);
-            }
+            // The type in lower case is what is checked and stored, so type filters and later checks find it.
+            String targetType = volumeTypeOrGp2(volumeType != null ? volumeType : volume.getVolumeType());
+            int targetSize = size != null ? size : volume.getSize();
+            requireModifiableVolume(targetType, targetSize, iops != null ? iops : keptIops(volume, targetType),
+                    throughput != null ? throughput : keptThroughput(volume, targetType));
 
-            if (throughput != null && !"gp3".equals(targetVolumeType)) {
+            if (multiAttachEnabled != null && multiAttachEnabled && !"io1".equals(targetType) && !"io2".equals(targetType)) {
                 throw new AwsException("InvalidParameterCombination",
-                        "The parameter Throughput is not supported for " + targetVolumeType + " volumes", 400);
-            }
-
-            if (iops != null && !"gp3".equals(targetVolumeType) && !"io1".equals(targetVolumeType) && !"io2".equals(targetVolumeType)) {
-                throw new AwsException("InvalidParameterCombination",
-                        "The parameter iops is not supported for " + targetVolumeType + " volumes", 400);
-            }
-
-            if (multiAttachEnabled != null && multiAttachEnabled && !"io1".equals(targetVolumeType) && !"io2".equals(targetVolumeType)) {
-                throw new AwsException("InvalidParameterCombination",
-                        "The parameter MultiAttachEnabled is not supported for " + targetVolumeType + " volumes", 400);
+                        "The parameter MultiAttachEnabled is not supported for " + targetType + " volumes", 400);
             }
 
             if (dryRun) {
@@ -20835,22 +21059,18 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             Integer originalThroughput = volume.getThroughput();
             Boolean originalMultiAttachEnabled = volume.getMultiAttachEnabled();
 
-            int targetSize = size != null ? size : volume.getSize();
-            Integer targetIops = iops != null ? iops : (volume.getIops() > 0 ? volume.getIops() : null);
-            Integer targetThroughput = throughput != null ? throughput : volume.getThroughput();
+            // What was checked is what the volume gets: its own IOPS and throughput only while it keeps its type.
+            Integer targetIops = iops != null ? iops : keptIops(volume, targetType);
+            Integer targetThroughput = throughput != null ? throughput : keptThroughput(volume, targetType);
             Boolean targetMultiAttach = multiAttachEnabled != null ? multiAttachEnabled : volume.getMultiAttachEnabled();
 
-            if ("gp3".equals(targetVolumeType)) {
-                if (targetIops == null) {
-                    targetIops = GP3_BASELINE_IOPS;
-                }
-                if (targetThroughput == null) {
-                    targetThroughput = GP3_BASELINE_THROUGHPUT;
-                }
-            } else if ("io1".equals(targetVolumeType) || "io2".equals(targetVolumeType)) {
-                if (targetIops == null) {
-                    targetIops = 3000;
-                }
+            if (THROUGHPUT_VOLUME_TYPES.contains(targetType)) {
+                // As CreateVolume and a launch raise them (measured), and as the evaluation suite's recorded
+                // ModifyVolume run gives a gp3 volume asked for 100 IOPS at least 3000.
+                targetIops = atLeastGp3BaselineIops(targetIops);
+                targetThroughput = atLeastGp3BaselineThroughput(targetThroughput);
+            } else if (VOLUME_IOPS_RANGES.containsKey(targetType)) {
+                // An io1, io2 or io2a target always has IOPS here: asked, or kept, or refused above.
                 targetThroughput = null;
             } else {
                 targetIops = null;
@@ -20870,7 +21090,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             VolumeModification mod = new VolumeModification();
             mod.setVolumeId(volumeId);
             mod.setTargetSize(targetSize);
-            mod.setTargetVolumeType(targetVolumeType);
+            mod.setTargetVolumeType(targetType);
             mod.setTargetIops(targetIops);
             mod.setTargetThroughput(targetThroughput);
             mod.setTargetMultiAttachEnabled(targetMultiAttach);
@@ -20892,7 +21112,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             }
 
             volume.setSize(targetSize);
-            volume.setVolumeType(targetVolumeType);
+            volume.setVolumeType(targetType);
             volume.setIops(targetIops != null ? targetIops : 0);
             volume.setThroughput(targetThroughput);
             volume.setMultiAttachEnabled(targetMultiAttach);
@@ -20903,6 +21123,38 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             volumeModifications.put(key(region, volumeId), mod);
             return mod;
         });
+    }
+
+    /**
+     * CreateVolume's and ModifyVolume's error for a negative {@code parameter} (measured for size, iops and throughput
+     * on CreateVolume, iops and throughput on ModifyVolume).
+     */
+    public static void requireNotNegative(String parameter, Integer value) {
+        if (value != null && value < 0) {
+            throw new AwsException("InvalidParameterValue",
+                    "Value (" + value + ") for parameter " + parameter + " is invalid. Value must be a positive integer.",
+                    400);
+        }
+    }
+
+    /**
+     * The IOPS a ModifyVolume naming none checks the volume at: its own when it keeps a type that takes them, none when
+     * it changes type (measured: a gp3 volume with 3000 IOPS changed to io1 without {@code Iops} is refused for the
+     * missing Iops).
+     */
+    private static Integer keptIops(Volume volume, String targetType) {
+        return keepsType(volume, targetType) && VOLUME_IOPS_RANGES.containsKey(targetType) && volume.getIops() > 0
+                ? volume.getIops() : null;
+    }
+
+    /** As {@link #keptIops}, for throughput (measured: 751 MiB/s on a 3000 IOPS gp3 volume is refused for the ratio). */
+    private static Integer keptThroughput(Volume volume, String targetType) {
+        return keepsType(volume, targetType) && THROUGHPUT_VOLUME_TYPES.contains(targetType) ? volume.getThroughput() : null;
+    }
+
+    /** Whether a ModifyVolume to {@code targetType} leaves {@code volume}'s type as it is. */
+    private static boolean keepsType(Volume volume, String targetType) {
+        return targetType.equals(volumeTypeOrGp2(volume.getVolumeType()));
     }
 
     public List<VolumeModification> describeVolumesModifications(String region, List<String> volumeIds,

@@ -1,7 +1,7 @@
 {
   "_source": {
     "generator": "tools/aws/regen_kms_shapes.py",
-    "botocore": "botocore 1.45.5 (local/aws/botocore)"
+    "botocore": "botocore 1.45.5 (installed package)"
   },
   "operations": {
     "CancelKeyDeletion": "CancelKeyDeletionRequest",
@@ -2276,5 +2276,74 @@
       "workspaces-web": "workspaces-web",
       "xray": "xray"
     }
+  },
+  "attestation": {
+    "recipient": "Recipient",
+    "member": "AttestationDocument",
+    "operations": [
+      "Decrypt",
+      "DeriveSharedSecret",
+      "GenerateDataKey",
+      "GenerateDataKeyPair",
+      "GenerateRandom"
+    ],
+    "shape": "AttestationDocumentType",
+    "length": {
+      "min": 1,
+      "max": 262144
+    },
+    "age": "age_in_seconds",
+    "serviceNames": "service_names",
+    "registers": [
+      "pcrs",
+      "nitrotpm_pcrs"
+    ],
+    "required": [
+      "cabundle",
+      "certificate",
+      "digest",
+      "module_id",
+      "timestamp"
+    ],
+    "optional": [
+      "nonce",
+      "public_key",
+      "user_data"
+    ],
+    "certificateLength": {
+      "min": 1,
+      "max": 1024
+    },
+    "dataLength": {
+      "min": 0,
+      "max": 1024
+    },
+    "registerLengths": [
+      32,
+      48,
+      64
+    ],
+    "lastRegister": 31,
+    "digest": "SHA384",
+    "signatureAlgorithm": -35,
+    "rootFingerprint": "64:1A:03:21:A3:E2:44:EF:E4:56:46:31:95:D6:06:31:7E:D7:CD:CC:3C:17:56:E0:98:93:F3:C6:8F:79:BB:5B",
+    "refusedAgeSeconds": 300,
+    "allowedSkewSeconds": 150,
+    "rootCertificate": [
+      "-----BEGIN CERTIFICATE-----",
+      "MIICETCCAZagAwIBAgIRAPkxdWgbkK/hHUbMtOTn+FYwCgYIKoZIzj0EAwMwSTEL",
+      "MAkGA1UEBhMCVVMxDzANBgNVBAoMBkFtYXpvbjEMMAoGA1UECwwDQVdTMRswGQYD",
+      "VQQDDBJhd3Mubml0cm8tZW5jbGF2ZXMwHhcNMTkxMDI4MTMyODA1WhcNNDkxMDI4",
+      "MTQyODA1WjBJMQswCQYDVQQGEwJVUzEPMA0GA1UECgwGQW1hem9uMQwwCgYDVQQL",
+      "DANBV1MxGzAZBgNVBAMMEmF3cy5uaXRyby1lbmNsYXZlczB2MBAGByqGSM49AgEG",
+      "BSuBBAAiA2IABPwCVOumCMHzaHDimtqQvkY4MpJzbolL//Zy2YlES1BR5TSksfbb",
+      "48C8WBoyt7F2Bw7eEtaaP+ohG2bnUs990d0JX28TcPQXCEPZ3BABIeTPYwEoCWZE",
+      "h8l5YoQwTcU/9KNCMEAwDwYDVR0TAQH/BAUwAwEB/zAdBgNVHQ4EFgQUkCW1DdkF",
+      "R+eWw5b6cp3PmanfS5YwDgYDVR0PAQH/BAQDAgGGMAoGCCqGSM49BAMDA2kAMGYC",
+      "MQCjfy+Rocm9Xue4YnwWmNJVA44fA0P5W2OpYow9OYCVRaEevL8uO1XYru5xtMPW",
+      "rfMCMQCi85sWBbJwKKXdS6BptQFuZbT73o/gBh1qUxl/nNr12UO8Yfwr6wPLb+6N",
+      "IwLz3/Y=",
+      "-----END CERTIFICATE-----"
+    ]
   }
 }

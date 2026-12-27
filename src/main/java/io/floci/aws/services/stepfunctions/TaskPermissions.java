@@ -46,8 +46,17 @@ import java.util.function.Function;
  * @param checksExecutionRole whether the task also needs its execution role to exist and to trust Step Functions,
  *                            which a nested execution does not, on the maintainer's decision to leave nested and
  *                            Lambda tasks as they are
+ * @param operation           the operation the call is, as {@code <namespace>:<Operation>}, whose requests its
+ *                            service makes to another as the role, on what the records of the resources it acts on
+ *                            hold ({@link IamAuthorizedActions#heldUses}), the role needs as well; null where the
+ *                            integration names none
+ * @param request             the request the call sends for {@code operation}, by which the role also needs to have
+ *                            its service create the service-linked roles it creates where the account has none yet
+ *                            ({@code CreatedServiceLinkedRoles.due}); null where it creates
+ *                            none
  */
-record TaskPermissions(String deniedError, List<Permission> permissions, boolean checksExecutionRole) {
+record TaskPermissions(String deniedError, List<Permission> permissions, boolean checksExecutionRole,
+                       String operation, JsonNode request) {
 
     private static final Logger LOG = Logger.getLogger(TaskPermissions.class);
     private static final String ANY_RESOURCE = "*";
@@ -80,6 +89,20 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
 
     TaskPermissions(String deniedError, List<Permission> permissions) {
         this(deniedError, permissions, true);
+    }
+
+    TaskPermissions(String deniedError, List<Permission> permissions, boolean checksExecutionRole) {
+        this(deniedError, permissions, checksExecutionRole, null, null);
+    }
+
+    /** These permissions, for a call that is {@code operation} ({@link #operation}). */
+    TaskPermissions madeAs(String operation) {
+        return madeAs(operation, null);
+    }
+
+    /** These permissions, for a call that is {@code operation} sending {@code request} ({@link #request}). */
+    TaskPermissions madeAs(String operation, JsonNode request) {
+        return new TaskPermissions(deniedError, permissions, checksExecutionRole, operation, request);
     }
 
     /** The permissions of an integration whose refusal is its prefix and {@code AccessDeniedException}. */
@@ -383,20 +406,20 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
                 owner.region(), owner.accountId(), null).stream()
                 .filter(AwsArnUtils::isArn)
                 .flatMap(resource -> contexts.stream().map(context -> new Permission(action, resource, context)))
-                .toList());
+                .toList()).madeAs(operation);
     }
 
     /**
      * The DynamoDB condition keys a direct request for {@code action} offers: {@code dynamodb:LeadingKeys} by the
-     * partition key of the table it names, which a table DynamoDB does not have leaves out, {@code dynamodb:Attributes}
-     * and {@code dynamodb:Select}, and a single-item write's {@code dynamodb:ReturnValues}. A write asking for two
-     * return modes gets one context for each, as {@code IamConditionContextResolver.resolveRemainingTargets} gives the
-     * direct request, so every output it can return is authorized.
+     * partition key of the table it acts on ({@link DynamoDbConditionKeys#requestTable}), which a table DynamoDB does
+     * not have leaves out, {@code dynamodb:Attributes} and {@code dynamodb:Select}, and those the generated table reads
+     * from one member of the request, such as a single-item write's {@code dynamodb:ReturnValues}.
      */
     private static List<Map<String, List<String>>> dynamoDbConditionKeys(String action, JsonNode request,
                                                                          String region, RequestLookups lookups) {
-        return DynamoDbConditionKeys.perReturnMode(action, request, DynamoDbConditionKeys.extract(action, request,
-                dynamoDbTable(request.path("TableName"), region, lookups)).conditionKeys());
+        String table = DynamoDbConditionKeys.requestTable(action, request);
+        return List.of(DynamoDbConditionKeys.extract(action, request,
+                table == null ? null : dynamoDbTable(StringNode.valueOf(table), region, lookups)).conditionKeys());
     }
 
     /** The table a name or an ARN in {@code region} names; null when it names none DynamoDB has. */
@@ -416,7 +439,7 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
     /**
      * The check a direct request of the operation gets, as the request-resources table reads it: one whose request's
      * parts each take an action (a transaction's items, each PartiQL statement) by each part's action on what it names,
-     * a transaction's with {@code dynamodb:EnclosingOperation}, and anything else by its action on the resources it
+     * with the keys the generated table gives such a part, and anything else by its action on the resources it
      * names, every table of a batch. A request whose parts name nothing, or a value that is not an ARN where the
      * request names a resource by one, reaches nothing, so DynamoDB answers it. Each check offers the condition keys
      * the same direct request's does: a part's its own, a batch's each table's its entry gives, and any other
@@ -431,25 +454,26 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
             List<Permission> permissions = new ArrayList<>();
             for (RequestResources.Target target : RequestResources.targetsOfBody(namedAs, input, owner.partition(),
                     owner.region(), owner.accountId(), DynamoDbStoredResourceArns.STATEMENTS)) {
-                Map<String, List<String>> context = target.element() == null ? Map.of()
+                Map<String, List<String>> context = target.element() == null
+                        ? Map.copyOf(dynamoDbConditionKeys(target.action(), input, owner.region(), lookups).getFirst())
                         : Map.copyOf(DynamoDbConditionKeys.partConditionKeys(target.action(), operation,
-                                target.element(), lookups::table, owner.region()));
+                                target.element(), input, lookups::table, owner.region()));
                 target.resources().stream()
                         .filter(resource -> ANY_RESOURCE.equals(resource) || AwsArnUtils.isArn(resource))
                         .forEach(resource -> permissions.add(new Permission(target.action(), resource, context)));
             }
-            return accessDenied(DYNAMODB_SDK_PREFIX, permissions);
+            return accessDenied(DYNAMODB_SDK_PREFIX, permissions).madeAs(namedAs, input);
         }
-        if (RequestResources.namedByMapKeys(namedAs) && input.path("RequestItems").isObject()) {
+        if (DynamoDbConditionKeys.batchTables(namedAs, input) != null) {
             List<Permission> permissions = new ArrayList<>();
-            DynamoDbConditionKeys.batchTableRequests(input).forEach((reference, single) -> {
+            DynamoDbConditionKeys.batchTableRequests(namedAs, input).forEach((reference, single) -> {
                 Map<String, List<String>> context = Map.copyOf(DynamoDbConditionKeys.extract(namedAs, single,
                         dynamoDbTable(StringNode.valueOf(reference), owner.region(), lookups)).conditionKeys());
                 RequestResources.ofBody(namedAs, single, owner.partition(), owner.region(), owner.accountId(), null)
                         .stream().filter(AwsArnUtils::isArn)
                         .forEach(resource -> permissions.add(new Permission(action, resource, context)));
             });
-            return accessDenied(DYNAMODB_SDK_PREFIX, permissions);
+            return accessDenied(DYNAMODB_SDK_PREFIX, permissions).madeAs(namedAs, input);
         }
         List<String> named = RequestResources.ofBody(namedAs, input, owner.partition(), owner.region(),
                 owner.accountId(), null);
@@ -473,7 +497,7 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
                 .flatMap(resource -> merged.stream().map(context -> new Permission(action, resource, context)))
                 .toList());
         direct.stream().filter(check -> !check.action().equals(action)).forEach(permissions::add);
-        return accessDenied(DYNAMODB_SDK_PREFIX, permissions);
+        return accessDenied(DYNAMODB_SDK_PREFIX, permissions).madeAs(namedAs, input);
     }
 
     /**
@@ -577,7 +601,7 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
         List<Permission> permissions = new ArrayList<>();
         for (String target : RequestResources.ofBody(namedAs, input, owner.partition(), owner.region(),
                 owner.accountId(), stored)) {
-            RedshiftDataTargetSubmitter.permissions(action, target, input, owner.accountId(), owner.region())
+            RedshiftDataTargetSubmitter.permissions(operation, target, input, owner.accountId(), owner.region())
                     .forEach(required -> permissions.add(new Permission(required.action(), required.resourceArn())));
         }
         return accessDenied(REDSHIFT_DATA_PREFIX, permissions);

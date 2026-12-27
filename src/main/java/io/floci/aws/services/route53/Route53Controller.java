@@ -257,9 +257,7 @@ public class Route53Controller {
                                            @QueryParam("hostedzoneid") String hostedZoneId,
                                            @QueryParam("maxitems") @DefaultValue("100") int maxItems) {
         try {
-            if (maxItems <= 0) {
-                throw new AwsException("InvalidInput", "MaxItems must be a positive integer.", 400);
-            }
+            Route53Pagination.requirePositive(maxItems);
             Route53Pagination.Page<HostedZone> page = service.pageHostedZonesByName(dnsName, hostedZoneId, maxItems);
 
             XmlBuilder xml = new XmlBuilder()
@@ -427,9 +425,7 @@ public class Route53Controller {
             // Deliberately not enum-gated: an association persisted under a region since
             // retired from VPC_REGIONS (or from before this check existed) must remain listable.
 
-            if (maxItems <= 0) {
-                throw new AwsException("InvalidInput", "MaxItems must be a positive integer.", 400);
-            }
+            Route53Pagination.requirePositive(maxItems);
 
             List<HostedZone> zones = service.listHostedZonesByVpc(vpcId, vpcRegion);
             if (nextToken != null && !nextToken.isEmpty()) {
@@ -514,6 +510,7 @@ public class Route53Controller {
             if (startType != null && !startType.isEmpty() && (startName == null || startName.isEmpty())) {
                 throw new AwsException("InvalidInput", "", 400);
             }
+            Route53Pagination.requirePositive(maxItems);
             List<ResourceRecordSet> fetched =
                     service.listResourceRecordSets(id, startName, startType, startIdentifier, maxItems + 1);
             boolean truncated = fetched.size() > maxItems;

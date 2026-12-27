@@ -40,7 +40,7 @@ descriptor keeps the `AdditionalLocations`, `BucketColumns`, `SortColumns`, `Ske
 |--------|-------------|
 | CreateTable | Creates a table definition in the local Glue Data Catalog. |
 | GetTable | Returns a stored table definition and resolves schema references when possible. |
-| GetTables | Lists table definitions for a database in pages using `MaxResults` and `NextToken`. |
+| GetTables | Lists table definitions for a database in pages using `MaxResults` and `NextToken`, filtered by [`Expression`](#table-name-patterns). |
 | UpdateTable | Replaces a table definition; the previous version is archived unless `SkipArchive` is set. |
 | DeleteTable | Deletes a table definition from a database. |
 | BatchDeleteTable | Deletes several tables of a database, reporting the missing ones in `Errors`. |
@@ -448,6 +448,16 @@ Catalog-scoped database, table, partition, version, column-statistics and user-d
 | `FLOCI_SERVICES_GLUE_IMAGE` | `public.ecr.aws/glue/aws-glue-libs:5` | The image a `docker` job run uses |
 | `FLOCI_SERVICES_GLUE_DOCKER_NETWORK` | | Docker network for the job containers; unset uses the global default |
 | `FLOCI_SERVICES_GLUE_CRAWLER_RUN_DURATION_SECONDS` | `0` | Seconds a crawl keeps the crawler `RUNNING` before it succeeds; `0` finishes it as soon as it starts |
+
+## Table name patterns
+
+The `Expression` of `GetTables` is a pattern for the whole table name, in its case, read as AWS reads it:
+
+- `*` stands for any characters: `*` finds every table, and `sales*` finds `sales` and `sales_2020`.
+- `|` divides the expression into patterns of their own: `sales*|orders`. It does so inside a group too, so `sales_(a|b)` is refused as an unclosed group. Write `sales_a|sales_b`.
+- The rest is a regular expression. `.` is one character, so `sales.*` needs at least one after `sales`, and `sales?` finds `sale` as well as `sales`.
+
+A `*` or `|` that is escaped or in a character class is literal. AWS's reading of those is not known. A malformed pattern fails with `InvalidInputException`. Floci matches with RE2, so lookarounds, backreferences and possessive quantifiers are refused, and so is an expression that compiles too large. For a [federated S3 Tables catalog](#catalogs-and-amazon-s3-tables), `Expression` is not applied.
 
 ## Integration with Athena
 

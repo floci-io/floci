@@ -1,11 +1,15 @@
 package io.floci.aws.services.dms.migration;
 
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.dms.migration.DmsDataType.Name;
 import io.floci.aws.services.dms.migration.DmsMigrationRun.TableName;
 import io.floci.aws.services.dms.migration.RedshiftCsvStager.StageCancelledException;
 import io.floci.aws.services.dms.migration.RedshiftCsvStager.StagedTable;
+import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
+import io.floci.aws.services.iam.model.CallerContext;
+import io.floci.aws.services.iam.model.IamRole;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.PutObjectOptions;
 import io.floci.aws.services.s3.model.S3Object;
@@ -34,8 +38,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -187,6 +194,36 @@ class RedshiftCsvStagerTest {
                     return 1L;
                 }, stop::get));
         assertStagingDirectoryEmpty(stagingDirectory);
+    }
+
+    @Test
+    void stagesAndDeletesOnlyWhatS3AllowsTheRolesSession() {
+        String roleArn = "arn:aws:iam::000000000000:role/dms-redshift";
+        IamRole role = new IamRole();
+        role.setArn(roleArn);
+        IamService iamService = mock(IamService.class);
+        when(iamService.findRole("000000000000", "dms-redshift")).thenReturn(Optional.of(role));
+        when(iamService.resolvePrincipalContext(roleArn)).thenReturn(CallerContext.of(List.of("""
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"s3:*","Resource":"*"}]}""")));
+        when(s3Service.checksAccess()).thenReturn(true);
+        String key = "folder/dms/run-10/public/orders/LOAD00000001.csv";
+        AwsException denied = new AwsException("AccessDenied", "Access Denied", 403);
+        doThrow(denied).when(s3Service).authorizeSignedPutObject(anyString(), anyString(), eq("stage-bucket"), eq(key));
+        doThrow(denied).when(s3Service)
+                .authorizeSignedDeleteObject(anyString(), anyString(), eq("stage-bucket"), eq(key));
+        RedshiftCsvStager enforced = new RedshiftCsvStager(s3Service, roleAuthorizer, iamService, null);
+        RedshiftEndpointOptions options = options(false, 32_768L);
+
+        assertThrows(AwsException.class, () -> enforced.stage("000000000000", "us-east-1", "arn:task", "run-10",
+                ORDERS, options, out -> {
+                    out.write("1,first\n".getBytes(StandardCharsets.UTF_8));
+                    return 1L;
+                }, () -> false));
+        assertTrue(uploads.isEmpty());
+
+        enforced.deleteStagedKeys("000000000000", "us-east-1", "arn:task", options, List.of(key));
+        verify(s3Service, never()).deleteObject("stage-bucket", key);
+        verify(iamService, times(2)).unregisterSession(eq("000000000000"), anyString());
     }
 
     private static void assertStagingDirectoryEmpty(Path stagingDirectory) throws IOException {

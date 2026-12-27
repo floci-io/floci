@@ -1,14 +1,21 @@
 package io.floci.aws.services.aps;
 
 import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.aps.model.PrometheusWorkspace;
 import io.floci.aws.services.aps.model.Scraper;
 import io.floci.aws.services.ecs.container.EcsTaskRoleCredentials;
+import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
 import io.floci.aws.services.iam.ServicePrincipalKeys;
 import io.floci.aws.services.iam.model.AccessKey;
+import io.floci.aws.services.iam.model.IamRole;
 import io.floci.aws.services.iam.model.SessionCredential;
+import io.floci.aws.services.msk.MskService;
+import io.floci.aws.services.msk.model.MskCluster;
+import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.SignedIamEnforcementProfile;
 import io.floci.aws.testing.SignedIamUsers;
@@ -23,6 +30,10 @@ import io.restassured.response.Response;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.kms.KmsClient;
+import software.amazon.awssdk.services.kms.model.GrantListEntry;
+import software.amazon.awssdk.services.kms.model.KmsException;
 
 import java.io.ByteArrayInputStream;
 import java.io.InputStream;
@@ -34,14 +45,17 @@ import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static io.floci.aws.testing.IamTestPolicies.allow;
 import static io.floci.aws.testing.SignedRestRequests.denied;
+import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.nullValue;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -84,6 +98,12 @@ class ApsIamIntegrationTest {
 
     @Inject
     ApsService aps;
+
+    @Inject
+    MskService msk;
+
+    @Inject
+    RoleResourceAccessAuthorizer roleAccess;
 
     /** No Cortex starts: namespaces are stored as without Docker. */
     @InjectMock
@@ -221,6 +241,141 @@ class ApsIamIntegrationTest {
         } finally {
             deleteWorkspace(workspaceId);
         }
+    }
+
+    /**
+     * A workspace naming a customer managed key has AMP make the requests the AMP user guide's "Encryption at rest"
+     * page has it make to AWS KMS as the caller, DescribeKey and the CreateGrant giving AMP's endpoint in the Region
+     * the key's GenerateDataKey, Decrypt and DescribeKey, each decided on the caller's policies. A caller refused
+     * either gets AccessDeniedException in AWS KMS's words and no workspace; one allowed both gets the workspace, and
+     * the key the grant AMP makes, retirable by AMP. That grant is one a service integrated with AWS KMS makes for its
+     * caller: kms:GrantIsForAWSResource is true on it and kms:ViaService names AMP, so a caller allowed kms:CreateGrant
+     * on those alone gets the workspace, and is still refused a grant of its own. A retry of the create is answered
+     * as it was, the grant made once. A caller signing in the query string is decided as one signing in the header. A
+     * disabled key is refused with ValidationException in AWS KMS's words, as is a key of another Region, which AMP's
+     * DescribeKey, sent to AWS KMS in the workspace's Region, does not find there, and which gets no grant; a value the
+     * model's pattern refuses, such as an alias ARN, is refused before anything is asked of AWS KMS.
+     */
+    @Test
+    void aWorkspaceWithACustomerManagedKeyHasTheCallersKmsRequestsDecidedAndAmpsGrantMade() throws Exception {
+        KmsClient kms = kms("test", "test");
+        String key = kms.createKey().keyMetadata().arn();
+        cleanup.register(() -> kms.scheduleKeyDeletion(request -> request.keyId(key).pendingWindowInDays(7)));
+        String alias = "iam-cmk-" + UUID.randomUUID();
+        String body = "{\"alias\":\"" + alias + "\",\"kmsKeyArn\":\"" + key + "\"}";
+        String create = "{\"Effect\":\"Allow\",\"Action\":[\"aps:CreateWorkspace\",\"aps:DeleteWorkspace\"],"
+                + "\"Resource\":\"*\"}";
+        String describe = "{\"Effect\":\"Allow\",\"Action\":\"kms:DescribeKey\",\"Resource\":\"" + key + "\"}";
+        String grant = "{\"Effect\":\"Allow\",\"Action\":\"kms:CreateGrant\",\"Resource\":\"" + key + "\","
+                + "\"Condition\":{\"Bool\":{\"kms:GrantIsForAWSResource\":\"true\"},"
+                + "\"StringEquals\":{\"kms:ViaService\":\"aps.us-east-1.amazonaws.com\"}}}";
+        try (SignedIamUsers.User none = SignedIamUsers.createUser(endpoint, "aps-cmk-", "access", statements(create));
+             SignedIamUsers.User describer = SignedIamUsers.createUser(endpoint, "aps-cmk-", "access",
+                     statements(create, describe));
+             SignedIamUsers.User granter = SignedIamUsers.createUser(endpoint, "aps-cmk-", "access",
+                     statements(create, describe, grant))) {
+            refusedByKms(send(none, "POST", "/workspaces", body), "kms:DescribeKey");
+            refusedByKms(sendPresigned(none.signer("aps"), "POST", "/workspaces", body), "kms:DescribeKey");
+            refusedByKms(send(describer, "POST", "/workspaces", body), "kms:CreateGrant");
+            send(admin, "GET", "/workspaces?alias=" + alias, null).then().statusCode(200)
+                    .body("workspaces.size()", equalTo(0));
+            assertEquals(List.of(), kms.listGrants(request -> request.keyId(key)).grants());
+
+            String once = "{\"alias\":\"" + alias + "\",\"kmsKeyArn\":\"" + key + "\",\"clientToken\":\""
+                    + UUID.randomUUID() + "\"}";
+            Response created = send(granter, "POST", "/workspaces", once);
+            String workspaceId = created.path("workspaceId");
+            try {
+                created.then().statusCode(202).body("kmsKeyArn", equalTo(key));
+                // A retry of the create is answered as it was, with no second grant.
+                send(granter, "POST", "/workspaces", once).then().statusCode(202)
+                        .body("workspaceId", equalTo(workspaceId));
+                List<GrantListEntry> grants = kms.listGrants(request -> request.keyId(key)).grants();
+                assertEquals(1, grants.size(), String.valueOf(grants));
+                assertEquals("aps.us-east-1.amazonaws.com", grants.get(0).granteePrincipal());
+                assertEquals("aps.us-east-1.amazonaws.com", grants.get(0).retiringPrincipal());
+                assertEquals(Set.of("GenerateDataKey", "Decrypt", "DescribeKey"),
+                        Set.copyOf(grants.get(0).operationsAsStrings()));
+                KmsClient own = kms(granter.accessKeyId(), granter.secretAccessKey());
+                KmsException refused = assertThrows(KmsException.class, () -> own.createGrant(request -> request
+                        .keyId(key).granteePrincipal("aps.us-east-1.amazonaws.com").operationsWithStrings("Decrypt")));
+                assertEquals("AccessDeniedException", refused.awsErrorDetails().errorCode());
+                assertEquals(1, kms.listGrants(request -> request.keyId(key)).grants().size());
+            } finally {
+                if (workspaceId != null) {
+                    deleteWorkspace(workspaceId);
+                }
+            }
+
+            kms.disableKey(request -> request.keyId(key));
+            send(granter, "POST", "/workspaces", "{\"alias\":\"" + alias + "-disabled\",\"kmsKeyArn\":\"" + key
+                    + "\"}").then().statusCode(400).header("X-Amzn-Errortype", equalTo("ValidationException"))
+                    .body(containsString(key + " is disabled."));
+            send(admin, "GET", "/workspaces?alias=" + alias + "-disabled", null).then().statusCode(200)
+                    .body("workspaces.size()", equalTo(0));
+
+            KmsClient west = kms("test", "test", Region.US_WEST_2);
+            String elsewhere = west.createKey().keyMetadata().arn();
+            cleanup.register(() -> west.scheduleKeyDeletion(request -> request.keyId(elsewhere)
+                    .pendingWindowInDays(7)));
+            send(admin, "POST", "/workspaces", "{\"alias\":\"" + alias + "-elsewhere\",\"kmsKeyArn\":\""
+                    + elsewhere + "\"}").then().statusCode(400)
+                    .header("X-Amzn-Errortype", equalTo("ValidationException"))
+                    .body(containsString("Invalid arn us-west-2"));
+            assertEquals(List.of(), west.listGrants(request -> request.keyId(elsewhere)).grants());
+            // A create signed in the query string is served in the Region its credential names, as are AMP's requests
+            // to AWS KMS for it.
+            AwsRequestSigner westAdmin = admin.inRegion("us-west-2");
+            Response westCreated = sendPresigned(westAdmin, "POST", "/workspaces", "{\"alias\":\"" + alias
+                    + "-west\",\"kmsKeyArn\":\"" + elsewhere + "\"}");
+            String westId = westCreated.path("workspaceId");
+            try {
+                westCreated.then().statusCode(202).body("arn", containsString(":us-west-2:"));
+                sendPresigned(westAdmin, "GET", "/workspaces/" + westId, null).then().statusCode(200)
+                        .body("workspace.kmsKeyArn", equalTo(elsewhere));
+                List<GrantListEntry> grants = west.listGrants(request -> request.keyId(elsewhere)).grants();
+                assertEquals(1, grants.size(), String.valueOf(grants));
+                assertEquals("aps.us-west-2.amazonaws.com", grants.get(0).granteePrincipal());
+            } finally {
+                if (westId != null) {
+                    send(westAdmin, "DELETE", "/workspaces/" + westId, null).then().statusCode(202);
+                }
+            }
+
+            String aliasArn = "arn:aws:kms:us-east-1:" + AwsArnUtils.parse(key).accountId() + ":alias/" + alias;
+            send(admin, "POST", "/workspaces", "{\"alias\":\"" + alias + "-alias\",\"kmsKeyArn\":\"" + aliasArn
+                    + "\"}").then().statusCode(400).header("X-Amzn-Errortype", equalTo("ValidationException"))
+                    .body(containsString("kmsKeyArn"));
+            for (String refused : List.of("-elsewhere", "-alias")) {
+                send(admin, "GET", "/workspaces?alias=" + alias + refused, null).then().statusCode(200)
+                        .body("workspaces.size()", equalTo(0));
+            }
+        }
+    }
+
+    private Response sendPresigned(AwsRequestSigner signer, String method, String path, String body) throws Exception {
+        return SignedRestRequests.sendPresigned(endpoint, signer, method, path, body, "application/json");
+    }
+
+    /** Refused because AWS KMS refuses AMP's request on the caller's behalf, as AMP answers it. */
+    private static void refusedByKms(Response response, String action) {
+        denied(response, action);
+        response.then().header("X-Amzn-Errortype", equalTo("AccessDeniedException"));
+    }
+
+    /** An identity policy holding {@code statements}. */
+    private static String statements(String... statements) {
+        return "{\"Version\":\"2012-10-17\",\"Statement\":[" + String.join(",", statements) + "]}";
+    }
+
+    private KmsClient kms(String accessKeyId, String secretAccessKey) {
+        return kms(accessKeyId, secretAccessKey, Region.US_EAST_1);
+    }
+
+    private KmsClient kms(String accessKeyId, String secretAccessKey, Region region) {
+        KmsClient client = AwsTestClients.create(KmsClient.builder(), accessKeyId, secretAccessKey, region, endpoint);
+        cleanup.register(client::close);
+        return client;
     }
 
     @Test
@@ -468,10 +623,45 @@ class ApsIamIntegrationTest {
         }
     }
 
+    @Test
+    void aWorkspaceInAnOptInRegionPublishesToATopicInAnotherRegionAsTheRegionalPrincipalAmpsGuideLists()
+            throws Exception {
+        AwsRequestSigner capeTown = admin.inRegion("af-south-1");
+        Response created = send(capeTown, "POST", "/workspaces", "{}").then().statusCode(202).extract().response();
+        String workspaceId = created.path("workspaceId");
+        try {
+            String arn = created.path("arn");
+            String topicArn = sns(snsAdmin, "CreateTopic", Map.of("Name", "alerts-" + workspaceId.substring(3, 11)))
+                    .then().statusCode(200)
+                    .extract().xmlPath().getString("CreateTopicResponse.CreateTopicResult.TopicArn");
+            try {
+                Map<String, String> publish = Map.of("TopicArn", topicArn, "Message", "firing");
+                ServicePrincipalKeys.Key key = keys.issue("aps", arn, AwsArnUtils.parse(arn).accountId());
+                AwsRequestSigner amp = AwsRequestSigner.signedAs(key.accessKeyId(), key.secretAccessKey(), "sns");
+                // "To use an SNS topic from a non-opt-in Region (such as us-east-1) with an opt-in Region (such as
+                // af-south-1), you need to use the Regional service principal format."
+                setTopicPolicy(topicArn, ampMayPublish(topicArn, "\"sns:Publish\"", arn));
+                sns(amp, "Publish", publish).then().statusCode(403);
+                setTopicPolicy(topicArn,
+                        ampMayPublish("af-south-1.aps.amazonaws.com", topicArn, "\"sns:Publish\"", arn));
+                sns(amp, "Publish", publish).then().statusCode(200);
+            } finally {
+                sns(snsAdmin, "DeleteTopic", Map.of("TopicArn", topicArn)).then().statusCode(200);
+            }
+        } finally {
+            send(capeTown, "DELETE", "/workspaces/" + workspaceId, null).then().statusCode(202);
+        }
+    }
+
     /** The statement AMP's guide has a topic's owner add, allowing {@code actions} to AMP acting for a workspace. */
     private static String ampMayPublish(String topicArn, String actions, String workspaceArn) {
+        return ampMayPublish("aps.amazonaws.com", topicArn, actions, workspaceArn);
+    }
+
+    /** As {@link #ampMayPublish(String, String, String)}, allowing them to {@code principal}. */
+    private static String ampMayPublish(String principal, String topicArn, String actions, String workspaceArn) {
         return "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Sid\":\"Allow_Publish_Alarms\",\"Effect\":\"Allow\","
-                + "\"Principal\":{\"Service\":\"aps.amazonaws.com\"},\"Action\":" + actions + ","
+                + "\"Principal\":{\"Service\":\"" + principal + "\"},\"Action\":" + actions + ","
                 + "\"Condition\":{\"ArnEquals\":{\"aws:SourceArn\":\"" + workspaceArn + "\"},"
                 + "\"StringEquals\":{\"AWS:SourceAccount\":\"" + workspaceArn.split(":")[4] + "\"}},"
                 + "\"Resource\":\"" + topicArn + "\"}]}";
@@ -612,7 +802,7 @@ class ApsIamIntegrationTest {
         ScraperCollectorManager.Role writer = ScraperCollectorManager.role(scraper,
                 ScraperCollectorManager.configuredRole(scraper, "targetRoleArn"), "writer");
         cleanup.register(() -> writer.revoke(sessions));
-        SessionCredential session = writer.current(sessions, Instant.now()).orElseThrow();
+        SessionCredential session = writer.current(sessions, () -> true, Instant.now()).orElseThrow();
         AwsRequestSigner signer = AwsRequestSigner.signedAs(session.getAccessKeyId(), session.getSecretAccessKey(),
                 "aps").withSessionToken(session.getSessionToken());
 
@@ -620,6 +810,144 @@ class ApsIamIntegrationTest {
                 "/workspaces/" + workspace.getWorkspaceId() + "/api/v1/remote_write", "samples",
                 "application/x-protobuf").then().statusCode(200);
         assertEquals(other + "_" + workspace.getWorkspaceId(), tenant.get());
+    }
+
+    // Catches: a Prometheus-compatible request of another account, which names the workspace by its id alone,
+    // answered as not found or decided on a workspace of the caller's account, so the owner's policy never grants it;
+    // one the owner's policy allows forwarded as the caller's tenant; the owner's policy granting a caller whose own
+    // policies do not, or the caller's own without the owner's; or the control plane, which the policy cannot give,
+    // reaching another account's workspace.
+    @Test
+    void anotherAccountsWorkspaceIsReachedByItsPrometheusCompatibleApisWhenBothAccountsAllowIt() throws Exception {
+        String other = TestAccounts.randomId();
+        PrometheusWorkspace workspace = RequestScopes.callAs(other,
+                () -> aps.createWorkspace("us-east-1", null, Map.of(), null));
+        cleanup.register(() -> RequestScopes.runAs(other,
+                () -> aps.deleteWorkspace("us-east-1", workspace.getWorkspaceId())));
+        AtomicReference<String> tenant = new AtomicReference<>();
+        when(prometheus.forward(any(), anyString(), eq("GET"), eq("api/v1/query"), any(), any(), any()))
+                .thenAnswer(invocation -> {
+                    tenant.set(invocation.getArgument(1));
+                    return reply("{\"status\":\"success\",\"data\":[]}");
+                });
+        String query = "/workspaces/" + workspace.getWorkspaceId() + "/api/v1/query?query=up";
+        try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "aps-iam-", "access",
+                allow("[\"aps:QueryMetrics\",\"aps:DescribeWorkspace\"]", "*"));
+             SignedIamUsers.User policyless = SignedIamUsers.createUser(endpoint, "aps-iam-")) {
+            denied(send(user, "GET", query, null), "aps:QueryMetrics");
+
+            String policy = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":{\"AWS\":["
+                    + quoted("arn:aws:iam::000000000000:user/" + user.name()) + ","
+                    + quoted("arn:aws:iam::000000000000:user/" + policyless.name()) + "]},"
+                    + "\"Action\":[\"aps:QueryMetrics\",\"aps:DescribeWorkspace\"],\"Resource\":"
+                    + quoted(workspace.getArn()) + "}]}";
+            RequestScopes.runAs(other, () -> aps.putResourcePolicy("us-east-1", workspace.getWorkspaceId(), policy,
+                    null, null));
+
+            send(user, "GET", query, null).then().statusCode(200).body("status", equalTo("success"));
+            assertEquals(other + "_" + workspace.getWorkspaceId(), tenant.get());
+            denied(send(policyless, "GET", query, null), "aps:QueryMetrics");
+            // DescribeWorkspace names the workspace in the caller's account, which holds none of that id.
+            send(user, "GET", "/workspaces/" + workspace.getWorkspaceId(), null).then().statusCode(404);
+        }
+    }
+
+    // Catches: another account's workspace decided on none of its tags, so an Allow on its owner's tag fails for the
+    // caller and a Deny on that tag is skipped.
+    @Test
+    void anotherAccountsWorkspaceIsDecidedOnItsOwnTags() throws Exception {
+        String other = TestAccounts.randomId();
+        PrometheusWorkspace workspace = RequestScopes.callAs(other,
+                () -> aps.createWorkspace("us-east-1", null, Map.of("team", "metrics"), null));
+        cleanup.register(() -> RequestScopes.runAs(other,
+                () -> aps.deleteWorkspace("us-east-1", workspace.getWorkspaceId())));
+        when(prometheus.forward(any(), anyString(), eq("GET"), eq("api/v1/query"), any(), any(), any()))
+                .thenAnswer(invocation -> reply("{\"status\":\"success\",\"data\":[]}"));
+        String query = "/workspaces/" + workspace.getWorkspaceId() + "/api/v1/query?query=up";
+        String refusedOnTeamMetrics = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
+                + "\"Action\":\"aps:QueryMetrics\",\"Resource\":\"*\"},{\"Effect\":\"Deny\","
+                + "\"Action\":\"aps:QueryMetrics\",\"Resource\":\"*\",\"Condition\":{\"StringEquals\":"
+                + "{\"aws:ResourceTag/team\":\"metrics\"}}}]}";
+        try (SignedIamUsers.User tagged = SignedIamUsers.createUser(endpoint, "aps-iam-", "access",
+                onTeamMetrics("aps:QueryMetrics"));
+             SignedIamUsers.User refused = SignedIamUsers.createUser(endpoint, "aps-iam-", "access",
+                     refusedOnTeamMetrics)) {
+            String policy = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":{\"AWS\":["
+                    + quoted("arn:aws:iam::000000000000:user/" + tagged.name()) + ","
+                    + quoted("arn:aws:iam::000000000000:user/" + refused.name()) + "]},"
+                    + "\"Action\":\"aps:QueryMetrics\",\"Resource\":" + quoted(workspace.getArn()) + "}]}";
+            RequestScopes.runAs(other, () -> aps.putResourcePolicy("us-east-1", workspace.getWorkspaceId(), policy,
+                    null, null));
+
+            send(tagged, "GET", query, null).then().statusCode(200).body("status", equalTo("success"));
+            denied(send(refused, "GET", query, null), "aps:QueryMetrics");
+        }
+    }
+
+    // Catches: the AMP user guide's every-scraper cluster policy not letting a scraper's service-linked role read the
+    // cluster, its topics and its groups, which its principal keys decide; a policy narrowed to some topics granting
+    // the others, or the collector keeping their metrics; or a role the policy grants nothing reading the cluster.
+    @Test
+    void theGuidesClusterPolicyLetsAScrapersServiceLinkedRoleReadOnlyWhatItGrants() {
+        String suffix = UUID.randomUUID().toString().replace("-", "").substring(0, 15);
+        IamRole scraperRole = RequestScopes.callAs("000000000000",
+                () -> iam.ensureServiceLinkedRole(ApsScraperService.SCRAPER_SERVICE, suffix, null));
+        cleanup.register(() -> RequestScopes.runAs("000000000000",
+                () -> iam.deleteServiceLinkedRoleIfPresent(scraperRole.getRoleName(), scraperRole.getRoleId())));
+        MskCluster cluster = RequestScopes.callAs("000000000000", () -> msk.createCluster("aps-policy-" + suffix));
+        String clusterArn = cluster.getClusterArn();
+        cleanup.register(() -> RequestScopes.runAs("000000000000", () -> msk.deleteCluster(clusterArn)));
+        String region = AwsArnUtils.parse(clusterArn).region();
+        String topics = clusterArn.replace(":cluster/", ":topic/") + "/";
+        String groups = clusterArn.replace(":cluster/", ":group/") + "/";
+        String other = role("aps-not-a-scraper-", """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
+                 "Principal":{"Service":["scraper.aps.amazonaws.com"]},"Action":"sts:AssumeRole"}]}
+                """);
+        String version = RequestScopes.callAs("000000000000", () -> msk.putClusterPolicy(clusterArn, null,
+                everyScraper(clusterArn, topics + "*", groups + "*")));
+        List<IamAuthorizedActions.ExporterGrant> grants = IamAuthorizedActions.exporterGrants("kafkaConfiguration");
+
+        KafkaExporter.Access all = KafkaExporter.access(grants, clusterArn, JacksonConfig.jsonMapper().readTree(
+                        "{\"clusterArn\": " + quoted(clusterArn) + "}"), member -> Optional.of(
+                        member.equals("topicFilter") ? List.of("orders-eu", "payments") : List.of("payments-g1")),
+                (action, arn) -> roleAccess.resourceRefusal(scraperRole.getArn(), action, arn, region).isEmpty())
+                .orElseThrow();
+        assertEquals(Map.of("topicFilter", KafkaExporter.ALL, "consumerGroupFilter", KafkaExporter.ALL),
+                all.filters());
+        assertEquals(Map.of("topic", List.of("orders-eu", "payments"), "consumergroup", List.of("payments-g1")),
+                all.keptByLabel());
+        assertTrue(roleAccess.resourceRefusal(other, "kafka-cluster:Connect", clusterArn, region).isPresent());
+
+        RequestScopes.runAs("000000000000", () -> msk.putClusterPolicy(clusterArn, version,
+                everyScraper(clusterArn, topics + "orders-*", groups + "*")));
+        KafkaExporter.Access narrowed = KafkaExporter.access(grants, clusterArn, JacksonConfig.jsonMapper().readTree(
+                        "{\"clusterArn\": " + quoted(clusterArn) + "}"), member -> Optional.of(
+                        member.equals("topicFilter") ? List.of("orders-eu", "payments") : List.of("payments-g1")),
+                (action, arn) -> roleAccess.resourceRefusal(scraperRole.getArn(), action, arn, region).isEmpty())
+                .orElseThrow();
+        assertEquals(Map.of("topic", List.of("orders-eu"), "consumergroup", List.of("payments-g1")),
+                narrowed.keptByLabel());
+    }
+
+    /**
+     * The user guide's cluster policy granting every scraper of the account, its principal keys naming the scrapers'
+     * service-linked roles, on {@code clusterArn} and the topics and groups {@code topics} and {@code groups} match.
+     */
+    private static String everyScraper(String clusterArn, String topics, String groups) {
+        String condition = """
+                {"StringEquals": {"aws:PrincipalAccount": "000000000000"},
+                 "ArnLike": {"aws:PrincipalArn": "arn:aws:iam::000000000000:role/aws-service-role/\
+                scraper.aps.amazonaws.com/AWSServiceRoleForAmazonPrometheusScraper_*"}}""";
+        return """
+                {"Version": "2012-10-17", "Statement": [
+                 {"Effect": "Allow", "Principal": {"AWS": "*"}, "Action": "kafka-cluster:Connect",
+                  "Resource": %s, "Condition": %s},
+                 {"Effect": "Allow", "Principal": {"AWS": "*"}, "Action": "kafka-cluster:DescribeTopic",
+                  "Resource": %s, "Condition": %s},
+                 {"Effect": "Allow", "Principal": {"AWS": "*"}, "Action": "kafka-cluster:DescribeGroup",
+                  "Resource": %s, "Condition": %s}]}""".formatted(quoted(clusterArn), condition, quoted(topics),
+                condition, quoted(groups), condition);
     }
 
     /** A role of the default account with the trust {@code trust}, named from {@code prefix}, deleted after the test. */

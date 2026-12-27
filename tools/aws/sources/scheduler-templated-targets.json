@@ -1,11 +1,12 @@
 {
   "_source": {
     "pages": [
-      "https://docs.aws.amazon.com/scheduler/latest/UserGuide/managing-targets-templated.md"
+      "https://docs.aws.amazon.com/scheduler/latest/UserGuide/managing-targets-templated.md",
+      "https://docs.aws.amazon.com/scheduler/latest/UserGuide/configuring-schedule-dlq.md"
     ],
     "fetcher": "tools/aws/fetch_scheduler_templated_targets.py",
-    "retrieved": "2026-12-19",
-    "note": "Each templated target of EventBridge Scheduler, its operations and their links, as the page writes them."
+    "retrieved": "2026-12-22",
+    "note": "Each templated target of EventBridge Scheduler, its operations, their links and the parameters members listed under it, as the page writes them; and the sentence introducing the execution role policy of a dead-letter queue, with the actions that policy allows."
   },
   "targets": [
     {
@@ -15,7 +16,8 @@
       ],
       "references": [
         "https://docs.aws.amazon.com/codebuild/latest/APIReference/API_StartBuild.html"
-      ]
+      ],
+      "parameters": []
     },
     {
       "service": "CodePipeline",
@@ -24,7 +26,8 @@
       ],
       "references": [
         "https://docs.aws.amazon.com/codepipeline/latest/APIReference/API_StartPipelineExecution.html"
-      ]
+      ],
+      "parameters": []
     },
     {
       "service": "Amazon ECS",
@@ -33,6 +36,9 @@
       ],
       "references": [
         "https://docs.aws.amazon.com/AmazonECS/latest/APIReference/API_RunTask.html"
+      ],
+      "parameters": [
+        "EcsParameters"
       ]
     },
     {
@@ -42,6 +48,9 @@
       ],
       "references": [
         "https://docs.aws.amazon.com/eventbridge/latest/APIReference/API_PutEvents.html"
+      ],
+      "parameters": [
+        "EventBridgeParameters"
       ]
     },
     {
@@ -53,6 +62,10 @@
       "references": [
         "https://docs.aws.amazon.com/eventbridgev2/latest/APIReference/API_PutEvents.html",
         "https://docs.aws.amazon.com/eventbridgev2/latest/APIReference/API_PutRawEvents.html"
+      ],
+      "parameters": [
+        "EventBridgePutEventsV2Parameters",
+        "EventBridgePutRawEventsParameters"
       ]
     },
     {
@@ -62,7 +75,8 @@
       ],
       "references": [
         "https://docs.aws.amazon.com/inspector/v1/APIReference/API_StartAssessmentRun.html"
-      ]
+      ],
+      "parameters": []
     },
     {
       "service": "Kinesis",
@@ -71,6 +85,9 @@
       ],
       "references": [
         "https://docs.aws.amazon.com/kinesis/latest/APIReference/API_PutRecord.html"
+      ],
+      "parameters": [
+        "KinesisParameters"
       ]
     },
     {
@@ -80,7 +97,8 @@
       ],
       "references": [
         "https://docs.aws.amazon.com/firehose/latest/APIReference/API_PutRecord.html"
-      ]
+      ],
+      "parameters": []
     },
     {
       "service": "Lambda",
@@ -89,7 +107,8 @@
       ],
       "references": [
         "https://docs.aws.amazon.com/lambda/latest/dg/API_Invoke.html"
-      ]
+      ],
+      "parameters": []
     },
     {
       "service": "SageMaker AI",
@@ -98,6 +117,9 @@
       ],
       "references": [
         "https://docs.aws.amazon.com/sagemaker/latest/APIReference/API_StartPipelineExecution.html"
+      ],
+      "parameters": [
+        "SageMakerPipelineParameters"
       ]
     },
     {
@@ -107,7 +129,8 @@
       ],
       "references": [
         "https://docs.aws.amazon.com/sns/latest/api/API_Publish.html"
-      ]
+      ],
+      "parameters": []
     },
     {
       "service": "Amazon SQS",
@@ -116,6 +139,9 @@
       ],
       "references": [
         "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/APIReference/API_SendMessage.html"
+      ],
+      "parameters": [
+        "SqsParameters"
       ]
     },
     {
@@ -125,7 +151,15 @@
       ],
       "references": [
         "https://docs.aws.amazon.com/step-functions/latest/apireference/API_StartExecution.html"
-      ]
+      ],
+      "parameters": []
     }
-  ]
+  ],
+  "deadLetter": {
+    "quote": "To let EventBridge Scheduler to deliver dead-letter events to Amazon SQS, your schedule execution role needs the following permission policy",
+    "service": "Amazon SQS",
+    "actions": [
+      "sqs:SendMessage"
+    ]
+  }
 }

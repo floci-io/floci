@@ -44,6 +44,9 @@ public class OrganizationsTest {
             "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Deny\",\"Action\":\"ec2:*\",\"Resource\":\"*\"}]}";
     private static final String TAG_POLICY_CONTENT =
             "{\"tags\":{\"CostCenter\":{\"tag_key\":{\"@@assign\":\"CostCenter\"}}}}";
+    // The same policy as DescribeEffectivePolicy answers it: resolved, so without the inheritance operators.
+    private static final String EFFECTIVE_TAG_POLICY_CONTENT =
+            "{\"tags\":{\"CostCenter\":{\"tag_key\":\"CostCenter\"}}}";
 
     private static final String INVITED_ACCOUNT = "987654321098";
 
@@ -191,7 +194,7 @@ public class OrganizationsTest {
             assertThat(client.describeEffectivePolicy(r -> r
                             .policyType("TAG_POLICY").targetId(memberAccountId)).effectivePolicy())
                     .satisfies(effective -> {
-                        assertThat(effective.policyContent()).isEqualTo(TAG_POLICY_CONTENT);
+                        assertThat(effective.policyContent()).isEqualTo(EFFECTIVE_TAG_POLICY_CONTENT);
                         assertThat(effective.targetId()).isEqualTo(memberAccountId);
                         assertThat(effective.lastUpdatedTimestamp()).isNotNull();
                     });

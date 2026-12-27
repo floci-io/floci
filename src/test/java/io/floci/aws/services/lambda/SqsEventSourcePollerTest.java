@@ -1,12 +1,14 @@
 package io.floci.aws.services.lambda;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.lambda.model.EventSourceMapping;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.InvokeResult;
 import io.floci.aws.services.lambda.model.LambdaAlias;
 import io.floci.aws.services.lambda.model.LambdaFunction;
+import io.floci.aws.services.lambda.model.ScalingConfig;
 import io.floci.aws.services.pipes.PipesFilterMatcher;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.services.sqs.model.Message;
@@ -30,8 +32,12 @@ import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Queue;
+import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
+import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -44,6 +50,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.atLeast;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -567,6 +574,155 @@ class SqsEventSourcePollerTest {
         } catch (ExecutionException | TimeoutException e) {
             throw new AssertionError("poll did not complete", e);
         }
+    }
+
+    @Test
+    void maximumConcurrencyCapsTheInvocationsOneMappingRunsAtOnce() throws Exception {
+        LambdaFunction fn = stubThrowFn();
+        EventSourceMapping esm = esm();
+        esm.setScalingConfig(new ScalingConfig(2));
+        stubQueue(esm, "m1", "m2", "m3", "m4");
+        BlockingInvocations invocations = new BlockingInvocations(fn);
+        poller.startPolling(esm);
+
+        Future<?> firstTick = poller.pollAndInvoke(esm);
+        invocations.awaitStarted(2);
+        // Both slots are taken, so a later tick leaves the other messages on the queue.
+        awaitPoll(poller.pollAndInvoke(esm));
+        assertEquals(2, invocations.started.get());
+        verify(sqsService, times(2)).receiveMessage(any(), anyInt(), anyInt(), anyInt(), any());
+
+        invocations.release.countDown();
+        // The tick's future covers both of its batches, so their deletes are done once it is.
+        awaitPoll(firstTick);
+        verify(sqsService).deleteMessage(esm.getQueueUrl(), "rh-m1", "us-east-1");
+        verify(sqsService).deleteMessage(esm.getQueueUrl(), "rh-m2", "us-east-1");
+
+        awaitPoll(poller.pollAndInvoke(esm));
+        assertEquals(4, invocations.started.get());
+        verify(sqsService, times(4)).receiveMessage(any(), anyInt(), anyInt(), anyInt(), any());
+        verify(sqsService).deleteMessage(esm.getQueueUrl(), "rh-m3", "us-east-1");
+        verify(sqsService).deleteMessage(esm.getQueueUrl(), "rh-m4", "us-east-1");
+        assertEquals(2, invocations.mostAtOnce.get());
+    }
+
+    @Test
+    void aMappingWithoutMaximumConcurrencyInvokesOneBatchAtATime() throws Exception {
+        LambdaFunction fn = stubThrowFn();
+        EventSourceMapping esm = esm();
+        stubQueue(esm, "m1", "m2");
+        BlockingInvocations invocations = new BlockingInvocations(fn);
+        poller.startPolling(esm);
+
+        Future<?> firstTick = poller.pollAndInvoke(esm);
+        invocations.awaitStarted(1);
+        // The one slot is taken, so a later tick receives nothing.
+        awaitPoll(poller.pollAndInvoke(esm));
+        assertEquals(1, invocations.started.get());
+        verify(sqsService, times(1)).receiveMessage(any(), anyInt(), anyInt(), anyInt(), any());
+
+        invocations.release.countDown();
+        awaitPoll(firstTick);
+        awaitPoll(poller.pollAndInvoke(esm));
+        assertEquals(2, invocations.started.get());
+        verify(sqsService).deleteMessage(esm.getQueueUrl(), "rh-m2", "us-east-1");
+        assertEquals(1, invocations.mostAtOnce.get());
+    }
+
+    @Test
+    void oneTickInvokesNoMoreBatchesThanMaximumConcurrency() {
+        LambdaFunction fn = stubThrowFn();
+        EventSourceMapping esm = esm();
+        esm.setScalingConfig(new ScalingConfig(2));
+        stubQueue(esm, "m1", "m2", "m3", "m4");
+        // A throttled invocation ends at once. Were its slot refilled in the same tick, the whole
+        // queue would be received, and counted towards maxReceiveCount, without being processed.
+        when(executorService.invoke(eq(fn), any(byte[].class), eq(InvocationType.RequestResponse)))
+                .thenThrow(new AwsException("TooManyRequestsException", "Rate Exceeded.", 429));
+        poller.startPolling(esm);
+
+        awaitPoll(poller.pollAndInvoke(esm));
+
+        verify(sqsService, times(2)).receiveMessage(any(), anyInt(), anyInt(), anyInt(), any());
+    }
+
+    @Test
+    void aMappingStoppedDuringATickReceivesNoFurtherBatch() {
+        stubThrowFn();
+        EventSourceMapping esm = esm();
+        esm.setScalingConfig(new ScalingConfig(5));
+        when(sqsService.receiveMessage(eq(esm.getQueueUrl()), anyInt(), anyInt(), anyInt(), eq("us-east-1")))
+                .thenAnswer(inv -> {
+                    poller.stopPolling(esm.getUuid());
+                    return List.of(message("m1"));
+                });
+        when(executorService.invoke(any(LambdaFunction.class), any(byte[].class), eq(InvocationType.RequestResponse)))
+                .thenReturn(new InvokeResult());
+        poller.startPolling(esm);
+
+        awaitPoll(poller.pollAndInvoke(esm));
+
+        verify(sqsService, times(1)).receiveMessage(any(), anyInt(), anyInt(), anyInt(), any());
+        verify(sqsService).deleteMessage(esm.getQueueUrl(), "rh-m1", "us-east-1");
+    }
+
+    /** Hands out one message per receive, then nothing, as a queue with a batch size of 1 does. */
+    private void stubQueue(EventSourceMapping esm, String... messageIds) {
+        Queue<String> queue = new ConcurrentLinkedQueue<>(List.of(messageIds));
+        when(sqsService.receiveMessage(eq(esm.getQueueUrl()), anyInt(), anyInt(), anyInt(), eq("us-east-1")))
+                .thenAnswer(inv -> {
+                    String id = queue.poll();
+                    return id == null ? List.of() : List.of(message(id));
+                });
+    }
+
+    /** Invocations that run until released, with the most that ever ran at once. */
+    private final class BlockingInvocations {
+        private final AtomicInteger started = new AtomicInteger();
+        private final Semaphore startSignals = new Semaphore(0);
+        private final AtomicInteger running = new AtomicInteger();
+        private final AtomicInteger mostAtOnce = new AtomicInteger();
+        private final CountDownLatch release = new CountDownLatch(1);
+
+        private BlockingInvocations(LambdaFunction fn) {
+            when(executorService.invoke(eq(fn), any(byte[].class), eq(InvocationType.RequestResponse)))
+                    .thenAnswer(inv -> {
+                        mostAtOnce.accumulateAndGet(running.incrementAndGet(), Math::max);
+                        started.incrementAndGet();
+                        startSignals.release();
+                        try {
+                            assertTrue(release.await(5, TimeUnit.SECONDS), "the test never released the invocation");
+                            return new InvokeResult();
+                        } finally {
+                            running.decrementAndGet();
+                        }
+                    });
+        }
+
+        private void awaitStarted(int count) throws InterruptedException {
+            assertTrue(startSignals.tryAcquire(count, 5, TimeUnit.SECONDS),
+                    "expected " + count + " invocations to start, saw " + started.get());
+        }
+    }
+
+    @Test
+    void aSuccessfulBatchDeletesWithTheReceiptItWasReceivedUnder() {
+        LambdaFunction fn = stubThrowFn();
+        EventSourceMapping esm = esm();
+        Message msg = message("m1");
+        stubReceive(esm, List.of(msg));
+        // A later receive of the same message, while this invocation still runs, replaces the handle
+        // on the queue's live instance. The earlier batch must not delete that newer delivery.
+        when(executorService.invoke(eq(fn), any(byte[].class), eq(InvocationType.RequestResponse)))
+                .thenAnswer(inv -> {
+                    msg.setReceiptHandle("rh-m1-received-again");
+                    return new InvokeResult();
+                });
+
+        awaitPoll(poller.pollAndInvoke(esm));
+
+        verify(sqsService).deleteMessage(esm.getQueueUrl(), "rh-m1", "us-east-1");
+        verify(sqsService, never()).deleteMessage(esm.getQueueUrl(), "rh-m1-received-again", "us-east-1");
     }
 
     @Test

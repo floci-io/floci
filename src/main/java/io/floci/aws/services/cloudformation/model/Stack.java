@@ -81,15 +81,21 @@ public class Stack {
     private Map<String, String> tags = orderedMap();
     private boolean enableTerminationProtection = false;
     private String stackPolicyBody;
+    private String onFailure;
     private volatile String delegatedRoleBoundaryArn;
+    private volatile String callerPrincipalArn;
     /**
-     * Set when an update rollback fails, and kept until a rollback completes or the stack is
-     * deleted: the state from before the failed update, and the logical ids whose rollback has not
-     * succeeded yet. A ContinueUpdateRollback retry reads them in UPDATE_ROLLBACK_IN_PROGRESS, so
-     * that transition must keep them. Absent on a stack stored before they were kept.
+     * Set when an update rollback fails, or when an update pauses in UPDATE_FAILED, and kept until a
+     * rollback or a later update completes or the stack is deleted: the state from before the failed
+     * update, and the logical ids whose rollback has not succeeded yet. A ContinueUpdateRollback or
+     * RollbackStack reads them in UPDATE_ROLLBACK_IN_PROGRESS, so that transition must keep them.
+     * Absent on a stack stored before they were kept.
      */
     private StackUpdateSnapshot updateRollbackSnapshot;
     private List<String> updateRollbackResourceIds;
+    /** The resources an update paused in UPDATE_FAILED did not get to update, which the next update does. */
+    private List<String> pendingUpdateResourceIds;
+    private boolean rollbackDisabled;
     /**
      * The {@code RetainResources} of the last DeleteStack that started a delete. A DeleteStack
      * repeated while that delete runs must name the same list, in the same order.
@@ -241,6 +247,10 @@ public class Stack {
             return new LinkedHashMap<>(map);
         }
     }
+    /** What a failed create does, as {@code CreateStack}'s {@code OnFailure} names it; null means roll back. */
+    public String getOnFailure() { return onFailure; }
+    public void setOnFailure(String onFailure) { this.onFailure = onFailure; }
+
     public boolean isEnableTerminationProtection() { return enableTerminationProtection; }
     public void setEnableTerminationProtection(boolean enableTerminationProtection) { this.enableTerminationProtection = enableTerminationProtection; }
     public String getStackPolicyBody() { return stackPolicyBody; }
@@ -256,10 +266,24 @@ public class Stack {
     public void setDelegatedRoleBoundaryArn(String delegatedRoleBoundaryArn) {
         this.delegatedRoleBoundaryArn = delegatedRoleBoundaryArn;
     }
+
+    /**
+     * The IAM user or role whose request started this stack's current or last operation, null for another caller:
+     * CloudFormation acts for it ("By default, CloudFormation uses a temporary session that it generates from your user
+     * credentials for stack operations"), and a resource that records who created it, an EKS cluster, names it. A
+     * nested stack's is its parent's. Provisioning runs after the request, so it travels with the stack.
+     */
+    public String getCallerPrincipalArn() { return callerPrincipalArn; }
+    public void setCallerPrincipalArn(String callerPrincipalArn) { this.callerPrincipalArn = callerPrincipalArn; }
     public StackUpdateSnapshot getUpdateRollbackSnapshot() { return updateRollbackSnapshot; }
     public void setUpdateRollbackSnapshot(StackUpdateSnapshot updateRollbackSnapshot) { this.updateRollbackSnapshot = updateRollbackSnapshot; }
     public List<String> getUpdateRollbackResourceIds() { return updateRollbackResourceIds; }
     public void setUpdateRollbackResourceIds(List<String> updateRollbackResourceIds) { this.updateRollbackResourceIds = updateRollbackResourceIds; }
+    public List<String> getPendingUpdateResourceIds() { return pendingUpdateResourceIds; }
+    public void setPendingUpdateResourceIds(List<String> pendingUpdateResourceIds) { this.pendingUpdateResourceIds = pendingUpdateResourceIds; }
+    /** Whether the last update was requested with {@code DisableRollback}, to pause in UPDATE_FAILED if it fails. */
+    public boolean isRollbackDisabled() { return rollbackDisabled; }
+    public void setRollbackDisabled(boolean rollbackDisabled) { this.rollbackDisabled = rollbackDisabled; }
     public List<String> getRetainResources() { return retainResources; }
     public void setRetainResources(List<String> retainResources) { this.retainResources = retainResources; }
 }

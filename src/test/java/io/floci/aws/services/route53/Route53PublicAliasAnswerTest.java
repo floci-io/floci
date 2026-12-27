@@ -2,11 +2,11 @@ package io.floci.aws.services.route53;
 
 import io.floci.aws.core.common.dns.DnsAnswer;
 import io.floci.aws.core.common.dns.DnsLookupHelper;
-import io.floci.aws.core.common.dns.DnsRecord;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
 import io.floci.aws.services.route53.model.AliasTarget;
 import io.floci.aws.services.route53.model.ResourceRecord;
 import io.floci.aws.services.route53.model.ResourceRecordSet;
+import io.floci.core.dns.DnsRecord;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;

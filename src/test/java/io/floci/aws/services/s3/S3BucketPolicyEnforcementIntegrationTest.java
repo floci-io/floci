@@ -94,6 +94,91 @@ class S3BucketPolicyEnforcementIntegrationTest {
     }
 
     /**
+     * A bucket policy keeps the user it names by its unique id, so a user deleted and created again under the same name
+     * is not granted what the policy granted the one deleted, the IAM User Guide saying "The policy no longer applies,
+     * even if you recreate the user".
+     */
+    @Test
+    void aUserCreatedAgainUnderADeletedOnesNameIsNotGrantedWhatThePolicyGrantedIt() {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String ownerName = "kept-owner-" + suffix;
+        String readerName = "kept-reader-" + suffix;
+        cleanup.register(() -> EnforcementFixtures.removeUser(endpoint.getPort(), auth(ACCOUNT_A, "iam"), ownerName));
+        Credentials owner = createAccountAdmin(ownerName, ACCOUNT_A);
+        cleanup.register(() -> EnforcementFixtures.removeUser(endpoint.getPort(), auth(ACCOUNT_B, "iam"), readerName));
+        Credentials deleted = createAccountAdmin(readerName, ACCOUNT_B);
+        String bucket = "kept-principal-" + suffix;
+        cleanup.register(() -> EnforcementFixtures.removeBucket(endpoint.getPort(), owner.signer(), bucket));
+        createBucketAs(bucket, owner.signer());
+        try {
+            given().filter(owner.signer()).body("owned-data").put("/" + bucket + "/object.txt")
+                    .then().statusCode(200);
+            grantRead(owner, deleted.userArn(), bucket);
+            given().filter(deleted.signer()).get("/" + bucket + "/object.txt")
+                    .then().statusCode(200).body(equalTo("owned-data"));
+
+            EnforcementFixtures.removeUser(endpoint.getPort(), auth(ACCOUNT_B, "iam"), readerName);
+            Credentials again = createAccountAdmin(readerName, ACCOUNT_B);
+            given().filter(again.signer()).get("/" + bucket + "/object.txt")
+                    .then().statusCode(403).body(containsString("AccessDenied"));
+        } finally {
+            given().filter(owner.signer()).delete("/" + bucket + "/object.txt");
+            given().filter(owner.signer()).delete("/" + bucket + "?policy");
+            given().filter(owner.signer()).delete("/" + bucket);
+        }
+    }
+
+    /**
+     * A user renamed goes on being granted what a bucket policy naming it grants, and the policy shows it under its new
+     * name, the IAM User Guide saying "resource-based policies in Amazon S3 are automatically updated to use the new
+     * name and path".
+     */
+    @Test
+    void aRenamedUserIsStillGrantedAndShownUnderItsNewName() {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String ownerName = "renamed-owner-" + suffix;
+        String readerName = "renamed-reader-" + suffix;
+        String renamedName = "renamed-author-" + suffix;
+        cleanup.register(() -> EnforcementFixtures.removeUser(endpoint.getPort(), auth(ACCOUNT_A, "iam"), ownerName));
+        Credentials owner = createAccountAdmin(ownerName, ACCOUNT_A);
+        cleanup.register(() -> EnforcementFixtures.removeUser(endpoint.getPort(), auth(ACCOUNT_B, "iam"), readerName));
+        cleanup.register(() -> EnforcementFixtures.removeUser(endpoint.getPort(), auth(ACCOUNT_B, "iam"), renamedName));
+        Credentials reader = createAccountAdmin(readerName, ACCOUNT_B);
+        String bucket = "renamed-principal-" + suffix;
+        cleanup.register(() -> EnforcementFixtures.removeBucket(endpoint.getPort(), owner.signer(), bucket));
+        createBucketAs(bucket, owner.signer());
+        try {
+            given().filter(owner.signer()).body("owned-data").put("/" + bucket + "/object.txt")
+                    .then().statusCode(200);
+            grantRead(owner, reader.userArn(), bucket);
+            given().filter(reader.signer()).get("/" + bucket + "/object.txt")
+                    .then().statusCode(200).body(equalTo("owned-data"));
+
+            given().formParam("Action", "UpdateUser").formParam("UserName", readerName)
+                    .formParam("NewUserName", renamedName).header("Authorization", auth(ACCOUNT_B, "iam"))
+                    .when().post("/").then().statusCode(200);
+            given().filter(reader.signer()).get("/" + bucket + "/object.txt")
+                    .then().statusCode(200).body(equalTo("owned-data"));
+            given().filter(owner.signer()).get("/" + bucket + "?policy")
+                    .then().statusCode(200)
+                    .body(containsString("\"arn:aws:iam::" + ACCOUNT_B + ":user/" + renamedName + "\""));
+        } finally {
+            given().filter(owner.signer()).delete("/" + bucket + "/object.txt");
+            given().filter(owner.signer()).delete("/" + bucket + "?policy");
+            given().filter(owner.signer()).delete("/" + bucket);
+        }
+    }
+
+    private static void grantRead(Credentials owner, String principalArn, String bucket) {
+        given().filter(owner.signer()).body("""
+                {"Version":"2012-10-17","Statement":[{
+                  "Effect":"Allow","Principal":{"AWS":"%s"},"Action":"s3:GetObject",
+                  "Resource":"arn:aws:s3:::%s/*"}]}
+                """.formatted(principalArn, bucket))
+                .put("/" + bucket + "?policy").then().statusCode(200);
+    }
+
+    /**
      * botocore's S3 model on the bucket policy operations: "the calling identity must both have the GetBucketPolicy
      * permissions on the specified bucket and belong to the bucket owner's account", so a caller from another account
      * is refused with 403 until the owner's policy grants it, and then with 405 Method Not Allowed ("If you have the

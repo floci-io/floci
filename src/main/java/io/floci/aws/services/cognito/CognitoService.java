@@ -234,6 +234,8 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
     private final Object[] federatedAliasLocks = newUserLockStripes();
     // Reserve names per account through registration callbacks, without blocking their admin requests.
     private final Set<String> userCreatesInFlight = ConcurrentHashMap.newKeySet();
+    /** The sub each creation in progress gives its user, which no other creation in the pool may give. */
+    private final Set<SubClaim> subClaims = ConcurrentHashMap.newKeySet();
 
     // Keyed by session token; contains SRP ephemeral state (bPrivate, B, A, secretBlock)
     private final CognitoAuthFlowHandler authFlowHandler;
@@ -2509,17 +2511,20 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         }
         try {
             requireUsernameAvailable(pool, username);
-            String password = initialPassword(pool, temporaryPassword);
-            CognitoUser user = newAdminCreatedUser(pool, username, attributes, password);
+            String sub = attributes == null || usesAliasUsernames(pool) ? null : attributes.get("sub");
+            return withUnusedSub(pool, sub, () -> {
+                String password = initialPassword(pool, temporaryPassword);
+                CognitoUser user = newAdminCreatedUser(pool, username, attributes, password);
 
-            // Before anything is stored, so a trigger that refuses the user leaves the pool unchanged.
-            authFlowHandler.firePreSignUpForAdminCreateUser(pool, user, validationData, clientMetadata);
-            Invitation invitation = "SUPPRESS".equals(messageAction) ? null : new Invitation(password,
-                    deliveryMediums, invitationCustomMessage(pool, user, deliveryMediums, clientMetadata));
+                // Before anything is stored, so a trigger that refuses the user leaves the pool unchanged.
+                authFlowHandler.firePreSignUpForAdminCreateUser(pool, user, validationData, clientMetadata);
+                Invitation invitation = "SUPPRESS".equals(messageAction) ? null : new Invitation(password,
+                        deliveryMediums, invitationCustomMessage(pool, user, deliveryMediums, clientMetadata));
 
-            synchronized (lock) {
-                return storeAdminCreatedUserUnderUserLock(userPoolId, username, user, invitation);
-            }
+                synchronized (lock) {
+                    return storeAdminCreatedUserUnderUserLock(userPoolId, username, user, invitation);
+                }
+            });
         } finally {
             userCreatesInFlight.remove(inFlightKey);
         }
@@ -2800,6 +2805,9 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         } else {
             existing = findUserByUsername(pool, username);
             canonicalUsername = existing == null ? username : existing.getUsername();
+            if (existing != null) {
+                resolvedAttributes.put("sub", subjectOf(existing));
+            }
         }
         String key = userKey(userPoolId, canonicalUsername);
 
@@ -2818,7 +2826,11 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         user.setEnabled(true);
         user.setLastModifiedDate(System.currentTimeMillis() / 1000L);
 
-        userStore.put(key, user);
+        String newSub = existing != null || aliasPool ? null : resolvedAttributes.get("sub");
+        withUnusedSub(pool, newSub, () -> {
+            userStore.put(key, user);
+            return user;
+        });
         LOG.infov("Migrated user {0} into pool {1} (status={2})", canonicalUsername, userPoolId, user.getUserStatus());
     }
 
@@ -2938,6 +2950,62 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         deleteUserRecordAndGroups(userPoolId, user);
     }
 
+    /** The {@code sub} of a user: the attribute, else the username. */
+    static String subjectOf(CognitoUser user) {
+        return user.getAttributes().getOrDefault("sub", user.getUsername());
+    }
+
+    /** A user's sub is fixed: a write or a delete of it is refused. */
+    static void requireMutableAttributes(Iterable<String> attributeNames) {
+        for (String name : attributeNames) {
+            if ("sub".equals(name)) {
+                throw subRefused();
+            }
+        }
+    }
+
+    private static AwsException subRefused() {
+        return new AwsException("InvalidParameterException", "Cannot modify the non-mutable attribute sub", 400);
+    }
+
+    private record SubClaim(String accountId, String userPoolId, String sub) {
+    }
+
+    /**
+     * Creates a user with the {@code sub} its request gives, {@code null} for none. A sub names one user of the pool,
+     * so one that a user of the pool has is refused. So is one that another creation in progress gives, because that
+     * creation has not stored its user while its trigger runs.
+     */
+    private CognitoUser withUnusedSub(UserPool pool, String sub, Supplier<CognitoUser> creation) {
+        if (sub == null) {
+            return creation.get();
+        }
+        SubClaim claim = new SubClaim(regionResolver.getAccountId(), pool.getId(), sub);
+        if (!subClaims.add(claim)) {
+            throw subRefused();
+        }
+        try {
+            String prefix = pool.getId() + "::";
+            // A pool's ID may hold "::" too, so the prefix alone can match a user of another pool.
+            if (userStore.scan(key -> key.startsWith(prefix)).stream()
+                    .anyMatch(user -> pool.getId().equals(user.getUserPoolId()) && sub.equals(subjectOf(user)))) {
+                throw subRefused();
+            }
+            return creation.get();
+        } finally {
+            subClaims.remove(claim);
+        }
+    }
+
+    /** A federated user's sub is Cognito's: a provider's attribute mapping that names it is not written. */
+    static void putFederatedAttributes(CognitoUser user, Map<String, String> mappedAttributes) {
+        mappedAttributes.forEach((name, value) -> {
+            if (!"sub".equals(name)) {
+                user.getAttributes().put(name, value);
+            }
+        });
+    }
+
     private void deleteUserRecordAndGroups(String userPoolId, CognitoUser user) {
         for (String groupName : new ArrayList<>(user.getGroupNames())) {
             groupStore.get(groupKey(userPoolId, groupName)).ifPresent(group -> {
@@ -2974,6 +3042,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
 
     public void adminUpdateUserAttributes(String userPoolId, String username, Map<String, String> attributes,
                                           Map<String, String> clientMetadata) {
+        requireMutableAttributes(attributes.keySet());
         CognitoUser resolvedUser = adminGetUser(userPoolId, username);
         List<AttributeCodeMessage> messages = new ArrayList<>();
         AttributeCodeSending sending;
@@ -3062,6 +3131,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
     }
 
     public void adminDeleteUserAttributes(String userPoolId, String username, List<String> attributeNames) {
+        requireMutableAttributes(attributeNames);
         CognitoUser resolvedUser = adminGetUser(userPoolId, username);
         synchronized (userLock(userPoolId, resolvedUser.getUsername())) {
             adminDeleteUserAttributesUnderUserLock(
@@ -3117,7 +3187,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
 
     public void adminResetUserPassword(String userPoolId, String username, Map<String, String> clientMetadata) {
         UserPool pool = describeUserPool(userPoolId);
-        if (accountRecoveryMechanisms(pool).contains("admin_only")) {
+        if (!allowsPasswordRecovery(pool)) {
             throw new AwsException("NotAuthorizedException",
                     "This userpool does not have password recovery mechanism, the administrator must set a new password.",
                     400);
@@ -3408,7 +3478,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
                     boolean linkedOrPermanent = existing.isPresent()
                             && (!user.isFederatedAutoProvisioned()
                                     || (user.getPasswordHash() != null && !user.isTemporaryPassword()));
-                    user.getAttributes().putAll(mappedAttributes);
+                    putFederatedAttributes(user, mappedAttributes);
                     if (existing.isEmpty()) {
                         verifyNewContact(pool, user, "email", signUp.response().autoVerifyEmail());
                         verifyNewContact(pool, user, "phone_number", signUp.response().autoVerifyPhone());
@@ -3542,7 +3612,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         user.setUsername(generatedFederatedUsername(pool, provider, subject));
         user.setUserPoolId(pool.getId());
         user.getAttributes().put("sub", UUID.randomUUID().toString());
-        user.getAttributes().putAll(mappedAttributes);
+        putFederatedAttributes(user, mappedAttributes);
         UserPoolClient client = clientId == null ? null : clientStore.get(clientId).orElse(null);
         try {
             return new FederatedSignUp(user, authFlowHandler.firePreSignUp(pool, client, user, null, null,
@@ -4099,6 +4169,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         boolean aliasPool = usesAliasUsernames(pool);
         Map<String, String> resolvedAttributes = attributes == null
                 ? new HashMap<>() : new HashMap<>(attributes);
+        requireMutableAttributes(resolvedAttributes.keySet());
         String canonicalUsername = username;
         if (aliasPool) {
             String aliasAttribute = aliasAttributeForValue(pool, username);
@@ -4165,8 +4236,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
 
         if (requiresConfirmationCode) {
             try {
-                String code = verificationCodeService.issue(pool.getId(), user.getUsername(),
-                        VerificationCode.Purpose.SIGNUP_CONFIRMATION, Duration.ofHours(24));
+                String code = issueSignUpCode(pool, triggerUser, deliveryTarget);
                 if (!sendThroughCustomEmailSender(pool, client.getClientId(), triggerUser,
                         deliveryTarget.deliveryMedium(), "CustomEmailSender_SignUp",
                         VerificationCode.Purpose.SIGNUP_CONFIRMATION, code, clientMetadata)) {
@@ -4208,6 +4278,15 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         }
     }
 
+    private String issueSignUpCode(UserPool pool, CognitoUser user, DeliveryTarget target) {
+        Map<String, Object> template = pool.getVerificationMessageTemplate();
+        boolean link = "EMAIL".equals(target.deliveryMedium()) && template != null
+                && "CONFIRM_WITH_LINK".equals(template.get("DefaultEmailOption"));
+        return verificationCodeService.issueTo(pool.getId(), user.getUsername(),
+                VerificationCode.Purpose.SIGNUP_CONFIRMATION, Duration.ofHours(24),
+                link ? null : user.getAttributes().get(target.attributeName()));
+    }
+
     public void confirmSignUp(String clientId, String username) {
         confirmSignUp(clientId, username, null, Map.of());
     }
@@ -4216,19 +4295,21 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         confirmSignUp(clientId, username, confirmationCode, Map.of());
     }
 
-    public void confirmSignUp(String clientId, String username, String confirmationCode,
-                              Map<String, String> clientMetadata) {
+    public String confirmSignUp(String clientId, String username, String confirmationCode,
+                                Map<String, String> clientMetadata) {
         UserPoolClient client = describeUserPoolClient(clientId);
         String userPoolId = client.getUserPoolId();
         CognitoUser resolvedUser = adminGetUserForClient(userPoolId, username);
         UserPool pool;
-        CognitoUser triggerUser;
+        SignUpConfirmation confirmation;
         synchronized (userLock(userPoolId, resolvedUser.getUsername())) {
             pool = poolStore.get(userPoolId).orElseThrow(() -> userPoolNotFound(userPoolId));
-            triggerUser = confirmSignUpUnderUserLock(client, pool, resolvedUser.getUsername(), confirmationCode);
+            confirmation = confirmSignUpUnderUserLock(client, pool, resolvedUser.getUsername(), confirmationCode);
         }
-        authFlowHandler.firePostConfirmation(pool, client, triggerUser,
+        authFlowHandler.firePostConfirmation(pool, client, confirmation.user(),
                 clientMetadata, "PostConfirmation_ConfirmSignUp");
+        return confirmation.attribute() == null ? null
+                : authFlowHandler.confirmedSignUpSession(pool, client, confirmation.user(), confirmation.attribute());
     }
 
     /**
@@ -4249,33 +4330,37 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         confirmSignUp(clientId, username, confirmationCode, Map.of());
     }
 
-    private CognitoUser confirmSignUpUnderUserLock(UserPoolClient client, UserPool pool, String username,
+    private record SignUpConfirmation(CognitoUser user, String attribute) {}
+
+    private SignUpConfirmation confirmSignUpUnderUserLock(UserPoolClient client, UserPool pool, String username,
             String confirmationCode) {
         CognitoUser user = adminGetUser(client.getUserPoolId(), username);
         requireUnconfirmed(user);
+        String attribute = null;
         if (verificationCodeService != null && isSignUpConfirmationEnabled(pool)) {
+            String destination;
             try {
-                verificationCodeService.consume(client.getUserPoolId(), user.getUsername(),
+                destination = verificationCodeService.consume(client.getUserPoolId(), user.getUsername(),
                         VerificationCode.Purpose.SIGNUP_CONFIRMATION,
                         confirmationCode == null ? "" : confirmationCode);
             } catch (VerificationCodeException e) {
                 throw mapVerificationCodeException(e);
             }
 
-            DeliveryTarget signupDeliveryTarget = resolveSignUpDeliveryTarget(pool, user);
-
-            if (signupDeliveryTarget != null) {
-                if ("email".equals(signupDeliveryTarget.attributeName())) {
-                    user.getAttributes().put("email_verified", "true");
-                } else if ("phone_number".equals(signupDeliveryTarget.attributeName())) {
-                    user.getAttributes().put("phone_number_verified", "true");
+            DeliveryTarget target = resolveSignUpDeliveryTarget(pool, user);
+            if (target != null) {
+                String name = target.attributeName();
+                // Links and codes issued before destination binding can confirm, but cannot start a sign-in.
+                if (destination == null || destination.equals(user.getAttributes().get(name))) {
+                    user.getAttributes().put(name + "_verified", "true");
+                    attribute = destination == null ? null : name;
                 }
             }
         }
         user.setUserStatus("CONFIRMED");
         user.setLastModifiedDate(System.currentTimeMillis() / 1000L);
         userStore.put(userKey(client.getUserPoolId(), user.getUsername()), user);
-        return MAPPER.convertValue(user, CognitoUser.class);
+        return new SignUpConfirmation(MAPPER.convertValue(user, CognitoUser.class), attribute);
     }
 
     Map<String, String> signUpCodeDeliveryDetails(CognitoUser user) {
@@ -4316,8 +4401,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         verificationCodeService.invalidatePrevious(pool.getId(), user.getUsername(),
                 VerificationCode.Purpose.SIGNUP_CONFIRMATION);
         try {
-            String code = verificationCodeService.issue(pool.getId(), user.getUsername(),
-                    VerificationCode.Purpose.SIGNUP_CONFIRMATION, Duration.ofHours(24));
+            String code = issueSignUpCode(pool, user, deliveryTarget);
             if (!sendThroughCustomEmailSender(pool, client.getClientId(), user,
                     deliveryTarget.deliveryMedium(), "CustomEmailSender_ResendCode",
                     VerificationCode.Purpose.SIGNUP_CONFIRMATION, code, clientMetadata)) {
@@ -4379,27 +4463,49 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
     // ──────────────────────────── Auth ────────────────────────────
 
     public Map<String, Object> initiateAuth(String clientId, String authFlow, Map<String, String> authParameters) {
-        return authFlowHandler.initiateAuth(clientId, authFlow, authParameters, Map.of());
+        return initiateAuth(clientId, authFlow, authParameters, Map.of());
     }
 
     public Map<String, Object> initiateAuth(String clientId, String authFlow, Map<String, String> authParameters,
                                              Map<String, String> clientMetadata) {
-        return authFlowHandler.initiateAuth(clientId, authFlow, authParameters, clientMetadata);
+        return initiateAuth(clientId, authFlow, authParameters, null, clientMetadata);
+    }
+
+    Map<String, Object> initiateAuth(String clientId, String authFlow, Map<String, String> authParameters,
+                                      String session, Map<String, String> clientMetadata) {
+        return authFlowHandler.initiateAuth(clientId, authFlow, authParameters, session, clientMetadata);
     }
 
     public Map<String, Object> adminInitiateAuth(String userPoolId, String clientId, String authFlow,
                                                   Map<String, String> authParameters) {
-        return authFlowHandler.adminInitiateAuth(userPoolId, clientId, authFlow, authParameters, Map.of());
+        return adminInitiateAuth(userPoolId, clientId, authFlow, authParameters, Map.of());
     }
 
     public Map<String, Object> adminInitiateAuth(String userPoolId, String clientId, String authFlow,
                                                   Map<String, String> authParameters,
                                                   Map<String, String> clientMetadata) {
-        return authFlowHandler.adminInitiateAuth(userPoolId, clientId, authFlow, authParameters, clientMetadata);
+        return adminInitiateAuth(userPoolId, clientId, authFlow, authParameters, null, clientMetadata);
+    }
+
+    Map<String, Object> adminInitiateAuth(String userPoolId, String clientId, String authFlow,
+                                           Map<String, String> authParameters, String session,
+                                           Map<String, String> clientMetadata) {
+        return authFlowHandler.adminInitiateAuth(userPoolId, clientId, authFlow, authParameters, session,
+                clientMetadata);
+    }
+
+    CognitoUser signInAfterConfirmation(UserPoolClient client, String session) {
+        return authFlowHandler.signInAfterConfirmation(describeUserPool(client.getUserPoolId()), client, session);
+    }
+
+    Map<String, Object> answerManagedLoginMfa(UserPoolClient client, String username, String challenge,
+                                              String session, String code) {
+        return authFlowHandler.answerManagedLoginMfa(describeUserPool(client.getUserPoolId()), client, username,
+                challenge, session, code);
     }
 
     /** Managed login's username and password check; see {@link CognitoAuthFlowHandler#authenticateManagedLogin}. */
-    CognitoUser authenticateManagedLogin(UserPoolClient client, String username, String password) {
+    Map<String, Object> authenticateManagedLogin(UserPoolClient client, String username, String password) {
         return authFlowHandler.authenticateManagedLogin(describeUserPool(client.getUserPoolId()), client,
                 username, password);
     }
@@ -4553,7 +4659,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
             throw new AwsException("LimitExceededException",
                     "A user can register at most " + CognitoWebAuthn.MAX_CREDENTIALS_PER_USER + " passkeys.", 400);
         }
-        String userHandle = user.getAttributes().getOrDefault("sub", user.getUsername());
+        String userHandle = subjectOf(user);
         Map<String, Object> response = new LinkedHashMap<>();
         response.put("CredentialCreationOptions", webAuthn.startRegistration(pool.getId(), user.getUsername(),
                 userHandle, token.clientId(), relyingPartyId, webAuthnUserVerification(pool),
@@ -5087,7 +5193,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
     public Map<String, Object> forgotPassword(String clientId, String username, Map<String, String> clientMetadata) {
         UserPoolClient client = describeUserPoolClient(clientId);
         UserPool pool = describeUserPool(client.getUserPoolId());
-        if (accountRecoveryMechanisms(pool).contains("admin_only")) {
+        if (!allowsPasswordRecovery(pool)) {
             throw new AwsException("NotAuthorizedException", "Contact administrator to reset password.", 400);
         }
         CognitoUser user;
@@ -5388,6 +5494,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
                                                           Map<String, String> clientMetadata) {
         VerifiedAccessToken token = verifyAccessToken(accessToken);
         requireScope(accessToken, USER_ADMIN_SCOPE);
+        requireMutableAttributes(attributes.keySet());
         String username = token.username();
         String poolId = token.poolId();
 
@@ -5563,6 +5670,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
     public void deleteUserAttributes(String accessToken, List<String> attributeNames) {
         VerifiedAccessToken token = verifyAccessToken(accessToken);
         requireScope(accessToken, USER_ADMIN_SCOPE);
+        requireMutableAttributes(attributeNames);
         String username = token.username();
         String poolId = token.poolId();
 
@@ -5980,7 +6088,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         long lifetimeSeconds = resolveTokenLifetimeSeconds(client, type);
 
         Map<String, Object> claims = new LinkedHashMap<>();
-        String sub = user.getAttributes().getOrDefault("sub", user.getUsername());
+        String sub = subjectOf(user);
         claims.put("sub", sub);
         claims.put("event_id", UUID.randomUUID().toString());
         claims.put("token_use", type);
@@ -7038,7 +7146,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
      */
     private void requireTokenUserExists(String poolId, String username, String subject) {
         CognitoUser user = username == null ? null : userStore.get(userKey(poolId, username)).orElse(null);
-        if (user == null || !subject.equals(user.getAttributes().getOrDefault("sub", user.getUsername()))) {
+        if (user == null || !subject.equals(subjectOf(user))) {
             throw new AwsException("NotAuthorizedException", CognitoErrors.INVALID_ACCESS_TOKEN, 400);
         }
     }
@@ -7108,7 +7216,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
             validateUserNotGloballySignedOut(username, userPoolId, "id", requiredNumericClaim(claims, "iat"));
             CognitoUser user = userStore.get(userKey(userPoolId, username)).orElse(null);
             return user == null || !user.isEnabled()
-                    || !subject.equals(user.getAttributes().getOrDefault("sub", user.getUsername()));
+                    || !subject.equals(subjectOf(user));
         } catch (Exception e) {
             LOG.debug("ID token not live in its user pool", e);
             return true;
@@ -7862,6 +7970,10 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
                 && (!"phone_number".equals(attribute) || !"verified_phone_number".equals(primary));
     }
 
+    boolean allowsPasswordRecovery(UserPool pool) {
+        return !accountRecoveryMechanisms(pool).contains("admin_only");
+    }
+
     private List<String> accountRecoveryMechanisms(UserPool pool) {
         Map<String, Object> setting = pool.getAccountRecoverySetting();
         if (setting == null) {
@@ -8121,6 +8233,18 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
                     && !"true".equals(user.getAttributes().get(attributeName + "_verified"))
                     && !isAliasTaken(describeUserPool(poolId), user, attributeName, destination)) {
                 user.getAttributes().put(attributeName + "_verified", "true");
+                user.setLastModifiedDate(System.currentTimeMillis() / 1000L);
+                userStore.put(userKey(poolId, user.getUsername()), user);
+            }
+        }
+    }
+
+    /** As on AWS, a correct passwordless one-time password confirms an unconfirmed user. */
+    void confirmByOneTimePassword(String poolId, String username) {
+        synchronized (userLock(poolId, username)) {
+            CognitoUser user = adminGetUser(poolId, username);
+            if ("UNCONFIRMED".equals(user.getUserStatus())) {
+                user.setUserStatus("CONFIRMED");
                 user.setLastModifiedDate(System.currentTimeMillis() / 1000L);
                 userStore.put(userKey(poolId, user.getUsername()), user);
             }

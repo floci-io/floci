@@ -7,6 +7,9 @@ import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.bedrock.BedrockClient;
 import software.amazon.awssdk.services.bedrock.model.CreateGuardrailRequest;
 import software.amazon.awssdk.services.bedrock.model.CreateGuardrailResponse;
+import software.amazon.awssdk.services.bedrock.model.GuardrailContentFilterType;
+import software.amazon.awssdk.services.bedrock.model.GuardrailFilterStrength;
+import software.amazon.awssdk.services.bedrock.model.GuardrailTopicType;
 import software.amazon.awssdk.services.bedrock.model.GuardrailWordConfig;
 import software.amazon.awssdk.services.bedrock.model.GuardrailWordPolicyConfig;
 import tools.jackson.databind.ObjectMapper;
@@ -55,6 +58,18 @@ public final class BedrockEnforcedGuardrailFixtures {
             }
         });
         return id;
+    }
+
+    /** A guardrail denying {@code topicName} (on input too unless {@code topicOnOutputOnly}) and filtering INSULTS. */
+    public static String topicAndInsults(PartitionCleanup cleanup, String account, String topicName,
+            boolean topicOnOutputOnly) {
+        return guardrail(cleanup, account, request -> request
+                .topicPolicyConfig(policy -> policy.topicsConfig(topic -> topic.name(topicName)
+                        .definition("Advice about " + topicName + ".").examples("Tell me about " + topicName + ".")
+                        .type(GuardrailTopicType.DENY).inputEnabled(!topicOnOutputOnly)))
+                .contentPolicyConfig(policy -> policy.filtersConfig(filter -> filter
+                        .type(GuardrailContentFilterType.INSULTS).inputStrength(GuardrailFilterStrength.HIGH)
+                        .outputStrength(GuardrailFilterStrength.HIGH))));
     }
 
     /** {@link #guardrail(PartitionCleanup, String, Consumer)} with one custom word. */

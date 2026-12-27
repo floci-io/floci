@@ -103,6 +103,23 @@ class LogsGroupAuthorizationIntegrationTest {
         assertChanged(action, other);
     }
 
+    /**
+     * botocore's {@code LogGroup.arn}, with its trailing {@code :*}, is the one "to refer to the ARN in IAM policies
+     * when specifying permissions for most API actions", reads of the group among them.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"DescribeLogStreams", "FilterLogEvents"})
+    void aReadIsAllowedByEitherFormOfTheGroupsArn(String action) {
+        String selected = group("DeleteLogGroup");
+        String other = group("DeleteLogGroup");
+        for (String allowed : List.of(arn(selected), bareArn(selected))) {
+            String caller = user(policy("Allow", action, allowed));
+            call(endpoint.getPort(), caller, action, Map.of("logGroupName", selected)).statusCode(200);
+            call(endpoint.getPort(), caller, action, Map.of("logGroupName", other)).statusCode(400)
+                    .body(containsString("AccessDeniedException"));
+        }
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"CreateLogGroup", "DeleteLogGroup", "PutRetentionPolicy", "DeleteRetentionPolicy"})
     void exactGroupDenyOverridesWildcardAllow(String action) {
@@ -296,6 +313,53 @@ class LogsGroupAuthorizationIntegrationTest {
                         response.then().body(containsString("AccessDeniedException"));
                     }
                 });
+    }
+
+    /**
+     * A delivery source sending a bucket's logs needs {@code s3:AllowVendedLogDeliveryForResource} on the bucket its
+     * {@code resourceArn} names, beside {@code logs:PutDeliverySource}: "Access Denied on PutDeliverySource – The
+     * caller needs the logs:PutDeliverySource and s3:AllowVendedLogDeliveryForResource permission". A resource of a
+     * service the Service Reference gives no such action needs nothing more.
+     */
+    @Test
+    void aDeliverySourceNeedsTheVendingServicesActionOnTheResourceItNames() {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String bucket = bucket("vended-" + suffix);
+        String other = bucket("vended-other-" + suffix);
+        String function = "arn:aws:lambda:" + REGION + ":" + ACCOUNT + ":function:vended-" + suffix;
+        String vend = "{\"Effect\":\"Allow\",\"Action\":\"s3:AllowVendedLogDeliveryForResource\",\"Resource\":\""
+                + bucket + "\"}";
+        String put = policy("Allow", "PutDeliverySource", "*");
+        String without = user(put);
+        String with = user(put + "," + vend);
+
+        call(endpoint.getPort(), without, "PutDeliverySource", source("vended-bucket-" + suffix, bucket))
+                .statusCode(400).body(containsString("AccessDeniedException"))
+                .body(containsString("s3:AllowVendedLogDeliveryForResource"));
+        call(endpoint.getPort(), with, "PutDeliverySource", source("vended-other-" + suffix, other))
+                .statusCode(400).body(containsString("s3:AllowVendedLogDeliveryForResource"));
+        call(endpoint.getPort(), with, "PutDeliverySource", source("vended-bucket-" + suffix, bucket)).statusCode(200);
+        call(endpoint.getPort(), without, "PutDeliverySource", source("vended-function-" + suffix, function))
+                .statusCode(200);
+    }
+
+    /** The ARN of a bucket the account's root creates, removed as the test ends. */
+    private String bucket(String name) {
+        int port = endpoint.getPort();
+        String root = EnforcementFixtures.auth(ACCOUNT, "s3");
+        given().port(port).header("Authorization", root).when().put("/" + name).then().statusCode(200);
+        cleanup.register(() -> EnforcementFixtures.removeBucket(port, root, name));
+        return "arn:aws:s3:::" + name;
+    }
+
+    /** A PutDeliverySource body for {@code name} sending the logs of {@code resourceArn}, removed as the test ends. */
+    private Map<String, Object> source(String name, String resourceArn) {
+        cleanup.register(() -> call(endpoint.getPort(), ACCOUNT, "DeleteDeliverySource", Map.of("name", name)));
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("name", name);
+        body.put("resourceArn", resourceArn);
+        body.put("logType", "APPLICATION_LOGS");
+        return body;
     }
 
     private static Response sessionCreate(int port, String key, String token, Map<String, ?> body) {

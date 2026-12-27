@@ -16,7 +16,7 @@
         <maven.compiler.release>25</maven.compiler.release>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <quarkus.platform.version>4.0.1</quarkus.platform.version>
-        <floci-core.version>0.4.0</floci-core.version>
+        <floci-core.version>0.6.0</floci-core.version>
         <jackson.version>3.1.9</jackson.version>
         <!-- Jackson 2 stays on the classpath for libraries built on it (docker-java, swagger-parser,
              apicurio, the Kubernetes client); this keeps it at the version those were tested with. -->
@@ -148,6 +148,10 @@
         <dependency>
             <groupId>com.google.protobuf</groupId>
             <artifactId>protobuf-java-util</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.google.code.gson</groupId>
+            <artifactId>gson</artifactId>
         </dependency>
         <dependency>
             <groupId>com.google.api.grpc</groupId>
@@ -947,6 +951,29 @@
                             <goal>generate-code</goal>
                             <goal>generate-code-tests</goal>
                         </goals>
+                    </execution>
+                </executions>
+            </plugin>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-antrun-plugin</artifactId>
+                <version>3.2.0</version>
+                <executions>
+                    <execution>
+                        <id>pack-sdk-models</id>
+                        <phase>process-resources</phase>
+                        <goals>
+                            <goal>run</goal>
+                        </goals>
+                        <configuration>
+                            <target>
+                                <!-- An up-to-date archive would keep the entry of a deleted file. -->
+                                <delete file="${project.build.outputDirectory}/aws/sdk-models.zip" quiet="true"/>
+                                <zip destfile="${project.build.outputDirectory}/aws/sdk-models.zip"
+                                     basedir="${project.basedir}/src/main/aws-sdk-models" includes="*.json"
+                                     level="9"/>
+                            </target>
+                        </configuration>
                     </execution>
                 </executions>
             </plugin>

@@ -3,6 +3,7 @@ package io.floci.aws.services.iam;
 import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.SamlMetadata;
+import io.floci.aws.testutil.LogCapture;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.ValidatableResponse;
@@ -377,6 +378,43 @@ class AssumeRoleWithSamlValidationIntegrationTest {
         String role = createRole(false);
         assume(role, assertion(role, PROVIDER, Instant.now().plusSeconds(300), AUDIENCE, ISSUER, true), PROVIDER)
                 .statusCode(403).body(containsString("AccessDenied"));
+    }
+
+    @Test
+    void trustPolicyDenialIsLoggedWithTheProviderAndSubject() {
+        String role = createRole(false);
+        String assertion = assertion(role, PROVIDER, Instant.now().plusSeconds(300), AUDIENCE, ISSUER, true);
+
+        List<String> logged = LogCapture.formattedContaining(StsQueryHandler.class, role,
+                () -> assume(role, assertion, PROVIDER).statusCode(403));
+
+        assertEquals(List.of("IAM trust policy DENY: caller=" + PROVIDER
+                + " subject=saml-subject action=sts:AssumeRoleWithSAML role=" + role), logged);
+    }
+
+    @Test
+    void anUnknownRolesRefusalIsLoggedWithTheProviderAndSubject() {
+        ensureProviderRegistered();
+        String role = "arn:aws:iam::" + ACCOUNT + ":role/never-created-" + UUID.randomUUID().toString().substring(0, 8);
+        String assertion = assertion(role, PROVIDER, Instant.now().plusSeconds(300), AUDIENCE, ISSUER, true);
+
+        List<String> logged = LogCapture.formattedContaining(StsQueryHandler.class, role,
+                () -> assume(role, assertion, PROVIDER).statusCode(403));
+
+        assertEquals(List.of("STS DENY: caller=" + PROVIDER + " subject=saml-subject action=sts:AssumeRoleWithSAML"
+                + " role=" + role + ", which does not exist"), logged);
+    }
+
+    @Test
+    void trustPolicyRefusingTheAssertionsTagsIsLoggedForTheTagging() {
+        String role = createRole(true);
+        String assertion = assertionCarryingTags(role, tag("Project", "Automation"));
+
+        List<String> logged = LogCapture.formattedContaining(StsQueryHandler.class, role,
+                () -> assume(role, assertion, PROVIDER).statusCode(403));
+
+        assertEquals(List.of("IAM trust policy DENY: caller=" + PROVIDER
+                + " subject=saml-subject action=sts:TagSession role=" + role), logged);
     }
 
     @Test

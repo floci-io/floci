@@ -7,25 +7,28 @@ import java.util.function.Predicate;
 
 final class S3AclPublicAccessEvaluator {
 
-    static final String ALL_USERS_GROUP_URI = S3AclPolicy.ALL_USERS_GROUP_URI;
-
     private static final Logger LOG = Logger.getLogger(S3AclPublicAccessEvaluator.class);
 
     private S3AclPublicAccessEvaluator() {
     }
 
     /**
-     * Whether this ACL, of a bucket ({@code onBucket}) or of an object, grants the AllUsers group a permission the S3
-     * user guide's ACL overview maps to {@code action}: READ on a bucket admits listing it, READ_ACP on an object
-     * reading its ACL.
+     * Whether this ACL, of a bucket ({@code onBucket}) or of an object, grants a predefined group admitting unsigned
+     * requests (the AllUsers group) a permission the S3 user guide's ACL overview maps to {@code action}: READ on a
+     * bucket admits listing it, READ_ACP on an object reading its ACL.
      */
     static boolean aclAdmitsPublic(String acl, boolean onBucket, String action) {
-        return aclAdmits(acl, onBucket, action, S3AclPolicy.Grantee::isAllUsersGroup);
+        return aclAdmits(acl, onBucket, action, S3AclPolicy.Grantee::admitsUnsigned);
     }
 
-    /** As {@link #aclAdmitsPublic}, for a grant to the canonical user {@code canonicalUserId}. */
-    static boolean aclAdmitsCanonicalUser(String acl, boolean onBucket, String action, String canonicalUserId) {
-        if (canonicalUserId == null || canonicalUserId.isBlank()) {
+    /**
+     * As {@link #aclAdmitsPublic}, for a grant to the canonical user {@code canonicalUserId}. Where
+     * {@code ignorePublicAcls}, a public ACL ({@link #aclIsPublic}) is ignored whole, as {@link #aclAdmitsAccount}
+     * ignores one.
+     */
+    static boolean aclAdmitsCanonicalUser(String acl, boolean onBucket, String action, String canonicalUserId,
+                                          boolean ignorePublicAcls) {
+        if (canonicalUserId == null || canonicalUserId.isBlank() || ignorePublicAcls && aclIsPublic(acl)) {
             return false;
         }
         return aclAdmits(acl, onBucket, action, grantee -> grantee.isCanonicalUser(canonicalUserId));

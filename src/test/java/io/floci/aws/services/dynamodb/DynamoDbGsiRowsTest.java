@@ -1,5 +1,6 @@
 package io.floci.aws.services.dynamodb;
 
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.dynamodb.model.AttributeDefinition;
@@ -16,6 +17,7 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.lang.reflect.Field;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -32,6 +34,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** Index reads answer what sorting the matching items of the whole table would. */
 class DynamoDbGsiRowsTest {
@@ -52,8 +56,8 @@ class DynamoDbGsiRowsTest {
     private void createTable() {
         service.createTable(TABLE,
                 List.of(new KeySchemaElement("pk", "HASH"), new KeySchemaElement("sk", "RANGE")),
-                List.of(new AttributeDefinition("pk", "S"), new AttributeDefinition("sk", "S"),
-                        new AttributeDefinition("g", "S"), new AttributeDefinition("n", "N")), 5L, 5L,
+                new ArrayList<>(List.of(new AttributeDefinition("pk", "S"), new AttributeDefinition("sk", "S"),
+                        new AttributeDefinition("g", "S"), new AttributeDefinition("n", "N"))), 5L, 5L,
                 List.of(new GlobalSecondaryIndex(INDEX,
                         List.of(new KeySchemaElement("g", "HASH"), new KeySchemaElement("n", "RANGE")),
                         null, "ALL", List.of())), REGION);
@@ -113,6 +117,81 @@ class DynamoDbGsiRowsTest {
                         new AttributeDefinition("g", "S"), new AttributeDefinition("sk", "S")), REGION);
         service.putItem(TABLE, item("p1", "a", "g0", 9), REGION);
         assertEquals(List.of("p1/a", "p0/s"), names(query("g0", "g = :g", true, 5, null).items()));
+    }
+
+    @Test
+    void anIndexIsBuiltOnceBeforeItsFirstReadAndDroppedAlone() throws Exception {
+        assertEquals(1, builtIndexes().size());
+        service.putItem(TABLE, item("p0", "s", "g0", 1), REGION);
+        service.updateTable(TABLE, null, null, List.of(new GlobalSecondaryIndex("ByNew",
+                List.of(new KeySchemaElement("new", "HASH")), null, "ALL", List.of())), List.of(),
+                List.of(new AttributeDefinition("new", "S")), REGION);
+        Map<DynamoDbIndexRows.Key, DynamoDbIndexRows> built = builtIndexes();
+        assertEquals(2, built.size());
+
+        JsonNode values = mapper.readTree("{\":v\": {\"S\": \"x\"}}");
+        service.query(TABLE, null, values, "new = :v", null, null, null, "ByNew", null, null, REGION);
+        query("g0", "g = :g", true, null, null);
+        assertEquals(built, builtIndexes());
+
+        service.updateTable(TABLE, null, null, List.of(), List.of("ByNew"), List.of(), REGION);
+        assertEquals(1, builtIndexes().size());
+        assertTrue(built.entrySet().containsAll(builtIndexes().entrySet()));
+    }
+
+    @Test
+    void anItemWithABrokenNumberIsInANewIndex() {
+        service.putItem(TABLE, mapper.readTree("""
+                {"pk": {"S": "p0"}, "sk": {"S": "s"}, "v": {"N": "bad", "BOOL": true}}"""), REGION);
+        service.updateTable(TABLE, null, null, List.of(new GlobalSecondaryIndex("ByV",
+                List.of(new KeySchemaElement("pk", "HASH"), new KeySchemaElement("v", "RANGE")), null, "ALL", List.of())),
+                List.of(), List.of(new AttributeDefinition("pk", "S"), new AttributeDefinition("v", "N")), REGION);
+
+        JsonNode values = mapper.readTree("{\":pk\": {\"S\": \"p0\"}}");
+        assertEquals(List.of("p0/s"), names(service.query(
+                TABLE, null, values, "pk = :pk", null, null, null, "ByV", null, null, REGION).items()));
+    }
+
+    @Test
+    void aReadNeverSeesAnItemOfACanceledTransaction() throws Exception {
+        AtomicBoolean done = new AtomicBoolean();
+        try (ExecutorService pool = Executors.newFixedThreadPool(4)) {
+            List<Future<?>> writers = new ArrayList<>();
+            for (String writer : List.of("a", "b")) {
+                writers.add(pool.submit(() -> {
+                    for (int i = 0; i < 1000; i++) {
+                        ObjectNode canceled = put(item(writer + i, "s", "g0", 999));
+                        ObjectNode refused = put(item("missing", "s", "g0", 999));
+                        refused.withObject("/Put").put("ConditionExpression", "attribute_exists(pk)");
+                        assertThrows(AwsException.class,
+                                () -> service.transactWriteItems(List.of(canceled, refused), REGION));
+                        service.transactWriteItems(List.of(put(item(writer + i % 50, "s", "g0", i % 9)),
+                                put(item(writer + i % 50, "t", "g0", i % 9))), REGION);
+                    }
+                }));
+            }
+            List<Future<?>> readers = new ArrayList<>();
+            for (boolean forward : List.of(true, false)) {
+                readers.add(pool.submit(() -> {
+                    while (!done.get()) {
+                        for (JsonNode item : query("g0", "g = :g", forward, null, null).items()) {
+                            assertTrue(number(item) < 999);
+                        }
+                    }
+                }));
+            }
+            try {
+                for (Future<?> writer : writers) {
+                    writer.get();
+                }
+            } finally {
+                done.set(true);
+            }
+            for (Future<?> reader : readers) {
+                reader.get();
+            }
+        }
+        assertEquals(200, query("g0", "g = :g", true, null, null).items().size());
     }
 
     @Test
@@ -296,6 +375,17 @@ class DynamoDbGsiRowsTest {
         }
     }
 
+    // An index that is built twice gives the right rows, so only a look at the built ones can tell.
+    @SuppressWarnings("unchecked")
+    private Map<DynamoDbIndexRows.Key, DynamoDbIndexRows> builtIndexes() throws ReflectiveOperationException {
+        Field itemsByTable = DynamoDbService.class.getDeclaredField("itemsByTable");
+        itemsByTable.setAccessible(true);
+        Field indexes = DynamoDbTableItems.class.getDeclaredField("indexes");
+        indexes.setAccessible(true);
+        Object items = ((Map<String, DynamoDbTableItems>) itemsByTable.get(service)).values().iterator().next();
+        return Map.copyOf((Map<DynamoDbIndexRows.Key, DynamoDbIndexRows>) indexes.get(items));
+    }
+
     private DynamoDbService restarted(Path directory) {
         PersistentStorage<String, TableDefinition> tables = new PersistentStorage<>(directory.resolve("tables.json"),
                 new TypeReference<Map<String, TableDefinition>>() { });
@@ -407,6 +497,12 @@ class DynamoDbGsiRowsTest {
         key.putObject("pk").put("S", pk);
         key.putObject("sk").put("S", sk);
         return key;
+    }
+
+    private ObjectNode put(ObjectNode item) {
+        ObjectNode write = mapper.createObjectNode();
+        write.putObject("Put").put("TableName", TABLE).set("Item", item);
+        return write;
     }
 
     private ObjectNode item(String pk, String sk, String group, int number) {

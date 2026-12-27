@@ -16,6 +16,8 @@ public class AlertManagerDefinition {
     private String encodedData;
     private Instant createdAt;
     private Instant modifiedAt;
+    private String createClientToken;
+    private String putClientToken;
 
     public AlertManagerDefinition() {
     }
@@ -37,4 +39,12 @@ public class AlertManagerDefinition {
 
     public Instant getModifiedAt() { return modifiedAt; }
     public void setModifiedAt(Instant modifiedAt) { this.modifiedAt = modifiedAt; }
+
+    /** The clientToken of the create that made this definition, null for none: its retry answers it while it stands. */
+    public String getCreateClientToken() { return createClientToken; }
+    public void setCreateClientToken(String createClientToken) { this.createClientToken = createClientToken; }
+
+    /** The clientToken of the put that last changed this definition, null for none. */
+    public String getPutClientToken() { return putClientToken; }
+    public void setPutClientToken(String putClientToken) { this.putClientToken = putClientToken; }
 }

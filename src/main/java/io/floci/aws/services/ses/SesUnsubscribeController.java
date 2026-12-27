@@ -1,7 +1,9 @@
 package io.floci.aws.services.ses;
 
+import io.floci.aws.core.common.AccountResolver;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Html;
+import io.floci.aws.core.common.RequestContext;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.GET;
 import jakarta.ws.rs.POST;
@@ -26,6 +28,9 @@ import java.nio.charset.StandardCharsets;
  * The actual opt-out runs on {@code POST} (the RFC 8058 one-click request the confirmation form
  * submits), which opts the contact out of the given topic, or the whole list when no topic is given.
  *
+ * <p>The link is followed without credentials, so it names the sending account in {@code accountId}. A link
+ * without one, as earlier versions built, applies to the request's own account.
+ *
  * <p>Unlike AWS's opaque hosted token, this endpoint carries the target in readable query parameters
  * and — like the rest of Floci — is unauthenticated, so a {@code POST} can opt out any contact.
  * That is acceptable only because Floci is a local emulator for a trusted dev/test network; it must
@@ -35,19 +40,22 @@ import java.nio.charset.StandardCharsets;
 public class SesUnsubscribeController {
 
     private final SesContactService contactService;
+    private final RequestContext requestContext;
 
     @Inject
-    public SesUnsubscribeController(SesContactService contactService) {
+    public SesUnsubscribeController(SesContactService contactService, RequestContext requestContext) {
         this.contactService = contactService;
+        this.requestContext = requestContext;
     }
 
     @GET
     @Produces(MediaType.TEXT_HTML)
-    public Response unsubscribeGet(@QueryParam("region") String region,
+    public Response unsubscribeGet(@QueryParam("accountId") String accountId,
+                                   @QueryParam("region") String region,
                                    @QueryParam("contactList") String contactList,
                                    @QueryParam("topic") String topic,
                                    @QueryParam("address") String address) {
-        Response invalid = validate(region, contactList, address);
+        Response invalid = validate(accountId, region, contactList, address);
         if (invalid != null) {
             return invalid;
         }
@@ -59,7 +67,7 @@ public class SesUnsubscribeController {
                 + "<p>Unsubscribe " + Html.escape(address) + " from " + Html.escape(scopeLabel(topic))
                 + " on contact list &#39;" + Html.escape(contactList) + "&#39;?</p>\n"
                 + "<form method=\"post\" action=\""
-                + Html.escape(formAction(region, contactList, topic, address)) + "\">\n"
+                + Html.escape("?" + linkQuery(accountId, region, contactList, topic, address)) + "\">\n"
                 // RFC 8058 one-click parameter, so the form's POST body matches the advertised
                 // List-Unsubscribe-Post: List-Unsubscribe=One-Click header.
                 + "<input type=\"hidden\" name=\"List-Unsubscribe\" value=\"One-Click\">\n"
@@ -71,16 +79,20 @@ public class SesUnsubscribeController {
 
     @POST
     @Produces(MediaType.TEXT_PLAIN)
-    public Response unsubscribePost(@QueryParam("region") String region,
+    public Response unsubscribePost(@QueryParam("accountId") String accountId,
+                                    @QueryParam("region") String region,
                                     @QueryParam("contactList") String contactList,
                                     @QueryParam("topic") String topic,
                                     @QueryParam("address") String address) {
-        Response invalid = validate(region, contactList, address);
+        Response invalid = validate(accountId, region, contactList, address);
         if (invalid != null) {
             return invalid;
         }
         try {
-            contactService.unsubscribeContact(contactList, address, topic, region);
+            requestContext.asAccount(accountId == null ? requestContext.getAccountId() : accountId, () -> {
+                contactService.unsubscribeContact(contactList, address, topic, region);
+                return null;
+            });
         } catch (AwsException e) {
             return Response.status(e.getHttpStatus()).entity(e.getMessage()).build();
         }
@@ -88,12 +100,17 @@ public class SesUnsubscribeController {
                 + " on contact list '" + contactList + "'.").build();
     }
 
-    private Response validate(String region, String contactList, String address) {
+    private Response validate(String accountId, String region, String contactList, String address) {
         // The injected unsubscribe link always carries the region, so require it rather than
         // defaulting — defaulting could opt a contact out in the wrong region.
         if (region == null || region.isBlank() || contactList == null || contactList.isBlank()
                 || address == null || address.isBlank()) {
             return Response.status(400).entity("region, contactList and address are required.").build();
+        }
+        // The configured default account need not be 12 digits, and its links name it as it is.
+        if (accountId != null && !AccountResolver.isAccountId(accountId)
+                && !accountId.equals(requestContext.getAccountId())) {
+            return Response.status(400).entity("accountId must be a 12-digit AWS account ID.").build();
         }
         return null;
     }
@@ -102,12 +119,16 @@ public class SesUnsubscribeController {
         return (topic == null || topic.isBlank()) ? "all topics" : "topic '" + topic + "'";
     }
 
-    private static String formAction(String region, String contactList, String topic, String address) {
-        StringBuilder sb = new StringBuilder("?region=").append(enc(region))
+    /** The query of an unsubscribe link, shared by the link in a message and the confirmation form. */
+    static String linkQuery(String accountId, String region, String contactList, String topic, String address) {
+        StringBuilder sb = new StringBuilder("region=").append(enc(region))
                 .append("&contactList=").append(enc(contactList))
                 .append("&address=").append(enc(address));
         if (topic != null && !topic.isBlank()) {
             sb.append("&topic=").append(enc(topic));
+        }
+        if (accountId != null) {
+            sb.append("&accountId=").append(enc(accountId));
         }
         return sb.toString();
     }

@@ -148,6 +148,7 @@ Gateway Load Balancer listeners require omitted `Port` and `Protocol` fields on 
 - `CreateLoadBalancer` is idempotent, as AWS documents it: repeating the call with the same name, type, scheme, IP address type, subnets, security groups and tags returns the existing load balancer, and changing any of them returns `DuplicateLoadBalancerName` with the message `A load balancer with the same name '<name>' exists, but with different settings`.
 - `CreateLoadBalancer` takes `Subnets` or `SubnetMappings`; specifying both is rejected with `ValidationError`. Application Load Balancers use the regional zone policy described below: by default, two distinct ordinary AZs are required in every region. Empty subnet requests remain invalid. Requests below the minimum return `ValidationError`: `At least two subnets in two different Availability Zones must be specified` (or `At least one subnet must be specified` when single-zone operation is enabled). Subnet-count checks precede lookup, and rejected requests create no load balancer. CloudFormation uses the same service validation; an update that keeps the balancer and omits subnets preserves its current subnets.
 - `SetSubnets` uses the same regional policy for `Subnets` and `SubnetMappings`. Specifying both, an empty request, or a request below the effective AZ minimum is rejected before mutation. Repeated zones return `InvalidConfigurationRequest`: `A load balancer cannot be attached to multiple subnets in the same Availability Zone`. With no subnets, NLB and GWLB return `ValidationError`: `At least one subnet must be specified`. AWS does not document the one-subnet ALB update error; Floci uses the create error and order. Each selected subnet must belong to the load balancer's VPC. Network Load Balancers may use one subnet. The AWS requirement that a Gateway Load Balancer retain every existing subnet is not currently enforced.
+- A Query list is read at every number the request gives, past a gap and in the bare `Subnets.N` spelling too, so IAM checks each subnet, security group, resource and tag a request acts on. A member numbered 0 is refused with `MalformedInput`, and a tag without a `Key`, a target without an `Id` or an action without a `Type` with `ValidationError`. With IAM enforcement on, `elasticloadbalancing:Subnet` holds each of `Subnets` or the `SubnetId` of each of `SubnetMappings` (see [IAM](iam.md)).
 - EC2 refuses deletion of subnets and VPCs still referenced by load balancers with `DependencyViolation`. These account- and region-scoped dependencies follow persisted load balancer state; changing subnets or deleting the load balancer releases its old references. A CloudFormation update that names other subnets in `Subnets` or `SubnetMappings` moves the load balancer the way `SetSubnets` does, and a rolled-back update moves it back. An independent target group does not prevent subnet or VPC deletion.
 - HTTP listener sockets are preserved when listener actions change and are restarted only when socket-level settings such as port change.
 - Gateway listeners require `Protocol` and `Port` to be omitted on create and modify. Their control-plane response reports `GENEVE` without a port. CloudFormation preserves omitted gateway listener settings on create and update; other load balancer types retain their existing `HTTP` and port 80 defaults.
@@ -221,15 +222,15 @@ HTTP, HTTPS, and TCP listener sockets. NLB TLS listeners require dedicated VPC a
 | `HTTP` | Parses and forwards HTTP requests; supports WebSocket upgrades. | `instance` resolves an EC2 private address; `ip` uses the registered address. The target-group protocol selects HTTP or HTTPS to the backend. `lambda` invokes the registered function with an ALB event. |
 | `HTTPS` | Terminates TLS with an ACM or IAM certificate, then handles HTTP as above. | Same targets and backend protocol selection as HTTP. |
 | `TCP` | Relays bytes bidirectionally without HTTP parsing or TLS termination (enabling TLS pass-through to the target). Requires a dedicated local port on Floci's address. | `instance` resolves an EC2 private address; `ip` uses the registered address. Selected round-robin per connection. |
-| `TLS` | An NLB terminates TLS only at its [addresses in a VPC](#addresses-in-a-vpc), using the listener's ACM or IAM certificate. | Decrypted bytes go to `instance` or `ip` targets in a TCP target group. TLS target groups are unsupported. |
+| `TLS` | An NLB terminates TLS only at its [addresses in a VPC](#addresses-in-a-vpc), using the listener's ACM or IAM certificate. | Decrypted bytes go to `instance` or `ip` targets: as plain bytes in a TCP target group, over a new TLS connection in a TLS target group, whose target certificates are not validated. |
 | `UDP`, `TCP_UDP` | Stored declarations do not create UDP sockets or UDP forwarding. | Datagram targets are unsupported. |
 | Gateway `GENEVE` | Portless control-plane metadata only. | No GENEVE packet forwarding. |
 
 `alb` target-type declarations do not implement NLB-to-ALB chaining. Use the HTTP, HTTPS,
 TCP or TLS rows for local routing. Do not use a successful registration alone as evidence of
-backend TLS, UDP, or NLB target-type compatibility. Unsupported transports are not consistently
-rejected by the management API: clients can instead see failed TLS handshakes or timeouts
-on the listener socket.
+UDP or NLB target-type compatibility. Unsupported transports are not consistently rejected by
+the management API: clients can instead see failed TLS handshakes or timeouts on the listener
+socket.
 
 ### Health checks
 
@@ -483,9 +484,13 @@ addresses of its own in its VPC, as on AWS, instead of sharing Floci's address:
   TLS on) is served too. An HTTPS listener terminates TLS there with its own certificates, and a
   request needs no SNI server name or Host header to reach its load balancer.
 - An NLB TLS listener with a default certificate terminates TLS at these addresses. Each listener
-  selects a certificate from its own list using SNI and forwards the decrypted stream to a TCP
-  target without parsing HTTP. A TCP listener still passes encrypted traffic through unchanged.
-  Floci stores `AlpnPolicy` but does not negotiate ALPN.
+  selects a certificate from its own list using SNI and forwards the decrypted stream without
+  parsing HTTP. A target in a TCP target group receives plain bytes. For a TLS target group, Floci
+  opens a TLS connection to the target and, as "The load balancer does not validate these
+  certificates" (Network Load Balancer user guide), accepts a self-signed or expired certificate.
+  When that handshake fails, the client's connection closes and nothing is sent in plain text.
+  A TCP listener still passes encrypted traffic through unchanged. Floci stores `AlpnPolicy` but
+  does not negotiate ALPN.
 - Floci's DNS server answers the load balancer's DNS name with the addresses of its nodes, and a
   node's own name, `<zone>.<name>` (the user guides' `az.name-id.elb.region.amazonaws.com`), with
   that node's address. A public hosted zone's Route 53 alias record that points at the load

@@ -133,20 +133,37 @@ public final class RdsRequests {
      */
     public static int createPostgresInstance(String id, String masterUsername, String masterPassword,
                                              boolean iamDatabaseAuthentication, String parameterGroupName) {
-        RequestSpecification request = rds("CreateDBInstance")
-                .formParam("DBInstanceIdentifier", id)
-                .formParam("Engine", "postgres")
-                .formParam("MasterUsername", masterUsername)
-                .formParam("MasterUserPassword", masterPassword)
-                .formParam("DBName", "appdb")
-                .formParam("AllocatedStorage", "20")
-                .formParam("DBInstanceClass", "db.t3.micro")
+        RequestSpecification request = createInstanceRequest(id, "postgres", masterUsername, masterPassword)
                 .formParam("EnableIAMDatabaseAuthentication", iamDatabaseAuthentication);
         if (parameterGroupName != null) {
             request.formParam("DBParameterGroupName", parameterGroupName);
         }
         request.when().post("/").then().statusCode(200);
         return waitForAvailableInstance(id).endpoint().port();
+    }
+
+    /**
+     * Creates an instance of {@code engine}, {@code mysql} or {@code mariadb}, with database {@code appdb} and returns
+     * its endpoint port.
+     */
+    public static int createMysqlInstance(String id, String engine, String engineVersion, String masterUsername,
+                                          String masterPassword) {
+        createInstanceRequest(id, engine, masterUsername, masterPassword)
+                .formParam("EngineVersion", engineVersion)
+        .when().post("/").then().statusCode(200);
+        return waitForAvailableInstance(id).endpoint().port();
+    }
+
+    private static RequestSpecification createInstanceRequest(String id, String engine, String masterUsername,
+                                                              String masterPassword) {
+        return rds("CreateDBInstance")
+                .formParam("DBInstanceIdentifier", id)
+                .formParam("Engine", engine)
+                .formParam("MasterUsername", masterUsername)
+                .formParam("MasterUserPassword", masterPassword)
+                .formParam("DBName", "appdb")
+                .formParam("AllocatedStorage", "20")
+                .formParam("DBInstanceClass", "db.t3.micro");
     }
 
     public static DBInstance waitForAvailableInstance(String id) {

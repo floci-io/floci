@@ -8,7 +8,6 @@ arn-contains	src/main/java/io/floci/aws/services/backup/BackupService.java	4
 arn-contains	src/main/java/io/floci/aws/services/cloudformation/CloudFormationStoredResourceArns.java	1
 arn-contains	src/main/java/io/floci/aws/services/cloudformation/provisioners/IamPolicyCfnProvisioner.java	1
 arn-contains	src/main/java/io/floci/aws/services/cloudwatch/logs/CloudWatchLogsHandler.java	5
-arn-contains	src/main/java/io/floci/aws/services/controltower/ControlTowerService.java	1
 arn-contains	src/main/java/io/floci/aws/services/elbv2/ElbV2AccessLogs.java	1
 arn-contains	src/main/java/io/floci/aws/services/eventbridgev2/EventBridgeV2EventSources.java	1
 arn-contains	src/main/java/io/floci/aws/services/glue/GlueService.java	6
@@ -86,6 +85,3 @@ arn-split	src/main/java/io/floci/aws/services/iam/IamPolicyEvaluator.java	2
 arn-split	src/main/java/io/floci/aws/services/lambdaweb/LambdaWebService.java	1
 arn-split	src/main/java/io/floci/aws/services/ram/RamService.java	1
 global-arn-region	src/main/java/io/floci/aws/core/common/AwsArnUtils.java	1
-global-arn-region	src/main/java/io/floci/aws/services/cloudwatch/dashboards/CloudWatchDashboardsService.java	1
-global-arn-region	src/main/java/io/floci/aws/services/eks/EksAccessEntryService.java	1
-global-arn-region	src/main/java/io/floci/aws/services/ssoadmin/SsoAdminService.java	1

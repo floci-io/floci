@@ -85,7 +85,7 @@ import java.util.Optional;
  * name names, whose id it minted, and the tags of an event integration or a data integration; AWS IoT, for the tags
  * of a policy, a topic rule, an authorizer, a domain configuration, a package or a package version, and the domain
  * configuration a name names, whose id it minted; AWS Marketplace, for the tags of a catalog entity, a change set or
- * a deployment parameter); looked up lazily
+ * a deployment parameter; AWS Amplify, for the tags of an app, a branch or a webhook); looked up lazily
  * by {@code ResourceArnBuilder} and {@code IamConditionContextResolver} through {@code Instance<StoredResourceArns>}
  * for the namespace a request or an ARN is of, so IAM never depends on that service directly.</p>
  *
@@ -130,12 +130,30 @@ public interface StoredResourceArns {
     }
 
     /**
-     * The ARN the caller's thing named by {@code value} in {@code member}, as the table writes the member's path,
-     * records in {@code described}, as botocore names that member of the description an operation answers with of
-     * it (an SQS message move task, by its {@code TaskHandle}: its {@code SourceArn}, the queue it moves messages out
-     * of); empty when there is no such thing, it records nothing there, or the member is not one it reads.
+     * The ARN of the resource the caller's thing named by {@code value} in {@code member}, as the table writes the
+     * member's path, records in {@code described}, as botocore names that member of the description an operation
+     * answers with of it, holding the resource's ARN or naming it (an SQS message move task, by its
+     * {@code TaskHandle}: its {@code SourceArn}, the queue it moves messages out of); empty when there is no such
+     * thing, it records nothing there, the request ({@code request}, its JSON body, null for a form) does not use it,
+     * or the member is not one it reads.
      */
-    default Optional<String> described(String member, String value, String described, String region) {
+    default Optional<String> described(String member, String value, String described, JsonNode request,
+                                       String region) {
+        return Optional.empty();
+    }
+
+    /**
+     * The ARN of the resource the caller's thing named by {@code value}, the value a request gives the condition key
+     * {@code key}, records in {@code described}, as botocore names that member of the description an operation
+     * answers with of it, which the request uses by default ({@link RequestResourceMembers.KeyDefault}): an SES
+     * sending identity, by the From address of a send naming no configuration set, records the default
+     * {@code ConfigurationSetName} the send uses, which a delegate sender's send, or one whose raw message names a set
+     * of its own, does not use. {@code request} holds only the request's members naming the thing instead, and the raw
+     * message whose headers stand in for them, as the table gives them for its operation. Empty when there is no such
+     * thing, it records nothing there, the request does not use it, or {@code described} is not a member it reads.
+     */
+    default Optional<String> describedByKey(String key, String value, String described, SentRequest request,
+                                            String region) {
         return Optional.empty();
     }
 
@@ -338,6 +356,23 @@ public interface StoredResourceArns {
      */
     default boolean usable(String arn) {
         return true;
+    }
+
+    /**
+     * The error the service refuses to act on the resource {@code arn} names with, one {@link #usable} is false for: a
+     * disabled KMS key's {@code DisabledException}. Empty for a usable resource, and where the service gives none.
+     */
+    default Optional<AwsException> unusableError(String arn) {
+        return Optional.empty();
+    }
+
+    /**
+     * The error the service answers a request on {@code name} with where {@link #findInAccount} finds no resource of
+     * {@code type} under it: KMS's {@code NotFoundException} for a key it has deleted. Empty where the service gives
+     * none.
+     */
+    default Optional<AwsException> missingError(String type, String name, String account, String region) {
+        return Optional.empty();
     }
 
     /**

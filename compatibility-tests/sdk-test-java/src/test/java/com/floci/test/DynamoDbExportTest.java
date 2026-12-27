@@ -217,7 +217,7 @@ class DynamoDbExportTest {
     void describeExport_notFound_throwsExportNotFoundException() {
         assertThatThrownBy(() -> ddb.describeExport(
                 DescribeExportRequest.builder()
-                        .exportArn("arn:aws:dynamodb:us-east-1:000000000000:table/T/export/doesnotexist")
+                        .exportArn("arn:aws:dynamodb:us-east-1:000000000000:table/Unknown/export/01700000000000-0a1b2c3d")
                         .build()))
                 .isInstanceOf(DynamoDbException.class);
     }

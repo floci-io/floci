@@ -41,7 +41,7 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-from regen_aps_prometheus_apis import body, fetch_url
+from regen_aps_prometheus_apis import body, fetch_url, inline_text
 from regen_partitions import resolve_botocore_data, service_model, version_dirs
 from request_shapes import load_model
 
@@ -57,11 +57,6 @@ POLICY_RE = re.compile(r"<p><b>Access entry policy created</b></p>.*?<pre\b[^>]*
 CODE_RE = re.compile(r"<code\b[^>]*>(?P<code>.*?)</code>", re.S)
 
 
-def text(markup: str) -> str:
-    """The markup's text, its tags taken off and its runs of white space made one space."""
-    return re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", "", markup))).strip()
-
-
 def section(page: str) -> str:
     found = SECTION_RE.search(body(page, PAGE))
     if found is None:
@@ -71,7 +66,7 @@ def section(page: str) -> str:
 
 def read_modes(page: str, known: set[str]) -> list[str]:
     """The authentication modes the section's sentence names, each one EKS has."""
-    found = MODES_RE.search(text(section(page)))
+    found = MODES_RE.search(inline_text(section(page)))
     if found is None:
         raise ValueError(f"{PAGE} no longer says which authentication modes the cluster must have: its layout changed")
     modes = re.split(r",? or |, ", found.group("modes"))
@@ -105,11 +100,17 @@ def policy_problems(policy: object) -> list[str]:
             if not isinstance(rule, dict) or not rule]
 
 
-def eks_authentication_modes(botocore_data: Path | None = None) -> tuple[set[str], str]:
-    """The values botocore's current EKS model gives `AuthenticationMode`, and where they were read."""
+def eks_enum(shape: str, botocore_data: Path | None = None) -> tuple[list[str], str]:
+    """The values botocore's current EKS model gives the enum `shape`, in its order, and where they were read."""
     data, provenance = resolve_botocore_data(botocore_data)
     model = load_model(data, version_dirs(data / "eks")[-1])
-    return set(model["shapes"]["AuthenticationMode"]["enum"]), provenance
+    return list(model["shapes"][shape]["enum"]), provenance
+
+
+def eks_authentication_modes(botocore_data: Path | None = None) -> tuple[set[str], str]:
+    """The values botocore's current EKS model gives `AuthenticationMode`, and where they were read."""
+    modes, provenance = eks_enum("AuthenticationMode", botocore_data)
+    return set(modes), provenance
 
 
 def build(page: str, known: set[str], provenance: str) -> dict:

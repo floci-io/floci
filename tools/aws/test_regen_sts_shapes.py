@@ -9,9 +9,11 @@ import regen_sts_shapes as s
 MODEL = {"operations": {name: {} for name in (
     "AssumeRole", "GetCallerIdentity", "GetFederationToken", "GetSessionToken", "GetWebIdentityToken")}}
 LIMITS = {
-    "GetSessionToken": {"iamWithMfa": True, "stsOperations": ["GetWebIdentityToken", "AssumeRole"],
+    "GetSessionToken": {"longTermCaller": True, "iamWithMfa": True,
+                        "stsOperations": ["GetWebIdentityToken", "AssumeRole"],
                         "sentences": ["..."]},
-    "GetFederationToken": {"iamWithMfa": False, "stsOperations": ["GetCallerIdentity"], "sentences": ["..."]},
+    "GetFederationToken": {"longTermCaller": True, "iamWithMfa": False, "stsOperations": ["GetCallerIdentity"],
+                           "sentences": ["..."]},
 }
 
 
@@ -23,8 +25,9 @@ def read(limits: dict = LIMITS) -> dict:
 
 def test_each_session_keeps_its_mfa_reading_and_the_sts_operations_it_can_call_in_name_order():
     assert read() == {
-        "GetFederationToken": {"iamWithMfa": False, "stsOperations": ["GetCallerIdentity"]},
-        "GetSessionToken": {"iamWithMfa": True, "stsOperations": ["AssumeRole", "GetWebIdentityToken"]},
+        "GetFederationToken": {"longTermCaller": True, "iamWithMfa": False, "stsOperations": ["GetCallerIdentity"]},
+        "GetSessionToken": {"longTermCaller": True, "iamWithMfa": True,
+                            "stsOperations": ["AssumeRole", "GetWebIdentityToken"]},
     }
 
 

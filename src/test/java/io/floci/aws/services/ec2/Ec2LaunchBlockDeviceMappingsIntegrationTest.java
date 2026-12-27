@@ -6,7 +6,10 @@ import io.restassured.path.xml.XmlPath;
 import io.restassured.response.ValidatableResponse;
 import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -364,6 +367,62 @@ class Ec2LaunchBlockDeviceMappingsIntegrationTest {
         volume(account, deviceVolume(account, resized, "/dev/xvda"))
                 .body("DescribeVolumesResponse.volumeSet.item.size", equalTo("40"))
                 .body("DescribeVolumesResponse.volumeSet.item.volumeType", equalTo("gp2"));
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @CsvSource(nullValues = "-", value = {
+        "io1,  400,  -",
+        "io2,  4000, -",
+        "io2a, 4000, -",
+        "gp3,  4000, 250",
+        "gp3a, 4000, 250",
+    })
+    void aLaunchKeepsTheIopsAndThroughputOfEveryTypeThatTakesThem(String volumeType, String iops, String throughput) {
+        String account = account();
+        List<String> params = new ArrayList<>(List.of(
+                "BlockDeviceMapping.1.DeviceName", "/dev/sdf",
+                "BlockDeviceMapping.1.Ebs.VolumeSize", "10",
+                "BlockDeviceMapping.1.Ebs.VolumeType", volumeType,
+                "BlockDeviceMapping.1.Ebs.Iops", iops));
+        if (throughput != null) {
+            params.addAll(List.of("BlockDeviceMapping.1.Ebs.Throughput", throughput));
+        }
+
+        String instance = launch(account, "ami-0abcdef1234567890", params.toArray(String[]::new));
+
+        XmlPath volume = ec2(account, "DescribeVolumes", "VolumeId.1", deviceVolume(account, instance, "/dev/sdf"));
+        assertEquals(volumeType, volume.getString("DescribeVolumesResponse.volumeSet.item.volumeType"));
+        assertEquals(iops, volume.getString("DescribeVolumesResponse.volumeSet.item.iops"));
+        assertEquals(throughput != null ? throughput : "",
+                volume.getString("DescribeVolumesResponse.volumeSet.item.throughput"));
+    }
+
+    /**
+     * A launch gives gp3 and gp3a mappings asking under 3000 IOPS or 125 MiB/s, or naming neither, 3000 IOPS and
+     * 125 MiB/s, as CreateVolume does (measured with a real RunInstances on 1 GiB mappings).
+     */
+    @Test
+    void aLaunchGivesGp3MappingsUnderTheBaselineTheBaseline() {
+        String account = account();
+
+        String instance = launch(account, "ami-0abcdef1234567890",
+                "BlockDeviceMapping.1.DeviceName", "/dev/sdf",
+                "BlockDeviceMapping.1.Ebs.VolumeSize", "1",
+                "BlockDeviceMapping.1.Ebs.VolumeType", "gp3",
+                "BlockDeviceMapping.1.Ebs.Iops", "100",
+                "BlockDeviceMapping.2.DeviceName", "/dev/sdg",
+                "BlockDeviceMapping.2.Ebs.VolumeSize", "1",
+                "BlockDeviceMapping.2.Ebs.VolumeType", "gp3",
+                "BlockDeviceMapping.2.Ebs.Throughput", "124",
+                "BlockDeviceMapping.3.DeviceName", "/dev/sdi",
+                "BlockDeviceMapping.3.Ebs.VolumeSize", "1",
+                "BlockDeviceMapping.3.Ebs.VolumeType", "gp3a");
+
+        for (String device : List.of("/dev/sdf", "/dev/sdg", "/dev/sdi")) {
+            XmlPath volume = ec2(account, "DescribeVolumes", "VolumeId.1", deviceVolume(account, instance, device));
+            assertEquals("3000", volume.getString("DescribeVolumesResponse.volumeSet.item.iops"), device);
+            assertEquals("125", volume.getString("DescribeVolumesResponse.volumeSet.item.throughput"), device);
+        }
     }
 
     @Test

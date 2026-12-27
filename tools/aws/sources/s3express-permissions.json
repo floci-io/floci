@@ -1,0 +1,541 @@
+{
+  "_source": {
+    "pages": [
+      "https://servicereference.us-east-1.amazonaws.com/v1/s3express/s3express.json",
+      "https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-express-authenticating-authorizing.html",
+      "https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-express-security-iam.html",
+      "https://docs.aws.amazon.com/AmazonS3/latest/userguide/directory-buckets-tagging.html",
+      "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-db-tagging.html",
+      "https://docs.aws.amazon.com/AmazonS3/latest/API/API_Operations_Amazon_Simple_Storage_Service.html",
+      "https://docs.aws.amazon.com/AmazonS3/latest/API/API_Operations_AWS_S3_Control.html",
+      "and the page of each operation they link to"
+    ],
+    "fetcher": "tools/aws/fetch_s3express_permissions.py",
+    "retrieved": "2026-12-24",
+    "note": "Each row of the user guide's table of directory bucket operations, with its endpoint type, IAM action and cross-account access; each sentence of the page of each operation the API reference's Amazon S3 and Amazon S3 Control operations pages link to that names an s3express action, with the operation, the client whose operations page links to it, the action, the bucket of a copy it is needed on or the request element it is needed for, and the sentence; and the IAM page's sentence saying an action is the operation of its name, with, for each action the Service Reference publishes that neither pairs with an operation, the clients whose operations page links to an operation of its name; and the tagging pages' sentences on what a policy must include to allow tagging during an operation, with the operation and the actions."
+  },
+  "table": [
+    {
+      "operation": "CreateBucket",
+      "endpoint": "Regional",
+      "action": "s3express:CreateBucket",
+      "crossAccount": false
+    },
+    {
+      "operation": "DeleteBucket",
+      "endpoint": "Regional",
+      "action": "s3express:DeleteBucket",
+      "crossAccount": false
+    },
+    {
+      "operation": "DeleteBucketInventoryConfiguration",
+      "endpoint": "Regional",
+      "action": "s3express:PutInventoryConfiguration",
+      "crossAccount": false
+    },
+    {
+      "operation": "DeleteBucketPolicy",
+      "endpoint": "Regional",
+      "action": "s3express:DeleteBucketPolicy",
+      "crossAccount": false
+    },
+    {
+      "operation": "GetBucketInventoryConfiguration",
+      "endpoint": "Regional",
+      "action": "s3express:GetInventoryConfiguration",
+      "crossAccount": false
+    },
+    {
+      "operation": "GetBucketPolicy",
+      "endpoint": "Regional",
+      "action": "s3express:GetBucketPolicy",
+      "crossAccount": false
+    },
+    {
+      "operation": "ListBucketInventoryConfigurations",
+      "endpoint": "Regional",
+      "action": "s3express:GetInventoryConfiguration",
+      "crossAccount": false
+    },
+    {
+      "operation": "ListDirectoryBuckets",
+      "endpoint": "Regional",
+      "action": "s3express:ListAllMyDirectoryBuckets",
+      "crossAccount": false
+    },
+    {
+      "operation": "PutBucketInventoryConfiguration",
+      "endpoint": "Regional",
+      "action": "s3express:PutInventoryConfiguration",
+      "crossAccount": false
+    },
+    {
+      "operation": "PutBucketPolicy",
+      "endpoint": "Regional",
+      "action": "s3express:PutBucketPolicy",
+      "crossAccount": false
+    },
+    {
+      "operation": "CreateSession",
+      "endpoint": "Zonal",
+      "action": "s3express:CreateSession",
+      "crossAccount": true
+    },
+    {
+      "operation": "CopyObject",
+      "endpoint": "Zonal",
+      "action": "s3express:CreateSession",
+      "crossAccount": true
+    },
+    {
+      "operation": "DeleteObject",
+      "endpoint": "Zonal",
+      "action": "s3express:CreateSession",
+      "crossAccount": true
+    },
+    {
+      "operation": "DeleteObjects",
+      "endpoint": "Zonal",
+      "action": "s3express:CreateSession",
+      "crossAccount": true
+    },
+    {
+      "operation": "HeadObject",
+      "endpoint": "Zonal",
+      "action": "s3express:CreateSession",
+      "crossAccount": true
+    },
+    {
+      "operation": "PutObject",
+      "endpoint": "Zonal",
+      "action": "s3express:CreateSession",
+      "crossAccount": true
+    },
+    {
+      "operation": "RenameObject",
+      "endpoint": "Zonal",
+      "action": "s3express:CreateSession",
+      "crossAccount": false
+    },
+    {
+      "operation": "GetObjectAttributes",
+      "endpoint": "Zonal",
+      "action": "s3express:CreateSession",
+      "crossAccount": true
+    },
+    {
+      "operation": "ListObjectsV2",
+      "endpoint": "Zonal",
+      "action": "s3express:CreateSession",
+      "crossAccount": true
+    },
+    {
+      "operation": "HeadBucket",
+      "endpoint": "Zonal",
+      "action": "s3express:CreateSession",
+      "crossAccount": true
+    },
+    {
+      "operation": "CreateMultipartUpload",
+      "endpoint": "Zonal",
+      "action": "s3express:CreateSession",
+      "crossAccount": true
+    },
+    {
+      "operation": "UploadPart",
+      "endpoint": "Zonal",
+      "action": "s3express:CreateSession",
+      "crossAccount": true
+    },
+    {
+      "operation": "UploadPartCopy",
+      "endpoint": "Zonal",
+      "action": "s3express:CreateSession",
+      "crossAccount": true
+    },
+    {
+      "operation": "CompleteMultipartUpload",
+      "endpoint": "Zonal",
+      "action": "s3express:CreateSession",
+      "crossAccount": true
+    },
+    {
+      "operation": "AbortMultipartUpload",
+      "endpoint": "Zonal",
+      "action": "s3express:CreateSession",
+      "crossAccount": true
+    },
+    {
+      "operation": "ListParts",
+      "endpoint": "Zonal",
+      "action": "s3express:CreateSession",
+      "crossAccount": true
+    },
+    {
+      "operation": "ListMultipartUploads",
+      "endpoint": "Zonal",
+      "action": "s3express:CreateSession",
+      "crossAccount": true
+    },
+    {
+      "operation": "ListAccessPointsForDirectoryBuckets",
+      "endpoint": "Zonal",
+      "action": "s3express:ListAccessPointsForDirectoryBuckets",
+      "crossAccount": true
+    },
+    {
+      "operation": "GetAccessPointScope",
+      "endpoint": "Zonal",
+      "action": "s3express:GetAccessPointScope",
+      "crossAccount": true
+    },
+    {
+      "operation": "PutAccessPointScope",
+      "endpoint": "Zonal",
+      "action": "s3express:PutAccessPointScope",
+      "crossAccount": true
+    },
+    {
+      "operation": "DeleteAccessPointScope",
+      "endpoint": "Zonal",
+      "action": "s3express:DeleteAccessPointScope",
+      "crossAccount": true
+    }
+  ],
+  "permissions": [
+    {
+      "operation": "AbortMultipartUpload",
+      "client": "s3",
+      "action": "s3express:CreateSession",
+      "says": "Specifically, you grant the s3express:CreateSession permission to the directory bucket in a bucket policy or an IAM identity-based policy."
+    },
+    {
+      "operation": "CompleteMultipartUpload",
+      "client": "s3",
+      "action": "s3express:CreateSession",
+      "says": "Specifically, you grant the s3express:CreateSession permission to the directory bucket in a bucket policy or an IAM identity-based policy."
+    },
+    {
+      "operation": "CopyObject",
+      "client": "s3",
+      "action": "s3express:CreateSession",
+      "copy": "source",
+      "says": "If the source object that you want to copy is in a directory bucket, you must have the s3express:CreateSession permission in the Action element of a policy to read the object."
+    },
+    {
+      "operation": "CopyObject",
+      "client": "s3",
+      "action": "s3express:CreateSession",
+      "copy": "target",
+      "says": "If the copy destination is a directory bucket, you must have the s3express:CreateSession permission in the Action element of a policy to write the object to the destination."
+    },
+    {
+      "operation": "CreateBucket",
+      "client": "s3",
+      "action": "s3express:CreateBucket",
+      "says": "Directory bucket permissions - You must have the s3express:CreateBucket permission in an IAM identity-based policy instead of a bucket policy."
+    },
+    {
+      "operation": "CreateBucket",
+      "client": "s3",
+      "action": "s3express:TagResource",
+      "element": "Tags",
+      "says": "You must have the s3:TagResource permission to create a general purpose bucket with tags or the s3express:TagResource permission to create a directory bucket with tags."
+    },
+    {
+      "operation": "CreateMultipartUpload",
+      "client": "s3",
+      "action": "s3express:CreateSession",
+      "says": "Specifically, you grant the s3express:CreateSession permission to the directory bucket in a bucket policy or an IAM identity-based policy."
+    },
+    {
+      "operation": "CreateSession",
+      "client": "s3",
+      "action": "s3express:CreateSession",
+      "says": "Specifically, you grant s3express:CreateSession permission to a bucket in a bucket policy or an IAM identity-based policy."
+    },
+    {
+      "operation": "DeleteBucket",
+      "client": "s3",
+      "action": "s3express:DeleteBucket",
+      "says": "Directory bucket permissions - You must have the s3express:DeleteBucket permission in an IAM identity-based policy instead of a bucket policy."
+    },
+    {
+      "operation": "DeleteBucketEncryption",
+      "client": "s3",
+      "action": "s3express:PutEncryptionConfiguration",
+      "says": "Directory bucket permissions - To grant access to this API operation, you must have the s3express:PutEncryptionConfiguration permission in an IAM identity-based policy instead of a bucket policy."
+    },
+    {
+      "operation": "DeleteBucketInventoryConfiguration",
+      "client": "s3",
+      "action": "s3express:PutInventoryConfiguration",
+      "says": "Directory bucket permissions - To grant access to this API operation, you must have the s3express:PutInventoryConfiguration permission in an IAM identity-based policy instead of a bucket policy."
+    },
+    {
+      "operation": "DeleteBucketLifecycle",
+      "client": "s3",
+      "action": "s3express:PutLifecycleConfiguration",
+      "says": "Directory bucket permissions - You must have the s3express:PutLifecycleConfiguration permission in an IAM identity-based policy to use this operation."
+    },
+    {
+      "operation": "DeleteBucketMetricsConfiguration",
+      "client": "s3",
+      "action": "s3express:PutMetricsConfiguration",
+      "says": "Directory bucket permissions - To grant access to this API operation, you must have the s3express:PutMetricsConfiguration permission in an IAM identity-based policy instead of a bucket policy."
+    },
+    {
+      "operation": "DeleteBucketPolicy",
+      "client": "s3",
+      "action": "s3express:DeleteBucketPolicy",
+      "says": "Directory bucket permissions - To grant access to this API operation, you must have the s3express:DeleteBucketPolicy permission in an IAM identity-based policy instead of a bucket policy."
+    },
+    {
+      "operation": "DeleteObject",
+      "client": "s3",
+      "action": "s3express:CreateSession",
+      "says": "Specifically, you grant the s3express:CreateSession permission to the directory bucket in a bucket policy or an IAM identity-based policy."
+    },
+    {
+      "operation": "DeleteObjects",
+      "client": "s3",
+      "action": "s3express:CreateSession",
+      "says": "Specifically, you grant the s3express:CreateSession permission to the directory bucket in a bucket policy or an IAM identity-based policy."
+    },
+    {
+      "operation": "GetBucketEncryption",
+      "client": "s3",
+      "action": "s3express:GetEncryptionConfiguration",
+      "says": "Directory bucket permissions - To grant access to this API operation, you must have the s3express:GetEncryptionConfiguration permission in an IAM identity-based policy instead of a bucket policy."
+    },
+    {
+      "operation": "GetBucketInventoryConfiguration",
+      "client": "s3",
+      "action": "s3express:GetInventoryConfiguration",
+      "says": "Directory bucket permissions - To grant access to this API operation, you must have the s3express:GetInventoryConfiguration permission in an IAM identity-based policy instead of a bucket policy."
+    },
+    {
+      "operation": "GetBucketLifecycleConfiguration",
+      "client": "s3",
+      "action": "s3express:GetLifecycleConfiguration",
+      "says": "Directory bucket permissions - You must have the s3express:GetLifecycleConfiguration permission in an IAM identity-based policy to use this operation."
+    },
+    {
+      "operation": "GetBucketMetricsConfiguration",
+      "client": "s3",
+      "action": "s3express:GetMetricsConfiguration",
+      "says": "Directory bucket permissions - To grant access to this API operation, you must have the s3express:GetMetricsConfiguration permission in an IAM identity-based policy instead of a bucket policy."
+    },
+    {
+      "operation": "GetBucketPolicy",
+      "client": "s3",
+      "action": "s3express:GetBucketPolicy",
+      "says": "Directory bucket permissions - To grant access to this API operation, you must have the s3express:GetBucketPolicy permission in an IAM identity-based policy instead of a bucket policy."
+    },
+    {
+      "operation": "GetObject",
+      "client": "s3",
+      "action": "s3express:CreateSession",
+      "says": "Specifically, you grant the s3express:CreateSession permission to the directory bucket in a bucket policy or an IAM identity-based policy."
+    },
+    {
+      "operation": "GetObjectAttributes",
+      "client": "s3",
+      "action": "s3express:CreateSession",
+      "says": "Specifically, you grant the s3express:CreateSession permission to the directory bucket in a bucket policy or an IAM identity-based policy."
+    },
+    {
+      "operation": "HeadBucket",
+      "client": "s3",
+      "action": "s3express:CreateSession",
+      "says": "Directory bucket permissions - You must have the s3express:CreateSession permission in the Action element of a policy."
+    },
+    {
+      "operation": "HeadObject",
+      "client": "s3",
+      "action": "s3express:CreateSession",
+      "says": "Specifically, you grant the s3express:CreateSession permission to the directory bucket in a bucket policy or an IAM identity-based policy."
+    },
+    {
+      "operation": "ListBucketInventoryConfigurations",
+      "client": "s3",
+      "action": "s3express:GetInventoryConfiguration",
+      "says": "Directory bucket permissions - To grant access to this API operation, you must have the s3express:GetInventoryConfiguration permission in an IAM identity-based policy instead of a bucket policy."
+    },
+    {
+      "operation": "ListBucketMetricsConfigurations",
+      "client": "s3",
+      "action": "s3express:GetMetricsConfiguration",
+      "says": "Directory bucket permissions - To grant access to this API operation, you must have the s3express:GetMetricsConfiguration permission in an IAM identity-based policy instead of a bucket policy."
+    },
+    {
+      "operation": "ListDirectoryBuckets",
+      "client": "s3",
+      "action": "s3express:ListAllMyDirectoryBuckets",
+      "says": "You must have the s3express:ListAllMyDirectoryBuckets permission in an IAM identity-based policy instead of a bucket policy."
+    },
+    {
+      "operation": "ListMultipartUploads",
+      "client": "s3",
+      "action": "s3express:CreateSession",
+      "says": "Specifically, you grant the s3express:CreateSession permission to the directory bucket in a bucket policy or an IAM identity-based policy."
+    },
+    {
+      "operation": "ListObjectsV2",
+      "client": "s3",
+      "action": "s3express:CreateSession",
+      "says": "Specifically, you grant the s3express:CreateSession permission to the directory bucket in a bucket policy or an IAM identity-based policy."
+    },
+    {
+      "operation": "ListParts",
+      "client": "s3",
+      "action": "s3express:CreateSession",
+      "says": "Specifically, you grant the s3express:CreateSession permission to the directory bucket in a bucket policy or an IAM identity-based policy."
+    },
+    {
+      "operation": "PutBucketEncryption",
+      "client": "s3",
+      "action": "s3express:PutEncryptionConfiguration",
+      "says": "Directory bucket permissions - To grant access to this API operation, you must have the s3express:PutEncryptionConfiguration permission in an IAM identity-based policy instead of a bucket policy."
+    },
+    {
+      "operation": "PutBucketInventoryConfiguration",
+      "client": "s3",
+      "action": "s3express:PutInventoryConfiguration",
+      "says": "Directory bucket permissions - To grant access to this API operation, you must have the s3express:PutInventoryConfiguration permission in an IAM identity-based policy instead of a bucket policy."
+    },
+    {
+      "operation": "PutBucketLifecycleConfiguration",
+      "client": "s3",
+      "action": "s3express:PutLifecycleConfiguration",
+      "says": "Directory bucket permissions - You must have the s3express:PutLifecycleConfiguration permission in an IAM identity-based policy to use this operation."
+    },
+    {
+      "operation": "PutBucketMetricsConfiguration",
+      "client": "s3",
+      "action": "s3express:PutMetricsConfiguration",
+      "says": "Directory bucket permissions - To grant access to this API operation, you must have the s3express:PutMetricsConfiguration permission in an IAM identity-based policy instead of a bucket policy."
+    },
+    {
+      "operation": "PutBucketPolicy",
+      "client": "s3",
+      "action": "s3express:PutBucketPolicy",
+      "says": "Directory bucket permissions - To grant access to this API operation, you must have the s3express:PutBucketPolicy permission in an IAM identity-based policy instead of a bucket policy."
+    },
+    {
+      "operation": "PutObject",
+      "client": "s3",
+      "action": "s3express:CreateSession",
+      "says": "Specifically, you grant the s3express:CreateSession permission to the directory bucket in a bucket policy or an IAM identity-based policy."
+    },
+    {
+      "operation": "RenameObject",
+      "client": "s3",
+      "action": "s3express:CreateSession",
+      "says": "Specifically, you grant the s3express:CreateSession permission to the directory bucket in a bucket policy or an IAM identity-based policy."
+    },
+    {
+      "operation": "UploadPart",
+      "client": "s3",
+      "action": "s3express:CreateSession",
+      "says": "Specifically, you grant the s3express:CreateSession permission to the directory bucket in a bucket policy or an IAM identity-based policy."
+    },
+    {
+      "operation": "UploadPartCopy",
+      "client": "s3",
+      "action": "s3express:CreateSession",
+      "copy": "source",
+      "says": "If the source object that you want to copy is in a directory bucket, you must have the s3express:CreateSession permission in the Action element of a policy to read the object."
+    },
+    {
+      "operation": "UploadPartCopy",
+      "client": "s3",
+      "action": "s3express:CreateSession",
+      "copy": "target",
+      "says": "If the copy destination is a directory bucket, you must have the s3express:CreateSession permission in the Action element of a policy to write the object to the destination."
+    },
+    {
+      "operation": "DeleteAccessPointScope",
+      "client": "s3control",
+      "action": "s3express:DeleteAccessPointScope",
+      "says": "To use this operation, you must have the permission to perform the s3express:DeleteAccessPointScope action."
+    },
+    {
+      "operation": "GetAccessPointScope",
+      "client": "s3control",
+      "action": "s3express:GetAccessPointScope",
+      "says": "To use this operation, you must have the permission to perform the s3express:GetAccessPointScope action."
+    },
+    {
+      "operation": "ListAccessPointsForDirectoryBuckets",
+      "client": "s3control",
+      "action": "s3express:ListAccessPointsForDirectoryBuckets",
+      "says": "To use this operation, you must have the permission to perform the s3express:ListAccessPointsForDirectoryBuckets action."
+    },
+    {
+      "operation": "ListTagsForResource",
+      "client": "s3control",
+      "action": "s3express:ListTagsForResource",
+      "says": "For directory buckets, you must have the s3express:ListTagsForResource permission to use this operation."
+    },
+    {
+      "operation": "PutAccessPointScope",
+      "client": "s3control",
+      "action": "s3express:PutAccessPointScope",
+      "says": "To use this operation, you must have the permission to perform the s3express:PutAccessPointScope action."
+    },
+    {
+      "operation": "TagResource",
+      "client": "s3control",
+      "action": "s3express:TagResource",
+      "says": "For directory buckets, you must have the s3express:TagResource permission to use this operation."
+    },
+    {
+      "operation": "UntagResource",
+      "client": "s3control",
+      "action": "s3express:UntagResource",
+      "says": "For directory buckets, you must have the s3express:UntagResource permission to use this operation."
+    }
+  ],
+  "sameName": "When you use an action in a policy, you usually allow or deny access to the API operation with the same name.",
+  "namesakes": {
+    "s3express:CreateAccessPoint": [
+      "s3control"
+    ],
+    "s3express:DeleteAccessPoint": [
+      "s3control"
+    ],
+    "s3express:DeleteAccessPointPolicy": [
+      "s3control"
+    ],
+    "s3express:GetAccessPoint": [
+      "s3control"
+    ],
+    "s3express:GetAccessPointPolicy": [
+      "s3control"
+    ],
+    "s3express:PutAccessPointPolicy": [
+      "s3control"
+    ]
+  },
+  "tagOnCreate": [
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/directory-buckets-tagging.html",
+      "sentence": "To allow tagging during the CreateBucket API operation, you must create a policy that includes both the s3express:TagResource and s3express:CreateBucket actions.",
+      "operation": "CreateBucket",
+      "actions": [
+        "s3express:TagResource",
+        "s3express:CreateBucket"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-db-tagging.html",
+      "sentence": "To allow tagging during the CreateAccessPoint API operation, you must create a policy that includes both the s3express:TagResource and s3express:CreateAccessPoint actions.",
+      "operation": "CreateAccessPoint",
+      "actions": [
+        "s3express:TagResource",
+        "s3express:CreateAccessPoint"
+      ]
+    }
+  ]
+}

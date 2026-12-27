@@ -1,10 +1,10 @@
 package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.core.common.XmlParser;
-import io.floci.aws.services.redshift.container.RedshiftContainerHandle;
 import io.floci.aws.services.redshift.container.RedshiftContainerManager;
 import io.floci.aws.services.redshift.proxy.RedshiftProxyManager;
 import io.floci.aws.testing.CfnStackWaits;
+import io.floci.aws.testing.RedshiftContainerMocks;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.common.http.TestHTTPResource;
@@ -53,9 +53,7 @@ class RedshiftSnapshotCfnIntegrationTest {
 
     @BeforeEach
     void prepareRuntime() {
-        when(containers.start(anyString(), anyString(), anyString(), anyString(), any(), any()))
-                .thenAnswer(invocation -> new RedshiftContainerHandle("mock-container",
-                        invocation.getArgument(1), "localhost", 5432));
+        RedshiftContainerMocks.startWithoutDocker(containers);
         doAnswer(invocation -> {
             Files.writeString(invocation.getArgument(3, Path.class), DUMP);
             return null;

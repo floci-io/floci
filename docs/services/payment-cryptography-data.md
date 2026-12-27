@@ -21,6 +21,7 @@ client that talks to the control plane does not reach it by accident.
 | `GeneratePinData` | Generate a PIN block and the verification value that goes with it, on `POST /pindata/generate` |
 | `VerifyPinData` | Verify a PIN block against the verification value the issuer holds, on `POST /pindata/verify` |
 | `TranslatePinData` | Re-encipher a PIN block from one key to another, on `POST /pindata/translate` |
+| `GenerateMacEmvPinChange` | Encipher a new offline PIN for an EMV card and MAC the issuer script that carries it, on `POST /macemvpinchange/generate` |
 | `GenerateCardValidationData` | Generate the card verification value of a card account, on `POST /cardvalidationdata/generate` |
 | `VerifyCardValidationData` | Verify a card verification value against the one the issuer holds, on `POST /cardvalidationdata/verify` |
 | `GenerateAuthRequestCryptogram` | Generate the cryptogram an authorization request carries, on `POST /cryptogram/generate` |
@@ -121,16 +122,13 @@ client that talks to the control plane does not reach it by accident.
   builds a format 4 block with the legacy PAN length, "PAN is the right most 12 digits
   excluding the check digits". The block's PAN field is then the nibble `0`, the twelve
   digits of the account field and zeros.
-- **The PIN block formats this service makes are the three the model names beside the format 1.**
-  The reference's model names four formats for the PIN data: the format 0, the format 1, the
-  format 3 and the format 4. This service makes the format 0, the format 3 and the format 4, so
-  a request that names the format 1, whether it generates a block, verifies one or translates
-  one, is refused with `ValidationException`.
-- **A verification reads the two Triple DES formats.** The reference's page for `VerifyPinData`
-  says "AWS Payment Cryptography supports `ISO_Format_0` and `ISO_Format_3`", while the
-  generation reads the format 4 as well, so a verification that names the format 4 or the
-  format 1 is refused with `ValidationException`. The format 1 is a format ISO 9564-1 defines
-  that this service does not make anywhere, so a request that asks for one is refused.
+- **A PIN is generated in the formats 0, 3 and 4**, the ones the reference's page for
+  `GeneratePinData` names, so a generation that names the format 1 is refused with
+  `ValidationException`. A verification reads the formats 0 and 3 only, as the page for
+  `VerifyPinData` says.
+- **The format 1 carries no account number.** `TranslatePinData` takes a format 1 block to any
+  format, and refuses to take a format 0, 3 or 4 block to the format 1, because the reference says
+  a format that requires the account number cannot be translated to one that does not.
 - **A PIN block that is not one the service can read is a different failure.** A block that
   does not decipher into a PIN field, because the key is another one, the account number is
   another one, or the block is corrupted, is refused with `ValidationException` and the
@@ -166,10 +164,34 @@ client that talks to the control plane does not reach it by accident.
   that names another one is refused rather than answered with a value of another kind.
 - **The PIN operations are not the IBM 3624 ones, and the AS2805 translation is not made.** A
   request that asks for one of them is refused with the error that says so, rather than
-  answered with something of another kind. The EMV PIN change MAC is refused as well: it needs
-  the session key the EMV secure messaging rules define, which this service does not make. It
-  is not one of the actions the service lists as supported. The wrapped-key form of a PIN
+  answered with something of another kind. The wrapped-key form of a PIN
   encryption key is refused too, because the unwrapping is part of the key exchange.
+- **An EMV PIN change makes the block a card reads and the MAC of the script that carries it.**
+  `GenerateMacEmvPinChange` recovers the new PIN from the block under the PEK, in the format 0, 1
+  or 3, enciphers it under a session key of the confidentiality master key, and computes the ISO
+  9797-1 algorithm 3 MAC of `MessageData` followed by that block under a session key of the
+  integrity master key. The MAC is eight bytes. `MessageData` is not checked.
+- **The method decides the session keys and the block.**
+
+    | Method | Session keys | Clear block | Sent as |
+    | --- | --- | --- | --- |
+    | `EmvCommon` | Common session key over the application cryptogram | ISO format 2 | As `Mode`, `PinBlockPaddingType` and `PinBlockLengthPosition` say |
+    | `Mastercard` | The same | ISO format 2 | The block alone |
+    | `Emv2000` | The EMV2000 tree over the transaction counter, branch factor 4 and height 8 | ISO format 2 | The block alone |
+    | `Visa` | Card master key XOR the transaction counter | Visa block, with the current PIN when given | Length, block and padding, ECB |
+    | `Amex` | The same as Visa | The same as Visa | The block alone |
+
+  AWS does not document the tree's parameters or the padding of the EMV2000 block: the parameters
+  are ones the EMV specification recommends. The Visa and American Express blocks are the ones
+  IBM's cryptographic services document for the two schemes. The API reference says "ISO2" for every
+  method, but an ISO format 2 block has no place for the application cryptogram key those two
+  require or for the current PIN they accept.
+- **The keys of a PIN change are the ones the guide's key table names.** The integrity key is a
+  `TR31_E2_EMV_MKEY_INTEGRITY`, the confidentiality key a `TR31_E1_EMV_MKEY_CONFIDENTIALITY`, and
+  the application cryptogram key of Visa and American Express a `TR31_E0_EMV_MKEY_APP_CRYPTOGRAMS`,
+  each a `TDES_2KEY`. The last two need the `DeriveKey` mode, and `NoRestrictions` does not serve
+  for them. The guide's table also lists AES keys for the PEKs, but the blocks are eight bytes
+  long, so a PEK here is a Triple DES key.
 - **The UnionPay session key derivation is not made.** The reference's model names six ways
   of deriving the session key of an authorization request, and this service makes three of
   them: the EMV common session key, the Mastercard one and the Visa one, which derives none.

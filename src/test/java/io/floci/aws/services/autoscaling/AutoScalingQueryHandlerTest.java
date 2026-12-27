@@ -16,6 +16,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.w3c.dom.Element;
 import org.w3c.dom.NodeList;
 
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Stream;
@@ -569,16 +570,18 @@ class AutoScalingQueryHandlerTest {
                 "a malformed boolean must not silently coerce to false and succeed");
     }
 
-    @Test
-    void setInstanceHealthParsesShouldRespectGracePeriodWithoutError() {
+    @ParameterizedTest
+    @CsvSource(nullValues = "omitted", value = {"omitted, Healthy", "true, Healthy", "false, Unhealthy"})
+    void setInstanceHealthRespectsTheGracePeriodUnlessTheFlagIsFalse(String flag, String expected) {
         AutoScalingService service = new AutoScalingService();
         service.regionResolver = new RegionResolver(REGION, "000000000000");
         service.createAutoScalingGroup(REGION, "grace-asg", null, "lt", null, "1", null,
                 0, 2, 1, 300, List.of("us-east-1a"), List.of(), List.of(), List.of(),
-                "EC2", 0, List.of("Default"), Map.of(), Map.of(), AsgOptionalFields.none());
+                "EC2", 3600, List.of("Default"), Map.of(), Map.of(), AsgOptionalFields.none());
         AsgInstance instance = new AsgInstance();
         instance.setInstanceId("i-grace");
         instance.setLifecycleState("InService");
+        instance.setInServiceSince(Instant.now());
         instance.setHealthStatus("Healthy");
         service.describeAutoScalingGroups(REGION, List.of("grace-asg")).getFirst().getInstances().add(instance);
 
@@ -586,12 +589,15 @@ class AutoScalingQueryHandlerTest {
         MultivaluedHashMap<String, String> params = new MultivaluedHashMap<>();
         params.add("InstanceId", "i-grace");
         params.add("HealthStatus", "Unhealthy");
-        params.add("ShouldRespectGracePeriod", "true");
+        if (flag != null) {
+            params.add("ShouldRespectGracePeriod", flag);
+        }
 
         Response response = handler.handle("SetInstanceHealth", params, REGION);
 
         assertEquals(200, response.getStatus());
         assertTrue(((String) response.getEntity()).contains("<SetInstanceHealthResponse"));
+        assertEquals(expected, instance.getHealthStatus());
     }
 
     @Test

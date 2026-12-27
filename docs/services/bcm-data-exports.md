@@ -20,11 +20,14 @@ management surfaces over one underlying export pipeline.
 | `DeleteExport` | Idempotent; deletes orphan executions too |
 | `ListExecutions` | Returns a page of execution records for an export |
 | `GetExecution` | Returns one execution record |
+| `TagResource` | Adds tags to an export; a key it already has takes the new value |
+| `UntagResource` | Removes tags from an export by key |
+| `ListTagsForResource` | Returns a page of an export's tags, ordered by key |
 
-`ListExports` and `ListExecutions` accept `MaxResults` from 1 to 300 and an optional
+`ListExports`, `ListExecutions` and `ListTagsForResource` accept `MaxResults` from 1 to 300 and an optional
 `NextToken` of up to 8192 characters. Floci defaults to 300 results per page. It
 returns `NextToken` only when more results remain. Cursors use stable export ARN
-or execution ID order and can resume after a previously returned item is deleted.
+order, execution ID order or tag key order and can resume after a previously returned item is deleted.
 Tokens are scoped to the action and calling account, and execution tokens also
 belong to the requested export. Invalid pagination fields return
 `ValidationException` (400).

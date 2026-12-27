@@ -2,6 +2,8 @@ package io.floci.aws.services.servicecatalog;
 
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.core.storage.VersionedRegionKeys;
+import io.floci.aws.core.storage.WriteProfile;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.common.http.TestHTTPResource;
@@ -46,6 +48,11 @@ abstract class ServiceCatalogPaginationTestSupport {
     protected final List<AccountAwareStorageBackend<ObjectNode>> stores = new ArrayList<>();
     protected ServiceCatalogClient client;
 
+    /** The key a record of {@link #REGION} has in the live versioned dataset that {@link #stores} opens. */
+    protected static String regional(String key) {
+        return VersionedRegionKeys.INSTANCE.prefix(REGION.id()) + key;
+    }
+
     /** The store files the listing under test writes, named as {@code servicecatalog-<name>.json}. */
     protected abstract List<String> storeNames();
 
@@ -53,8 +60,8 @@ abstract class ServiceCatalogPaginationTestSupport {
     void openStores() {
         RestAssuredJsonUtils.configureAwsContentTypes();
         for (String name : storeNames()) {
-            stores.add(storageFactory.create("servicecatalog", "servicecatalog-" + name + ".json",
-                    new TypeReference<Map<String, ObjectNode>>() {}));
+            stores.add(storageFactory.createRegional("servicecatalog", "servicecatalog-" + name + ".json",
+                    new TypeReference<Map<String, ObjectNode>>() {}, WriteProfile.DEFAULT, REGION.id()));
         }
         client = client(ACCOUNT, REGION);
     }

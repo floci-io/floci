@@ -206,6 +206,34 @@ class ApiGatewayRestApiCfnProvisionerTest {
     }
 
     @Test
+    void restApiUpdatePatchesOnlyTheSettingsThatChange() throws Exception {
+        existingApi(restApiWithSettings(List.of("image/png", "image/gif"), "AUTHORIZER", 1024));
+
+        provisioner.provision(resource("AWS::ApiGateway::RestApi", "Api"), props("""
+                {"Name": "shop", "BinaryMediaTypes": ["image/png", "application/x~y"],
+                 "ApiKeySourceType": "AUTHORIZER", "MinimumCompressionSize": 0}
+                """), ctx("api-1"));
+
+        verify(api).updateRestApi("us-east-1", "api-1", List.of(
+                op("replace", "/name", "shop"), op("replace", "/description", null),
+                Map.of("op", "remove", "path", "/binaryMediaTypes/image~1gif"),
+                Map.of("op", "add", "path", "/binaryMediaTypes/application~1x~0y"),
+                op("replace", "/minimumCompressionSize", "0")));
+    }
+
+    @Test
+    void restApiUpdatePutsBackTheDefaultOnlyOfASettingTheTemplateDrops() throws Exception {
+        existingApi(restApiWithSettings(List.of("image/png"), "AUTHORIZER", 1024));
+
+        provisioner.provision(resource("AWS::ApiGateway::RestApi", "Api"), props("{\"Name\": \"shop\"}"),
+                ctx("api-1", props("{\"Name\": \"shop\", \"ApiKeySourceType\": \"AUTHORIZER\"}")));
+
+        verify(api).updateRestApi("us-east-1", "api-1", List.of(
+                op("replace", "/name", "shop"), op("replace", "/description", null),
+                op("replace", "/apiKeySource", "HEADER")));
+    }
+
+    @Test
     void restApiRollbackOfAnUpdateThatAppliedABodyIsNotImplemented() throws Exception {
         existingApi(restApi("api-1", "shop", "v1", "REGIONAL"));
         StackResource r = resource("AWS::ApiGateway::RestApi", "Api");
@@ -262,10 +290,11 @@ class ApiGatewayRestApiCfnProvisionerTest {
     void restApiUpdateReportsARollbackFailureOnceItsDocumentWasApplied() throws Exception {
         StackResource r = updateWhoseReapplyFailsAfterItsDocumentWasApplied();
 
-        // The patch is put back, but the definition the document replaced cannot be, which is
-        // reported rather than claimed restored.
+        // The patch and the policy are put back, but the definition the document replaced cannot
+        // be, which is reported rather than claimed restored.
         verify(api).updateRestApi("us-east-1", "api-1", List.of(
-                op("replace", "/name", "shop"), op("replace", "/description", "v1")));
+                op("replace", "/name", "shop"), op("replace", "/description", "v1"),
+                op("replace", "/policy", "")));
         assertTrue(r.getAttributes().getOrDefault(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR, "")
                 .contains("OpenAPI document was already applied"));
         verify(api, never()).deleteRestApi(anyString(), anyString());
@@ -1158,6 +1187,15 @@ class ApiGatewayRestApiCfnProvisionerTest {
         endpoint.setTypes(List.of(EndpointType.valueOf(endpointType)));
         endpoint.setVpcEndpointIds(List.of(vpcEndpointIds));
         restApi.setEndpointConfiguration(endpoint);
+        return restApi;
+    }
+
+    private static RestApi restApiWithSettings(List<String> binaryMediaTypes, String apiKeySource,
+                                               Integer minimumCompressionSize) {
+        RestApi restApi = restApi("api-1", "shop", null, "REGIONAL");
+        restApi.setBinaryMediaTypes(binaryMediaTypes);
+        restApi.setApiKeySource(apiKeySource);
+        restApi.setMinimumCompressionSize(minimumCompressionSize);
         return restApi;
     }
 

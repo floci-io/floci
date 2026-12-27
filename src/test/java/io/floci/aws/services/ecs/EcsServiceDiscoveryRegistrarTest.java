@@ -337,7 +337,7 @@ class EcsServiceDiscoveryRegistrarTest {
             registering[0].start();
             ThreadStates.awaitBlockedOrDone(registering[0]);
             return invocation.callRealMethod();
-        }).when(cloudMapService).deleteService(endpoint.getId());
+        }).when(cloudMapService).deleteService(endpoint.getId(), REGION);
 
         registrar.deleteServiceConnectServices(svc.getServiceConnectResources());
         registering[0].join(10_000);
@@ -839,4 +839,37 @@ class EcsServiceDiscoveryRegistrarTest {
     private static String uniqueName(String prefix) {
         return prefix + UUID.randomUUID().toString().substring(0, 8);
     }
+    @Test
+    void staleInstanceEvictionDoesNotInspectAnotherRegion() {
+        Service service = createDnsService(uniqueName("regional") + ".internal", "api");
+        cloudMapService.registerInstance(service.getId(), "stale", null,
+                Map.of("AWS_INSTANCE_IPV4", "172.31.0.21"), REGION);
+        try {
+            Set<String> evicted = registrar.evictUnrecordedInstances(task("172.31.0.21", "api", 8080, 8080),
+                    List.of(service.getId()), List.of(new EcsTaskAddress("172.31.0.21", null)), "eu-west-1");
+            assertTrue(evicted.isEmpty());
+            assertEquals(1, cloudMapService.listInstances(service.getId(), REGION).size());
+            verify(cloudMapService, never()).listInstances(service.getId(), "eu-west-1");
+        } finally {
+            cloudMapService.deregisterInstance(service.getId(), "stale", REGION);
+            cloudMapService.deleteService(service.getId(), REGION);
+            cloudMapService.deleteNamespace(service.getNamespaceId(), REGION);
+        }
+    }
+
+    @Test
+    void serviceConnectDeletionChecksTheRecordedArnRegionBeforeReleasingInstances() {
+        Service service = createHttpService(uniqueName("regional"), "api");
+        String foreignArn = service.getArn().replace(":" + REGION + ":", ":eu-west-1:");
+        try {
+            registrar.deleteServiceConnectServices(List.of(new ServiceConnectServiceResource("api", foreignArn)));
+            assertEquals(service.getId(), cloudMapService.getService(service.getId(), REGION).getId());
+            registrar.deleteServiceConnectServices(List.of(new ServiceConnectServiceResource("api", service.getArn())));
+            assertEquals("ServiceNotFound", assertThrows(AwsException.class,
+                    () -> cloudMapService.getService(service.getId(), REGION)).getErrorCode());
+        } finally {
+            cloudMapService.deleteNamespace(service.getNamespaceId(), REGION);
+        }
+    }
+
 }

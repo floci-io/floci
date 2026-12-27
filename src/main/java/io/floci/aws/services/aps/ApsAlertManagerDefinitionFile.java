@@ -11,7 +11,9 @@ import org.yaml.snakeyaml.nodes.SequenceNode;
 import org.yaml.snakeyaml.nodes.Tag;
 
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Deque;
 import java.util.List;
 import java.util.Set;
 
@@ -42,6 +44,58 @@ final class ApsAlertManagerDefinitionFile {
     private static final Set<String> CREDENTIAL_SOURCES = Set.of("access_key", "secret_key", "profile", "role_arn");
 
     private ApsAlertManagerDefinitionFile() {
+    }
+
+    /**
+     * What AMP's quotas count in a definition: its inhibition rules and the nodes of its routing tree, the top
+     * {@code route} and every route under it. Counting stops past {@code most} nodes, so a tree that aliases a route
+     * into itself is counted as past the quota rather than without end.
+     */
+    record Size(long inhibitionRules, long routeNodes) {
+    }
+
+    /**
+     * The definition's {@link Size}; none for one Floci cannot read, which Cortex refuses with its own reason. The
+     * configuration and each route are read as Alertmanager reads them (gopkg.in/yaml.v2, as Prometheus's own
+     * configuration), merge keys applied ({@link CortexYaml#applyMerges}) to this copy, not to the definition sent on.
+     *
+     * @param most the most route nodes worth counting
+     */
+    static Size size(byte[] file, long most) {
+        MappingNode alertmanager = alertmanagerConfig(file);
+        if (alertmanager == null) {
+            return new Size(0, 0);
+        }
+        CortexYaml.applyMerges(alertmanager);
+        long inhibitionRules = CortexYaml.member(alertmanager, "inhibit_rules") instanceof SequenceNode rules
+                ? rules.getValue().size() : 0;
+        long routeNodes = 0;
+        Deque<Node> routes = new ArrayDeque<>();
+        if (CortexYaml.member(alertmanager, "route") instanceof Node route) {
+            routes.push(route);
+        }
+        while (!routes.isEmpty() && routeNodes <= most) {
+            if (routes.pop() instanceof MappingNode route) {
+                routeNodes++;
+                CortexYaml.applyMerges(route);
+                if (CortexYaml.member(route, "routes") instanceof SequenceNode children) {
+                    children.getValue().forEach(routes::push);
+                }
+            }
+        }
+        return new Size(inhibitionRules, routeNodes);
+    }
+
+    /** The Alertmanager configuration a definition holds as its {@code alertmanager_config} text, or null. */
+    private static MappingNode alertmanagerConfig(byte[] file) {
+        try {
+            return CortexYaml.compose(file) instanceof MappingNode definition
+                    && CortexYaml.member(definition, "alertmanager_config") instanceof ScalarNode text
+                    && CortexYaml.compose(text.getValue()) instanceof MappingNode alertmanager ? alertmanager : null;
+        } catch (IllegalArgumentException ignored) {
+            // Not YAML, which Cortex refuses with its own reason.
+            return null;
+        }
     }
 
     /**
@@ -170,6 +224,6 @@ final class ApsAlertManagerDefinitionFile {
     }
 
     private static AwsException invalid(String message) {
-        return new AwsException("ValidationException", message, 400);
+        return ApsRequestShapes.invalidField("data", message);
     }
 }

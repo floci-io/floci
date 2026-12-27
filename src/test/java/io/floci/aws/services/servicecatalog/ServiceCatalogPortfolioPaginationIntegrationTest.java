@@ -51,7 +51,7 @@ class ServiceCatalogPortfolioPaginationIntegrationTest extends ServiceCatalogPag
     void omittedAndZeroPageSizesUseTheBoundedEmulatorDefault() {
         for (int i = 0; i < 100; i++) {
             String id = "port-test" + i;
-            stores.getFirst().putForAccount(ACCOUNT, id, objectMapper.createObjectNode()
+            stores.getFirst().putForAccount(ACCOUNT, regional(id), objectMapper.createObjectNode()
                     .put("Id", id).put("DisplayName", id).put("ProviderName", "test"));
         }
         for (Integer size : new Integer[] {null, 0, 100}) {

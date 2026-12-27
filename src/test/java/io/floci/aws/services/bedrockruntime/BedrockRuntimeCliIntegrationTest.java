@@ -11,6 +11,9 @@ import io.restassured.RestAssured;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.DisabledOnOs;
 import org.junit.jupiter.api.condition.OS;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import software.amazon.awssdk.core.SdkBytes;
 import software.amazon.awssdk.core.document.Document;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.bedrockruntime.BedrockRuntimeAsyncClient;
@@ -22,9 +25,12 @@ import software.amazon.awssdk.services.bedrockruntime.model.ContentBlockStopEven
 import software.amazon.awssdk.services.bedrockruntime.model.ConversationRole;
 import software.amazon.awssdk.services.bedrockruntime.model.ConverseResponse;
 import software.amazon.awssdk.services.bedrockruntime.model.ConverseStreamOutput;
-import software.amazon.awssdk.services.bedrockruntime.model.ConverseStreamResponseHandler;
+import software.amazon.awssdk.services.bedrockruntime.model.InvokeModelResponse;
+import software.amazon.awssdk.services.bedrockruntime.model.InvokeModelWithResponseStreamResponseHandler;
 import software.amazon.awssdk.services.bedrockruntime.model.Message;
 import software.amazon.awssdk.services.bedrockruntime.model.MessageStopEvent;
+import software.amazon.awssdk.services.bedrockruntime.model.PayloadPart;
+import software.amazon.awssdk.services.bedrockruntime.model.ResponseStream;
 import software.amazon.awssdk.services.bedrockruntime.model.StopReason;
 import software.amazon.awssdk.services.bedrockruntime.model.Tool;
 import software.amazon.awssdk.services.bedrockruntime.model.ToolConfiguration;
@@ -48,6 +54,7 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 
@@ -62,6 +69,7 @@ import static org.hamcrest.Matchers.matchesPattern;
 import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.nullValue;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
@@ -90,10 +98,15 @@ class BedrockRuntimeCliIntegrationTest {
     /** The model for which the fixture calls {@link #WEATHER_TOOL}, or answers once a turn carries its result. */
     private static final String TOOL_MODEL = "cli-tool";
     private static final String WEATHER_TOOL = "get_weather";
+    /** The model for which the fixture stops on a stop sequence and reports it with unrequested fields. */
+    private static final String STOP_SEQUENCE_MODEL = "cli-stop-sequence";
     private static final String WEATHER_TOOL_USE_ID = "tooluse_fixture_1";
     /** Where the fixture keeps the request of a {@link #TOOL_MODEL} turn that carries a tool result. */
     private static final Path TOOL_RESULT_REQUEST_FILE =
             ScopedServiceSettingsProfile.BEDROCK_CLI_CHILD_PID_FILE.resolveSibling("tool-result-request.json");
+    /** The fixture answers this model with a throttling error, so a 400 means the command never ran. */
+    private static final String THROTTLED_MODEL = "anthropic.cli-throttled";
+    private static final String GUARDRAIL_ID = "abcdefghijkl";
     private static final String ANTHROPIC_REQUEST = """
             {"anthropic_version": "bedrock-2023-05-31", "max_tokens": 64,
              "messages": [{"role": "user", "content": "hi"}]}
@@ -471,6 +484,86 @@ class BedrockRuntimeCliIntegrationTest {
     }
 
     @Test
+    void invokeModel_refusesATraceOutsideItsEnumThroughTheSdkBeforeTheCommandRuns() {
+        try (BedrockRuntimeClient client = bedrockRuntime(Region.US_EAST_1)) {
+            ValidationException error = assertThrows(ValidationException.class,
+                    () -> client.invokeModel(request -> request.modelId(THROTTLED_MODEL)
+                            .contentType("application/json")
+                            .trace("VERBOSE")
+                            .guardrailIdentifier(GUARDRAIL_ID)
+                            .guardrailVersion("DRAFT")
+                            .body(SdkBytes.fromUtf8String(ANTHROPIC_REQUEST))));
+
+            assertEquals(400, error.statusCode());
+            assertEquals(InvokeModelRequestShapesTest.VERBOSE_TRACE_REFUSED, error.awsErrorDetails().errorMessage());
+        }
+    }
+
+    @Test
+    void invokeModelWithResponseStream_refusesATraceOutsideItsEnumThroughTheSdkBeforeTheStreamOpens() {
+        List<ResponseStream> events = new CopyOnWriteArrayList<>();
+        InvokeModelWithResponseStreamResponseHandler handler = InvokeModelWithResponseStreamResponseHandler.builder()
+                .subscriber(events::add)
+                .build();
+
+        try (BedrockRuntimeAsyncClient client = AwsTestClients.createAsync(BedrockRuntimeAsyncClient.builder(),
+                ACCESS_KEY, Region.US_EAST_1)) {
+            ExecutionException failure = assertThrows(ExecutionException.class,
+                    () -> client.invokeModelWithResponseStream(request -> request.modelId(THROTTLED_MODEL)
+                            .contentType("application/json")
+                            .trace("VERBOSE")
+                            .guardrailIdentifier(GUARDRAIL_ID)
+                            .guardrailVersion("DRAFT")
+                            .body(SdkBytes.fromUtf8String(ANTHROPIC_REQUEST)), handler)
+                            .get(30, TimeUnit.SECONDS));
+
+            ValidationException error = assertInstanceOf(ValidationException.class, failure.getCause());
+            assertEquals(400, error.statusCode());
+            assertEquals(InvokeModelRequestShapesTest.VERBOSE_TRACE_REFUSED, error.awsErrorDetails().errorMessage());
+        }
+        assertEquals(List.of(), events);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"ENABLED", "ENABLED_FULL", "DISABLED"})
+    void invokeModel_answersWithEachTraceOfItsEnumThroughTheSdk(String trace) {
+        try (BedrockRuntimeClient client = bedrockRuntime(Region.US_EAST_1)) {
+            InvokeModelResponse response = client.invokeModel(request -> request.modelId("anthropic.cli-text")
+                    .contentType("application/json")
+                    .trace(trace)
+                    .body(SdkBytes.fromUtf8String(ANTHROPIC_REQUEST)));
+
+            JsonNode answer = MAPPER.readTree(response.body().asByteArray());
+            assertEquals("Hello from the cli backend", answer.path("content").path(0).path("text").stringValue());
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"ENABLED", "ENABLED_FULL", "DISABLED"})
+    void invokeModelWithResponseStream_streamsATurnForEachTraceOfItsEnumThroughTheSdk(String trace)
+            throws Exception {
+        List<ResponseStream> events = new CopyOnWriteArrayList<>();
+        InvokeModelWithResponseStreamResponseHandler handler = InvokeModelWithResponseStreamResponseHandler.builder()
+                .subscriber(events::add)
+                .build();
+
+        try (BedrockRuntimeAsyncClient client = AwsTestClients.createAsync(BedrockRuntimeAsyncClient.builder(),
+                ACCESS_KEY, Region.US_EAST_1)) {
+            client.invokeModelWithResponseStream(request -> request.modelId("anthropic.cli-text")
+                    .contentType("application/json")
+                    .trace(trace)
+                    .body(SdkBytes.fromUtf8String(ANTHROPIC_REQUEST)), handler)
+                    .get(30, TimeUnit.SECONDS);
+        }
+
+        List<String> types = events.stream()
+                .map(event -> MAPPER.readTree(((PayloadPart) event).bytes().asByteArray()).path("type").stringValue())
+                .toList();
+        assertThat(types, contains("message_start", "content_block_start", "content_block_delta",
+                "content_block_stop", "message_delta", "message_stop"));
+    }
+
+    @Test
     void invokeModelWithResponseStream_stopsTheCommandWhenTheCallerDisconnects() throws Exception {
         Files.createDirectories(ScopedServiceSettingsProfile.BEDROCK_CLI_CHILD_PID_FILE.getParent());
         Files.deleteIfExists(ScopedServiceSettingsProfile.BEDROCK_CLI_CHILD_PID_FILE);
@@ -543,18 +636,9 @@ class BedrockRuntimeCliIntegrationTest {
 
     @Test
     void converseStream_forwardsTheCommandsToolUseEventsThroughTheSdk() throws Exception {
-        List<ConverseStreamOutput> events = new CopyOnWriteArrayList<>();
-        ConverseStreamResponseHandler handler = ConverseStreamResponseHandler.builder()
-                .subscriber(events::add)
-                .build();
-
-        try (BedrockRuntimeAsyncClient client = AwsTestClients.createAsync(BedrockRuntimeAsyncClient.builder(),
-                ACCESS_KEY, Region.US_EAST_1)) {
-            client.converseStream(request -> request.modelId(TOOL_MODEL)
-                    .toolConfig(weatherToolConfig())
-                    .messages(weatherQuestion()), handler)
-                    .get(30, TimeUnit.SECONDS);
-        }
+        List<ConverseStreamOutput> events = ConverseStreamEvents.collect(ACCESS_KEY, request -> request.modelId(TOOL_MODEL)
+                .toolConfig(weatherToolConfig())
+                .messages(weatherQuestion()));
 
         assertThat(events.stream().map(ConverseStreamOutput::sdkEventType).toList(), contains(
                 ConverseStreamOutput.EventType.MESSAGE_START,
@@ -622,6 +706,100 @@ class BedrockRuntimeCliIntegrationTest {
                  {"role": "user", "content": [{"toolResult": {"toolUseId": "tooluse_fixture_1",
                    "content": [{"json": {"temperature": 22, "conditions": "sunny"}}], "status": "success"}}]}]
                 """)));
+    }
+
+    @Test
+    void converse_returnsOnlyTheRequestedResponseFieldsThroughTheSdk() {
+        ConverseResponse response = converseAsking(STOP_SEQUENCE_MODEL, "/usage/output_tokens", "/stop_sequence");
+
+        assertEquals(StopReason.STOP_SEQUENCE, response.stopReason());
+        assertEquals(Document.mapBuilder()
+                .putDocument("usage", Document.mapBuilder().putNumber("output_tokens", 5).build())
+                .putString("stop_sequence", "###")
+                .build(), response.additionalModelResponseFields());
+    }
+
+    @Test
+    void converse_returnsNoResponseFieldsUnlessARequestedOneIsInTheAnswer() {
+        assertThat(converseAsking(STOP_SEQUENCE_MODEL).additionalModelResponseFields(), nullValue());
+        assertThat(converseAsking(STOP_SEQUENCE_MODEL, "/stop_reason").additionalModelResponseFields(), nullValue());
+    }
+
+    @Test
+    void converse_answersARequestedStopSequenceTheCommandDidNotReportAsNull() {
+        assertEquals(Document.mapBuilder().putNull("stop_sequence").build(),
+                converseAsking("cli-text", "/stop_sequence").additionalModelResponseFields());
+    }
+
+    @Test
+    void converseStream_keepsTheRequestedResponseFieldsButNotTheStopSequenceThroughTheSdk() throws Exception {
+        List<ConverseStreamOutput> events = ConverseStreamEvents.collect(ACCESS_KEY, request -> request.modelId(STOP_SEQUENCE_MODEL)
+                .messages(weatherQuestion())
+                .additionalModelResponseFieldPaths("/usage/output_tokens", "/stop_sequence"));
+
+        MessageStopEvent stop = events.stream().filter(MessageStopEvent.class::isInstance)
+                .map(MessageStopEvent.class::cast).findFirst().orElseThrow();
+        assertEquals(StopReason.STOP_SEQUENCE, stop.stopReason());
+        assertEquals(Document.mapBuilder()
+                .putDocument("usage", Document.mapBuilder().putNumber("output_tokens", 5).build())
+                .build(), stop.additionalModelResponseFields());
+    }
+
+    @Test
+    void converse_rejectsAResponseFieldPathThatIsNotAJsonPointer() {
+        try (BedrockRuntimeClient client = bedrockRuntime(Region.US_EAST_1)) {
+            ValidationException error = assertThrows(ValidationException.class,
+                    () -> client.converse(request -> request.modelId(STOP_SEQUENCE_MODEL)
+                            .messages(weatherQuestion())
+                            .additionalModelResponseFieldPaths("/no_such_field", "no_such_field")));
+
+            assertEquals(400, error.statusCode());
+            assertEquals(invalidPointer(1), error.awsErrorDetails().errorMessage());
+        }
+    }
+
+    @Test
+    void converseStream_rejectsAResponseFieldPathThatIsNotAJsonPointer() {
+        given()
+            .contentType("application/json")
+            .header("Authorization", AUTH_HEADER)
+            .body("""
+                {"messages": [{"role": "user", "content": [{"text": "hi"}]}],
+                 "additionalModelResponseFieldPaths": ["stop_sequence"]}
+                """)
+        .when()
+            .post("/model/" + STOP_SEQUENCE_MODEL + "/converse-stream")
+        .then()
+            .statusCode(400)
+            .body("__type", equalTo("ValidationException"))
+            .body("message", equalTo(invalidPointer(0)));
+    }
+
+    @Test
+    void invokeModel_returnsTheStopSequenceTheCommandReports() {
+        given()
+            .contentType("application/json")
+            .header("Authorization", AUTH_HEADER)
+            .body(ANTHROPIC_REQUEST)
+        .when()
+            .post("/model/anthropic." + STOP_SEQUENCE_MODEL + "/invoke")
+        .then()
+            .statusCode(200)
+            .body("stop_reason", equalTo("stop_sequence"))
+            .body("stop_sequence", equalTo("###"));
+    }
+
+    private static ConverseResponse converseAsking(String modelId, String... paths) {
+        try (BedrockRuntimeClient client = bedrockRuntime(Region.US_EAST_1)) {
+            return client.converse(request -> request.modelId(modelId)
+                    .messages(weatherQuestion())
+                    .additionalModelResponseFieldPaths(paths));
+        }
+    }
+
+    private static String invalidPointer(int index) {
+        return "The additionalModelResponseFieldPaths field contains an invalid JSON pointer at index " + index
+                + ". Correct the JSON pointer at index " + index + " and try again.";
     }
 
     /**

@@ -52,6 +52,13 @@ public final class CfnRollback {
     public static final String UPDATE_ROLLBACK_FAILURE_ATTR = "__FlociUpdateRollbackFailure";
 
     /**
+     * Marks a resource that an update paused in UPDATE_FAILED changed and a later update changed again.
+     * Its snapshot holds the state between the two, not the stable one a rollback goes back to, so the
+     * walker reports the resource as not rolled back. Kept until an update commits.
+     */
+    public static final String UPDATED_SINCE_PAUSE_ATTR = "__FlociUpdatedSincePause";
+
+    /**
      * Holds the child stack deployment a nested-stack resource carried before the update in flight
      * re-provisioned it: the tags it ran with, its template body and the parameter values it was
      * given. Descendant tags are captured too, without their deployment state. Written by
@@ -242,6 +249,12 @@ public final class CfnRollback {
 
     public static final String APIGW_VALIDATOR_UPDATE_SNAPSHOT_ATTR = "__FlociApiGatewayValidatorUpdateSnapshot";
 
+    /**
+     * The Amplify app, branch, domain or webhook as it was stored before an in-place update, so a failed stack update
+     * can put it back. Written and spent by {@code AmplifyCfnProvisioner}.
+     */
+    public static final String AMPLIFY_UPDATE_SNAPSHOT_ATTR = "__FlociAmplifyUpdateSnapshot";
+
     public static final String STACK_SET_UPDATE_SNAPSHOT_ATTR = "__FlociStackSetUpdateSnapshot";
 
     /**
@@ -341,14 +354,25 @@ public final class CfnRollback {
      * What a create overwrote on an entity that existed before the stack took it over, so deleting
      * the resource as the rollback of that create can put it back instead of removing it.
      * {@link #commitCreate} drops it when the stack create or update, or the Cloud Control create,
-     * that created the resource commits, so a later delete deletes. Written by
+     * that created the resource commits, or when a stack create fails and its {@code OnFailure} does
+     * not roll it back, so a later delete deletes. Written by
      * {@code LambdaResourcePolicyCfnProvisioner}.
      */
     public static final String CREATE_UNDO_SNAPSHOT_ATTR = "__FlociCreateUndoSnapshot";
 
     /**
-     * Drops {@link #CREATE_UNDO_SNAPSHOT_ATTR} once the create it undoes is committed: a stack
-     * create or update that completed, or a Cloud Control create that succeeded. A delete after
+     * Holds what an update that kept an IAM managed policy changed on it: the document of the
+     * default version it replaced, the principals it attached and detached with their IDs, and the
+     * targets the stack recorded before, so a failed stack update can put them back. Written by
+     * {@code IamManagedPolicyCfnProvisioner} once its update is applied and spent by its
+     * {@code rollbackUpdate}, retained across a failed put back.
+     */
+    public static final String MANAGED_POLICY_UPDATE_SNAPSHOT_ATTR = "__FlociManagedPolicyUpdateSnapshot";
+
+    /**
+     * Drops {@link #CREATE_UNDO_SNAPSHOT_ATTR} once the create it undoes will not be rolled back: a
+     * stack create or update that completed, a stack create that failed with {@code OnFailure}
+     * {@code DO_NOTHING} or {@code DELETE}, or a Cloud Control create that succeeded. A delete after
      * that is a delete, not the rollback of the create.
      */
     public static void commitCreate(StackResource resource) {
@@ -502,10 +526,26 @@ public final class CfnRollback {
     public static final String USES_ATTR_PREFIX = "__FlociUses";
 
     /**
-     * Holds the tags, stream setting and time-to-live setting a DynamoDB table carried before an
-     * in-place update changed them, with the account and region that address it, so a failed
-     * stack update can put all three back. Written by {@code DynamoDbCfnProvisioner} before its
-     * first mutating call and spent by its {@code rollbackUpdate}.
+     * Holds what an update did to the inline policies of an {@code AWS::IAM::Policy}: the documents each
+     * touched principal had before and after it, or none, and the attributes the resource had before, so a failed stack update can put them back. Written by {@code IamPolicyCfnProvisioner} after its
+     * last IAM call, or when its own undo did not complete, and spent by its {@code rollbackUpdate}.
+     */
+    public static final String INLINE_POLICY_UPDATE_SNAPSHOT_ATTR = "__FlociInlinePolicyUpdateSnapshot";
+
+    /**
+     * Holds what an {@code AWS::IAM::User} had before an update changed it in place, what the update wrote
+     * and the attributes the resource had, so a failed stack update can undo only that. Written by
+     * {@code IamUserCfnProvisioner} after its last IAM call, or when its own undo did not complete, and
+     * spent by its {@code rollbackUpdate}.
+     */
+    public static final String USER_UPDATE_SNAPSHOT_ATTR = "__FlociUserUpdateSnapshot";
+
+    /**
+     * Holds the settings a DynamoDB table or global table carried before an in-place update
+     * changed them, including its replica regions for a global table, with the account and region
+     * that address it, so a failed stack update can put them back. Written by
+     * {@code DynamoDbCfnProvisioner} before its first mutating call and spent by its
+     * {@code rollbackUpdate}.
      */
     public static final String DYNAMODB_TABLE_UPDATE_SNAPSHOT_ATTR = "__FlociDynamoDbTableUpdateSnapshot";
 
@@ -748,8 +788,8 @@ public final class CfnRollback {
 
     /**
      * The values {@code current} holds for {@code keys}, in the keys' order: the one filter the tag
-     * snapshots and the IAM Role provisioner's failure cleanup all restore from, which keeps a
-     * key's null value as no value rather than the text "null".
+     * snapshots all restore from, which keeps a key's null value as no value rather than the text
+     * "null".
      */
     public static Map<String, String> valuesOf(Map<String, String> current, Collection<String> keys) {
         Map<String, String> values = new LinkedHashMap<>();

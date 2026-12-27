@@ -1,5 +1,7 @@
 package io.floci.aws.services.ses;
 
+import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.ServiceCallAuthorizer;
 import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsService;
@@ -8,6 +10,7 @@ import io.floci.aws.services.firehose.FirehoseService;
 import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.floci.aws.services.kms.KmsService;
+import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.ses.SesRecipientEvent.Cause;
 import io.floci.aws.services.ses.model.ConfigurationSet;
 import io.floci.aws.services.ses.model.EventBridgeDestination;
@@ -77,6 +80,9 @@ class SesEventPublisherTest {
     @Mock private ServiceCallAuthorizer serviceCallAuthorizer;
     @Mock private KmsService kmsService;
     @Mock private ServiceRoleAuthorizer serviceRoleAuthorizer;
+    @Mock private EmulatorConfig config;
+    @Mock private S3Service s3Service;
+    @Mock private IamConditionContextResolver conditionContext;
 
     private SesEventPublisher publisher;
 
@@ -84,7 +90,8 @@ class SesEventPublisherTest {
     void setUp() {
         publisher = new SesEventPublisher(snsService, firehoseService, eventBridgeService,
                 cloudWatchMetricsService,
-                new SesServiceAccess(snsService, kmsService, serviceCallAuthorizer, serviceRoleAuthorizer), MAPPER);
+                new SesServiceAccess(config, snsService, kmsService, s3Service, serviceCallAuthorizer,
+                        serviceRoleAuthorizer, conditionContext), MAPPER);
     }
 
     @Test

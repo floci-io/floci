@@ -4,8 +4,7 @@ import com.jayway.jsonpath.Configuration;
 import com.jayway.jsonpath.InvalidPathException;
 import com.jayway.jsonpath.JsonPath;
 import com.jayway.jsonpath.PathNotFoundException;
-import com.jayway.jsonpath.spi.json.Jackson3JsonNodeJsonProvider;
-import com.jayway.jsonpath.spi.mapper.Jackson3MappingProvider;
+import io.floci.aws.config.ContainerCaBundle;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsErrorResponse;
@@ -16,6 +15,7 @@ import io.floci.aws.core.common.CsvParser;
 import io.floci.aws.core.common.CustomResourceLiveness;
 import io.floci.aws.core.common.EpochSeconds;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.JsonPaths;
 import io.floci.aws.core.common.PassedRoleLookups;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
@@ -73,9 +73,11 @@ import io.floci.aws.services.stepfunctions.model.MockedTestCase;
 import io.floci.aws.services.stepfunctions.model.StateMachine;
 import io.vertx.core.MultiMap;
 import io.vertx.core.buffer.Buffer;
+import io.vertx.core.http.HttpClientOptions;
 import io.vertx.core.http.HttpMethod;
 import io.vertx.core.impl.NoStackTraceTimeoutException;
 import io.vertx.core.net.SocketAddress;
+import io.vertx.core.net.TrustOptions;
 import io.vertx.ext.web.client.WebClientOptions;
 import io.vertx.mutiny.core.Vertx;
 import io.vertx.mutiny.ext.web.client.HttpRequest;
@@ -406,12 +408,7 @@ public class AslExecutor {
         this.schedulerController = schedulerController;
         this.rdsDataService = rdsDataService;
         this.objectMapper = objectMapper;
-        this.jsonPathConfiguration = objectMapper == null
-                ? null
-                : Configuration.builder()
-                        .jsonProvider(new Jackson3JsonNodeJsonProvider(objectMapper))
-                        .mappingProvider(new Jackson3MappingProvider(objectMapper))
-                        .build();
+        this.jsonPathConfiguration = objectMapper == null ? null : JsonPaths.configuration(objectMapper);
         this.jsonataEvaluator = jsonataEvaluator;
         this.sfnService = sfnService;
         this.config = config;
@@ -431,7 +428,12 @@ public class AslExecutor {
         this.hostResolver = Objects.requireNonNull(hostResolver, "hostResolver");
         hostLookups.allowCoreThreadTimeOut(true);
         if (vertx != null) {
-            this.webClient = WebClient.wrap(vertx.createHttpClient(), new WebClientOptions().setFollowRedirects(false));
+            HttpClientOptions options = new HttpClientOptions();
+            // The JVM's factory gives a single trust manager, for X.509. Host names are still checked.
+            ContainerCaBundle.trustManagers(config)
+                    .ifPresent(managers -> options.setTrustOptions(TrustOptions.wrap(managers[0])));
+            this.webClient = WebClient.wrap(vertx.createHttpClient(options),
+                    new WebClientOptions().setFollowRedirects(false));
         } else {
             webClient = null;
         }
@@ -1443,7 +1445,7 @@ public class AslExecutor {
             NestedTaskCredentials.validateShape(credentials);
         }
         lambdaTaskAuthorizer.authorize(sm, credentials == null ? null : JsonNodes.asText(credentials.path("RoleArn")),
-                required.get().deniedError(), required.get().permissions(), required.get().checksExecutionRole());
+                required.get());
     }
 
     /** The DynamoDB table of a name in the state machine's Region, as its task's call finds it; null for none. */
@@ -1966,7 +1968,7 @@ public class AslExecutor {
             ObjectNode region = objectMapper.createObjectNode();
             region.put("RegionName", name.id());
             region.put("Endpoint", partition.regionalHostname("ec2", name.id()));
-            region.put("OptInStatus", "opt-in-not-required");
+            region.put("OptInStatus", ec2Service.regionOptInStatus(name));
             regions.add(region);
         }
         result.set("Regions", regions);

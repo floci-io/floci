@@ -16,4 +16,9 @@ final class AthenaResultSets {
                 .map(row -> row.getData().stream().map(ResultSet.Datum::getVarCharValue).toList())
                 .toList();
     }
+
+    /** The type of each column of {@code results}. */
+    static List<String> types(ResultSet results) {
+        return results.getMetadata().getColumnInfo().stream().map(ResultSet.ColumnInfo::getType).toList();
+    }
 }

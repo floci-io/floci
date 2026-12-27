@@ -12,10 +12,12 @@ import io.floci.aws.services.dynamodb.model.GlobalSecondaryIndex;
 import io.floci.aws.services.dynamodb.model.KeySchemaElement;
 import io.floci.aws.services.dynamodb.model.KinesisStreamingDestination;
 import io.floci.aws.services.dynamodb.model.LocalSecondaryIndex;
+import io.floci.aws.services.dynamodb.model.RestoreSummary;
 import io.floci.aws.services.dynamodb.model.StreamDescription;
 import io.floci.aws.services.dynamodb.model.TableDefinition;
 import io.floci.aws.services.dynamodb.model.VectorIndex;
 import io.floci.aws.services.kinesis.KinesisService;
+import io.floci.aws.services.kms.KmsService;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.databind.JsonNode;
@@ -110,13 +112,15 @@ public class NativeDynamoDbTableService {
     private final DynamoDbService dynamoDbService;
     private final DynamoDbStreamService streamService;
     private final KinesisService kinesisService;
+    private final KmsService kmsService;
 
     @Inject
     public NativeDynamoDbTableService(DynamoDbService dynamoDbService, DynamoDbStreamService streamService,
-                                      KinesisService kinesisService) {
+                                      KinesisService kinesisService, KmsService kmsService) {
         this.dynamoDbService = dynamoDbService;
         this.streamService = streamService;
         this.kinesisService = kinesisService;
+        this.kmsService = kmsService;
     }
 
     /**
@@ -206,7 +210,7 @@ public class NativeDynamoDbTableService {
      * TTL, point-in-time recovery, tags, deletion protection or table class.
      */
     TableDefinition restoreTable(TableDefinition source, String targetTableName, RestoreOverrides overrides,
-                                 String region) {
+                                 RestoreSummary restore, String region) {
         String billingMode = overrides.billingMode() != null
                 ? overrides.billingMode()
                 : "PAY_PER_REQUEST".equals(source.getBillingMode()) ? "PAY_PER_REQUEST" : "PROVISIONED";
@@ -241,10 +245,19 @@ public class NativeDynamoDbTableService {
                 source.getOnDemandMaxReadRequestUnits(), source.getOnDemandMaxWriteRequestUnits());
         TableSettings settings = new TableSettings(billingMode, false, null, onDemand, null, null,
                 sseEnabled, sseType, kmsMasterKeyId);
-        dynamoDbService.requireRestoreTarget(targetTableName, region);
-        return createTable(new CreateTableRequest(targetTableName, new ArrayList<>(source.getKeySchema()),
+        CreateTableRequest request = new CreateTableRequest(targetTableName, new ArrayList<>(source.getKeySchema()),
                 new ArrayList<>(attributeDefinitions), throughput, gsis, lsis, vectorIndexes, Map.of(), settings, null,
-                null), "CREATING", region);
+                null);
+        String backupArn = restore.sourceBackupArn();
+        if (backupArn == null) {
+            dynamoDbService.requireRestoreTarget(targetTableName, region);
+            return dynamoDbService.startRestore(createTable(request, "CREATING", region), restore, region);
+        }
+        synchronized (dynamoDbService.backupLock(backupArn)) {
+            dynamoDbService.requireRestoreTarget(targetTableName, region);
+            dynamoDbService.requireRestorableBackup(backupArn);
+            return dynamoDbService.startRestore(createTable(request, "CREATING", region), restore, region);
+        }
     }
 
     private static List<GlobalSecondaryIndex> restoredGlobalSecondaryIndexes(TableDefinition source,
@@ -591,7 +604,7 @@ public class NativeDynamoDbTableService {
         }
 
         // Same flush as CreateTable: the stream and SSE mutations above land after updateTable's
-        // write, so without this a retargeted view type or SSE change is rebuilt from the stale
+        // write, so without this a new stream or SSE change is rebuilt from the stale
         // persisted value on restart. Must run before applyReplicaUpdates below, which re-fetches
         // the table from storage for its own persist. A persistent backend serializes on write
         // rather than holding the live object, so without this flush first, that re-fetch would
@@ -892,8 +905,20 @@ public class NativeDynamoDbTableService {
         }
     }
 
-    private static String kmsMasterKeyArn(String kmsMasterKeyId, String tableArn) {
-        return kmsMasterKeyId != null ? kmsMasterKeyId : defaultKmsMasterKeyArn(tableArn);
+    /**
+     * The key a table's {@code KMSMasterKeyId} names, by the key's ARN in the table's account and Region, which
+     * DynamoDB records as {@code SSEDescription.KMSMasterKeyArn} whichever way the request names the key: an alias
+     * pointed at another key later leaves the table on the key it named. AWS's managed key for none; the identifier as
+     * given for a key KMS holds nothing under, or with no KMS beside the table (a unit test's).
+     */
+    private String kmsMasterKeyArn(String kmsMasterKeyId, String tableArn) {
+        if (kmsMasterKeyId == null) {
+            return defaultKmsMasterKeyArn(tableArn);
+        }
+        AwsArnUtils.Arn table = AwsArnUtils.parse(tableArn);
+        return Optional.ofNullable(kmsService)
+                .flatMap(kms -> kms.findKeyArnOfAccount(kmsMasterKeyId, table.accountId(), table.region()))
+                .orElse(kmsMasterKeyId);
     }
 
     /** CreateTable's checks on the members of {@code SSESpecification}, in the order DynamoDB reports them. */
