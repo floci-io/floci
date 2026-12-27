@@ -22,6 +22,7 @@ import pytest
 import regen_account_shapes
 import regen_amp_shapes
 import regen_amplify_shapes
+import regen_amplifyuibuilder_shapes
 import regen_apigateway_documentation_shapes
 import regen_apigateway_shapes
 import regen_apigateway_stage_shapes
@@ -611,6 +612,21 @@ def test_the_amplify_script_runs_the_shared_main_with_every_operation(monkeypatc
         "constraints": True,
         "sensitive": True,
         "prepare": regen_amplify_shapes.prepare,
+    })]
+
+
+def test_the_amplify_ui_builder_script_runs_the_shared_main_with_every_operation(monkeypatch):
+    calls = []
+    monkeypatch.setattr(r, "main", lambda argv, **kwargs: calls.append((argv, kwargs)) or 0)
+
+    assert regen_amplifyuibuilder_shapes.main(["--check"]) == 0
+    assert calls == [(["--check"], {
+        "script": regen_amplifyuibuilder_shapes.__file__,
+        "model": Path("amplifyuibuilder/2021-08-11"),
+        "output": r.REPO_ROOT / "src/main/resources/aws/amplifyuibuilder-request-shapes.json",
+        "description": regen_amplifyuibuilder_shapes.__doc__,
+        "constraints": True,
+        "prepare": r.widen_partition_and_region,
     })]
 
 

@@ -528,6 +528,24 @@
       "ListApps",
       "ListResourcesForWebACL"
     ],
+    "amplifyuibuilder": [
+      "CreateComponent",
+      "CreateForm",
+      "CreateTheme",
+      "ExchangeCodeForToken",
+      "ExportComponents",
+      "ExportForms",
+      "ExportThemes",
+      "GetMetadata",
+      "ListCodegenJobs",
+      "ListComponents",
+      "ListForms",
+      "ListThemes",
+      "PutMetadataFlag",
+      "RefreshToken",
+      "ResetMetadataFlag",
+      "StartCodegenJob"
+    ],
     "apigateway": [],
     "app-integrations": [
       "ListApplicationAssociations",

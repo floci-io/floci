@@ -7,6 +7,7 @@ import io.floci.aws.services.account.AccountController;
 import io.floci.aws.services.amazonmq.AmazonMqController;
 import io.floci.aws.services.amplify.AmplifyController;
 import io.floci.aws.services.amplify.AmplifySiteController;
+import io.floci.aws.services.amplifyuibuilder.AmplifyUiBuilderController;
 import io.floci.aws.services.apigateway.ApiGatewayController;
 import io.floci.aws.services.appconfig.AppConfigController;
 import io.floci.aws.services.appconfig.AppConfigDataController;
@@ -868,6 +869,10 @@ public class ResolvedServiceCatalog implements StorageCatalog {
                         protocols(ServiceProtocol.REST_JSON),
                         Set.of(), Set.of("amplify"), Set.of(),
                         Set.of(AmplifyController.class, AmplifySiteController.class)),
+                descriptor("amplifyuibuilder", "amplifyuibuilder", config.services().amplifyuibuilder().enabled(), true,
+                        "amplifyuibuilder", config.storage().mode(), 5000L, null, ServiceProtocol.REST_JSON,
+                        protocols(ServiceProtocol.REST_JSON),
+                        Set.of(), Set.of("amplifyuibuilder"), Set.of(), Set.of(AmplifyUiBuilderController.class)),
                 descriptor("cognito-identity", "cognitoidentity",
                         config.services().cognitoidentity().enabled(), true,
                         "cognitoidentity", config.storage().mode(), 5000L, null, ServiceProtocol.JSON,
