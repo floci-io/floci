@@ -43,7 +43,14 @@ class DsqlStatementsTest {
         "LISTEN chan|0A000|unsupported statement: Listen",
         "NOTIFY chan|0A000|unsupported statement: Notify",
         "VACUUM t|0A000|unsupported VACUUM statement",
-        "DO $$ BEGIN END $$|0A000|DO with language plpgsql not supported",
+        "DO $$ BEGIN PERFORM 1; EXCEPTION WHEN others THEN NULL; END $$|0A000|EXCEPTION blocks not supported in PL/pgSQL",
+        "DO LANGUAGE 'plpgsql' 'BEGIN BEGIN NULL; exception when unique_violation THEN END; END'|0A000|EXCEPTION blocks not supported in PL/pgSQL",
+        "CREATE OR REPLACE FUNCTION f() RETURNS int AS $$ BEGIN RETURN 1; EXCEPTION WHEN others THEN RETURN 0; END $$ LANGUAGE plpgsql|0A000|EXCEPTION blocks not supported in PL/pgSQL",
+        "DO $$ DECLARE c CURSOR FOR SELECT 1; BEGIN OPEN c; END $$|0A000|explicit cursors not supported in PL/pgSQL",
+        "DO $$ DECLARE n int; c NO SCROLL CURSOR (k int) IS SELECT k; BEGIN NULL; END $$|0A000|explicit cursors not supported in PL/pgSQL",
+        "CREATE PROCEDURE p() LANGUAGE plpgsql AS $$ DECLARE c refcursor; BEGIN NULL; END $$|0A000|explicit cursors not supported in PL/pgSQL",
+        "DO $$ DECLARE c pg_catalog.refcursor := 'x'; BEGIN NULL; END $$|0A000|explicit cursors not supported in PL/pgSQL",
+        "CREATE FUNCTION f(c refcursor) RETURNS int LANGUAGE plpgsql AS $$ BEGIN CLOSE c; RETURN 1; END $$|0A000|explicit cursors not supported in PL/pgSQL",
         "CREATE DATABASE x|0A000|CREATE DATABASE not supported",
         "CREATE TABLESPACE ts LOCATION '/tmp'|0A000|unsupported statement: CreateTableSpace",
         "CREATE EXTENSION pgcrypto|0A000|unsupported statement: CreateExtension",
@@ -165,6 +172,12 @@ class DsqlStatementsTest {
         "INSERT INTO t (note) VALUES ($x$ pg_advisory_lock( $x$)",
         "CREATE INDEX ON t (n)",
         "CREATE SEQUENCE \"cache 2\" CACHE 65536",
+        "DO $$ BEGIN RAISE EXCEPTION 'EXCEPTION WHEN'; END $$",
+        "DO $$ BEGIN /* EXCEPTION WHEN */ PERFORM CASE exception WHEN 1 THEN 2 END FROM t; END $$",
+        "DO $$ DECLARE r record; BEGIN FOR r IN SELECT cursor, refcursor FROM t LOOP NULL; END LOOP; END $$",
+        "DO $$ DECLARE n cursor.id%TYPE; refcursor int; BEGIN NULL; END $$",
+        "CREATE FUNCTION f(refcursor int) RETURNS int LANGUAGE plpgsql AS $$ BEGIN RETURN 1; END $$",
+        "CREATE FUNCTION f() RETURNS text LANGUAGE sql AS $$ SELECT 'x' AS exception $$",
     })
     void whatDsqlAcceptsPassesUnchanged(String sql) {
         assertEquals(sql, DsqlStatements.rewrite(sql).get(0).sql());

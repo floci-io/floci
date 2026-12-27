@@ -288,8 +288,9 @@ public final class DsqlStatements {
         if ("VACUUM".equals(first)) {
             return rejected("0A000", "unsupported VACUUM statement");
         }
-        if ("DO".equals(first)) {
-            return rejected("0A000", "DO with language plpgsql not supported");
+        Statement plpgsql = plpgsqlBody(tokens, first);
+        if (plpgsql != null) {
+            return plpgsql;
         }
         if ("GRANT".equals(first) || "REVOKE".equals(first)) {
             int on = indexOfWord(tokens, "ON");
@@ -335,6 +336,102 @@ public final class DsqlStatements {
             }
         }
         return new Statement(text, null);
+    }
+
+    /**
+     * {@code DO}, {@code CREATE FUNCTION} or {@code CREATE PROCEDURE} in PL/pgSQL that uses what DSQL's
+     * user guide says it refuses with {@code 0A000}: an {@code EXCEPTION} block or an explicit cursor.
+     * The guide gives no message and does not say when it refuses; the messages are Floci's own, and
+     * it refuses the statement that carries the body.
+     */
+    private static Statement plpgsqlBody(List<Token> tokens, String first) {
+        boolean block = "DO".equals(first);
+        int kind = "OR".equals(word(tokens, 1)) ? 3 : 1;
+        boolean routine = "CREATE".equals(first)
+                && ("FUNCTION".equals(word(tokens, kind)) || "PROCEDURE".equals(word(tokens, kind)));
+        if (!block && !routine) {
+            return null;
+        }
+        String language = block ? "plpgsql" : "";
+        Token body = null;
+        for (int i = 1; i < tokens.size(); i++) {
+            if ("LANGUAGE".equals(word(tokens, i - 1)) && isNameOrString(tokens, i)) {
+                language = settingValue(tokens.get(i));
+            } else if (tokens.get(i).type() == Type.STRING && (block || "AS".equals(word(tokens, i - 1)))) {
+                body = tokens.get(i);
+            }
+        }
+        if (body == null || !"plpgsql".equalsIgnoreCase(language)) {
+            return null;
+        }
+        List<Token> code = tokenize(body.value());
+        if (hasExceptionBlock(code)) {
+            return rejected("0A000", "EXCEPTION blocks not supported in PL/pgSQL");
+        }
+        if (declaresCursor(code) || routine && passesCursor(tokens)) {
+            return rejected("0A000", "explicit cursors not supported in PL/pgSQL");
+        }
+        return null;
+    }
+
+    /** {@code EXCEPTION WHEN}, which {@code RAISE EXCEPTION} never reads as. */
+    private static boolean hasExceptionBlock(List<Token> code) {
+        for (int i = 1; i < code.size(); i++) {
+            if ("EXCEPTION".equals(word(code, i)) && "WHEN".equals(word(code, i + 1))
+                    && !"CASE".equals(word(code, i - 1)) && !".".equals(code.get(i - 1).text())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Whether a {@code DECLARE} section holds a cursor. {@code OPEN}, {@code FETCH}, {@code MOVE},
+     * {@code CLOSE} and a loop over a cursor all need one declared there or passed in.
+     */
+    private static boolean declaresCursor(List<Token> code) {
+        boolean declaring = false;
+        for (int i = 0; i < code.size(); i++) {
+            if ("DECLARE".equals(word(code, i))) {
+                declaring = true;
+            } else if ("BEGIN".equals(word(code, i))) {
+                declaring = false;
+            } else if (declaring && isName(code, i)
+                    && ("DECLARE".equals(word(code, i - 1)) || ";".equals(code.get(i - 1).text()))) {
+                int type = i + 1;
+                while (Set.of("CONSTANT", "NO", "SCROLL").contains(word(code, type))) {
+                    type++;
+                }
+                String next = type + 1 < code.size() ? code.get(type + 1).upper() : "";
+                if ("CURSOR".equals(word(code, type)) && Set.of("FOR", "IS", "(").contains(next)) {
+                    return true;
+                }
+                if ("pg_catalog".equals(nameAt(code, type)) && ".".equals(next)) {
+                    type += 2;
+                    next = type + 1 < code.size() ? code.get(type + 1).upper() : "";
+                }
+                if ("refcursor".equals(nameAt(code, type)) && !".".equals(next)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /** Whether a routine takes or returns a {@code refcursor}, a parameter only named so aside. */
+    private static boolean passesCursor(List<Token> tokens) {
+        for (int i = 1; i + 1 < tokens.size(); i++) {
+            if ("refcursor".equals(nameAt(tokens, i)) && ("RETURNS".equals(word(tokens, i - 1))
+                    || Set.of(",", ")", "=", "DEFAULT").contains(tokens.get(i + 1).upper()))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** The name at {@code index}, as PostgreSQL folds it, or null when the token there is none. */
+    private static String nameAt(List<Token> tokens, int index) {
+        return isName(tokens, index) ? identifier(tokens.get(index)) : null;
     }
 
     private static Statement iamGrant(List<Token> tokens, boolean grant) {
