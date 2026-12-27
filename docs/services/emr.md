@@ -214,6 +214,18 @@ A cluster's `SecurityConfiguration` names one `CreateSecurityConfiguration` made
 `RunJobFlow` naming one that does not exist is refused with `ValidationException` "Security configuration does not
 exist: <name>"; no source gives AWS's answer, so the code is the one `RunJobFlow` refuses its other input with, and the
 wording that of `DescribeSecurityConfiguration` and `DeleteSecurityConfiguration`.
+A security configuration's Amazon S3 encryption, its `AtRestEncryptionConfiguration`'s `S3EncryptionConfiguration` where
+`EnableAtRestEncryption` is true, applies to what the cluster's nodes write to S3, as EMR's applies to what EMRFS writes
+(Management Guide, "Create a security configuration"). Floci's nodes write S3 through S3A, so `SSE-S3` and `SSE-KMS`
+become S3A's `fs.s3a.encryption.algorithm`, `AES256` or `SSE-KMS`, and `fs.s3a.encryption.key`, the `AwsKmsKey`, in
+`core-site`, and each of its `Overrides` the same for its `BucketName`, so the steps' Spark, `hadoop` command and Hive,
+the Hive metastore, and HBase on S3, whose daemons get them in their `hbase-site`, write objects that Floci's S3 keeps
+with that encryption and key. They come before the cluster's own `Configurations`, which take their place where they
+name the same setting, and `DescribeCluster` gives the cluster's own back alone. That is as the configuration stood when
+`RunJobFlow` created the cluster. `CSE-KMS` and `CSE-Custom`, whose encryption "takes place in the EMRFS client on your
+cluster", are not applied: S3A has no client-side encryption in the images Floci runs, so a cluster that asks for them
+is written without encryption, and so is a bucket whose override asks for them, rather than with the cluster's. Hue's S3
+browser, which does not use EMRFS on EMR either, writes without.
 A cluster made with `RunJobFlow`'s uniform form, `MasterInstanceType`, `SlaveInstanceType` and `InstanceCount` in place
 of `InstanceGroups` or `InstanceFleets`, gets the instance groups that form describes: "If the value is 1, the same
 instance serves as both the master and core and task node. If the value is greater than 1, one instance is the master
