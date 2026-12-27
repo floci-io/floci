@@ -16,11 +16,13 @@ neither is part of the refusal's contract", the suite's check of an S3 refusal t
 cannot give the form of keeps out every form it may disagree with: one worded in no form read, one naming its resource
 in words, and one naming the caller's account in the caller's place ("User with accountId: <account>", CloudWatch
 Logs' refusal of an account by a destination's access policy), as the table words a refusal of the caller. An API's
-own form names the action, so where every message on a resource says "this operation" each action takes its own.
+own form names the action, so where every message on a resource says "this operation" each action takes its own. An API
+in MEASURED_MESSAGES answers every refusal with the one message it gives.
 
 Each API is named as botocore names it, with what a request tells it apart by: its signing name, its protocol and its
-API version, and those of every other API botocore gives that signs as it does. Nothing in the output is written by
-hand.
+API version, and those of every other API botocore gives that signs as it does. A JSON or CBOR request names no API
+version, so an API of theirs signed as another takes its endpoint prefix too, where no other signed so has the same.
+Nothing in the output is written by hand.
 
 Run from anywhere in the repo:
     python3 tools/aws/regen_iam_access_denied_forms.py          # rewrite the table
@@ -45,11 +47,19 @@ OUTPUT = REPO_ROOT / "src/main/resources/aws/iam-access-denied-forms.json"
 # `refusals` gives, from the file it vendors (its OUTPUT), each refusal's API, as botocore names it, the page recording
 # it and its message.
 REFUSAL_SOURCES = (fetch_ses_address_conditions,)
+# An API that answers every refusal with one message, naming neither the caller nor the action, so no form is read from
+# it: the message as measured on AWS, and the evidence, which holds an https:// link to the measurement.
+MEASURED_MESSAGES = {
+    "eventbridgev2": ("Access denied.", "all 26 operations, by a role with no permission and by one an explicit Deny "
+                                        "refuses, https://github.com/floci-io/floci/pull/12455"),
+}
 # The resource a refusal is on, as the table tells forms apart by.
 ANY = "*"
 NAMED = "arn"
 # What a message naming its resource in words, rather than as `*`, an ARN or a value, records it on.
 WORDS = "named"
+# The protocols whose requests name no API version.
+UNVERSIONED = ("json", "smithy-rpc-v2-cbor", "smithy-rpc-v2-json")
 # How a form ends that names the reason.
 REASON = " {reason}"
 # The parts of a form naming the caller and the action.
@@ -147,18 +157,45 @@ def apis(data: Path) -> dict[str, dict]:
         metadata = load_model(service_model(version))["metadata"]
         protocols = metadata.get("protocols") or [metadata["protocol"]]
         read[model_dir.name] = {"signingName": metadata.get("signingName") or metadata["endpointPrefix"],
-                                "protocol": protocols[0], "apiVersion": metadata["apiVersion"]}
+                                "protocol": protocols[0], "apiVersion": metadata["apiVersion"],
+                                "endpoint": metadata["endpointPrefix"]}
     return read
 
 
-def build(source: dict, botocore: dict[str, dict], provenance: str, measured: list[dict] | None = None) -> dict:
+def endpoint(api: str, botocore: dict[str, dict], alike: list[str]) -> dict[str, str]:
+    """The endpoint prefix that tells `api` from `alike`, the others signed as it is, where its protocol names no API
+    version in a request and none of them has the same."""
+    own = botocore[api]["endpoint"]
+    if botocore[api]["protocol"] not in UNVERSIONED or not alike or own in {botocore[o]["endpoint"] for o in alike}:
+        return {}
+    return {"endpoint": own}
+
+
+def fixed(messages: dict[str, tuple[str, str]], agreed: dict[str, dict]) -> dict[str, dict]:
+    """The forms of each API `messages` gives one message for every refusal."""
+    given = {}
+    for api, (message, evidence) in messages.items():
+        if "https://" not in evidence:
+            raise SystemExit(f"error: the measured message of {api} cites no https:// link")
+        if "{" in message or not message:
+            raise SystemExit(f"error: the measured message of {api} names a part of the refusal: {message!r}")
+        if api in agreed:
+            raise SystemExit(f"error: the measured message of {api} is not needed, its refusals are recorded")
+        given[api] = {"forms": {ANY: message, NAMED: message}, "actions": {}}
+    return given
+
+
+def build(source: dict, botocore: dict[str, dict], provenance: str, measured: list[dict] | None = None,
+          messages: dict[str, tuple[str, str]] | None = None) -> dict:
     agreed = forms(source["observations"] + (measured or []))
+    agreed |= fixed(messages or {}, agreed)
     unknown = sorted(api for api in agreed if api not in botocore)
     if unknown:
         raise SystemExit(f"error: {SOURCE.relative_to(REPO_ROOT)} records APIs botocore does not model: {unknown}")
     signing: dict[str, list[str]] = defaultdict(list)
     for name, api in sorted(botocore.items()):
         signing[api["signingName"]].append(name)
+    alike = {api: [other for other in signing[botocore[api]["signingName"]] if other != api] for api in agreed}
     return {
         "_source": {
             "generator": "tools/aws/regen_iam_access_denied_forms.py",
@@ -173,12 +210,15 @@ def build(source: dict, botocore: dict[str, dict], provenance: str, measured: li
                     "read: under `forms`, `*` for a refusal on `*` and `arn` for one on another resource, the caller "
                     "as `{caller}`, the action as `{action}`, the resource as `{resource}` and the reason as "
                     "`{reason}`; under `actions`, where those of the API disagree, each action's where those of the "
-                    "action agree, a form saying \"this operation\" naming no action. `signedAlike` gives the "
-                    "protocol and API version of each other API botocore gives signing as it does.",
+                    "action agree, a form saying \"this operation\" naming no action. A form with no part is the "
+                    "message of every refusal of the API. `signedAlike` gives the protocol and API version of each "
+                    "other API botocore gives signing as it does, and `endpoint` the endpoint prefix that tells the "
+                    "API from them where its protocol names no API version in a request.",
         },
-        "apis": {api: {**botocore[api],
+        "apis": {api: {**{key: botocore[api][key] for key in ("signingName", "protocol", "apiVersion")},
+                       **endpoint(api, botocore, alike[api]),
                        "signedAlike": sorted({f"{botocore[other]['protocol']}/{botocore[other]['apiVersion']}"
-                                              for other in signing[botocore[api]["signingName"]] if other != api}),
+                                              for other in alike[api]}),
                        "forms": agreed[api]["forms"],
                        **({"actions": agreed[api]["actions"]} if agreed[api]["actions"] else {})}
                  for api in sorted(agreed)},
@@ -195,7 +235,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--botocore-data", type=Path, help="botocore data directory")
     args = parser.parse_args(argv)
     data, provenance = resolve_botocore_data(args.botocore_data)
-    document = build(json.loads(SOURCE.read_text(encoding="utf-8")), apis(data), provenance, refused())
+    document = build(json.loads(SOURCE.read_text(encoding="utf-8")), apis(data), provenance, refused(),
+                     MEASURED_MESSAGES)
     relative = OUTPUT.relative_to(REPO_ROOT)
     if args.check:
         if not OUTPUT.exists() or json.loads(OUTPUT.read_text(encoding="utf-8"))["apis"] != document["apis"]:

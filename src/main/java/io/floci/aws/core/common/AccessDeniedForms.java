@@ -26,10 +26,11 @@ public final class AccessDeniedForms {
 
     /**
      * An API as botocore names it ({@code name}): the name its requests are signed as, its protocol and API version as
-     * {@code <protocol>/<version>}, each other API signed as it is, so written, its form by the resource refused, and
+     * {@code <protocol>/<version>}, the endpoint prefix that tells it from those signed as it is where its requests
+     * name no version, or null, each other API signed as it is, so written, its form by the resource refused, and
      * each action's whose own differ, by the action, its case aside.
      */
-    private record Api(String name, String signingName, String api, List<String> signedAlike,
+    private record Api(String name, String signingName, String api, String endpoint, List<String> signedAlike,
                        Map<String, String> forms, Map<String, Map<String, String>> actions) {
 
         /** The form of a refusal of {@code action} on the resource {@code kind}: the action's, else the API's. */
@@ -45,6 +46,14 @@ public final class AccessDeniedForms {
         Optional<String> refusal(String callerArn, String action, String resource, String reason) {
             return Optional.ofNullable(form(action, ANY.equals(resource) ? ANY : NAMED))
                     .map(form -> worded(form, callerArn, action, resource, reason));
+        }
+
+        /**
+         * Whether a request naming the API {@code requestApi}, or where it names none one the service of
+         * {@code servedEndpoint} serves, is of this API.
+         */
+        boolean serves(RequestResources.Api requestApi, String servedEndpoint) {
+            return requestApi == null ? endpoint != null && endpoint.equals(servedEndpoint) : requestApi.reads(api);
         }
 
         /**
@@ -91,26 +100,32 @@ public final class AccessDeniedForms {
                                 + named.getKey());
                     }
                     read.add(new Api(named.getKey(), entry.get("signingName").asString(), api,
-                            List.copyOf(signedAlike), forms, Collections.unmodifiableMap(actions)));
+                            entry.path("endpoint").asString(null), List.copyOf(signedAlike), forms,
+                            Collections.unmodifiableMap(actions)));
                 }
                 return List.copyOf(read);
             });
 
     /**
      * The forms {@code node} gives by the resource refused, each naming the caller, and the action where
-     * {@code naming}: an action's own may say "this operation" instead.
+     * {@code naming}: an action's own may say "this operation" instead. A form with no part is a whole message.
      */
     private static Map<String, String> forms(String api, JsonNode node, boolean naming) {
         Map<String, String> forms = new HashMap<>();
         for (Map.Entry<String, JsonNode> form : node.properties()) {
             String worded = form.getValue().asString(null);
-            if (!ANY.equals(form.getKey()) && !NAMED.equals(form.getKey()) || worded == null
-                    || !worded.contains("{caller}") || naming && !worded.contains("{action}")) {
+            if (!ANY.equals(form.getKey()) && !NAMED.equals(form.getKey()) || worded == null || worded.isBlank()
+                    || !fixed(worded)
+                    && (!worded.contains("{caller}") || naming && !worded.contains("{action}"))) {
                 throw new IllegalStateException("Malformed IAM access denied form of " + api);
             }
             forms.put(form.getKey(), worded);
         }
         return Map.copyOf(forms);
+    }
+
+    private static boolean fixed(String form) {
+        return !PART.matcher(form).find();
     }
 
     private AccessDeniedForms() {
@@ -119,17 +134,19 @@ public final class AccessDeniedForms {
     /**
      * The message the API a request signed as {@code signingName} reached answers its refusal of {@code action} on
      * {@code resource} with, in the form the table gives the API, or empty where it gives none. The API is the one
-     * {@code requestApi}, the API the request names, reads; where it names none of the table's, a request of Query's
+     * {@code requestApi}, the API the request names, reads, or for a request naming none the one the service of the
+     * endpoint prefix {@code endpoint} serves; where that is none of the table's, a request of Query's
      * wire ({@code queryWire}) reaches the one API of Query's family signed so, as its handler serves every version,
      * and another request the one API signed so, when it names none. The form is the action's where the table gives
      * the API one for it, and the API's otherwise. {@code reason} ends the message where the form has one, and none
      * when it is null.
      */
-    static Optional<String> message(String signingName, RequestResources.Api requestApi, boolean queryWire,
-                                    String callerArn, String action, String resource, String reason) {
+    static Optional<String> message(String signingName, RequestResources.Api requestApi, String endpoint,
+                                    boolean queryWire, String callerArn, String action, String resource,
+                                    String reason) {
         List<Api> signed = APIS.stream().filter(api -> api.signingName().equals(signingName)).toList();
         return signed.stream()
-                .filter(api -> requestApi != null && requestApi.reads(api.api()))
+                .filter(api -> api.serves(requestApi, endpoint))
                 .findFirst()
                 .or(() -> signed.stream()
                         .filter(api -> queryWire ? api.answersQuery()
@@ -148,6 +165,18 @@ public final class AccessDeniedForms {
                 .filter(api -> api.name().equals(service))
                 .findFirst()
                 .flatMap(api -> api.refusal(callerArn, action, resource, reason));
+    }
+
+    /**
+     * The message the API botocore names {@code service} answers every refusal with, where it answers them all alike,
+     * as EventBridge V2 does; empty where its refusals name the caller.
+     */
+    public static Optional<String> fixedMessage(String service) {
+        return APIS.stream()
+                .filter(api -> api.name().equals(service))
+                .findFirst()
+                .map(api -> api.forms().get(NAMED))
+                .filter(AccessDeniedForms::fixed);
     }
 
     /** {@code form} with each part in its place, in one pass, so a value naming a part is not read as one. */

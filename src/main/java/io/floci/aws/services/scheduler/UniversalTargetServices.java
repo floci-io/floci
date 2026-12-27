@@ -1,5 +1,6 @@
 package io.floci.aws.services.scheduler;
 
+import io.floci.aws.core.common.AccessDeniedForms;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.VendoredResources;
@@ -88,15 +89,18 @@ final class UniversalTargetServices {
         return operation(DEAD_LETTER.substring(0, colon), DEAD_LETTER.substring(colon + 1));
     }
 
-    /** The error {@code service} refuses a caller with, its message writing the action as that service does. */
+    /**
+     * The error {@code service} refuses a caller with, its message writing the action as that service does, or the one
+     * message the service answers every refusal with.
+     */
     static AwsException accessDenied(String service, String message) {
         Denial denial = DENIALS.get(service);
         if (denial == null) {
             throw new IllegalArgumentException("No access denied error for the universal target service " + service);
         }
-        String spelled = denial.spelling() == null ? message
-                : AccessDeniedMessages.withAction(message, action -> respell(denial.spelling(), action));
-        return new AwsException(denial.code(), spelled, denial.status());
+        String worded = AccessDeniedForms.fixedMessage(service).orElseGet(() -> denial.spelling() == null ? message
+                : AccessDeniedMessages.withAction(message, action -> respell(denial.spelling(), action)));
+        return new AwsException(denial.code(), worded, denial.status());
     }
 
     private static String respell(String spelling, String action) {
