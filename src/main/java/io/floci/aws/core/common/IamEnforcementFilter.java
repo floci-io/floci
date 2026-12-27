@@ -2382,7 +2382,16 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
      * ({@link IamConditionContextResolver#existingObjectTags}), as the object's own request does.
      */
     public void authorizeForwardedEntryResource(String authorizationHeader, String action, String resource) {
-        Map<String, List<String>> conditions = new LinkedHashMap<>();
+        authorizeForwardedEntryResource(authorizationHeader, action, resource, Map.of());
+    }
+
+    /**
+     * {@link #authorizeForwardedEntryResource(String, String, String)} with the condition keys {@code requestKeys} the
+     * service's own request carries, such as {@code aws:ViaAWSService}.
+     */
+    public void authorizeForwardedEntryResource(String authorizationHeader, String action, String resource,
+                                                Map<String, List<String>> requestKeys) {
+        Map<String, List<String>> conditions = new LinkedHashMap<>(requestKeys);
         Map<String, List<String>> tags = conditionContextResolver.resourceTags(action, resource);
         if (tags != null) {
             conditions.putAll(tags);

@@ -3162,6 +3162,33 @@ class IamAuthorizedActionsTest {
                 "redshift-data", "CancelStatement", Set.of("ClusterIdentifier")::contains));
     }
 
+    @Test
+    void readingASchemaNeedsWhatTheUserGuidesPoliciesGive() {
+        assertEquals(List.of(new IamAuthorizedActions.RegistryRead("glue:GetSchemaVersion",
+                List.of("registry", "schema"), Map.of())), IamAuthorizedActions.schemaRegistryReads("Glue"));
+        Map<String, List<String>> viaService = Map.of("aws:ViaAWSService", List.of("true"));
+        assertEquals(List.of(
+                new IamAuthorizedActions.RegistryRead("events:RetrieveConnectionCredentials", List.of("connection"),
+                        Map.of()),
+                new IamAuthorizedActions.RegistryRead("secretsmanager:GetSecretValue", List.of("Secret"), viaService),
+                new IamAuthorizedActions.RegistryRead("secretsmanager:DescribeSecret", List.of("Secret"), viaService)),
+                IamAuthorizedActions.schemaRegistryReads("Confluent"));
+        assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.schemaRegistryReads("Apicurio"));
+    }
+
+    @Test
+    void aMalformedSchemaRegistryReadIsRefused() {
+        String base = """
+                {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
+                 "actionsWithoutResourceTypes": {}, "authorizedByMethod": {}, "schemaRegistryReads": {"Glue": """;
+        for (String reads : List.of("[]", "[{\"action\": \"GetSchemaVersion\", \"types\": [\"schema\"]}]",
+                "[{\"action\": \"glue:GetSchemaVersion\", \"types\": []}]",
+                "[{\"action\": \"glue:GetSchemaVersion\", \"types\": [\"schema\"], \"keys\": {\"a:b\": \"\"}}]")) {
+            assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.parse(json(base + reads + "}}")),
+                    reads);
+        }
+    }
+
     private static InputStream json(String text) {
         return new ByteArrayInputStream(text.getBytes(StandardCharsets.UTF_8));
     }

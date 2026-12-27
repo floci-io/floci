@@ -12,11 +12,12 @@
       "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-custom-bus-target-http.html",
       "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-custom-bus-target-bus.html",
       "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-custom-bus-universal-targets.html",
-      "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-custom-bus-subscribers.html"
+      "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-custom-bus-subscribers.html",
+      "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-custom-bus-open-formats.html"
     ],
     "fetcher": "tools/aws/fetch_eventbridgev2_target_permissions.py",
-    "retrieved": "2026-12-19",
-    "note": "Each page the EventBridge user guide's targets page links, with its title, every sentence saying what is needed that names an IAM action, with those actions, and every sentence naming the call a delivery makes, with the operation; and every sentence of the subscribers page naming an action on the dead-letter queue."
+    "retrieved": "2026-12-27",
+    "note": "Each page the EventBridge user guide's targets page links, with its title, every sentence saying what is needed that names an IAM action, with those actions, and every sentence naming the call a delivery makes, with the operation; and every sentence of the subscribers page naming an action on the dead-letter queue; and each kind of schema registry the page on open formats has a heading for, with the statements of the policy the publishing identity needs."
   },
   "targets": [
     {
@@ -202,6 +203,53 @@
       "sentence": "sqs:SendMessage on the dead-letter queue in OnFailureConfiguration.Arn.",
       "actions": [
         "sqs:SendMessage"
+      ]
+    }
+  ],
+  "schemaRegistries": [
+    {
+      "page": "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-custom-bus-open-formats.html",
+      "registry": "Glue",
+      "statements": [
+        {
+          "actions": [
+            "glue:GetSchemaVersion"
+          ],
+          "resources": [
+            "arn:aws:glue:us-east-1:111122223333:registry/orders",
+            "arn:aws:glue:us-east-1:111122223333:schema/orders/*"
+          ],
+          "conditions": {}
+        }
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-custom-bus-open-formats.html",
+      "registry": "Confluent",
+      "statements": [
+        {
+          "actions": [
+            "events:RetrieveConnectionCredentials"
+          ],
+          "resources": [
+            "arn:aws:events:us-east-1:111122223333:connection/confluent-registry/*"
+          ],
+          "conditions": {}
+        },
+        {
+          "actions": [
+            "secretsmanager:GetSecretValue",
+            "secretsmanager:DescribeSecret"
+          ],
+          "resources": [
+            "arn:aws:secretsmanager:us-east-1:111122223333:secret:events!connection/confluent-registry/*"
+          ],
+          "conditions": {
+            "Bool": {
+              "aws:ViaAWSService": "true"
+            }
+          }
+        }
       ]
     }
   ]
