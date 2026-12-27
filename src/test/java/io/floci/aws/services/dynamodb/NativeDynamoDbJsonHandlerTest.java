@@ -2921,6 +2921,65 @@ class NativeDynamoDbJsonHandlerTest {
         assertEquals(message, e.getMessage());
     }
 
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+            PutItem            | {"TableName":"Users","Item":{"userId":PK,"v":X,"m":{"M":{"x":X}},"l":{"L":[X]}},"ConditionExpression":"v = :v","ExpressionAttributeValues":{":v":X}}
+            PutItem            | {"TableName":"Users","Item":{"userId":PK,"v":X},"Expected":{"v":{"ComparisonOperator":"IN","AttributeValueList":[X]}}}
+            UpdateItem         | {"TableName":"Users","Key":{"userId":PK},"UpdateExpression":"SET w = :v","ConditionExpression":"v = :v","ExpressionAttributeValues":{":v":X}}
+            UpdateItem         | {"TableName":"Users","Key":{"userId":PK},"AttributeUpdates":{"w":{"Value":X}},"Expected":{"v":{"Value":X}}}
+            TransactWriteItems | {"TransactItems":[{"Put":{"TableName":"Users","Item":{"userId":PK,"v":X},"ConditionExpression":"v = :v","ExpressionAttributeValues":{":v":X}}}]}
+            TransactWriteItems | {"TransactItems":[{"Update":{"TableName":"Users","Key":{"userId":PK},"UpdateExpression":"SET w = :v","ExpressionAttributeValues":{":v":X}}}]}
+            BatchWriteItem     | {"RequestItems":{"Users":[{"PutRequest":{"Item":{"userId":PK,"v":X}}}]}}
+            ExecuteStatement   | {"Statement":"UPDATE Users SET w = ? WHERE userId = ?","Parameters":[X,PK]}
+            """)
+    void storesAValueWithoutItsUnknownAndNullMembers(String action, String request) throws Exception {
+        for (String member : UNKNOWN_MEMBERS) {
+            createTableWithV();
+
+            assertEquals(200, handler.handle(action, withMember(request, member), "eu-west-1").getStatus());
+
+            JsonNode stored = service.getItem("Users", item("userId", "u1"), "eu-west-1");
+            assertFalse(stored.toString().contains("Foo") || stored.toString().contains("null"), stored.toString());
+            assertEquals(json("{\"S\":\"x\"}"), stored.get("v"));
+            service.deleteTable("Users", "eu-west-1");
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+            GetItem          | {"TableName":"Users","Key":{"userId":PK}}
+            Query            | {"TableName":"Users","KeyConditionExpression":"userId = :u","FilterExpression":"v = :v","ExpressionAttributeValues":{":u":PK,":v":X}}
+            Query            | {"TableName":"Users","KeyConditions":{"userId":{"ComparisonOperator":"EQ","AttributeValueList":[PK]}},"QueryFilter":{"v":{"ComparisonOperator":"EQ","AttributeValueList":[X]}}}
+            Scan             | {"TableName":"Users","FilterExpression":"v = :v","ExpressionAttributeValues":{":v":X}}
+            Scan             | {"TableName":"Users","ScanFilter":{"v":{"ComparisonOperator":"EQ","AttributeValueList":[X]}}}
+            BatchGetItem     | {"RequestItems":{"Users":{"Keys":[{"userId":PK}]}}}
+            TransactGetItems | {"TransactItems":[{"Get":{"TableName":"Users","Key":{"userId":PK}}}]}
+            ExecuteStatement | {"Statement":"SELECT * FROM Users WHERE userId = ?","Parameters":[PK]}
+            DeleteItem       | {"TableName":"Users","Key":{"userId":PK},"ConditionExpression":"v = :v","ExpressionAttributeValues":{":v":X},"ReturnValues":"ALL_OLD"}
+            """)
+    void findsTheItemByAValueWithUnknownAndNullMembers(String action, String request) throws Exception {
+        for (String member : UNKNOWN_MEMBERS) {
+            createTableWithV();
+
+            Response response = handler.handle(action, withMember(request, member), "eu-west-1");
+
+            assertEquals(200, response.getStatus());
+            assertTrue(mapper.writeValueAsString(response.getEntity()).contains("\"v\":{\"S\":\"x\"}"));
+            service.deleteTable("Users", "eu-west-1");
+        }
+    }
+
+    private static final List<String> UNKNOWN_MEMBERS = List.of("\"Foo\":\"y\"", "\"N\":null", "\"Foo\":null");
+
+    private void createTableWithV() throws Exception {
+        createUsersTable("eu-west-1");
+        service.putItem("Users", json("{\"userId\":{\"S\":\"u1\"},\"v\":{\"S\":\"x\"}}"), "eu-west-1");
+    }
+
+    private JsonNode withMember(String request, String member) throws Exception {
+        return json(request.replace("PK", "{\"S\":\"u1\"," + member + "}").replace("X", "{\"S\":\"x\"," + member + "}"));
+    }
+
     private static String nameOfBytes(int bytes) {
         return "a".repeat(bytes);
     }

@@ -6,6 +6,7 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Collectors;
@@ -261,7 +262,7 @@ final class DynamoDbAttributeValueValidator {
     }
 
     static boolean hasUnknownMember(JsonNode value) {
-        if (value.properties().stream().anyMatch(member -> !TYPES.contains(member.getKey()))) {
+        if (value.properties().stream().anyMatch(DynamoDbAttributeValueValidator::isUnknown)) {
             return true;
         }
         for (JsonNode member : value.path("M")) {
@@ -275,6 +276,11 @@ final class DynamoDbAttributeValueValidator {
             }
         }
         return false;
+    }
+
+    // DynamoDB reads a null member as one it does not know.
+    private static boolean isUnknown(Map.Entry<String, JsonNode> member) {
+        return member.getValue().isNull() || !TYPES.contains(member.getKey());
     }
 
     private static int depthOf(JsonNode value) {
@@ -300,12 +306,11 @@ final class DynamoDbAttributeValueValidator {
         }
     }
 
-    // A PartiQL parameter takes a member set to null as absent.
-    static JsonNode dropNullMembers(JsonNode value) {
+    static JsonNode dropUnknownMembers(JsonNode value) {
         if (value instanceof ObjectNode object) {
-            object.properties().removeIf(member -> member.getValue().isNull());
-            object.path("M").forEach(DynamoDbAttributeValueValidator::dropNullMembers);
-            object.path("L").forEach(DynamoDbAttributeValueValidator::dropNullMembers);
+            object.properties().removeIf(DynamoDbAttributeValueValidator::isUnknown);
+            object.path("M").forEach(DynamoDbAttributeValueValidator::dropUnknownMembers);
+            object.path("L").forEach(DynamoDbAttributeValueValidator::dropUnknownMembers);
         }
         return value;
     }
