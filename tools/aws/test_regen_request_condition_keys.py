@@ -1297,6 +1297,11 @@ def test_an_xml_member_outside_the_body_carries_no_value():
     assert request_members("route53", xml_model(location="uri"), ROUTE53_ACTIONS) == {}
 
 
+def test_a_key_on_what_a_resource_is_configured_with_names_the_stored_member():
+    assert json.loads(OUTPUT.read_text())["storedMembers"] == {
+        "lambda:Resource/WebFunctionAuthType": {"resource": "web function endpoint", "member": "authType"}}
+
+
 def test_the_vendored_table_covers_its_namespaces():
     document = json.loads(OUTPUT.read_text())
     assert validate(document) == []

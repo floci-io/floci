@@ -131,6 +131,21 @@ final class RequestConditionKeys {
     }
 
     /**
+     * The keys {@code action} takes that hold what the resource it acts on is configured with, each with the stored
+     * member it holds: the Service Authorization Reference gives {@code lambda:Resource/WebFunctionAuthType} as "the
+     * auth type configured on the web function endpoint resource". Empty when none.
+     */
+    static Map<String, String> storedMembers(String action) {
+        Map<String, String> members = new LinkedHashMap<>();
+        TABLE.path("storedMembers").properties().forEach(entry -> {
+            if (takes(action, entry.getKey())) {
+                members.put(entry.getKey(), JsonNodes.asText(entry.getValue().path("member")));
+            }
+        });
+        return members;
+    }
+
+    /**
      * The value each key {@code action} takes holds where its request gives none: the KMS developer guide gives
      * {@code kms:PolicyName} as {@code default} on a request without a PolicyName, and {@code kms:EncryptionAlgorithm}
      * as {@code SYMMETRIC_DEFAULT}, the algorithm an Encrypt without one and every data key operation uses. Empty when

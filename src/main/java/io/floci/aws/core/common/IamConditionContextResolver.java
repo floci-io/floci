@@ -132,7 +132,6 @@ public class IamConditionContextResolver {
     private static final String INHERITANCE = "floci.inheritance.";
     private static final String ROUTED = "floci.routed.";
     private static final String RESOURCE_TAG_PREFIX = IamGlobalConditionKeys.tagKeyPrefix(ValueSource.RESOURCE_TAG);
-    static final String RESOURCE_AUTH_TYPE = "lambda:Resource/WebFunctionAuthType";
 
     private final Instance<DynamoDbFacade> dynamoDbFacade;
     private final Instance<Ec2Service> ec2Service;
@@ -2347,19 +2346,34 @@ public class IamConditionContextResolver {
     // ── Lambda ──────────────────────────────────────────────────────────────────
 
     /**
-     * The authType a web function endpoint has before the request; the one the request names is read from its members,
-     * as every key the request condition key table reads.
+     * What a web function endpoint is configured with before the request; what the request names is read from its
+     * members, as every key the request condition key table reads.
      */
     private Map<String, List<String>> lambdaConditionContext(String action, ContainerRequestContext ctx) {
-        Map<String, List<String>> conditions = new LinkedHashMap<>();
-        if (RequestConditionKeys.takes(action, RESOURCE_AUTH_TYPE)) {
-            putIfPresent(conditions, RESOURCE_AUTH_TYPE, storedAuthType(action, ctx));
+        if (RequestConditionKeys.storedMembers(action).isEmpty()) {
+            return null;
         }
+        Map<String, List<String>> conditions = storedContext(action, storedEndpoint(action, ctx));
         return conditions.isEmpty() ? null : conditions;
     }
 
-    /** The authType of the web function endpoint the request names, as the request resources read it. */
-    private String storedAuthType(String action, ContainerRequestContext ctx) {
+    /**
+     * The keys {@code action} takes that hold what the {@code resource} it acts on is configured with, each with the
+     * value of the member the table names for it. Empty when the action takes none, or the resource is null.
+     */
+    public static Map<String, List<String>> storedContext(String action, Object resource) {
+        Map<String, List<String>> conditions = new LinkedHashMap<>();
+        Map<String, String> members = RequestConditionKeys.storedMembers(action);
+        if (resource != null && !members.isEmpty()) {
+            JsonNode stored = JacksonConfig.jsonMapper().valueToTree(resource);
+            members.forEach((key, member) ->
+                    putIfPresent(conditions, key, stored.path(member).asString(null)));
+        }
+        return conditions;
+    }
+
+    /** The web function endpoint the request names, as the request resources read it. */
+    private WebFunctionEndpoint storedEndpoint(String action, ContainerRequestContext ctx) {
         if (!lambdaWebService.isResolvable()) {
             return null;
         }
@@ -2372,9 +2386,8 @@ public class IamConditionContextResolver {
             return null;
         }
         try {
-            WebFunctionEndpoint endpoint = lambdaWebService.get().getEndpoint(region, endpointArn.substring(0, child),
+            return lambdaWebService.get().getEndpoint(region, endpointArn.substring(0, child),
                     endpointArn.substring(child + "/endpoint/".length()));
-            return endpoint == null ? null : endpoint.authType;
         } catch (AwsException expected) {
             // The handler refuses the same names, so the key is only left out, as for a missing endpoint on AWS.
             return null;

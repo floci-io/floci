@@ -19329,6 +19329,12 @@
       "kms:ReEncryptOnSameKey"
     ]
   },
+  "storedMembers": {
+    "lambda:Resource/WebFunctionAuthType": {
+      "resource": "web function endpoint",
+      "member": "authType"
+    }
+  },
   "elapsedKeys": {
     "kms:TrailingDaysWithoutKeyUsage": {
       "actions": [

@@ -8700,6 +8700,28 @@ def test_a_graphql_query_is_checked_for_one_action_on_an_api_or_its_fields():
         r.graphql_invocation([policy_reference("appsync", {"GraphQL": ["field"]}, types)], policies)
 
 
+def test_a_client_of_a_resource_is_checked_for_the_one_action_no_operation_needs():
+    actions = {"InvokeEndpoint": ["endpoint"], "GetEndpoint": ["endpoint"], "Connect": ["cluster"],
+               "Interrupt": ["cluster"], "ListThings": []}
+    reference = {"Name": "svc", "Actions": [{"Name": name, "Resources": [{"Name": kind} for kind in kinds]}
+                                            for name, kinds in actions.items()],
+                 "Operations": [{"Name": "GetEndpoint",
+                                 "AuthorizedActions": [{"Service": "svc", "Name": "GetEndpoint"}]}]}
+
+    found = r.client_actions([reference, {"Name": "none", "Actions": reference["Actions"]}])
+
+    assert found == {"svc": {"endpoint": "svc:InvokeEndpoint"}}
+    assert r._client_actions_hold(found) and r._client_actions_hold({})
+    assert not r._client_actions_hold({"svc": {"endpoint": "other:InvokeEndpoint"}})
+    assert not r._client_actions_hold({"svc": {}})
+    document = anchored()
+    del document["clientActions"]
+    assert any(problem.startswith("clientActions") for problem in r.validate(document, []))
+    elsewhere = {"Name": "caller", "Operations": [
+        {"Name": "Call", "AuthorizedActions": [{"Service": "svc", "Name": "InvokeEndpoint"}]}]}
+    assert r.client_actions([reference, elsewhere]) == {}
+
+
 def test_a_request_setting_the_flag_a_broker_checks_needs_its_action():
     assert r.published_flag_companions([IOT_REFERENCE], BROKER, publish_model(retain=RETAIN)) == {
         "iot": {"Publish": [{"action": "iot:RetainPublish", "member": "?retain", "values": ["true"],
