@@ -1,5 +1,6 @@
 package io.floci.aws.services.glue;
 
+import io.floci.aws.testing.GlueCatalogFixtures;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.services.glue.model.EntityNotFoundException;
@@ -14,8 +15,8 @@ class GlueDatabaseFunctionsIntegrationTest {
 
     @Test
     void recreatedDatabaseDoesNotInheritDeletedFunctions() {
-        GlueCatalogPaginationTestSupport.withCatalog("741648700014", "deleted_functions_", (client, database) ->
-                GlueCatalogPaginationTestSupport.withCatalog("741648700014", "retained_functions_", (neighbor, other) -> {
+        GlueCatalogFixtures.withCatalog("741648700014", "deleted_functions_", (client, database) ->
+                GlueCatalogFixtures.withCatalog("741648700014", "retained_functions_", (neighbor, other) -> {
                     client.createUserDefinedFunction(request -> request.databaseName(database)
                             .functionInput(input -> input.functionName("shared").className("example.Original")));
                     client.createUserDefinedFunction(request -> request.databaseName(database)

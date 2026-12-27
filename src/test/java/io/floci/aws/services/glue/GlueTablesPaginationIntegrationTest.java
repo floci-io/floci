@@ -1,5 +1,6 @@
 package io.floci.aws.services.glue;
 
+import io.floci.aws.testing.GlueCatalogFixtures;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.services.glue.GlueClient;
@@ -49,8 +50,8 @@ class GlueTablesPaginationIntegrationTest {
 
     @Test
     void sdkFiltersTablesByExpressionBeforePaginating() {
-        GlueCatalogPaginationTestSupport.withCatalog("741648700006", "tables_expr_", (client, database) -> {
-            GlueCatalogPaginationTestSupport.createTables(client, database, "alpha", "beta", "bravo");
+        GlueCatalogFixtures.withCatalog("741648700006", "tables_expr_", (client, database) -> {
+            GlueCatalogFixtures.createTables(client, database, "alpha", "beta", "bravo");
 
             GetTablesResponse first = client.getTables(request -> request
                     .databaseName(database).expression("b.*").maxResults(1));
@@ -79,8 +80,8 @@ class GlueTablesPaginationIntegrationTest {
 
     @Test
     void sdkReadsAStarInTheExpressionAsAnyCharacters() {
-        GlueCatalogPaginationTestSupport.withCatalog("741648700006", "tables_expr_star_", (client, database) -> {
-            GlueCatalogPaginationTestSupport.createTables(client, database, "orders", "sales", "sales_2020");
+        GlueCatalogFixtures.withCatalog("741648700006", "tables_expr_star_", (client, database) -> {
+            GlueCatalogFixtures.createTables(client, database, "orders", "sales", "sales_2020");
 
             assertEquals(List.of("orders", "sales", "sales_2020"), client.getTables(request -> request
                     .databaseName(database).expression("*")).tableList().stream().map(Table::name).toList());
@@ -94,7 +95,7 @@ class GlueTablesPaginationIntegrationTest {
 
     @Test
     void sdkRejectsInvalidExpression() {
-        GlueCatalogPaginationTestSupport.withCatalog("741648700006", "tables_expr_err_", (client, database) -> {
+        GlueCatalogFixtures.withCatalog("741648700006", "tables_expr_err_", (client, database) -> {
             InvalidInputException refused = assertThrows(InvalidInputException.class, () -> client.getTables(
                     request -> request.databaseName(database).expression("andes_[")));
             assertEquals("Unclosed character class near index 6\nandes_[\n      ^",
@@ -103,8 +104,8 @@ class GlueTablesPaginationIntegrationTest {
     }
 
     private static void withTables(BiConsumer<GlueClient, String> action) {
-        GlueCatalogPaginationTestSupport.withCatalog("741648700006", "tables_", (client, database) -> {
-            GlueCatalogPaginationTestSupport.createTables(client, database, "first", "second", "third");
+        GlueCatalogFixtures.withCatalog("741648700006", "tables_", (client, database) -> {
+            GlueCatalogFixtures.createTables(client, database, "first", "second", "third");
             action.accept(client, database);
         });
     }

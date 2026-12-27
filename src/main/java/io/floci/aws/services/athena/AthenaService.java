@@ -802,8 +802,8 @@ public class AthenaService {
     }
 
     /**
-     * The tables whose name {@code expression} finds, all of them without one. AWS reads the tables from Glue and
-     * relays its refusals, so the pattern is read as Glue's GetTables reads its own.
+     * The tables whose name {@code expression} finds, all of them without one. AWS relays Glue's refusals on this
+     * call, from which Floci infers that the pattern is read as Glue's GetTables reads its own.
      */
     public List<Map<String, Object>> listTableMetadata(String catalog, String database, String expression) {
         List<Table> tables;

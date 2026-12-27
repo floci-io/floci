@@ -23,8 +23,15 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
 
+import static io.floci.aws.services.athena.AthenaTableMetadataFixtures.LONGEST_PATTERN;
+import static io.floci.aws.services.athena.AthenaTableMetadataFixtures.MALFORMED_PATTERN;
+import static io.floci.aws.services.athena.AthenaTableMetadataFixtures.NAMES;
+import static io.floci.aws.services.athena.AthenaTableMetadataFixtures.TABLE;
+import static io.floci.aws.services.athena.AthenaTableMetadataFixtures.TOO_LONG_PATTERN;
+import static io.floci.aws.services.athena.AthenaTableMetadataFixtures.VIEW;
+import static io.floci.aws.services.athena.AthenaTableMetadataFixtures.VIEW_PATTERN;
+import static io.floci.aws.services.athena.AthenaTableMetadataFixtures.relayedRefusal;
 import static org.hamcrest.MatcherAssert.assertThat;
-import static org.hamcrest.Matchers.matchesPattern;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.mock;
@@ -45,7 +52,7 @@ class AthenaTableMetadataServiceTest {
         GlueService glue = new GlueService(storage, new GlueSchemaRegistryService(storage, regions), regions,
                 new ResourceGroupsTaggingService(null), new KmsService(storage, regions));
         glue.createDatabase(new Database("sales"));
-        for (String name : List.of("orders", "orders_old", "v_recent")) {
+        for (String name : NAMES) {
             Table table = new Table();
             table.setName(name);
             glue.createTable("sales", table);
@@ -58,36 +65,33 @@ class AthenaTableMetadataServiceTest {
 
     @Test
     void anExpressionNarrowsTheListing() throws Exception {
-        assertEquals(List.of("v_recent"), tableNames("v_*"));
-        assertEquals(List.of("orders"), tableNames("orders|" + "w".repeat(249)));
-        assertEquals(List.of("orders"), tableNames("orders"));
+        assertEquals(List.of(VIEW), tableNames(VIEW_PATTERN));
+        assertEquals(List.of(TABLE), tableNames(LONGEST_PATTERN));
+        assertEquals(List.of(TABLE), tableNames(TABLE));
         assertEquals(List.of(), tableNames("absent"));
     }
 
     @Test
     void anEmptyOrAbsentExpressionListsEveryTable() throws Exception {
-        assertEquals(List.of("orders", "orders_old", "v_recent"), tableNames(""));
-        assertEquals(List.of("orders", "orders_old", "v_recent"), tableNames(null));
+        assertEquals(NAMES, tableNames(""));
+        assertEquals(NAMES, tableNames(null));
     }
 
     @Test
     void anExpressionOver256CharactersIsRefused() {
-        AwsException refused = assertThrows(AwsException.class, () -> tableNames("w".repeat(257)));
+        AwsException refused = assertThrows(AwsException.class, () -> tableNames(TOO_LONG_PATTERN));
 
         assertEquals("InvalidRequestException", refused.getErrorCode());
         assertEquals(400, refused.getHttpStatus());
     }
 
-    /** Inferred: AWS relays Glue's refusal of another member of this request in this form. */
     @Test
     void aMalformedExpressionRelaysGluesRefusal() {
-        AwsException refused = assertThrows(AwsException.class, () -> tableNames("orders["));
+        AwsException refused = assertThrows(AwsException.class, () -> tableNames(MALFORMED_PATTERN));
 
         assertEquals("MetadataException", refused.getErrorCode());
         assertEquals(400, refused.getHttpStatus());
-        assertThat(refused.getMessage(), matchesPattern("Unclosed character class near index 6\norders\\[\n      \\^ "
-                + "\\(Service: AmazonDataCatalog; Status Code: 400; Error Code: InvalidInputException; "
-                + "Request ID: [0-9a-f-]{36}; Proxy: null\\)"));
+        assertThat(refused.getMessage(), relayedRefusal());
     }
 
     private List<String> tableNames(String expression) throws Exception {

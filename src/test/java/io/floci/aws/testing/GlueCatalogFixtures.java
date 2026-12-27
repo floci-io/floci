@@ -1,15 +1,15 @@
-package io.floci.aws.services.glue;
+package io.floci.aws.testing;
 
-import io.floci.aws.testing.AwsTestClients;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.glue.GlueClient;
 
 import java.util.UUID;
 import java.util.function.BiConsumer;
 
-public final class GlueCatalogPaginationTestSupport {
+/** Glue databases and tables for {@code @QuarkusTest} classes, made and removed through the AWS SDK. */
+public final class GlueCatalogFixtures {
 
-    private GlueCatalogPaginationTestSupport() {
+    private GlueCatalogFixtures() {
     }
 
     public static void withCatalog(String account, String prefix, BiConsumer<GlueClient, String> action) {
