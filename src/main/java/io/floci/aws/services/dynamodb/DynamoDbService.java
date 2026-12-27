@@ -1,6 +1,7 @@
 package io.floci.aws.services.dynamodb;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
@@ -91,6 +92,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.IntFunction;
 import java.util.function.IntPredicate;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
@@ -105,7 +107,7 @@ import static io.floci.aws.services.dynamodb.DynamoDbTimestamps.epochSeconds;
 import static io.floci.aws.services.dynamodb.DynamoDbTimestamps.instantOf;
 
 @ApplicationScoped
-public class DynamoDbService {
+public class DynamoDbService implements AccountPurgeable {
 
     static final String RESOURCE_IN_USE = "Attempt to change a resource which is still in use: ";
 
@@ -136,6 +138,7 @@ public class DynamoDbService {
     private final StorageBackend<String, TableBackup> backupStore;
     private final DynamoDbPointInTimeRecovery pointInTimeRecovery;
     private final Clock clock;
+    private final DynamoDbKeyUsage keyUsage;
     private final Executor exportExecutor;
     // Items stored per table: storageKey -> Map<itemKey, item>
     // itemKey is "pk" or "pk#sk" depending on table schema
@@ -178,7 +181,13 @@ public class DynamoDbService {
     public record VectorIndexCreate(VectorIndex index, String memberPath) {}
 
     private record IdempotencyEntry(String requestHash, long insertedAtNanos,
-                                    CompletableFuture<Map<String, DynamoDbWriteCapacity.Cost>> replayCapacity) {}
+                                    CompletableFuture<List<TransactCost>> replayCosts) {}
+
+    /** What one member of a transaction costs. Kept for a replay, so it holds no item. */
+    private record TransactCost(String tableName, DynamoDbWriteCapacity.Cost cost) {}
+
+    private static final String CONDITION_FAILED = "ConditionalCheckFailed";
+
     private final RegionResolver regionResolver;
     private final ObjectMapper objectMapper;
     private DynamoDbStreamService streamService;
@@ -432,6 +441,7 @@ public class DynamoDbService {
         this.pointInTimeRecovery = new DynamoDbPointInTimeRecovery(pointInTimeStore, regionResolver.getAccountId(),
                 Duration.ofSeconds(latestRestorableLagSeconds), clock);
         this.clock = clock;
+        this.keyUsage = new DynamoDbKeyUsage(clock);
         this.exportExecutor = exportExecutor;
         this.regionResolver = regionResolver;
         this.streamService = streamService;
@@ -443,6 +453,8 @@ public class DynamoDbService {
         Map<String, TableDefinition> persistedTables = persistedTablesByScopedKey();
         loadPersistedItems(persistedTables);
         rekeyPointInTimeChanges(persistedTables);
+        // Before the recovery, which removes the tables that were being deleted, and their counters with them.
+        persistedTables.values().forEach(keyUsage::follow);
         recoverInterruptedJobs();
     }
 
@@ -463,12 +475,19 @@ public class DynamoDbService {
         transactionConflicts.clear();
         txIdempotency.clear();
         pointInTimeRecovery.clear();
+        keyUsage.clear();
         if (streamService != null) {
             streamService.clear();
         }
         if (kinesisForwarder != null) {
             kinesisForwarder.clear();
         }
+    }
+
+    /** Removes the key counts of the account. Its tables in memory stay, a to do of {@link DynamoDbRuntime}. */
+    @Override
+    public void purgeAccount(String accountId) {
+        keyUsage.forgetAccount(accountId);
     }
 
     /** Shutdown: ends Kinesis forwarding drains so none writes to Kinesis during the final storage flush. */
@@ -1331,7 +1350,7 @@ public class DynamoDbService {
                 pendingWindows.remove(indexWindowKey(storageKey, gsi.getIndexName())));
         pointInTimeRecovery.drop(regionResolver.getAccountId(), storageKey);
         if (!keepsName) {
-            deleteDefinition(storageKey);
+            deleteDefinition(storageKey, table);
         }
         itemsByTable.remove(scopedItemsKey(storageKey));
         if (itemStore != null) {
@@ -1345,15 +1364,16 @@ public class DynamoDbService {
             kinesisForwarder.onTableDeleted(regionResolver.getAccountId(), region, canonicalTableName);
         }
         if (keepsName) {
-            deleteDefinition(storageKey);
+            deleteDefinition(storageKey, table);
         }
         LOG.infov("Deleted table: {0}", canonicalTableName);
     }
 
     /** Under the table's lock, which every call that reads its record and stores it back takes. */
-    private void deleteDefinition(String storageKey) {
+    private void deleteDefinition(String storageKey, TableDefinition table) {
         synchronized (tableLock(storageKey)) {
             tableStore.delete(storageKey);
+            keyUsage.forget(table);
         }
     }
 
@@ -2652,7 +2672,7 @@ public class DynamoDbService {
         //   * Same token + different transaction   → IdempotentParameterMismatchException.
         //   * No token, or expired token           → proceed normally.
         if (clientRequestToken == null || clientRequestToken.isEmpty() || rawRequest == null) {
-            return new TransactWriteResult(applyTransactWrite(transactItems, region).writeCapacity(), false);
+            return applyTransactWrite(transactItems, region).result();
         }
         String cacheKey = regionResolver.getAccountId() + "::" + region + "::" + clientRequestToken;
         String requestHash = DynamoDbTransactionFingerprint.of(transactItems, rawRequest,
@@ -2674,27 +2694,27 @@ public class DynamoDbService {
                 txIdempotency.entrySet().removeIf(e -> nowNanos - e.getValue().insertedAtNanos() > TX_IDEMPOTENCY_TTL_NANOS);
                 try {
                     AppliedTransactWrite applied = applyTransactWrite(transactItems, region);
-                    fresh.replayCapacity().complete(applied.replayCapacity());
-                    return new TransactWriteResult(applied.writeCapacity(), false);
+                    fresh.replayCosts().complete(applied.replayCosts());
+                    return applied.result();
                 } catch (RuntimeException e) {
                     // AWS keeps no token for a call that fails, so a retry runs the transaction again.
                     txIdempotency.remove(cacheKey, fresh);
-                    fresh.replayCapacity().completeExceptionally(e);
+                    fresh.replayCosts().completeExceptionally(e);
                     throw e;
                 }
             }
             // A replay that arrives while the first call is still running waits for its result.
             LOG.debugv("transactWriteItems: idempotent replay for token={0}", clientRequestToken);
             try {
-                return new TransactWriteResult(registered.replayCapacity().join(), true);
+                List<TransactCost> costs = registered.replayCosts().join();
+                return new TransactWriteResult(costByTable(costs), true, replayCharges(transactItems, costs, region));
             } catch (CompletionException e) {
                 LOG.debugv("transactWriteItems: first call for token={0} failed, running it again", clientRequestToken);
             }
         }
     }
 
-    private record AppliedTransactWrite(Map<String, DynamoDbWriteCapacity.Cost> writeCapacity,
-                                        Map<String, DynamoDbWriteCapacity.Cost> replayCapacity) {}
+    private record AppliedTransactWrite(TransactWriteResult result, List<TransactCost> replayCosts) {}
 
     private AppliedTransactWrite applyTransactWrite(List<JsonNode> transactItems, String region) {
         requireKnownTransactIndexKeyTypes(transactItems, region);
@@ -2759,7 +2779,8 @@ public class DynamoDbService {
                 }
             }
             if (hasFailed) {
-                throw new TransactionCanceledException(cancellationReasons);
+                throw new TransactionCanceledException(cancellationReasons,
+                        cancelledCharges(transactItems, memberParticipants, staged, cancellationReasons));
             }
             held = List.copyOf(toAcquire.values());
             holdDeadline = transactionConflicts.hold(held);
@@ -2793,10 +2814,13 @@ public class DynamoDbService {
                 }
             }
             List<JsonNode> newImages = stagedImages(memberParticipants, staged);
-            Map<String, DynamoDbWriteCapacity.Cost> writeCapacity =
-                    transactCapacity(transactItems, memberParticipants, oldImages, newImages, false);
-            Map<String, DynamoDbWriteCapacity.Cost> replayCapacity =
-                    transactCapacity(transactItems, memberParticipants, oldImages, newImages, true);
+            List<TransactCost> costs =
+                    transactCosts(transactItems, memberParticipants, oldImages, newImages, false);
+            List<TransactCost> replayCosts =
+                    transactCosts(transactItems, memberParticipants, oldImages, newImages, true);
+            TransactWriteResult result = new TransactWriteResult(costByTable(costs), false,
+                    transactCharges(countedTables(memberParticipants), transactItems, memberParticipants, oldImages,
+                            newImages, i -> costs.get(i).cost()));
 
             // Each participant remains protected by the locks acquired above. Only participant
             // entries are committed, so concurrent writes to other items are never overwritten.
@@ -2828,7 +2852,7 @@ public class DynamoDbService {
             }
             holdDeadline = transactionConflicts.settle(held, holdDeadline);
             committed = true;
-            return new AppliedTransactWrite(writeCapacity, replayCapacity);
+            return new AppliedTransactWrite(result, replayCosts);
         } finally {
             unlockAll(acquired);
             transactionConflicts.release(held, holdDeadline, committed);
@@ -2881,13 +2905,15 @@ public class DynamoDbService {
         return images;
     }
 
-    private Map<String, DynamoDbWriteCapacity.Cost> transactCapacity(List<JsonNode> transactItems,
+    /** One entry per member, null for a member without a participant. */
+    private List<TransactCost> transactCosts(List<JsonNode> transactItems,
             List<TransactParticipant> participants, List<JsonNode> oldImages, List<JsonNode> newImages,
             boolean replay) {
-        Map<String, DynamoDbWriteCapacity.Cost> byTable = new LinkedHashMap<>();
+        List<TransactCost> costs = new ArrayList<>(transactItems.size());
         for (int i = 0; i < transactItems.size(); i++) {
             TransactParticipant participant = participants.get(i);
             if (participant == null) {
+                costs.add(null);
                 continue;
             }
             JsonNode oldItem = oldImages.get(i);
@@ -2901,9 +2927,107 @@ public class DynamoDbService {
             } else {
                 cost = DynamoDbTransactCapacity.write(table, oldItem, newItem);
             }
-            byTable.merge(participant.tableName(), cost, DynamoDbWriteCapacity.Cost::plus);
+            costs.add(new TransactCost(participant.tableName(), cost));
+        }
+        return costs;
+    }
+
+    private static Map<String, DynamoDbWriteCapacity.Cost> costByTable(List<TransactCost> costs) {
+        Map<String, DynamoDbWriteCapacity.Cost> byTable = new LinkedHashMap<>();
+        for (TransactCost member : costs) {
+            if (member != null) {
+                byTable.merge(member.tableName(), member.cost(), DynamoDbWriteCapacity.Cost::plus);
+            }
         }
         return byTable;
+    }
+
+    private List<DynamoDbKeyCharge> transactCharges(Map<String, TableDefinition> countedTables, List<JsonNode> transactItems,
+            List<TransactParticipant> participants, List<JsonNode> oldImages, List<JsonNode> newImages,
+            IntFunction<DynamoDbWriteCapacity.Cost> costOfMember) {
+        if (countedTables.isEmpty()) {
+            return List.of();
+        }
+        Map<String, List<DynamoDbKeyCharge.TransactMember>> membersByTable = new LinkedHashMap<>();
+        for (int i = 0; i < participants.size(); i++) {
+            TransactParticipant participant = participants.get(i);
+            if (participant != null && countedTables.containsKey(participant.storageKey())) {
+                membersByTable.computeIfAbsent(participant.storageKey(), ignored -> new ArrayList<>())
+                        .add(new DynamoDbKeyCharge.TransactMember(transactKey(transactItems.get(i)),
+                                oldImages.get(i), newImages.get(i), costOfMember.apply(i)));
+            }
+        }
+        List<DynamoDbKeyCharge> charges = new ArrayList<>();
+        membersByTable.forEach((storageKey, members) ->
+                charges.addAll(DynamoDbKeyCharge.ofTransaction(countedTables.get(storageKey), members)));
+        return charges;
+    }
+
+    /**
+     * A cancelled transaction "still consumes the underlying read or write capacity for the items it attempted, in
+     * the same way a successful transaction does", says the guide in "DynamoDB Transactions", "Capacity management for
+     * transactions". So a Put costs the larger of the existing and the new item. An Update costs the existing one, which
+     * can be too low, because its expression is not applied. The even split was measured on AWS on 2026-12-27.
+     *
+     * <p>Assumed: only the table's keys are charged, no index. A deviation: only a failed condition counts, which the
+     * guide names just as an example of a reason to cancel.
+     */
+    private List<DynamoDbKeyCharge> cancelledCharges(List<JsonNode> transactItems,
+            List<TransactParticipant> participants, Map<String, DynamoDbTableItems> staged,
+            List<TransactionCanceledException.CancellationReason> reasons) {
+        if (reasons.stream().noneMatch(reason -> CONDITION_FAILED.equals(reason.code()))) {
+            return List.of();
+        }
+        Map<String, TableDefinition> countedTables = countedTables(participants);
+        if (countedTables.isEmpty()) {
+            return List.of();
+        }
+        List<JsonNode> images = stagedImages(participants, staged);
+        return transactCharges(countedTables, transactItems, participants, images, images,
+                i -> DynamoDbTransactCapacity.cancelled(countedTables.get(participants.get(i).storageKey()),
+                        images.get(i), transactItems.get(i).path("Put").get("Item")));
+    }
+
+    /** The tables whose keys Contributor Insights counts, by storage key, empty while it counts nothing. */
+    private Map<String, TableDefinition> countedTables(List<TransactParticipant> participants) {
+        if (!keyUsage.isOn()) {
+            return Map.of();
+        }
+        Map<String, TableDefinition> tables = new HashMap<>();
+        participants.stream().filter(Objects::nonNull).map(TransactParticipant::storageKey).distinct()
+                .forEach(storageKey -> findActiveTable(storageKey).ifPresent(table -> tables.put(storageKey, table)));
+        tables.values().removeIf(table -> !keyUsage.counts(table));
+        return tables;
+    }
+
+    /** A replay reads each member again, under the key this request names. */
+    private List<DynamoDbKeyCharge> replayCharges(List<JsonNode> transactItems, List<TransactCost> costs,
+                                                  String region) {
+        if (!keyUsage.isOn()) {
+            return List.of();
+        }
+        List<DynamoDbKeyCharge> charges = new ArrayList<>();
+        for (int i = 0; i < costs.size(); i++) {
+            TransactCost member = costs.get(i);
+            if (member != null) {
+                JsonNode key = transactKey(transactItems.get(i));
+                findActiveTable(regionKey(region, member.tableName())).ifPresent(table ->
+                        charges.add(DynamoDbKeyCharge.read(table, null, key, member.cost().table())));
+            }
+        }
+        return charges;
+    }
+
+    private static JsonNode transactKey(JsonNode transactItem) {
+        if (transactItem.has("Put")) {
+            return transactItem.get("Put").get("Item");
+        }
+        for (String operation : List.of("Delete", "Update", "ConditionCheck")) {
+            if (transactItem.has(operation)) {
+                return transactItem.get(operation).get("Key");
+            }
+        }
+        throw new IllegalArgumentException("Not a TransactWriteItems member");
     }
 
     private record TransactParticipant(String storageKey, String itemKey, String tableName) {}
@@ -3093,7 +3217,7 @@ public class DynamoDbService {
             evaluateCondition(existing, conditionExpression, exprAttrNames, exprAttrValues, returnValuesOnConditionCheckFailure);
             return null;
         } catch (ConditionalCheckFailedException e) {
-            return new TransactionCanceledException.CancellationReason("ConditionalCheckFailed", e.getItem());
+            return new TransactionCanceledException.CancellationReason(CONDITION_FAILED, e.getItem());
         } catch (AwsException e) {
             return new TransactionCanceledException.CancellationReason(e.getMessage(), null);
         }
@@ -3218,6 +3342,7 @@ public class DynamoDbService {
     private TransactGetResult readTransactItems(List<JsonNode> transactItems, String region) {
         List<JsonNode> results = new ArrayList<>();
         Map<String, DynamoDbWriteCapacity.Cost> capacity = new LinkedHashMap<>();
+        List<DynamoDbKeyCharge> charges = new ArrayList<>();
         List<TransactionCanceledException.CancellationReason> cancelReasons = new ArrayList<>();
         boolean hasCancelled = false;
 
@@ -3238,9 +3363,11 @@ public class DynamoDbService {
                         continue;
                     }
                     results.add(projectTransactGet(item, get));
-                    capacity.merge(canonicalTableName(region, tableName),
-                            DynamoDbTransactCapacity.read(table, item, null),
-                            DynamoDbWriteCapacity.Cost::plus);
+                    DynamoDbWriteCapacity.Cost cost = DynamoDbTransactCapacity.read(table, item, null);
+                    capacity.merge(canonicalTableName(region, tableName), cost, DynamoDbWriteCapacity.Cost::plus);
+                    if (keyUsage.isOn()) {
+                        charges.add(DynamoDbKeyCharge.read(table, null, key, cost.table()));
+                    }
                     cancelReasons.add(new TransactionCanceledException.CancellationReason("", null));
                 } catch (AwsException e) {
                     if ("ValidationException".equals(e.getErrorCode())) {
@@ -3261,7 +3388,7 @@ public class DynamoDbService {
             throw new TransactionCanceledException(cancelReasons);
         }
 
-        return new TransactGetResult(results, capacity);
+        return new TransactGetResult(results, capacity, charges);
     }
 
     /**
@@ -3397,6 +3524,7 @@ public class DynamoDbService {
             table.getGlobalSecondaryIndexes().removeIf(g -> indexName.equals(g.getIndexName()));
             table.getReplicaIndexReadCapacity().keySet().removeIf(key -> key.endsWith("/" + indexName));
             pendingWindows.remove(indexWindowKey(storageKey, indexName));
+            keyUsage.forgetIndex(table, indexName);
         }
 
         boolean allocation = fromApi && tableStateWindows.gsiAllocationMs() > 0;
@@ -3998,6 +4126,7 @@ public class DynamoDbService {
         insights.setEnabled(enable);
         insights.setLastUpdateDateTime(now);
         tableStore.put(storageKey, table);
+        keyUsage.follow(table);
         LOG.infov("Updated Contributor Insights for table {0} index {1}: enabled={2}, mode={3}",
                 canonicalTableName, indexName, enable, insights.getMode());
         return new ContributorInsightsTarget(target.tableName(), target.indexName(), target.arn(),
@@ -4779,12 +4908,8 @@ public class DynamoDbService {
                                     JsonNode exprAttrNames, JsonNode exprAttrValues, String returnValuesOnConditionCheckFailure) {
         DynamoDbReservedWords.check(conditionExpression, "ConditionExpression");
         if (!matchesFilterExpression(existingItem, conditionExpression, exprAttrNames, exprAttrValues)) {
-            if ("ALL_OLD".equals(returnValuesOnConditionCheckFailure)){
-                throw new ConditionalCheckFailedException(existingItem);
-            }
-            else {
-                throw new ConditionalCheckFailedException(null);
-            }
+            throw new ConditionalCheckFailedException(
+                    "ALL_OLD".equals(returnValuesOnConditionCheckFailure) ? existingItem : null, existingItem);
         }
     }
 
@@ -5383,11 +5508,7 @@ public class DynamoDbService {
     private String extractScalarValue(JsonNode attrValue) {
         if (attrValue == null) return null;
         if (attrValue.has("S")) return JsonNodes.asText(attrValue.get("S"));
-        if (attrValue.has("N")) {
-            String raw = JsonNodes.asText(attrValue.get("N"));
-            try { return DynamoDbNumberUtils.validateAndNormalize(raw); }
-            catch (Exception e) { return raw; }
-        }
+        if (attrValue.has("N")) return DynamoDbNumberUtils.normalizedOrRaw(JsonNodes.asText(attrValue.get("N")));
         if (attrValue.has("B")) return JsonNodes.asText(attrValue.get("B"));
         if (attrValue.has("BOOL")) return JsonNodes.asText(attrValue.get("BOOL"));
         return JsonNodes.asText(attrValue);
@@ -5553,7 +5674,7 @@ public class DynamoDbService {
         return new AwsException("ValidationException", message, 400);
     }
 
-    private static ObjectNode queriedPartitionKey(DynamoDbAccessPath accessPath, JsonNode keyConditions,
+    static ObjectNode queriedPartitionKey(DynamoDbAccessPath accessPath, JsonNode keyConditions,
                                                   String keyConditionExpression, JsonNode exprAttrNames,
                                                   JsonNode exprAttrValues) {
         ObjectNode partitionKey = JsonNodeFactory.instance.objectNode();
@@ -5672,6 +5793,15 @@ public class DynamoDbService {
         return requireActiveTable(regionKey(region, canonicalTableName));
     }
 
+    DynamoDbKeyUsage keyUsage() {
+        return keyUsage;
+    }
+
+    /** The table of an item call when Contributor Insights counts its keys or those of one of its indexes. */
+    Optional<TableDefinition> findTableWithCountedKeys(String tableName, String region) {
+        return keyUsage.isOn() ? findTableForItemCall(tableName, region).filter(keyUsage::counts) : Optional.empty();
+    }
+
     /** Finds a table for an item call, which treats a CREATING or DELETING table as absent. */
     public Optional<TableDefinition> findTableForItemCall(String tableName, String region) {
         return findActiveTable(regionKey(region, canonicalTableName(region, tableName)));
@@ -5690,9 +5820,12 @@ public class DynamoDbService {
     // One path the update expression acted on, with the value there before and after.
     public record TouchedPath(List<Object> tokens, JsonNode oldValue, JsonNode newValue) {}
 
-    public record TransactWriteResult(Map<String, DynamoDbWriteCapacity.Cost> capacity, boolean replayed) {}
+    // charges split the capacity over the keys, and are empty while Contributor Insights counts nothing.
+    public record TransactWriteResult(Map<String, DynamoDbWriteCapacity.Cost> capacity, boolean replayed,
+                                      List<DynamoDbKeyCharge> charges) {}
 
-    public record TransactGetResult(List<JsonNode> items, Map<String, DynamoDbWriteCapacity.Cost> capacity) {}
+    public record TransactGetResult(List<JsonNode> items, Map<String, DynamoDbWriteCapacity.Cost> capacity,
+                                    List<DynamoDbKeyCharge> charges) {}
 
     // scannedBytes and readBytes carry the pre-filter size of the read items: DynamoDB bills a
     // Query or Scan on what it read, not on what survived the filter or projection. A Scan

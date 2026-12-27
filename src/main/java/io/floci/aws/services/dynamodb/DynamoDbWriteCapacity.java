@@ -37,14 +37,8 @@ final class DynamoDbWriteCapacity {
     record Cost(double table, Map<String, Double> gsi, Map<String, Double> lsi,
                 Map<String, Double> vectorBytes) {
 
-        private static final Cost ZERO = new Cost(0, Map.of(), Map.of());
-
         Cost(double table, Map<String, Double> gsi, Map<String, Double> lsi) {
             this(table, gsi, lsi, Map.of());
-        }
-
-        static Cost zero() {
-            return ZERO;
         }
 
         double total() {
@@ -72,7 +66,7 @@ final class DynamoDbWriteCapacity {
 
     /** oldItem and newItem are the stored images before and after the write; either may be null. */
     static Cost forWrite(TableDefinition table, JsonNode oldItem, JsonNode newItem) {
-        double tableUnits = (double) Math.max(1, Math.max(tableUnits(table, oldItem), tableUnits(table, newItem)));
+        double tableUnits = tableWriteUnits(table, oldItem, newItem);
         LinkedHashMap<String, Double> gsiUnits = new LinkedHashMap<>();
         List<GlobalSecondaryIndex> gsis = table.getGlobalSecondaryIndexes();
         if (gsis != null) {
@@ -177,6 +171,11 @@ final class DynamoDbWriteCapacity {
         return view;
     }
 
+    /** What storing or removing the entry of one item costs in the index, 0 when the item is not in it. */
+    static double entryUnits(TableDefinition table, GlobalSecondaryIndex gsi, JsonNode item) {
+        return indexUnits(table, gsi.getKeySchema(), gsi.getProjectionType(), gsi.getNonKeyAttributes(), item, null);
+    }
+
     private static double indexUnits(TableDefinition table, List<KeySchemaElement> keySchema,
                                      String projectionType, List<String> nonKeyAttributes,
                                      JsonNode oldItem, JsonNode newItem) {
@@ -254,6 +253,11 @@ final class DynamoDbWriteCapacity {
             }
         }
         return false;
+    }
+
+    /** The table's part of {@link #forWrite}, at least one unit. */
+    static double tableWriteUnits(TableDefinition table, JsonNode oldItem, JsonNode newItem) {
+        return Math.max(1, Math.max(tableUnits(table, oldItem), tableUnits(table, newItem)));
     }
 
     private static long tableUnits(TableDefinition table, JsonNode item) {
