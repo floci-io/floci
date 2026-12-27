@@ -55,12 +55,12 @@ class IamDataVerifyTest(unittest.TestCase):
     def test_empty_diff_keeps_full_verification(self):
         result, calls = self.run_gate(self.changed_file(""))
         self.assertEqual(0, result.returncode, result.stderr)
-        self.assertEqual(49, len(calls))
+        self.assertEqual(50, len(calls))
 
     def test_weekly_run_checks_every_file(self):
         result, calls = self.run_gate()
         self.assertEqual(0, result.returncode, result.stderr)
-        self.assertEqual(49, len(calls))
+        self.assertEqual(50, len(calls))
 
     def test_the_cloudtrail_s3_data_events_check_covers_its_fetcher(self):
         result, calls = self.run_gate(self.changed_file("tools/aws/fetch_cloudtrail_s3_data_events.py\n"))
@@ -517,6 +517,15 @@ class IamDataVerifyTest(unittest.TestCase):
                            "src/main/resources/aws/sam-policies.json",
                            "tools/aws/fetch_sam_policies.py",
                            "tools/aws/test_fetch_sam_policies.py")
+
+    def test_the_role_trust_policies_check_covers_its_files(self):
+        self.assert_covers("role-trust-policies-verify",
+                           "src/main/resources/aws/role-trust-policies.json",
+                           "tools/aws/sources/role-trust-policies.json",
+                           "tools/aws/fetch_role_trust_policies.py",
+                           "tools/aws/test_fetch_role_trust_policies.py",
+                           "tools/aws/regen_role_trust_policies.py",
+                           "tools/aws/test_regen_role_trust_policies.py")
 
     def test_the_s3_policy_refusals_check_covers_its_fetcher(self):
         self.assert_covers("s3-policy-refusals-verify",
