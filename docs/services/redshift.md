@@ -1404,6 +1404,10 @@ registration; a `DROP FUNCTION` of any function Floci does not track is left to 
   The defaults are the documented 20000 ms, 2147483647 rows and 5 MB.
 - When IAM enforcement is enabled, the function's `IAM_ROLE` must trust `redshift.amazonaws.com` and be allowed to call
   `lambda:InvokeFunction` on the target Lambda function; refusals fail with SQLSTATE `42501`.
+- `IAM_ROLE` also takes a chain of roles, `'<RoleA>,<RoleB>'` with no spaces. A bare function name resolves in the last
+  role's account in the cluster's Region. Under IAM enforcement the first role must trust `redshift.amazonaws.com` and
+  the last role must be allowed to call `lambda:InvokeFunction`; intermediate hops and cluster role association are not
+  checked.
 - An unqualified name is created in the session's current schema (`search_path`), failing with `3F000` if no schema is
   selected, and unqualified `DROP FUNCTION` resolves through `search_path`. The role and the Lambda function are not
   checked at creation.
@@ -1722,11 +1726,11 @@ These views expose the documented Redshift column names, types, and ordering map
 - Parameter groups apply no real engine settings; values are stored and echoed back only.
 - Subnet groups, VPC routing, and security groups are metadata only. A subnet group still records its tags, and takes its VPC and each subnet's availability zone from EC2 when the subnets exist there; subnets EC2 does not know are kept as given.
 - Resize, pause/resume, and IAM authentication.
-- A role of another account is supported for COPY, UNLOAD and Spectrum external schemas only as a later role of a
-  chain, `IAM_ROLE '<cluster-account-role>,<other-account-role>'`. The first role must be associated with the
-  cluster. AWS does not allow role chaining with a Lake Formation enabled catalog. Reaching a bucket another account
-  owns also needs `FLOCI_SERVICES_S3_GLOBAL_BUCKET_NAMESPACE=true`, since Floci keeps buckets isolated per account
-  by default.
+- A role of another account is supported for COPY, UNLOAD, Spectrum external schemas and Lambda UDFs only as a later
+  role of a chain, `IAM_ROLE '<cluster-account-role>,<other-account-role>'`. The first role must be associated with
+  the cluster, which Floci does not check for [Lambda UDFs](#scalar-lambda-udfs). AWS does not allow role chaining with
+  a Lake Formation enabled catalog. Reaching a bucket another account owns also needs
+  `FLOCI_SERVICES_S3_GLOBAL_BUCKET_NAMESPACE=true`, since Floci keeps buckets isolated per account by default.
 - The auth proxy validates the master user's password and any live `GetClusterCredentials` credential. Other non-master users pass straight through to PostgreSQL, which remains the authority for their credentials.
 - A cluster using `ManageMasterPassword` keeps its generated password in sync with the
   Redshift-owned Secrets Manager secret. Updating `MasterUserPassword` through `ModifyCluster`
