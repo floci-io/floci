@@ -10,7 +10,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
-/** Resolves the stored tags of Amplify apps and branches for IAM {@code aws:ResourceTag} conditions. */
+/** Resolves the stored tags of Amplify apps, branches and webhooks for IAM {@code aws:ResourceTag} conditions. */
 @ApplicationScoped
 public class AmplifyStoredResourceArns implements StoredResourceArns {
 

@@ -7,6 +7,7 @@ import software.amazon.awssdk.services.amplify.model.App;
 import software.amazon.awssdk.services.amplify.model.Branch;
 import software.amazon.awssdk.services.amplify.model.NotFoundException;
 import software.amazon.awssdk.services.amplify.model.Stage;
+import software.amazon.awssdk.services.amplify.model.Webhook;
 import software.amazon.awssdk.services.s3.S3Client;
 
 import java.util.Map;
@@ -44,6 +45,30 @@ class AmplifyTest {
                 client.deleteApp(r -> r.appId(app.appId()));
             }
             assertThrows(NotFoundException.class, () -> client.getApp(r -> r.appId(app.appId())));
+        }
+    }
+
+    @Test
+    void webhookAndBackendEnvironmentLifecycle() {
+        try (AmplifyClient client = TestFixtures.amplifyClient()) {
+            String appId = client.createApp(r -> r.name("sdk-hooks")).app().appId();
+            try {
+                client.createBranch(r -> r.appId(appId).branchName("main"));
+                Webhook webhook = client.createWebhook(r -> r.appId(appId).branchName("main")).webhook();
+                assertEquals("main", client.getWebhook(r -> r.webhookId(webhook.webhookId())).webhook().branchName());
+                assertEquals("cms", client.updateWebhook(r -> r.webhookId(webhook.webhookId()).description("cms"))
+                        .webhook().description());
+                assertEquals(1, client.listWebhooks(r -> r.appId(appId)).webhooks().size());
+                client.deleteWebhook(r -> r.webhookId(webhook.webhookId()));
+
+                client.createBackendEnvironment(r -> r.appId(appId).environmentName("dev"));
+                assertEquals("dev", client.getBackendEnvironment(r -> r.appId(appId).environmentName("dev"))
+                        .backendEnvironment().environmentName());
+                assertEquals(1, client.listBackendEnvironments(r -> r.appId(appId)).backendEnvironments().size());
+                client.deleteBackendEnvironment(r -> r.appId(appId).environmentName("dev"));
+            } finally {
+                client.deleteApp(r -> r.appId(appId));
+            }
         }
     }
 

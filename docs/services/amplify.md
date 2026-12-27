@@ -3,7 +3,7 @@
 **Protocol:** REST JSON
 **Endpoint:** `http://localhost:4566/apps` (SigV4 service `amplify`)
 
-Floci keeps Amplify Hosting's apps and branches, isolated by account and Region.
+Floci keeps Amplify Hosting's apps, branches, webhooks and backend environments, isolated by account and Region.
 
 ## Supported Actions
 
@@ -20,9 +20,18 @@ Floci keeps Amplify Hosting's apps and branches, isolated by account and Region.
 | `GetBranch` | Returns one branch. |
 | `UpdateBranch` | Changes the settings the request sends and keeps the others. |
 | `DeleteBranch` | Deletes a branch. |
-| `ListTagsForResource` | Lists the tags of an app or a branch. |
-| `TagResource` | Adds or replaces tags on an app or a branch. |
-| `UntagResource` | Removes tags from an app or a branch. |
+| `CreateWebhook` | Creates a webhook for a branch of an app. |
+| `ListWebhooks` | Lists the webhooks of an app, in pages. |
+| `GetWebhook` | Returns one webhook. |
+| `UpdateWebhook` | Changes the branch or the description of a webhook. |
+| `DeleteWebhook` | Deletes a webhook. |
+| `CreateBackendEnvironment` | Records a Gen 1 backend environment of an app. |
+| `ListBackendEnvironments` | Lists the backend environments of an app, in pages, or the one named. |
+| `GetBackendEnvironment` | Returns one backend environment. |
+| `DeleteBackendEnvironment` | Deletes a backend environment. |
+| `ListTagsForResource` | Lists the tags of an app, a branch or a webhook. |
+| `TagResource` | Adds or replaces tags on an app, a branch or a webhook. |
+| `UntagResource` | Removes tags from an app, a branch or a webhook. |
 <!-- floci:actions:end -->
 
 ## Behavior
@@ -44,16 +53,21 @@ Floci keeps Amplify Hosting's apps and branches, isolated by account and Region.
   credentials leaves the stored value as it is.
 - `productionBranch` appears once a branch has the `PRODUCTION` stage. It holds only the branch name, since there
   are no deployments to report.
-- An account can hold 25 apps in a Region and 50 branches in an app, the default AWS quotas. One more is refused
-  with `LimitExceededException`.
-- A path-style S3 request for a bucket named `apps` still reaches S3, because only requests signed for `amplify`
-  reach Amplify.
+- An account can hold 25 apps in a Region, and an app 50 branches and 50 webhooks, the default AWS quotas. One more
+  is refused with `LimitExceededException`.
+- A path-style S3 request for a bucket named `apps` or `webhooks` still reaches S3, because only requests signed for
+  `amplify` reach Amplify.
+- A webhook belongs to its app: the branch it names need not exist, and deleting that branch leaves the webhook. Its
+  URL has the shape of the AWS one and calling it starts no build.
+- A backend environment is a record: no CloudFormation stack is created, deleted or checked. Its name is 2 to 10
+  lowercase letters. One created without a stack name or deployment artifacts gets names derived from the app and the
+  environment.
 
 ## Not Implemented
 
 - Builds, deployments, jobs and artifacts, and serving the deployed site. The default domain does not resolve to
   content.
-- Webhooks, backend environments, domain associations and access logs.
+- Domain associations and access logs.
 - CloudFormation's `AWS::Amplify` resource types.
 
 ## Configuration

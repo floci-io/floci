@@ -7,7 +7,9 @@ import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.amplify.AmplifyService.DeletedApp;
 import io.floci.aws.services.amplify.model.App;
+import io.floci.aws.services.amplify.model.BackendEnvironment;
 import io.floci.aws.services.amplify.model.Branch;
+import io.floci.aws.services.amplify.model.Webhook;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.Consumes;
 import jakarta.ws.rs.DELETE;
@@ -125,6 +127,87 @@ public class AmplifyController {
     public Response deleteBranch(@Context HttpHeaders headers, @PathParam("appId") String appId,
                                  @PathParam("branchName") String branchName) {
         return one("branch", deleted(branchNode(service.deleteBranch(appId, branchName, region(headers)))));
+    }
+
+    @POST
+    @Path("/apps/{appId}/webhooks")
+    @Consumes(MediaType.APPLICATION_JSON)
+    public Response createWebhook(@Context HttpHeaders headers, @PathParam("appId") String appId, String body) {
+        return one("webhook", webhookNode(service.createWebhook(appId, readTree(body), region(headers))));
+    }
+
+    @GET
+    @Path("/apps/{appId}/webhooks")
+    public Response listWebhooks(@Context HttpHeaders headers, @PathParam("appId") String appId,
+                                 @QueryParam("maxResults") String maxResults,
+                                 @QueryParam("nextToken") String nextToken) {
+        return page("webhooks", service.listWebhooks(appId, pageSize(maxResults), nextToken, region(headers)),
+                this::webhookNode);
+    }
+
+    @GET
+    @Path("/webhooks/{webhookId}")
+    public Response getWebhook(@Context HttpHeaders headers, @PathParam("webhookId") String webhookId) {
+        return one("webhook", webhookNode(service.getWebhook(webhookId, region(headers))));
+    }
+
+    @POST
+    @Path("/webhooks/{webhookId}")
+    @Consumes(MediaType.APPLICATION_JSON)
+    public Response updateWebhook(@Context HttpHeaders headers, @PathParam("webhookId") String webhookId,
+                                  String body) {
+        return one("webhook", webhookNode(service.updateWebhook(webhookId, readTree(body), region(headers))));
+    }
+
+    @DELETE
+    @Path("/webhooks/{webhookId}")
+    public Response deleteWebhook(@Context HttpHeaders headers, @PathParam("webhookId") String webhookId) {
+        return one("webhook", webhookNode(service.deleteWebhook(webhookId, region(headers))));
+    }
+
+    @POST
+    @Path("/apps/{appId}/backendenvironments")
+    @Consumes(MediaType.APPLICATION_JSON)
+    public Response createBackendEnvironment(@Context HttpHeaders headers, @PathParam("appId") String appId,
+                                             String body) {
+        return one("backendEnvironment",
+                environmentNode(service.createBackendEnvironment(appId, readTree(body), region(headers))));
+    }
+
+    @GET
+    @Path("/apps/{appId}/backendenvironments")
+    public Response listBackendEnvironments(@Context HttpHeaders headers, @PathParam("appId") String appId,
+                                            @QueryParam("environmentName") String environmentName,
+                                            @QueryParam("maxResults") String maxResults,
+                                            @QueryParam("nextToken") String nextToken) {
+        return page("backendEnvironments", service.listBackendEnvironments(appId, environmentName,
+                pageSize(maxResults), nextToken, region(headers)), this::environmentNode);
+    }
+
+    @GET
+    @Path("/apps/{appId}/backendenvironments/{environmentName}")
+    public Response getBackendEnvironment(@Context HttpHeaders headers, @PathParam("appId") String appId,
+                                          @PathParam("environmentName") String environmentName) {
+        return one("backendEnvironment",
+                environmentNode(service.getBackendEnvironment(appId, environmentName, region(headers))));
+    }
+
+    @DELETE
+    @Path("/apps/{appId}/backendenvironments/{environmentName}")
+    public Response deleteBackendEnvironment(@Context HttpHeaders headers, @PathParam("appId") String appId,
+                                             @PathParam("environmentName") String environmentName) {
+        return one("backendEnvironment",
+                environmentNode(service.deleteBackendEnvironment(appId, environmentName, region(headers))));
+    }
+
+    private ObjectNode webhookNode(Webhook webhook) {
+        ObjectNode node = objectMapper.valueToTree(webhook);
+        node.remove("tags");
+        return node;
+    }
+
+    private ObjectNode environmentNode(BackendEnvironment environment) {
+        return objectMapper.valueToTree(environment);
     }
 
     private ObjectNode appNode(App app) {

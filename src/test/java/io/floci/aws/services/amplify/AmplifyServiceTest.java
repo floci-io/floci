@@ -5,7 +5,9 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.amplify.model.App;
+import io.floci.aws.services.amplify.model.BackendEnvironment;
 import io.floci.aws.services.amplify.model.Branch;
+import io.floci.aws.services.amplify.model.Webhook;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -37,6 +39,7 @@ class AmplifyServiceTest {
     @BeforeEach
     void setUp() {
         service = new AmplifyService(AccountAwareStorageBackend.inMemory(ACCOUNT),
+                AccountAwareStorageBackend.inMemory(ACCOUNT), AccountAwareStorageBackend.inMemory(ACCOUNT),
                 AccountAwareStorageBackend.inMemory(ACCOUNT), new RegionResolver(REGION, ACCOUNT));
     }
 
@@ -281,8 +284,141 @@ class AmplifyServiceTest {
     }
 
     @Test
+    void webhookLifecycle() {
+        App app = app("{\"name\":\"site\"}");
+        branch(app, "{\"branchName\":\"main\"}");
+        branch(app, "{\"branchName\":\"dev\"}");
+        Webhook webhook = webhook(app, "{\"branchName\":\"main\"}");
+
+        assertEquals(app.getAppArn() + "/webhooks/" + webhook.getWebhookId(), webhook.getWebhookArn());
+        assertTrue(webhook.getWebhookUrl().startsWith("https://webhooks.amplify.us-east-1.amazonaws.com/"));
+        assertNull(webhook.getDescription());
+
+        Webhook updated = service.updateWebhook(webhook.getWebhookId(),
+                json("{\"branchName\":\"dev\",\"description\":\"cms\"}"), REGION);
+        assertEquals("dev", updated.getBranchName());
+        assertEquals("cms", updated.getDescription());
+        assertEquals(webhook.getWebhookUrl(), updated.getWebhookUrl());
+
+        service.deleteWebhook(webhook.getWebhookId(), REGION);
+        assertEquals("Webhook " + webhook.getWebhookId() + " not found.", assertError("NotFoundException", 404,
+                () -> service.getWebhook(webhook.getWebhookId(), REGION)));
+    }
+
+    @Test
+    void webhookNamesABranchThatNeedNotExist() {
+        App app = app("{\"name\":\"site\"}");
+        Webhook webhook = webhook(app, "{\"branchName\":\"later\"}");
+        assertEquals("other", service.updateWebhook(webhook.getWebhookId(), json("{\"branchName\":\"other\"}"), REGION)
+                .getBranchName());
+        branch(app, "{\"branchName\":\"other\"}");
+
+        service.deleteBranch(app.getAppId(), "other", REGION);
+
+        assertEquals("other", service.getWebhook(webhook.getWebhookId(), REGION).getBranchName());
+    }
+
+    @Test
+    void webhooksArePagedPastADeletedOne() {
+        App app = app("{\"name\":\"site\"}");
+        for (int i = 0; i < 3; i++) {
+            webhook(app, "{\"branchName\":\"main\"}");
+        }
+        List<Webhook> all = service.listWebhooks(app.getAppId(), null, null, REGION).items();
+        PaginatedResult<Webhook> first = service.listWebhooks(app.getAppId(), 2, null, REGION);
+
+        service.deleteWebhook(first.items().getLast().getWebhookId(), REGION);
+
+        PaginatedResult<Webhook> last = service.listWebhooks(app.getAppId(), 2, first.nextToken(), REGION);
+        assertEquals(List.of(all.getLast().getWebhookId()),
+                last.items().stream().map(Webhook::getWebhookId).toList());
+        assertNull(last.nextToken());
+    }
+
+    @Test
+    void backendEnvironmentsArePagedPastADeletedOne() {
+        App app = app("{\"name\":\"site\"}");
+        for (String name : List.of("dev", "prod", "test")) {
+            environment(app, "{\"environmentName\":\"" + name + "\"}");
+        }
+        PaginatedResult<BackendEnvironment> first =
+                service.listBackendEnvironments(app.getAppId(), null, 2, null, REGION);
+
+        service.deleteBackendEnvironment(app.getAppId(), first.items().getLast().getEnvironmentName(), REGION);
+
+        PaginatedResult<BackendEnvironment> last =
+                service.listBackendEnvironments(app.getAppId(), null, 2, first.nextToken(), REGION);
+        assertEquals(List.of("test"), last.items().stream().map(BackendEnvironment::getEnvironmentName).toList());
+        assertNull(last.nextToken());
+    }
+
+    @Test
+    void anAppHasAQuotaOfWebhooks() {
+        App app = app("{\"name\":\"site\"}");
+        for (int i = 0; i < 50; i++) {
+            webhook(app, "{\"branchName\":\"main\"}");
+        }
+        assertError("LimitExceededException", 429, () -> webhook(app, "{\"branchName\":\"main\"}"));
+
+        App other = app("{\"name\":\"other\"}");
+        assertTrue(service.listWebhooks(other.getAppId(), null, null, REGION).items().isEmpty());
+    }
+
+    @Test
+    void webhookTagsAreFoundByBothItsArns() {
+        App app = app("{\"name\":\"site\"}");
+        branch(app, "{\"branchName\":\"main\"}");
+        Webhook webhook = webhook(app, "{\"branchName\":\"main\"}");
+        String iamArn = "arn:aws:amplify:us-east-1:000000000000:webhooks/" + webhook.getWebhookId();
+
+        service.tagResource(REGION, webhook.getWebhookArn(), Map.of("env", "test"));
+
+        assertEquals(Map.of("env", "test"), service.listTags(REGION, webhook.getWebhookArn()));
+        assertEquals(Map.of("env", "test"), service.storedTags(iamArn));
+        assertTrue(service.storedTags(iamArn.replace("arn:aws:", "arn:aws-cn:")).isEmpty());
+        assertError("ResourceNotFoundException", 404, () -> service.listTags(REGION,
+                webhook.getWebhookArn().replace(app.getAppId(), "dother")));
+    }
+
+    @Test
+    void backendEnvironmentLifecycle() {
+        App app = app("{\"name\":\"site\"}");
+        BackendEnvironment dev = environment(app, "{\"environmentName\":\"dev\"}");
+        environment(app, "{\"environmentName\":\"prod\",\"stackName\":\"s\",\"deploymentArtifacts\":\"d\"}");
+
+        assertEquals(app.getAppArn() + "/backendenvironments/dev", dev.getBackendEnvironmentArn());
+        assertNotNull(dev.getStackName());
+        assertNotNull(dev.getDeploymentArtifacts());
+        BackendEnvironment prod = service.getBackendEnvironment(app.getAppId(), "prod", REGION);
+        assertEquals("s", prod.getStackName());
+        assertEquals("d", prod.getDeploymentArtifacts());
+        assertEquals(2, service.listBackendEnvironments(app.getAppId(), null, null, null, REGION).items().size());
+        assertEquals(1, service.listBackendEnvironments(app.getAppId(), "dev", null, null, REGION).items().size());
+        assertError("BadRequestException", 400, () -> environment(app, "{\"environmentName\":\"dev\"}"));
+        assertEquals("Failed to create backend environment.The environment name env-1 is invalid. Environment name "
+                        + "should be between 2 and 10 characters (only lowercase alphabets).",
+                assertError("BadRequestException", 400,
+                        () -> environment(app, "{\"environmentName\":\"env-1\"}")));
+
+        service.deleteBackendEnvironment(app.getAppId(), "dev", REGION);
+        assertEquals("BackendEnvironment dev does not exist.", assertError("NotFoundException", 404,
+                () -> service.getBackendEnvironment(app.getAppId(), "dev", REGION)));
+    }
+
+    @Test
+    void deletingAnAppDeletesItsWebhooks() {
+        App app = app("{\"name\":\"site\"}");
+        branch(app, "{\"branchName\":\"main\"}");
+        Webhook webhook = webhook(app, "{\"branchName\":\"main\"}");
+
+        service.deleteApp(app.getAppId(), REGION);
+
+        assertError("NotFoundException", 404, () -> service.getWebhook(webhook.getWebhookId(), REGION));
+    }
+
+    @Test
     void storedTypesAreRegisteredForReflection() {
-        for (Class<?> type : List.of(App.class, Branch.class)) {
+        for (Class<?> type : List.of(App.class, Branch.class, Webhook.class, BackendEnvironment.class)) {
             assertNotNull(type.getAnnotation(RegisterForReflection.class), type.getSimpleName());
         }
     }
@@ -293,6 +429,14 @@ class AmplifyServiceTest {
 
     private Branch branch(App app, String body) {
         return service.createBranch(app.getAppId(), json(body), REGION);
+    }
+
+    private Webhook webhook(App app, String body) {
+        return service.createWebhook(app.getAppId(), json(body), REGION);
+    }
+
+    private BackendEnvironment environment(App app, String body) {
+        return service.createBackendEnvironment(app.getAppId(), json(body), REGION);
     }
 
     private static JsonNode json(String body) {
