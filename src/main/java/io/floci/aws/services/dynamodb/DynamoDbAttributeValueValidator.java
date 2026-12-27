@@ -270,6 +270,13 @@ final class DynamoDbAttributeValueValidator {
 
     static final String EMPTY_ATTRIBUTE_NAME = "Empty attribute name";
 
+    // A number fault, an empty number set and a repeated set member come without the start key.
+    static boolean olderValidatorNamesStartKey(String problem) {
+        return problem.startsWith("Supplied AttributeValue ")
+                || List.of(FALSE_NULL, EMPTY_ATTRIBUTE_NAME, NESTED_BEYOND_LIMIT, emptySetProblem("SS"),
+                        emptySetProblem("BS")).contains(problem);
+    }
+
     // DynamoDB's newer validator gives up on a value that is anything but one type it knows.
     static boolean needsOlderValidator(JsonNode value) {
         if (!value.isObject()) {

@@ -1598,7 +1598,22 @@ public class NativeDynamoDbJsonHandler {
     private void requireReadableFilterValues(JsonNode filter) {
         ObjectNode values = legacyValues(filter);
         values.forEach(DynamoDbAttributeValueValidator::requireBase64);
-        requireReadableValues(values, "");
+        requireReadableExpressionValues(values);
+    }
+
+    private static void requireReadableStartKey(JsonNode startKey, boolean older) {
+        if (startKey == null) {
+            return;
+        }
+        try {
+            DynamoDbAttributeValueValidator.requireAttributesInReadOrder(startKey);
+        } catch (AwsException e) {
+            if (older && DynamoDbAttributeValueValidator.olderValidatorNamesStartKey(e.getMessage())) {
+                throw new AwsException("ValidationException",
+                        "The provided starting key is invalid: " + e.getMessage(), 400);
+            }
+            throw e;
+        }
     }
 
     // Unlike Expected, DynamoDB refuses a filter condition without the "1 validation error detected" prefix.
@@ -1659,7 +1674,8 @@ public class NativeDynamoDbJsonHandler {
             "Must specify the AttributesToGet or ProjectionExpression when choosing to get SPECIFIC_ATTRIBUTES";
 
     private Response handleQuery(JsonNode request, String region) {
-        if (readsByOlderValidator(request, false)) {
+        boolean older = readsByOlderValidator(request, false);
+        if (older) {
             readValues(request, false).forEach(DynamoDbAttributeValueValidator::dropUnknownMembers);
             requireValidOlderRead(request, region, false);
         }
@@ -1704,10 +1720,12 @@ public class NativeDynamoDbJsonHandler {
                 List.of("ProjectionExpression", "FilterExpression", "KeyConditionExpression"));
         requireValidPlaceholders(exprAttrNames, exprAttrValues, projectionExpression, keyConditionExpr, filterExpr);
         requireValidConditionalOperator(request, "QueryFilter");
-        requireReadableValues(exclusiveStartKey, "");
-        requireReadableValues(legacyValues(keyConditions), "");
         requireReadableFilterValues(queryFilter);
         requireValidFilterConditions(queryFilter, "queryFilter");
+        if (older) {
+            requireReadableStartKey(exclusiveStartKey, true);
+        }
+        requireReadableExpressionValues(legacyValues(keyConditions));
 
         if (keyConditionExpr == null && keyConditions == null) {
             throw new AwsException("ValidationException",
@@ -1725,8 +1743,6 @@ public class NativeDynamoDbJsonHandler {
         DynamoDbExpressionSize.checkRead(keyConditionExpr, "KeyConditionExpression");
         DynamoDbExpressionSize.checkRead(filterExpr, "FilterExpression");
         DynamoDbExpressionSize.checkRead(projectionExpression, "ProjectionExpression");
-        DynamoDbAttributeValueValidator.requireValueNestingWithinLimit(legacyValues(keyConditions), false);
-        DynamoDbAttributeValueValidator.requireValueNestingWithinLimit(legacyValues(queryFilter), false);
         ExpressionEvaluator.validateSyntax(keyConditionExpr, "KeyConditionExpression");
         ExpressionEvaluator.validateSyntax(filterExpr, "FilterExpression");
         // DynamoDB reports filter errors first, then key-condition errors, then projection errors.
@@ -1749,6 +1765,9 @@ public class NativeDynamoDbJsonHandler {
                     SELECT_NEEDS_PROJECTION);
         }
 
+        if (!older) {
+            requireReadableStartKey(exclusiveStartKey, false);
+        }
         TableDefinition queryTable = dynamoDbService.requireTableForItemCall(tableName, region);
         DynamoDbAccessPath queryAccessPath = DynamoDbAccessPath.resolve(queryTable, indexName);
         DynamoDbAccessPathValidator.validateQuery(queryTable, queryAccessPath, keyConditions,
@@ -1830,7 +1849,8 @@ public class NativeDynamoDbJsonHandler {
     }
 
     private Response handleScan(JsonNode request, String region) {
-        if (readsByOlderValidator(request, true)) {
+        boolean older = readsByOlderValidator(request, true);
+        if (older) {
             readValues(request, true).forEach(DynamoDbAttributeValueValidator::dropUnknownMembers);
             requireValidOlderRead(request, region, true);
         }
@@ -1881,14 +1901,15 @@ public class NativeDynamoDbJsonHandler {
         DynamoDbTableNames.requireItemCallName(tableName);
         requireValidPlaceholders(exprAttrNames, exprAttrValues, projectionExpressionScan, filterExpr);
         requireValidConditionalOperator(request, "ScanFilter");
-        requireReadableValues(exclusiveStartKey, "");
         requireReadableFilterValues(scanFilter);
         requireValidFilterConditions(scanFilter, "scanFilter");
+        if (older) {
+            requireReadableStartKey(exclusiveStartKey, true);
+        }
 
         requireNonEmptyExpression(filterExpr, "FilterExpression");
         DynamoDbExpressionSize.checkReadWithSize(filterExpr, "FilterExpression");
         DynamoDbExpressionSize.checkRead(projectionExpressionScan, "ProjectionExpression");
-        DynamoDbAttributeValueValidator.requireValueNestingWithinLimit(legacyValues(scanFilter), false);
         ExpressionEvaluator.validateSyntax(filterExpr, "FilterExpression");
         // DynamoDB reports filter errors before projection errors.
         ExpressionEvaluator.validateSemantics(filterExpr, "FilterExpression", exprAttrNames, exprAttrValues);
@@ -1921,6 +1942,9 @@ public class NativeDynamoDbJsonHandler {
                     "The Segment parameter is zero-based and must be less than parameter TotalSegments", 400);
         }
 
+        if (!older) {
+            requireReadableStartKey(exclusiveStartKey, false);
+        }
         TableDefinition scanTable = dynamoDbService.requireTableForItemCall(tableName, region);
         DynamoDbAccessPath scanAccessPath = DynamoDbAccessPath.resolve(scanTable, indexNameScan);
         DynamoDbAccessPathValidator.validateGsiProjection(scanTable, scanAccessPath, select,
@@ -2260,7 +2284,7 @@ public class NativeDynamoDbJsonHandler {
                             "Provided list of item keys contains duplicates", 400);
                 }
             }
-            tableRequest.path("Keys").forEach(key -> requireReadableValues(key, ""));
+            tableRequest.path("Keys").forEach(DynamoDbAttributeValueValidator::requireAttributesInReadOrder);
         }
 
         DynamoDbBatchRequestItems.requireCount(
