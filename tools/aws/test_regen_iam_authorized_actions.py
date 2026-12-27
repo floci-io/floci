@@ -7945,6 +7945,121 @@ def test_the_vendored_file_has_enabling_contributor_insights_and_kinesis_streami
     assert [role["when"] for role in vendored["EnableKinesisStreamingDestination"]] == [{}]
 
 
+ACCESS_PAGE = "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/S3DataImport.Requesting.html"
+ACCESS_MODEL = {"metadata": {"endpointPrefix": "dynamodb"}, "operations": {
+    "ImportTable": {"documentation": "<p>Imports table data from an S3 bucket.</p>"},
+    "DescribeImport": {"documentation": "<p>Represents the properties of the import.</p>"},
+    "ListImports": {"documentation": "<p>Lists completed imports within the past 90 days.</p>"},
+    "ExportTableToPointInTime": {"documentation": "<p>Exports table data to an S3 bucket. The table must have point in "
+                                                  "time recovery enabled.</p>"}}}
+ACCESS_SERVICES = {
+    "s3": {"metadata": {"serviceId": "S3", "serviceAbbreviation": "Amazon S3",
+                        "serviceFullName": "Amazon Simple Storage Service"}},
+    "logs": {"metadata": {"serviceId": "CloudWatch Logs", "serviceFullName": "Amazon CloudWatch Logs"}}}
+ACCESS_BUCKET = "arn:${Partition}:s3:::${BucketName}"
+ACCESS_OBJECT = "arn:${Partition}:s3:::${BucketName}/${ObjectName}"
+ACCESS_LOG_GROUP = "arn:${Partition}:logs:${Region}:${Account}:log-group:${LogGroupName}"
+ACCESS_REFERENCE = [
+    {"Name": "dynamodb", "Actions": [{"Name": operation, "Resources": [{"Name": "table"}]} for operation in (
+        "ImportTable", "DescribeImport", "ExportTableToPointInTime")] + [{"Name": "ListImports"}],
+     "Resources": [{"Name": "table",
+                    "ARNFormats": ["arn:${Partition}:dynamodb:${Region}:${Account}:table/${TableName}"]}]},
+    {"Name": "s3", "Actions": [{"Name": "GetObject", "Resources": [{"Name": "object"}]},
+                               {"Name": "ListBucket", "Resources": [{"Name": "bucket"}]},
+                               {"Name": "PutObject", "Resources": [{"Name": "object"}]}],
+     "Resources": [{"Name": "bucket", "ARNFormats": [ACCESS_BUCKET]},
+                   {"Name": "object", "ARNFormats": [ACCESS_OBJECT]}]},
+    {"Name": "logs", "Actions": [{"Name": "CreateLogGroup", "Resources": [{"Name": "log-group"}]},
+                                 {"Name": "DescribeLogGroups"}],
+     "Resources": [{"Name": "log-group", "ARNFormats": [ACCESS_LOG_GROUP]}]}]
+
+
+def _allowing(*actions, effect="Allow"):
+    return {"effect": effect, "actions": list(actions), "resources": ["*"], "condition": {}}
+
+
+IMPORTING = [_allowing("dynamodb:ImportTable", "dynamodb:DescribeImport"), _allowing("s3:GetObject", "s3:ListBucket"),
+             _allowing("logs:CreateLogGroup"), _allowing("logs:DescribeLogGroups"), _allowing("dynamodb:ListImports")]
+BUCKET_OWNERS = [{"principal": {"AWS": "arn:aws:iam::123456789012:user/Dave"}, **_allowing("s3:GetObject")}]
+EXPORTING = [_allowing("dynamodb:ExportTableToPointInTime"), _allowing("s3:PutObject")]
+ACCESS_REQUESTS = {"dynamodb": {
+    "ImportTable": {"s3": [{"action": "s3:GetObject", "arnFormats": [ACCESS_OBJECT]},
+                           {"action": "s3:ListBucket", "arnFormats": [ACCESS_BUCKET]}],
+                    "logs": [{"action": "logs:CreateLogGroup", "arnFormats": [ACCESS_LOG_GROUP]},
+                             {"action": "logs:DescribeLogGroups", "arnFormats": []}]},
+    "ExportTableToPointInTime": {"s3": [{"action": "s3:PutObject", "arnFormats": [ACCESS_OBJECT]}]}}}
+
+
+def _access_pages(*examples):
+    return [{"page": ACCESS_PAGE, "examples": [{"heading": "Setting up IAM permissions", "lead": [],
+                                                "statements": list(statements)} for statements in examples]}]
+
+
+def caller_requests(pages=None, documents=ACCESS_REFERENCE, model=ACCESS_MODEL):
+    return r.caller_requests(documents, _access_pages(IMPORTING, BUCKET_OWNERS, EXPORTING) if pages is None else pages,
+                             model, ACCESS_SERVICES.__getitem__)
+
+
+def test_an_import_s_and_an_export_s_example_policies_give_the_requests_their_operation_makes_as_the_caller():
+    found = caller_requests()
+    assert found == ACCESS_REQUESTS
+    document = anchored()
+    document["callerRequests"] = found
+    assert r.validate(document, []) == []
+    assert caller_requests(documents=ACCESS_REFERENCE[1:]) == {}
+    assert caller_requests(documents=ACCESS_REFERENCE[:1]) == {}
+    assert caller_requests(documents=ACCESS_REFERENCE[:2]) == {"dynamodb": {
+        "ImportTable": {"s3": ACCESS_REQUESTS["dynamodb"]["ImportTable"]["s3"]},
+        "ExportTableToPointInTime": ACCESS_REQUESTS["dynamodb"]["ExportTableToPointInTime"]}}
+    assert caller_requests(pages=_access_pages(BUCKET_OWNERS)) == {}
+
+
+def test_an_operation_documented_with_a_word_holding_the_service_s_name_is_not_tied_to_it():
+    model = {**ACCESS_MODEL, "operations": {**ACCESS_MODEL["operations"], "DescribeImport": {
+        "documentation": "<p>Represents the properties of the import, its S3BucketSource included.</p>"}}}
+    assert caller_requests(pages=_access_pages(IMPORTING), model=model) == {
+        "dynamodb": {"ImportTable": ACCESS_REQUESTS["dynamodb"]["ImportTable"]}}
+
+
+@pytest.mark.parametrize("pages, refusal", [
+    (_access_pages([_allowing("dynamodb:DescribeImport"), _allowing("s3:GetObject")]), "not one operation"),
+    (_access_pages([_allowing("dynamodb:ImportTable", "dynamodb:ExportTableToPointInTime"),
+                    _allowing("s3:GetObject")]), "not one operation"),
+    (_access_pages([_allowing("dynamodb:ImportTables"), _allowing("s3:GetObject")]), "no operation for"),
+    (_access_pages([_allowing("dynamodb:ImportTable"), _allowing("s3:GetObjectThing")]), "does not give"),
+    (_access_pages([_allowing("dynamodb:ImportTable"), _allowing("s3:GetObject", effect="Deny")]), "not an Allow"),
+    (_access_pages(IMPORTING, IMPORTING), "twice"),
+])
+def test_an_example_the_generator_cannot_tie_to_one_operation_fails_rather_than_dropping_a_check(pages, refusal):
+    with pytest.raises(ValueError, match=refusal):
+        caller_requests(pages=pages)
+
+
+def test_malformed_caller_requests_are_rejected():
+    document = anchored()
+    read = {"action": "s3:GetObject", "arnFormats": [ACCESS_OBJECT]}
+    for requests in ({"dynamodb": {"ImportTable": {"dynamodb": [{"action": "dynamodb:Scan", "arnFormats": []}]}}},
+                     {"dynamodb": {"ImportTable": {"s3": [{"action": "logs:CreateLogGroup", "arnFormats": []}]}}},
+                     {"dynamodb": {"ImportTable": {"s3": [{"action": "s3:GetObject"}]}}},
+                     {"dynamodb": {"ImportTable": {"s3": [read, read]}}},
+                     {"dynamodb": {"ImportTable": {"s3": []}}},
+                     {"dynamodb": {"importTable": {"s3": [read]}}},
+                     {"dynamodb": {"ImportTable": {"s3": [{**read, "arnFormats": ["*"]}]}}},
+                     {"dynamodb": {}}):
+        document["callerRequests"] = requests
+        assert any(problem.startswith("callerRequests") for problem in r.validate(document, [])), requests
+
+
+def test_the_vendored_file_has_an_import_read_and_an_export_write_amazon_s3_as_the_caller():
+    vendored = json.loads(r.OUTPUT.read_text())["callerRequests"]["dynamodb"]
+    assert sorted(vendored) == ["ExportTableToPointInTime", "ImportTable"]
+    assert [entry["action"] for entry in vendored["ImportTable"]["s3"]] == ["s3:GetObject", "s3:ListBucket"]
+    assert [entry["action"] for entry in vendored["ExportTableToPointInTime"]["s3"]] == [
+        "s3:AbortMultipartUpload", "s3:PutObject", "s3:PutObjectAcl"]
+    assert {"logs:CreateLogGroup", "logs:PutLogEvents"} <= {
+        entry["action"] for entry in vendored["ImportTable"]["logs"]}
+
+
 def _led(statements):
     return [{**KEY_USE_LED[1], "statements": statements}]
 

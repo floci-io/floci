@@ -24,7 +24,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
  * for the output. For those it asks the requests S3 makes to AWS KMS as its caller, on the KMS key the object is read
  * or written under: kms:Decrypt for a GetObject, kms:GenerateDataKey for a PutObject.
  */
-class DynamoDbBulkCallerAccessTest {
+class DynamoDbCallerAccessTest {
 
     private static final String BUCKET = "arn:aws:s3:::input";
     private static final String OBJECT = "arn:aws:s3:::input/in/part-1.json";
@@ -38,17 +38,17 @@ class DynamoDbBulkCallerAccessTest {
 
     @Test
     void listingTheInputBucketAsksListBucketOnTheBucket() {
-        allowingAll().requireAllowed(DynamoDbBulkCallerAccess.INPUT, BUCKET);
+        allowingAll().requireAllowed(DynamoDbCallerAccess.INPUT, BUCKET);
 
         assertEquals(List.of("s3:ListBucket on " + BUCKET), asked);
     }
 
     @Test
     void readingAnInputObjectAsksGetObjectOnTheObjectAndDecryptOnItsKey() {
-        DynamoDbBulkCallerAccess.Caller caller = allowingAll();
+        DynamoDbCallerAccess.Caller caller = allowingAll();
 
-        caller.requireAllowed(DynamoDbBulkCallerAccess.INPUT, OBJECT);
-        caller.requireKeyAllowed(DynamoDbBulkCallerAccess.INPUT, OBJECT, looking(KEY));
+        caller.requireAllowed(DynamoDbCallerAccess.INPUT, OBJECT);
+        caller.requireKeyAllowed(DynamoDbCallerAccess.INPUT, OBJECT, looking(KEY));
 
         assertEquals(List.of("s3:GetObject on " + OBJECT,
                 "kms:Decrypt on alias/data in 111122223333 us-east-1 sending " + KEY_REQUEST), asked);
@@ -56,10 +56,10 @@ class DynamoDbBulkCallerAccessTest {
 
     @Test
     void writingAnOutputObjectAsksPutObjectAndAbortMultipartUploadOnTheObjectAndGenerateDataKeyOnItsKey() {
-        DynamoDbBulkCallerAccess.Caller caller = allowingAll();
+        DynamoDbCallerAccess.Caller caller = allowingAll();
 
-        caller.requireAllowed(DynamoDbBulkCallerAccess.OUTPUT, OBJECT);
-        caller.requireKeyAllowed(DynamoDbBulkCallerAccess.OUTPUT, OBJECT, looking(KEY));
+        caller.requireAllowed(DynamoDbCallerAccess.OUTPUT, OBJECT);
+        caller.requireKeyAllowed(DynamoDbCallerAccess.OUTPUT, OBJECT, looking(KEY));
 
         assertEquals(List.of("s3:PutObject on " + OBJECT, "s3:AbortMultipartUpload on " + OBJECT,
                 "kms:GenerateDataKey on alias/data in 111122223333 us-east-1 sending " + KEY_REQUEST), asked);
@@ -69,8 +69,8 @@ class DynamoDbBulkCallerAccessTest {
     /** An object under no KMS key has S3 ask KMS nothing; a bucket's request has no key looked up at all. */
     @Test
     void anObjectUnderNoKeyAsksNothingOfKmsAndABucketNoKey() {
-        allowingAll().requireKeyAllowed(DynamoDbBulkCallerAccess.INPUT, OBJECT, looking(null));
-        allowingAll().requireKeyAllowed(DynamoDbBulkCallerAccess.INPUT, BUCKET, looking(KEY));
+        allowingAll().requireKeyAllowed(DynamoDbCallerAccess.INPUT, OBJECT, looking(null));
+        allowingAll().requireKeyAllowed(DynamoDbCallerAccess.INPUT, BUCKET, looking(KEY));
 
         assertEquals(List.of(), asked);
         assertEquals(1, keysLooked);
@@ -78,14 +78,14 @@ class DynamoDbBulkCallerAccessTest {
 
     @Test
     void aRefusalIsS3sAccessDeniedWithTheRefusalAsItsMessage() {
-        DynamoDbBulkCallerAccess.Caller refusing = new DynamoDbBulkCallerAccess.Caller((action, resource) -> {
+        DynamoDbCallerAccess.Caller refusing = new DynamoDbCallerAccess.Caller((action, resource) -> {
             asked.add(action + " on " + resource);
             return Optional.of("User: arn:aws:iam::000000000000:user/u is not authorized to perform: " + action);
         }, IamEnforcementFilter.ForwardedRequestCheck.UNCHECKED, (context, key) -> null,
                 IamEnforcementFilter.OperationRecheck.UNCHECKED);
 
         AwsException refused = assertThrows(AwsException.class,
-                () -> refusing.requireAllowed(DynamoDbBulkCallerAccess.OUTPUT, OBJECT));
+                () -> refusing.requireAllowed(DynamoDbCallerAccess.OUTPUT, OBJECT));
 
         assertEquals("AccessDenied", refused.getErrorCode());
         assertEquals(403, refused.getHttpStatus());
@@ -101,21 +101,73 @@ class DynamoDbBulkCallerAccessTest {
      */
     @Test
     void aRefusedKeyUseFailsTheOperationWithTheCodeOfALostTableKey() {
-        DynamoDbBulkCallerAccess.Caller refusing = new DynamoDbBulkCallerAccess.Caller((action, resource) -> {
+        DynamoDbCallerAccess.Caller refusing = new DynamoDbCallerAccess.Caller((action, resource) -> {
             asked.add(action + " on " + resource);
             return Optional.empty();
         }, (use, name, account, region, request) -> Optional.of("not authorized to perform: " + use.action()),
                 (context, key) -> KEY_REQUEST, IamEnforcementFilter.OperationRecheck.UNCHECKED);
 
-        AwsException written = assertThrows(DynamoDbBulkCallerAccess.OperationFailure.class,
-                () -> refusing.requireKeyAllowed(DynamoDbBulkCallerAccess.OUTPUT, OBJECT, looking(KEY)));
-        AwsException read = assertThrows(DynamoDbBulkCallerAccess.OperationFailure.class,
-                () -> refusing.requireKeyAllowed(DynamoDbBulkCallerAccess.INPUT, OBJECT, looking(KEY)));
+        AwsException written = assertThrows(DynamoDbCallerAccess.OperationFailure.class,
+                () -> refusing.requireKeyAllowed(DynamoDbCallerAccess.OUTPUT, OBJECT, looking(KEY)));
+        AwsException read = assertThrows(DynamoDbCallerAccess.OperationFailure.class,
+                () -> refusing.requireKeyAllowed(DynamoDbCallerAccess.INPUT, OBJECT, looking(KEY)));
 
         assertEquals("KmsAccessDeniedException", written.getErrorCode());
         assertEquals(403, written.getHttpStatus());
         assertEquals("not authorized to perform: kms:GenerateDataKey", written.getMessage());
         assertEquals("KmsAccessDeniedException", read.getErrorCode());
+        assertEquals("not authorized to perform: kms:Decrypt", read.getMessage());
+    }
+
+    /**
+     * The import page's policy of a caller starting one: s3:ListBucket on the bucket, s3:GetObject on each object, and
+     * "make sure that the role or user initiating the import has access to decrypt using the AWS KMS key".
+     */
+    @Test
+    void anImportAsksListBucketOnTheBucketAndGetObjectOnAnObjectAndDecryptOnItsKey() {
+        DynamoDbCallerAccess.Caller caller = allowingAll();
+
+        caller.requireRequestAllowed(DynamoDbCallerAccess.IMPORT_OPERATION, BUCKET);
+        caller.requireRequestAllowed(DynamoDbCallerAccess.IMPORT_OPERATION, OBJECT);
+        caller.requireRequestKeyAllowed(DynamoDbCallerAccess.IMPORT_OPERATION, OBJECT, looking(KEY));
+
+        assertEquals(List.of("s3:ListBucket on " + BUCKET, "s3:GetObject on " + OBJECT,
+                "kms:Decrypt on alias/data in 111122223333 us-east-1 sending " + KEY_REQUEST), asked);
+    }
+
+    /**
+     * The export page: "perform S3 actions (s3:AbortMultipartUpload, s3:PutObject, and s3:PutObjectAcl)", each on the
+     * file written, and S3's kms:GenerateDataKey on the key it writes the file under.
+     */
+    @Test
+    void anExportAsksEachOfItsWritesOnTheFileAndGenerateDataKeyOnItsKey() {
+        DynamoDbCallerAccess.Caller caller = allowingAll();
+
+        caller.requireRequestAllowed(DynamoDbCallerAccess.EXPORT_OPERATION, OBJECT);
+        caller.requireRequestKeyAllowed(DynamoDbCallerAccess.EXPORT_OPERATION, OBJECT, looking(KEY));
+        caller.requireRequestAllowed(DynamoDbCallerAccess.EXPORT_OPERATION, BUCKET);
+
+        assertEquals(List.of("s3:AbortMultipartUpload on " + OBJECT, "s3:PutObject on " + OBJECT,
+                "s3:PutObjectAcl on " + OBJECT,
+                "kms:GenerateDataKey on alias/data in 111122223333 us-east-1 sending " + KEY_REQUEST), asked);
+        assertEquals(1, keysLooked);
+    }
+
+    /**
+     * The table checks no import again while it runs, so a key use KMS refuses for an object it reads is S3's own
+     * refusal, as a refused read is, and never the code of a bulk operation's lost key.
+     */
+    @Test
+    void aRefusedKeyUseOfAnImportIsS3sAccessDenied() {
+        DynamoDbCallerAccess.Caller refusing = new DynamoDbCallerAccess.Caller((action, resource) -> Optional.empty(),
+                (use, name, account, region, request) -> Optional.of("not authorized to perform: " + use.action()),
+                (context, key) -> KEY_REQUEST, IamEnforcementFilter.OperationRecheck.UNCHECKED);
+
+        AwsException read = assertThrows(AwsException.class, () -> refusing.requireRequestKeyAllowed(
+                DynamoDbCallerAccess.IMPORT_OPERATION, OBJECT, looking(KEY)));
+
+        assertEquals(AwsException.class, read.getClass());
+        assertEquals("AccessDenied", read.getErrorCode());
         assertEquals("not authorized to perform: kms:Decrypt", read.getMessage());
     }
 
@@ -133,7 +185,7 @@ class DynamoDbBulkCallerAccessTest {
 
     @Test
     void aLostBulkPutItemsFailsWithDynamoDbAccessDeniedBeforeTheKeyIsAsked() {
-        AwsException lost = assertThrows(DynamoDbBulkCallerAccess.OperationFailure.class,
+        AwsException lost = assertThrows(DynamoDbCallerAccess.OperationFailure.class,
                 () -> rechecked(Optional.of("no BulkPutItems"), Optional.empty()).requireStillAllowed(TABLE));
 
         assertEquals("DynamoDBAccessDeniedException", lost.getErrorCode());
@@ -143,7 +195,7 @@ class DynamoDbBulkCallerAccessTest {
 
     @Test
     void aLostKeyFailsWithKmsAccessDenied() {
-        AwsException lost = assertThrows(DynamoDbBulkCallerAccess.OperationFailure.class,
+        AwsException lost = assertThrows(DynamoDbCallerAccess.OperationFailure.class,
                 () -> rechecked(Optional.empty(), Optional.of("no kms:Decrypt")).requireStillAllowed(TABLE));
 
         assertEquals("KmsAccessDeniedException", lost.getErrorCode());
@@ -152,23 +204,26 @@ class DynamoDbBulkCallerAccessTest {
 
     @Test
     void anUncheckedCallerIsStillAllowed() {
-        DynamoDbBulkCallerAccess.Caller.UNCHECKED.requireStillAllowed(TABLE);
+        DynamoDbCallerAccess.Caller.UNCHECKED.requireStillAllowed(TABLE);
     }
 
     /** With nothing to decide, as with IAM enforcement off, no key is looked up for a read or a write. */
     @Test
     void anUncheckedCallerIsAllowedEveryRequestAndLooksNoKeyUp() {
-        DynamoDbBulkCallerAccess.Caller.UNCHECKED.requireAllowed(DynamoDbBulkCallerAccess.OUTPUT, OBJECT);
-        DynamoDbBulkCallerAccess.Caller.UNCHECKED.requireKeyAllowed(DynamoDbBulkCallerAccess.INPUT, OBJECT,
+        DynamoDbCallerAccess.Caller.UNCHECKED.requireAllowed(DynamoDbCallerAccess.OUTPUT, OBJECT);
+        DynamoDbCallerAccess.Caller.UNCHECKED.requireRequestAllowed(DynamoDbCallerAccess.IMPORT_OPERATION, OBJECT);
+        DynamoDbCallerAccess.Caller.UNCHECKED.requireRequestKeyAllowed(DynamoDbCallerAccess.EXPORT_OPERATION, OBJECT,
                 looking(KEY));
-        DynamoDbBulkCallerAccess.Caller.UNCHECKED.requireKeyAllowed(DynamoDbBulkCallerAccess.OUTPUT, OBJECT,
+        DynamoDbCallerAccess.Caller.UNCHECKED.requireKeyAllowed(DynamoDbCallerAccess.INPUT, OBJECT,
+                looking(KEY));
+        DynamoDbCallerAccess.Caller.UNCHECKED.requireKeyAllowed(DynamoDbCallerAccess.OUTPUT, OBJECT,
                 looking(KEY));
 
         assertEquals(0, keysLooked);
     }
 
-    private DynamoDbBulkCallerAccess.Caller allowingAll() {
-        return new DynamoDbBulkCallerAccess.Caller((action, resource) -> {
+    private DynamoDbCallerAccess.Caller allowingAll() {
+        return new DynamoDbCallerAccess.Caller((action, resource) -> {
             asked.add(action + " on " + resource);
             return Optional.empty();
         }, (use, name, account, region, request) -> {
@@ -194,8 +249,8 @@ class DynamoDbBulkCallerAccessTest {
         };
     }
 
-    private DynamoDbBulkCallerAccess.Caller rechecked(Optional<String> action, Optional<String> held) {
-        return new DynamoDbBulkCallerAccess.Caller((checked, resource) -> Optional.empty(),
+    private DynamoDbCallerAccess.Caller rechecked(Optional<String> action, Optional<String> held) {
+        return new DynamoDbCallerAccess.Caller((checked, resource) -> Optional.empty(),
                 IamEnforcementFilter.ForwardedRequestCheck.UNCHECKED, (context, key) -> null,
                 rechecking(action, held));
     }

@@ -75,6 +75,22 @@ table of that name, the one DynamoDB acts on.
   [table of failure codes](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/BulkPutItems.Requesting.html)
   gives "an AWS KMS key for the table or the Amazon S3 objects", a report's with a message starting "Manifest is not
   available."
+- An `ImportTable` then reads its bucket, and an `ExportTableToPointInTime` writes its files, in Amazon S3 as its
+  caller, needing what the
+  [import](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/S3DataImport.Requesting.html) and
+  [export](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/S3DataExport_Requesting.html) pages'
+  policies of a caller give beside the operation: `s3:ListBucket` on the bucket and `s3:GetObject` on each object for
+  an import, and `s3:AbortMultipartUpload`, `s3:PutObject` and `s3:PutObjectAcl` on each file for an export. Each is
+  decided when the request is made, against the caller's policies and the bucket's own policy, with
+  `aws:ViaAWSService` true, and so are the requests S3 makes to AWS KMS as its caller for them: `kms:Decrypt` on the
+  key an object read is under, which the import page asks of "the role or user initiating the import", and
+  `kms:GenerateDataKey` on the key the bucket writes a file under, each through S3 (`kms:ViaService`). A refusal ends
+  an import `FAILED` with `S3AccessDenied`, as the guide's troubleshooting says ("If there are issues calling any of
+  the required dependencies like Amazon S3 or CloudWatch the process marks the import status as FAILED"), and an
+  export `FAILED` with the files written before it ("Revoking these permissions while an export is in progress will
+  result in partial files"). The import page also gives the CloudWatch Logs actions on the `/aws-dynamodb/*` log
+  groups: Floci writes no import log, so none is checked. An export's files are written under the bucket's default
+  encryption, not the request's `S3SseAlgorithm` and `S3SseKmsKeyId`.
 - "DynamoDB checks the caller's permissions again while the operation runs": before reading each input object, the
   operation asks again what its start decided, against the caller's policies as they are then: `dynamodb:BulkPutItems`
   on the table, then, for a table under a customer managed key, `kms:Decrypt` on the key through DynamoDB. A caller
@@ -828,7 +844,7 @@ aws dynamodb list-exports \
   --endpoint-url $AWS_ENDPOINT_URL
 ```
 
-The export writes `_started`, `manifest-summary.json`, `manifest-files.json` and an `.md5` file for each manifest to `s3://<bucket>/<prefix>/AWSDynamoDB/<exportId>/`, and the items to a `.json.gz` or `.ion.gz` file in its `data/` folder, the layout AWS uses. AWS writes one data file per partition. Floci writes one. An Ion line is `$ion_1_0 {Item:{...}}`, with sets annotated as `$dynamodb_SS`, `$dynamodb_NS` and `$dynamodb_BS`, and numbers as Ion decimals. As on AWS, every file is a multipart upload of one part, so its ETag ends in `-1`. As on AWS, an `S3Prefix` shorter than 3 characters or longer than 948 UTF-8 bytes is refused, and no slash is added after a prefix that ends with one.
+The export writes `_started`, `manifest-summary.json`, `manifest-files.json` and an `.md5` file for each manifest to `s3://<bucket>/<prefix>/AWSDynamoDB/<exportId>/`, and the items to a `.json.gz` or `.ion.gz` file in its `data/` folder, the layout AWS uses. AWS writes one data file per partition. Floci writes one. An Ion line is `$ion_1_0 {Item:{...}}`, with sets annotated as `$dynamodb_SS`, `$dynamodb_NS` and `$dynamodb_BS`, and numbers as Ion decimals. As on AWS, every file is a multipart upload of one part, so its ETag ends in `-1`. As on AWS, an `S3Prefix` shorter than 3 characters or longer than 948 UTF-8 bytes is refused, and no slash is added after a prefix that ends with one. Floci does not evaluate bucket policies, so a bucket another account owns, or an `S3BucketOwner` that is not the bucket's owner, fails the export before anything is written, as AWS does without a policy grant.
 
 The export holds the items as they were at `ExportTime`, or at the request time when `ExportTime` is not set. As on AWS, `ExportTime` must not be before `EarliestRestorableDateTime` or the table creation, and must not be in the future. A time after `LatestRestorableDateTime` is accepted. As on AWS, a repeated request with the same `ClientToken` returns the export it started instead of starting another, and a reused `ClientToken` with different parameters returns `ExportConflictException`. Unlike AWS, a token does not expire after 8 hours.
 

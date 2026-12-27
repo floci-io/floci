@@ -100,21 +100,25 @@ public class NativeDynamoDbJsonHandler {
     private final DynamoDbBulkOperationService bulkOperations;
     private final DynamoDbReplicaAutoScalingService replicaAutoScaling;
     private final DynamoDbGlobalTableSettings globalTableSettings;
+    private final DynamoDbCallerAccess callerAccess;
     private final Object importLock = new Object();
 
     @Inject
     public NativeDynamoDbJsonHandler(DynamoDbService dynamoDbService, NativeDynamoDbTableService tableService,
                                      ObjectMapper objectMapper, EmulatorConfig config,
                                      DynamoDbBulkOperationService bulkOperations,
-                                     DynamoDbReplicaAutoScalingService replicaAutoScaling) {
+                                     DynamoDbReplicaAutoScalingService replicaAutoScaling,
+                                     DynamoDbCallerAccess callerAccess) {
         this(dynamoDbService, tableService, objectMapper, config,
-                config.services().dynamodb().randomizeAttributeOrder(), bulkOperations, replicaAutoScaling);
+                config.services().dynamodb().randomizeAttributeOrder(), bulkOperations, replicaAutoScaling,
+                callerAccess);
     }
 
     private NativeDynamoDbJsonHandler(DynamoDbService dynamoDbService, NativeDynamoDbTableService tableService,
                                       ObjectMapper objectMapper, EmulatorConfig config, boolean randomizeOrder,
                                       DynamoDbBulkOperationService bulkOperations,
-                                      DynamoDbReplicaAutoScalingService replicaAutoScaling) {
+                                      DynamoDbReplicaAutoScalingService replicaAutoScaling,
+                                      DynamoDbCallerAccess callerAccess) {
         this.dynamoDbService = dynamoDbService;
         this.tableService = tableService;
         this.objectMapper = objectMapper;
@@ -124,6 +128,7 @@ public class NativeDynamoDbJsonHandler {
         this.bulkOperations = bulkOperations;
         this.replicaAutoScaling = replicaAutoScaling;
         this.globalTableSettings = new DynamoDbGlobalTableSettings(replicaAutoScaling, objectMapper);
+        this.callerAccess = callerAccess;
     }
 
     /** Package-private constructor for testing. */
@@ -131,7 +136,7 @@ public class NativeDynamoDbJsonHandler {
                               KinesisService kinesisService, ObjectMapper objectMapper) {
         this(dynamoDbService,
                 new NativeDynamoDbTableService(dynamoDbService, dynamoDbStreamService, kinesisService, null),
-                objectMapper, null, false, null, null);
+                objectMapper, null, false, null, null, null);
     }
 
     private <T> T withShuffledFailureItem(Supplier<T> call) {
@@ -4832,14 +4837,14 @@ public class NativeDynamoDbJsonHandler {
     private ExportDescription findOrStartExport(Map<String, Object> params, Instant exportTime,
                                                 DynamoDbService.IncrementalExportRequest incremental, String region) {
         if (!(params.get("ClientToken") instanceof String clientToken)) {
-            return dynamoDbService.exportTable(params, exportTime, incremental, region);
+            return dynamoDbService.exportTable(params, exportTime, incremental, region, callerAccess.currentCaller());
         }
         synchronized (dynamoDbService.exportTokenLock(clientToken, region)) {
             ExportDescription existing = dynamoDbService.findExportByClientToken(params, exportTime, incremental);
             if (existing != null) {
                 return existing;
             }
-            return dynamoDbService.exportTable(params, exportTime, incremental, region);
+            return dynamoDbService.exportTable(params, exportTime, incremental, region, callerAccess.currentCaller());
         }
     }
 
@@ -4891,7 +4896,7 @@ public class NativeDynamoDbJsonHandler {
             return dynamoDbService.startImport(request,
                     createTableFromSpec(parameters, tableName, "tableCreationParameters.", region, "CREATING", null,
                             new LinkedHashMap<>()),
-                    region);
+                    region, callerAccess.currentCaller());
         }
     }
 

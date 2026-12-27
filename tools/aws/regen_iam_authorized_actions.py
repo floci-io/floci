@@ -2191,6 +2191,13 @@ def load_dynamodb_led_pages(source: Path = DYNAMODB_PERMISSIONS) -> list[dict]:
     return json.loads(source.read_text(encoding="utf-8"))["ledPolicies"]
 
 
+def load_dynamodb_caller_policies(source: Path = DYNAMODB_PERMISSIONS) -> list[dict]:
+    """The vendored pages of the DynamoDB developer guide giving the example policies of a caller starting an import or
+    an export, and the bucket policies of a bucket in another account (`callerPolicies`). The file is required: without
+    it an import or an export would read and write Amazon S3 needing nothing of its caller."""
+    return json.loads(source.read_text(encoding="utf-8"))["callerPolicies"]
+
+
 def load_dynamodb_bulk_access(source: Path = DYNAMODB_PERMISSIONS) -> dict:
     """The vendored DynamoDB developer guide's sections of the bulk put items page on access (`bulkAccess`). The file is
     required: without it a bulk put items operation would read and write Amazon S3 needing nothing of its caller."""
@@ -6416,6 +6423,85 @@ def _role_created_when(model: dict, operation: str, page: dict) -> dict[str, str
     return {giving[0]: deed.upper()}
 
 
+def caller_requests(documents: list[dict], pages: list[dict], model: dict | None = None,
+                    models=None) -> dict[str, dict[str, dict[str, list[dict]]]]:
+    """The requests an operation of `model` (botocore's DynamoDB model unless given) has its service make to other
+    services with its caller's credentials, by the operation and the other service's namespace, from the example
+    policies of its developer guide's import and export pages (`pages`, `load_dynamodb_caller_policies`). A policy
+    naming no principal is the caller's own: "You can import data from any Amazon S3 bucket you have permission to read
+    from. ... An example policy is shown below.", and "Your AWS Identity and Access Management (IAM) policy needs to
+    allow you to be able to perform S3 actions (s3:AbortMultipartUpload, s3:PutObject, and s3:PutObjectAcl) and the
+    DynamoDB export action (dynamodb:ExportTableToPointInTime)"; one naming a principal is a bucket policy, the bucket
+    owner's. The operation making the requests is the one of the actions of `model`'s namespace the policy allows whose
+    botocore documentation names one of the other services the policy allows actions of, by a name botocore's model of
+    that service gives it (`models`, `_botocore_model` unless given): ImportTable's "Imports table data from an S3
+    bucket.", where DescribeImport's "Represents the properties of the import." and ListImports' "Lists completed
+    imports within the past 90 days." name none. Each action the policy allows of another service is a request of
+    that operation, the import's CloudWatch Logs actions included, which its page gives in the same policy: "must
+    include the relevant actions on the source Amazon S3 bucket, and required CloudWatch permissions for providing
+    debugging information"; each with the ARN formats of the resources the reference puts it on, none for an action it
+    puts on none (checked on every resource). Nothing where the reference has no document of `model`'s namespace, and
+    no request of a service it has none of. A policy allowing other services' actions beside operations botocore
+    documents none or several of as acting on them, an operation botocore's model lacks, an action the reference does
+    not give, a statement that is not an Allow, or an action two policies give one operation, fails rather than
+    dropping a check."""
+    by_name = {document.get("Name"): document for document in documents}
+    model = _botocore_model("dynamodb") if model is None else model
+    namespace = model["metadata"]["endpointPrefix"]
+    if namespace not in by_name:
+        return {}
+    models = models or _botocore_model
+    found: dict[str, dict[str, list[dict]]] = {}
+    for page, example in ((page, example) for page in pages for example in page["examples"]):
+        statements = example["statements"]
+        if any("principal" in statement for statement in statements):
+            # A bucket policy, the bucket owner's: what a caller in another account needs of it is C8's.
+            continue
+        where = f"the developer guide's example '{example['heading']}' of {page['page']}"
+        if any(statement["effect"] != "Allow" for statement in statements):
+            raise ValueError(f"{where} gives a statement that is not an Allow, not the policy of a caller")
+        actions = list(dict.fromkeys(action for statement in statements for action in statement["actions"]))
+        others = list(dict.fromkeys(action.split(":", 1)[0] for action in actions
+                                    if action.split(":", 1)[0] != namespace))
+        if not others:
+            continue
+        own = [action.split(":", 1)[1] for action in actions if action.split(":", 1)[0] == namespace]
+        lacking = [operation for operation in own if operation not in model["operations"]]
+        if lacking:
+            raise ValueError(f"{where} allows {lacking} of {namespace}, which botocore's model has no operation for")
+        names = {name for space in others for name in _documented_names(models(space))}
+        tied = [operation for operation in own
+                if _names_any(model["operations"][operation].get("documentation") or "", names)]
+        if len(tied) != 1:
+            raise ValueError(f"{where} allows actions of {others} beside {own}, of which botocore documents {tied} "
+                             f"as acting on them, not one operation")
+        for space in others:
+            if space not in by_name:
+                continue
+            formats = _action_arn_formats(by_name[space])
+            for action in (action for action in actions if action.split(":", 1)[0] == space):
+                if action not in formats:
+                    raise ValueError(f"{where} allows {action}, which the Service Reference does not give")
+                entries = found.setdefault(tied[0], {}).setdefault(space, [])
+                if any(entry["action"] == action for entry in entries):
+                    raise ValueError(f"the developer guide's examples give {tied[0]} {action} twice")
+                entries.append({"action": action, "arnFormats": formats[action]})
+    return {namespace: found} if found else {}
+
+
+def _documented_names(model: dict) -> set[str]:
+    """What botocore's `model` calls its service, its id included, as an operation's documentation names it ("an S3
+    bucket")."""
+    metadata = model.get("metadata") or {}
+    return _service_names(model) | ({metadata["serviceId"]} if metadata.get("serviceId") else set())
+
+
+def _names_any(documentation: str, names: set[str]) -> bool:
+    """Whether botocore's `documentation` of an operation names any of `names` as a whole word."""
+    said = _documentation_text(documentation)
+    return any(re.search(r"(?<![\w-])" + re.escape(name) + r"(?![\w-])", said) for name in names)
+
+
 def _mwaa_grant(grant: dict, kms_model: dict, members: dict, endpoint: str, resource: str, named: list[str]) -> dict:
     """The request making a grant the MWAA user guide gives, as `mwaa_forwarded` says."""
     request = {}
@@ -8328,6 +8414,7 @@ def build(documents: list[dict], provenance: str, routed: list[str],
         "callerRunChecks": caller_run_checks(documents, load_dynamodb_bulk_access(), held,
                                              load_dynamodb_bulk_failure_codes(), run_requests=run_requests,
                                              forwarded_uses=forwarded_uses),
+        "callerRequests": caller_requests(documents, load_dynamodb_caller_policies()),
         "exporterGrants": exporter_grants(documents, load_aps_kafka_exporter_access()),
         "clusterPolicyRefusals": cluster_policy_refusals(documents, load_aps_kafka_exporter_access()),
         "resourcePolicyActions": resource_policy_actions(
@@ -8945,6 +9032,10 @@ def _section_problems(document: dict, types: dict[str, frozenset[str]]) -> list[
         problems.append("callerRunRequests is not a map from each namespace to its operations, each to the members of "
                         "its request, each to the actions of one other namespace the caller needs, each once with its "
                         "ARN formats")
+    if not _caller_requests_hold(document.get("callerRequests")):
+        problems.append("callerRequests is not a map from each namespace to its operations, each to the other "
+                        "namespaces its service makes requests of as the caller, each to their actions, each once with "
+                        "the ARN formats of the resources it is on")
     if not _caller_run_checks_hold(document.get("callerRunChecks")):
         problems.append("callerRunChecks is not a map from each namespace to its operations, each to what its caller "
                         "is checked for again while it runs, each an action of its own with its ARN formats or the "
@@ -9143,6 +9234,28 @@ def _caller_run_requests_hold(requests: object) -> bool:
                 and made_of_another(namespace, entries)
                 for member, entries in members.items())
             for operation, members in operations.items())
+        for namespace, operations in requests.items())
+
+
+def _caller_requests_hold(requests: object) -> bool:
+    """Whether the section gives each namespace's operations, each the other namespaces its service makes requests of
+    as the caller, each their actions, each once with the ARN formats of the resources it is on, none for an action on
+    none."""
+    def entries_hold(space: str, entries: object) -> bool:
+        return isinstance(entries, list) and bool(entries) and all(
+            isinstance(entry, dict) and set(entry) == {"action", "arnFormats"} and isinstance(entry["action"], str)
+            and ACTION_RE.match(entry["action"]) and entry["action"].split(":", 1)[0] == space
+            and isinstance(entry["arnFormats"], list)
+            and all(isinstance(each, str) and each.startswith("arn:${Partition}:") for each in entry["arnFormats"])
+            for entry in entries) and len({entry["action"] for entry in entries}) == len(entries)
+
+    return isinstance(requests, dict) and all(
+        isinstance(operations, dict) and operations and all(
+            isinstance(operation, str) and re.match(r"^[A-Z][A-Za-z0-9]+$", operation)
+            and isinstance(spaces, dict) and spaces and all(
+                isinstance(space, str) and space != namespace and entries_hold(space, entries)
+                for space, entries in spaces.items())
+            for operation, spaces in operations.items())
         for namespace, operations in requests.items())
 
 
@@ -10154,6 +10267,7 @@ def main(argv: list[str] | None = None) -> int:
                     "callerRunChecks": caller_run_checks(documents, load_dynamodb_bulk_access(), held,
                                                          load_dynamodb_bulk_failure_codes(),
                                                          run_requests=run_requests, forwarded_uses=forwarded_uses),
+                    "callerRequests": caller_requests(documents, load_dynamodb_caller_policies()),
                     "exporterGrants": exporter_grants(documents, load_aps_kafka_exporter_access()),
                     "clusterPolicyRefusals": cluster_policy_refusals(documents, load_aps_kafka_exporter_access()),
                     "resourcePolicyActions": resource_policy_actions(

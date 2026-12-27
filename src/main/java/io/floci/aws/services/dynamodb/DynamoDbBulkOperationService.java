@@ -110,7 +110,7 @@ public class DynamoDbBulkOperationService implements Resettable {
     private final DynamoDbService dynamoDbService;
     private final S3Service s3Service;
     private final DynamoDbS3InputReader s3Input;
-    private final DynamoDbBulkCallerAccess callerAccess;
+    private final DynamoDbCallerAccess callerAccess;
     private final RegionResolver regionResolver;
     private final ObjectMapper objectMapper;
     private final ObjectReader strictReader;
@@ -128,7 +128,7 @@ public class DynamoDbBulkOperationService implements Resettable {
 
     @Inject
     public DynamoDbBulkOperationService(DynamoDbService dynamoDbService, S3Service s3Service,
-                                        DynamoDbBulkCallerAccess callerAccess, RegionResolver regionResolver,
+                                        DynamoDbCallerAccess callerAccess, RegionResolver regionResolver,
                                         ObjectMapper objectMapper, StorageFactory storageFactory) {
         this(dynamoDbService, s3Service, callerAccess, regionResolver, objectMapper,
                 storageFactory.create("dynamodb", "dynamodb-bulk-operations.json",
@@ -137,7 +137,7 @@ public class DynamoDbBulkOperationService implements Resettable {
     }
 
     DynamoDbBulkOperationService(DynamoDbService dynamoDbService, S3Service s3Service,
-                                 DynamoDbBulkCallerAccess callerAccess, RegionResolver regionResolver,
+                                 DynamoDbCallerAccess callerAccess, RegionResolver regionResolver,
                                  ObjectMapper objectMapper, AccountAwareStorageBackend<BulkOperation> store,
                                  Clock clock) {
         this.dynamoDbService = dynamoDbService;
@@ -573,7 +573,7 @@ public class DynamoDbBulkOperationService implements Resettable {
      * it reads and writes Amazon S3 as.
      */
     private record Job(BulkOperation operation, String region, String accountId, String tableId, String tableArn,
-                       Consumer<JsonNode> recordValidator, int startedIn, DynamoDbBulkCallerAccess.Caller caller) {
+                       Consumer<JsonNode> recordValidator, int startedIn, DynamoDbCallerAccess.Caller caller) {
         String tableName() {
             return operation.getTableName();
         }
@@ -608,7 +608,7 @@ public class DynamoDbBulkOperationService implements Resettable {
         String bucketOwner = JsonNodes.asText(input.path("S3BucketOwner"), null);
         Set<String> outputTypes = outputTypes(desc);
         try {
-            job.caller().requireAllowed(DynamoDbBulkCallerAccess.INPUT,
+            job.caller().requireAllowed(DynamoDbCallerAccess.INPUT,
                     S3ResourceArns.bucket(partition(job), bucket));
             List<S3Object> objects = s3Input.list(bucket, prefix, bucketOwner, accountId);
             if (objects.isEmpty()) {
@@ -620,7 +620,7 @@ public class DynamoDbBulkOperationService implements Resettable {
             }
         } catch (TableGoneException e) {
             fail(desc, "DynamoDBResourceNotFoundException", e.getMessage());
-        } catch (DynamoDbBulkCallerAccess.OperationFailure e) {
+        } catch (DynamoDbCallerAccess.OperationFailure e) {
             LOG.infov("Bulk operation {0} failed: S3 may not make a request as its caller: {1}", arn, e.getMessage());
             fail(desc, e.getErrorCode(), e.getMessage());
         } catch (AwsException e) {
@@ -765,7 +765,7 @@ public class DynamoDbBulkOperationService implements Resettable {
             }
             return new ObjectResult("FULLY_PROCESSED", index, lines.object().getSize(), etag);
         } catch (AwsException e) {
-            if (e instanceof DynamoDbBulkCallerAccess.OperationFailure
+            if (e instanceof DynamoDbCallerAccess.OperationFailure
                     || DynamoDbS3InputReader.bucketFailure(e, bucket).isPresent()) {
                 throw e;
             }
@@ -790,9 +790,9 @@ public class DynamoDbBulkOperationService implements Resettable {
     private DynamoDbS3InputReader.ObjectLines open(Job job, String bucket, String key, boolean gzip)
             throws IOException {
         String arn = S3ResourceArns.object(partition(job), bucket, key);
-        job.caller().requireAllowed(DynamoDbBulkCallerAccess.INPUT, arn);
+        job.caller().requireAllowed(DynamoDbCallerAccess.INPUT, arn);
         return s3Input.open(bucket, key, gzip, object -> job.caller()
-                .requireKeyAllowed(DynamoDbBulkCallerAccess.INPUT, arn, () -> s3Service.objectKmsKey(object)));
+                .requireKeyAllowed(DynamoDbCallerAccess.INPUT, arn, () -> s3Service.objectKmsKey(object)));
     }
 
     /** A line that is not a record: it is reported with its index and stops its object, as AWS stops it. */
@@ -932,7 +932,7 @@ public class DynamoDbBulkOperationService implements Resettable {
                         String.join("\n", report.manifest).concat("\n").getBytes(StandardCharsets.UTF_8),
                         "application/json", options);
             }
-        } catch (DynamoDbBulkCallerAccess.OperationFailure e) {
+        } catch (DynamoDbCallerAccess.OperationFailure e) {
             LOG.warnv("Bulk operation {0} could not write its output: {1}", desc.getBulkOperationArn(), e.getMessage());
             fail(desc, e.getErrorCode(), "Manifest is not available. " + e.getMessage());
         } catch (AwsException e) {
@@ -954,8 +954,8 @@ public class DynamoDbBulkOperationService implements Resettable {
      */
     private void put(Job job, String bucket, String key, byte[] body, String contentType, PutObjectOptions options) {
         String arn = S3ResourceArns.object(partition(job), bucket, key);
-        job.caller().requireAllowed(DynamoDbBulkCallerAccess.OUTPUT, arn);
-        job.caller().requireKeyAllowed(DynamoDbBulkCallerAccess.OUTPUT, arn, () -> s3Service.creationKmsKey(bucket,
+        job.caller().requireAllowed(DynamoDbCallerAccess.OUTPUT, arn);
+        job.caller().requireKeyAllowed(DynamoDbCallerAccess.OUTPUT, arn, () -> s3Service.creationKmsKey(bucket,
                 key, options.getServerSideEncryption(), options.getSseKmsKeyId(), false,
                 options.getBucketKeyEnabled(), Map.of()));
         s3Service.putObject(bucket, key, body, contentType, Map.of(), options);

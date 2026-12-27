@@ -8461,6 +8461,89 @@
       ]
     }
   },
+  "callerRequests": {
+    "dynamodb": {
+      "ImportTable": {
+        "s3": [
+          {
+            "action": "s3:GetObject",
+            "arnFormats": [
+              "arn:${Partition}:s3:${Region}:${Account}:accesspoint/${AccessPointName}/object/${ObjectName}",
+              "arn:${Partition}:s3:::${BucketName}/${ObjectName}"
+            ]
+          },
+          {
+            "action": "s3:ListBucket",
+            "arnFormats": [
+              "arn:${Partition}:s3:${Region}:${Account}:accesspoint/${AccessPointName}",
+              "arn:${Partition}:s3:::${BucketName}"
+            ]
+          }
+        ],
+        "logs": [
+          {
+            "action": "logs:CreateLogGroup",
+            "arnFormats": [
+              "arn:${Partition}:logs:${Region}:${Account}:log-group:${LogGroupName}"
+            ]
+          },
+          {
+            "action": "logs:CreateLogStream",
+            "arnFormats": [
+              "arn:${Partition}:logs:${Region}:${Account}:log-group:${LogGroupName}:log-stream:${LogStreamName}"
+            ]
+          },
+          {
+            "action": "logs:DescribeLogStreams",
+            "arnFormats": [
+              "arn:${Partition}:logs:${Region}:${Account}:log-group:${LogGroupName}"
+            ]
+          },
+          {
+            "action": "logs:PutLogEvents",
+            "arnFormats": [
+              "arn:${Partition}:logs:${Region}:${Account}:log-group:${LogGroupName}:log-stream:${LogStreamName}"
+            ]
+          },
+          {
+            "action": "logs:PutRetentionPolicy",
+            "arnFormats": [
+              "arn:${Partition}:logs:${Region}:${Account}:log-group:${LogGroupName}"
+            ]
+          },
+          {
+            "action": "logs:DescribeLogGroups",
+            "arnFormats": []
+          }
+        ]
+      },
+      "ExportTableToPointInTime": {
+        "s3": [
+          {
+            "action": "s3:AbortMultipartUpload",
+            "arnFormats": [
+              "arn:${Partition}:s3:${Region}:${Account}:accesspoint/${AccessPointName}/object/${ObjectName}",
+              "arn:${Partition}:s3:::${BucketName}/${ObjectName}"
+            ]
+          },
+          {
+            "action": "s3:PutObject",
+            "arnFormats": [
+              "arn:${Partition}:s3:${Region}:${Account}:accesspoint/${AccessPointName}/object/${ObjectName}",
+              "arn:${Partition}:s3:::${BucketName}/${ObjectName}"
+            ]
+          },
+          {
+            "action": "s3:PutObjectAcl",
+            "arnFormats": [
+              "arn:${Partition}:s3:${Region}:${Account}:accesspoint/${AccessPointName}/object/${ObjectName}",
+              "arn:${Partition}:s3:::${BucketName}/${ObjectName}"
+            ]
+          }
+        ]
+      }
+    }
+  },
   "exporterGrants": {
     "kafkaConfiguration": [
       {
