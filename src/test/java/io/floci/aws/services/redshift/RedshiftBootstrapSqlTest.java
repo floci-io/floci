@@ -211,8 +211,13 @@ class RedshiftBootstrapSqlTest {
             String header = functionHeader(sql, signature);
             assertTrue(header.contains("STABLE"), signature);
             String body = functionBody(sql, signature);
-            assertTrue(body.contains("start_val::timestamp without time zone"), signature);
-            assertTrue(body.contains("end_val::timestamp without time zone"), signature);
+            if (signature.contains("start_val text")) {
+                assertTrue(body.contains("start_val::timestamp with time zone::timestamp without time zone"), signature);
+                assertTrue(body.contains("end_val::timestamp without time zone"), signature);
+            } else {
+                assertTrue(body.contains("start_val::timestamp without time zone"), signature);
+                assertTrue(body.contains("end_val::timestamp with time zone::timestamp without time zone"), signature);
+            }
             assertFalse(body.contains("AT TIME ZONE"), signature);
         }
     }

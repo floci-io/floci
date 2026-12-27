@@ -840,6 +840,10 @@ class RedshiftInterceptorDockerNightlyIntegrationTest {
                         datediff(day, '2025-01-01', '2025-01-03'),
                         dateadd(hour, 1, TIMESTAMPTZ '2025-01-01 00:00:00+00'),
                         datediff(hour, TIMESTAMPTZ '2025-01-01 00:00:00+00', TIMESTAMPTZ '2025-01-01 02:00:00+00'),
+                        datediff(hour, '2025-01-01 00:00:00-05', TIMESTAMPTZ '2025-01-01 05:00:00+00'),
+                        datediff(hour, TIMESTAMPTZ '2025-01-01 05:00:00+00', '2025-01-01 00:00:00-05'),
+                        datediff(hour, '2025-01-01 00:00:00-05'::varchar, TIMESTAMPTZ '2025-01-01 05:00:00+00'),
+                        datediff(hour, TIMESTAMPTZ '2025-01-01 05:00:00+00', '2025-01-01 00:00:00-05'::varchar),
                         dateadd(hour, 1, TIMETZ '10:00:00+00'),
                         datediff(hour, TIMETZ '10:00:00+00', TIMETZ '12:00:00+00'),
                         datediff(hours, TIMETZ '20:00:00 PST', TIMETZ '00:58:00 EST'),
@@ -850,10 +854,14 @@ class RedshiftInterceptorDockerNightlyIntegrationTest {
                 assertEquals(2L, rs.getLong(2));
                 assertNotNull(rs.getTimestamp(3));
                 assertEquals(2L, rs.getLong(4));
-                assertNotNull(rs.getString(5));
-                assertEquals(2L, rs.getLong(6));
-                assertEquals(1L, rs.getLong(7));
-                assertEquals(1L, rs.getLong(8));
+                assertEquals(0L, rs.getLong(5));
+                assertEquals(0L, rs.getLong(6));
+                assertEquals(0L, rs.getLong(7));
+                assertEquals(0L, rs.getLong(8));
+                assertNotNull(rs.getString(9));
+                assertEquals(2L, rs.getLong(10));
+                assertEquals(1L, rs.getLong(11));
+                assertEquals(1L, rs.getLong(12));
             }
 
             s.execute("SET TIME ZONE 'America/New_York'");
