@@ -825,6 +825,17 @@ public class NativeDynamoDbJsonHandler {
                 || values.stream().anyMatch(DynamoDbAttributeValueValidator::hasUnknownMember);
     }
 
+    // The older validator ignores the members it does not know.
+    private static boolean switchToOlderValidator(JsonNode request, List<String> valueMembers,
+            List<String> legacyMembers) {
+        boolean older = readByOlderValidator(request, valueMembers, legacyMembers);
+        if (older) {
+            attributeValues(request, valueMembers, legacyMembers)
+                    .forEach(DynamoDbAttributeValueValidator::dropUnknownMembers);
+        }
+        return older;
+    }
+
     private static Stream<JsonNode> attributeValues(JsonNode request, List<String> valueMembers,
             List<String> legacyMembers) {
         return Stream.concat(valueMembers.stream().flatMap(member -> request.path(member).valueStream()),
@@ -1024,9 +1035,7 @@ public class NativeDynamoDbJsonHandler {
     }
 
     private Response handlePutItem(JsonNode request, String region) {
-        if (readByOlderValidator(request, List.of("Item", "ExpressionAttributeValues"), List.of("Expected"))) {
-            attributeValues(request, List.of("Item", "ExpressionAttributeValues"), List.of("Expected"))
-                    .forEach(DynamoDbAttributeValueValidator::dropUnknownMembers);
+        if (switchToOlderValidator(request, List.of("Item", "ExpressionAttributeValues"), List.of("Expected"))) {
             requireValidOlderItemWrite(request, "Item", region);
         }
         String tableName = request.has("TableName") ? JsonNodes.asText(request.path("TableName")) : null;
@@ -1112,9 +1121,7 @@ public class NativeDynamoDbJsonHandler {
     }
 
     private Response handleGetItem(JsonNode request, String region) {
-        if (readByOlderValidator(request, List.of("Key"), List.of())) {
-            attributeValues(request, List.of("Key"), List.of())
-                    .forEach(DynamoDbAttributeValueValidator::dropUnknownMembers);
+        if (switchToOlderValidator(request, List.of("Key"), List.of())) {
             requireValidOlderGetItem(request, region);
         }
         String tableName = JsonNodes.asText(request.path("TableName"));
@@ -1172,9 +1179,7 @@ public class NativeDynamoDbJsonHandler {
             Set.of("NONE", "ALL_OLD", "ALL_NEW", "UPDATED_OLD", "UPDATED_NEW");
 
     private Response handleDeleteItem(JsonNode request, String region) {
-        if (readByOlderValidator(request, List.of("Key", "ExpressionAttributeValues"), List.of("Expected"))) {
-            attributeValues(request, List.of("Key", "ExpressionAttributeValues"), List.of("Expected"))
-                    .forEach(DynamoDbAttributeValueValidator::dropUnknownMembers);
+        if (switchToOlderValidator(request, List.of("Key", "ExpressionAttributeValues"), List.of("Expected"))) {
             requireValidOlderItemWrite(request, "Key", region);
         }
         String tableName = JsonNodes.asText(request.path("TableName"));
@@ -1212,10 +1217,8 @@ public class NativeDynamoDbJsonHandler {
     }
 
     private Response handleUpdateItem(JsonNode request, String region) {
-        if (readByOlderValidator(request, List.of("Key", "ExpressionAttributeValues"),
+        if (switchToOlderValidator(request, List.of("Key", "ExpressionAttributeValues"),
                 List.of("Expected", "AttributeUpdates"))) {
-            attributeValues(request, List.of("Key", "ExpressionAttributeValues"),
-                    List.of("Expected", "AttributeUpdates")).forEach(DynamoDbAttributeValueValidator::dropUnknownMembers);
             requireValidOlderUpdate(request, region);
         }
         String tableName = JsonNodes.asText(request.path("TableName"));
