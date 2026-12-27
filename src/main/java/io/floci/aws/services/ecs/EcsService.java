@@ -1845,8 +1845,8 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
             }
             if (!dockerMode) {
                 task.setContainers(mockContainers(task, taskDef, region, TaskStatus.RUNNING));
-                markTaskRunning(task);
                 adjustRunningTasksCount(cluster, 1);
+                markTaskRunning(task);
                 LOG.infov("Started ECS task (mock): {0}", taskArn);
                 if (eventPublisher != null) {
                     eventPublisher.emitTaskLadder(task, TaskStatus.PENDING, TaskStatus.RUNNING, region);
@@ -1865,8 +1865,8 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
                 boolean stopRequested;
                 synchronized (task) {
                     taskHandles.put(taskArn, handle);
-                    markTaskRunning(task);
                     adjustRunningTasksCount(cluster, 1);
+                    markTaskRunning(task);
                     LOG.infov("Started ECS task (docker): {0}", taskArn);
                     stopRequested = TaskStatus.STOPPED.name().equals(task.getDesiredStatus());
                     if (!stopRequested) {
@@ -2015,7 +2015,9 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
     /**
      * Moves a cluster's running task count by {@code delta}, never below zero, and says whether it
      * moved. Launches, the reconciler and the task stopper's threads all change it, so it is read
-     * and written under the cluster's monitor rather than one update overwriting another.
+     * and written under the cluster's monitor rather than one update overwriting another. Called
+     * before the task's status changes: DescribeTasks takes no lock, and a client that has seen the
+     * new status must find it counted.
      */
     private static boolean adjustRunningTasksCount(EcsCluster cluster, int delta) {
         synchronized (cluster) {
@@ -2562,6 +2564,8 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
     /** The STOPPED half of a stop, with what Docker reported about each container. */
     private void markTaskStopped(EcsTask task, Map<String, Integer> exitCodes, Map<String, Instant> finishedAt,
                                  String region) {
+        EcsCluster cluster = resolveClusterByArn(task.getClusterArn());
+        boolean countMoved = cluster != null && adjustRunningTasksCount(cluster, -1);
         task.setLastStatus(TaskStatus.STOPPED.name());
         task.setStoppedAt(Instant.now());
         task.setExecutionStoppedAt(Instant.now());
@@ -2582,8 +2586,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
             });
         }
 
-        EcsCluster cluster = resolveClusterByArn(task.getClusterArn());
-        if (cluster != null && adjustRunningTasksCount(cluster, -1)) {
+        if (countMoved) {
             persistCluster(region, cluster);
         }
 
@@ -6285,6 +6288,10 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         containerManager.cleanupStoppedTask(claimed);
         retainPendingCleanupHandle(taskArn, claimed);
 
+        EcsCluster cluster = resolveClusterByArn(task.getClusterArn());
+        if (cluster != null) {
+            adjustRunningTasksCount(cluster, -1);
+        }
         task.setLastStatus(TaskStatus.STOPPED.name());
         task.setDesiredStatus(TaskStatus.STOPPED.name());
         task.setStoppingAt(Instant.now());
@@ -6293,11 +6300,6 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         task.setStoppedReason("Essential container in task exited");
         task.setStopCode(STOP_CODE_ESSENTIAL_CONTAINER_EXITED);
         task.bumpVersion();
-
-        EcsCluster cluster = resolveClusterByArn(task.getClusterArn());
-        if (cluster != null) {
-            adjustRunningTasksCount(cluster, -1);
-        }
 
         LOG.infov("ECS task {0} reconciled to STOPPED (all containers exited)", taskArn);
         String region = taskRegion(task);
