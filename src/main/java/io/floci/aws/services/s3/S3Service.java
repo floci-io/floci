@@ -7377,21 +7377,44 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
                 key, upload.isBucketKeyEnabled(), upload.getSseKmsEncryptionContext());
     }
 
-    /** The encryption condition keys of an upload's parts and completion: what it recorded when created. */
-    public Map<String, List<String>> multipartEncryptionConditions(String bucket, String key, String uploadId) {
-        return multipartEncryptionConditions(bucket, key, uploadId, (conditions, account, region) -> conditions);
+    /**
+     * The encryption condition keys of an upload's parts and completion: what it recorded when created, read as the
+     * request condition key table reads the headers of {@code entry}, the operation that created it
+     * ({@link IamConditionContextResolver#uploadEntry}), from those S3 answers its encryption in
+     * ({@link #uploadEncryptionHeaders}).
+     */
+    public Map<String, List<String>> multipartEncryptionConditions(String entry, String bucket, String key,
+                                                                   String uploadId) {
+        return multipartEncryptionConditions(entry, bucket, key, uploadId, (conditions, account, region) -> conditions);
     }
 
     /**
-     * {@link #multipartEncryptionConditions(String, String, String)} as {@code reading} reads them where S3 reads a
-     * KMS key the upload names ({@link #uploadKmsKey}): in the account of the upload's initiator, null where it
+     * {@link #multipartEncryptionConditions(String, String, String, String)} as {@code reading} reads them where S3
+     * reads a KMS key the upload names ({@link #uploadKmsKey}): in the account of the upload's initiator, null where it
      * recorded none, and the bucket's Region.
      */
-    public Map<String, List<String>> multipartEncryptionConditions(String bucket, String key, String uploadId,
-                                                                   KmsKeyConditionsReading reading) {
+    public Map<String, List<String>> multipartEncryptionConditions(String entry, String bucket, String key,
+                                                                   String uploadId, KmsKeyConditionsReading reading) {
         MultipartUpload upload = getMultipartUpload(bucket, key, uploadId);
-        return reading.read(S3ObjectActions.encryptionConditions(upload.effectiveServerSideEncryption(),
-                upload.effectiveSseKmsKeyId()), upload.getInitiatorAccountId(), findBucketRegion(bucket).orElse(null));
+        return reading.read(IamConditionContextResolver.headerConditions(entry, false,
+                uploadEncryptionHeaders(upload)::get), upload.getInitiatorAccountId(),
+                findBucketRegion(bucket).orElse(null));
+    }
+
+    /**
+     * The headers S3 answers the encryption an upload recorded when it was created in, each with its value: the
+     * encryption it asked for, or the bucket's default when it asked for none, and the KMS key it names. An upload
+     * recording none answers neither.
+     */
+    static Map<String, String> uploadEncryptionHeaders(MultipartUpload upload) {
+        Map<String, String> headers = new LinkedHashMap<>();
+        if (upload.effectiveServerSideEncryption() != null) {
+            headers.put("x-amz-server-side-encryption", upload.effectiveServerSideEncryption());
+        }
+        if (upload.effectiveSseKmsKeyId() != null) {
+            headers.put("x-amz-server-side-encryption-aws-kms-key-id", upload.effectiveSseKmsKeyId());
+        }
+        return headers;
     }
 
     /**
@@ -7400,9 +7423,10 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
      * ({@link IamConditionContextResolver#uploadKeys}); null where {@code reading} reads none. Throws
      * {@code NoSuchUpload} for an upload not held.
      */
-    public Map<String, List<String>> uploadConditions(List<String> keys, String bucket, String key, String uploadId,
-                                                      KmsKeyConditionsReading reading) {
-        Map<String, List<String>> recorded = multipartEncryptionConditions(bucket, key, uploadId, reading);
+    public Map<String, List<String>> uploadConditions(String operation, List<String> keys, String bucket, String key,
+                                                      String uploadId, KmsKeyConditionsReading reading) {
+        Map<String, List<String>> recorded = multipartEncryptionConditions(
+                IamConditionContextResolver.uploadEntry(operation), bucket, key, uploadId, reading);
         if (recorded == null) {
             return null;
         }
@@ -7446,7 +7470,7 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
         Map<String, List<String>> conditions = null;
         if (!keys.isEmpty()) {
             try {
-                conditions = uploadConditions(keys, bucket, key, uploadId, readings.apply(routed));
+                conditions = uploadConditions(routed, keys, bucket, key, uploadId, readings.apply(routed));
             } catch (AwsException expected) {
                 // uploadConditions throws only NoSuchUpload, for an upload not held, which has no record to offer
                 // keys from: the request is answered so before the policy where the table gives that answer, and is

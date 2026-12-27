@@ -5313,11 +5313,18 @@ floci populates:
   headers are named `x-amz-object-lock-*`, and AWS does not document how it counts the remaining
   retention days. A request offers none of them, so a condition on one matches as on an absent key.
 - `s3:x-amz-server-side-encryption` and `s3:x-amz-server-side-encryption-aws-kms-key-id`: the
-  encryption a request asks for, for `s3:PutObject`, from the `x-amz-server-side-encryption` and
+  encryption a request asks for, from the `x-amz-server-side-encryption` and
   `x-amz-server-side-encryption-aws-kms-key-id` headers of a `PutObject`, `CopyObject` or
-  `CreateMultipartUpload`, and from the form fields of those names of a browser POST, whose caller is
-  the form's credential. `s3:x-amz-server-side-encryption` holds the header's or field's text, and
-  `s3:x-amz-server-side-encryption-aws-kms-key-id` the ARN of the KMS key it names: a key's ARN
+  `CreateMultipartUpload`, the requests whose members the request condition key table reads them from, on
+  every action the request is checked as (a copy's check of its source as `s3:GetObject` as well as its
+  `s3:PutObject`), and from the form fields of those names of a browser POST, whose caller is the form's
+  credential. A browser POST's fields give every key the table reads from `PutObject`'s headers, not these two
+  alone, each from the field of the header's name (`s3:x-amz-website-redirect-location` from
+  `x-amz-website-redirect-location`), as the S3 POST Object page says "Parameters that are passed to PUT through
+  HTTP headers are instead passed as form fields to POST", where its Form Fields section names a field of that
+  name: it names no `If-None-Match` or `x-amz-acl` field (its ACL field is `acl`), so a form sending one offers
+  neither `s3:if-none-match` nor `s3:x-amz-acl`. Each field is read trimmed, as a header is, and the upload applies
+  the value its key was checked with. `s3:x-amz-server-side-encryption` holds the header's or field's text, and `s3:x-amz-server-side-encryption-aws-kms-key-id` the ARN of the KMS key it names: a key's ARN
   as it is, and a key ID, an alias name or an alias's ARN as the ARN of the key KMS finds by it in the
   caller's account and the bucket's Region, where S3 reads the key,
   `arn:aws:kms:us-east-1:123456789012:key/` followed by its ID, even for a presigned write signed for
