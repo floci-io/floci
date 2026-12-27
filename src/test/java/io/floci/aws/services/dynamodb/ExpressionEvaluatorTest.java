@@ -2,6 +2,7 @@ package io.floci.aws.services.dynamodb;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.testing.LocaleTestSupport;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -1049,5 +1050,24 @@ class ExpressionEvaluatorTest {
     void searchConditionLeavesRefusedFunctionsToTheLaterPass(String expression) {
         assertDoesNotThrow(() -> ExpressionEvaluator.validateSemantics(expression, "SearchConditionExpression",
                 null, null));
+    }
+
+    @Test
+    void rejectsReservedWordsAndEvaluatesFunctionsUnderTurkishLocale() {
+        LocaleTestSupport.withTurkishLocale(() -> {
+            AwsException ex = assertThrows(AwsException.class,
+                    () -> DynamoDbReservedWords.check("index = :v", "FilterExpression"));
+            assertEquals("ValidationException", ex.getErrorCode());
+            assertTrue(ex.getMessage().contains("reserved keyword: index"));
+
+            ObjectNode item = mapper.createObjectNode();
+            item.set("pk", mapper.createObjectNode().put("S", "a"));
+            ObjectNode values = mapper.createObjectNode();
+            values.set(":v", mapper.createObjectNode().put("S", "a"));
+            assertTrue(ExpressionEvaluator.evaluate(
+                    ExpressionEvaluator.parse("ATTRIBUTE_EXISTS(pk) AND pk IN (:v)"), item, null, values));
+            assertTrue(ExpressionEvaluator.evaluate(
+                    ExpressionEvaluator.parse("attribute_exists(pk) and pk in (:v)"), item, null, values));
+        });
     }
 }

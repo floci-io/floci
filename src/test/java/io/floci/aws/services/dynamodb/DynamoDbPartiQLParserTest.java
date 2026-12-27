@@ -2,6 +2,7 @@ package io.floci.aws.services.dynamodb;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.testing.LocaleTestSupport;
 import io.floci.aws.services.dynamodb.DynamoDbPartiQLParser.Cond;
 import io.floci.aws.services.dynamodb.DynamoDbPartiQLParser.PVal;
 import io.floci.aws.services.dynamodb.DynamoDbPartiQLParser.PartiQLType;
@@ -2423,5 +2424,18 @@ class DynamoDbPartiQLParserTest {
 
     private static String inValues(int count) {
         return IntStream.range(0, count).mapToObj(i -> "'v" + i + "'").collect(Collectors.joining(","));
+    }
+
+    @Test
+    void parsesLowercasePartiQLKeywordsUnderTurkishLocale() {
+        LocaleTestSupport.withTurkishLocale(() -> {
+            Stmt insert = DynamoDbPartiQLParser.parse("insert into \"music\" value {'pk': 'a'}", List.of());
+            Stmt.Insert insertStmt = assertInstanceOf(Stmt.Insert.class, insert);
+            assertEquals("music", insertStmt.table());
+
+            Stmt select = DynamoDbPartiQLParser.parse(
+                    "select * from \"music\" where pk is not missing and pk in ['a']", List.of());
+            assertInstanceOf(Stmt.Select.class, select);
+        });
     }
 }
