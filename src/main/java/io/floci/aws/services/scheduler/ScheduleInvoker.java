@@ -542,8 +542,8 @@ public class ScheduleInvoker {
 
     /**
      * Scheduler's default notification: an EventBridge-style {@code Scheduled Event} whose
-     * {@code resources} names the schedule and whose {@code detail} is the string "{}". The event
-     * id is stable per occurrence so retries and the dead-letter body carry the same event.
+     * {@code resources} names the schedule and whose {@code detail} is the string "{}". The
+     * event's id is the execution id.
      */
     private String defaultScheduledEvent(Schedule schedule, Instant scheduledAt, String executionId) {
         AwsArnUtils.Arn scheduleArn = AwsArnUtils.parse(schedule.getArn());

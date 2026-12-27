@@ -72,8 +72,8 @@ targets receive the schedule target's `Input`. When `Input` is absent, Floci
 delivers the default notification AWS sends: an EventBridge-style event with
 `detail-type` `Scheduled Event`, `source` `aws.scheduler`, the schedule's
 account, region, and ARN (in `resources`), the occurrence time, and `detail`
-set to the string `"{}"`. The event `id` is stable per occurrence, so retries
-and the dead-letter body carry the same event. An EventBridge target without
+set to the string `"{}"`. The event `id` is the execution id.
+An EventBridge target without
 `Input` gets the detail `{}` instead, and an ECS target runs its task without
 overrides. An ECS target's `Input` is the RunTask `overrides`, in the ECS API's
 camelCase form. Its tasks are started by `chronos-schedule/<schedule name>`, cut
