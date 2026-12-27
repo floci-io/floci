@@ -167,6 +167,24 @@ class CloudFormationEcsCapacityIntegrationTest {
     }
 
     @Test
+    void aReservedTagFailsTheStackAndCreatesNoProvider() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String stack = "cfn-ecscap-tag-" + suffix;
+        String name = "cap-provider-tag-" + suffix;
+        String template = template("cap-cluster-tag-" + suffix, name)
+                .replace("\"Key\": \"owner\"", "\"Key\": \"aws:owner\"");
+        try (EcsClient ecs = AwsTestClients.create(EcsClient.builder(), "test", Region.US_EAST_1)) {
+            CfnRequests.deploy("CreateStack", stack, template, CFN_AUTH, "ROLLBACK_COMPLETE");
+            assertThat(CfnStackWaits.failedResourceReason(stack, CFN_AUTH),
+                    containsString("Tag keys cannot start with aws:, which is reserved for AWS use."));
+            assertThat(ecs.describeCapacityProviders(request -> request.capacityProviders(name)).capacityProviders(),
+                    empty());
+        } finally {
+            CfnStackWaits.deleteStack(stack, CFN_AUTH);
+        }
+    }
+
+    @Test
     void stackDeletionLeavesTheCapacityProviderInactive() {
         String suffix = Long.toString(System.nanoTime(), 36);
         String stackName = "cfn-ecscap-del-" + suffix;
