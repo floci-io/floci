@@ -1011,6 +1011,52 @@ def test_a_member_documented_as_stored_as_a_lowercase_string_fills_its_variable_
     assert r.validate(document) == ["lowercasedVariables names no ARN variables for svc:group"]
 
 
+def suffixed_model(documentation: str) -> dict:
+    api = model({"DeleteLogGroup": {"name": "String"}})
+    api["shapes"]["LogGroup"] = {"type": "structure", "members": {"arn": {"shape": "String",
+                                                                         "documentation": documentation}}}
+    api["shapes"]["LogGroupName"] = {"type": "string", "pattern": "[a-z]+"}
+    return api
+
+
+SUFFIXED = ("<p>The Amazon Resource Name (ARN) of the log group. This version of the ARN includes a trailing "
+            "<code>:*</code> after the log group name. </p> <p>Use this version to refer to the ARN in IAM policies when "
+            "specifying permissions for most API actions. The exception is when specifying permissions for "
+            '<a href="https://docs/API_TagResource.html">TagResource</a>, <a>UntagResource</a>, and '
+            "<a>ListTags</a>. The permissions for those three actions require the ARN version that doesn't include a "
+            "trailing <code>:*</code>.</p>")
+
+
+def test_an_arn_documented_with_a_suffix_is_named_by_it_for_every_action_but_the_excepted(isolated, tmp_path):
+    formats = {"log-group": "arn:${Partition}:svc:${Region}:${Account}:log-group:${LogGroupName}",
+               "stream": "arn:${Partition}:svc:${Region}:${Account}:log-group:${LogGroupName}:log-stream:${Name}"}
+    actions = {"DeleteLogGroup": ["log-group"], "TagResource": ["log-group"], "UntagResource": ["log-group"],
+               "ListTags": ["log-group"], "PutEvents": ["stream"], "DescribeStreams": ["log-group"]}
+    write_models(tmp_path, {"svc": suffixed_model(SUFFIXED)})
+    document = r.build([reference("svc", actions, formats)], "test", tmp_path, "botocore test")
+    assert document["suffixedFormats"] == {
+        "svc": {"log-group": {"suffix": ":*", "name": "[a-z]+", "actions": ["DeleteLogGroup", "DescribeStreams"]}}}
+    assert r.derive(document, tmp_path) == []
+    document["suffixedFormats"] = {}
+    assert any("suffixedFormats differ from botocore" in problem for problem in r.derive(document, tmp_path))
+    for entry in ({"suffix": "", "name": "a", "actions": ["DeleteLogGroup"]},
+                  {"suffix": ":*", "name": "", "actions": ["DeleteLogGroup"]},
+                  {"suffix": ":*", "name": "a", "actions": []}, {"suffix": ":*", "name": "a", "actions": ["PutEvents"]},
+                  {"suffix": ":*", "actions": ["DeleteLogGroup"]}):
+        document["suffixedFormats"] = {"svc": {"log-group": entry}}
+        assert any(problem.startswith("suffixedFormats is not") for problem in r.validate(document)), entry
+
+
+@pytest.mark.parametrize("said, instead", [
+    ("for most API actions", "for some API actions"), ("of the log group. This", "of the thing. This"),
+    ("<a>ListTags</a>", "<a>ListEverything</a>")])
+def test_an_arn_suffix_documented_in_other_words_is_refused(isolated, tmp_path, said, instead):
+    write_models(tmp_path, {"svc": suffixed_model(SUFFIXED.replace(said, instead))})
+    listed = {"svc": {action: ["log-group"] for action in ("TagResource", "UntagResource", "ListTags")}}
+    with pytest.raises(ValueError, match="an ARN with a suffix, but its type or the actions"):
+        r.suffixed_formats({"svc": ["svc"]}, tmp_path, {"svc": {"log-group": "arn:${LogGroupName}"}}, listed)
+
+
 def test_an_arn_member_a_raw_message_header_stands_in_for_names_the_header_and_the_member_holding_it(isolated,
                                                                                                     tmp_path):
     # SES's SendRawEmail documents SourceArn as one an X-header of the raw message stands in for, and RawMessage.Data

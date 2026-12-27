@@ -9,6 +9,7 @@ import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.IamGlobalConditionKeys;
 import io.floci.aws.core.common.IamGlobalConditionKeys.ValueSource;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.RequestResources;
 import io.floci.aws.core.common.ResourcePolicyRequirements;
 import io.floci.aws.services.iam.model.CallerContext;
 import io.floci.aws.services.iam.model.PolicySource;
@@ -1889,38 +1890,11 @@ public class IamPolicyEvaluator {
         if (patterns == null) {
             return false;
         }
-        String alias = logGroupResourceAlias(action, resource);
+        // Matched inside each statement, so a denial, NotResource and a caller's ceilings keep their precedence.
         boolean matched = matchesAnyResource(patterns, resource, ctx, policyVariables(stmt))
-                || alias != null && matchesAnyResource(patterns, alias, ctx, policyVariables(stmt));
+                || RequestResources.otherPolicyArn(action, resource)
+                .filter(other -> matchesAnyResource(patterns, other, ctx, policyVariables(stmt))).isPresent();
         return stmt.getResources() != null ? matched : !matched;
-    }
-
-    /**
-     * Group-management policies accept both documented bare group ARNs and legacy :* ARNs.
-     * Match them inside each statement so explicit denies, NotResource and caller ceilings
-     * retain their normal precedence. Stream actions and the three ARN tag APIs stay distinct.
-     */
-    private static String logGroupResourceAlias(String action, String resource) {
-        if (action == null || !switch (action) {
-            case "logs:createloggroup", "logs:deleteloggroup", "logs:putretentionpolicy",
-                    "logs:deleteretentionpolicy", "logs:tagloggroup" -> true;
-            default -> false;
-        } || !AwsArnUtils.isArnFor(resource, "logs")) {
-            return null;
-        }
-        String target = AwsArnUtils.parse(resource).resource();
-        if (!target.startsWith("log-group:")) {
-            return null;
-        }
-        String name = target.substring("log-group:".length());
-        boolean suffixed = name.endsWith(":*");
-        if (suffixed) {
-            name = name.substring(0, name.length() - 2);
-        }
-        if (name.isEmpty() || name.indexOf(':') >= 0 || name.indexOf('*') >= 0 || name.indexOf('?') >= 0) {
-            return null;
-        }
-        return suffixed ? resource.substring(0, resource.length() - 2) : resource + ":*";
     }
 
     /**
