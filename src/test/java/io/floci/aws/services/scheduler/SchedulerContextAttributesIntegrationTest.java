@@ -182,6 +182,19 @@ class SchedulerContextAttributesIntegrationTest {
     }
 
     @Test
+    void defaultEventHasTheExecutionIdAsItsId() {
+        String dlqName = uniqueName("ctx-event-dlq");
+        String dlqUrl = harness.createQueue(dlqName);
+
+        harness.fireOnce(new Target(queueArn(uniqueName("ctx-missing-q")), ROLE_ARN, null, null), dlqName);
+
+        Message message = harness.deadLetter(dlqUrl);
+        JsonNode event = MAPPER.readTree(MAPPER.readTree(message.getBody()).path("MessageBody").asString());
+        assertEquals("Scheduled Event", event.path("detail-type").asString());
+        assertEquals(message.getMessageAttributes().get("EXECUTION_ID").getStringValue(), event.path("id").asString());
+    }
+
+    @Test
     void inputWithoutContextAttributesIsDeliveredUnchanged() {
         String queueName = uniqueName("ctx-plain-q");
         String queueUrl = harness.createQueue(queueName);
