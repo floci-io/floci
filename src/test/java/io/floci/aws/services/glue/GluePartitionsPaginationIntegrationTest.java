@@ -1,5 +1,6 @@
 package io.floci.aws.services.glue;
 
+import io.floci.aws.testing.GlueCatalogFixtures;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.services.glue.GlueClient;
@@ -74,7 +75,7 @@ class GluePartitionsPaginationIntegrationTest {
     }
 
     private static void withPartitions(BiConsumer<GlueClient, String> action) {
-        GlueCatalogPaginationTestSupport.withCatalog("741648700007", "partitions_", (client, database) -> {
+        GlueCatalogFixtures.withCatalog("741648700007", "partitions_", (client, database) -> {
             client.createTable(request -> request.databaseName(database).tableInput(input -> input.name("example")
                     .partitionKeys(key -> key.name("day").type("string"))
                     .storageDescriptor(sd -> sd.columns(column -> column.name("id").type("string")))));

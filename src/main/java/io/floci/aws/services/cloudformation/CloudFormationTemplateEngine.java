@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.AwsErrorMessages;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.JsonNodes;
@@ -24,7 +25,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
-import java.util.UUID;
 import java.util.function.Function;
 import java.util.function.UnaryOperator;
 import java.util.regex.Pattern;
@@ -1247,7 +1247,6 @@ public class CloudFormationTemplateEngine {
      * reference: the service's message followed by the SDK's description of the call.
      */
     static String sdkErrorMessage(String message, String service, int status, String errorCode) {
-        return message + " (Service: " + service + "; Status Code: " + status + "; Error Code: " + errorCode
-                + "; Request ID: " + UUID.randomUUID() + "; Proxy: null)";
+        return AwsErrorMessages.relayedBySdkV1(message, service, status, errorCode);
     }
 }
