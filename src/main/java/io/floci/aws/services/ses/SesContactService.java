@@ -873,9 +873,7 @@ public class SesContactService implements SesTaggable {
      * is opted out of everything. When no topic is given, so is one whose own
      * {@code DefaultSubscriptionStatus} is {@code OPT_OUT}. When a topic is given, an explicit preference
      * for it decides; absent one, the contact's {@code OPT_OUT} suppresses, and otherwise the topic's
-     * {@code DefaultSubscriptionStatus} is used. The contact-level value follows the SES model and was not
-     * probed at send time; the topic-default fallback is not documented by AWS but mirrors the
-     * effective-status model AWS uses for {@code ListContacts}.
+     * {@code DefaultSubscriptionStatus} is used. This follows the SES model and was not probed at send time.
      */
     public boolean isListManagementOptedOut(Contact contact, ContactList list, String topicName) {
         if (contact.isUnsubscribeAll()) {
