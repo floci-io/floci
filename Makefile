@@ -88,6 +88,8 @@
 # create, update and list operations, is generated from botocore's MWAA model by tools/aws/regen_mwaa_shapes.py.
 # src/main/resources/aws/amplify-request-shapes.json, the AWS Amplify request constraints for every operation, is
 # generated from botocore's Amplify model by tools/aws/regen_amplify_shapes.py.
+# src/main/resources/aws/amplifyuibuilder-request-shapes.json, the Amplify UI Builder request constraints for every
+# operation, is generated from botocore's UI Builder model by tools/aws/regen_amplifyuibuilder_shapes.py.
 # src/main/resources/aws/kinesisvideo-request-shapes.json, the Kinesis Video Streams request constraints of the
 # stream lifecycle operations, is generated from botocore's Kinesis Video model by
 # tools/aws/regen_kinesisvideo_shapes.py.
@@ -575,6 +577,7 @@ aws-data-sync-botocore: ## Regenerate only the AWS data derived from botocore, s
 	$(PYTHON) tools/aws/regen_rum_shapes.py
 	$(PYTHON) tools/aws/regen_mwaa_shapes.py
 	$(PYTHON) tools/aws/regen_amplify_shapes.py
+	$(PYTHON) tools/aws/regen_amplifyuibuilder_shapes.py
 	$(PYTHON) tools/aws/regen_kinesisvideo_shapes.py
 	$(PYTHON) tools/aws/regen_s3vectors_shapes.py
 	$(PYTHON) tools/aws/regen_payment_cryptography_shapes.py
@@ -788,6 +791,10 @@ aws-data-check-botocore: ## The AWS data derived from botocore must match a fres
 	}
 	@$(PYTHON) tools/aws/regen_amplify_shapes.py --check || { \
 		echo "error: AWS Amplify request shapes are out of date; run 'make aws-data-sync'."; \
+		exit 1; \
+	}
+	@$(PYTHON) tools/aws/regen_amplifyuibuilder_shapes.py --check || { \
+		echo "error: Amplify UI Builder request shapes are out of date; run 'make aws-data-sync'."; \
 		exit 1; \
 	}
 	@$(PYTHON) tools/aws/regen_kinesisvideo_shapes.py --check || { \

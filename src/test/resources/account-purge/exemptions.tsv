@@ -11,6 +11,7 @@ services.accessanalyzer.AccessAnalyzerService	storage only
 services.account.AccountRegions	storage only
 services.account.AccountService	storage only
 services.amplify.AmplifyDeploymentService	storage only
+services.amplifyuibuilder.AmplifyUiBuilderService	storage only
 services.apigateway.ApiGatewayService	to do: throttle buckets and cached stage responses
 services.apigatewayv2.websocket.WebSocketConnectionManager	to do: open WebSocket connections
 services.applicationautoscaling.ApplicationAutoScalingScheduledActionScheduler	no account state: a sweep over stored records

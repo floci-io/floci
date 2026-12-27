@@ -640,6 +640,8 @@ floci:
       enabled: true
     amplify:
       enabled: true
+    amplifyuibuilder:
+      enabled: true
     rolesanywhere:
       enabled: true
     xray:

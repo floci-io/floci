@@ -166,6 +166,40 @@
         "UpdateWebhook": {"method": "POST", "requestUri": "/webhooks/{webhookId}"}
       }
     },
+    "amplifyuibuilder": {
+      "credentialScope": "amplifyuibuilder",
+      "apiVersion": "2021-08-11",
+      "operations": {
+        "CreateComponent": {"method": "POST", "requestUri": "/app/{appId}/environment/{environmentName}/components"},
+        "CreateForm": {"method": "POST", "requestUri": "/app/{appId}/environment/{environmentName}/forms"},
+        "CreateTheme": {"method": "POST", "requestUri": "/app/{appId}/environment/{environmentName}/themes"},
+        "DeleteComponent": {"method": "DELETE", "requestUri": "/app/{appId}/environment/{environmentName}/components/{id}"},
+        "DeleteForm": {"method": "DELETE", "requestUri": "/app/{appId}/environment/{environmentName}/forms/{id}"},
+        "DeleteTheme": {"method": "DELETE", "requestUri": "/app/{appId}/environment/{environmentName}/themes/{id}"},
+        "ExchangeCodeForToken": {"method": "POST", "requestUri": "/tokens/{provider}"},
+        "ExportComponents": {"method": "GET", "requestUri": "/export/app/{appId}/environment/{environmentName}/components"},
+        "ExportForms": {"method": "GET", "requestUri": "/export/app/{appId}/environment/{environmentName}/forms"},
+        "ExportThemes": {"method": "GET", "requestUri": "/export/app/{appId}/environment/{environmentName}/themes"},
+        "GetCodegenJob": {"method": "GET", "requestUri": "/app/{appId}/environment/{environmentName}/codegen-jobs/{id}"},
+        "GetComponent": {"method": "GET", "requestUri": "/app/{appId}/environment/{environmentName}/components/{id}"},
+        "GetForm": {"method": "GET", "requestUri": "/app/{appId}/environment/{environmentName}/forms/{id}"},
+        "GetMetadata": {"method": "GET", "requestUri": "/app/{appId}/environment/{environmentName}/metadata"},
+        "GetTheme": {"method": "GET", "requestUri": "/app/{appId}/environment/{environmentName}/themes/{id}"},
+        "ListCodegenJobs": {"method": "GET", "requestUri": "/app/{appId}/environment/{environmentName}/codegen-jobs"},
+        "ListComponents": {"method": "GET", "requestUri": "/app/{appId}/environment/{environmentName}/components"},
+        "ListForms": {"method": "GET", "requestUri": "/app/{appId}/environment/{environmentName}/forms"},
+        "ListTagsForResource": {"method": "GET", "requestUri": "/tags/{resourceArn}"},
+        "ListThemes": {"method": "GET", "requestUri": "/app/{appId}/environment/{environmentName}/themes"},
+        "PutMetadataFlag": {"method": "PUT", "requestUri": "/app/{appId}/environment/{environmentName}/metadata/features/{featureName}"},
+        "RefreshToken": {"method": "POST", "requestUri": "/tokens/{provider}/refresh"},
+        "StartCodegenJob": {"method": "POST", "requestUri": "/app/{appId}/environment/{environmentName}/codegen-jobs"},
+        "TagResource": {"method": "POST", "requestUri": "/tags/{resourceArn}"},
+        "UntagResource": {"method": "DELETE", "requestUri": "/tags/{resourceArn}"},
+        "UpdateComponent": {"method": "PATCH", "requestUri": "/app/{appId}/environment/{environmentName}/components/{id}"},
+        "UpdateForm": {"method": "PATCH", "requestUri": "/app/{appId}/environment/{environmentName}/forms/{id}"},
+        "UpdateTheme": {"method": "PATCH", "requestUri": "/app/{appId}/environment/{environmentName}/themes/{id}"}
+      }
+    },
     "apigateway": {
       "credentialScope": "apigateway",
       "apiVersion": "2015-07-09",
