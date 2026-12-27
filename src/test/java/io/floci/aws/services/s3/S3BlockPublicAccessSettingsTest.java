@@ -95,4 +95,39 @@ class S3BlockPublicAccessSettingsTest {
         assertTrue(S3BlockPublicAccessSettings.parse(configuration(false, false, false, true))
                 .blocksAnything());
     }
+
+    /** The flags are XML Schema booleans, whose values are true, false, 1 and 0, with their whitespace collapsed. */
+    @Test
+    void aFlagHoldsAnXmlSchemaBoolean() {
+        for (String value : new String[] {"true", "false", "1", "0", " true "}) {
+            assertTrue(S3BlockPublicAccessSettings.flagsAreBooleans(
+                    "<PublicAccessBlockConfiguration><BlockPublicAcls>" + value
+                            + "</BlockPublicAcls></PublicAccessBlockConfiguration>"), value);
+        }
+        for (String value : new String[] {"not-a-boolean", "yes", "TRUE"}) {
+            assertFalse(S3BlockPublicAccessSettings.flagsAreBooleans(
+                    "<PublicAccessBlockConfiguration><RestrictPublicBuckets>" + value
+                            + "</RestrictPublicBuckets></PublicAccessBlockConfiguration>"), value);
+        }
+        assertTrue(S3BlockPublicAccessSettings.flagsAreBooleans("<PublicAccessBlockConfiguration/>"));
+    }
+
+    /** A flag holding elements of its own holds no boolean, whatever they hold, and the flags beside it are read. */
+    @Test
+    void aFlagHoldingElementsHoldsNoBoolean() {
+        assertFalse(S3BlockPublicAccessSettings.flagsAreBooleans("<PublicAccessBlockConfiguration><BlockPublicAcls>"
+                + "<Value>true</Value></BlockPublicAcls></PublicAccessBlockConfiguration>"));
+        assertFalse(S3BlockPublicAccessSettings.flagsAreBooleans("<PublicAccessBlockConfiguration>"
+                + "<BlockPublicAcls>true</BlockPublicAcls><IgnorePublicAcls>true<Value/></IgnorePublicAcls>"
+                + "</PublicAccessBlockConfiguration>"));
+        assertTrue(S3BlockPublicAccessSettings.flagsAreBooleans("<PublicAccessBlockConfiguration>"
+                + "<BlockPublicAcls>true</BlockPublicAcls><RestrictPublicBuckets>0</RestrictPublicBuckets>"
+                + "</PublicAccessBlockConfiguration>"));
+    }
+
+    @Test
+    void aFlagOfOneIsOn() {
+        assertTrue(S3BlockPublicAccessSettings.parse(configuration(false, false, false, false)
+                .replace("<IgnorePublicAcls>false<", "<IgnorePublicAcls>1<")).ignorePublicAcls());
+    }
 }

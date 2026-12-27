@@ -104,6 +104,7 @@ quarkus:
         - bedrock/*.yaml
         - eks/*.json
         - aws/*.json
+        - aws/sdk-models.zip
         - ssm/*.json
         - proto/**/*.proto
         - iam/service-linked-roles.tsv
@@ -111,6 +112,7 @@ quarkus:
         - cloudformation/*.json
         - cloudformation/*.tsv
         - mwaa/*.tsv
+        - mwaa/*.py
         - redshift/*.sql
         - dsql/*.sql
         - i18n/*.properties
@@ -227,6 +229,7 @@ floci:
   # Shared mock-response config for Textract/Comprehend/Rekognition/Translate. See AiMockConfigLoader.
   ai-mock-config-file: ${AI_MOCK_CONFIG:}
   storage:
+    # region-migration-file: /path/to/region-mappings.json  # FLOCI_STORAGE_REGION_MIGRATION_FILE
     # Supported modes: memory, persistent, hybrid, wal
     mode: memory
     persistent-path: ./data
@@ -838,6 +841,24 @@ floci:
         enabled: false                      # true = run Apache Livy's server on a docker cluster that installs Livy
         # urls: https://archive.apache.org/dist/incubator/livy/0.8.0-incubating/apache-livy-0.8.0-incubating_2.12-bin.zip
         # sha512: 467c977d4c72c67c2f7fa08134b9d0eeb5123b843cba67b5840620dba521e7f8cd532e7ab00b97b3e73cd737658f8937b0fea6e8179242a5f1a6ce29ba7b1d4f
+      zeppelin:
+        enabled: false                      # true = run Apache Zeppelin's server on a docker cluster that installs Zeppelin
+        # urls: https://archive.apache.org/dist/zeppelin/zeppelin-0.11.1/zeppelin-0.11.1-bin-netinst.tgz
+        # sha512: b4f40e2702c901ab69465e6f3a0ef37bd8148960162de46822d51fabf2a0883e09302bb2b6aa0d91145fdc2228aaca1918757eb15473a2a99d447fa6c317015b
+      oozie:
+        enabled: false                      # true = run Apache Oozie's server on a docker cluster that installs Oozie
+        # urls: https://s3.amazonaws.com/repos.bigtop.apache.org/releases/3.2.1/rockylinux/8/x86_64/oozie/noarch/oozie-5.2.1-2.el8.noarch.rpm
+        # sha512: 85f86241345f3a83d1f4f9ffa23928908d93d7cb9a87e0aa85cae784c9975bb7f4c18d8553cbc9b1dc441cf9f2000cc2129fd9fd9ca56763b77b9d3c0297b873
+        # client-urls: https://s3.amazonaws.com/repos.bigtop.apache.org/releases/3.2.1/rockylinux/8/x86_64/oozie/noarch/oozie-client-5.2.1-2.el8.noarch.rpm
+        # client-sha512: 47df2f0b4346bf5ab91749027f608112586a7bd12ca5bd1cdae238581a7fee14fb41e62e59ef802340fa023ddca96a55b35837b58b7ef2ebf7f3f719e566becc
+      hue:
+        enabled: false                      # true = run Hue beside the primary node of a docker cluster with Hue
+        # image: gethue/hue:%s              # %s = the release's Hue version
+        # memory-mb: 1024                   # its container's memory
+      jupyterhub:
+        enabled: false                      # true = run JupyterHub beside a docker cluster's primary node
+        # image: jupyter/scipy-notebook:hub-%s  # %s = the release's JupyterHub version
+        # memory-mb: 2048                   # its container's memory, its users' notebook servers and kernels included
       flink:
         enabled: false                      # true = add EMR's Flink to a docker cluster that installs Flink
         # image-template: public.ecr.aws/emr-on-eks/flink/%s-flink:latest   # %s = the cluster's release label
@@ -885,6 +906,9 @@ floci:
       xks:
         allowed-private-proxy-hosts: []
         credential-encryption-key: ${FLOCI_SERVICES_KMS_XKS_CREDENTIAL_ENCRYPTION_KEY:}
+      attestation:
+        trusted-root-certificates-path: ${FLOCI_SERVICES_KMS_ATTESTATION_TRUSTED_ROOT_CERTIFICATES_PATH:}
+        pcr8-service-names: {}
     cognito:
       enabled: true
       google-issuer: https://accounts.google.com
@@ -1130,6 +1154,8 @@ floci:
         # model-mapping: "anthropic.claude-3-sonnet-20240229-v1:0=claude-3-sonnet"
       guardrails:
         enabled: false   # apply Converse's guardrailConfig and InvokeModel's guardrail headers
+        semantic-checks: none   # none, or cli: cli.command's model checks topics, filters, grounding, context PII
+        # semantic-checks-model-id: my-classifier-model   # required, and not an ARN, when semantic-checks is cli
       cli:
         request-timeout-seconds: 300
         max-concurrency: 4     # commands running at once; more requests wait in order
@@ -1298,6 +1324,7 @@ floci:
       allowed-private-origin-hosts: []
     appsync:
       enabled: true
+      # trusted-cognito-pools-file: /etc/floci/appsync-pools.json
       schema-worker-threads: 4
       schema-worker-shutdown-timeout-seconds: 30
       vtl-max-loops: 10000                 # Maximum #foreach iterations a VTL resolver template may execute (truncates the loop, does not fail the template)
@@ -1406,6 +1433,12 @@ floci:
       enabled: true
     signer:
       enabled: true
+    amplify:
+      enabled: true
+      # docker-network: floci-network
+      default-build-image: "node:22"           # FLOCI_SERVICES_AMPLIFY_DEFAULT_BUILD_IMAGE
+    rolesanywhere:
+      enabled: true
     xray:
       enabled: true
     cognitoidentity:
@@ -1416,6 +1449,7 @@ floci:
       enabled: true
     aps:
       enabled: true
+      cloudwatch-metrics-enabled: true   # FLOCI_SERVICES_APS_CLOUDWATCH_METRICS_ENABLED - publish AMP's AWS/Prometheus metrics (anomaly detectors, Cortex) to CloudWatch once a minute
       # cortex-url: http://floci-cortex:9009  # set to skip Cortex container management; run with -auth.enabled=true
       # Exact version on purpose: a cached :latest is never re-pulled.
       cortex-image: "quay.io/cortexproject/cortex:v1.22.0"

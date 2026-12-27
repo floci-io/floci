@@ -17,10 +17,11 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 class TemplatedTargetInputTest {
 
     private static final String LAMBDA = "arn:aws:lambda:us-east-1:000000000000:function:f";
+    private static final String ECS = "arn:aws:ecs:us-east-1:000000000000:cluster/c";
     private static final List<String> JSON_TARGETS = List.of(LAMBDA,
             "arn:aws:states:us-east-1:000000000000:stateMachine:m",
             "arn:aws:events:us-east-1:000000000000:event-bus/default",
-            "arn:aws:ecs:us-east-1:000000000000:cluster/c");
+            ECS);
     private static final List<String> TEXT_TARGETS = List.of("arn:aws:sqs:us-east-1:000000000000:q",
             "arn:aws:sns:us-east-1:000000000000:t", "arn:aws:kinesis:us-east-1:000000000000:stream/s");
 
@@ -59,6 +60,62 @@ class TemplatedTargetInputTest {
             "{\"a\":1,\"a\":2}", "{\"a\":null}"})
     void anyNumberOfJsonValuesIsAccepted(String input) {
         assertDoesNotThrow(() -> TemplatedTargetInput.requireValid(LAMBDA, input));
+    }
+
+    static Stream<Arguments> notATaskOverride() {
+        return Stream.of(
+                Arguments.of("1", ", column: 1"), Arguments.of("\"s\"", ", column: 1"), Arguments.of("[]", ", column: 1"),
+                Arguments.of(" \n ", ""),
+                Arguments.of("{\"a\":1}", ", column: 7"), Arguments.of("{\"a\":\"long\"}", ", column: 7"),
+                Arguments.of("{\"a\":true}", ", column: 10"), Arguments.of("{\"a\":[]}", ", column: 7"),
+                Arguments.of("{\"Cpu\":\"1\"}", ", column: 9"),
+                Arguments.of("{\"cpu\":[],\"a\":1}", ", column: 8"), Arguments.of("{\"cpu\":{}}", ", column: 8"),
+                Arguments.of("{\"containerOverrides\":{}}", ", column: 23"),
+                Arguments.of("{\"containerOverrides\":\"\"}", ", column: 23"),
+                Arguments.of("{\"containerOverrides\":[1]}", ", column: 24"),
+                Arguments.of("{\"containerOverrides\":[{\"name\":\"a\",\"x\":1}]}", ", column: 41"),
+                Arguments.of("{\"containerOverrides\":[{\"command\":[\"a\",[]]}]}", ", column: 40"),
+                Arguments.of("{\"ephemeralStorage\":{\"x\":1}}", ", column: 27"),
+                Arguments.of("{\"containerOverrides\":[{\"cpu\":true}]}", ", column: 31"),
+                Arguments.of("{\"containerOverrides\":[{\"cpu\":\"1.5\"}]}", ", column: 31"),
+                Arguments.of("{\"containerOverrides\":[{\"cpu\":\"2147483648\"}]}", ", column: 31"),
+                Arguments.of("{\"containerOverrides\":[{\"cpu\":2147483648}]}", ", column: 41"),
+                Arguments.of("{\"containerOverrides\":[{\"cpu\":1e20}]}", ", column: 35"));
+    }
+
+    @ParameterizedTest
+    @MethodSource("notATaskOverride")
+    void anEcsInputThatIsNoTaskOverrideNamesThePlace(String input, String column) {
+        assertRefused("Unable to convert target input to TaskOverride, JSON syntax error in input: [Source: REDACTED "
+                + "(`StreamReadFeature.INCLUDE_SOURCE_IN_LOCATION` disabled); line: 1" + column + "]", ECS, input);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"{}", "{\"cpu\":1}", "{\"cpu\":true}", "{\"cpu\":null}", "{} {\"a\":1}", "{\"cpu\":\"1\"} []",
+            "{\"containerOverrides\":[null]}", "{\"containerOverrides\":[{\"cpu\":1.5}]}",
+            "{\"containerOverrides\":[{\"cpu\":\"\"},{\"cpu\":\" 1 \"},{\"cpu\":\"null\"},{\"cpu\":\"+1\"}]}",
+            "{\"containerOverrides\":[{\"command\":[\"a\",1,null]}]}",
+            "{\"containerOverrides\":[{\"environment\":[{\"name\":\"a\",\"value\":1}]}]}",
+            "{\"containerOverrides\":[{\"resourceRequirements\":[{\"type\":\"other\"}]}]}"})
+    void anEcsInputTakesWhatConvertsToATaskOverride(String input) {
+        assertDoesNotThrow(() -> TemplatedTargetInput.requireValid(ECS, input));
+    }
+
+    @Test
+    void anEcsInputIsReadAsJsonBeforeItIsConverted() {
+        assertRefused("JSON syntax error in input for the target: [Source: REDACTED "
+                + "(`StreamReadFeature.INCLUDE_SOURCE_IN_LOCATION` disabled); line: 1, column: 12]", ECS,
+                "{\"a\":1,\"b\":x}");
+        assertRefused("Input for the target is not a valid JSON text.", ECS, "null");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {" null", "null ", "null {}"})
+    void anEcsInputWhoseFirstValueIsNullIsAnInternalError(String input) {
+        AwsException refused = assertThrows(AwsException.class, () -> TemplatedTargetInput.requireValid(ECS, input));
+        assertEquals("InternalServerException", refused.getErrorCode());
+        assertEquals(500, refused.getHttpStatus());
+        assertEquals("Unexpected error occurred while processing the request. Please try again.", refused.getMessage());
     }
 
     @Test

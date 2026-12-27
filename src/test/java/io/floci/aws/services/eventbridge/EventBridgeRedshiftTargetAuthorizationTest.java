@@ -75,9 +75,9 @@ class EventBridgeRedshiftTargetAuthorizationTest {
         assertEquals(List.of(
                 new Permission("redshift-data:ExecuteStatement", CLUSTER_ARN),
                 new Permission("redshift:GetClusterCredentials",
-                        "arn:aws:redshift:us-east-1:" + ACCOUNT + ":dbuser:warehouse/admin"),
+                        "arn:aws:redshift:us-east-1:" + ACCOUNT + ":dbname:warehouse/dev"),
                 new Permission("redshift:GetClusterCredentials",
-                        "arn:aws:redshift:us-east-1:" + ACCOUNT + ":dbname:warehouse/dev")), permissions());
+                        "arn:aws:redshift:us-east-1:" + ACCOUNT + ":dbuser:warehouse/admin")), permissions());
         verify(redshiftDataService).executeStatement(any(JsonNode.class), eq("us-east-1"), eq(ROLE_ARN));
     }
 
@@ -103,7 +103,9 @@ class EventBridgeRedshiftTargetAuthorizationTest {
         invoker.invokeTarget(target("arn:aws:redshift:us-east-1:999999999999:cluster:warehouse", parameters),
                 EVENT, "us-east-1");
 
-        assertEquals(List.of(new Permission("redshift-data:ExecuteStatement", CLUSTER_ARN)), permissions());
+        assertEquals(List.of(new Permission("redshift-data:ExecuteStatement", CLUSTER_ARN),
+                new Permission("redshift:GetClusterCredentialsWithIAM",
+                        "arn:aws:redshift:us-east-1:" + ACCOUNT + ":dbname:warehouse/dev")), permissions());
     }
 
     @Test
@@ -131,14 +133,16 @@ class EventBridgeRedshiftTargetAuthorizationTest {
     }
 
     @Test
-    void blankDbUserAddsNoCredentialsPermission() {
+    void blankDbUserNeedsTheCredentialsOfTheIamIdentity() {
         RedshiftDataParameters parameters = parameters("dev");
         parameters.setDbUser("");
         parameters.setSql("select 1");
 
         invoker.invokeTarget(target(CLUSTER_ARN, parameters), EVENT, "us-east-1");
 
-        assertEquals(List.of(new Permission("redshift-data:ExecuteStatement", CLUSTER_ARN)), permissions());
+        assertEquals(List.of(new Permission("redshift-data:ExecuteStatement", CLUSTER_ARN),
+                new Permission("redshift:GetClusterCredentialsWithIAM",
+                        "arn:aws:redshift:us-east-1:" + ACCOUNT + ":dbname:warehouse/dev")), permissions());
     }
 
     @Test
@@ -189,13 +193,15 @@ class EventBridgeRedshiftTargetAuthorizationTest {
     }
 
     @Test
-    void clusterTargetWithoutADbUserOrSecretNeedsOnlyTheDataApiAction() {
+    void clusterTargetWithoutADbUserOrSecretNeedsTheCredentialsOfTheIamIdentity() {
         RedshiftDataParameters parameters = parameters("dev");
         parameters.setSql("select 1");
 
         invoker.invokeTarget(target(CLUSTER_ARN, parameters), EVENT, "us-east-1");
 
-        assertEquals(List.of(new Permission("redshift-data:ExecuteStatement", CLUSTER_ARN)), permissions());
+        assertEquals(List.of(new Permission("redshift-data:ExecuteStatement", CLUSTER_ARN),
+                new Permission("redshift:GetClusterCredentialsWithIAM",
+                        "arn:aws:redshift:us-east-1:" + ACCOUNT + ":dbname:warehouse/dev")), permissions());
     }
 
     @Test

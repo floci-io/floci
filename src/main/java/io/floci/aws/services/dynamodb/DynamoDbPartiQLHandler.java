@@ -21,6 +21,7 @@ import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
@@ -941,28 +942,29 @@ class DynamoDbPartiQLHandler {
                 + joinOperands(filters, " AND ", eav, ean);
     }
 
-    JsonNode toTypedNode(PVal val) {
+    static JsonNode toTypedNode(PVal val) {
         return switch (val) {
-            case PVal.Str s  -> mapper.createObjectNode().put("S", s.v());
-            case PVal.Num n  -> mapper.createObjectNode().put("N", DynamoDbNumberUtils.validateAndNormalize(n.v()));
-            case PVal.Bool b -> mapper.createObjectNode().put("BOOL", b.v());
-            case PVal.Null ignored -> mapper.createObjectNode().put("NULL", true);
+            case PVal.Str s  -> JsonNodeFactory.instance.objectNode().put("S", s.v());
+            case PVal.Num n  -> JsonNodeFactory.instance.objectNode()
+                    .put("N", DynamoDbNumberUtils.validateAndNormalize(n.v()));
+            case PVal.Bool b -> JsonNodeFactory.instance.objectNode().put("BOOL", b.v());
+            case PVal.Null ignored -> JsonNodeFactory.instance.objectNode().put("NULL", true);
             case PVal.Av av -> av.node();
             case PVal.ListOf list -> {
-                ObjectNode node = mapper.createObjectNode();
+                ObjectNode node = JsonNodeFactory.instance.objectNode();
                 ArrayNode items = node.putArray("L");
                 list.items().forEach(item -> items.add(toTypedNode(item)));
                 yield node;
             }
             case PVal.Tuple tuple -> {
-                ObjectNode node = mapper.createObjectNode();
+                ObjectNode node = JsonNodeFactory.instance.objectNode();
                 ObjectNode fields = node.putObject("M");
                 tuple.fields().forEach((name, value) -> fields.set(name, toTypedNode(value)));
                 yield node;
             }
             case PVal.Attribute ignored -> throw new IllegalStateException("A path has no value to convert");
             case PVal.Bag bag -> {
-                ObjectNode node = mapper.createObjectNode();
+                ObjectNode node = JsonNodeFactory.instance.objectNode();
                 ArrayNode members = node.putArray(bag.type());
                 bag.members().forEach(member -> members.add(toTypedNode(member).path(bag.type().substring(0, 1))));
                 yield node;

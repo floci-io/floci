@@ -510,6 +510,31 @@ class TagOnCreateTest {
                 TagOnCreate.requestTagContexts(table));
     }
 
+    /**
+     * RDS names a key of its own for a request's tags, {@code rds:req-tag/<key>}, which the Service Reference lists on
+     * AddTagsToResource and on a DB instance's create, not on CreateDBProxy.
+     */
+    @Test
+    void anRdsRequestsTagsAreGivenAsItsOwnKeyOnTheActionsTakingIt() {
+        String tags = "&Tags.Tag.1.Key=stage&Tags.Tag.1.Value=qa";
+        Map<String, List<String>> plain = Map.of("aws:RequestTag/stage", List.of("qa"),
+                "aws:TagKeys", List.of("stage"));
+        Map<String, List<String>> keyed = Map.of("aws:RequestTag/stage", List.of("qa"),
+                "rds:req-tag/stage", List.of("qa"), "aws:TagKeys", List.of("stage"));
+        for (String operation : List.of("CreateDBInstance", "AddTagsToResource")) {
+            assertEquals(List.of(keyed), TagOnCreate.requestTagContexts(TagOnCreate.of("rds:" + operation,
+                    form("Action=" + operation + tags)).orElseThrow()), operation);
+        }
+        Tagging proxy = TagOnCreate.of("rds:CreateDBProxy", form("Action=CreateDBProxy" + tags)).orElseThrow();
+        assertEquals(List.of(plain), TagOnCreate.requestTagContexts(proxy));
+        assertEquals(keyed, TagOnCreate.conditionContext(proxy, "rds:AddTagsToResource", proxy.sets().getFirst(),
+                "rds:CreateDBProxy"));
+        // A removal lists the keys alone, with no value to give the key.
+        assertEquals(List.of(Map.of("aws:TagKeys", List.of("stage"))), TagOnCreate.requestTagContexts(TagOnCreate.of(
+                "rds:RemoveTagsFromResource", form("Action=RemoveTagsFromResource&TagKeys.member.1=stage"))
+                .orElseThrow()));
+    }
+
     @Test
     void anOperationTheTableDoesNotReadOrARequestCarryingNoTagsNeedsNothingHere() {
         assertEquals(Optional.empty(), TagOnCreate.of("sqs:SendMessage", json("{\"tags\":{\"a\":\"b\"}}")));

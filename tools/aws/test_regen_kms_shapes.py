@@ -319,3 +319,27 @@ def test_a_statement_or_a_guide_naming_no_caller_s_account_or_no_via_service_nam
     changed["managedKeys"]["aliasFormat"] = "service-name"
     with pytest.raises(ValueError, match="holds no prefix before the service's name"):
         managed_key_policy(changed)
+
+
+ATTESTED_MODEL = {
+    "operations": {"Decrypt": {"input": {"shape": "DecryptRequest"}}, "ListKeys": {}},
+    "shapes": {
+        "DecryptRequest": {"type": "structure", "members": {"Recipient": {"shape": "RecipientInfo"}}},
+        "RecipientInfo": {"type": "structure", "members": {"AttestationDocument": {"shape": "DocumentType"}}},
+        "DocumentType": {"type": "blob", "min": 1, "max": 262144},
+    },
+}
+
+
+def test_the_attestation_document_is_the_one_the_operations_taking_a_recipient_hold():
+    document: dict = {}
+    k.attestation(ATTESTED_MODEL, document, {"keys": [{"operations": ["Decrypt"]}], "document": {"digest": "SHA384"}})
+    assert document["attestation"] == {
+        "recipient": "Recipient", "member": "AttestationDocument", "operations": ["Decrypt"], "shape": "DocumentType",
+        "length": {"min": 1, "max": 262144}, "age": "age_in_seconds", "serviceNames": "service_names",
+        "digest": "SHA384"}
+
+
+def test_an_attestation_key_on_other_operations_than_the_ones_taking_a_recipient_is_refused():
+    with pytest.raises(ValueError, match="on other operations than the ones taking a Recipient: Decrypt"):
+        k.attestation(ATTESTED_MODEL, {}, {"keys": [{"operations": ["Decrypt", "Encrypt"]}], "document": {}})

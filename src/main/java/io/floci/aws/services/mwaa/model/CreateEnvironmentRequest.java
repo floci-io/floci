@@ -66,6 +66,9 @@ public class CreateEnvironmentRequest {
     @JsonProperty("IdentityCenterConfiguration")
     private IdentityCenterConfiguration identityCenterConfiguration;
 
+    @JsonProperty("Teams")
+    private Map<String, TeamConfig> teams;
+
     @JsonProperty("WebserverAccessMode")
     private String webserverAccessMode;
 
@@ -156,6 +159,9 @@ public class CreateEnvironmentRequest {
     public void setIdentityCenterConfiguration(IdentityCenterConfiguration identityCenterConfiguration) {
         this.identityCenterConfiguration = identityCenterConfiguration;
     }
+
+    public Map<String, TeamConfig> getTeams() { return teams; }
+    public void setTeams(Map<String, TeamConfig> teams) { this.teams = teams; }
 
     public Integer getMaxWorkers() { return maxWorkers; }
     public void setMaxWorkers(Integer maxWorkers) { this.maxWorkers = maxWorkers; }

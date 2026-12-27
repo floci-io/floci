@@ -29,6 +29,19 @@ class AccessDeniedFormsTest {
                 AccessDeniedForms.message("ses", SES_V1, true, CALLER, "ses:SendEmail", IDENTITY, REASON));
     }
 
+    /**
+     * An API named as botocore names it words a refusal in its own form: S3 quotes the resource ("on resource:
+     * \"arn:aws:s3:::bucket\""); an API the table gives no form has none.
+     */
+    @Test
+    void anApiNamedAsBotocoreNamesItWordsARefusalInItsForm() {
+        assertEquals(Optional.of("User: " + CALLER + " is not authorized to perform: s3:PutBucketAcl on resource: "
+                        + "\"arn:aws:s3:::bucket\" " + REASON),
+                AccessDeniedForms.apiMessage("s3", CALLER, "s3:PutBucketAcl", "arn:aws:s3:::bucket", REASON));
+        assertEquals(Optional.empty(),
+                AccessDeniedForms.apiMessage("s3control", CALLER, "s3:PutAccessPointPolicy", "arn", REASON));
+    }
+
     /** A Query request naming another version, or none, reaches v1's handler, the one Query API signed as SES. */
     @Test
     void aQueryRequestNamingAnotherVersionIsAnsweredAsV1() {

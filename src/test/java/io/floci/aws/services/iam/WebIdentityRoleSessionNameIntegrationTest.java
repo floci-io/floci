@@ -98,8 +98,12 @@ class WebIdentityRoleSessionNameIntegrationTest {
     }
 
     private AssumeRoleWithWebIdentityResponse assume(Role role, String sessionName) {
+        return assume(role.arn(), sessionName);
+    }
+
+    private AssumeRoleWithWebIdentityResponse assume(String roleArn, String sessionName) {
         String token = oidc.mintServiceAccountToken(keyName, issuer, "default", "app", "sts.amazonaws.com", 3600);
-        AssumeRoleWithWebIdentityResponse response = sts.assumeRoleWithWebIdentity(b -> b.roleArn(role.arn())
+        AssumeRoleWithWebIdentityResponse response = sts.assumeRoleWithWebIdentity(b -> b.roleArn(roleArn)
                 .roleSessionName(sessionName).webIdentityToken(token));
         sessions.add(response.credentials().accessKeyId());
         return response;
@@ -135,12 +139,23 @@ class WebIdentityRoleSessionNameIntegrationTest {
     void aTrustPolicysRefusalIsLoggedWithTheProviderAndSubject() {
         Role role = role(sessionNameCondition("deploy-42"));
 
-        List<String> logged = LogCapture.formatted(StsQueryHandler.class,
-                () -> assertThrows(StsException.class, () -> assume(role, "deploy-43"))).stream()
-                .filter(line -> line.contains(role.arn())).toList();
+        List<String> logged = LogCapture.formattedContaining(StsQueryHandler.class, role.arn(),
+                () -> assertThrows(StsException.class, () -> assume(role, "deploy-43")));
 
         assertEquals(List.of("IAM trust policy DENY: caller=" + providerArn + " subject=" + SUBJECT
                 + " action=sts:AssumeRoleWithWebIdentity role=" + role.arn()), logged);
+    }
+
+    @Test
+    void anUnknownRolesRefusalIsLoggedWithTheProviderAndSubject() {
+        String roleArn = "arn:aws:iam::" + ACCOUNT + ":role/never-created-"
+                + UUID.randomUUID().toString().substring(0, 8);
+
+        List<String> logged = LogCapture.formattedContaining(StsQueryHandler.class, roleArn,
+                () -> assertThrows(StsException.class, () -> assume(roleArn, "deploy-42")));
+
+        assertEquals(List.of("STS DENY: caller=" + providerArn + " subject=" + SUBJECT
+                + " action=sts:AssumeRoleWithWebIdentity role=" + roleArn + ", which does not exist"), logged);
     }
 
     @Test

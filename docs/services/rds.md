@@ -373,6 +373,14 @@ this does not change a plan.
 groups as well as customer-created groups, in both named and list responses. Managed default ARNs
 use the request's account, region, and partition with the `cluster-pg:<group-name>` resource form.
 
+## IAM condition keys
+
+With IAM enforcement on, a policy can condition on the DB instance a request asks for or names: `rds:DatabaseClass`,
+`rds:DatabaseEngine`, `rds:DatabaseName`, `rds:MultiAz`, `rds:Piops`, `rds:StorageEncrypted`, `rds:StorageSize` and
+`rds:Vpc`, and on a resource's tags by its own key (`rds:db-tag/<key>`, `rds:pg-tag/<key>`). The tags a
+request gives are read as `rds:req-tag/<key>` beside `aws:RequestTag/<key>`, on the actions AWS lists the key for. See
+[IAM](iam.md) for where each value comes from.
+
 ## Boolean parameters
 
 The following parameters accept `true` or `false` (case-insensitive). Other values,

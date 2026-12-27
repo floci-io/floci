@@ -1,6 +1,7 @@
 package io.floci.aws.services.apigateway;
 
 import io.floci.aws.testing.EnforcementFixtures;
+import io.floci.aws.testing.EnforcementFixtures.SignedSession;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.RestAssuredJsonUtils;
@@ -22,7 +23,10 @@ import java.util.UUID;
 
 import static io.floci.aws.services.apigateway.ApiGatewayLambdaFixtures.ACCOUNT;
 import static io.floci.aws.services.apigateway.ApiGatewayLambdaFixtures.REGION;
+import static io.floci.aws.services.apigateway.ApiGatewayLambdaFixtures.allow;
 import static io.floci.aws.services.apigateway.ApiGatewayLambdaFixtures.apiGateway;
+import static io.floci.aws.services.apigateway.ApiGatewayLambdaFixtures.caller;
+import static io.floci.aws.services.apigateway.ApiGatewayLambdaFixtures.executeAs;
 import static io.floci.aws.services.apigateway.ApiGatewayLambdaFixtures.signed;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
@@ -34,7 +38,8 @@ import static org.hamcrest.Matchers.equalTo;
  * it cannot, the gateway answers 500 "Internal server error"; when the role may not make the call, the service's own
  * access denied answer comes back as the integration's response, and the integration responses map it by its status.
  * One without a role, and one passing through a caller that no signature authenticated, is decided by the target's
- * resource policy.
+ * resource policy. One passing through a caller whose signature was verified is asked as that caller: the caller's
+ * policies and the target's resource policy decide together, in whichever account the target is.
  */
 @QuarkusTest
 @TestProfile(IamEnforcementProfile.class)
@@ -77,14 +82,14 @@ class ApiGatewayAwsServicePermissionIntegrationTest {
 
     @Test
     void roleAllowedToPublishToTheTopicPublishes() {
-        String apiId = publishApi(role(statement("sns:Publish", topicArn)));
+        String apiId = publishApi(role(allow("sns:Publish", topicArn)));
 
         execute(apiId).statusCode(200).body(containsString("MessageId"));
     }
 
     @Test
     void roleAllowedToPublishToAnotherTopicGetsTheServicesAccessDenied() {
-        String apiId = publishApi(role(statement("sns:Publish", topicArn + "-other")));
+        String apiId = publishApi(role(allow("sns:Publish", topicArn + "-other")));
 
         execute(apiId).statusCode(403)
                 .body("__type", equalTo("AccessDeniedException"))
@@ -93,7 +98,7 @@ class ApiGatewayAwsServicePermissionIntegrationTest {
 
     @Test
     void roleThatDoesNotTrustApiGatewayAnswersInternalServerError() {
-        String apiId = publishApi(createRole("lambda.amazonaws.com", policy(statement("sns:Publish", topicArn))));
+        String apiId = publishApi(createRole("lambda.amazonaws.com", policy(allow("sns:Publish", topicArn))));
 
         execute(apiId).statusCode(500).body("message", equalTo("Internal server error"));
     }
@@ -124,9 +129,90 @@ class ApiGatewayAwsServicePermissionIntegrationTest {
     }
 
     @Test
+    void callerPassthroughOnASignedMethodPublishesWhenTheCallersPoliciesAllowIt() throws Exception {
+        String apiId = publishApi(PASSTHROUGH, topicArn, "AWS_IAM");
+
+        executeAs(apiId, "/send", caller(roleCleanup, allow("sns:Publish", topicArn)))
+                .statusCode(200).body(containsString("MessageId"));
+    }
+
+    @Test
+    void callerPassthroughOnASignedMethodIsRefusedWhenTheCallersPoliciesDoNotAllowThePublish() throws Exception {
+        String apiId = publishApi(PASSTHROUGH, topicArn, "AWS_IAM");
+
+        executeAs(apiId, "/send",
+                caller(roleCleanup, allow("sns:Publish", topicArn + "-other")))
+                .statusCode(403)
+                .body("__type", equalTo("AccessDeniedException"))
+                .body("message", containsString("is not authorized to perform: sns:Publish"));
+    }
+
+    /**
+     * API Gateway makes the call, so the connection the client's request arrived on gives it no keys: a caller whose
+     * policy allows the publish only over plain HTTP, which the client's request was sent over, is refused it.
+     */
+    @Test
+    void callerPassthroughOnASignedMethodCarriesNoneOfTheClientsConnectionKeys() throws Exception {
+        String apiId = publishApi(PASSTHROUGH, topicArn, "AWS_IAM");
+        String overPlainHttp = "{\"Effect\":\"Allow\",\"Action\":\"sns:Publish\",\"Resource\":\"" + topicArn
+                + "\",\"Condition\":" + EnforcementFixtures.condition("Bool", "aws:SecureTransport", "false") + "}";
+
+        executeAs(apiId, "/send", caller(roleCleanup, overPlainHttp)).statusCode(403)
+                .body("message", containsString("is not authorized to perform: sns:Publish"));
+    }
+
+    /** The call is one a service makes for the principal, whose {@code aws:ViaAWSService} is true. */
+    @Test
+    void callerPassthroughOnASignedMethodIsACallThroughAnAwsService() throws Exception {
+        String apiId = publishApi(PASSTHROUGH, topicArn, "AWS_IAM");
+        String direct = "{\"Effect\":\"Deny\",\"Action\":\"sns:Publish\",\"Resource\":\"*\",\"Condition\":"
+                + EnforcementFixtures.condition("Bool", "aws:ViaAWSService", "false") + "}";
+
+        executeAs(apiId, "/send",
+                caller(roleCleanup, allow("sns:Publish", topicArn), direct))
+                .statusCode(200).body(containsString("MessageId"));
+    }
+
+    @Test
+    void callerPassthroughOnASignedMethodPublishesToAnotherAccountsTopicWhenBothSidesAllowIt() throws Exception {
+        String otherTopic = otherAccountTopic();
+        // The topic is checked as the ARN names it and as the API's account's topic of that name, so the caller's
+        // policy covers the name in any account.
+        String topicInAnyAccount = "arn:aws:sns:" + REGION + ":*:" + otherTopic.substring(otherTopic.lastIndexOf(':') + 1);
+        SignedSession caller = caller(roleCleanup, allow("sns:Publish", topicInAnyAccount));
+        allowPublishTo(otherTopic);
+        String apiId = publishApi(PASSTHROUGH, otherTopic, "AWS_IAM");
+
+        executeAs(apiId, "/send", caller).statusCode(200).body(containsString("MessageId"));
+    }
+
+    @Test
+    void callerPassthroughOnASignedMethodIsRefusedAnotherAccountsTopicWhenOnlyTheTopicPolicyAllowsIt()
+            throws Exception {
+        String otherTopic = otherAccountTopic();
+        SignedSession caller = caller(roleCleanup);
+        allowPublishTo(otherTopic);
+        String apiId = publishApi(PASSTHROUGH, otherTopic, "AWS_IAM");
+
+        executeAs(apiId, "/send", caller).statusCode(403)
+                .body("message", containsString("is not authorized to perform: sns:Publish"));
+    }
+
+    @Test
+    void callerPassthroughOnASignedMethodIsRefusedAnotherAccountsTopicWhenOnlyTheCallersPoliciesAllowIt()
+            throws Exception {
+        String otherTopic = otherAccountTopic();
+        SignedSession caller = caller(roleCleanup, allow("sns:Publish", otherTopic));
+        String apiId = publishApi(PASSTHROUGH, otherTopic, "AWS_IAM");
+
+        executeAs(apiId, "/send", caller).statusCode(403)
+                .body("message", containsString("is not authorized to perform: sns:Publish"));
+    }
+
+    @Test
     void queryIntegrationRoleAllowedToSendToTheQueueSends() {
         String queue = createQueue();
-        String apiId = sendMessageApi(queue, role(statement("sqs:SendMessage", queueArn(queue))));
+        String apiId = sendMessageApi(queue, role(allow("sqs:SendMessage", queueArn(queue))));
 
         execute(apiId).statusCode(200).body(containsString("<SendMessageResponse"));
     }
@@ -134,7 +220,7 @@ class ApiGatewayAwsServicePermissionIntegrationTest {
     @Test
     void queryIntegrationRoleAllowedToSendToAnotherQueueGetsTheServicesAccessDenied() {
         String queue = createQueue();
-        String apiId = sendMessageApi(queue, role(statement("sqs:SendMessage", queueArn(queue) + "-other")));
+        String apiId = sendMessageApi(queue, role(allow("sqs:SendMessage", queueArn(queue) + "-other")));
 
         execute(apiId).statusCode(403).body(containsString("<Code>AccessDenied</Code>"));
     }
@@ -145,7 +231,7 @@ class ApiGatewayAwsServicePermissionIntegrationTest {
      */
     @Test
     void queryIntegrationCreatingATaggedTopicNeedsTheTaggingAction() {
-        String apiId = createTaggedTopicApi(role(statement("sns:CreateTopic", "*")));
+        String apiId = createTaggedTopicApi(role(allow("sns:CreateTopic", "*")));
 
         execute(apiId).statusCode(403).body(containsString("<Code>AuthorizationError</Code>"))
                 .body(containsString("sns:TagResource"));
@@ -153,8 +239,8 @@ class ApiGatewayAwsServicePermissionIntegrationTest {
 
     @Test
     void queryIntegrationCreatingATaggedTopicWithTheTaggingActionCreatesIt() {
-        String apiId = createTaggedTopicApi(role(statement("sns:CreateTopic", "*"),
-                statement("sns:TagResource", "*")));
+        String apiId = createTaggedTopicApi(role(allow("sns:CreateTopic", "*"),
+                allow("sns:TagResource", "*")));
 
         execute(apiId).statusCode(200).body(containsString("<CreateTopicResponse"));
     }
@@ -174,11 +260,16 @@ class ApiGatewayAwsServicePermissionIntegrationTest {
 
     /** An API whose {@code POST /send} publishes to the topic through SNS's JSON request. */
     private String publishApi(String credentials) {
+        return publishApi(credentials, topicArn, "NONE");
+    }
+
+    /** As above, to {@code topic}, on a method of {@code authorizationType}. */
+    private String publishApi(String credentials, String topic, String authorizationType) {
         Map<String, Object> integration = new LinkedHashMap<>();
         integration.put("uri", "arn:aws:apigateway:" + REGION + ":sns:action/Publish");
         integration.put("requestTemplates", Map.of("application/json",
-                "{\"TopicArn\":\"" + topicArn + "\",\"Message\":\"hi\"}"));
-        return awsApi(integration, credentials);
+                "{\"TopicArn\":\"" + topic + "\",\"Message\":\"hi\"}"));
+        return awsApi(integration, credentials, authorizationType);
     }
 
     /** An API whose {@code POST /send} sends to {@code queue} through a {@code path/} URI's query request. */
@@ -196,6 +287,11 @@ class ApiGatewayAwsServicePermissionIntegrationTest {
      * anything else with 200, each passing the service's answer through.
      */
     private String awsApi(Map<String, Object> integration, String credentials) {
+        return awsApi(integration, credentials, "NONE");
+    }
+
+    /** As above, on a method of {@code authorizationType}. */
+    private String awsApi(Map<String, Object> integration, String credentials, String authorizationType) {
         String apiId = apiGateway().body(Map.of("name", name)).post("/restapis")
                 .then().statusCode(201).extract().path("id");
         cleanup.push(() -> apiGateway().delete("/restapis/" + apiId).then().statusCode(202));
@@ -205,7 +301,7 @@ class ApiGatewayAwsServicePermissionIntegrationTest {
                 .post("/restapis/" + apiId + "/resources/" + rootId)
                 .then().statusCode(201).extract().path("id");
         String methodPath = "/restapis/" + apiId + "/resources/" + resourceId + "/methods/POST";
-        apiGateway().body(Map.of("authorizationType", "NONE")).put(methodPath).then().statusCode(201);
+        apiGateway().body(Map.of("authorizationType", authorizationType)).put(methodPath).then().statusCode(201);
 
         Map<String, Object> request = new LinkedHashMap<>(integration);
         request.put("type", "AWS");
@@ -235,6 +331,7 @@ class ApiGatewayAwsServicePermissionIntegrationTest {
                 .when().post("/execute-api/" + apiId + "/test/send").then();
     }
 
+    /** A POST of {@code /send} signed for real by {@code caller}'s role session, which is what its token carries. */
     private String createQueue() {
         String queue = name + "-queue";
         String queueUrl = signed("sqs").contentType("application/x-www-form-urlencoded")
@@ -264,6 +361,20 @@ class ApiGatewayAwsServicePermissionIntegrationTest {
                 .then().statusCode(200);
     }
 
+    /** A topic of another account, with the policy a new topic has. */
+    private String otherAccountTopic() {
+        return EnforcementFixtures.createTopic(roleCleanup, RestAssured.port,
+                EnforcementFixtures.auth("000000000002", "sns"), name + "-foreign");
+    }
+
+    /** A policy on {@code topic}, of its own account, letting the root of the caller's account publish. */
+    private void allowPublishTo(String topic) {
+        EnforcementFixtures.setTopicPolicy(RestAssured.port, EnforcementFixtures.auth("000000000002", "sns"), topic,
+                EnforcementFixtures.policyOf("""
+                        {"Effect":"Allow","Principal":{"AWS":"arn:aws:iam::%s:root"},"Action":"sns:Publish",
+                        "Resource":"%s"}""".formatted(ACCOUNT, topic)));
+    }
+
     /** A role API Gateway may assume, allowed {@code statements}. */
     private String role(String... statements) {
         return createRole(API_GATEWAY, policy(statements));
@@ -275,10 +386,6 @@ class ApiGatewayAwsServicePermissionIntegrationTest {
                 "integration-" + UUID.randomUUID().toString().substring(0, 8),
                 "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":{\"Service\":\""
                         + service + "\"},\"Action\":\"sts:AssumeRole\"}]}", policy);
-    }
-
-    private static String statement(String action, String resource) {
-        return EnforcementFixtures.statement("Allow", action, resource);
     }
 
     private static String policy(String... statements) {

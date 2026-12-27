@@ -4,8 +4,14 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.appsync.graphql.AppSyncTransportException;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.iam.IamService.CallerArns;
 import io.floci.aws.services.iam.model.CallerContext;
 import io.floci.aws.testutil.AppSyncRequestSigner;
+import io.quarkus.vertx.http.runtime.CurrentVertxRequest;
+import io.vertx.core.http.HttpConnection;
+import io.vertx.core.http.HttpServerRequest;
+import io.vertx.core.net.SocketAddress;
+import io.vertx.ext.web.RoutingContext;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -30,6 +36,7 @@ import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.lenient;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
@@ -56,6 +63,9 @@ class IamAuthValidatorTest {
     @Mock
     IamService iamService;
 
+    @Mock
+    CurrentVertxRequest currentVertxRequest;
+
     private IamAuthValidator validator;
 
     @BeforeEach
@@ -63,6 +73,7 @@ class IamAuthValidatorTest {
         validator = new IamAuthValidator(
                 iamService,
                 new IamPolicyEvaluator(JacksonConfig.jsonMapper()),
+                currentVertxRequest,
                 Clock.fixed(NOW, ZoneOffset.UTC));
         lenient().when(iamService.findSecretKey("AKIAGOOD")).thenReturn(Optional.of("good-secret"));
         lenient().when(iamService.findSecretKey("AKIDDENY")).thenReturn(Optional.of("deny-secret"));
@@ -78,8 +89,7 @@ class IamAuthValidatorTest {
     }
 
     @Test
-    void knownAllowBuildsIdentity() throws Exception {
-        when(iamService.resolveCallerContext("AKIAGOOD")).thenReturn(CallerContext.of(List.of(ALLOW)));
+    void aKnownKeysSignatureBuildsItsIdentity() throws Exception {
         when(iamService.resolveCallerArn("AKIAGOOD"))
                 .thenReturn(Optional.of("arn:aws:iam::000000000000:user/alice"));
         Map<String, String> signed = AppSyncRequestSigner.signedHeaders(
@@ -92,19 +102,6 @@ class IamAuthValidatorTest {
         assertEquals("alice", identity.get("username"));
         assertInstanceOf(List.class, identity.get("sourceIp"));
         assertEquals(List.of("10.0.0.1"), identity.get("sourceIp"));
-    }
-
-    @Test
-    void knownRequestDenyThrows401() throws Exception {
-        when(iamService.resolveCallerContext("AKIDDENY")).thenReturn(CallerContext.of(List.of(DENY)));
-        Map<String, String> signed = AppSyncRequestSigner.signedHeaders(
-                "api-1", HOST, BODY, "AKIDDENY", "deny-secret", REGION, NOW);
-
-        AppSyncTransportException ex = assertThrows(AppSyncTransportException.class,
-                () -> validator.validateRequest(authorization(signed), "api-1", infoWith(signed)));
-        assertEquals(401, ex.getHttpStatus());
-        assertEquals("UnauthorizedException", ex.getErrorType());
-        assertEquals("Permission denied", ex.getMessage());
     }
 
     @Test
@@ -396,9 +393,53 @@ class IamAuthValidatorTest {
     void fieldArnDenyDetected() {
         when(iamService.resolveCallerContext("AKIAGOOD")).thenReturn(CallerContext.of(List.of(FIELD_DENY)));
         String fieldArn = IamAuthValidator.fieldArn("us-east-1", "000000000000", "api-1", "Query", "secret");
-        assertTrue(validator.isFieldDenied("AKIAGOOD", fieldArn));
-        assertFalse(validator.isFieldDenied("AKIAGOOD",
+        assertTrue(validator.isDenied("AKIAGOOD", fieldArn));
+        assertFalse(validator.isDenied("AKIAGOOD",
                 IamAuthValidator.fieldArn("us-east-1", "000000000000", "api-1", "Query", "hello")));
-        assertFalse(validator.isFieldDenied("test", fieldArn));
+        assertFalse(validator.isDenied("test", fieldArn));
+    }
+
+    @Test
+    void aCallerWhosePoliciesDenyTheApiIsDeniedAllOfIt() {
+        when(iamService.resolveCallerContext("AKIDDENY")).thenReturn(CallerContext.of(List.of(DENY)));
+        when(iamService.resolveCallerContext("AKIAGOOD")).thenReturn(CallerContext.of(List.of(ALLOW)));
+        String api = IamAuthValidator.requestArn("us-east-1", "000000000000", "api-1");
+
+        assertTrue(validator.isDenied("AKIDDENY", api));
+        assertFalse(validator.isDenied("AKIAGOOD", api));
+    }
+
+    @Test
+    void aConditionOnTheCallerOrItsAddressIsRead() {
+        String api = IamAuthValidator.requestArn("us-east-1", "000000000000", "api-1");
+        when(iamService.resolveCallerArns("AKIAGOOD")).thenReturn(Optional.of(
+                CallerArns.accountRoot("arn:aws:iam::000000000000:root", "000000000000")));
+        requestFrom("203.0.113.7");
+
+        assertTrue(deniedUnder("{\"IpAddress\":{\"aws:SourceIp\":\"203.0.113.0/24\"}}", api));
+        assertFalse(deniedUnder("{\"IpAddress\":{\"aws:SourceIp\":\"198.51.100.0/24\"}}", api));
+        assertTrue(deniedUnder("{\"StringEquals\":{\"aws:PrincipalAccount\":\"000000000000\"}}", api));
+        assertFalse(deniedUnder("{\"StringEquals\":{\"aws:PrincipalAccount\":\"111122223333\"}}", api));
+    }
+
+    private boolean deniedUnder(String condition, String resource) {
+        String policy = """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"*","Resource":"*"},
+                 {"Effect":"Deny","Action":"appsync:GraphQL","Resource":"*","Condition":%s}]}""".formatted(condition);
+        when(iamService.resolveCallerContext("AKIAGOOD")).thenReturn(CallerContext.of(List.of(policy)));
+        return validator.isDenied("AKIAGOOD", resource);
+    }
+
+    private void requestFrom(String address) {
+        RoutingContext routing = mock(RoutingContext.class);
+        HttpServerRequest http = mock(HttpServerRequest.class);
+        HttpConnection connection = mock(HttpConnection.class);
+        SocketAddress remote = mock(SocketAddress.class);
+        lenient().when(remote.host()).thenReturn(address);
+        lenient().when(connection.remoteAddress()).thenReturn(remote);
+        lenient().when(http.connection()).thenReturn(connection);
+        lenient().when(http.remoteAddress()).thenReturn(remote);
+        when(routing.request()).thenReturn(http);
+        when(currentVertxRequest.getCurrent()).thenReturn(routing);
     }
 }

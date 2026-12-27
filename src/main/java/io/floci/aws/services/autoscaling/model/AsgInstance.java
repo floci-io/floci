@@ -3,6 +3,8 @@ package io.floci.aws.services.autoscaling.model;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
+import java.time.Instant;
+
 @RegisterForReflection
 @JsonIgnoreProperties(ignoreUnknown = true)
 public class AsgInstance {
@@ -21,6 +23,9 @@ public class AsgInstance {
     // The EnterStandby or ExitStandby activity the reconciler completes when this instance finishes moving
     // into or out of standby; null otherwise, and for members stored before standby was supported.
     private String standbyActivityId;
+    // When the member last entered InService, which starts its health check grace period; null before that, and
+    // for members stored before it was recorded.
+    private Instant inServiceSince;
 
     public AsgInstance() {}
 
@@ -56,4 +61,7 @@ public class AsgInstance {
 
     public String getStandbyActivityId() { return standbyActivityId; }
     public void setStandbyActivityId(String v) { this.standbyActivityId = v; }
+
+    public Instant getInServiceSince() { return inServiceSince; }
+    public void setInServiceSince(Instant v) { this.inServiceSince = v; }
 }

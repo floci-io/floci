@@ -149,6 +149,7 @@ public class AutoScalingReconciler {
             settleStandbyMoves(asg);
             removeTerminatingInstances(asg);
             removeStaleInstances(asg);
+            replaceMarkedUnhealthy(asg);
             promoteReadyInstances(asg);
             reconcileRefreshReplacements(asg);
 
@@ -309,6 +310,7 @@ public class AutoScalingReconciler {
                             AutoScalingService.attachedClassicLoadBalancers(asg), List.of(asgInst.getInstanceId()),
                             returningFromStandby);
                     asgInst.setLifecycleState("InService");
+                    asgInst.setInServiceSince(Instant.now());
                     changed = true;
                     if (standbyActivityId != null) {
                         // An instance back from standby keeps the health it had there and completes its
@@ -343,7 +345,8 @@ public class AutoScalingReconciler {
                 .filter(instance -> instance.getStandbyActivityId() != null)
                 .toList();
         if (!backFromStandby.isEmpty()) {
-            replaceUnhealthyReturns(asg, backFromStandby);
+            replaceUnhealthy(asg, backFromStandby,
+                    "an EC2 health check indicating it has been terminated or stopped");
             staleInstances.removeAll(backFromStandby);
         }
         if (staleInstances.isEmpty()) {
@@ -367,13 +370,31 @@ public class AutoScalingReconciler {
     }
 
     /**
-     * Instances back from standby whose EC2 instance stopped or went away fail the health check AWS runs on their
-     * return: each is terminated, if EC2 still has it, and leaves the group with AWS's termination activity, and the
-     * group launches a replacement for the capacity ExitStandby restored. A termination EC2 refuses is retried on
-     * the next pass.
+     * The ReplaceUnhealthy process, for InService members marked with SetInstanceHealth. It is inactive while it or
+     * Terminate is suspended. Scale-in protection and a suspended HealthCheck have no say in it: AWS keeps acting on
+     * custom health checks in both cases.
      */
-    private void replaceUnhealthyReturns(AutoScalingGroup asg, List<AsgInstance> returning) {
-        List<String> instanceIds = returning.stream().map(AsgInstance::getInstanceId).toList();
+    private void replaceMarkedUnhealthy(AutoScalingGroup asg) {
+        if (asg.getSuspendedProcesses().contains("ReplaceUnhealthy")
+                || asg.getSuspendedProcesses().contains("Terminate")) {
+            return;
+        }
+        List<AsgInstance> marked = asg.getInstances().stream()
+                .filter(instance -> "InService".equals(instance.getLifecycleState()))
+                .filter(instance -> "Unhealthy".equals(instance.getHealthStatus()))
+                .toList();
+        if (!marked.isEmpty()) {
+            replaceUnhealthy(asg, marked, "a user health-check");
+        }
+    }
+
+    /**
+     * Takes unhealthy members out of the group: each is terminated, if EC2 still has it, and leaves the group with
+     * AWS's termination activity, which gives {@code reason}. The group then launches replacements up to its desired
+     * capacity. A termination EC2 refuses is retried on the next pass.
+     */
+    private void replaceUnhealthy(AutoScalingGroup asg, List<AsgInstance> unhealthy, String reason) {
+        List<String> instanceIds = unhealthy.stream().map(AsgInstance::getInstanceId).toList();
         List<String> stillThere = instanceIds.stream()
                 .filter(id -> !isMissingOrTerminalEc2Instance(asg, id, TERMINATED_STATES))
                 .toList();
@@ -381,7 +402,7 @@ public class AutoScalingReconciler {
             try {
                 ec2Service.terminateInstances(asg.getRegion(), stillThere);
             } catch (Exception e) {
-                LOG.warnv("ASG {0}: could not terminate instance(s) {1} back from standby: {2}",
+                LOG.warnv("ASG {0}: could not terminate unhealthy instance(s) {1}: {2}",
                         asg.getAutoScalingGroupName(), stillThere, e.getMessage());
                 return;
             }
@@ -389,19 +410,18 @@ public class AutoScalingReconciler {
         failActiveSsmInvocations(asg, instanceIds);
         AutoScalingService.deregisterFromTargetGroups(elbV2Service, asg, instanceIds);
         AutoScalingService.deregisterFromClassicLoadBalancers(elbClassicService, asg, instanceIds);
-        asgService.cancelStandbyMoves(returning);
+        asgService.cancelStandbyMoves(unhealthy);
         asg.getInstances().removeIf(instance -> instanceIds.contains(instance.getInstanceId()));
         asgService.saveAutoScalingGroupIfPresent(asg);
         String now = Instant.now().truncatedTo(ChronoUnit.SECONDS).toString();
         for (String instanceId : instanceIds) {
             asgService.recordActivity(asg.getRegion(), asg.getAutoScalingGroupName(),
                     "Terminating EC2 instance: " + instanceId,
-                    "At " + now + " an instance was taken out of service in response to an EC2 health check"
-                            + " indicating it has been terminated or stopped.",
+                    "At " + now + " an instance was taken out of service in response to " + reason + ".",
                     "Successful");
         }
-        LOG.infov("ASG {0}: instance(s) {1} back from standby were not running and were replaced",
-                asg.getAutoScalingGroupName(), instanceIds);
+        LOG.infov("ASG {0}: took instance(s) {1} out of service in response to {2}",
+                asg.getAutoScalingGroupName(), instanceIds, reason);
     }
 
     private void failActiveSsmInvocations(AutoScalingGroup asg, List<String> instanceIds) {

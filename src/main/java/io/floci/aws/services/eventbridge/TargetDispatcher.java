@@ -5,6 +5,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.eventbridge.model.Target;
+import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.services.sqs.model.MessageAttributeValue;
 import io.floci.core.lifecycle.Resettable;
@@ -242,6 +243,9 @@ public class TargetDispatcher implements Resettable {
         }
         if (aws.getHttpStatus() >= 500) {
             return "ERROR_FROM_TARGET";
+        }
+        if (code.equals(IamAuthorizedActions.ruleTargets().roleNotAssumed())) {
+            return code;
         }
         if (aws.getHttpStatus() == 403 || code.startsWith("AccessDenied")) {
             return "NO_PERMISSIONS";

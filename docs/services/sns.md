@@ -22,6 +22,7 @@
 | `DeleteSMSSandboxPhoneNumber` | Remove a sandbox number |
 | `ListSMSSandboxPhoneNumbers` | List sandbox numbers and their verification status |
 | `CheckIfPhoneNumberIsOptedOut` | Check whether a number has opted out of SMS (never, in Floci) |
+| `ListOriginationNumbers` | List the account's dedicated origination numbers (always empty) |
 | `ListPhoneNumbersOptedOut` | List numbers opted out of SMS (always empty) |
 | `OptInPhoneNumber` | Opt a number back in to SMS |
 | `Subscribe` | Subscribe an endpoint (SQS, HTTP, Lambda, email) |
@@ -103,6 +104,9 @@ and the developer guide reads a number left `Pending` as an unsuccessful verific
 AWS opts a number out when its owner replies STOP. Nothing reaches Floci that way, so no number is
 ever opted out: `CheckIfPhoneNumberIsOptedOut` answers `false`, `ListPhoneNumbersOptedOut` is
 empty, and `OptInPhoneNumber` only checks that the number is in E.164 format.
+
+Origination numbers are bought or registered through services Floci does not have, so
+`ListOriginationNumbers` checks its request and returns an empty list.
 
 ## Configuration
 
@@ -252,8 +256,9 @@ messages, Lambda records, and the JSON envelope SQS subscriptions receive withou
   for `Message`, `MessageId`, `Subject` (only when present), `Timestamp`, `TopicArn` and `Type` on a
   notification, and `Message`, `MessageId`, `SubscribeURL`, `Timestamp`, `Token`, `TopicArn` and
   `Type` on a confirmation.
-- `SignatureVersion` follows the topic attribute of the same name: `1` (default) is SHA1withRSA,
-  `2` is SHA256withRSA.
+- `SignatureVersion` follows the topic attribute of the same name, which `AWS::SNS::Topic` sets too:
+  `1` (default) is SHA1withRSA, `2` is SHA256withRSA. Any other value is refused with
+  `InvalidParameter`, and so is a `TracingConfig` other than `PassThrough` or `Active`.
 - `SigningCertURL` (`SigningCertUrl` in Lambda records) points at a self-signed RSA 2048
   certificate Floci serves itself:
   `{base-url}/_aws/sns/SimpleNotificationService-<fingerprint>.pem`.

@@ -2,6 +2,7 @@ package io.floci.aws.services.redshift.proxy;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.iam.PrincipalOrganization;
 import io.floci.aws.services.iam.model.CallerContext;
 import io.floci.aws.services.iam.model.IamRole;
 import io.floci.aws.services.s3.S3Service;
@@ -13,6 +14,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.stream.IntStream;
 
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
@@ -322,5 +324,285 @@ class RedshiftRoleAccessTest {
                   "Condition":{"ArnNotLike":{"aws:PrincipalArn":"%s"}}}]}""".formatted(ROLE_ARN))));
 
         RedshiftRoleAccess.authorizeRoleAction(s3, iamService, roleArn, "s3:GetObject", "arn:aws:s3:::bucket/key");
+    }
+
+    private static final String ACCOUNT_B = "222222222222";
+    private static final String ACCOUNT_C = "333333333333";
+    private static final String ROLE_B_ARN = "arn:aws:iam::222222222222:role/data/role-b";
+    private static final String ROLE_C_ARN = "arn:aws:iam::333333333333:role/role-c";
+    private static final String NO_IDENTITY_ALLOW = "no identity-based policy allows the sts:AssumeRole action";
+
+    private static IamRole mockRole(String arn, String trustPolicy) {
+        IamRole role = new IamRole();
+        role.setArn(arn);
+        role.setAssumeRolePolicyDocument(trustPolicy);
+        return role;
+    }
+
+    private static String allowAssumePolicy(String resourceArn) {
+        return """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
+                "Action":"sts:AssumeRole","Resource":"%s"}]}""".formatted(resourceArn);
+    }
+
+    private static String trustPrincipalPolicy(String principal) {
+        return """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
+                "Principal":{"AWS":"%s"},"Action":"sts:AssumeRole"}]}""".formatted(principal);
+    }
+
+    @Test
+    void roleChainParseValidatesFormatPathsPartitionsAndMaxLength() {
+        String single = "arn:aws-us-gov:iam::111111111111:role/app/team/r1";
+        RedshiftRoleAccess.RoleChain parsedSingle = RedshiftRoleAccess.RoleChain.parse(single);
+        assertEquals(1, parsedSingle.size());
+        assertFalse(parsedSingle.isChained());
+        assertEquals(single, parsedSingle.first());
+        assertEquals(single, parsedSingle.terminal());
+
+        String tenRoles = String.join(",",
+                IntStream.rangeClosed(1, RedshiftRoleAccess.MAX_ROLE_CHAIN_LENGTH)
+                        .mapToObj(i -> "arn:aws-cn:iam::111111111111:role/r" + i)
+                        .toList());
+        assertEquals(10, RedshiftRoleAccess.RoleChain.parse(tenRoles).size());
+
+        String elevenRoles = tenRoles + ",arn:aws-cn:iam::111111111111:role/r11";
+        assertThrows(S3CopySimulator.S3TransferException.class,
+                () -> RedshiftRoleAccess.RoleChain.parse(elevenRoles));
+        assertThrows(S3CopySimulator.S3TransferException.class,
+                () -> RedshiftRoleAccess.RoleChain.parse(ROLE_ARN + ", " + ROLE_B_ARN));
+        assertThrows(S3CopySimulator.S3TransferException.class,
+                () -> RedshiftRoleAccess.RoleChain.parse(ROLE_ARN + ","));
+        assertThrows(S3CopySimulator.S3TransferException.class,
+                () -> RedshiftRoleAccess.RoleChain.parse(""));
+        assertThrows(S3CopySimulator.S3TransferException.class,
+                () -> RedshiftRoleAccess.RoleChain.parse(ROLE_ARN + ",arn:aws:iam::222222222222:user/u"));
+    }
+
+    @Test
+    void resolveRoleSessionSupportsTwoAndThreeHopCrossAccountChains() {
+        IamService iamService = mock(IamService.class);
+        when(iamService.findRole(ACCOUNT, "spectrum-role"))
+                .thenReturn(Optional.of(mockRole(ROLE_ARN, TRUST_POLICY)));
+        when(iamService.findRole(ACCOUNT_B, "role-b"))
+                .thenReturn(Optional.of(mockRole(ROLE_B_ARN, trustPrincipalPolicy(ROLE_ARN))));
+        when(iamService.findRole(ACCOUNT_C, "role-c"))
+                .thenReturn(Optional.of(mockRole(ROLE_C_ARN, trustPrincipalPolicy(ROLE_B_ARN))));
+        when(iamService.resolvePrincipalContext(ROLE_ARN))
+                .thenReturn(CallerContext.of(List.of(allowAssumePolicy(ROLE_B_ARN))));
+        when(iamService.resolvePrincipalContext(ROLE_B_ARN))
+                .thenReturn(CallerContext.of(List.of(allowAssumePolicy(ROLE_C_ARN))));
+
+        String twoHop = ROLE_ARN + "," + ROLE_B_ARN;
+        RedshiftRoleAccess.RoleSession s2 = RedshiftRoleAccess.resolveRoleSession(
+                twoHop, iamService, ACCOUNT, List.of(ROLE_ARN));
+        assertEquals(ROLE_B_ARN, s2.terminalRoleArn());
+        verify(iamService).registerSessionForAccount(eq(ACCOUNT_B), eq(s2.accessKeyId()), anyString(),
+                eq(s2.sessionToken()), eq(ROLE_B_ARN), any(Instant.class), isNull());
+
+        String threeHop = ROLE_ARN + "," + ROLE_B_ARN + "," + ROLE_C_ARN;
+        RedshiftRoleAccess.RoleSession s3 = RedshiftRoleAccess.resolveRoleSession(
+                threeHop, iamService, ACCOUNT, List.of(ROLE_ARN));
+        assertEquals(ROLE_C_ARN, s3.terminalRoleArn());
+        verify(iamService).registerSessionForAccount(eq(ACCOUNT_C), eq(s3.accessKeyId()), anyString(),
+                eq(s3.sessionToken()), eq(ROLE_C_ARN), any(Instant.class), isNull());
+
+        RedshiftRoleAccess.releaseRoleSession(s3, threeHop, iamService);
+        verify(iamService).unregisterSession(ACCOUNT_C, s3.accessKeyId());
+    }
+
+    @Test
+    void resolveRoleSessionRejectsBrokenHopIdentityTrustPathPartitionAndScp() {
+        IamService iamService = mock(IamService.class);
+        when(iamService.findRole(ACCOUNT, "spectrum-role"))
+                .thenReturn(Optional.of(mockRole(ROLE_ARN, TRUST_POLICY)));
+        when(iamService.findRole(ACCOUNT_B, "role-b"))
+                .thenReturn(Optional.of(mockRole(ROLE_B_ARN, trustPrincipalPolicy(ROLE_ARN))));
+        when(iamService.resolvePrincipalContext(ROLE_ARN)).thenReturn(CallerContext.of(List.of()));
+
+        String chain = ROLE_ARN + "," + ROLE_B_ARN;
+        assertRefused(NO_IDENTITY_ALLOW, chain, iamService, ACCOUNT, List.of(ROLE_ARN));
+
+        when(iamService.resolvePrincipalContext(ROLE_ARN))
+                .thenReturn(CallerContext.of(List.of(allowAssumePolicy(ROLE_B_ARN))));
+        when(iamService.findRole(ACCOUNT_B, "role-b"))
+                .thenReturn(Optional.of(mockRole(ROLE_B_ARN, trustPrincipalPolicy(ROLE_C_ARN))));
+        assertRefused("trust policy", chain, iamService, ACCOUNT, List.of(ROLE_ARN));
+
+        // Explicit Deny in target trust policy wins even when an Allow matches.
+        when(iamService.findRole(ACCOUNT_B, "role-b"))
+                .thenReturn(Optional.of(mockRole(ROLE_B_ARN, """
+                        {"Version":"2012-10-17","Statement":[
+                        {"Effect":"Allow","Principal":{"AWS":"%s"},"Action":"sts:AssumeRole"},
+                        {"Effect":"Deny","Principal":{"AWS":"%s"},"Action":"sts:AssumeRole"}]}"""
+                        .formatted(ROLE_ARN, ROLE_ARN))));
+        assertRefused("explicit deny in the role trust policy", chain, iamService, ACCOUNT, List.of(ROLE_ARN));
+
+        // Wrong role path on hop 2 does not match the stored role.
+        when(iamService.findRole(ACCOUNT_B, "role-b"))
+                .thenReturn(Optional.of(mockRole(ROLE_B_ARN, trustPrincipalPolicy(ROLE_ARN))));
+        assertRefused("not authorized to perform: sts:AssumeRole on resource",
+                ROLE_ARN + ",arn:aws:iam::222222222222:role/other/role-b",
+                iamService, ACCOUNT, List.of(ROLE_ARN));
+
+        // Cross-partition hop is refused.
+        assertRefused("across partitions", ROLE_ARN + ",arn:aws-us-gov:iam::222222222222:role/data/role-b",
+                iamService, ACCOUNT, List.of(ROLE_ARN));
+
+        // Source account SCP denying sts:AssumeRole blocks the hop.
+        when(iamService.effectiveScpLevels(ACCOUNT)).thenReturn(List.of(List.of("""
+                {"Version":"2012-10-17","Statement":[
+                {"Effect":"Allow","Action":"*","Resource":"*"},
+                {"Effect":"Deny","Action":"sts:AssumeRole","Resource":"%s"}]}""".formatted(ROLE_B_ARN))));
+        assertRefused("explicit deny in a service control policy", chain, iamService, ACCOUNT, List.of(ROLE_ARN));
+    }
+
+    @Test
+    void resolveRoleSessionDistinguishesDirectAndAccountTrustForSameAccountHop() {
+        String roleA2 = "arn:aws:iam::111111111111:role/role-a2";
+        IamService iamService = mock(IamService.class);
+        when(iamService.findRole(ACCOUNT, "spectrum-role"))
+                .thenReturn(Optional.of(mockRole(ROLE_ARN, TRUST_POLICY)));
+        when(iamService.findRole(ACCOUNT, "role-a2"))
+                .thenReturn(Optional.of(mockRole(roleA2, trustPrincipalPolicy(ROLE_ARN))));
+        when(iamService.resolvePrincipalContext(ROLE_ARN)).thenReturn(CallerContext.of(List.of()));
+
+        String chain = ROLE_ARN + "," + roleA2;
+        assertEquals(roleA2, RedshiftRoleAccess.resolveRoleSession(chain, iamService, ACCOUNT, List.of(ROLE_ARN))
+                .terminalRoleArn());
+
+        when(iamService.findRole(ACCOUNT, "role-a2"))
+                .thenReturn(Optional.of(mockRole(roleA2, trustPrincipalPolicy(ACCOUNT))));
+        assertRefused(NO_IDENTITY_ALLOW, chain, iamService, ACCOUNT, List.of(ROLE_ARN));
+
+        when(iamService.resolvePrincipalContext(ROLE_ARN))
+                .thenReturn(CallerContext.of(List.of(allowAssumePolicy(roleA2))));
+        assertEquals(roleA2, RedshiftRoleAccess.resolveRoleSession(chain, iamService, ACCOUNT, List.of(ROLE_ARN))
+                .terminalRoleArn());
+    }
+
+    @Test
+    void resolveRoleSessionPassesSourcePrincipalOrgIdToTrustPolicyAndRespectsRevocation() {
+        IamService iamService = mock(IamService.class);
+        when(iamService.findRole(ACCOUNT, "spectrum-role"))
+                .thenReturn(Optional.of(mockRole(ROLE_ARN, TRUST_POLICY)));
+        IamRole roleB = mockRole(ROLE_B_ARN, """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
+                "Principal":{"AWS":"%s"},"Action":"sts:AssumeRole",
+                "Condition":{"StringEquals":{"aws:PrincipalOrgID":"o-123456"}}}]}""".formatted(ROLE_ARN));
+        when(iamService.findRole(ACCOUNT_B, "role-b")).thenReturn(Optional.of(roleB));
+        when(iamService.resolvePrincipalContext(ROLE_ARN))
+                .thenReturn(CallerContext.of(List.of(allowAssumePolicy(ROLE_B_ARN))));
+        when(iamService.organizationContextOf(ACCOUNT))
+                .thenReturn(Optional.of(new PrincipalOrganization.OrganizationContext(
+                        "o-123456", Map.of(), "o-123456/r-abc/")));
+
+        String chain = ROLE_ARN + "," + ROLE_B_ARN;
+        assertEquals(ROLE_B_ARN, RedshiftRoleAccess.resolveRoleSession(chain, iamService, ACCOUNT, List.of(ROLE_ARN))
+                .terminalRoleArn());
+
+        // Revoking the trust policy immediately blocks the next resolveRoleSession call.
+        roleB.setAssumeRolePolicyDocument(trustPrincipalPolicy(ROLE_C_ARN));
+        assertRefused("trust policy", chain, iamService, ACCOUNT, List.of(ROLE_ARN));
+    }
+
+    @Test
+    void resolveRoleSessionAppliesTrustConditionsOnTheSourceRolesTags() {
+        IamRole source = mockRole(ROLE_ARN, TRUST_POLICY);
+        IamService iamService = mock(IamService.class);
+        when(iamService.findRole(ACCOUNT, "spectrum-role")).thenReturn(Optional.of(source));
+        when(iamService.findRole(ACCOUNT_B, "role-b")).thenReturn(Optional.of(mockRole(ROLE_B_ARN, """
+                {"Version":"2012-10-17","Statement":[
+                {"Effect":"Allow","Principal":{"AWS":"%s"},"Action":"sts:AssumeRole",
+                 "Condition":{"StringEquals":{"aws:PrincipalTag/team":"data"}}},
+                {"Effect":"Deny","Principal":{"AWS":"*"},"Action":"sts:AssumeRole",
+                 "Condition":{"StringEquals":{"aws:PrincipalTag/blocked":"true"}}}]}""".formatted(ROLE_ARN))));
+        when(iamService.resolvePrincipalContext(ROLE_ARN))
+                .thenReturn(CallerContext.of(List.of(allowAssumePolicy(ROLE_B_ARN))));
+        String chain = ROLE_ARN + "," + ROLE_B_ARN;
+
+        assertRefused("trust policy", chain, iamService, ACCOUNT, List.of(ROLE_ARN));
+
+        source.setTags(Map.of("team", "data"));
+        assertEquals(ROLE_B_ARN, RedshiftRoleAccess.resolveRoleSession(chain, iamService, ACCOUNT, List.of(ROLE_ARN))
+                .terminalRoleArn());
+
+        source.setTags(Map.of("team", "data", "blocked", "true"));
+        assertRefused("trust policy", chain, iamService, ACCOUNT, List.of(ROLE_ARN));
+    }
+
+    @Test
+    void resolveRoleSessionAppliesIdentityConditionsOnTheTargetRolesTagsAndAccount() {
+        IamRole target = mockRole(ROLE_B_ARN, trustPrincipalPolicy(ROLE_ARN));
+        IamService iamService = mock(IamService.class);
+        when(iamService.findRole(ACCOUNT, "spectrum-role"))
+                .thenReturn(Optional.of(mockRole(ROLE_ARN, TRUST_POLICY)));
+        when(iamService.findRole(ACCOUNT_B, "role-b")).thenReturn(Optional.of(target));
+        when(iamService.resolvePrincipalContext(ROLE_ARN)).thenReturn(CallerContext.of(List.of("""
+                {"Version":"2012-10-17","Statement":[
+                {"Effect":"Allow","Action":"sts:AssumeRole","Resource":"*",
+                 "Condition":{"StringEquals":{"aws:ResourceAccount":"%s"}}},
+                {"Effect":"Deny","Action":"sts:AssumeRole","Resource":"*",
+                 "Condition":{"StringEquals":{"aws:ResourceTag/sealed":"true"}}}]}""".formatted(ACCOUNT_B))));
+        String chain = ROLE_ARN + "," + ROLE_B_ARN;
+
+        assertEquals(ROLE_B_ARN, RedshiftRoleAccess.resolveRoleSession(chain, iamService, ACCOUNT, List.of(ROLE_ARN))
+                .terminalRoleArn());
+
+        target.setTags(Map.of("sealed", "true"));
+        assertRefused("explicit deny in an identity-based policy", chain, iamService, ACCOUNT, List.of(ROLE_ARN));
+    }
+
+    @Test
+    void roleChainParseRefusesArnsThatNameNoIamRole() {
+        for (String notARole : List.of("arn:aws:iam:us-east-1:111111111111:role/r1", "arn:aws:iam:::role/r1",
+                "arn:aws:iam::111111111111:role/")) {
+            assertThrows(S3CopySimulator.S3TransferException.class,
+                    () -> RedshiftRoleAccess.RoleChain.parse(ROLE_ARN + "," + notARole), notARole);
+        }
+    }
+
+    @Test
+    void aMissingBucketIsNotReportedAsAccessDeniedWhenAccessIsChecked() {
+        AwsException noSuchBucket = new AwsException("NoSuchBucket", "The specified bucket does not exist", 404);
+        S3Service s3 = mock(S3Service.class);
+        when(s3.checksAccess()).thenReturn(true);
+        when(s3.getBucketOwnerAccountId("bucket")).thenThrow(noSuchBucket);
+        doThrow(noSuchBucket).when(s3).authorizeSignedListBucket("ASIAX", "token", "bucket", "");
+        doThrow(noSuchBucket).when(s3).authorizeSignedGetObject("ASIAX", "token", "bucket", "key");
+        IamService iamService = mock(IamService.class);
+        when(iamService.resolvePrincipalContext(ROLE_ARN)).thenReturn(CallerContext.of(List.of("""
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"s3:*","Resource":"*"}]}""")));
+        RedshiftRoleAccess.RoleSession session = new RedshiftRoleAccess.RoleSession("ASIAX", "secret", "token");
+
+        S3CopySimulator.S3TransferException list = assertThrows(S3CopySimulator.S3TransferException.class,
+                () -> RedshiftRoleAccess.authorizeRoleList(s3, iamService, session, ROLE_ARN, "bucket", ""));
+        S3CopySimulator.S3TransferException read = assertThrows(S3CopySimulator.S3TransferException.class,
+                () -> RedshiftRoleAccess.authorizeRoleRead(s3, iamService, session, ROLE_ARN, "bucket", "key"));
+
+        assertThat(list.sqlState(), equalTo("XX000"));
+        assertThat(read.sqlState(), equalTo("XX000"));
+        assertThat(read.getMessage(), containsString("does not exist"));
+    }
+
+    @Test
+    void authorizeRoleActionLeavesAnotherAccountsBucketToS3ButNeedsTheRolesOwnPolicies() {
+        // The bucket's policy and ACLs are S3's signed check to make, so only the role's own policies decide here.
+        S3Service s3 = mock(S3Service.class);
+        when(s3.checksAccess()).thenReturn(true);
+        when(s3.getBucketOwnerAccountId("shared-bucket")).thenReturn(ACCOUNT_C);
+        when(s3.policyOfBucketOwnedBy("shared-bucket", ACCOUNT_C)).thenReturn(Optional.empty());
+        String resourceArn = "arn:aws:s3:::shared-bucket/data.csv";
+        String chain = ROLE_ARN + "," + ROLE_B_ARN;
+        IamService iamService = mock(IamService.class);
+        when(iamService.resolvePrincipalContext(ROLE_B_ARN)).thenReturn(CallerContext.of(List.of("""
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
+                "Action":"s3:GetObject","Resource":"arn:aws:s3:::shared-bucket/*"}]}""")));
+
+        RedshiftRoleAccess.authorizeRoleAction(s3, iamService, chain, "s3:GetObject", resourceArn);
+
+        when(iamService.resolvePrincipalContext(ROLE_B_ARN)).thenReturn(CallerContext.of(List.of()));
+        assertThrows(S3CopySimulator.S3TransferException.class,
+                () -> RedshiftRoleAccess.authorizeRoleAction(s3, iamService, chain, "s3:GetObject", resourceArn));
     }
 }

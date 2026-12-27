@@ -831,4 +831,21 @@ class RedpandaManagerTest {
         order.verify(lifecycleManager).stopAndRemove("broker-1", null);
         assertNull(cluster.getNodeExporterContainerId());
     }
+
+    // Catches: a listing taken from another field than the one rpk prints the name in, or output that is no JSON list,
+    // or a list with an entry naming nothing, read as a broker with nothing (or less) in it, which would leave what the
+    // missing entry names undecided by the policy.
+    @Test
+    void whatRpkListsIsReadByTheFieldNamingEachEntry() {
+        assertEquals(Optional.of(List.of("__consumer_offsets", "orders")), RedpandaManager.names(
+                JacksonConfig.jsonMapper(), "[{\"name\":\"__consumer_offsets\",\"partitions\":3,\"replicas\":1},"
+                        + "{\"name\":\"orders\",\"partitions\":1,\"replicas\":1}]", "name"));
+        assertEquals(Optional.of(List.of("payments-g1")), RedpandaManager.names(JacksonConfig.jsonMapper(),
+                "[{\"broker\":0,\"group\":\"payments-g1\",\"state\":\"Empty\",\"type\":\"classic\"}]", "group"));
+        assertEquals(Optional.of(List.of()), RedpandaManager.names(JacksonConfig.jsonMapper(), "[]", "group"));
+        for (String output : List.of("", "unable to connect", "{\"name\":\"orders\"}", "null",
+                "[{\"name\":\"orders\"},{\"partitions\":1}]", "[{\"name\":\"orders\"},{\"name\":7}]", "[\"orders\"]")) {
+            assertEquals(Optional.empty(), RedpandaManager.names(JacksonConfig.jsonMapper(), output, "name"), output);
+        }
+    }
 }

@@ -448,6 +448,7 @@ public class EventBridgeInvoker {
                 if (envelope.hasNonNull("resources") && envelope.get("resources").isArray()) {
                     entry.put("Resources", envelope.get("resources"));
                 }
+                entry.put(EventBridgeService.OTHER_FIELDS, EventBridgeService.otherFields(envelope));
                 // null routes through RequestContext, the only path carrying the legacy-key
                 // fallback; Arn.accountId() is "" when the ARN omits the account segment.
                 String targetAccount = AwsArnUtils.parse(arn).accountId();
@@ -505,7 +506,7 @@ public class EventBridgeInvoker {
                 : regionResolver.getAccountId();
         serviceRoles.refusal(target.getRoleArn(), ruleAccount, targets.principal(), ruleArn, List.of())
                 .ifPresent(reason -> {
-                    throw new AwsException("AccessDeniedException", reason, 403);
+                    throw new AwsException(targets.roleNotAssumed(), reason, 403);
                 });
     }
 

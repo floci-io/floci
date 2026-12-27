@@ -26,11 +26,11 @@ import java.util.regex.Pattern;
  * reaches the application. The request keeps the host it was asked on, and the scheme it was reached over goes on as
  * {@code X-Forwarded-Proto}, as a query engine names a query's next pages by both. A cluster whose application is not
  * reachable yet has it started, for most its primary node, as an application UI link does, and the request answered
- * with a {@code 503}, which a query engine's clients try again on. One of these serves each host label, for the bean
- * of its routes: a query engine's ({@link #of}, {@link EmrQueryEngine#address}) for {@link EmrTrinoRoutes} and
- * {@link EmrPrestoRoutes}.
+ * with a {@code 503}, which a query engine's clients try again on. The routes of each host label are a bean of their
+ * own that extends this: a query engine's ({@link #EmrClusterHostRoutes(EmrQueryEngine, EmrService, Clock)},
+ * {@link EmrQueryEngine#address}) for {@link EmrTrinoRoutes} and {@link EmrPrestoRoutes}.
  */
-final class EmrClusterHostRoutes implements AppUiRoutes {
+class EmrClusterHostRoutes implements AppUiRoutes {
 
     // No source gives these, as no AWS API serves these applications; they are Floci's: the cluster's id, then the
     // application's name.
@@ -72,6 +72,11 @@ final class EmrClusterHostRoutes implements AppUiRoutes {
         this.clock = clock;
     }
 
+    // Quarkus builds the client proxy of an @ApplicationScoped subclass through this; the proxy never uses it.
+    protected EmrClusterHostRoutes() {
+        this(null, null, null, null, null, null);
+    }
+
     /**
      * The address clients outside the cluster reach the application of the hosts labelled {@code hostLabel} at,
      * through Floci at {@code baseUrl}: a host of the cluster's own under the label, as EMR's clients reach the
@@ -88,8 +93,8 @@ final class EmrClusterHostRoutes implements AppUiRoutes {
      * once it has answered queries; refused where the engine would not keep out who the cluster's configuration means
      * it to ({@link EmrQueryEngine#refusal}).
      */
-    static EmrClusterHostRoutes of(EmrQueryEngine engine, EmrService clusters, Clock clock) {
-        return new EmrClusterHostRoutes(engine.hostLabel(), engine.application(),
+    EmrClusterHostRoutes(EmrQueryEngine engine, EmrService clusters, Clock clock) {
+        this(engine.hostLabel(), engine.application(),
                 clusterId -> clusters.queryEngineCluster(clusterId).filter(found -> found.engine() == engine)
                         .map(found -> new HostedCluster(found.accountId(), found.region(), found.clusterId(),
                                 found.state(), found.port(), found.refusal() != null

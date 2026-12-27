@@ -5,7 +5,6 @@ import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.async.ResultCallback;
 import com.github.dockerjava.api.command.ConnectToNetworkCmd;
 import com.github.dockerjava.api.command.CreateContainerCmd;
-import com.github.dockerjava.api.command.CreateContainerResponse;
 import com.github.dockerjava.api.command.InspectContainerResponse;
 import com.github.dockerjava.api.command.InspectVolumeResponse;
 import com.github.dockerjava.api.command.ListVolumesResponse;
@@ -35,6 +34,8 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.StripedLocks;
 import io.floci.core.docker.ContainerDetector;
+import io.floci.core.docker.DockerRetry;
+import io.floci.core.docker.RetryingTarCopier;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -1398,22 +1399,33 @@ public class ContainerLifecycleManager {
     }
 
     private void runStorageInitHelper(CreateContainerCmd command, String description) {
-        CreateContainerResponse created = command.withLabels(ContainerStorageHelper.defaultLabels(config)).exec();
-        String helperId = created.getId();
+        runHelper(command.withLabels(ContainerStorageHelper.defaultLabels(config)), "Storage init for " + description,
+                Duration.ofSeconds(60), helperId -> { }, helperId -> { });
+    }
+
+    /**
+     * Runs the container {@code command} makes to its end, then removes it: {@code beforeStart} gets its id first, to
+     * copy what it reads into it, and {@code afterExit} once it has ended with status 0 within {@code timeout}, to copy
+     * what it wrote out of it. One that ends with another status fails, its message starting with {@code description}.
+     */
+    public void runHelper(CreateContainerCmd command, String description, Duration timeout,
+                          Consumer<String> beforeStart, Consumer<String> afterExit) {
+        String helperId = command.exec().getId();
         try {
+            beforeStart.accept(helperId);
             startContainer(helperId);
             Integer status = dockerClient.waitContainerCmd(helperId)
                     .exec(new WaitContainerResultCallback())
-                    .awaitStatusCode(60, TimeUnit.SECONDS);
+                    .awaitStatusCode(timeout.toSeconds(), TimeUnit.SECONDS);
             if (status == null || status != 0) {
-                throw new IllegalStateException("Storage init for " + description + " exited with status " + status);
+                throw new IllegalStateException(description + " exited with status " + status);
             }
+            afterExit.accept(helperId);
         } finally {
             try {
                 dockerClient.removeContainerCmd(helperId).withForce(true).exec();
             } catch (Exception e) {
-                LOG.warnv("Failed to remove storage init helper {0} for {1}: {2}",
-                        helperId, description, e.getMessage());
+                LOG.warnv("Failed to remove helper container {0} ({1}): {2}", helperId, description, e.getMessage());
             }
         }
     }
@@ -1456,22 +1468,38 @@ public class ContainerLifecycleManager {
 
     /**
      * Creates the bridge network {@code networkName} with {@code labels}, as {@link #ensureVolume(String, Map)} does a
-     * volume, when Docker has no network of that name; one that exists is used as it is. Containers on it reach each
-     * other, and containers on no other network reach them through it.
+     * volume, when Docker has no network of that name, and uses one that exists as it is. Docker refuses to make a
+     * network twice, so when another caller makes it between this one's look and its create, the conflict is checked
+     * again and the network the other caller made is used. Containers on it reach each other, and containers on no
+     * other network reach them through it.
      */
     public void ensureNetwork(String networkName, Map<String, String> labels) {
+        if (networkExists(networkName)) {
+            return;
+        }
+        try {
+            dockerClient.createNetworkCmd()
+                    .withName(networkName)
+                    .withDriver("bridge")
+                    .withLabels(mergedLabels(labels))
+                    .exec();
+        } catch (ConflictException e) {
+            if (!networkExists(networkName)) {
+                throw e;
+            }
+            LOG.debugv("Network {0} was made by another caller as this one made it", networkName);
+            return;
+        }
+        LOG.debugv("Created network {0}", networkName);
+    }
+
+    private boolean networkExists(String networkName) {
         try {
             dockerClient.inspectNetworkCmd().withNetworkId(networkName).exec();
-            return;
+            return true;
         } catch (NotFoundException e) {
-            // Made below.
+            return false;
         }
-        dockerClient.createNetworkCmd()
-                .withName(networkName)
-                .withDriver("bridge")
-                .withLabels(mergedLabels(labels))
-                .exec();
-        LOG.debugv("Created network {0}", networkName);
     }
 
     /** Connects the created container {@code containerId} to {@code networkName} too, before it starts. */

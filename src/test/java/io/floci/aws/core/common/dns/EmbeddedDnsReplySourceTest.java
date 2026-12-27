@@ -69,10 +69,10 @@ class EmbeddedDnsReplySourceTest {
     void theHostListenerRefusesNamesFlociDoesNotHold() throws Exception {
         Vertx vertx = Vertx.vertx();
         EmbeddedDnsServer dns = new EmbeddedDnsServer(List.of());
-        InetAddress loopback = InetAddress.getByName(EmbeddedDnsServer.LOOPBACK);
+        InetAddress loopback = InetAddress.getByName("127.0.0.1");
         DatagramSocket server = null;
         try (java.net.DatagramSocket client = new java.net.DatagramSocket(0, loopback)) {
-            server = dns.bind(vertx, EmbeddedDnsServer.LOOPBACK, 0, false)
+            server = dns.bind(vertx, "127.0.0.1", 0, false)
                     .toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
             byte[] request = DnsTestQuery.query("not-held.example.invalid", 1, 0x4321);
 

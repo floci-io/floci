@@ -130,6 +130,34 @@ class DynamoDbPartiQLAuthorizationIntegrationTest {
                 .body(containsString("dynamodb:PartiQLUpdate"));
     }
 
+    /**
+     * A Deny of a select reading its whole table refuses a select with no condition on the partition key, as an
+     * explicit deny, while a select keyed by it, which reads one partition, is allowed; in a transaction too.
+     */
+    @Test
+    void aFullTableScanDenyRefusesAnUnkeyedSelectAndAllowsAKeyedOne() {
+        String table = table();
+        String name = "partiql-" + UUID.randomUUID();
+        UserCredentials credentials = createUser(cleanup, endpoint.getPort(), auth("test", "iam"), name);
+        putUserPolicy(endpoint.getPort(), auth("test", "iam"), name, "deny-full-table-scan", """
+                {"Version":"2012-10-17","Statement":[
+                 {"Effect":"Allow","Action":"dynamodb:PartiQLSelect","Resource":"%1$s"},
+                 {"Effect":"Deny","Action":"dynamodb:PartiQLSelect","Resource":"%1$s",
+                  "Condition":{"Bool":{"dynamodb:FullTableScan":"true"}}}]}
+                """.formatted(arn(table)));
+        String key = credentials.accessKeyId();
+
+        json(key, "ExecuteStatement", Map.of("Statement", "SELECT * FROM \"" + table + "\" WHERE pk = ?",
+                "Parameters", new Object[]{Map.of("S", "a")})).statusCode(200).body("Items[0].pk.S", equalTo("a"));
+        execute(key, "SELECT * FROM \"" + table + "\"").statusCode(400)
+                .body(containsString("with an explicit deny in an identity-based policy"));
+        execute(key, "SELECT * FROM \"" + table + "\" WHERE data = 'x'").statusCode(400)
+                .body(containsString("with an explicit deny in an identity-based policy"));
+        transaction(key, "SELECT * FROM \"" + table + "\" WHERE pk = 'a'").statusCode(200);
+        transaction(key, "SELECT * FROM \"" + table + "\" WHERE data = 'x'").statusCode(400)
+                .body(containsString("with an explicit deny in an identity-based policy"));
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"-- only a comment", "/* only a comment */", "SELECT * FROM t /* unterminated"})
     void statementWithNoOperationIsAuthorizedAsExecuteStatement(String statement) {

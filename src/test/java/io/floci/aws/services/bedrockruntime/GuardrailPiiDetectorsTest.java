@@ -1,15 +1,21 @@
 package io.floci.aws.services.bedrockruntime;
 
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.VendoredResources;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
-/** Each format-checked PII type, found through {@link GuardrailTextMatcher} as {@code ApplyGuardrail} finds it. */
+/**
+ * Each format-checked PII type, and the definition of each other, found through {@link GuardrailTextMatcher} as
+ * {@code ApplyGuardrail} finds it.
+ */
 class GuardrailPiiDetectorsTest {
 
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
@@ -179,6 +185,18 @@ class GuardrailPiiDetectorsTest {
     void aTypeWhoseFormatNeedsContextIsNotEvaluated() {
         for (String type : List.of("NAME", "ADDRESS", "PHONE", "AGE", "USERNAME", "PASSWORD", "PIN", "SWIFT_CODE")) {
             assertEquals(List.of(), found(type, "John Smith, 100 Main Street, 555-0100, 40 years, PIN 1234."));
+        }
+    }
+
+    @Test
+    void everyPiiTypeOfTheModelHasADetectorOrADefinitionButNotBoth() {
+        JsonNode shapes = VendoredResources.read("aws/bedrock-request-shapes.json", "Bedrock request shapes",
+                input -> MAPPER.readTree(input)).path("shapes");
+
+        for (JsonNode type : shapes.path("GuardrailPiiEntityType").path("enum")) {
+            boolean detected = GuardrailPiiDetectors.of(type.stringValue()) != null;
+            boolean defined = GuardrailPiiDetectors.definition(type.stringValue()) != null;
+            assertTrue(detected ^ defined, type.stringValue());
         }
     }
 }

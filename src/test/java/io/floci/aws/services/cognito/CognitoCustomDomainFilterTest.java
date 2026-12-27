@@ -32,7 +32,8 @@ class CognitoCustomDomainFilterTest {
 
     private static final String DOMAIN = "auth.example.localhost.floci.io";
     private static final String ACCOUNT = "111122223333";
-    private static final List<String> MANAGED_LOGIN_PATHS = List.of("/login", "/signup", "/confirm", "/logout");
+    private static final List<String> MANAGED_LOGIN_PATHS = List.of(
+            "/login", "/signup", "/confirm", "/forgotPassword", "/confirmforgotPassword", "/logout");
 
     private final CognitoService cognitoService = mock(CognitoService.class);
     private final CognitoCustomDomainFilter filter = new CognitoCustomDomainFilter(cognitoService);
@@ -123,7 +124,10 @@ class CognitoCustomDomainFilterTest {
         when(cognitoService.findCustomDomain(DOMAIN)).thenReturn(Optional.of(domain("us-east-1_abc")));
         for (String route : new String[] {"POST /oauth2/token", "POST /oauth2/revoke", "GET /oauth2/authorize",
                 "GET /oauth2/idpresponse", "GET /oauth2/userInfo", "POST /oauth2/userInfo", "GET /login",
-                "POST /login", "GET /signup", "POST /signup", "GET /confirm", "POST /confirm", "GET /logout", "GET /confirmUser"}) {
+                "POST /login", "GET /signup", "POST /signup", "GET /confirm", "POST /confirm",
+                "GET /forgotPassword", "POST /forgotPassword",
+                "GET /confirmforgotPassword", "POST /confirmforgotPassword",
+                "GET /logout", "GET /confirmUser"}) {
             String[] parts = route.split(" ");
             ContainerRequestContext request = request(parts[0], "https://" + DOMAIN + parts[1], DOMAIN);
 

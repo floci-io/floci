@@ -1,0 +1,314 @@
+{
+  "AWS::ApiGateway::BasePathMapping": [
+    "DomainName",
+    "BasePath"
+  ],
+  "AWS::ApiGateway::DomainName": [
+    "DomainName"
+  ],
+  "AWS::ApiGateway::Method": [
+    "RestApiId",
+    "ResourceId",
+    "HttpMethod"
+  ],
+  "AWS::ApiGateway::Model": [
+    "RestApiId",
+    "Name"
+  ],
+  "AWS::ApiGateway::Stage": [
+    "RestApiId",
+    "StageName"
+  ],
+  "AWS::ApiGatewayV2::DomainName": [
+    "DomainName"
+  ],
+  "AWS::ApiGatewayV2::Stage": [
+    "ApiId",
+    "StageName"
+  ],
+  "AWS::ApplicationAutoScaling::ScalableTarget": [
+    "ResourceId",
+    "ScalableDimension",
+    "ServiceNamespace"
+  ],
+  "AWS::AutoScaling::AutoScalingGroup": [
+    "AutoScalingGroupName"
+  ],
+  "AWS::AutoScaling::LaunchConfiguration": [
+    "LaunchConfigurationName"
+  ],
+  "AWS::AutoScaling::LifecycleHook": [
+    "AutoScalingGroupName",
+    "LifecycleHookName"
+  ],
+  "AWS::Backup::BackupVault": [
+    "BackupVaultName"
+  ],
+  "AWS::Batch::JobDefinition": [
+    "JobDefinitionName"
+  ],
+  "AWS::CloudTrail::Trail": [
+    "TrailName"
+  ],
+  "AWS::CloudWatch::Alarm": [
+    "AlarmName"
+  ],
+  "AWS::CloudWatch::CompositeAlarm": [
+    "AlarmName"
+  ],
+  "AWS::CloudWatch::Dashboard": [
+    "DashboardName"
+  ],
+  "AWS::CloudWatch::ResourceMetricsConfiguration": [
+    "ResourceArn"
+  ],
+  "AWS::CodeBuild::Project": [
+    "Name"
+  ],
+  "AWS::CodeDeploy::Application": [
+    "ApplicationName"
+  ],
+  "AWS::CodeDeploy::DeploymentConfig": [
+    "DeploymentConfigName"
+  ],
+  "AWS::CodeDeploy::DeploymentGroup": [
+    "ApplicationName",
+    "DeploymentGroupName"
+  ],
+  "AWS::CodePipeline::CustomActionType": [
+    "Category",
+    "Provider",
+    "Version"
+  ],
+  "AWS::CodePipeline::Pipeline": [
+    "Name"
+  ],
+  "AWS::Cognito::UserPoolDomain": [
+    "UserPoolId",
+    "Domain"
+  ],
+  "AWS::Cognito::UserPoolGroup": [
+    "UserPoolId",
+    "GroupName"
+  ],
+  "AWS::Cognito::UserPoolIdentityProvider": [
+    "UserPoolId",
+    "ProviderName"
+  ],
+  "AWS::Cognito::UserPoolResourceServer": [
+    "UserPoolId",
+    "Identifier"
+  ],
+  "AWS::Cognito::UserPoolUser": [
+    "UserPoolId",
+    "Username"
+  ],
+  "AWS::Cognito::UserPoolUserToGroupAttachment": [
+    "UserPoolId",
+    "GroupName",
+    "Username"
+  ],
+  "AWS::Config::ConfigRule": [
+    "ConfigRuleName"
+  ],
+  "AWS::DynamoDB::GlobalTable": [
+    "TableName"
+  ],
+  "AWS::DynamoDB::Table": [
+    "TableName"
+  ],
+  "AWS::EC2::KeyPair": [
+    "KeyName"
+  ],
+  "AWS::ECR::Repository": [
+    "RepositoryName"
+  ],
+  "AWS::ECS::CapacityProvider": [
+    "Name"
+  ],
+  "AWS::ECS::Cluster": [
+    "ClusterName"
+  ],
+  "AWS::ECS::ClusterCapacityProviderAssociations": [
+    "Cluster"
+  ],
+  "AWS::EKS::Cluster": [
+    "Name"
+  ],
+  "AWS::EMR::SecurityConfiguration": [
+    "Name"
+  ],
+  "AWS::EMR::StudioSessionMapping": [
+    "StudioId",
+    "IdentityType",
+    "IdentityName"
+  ],
+  "AWS::ElastiCache::CacheCluster": [
+    "ClusterName"
+  ],
+  "AWS::ElastiCache::ReplicationGroup": [
+    "ReplicationGroupId"
+  ],
+  "AWS::ElastiCache::ServerlessCache": [
+    "ServerlessCacheName"
+  ],
+  "AWS::ElastiCache::SubnetGroup": [
+    "CacheSubnetGroupName"
+  ],
+  "AWS::ElastiCache::User": [
+    "UserId"
+  ],
+  "AWS::ElastiCache::UserGroup": [
+    "UserGroupId"
+  ],
+  "AWS::Events::ApiDestination": [
+    "Name"
+  ],
+  "AWS::Events::Archive": [
+    "ArchiveName"
+  ],
+  "AWS::Events::Connection": [
+    "Name"
+  ],
+  "AWS::Events::EventBus": [
+    "Name"
+  ],
+  "AWS::Events::EventBusPolicy": [
+    "EventBusName",
+    "StatementId"
+  ],
+  "AWS::EventsV2::ResourcePolicy": [
+    "EventBusArn"
+  ],
+  "AWS::IAM::InstanceProfile": [
+    "InstanceProfileName"
+  ],
+  "AWS::IAM::Role": [
+    "RoleName"
+  ],
+  "AWS::IAM::User": [
+    "UserName"
+  ],
+  "AWS::IoT::Authorizer": [
+    "AuthorizerName"
+  ],
+  "AWS::IoT::DomainConfiguration": [
+    "DomainConfigurationName"
+  ],
+  "AWS::IoT::Thing": [
+    "ThingName"
+  ],
+  "AWS::IoT::TopicRule": [
+    "RuleName"
+  ],
+  "AWS::KMS::Alias": [
+    "AliasName"
+  ],
+  "AWS::Kinesis::Stream": [
+    "Name"
+  ],
+  "AWS::KinesisFirehose::DeliveryStream": [
+    "DeliveryStreamName"
+  ],
+  "AWS::Lambda::EventInvokeConfig": [
+    "FunctionName",
+    "Qualifier"
+  ],
+  "AWS::Lambda::Function": [
+    "FunctionName"
+  ],
+  "AWS::Lambda::ResourcePolicy": [
+    "ResourceArn"
+  ],
+  "AWS::Logs::LogGroup": [
+    "LogGroupName"
+  ],
+  "AWS::Logs::LogStream": [
+    "LogGroupName",
+    "LogStreamName"
+  ],
+  "AWS::Logs::MetricFilter": [
+    "LogGroupName",
+    "FilterName"
+  ],
+  "AWS::MWAA::Environment": [
+    "Name"
+  ],
+  "AWS::ObservabilityAdmin::TelemetryEnrichment": [
+    "Scope"
+  ],
+  "AWS::Pipes::Pipe": [
+    "Name"
+  ],
+  "AWS::RDS::DBCluster": [
+    "DBClusterIdentifier"
+  ],
+  "AWS::RDS::DBClusterParameterGroup": [
+    "DBClusterParameterGroupName"
+  ],
+  "AWS::RDS::DBInstance": [
+    "DBInstanceIdentifier"
+  ],
+  "AWS::RDS::DBParameterGroup": [
+    "DBParameterGroupName"
+  ],
+  "AWS::RDS::DBProxy": [
+    "DBProxyName"
+  ],
+  "AWS::RDS::DBSubnetGroup": [
+    "DBSubnetGroupName"
+  ],
+  "AWS::Redshift::Cluster": [
+    "ClusterIdentifier"
+  ],
+  "AWS::Redshift::ClusterParameterGroup": [
+    "ParameterGroupName"
+  ],
+  "AWS::Redshift::EventSubscription": [
+    "SubscriptionName"
+  ],
+  "AWS::RedshiftServerless::Namespace": [
+    "NamespaceName"
+  ],
+  "AWS::RedshiftServerless::Workgroup": [
+    "WorkgroupName"
+  ],
+  "AWS::Route53::RecordSet": [
+    "Name",
+    "HostedZoneId",
+    "Type",
+    "SetIdentifier"
+  ],
+  "AWS::S3::Bucket": [
+    "BucketName"
+  ],
+  "AWS::S3::BucketPolicy": [
+    "Bucket"
+  ],
+  "AWS::S3Tables::Namespace": [
+    "TableBucketARN",
+    "Namespace"
+  ],
+  "AWS::SES::ConfigurationSet": [
+    "Name"
+  ],
+  "AWS::SES::EmailIdentity": [
+    "EmailIdentity"
+  ],
+  "AWS::SSM::Parameter": [
+    "Name"
+  ],
+  "AWS::Scheduler::Schedule": [
+    "Name"
+  ],
+  "AWS::Scheduler::ScheduleGroup": [
+    "Name"
+  ],
+  "AWS::WAFv2::LoggingConfiguration": [
+    "ResourceArn"
+  ],
+  "AWS::WAFv2::WebACLAssociation": [
+    "ResourceArn",
+    "WebACLArn"
+  ]
+}

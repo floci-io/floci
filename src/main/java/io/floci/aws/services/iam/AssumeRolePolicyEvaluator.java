@@ -48,7 +48,7 @@ import java.util.regex.Pattern;
 public class AssumeRolePolicyEvaluator {
 
     private static final Logger LOG = Logger.getLogger(AssumeRolePolicyEvaluator.class);
-    private static final String ASSUME_ROLE_ACTION = "sts:AssumeRole";
+    private static final String ASSUME_ROLE_ACTION = IamAuthorizedActions.actionFor("sts", "AssumeRole");
     private static final Pattern ACCOUNT_ROOT_ARN =
             Pattern.compile("^arn:" + AwsArnUtils.PARTITION_REGEX + ":iam::(\\d{12}):root$");
 

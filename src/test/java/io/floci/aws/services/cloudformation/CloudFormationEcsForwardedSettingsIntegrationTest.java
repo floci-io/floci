@@ -20,6 +20,8 @@ import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 import static io.floci.aws.testing.CfnRequests.cfn;
+import static org.hamcrest.Matchers.contains;
+import static org.hamcrest.Matchers.containsInAnyOrder;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasKey;
@@ -120,6 +122,11 @@ class CloudFormationEcsForwardedSettingsIntegrationTest {
             + "{\"Fn::If\": [\"Never\", [{\"RegistryArn\": {\"Fn::GetAtt\": [\"Registry\", \"Arn\"]}}], {\"Ref\": \"AWS::NoValue\"}]}";
     private static final String NO_VALUE_STRATEGY_SETTING = "\"CapacityProviderStrategy\": "
             + "{\"Fn::If\": [\"Never\", [{\"CapacityProvider\": \"FARGATE\", \"Weight\": 2}], {\"Ref\": \"AWS::NoValue\"}]}";
+    private static final String TASK_SETTINGS = "\"EnableExecuteCommand\": \"true\", \"EnableECSManagedTags\": true, "
+            + "\"PropagateTags\": \"SERVICE\", \"HealthCheckGracePeriodSeconds\": \"30\"";
+    private static final String TEAM_AND_ENV_TAGS =
+            "\"Tags\": [{\"Key\": \"team\", \"Value\": \"core\"}, {\"Key\": \"env\", \"Value\": \"dev\"}]";
+    private static final String TEAM_TAG = "\"Tags\": [{\"Key\": \"team\", \"Value\": \"platform\"}]";
     private static final String OUTSIDE_REGISTRY_ARN = "arn:aws:servicediscovery:us-east-1:000000000000:service/srv-9";
 
     /** A service that declares only the settings spliced into %4$s, so a test controls which of the three it declares. */
@@ -338,6 +345,63 @@ class CloudFormationEcsForwardedSettingsIntegrationTest {
         describeService(name)
             .body("services[0].deploymentConfiguration.maximumPercent", equalTo(150))
             .body("services[0].deploymentConfiguration", not(hasKey("deploymentCircuitBreaker")));
+    }
+
+    @Test
+    void createStack_taskSettings_reachTheServiceAndItsTasks() {
+        String name = stackName();
+        createServiceStack(name, TASK_SETTINGS, TEAM_AND_ENV_TAGS);
+
+        describeService(name)
+            .body("services[0].enableExecuteCommand", equalTo(true))
+            .body("services[0].enableECSManagedTags", equalTo(true))
+            .body("services[0].propagateTags", equalTo("SERVICE"))
+            .body("services[0].healthCheckGracePeriodSeconds", equalTo(30));
+        String task = ecs("ListTasks", "{\"cluster\": \"%1$s\", \"serviceName\": \"%1$s-svc\"}".formatted(name))
+            .extract().path("taskArns[0]");
+        ecs("DescribeTasks", """
+                {"cluster": "%s", "tasks": ["%s"], "include": ["TAGS"]}
+                """.formatted(name, task))
+            .body("tasks[0].enableExecuteCommand", equalTo(true))
+            .body("tasks[0].tags", containsInAnyOrder(tag("team", "core"), tag("env", "dev")));
+    }
+
+    @Test
+    void updateStack_serviceTags_changeInPlaceKeepingTheOnesAddedOutside() {
+        String name = stackName();
+        createServiceStack(name, TEAM_AND_ENV_TAGS);
+        String arn = describeService(name).extract().path("services[0].serviceArn");
+        ecs("TagResource", """
+                {"resourceArn": "%s", "tags": [{"key": "owner", "value": "ops"}]}
+                """.formatted(arn));
+
+        updateServiceStack(name, 1, TEAM_TAG);
+        serviceTags(arn).body("tags", containsInAnyOrder(tag("team", "platform"), tag("owner", "ops")));
+
+        updateServiceStack(name, 1);
+        serviceTags(arn).body("tags", contains(tag("owner", "ops")));
+    }
+
+    private static ValidatableResponse serviceTags(String arn) {
+        return ecs("ListTagsForResource", "{\"resourceArn\": \"%s\"}".formatted(arn));
+    }
+
+    private static Map<String, String> tag(String key, String value) {
+        return Map.of("key", key, "value", value);
+    }
+
+    @Test
+    void updateStack_taskSettings_areChangedInPlaceAndKeptWhenDropped() {
+        String name = stackName();
+        createServiceStack(name, TASK_SETTINGS);
+
+        updateServiceStack(name, 1, "\"EnableExecuteCommand\": false, \"PropagateTags\": \"TASK_DEFINITION\"");
+
+        describeService(name)
+            .body("services[0].enableExecuteCommand", equalTo(false))
+            .body("services[0].enableECSManagedTags", equalTo(true))
+            .body("services[0].propagateTags", equalTo("TASK_DEFINITION"))
+            .body("services[0].healthCheckGracePeriodSeconds", equalTo(30));
     }
 
     @Test

@@ -12,7 +12,9 @@ import io.floci.aws.services.mwaa.model.IdentityCenterConfiguration;
 import io.floci.aws.services.mwaa.model.LoggingConfiguration;
 import io.floci.aws.services.mwaa.model.ModuleLoggingConfiguration;
 import io.floci.aws.services.mwaa.model.NetworkConfiguration;
+import io.floci.aws.services.mwaa.model.TeamConfig;
 import io.floci.aws.services.mwaa.model.UpdateEnvironmentRequest;
+import io.floci.aws.services.mwaa.model.UpdateTeamsInput;
 import io.floci.aws.testing.ParallelLocks;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
@@ -285,6 +287,81 @@ class MwaaCfnProvisionerTest {
 
         assertEquals(new IdentityCenterConfiguration("https://example.awsapps.com/start", "d-1234567890"),
                 updateSent().getIdentityCenterConfiguration());
+    }
+
+    @Test
+    void theTemplatesTeamsReachUpdateEnvironmentAsAChange() {
+        TeamConfig folder = new TeamConfig("arn:aws:s3:::teams", "analytics/");
+        Environment live = environment(EnvironmentStatus.AVAILABLE);
+        live.setTeams(Map.of("analytics", folder, "finance", folder));
+        when(mwaa.getEnvironment("etl")).thenReturn(live);
+        ObjectNode changed = template();
+        changed.putObject("Teams").putObject("ml-ops").put("SourceBucketArn", "arn:aws:s3:::teams")
+                .put("DagS3Path", "ml-ops/");
+        changed.withObject("Teams").putObject("analytics").put("SourceBucketArn", folder.sourceBucketArn())
+                .put("DagS3Path", folder.dagS3Path());
+
+        provisioner.provision(provisioned(), changed, ctx("etl", template()));
+
+        assertEquals(new UpdateTeamsInput(Map.of("analytics", folder, "ml-ops",
+                new TeamConfig("arn:aws:s3:::teams", "ml-ops/")), List.of("finance")), updateSent().getTeams());
+    }
+
+    @Test
+    void anEmptyMapOfTeamsRemovesThemAndNoneAtAllLeavesThem() {
+        Environment live = environment(EnvironmentStatus.AVAILABLE);
+        live.setTeams(Map.of("analytics", new TeamConfig("arn:aws:s3:::teams", "analytics/")));
+        when(mwaa.getEnvironment("etl")).thenReturn(live);
+        ObjectNode withoutTeams = template();
+        withoutTeams.putObject("Teams");
+
+        provisioner.provision(provisioned(), withoutTeams, ctx("etl", template()));
+        provisioner.provision(provisioned(), template().put("MaxWorkers", 8), ctx("etl", template()));
+
+        ArgumentCaptor<UpdateEnvironmentRequest> sent = ArgumentCaptor.forClass(UpdateEnvironmentRequest.class);
+        verify(mwaa, times(2)).updateEnvironment(eq("etl"), sent.capture());
+        assertEquals(new UpdateTeamsInput(null, List.of("analytics")), sent.getAllValues().getFirst().getTeams());
+        assertNull(sent.getValue().getTeams());
+    }
+
+    @Test
+    void anUpdateThatFailsTakesTheFirstTeamsItAddedOffAgain() {
+        TeamConfig folder = new TeamConfig("arn:aws:s3:::teams", "ml-ops/");
+        Environment after = environment(EnvironmentStatus.UPDATE_FAILED);
+        after.setTeams(Map.of("ml-ops", folder));
+        when(mwaa.getEnvironment("etl")).thenReturn(environment(EnvironmentStatus.AVAILABLE), after, after,
+                environment(EnvironmentStatus.AVAILABLE));
+        ObjectNode changed = template();
+        changed.putObject("Teams").putObject("ml-ops").put("SourceBucketArn", folder.sourceBucketArn())
+                .put("DagS3Path", folder.dagS3Path());
+
+        assertThrows(AwsException.class, () -> provisioner.provision(provisioned(), changed, ctx("etl", template())));
+
+        ArgumentCaptor<UpdateEnvironmentRequest> sent = ArgumentCaptor.forClass(UpdateEnvironmentRequest.class);
+        verify(mwaa, times(2)).updateEnvironment(eq("etl"), sent.capture());
+        assertEquals(new UpdateTeamsInput(null, List.of("ml-ops")), sent.getValue().getTeams());
+    }
+
+    @Test
+    void anUpdateThatFailsPutsItsTeamsBack() {
+        TeamConfig folder = new TeamConfig("arn:aws:s3:::teams", "analytics/");
+        Environment before = environment(EnvironmentStatus.AVAILABLE);
+        before.setTeams(Map.of("analytics", folder));
+        Environment after = environment(EnvironmentStatus.UPDATE_FAILED);
+        after.setTeams(Map.of("ml-ops", folder));
+        Environment restored = environment(EnvironmentStatus.AVAILABLE);
+        restored.setTeams(before.getTeams());
+        when(mwaa.getEnvironment("etl")).thenReturn(before, after, after, restored);
+        ObjectNode changed = template();
+        changed.putObject("Teams").putObject("ml-ops").put("SourceBucketArn", folder.sourceBucketArn())
+                .put("DagS3Path", folder.dagS3Path());
+
+        assertThrows(AwsException.class, () -> provisioner.provision(provisioned(), changed, ctx("etl", template())));
+
+        ArgumentCaptor<UpdateEnvironmentRequest> sent = ArgumentCaptor.forClass(UpdateEnvironmentRequest.class);
+        verify(mwaa, times(2)).updateEnvironment(eq("etl"), sent.capture());
+        assertEquals(new UpdateTeamsInput(Map.of("analytics", folder), List.of("ml-ops")),
+                sent.getValue().getTeams());
     }
 
     @Test

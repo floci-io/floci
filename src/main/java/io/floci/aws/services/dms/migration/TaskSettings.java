@@ -5,10 +5,12 @@ import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import java.time.Duration;
+import java.util.Optional;
 import java.util.Set;
 
 /**
- * The members of a replication task's {@code ReplicationTaskSettings} that a full load reads, with the defaults the
+ * The members of a replication task's {@code ReplicationTaskSettings} that a run reads, with the defaults the
  * DMS User Guide gives: {@code MaxFullLoadSubTasks} 8 (at most 49) and {@code CommitRate} 10000 (at most 50000).
  * The guide gives no default for {@code TargetTablePrepMode}; {@code DROP_AND_CREATE} is what the
  * {@code CreateReplicationTask} example in the API reference reports for a task created without settings.
@@ -18,9 +20,55 @@ import java.util.Set;
  *                     and at most 102400; 0 sets no limit of its own
  * @param controlSchema {@code ControlTablesSettings.ControlSchema}, the schema DMS keeps its own tables in on the
  *                      target, or {@code null} for the target's default schema
+ * @param recoverableErrors the {@code ErrorBehavior} members on trying again after a recoverable error
  */
 public record TaskSettings(String targetTablePrepMode, String targetSchema, int maxFullLoadSubTasks,
-                           int commitRate, int lobMaxSizeKb, String controlSchema) {
+                           int commitRate, int lobMaxSizeKb, String controlSchema,
+                           RecoverableErrors recoverableErrors) {
+
+    /**
+     * How often and after what pause a task tries again after a recoverable error such as a lost connection.
+     *
+     * @param count                  {@code RecoverableErrorCount}, the most attempts; -1, the default, leaves it to
+     *                               DMS, which makes nine for a running task that lost a connection
+     * @param intervalSeconds        {@code RecoverableErrorInterval}, the pause before the first attempt, 5 by default
+     * @param throttling             {@code RecoverableErrorThrottling}, whether each pause is twice the one before
+     * @param throttlingMaxSeconds   {@code RecoverableErrorThrottlingMax}, the longest pause of a throttled series,
+     *                               1800 by default
+     * @param stopAfterThrottlingMax {@code RecoverableErrorStopRetryAfterThrottlingMax}, whether the attempt after the
+     *                               longest pause is the last one, true by default
+     */
+    public record RecoverableErrors(int count, int intervalSeconds, boolean throttling, int throttlingMaxSeconds,
+                                    boolean stopAfterThrottlingMax) {
+
+        private static final int RUNNING_TASK_ATTEMPTS = 9;
+
+        static RecoverableErrors defaults() {
+            return new RecoverableErrors(-1, 5, true, 1800, true);
+        }
+
+        /** The pause before {@code attempt}, counted from 1, or empty when the task fails instead. */
+        Optional<Duration> pauseBefore(int attempt) {
+            if (attempt > (count < 0 ? RUNNING_TASK_ATTEMPTS : count)) {
+                return Optional.empty();
+            }
+            if (!throttling) {
+                return Optional.of(Duration.ofSeconds(intervalSeconds));
+            }
+            if (stopAfterThrottlingMax && attempt > 1 && throttledSeconds(attempt - 1) >= throttlingMaxSeconds) {
+                return Optional.empty();
+            }
+            return Optional.of(Duration.ofSeconds(throttledSeconds(attempt)));
+        }
+
+        private long throttledSeconds(int attempt) {
+            long seconds = intervalSeconds;
+            for (int i = 1; i < attempt && seconds > 0 && seconds < throttlingMaxSeconds; i++) {
+                seconds *= 2;
+            }
+            return Math.min(seconds, throttlingMaxSeconds);
+        }
+    }
 
     public static final String DROP_AND_CREATE = "DROP_AND_CREATE";
     public static final String TRUNCATE_BEFORE_LOAD = "TRUNCATE_BEFORE_LOAD";
@@ -37,7 +85,7 @@ public record TaskSettings(String targetTablePrepMode, String targetSchema, int 
 
     public static TaskSettings defaults() {
         return new TaskSettings(DROP_AND_CREATE, null, DEFAULT_MAX_FULL_LOAD_SUB_TASKS, DEFAULT_COMMIT_RATE,
-                DEFAULT_LOB_MAX_SIZE_KB, null);
+                DEFAULT_LOB_MAX_SIZE_KB, null, RecoverableErrors.defaults());
     }
 
     /**
@@ -89,6 +137,25 @@ public record TaskSettings(String targetTablePrepMode, String targetSchema, int 
         if (controlSchema != null && controlSchema.isEmpty()) {
             controlSchema = null;
         }
-        return new TaskSettings(prepMode, targetSchema, subTasks, commitRate, lobMaxSizeKb, controlSchema);
+        return new TaskSettings(prepMode, targetSchema, subTasks, commitRate, lobMaxSizeKb, controlSchema,
+                recoverableErrors(root));
+    }
+
+    private static RecoverableErrors recoverableErrors(JsonNode root) {
+        RecoverableErrors defaults = RecoverableErrors.defaults();
+        String owner = "ErrorBehavior";
+        JsonNode errors = JsonMembers.optionalObject(root, owner, "ReplicationTaskSettings");
+        if (errors == null) {
+            return defaults;
+        }
+        return new RecoverableErrors(
+                JsonMembers.boundedInt(errors, "RecoverableErrorCount", defaults.count(), -1, Integer.MAX_VALUE, owner),
+                JsonMembers.boundedInt(errors, "RecoverableErrorInterval", defaults.intervalSeconds(), 0,
+                        Integer.MAX_VALUE, owner),
+                JsonMembers.optionalBoolean(errors, "RecoverableErrorThrottling", defaults.throttling(), owner),
+                JsonMembers.boundedInt(errors, "RecoverableErrorThrottlingMax", defaults.throttlingMaxSeconds(), 0,
+                        Integer.MAX_VALUE, owner),
+                JsonMembers.optionalBoolean(errors, "RecoverableErrorStopRetryAfterThrottlingMax",
+                        defaults.stopAfterThrottlingMax(), owner));
     }
 }

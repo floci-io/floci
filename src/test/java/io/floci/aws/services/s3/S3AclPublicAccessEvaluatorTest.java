@@ -10,25 +10,26 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class S3AclPublicAccessEvaluatorTest {
 
+    private static final String ALL_USERS_GROUP_URI = S3AclPolicyTest.ALL_USERS_GROUP_URI;
     private static final String AUTHENTICATED_USERS_GROUP_URI =
             "http://acs.amazonaws.com/groups/global/AuthenticatedUsers";
 
     @Test
     void allUsersReadAclAllowsPublicRead() {
         assertTrue(publicRead(acl(
-                groupGrant(S3AclPublicAccessEvaluator.ALL_USERS_GROUP_URI, "READ"))));
+                groupGrant(ALL_USERS_GROUP_URI, "READ"))));
     }
 
     @Test
     void allUsersFullControlAclAllowsPublicRead() {
         assertTrue(publicRead(acl(
-                groupGrant(S3AclPublicAccessEvaluator.ALL_USERS_GROUP_URI, "FULL_CONTROL"))));
+                groupGrant(ALL_USERS_GROUP_URI, "FULL_CONTROL"))));
     }
 
     @Test
     void allUsersWriteAclDoesNotAllowPublicRead() {
         assertFalse(publicRead(acl(
-                groupGrant(S3AclPublicAccessEvaluator.ALL_USERS_GROUP_URI, "WRITE"))));
+                groupGrant(ALL_USERS_GROUP_URI, "WRITE"))));
     }
 
     @Test
@@ -40,7 +41,7 @@ class S3AclPublicAccessEvaluatorTest {
     @Test
     void grantsDoNotCombineAcrossAclEntries() {
         String acl = acl(
-                groupGrant(S3AclPublicAccessEvaluator.ALL_USERS_GROUP_URI, "WRITE"),
+                groupGrant(ALL_USERS_GROUP_URI, "WRITE"),
                 groupGrant(AUTHENTICATED_USERS_GROUP_URI, "READ"));
 
         assertFalse(publicRead(acl));
@@ -56,7 +57,7 @@ class S3AclPublicAccessEvaluatorTest {
                     %s
                   </Metadata>
                 </AccessControlPolicy>
-                """.formatted(groupGrant(S3AclPublicAccessEvaluator.ALL_USERS_GROUP_URI, "READ"));
+                """.formatted(groupGrant(ALL_USERS_GROUP_URI, "READ"));
 
         assertFalse(publicRead(acl));
     }
@@ -74,7 +75,7 @@ class S3AclPublicAccessEvaluatorTest {
                     </Grant>
                   </AccessControlList>
                 </AccessControlPolicy>
-                """.formatted(S3AclPublicAccessEvaluator.ALL_USERS_GROUP_URI);
+                """.formatted(ALL_USERS_GROUP_URI);
 
         assertTrue(publicRead(acl));
     }
@@ -92,9 +93,9 @@ class S3AclPublicAccessEvaluatorTest {
      */
     @Test
     void aGrantAdmitsTheActionsItsPermissionMapsToWhereItIsGranted() {
-        String read = acl(groupGrant(S3AclPublicAccessEvaluator.ALL_USERS_GROUP_URI, "READ"));
-        String readAcp = acl(groupGrant(S3AclPublicAccessEvaluator.ALL_USERS_GROUP_URI, "READ_ACP"));
-        String write = acl(groupGrant(S3AclPublicAccessEvaluator.ALL_USERS_GROUP_URI, "WRITE"));
+        String read = acl(groupGrant(ALL_USERS_GROUP_URI, "READ"));
+        String readAcp = acl(groupGrant(ALL_USERS_GROUP_URI, "READ_ACP"));
+        String write = acl(groupGrant(ALL_USERS_GROUP_URI, "WRITE"));
 
         for (String listing : List.of("s3:ListBucket", "s3:ListBucketVersions", "s3:ListBucketMultipartUploads")) {
             assertTrue(S3AclPublicAccessEvaluator.aclAdmitsPublic(read, true, listing), listing);
@@ -122,7 +123,7 @@ class S3AclPublicAccessEvaluatorTest {
     @Test
     void aCanonicalUsersGrantInAnIgnoredPublicAclAdmitsNothing() {
         String mixed = acl(canonicalUserGrant("cloudfront-canonical-id", "READ"),
-                groupGrant(S3AclPublicAccessEvaluator.ALL_USERS_GROUP_URI, "READ"));
+                groupGrant(ALL_USERS_GROUP_URI, "READ"));
 
         assertFalse(S3AclPublicAccessEvaluator.aclAdmitsCanonicalUser(mixed, false, "s3:GetObject",
                 "cloudfront-canonical-id", true));
@@ -137,7 +138,7 @@ class S3AclPublicAccessEvaluatorTest {
     @Test
     void anAccountIsGrantedWhatItsCanonicalUserAndThePublicGroupsAre() {
         String own = acl(canonicalUserGrant("account-canonical-id", "READ"));
-        String everyone = acl(groupGrant(S3AclPublicAccessEvaluator.ALL_USERS_GROUP_URI, "READ"));
+        String everyone = acl(groupGrant(ALL_USERS_GROUP_URI, "READ"));
         String authenticated = acl(groupGrant(AUTHENTICATED_USERS_GROUP_URI, "READ"));
 
         assertTrue(S3AclPublicAccessEvaluator.aclAdmitsAccount(own, false, "s3:GetObject", "account-canonical-id",
@@ -179,7 +180,7 @@ class S3AclPublicAccessEvaluatorTest {
     @Test
     void allUsersReadAclIsPublic() {
         assertTrue(S3AclPublicAccessEvaluator.aclIsPublic(acl(
-                groupGrant(S3AclPublicAccessEvaluator.ALL_USERS_GROUP_URI, "READ"))));
+                groupGrant(ALL_USERS_GROUP_URI, "READ"))));
     }
 
     @Test
@@ -191,9 +192,9 @@ class S3AclPublicAccessEvaluatorTest {
     @Test
     void anyPermissionToAPublicGroupIsPublic() {
         assertTrue(S3AclPublicAccessEvaluator.aclIsPublic(acl(
-                groupGrant(S3AclPublicAccessEvaluator.ALL_USERS_GROUP_URI, "WRITE_ACP"))));
+                groupGrant(ALL_USERS_GROUP_URI, "WRITE_ACP"))));
         assertTrue(S3AclPublicAccessEvaluator.aclIsPublic(acl(
-                groupGrant(S3AclPublicAccessEvaluator.ALL_USERS_GROUP_URI, "READ_ACP"))));
+                groupGrant(ALL_USERS_GROUP_URI, "READ_ACP"))));
     }
 
     @Test

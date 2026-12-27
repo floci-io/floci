@@ -3,6 +3,7 @@ package io.floci.aws.core.common.docker;
 import com.github.dockerjava.transport.DockerHttpClient;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.core.docker.DockerRetry;
 import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;

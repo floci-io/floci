@@ -7,6 +7,7 @@ import io.floci.aws.services.identitystore.model.Group;
 import io.floci.aws.services.identitystore.model.Membership;
 import io.floci.aws.services.identitystore.model.User;
 import io.floci.aws.services.ssoadmin.SsoAdminService;
+import io.floci.aws.services.ssoadmin.model.SsoInstance;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
@@ -17,6 +18,8 @@ import java.util.List;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * Identity Store answers IAM with the group and the user of a membership its id names, and with the group, user or
@@ -39,6 +42,7 @@ class IdentityStoreStoredResourceArnsTest {
     @BeforeEach
     void setUp() {
         service = new IdentityStoreService(AccountAwareStorageBackend.inMemory(GLOBAL_PARTITION),
+                AccountAwareStorageBackend.inMemory(GLOBAL_PARTITION),
                 AccountAwareStorageBackend.inMemory(GLOBAL_PARTITION),
                 AccountAwareStorageBackend.inMemory(GLOBAL_PARTITION), mapper);
         ssoAdmin = Mockito.mock(SsoAdminService.class);
@@ -86,6 +90,21 @@ class IdentityStoreStoredResourceArnsTest {
         // A store no instance holds is not answered, so it stays in the caller's account.
         Mockito.when(ssoAdmin.identityStoreOwner("d-0000000000")).thenReturn(Optional.empty());
         assertEquals(Optional.empty(), stored.find("Identitystore", List.of("d-0000000000"), REGION));
+    }
+
+    @Test
+    void anIdentityStoreNamedByItsArnIsReachedInTheAccountHoldingItAlone() {
+        SsoInstance instance = new SsoInstance("arn:aws:sso:::instance/ssoins-1234567890abcdef", STORE, "org",
+                "111122223333", REGION, 0L, "ACTIVE", null, false, null);
+        Mockito.when(ssoAdmin.instanceOfIdentityStore(STORE)).thenReturn(Optional.of(instance));
+        Mockito.when(ssoAdmin.instanceOfIdentityStore("d-0000000000")).thenReturn(Optional.empty());
+        String member = "444455556666";
+
+        assertTrue(stored.reachedInItsAccount("arn:aws:identitystore::111122223333:identitystore/" + STORE, member));
+        assertFalse(stored.reachedInItsAccount("arn:aws:identitystore::777788889999:identitystore/" + STORE, member));
+        assertFalse(stored.reachedInItsAccount("arn:aws:identitystore::111122223333:identitystore/d-0000000000",
+                member));
+        assertFalse(stored.reachedInItsAccount("arn:aws:identitystore:::group/" + group.groupId(), member));
     }
 
     @Test

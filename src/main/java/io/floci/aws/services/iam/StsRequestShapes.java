@@ -50,10 +50,11 @@ final class StsRequestShapes {
             SmithyValidationErrors.Violations.QUOTED);
 
     /**
-     * What a session an operation creates can call of IAM and STS: whether MFA information in its request lets it call
+     * Whether an operation creating a session takes long-term credentials alone, and what the session can call of IAM
+     * and STS: whether MFA information in its request lets it call
      * IAM's operations, and the STS operations it can call, every other one of STS's being refused.
      */
-    record SessionLimit(boolean iamWithMfa, Set<String> stsOperations) {
+    record SessionLimit(boolean longTermCaller, boolean iamWithMfa, Set<String> stsOperations) {
     }
 
     /** The members of a request passing MFA information: the device's, and the code's it gives. */
@@ -118,6 +119,12 @@ final class StsRequestShapes {
         return limit;
     }
 
+    /** Whether the API reference has {@code operation} called with long-term credentials alone. */
+    static boolean longTermCaller(String operation) {
+        SessionLimit limit = Limits.BY_OPERATION.get(operation);
+        return limit != null && limit.longTermCaller();
+    }
+
     /** The namespaces the session limits' IAM operations and STS operations are authorized under. */
     static SessionNamespaces sessionNamespaces() {
         return Namespaces.OF_LIMITS;
@@ -158,14 +165,15 @@ final class StsRequestShapes {
         Map<String, SessionLimit> limits = new HashMap<>();
         root.path("sessionLimits").properties().forEach(operation -> {
             JsonNode limit = operation.getValue();
-            if (!limit.path("iamWithMfa").isBoolean() || !limit.path("stsOperations").isArray()) {
+            if (!limit.path("longTermCaller").isBoolean() || !limit.path("iamWithMfa").isBoolean()
+                    || !limit.path("stsOperations").isArray()) {
                 throw new IllegalStateException(RESOURCE + " has a malformed session limit for "
                         + operation.getKey());
             }
             Set<String> reached = new LinkedHashSet<>();
             limit.path("stsOperations").forEach(name -> reached.add(JsonNodes.asText(name)));
-            limits.put(operation.getKey(), new SessionLimit(limit.path("iamWithMfa").booleanValue(),
-                    Set.copyOf(reached)));
+            limits.put(operation.getKey(), new SessionLimit(limit.path("longTermCaller").booleanValue(),
+                    limit.path("iamWithMfa").booleanValue(), Set.copyOf(reached)));
         });
         if (limits.isEmpty()) {
             throw new IllegalStateException(RESOURCE + " has no session limits");

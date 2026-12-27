@@ -35,6 +35,31 @@ final class RequestConditionKeys {
         return TABLE.path(name);
     }
 
+    /** The action {@code operation}, one AWS does not model, is authorized as ({@code airflow:CheckAuthorization}). */
+    static String authorizedAs(String operation) {
+        JsonNode action = TABLE.path("operationActions").path(operation);
+        if (!action.isString()) {
+            throw new IllegalArgumentException("No action is known for " + operation);
+        }
+        return JsonNodes.asText(action);
+    }
+
+    /**
+     * {@code value} as the documentation writes it among the values {@code key} supports, letter case and underscores
+     * aside: Airflow's {@code asset_alias} is the {@code AssetAlias} of {@code airflow:ResourceType}. As it is where
+     * the key's values are not listed, or none is it.
+     */
+    static String supportedValue(String key, String value) {
+        String plain = value.replace("_", "");
+        for (JsonNode supported : TABLE.path("keyValues").path(key)) {
+            String listed = JsonNodes.asText(supported);
+            if (listed.replace("_", "").equalsIgnoreCase(plain)) {
+                return listed;
+            }
+        }
+        return value;
+    }
+
     static boolean takes(String action, String key) {
         for (JsonNode taken : TABLE.path("actions").path(action)) {
             if (key.equals(JsonNodes.asText(taken))) {
@@ -355,12 +380,6 @@ final class RequestConditionKeys {
         return list.isString() ? JsonNodes.asText(list) : null;
     }
 
-    /**
-     * The APIs a request of {@code entry} gives the member at {@code member} in, each its protocol and API version
-     * ({@code rest-json/2018-11-29}), where another API serves the operation too and its request carries no such
-     * member, or its page names the operation for no key of it: v2's {@code authorizerType}, on a CreateAuthorizer v1
-     * serves too. Empty for a member of every API serving it.
-     */
     /** Every API the table reads some member of {@code entry} for alone ({@link #memberApis}). */
     static Set<String> entryApis(String entry) {
         Set<String> apis = new HashSet<>();
@@ -368,6 +387,13 @@ final class RequestConditionKeys {
         return apis;
     }
 
+    /**
+     * The APIs a request of {@code entry} gives the member at {@code member} in, each its protocol and API version
+     * ({@code rest-json/2018-11-29}), where another API serves the operation too and its request carries no such
+     * member, or its page names the operation for no key of it: v2's {@code authorizerType}, on a CreateAuthorizer v1
+     * serves too. Where one member of an entry is so limited, each other gives the APIs whose request has it. Empty for
+     * an entry whose every member every API serving it has.
+     */
     static List<String> memberApis(String entry, String member) {
         List<String> apis = new ArrayList<>();
         TABLE.path("memberApis").path(entry).path(member).forEach(api -> apis.add(JsonNodes.asText(api)));

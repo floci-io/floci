@@ -11,6 +11,8 @@ import io.vertx.core.http.HttpMethod;
 import io.vertx.core.http.HttpServerRequest;
 import io.vertx.core.http.HttpServerResponse;
 import io.vertx.core.http.RequestOptions;
+import io.vertx.core.net.ClientSSLOptions;
+import io.vertx.core.net.NetSocket;
 import io.vertx.core.net.SocketAddress;
 import io.vertx.ext.web.Router;
 import io.vertx.ext.web.RoutingContext;
@@ -30,14 +32,16 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * The application UIs Floci opens for real, those of an EMR cluster's primary node and of an EMR Serverless run's
  * driver among them: a request to an interface's own host, {@link AppUiHost}, goes on to where the service whose label
  * the host holds finds that interface ({@link AppUiRoutes}), and its answer comes back with each link to one of its
- * sibling interfaces, which their daemons write by their own address, made a link to that interface's own host. The
- * secret in the host is the link's authority, as no request to the interface carries AWS credentials; one that is not
- * this process's, or whose hour has passed, is answered with a page saying so.
+ * sibling interfaces, which their daemons write by their own address, made a link to that interface's own host. A
+ * WebSocket one of its pages opens goes on to the interface too, as a byte tunnel once the interface takes the upgrade.
+ * The secret in the host is the link's authority, as no request to the interface carries AWS credentials; one that is
+ * not this process's, or whose hour has passed, is answered with a page saying so.
  */
 @ApplicationScoped
 public class AppUiProxy {
@@ -55,13 +59,22 @@ public class AppUiProxy {
             "application/xml");
     // The most of an answer held to make its links the browser's; a larger one, a long log for one, goes on as it is.
     private static final int MAX_REWRITTEN = 8 * 1024 * 1024;
-    // How long the interface may send nothing, its answer or the rest of it, before the request is given up.
+    // How long the interface may send nothing, its answer or the rest of it, before the request is given up, where
+    // its route gives no bound of its own.
     private static final Duration IDLE_TIMEOUT = Duration.ofMinutes(1);
+    // How a route's interface that serves HTTPS is reached: its certificate taken as it is, one of its own making that
+    // nothing could check, as the interfaces are in containers Floci started, at addresses Floci gives
+    // (AppUiRoute#tls).
+    private static final ClientSSLOptions INTERFACE_TLS = new ClientSSLOptions().setTrustAll(true)
+            .setHostnameVerificationAlgorithm("");
 
     private final List<AppUiRoutes> services;
     private final ServiceConfigAccess serviceConfigAccess;
     private final Vertx vertx;
     private final HttpClient client;
+    // The WebSockets' handshakes: kept alive, since a request without it sends Connection: close in place of
+    // Connection: Upgrade.
+    private final HttpClient upgrades;
     private final Duration idleTimeout;
 
     @Inject
@@ -75,11 +88,13 @@ public class AppUiProxy {
         this.vertx = vertx;
         this.idleTimeout = idleTimeout;
         this.client = vertx.createHttpClient(new HttpClientOptions().setConnectTimeout(5_000));
+        this.upgrades = vertx.createHttpClient(new HttpClientOptions().setKeepAlive(true).setConnectTimeout(5_000));
     }
 
     @PreDestroy
     void close() {
         client.close();
+        upgrades.close();
     }
 
     // Ahead of the routes the other observers add, whose paths an interface's own may be: the ResourceManager's REST
@@ -129,12 +144,20 @@ public class AppUiProxy {
 
     private void forward(HttpServerRequest request, String hostHeader, AppUiRoute route) {
         URI authority = URI.create("http://" + hostHeader);
+        boolean handshake = WebSocketUpgrades.isHandshake(request);
         RequestOptions options = new RequestOptions().setMethod(request.method())
                 .setServer(SocketAddress.inetSocketAddress(route.port(), route.host()))
                 .setHost(authority.getHost())
                 .setPort(authority.getPort() > 0 ? authority.getPort() : "https".equals(request.scheme()) ? 443 : 80)
-                .setURI(request.uri())
-                .setIdleTimeout(idleTimeout.toMillis());
+                .setURI(request.uri());
+        if (route.tls()) {
+            options.setSsl(true).setSslOptions(INTERFACE_TLS);
+        }
+        // A WebSocket may rightly send nothing for longer than any answer would, so its handshake has a deadline of its
+        // own (upgrade).
+        if (!handshake) {
+            options.setIdleTimeout(idleTimeout(route).toMillis());
+        }
         for (Map.Entry<String, String> header : request.headers()) {
             if (!NOT_FORWARDED.contains(header.getKey().toLowerCase(Locale.ROOT))) {
                 options.addHeader(header.getKey(), header.getValue());
@@ -143,7 +166,7 @@ public class AppUiProxy {
         options.putHeader("accept-encoding", "identity");
         route.headers().forEach(options::putHeader);
         HttpServerResponse response = request.response();
-        client.request(options).onComplete(opened -> {
+        (handshake ? upgrades : client).request(options).onComplete(opened -> {
             if (opened.failed()) {
                 route.unreachable().run();
                 refuse(request, route.unansweredStatus(), route.unanswered() != null ? route.unanswered()
@@ -151,6 +174,10 @@ public class AppUiProxy {
                 return;
             }
             HttpClientRequest upstream = opened.result();
+            if (handshake) {
+                upgrade(request, upstream, route);
+                return;
+            }
             // A body sent in chunks goes on in chunks.
             if (request.getHeader("content-length") == null && request.getHeader("transfer-encoding") != null) {
                 upstream.setChunked(true);
@@ -181,6 +208,88 @@ public class AppUiProxy {
                 }
             });
         });
+    }
+
+    // How long the route's interface may send nothing: its own bound, else the proxy's.
+    private Duration idleTimeout(AppUiRoute route) {
+        return route.idleTimeout() != null ? route.idleTimeout() : idleTimeout;
+    }
+
+    // A WebSocket one of the interface's pages opens: the handshake goes on with the upgrade headers an ordinary
+    // request goes without, and once the interface switches protocols the browser's connection and the interface's are
+    // joined; any other answer goes back as it came. Until the interface has switched protocols, or has sent the whole
+    // of another answer, the handshake is bound by the idle timeout an ordinary answer is, and a browser that goes away
+    // takes it with it; once joined, the two ends send at their own pace.
+    private void upgrade(HttpServerRequest request, HttpClientRequest upstream, AppUiRoute route) {
+        upstream.putHeader("Connection", "Upgrade");
+        upstream.putHeader("Upgrade", request.getHeader("Upgrade"));
+        HttpServerResponse response = request.response();
+        AtomicBoolean settled = new AtomicBoolean();
+        Duration handshakeTimeout = idleTimeout(route);
+        long deadline = vertx.setTimer(handshakeTimeout.toMillis(), fired -> {
+            if (settled.compareAndSet(false, true)) {
+                upstream.reset();
+                route.unreachable().run();
+                refuse(request, 502, "The interface did not answer the WebSocket's handshake within "
+                        + handshakeTimeout.toSeconds() + " seconds.");
+            }
+        });
+        response.closeHandler(closed -> {
+            if (settled.compareAndSet(false, true)) {
+                vertx.cancelTimer(deadline);
+                upstream.reset();
+            }
+        });
+        upstream.connect().onComplete(connected -> {
+            if (connected.failed()) {
+                if (settled.compareAndSet(false, true)) {
+                    vertx.cancelTimer(deadline);
+                    route.unreachable().run();
+                    refuse(request, route.unansweredStatus(), route.unanswered() != null ? route.unanswered()
+                            : "The interface did not answer: " + connected.cause().getMessage());
+                }
+                return;
+            }
+            HttpClientResponse answer = connected.result();
+            if (answer.statusCode() != 101) {
+                answer.body().onComplete(read -> {
+                    if (settled.compareAndSet(false, true)) {
+                        vertx.cancelTimer(deadline);
+                        if (read.succeeded()) {
+                            request.resume();
+                            copyHeaders(answer, response.setStatusCode(answer.statusCode()));
+                            response.end(read.result());
+                        } else {
+                            // An answer cut short goes back as none, not with a length its body never reaches.
+                            refuse(request, 502, "The interface did not answer: " + read.cause().getMessage());
+                        }
+                    }
+                    WebSocketUpgrades.closeRefusedRequest(upstream);
+                });
+                return;
+            }
+            NetSocket interfaceSocket = answer.netSocket();
+            if (!settled.compareAndSet(false, true)) {
+                interfaceSocket.close();
+                return;
+            }
+            vertx.cancelTimer(deadline);
+            copyHeaders(answer, response.setStatusCode(101));
+            response.putHeader("Connection", "Upgrade");
+            response.putHeader("Upgrade", answer.getHeader("Upgrade"));
+            request.toNetSocket()
+                    .onSuccess(browser -> WebSocketUpgrades.splice(browser, interfaceSocket, () -> { }))
+                    .onFailure(failure -> interfaceSocket.close());
+        });
+    }
+
+    // The headers of the interface's answer to a WebSocket's handshake, those a proxy passes on.
+    private static void copyHeaders(HttpClientResponse answer, HttpServerResponse response) {
+        for (Map.Entry<String, String> header : answer.headers()) {
+            if (!NOT_FORWARDED.contains(header.getKey().toLowerCase(Locale.ROOT))) {
+                response.headers().add(header.getKey(), header.getValue());
+            }
+        }
     }
 
     // The interface's answer, its links to the node's interfaces made the browser's in the text it sends.

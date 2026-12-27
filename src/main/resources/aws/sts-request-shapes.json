@@ -363,6 +363,7 @@
   },
   "sessionLimits": {
     "GetFederationToken": {
+      "longTermCaller": true,
       "iamWithMfa": false,
       "stsOperations": [
         "GetCallerIdentity",
@@ -371,6 +372,7 @@
       ]
     },
     "GetSessionToken": {
+      "longTermCaller": true,
       "iamWithMfa": true,
       "stsOperations": [
         "AssumeRole",

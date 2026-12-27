@@ -2,15 +2,21 @@ package io.floci.aws.services.marketplace;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.MediaTypes;
+import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RequestContext;
+import io.floci.aws.services.marketplace.MarketplaceDeploymentService.DeliveryOption;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.Consumes;
+import jakarta.ws.rs.GET;
 import jakarta.ws.rs.POST;
 import jakarta.ws.rs.Path;
 import jakarta.ws.rs.PathParam;
 import jakarta.ws.rs.Produces;
+import jakarta.ws.rs.QueryParam;
+import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
+import jakarta.ws.rs.core.UriInfo;
 import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -39,6 +45,47 @@ public class MarketplaceDeploymentController {
                                            String body) {
         return Response.ok(service.putDeploymentParameter(
                 catalog, productId, parse(body), region(), accountId())).build();
+    }
+
+    @POST
+    @Path("/catalogs/{catalog}/products/{productId}/delivery-options/{deliveryOptionType}/deployment-configuration/jobs")
+    public Response startDeploymentConfigurationJob(@PathParam("catalog") String catalog,
+                                                    @PathParam("productId") String productId,
+                                                    @PathParam("deliveryOptionType") String deliveryOptionType,
+                                                    String body) {
+        return Response.ok(service.startConfigurationJob(
+                new DeliveryOption(catalog, productId, deliveryOptionType), parse(body), region(), accountId())).build();
+    }
+
+    @GET
+    @Path("/catalogs/{catalog}/products/{productId}/delivery-options/{deliveryOptionType}/deployment-configuration/jobs")
+    public Response listDeploymentConfigurationJobs(@PathParam("catalog") String catalog,
+                                                    @PathParam("productId") String productId,
+                                                    @PathParam("deliveryOptionType") String deliveryOptionType,
+                                                    @QueryParam("maxResults") String maxResults,
+                                                    @Context UriInfo uriInfo) {
+        return Response.ok(service.listConfigurationJobs(
+                new DeliveryOption(catalog, productId, deliveryOptionType), maxResults,
+                Pagination.rawQueryToken(uriInfo, "nextToken"), region(), accountId())).build();
+    }
+
+    @GET
+    @Path("/catalogs/{catalog}/products/{productId}/delivery-options/{deliveryOptionType}/deployment-configuration/jobs/{jobId}")
+    public Response getDeploymentConfigurationJob(@PathParam("catalog") String catalog,
+                                                  @PathParam("productId") String productId,
+                                                  @PathParam("deliveryOptionType") String deliveryOptionType,
+                                                  @PathParam("jobId") String jobId) {
+        return Response.ok(service.getConfigurationJob(
+                new DeliveryOption(catalog, productId, deliveryOptionType), jobId, region())).build();
+    }
+
+    @GET
+    @Path("/catalogs/{catalog}/products/{productId}/delivery-options/{deliveryOptionType}/deployment-configuration")
+    public Response getDeploymentConfiguration(@PathParam("catalog") String catalog,
+                                               @PathParam("productId") String productId,
+                                               @PathParam("deliveryOptionType") String deliveryOptionType) {
+        return Response.ok(service.getConfiguration(
+                new DeliveryOption(catalog, productId, deliveryOptionType), region())).build();
     }
 
     private JsonNode parse(String body) {

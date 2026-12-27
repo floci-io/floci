@@ -103,6 +103,21 @@ class DynamoDbImportIntegrationTest {
     }
 
     @Test
+    void importTable_storesALoneSurrogateKeyAsItIsRead() {
+        putObject("surrogate/data.json", "{\"Item\":{\"pk\":{\"S\":\"\\ud800\"}}}\n");
+
+        String importArn = ddb("ImportTable",
+                importRequest("ImportSurrogate", BUCKET_NAME, "surrogate/", "DYNAMODB_JSON", "NONE"))
+            .statusCode(200)
+            .extract().jsonPath().getString("ImportTableDescription.ImportArn");
+        assertEquals("COMPLETED", pollUntilDone(importArn));
+
+        ddb("GetItem", "{\"TableName\": \"ImportSurrogate\", \"Key\": {\"pk\": {\"S\": \"\\ud800\"}}}")
+            .statusCode(200)
+            .body("Item.pk.S", equalTo("?"));
+    }
+
+    @Test
     void importTable_gzip_roundTripsAnExport() {
         createCompositeTable("RoundTripSource");
         ddb("UpdateContinuousBackups", """

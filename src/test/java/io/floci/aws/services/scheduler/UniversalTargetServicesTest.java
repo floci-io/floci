@@ -69,4 +69,30 @@ class UniversalTargetServicesTest {
     void templatedActionWithNoneOrSeveralIsRefused(String targetService) {
         assertThrows(IllegalArgumentException.class, () -> UniversalTargetServices.templatedAction(targetService));
     }
+
+    /**
+     * The templated targets of an EventBridge bus's namespace are three: EventBridge's, and a custom event bus's
+     * PutEvents and PutRawEvents. The Scheduler guide lists the parameters member of a schedule's Target under each.
+     */
+    @ParameterizedTest
+    @CsvSource({"events,EventBridgeParameters,eventbridge:putEvents",
+        "events,EventBridgePutEventsV2Parameters,eventbridgev2:putEvents",
+        "events,EventBridgePutRawEventsParameters,eventbridgev2:putRawEvents",
+        "sqs,SqsParameters,sqs:sendMessage", "ecs,EcsParameters,ecs:runTask"})
+    void templatedActionIsTheOneTheParametersMemberTheGuideListsUnderTheTargetBelongsTo(String targetService,
+                                                                                         String member, String action) {
+        assertEquals(action, UniversalTargetServices.templatedAction(targetService, member));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"events,SqsParameters", "events,EventBridge", "sqs,EventBridgeParameters", "nope,SqsParameters"})
+    void templatedActionOfAMemberThatNamespaceHasNoTargetWithIsRefused(String targetService, String member) {
+        assertThrows(IllegalArgumentException.class,
+                () -> UniversalTargetServices.templatedAction(targetService, member));
+    }
+
+    @Test
+    void deadLetterOperationIsTheActionTheGuideAllowsTheExecutionRole() {
+        assertEquals("sqs:SendMessage", UniversalTargetServices.deadLetterOperation());
+    }
 }

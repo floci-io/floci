@@ -3,6 +3,7 @@ package io.floci.aws.services.iot;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.tls.ReloadingKeyManager;
 import io.floci.aws.core.common.tls.SniHostNames;
+import io.floci.aws.services.iam.IamAuthorizedActions.BrokerCheck;
 import io.floci.aws.services.iot.model.IotRetainedMessage;
 import io.floci.core.lifecycle.Resettable;
 import io.netty.handler.codec.TooLongFrameException;
@@ -698,7 +699,7 @@ public class IotMqttBrokerService implements Resettable {
                 }
             }
             for (QueuedMessage message : resumed) {
-                if (!isAllowed(session, "iot:Receive", "topic/" + message.topic())) {
+                if (!isAllowed(session, BrokerCheck.DELIVERY, message.topic())) {
                     continue;
                 }
                 if (nanoTime.getAsLong() - message.receivedNanos() >= message.expiryNanos()) {
@@ -748,23 +749,29 @@ public class IotMqttBrokerService implements Resettable {
     }
 
     /**
-     * Whether the client's policies let it publish its will. A failure while deciding refuses the
-     * client rather than leaving the CONNECT unanswered.
+     * Whether the client's policies let it publish its will, and publish it retained where it is. A failure
+     * while deciding refuses the client rather than leaving the CONNECT unanswered.
      */
     private boolean isWillAllowed(IotService.ConnectionPolicies policies, MqttWill will, String clientId) {
         if (policies == null || will == null || !will.isWillFlag()) {
             return true;
         }
         try {
-            if (!iotService.get().isAllowed(policies, "iot:Publish", "topic/" + will.getWillTopic())) {
-                LOG.debugv("IoT MQTT client {0} refused: iot:Publish on its will topic is not allowed", clientId);
-                return false;
+            boolean allowed = mayPublish(will.isWillRetain(),
+                    check -> iotService.get().isAllowed(policies, check, will.getWillTopic()));
+            if (!allowed) {
+                LOG.debugv("IoT MQTT client {0} refused: publishing its will is not allowed", clientId);
             }
-            return true;
+            return allowed;
         } catch (RuntimeException e) {
             LOG.warnv(e, "IoT MQTT client {0} refused: will authorization failed: {1}", clientId, e.getMessage());
             return false;
         }
+    }
+
+    /** Whether a message, retained where {@code retain} is set, may be published, {@code allowed} deciding each check. */
+    private static boolean mayPublish(boolean retain, Predicate<BrokerCheck> allowed) {
+        return allowed.test(BrokerCheck.PUBLISH) && (!retain || allowed.test(BrokerCheck.RETAIN));
     }
 
     /** Answers a refused CONNECT as AWS IoT Core does: MQTT 3.1.1 is closed without a CONNACK. */
@@ -894,11 +901,11 @@ public class IotMqttBrokerService implements Resettable {
      * the plain filter cannot be sidestepped through {@code $share/}.
      */
     private boolean isSubscribeAllowed(ClientSession session, String topicFilter) {
-        boolean allowed = isAllowed(session, "iot:Subscribe", "topicfilter/" + topicFilter);
+        boolean allowed = isAllowed(session, BrokerCheck.SUBSCRIBE, topicFilter);
         if (!allowed || !topicFilter.startsWith(SHARED_SUBSCRIPTION_PREFIX)) {
             return allowed;
         }
-        return isAllowed(session, "iot:Subscribe", "topicfilter/" + sharedTopicFilter(topicFilter));
+        return isAllowed(session, BrokerCheck.SUBSCRIBE, sharedTopicFilter(topicFilter));
     }
 
     /** The topic filter of a {@code $share/<name>/<filter>} subscription. */
@@ -942,7 +949,7 @@ public class IotMqttBrokerService implements Resettable {
             return;
         }
         String topic = message.topicName();
-        if (!isAllowed(session, "iot:Publish", "topic/" + topic)) {
+        if (!mayPublish(message.isRetain(), check -> isAllowed(session, check, topic))) {
             refusePublish(session, message);
             return;
         }
@@ -974,8 +981,8 @@ public class IotMqttBrokerService implements Resettable {
         session.endpoint().close();
     }
 
-    private boolean isAllowed(ClientSession session, String action, String resource) {
-        return session.policies() == null || iotService.get().isAllowed(session.policies(), action, resource);
+    private boolean isAllowed(ClientSession session, BrokerCheck check, String name) {
+        return session.policies() == null || iotService.get().isAllowed(session.policies(), check, name);
     }
 
     /** A publish's user properties in the order sent, which AWS IoT forwards unchanged to an MQTT 5 subscriber. */
@@ -1090,7 +1097,7 @@ public class IotMqttBrokerService implements Resettable {
             List<Subscription> shared = subscriptions.values().stream()
                     .filter(subscription -> subscription.isShared() && topicMatches(subscription.sharedTopicFilter(), topic))
                     .toList();
-            if ((granted < 0 && shared.isEmpty()) || !isAllowed(session, "iot:Receive", "topic/" + topic)) {
+            if ((granted < 0 && shared.isEmpty()) || !isAllowed(session, BrokerCheck.DELIVERY, topic)) {
                 continue;
             }
             if (granted >= 0) {
@@ -1139,7 +1146,7 @@ public class IotMqttBrokerService implements Resettable {
                 continue;
             }
             int granted = grantedQos(subscriptions, retained.getTopic());
-            if (granted < 0 || !isAllowed(session, "iot:Receive", "topic/" + retained.getTopic())) {
+            if (granted < 0 || !isAllowed(session, BrokerCheck.DELIVERY, retained.getTopic())) {
                 continue;
             }
             byte[] payload = Base64.getDecoder().decode(retained.getPayload());

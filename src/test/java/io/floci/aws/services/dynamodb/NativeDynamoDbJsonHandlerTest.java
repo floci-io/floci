@@ -4522,6 +4522,33 @@ class NativeDynamoDbJsonHandlerTest {
         assertTrue(response.getEntity().toString().contains("Users"), response.getEntity().toString());
     }
 
+    /**
+     * A caller that asks for no page size still gets the page AWS gives it, at most 100 names with the
+     * last one as the start of the page after, because the absence of that member is what tells a
+     * client the listing is over.
+     */
+    @Test
+    void listTablesWithoutALimitAnswersWithAPageOf100NamesAndTheStartAfterIt() throws Exception {
+        for (int suffix = 1; suffix <= 101; suffix++) {
+            service.createTable(String.format("Table%03d", suffix),
+                    List.of(new KeySchemaElement("pk", "HASH")),
+                    List.of(new AttributeDefinition("pk", "S")),
+                    5L, 5L, "eu-west-1");
+        }
+
+        JsonNode first = mapper.readTree(
+                handler.handle("ListTables", mapper.readTree("{}"), "eu-west-1").getEntity().toString());
+        assertEquals(100, first.path("TableNames").size(), "AWS sends at most 100 names on a page");
+        assertEquals("Table100", first.path("LastEvaluatedTableName").asString());
+
+        JsonNode second = mapper.readTree(handler.handle("ListTables",
+                mapper.readTree("{\"ExclusiveStartTableName\":\"Table100\"}"), "eu-west-1")
+                .getEntity().toString());
+        assertEquals(1, second.path("TableNames").size());
+        assertEquals("Table101", second.path("TableNames").get(0).asString());
+        assertFalse(second.has("LastEvaluatedTableName"), "the page that ends the list says so");
+    }
+
     @ParameterizedTest
     @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
             PutItem    | {"TableName":"Missing","Item":{},"ReturnValues":"ALL_NEW"} | 1 validation error detected: ReturnValues can only be ALL_OLD or NONE
@@ -4605,6 +4632,42 @@ class NativeDynamoDbJsonHandlerTest {
         AwsException ex = assertThrows(AwsException.class, () -> handler.handle(operation, body, "eu-west-1"));
         assertEquals("ValidationException", ex.getErrorCode());
         assertEquals(message, ex.getMessage());
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+            GetItem | {"TableName":"Missing","Key":{"pk":{"S":"a"}},"ProjectionExpression":"a","ExpressionAttributeNames":{"#a":"b"}} | Value provided in ExpressionAttributeNames unused in expressions: keys: {#a}
+            GetItem | {"TableName":"Missing","Key":{"pk":{"S":"a"}},"ProjectionExpression":"#ab","ExpressionAttributeNames":{"#ab":"b","#a":"c"}} | Value provided in ExpressionAttributeNames unused in expressions: keys: {#a}
+            GetItem | {"TableName":"Missing","Key":{"pk":{"S":"a"}},"ProjectionExpression":"#c","ExpressionAttributeNames":{"#a":"b"}} | Invalid ProjectionExpression: An expression attribute name used in the document path is not defined; attribute name: #c
+            GetItem | {"TableName":"Missing","Key":{"pk":{"S":"a"}},"ProjectionExpression":"a, a","ExpressionAttributeNames":{"#a":"b"}} | Invalid ProjectionExpression: Two document paths overlap with each other; must remove or rewrite one of these paths; path one: [a], path two: [a]
+            GetItem | {"TableName":"Missing","Key":{"pk":{"N":"abc"}},"ProjectionExpression":"a","ExpressionAttributeNames":{"#a":"b"}} | The parameter cannot be converted to a numeric value: abc
+            BatchGetItem | {"RequestItems":{"Missing":{"Keys":[{"pk":{"S":"a"}}],"ProjectionExpression":"a","ExpressionAttributeNames":{"#a":"b"}}}} | Value provided in ExpressionAttributeNames unused in expressions: keys: {#a}
+            BatchGetItem | {"RequestItems":{"Missing":{"Keys":[{"pk":{"S":"a"}}],"ProjectionExpression":"#ab","ExpressionAttributeNames":{"#ab":"b","#a":"c"}}}} | Value provided in ExpressionAttributeNames unused in expressions: keys: {#a}
+            BatchGetItem | {"RequestItems":{"Missing":{"Keys":[{"pk":{"S":"a"}}],"ProjectionExpression":"#c","ExpressionAttributeNames":{"#a":"b"}}}} | Invalid ProjectionExpression: An expression attribute name used in the document path is not defined; attribute name: #c
+            BatchGetItem | {"RequestItems":{"Missing":{"Keys":[{"pk":{"S":"a"}}],"ProjectionExpression":"a, a","ExpressionAttributeNames":{"#a":"b"}}}} | Invalid ProjectionExpression: Two document paths overlap with each other; must remove or rewrite one of these paths; path one: [a], path two: [a]
+            BatchGetItem | {"RequestItems":{"Missing":{"Keys":[{"pk":{"N":"abc"}}],"ProjectionExpression":"a","ExpressionAttributeNames":{"#a":"b"}}}} | Value provided in ExpressionAttributeNames unused in expressions: keys: {#a}
+            TransactGetItems | {"TransactItems":[{"Get":{"TableName":"Missing","Key":{"pk":{"S":"a"}},"ProjectionExpression":"a","ExpressionAttributeNames":{"#a":"b"}}}]} | Value provided in ExpressionAttributeNames unused in expressions: keys: {#a}
+            TransactGetItems | {"TransactItems":[{"Get":{"TableName":"Missing","Key":{"pk":{"S":"a"}},"ProjectionExpression":"#ab","ExpressionAttributeNames":{"#ab":"b","#a":"c"}}}]} | Value provided in ExpressionAttributeNames unused in expressions: keys: {#a}
+            TransactGetItems | {"TransactItems":[{"Get":{"TableName":"Missing","Key":{"pk":{"S":"a"}},"ProjectionExpression":"#c","ExpressionAttributeNames":{"#a":"b"}}}]} | Invalid ProjectionExpression: An expression attribute name used in the document path is not defined; attribute name: #c
+            TransactGetItems | {"TransactItems":[{"Get":{"TableName":"Missing","Key":{"pk":{"S":"a"}},"ProjectionExpression":"a, a","ExpressionAttributeNames":{"#a":"b"}}}]} | Invalid ProjectionExpression: Two document paths overlap with each other; must remove or rewrite one of these paths; path one: [a], path two: [a]
+            TransactGetItems | {"TransactItems":[{"Get":{"TableName":"Missing","Key":{"pk":{"N":"abc"}},"ProjectionExpression":"a","ExpressionAttributeNames":{"#a":"b"}}}]} | The parameter cannot be converted to a numeric value: abc
+            """)
+    void aReadRefusesAnExpressionAttributeNameItsProjectionDoesNotUse(String operation, String request,
+            String message) throws Exception {
+        assertEquals(message, expectValidationException(operation, mapper.readTree(request)).getMessage());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"{\"#a\":\"b\"}", "{\"a\":\"b\"}", "{}"})
+    void transactGetItemsIgnoresTheNamesOfAGetWithoutAProjection(String names) throws Exception {
+        JsonNode request = mapper.readTree("""
+                {"TransactItems":[{"Get":{"TableName":"Missing","Key":{"pk":{"S":"a"}},"ExpressionAttributeNames":%s}}]}
+                """.formatted(names));
+
+        AwsException ex = assertThrows(AwsException.class,
+                () -> handler.handle("TransactGetItems", request, "eu-west-1"));
+
+        assertEquals("ResourceNotFoundException", ex.getErrorCode(), ex.getMessage());
     }
 
     @ParameterizedTest

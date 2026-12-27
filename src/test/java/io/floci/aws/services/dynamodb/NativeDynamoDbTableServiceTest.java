@@ -16,6 +16,7 @@ import io.floci.aws.services.dynamodb.model.KinesisStreamingDestination;
 import io.floci.aws.services.dynamodb.model.StreamDescription;
 import io.floci.aws.services.dynamodb.model.TableDefinition;
 import io.floci.aws.services.kinesis.KinesisService;
+import io.floci.aws.services.kms.KmsService;
 import io.floci.core.storage.PersistentStorage;
 import io.floci.core.storage.StorageBackend;
 import org.junit.jupiter.api.BeforeEach;
@@ -31,6 +32,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -89,7 +91,7 @@ class NativeDynamoDbTableServiceTest {
         kinesisService = mock(KinesisService.class);
         forwarder = mock(KinesisStreamingForwarder.class);
         dynamoDbService = new DynamoDbService(store, null, new RegionResolver(REGION, ACCOUNT), streams, forwarder);
-        tableService = new NativeDynamoDbTableService(dynamoDbService, streams, kinesisService);
+        tableService = new NativeDynamoDbTableService(dynamoDbService, streams, kinesisService, null);
     }
 
     private StorageBackend<String, TableDefinition> diskStore(Path path) {
@@ -143,6 +145,28 @@ class NativeDynamoDbTableServiceTest {
     private void assertNoTableAndNoStream() {
         assertTrue(dynamoDbService.findTable(TABLE, REGION).isEmpty(), "no table may be left behind");
         assertTrue(streams.listStreams(TABLE, ACCOUNT, REGION).isEmpty(), "no stream may be left behind");
+    }
+
+    /**
+     * A table records the key its {@code KMSMasterKeyId} names by the key's ARN in its account and Region, so an alias
+     * pointed at another key later leaves it on that key; an identifier KMS holds no key under stays as it is given.
+     */
+    @Test
+    void aTableRecordsTheKeyItsKmsMasterKeyIdNamesByTheKeysArn() {
+        KmsService kms = mock(KmsService.class);
+        String keyArn = "arn:aws:kms:us-east-1:000000000000:key/1234abcd-12ab-34cd-56ef-1234567890ab";
+        when(kms.findKeyArnOfAccount("alias/orders", ACCOUNT, REGION)).thenReturn(Optional.of(keyArn));
+        when(kms.findKeyArnOfAccount("alias/missing", ACCOUNT, REGION)).thenReturn(Optional.empty());
+        NativeDynamoDbTableService resolving = new NativeDynamoDbTableService(dynamoDbService, streams,
+                kinesisService, kms);
+
+        resolving.createTable(createRequest(new Throughput(5L, 5L), new TableSettings(null, null, null, null, null,
+                null, true, "KMS", "alias/orders")), "ACTIVE", REGION);
+        assertEquals(keyArn, reloadFromDisk().getKmsMasterKeyArn());
+
+        resolving.updateTable(updateRequest(List.of(), List.of(), new TableSettings(null, null, null, null, null,
+                null, true, "KMS", "alias/missing")), REGION);
+        assertEquals("alias/missing", reloadFromDisk().getKmsMasterKeyArn());
     }
 
     @Test

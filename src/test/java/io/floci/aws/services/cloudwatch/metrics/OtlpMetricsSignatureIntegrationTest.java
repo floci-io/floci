@@ -3,6 +3,7 @@ package io.floci.aws.services.cloudwatch.metrics;
 import com.google.protobuf.InvalidProtocolBufferException;
 import com.google.rpc.Status;
 import io.floci.aws.testing.SignedIamEnforcementProfile;
+import io.floci.aws.testing.SignedRestRequests;
 import io.floci.aws.testutil.AwsRequestSigner;
 import io.opentelemetry.proto.collector.metrics.v1.ExportMetricsServiceRequest;
 import io.quarkus.test.common.http.TestHTTPResource;
@@ -63,13 +64,13 @@ class OtlpMetricsSignatureIntegrationTest {
     @Test
     void storesPresignedRequestsInTheirSigningRegion() throws Exception {
         String name = "presigned_" + UUID.randomUUID().toString().replace("-", "");
-        byte[] json = """
+        String json = """
                 {"resourceMetrics":[{"scopeMetrics":[{"metrics":[{"name":"%s",
                 "gauge":{"dataPoints":[{"timeUnixNano":"%d","asInt":"1"}]}}]}]}]}
-                """.formatted(name, Instant.now().toEpochMilli() * 1_000_000L).getBytes(StandardCharsets.UTF_8);
+                """.formatted(name, Instant.now().toEpochMilli() * 1_000_000L);
         AwsRequestSigner signer = AwsRequestSigner.signedAs("test", "test", "monitoring").inRegion("eu-west-1");
-        given().urlEncodingEnabled(false).contentType("application/json").body(json)
-                .post(signer.presignedUri("POST", endpoint, Map.of(), json)).then().statusCode(200);
+        SignedRestRequests.sendPresigned(endpoint, signer, "POST", "/v1/metrics", json, "application/json")
+                .then().statusCode(200);
         assertTrue(hasMetric("eu-west-1", name));
         assertFalse(hasMetric("us-east-1", name));
     }

@@ -1,6 +1,8 @@
 package io.floci.aws.services.paymentcryptography.crypto;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.util.HexFormat;
 
@@ -83,6 +85,36 @@ class EmvCryptoTest {
         // The document does not force the parity of the derived key, and the derivation does
         // not affect the computation, so the parity bits are masked on both sides.
         assertEquals(withoutParity(COMMON_SESSION_KEY), withoutParity(hex(sessionKey)));
+    }
+
+    /** The vectors pyemv publishes for the EMV2000 tree of branch factor 4 and height 8. */
+    @ParameterizedTest
+    @CsvSource({
+            "0000, 80BF3145AECB948A5201DAB9EF469875",
+            "00FF, 981F9D208AE6132CBC8A7C97F42A5445",
+            "FFFF, D93D7A6B70F867615D4AAB79BF235B62"})
+    void theEmv2000SessionKeyIsTheOneOfTheTree(String atc, String sessionKey) {
+        assertEquals(sessionKey, hex(EmvCrypto.deriveEmv2000SessionKey(
+                hex("0123456789ABCDEF0123456789ABCDEF"), hex(atc))));
+    }
+
+    @Test
+    void theVisaSecureMessagingKeyIsTheMasterKeyAndTheCounter() {
+        assertEquals("0123456789ABCDF2FEDCBA987654CDF2",
+                hex(EmvCrypto.deriveVisaSecureMessagingKey(hex(IMK), hex("001C"))));
+    }
+
+    /** The issuer script MACs of pyemv's Visa and Mastercard PIN change vectors. */
+    @Test
+    void theIssuerScriptMacIsTheOneOfTheVectors() {
+        byte[] masterKey = EmvCrypto.deriveIccMasterKey(hex(IMK), "1234567890123456", "01");
+
+        assertEquals("F67E37E67B06AB99", hex(EmvCrypto.retailMac(
+                EmvCrypto.deriveVisaSecureMessagingKey(masterKey, hex("FFFF")),
+                hex("8424000210 D421231A6FD2F0FAEE671384F0D3A7B9"), EmvCrypto.Padding.METHOD2)));
+        assertEquals("8C4D10091A093B5B", hex(EmvCrypto.retailMac(
+                EmvCrypto.deriveSecureMessagingKey(masterKey, hex("ABCDEF1234567890")),
+                hex("8424000210 28367E05DE3381C2"), EmvCrypto.Padding.METHOD2)));
     }
 
     /** The bytes of a hexadecimal string, the spaces and the line breaks in it ignored. */

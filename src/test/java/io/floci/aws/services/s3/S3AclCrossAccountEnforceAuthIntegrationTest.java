@@ -158,6 +158,40 @@ class S3AclCrossAccountEnforceAuthIntegrationTest {
     }
 
     /**
+     * An object another account writes into the bucket, whose ACL it then sets to name only the bucket owner, is still
+     * the writer's to read and to grant: where the object's owner "is also the parent account to which the IAM
+     * principal belongs, it can configure object permissions in a user policy", so a user of it needs no grant to
+     * itself in the object's ACL.
+     */
+    @Test
+    void anObjectAnotherAccountWritesNamingOnlyOthersInItsAclStaysItsToReadAndGrant() {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String bucket = "enforce-acl-writer-" + suffix;
+        String writer = "id=\"" + AwsCanonicalUserId.forAccount(OTHER_ACCOUNT) + "\"";
+        String bucketOwner = "id=\"" + AwsCanonicalUserId.forAccount(OWNER_ACCOUNT) + "\"";
+        given().filter(OWNER).when().put("/" + bucket).then().statusCode(200);
+        cleanup.register(() -> EnforcementFixtures.removeBucket(endpoint.getPort(), OWNER, bucket));
+        given().filter(OWNER)
+                .body("<OwnershipControls><Rule><ObjectOwnership>ObjectWriter</ObjectOwnership></Rule>"
+                        + "</OwnershipControls>")
+                .when().put("/" + bucket + "?ownershipControls").then().statusCode(200);
+        given().filter(OWNER).header("x-amz-grant-write", writer)
+                .when().put("/" + bucket + "?acl").then().statusCode(200);
+        S3RequestSigner other = otherAccountUser("enforce-acl-writer-" + suffix, """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow",\
+                "Action":["s3:PutObject","s3:GetObject","s3:GetObjectAcl","s3:PutObjectAcl"],"Resource":"*"}]}""");
+
+        given().filter(other).body("written").when().put("/" + bucket + "/written.txt").then().statusCode(200);
+        given().filter(other).header("x-amz-grant-read", bucketOwner)
+                .when().put("/" + bucket + "/written.txt?acl").then().statusCode(200);
+        given().filter(other).when().get("/" + bucket + "/written.txt").then().statusCode(200);
+        given().filter(other).when().get("/" + bucket + "/written.txt?acl").then().statusCode(200);
+        given().filter(other).header("x-amz-grant-full-control", bucketOwner)
+                .when().put("/" + bucket + "/written.txt?acl").then().statusCode(200);
+        given().filter(OWNER).when().get("/" + bucket + "/written.txt").then().statusCode(200);
+    }
+
+    /**
      * The grant admits the deletion on the account owning the object, so the delete checks it again under the bucket
      * monitor the writes hold: the owner writing over the object after the check, and before the delete runs, keeps
      * what it wrote, through DeleteObject and a DeleteObjects entry alike. Each request here runs as the other

@@ -6,6 +6,7 @@ import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.services.codedeploy.model.Application;
+import io.floci.aws.services.codedeploy.model.ApplicationRevision;
 import io.floci.aws.services.codedeploy.model.Deployment;
 import io.floci.aws.services.codedeploy.model.DeploymentConfig;
 import io.floci.aws.services.codedeploy.model.DeploymentGroup;
@@ -46,6 +47,15 @@ public class CodeDeployJsonHandler {
             case "DeleteApplication" -> deleteApplication(request, region);
             case "ListApplications" -> listApplications(request, region);
             case "BatchGetApplications" -> batchGetApplications(request, region);
+            case "RegisterApplicationRevision" -> registerApplicationRevision(request, region);
+            case "GetApplicationRevision" -> getApplicationRevision(request, region);
+            case "BatchGetApplicationRevisions" -> batchGetApplicationRevisions(request, region);
+            case "ListApplicationRevisions" -> listApplicationRevisions(request, region);
+            case "ListGitHubAccountTokenNames" -> pagedList("tokenNameList",
+                    service.listGitHubAccountTokenNames(region, nextToken(request)), new HashMap<>());
+            case "DeleteGitHubAccountToken" -> deleteGitHubAccountToken(request);
+            // CloudFormation blue/green deployments, whose resources an external ID links, are not run here.
+            case "DeleteResourcesByExternalId" -> Response.ok(Map.of()).build();
             case "CreateDeploymentGroup" -> createDeploymentGroup(request, region);
             case "GetDeploymentGroup" -> getDeploymentGroup(request, region);
             case "UpdateDeploymentGroup" -> updateDeploymentGroup(request, region);
@@ -67,6 +77,7 @@ public class CodeDeployJsonHandler {
             case "BatchGetDeployments" -> batchGetDeployments(request, region);
             case "ListDeploymentTargets" -> listDeploymentTargets(request, region);
             case "BatchGetDeploymentTargets" -> batchGetDeploymentTargets(request, region);
+            case "GetDeploymentTarget" -> getDeploymentTarget(request, region);
             case "PutLifecycleEventHookExecutionStatus" -> putLifecycleEventHookExecutionStatus(request);
             case "RegisterOnPremisesInstance" -> registerOnPremisesInstance(request, region);
             case "DeregisterOnPremisesInstance" -> deregisterOnPremisesInstance(request, region);
@@ -128,6 +139,71 @@ public class CodeDeployJsonHandler {
         req.path("applicationNames").forEach(n -> names.add(JsonNodes.asText(n)));
         List<Application> apps = service.batchGetApplications(region, names);
         return Response.ok(Map.of("applicationsInfo", apps)).build();
+    }
+
+    private Response registerApplicationRevision(JsonNode req, String region) {
+        service.registerApplicationRevision(region, JsonNodes.asText(req.path("applicationName"), null),
+                JsonNodes.asText(req.path("description"), null), revisionLocation(req.path("revision")));
+        return Response.ok(Map.of()).build();
+    }
+
+    private Response getApplicationRevision(JsonNode req, String region) {
+        String appName = JsonNodes.asText(req.path("applicationName"), null);
+        ApplicationRevision revision = service.getApplicationRevision(region, appName,
+                revisionLocation(req.path("revision")));
+        return Response.ok(Map.of("applicationName", appName, "revision", revision.location(),
+                "revisionInfo", revisionInfo(region, appName, revision))).build();
+    }
+
+    private Response batchGetApplicationRevisions(JsonNode req, String region) {
+        String appName = JsonNodes.asText(req.path("applicationName"), null);
+        List<Map<String, Object>> locations = new ArrayList<>();
+        req.path("revisions").forEach(location -> locations.add(revisionLocation(location)));
+        List<Map<String, Object>> found = service.batchGetApplicationRevisions(region, appName, locations).stream()
+                .map(revision -> Map.<String, Object>of("revisionLocation", revision.location(),
+                        "genericRevisionInfo", revisionInfo(region, appName, revision)))
+                .toList();
+        return Response.ok(Map.of("applicationName", appName, "errorMessage", "", "revisions", found)).build();
+    }
+
+    private Response listApplicationRevisions(JsonNode req, String region) {
+        PaginatedResult<ApplicationRevision> page = service.listApplicationRevisions(region,
+                JsonNodes.asText(req.path("applicationName"), null),
+                new CodeDeployService.RevisionQuery(JsonNodes.asText(req.path("sortBy"), null),
+                        JsonNodes.asText(req.path("sortOrder"), null), JsonNodes.asText(req.path("s3Bucket"), null),
+                        JsonNodes.asText(req.path("s3KeyPrefix"), null), JsonNodes.asText(req.path("deployed"), null)),
+                nextToken(req));
+        Map<String, Object> response = new HashMap<>();
+        response.put("revisions", page.items().stream().map(ApplicationRevision::location).toList());
+        if (page.nextToken() != null) {
+            response.put("nextToken", page.nextToken());
+        }
+        return Response.ok(response).build();
+    }
+
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> revisionLocation(JsonNode location) {
+        return location.isObject() ? mapper.treeToValue(location, Map.class) : null;
+    }
+
+    private Map<String, Object> revisionInfo(String region, String appName, ApplicationRevision revision) {
+        Map<String, Object> info = new HashMap<>();
+        info.put("deploymentGroups", service.groupsTargeting(region, appName, revision));
+        info.put("registerTime", revision.registerTime());
+        if (revision.description() != null) {
+            info.put("description", revision.description());
+        }
+        if (revision.firstUsedTime() != null) {
+            info.put("firstUsedTime", revision.firstUsedTime());
+            info.put("lastUsedTime", revision.lastUsedTime());
+        }
+        return info;
+    }
+
+    private Response deleteGitHubAccountToken(JsonNode req) {
+        String tokenName = JsonNodes.asText(req.path("tokenName"), null);
+        service.deleteGitHubAccountToken(tokenName);
+        return Response.ok(Map.of("tokenName", tokenName)).build();
     }
 
     private Response createDeploymentGroup(JsonNode req, String region) throws Exception {
@@ -307,6 +383,11 @@ public class CodeDeployJsonHandler {
         req.path("targetIds").forEach(n -> targetIds.add(JsonNodes.asText(n)));
         List<Map<String, Object>> targets = service.batchGetDeploymentTargets(region, deploymentId, targetIds);
         return Response.ok(Map.of("deploymentTargets", targets)).build();
+    }
+
+    private Response getDeploymentTarget(JsonNode req, String region) {
+        return Response.ok(Map.of("deploymentTarget", service.getDeploymentTarget(region,
+                JsonNodes.asText(req.path("deploymentId"), null), JsonNodes.asText(req.path("targetId"), null)))).build();
     }
 
     private Response putLifecycleEventHookExecutionStatus(JsonNode req) {

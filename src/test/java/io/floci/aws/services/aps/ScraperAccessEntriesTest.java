@@ -5,11 +5,15 @@ import io.floci.aws.services.eks.EksAccessEntryService;
 import io.floci.aws.services.eks.EksService;
 import io.floci.aws.services.eks.model.AccessConfig;
 import io.floci.aws.services.eks.model.Cluster;
+import io.floci.aws.services.eks.model.KubernetesPolicyRule;
 import org.junit.jupiter.api.Test;
 
+import java.util.List;
 import java.util.Optional;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -38,8 +42,22 @@ class ScraperAccessEntriesTest {
             accessEntries.grant(ACCOUNT, REGION, scraper("{\"eksConfiguration\": {\"clusterArn\": \"" + CLUSTER
                     + "\"}}"));
 
-            verify(eks).ensureServiceLinkedRoleEntry(ACCOUNT, cluster, ROLE);
+            verify(eks).ensureServiceLinkedRoleEntry(ACCOUNT, cluster, ROLE, ScraperAccessEntries.rules());
         }
+    }
+
+    // Catches: a key of the guide's rules read under another name, which leaves a rule allowing nothing, or a rule of
+    // the policy the guide prints dropped.
+    @Test
+    void theEntryCarriesTheRulesOfTheAccessEntryPolicyTheGuidePrints() {
+        List<KubernetesPolicyRule> rules = ScraperAccessEntries.rules();
+
+        assertEquals(4, rules.size());
+        assertTrue(rules.contains(new KubernetesPolicyRule(null, null, List.of("get"), List.of("/metrics"))));
+        assertTrue(rules.contains(new KubernetesPolicyRule(List.of("metrics.eks.amazonaws.com"),
+                List.of("kcm/metrics", "ksh/metrics"), List.of("get"), null)));
+        assertTrue(rules.stream().anyMatch(rule -> rule.apiGroups().equals(List.of(""))
+                && rule.resources().contains("nodes/metrics") && rule.verbs().equals(List.of("get", "list", "watch"))));
     }
 
     @Test
@@ -50,7 +68,7 @@ class ScraperAccessEntriesTest {
         cluster(null);
         accessEntries.grant(ACCOUNT, REGION, scraper("{\"eksConfiguration\": {\"clusterArn\": \"" + CLUSTER + "\"}}"));
 
-        verify(eks, never()).ensureServiceLinkedRoleEntry(any(), any(), any());
+        verify(eks, never()).ensureServiceLinkedRoleEntry(any(), any(), any(), any());
     }
 
     @Test
@@ -72,7 +90,7 @@ class ScraperAccessEntriesTest {
             accessEntries.revoke(ACCOUNT, REGION, scraper(source));
         }
 
-        verify(eks, never()).ensureServiceLinkedRoleEntry(any(), any(), any());
+        verify(eks, never()).ensureServiceLinkedRoleEntry(any(), any(), any(), any());
         verifyNoInteractions(entries);
     }
 

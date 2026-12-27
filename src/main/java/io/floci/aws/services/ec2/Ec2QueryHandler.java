@@ -2997,10 +2997,11 @@ public class Ec2QueryHandler {
                 p.getFirst("PrivateDnsEnabled") != null ? Boolean.valueOf(p.getFirst("PrivateDnsEnabled")) : null,
                 p.getFirst("PolicyDocument"),
                 parseTagsForResource(p, "vpc-endpoint"),
-                parseSubnetConfigurations(p), p.getFirst("IpAddressType"), dryRun(p));
+                parseSubnetConfigurations(p), p.getFirst("IpAddressType"), p.getFirst("ClientToken"), dryRun(p));
         XmlBuilder xml = new XmlBuilder()
                 .start("CreateVpcEndpointResponse", AwsNamespaces.EC2)
                 .elem("requestId", UUID.randomUUID().toString())
+                .elem("clientToken", p.getFirst("ClientToken"))
                 .start("vpcEndpoint").raw(vpcEndpointXml(endpoint)).end("vpcEndpoint")
                 .end("CreateVpcEndpointResponse");
         return xmlResponse(xml.build());
@@ -5752,7 +5753,7 @@ public class Ec2QueryHandler {
             xml.start("item")
                     .elem("regionName", r.id())
                     .elem("regionEndpoint", partition.regionalHostname("ec2", r.id()))
-                    .elem("optInStatus", Ec2Service.regionOptInStatus(r))
+                    .elem("optInStatus", service.regionOptInStatus(r))
                     .end("item");
         }
         xml.end("regionInfo").end("DescribeRegionsResponse");
@@ -7604,9 +7605,9 @@ public class Ec2QueryHandler {
      */
     private static void requireVolumeSize(String sizeStr, int size, String snapshotId, String volumeType,
                                           Integer iops, Integer throughput) {
-        requireNotNegative("size", size);
-        requireNotNegative("iops", iops);
-        requireNotNegative("throughput", throughput);
+        Ec2Service.requireNotNegative("size", size);
+        Ec2Service.requireNotNegative("iops", iops);
+        Ec2Service.requireNotNegative("throughput", throughput);
         Ec2Service.requireCreatableVolumeType(volumeType);
         if (snapshotId != null && !snapshotId.isBlank()) {
             return;
@@ -7615,15 +7616,6 @@ public class Ec2QueryHandler {
             throw new AwsException("MissingParameter", "The request must contain the parameter size/snapshot", 400);
         }
         Ec2Service.requireCreatableVolume(volumeType, size, iops, throughput);
-    }
-
-    /** CreateVolume's error for a negative {@code parameter} (measured for size, iops and throughput). */
-    private static void requireNotNegative(String parameter, Integer value) {
-        if (value != null && value < 0) {
-            throw new AwsException("InvalidParameterValue",
-                    "Value (" + value + ") for parameter " + parameter + " is invalid. Value must be a positive integer.",
-                    400);
-        }
     }
 
     private Response handleCreateVolume(MultivaluedMap<String, String> p, String region) {

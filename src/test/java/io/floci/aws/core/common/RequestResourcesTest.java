@@ -76,6 +76,49 @@ class RequestResourcesTest {
         assertFalse(RequestResources.namedByMapKeys("dynamodb:NoSuchOperation"));
     }
 
+    /**
+     * The members the table fills an operation's resources from name what it acts on: the map whose keys name a
+     * batch's tables, the one member a request's every resource named by name is filled from (a query's index as well
+     * as its table, a new table beside the source its ARN names whole), and the one member of a transaction's part
+     * checked as an action, within the part. None where its resources share no such member, or are named by ARN alone,
+     * a statement's request included.
+     */
+    @Test
+    void aResourceLiesInTheResourceOfATypeWhoseVariablesItsFormatGives() {
+        String table = "arn:aws:dynamodb:us-east-1:111122223333:table/orders";
+        RequestResources.Within within = new RequestResources.Within(table, Map.of("Partition", "aws",
+                "Region", "us-east-1", "Account", "111122223333", "TableName", "orders"));
+        assertEquals(Optional.of(within), RequestResources.within(table, "table"));
+        assertEquals(Optional.of(within), RequestResources.within(table + "/index/by-date", "table"));
+        assertEquals(Optional.of(within), RequestResources.within(table + "/stream/2026-12-26T00:00:00.000", "table"));
+        assertEquals(Optional.of(within), RequestResources.within(table + "/backup/01766700000000-abcdefgh", "table"));
+        assertEquals(Optional.empty(), RequestResources.within(
+                "arn:aws:dynamodb::111122223333:global-table/orders", "table"));
+        assertEquals(Optional.empty(), RequestResources.within(table, "no-such-type"));
+        assertEquals(Optional.empty(), RequestResources.within("*", "table"));
+        assertEquals(Optional.empty(), RequestResources.within("orders", "table"));
+    }
+
+    @Test
+    void theMembersAnOperationsResourcesAreFilledFromNameWhatItActsOn() {
+        assertEquals(Optional.of("RequestItems"), RequestResources.mapKeyedMember("dynamodb:BatchWriteItem"));
+        assertEquals(Optional.empty(), RequestResources.mapKeyedMember("dynamodb:GetItem"));
+        assertEquals(Optional.of("TableName"), RequestResources.namingMember("dynamodb:GetItem"));
+        assertEquals(Optional.of("TableName"), RequestResources.namingMember("dynamodb:Query"));
+        assertEquals(Optional.of("TableName"), RequestResources.namingMember("dynamodb:CreateTable"));
+        assertEquals(Optional.of("TableName"),
+                RequestResources.namingMember("dynamodb:EnableKinesisStreamingDestination"));
+        assertEquals(Optional.empty(), RequestResources.namingMember("dynamodb:TagResource"));
+        assertEquals(Optional.empty(), RequestResources.namingMember("dynamodb:BatchGetItem"));
+        assertEquals(Optional.empty(), RequestResources.namingMember("dynamodb:ExecuteStatement"));
+        assertEquals(Optional.empty(), RequestResources.namingMember("dynamodb:NoSuchOperation"));
+        assertEquals(Optional.of("TableName"), RequestResources.partNamingMember("dynamodb:TransactWriteItems",
+                "dynamodb:ConditionCheckItem"));
+        assertEquals(Optional.of("TableName"), RequestResources.partNamingMember("dynamodb:TransactGetItems",
+                "dynamodb:GetItem"));
+        assertEquals(Optional.empty(), RequestResources.partNamingMember("dynamodb:GetItem", "dynamodb:GetItem"));
+    }
+
     /** A namespace gives the types the Service Reference gives it an ARN format for, and no other's. */
     @Test
     void aNamespaceGivesTheTypesItHasArnFormatsFor() {
@@ -1482,12 +1525,24 @@ class RequestResourcesTest {
 
     @Test
     void aFormsListIsReadFromOneToTheFirstMissingNumber() {
+        String prefix = "arn:aws:elasticbeanstalk:us-east-1:000000000000:application/";
+        assertEquals(List.of(prefix + "a", prefix + "b"), of("elasticbeanstalk:DescribeApplications", form(
+                "Action=DescribeApplications&ApplicationNames.member.1=a&ApplicationNames.member.2=b"
+                        + "&ApplicationNames.member.4=c")));
+    }
+
+    /**
+     * Both Elastic Load Balancing APIs' handlers read each list through AwsQueryLists, so each resource a tag call
+     * names is checked, the one after a gap too.
+     */
+    @Test
+    void anElasticLoadBalancingFormsListIsReadPastAGapAsItsHandlersReadIt() {
         String first = "arn:aws:elasticloadbalancing:us-east-1:000000000000:targetgroup/a/1";
         String second = "arn:aws:elasticloadbalancing:us-east-1:000000000000:loadbalancer/app/b/2";
-        assertEquals(List.of(first, second), of("elasticloadbalancing:AddTags", form("Action=AddTags"
-                + "&ResourceArns.member.1=" + first + "&ResourceArns.member.2=" + second
-                + "&ResourceArns.member.4=arn:aws:elasticloadbalancing:us-east-1:000000000000:targetgroup/c/3"
-                + "&Tags.member.1.Key=team")));
+        String third = "arn:aws:elasticloadbalancing:us-east-1:000000000000:targetgroup/c/3";
+        assertEquals(List.of(first, second, third), of("elasticloadbalancing:AddTags", form("Action=AddTags"
+                + "&ResourceArns.member.1=" + first + "&ResourceArns.2=" + second
+                + "&ResourceArns.member.4=" + third + "&Tags.member.1.Key=team")));
         // A classic load balancer goes by its name.
         assertEquals(List.of("arn:aws:elasticloadbalancing:us-east-1:000000000000:loadbalancer/classic"),
                 of("elasticloadbalancing:DeleteLoadBalancer",
@@ -1584,13 +1639,13 @@ class RequestResourcesTest {
 
     /**
      * An ARN inside a structure, or inside each of a list's structures, names its resource as a top-level one does:
-     * {@code SetRulePriorities} acts on the rules its priorities name, read to the first element without one, as
-     * its handler loops, and an alias acts on the state machine its versions are of.
+     * {@code SetRulePriorities} acts on the rules its priorities name, an element without one passed over, as its
+     * handler passes over it, and an alias acts on the state machine its versions are of.
      */
     @Test
     void anArnInsideAStructureNamesItsResource() {
         String prefix = "arn:aws:elasticloadbalancing:us-east-1:000000000000:listener-rule/app/web/abc/def/";
-        assertEquals(List.of(prefix + "1", prefix + "2"), of("elasticloadbalancing:SetRulePriorities", form(
+        assertEquals(List.of(prefix + "1", prefix + "2", prefix + "4"), of("elasticloadbalancing:SetRulePriorities", form(
                 "Action=SetRulePriorities&RulePriorities.member.1.RuleArn=" + prefix + "1&RulePriorities.member.1.Priority=5"
                         + "&RulePriorities.member.2.RuleArn=" + prefix + "2&RulePriorities.member.2.Priority=6"
                         + "&RulePriorities.member.3.Priority=7&RulePriorities.member.4.RuleArn=" + prefix + "4")));
@@ -2764,6 +2819,22 @@ class RequestResourcesTest {
         assertEquals(List.of(analyzer + "/archive-rule/r"), RequestResources.of("access-analyzer:CreateArchiveRule",
                 rest("PUT", "{\"analyzerName\":\"other\",\"ruleName\":\"r\"}", Map.of()), "aws", "us-east-1",
                 "111111111111", null, Map.of("analyzerName", "a")));
+    }
+
+    /** An MWAA login is checked on each Airflow role the table lists for the environment its path names. */
+    @Test
+    void anMwaaLoginNamesEachAirflowRoleOfItsEnvironment() {
+        for (String operation : List.of("airflow:CreateWebLoginToken", "airflow:InvokeRestApi")) {
+            List<String> roles = RequestResources.of(operation, rest("POST", "{}", Map.of()), "aws", "us-east-1",
+                    "111111111111", null, Map.of("Name", "etl"));
+
+            assertTrue(roles.contains("arn:aws:airflow:us-east-1:111111111111:role/etl/Viewer"), roles.toString());
+            Map<String, String> oneOf = RequestResources.oneOf(operation, roles);
+            assertEquals(roles, List.copyOf(oneOf.keySet()));
+            oneOf.forEach((arn, role) -> assertTrue(arn.endsWith(":role/etl/" + role), arn));
+        }
+        assertEquals(Map.of(), RequestResources.oneOf("airflow:GetEnvironment",
+                List.of("arn:aws:airflow:us-east-1:111111111111:environment/etl")));
     }
 
     private static ContainerRequestContext rest(String method, String body, Map<String, String> query) {

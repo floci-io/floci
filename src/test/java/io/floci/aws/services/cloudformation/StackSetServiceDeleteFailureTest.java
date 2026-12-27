@@ -3,6 +3,7 @@ package io.floci.aws.services.cloudformation;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.core.storage.WriteProfile;
 import io.floci.aws.services.cloudformation.model.Stack;
 import io.floci.aws.services.cloudformation.model.StackInstance;
 import io.floci.aws.services.cloudformation.model.StackSetOperation;
@@ -184,6 +185,12 @@ class StackSetServiceDeleteFailureTest {
         private InMemoryStorageFactory(Runnable afterInstanceDelete) {
             super(null, null);
             this.afterInstanceDelete = afterInstanceDelete;
+        }
+
+        @Override
+        public <V> AccountAwareStorageBackend<V> createRegional(String service, String file,
+                TypeReference<Map<String, V>> type, WriteProfile profile, String defaultRegion) {
+            return create(service, file, type);
         }
 
         @Override

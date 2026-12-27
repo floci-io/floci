@@ -8,6 +8,7 @@ import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServiceCallAuthorizer;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
+import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
 import io.floci.aws.services.redshift.model.Cluster;
 import io.floci.aws.services.s3.S3ResourceArns;
@@ -353,7 +354,9 @@ public class RedshiftAuditLogPublisher {
             String clusterArn = AwsArnUtils.Arn.of("redshift", region, accountId, target.arnResource()).toString();
             Map<String, List<String>> requestKeys = IamConditionContextResolver.regionCalledContext(region);
 
-            if (authorizer != null && authorizer.authorize("redshift", "s3:PutObject", objectArn, clusterArn, accountId, requestKeys) != Decision.ALLOW) {
+            if (authorizer != null && authorizer.authorize("redshift",
+                    IamAuthorizedActions.actionFor("s3", "PutObject"), objectArn, clusterArn, accountId, requestKeys)
+                    != Decision.ALLOW) {
                 String errorMsg = "Access Denied: The bucket policy does not allow Amazon Redshift to put objects.";
                 LOG.warnv("Access Denied delivering Redshift audit log to s3://{0}/{1}", bucket, key);
                 safeRecordOutcome(accountId, target.identifier(), target.loggingGeneration(), now, false, errorMsg);

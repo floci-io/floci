@@ -2,6 +2,7 @@ package io.floci.aws.core.common;
 
 import io.floci.aws.services.ec2instanceconnect.InstanceConnectKeys;
 import io.floci.aws.testing.AwsTestClients;
+import io.floci.aws.testing.DmsTestCertificate;
 import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.PartitionMatrix;
 import io.floci.aws.testing.PartitionMatrix.PartitionCase;
@@ -54,7 +55,7 @@ class PartitionCrossServiceSmokeIntegrationTest {
             "eventbridge", "eventbridgev2", "firehose", "fis", "glue", "guardduty", "iot", "kinesis", "kinesisanalytics", "kinesisvideo", "lambda",
             "lambdamicrovms", "lambdaweb", "memorydb", "msk", "mwaa", "networkfirewall", "oam", "opensearch", "organizations",
             "paymentcryptography", "pipes", "quicksight", "ram", "rds", "redshift", "redshiftserverless",
-            "rekognition", "resourceexplorer2", "resourcegroups", "route53resolver",
+            "rekognition", "resourceexplorer2", "resourcegroups", "rolesanywhere", "route53resolver",
             "s3tables", "s3vectors", "sagemaker", "scheduler", "secretsmanager", "servicequotas", "ses", "signer", "sns", "sqs",
             "stepfunctions", "timestreaminfluxdb", "transfer", "verifiedpermissions", "wafv2",
             "xray");
@@ -1223,6 +1224,24 @@ class PartitionCrossServiceSmokeIntegrationTest {
     }
 
     @ParameterizedTest
+    @MethodSource(PartitionMatrix.NON_COMMERCIAL_CASES)
+    void rolesAnywhereTrustAnchorArn(PartitionCase partitionCase) {
+        String region = offered(partitionCase, "rolesanywhere");
+        String name = unique("smoke-ta", partitionCase);
+        String certPemJson = DmsTestCertificate.PEM_JSON;
+        String body = "{\"name\":\"" + name + "\",\"source\":{\"sourceType\":\"CERTIFICATE_BUNDLE\","
+                + "\"sourceData\":{\"x509CertificateData\":\"" + certPemJson + "\"}}}";
+        String arn = signed(region, "rolesanywhere")
+                .contentType(JSON)
+                .body(body)
+                .when().post("/trustanchors")
+                .then().statusCode(201).extract().path("trustAnchor.trustAnchorArn");
+        String id = arn.substring(arn.lastIndexOf('/') + 1);
+        cleanup.register(() -> signed(region, "rolesanywhere").when().delete("/trustanchor/" + id));
+        PartitionMatrix.assertArnIn(partitionCase, arn);
+    }
+
+    @ParameterizedTest(name = "{0}")
     @MethodSource(PartitionMatrix.NON_COMMERCIAL_CASES)
     void signerProfileArn(PartitionCase partitionCase) {
         String region = offered(partitionCase, "signer");

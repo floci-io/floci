@@ -59,7 +59,7 @@ class AwsIamHttpDataSourcePermissiveIntegrationTest {
                 () -> vtl ? invokers.invokeVtl(source, request, API_REGION) : invokers.invoke(source, request, API_REGION));
 
         assertEquals(404, result.get("statusCode"));
-        assertTrue(result.get("body").toString().contains("ResourceNotFoundException"));
+        assertTrue(result.get("headers").toString().contains("ResourceNotFoundException"));
         ArgumentCaptor<String> key = ArgumentCaptor.forClass(String.class);
         verify(iam).registerSessionForAccount(eq(ACCOUNT), key.capture(), anyString(), anyString(),
                 eq(source.getServiceRoleArn()), any(Instant.class), isNull());

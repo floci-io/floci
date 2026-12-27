@@ -9,6 +9,7 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.LongNode;
 import tools.jackson.databind.node.StringNode;
 
+import java.util.Collection;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Consumer;
@@ -92,6 +93,15 @@ public interface CfnResourceProvisioner {
      */
     default void delete(StackResource resource, String region) {
         delete(resource.getResourceType(), resource.getPhysicalId(), region);
+    }
+
+    /**
+     * Whether another of {@code stackResources}, the stack's resources as they are now, still
+     * declares what this one made. The stack then drops the resource without deleting anything.
+     */
+    default boolean isDeclaredElsewhere(StackResource resource, String region,
+                                        Collection<StackResource> stackResources) {
+        return false;
     }
 
     /**

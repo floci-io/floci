@@ -174,7 +174,7 @@ By default Floci does not verify SigV4 signatures. Only the access key ID matter
 `FLOCI_AUTH_VALIDATE_SIGNATURES` verifies the SigV4 signature of every signed request, for every service, without evaluating any policy, and leaves unsigned requests alone:
 
 - **S3** verifies every placement (`Authorization` header, presigned URL and presigned POST); see [S3 Signature Verification](../services/s3.md#signature-verification).
-- **Every other service** verifies the `Authorization` header or a SigV4 presigned query string. A nonblank Authorization header takes precedence. The canonical request is rebuilt from the request as it arrived, with the path encoded the way AWS signers encode it outside S3 and the body's own SHA-256 as the payload hash. A refusal comes back in the protocol the request used, with the Query and REST-XML name first (Route 53, CloudFront and S3 Control answer in XML) and the JSON, CBOR and REST-JSON name second: `SignatureDoesNotMatch` or `InvalidSignatureException` for a signature that does not verify or is more than 15 minutes from server time, `InvalidClientTokenId` or `UnrecognizedClientException` for an access key Floci does not know, and `IncompleteSignature` or `IncompleteSignatureException` for an `Authorization` header missing a part. Presigned requests use their `X-Amz-Expires` lifetime (1–604800 seconds) and may be at most 15 minutes in the future; credential scope date or service mismatches are refused. A signed `x-amz-content-sha256` payload marker is honored; otherwise the actual body is hashed. SigV4a is not verified here. API Gateway `execute-api` requests and AppSync GraphQL keep their own verifiers; API Gateway documents its [IAM authorization](../services/api-gateway.md#iam-authorization). The presigned query of a viewer request a CloudFront distribution serves is not checked: CloudFront verifies no signature, and passes on what its cache behavior forwards to the origin, which verifies it (see [CloudFront](../services/cloudfront.md)). A viewer `Authorization` header to a distribution is still verified.
+- **Every other service** verifies the `Authorization` header or a SigV4 presigned query string. A nonblank Authorization header takes precedence. The canonical request is rebuilt from the request as it arrived, with the path encoded the way AWS signers encode it outside S3 and the body's own SHA-256 as the payload hash. A refusal comes back in the protocol the request used, with the Query and REST-XML name first (Route 53, CloudFront and S3 Control answer in XML) and the JSON, CBOR and REST-JSON name second: `SignatureDoesNotMatch` or `InvalidSignatureException` for a signature that does not verify or is more than 15 minutes from server time, `InvalidClientTokenId` or `UnrecognizedClientException` for an access key Floci does not know, and `IncompleteSignature` or `IncompleteSignatureException` for an `Authorization` header missing a part. Presigned requests use their `X-Amz-Expires` lifetime (1–604800 seconds) and may be at most 15 minutes in the future; a credential scope date that does not match is refused. A signed `x-amz-content-sha256` payload marker is honored; otherwise the actual body is hashed. SigV4a is not verified here. API Gateway `execute-api` requests and AppSync GraphQL keep their own verifiers; API Gateway documents its [IAM authorization](../services/api-gateway.md#iam-authorization). The presigned query of a viewer request a CloudFront distribution serves is not checked: CloudFront verifies no signature, and passes on what its cache behavior forwards to the origin, which verifies it (see [CloudFront](../services/cloudfront.md)). A viewer `Authorization` header to a distribution is still verified.
 
 An expired presigned query reports `Signature expired: <signed-date> is now earlier than <cutoff>`.
 The cutoff is the server time minus `X-Amz-Expires`, so the message describes the URL's lifetime.
@@ -182,10 +182,19 @@ An expired header signature uses the same wording with a cutoff 15 minutes befor
 Query and header signatures more than 15 minutes ahead report
 `Signature not yet current: <signed-date> is still later than <cutoff>`, with a cutoff 15 minutes
 after server time.
-When the receiving service has one registered signing scope, a mismatch reports
-`Credential should be scoped to correct service: '<service>'`. Services with multiple accepted
-scopes retain the generic mismatch message because their aliases do not identify a canonical
-signing name.
+
+A header-signed or presigned request whose credential scope names another service than the one it goes
+to is refused, even when its secret is right. When the receiving service has one signing name, the
+message is `Credential should be scoped to correct service: '<service>'`. Where Floci accepts several
+names, it is `Credential should be scoped to the service receiving the request.`, because some of them
+are aliases. Floci has one endpoint for every service, so a header-signed Query request goes to the
+Query service it is signed for, which answers an action it does not have with its own error. Services
+that share a signing name are each accepted under it: `apigateway` for API Gateway V2, `bedrock` for
+Bedrock and Bedrock Runtime, `events` for both EventBridge APIs. A request with no single receiver,
+such as one on the shared `/tags` routes, is not compared. Neither is a CloudFront viewer's
+`Authorization` header, which is signed for the origin. A header-signed request for an operation Floci
+does not serve can match the path of another service. It is refused the same way, except on the paths
+Floci already answers with 404 `UnknownOperationException`, such as AppSync's `GET /v2/apis`.
 
 To verify signatures:
 

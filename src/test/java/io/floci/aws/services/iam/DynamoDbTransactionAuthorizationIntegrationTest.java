@@ -190,34 +190,35 @@ class DynamoDbTransactionAuthorizationIntegrationTest {
         transaction(user, operation, table).statusCode(200);
     }
 
+    /** An item asking for nothing on a failed condition returns {@code NONE}, which a strict grant of it admits. */
     @ParameterizedTest
     @ValueSource(strings = {"Put", "Update", "Delete", "ConditionCheck"})
-    void strictReturnValuesConditionRequiresAnExplicitValue(String operation) {
+    void strictReturnValuesConditionAdmitsTheNoneAnItemReturnsByDefault(String operation) {
         String table = fixtures.table();
         String user = fixtures.user(policy("dynamodb:" + operation + "Item",
                 ",\"Condition\":{\"StringEquals\":{\"dynamodb:ReturnValues\":\"NONE\"}}"));
-        transaction(user, operation, table).statusCode(400).body(containsString("AccessDeniedException"));
-        for (String value : new String[]{"null", "\"\"", "\"ALL_OLD\""}) {
+        for (String value : new String[]{"\"\"", "\"ALL_OLD\""}) {
             fixtures.request(user, enclosing(operation), transactionWithReturnValues(operation, table, value))
                     .statusCode(400).body(containsString("AccessDeniedException"));
         }
         fixtures.request("test", "GetItem", keyBody(table)).statusCode(200).body("Item.value.S", equalTo("original"));
         fixtures.request(user, enclosing(operation), transactionWithReturnValues(operation, table, "\"NONE\""))
                 .statusCode(200);
+        transaction(user, operation, table).statusCode(200);
         assertResult(operation, table);
     }
 
+    /** An item asking for nothing on a failed condition returns {@code NONE}, so the key is never missing. */
     @ParameterizedTest
     @ValueSource(strings = {"Put", "Update", "Delete", "ConditionCheck"})
-    void nullReturnValuesConditionDistinguishesMissingFromExplicitNone(String operation) {
+    void nullReturnValuesConditionFindsTheNoneAnItemReturnsByDefault(String operation) {
         String table = fixtures.table();
         String user = fixtures.user(policy("dynamodb:" + operation + "Item",
                 ",\"Condition\":{\"Null\":{\"dynamodb:ReturnValues\":\"true\"}}"));
         fixtures.request(user, enclosing(operation), transactionWithReturnValues(operation, table, "\"NONE\""))
                 .statusCode(400).body(containsString("AccessDeniedException"));
+        transaction(user, operation, table).statusCode(400).body(containsString("AccessDeniedException"));
         fixtures.request("test", "GetItem", keyBody(table)).statusCode(200).body("Item.value.S", equalTo("original"));
-        transaction(user, operation, table).statusCode(200);
-        assertResult(operation, table);
     }
 
     @ParameterizedTest
@@ -236,10 +237,10 @@ class DynamoDbTransactionAuthorizationIntegrationTest {
         String first = fixtures.table();
         String second = fixtures.table();
         String user = fixtures.user(policy("dynamodb:PutItem",
-                ",\"Condition\":{\"StringEquals\":{\"dynamodb:ReturnValues\":\"NONE\"}}"));
+                ",\"Condition\":{\"StringEquals\":{\"dynamodb:ReturnValues\":\"ALL_OLD\"}}"));
         String firstItem = itemBody("Put", first);
         firstItem = firstItem.substring(0, firstItem.length() - 1)
-                + ",\"ReturnValuesOnConditionCheckFailure\":\"NONE\"}";
+                + ",\"ReturnValuesOnConditionCheckFailure\":\"ALL_OLD\"}";
         fixtures.request(user, "TransactWriteItems", "{\"TransactItems\":[{\"Put\":" + firstItem
                 + "},{\"Put\":" + itemBody("Put", second) + "}]}")
                 .statusCode(400).body(containsString("AccessDeniedException"));

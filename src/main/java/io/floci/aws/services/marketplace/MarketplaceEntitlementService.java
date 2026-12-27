@@ -14,6 +14,7 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.Iterator;
@@ -31,15 +32,19 @@ public class MarketplaceEntitlementService implements Resettable {
 
     private final ObjectMapper mapper;
     private final AccountAwareStorageBackend<JsonNode> entitlements;
+    private final MarketplaceIntegrationCalls calls;
 
     @Inject
-    public MarketplaceEntitlementService(StorageFactory factory, ObjectMapper mapper) {
-        this(mapper, factory.create("marketplace", "marketplace-entitlements.json",
+    public MarketplaceEntitlementService(StorageFactory factory, ObjectMapper mapper,
+                                         MarketplaceIntegrationCalls calls) {
+        this(mapper, calls, factory.create("marketplace", "marketplace-entitlements.json",
                 new TypeReference<Map<String, JsonNode>>() {}));
     }
 
-    MarketplaceEntitlementService(ObjectMapper mapper, AccountAwareStorageBackend<JsonNode> entitlements) {
+    MarketplaceEntitlementService(ObjectMapper mapper, MarketplaceIntegrationCalls calls,
+                                  AccountAwareStorageBackend<JsonNode> entitlements) {
         this.mapper = mapper;
+        this.calls = calls;
         this.entitlements = entitlements;
     }
 
@@ -83,6 +88,7 @@ public class MarketplaceEntitlementService implements Resettable {
         if (end < matches.size()) {
             response.put("NextToken", Integer.toString(end));
         }
+        calls.record("GetEntitlements", productCode, Instant.now());
         return response;
     }
 

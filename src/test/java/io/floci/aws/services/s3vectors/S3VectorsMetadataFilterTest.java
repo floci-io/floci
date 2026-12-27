@@ -7,6 +7,7 @@ import java.math.BigDecimal;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -129,12 +130,36 @@ class S3VectorsMetadataFilterTest {
         assertValidation("tenant-a");
     }
 
+    @Test
+    void aPrefixMatchesStringsAndListElementsInEnhancedModeOnly() {
+        Map<String, Object> filter = Map.of("$and", List.of(Map.of("path", Map.of("$startsWith", "/marketing/"))));
+
+        assertTrue(matches(Map.of("path", "/marketing/plan.txt"), filter));
+        assertTrue(matches(Map.of("path", List.of("/sales/a", "/marketing/b")), filter));
+        assertFalse(matches(Map.of("path", "/sales/marketing/"), filter));
+        assertFalse(matches(Map.of("path", 7), filter));
+        assertFalse(matches(Map.of(), filter));
+        assertValidation(Map.of("path", Map.of("$startsWith", 7)));
+        assertThrows(AwsException.class, () -> S3VectorsMetadataFilter.compile(filter, false));
+    }
+
+    @Test
+    void anEnhancedFilterHasAtMost100Constraints() {
+        List<Integer> years = IntStream.range(0, 99).boxed().toList();
+        Object atLimit = Map.of("$and", List.of(Map.of("year", Map.of("$in", years)), Map.of("tenant", "a")));
+        Object overLimit = Map.of("year", Map.of("$in", years), "price", Map.of("$gte", 1, "$lte", 5));
+
+        S3VectorsMetadataFilter.compile(atLimit, true);
+        assertValidation(overLimit);
+        S3VectorsMetadataFilter.compile(overLimit, false);
+    }
+
     private boolean matches(Map<String, Object> metadata, Object filter) {
-        return S3VectorsMetadataFilter.compile(filter).matches(metadata);
+        return S3VectorsMetadataFilter.compile(filter, true).matches(metadata);
     }
 
     private void assertValidation(Object filter) {
-        AwsException exception = assertThrows(AwsException.class, () -> S3VectorsMetadataFilter.compile(filter));
+        AwsException exception = assertThrows(AwsException.class, () -> S3VectorsMetadataFilter.compile(filter, true));
         assertEquals("ValidationException", exception.getErrorCode());
         assertEquals(400, exception.getHttpStatus());
     }

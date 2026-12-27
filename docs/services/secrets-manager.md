@@ -21,6 +21,7 @@
 | `TagResource` | Tag a secret |
 | `UntagResource` | Remove tags |
 | `ListSecretVersionIds` | List all versions of a secret |
+| `ListResourcePolicies` | List the names of the resource policies |
 | `GetResourcePolicy` | Get the resource policy |
 | `GetRandomPassword` | Generate a random password |
 | `BatchGetSecretValue` | Retrieve multiple secret values in one call |

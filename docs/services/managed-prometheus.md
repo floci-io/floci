@@ -55,7 +55,17 @@ container on AWS's open-source library, and writes its scores and bands back to 
 - `kmsKeyArn` names a customer managed key AWS KMS has to hold as an enabled symmetric encryption
   key, else `CreateWorkspace` answers `ValidationException` with AWS KMS's message. AMP's grant
   on the key is created, as the [IAM](#iam) section describes; the workspace's data is not
-  encrypted with the key.
+  encrypted with the key. While AWS KMS refuses a data key on the key, as for one disabled or
+  scheduled for deletion, or the key's policy denies AMP the requests it makes as itself, as the
+  [IAM](#iam) section describes, the guide says "the workspace data is no longer accessible. New data
+  being sent to the workspace will not be accessible and may be permanently lost": a remote write
+  is answered `200` and dropped, and a query, series, labels or metadata read, as an anomaly
+  detector preview, finds no samples. Once the key is usable again the samples stored before are
+  read again, as the guide says restoring AMP's access to the key does. A revoked grant "can't be
+  recreated, and the data in the workspace is lost permanently": once a grant AMP made is no
+  longer on the key, or the key is deleted, the workspace's samples are deleted in Cortex, and it
+  stays as with a key AMP cannot use. A workspace stored before Floci kept its grants goes by the
+  key alone.
 - A rule groups namespace is **ACTIVE from birth** for the same reason, so the provider's
   create (`CREATING` → `ACTIVE`) and update (`UPDATING` → `ACTIVE`) waiters complete on their
   first poll.
@@ -72,11 +82,29 @@ container on AWS's open-source library, and writes its scores and bands back to 
 - Namespace names are validated against AMP's documented constraints (1 to 128 characters
   matching `.*[0-9A-Za-z][-.0-9A-Z_a-z]*.*`). Floci additionally rejects `/`, because the
   namespace is addressed as a single path segment.
-- `clientToken` on `CreateRuleGroupsNamespace` is accepted and ignored: namespace creates
-  are not deduplicated.
+- A retry of `CreateRuleGroupsNamespace`, `PutRuleGroupsNamespace`, `DeleteRuleGroupsNamespace`,
+  the alert manager definition's create, put and delete, `UpdateWorkspaceAlias`,
+  `UpdateWorkspaceConfiguration` or `DeleteWorkspace`, with its `clientToken`, answers what that
+  request answered and changes nothing, however late it comes, so it never undoes a later request.
+  A retry of `DeleteWorkspace` answers `202` though the workspace is gone. AMP documents the token
+  as ensuring the request's idempotency, not what the same token with another request answers;
+  Floci answers `ConflictException` (409), as for its other AMP tokens. The receipts are kept until
+  their workspace is deleted, those of `DeleteWorkspace` until the state is cleared. A receipt is
+  kept, pending, before its request runs. A namespace, a definition, the alias and the configuration
+  keep the token of the create, put or update that last wrote them, and a write, or a namespace's
+  tag change, first completes the pending receipt of the request whose change it replaces or
+  removes. Under `persistent` or `wal` storage, which write each change in turn, a retry after a
+  stop between a change and its receipt answers what its request did if the resource still keeps its
+  token, and runs it again if not, as it never ran; a delete's retry answers once its resource is
+  gone or made again. So a retry neither repeats a change nor undoes a later request.
 - The shared tags dispatcher rejects an ARN whose service, region or account does not match the
   request with `ValidationException` (400), rather than resolving it against the request's own
   region.
+- Every `ValidationException` carries the `reason` the model requires: `FIELD_VALIDATION_FAILED`
+  for a member that fails a constraint, with that member in `fieldList`, named by its path from the
+  request's root (`scrapeConfiguration.configurationBlob`, `limitsPerLabelSet.labelSet`); `OTHER`
+  for a rule of the whole request, such as an `UpdateWorkspaceConfiguration` that sets nothing. The
+  API reference lists the reasons and the field list, not which reason each refusal gets.
 
 ## Prometheus-compatible APIs
 
@@ -112,8 +140,10 @@ page lists and PreviewAnomalyDetector, which the guide documents with anomaly de
   service). Prometheus's `remote_write` with `sigv4`, Grafana's SigV4 data source, `awscurl
   --service aps` and the AWS SDKs' signers all do. A request that is not signed for `aps` is
   routed as before, to S3 for example.
-- The workspace must exist in the caller's account and region; otherwise the answer is
-  `ResourceNotFoundException` (404), as for the control plane. A method the API does not list for
+- The workspace must exist in the caller's account and region, or, with IAM enforcement on, be
+  another account's that its policy can share these APIs of (see [IAM](#iam));
+  `PreviewAnomalyDetector`, which no policy shares, finds the caller's alone. Otherwise the answer
+  is `ResourceNotFoundException` (404), as for the control plane. A method the API does not list for
   the path is answered with `405 Method Not Allowed` and an `Allow` header. Only the paths above
   reach Cortex. Floci answers `PreviewAnomalyDetector` itself (see [Anomaly detectors](#anomaly-detectors)).
 - Each workspace is its own Cortex tenant, `<accountId>_<workspaceId>`, so workspaces never see
@@ -200,13 +230,22 @@ Cortex for the workspace's tenant, so they run as they do on AMP.
   page (`make aps-quotas-sync`), and starts Cortex with them at their defaults: active series,
   ingestion rate and burst, labels per series and label size, metadata, native histograms, HA
   tracker clusters, request size, query samples, series, bytes and time range, and the
-  Alertmanager's definition size, templates, aggregation groups, alerts and silences. Samples
-  older than an hour are refused, as the page says. A workspace may hold at most 2000 rules
-  (`ServiceQuotaExceededException`, `L-3D15CDB4`), and a namespace's file at most 1,000,000 bytes.
-  AMP counts its query limits per 24 hours of a range query, Cortex per query, so a range query
-  is held to the limit of one instant query. The API rates, the out-of-order ingestion rate, the
-  minimum rule evaluation interval, the inhibition rules and routing tree nodes of a definition,
-  and the workspaces per Region are not applied.
+  Alertmanager's definition size, templates, aggregation groups, alerts and silences. The request
+  size, 1 MB "for ingestion or query", holds a remote write, which Cortex refuses with `400` and
+  `received message larger than max`, and the form body of a query API's request, which it
+  refuses with `413` and `http: request body too large`; AWS documents no answer of its own for
+  either. Samples older than an hour are refused, as the page says. Floci applies the quotas Cortex has no limit
+  for as it takes the request, each a `ServiceQuotaExceededException` (402) naming its code: an
+  account has at most 25 workspaces in a Region (`L-8873DB23`; the refusal names no resource, as
+  nothing documents one for a count of workspaces), a workspace holds at most 2000 rules
+  (`L-3D15CDB4`), a rule group is evaluated at most every 30 seconds (`L-8DEDEE8E`; an interval of
+  0 is the default one), and a definition holds at most 100 inhibition rules (`L-46D5E194`) and
+  100 routing tree nodes, the top route among them (`L-E3E60B3E`). A setting a YAML merge key
+  (`<<`) gives is counted as Cortex reads it, in a rule group and in a definition alike. A
+  namespace's file is at most
+  1,000,000 bytes. AMP counts its query limits per 24 hours of a range query, Cortex per query, so
+  a range query is held to the limit of one instant query. The API rates and the out-of-order
+  ingestion rate are not applied.
 - **Without Docker, contents are kept.** If no Cortex can be started, a namespace or definition
   is stored without being checked, as Floci did before Cortex ran them, and reported `ACTIVE`.
   Whenever a Cortex starts, its first use hands it every account's namespaces, definitions and
@@ -227,8 +266,6 @@ Cortex for the workspace's tenant, so they run as they do on AMP.
   tenant's rule groups, Alertmanager configuration and state, and its samples. AMP deletes a
   workspace's data in the background, so what Cortex fails to delete is logged, not answered, and
   its rule groups and alert manager definition are deleted the next time Cortex is used.
-- `clientToken` on the alert manager definition and workspace configuration operations is
-  accepted and ignored, as on `CreateRuleGroupsNamespace`.
 
 ## Logging and resource policy
 
@@ -286,6 +323,49 @@ than a threshold, and its resource policy is kept for the accounts and services 
   the revision that put made, even after a later put, and the token reused with another document
   is `ConflictException`; a retried delete answers `202` again and deletes nothing put since. With
   IAM enforcement on, the policy gives the Prometheus-compatible APIs it names (see [IAM](#iam)).
+
+## CloudWatch metrics
+
+Once a minute Floci sends to `AWS/Prometheus` the metrics of the AMP user guide's
+[CloudWatch metrics page](https://docs.aws.amazon.com/prometheus/latest/userguide/AMP-CW-usage-metrics.html)
+that Cortex counts, read from Cortex's own metrics, each in the unit the page gives and with the
+dimensions CloudWatch's
+[OTel enrichment page](https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/CloudWatch-OTelEnrichment-SupportedMetrics.html)
+names. The anomaly detectors' are in [Anomaly detectors](#anomaly-detectors).
+
+- **Rule groups.** `RuleEvaluations`, `RuleEvaluationFailures`, `RuleGroupIterationsMissed` and
+  `RuleGroupLastEvaluationDuration` of each rule group Cortex runs, with `RuleGroup`, written
+  `<namespace>;<group>` as the page's note gives it, and `Workspace`.
+- **Alert manager.** `AlertManagerAlertsReceived`, the valid alerts the Alertmanager took,
+  `AlertManagerNotificationsFailed`, and `AlertManagerNotificationsThrottled`, the notifications
+  its rate limits held back, each summed over the receivers' integrations, with `Workspace`.
+- **Discarded samples.** `DiscardedSamples`, with `Reason` and `Workspace`, and
+  `DiscardedSamplesPerLabelSet`, with `LabelSet` too. Cortex names the reasons as the page lists
+  them.
+- **Label sets.** For each label set of the workspace configuration's `limitsPerLabelSet`,
+  `ActiveSeriesPerLabelSet`, `ActiveSeriesLimitPerLabelSet` and `IngestionRatePerLabelSet`, the
+  samples received per second over the minute, with `LabelSet` and `Workspace`.
+- **Queries.** `QuerySamplesProcessed`, the `totalQueryableSamples` the guide bills queries by
+  (see [Prometheus-compatible APIs](#prometheus-compatible-apis)), with `Workspace`.
+
+A count is what Cortex counted in the minute, and a duration, a series count or a limit is its
+value when Floci reads it. The page notes that a missing metric is the same as `0`, so `0` is not
+sent. A workspace's metrics carry the workspace's tags and a rule group's carry its namespace's,
+for OTel enrichment. Reading the metrics never starts Cortex. A Cortex given by
+`FLOCI_SERVICES_APS_CORTEX_URL` has what it counted before Floci first read it left out.
+`FLOCI_SERVICES_APS_CLOUDWATCH_METRICS_ENABLED` turns these metrics off with the detectors'.
+
+- **Not yet.** AWS does not document how the `LabelSet` dimension writes a label set, so Floci
+  gives it as Cortex does, `{name="value", ...}`. Cortex counts the series with a discarded sample
+  in 30-second windows it then forgets, which a read once a minute cannot add up to a minute, so
+  `DiscardedSeries` and `DiscardedSeriesPerLabelSet` are not sent. Neither page gives
+  dimensions for `NativeHistogramIngestedBucketsRate`, `NativeHistogramReducedResolutionCount`,
+  `OutOfOrderIngestionRate` and `OutOfOrderSampleAge`, and CloudWatch's
+  [usage metrics page](https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/CloudWatch-Usage-Metrics.html)
+  names the `AWS/Usage` metrics' dimensions without the values AMP gives them, so neither group
+  is sent. The OTel enrichment page also lists `AlertManagerNotificationsFailedByIntegration`,
+  `AlertManagerNotificationsThrottledByIntegration` and `SecretFetchFailure`, which the AMP page
+  does not, with no unit: they are not sent either.
 
 ## Anomaly detectors
 
@@ -345,16 +425,30 @@ it then.
   scores is bounded by the workspace's query quotas, which Cortex applies to its range query
   (`Query samples`, `Query series fetched`, the query bytes and time range), and by Cortex's
   11,000 points per series; Floci adds no limit of its own, as AWS documents none.
+- **CloudWatch metrics.** Once a minute Floci sends the detector metrics the AMP user guide's
+  [CloudWatch metrics page](https://docs.aws.amazon.com/prometheus/latest/userguide/AMP-CW-usage-metrics.html)
+  lists to `AWS/Prometheus`: `AnomalyDetectors` for each workspace that has detectors, and for each
+  detector `AnomalyDetectorEvaluations`, `AnomalyDetectorEvaluationFailures`,
+  `AnomalyDetectorMissedEvaluations` and `AnomalyDetectorLastEvaluationDuration` (seconds, one
+  sample per evaluation) of the minute's evaluations, in the units the page gives. Its Resource
+  name column gives them `WorkspaceId` and `AnomalyDetectorId`; their dimensions are `Workspace`
+  and `AnomalyDetectorId`, the names CloudWatch's
+  [OTel enrichment page](https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/CloudWatch-OTelEnrichment-SupportedMetrics.html)
+  gives the three of these metrics it lists. An evaluation is missed when a whole interval passes
+  without one starting, such as when an evaluation runs longer than the interval, counting from
+  when a create or put schedules the evaluations. It is counted in the minute that interval ends,
+  even while the long evaluation still runs. The page notes
+  that a missing metric is the same as `0`, so a minute with nothing to count sends nothing.
 - **Not yet.** AWS documents no alias for a detector `PutAnomalyDetector` creates, so Floci gives
   it the detector's ID. Neither does it say whether an alias must be unique in its workspace, or
   what a detector without `missingDataAction` does: Floci lets two detectors share an alias, and
-  one without the action skips missing data. The detector metrics AMP sends to CloudWatch are not
-  sent.
+  one without the action skips missing data.
 
 | Variable | Default | Description |
 |---|---|---|
 | `FLOCI_SERVICES_APS_RCF_IMAGE` | `floci/floci-sidecar-rcf:0.2.0` | Random Cut Forest sidecar image the managed container runs |
 | `FLOCI_SERVICES_APS_RCF_URL` | _(none)_ | URL of a Random Cut Forest sidecar to use instead. Floci then manages no container |
+| `FLOCI_SERVICES_APS_CLOUDWATCH_METRICS_ENABLED` | `true` | Publish AMP's `AWS/Prometheus` metrics once a minute: the anomaly detectors' and those of [CloudWatch metrics](#cloudwatch-metrics) |
 
 ## Scrapers
 
@@ -376,7 +470,12 @@ and [The managed OpenSearch exporter](#the-managed-opensearch-exporter).
   `ScraperActive` and `ScraperDeleted` waiters behave as on AWS. The reasons follow the user
   guide's common errors: the cluster, a subnet, a security group, the workspace or the dataset
   does not exist, or no subnet has a free address. A configuration Prometheus refuses fails with
-  Prometheus's own error. A scraper that has not settled yet takes no update: `ConflictException` (409).
+  Prometheus's own error. A workspace created with a customer managed key fails a scraper whose
+  role configuration does not name a source and a target role of one account: the guide says such
+  workspaces "cannot use AWS managed collectors for ingestion", and has their scrapers created
+  "with both the source and target set to the same account". AWS does not say how it refuses
+  another, so the scraper fails with the reason, as for a workspace that does not exist. A scraper
+  that has not settled yet takes no update: `ConflictException` (409).
 - **The collector runs inside the cluster's VPC.** It joins the VPC's Docker network at an address
   leased from the first of the scraper's subnets that has one, as AWS places the collector's
   network interfaces in them, and EC2 refuses to delete that subnet while it runs. It reaches the
@@ -395,8 +494,12 @@ and [The managed OpenSearch exporter](#the-managed-opensearch-exporter).
   is one the user guide's access entries setup names, `API` or `API_AND_CONFIG_MAP`, gives its
   service-linked role a `STANDARD` access entry on the cluster once it is `ACTIVE`, as AMP does, so
   `ListAccessEntries` lists it. The entry has the username EKS gives a role, and no Kubernetes
-  group or access policy: the access entry policy the guide prints is no EKS access policy. A
-  caller cannot make such an entry, as EKS refuses a service-linked role. Deleting the scraper
+  group or access policy: the access entry policy the guide prints is no EKS access policy. That
+  policy's rules go with the entry instead, so where the cluster applies its access entries (see
+  [Access entries in the cluster](eks.md#access-entries-in-the-cluster)) the collector reads what
+  they allow, and nothing else. A collector that comes back (see below) gives the entry again
+  first, rules included, and starts only once the entry is made; the next minute's pass tries again
+  when it could not be. A caller cannot make such an entry, as EKS refuses a service-linked role. Deleting the scraper
   deletes the entry, as the role's managed policy lets AMP do. A `CONFIG_MAP` cluster gets none:
   the guide has the `aws-auth` ConfigMap edited by hand there.
   `tools/aws/regen_aps_eks_access_entry.py` fetches the modes and the access entry policy into
@@ -451,11 +554,31 @@ and [The managed OpenSearch exporter](#the-managed-opensearch-exporter).
   included. `tools/aws/regen_aps_default_scraper_configuration.py` fetches it into
   `src/main/resources/aws/aps-default-scraper-configuration.json`
   (`make aps-default-scraper-configuration-sync`).
+- **The user guide's scraper limitations apply.** `tools/aws/regen_aps_scraper_limitations.py`
+  fetches the limitations the managed collector page lists, those of a scraper's configuration and
+  those of the scrapers, into `src/main/resources/aws/aps-scraper-limitations.json`
+  (`make aps-scraper-limitations-sync`). `CreateScraper` and `UpdateScraper` refuse, as a
+  `ValidationException` (`FIELD_VALIDATION_FAILED`), a configuration whose scrape interval, global
+  or a job's, is under 30 seconds; whose `static_configs` name a target by a host other than an IP
+  address or `kubernetes.default.svc`; or whose job authorizes other than with Bearer and the
+  service account token file: an `authorization` other than the one the guide prints (its `type`
+  may be left out, as Bearer is the default), a `bearer_token_file` naming another file, or
+  `bearer_token`, `basic_auth` or `oauth2`. A configuration that is no YAML mapping, or a value
+  Prometheus cannot read, is left to the collector, which fails the scraper with Prometheus's
+  reason. A create past an account's 10 scrapers in a Region is a `ServiceQuotaExceededException`
+  (402) with the guide's sentence, as the guide says the limit can be raised; it names no quota
+  code, as neither the guide nor the service quotas page gives one. A cluster or workspace in
+  another Region than the scraper fails the scraper with the guide's Region limitation. Every
+  collector holds a response to 50 MB: the configuration's global `body_size_limit` becomes 50MB
+  unless it is smaller, and so does a job's that is larger, 0 or null. Sizes are read as Prometheus
+  reads them (`1.5GB` and `1GB512MB` included), and a setting a YAML merge key (`<<`) gives is
+  checked and limited as Prometheus reads it.
 - **Not yet.** Security groups must exist but do not filter the collector's traffic, EC2 does not show the network interfaces AWS creates, the access entry
-  policy is not applied in the cluster, as EKS applies no `STANDARD` entry's permissions yet (a
-  session of the cluster's account has `system:masters`, so the collector reads more than the
-  policy gives), and the user guide's scraper limitations (10 scrapers per Region, a 30-second minimum scrape interval,
-  IP targets, Bearer authorization) are not enforced.
+  policy applies in the cluster only under IAM enforcement (without it, a session of the cluster's
+  account has `system:masters`, so the collector reads more than the policy gives; see
+  [Access entries in the cluster](eks.md#access-entries-in-the-cluster)), and the 30,000 `/metrics`
+  endpoints the user guide lets a scraper scrape are not counted, as Prometheus limits the targets
+  of a job, not of a configuration.
 
 ### VPC source and the managed Kafka exporter
 
@@ -477,13 +600,44 @@ guide's consumer group metrics (`kafka_consumergroup_lag`, `kafka_consumergroup_
 rest) reach the destination under the same names and labels.
 
 - **The `kafka-exporter` job.** The configuration must have a job named exactly `kafka-exporter`,
-  and Floci points it at the exporter: its targets, discovery, scheme and path are replaced, and
-  rules that reset where it scrapes go after its own relabel rules, as "you cannot use relabel rules
-  to change how the collector connects to the exporter". Its other relabel rules and its
-  `metric_relabel_configs` apply as written.
+  and Floci points it at the exporter: its targets, discovery, scheme, path and `tls_config` are
+  replaced, and rules that reset where it scrapes go after its own relabel rules, as "you cannot use
+  relabel rules to change how the collector connects to the exporter". Its other relabel rules and
+  its `metric_relabel_configs` apply as written. The exporter answers this job alone: it listens
+  on the collector's loopback over TLS and asks for a client certificate that Floci mints each
+  time the collector starts and writes into this job's `tls_config` only. Another job of the
+  configuration that targets the exporter is refused (its `up` is 0), as kafka_exporter reads
+  more of the broker than the cluster's policy allows and only this job keeps less (see
+  **Cluster policy** below).
 - **Filters.** `topicFilter` selects the topics the exporter reads topic metrics for, and
   `consumerGroupFilter` the groups; an omitted filter selects all of them. A selected group's
   metrics include the other topics its members consume, as the guide says they can.
+- **Cluster policy.** With IAM enforcement on, the exporter reads only what the cluster's policy
+  lets the scraper's service-linked role read. The guide has the policy allow that role
+  `kafka-cluster:Connect` on the cluster, `kafka-cluster:DescribeTopic` on its topics and
+  `kafka-cluster:DescribeGroup` on its consumer groups, "even if the scraper uses roleConfiguration
+  to send metrics to a workspace in another account"; IAM's generated table holds those actions
+  and their ARN formats, from the guide and the Service Authorization Reference. Each is decided
+  as a request of the role is, by its own policies, any SCP and the cluster's policy (see the MSK
+  page's [Cluster policy](msk.md#cluster-policy)). Without `Connect` the collector runs without
+  the exporter: the scraper stays `ACTIVE`, `up{job="kafka-exporter"}` is 0 and no `kafka_*`
+  metric arrives, as the guide describes. Otherwise each topic and group the broker lists is
+  decided on its ARN. The exporter reads with the filters as written, and before the job's own
+  `metric_relabel_configs` the collector keeps only the metrics whose `topic` and
+  `consumergroup`, as the exporter wrote them, are empty or name a topic or group the policy
+  allows, so "the scraper reports fewer topics and offsets" when it allows less, a selected
+  group's offsets for a topic the filter does not select are decided too, and one created since
+  the broker listed is not kept before it is decided. Where the job's relabel rules give its
+  target a label of that name, Prometheus moves the exporter's to `exported_topic` or
+  `exported_consumergroup`, and that one is decided; a target label the job's relabel rules name
+  `exported_topic` or `exported_consumergroup`, prefixed any number of times, is dropped after
+  them, as it would pass for the exporter's. A metric with no such label of its own is dropped
+  too when the target's names a topic or group the policy does not allow, as nothing in its
+  labels tells it apart. The broker lists with `rpk topic list`
+  and `rpk group list` in its container, as JSON, which `rpk group list` prints from Redpanda
+  v26.2.1 (Floci's default broker image is newer): while the broker cannot list, a scraper
+  starting reads nothing of the cluster yet, one running keeps reading as it did, and Floci logs a
+  warning once until it lists again. Without IAM enforcement the filters apply as written.
 - **Checked on create and update.** As AWS validates the cluster when a scraper is created or
   updated, `CreateScraper` and `UpdateScraper` answer `ValidationException` when a filter does not
   start with `^` and end with `$`, has a control character or is no RE2 regular expression, and
@@ -496,10 +650,14 @@ rest) reach the destination under the same names and labels.
 - **Restarts.** A cluster created while no Docker daemon was reachable has no broker: its scraper
   runs the collector alone, and the next minute's pass restarts it with the exporter once the
   broker runs. A collector whose exporter stopped, or whose cluster's broker stopped or came back at
-  another address, is restarted the same way.
+  another address, is restarted the same way, and so is one whose cluster's policy now allows other
+  topics or groups than it read, as when the policy changes or a topic or group the filter selects
+  is created. A topic or group the policy stops allowing is read until that pass, and so are the
+  offsets a selected group has in a topic the policy refuses that was created since the broker
+  listed.
 - **Not yet.** The exporter reads the broker over its plaintext listener, not the IAM listener on
-  9098, whatever the scraper's subnets and security groups, and with no MSK cluster policy to
-  check. The guide says the collector sets the job's scrape
+  9098, whatever the scraper's subnets and security groups, so the broker decides nothing: Floci
+  decides the cluster's policy for it, as above. The guide says the collector sets the job's scrape
   interval but not to what, so the configured one applies. A group without members reports only
   `kafka_consumergroup_members`, not its committed offsets. The exporter's own log lines are not
   sent to the scraper's log group.
@@ -533,15 +691,28 @@ absent, as OpenSearch reports no device I/O in a container. The tables are "repr
 - **Restarts.** A domain whose node does not run yet leaves the collector running alone, and the
   next minute's pass restarts it with the exporter once the node runs. A collector whose exporter
   stopped, or whose domain's node came back at another address, is restarted the same way.
-- **Not yet.** A domain whose node runs the Security plugin, or will once its image downloads
-  (`FLOCI_SERVICES_OPENSEARCH_FINE_GRAINED_ACCESS_CONTROL_ENABLED`), fails the scraper, as Floci does
-  not sign the exporter's requests. A domain of another account than the scraper's fails the scraper:
-  the guide's cross-account setup keeps the domain in the scraper's account, with only the workspace
-  in another, which the scraper writes to as its target role (see Collectors). The domain is not
-  placed in its VPC, so the exporter reads its node on Floci's network whatever subnets the scraper
-  names, even a domain in another VPC or Region that AWS's collector could not reach, and the
-  domain's security groups do not filter that traffic. The exporter's own log lines are not sent to the scraper's log
-  group.
+- **Unsigned reads.** The exporter signs nothing and sends no credentials, as AWS's collector is
+  given none: the guides ask only for a domain with VPC access and a security group that lets the
+  collector reach it on 443, and the scraper's service-linked role holds no `es:` action. The
+  OpenSearch Service developer guide's "About access policies on VPC domains" has such a domain
+  accept "unsigned HTTP requests from any traffic that the security group permits" under an open
+  access policy, and with fine-grained access control a request "must be signed with valid
+  credentials". So a domain whose node runs the Security plugin, or will once its image downloads
+  (`FLOCI_SERVICES_OPENSEARCH_FINE_GRAINED_ACCESS_CONTROL_ENABLED`), answers the exporter `401`: the
+  scraper stays `ACTIVE` and the exporter keeps running, but none of the domain's metrics reach the
+  destination, and the exporter's `opensearch_clusterinfo_up` is `0`. The guides check the
+  integration by querying the domain's metrics, and don't say what the scraper does when the domain
+  refuses it.
+- **Not yet.** A domain of another account than the scraper's fails the scraper: the guide's
+  cross-account setup keeps the domain in the scraper's account, with only the workspace in another,
+  which the scraper writes to as its target role (see Collectors). The domain is not placed in its
+  VPC, so the exporter reads its node on Floci's network whatever subnets the scraper names, even a
+  domain in another VPC or Region that AWS's collector could not reach, and the domain's security
+  groups do not filter that traffic. A domain's access policy is not evaluated on its node (see
+  [OpenSearch](opensearch.md)), so a policy naming IAM principals, under which AWS's domain wants
+  every request signed, lets the exporter's unsigned requests through. A domain that turns
+  fine-grained access control on with `UpdateDomainConfig` keeps running without the plugin, so the
+  exporter keeps reading it. The exporter's own log lines are not sent to the scraper's log group.
 
 ### CloudWatch destination
 
@@ -594,6 +765,14 @@ actions from what the guide documents of them.
   `AmazonPrometheusScraperServiceRolePolicy` allows `aps:RemoteWrite` on the workspaces of its own
   account. A scraper writing to another account's workspace writes as the target role its role
   configuration names, which needs `aps:RemoteWrite` on that workspace.
+- A scraper's managed Kafka exporter reads the cluster as the scraper's service-linked role,
+  whichever roles its role configuration names, and only what the cluster's policy allows it, as
+  [VPC source and the managed Kafka exporter](#vpc-source-and-the-managed-kafka-exporter) describes.
+  The role's AWS managed policy allows no `kafka-cluster` action, so the cluster's policy is what
+  grants them.
+- A scraper's managed OpenSearch exporter reads the domain unsigned, as no role, as
+  [The managed OpenSearch exporter](#the-managed-opensearch-exporter) describes: the service-linked
+  role's AWS managed policy allows no `es:` action, and the guides ask the domain for no grant.
 - A scraper takes its roles as AMP does. The role it discovers with, `sourceRoleArn`, has to trust
   AMP's scraper principal `scraper.aps.amazonaws.com` for the scraper, with `aws:SourceArn` the
   scraper's ARN and `aws:SourceAccount` its account, as the trust policies of the guide's
@@ -610,6 +789,13 @@ actions from what the guide documents of them.
   cross-account setups give only the target role's trust; as for any role assumed across accounts,
   the source role's own policies have to allow `sts:AssumeRole` on the target role too. A scraper
   that either role refuses fails with the reason, `CREATION_FAILED` or `UPDATE_FAILED`.
+- A running collector's next sessions are decided the same way, on the trusts as they are when each
+  is due: a trust changed to refuse the scraper gets the collector no further session, and the ones
+  it has keep working until they end, as the IAM user guide says "Temporary security credentials are
+  valid until they expire". Its writes then fail, and its discovery once the last cluster token
+  minted from its source role's session ends. Once the trust lets it again, its next session is
+  issued. AWS does not document what becomes of the scraper's status meanwhile, so it does not
+  change.
 - `CreateScraper` and `UpdateScraper` need `iam:PassRole` on `roleConfiguration.sourceRoleArn`
   only: the reference's `targetRoleArn` is "the role used in the target account", which the
   scraper's source role assumes, as the guide's cross-account setups have it, and passes to no
@@ -620,6 +806,17 @@ actions from what the guide documents of them.
   the sixteen the guide's Prometheus-compatible APIs page lists, so any other action in the policy,
   a control plane one or `aps:PreviewAnomalyDetector`, is ignored. A caller of the workspace's
   account needs no identity policy of its own for what the workspace policy allows.
+- A caller of another account reaches your workspace through those APIs, as AMP's
+  [launch of resource-based policies](https://aws.amazon.com/about-aws/whats-new/2025/08/amazon-managed-service-prometheus-resource-policies/)
+  describes: "allow-list non-workspace owner to perform any actions using Prometheus-compatible
+  APIs". Their paths name the workspace by its id alone, so a request for an action the
+  workspace policy can give is decided on the workspace of that id in whichever account holds it,
+  when the caller's own account holds none. As with any cross-account request, both the
+  workspace policy and the caller's own policies must allow it, conditions on `aws:ResourceTag`
+  reading the owner's workspace's tags, and the request reaches the owner's workspace and its
+  metrics. This needs IAM enforcement: without it no policy is decided, so a workspace is reached
+  from its own account only. The control plane, `DescribeWorkspace` included, still finds a
+  workspace in the caller's account only.
 - A workspace's alert manager publishes to SNS as AMP does, as its service principal
   `aps.amazonaws.com` acting for the workspace, which the topic's access policy has to allow, as
   the guide's
@@ -627,6 +824,18 @@ actions from what the guide documents of them.
   has the topic's owner do, with `aws:SourceArn` the workspace's ARN and `aws:SourceAccount` its
   account. The publish reaches only what that page grants AMP, decided by the topic's policy alone:
   no identity policy of the workspace's account speaks for it.
+- A workspace in an opt-in Region publishing to a topic in another Region does so as the Regional
+  service principal the same page's table lists for its Region, such as
+  `af-south-1.aps.amazonaws.com` for a workspace in Africa (Cape Town) ("To use an SNS topic from a
+  non-opt-in Region (such as us-east-1) with an opt-in Region (such as af-south-1), you need to use
+  the Regional service principal format"), which the topic's policy then has to allow in place of
+  `aps.amazonaws.com`. In its own Region, or from a Region the table does not list, it publishes as
+  `aps.amazonaws.com`. `tools/aws/fetch_service_principal_grants.py` vendors the table from the page.
+- The page's sentence before its table spells the Regional principal another way ("replace
+  us-east-1 with the non-opt-in Region you want to use: aps.us-east-1.amazonaws.com"). Floci follows
+  the table, and reads `aps.us-east-1.amazonaws.com` as `aps.amazonaws.com`, as it reads any
+  principal with a Region before its suffix: a topic policy naming it lets in a workspace of the
+  topic's Region or of a Region the table does not list, and not one of an opt-in Region.
 - An `aws:ResourceTag` condition reads the tags AMP holds on the workspace, rule groups namespace,
   scraper or anomaly detector a request names, each a resource type the Service Authorization
   Reference gives the key. An action the reference puts on a detector and on its workspace, such as
@@ -651,23 +860,28 @@ actions from what the guide documents of them.
   `ValidationException` before anything is asked of AWS KMS.
   `tools/aws/fetch_aps_kms_permissions.py` vendors the requests from the guide's page and
   `tools/aws/fetch_kms_conditions.py` the keys that only a service's call holds.
+- AMP reads and writes a workspace's data with the `kms:GenerateDataKey` and `kms:Decrypt` the
+  same page's CloudTrail events show it making on the key as itself, each with the workspace's ARN
+  as its encryption context under `aws:aps:arn`, as those events and the page's key policy
+  condition write it (the page's prose writes the key `aws:amp:arn`). With IAM enforcement on,
+  each is decided on the workspace's key as AWS KMS decides it: on the key's policy and the grant
+  AMP created, which the AWS KMS developer guide says can "allow access to a KMS key, but not deny
+  access". An explicit `Deny` in the key's policy for either request, such as one naming
+  `aps.amazonaws.com` with `kms:EncryptionContext:aws:aps:arn` the workspace's ARN, leaves the
+  workspace as with a key AMP cannot use until the `Deny` goes. The guide names removing AMP's
+  access in the key policy with disabling the key; removing the statement that allows AMP leaves it
+  its grant, so the workspace stays usable. A workspace stored before Floci kept its grants goes by
+  the key alone. `tools/aws/fetch_aps_kms_permissions.py` vendors these requests too.
 - **Not yet.** Of the three grants the guide says AMP creates on the key, only the one its
   CloudTrail events show is created. The page does not say what becomes of the grants once the
   workspace is deleted, and Floci leaves the grant on the key.
-- **Not yet.** A key disabled or scheduled for deletion after the workspace is created does not
-  stop the workspace's data plane.
-- **Not yet.** The guide says "Workspaces created with customer managed keys cannot use AWS managed
-  collectors for ingestion"; a scraper writing to such a workspace is not refused.
-- **Not yet.** A collector's roles are decided each time it starts; a trust changed while it runs
-  is read when it next starts, not when its sessions are renewed.
+- **Not yet.** A key AMP cannot use stops only the workspace's remote writes and its sample
+  reads: its rules are still evaluated, and its alert manager and anomaly detectors still run, on
+  the samples it holds. What its recording rules write once its data is lost is never read, and
+  is deleted again under the next Cortex Floci starts.
 - **Not yet.** A publish to a topic encrypted under a KMS key does not check the key's policy, for
   AMP as for any other caller, so the page's statement giving AMP `kms:GenerateDataKey*` and
   `kms:Decrypt` on the key is not needed.
-- **Not yet.** The publish is decided as `aps.amazonaws.com` in every Region; the Regional service
-  principals the guide has a topic's owner name when the workspace and the topic are in Regions on
-  either side of an opt-in Region are not used.
-- **Not yet.** A caller of another account reaches no workspace of yours, as the data plane finds the
-  workspace in the caller's account, so a workspace policy naming another account gives it nothing.
 
 ## Supported Operations
 

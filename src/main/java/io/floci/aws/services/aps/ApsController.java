@@ -1,11 +1,9 @@
 package io.floci.aws.services.aps;
 
-import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.EpochSeconds;
 import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.PaginatedResult;
-import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.aps.model.AlertManagerDefinition;
 import io.floci.aws.services.aps.model.LabelSetLimit;
@@ -118,8 +116,7 @@ public class ApsController {
                                    @QueryParam("maxResults") String maxResultsParam,
                                    @QueryParam("nextToken") String nextToken) {
         PaginatedResult<PrometheusWorkspace> result = service.listWorkspaces(
-                regionResolver.getRegion(), alias,
-                Pagination.parseMaxResults(maxResultsParam, "ValidationException"), nextToken);
+                regionResolver.getRegion(), alias, ApsRequestShapes.maxResults(maxResultsParam), nextToken);
 
         Map<String, Object> response = new HashMap<>();
         response.put("workspaces", result.items().stream().map(this::toWorkspaceSummary).toList());
@@ -141,8 +138,9 @@ public class ApsController {
 
     @DELETE
     @Path("/workspaces/{workspaceId}")
-    public Response deleteWorkspace(@PathParam("workspaceId") String workspaceId) {
-        service.deleteWorkspace(regionResolver.getRegion(), workspaceId);
+    public Response deleteWorkspace(@PathParam("workspaceId") String workspaceId,
+                                    @QueryParam("clientToken") String clientToken) {
+        service.deleteWorkspace(regionResolver.getRegion(), workspaceId, clientToken);
         // The model documents "an HTTP 202 response with an empty HTTP body".
         return Response.status(202).build();
     }
@@ -153,7 +151,8 @@ public class ApsController {
                                          Map<String, Object> request) {
         Map<String, Object> body = request != null ? request : Map.of();
         String alias = asString(body.get("alias"), "alias");
-        service.updateWorkspaceAlias(regionResolver.getRegion(), workspaceId, alias);
+        service.updateWorkspaceAlias(regionResolver.getRegion(), workspaceId, alias,
+                asString(body.get("clientToken"), "clientToken"));
         return Response.status(204).build();
     }
 
@@ -165,7 +164,7 @@ public class ApsController {
         RuleGroupsNamespace namespace = service.createRuleGroupsNamespace(
                 regionResolver.getRegion(), workspaceId,
                 asString(body.get("name"), "name"), asString(body.get("data"), "data"),
-                asStringMap(body.get("tags"), "tags"));
+                asStringMap(body.get("tags"), "tags"), asString(body.get("clientToken"), "clientToken"));
         return Response.status(202).entity(toNamespaceMutationResponse(namespace)).build();
     }
 
@@ -176,8 +175,8 @@ public class ApsController {
                                              @QueryParam("maxResults") String maxResultsParam,
                                              @QueryParam("nextToken") String nextToken) {
         PaginatedResult<RuleGroupsNamespace> result = service.listRuleGroupsNamespaces(
-                regionResolver.getRegion(), workspaceId, name,
-                Pagination.parseMaxResults(maxResultsParam, "ValidationException"), nextToken);
+                regionResolver.getRegion(), workspaceId, name, ApsRequestShapes.maxResults(maxResultsParam),
+                nextToken);
 
         Map<String, Object> response = new HashMap<>();
         response.put("ruleGroupsNamespaces", result.items().stream().map(this::toNamespaceSummary).toList());
@@ -208,15 +207,16 @@ public class ApsController {
         Map<String, Object> body = request != null ? request : Map.of();
         RuleGroupsNamespace namespace = service.putRuleGroupsNamespace(
                 regionResolver.getRegion(), workspaceId, name,
-                asString(body.get("data"), "data"));
+                asString(body.get("data"), "data"), asString(body.get("clientToken"), "clientToken"));
         return Response.status(202).entity(toNamespaceMutationResponse(namespace)).build();
     }
 
     @DELETE
     @Path("/workspaces/{workspaceId}/rulegroupsnamespaces/{name}")
     public Response deleteRuleGroupsNamespace(@PathParam("workspaceId") String workspaceId,
-                                              @PathParam("name") String name) {
-        service.deleteRuleGroupsNamespace(regionResolver.getRegion(), workspaceId, name);
+                                              @PathParam("name") String name,
+                                              @QueryParam("clientToken") String clientToken) {
+        service.deleteRuleGroupsNamespace(regionResolver.getRegion(), workspaceId, name, clientToken);
         return Response.status(202).build();
     }
 
@@ -226,7 +226,8 @@ public class ApsController {
                                                  Map<String, Object> request) {
         Map<String, Object> body = request != null ? request : Map.of();
         AlertManagerDefinition definition = service.createAlertManagerDefinition(
-                regionResolver.getRegion(), workspaceId, asString(body.get("data"), "data"));
+                regionResolver.getRegion(), workspaceId, asString(body.get("data"), "data"),
+                asString(body.get("clientToken"), "clientToken"));
         return Response.status(202).entity(definitionStatusResponse(definition)).build();
     }
 
@@ -251,14 +252,16 @@ public class ApsController {
                                               Map<String, Object> request) {
         Map<String, Object> body = request != null ? request : Map.of();
         AlertManagerDefinition definition = service.putAlertManagerDefinition(
-                regionResolver.getRegion(), workspaceId, asString(body.get("data"), "data"));
+                regionResolver.getRegion(), workspaceId, asString(body.get("data"), "data"),
+                asString(body.get("clientToken"), "clientToken"));
         return Response.status(202).entity(definitionStatusResponse(definition)).build();
     }
 
     @DELETE
     @Path("/workspaces/{workspaceId}/alertmanager/definition")
-    public Response deleteAlertManagerDefinition(@PathParam("workspaceId") String workspaceId) {
-        service.deleteAlertManagerDefinition(regionResolver.getRegion(), workspaceId);
+    public Response deleteAlertManagerDefinition(@PathParam("workspaceId") String workspaceId,
+                                                 @QueryParam("clientToken") String clientToken) {
+        service.deleteAlertManagerDefinition(regionResolver.getRegion(), workspaceId, clientToken);
         return Response.status(202).build();
     }
 
@@ -297,7 +300,8 @@ public class ApsController {
                 asLabelSetLimits(body.get("limitsPerLabelSet")),
                 asInteger(body.get("retentionPeriodInDays"), "retentionPeriodInDays"),
                 asInteger(body.get("outOfOrderTimeWindowInSeconds"), "outOfOrderTimeWindowInSeconds"),
-                asInteger(body.get("ruleQueryOffsetInSeconds"), "ruleQueryOffsetInSeconds"));
+                asInteger(body.get("ruleQueryOffsetInSeconds"), "ruleQueryOffsetInSeconds"),
+                asString(body.get("clientToken"), "clientToken"));
         ObjectNode response = objectMapper.createObjectNode();
         response.set("status", statusNode("ACTIVE", null));
         return Response.status(202).entity(response).build();
@@ -547,7 +551,7 @@ public class ApsController {
             return null;
         }
         if (!(value instanceof String s)) {
-            throw new AwsException("ValidationException", fieldName + " must be a string.", 400);
+            throw ApsRequestShapes.invalidField(fieldName, fieldName + " must be a string.");
         }
         return s;
     }
@@ -557,7 +561,7 @@ public class ApsController {
             return null;
         }
         if (!(value instanceof Integer number)) {
-            throw new AwsException("ValidationException", fieldName + " must be an integer.", 400);
+            throw ApsRequestShapes.invalidField(fieldName, fieldName + " must be an integer.");
         }
         return number;
     }
@@ -566,23 +570,17 @@ public class ApsController {
         if (value == null) {
             return null;
         }
-        if (!(value instanceof List<?> entries)) {
-            throw new AwsException("ValidationException", "limitsPerLabelSet must be a list.", 400);
-        }
+        // The model's shape check refuses a list whose entry is not an object, misses its limits or labelSet, or holds
+        // a value of another type, naming the member by its path, so what is read below is already of its shape.
+        ApsRequestShapes.checkMember("UpdateWorkspaceConfiguration", "limitsPerLabelSet",
+                objectMapper.valueToTree(value));
         List<LabelSetLimit> limits = new ArrayList<>();
-        for (Object entry : entries) {
-            if (!(entry instanceof Map<?, ?> members) || !(members.get("limits") instanceof Map<?, ?> limit)
-                    || members.get("labelSet") == null) {
-                throw new AwsException("ValidationException",
-                        "Each entry of limitsPerLabelSet must have limits and a labelSet.", 400);
-            }
-            Long maxSeries = switch (limit.get("maxSeries")) {
-                case null -> null;
-                case Integer number -> number.longValue();
-                case Long number -> number;
-                default -> throw new AwsException("ValidationException", "maxSeries must be an integer.", 400);
-            };
-            limits.add(new LabelSetLimit(asStringMap(members.get("labelSet"), "labelSet"), maxSeries));
+        for (Object entry : (List<?>) value) {
+            Map<?, ?> members = (Map<?, ?>) entry;
+            Long maxSeries = ((Map<?, ?>) members.get("limits")).get("maxSeries") instanceof Number number
+                    ? number.longValue() : null;
+            limits.add(new LabelSetLimit(asStringMap(members.get("labelSet"), "limitsPerLabelSet.labelSet"),
+                    maxSeries));
         }
         return limits;
     }
@@ -593,7 +591,7 @@ public class ApsController {
         }
         if (!(value instanceof Map<?, ?> map)
                 || map.entrySet().stream().anyMatch(e -> !(e.getKey() instanceof String) || !(e.getValue() instanceof String))) {
-            throw new AwsException("ValidationException", fieldName + " must be a map of strings.", 400);
+            throw ApsRequestShapes.invalidField(fieldName, fieldName + " must be a map of strings.");
         }
         Map<String, String> result = new HashMap<>();
         map.forEach((k, v) -> result.put((String) k, (String) v));

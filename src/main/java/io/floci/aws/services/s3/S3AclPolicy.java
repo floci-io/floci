@@ -1,6 +1,9 @@
 package io.floci.aws.services.s3;
 
+import io.floci.aws.core.common.XmlBuilder;
+import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.services.iam.IamAuthorizedActions;
+import io.floci.aws.services.iam.PublicAccessTrustedKeys;
 import org.jboss.logging.Logger;
 import org.w3c.dom.Document;
 import org.w3c.dom.Element;
@@ -23,9 +26,65 @@ import java.util.List;
 record S3AclPolicy(List<S3AclPolicy.Grant> grants) {
 
     private static final Logger LOG = Logger.getLogger(S3AclPolicy.class);
-    static final String ALL_USERS_GROUP_URI = "http://acs.amazonaws.com/groups/global/AllUsers";
-    static final String AUTHENTICATED_USERS_GROUP_URI =
-            "http://acs.amazonaws.com/groups/global/AuthenticatedUsers";
+    private static final String SERVICE = "s3";
+
+    /**
+     * The ACL document {@code acl} with each grant to the AllUsers or AuthenticatedUsers predefined groups left out, as
+     * S3 enforces it while it ignores public ACLs; the document as it is when it grants them nothing, or when it does
+     * not parse, which {@link S3AclPublicAccessEvaluator#aclIsPublic} reads as granting them nothing too.
+     */
+    static String withoutPublicGroupGrants(String acl) {
+        if (acl == null || acl.isBlank()) {
+            return acl;
+        }
+        Document document;
+        try {
+            document = XmlParser.parseDocument(acl);
+        } catch (Exception e) {
+            LOG.debugv(e, "Failed to parse S3 ACL for its effective permissions");
+            return acl;
+        }
+        Element accessControlList = accessControlList(document);
+        List<Element> grants = accessControlList == null ? List.of() : grantElements(accessControlList);
+        if (grants.stream().noneMatch(grant -> parseGrant(grant).grantsToPublicGroup())) {
+            return acl;
+        }
+        Element accessControlPolicy = document.getDocumentElement();
+        String namespace = accessControlPolicy.getNamespaceURI();
+        XmlBuilder xml = new XmlBuilder()
+                .start("AccessControlPolicy", namespace == null ? null : XmlBuilder.escape(namespace));
+        Element owner = firstChildElement(accessControlPolicy, "Owner");
+        if (owner != null) {
+            writeLeaves(xml.start("Owner"), owner).end("Owner");
+        }
+        xml.start("AccessControlList");
+        for (Element grant : grants) {
+            if (!parseGrant(grant).grantsToPublicGroup()) {
+                writeGrant(xml, grant);
+            }
+        }
+        return xml.end("AccessControlList").end("AccessControlPolicy").build();
+    }
+
+    private static void writeGrant(XmlBuilder xml, Element grant) {
+        xml.start("Grant");
+        Element grantee = firstChildElement(grant, "Grantee");
+        if (grantee != null) {
+            String type = grantee.getAttributeNS(XMLConstants.W3C_XML_SCHEMA_INSTANCE_NS_URI, "type");
+            xml.raw("<Grantee xmlns:xsi=\"" + XMLConstants.W3C_XML_SCHEMA_INSTANCE_NS_URI + "\""
+                    + (type.isEmpty() ? "" : " xsi:type=\"" + XmlBuilder.escape(type) + "\"") + ">");
+            writeLeaves(xml, grantee).raw("</Grantee>");
+        }
+        xml.elem("Permission", childText(grant, "Permission")).end("Grant");
+    }
+
+    /** Writes each child element of {@code parent} as a leaf holding its text, as the ACL's owner and grantees are. */
+    private static XmlBuilder writeLeaves(XmlBuilder xml, Element parent) {
+        for (Element child : childElements(parent)) {
+            xml.elem(child.getLocalName(), normalizedText(child));
+        }
+        return xml;
+    }
 
     static S3AclPolicy parse(String acl) throws AclParseException {
         try {
@@ -50,23 +109,36 @@ record S3AclPolicy(List<S3AclPolicy.Grant> grants) {
     }
 
     private static S3AclPolicy fromDocument(Document document) {
-        Element accessControlPolicy = document.getDocumentElement();
-        if (accessControlPolicy == null || !"AccessControlPolicy".equals(accessControlPolicy.getLocalName())) {
-            return new S3AclPolicy(List.of());
-        }
-        Element accessControlList = firstChildElement(accessControlPolicy, "AccessControlList");
+        Element accessControlList = accessControlList(document);
         if (accessControlList == null) {
             return new S3AclPolicy(List.of());
         }
+        return new S3AclPolicy(grantElements(accessControlList).stream().map(S3AclPolicy::parseGrant).toList());
+    }
 
-        NodeList grantNodes = accessControlList.getChildNodes();
-        List<Grant> grants = new ArrayList<>();
-        for (int index = 0; index < grantNodes.getLength(); index++) {
-            if (grantNodes.item(index) instanceof Element grantElement && "Grant".equals(grantElement.getLocalName())) {
-                grants.add(parseGrant(grantElement));
+    private static Element accessControlList(Document document) {
+        Element accessControlPolicy = document.getDocumentElement();
+        if (accessControlPolicy == null || !"AccessControlPolicy".equals(accessControlPolicy.getLocalName())) {
+            return null;
+        }
+        return firstChildElement(accessControlPolicy, "AccessControlList");
+    }
+
+    private static List<Element> grantElements(Element accessControlList) {
+        return childElements(accessControlList).stream()
+                .filter(element -> "Grant".equals(element.getLocalName()))
+                .toList();
+    }
+
+    private static List<Element> childElements(Element parent) {
+        NodeList children = parent.getChildNodes();
+        List<Element> elements = new ArrayList<>();
+        for (int index = 0; index < children.getLength(); index++) {
+            if (children.item(index) instanceof Element element) {
+                elements.add(element);
             }
         }
-        return new S3AclPolicy(List.copyOf(grants));
+        return elements;
     }
 
     static final class AclParseException extends Exception {
@@ -123,9 +195,9 @@ record S3AclPolicy(List<S3AclPolicy.Grant> grants) {
         }
 
         /**
-         * Block Public Access calls an ACL public when it grants any permission to the AllUsers
-         * or AuthenticatedUsers predefined groups, which is broader than the read and write
-         * grants anonymous authorization consults.
+         * Block Public Access calls an ACL public when it grants any permission to a predefined group the generated
+         * table names ({@link Grantee#isPublicGroup}), which is broader than the read and write grants anonymous
+         * authorization consults.
          */
         boolean grantsToPublicGroup() {
             return grantee.isPublicGroup();
@@ -133,12 +205,23 @@ record S3AclPolicy(List<S3AclPolicy.Grant> grants) {
     }
 
     record Grantee(String uri, String id) {
-        boolean isAllUsersGroup() {
-            return ALL_USERS_GROUP_URI.equals(uri);
+        /**
+         * Whether the grantee is a predefined group a grant to which admits an unsigned request, as the generated table
+         * gives them from the S3 user guide's ACL overview (the All Users group's "The requests can be signed
+         * (authenticated) or unsigned (anonymous)").
+         */
+        boolean admitsUnsigned() {
+            return IamAuthorizedActions.aclGroupAdmitsUnsigned(uri);
         }
 
+        /**
+         * Whether the grantee is a predefined group a grant to which makes an ACL public, as the generated
+         * {@code aws/public-access-trusted-keys.json} gives them from the S3 user guide ("Amazon S3 considers a bucket
+         * or object ACL public if it grants any permissions to members of the predefined AllUsers or
+         * AuthenticatedUsers groups") and the URI its list of predefined groups gives each.
+         */
         boolean isPublicGroup() {
-            return isAllUsersGroup() || AUTHENTICATED_USERS_GROUP_URI.equals(uri);
+            return uri != null && PublicAccessTrustedKeys.publicAclGranteesOf(SERVICE).contains(uri);
         }
 
         boolean isCanonicalUser(String canonicalUserId) {

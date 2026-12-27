@@ -1,3 +1,7 @@
+AWS::Amplify::App	own
+AWS::Amplify::Branch	own
+AWS::Amplify::Domain	own
+AWS::Amplify::Webhook	own
 AWS::ApiGateway::Account	none:the update keeps a property the template drops
 AWS::ApiGateway::ApiKey	own
 AWS::ApiGateway::Authorizer	own
@@ -85,7 +89,7 @@ AWS::Cognito::UserPoolUser	own
 AWS::Cognito::UserPoolUserToGroupAttachment	own
 AWS::Config::ConfigRule	replay
 AWS::DSQL::Cluster	none:the update cannot clear every property
-AWS::DynamoDB::GlobalTable	unchecked:replaying the previous properties is not checked yet
+AWS::DynamoDB::GlobalTable	own
 AWS::DynamoDB::Table	own
 AWS::EC2::EIP	own
 AWS::EC2::EgressOnlyInternetGateway	own
@@ -153,10 +157,10 @@ AWS::GuardDuty::MalwareProtectionPlan	own
 AWS::IAM::AccessKey	none:the update keeps a property the template drops
 AWS::IAM::InstanceProfile	unchecked:replaying the previous properties is not checked yet
 AWS::IAM::ManagedPolicy	own
-AWS::IAM::Policy	unchecked:replaying the previous properties is not checked yet
+AWS::IAM::Policy	own
 AWS::IAM::Role	own
 AWS::IAM::ServiceLinkedRole	own
-AWS::IAM::User	unchecked:replaying the previous properties is not checked yet
+AWS::IAM::User	own
 AWS::IoT::Authorizer	own
 AWS::IoT::DomainConfiguration	none:the update cannot clear every property
 AWS::IoT::Policy	replay

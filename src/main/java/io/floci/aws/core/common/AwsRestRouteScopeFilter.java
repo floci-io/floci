@@ -22,7 +22,6 @@ import jakarta.ws.rs.ext.Provider;
 import org.jboss.logging.Logger;
 
 import java.util.List;
-import java.util.Optional;
 import java.util.Set;
 import java.util.function.Predicate;
 
@@ -97,21 +96,21 @@ public class AwsRestRouteScopeFilter implements ContainerRequestFilter {
         }
 
         // Issue #6426: Reject cross-service REST calls matching another service's controller route
+        SignedServiceRoute.signingService(ctx)
+                .filter(scope -> collides(resourceClass, ctx, scope))
+                .ifPresent(scope -> reject(ctx, scope, "a colliding route on another service"));
+    }
+
+    /**
+     * Whether a request signed for {@code scope} matched the route of another service whose path its own service
+     * models too, which this filter answers as an operation Floci does not serve.
+     */
+    static boolean collides(Class<?> resourceClass, ContainerRequestContext ctx, String scope) {
         String rawPath = ctx.getUriInfo().getPath();
         String normalizedPath = rawPath.startsWith("/") ? rawPath : "/" + rawPath;
-        Optional<String> scope = SignedServiceRoute.signingService(ctx);
-        if (scope.isEmpty()) {
-            return;
-        }
-
-        for (RouteCollision collision : ROUTE_COLLISIONS) {
-            if (collision.controllerClass() == resourceClass
-                    && collision.paths().test(normalizedPath)
-                    && collision.conflictingScopes().contains(scope.get())) {
-                reject(ctx, scope.get(), "a colliding route on another service");
-                return;
-            }
-        }
+        return ROUTE_COLLISIONS.stream().anyMatch(collision -> collision.controllerClass() == resourceClass
+                && collision.paths().test(normalizedPath)
+                && collision.conflictingScopes().contains(scope));
     }
 
     private void reject(ContainerRequestContext ctx, String service, String matchedRoute) {

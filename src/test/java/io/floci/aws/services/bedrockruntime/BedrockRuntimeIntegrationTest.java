@@ -16,6 +16,7 @@ import static org.hamcrest.Matchers.greaterThan;
 import static org.hamcrest.Matchers.hasKey;
 import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.notNullValue;
+import static org.hamcrest.Matchers.nullValue;
 
 /**
  * Integration tests for the Bedrock Runtime stub (Converse + InvokeModel).
@@ -56,6 +57,24 @@ class BedrockRuntimeIntegrationTest {
             .body("usage.outputTokens", greaterThan(0))
             .body("usage.totalTokens", greaterThan(0))
             .body("metrics.latencyMs", notNullValue());
+    }
+
+    @Test
+    void converse_answersARequestedStopSequenceAsNull() {
+        given()
+            .contentType("application/json")
+            .header("Authorization", AUTH_HEADER)
+            .body("""
+                {"messages": [{"role": "user", "content": [{"text": "hi"}]}],
+                 "additionalModelResponseFieldPaths": ["/stop_sequence", "/nope"]}
+                """)
+        .when()
+            .post("/model/anthropic.claude-3-haiku-20240307-v1:0/converse")
+        .then()
+            .statusCode(200)
+            .body("additionalModelResponseFields.size()", equalTo(1))
+            .body("additionalModelResponseFields", hasKey("stop_sequence"))
+            .body("additionalModelResponseFields.stop_sequence", nullValue());
     }
 
     @Test

@@ -18,6 +18,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.BooleanSupplier;
 
 /**
  * Mints, rotates, and revokes the IAM sessions vended through the container credentials endpoint
@@ -25,6 +26,11 @@ import java.util.concurrent.ConcurrentHashMap;
  * build's service role alike. Modeled on {@code Ec2InstanceCredentials}: unlike a persisted STS
  * session, such a credential is owned by one exact workload, a task or a build, keyed by its ARN,
  * and cannot outlive it or a Floci restart.
+ *
+ * <p>A workload issued its sessions with a renewal check has each session after its first minted only while the check
+ * holds, as a service that assumes the role again for each session is refused the next one once the role's trust no
+ * longer lets it: the IAM user guide says "Temporary security credentials are valid until they expire", and has a
+ * role's users "reauthenticate and request new credentials". A session already issued keeps working until it ends.
  */
 @ApplicationScoped
 public class EcsTaskRoleCredentials {
@@ -76,7 +82,18 @@ public class EcsTaskRoleCredentials {
      */
     public synchronized Optional<String> issue(String workloadArn, String roleArn, String accountId,
                                                String sessionName, Instant now) {
-        return issue(workloadArn, roleArn, accountId, sessionName, false, now);
+        return issue(workloadArn, roleArn, accountId, sessionName, false, null, now);
+    }
+
+    /**
+     * As {@link #issue(String, String, String, String, Instant)}, minting each session after the workload's first only
+     * while {@code renewable} holds, where it is asked each time the workload's session enters its rotation window, the
+     * credentials endpoint's lookups included. While it does not, the session the workload has is still its current
+     * one until it ends, and then it has none.
+     */
+    public synchronized Optional<String> issue(String workloadArn, String roleArn, String accountId,
+                                               String sessionName, BooleanSupplier renewable, Instant now) {
+        return issue(workloadArn, roleArn, accountId, sessionName, false, renewable, now);
     }
 
     /**
@@ -86,11 +103,12 @@ public class EcsTaskRoleCredentials {
     public synchronized Optional<String> issueAcrossRestarts(String workloadArn, String roleArn, String accountId,
                                                              String sessionName, Instant now) {
         takeOver(workloadArn, accountId);
-        return issue(workloadArn, roleArn, accountId, sessionName, true, now);
+        return issue(workloadArn, roleArn, accountId, sessionName, true, null, now);
     }
 
+    // renewable null keeps the workload's check, or none for a workload issued its first session.
     private Optional<String> issue(String workloadArn, String roleArn, String accountId, String sessionName,
-                                   boolean outlivesFloci, Instant now) {
+                                   boolean outlivesFloci, BooleanSupplier renewable, Instant now) {
         Issued current = workloadArn == null ? null : byWorkloadArn.get(workloadArn);
         if (current != null && (!current.session.getRoleArn().equals(roleArn)
                 || !current.session.getOriginAccountId().equals(accountId))) {
@@ -119,6 +137,15 @@ public class EcsTaskRoleCredentials {
             if (current.session.getExpiration().isAfter(now.plusSeconds(rotationWindowSeconds()))) {
                 return Optional.of(current.path);
             }
+            BooleanSupplier check = renewable != null ? renewable : current.renewable;
+            if (check != null && !check.getAsBoolean()) {
+                if (current.session.getExpiration().isAfter(now)) {
+                    return Optional.of(current.path);
+                }
+                // Ended unrenewed: its key goes, and the workload keeps its path for the session a renewal mints.
+                iamService.unregisterSession(accountId, current.session.getAccessKeyId());
+                return Optional.empty();
+            }
         }
 
         SessionCredential session = new SessionCredential(
@@ -141,7 +168,8 @@ public class EcsTaskRoleCredentials {
                 iamService.unregisterSession(accountId, current.session.getAccessKeyId());
             }
         }
-        Issued issued = new Issued(session, path, role.get().getRoleId(), previous);
+        Issued issued = new Issued(session, path, role.get().getRoleId(), previous,
+                renewable != null || current == null ? renewable : current.renewable);
         byPath.put(path, issued);
         byWorkloadArn.put(workloadArn, issued);
         return Optional.of(path);
@@ -160,7 +188,7 @@ public class EcsTaskRoleCredentials {
         }
         return issue(issued.session.getEcsTaskArn(), issued.session.getRoleArn(),
                 issued.session.getOriginAccountId(), issued.session.getRoleSessionName(),
-                issued.session.isWorkloadOutlivesFloci(), now)
+                issued.session.isWorkloadOutlivesFloci(), null, now)
                 .map(renewedPath -> byPath.get(renewedPath).session);
     }
 
@@ -193,7 +221,7 @@ public class EcsTaskRoleCredentials {
         SessionCredential session = stored.getLast();
         String roleId = session.getAssumedRoleId() == null ? null : session.getAssumedRoleId().split(":", 2)[0];
         Issued issued = new Issued(session, "/v2/credentials/" + UUID.randomUUID(), roleId,
-                new ArrayList<>(stored.subList(0, stored.size() - 1)));
+                new ArrayList<>(stored.subList(0, stored.size() - 1)), null);
         byPath.put(issued.path, issued);
         byWorkloadArn.put(workloadArn, issued);
     }
@@ -239,5 +267,7 @@ public class EcsTaskRoleCredentials {
         return Base64.getEncoder().encodeToString(bytes);
     }
 
-    private record Issued(SessionCredential session, String path, String roleId, List<SessionCredential> previous) {}
+    // renewable is null for a workload whose sessions are renewed without a check.
+    private record Issued(SessionCredential session, String path, String roleId, List<SessionCredential> previous,
+                          BooleanSupplier renewable) {}
 }

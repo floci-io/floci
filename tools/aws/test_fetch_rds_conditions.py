@@ -1,0 +1,152 @@
+#!/usr/bin/env python3
+"""Tests for fetch_rds_conditions.py, on pages in AWS's markup and a model in botocore's."""
+from __future__ import annotations
+
+import json
+
+import pytest
+
+import fetch_rds_conditions as f
+
+ROWS = {
+    "rds:DatabaseClass": "Filters access by the type of DB instance class",
+    "rds:DatabaseName": "Filters access by the user-defined name of the database on the DB instance",
+    "rds:MultiAz": "Filters access by the value that specifies whether the DB instance runs in multiple Availability "
+                   "Zones. To indicate that the DB instance is using Multi-AZ, specify true",
+    "rds:Piops": "Filters access by the value that contains the number of Provisioned IOPS (PIOPS) that the instance "
+                 "supports. To indicate a DB instance that does not have PIOPS enabled, specify 0",
+    "rds:StorageEncrypted": "Filters access by the value that specifies whether the DB instance storage should be "
+                            "encrypted. To enforce storage encryption, specify true",
+    "rds:StorageSize": "Filters access by the storage volume size (in GB)",
+    "rds:Vpc": "Filters access by the value that specifies whether the DB instance runs in an Amazon Virtual Private "
+               "Cloud (Amazon VPC). To indicate that the DB instance runs in an Amazon VPC, specify true",
+    "rds:pg-tag/${TagKey}": "Filters access by the tag attached to a DB parameter group",
+    "rds:req-tag/${TagKey}": "Filters access by the set of tag keys and values that can be used to tag a resource"}
+INSTANCE = {"DBInstanceClass": "The name of the class.", "DBName": "The initial database name that you provided.",
+            "MultiAZ": "Indicates.", "Iops": "The Provisioned IOPS.", "StorageEncrypted": "Indicates.",
+            "AllocatedStorage": "The amount of storage in gibibytes (GiB) allocated.", "Port": "The port."}
+REQUESTS = {"CreateDBInstance": [*INSTANCE], "DeleteDBInstance": ["DBInstanceIdentifier"],
+            "CreateDBCluster": ["DBClusterInstanceClass", "DatabaseName", "Iops"],
+            "CreateBlueGreenDeployment": ["TargetDBInstanceClass"], "ModifyDBInstance": ["DBInstanceClass", "Engine"]}
+DOCUMENTED = {"StorageEncrypted": "<p>By default, it isn't encrypted.</p>",
+              "Engine": "<p>The target Oracle DB engine when you convert a non-CDB to a CDB.</p>"}
+MODEL = {
+    "operations": {name: {"input": {"shape": name + "Message"}} for name in REQUESTS},
+    "shapes": {"DBInstance": {"members": {name: {"documentation": f"<p>{doc}</p>"} for name, doc in INSTANCE.items()}},
+               **{name + "Message": {"members": {member: {"documentation": DOCUMENTED.get(member, "")}
+                                                 for member in members}} for name, members in REQUESTS.items()}}}
+CREATE = {"Statement": [{"Effect": "Allow", "Action": ["rds:CreateDBInstance"], "Resource": [
+    "arn:aws:rds:*:123456789012:db:test*", "arn:aws:rds:*:123456789012:subgrp:default"],
+    "Condition": {"StringEquals": {"rds:DatabaseClass": "db.t2.micro"}}}]}
+NOT_MULTI_AZ = {"Statement": [{"Effect": "Allow", "Action": "rds:CreateDBInstance", "Resource": "*",
+                               "Condition": {"Bool": {"rds:MultiAz": False}}}]}
+
+
+def pages(rows: dict[str, str] = ROWS) -> dict[str, str]:
+    listed = [key for key in ROWS if "/" not in key]
+    reference = {"Resources": [{"Name": "db", "ConditionKeys": ["aws:ResourceTag/${TagKey}", *listed]}], "Actions": [
+        {"Name": "CreateDBInstance", "Resources": [{"Name": "db"}]},
+        {"Name": "DeleteDBInstance", "Resources": [{"Name": "db"}]},
+        {"Name": "CreateDBCluster", "ActionConditionKeys": ["rds:DatabaseClass", "rds:Piops"], "Resources": []},
+        {"Name": "CreateBlueGreenDeployment", "Resources": [{"Name": "db"}]}]}
+    return {
+        f.KEYS_PAGE: "<table>" + "".join(f"<tr><td><a>{key}</a></td><td>{row}</td><td>String</td></tr>"
+                                         for key, row in rows.items()) + "</table>",
+        f.REFERENCE: json.dumps(reference),
+        f.CREATE_PAGE: f"<pre><code class=\"json\">{json.dumps(CREATE)}</code></pre>",
+        f.CONDITIONS_PAGE: "<h3>Example 1: Grant permission to create a DB instance that uses a specific DB engine and "
+                           f"isn't MultiAZ</h3><pre><code class=\"json\">{json.dumps(NOT_MULTI_AZ)}</code></pre>",
+        f.VPC_PAGE: "<p>Your DB instance is in a virtual private cloud (VPC). A VPC is a network.</p>"}
+
+
+def test_each_key_is_read_at_the_member_its_row_names():
+    built = f.build(pages(), MODEL)
+    assert {entry["key"]: entry["member"] for entry in built["storedKeys"]} == {
+        "rds:DatabaseClass": "DBInstanceClass", "rds:DatabaseName": "DBName", "rds:MultiAz": "MultiAZ",
+        "rds:Piops": "Iops", "rds:StorageEncrypted": "StorageEncrypted", "rds:StorageSize": "AllocatedStorage"}
+    assert [entry.get("unset") for entry in built["storedKeys"] if entry["key"] == "rds:Piops"] == ["0"]
+    read = {(entry["key"], entry["path"]): entry["operations"] for entry in built["keys"] if "path" in entry}
+    # A cluster's request takes the keys the reference lists on its action alone, under its own names.
+    assert read[("rds:DatabaseClass", "DBClusterInstanceClass")] == ["CreateDBCluster"]
+    assert read[("rds:DatabaseClass", "TargetDBInstanceClass")] == ["CreateBlueGreenDeployment"]
+    assert read[("rds:Piops", "Iops")] == ["CreateDBCluster", "CreateDBInstance"]
+    assert read[("rds:DatabaseName", "DBName")] == ["CreateDBInstance"]
+    assert ("rds:DatabaseName", "DatabaseName") not in read
+
+
+def test_a_create_leaving_a_member_out_has_the_value_aws_says():
+    built = f.build(pages(), MODEL)
+    assert {entry["key"]: (entry["default"], entry["defaultOperations"]) for entry in built["keys"]
+            if "default" in entry} == {
+        "rds:MultiAz": ("false", ["CreateDBInstance"]), "rds:Piops": ("0", ["CreateDBInstance"]),
+        "rds:StorageEncrypted": ("false", ["CreateDBInstance"])}
+    vpc, = [entry for entry in built["keys"] if entry["key"] == "rds:Vpc"]
+    assert vpc["operationValues"] == {"CreateBlueGreenDeployment": "true", "CreateDBInstance": "true",
+                                      "DeleteDBInstance": "true"}
+
+
+def test_the_tag_keys_are_those_attached_to_a_resource():
+    built = f.build(pages(), MODEL)
+    assert [(entry["prefix"], entry["resource"]) for entry in built["tagKeys"]] == [
+        ("rds:pg-tag/", "DB parameter group")]
+
+
+def test_the_request_tag_key_is_the_one_whose_row_says_what_can_tag_a_resource():
+    row = ROWS["rds:req-tag/${TagKey}"]
+    assert f.build(pages(), MODEL)["requestTagKey"] == {"prefix": "rds:req-tag/", "row": row}
+    for rows in ({**ROWS, "rds:req-tag/${TagKey}": "Filters access by tags"}, {**ROWS, "rds:new-tag/${TagKey}": row}):
+        with pytest.raises(ValueError, match="the tags of a request: its wording changed"):
+            f.build(pages(rows), MODEL)
+
+
+def test_the_keys_on_every_resource_are_those_the_guides_policies_need_there():
+    assert f.build(pages(), MODEL)["everyResource"] == {"operation": "CreateDBInstance",
+                                                        "keys": ["rds:DatabaseClass", "rds:MultiAz"]}
+    # A resource without the key meets a negated deny, and not another one.
+    denied = {"Statement": [{"Effect": "Deny", "Action": "rds:CreateDBInstance", "Resource": "*", "Condition": {
+        "NumericNotEquals": {"rds:Piops": "0"}, "StringEquals": {"rds:StorageSize": "1"}}}]}
+    page = f"<code>{json.dumps(denied)}</code>"
+    assert f.every_resource(pages()[f.CREATE_PAGE], page)["keys"] == ["rds:DatabaseClass", "rds:Piops"]
+
+
+def test_the_engine_a_modify_converts_to_is_not_the_instances():
+    members = {"Engine": {"documentation": DOCUMENTED["Engine"]}}
+    assert f.request_member("rds:DatabaseEngine", "Engine", members) is None
+    assert f.request_member("rds:DatabaseEngine", "Engine", {"Engine": {"documentation": "The engine."}}) == "Engine"
+
+
+@pytest.mark.parametrize("key", ["rds:DatabaseClass", "rds:StorageSize", "rds:Vpc"])
+def test_a_row_reworded_to_name_no_member_is_refused(key):
+    with pytest.raises(ValueError, match="its wording changed"):
+        f.build(pages({**ROWS, key: "Filters access by something else"}), MODEL)
+
+
+@pytest.mark.parametrize("page, old, new", [
+    (f.CONDITIONS_PAGE, "isn't MultiAZ", "is small"), (f.CONDITIONS_PAGE, "false", "true"),
+    (f.CREATE_PAGE, "CreateDBInstance", "DeleteDBInstance"), (f.VPC_PAGE, "is in a", "may be in a")])
+def test_a_user_guide_reworded_is_refused(page, old, new):
+    given = pages()
+    assert old in given[page]
+    with pytest.raises(ValueError, match="no longer"):
+        f.build({**given, page: given[page].replace(old, new)}, MODEL)
+
+
+def test_main_writes_the_file_and_verify_refuses_a_page_that_moved(tmp_path, monkeypatch):
+    output = tmp_path / "rds-condition-keys.json"
+    monkeypatch.setattr(f, "REPO_ROOT", tmp_path)
+    monkeypatch.setattr(f, "OUTPUT", output)
+    monkeypatch.setattr(f, "build", lambda given, model: {"_source": {}, "keys": given[f.KEYS_PAGE], "storedKeys": [],
+                                                          "tagKeys": []})
+    monkeypatch.setattr(f, "rds_model", lambda: MODEL)
+    assert f.main([], lambda url: "a") == 0
+    assert f.main(["--verify"], lambda url: "a") == 0
+    assert f.main(["--verify"], lambda url: "b") == 1
+
+
+def test_the_pages_are_taken_one_by_one_as_both_generators_give_them(monkeypatch):
+    monkeypatch.setattr(f, "rds_model", lambda: MODEL)
+    given = pages()
+    vendored = f.build(given, MODEL)
+    assert f.fetch_all(given.__getitem__) == tuple(given[page] for page in f.PAGES)
+    assert not f.stale(vendored, *(given[page] for page in f.PAGES))
+    assert f.stale({**vendored, "keys": []}, *(given[page] for page in f.PAGES))

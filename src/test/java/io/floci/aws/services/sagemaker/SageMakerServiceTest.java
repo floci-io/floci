@@ -567,6 +567,7 @@ class SageMakerServiceTest {
         EndpointResource run = endpoint("InService");
         run.invokeHost = "172.17.0.9";
         run.invokePort = 32768;
+        run.hostedVariant = "AllTraffic";
 
         assertTrue(fixture.service().finalizeEndpointStart(run));
 
@@ -574,6 +575,7 @@ class SageMakerServiceTest {
         assertEquals("InService", current.endpointStatus);
         assertEquals("172.17.0.9", current.invokeHost);
         assertEquals(32768, current.invokePort);
+        assertEquals("AllTraffic", current.hostedVariant);
         assertEquals(Map.of("team", "ml"), current.tags);
     }
 

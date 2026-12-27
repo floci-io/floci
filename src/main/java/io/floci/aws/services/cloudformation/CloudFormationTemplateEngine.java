@@ -16,10 +16,13 @@ import tools.jackson.databind.node.StringNode;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
+import java.util.Collection;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.Function;
@@ -101,6 +104,7 @@ public class CloudFormationTemplateEngine {
     private final StackOutputResolver stackOutputResolver;
     private final Map<String, String> parameterTypes;
     private final AttributeValueResolver attributeValueResolver;
+    private final Function<String, String> resourceTypeResolver;
     private final List<String> unresolvedIntrinsics = new ArrayList<>();
     /**
      * Above zero while an intrinsic-only property or {@code Fn::GetStackOutput}'s arguments resolve,
@@ -209,6 +213,28 @@ public class CloudFormationTemplateEngine {
                                  StackOutputResolver stackOutputResolver,
                                  Map<String, String> parameterTypes,
                                  AttributeValueResolver attributeValueResolver) {
+        this(accountId, region, stackName, stackId, parameters, physicalIds, resourceAttributes,
+                conditions, mappings, objectMapper, importValueResolver, dynamicReferenceResolver,
+                stackOutputResolver, parameterTypes, attributeValueResolver, logicalId -> null);
+    }
+
+    /**
+     * @param resourceTypeResolver a resource's {@code Type} by logical id, {@code null} for one the
+     *                             template does not have (see {@link #attributesOf})
+     */
+    CloudFormationTemplateEngine(String accountId, String region, String stackName, String stackId,
+                                 Map<String, String> parameters,
+                                 Map<String, String> physicalIds,
+                                 Map<String, Map<String, String>> resourceAttributes,
+                                 Map<String, Boolean> conditions,
+                                 Map<String, JsonNode> mappings,
+                                 ObjectMapper objectMapper,
+                                 Function<String, String> importValueResolver,
+                                 UnaryOperator<String> dynamicReferenceResolver,
+                                 StackOutputResolver stackOutputResolver,
+                                 Map<String, String> parameterTypes,
+                                 AttributeValueResolver attributeValueResolver,
+                                 Function<String, String> resourceTypeResolver) {
         this.accountId = accountId;
         this.region = region;
         this.stackName = stackName;
@@ -224,11 +250,34 @@ public class CloudFormationTemplateEngine {
         this.stackOutputResolver = stackOutputResolver;
         this.parameterTypes = parameterTypes;
         this.attributeValueResolver = attributeValueResolver;
+        this.resourceTypeResolver = resourceTypeResolver;
     }
 
     /** The id of the stack this engine resolves for, as {@code AWS::StackId} returns it. */
     public String stackId() {
         return stackId;
+    }
+
+    /** Whether any resource of the stack has this physical id. */
+    public boolean hasPhysicalId(String physicalId) {
+        return physicalIds.containsValue(physicalId);
+    }
+
+    /** The attributes of each of the stack's resources, with the records the stack keeps on them. */
+    public Collection<Map<String, String>> resourceAttributes() {
+        return Collections.unmodifiableCollection(resourceAttributes.values());
+    }
+
+    /**
+     * The attributes of the template's resource of this type with this physical id, empty when it has
+     * none. The type matters: a custom resource can return the id of anything as its own.
+     */
+    public Optional<Map<String, String>> attributesOf(String resourceType, String physicalId) {
+        return physicalIds.entrySet().stream()
+                .filter(resource -> physicalId.equals(resource.getValue())
+                        && resourceType.equals(resourceTypeResolver.apply(resource.getKey())))
+                .findFirst()
+                .map(resource -> resourceAttributes.getOrDefault(resource.getKey(), Map.of()));
     }
 
     /**
@@ -415,6 +464,17 @@ public class CloudFormationTemplateEngine {
     /** Resolves optional structured properties, omitting only selected AWS::NoValue expressions. */
     public JsonNode resolveNodeOmittingNoValue(JsonNode node) {
         return resolveNode(omitNoValue(node));
+    }
+
+    /** Returns null if a reference did not resolve and leaves the unresolved list as it was. */
+    JsonNode resolveKnownNode(JsonNode node) {
+        int before = unresolvedIntrinsics.size();
+        try {
+            JsonNode resolved = resolveNodeOmittingNoValue(node);
+            return unresolvedIntrinsics.size() == before ? resolved : null;
+        } finally {
+            unresolvedIntrinsics.subList(before, unresolvedIntrinsics.size()).clear();
+        }
     }
 
     /**

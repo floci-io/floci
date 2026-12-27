@@ -53,7 +53,7 @@ Floci runs its own HTTP proxy per environment (published on a host port from the
 
 ### Web login (`CreateWebLoginToken`)
 
-The token from `CreateWebLoginToken` works the way Amazon MWAA's [Apache Airflow REST API guide](https://docs.aws.amazon.com/mwaa/latest/userguide/access-mwaa-apache-airflow-rest-api.html) describes. POST it as the `token` form field to `/aws_mwaa/login` on the `WebServerHostname`. The proxy signs in to Airflow's own login form as the `admin` user Floci created for the environment, and answers `302` to `/home` with Airflow's `session` cookie. That cookie opens the Airflow UI and the REST API, for example `GET /api/v1/dags` or `POST /api/v1/dags/{dag_id}/dagRuns`. A token is valid for 60 seconds, as on AWS. An unknown or expired token gets `401`. `IamIdentity` in the answer names the caller, for example `assumed-role/Admin/your-name` or `user/alice`, and is `root` for credentials that belong to no IAM identity.
+The token from `CreateWebLoginToken` works the way Amazon MWAA's [Apache Airflow REST API guide](https://docs.aws.amazon.com/mwaa/latest/userguide/access-mwaa-apache-airflow-rest-api.html) describes. POST it as the `token` form field to `/aws_mwaa/login` on the `WebServerHostname`. The proxy signs in to Airflow's own login form as the caller's [Airflow user](#airflow-roles), and answers `302` to `/home` with Airflow's `session` cookie. That cookie opens the Airflow UI and the REST API, for example `GET /api/v1/dags` or `POST /api/v1/dags/{dag_id}/dagRuns`. A token is valid for 60 seconds, as on AWS. An unknown or expired token gets `401`. `IamIdentity` in the answer names the caller, for example `assumed-role/Admin/your-name` or `user/alice`, and is `root` for credentials that belong to no IAM identity.
 
 On Airflow 3, as in that guide, the path is `/pluginsv2/aws_mwaa/login` and the answer is `200` with an Airflow API token in the `_token` cookie. Send it as `Authorization: Bearer <token>` to the REST API, which is `/api/v2` there. The token lasts 12 hours, unless the `api_auth.jwt_expiration_time` configuration option says otherwise.
 
@@ -63,7 +63,13 @@ With `floci.tls.enabled`, `WebserverUrl` and `WebServerHostname` name an `https`
 
 `InvokeRestApi` calls the environment's own Airflow and returns its status and JSON answer as `RestApiStatusCode` and `RestApiResponse`, with no web login needed. `Path` is relative to the root of the API, which is `/api/v1` on Airflow 2 and `/api/v2` on Airflow 3, so it is `/dags` on both. An Airflow `4xx` answer comes back as `RestApiClientException` and a `5xx` one as `RestApiServerException`, both carrying the same two members. As on AWS, a call that takes over 10 seconds or a response over 6 MB fails; the guide does not name the error, and Floci answers `RestApiServerException` without the two members.
 
-The call runs as the environment's Airflow `admin` user. An environment that is not `AVAILABLE`, or any environment in mock mode, has no Airflow to call and gets `ResourceNotFoundException`.
+The call runs as the caller's [Airflow user](#airflow-roles). An environment that is not `AVAILABLE`, or any environment in mock mode, has no Airflow to call and gets `ResourceNotFoundException`.
+
+### Airflow roles
+
+With [IAM enforcement](iam.md) on, `CreateWebLoginToken` and `InvokeRestApi` are checked on `arn:aws:airflow:<region>:<account>:role/<environment>/<role>` for each of Airflow's default roles, `Admin`, `Op`, `User`, `Viewer` and `Public`, as the policies in Amazon MWAA's [user guide](https://docs.aws.amazon.com/mwaa/latest/userguide/access-policies.html) name them. A caller allowed none of them gets `AccessDeniedException`. One allowed some signs in as an Airflow user of their own that has exactly those default roles: for `assumed-role/Dev/ana` it is `assumed-role:Dev:ana`, which `AirflowIdentity` in the answer of `CreateWebLoginToken` names. Floci creates the user at the first sign-in and sets its roles at each later one, so a default role added in the Airflow UI goes again, and a custom role stays, as [on AWS](https://docs.aws.amazon.com/mwaa/latest/userguide/limit-access-to-dags.html). The user's sign-ins share those roles: a later one with other roles changes what an earlier session may do.
+
+With enforcement off everyone signs in as the environment's `admin` user. So does the account's root user, unless a service control policy keeps one of the roles from them.
 
 ### Startup scripts (`StartupScriptS3Path`)
 
@@ -106,6 +112,8 @@ A line is sent when its level is `LogLevel` or above, and one that names no leve
 
 `CreateEnvironment` takes the ID or the ARN of a KMS key and `GetEnvironment` returns it as given. The key must be an enabled, symmetric customer managed key of the environment's account and Region. As on AWS, an alias or a multi-Region key is refused, and the key cannot be changed later. The environment gets on it the four grants the user guide lists, `mwaa-grant-for-env-mgmt-role-<name>`, `mwaa-grant-for-lambda-exec-<name>`, `mwaa-grant-for-cfn-mgmt-<name>` and `mwaa-fargate-access-for-<name>`, for `airflow.<region>.amazonaws.com`; deleting the environment removes them. A log group created for the environment names the key in `kmsKeyId`. Without `KmsKey`, AWS uses a key of its own, and `GetEnvironment` returns none.
 
+With [IAM enforcement](iam.md) on, the caller needs `kms:DescribeKey` and `kms:CreateGrant` on the key, as Amazon MWAA asks KMS for both on their behalf. Each request is decided on the caller's policies and the key's, with `kms:ViaService` `airflow.<region>.amazonaws.com`, and each grant with its principals and operations (`kms:GranteePrincipal`, `kms:RetiringPrincipal`, `kms:GrantOperations`). A caller refused one gets `AccessDeniedException` with KMS's message and no environment. `tools/aws/fetch_mwaa_kms_permissions.py` vendors the policy and the grants from the MWAA user guide. The policy also covers managing an environment, so what a creation needs of it is what the CloudFormation resource's create handler needs too.
+
 The environment's containers and volumes on your machine are not encrypted with the key, and disabling it does not stop the environment.
 
 ### Customer-managed endpoints (`EndpointManagement`)
@@ -134,7 +142,38 @@ aws mwaa update-environment --name my-environment \
   --identity-center-configuration StartUrl=https://example.awsapps.com/start,IdentityStoreId=$STORE_ID
 ```
 
-Everyone who signs in is an Airflow Admin, whichever role they select: the role's `airflow:AccessAirflowResource` permissions are not checked. Signing out of IAM Identity Center does not end a session in Airflow.
+With [IAM enforcement](iam.md) on, each request a user makes in the Airflow UI or its REST API is checked as `airflow:AccessAirflowResource` on the environment, with the policies of the role they signed in with and the condition keys AWS documents: `airflow:ResourceType`, `airflow:ResourceAction`, `airflow:ResourceId`, `airflow:DagAccessEntity` and `airflow:TeamNames`, the names of the user's groups. A request they do not allow gets `403`. The DAG list asks for `LIST` and the home page for `GET`, both without a `ResourceId`, so allow both:
+
+```json
+{
+  "Effect": "Allow",
+  "Action": "airflow:AccessAirflowResource",
+  "Resource": "arn:aws:airflow:us-east-1:000000000000:environment/my-environment",
+  "Condition": {
+    "StringEquals": {
+      "airflow:ResourceType": "DAG",
+      "airflow:ResourceAction": ["GET", "LIST"]
+    }
+  }
+}
+```
+
+A changed policy applies once the Permission Set is provisioned again, without a new sign-in; a changed group at the next one. The menu shows every page, also those the role cannot open. Without enforcement everyone who signs in is an Airflow Admin, whichever role they select. As on AWS, Airflow's Security menu is not available. Signing out of IAM Identity Center does not end a session in Airflow.
+
+### Multi-team environments (`Teams`)
+
+An environment with IAM Identity Center can have up to 20 teams, each with a DAG folder of its own (`SourceBucketArn` and `DagS3Path`) beside the environment's, which all users share. Floci turns on Airflow's multi-team mode, syncs each team's folder from its bucket and gives a user the teams named exactly as one of their groups in the identity store, as they are when the user signs in. A user sees and uses the DAGs, variables, connections and pools of their own teams and the shared ones, and gets `403` for another team's, in the Airflow UI and in its REST API.
+
+```bash
+aws mwaa update-environment --name my-environment --teams '{
+  "AddOrUpdate": {"ml-ops": {"SourceBucketArn": "arn:aws:s3:::my-bucket", "DagS3Path": "teams/ml-ops/"}},
+  "Remove": ["analytics"]
+}'
+```
+
+Adding or removing a team replaces the containers; another folder for one does not. What belonged to a removed team stays in Airflow's database but nobody can reach it, also once the last team is gone and Airflow is back in single-team mode. Without `IdentityCenterConfiguration`, with folders that overlap as S3 prefixes (`dags` and `dags-team-a/` do, `dags/` and `dags-team-a/` do not), or with a team both added and removed in one update, the request fails with `ValidationException`.
+
+As on AWS, this keeps teams apart in the UI and the REST API only: every team's DAG code runs in the same Airflow with the environment's execution role. While an environment has teams, its `dag_processor.dag_bundle_config_list` option is ignored. In CloudFormation, a team the template's `Teams` no longer names is removed, an empty `Teams` removes them all, and a template without `Teams` leaves them as they are.
 
 ### AWS SDK calls from DAG code
 
@@ -230,7 +269,7 @@ An environment that an older Floci started, and that kept running, has no Airflo
 
 With persistent storage (any `FLOCI_STORAGE_MODE` other than `memory`), an environment comes back when Floci starts again, with its metadata database as it was: DAG runs, connections, variables and the admin user. Shutdown removes the environment's Postgres and Airflow containers, unless `FLOCI_SERVICES_MWAA_KEEP_RUNNING_ON_SHUTDOWN` keeps them, and keeps their volumes. Floci keeps the secrets the database was set up with (its password, the Fernet key Airflow encrypts connections and variables with, and the admin password) in `mwaa-environment-runtime.json` beside the environments; `GetEnvironment` never returns them.
 
-At startup each environment reports `MAINTENANCE`, or `CREATING` if it was still being created, and its containers come back in the background, without Floci waiting for them to report itself ready. Containers that outlived Floci, kept running or left behind when Floci was killed, are taken over. Otherwise new ones start on the kept volumes with the kept secrets, running the startup script and installing `requirements.txt` as at creation. The web proxy comes back on the port `WebserverUrl` names, or on a new one, which `WebserverUrl` then names, when that port is taken. The environment turns `AVAILABLE` once Airflow reports healthy, as after `CreateEnvironment`. Its first DAG sync then compares the DAG folder with `DagS3Path`, so a DAG deleted from S3 while Floci was stopped is removed. One whose containers do not start, or exit before Airflow is healthy, is `UNAVAILABLE` and is tried again at the next start; one that was still being created is `CREATE_FAILED`. An environment deleted while its containers come back reads `DELETING` and keeps its name until its containers are up and removed with its volumes; one still `DELETING` when Floci stops is removed at the next start. An environment stored by an older Floci, which kept none of those secrets, gets them back from a container left under its name, if one is; with none left, its volumes went at the shutdown then and it starts on empty ones, and one whose volumes are still there is left `UNAVAILABLE` rather than started on new ones. Containers and volumes named before the `floci-aws-` prefix are found too: taken over, removed, or started on. When Docker cannot say which containers or volumes are left, the environment's restore fails and nothing is removed. Web login and CLI tokens do not survive a restart.
+At startup each environment reports `MAINTENANCE`, or `CREATING` if it was still being created, and its containers come back in the background, without Floci waiting for them to report itself ready. Containers that outlived Floci, kept running or left behind when Floci was killed, are taken over, except an Airflow 3.0 one from a Floci that did not yet give callers an Airflow user of their own. Otherwise new ones start on the kept volumes with the kept secrets, running the startup script and installing `requirements.txt` as at creation. The web proxy comes back on the port `WebserverUrl` names, or on a new one, which `WebserverUrl` then names, when that port is taken. The environment turns `AVAILABLE` once Airflow reports healthy, as after `CreateEnvironment`. Its first DAG sync then compares the DAG folder with `DagS3Path`, so a DAG deleted from S3 while Floci was stopped is removed. One whose containers do not start, or exit before Airflow is healthy, is `UNAVAILABLE` and is tried again at the next start; one that was still being created is `CREATE_FAILED`. An environment deleted while its containers come back reads `DELETING` and keeps its name until its containers are up and removed with its volumes; one still `DELETING` when Floci stops is removed at the next start. An environment stored by an older Floci, which kept none of those secrets, gets them back from a container left under its name, if one is; with none left, its volumes went at the shutdown then and it starts on empty ones, and one whose volumes are still there is left `UNAVAILABLE` rather than started on new ones. Containers and volumes named before the `floci-aws-` prefix are found too: taken over, removed, or started on. When Docker cannot say which containers or volumes are left, the environment's restore fails and nothing is removed. Web login and CLI tokens do not survive a restart.
 
 In memory mode the environments are gone after a restart, so shutdown removes their volumes too.
 
@@ -338,7 +377,5 @@ The following are current, known gaps:
 
 - No per-component `MWAA_AIRFLOW_COMPONENT` environment variable. Real MWAA runs the startup script separately on webserver, scheduler, and worker; Floci runs the webserver, scheduler and triggerer (and the DAG processor on Airflow 3) together in one container, so there's no per-component distinction to expose.
 - `EnvironmentClass`, `MinWorkers`, `MaxWorkers`, `Schedulers`, `MinWebservers`, `MaxWebservers` and `WeeklyMaintenanceWindowStart` are stored and returned but change nothing: one container with LocalExecutor runs every task, with one web server, no Celery workers, no autoscaling and no maintenance.
-- With [IAM enforcement](iam.md) on, `CreateEnvironment` with a `KmsKey` does not check that the caller may use the key or create grants on it (`kms:DescribeKey`, `kms:CreateGrant`), which AWS requires.
-- `Teams` is accepted but neither stored nor returned.
-- The web login and the [IAM Identity Center](#iam-identity-center-identitycenterconfiguration) sign-in always sign in as an Airflow Admin.
+- The [IAM Identity Center](#iam-identity-center-identitycenterconfiguration) sign-in does not need the `identitystore` permissions AWS requires in the Permission Set, and its access checks are not in CloudTrail as `CheckAuthorization`.
 - `EphemeralStorage*`, `ActiveConnectionCount` and the database's disk metrics are not in `AWS/MWAA`.

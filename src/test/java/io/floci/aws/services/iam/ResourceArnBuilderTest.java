@@ -21,6 +21,7 @@ import io.floci.aws.services.configservice.ConfigFixtures;
 import io.floci.aws.services.configservice.ConfigStoredResourceArns;
 import io.floci.aws.services.dynamodb.DynamoDbStoredResourceArns;
 import io.floci.aws.services.dynamodb.DynamoDbStreamService;
+import io.floci.aws.services.dynamodb.NativeDynamoDbJsonHandler;
 import io.floci.aws.services.dynamodb.backend.DynamoDbTableAccess;
 import io.floci.aws.services.eks.EksService;
 import io.floci.aws.services.eks.EksStoredResourceArns;
@@ -1018,8 +1019,8 @@ class ResourceArnBuilderTest {
 
     /**
      * A group call is checked on the group its name names, as the Service Reference formats a log group, with no
-     * trailing {@code :*}; the evaluator matches a policy naming the group with one for the group's own management
-     * actions ({@code LogGroupArnPolicyCompatibilityTest}).
+     * trailing {@code :*}; the evaluator matches a policy naming the group with one for every action on a group but
+     * the three ARN tagging ones ({@code LogGroupArnPolicyCompatibilityTest}).
      */
     @Test
     void logGroupTargetsAreTheGroupTheRequestNamesFromTheTable() {
@@ -1236,7 +1237,8 @@ class ResourceArnBuilderTest {
 
     /** The checks of a DynamoDB request checked by its parts, each statement parsed as DynamoDB parses it. */
     private List<RequestResources.Target> dynamoDbTargets(String operation) {
-        return reading(new DynamoDbStoredResourceArns(mock(DynamoDbTableAccess.class), mock(DynamoDbStreamService.class)))
+        return reading(new DynamoDbStoredResourceArns(mock(DynamoDbTableAccess.class),
+                mock(DynamoDbStreamService.class), mock(NativeDynamoDbJsonHandler.class)))
                 .targets("dynamodb", "dynamodb:" + operation, ctx, "us-east-1", ACCOUNT, "aws");
     }
 
@@ -1284,13 +1286,25 @@ class ResourceArnBuilderTest {
         assertEquals(List.of(export), dynamoDb("DescribeExport"));
     }
 
+    /**
+     * A point in time restore is checked as its own action on its source table, and as each read and write action the
+     * backup page's example policies allow beside it on its target table.
+     */
     @Test
-    void dynamoDbChecksThePointInTimeRestoreOnItsSourceTable() {
+    void dynamoDbChecksThePointInTimeRestoreOnItsSourceTableAndItsReadsAndWritesOnItsTarget() {
         setJsonBody("{\"SourceTableName\":\"Music\",\"TargetTableName\":\"MusicCopy\"}");
-        assertEquals(List.of(DDB + "Music"), dynamoDb("RestoreTableToPointInTime"));
+        assertTrue(RequestResources.checkedByParts("dynamodb:RestoreTableToPointInTime"));
+        List<RequestResources.Target> targets = dynamoDbTargets("RestoreTableToPointInTime");
+        assertEquals(List.of("dynamodb:RestoreTableToPointInTime", "dynamodb:PutItem", "dynamodb:UpdateItem",
+                        "dynamodb:DeleteItem", "dynamodb:GetItem", "dynamodb:Query", "dynamodb:Scan",
+                        "dynamodb:BatchWriteItem"),
+                targets.stream().map(RequestResources.Target::action).toList());
+        assertEquals(List.of(DDB + "Music"), targets.getFirst().resources());
+        assertEquals(List.of(List.of(DDB + "MusicCopy")), targets.stream().skip(1)
+                .map(RequestResources.Target::resources).distinct().toList());
         String source = "arn:aws:dynamodb:eu-west-2:000000000000:table/Music";
         setJsonBody("{\"SourceTableArn\":\"" + source + "\",\"TargetTableName\":\"MusicCopy\"}");
-        assertEquals(source, dynamoDb("RestoreTableToPointInTime").getFirst());
+        assertEquals(source, dynamoDbTargets("RestoreTableToPointInTime").getFirst().resources().getFirst());
     }
 
     /** A batch's tables are the keys of its RequestItems, which botocore keys by the shape a table's name has. */
@@ -1668,6 +1682,25 @@ class ResourceArnBuilderTest {
         assertEquals(List.of(KMS_ALIAS_ARN, KMS_KEY_ARN, KMS_OTHER_KEY_ARN), kms(backed, "UpdateAlias"));
         setJsonBody("{\"AliasName\":\"alias/app\"}");
         assertEquals(List.of(KMS_ALIAS_ARN, KMS_OTHER_KEY_ARN), kms(backed, "DeleteAlias"));
+    }
+
+    /**
+     * UpdatePrimaryRegion is checked on the key its {@code KeyId} names and on that key in its {@code PrimaryRegion},
+     * the replica it makes the primary; on the first alone when that is no Region name, which KMS refuses.
+     */
+    @Test
+    void updatePrimaryRegionIsCheckedOnTheKeyInBothRegions() {
+        KmsService kms = mock(KmsService.class);
+        when(kms.findKeyArnOfAccount(any(), any(), any())).thenReturn(Optional.empty());
+        ResourceArnBuilder backed = backedBy(kms);
+        String key = ":" + ACCOUNT + ":key/mrk-1234abcd12ab34cd56ef1234567890ab";
+        String primary = "arn:aws:kms:us-east-1" + key;
+        for (String keyId : List.of("mrk-1234abcd12ab34cd56ef1234567890ab", primary)) {
+            setJsonBody("{\"KeyId\":\"" + keyId + "\",\"PrimaryRegion\":\"us-west-2\"}");
+            assertEquals(List.of(primary, "arn:aws:kms:us-west-2" + key), kms(backed, "UpdatePrimaryRegion"));
+        }
+        setJsonBody("{\"KeyId\":\"" + primary + "\",\"PrimaryRegion\":\"us-*\"}");
+        assertEquals(List.of(primary), kms(backed, "UpdatePrimaryRegion"));
     }
 
     /**

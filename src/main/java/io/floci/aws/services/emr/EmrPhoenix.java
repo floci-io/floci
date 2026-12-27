@@ -159,13 +159,7 @@ final class EmrPhoenix {
 
     /** The port the Query Server takes clients on with this {@code hbase-site.xml}, {@link #QUERY_SERVER_PORT} else. */
     static int queryServerPort(Map<String, String> site) {
-        String value = site.get(PORT_PROPERTY);
-        try {
-            int port = value == null ? QUERY_SERVER_PORT : Integer.parseInt(value.trim());
-            return port > 0 && port < 65536 ? port : QUERY_SERVER_PORT;
-        } catch (NumberFormatException e) {
-            return QUERY_SERVER_PORT;
-        }
+        return EmrSparkSteps.port(site.get(PORT_PROPERTY), QUERY_SERVER_PORT);
     }
 
     /** Whether the Query Server on the node takes connections, at its port. */

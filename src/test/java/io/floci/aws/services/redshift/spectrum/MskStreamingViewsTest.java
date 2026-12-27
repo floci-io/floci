@@ -582,8 +582,7 @@ class MskStreamingViewsTest {
         ArgumentCaptor<List<Permission>> permissions = ArgumentCaptor.forClass(List.class);
         verify(authorizer).refusal(eq(ROLE), eq(ACCOUNT), eq("redshift.amazonaws.com"), isNull(),
                 permissions.capture());
-        assertThat(permissions.getValue(), hasSize(6));
-        assertThat(permissions.getValue(), hasItem(new Permission("kafka:GetBootstrapBrokers", CLUSTER_ARN)));
+        assertThat(permissions.getValue(), hasSize(5));
         assertThat(permissions.getValue(), hasItem(new Permission("kafka-cluster:Connect", CLUSTER_ARN)));
         assertThat(permissions.getValue(), hasItem(new Permission("kafka-cluster:DescribeTopic", topicArn)));
         assertThat(permissions.getValue(), hasItem(new Permission("kafka-cluster:ReadData", topicArn)));
@@ -592,8 +591,8 @@ class MskStreamingViewsTest {
     }
 
     @Test
-    void unauthenticatedAccessChecksOnlyTheBootstrapBrokersAction() {
-        MskSchemaBinding open = new MskSchemaBinding(ACCOUNT, SESSION.clusterKey(), "dev", "msk", ROLE, "NONE",
+    void unauthenticatedAccessNeedsNoRole() {
+        MskSchemaBinding open = new MskSchemaBinding(ACCOUNT, SESSION.clusterKey(), "dev", "msk", null, "NONE",
                 CLUSTER_ARN);
         MskViewBinding view = createView();
         partitionEnds(1);
@@ -602,10 +601,7 @@ class MskStreamingViewsTest {
 
         views.refresh(view, open, backend);
 
-        @SuppressWarnings("unchecked")
-        ArgumentCaptor<List<Permission>> permissions = ArgumentCaptor.forClass(List.class);
-        verify(authorizer).refusal(anyString(), anyString(), anyString(), any(), permissions.capture());
-        assertThat(permissions.getValue(), equalTo(List.of(new Permission("kafka:GetBootstrapBrokers", CLUSTER_ARN))));
+        verifyNoInteractions(authorizer);
     }
 
     @Test

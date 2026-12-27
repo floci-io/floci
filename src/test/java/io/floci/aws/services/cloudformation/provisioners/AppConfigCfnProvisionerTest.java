@@ -3,6 +3,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.storage.VersionedRegionKeys;
 import io.floci.aws.services.appconfig.AppConfigService;
 import io.floci.aws.services.appconfig.model.Application;
 import io.floci.aws.services.appconfig.model.ConfigurationProfile;
@@ -591,7 +592,7 @@ class AppConfigCfnProvisionerTest {
                 null);
         service.startDeployment(appId, env.getPhysicalId(), Map.of("ConfigurationProfileId", profile.getPhysicalId(),
                 "ConfigurationVersion", "1", "DeploymentStrategyId", "AppConfig.AllAtOnce"));
-        String prefix = REGION + "/" + appId + "::";
+        String prefix = VersionedRegionKeys.INSTANCE.prefix(REGION) + appId + "::";
         assertEquals(1, storage.create("appconfig", "appconfig-deployments.json",
                 new TypeReference<Map<String, Deployment>>() {}).scan(key -> key.startsWith(prefix)).size());
         assertEquals(1, storage.create("appconfig", "appconfig-versions.json",

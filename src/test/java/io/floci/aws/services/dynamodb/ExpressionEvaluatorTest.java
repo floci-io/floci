@@ -225,54 +225,6 @@ class ExpressionEvaluatorTest {
         }
     }
 
-    // ── splitKeyCondition tests ──
-
-    @Nested
-    class SplitKeyConditionTests {
-
-        @Test
-        void pkAndSkEquals() {
-            String[] result = ExpressionEvaluator.splitKeyCondition("pk = :pk AND sk = :sk");
-            assertEquals("pk = :pk", result[0]);
-            assertEquals("sk = :sk", result[1]);
-        }
-
-        @Test
-        void pkAndSkBetweenParenthesized() {
-            String[] result = ExpressionEvaluator.splitKeyCondition("pk = :pk AND (sk BETWEEN :a AND :b)");
-            assertEquals("pk = :pk", result[0]);
-            assertEquals("(sk BETWEEN :a AND :b)", result[1]);
-        }
-
-        @Test
-        void compactFormat() {
-            String[] result = ExpressionEvaluator.splitKeyCondition("(#f0 = :v0)AND(#f1 BETWEEN :v1 AND :v2)");
-            assertEquals("(#f0 = :v0)", result[0]);
-            assertEquals("(#f1 BETWEEN :v1 AND :v2)", result[1]);
-        }
-
-        @Test
-        void pkOnly() {
-            String[] result = ExpressionEvaluator.splitKeyCondition("pk = :pk");
-            assertEquals("pk = :pk", result[0]);
-            assertNull(result[1]);
-        }
-
-        @Test
-        void pkAndSkBeginsWith() {
-            String[] result = ExpressionEvaluator.splitKeyCondition("pk = :pk AND begins_with(sk, :prefix)");
-            assertEquals("pk = :pk", result[0]);
-            assertEquals("begins_with(sk, :prefix)", result[1]);
-        }
-
-        @Test
-        void pkAndSkBetweenNoParen() {
-            String[] result = ExpressionEvaluator.splitKeyCondition("pk = :pk AND sk BETWEEN :a AND :b");
-            assertEquals("pk = :pk", result[0]);
-            assertEquals("sk BETWEEN :a AND :b", result[1]);
-        }
-    }
-
     // ── Evaluator (matches) tests ──
 
     @Nested
@@ -923,6 +875,75 @@ class ExpressionEvaluatorTest {
             AwsException e = assertThrows(AwsException.class, () ->
                     ExpressionEvaluator.validateSemantics(expression, "FilterExpression", null, values));
             assertEquals("Invalid FilterExpression: " + error, e.getMessage());
+        }
+
+        private void assertInvalidFilter(String error, String expression, String names, String values)
+                throws Exception {
+            AwsException e = assertThrows(AwsException.class, () -> ExpressionEvaluator.validateSemantics(expression,
+                    "FilterExpression", mapper.readTree(names), mapper.readTree(values)), expression);
+            assertEquals("Invalid FilterExpression: " + error, e.getMessage(), expression);
+        }
+
+        private void assertValidFilter(String expression, String values) throws Exception {
+            JsonNode parsed = mapper.readTree(values);
+            assertDoesNotThrow(() -> ExpressionEvaluator.validateSemantics(expression, "FilterExpression", null,
+                    parsed), expression);
+        }
+
+        @ParameterizedTest
+        @CsvSource(delimiter = '|', textBlock = """
+                a = a                      | =              | [a]
+                a <> a                     | <>             | [a]
+                a <= a                     | <=             | [a]
+                a IN (:s, a)               | IN             | [a]
+                a BETWEEN :s AND a         | BETWEEN        | [a]
+                a BETWEEN a AND :s         | BETWEEN        | [a]
+                begins_with(a, a)          | begins_with    | [a]
+                attribute_type(a, a)       | attribute_type | [a]
+                #x IN (:s, #y)             | IN             | [x]
+                a.b[1].c = a.b[1].c        | =              | [a, b, [1], c]
+                contains(a[0], a[0])       | contains       | [a, [0]]
+                a = a AND a < :b           | =              | [a]
+                a = a AND a = :missing     | =              | [a]
+                """)
+        void repeatedFirstOperand_isRefused(String expression, String operator, String operand) throws Exception {
+            assertInvalidFilter("The first operand must be distinct from the remaining operands for this operator or "
+                            + "function; operator: " + operator + ", first operand: " + operand, expression,
+                    "{\"#x\":\"x\",\"#y\":\"x\"}", "{\":s\":{\"S\":\"s\"},\":b\":{\"BOOL\":true}}");
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = {":s = :s", "contains(:s, :s)", "begins_with(:s, :s)", "size(a) = size(a)",
+                "a IN (b, b)", ":s IN (:s, a)", "a BETWEEN b AND b"})
+        void otherRepeatedOperands_areAccepted(String expression) throws Exception {
+            assertValidFilter(expression, "{\":s\":{\"S\":\"s\"}}");
+        }
+
+        @Test
+        void in_takesUpToOneHundredValues() throws Exception {
+            String values = "{\":s\":{\"S\":\"s\"}}";
+            assertValidFilter("a IN (:s" + ", :s".repeat(99) + ")", values);
+            assertInvalidFilter("The IN operator is provided with too many operands; number of operands: 101",
+                    "a IN (a" + ", :s".repeat(100) + ") AND a = :missing", "{}", values);
+        }
+
+        @Test
+        void expression_takesUpToThreeHundredOperators() throws Exception {
+            String values = "{\":s\":{\"S\":\"s\"}}";
+            assertValidFilter("a = :s" + " AND a = :s".repeat(149), values);
+            assertValidFilter("NOT ".repeat(298) + "size(a) = :s", values);
+            String[][] cases = {{"a = :s" + " AND a = :s".repeat(150), "301"},
+                    {"a = :s" + " OR a = :s".repeat(151), "303"},
+                    {"(a = :s AND a = :s)" + " OR (a = :s AND a = :s)".repeat(79), "319"},
+                    {"NOT ".repeat(299) + "size(a) = :s", "301"},
+                    {"NOT ".repeat(299) + "size(a) IN (size(b), :s)", "302"},
+                    {"NOT ".repeat(300) + "attribute_exists(a)", "301"}};
+            for (String[] refused : cases) {
+                assertInvalidFilter("The expression contains too many operators; operator count: " + refused[1],
+                        refused[0], "{}", values);
+            }
+            assertInvalidFilter("An expression attribute value used in expression is not defined; "
+                    + "attribute value: :missing", "NOT ".repeat(300) + "a = :missing", "{}", values);
         }
 
         @Test

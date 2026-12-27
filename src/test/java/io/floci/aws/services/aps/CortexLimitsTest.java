@@ -32,6 +32,7 @@ class CortexLimitsTest {
 
         assertTrue(flags.contains("-validation.max-labels-size-bytes=7168"), flags::toString);
         assertTrue(flags.contains("-distributor.max-recv-msg-size=1048576"), flags::toString);
+        assertTrue(flags.contains("-frontend.max-body-size=1048576"), flags::toString);
         assertTrue(flags.contains("-querier.max-fetched-data-bytes-per-query=5368709120"), flags::toString);
     }
 
@@ -46,18 +47,22 @@ class CortexLimitsTest {
     }
 
     @Test
-    void aSizeWithoutOneUnitIsABuildDefect() throws IOException {
+    void aQuotaWithoutOneUnitOfItsKindIsABuildDefect() throws IOException {
         ApsQuotas quotas = ApsQuotas.parse(new ByteArrayInputStream("""
                 {"quotas": [
                   {"name": "Label size", "value": 7, "adjustable": false, "quotaCode": null,
                    "description": "The maximum size of all labels."},
                   {"name": "Request size", "value": 1, "adjustable": false, "quotaCode": null,
-                   "description": "The maximum request size, in megabytes."}],
+                   "description": "The maximum request size, in megabytes."},
+                  {"name": "Rule evaluation interval", "value": 30, "adjustable": true, "quotaCode": "L-1",
+                   "description": "The minimum interval between rule group evaluations, in seconds."}],
                  "ingestLimits": ["A limit."]}
                 """.getBytes(StandardCharsets.UTF_8)));
 
         assertEquals(1 << 20, CortexLimits.bytes(quotas, "Request size"));
         assertThrows(IllegalStateException.class, () -> CortexLimits.bytes(quotas, "Label size"));
+        assertEquals(30, CortexLimits.seconds(quotas, "Rule evaluation interval"));
+        assertThrows(IllegalStateException.class, () -> CortexLimits.seconds(quotas, "Request size"));
     }
 
     @Test

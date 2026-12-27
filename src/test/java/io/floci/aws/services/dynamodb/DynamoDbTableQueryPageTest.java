@@ -13,6 +13,7 @@ import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -23,6 +24,7 @@ import java.util.function.Predicate;
 import static io.floci.aws.services.dynamodb.DynamoDbKeyValueFixture.randomValue;
 import static io.floci.aws.services.dynamodb.DynamoDbKeyValueFixture.value;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 
 /** The pages of a table Query answer what sorting and filtering the whole partition would. */
 class DynamoDbTableQueryPageTest {
@@ -84,6 +86,26 @@ class DynamoDbTableQueryPageTest {
             assertEquals(List.of(a), pages(service, " AND sk < :lo", b, null, true, limit));
             assertEquals(List.of(a, b), pages(service, "", null, null, true, limit));
             assertEquals(List.of(b, a), pages(service, "", null, null, false, limit));
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aTableWithoutASortKeyAnswersOneItemAndNoCursor(boolean forward) {
+        DynamoDbService service = new DynamoDbService(new InMemoryStorage<>());
+        service.createTable(TABLE, List.of(new KeySchemaElement("pk", "HASH")),
+                List.of(new AttributeDefinition("pk", "S")), 5L, 5L, REGION);
+        for (String pk : List.of("p", "p#", "p$", "pp")) {
+            service.putItem(TABLE, item(pk, value("S", "a")), REGION);
+        }
+        ObjectNode values = JsonNodeFactory.instance.objectNode();
+        values.putObject(":p").put("S", "p");
+
+        for (Integer limit : Arrays.asList(null, 1, 2)) {
+            DynamoDbService.QueryResult page = service.query(TABLE, null, values, "pk = :p", null, limit, forward,
+                    null, null, null, REGION);
+            assertEquals(List.of(item("p", value("S", "a"))), page.items());
+            assertNull(page.lastEvaluatedKey());
         }
     }
 

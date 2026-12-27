@@ -1,3 +1,7 @@
+AWS::Amplify::App	engine
+AWS::Amplify::Branch	engine
+AWS::Amplify::Domain	engine
+AWS::Amplify::Webhook	engine
 AWS::ApiGateway::Account	unchecked:not read yet
 AWS::ApiGateway::ApiKey	unchecked:not read yet
 AWS::ApiGateway::Authorizer	own:Recreating a missing authorizer changes its id without displacing an authorizer.
@@ -43,9 +47,9 @@ AWS::Batch::ComputeEnvironment	provisioner
 AWS::Batch::JobDefinition	own:A new revision of the same definition changes the ARN and keeps the prior revision active.
 AWS::Batch::JobQueue	provisioner
 AWS::Bedrock::ApplicationInferenceProfile	engine
-AWS::BedrockAgentCore::Memory	provisioner
-AWS::BedrockAgentCore::Runtime	provisioner
-AWS::BedrockAgentCore::RuntimeEndpoint	provisioner
+AWS::BedrockAgentCore::Memory	engine
+AWS::BedrockAgentCore::Runtime	engine
+AWS::BedrockAgentCore::RuntimeEndpoint	engine
 AWS::CDK::Metadata	unchecked:not read yet
 AWS::CertificateManager::Certificate	engine
 AWS::CloudFormation::CustomResource	own:The provider receives a Delete request with the displaced physical id and its properties.
@@ -101,7 +105,7 @@ AWS::EC2::PrefixList	engine
 AWS::EC2::Route	engine
 AWS::EC2::RouteTable	engine
 AWS::EC2::SecurityGroup	unchecked:not read yet
-AWS::EC2::SecurityGroupEgress	inline:Provision revokes the previous rule after authorizing the new one.
+AWS::EC2::SecurityGroupEgress	inline:Provision revokes the previous rule after authorizing the new one; a replacement with a rule equal to the default egress is recorded instead.
 AWS::EC2::SecurityGroupIngress	inline:Provision revokes the previous rule after authorizing the new one.
 AWS::EC2::Subnet	engine
 AWS::EC2::SubnetNetworkAclAssociation	unchecked:not read yet
@@ -135,11 +139,11 @@ AWS::ElastiCache::ServerlessCache	engine
 AWS::ElastiCache::SubnetGroup	engine
 AWS::ElastiCache::User	engine
 AWS::ElastiCache::UserGroup	engine
-AWS::ElasticLoadBalancingV2::Listener	provisioner
-AWS::ElasticLoadBalancingV2::ListenerCertificate	provisioner
-AWS::ElasticLoadBalancingV2::ListenerRule	provisioner
-AWS::ElasticLoadBalancingV2::LoadBalancer	provisioner
-AWS::ElasticLoadBalancingV2::TargetGroup	provisioner
+AWS::ElasticLoadBalancingV2::Listener	engine
+AWS::ElasticLoadBalancingV2::ListenerCertificate	engine
+AWS::ElasticLoadBalancingV2::ListenerRule	engine
+AWS::ElasticLoadBalancingV2::LoadBalancer	engine
+AWS::ElasticLoadBalancingV2::TargetGroup	engine
 AWS::Events::ApiDestination	unchecked:not read yet
 AWS::Events::Archive	provisioner
 AWS::Events::Connection	unchecked:not read yet
@@ -169,7 +173,7 @@ AWS::KinesisFirehose::DeliveryStream	unchecked:not read yet
 AWS::Lambda::Alias	unchecked:not read yet
 AWS::Lambda::CodeSigningConfig	engine
 AWS::Lambda::EventInvokeConfig	engine
-AWS::Lambda::EventSourceMapping	unchecked:not read yet
+AWS::Lambda::EventSourceMapping	engine
 AWS::Lambda::Function	inline:Provision deletes the previously named function on replacement.
 AWS::Lambda::LayerVersion	unchecked:not read yet
 AWS::Lambda::MicrovmImage	own:A reused image can change its physical id from a name to an ARN.
@@ -240,9 +244,9 @@ AWS::StepFunctions::Activity	engine
 AWS::StepFunctions::StateMachine	own:The state machine snapshot tracks the previous ARN and cleanup attempts.
 AWS::Transfer::Server	unchecked:not read yet
 AWS::Transfer::User	provisioner
-AWS::VerifiedPermissions::Policy	provisioner
+AWS::VerifiedPermissions::Policy	engine
 AWS::VerifiedPermissions::PolicyStore	unchecked:not read yet
-AWS::VerifiedPermissions::PolicyTemplate	provisioner
+AWS::VerifiedPermissions::PolicyTemplate	engine
 AWS::WAFv2::IPSet	own:An in-place update returns before recording and preserves any pending rollback delete retry.
 AWS::WAFv2::LoggingConfiguration	provisioner
 AWS::WAFv2::WebACL	engine

@@ -1,6 +1,12 @@
 package io.floci.aws.services.s3;
 
+import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.services.cloudfront.CloudFrontService;
+import io.floci.aws.services.cloudfront.model.CloudFrontOriginAccessIdentity;
+import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.iam.model.IamUser;
 import io.quarkus.test.junit.QuarkusTest;
+import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
 
 import static io.restassured.RestAssured.given;
@@ -10,6 +16,12 @@ import static org.hamcrest.Matchers.not;
 
 @QuarkusTest
 class S3BucketErrorResponseIntegrationTest {
+
+    @Inject
+    CloudFrontService cloudFrontService;
+
+    @Inject
+    IamService iamService;
 
     @Test
     void missingBucketIncludesBucketNameForBucketAndObjectRequests() {
@@ -190,6 +202,129 @@ class S3BucketErrorResponseIntegrationTest {
                 .body(containsString("<Code>NoSuchBucket</Code>"));
 
         given().when().delete("/" + bucket).then().statusCode(204);
+    }
+
+    /**
+     * A policy refused for an action of a statement that acts on none of its resources names the action and the
+     * statement in its Detail, as AWS sent it ("Action \"s3:GetObject\" in Statement
+     * \"AllowCloudFrontServicePrincipal\"", AWS's emulator's record of real AWS's wire traffic).
+     */
+    @Test
+    void aStatementWhoseActionActsOnNoneOfItsResourcesIsLocatedInTheRefusal() {
+        String bucket = "error-response-policy-detail-bucket";
+        given().when().put("/" + bucket).then().statusCode(200);
+
+        given().body("{\"Version\":\"2012-10-17\",\"Statement\":[{\"Sid\":\"AllowTheRead\",\"Effect\":\"Allow\","
+                        + "\"Principal\":{\"AWS\":\"arn:aws:iam::000000000000:root\"},"
+                        + "\"Action\":[\"s3:ListBucket\",\"s3:GetObject\"],"
+                        + "\"Resource\":\"arn:aws:s3:::" + bucket + "\"}]}")
+                .when().put("/" + bucket + "?policy").then().statusCode(400)
+                .body("Error.Code", equalTo("MalformedPolicy"))
+                .body("Error.Message", equalTo("Action does not apply to any resource(s) in statement"))
+                .body("Error.Detail", equalTo("Action \"s3:GetObject\" in Statement \"AllowTheRead\""));
+
+        given().when().delete("/" + bucket).then().statusCode(204);
+    }
+
+    /**
+     * A policy refused for its action or its principal names the value refused in its Detail, as AWS's evaluation suite
+     * recorded S3 sending it ("s3:GetObjects", {@code "AWS" : "<principal>"}), and a group is refused as no principal a
+     * policy can name (the IAM User Guide: "You cannot identify a user group as a principal in a policy").
+     */
+    @Test
+    void aPolicyRefusedForItsActionOrItsPrincipalIsLocatedInTheRefusal() {
+        String bucket = "error-response-policy-value-bucket";
+        given().when().put("/" + bucket).then().statusCode(200);
+        String policy = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
+                + "\"Principal\":{\"AWS\":\"%s\"},\"Action\":\"%s\",\"Resource\":\"arn:aws:s3:::" + bucket + "/*\"}]}";
+
+        given().body(policy.formatted("arn:aws:iam::000000000000:root", "s3:GetObjects"))
+                .when().put("/" + bucket + "?policy").then().statusCode(400)
+                .body("Error.Code", equalTo("MalformedPolicy"))
+                .body("Error.Message", equalTo("Policy has invalid action"))
+                .body("Error.Detail", equalTo("s3:GetObjects"));
+        given().body(policy.formatted("arn:aws:iam::000000000000:group/readers", "s3:GetObject"))
+                .when().put("/" + bucket + "?policy").then().statusCode(400)
+                .body("Error.Code", equalTo("MalformedPolicy"))
+                .body("Error.Message", equalTo("Invalid principal in policy"))
+                .body("Error.Detail", equalTo("\"AWS\" : \"arn:aws:iam::000000000000:group/readers\""));
+
+        given().when().delete("/" + bucket).then().statusCode(204);
+    }
+
+    /**
+     * A bucket policy naming a CloudFront origin access identity is resolved against CloudFront, in any account, the
+     * principal naming none: one CloudFront holds is saved, an unknown one refused and the policy before kept
+     * ("S3 resolves an origin-access-identity principal against CloudFront: an unknown one is MalformedPolicy", as a
+     * check of AWS's evaluation suite asserts).
+     */
+    @Test
+    void aBucketPolicyNamingAnOriginAccessIdentityIsResolvedAgainstCloudFront() {
+        String bucket = "error-response-policy-oai-" + Long.toUnsignedString(System.nanoTime(), 36);
+        CloudFrontOriginAccessIdentity identity = RequestScopes.callAs("222233334444", () -> {
+            CloudFrontOriginAccessIdentity created = new CloudFrontOriginAccessIdentity();
+            created.setCallerReference(bucket);
+            return cloudFrontService.createCloudFrontOriginAccessIdentity(created);
+        });
+        String policy = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":{\"AWS\":"
+                + "\"arn:aws:iam::cloudfront:user/CloudFront Origin Access Identity %s\"},\"Action\":\"s3:GetObject\","
+                + "\"Resource\":\"arn:aws:s3:::" + bucket + "/*\"}]}";
+        try {
+            given().when().put("/" + bucket).then().statusCode(200);
+
+            given().body(policy.formatted(identity.getId())).when().put("/" + bucket + "?policy").then()
+                    .statusCode(200);
+            given().body(policy.formatted("EUNKNOWN")).when().put("/" + bucket + "?policy").then().statusCode(400)
+                    .body("Error.Code", equalTo("MalformedPolicy"))
+                    .body("Error.Message", equalTo("Invalid principal in policy"))
+                    .body("Error.Detail", equalTo(
+                            "\"AWS\" : \"arn:aws:iam::cloudfront:user/CloudFront Origin Access Identity EUNKNOWN\""));
+            given().body(policy.formatted(identity.getId()).replace("arn:aws:iam::", "arn:aws-cn:iam::")).when()
+                    .put("/" + bucket + "?policy").then().statusCode(400)
+                    .body("Error.Code", equalTo("MalformedPolicy"))
+                    .body("Error.Message", equalTo("Invalid principal in policy"))
+                    .body("Error.Detail", equalTo("\"AWS\" : \"arn:aws-cn:iam::cloudfront:user/"
+                            + "CloudFront Origin Access Identity " + identity.getId() + "\""));
+            given().when().get("/" + bucket + "?policy").then().statusCode(200)
+                    .body(equalTo(policy.formatted(identity.getId())));
+        } finally {
+            given().when().delete("/" + bucket + "?policy");
+            given().when().delete("/" + bucket);
+            RequestScopes.runAs("222233334444",
+                    () -> cloudFrontService.deleteCloudFrontOriginAccessIdentity(identity.getId(), identity.getEtag()));
+        }
+    }
+
+    /**
+     * A bucket policy keeps the user it names by its unique id, which {@code GetBucketPolicy} shows once the user is
+     * deleted, as AWS's evaluation suite records it answering, and still shows once a user is created again under the
+     * name, the IAM User Guide saying "The policy no longer applies, even if you recreate the user".
+     */
+    @Test
+    void aBucketPolicyShowsADeletedUserByItsUniqueId() {
+        String bucket = "error-response-policy-deleted-user-" + Long.toUnsignedString(System.nanoTime(), 36);
+        IamUser user = iamService.createUser(bucket, "/");
+        String arn = "arn:aws:iam::000000000000:user/" + bucket;
+        String policy = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\""
+                + arn + "\"},\"Action\":\"s3:GetObject\",\"Resource\":\"arn:aws:s3:::" + bucket + "/*\"}]}";
+        try {
+            given().when().put("/" + bucket).then().statusCode(200);
+            given().body(policy).when().put("/" + bucket + "?policy").then().statusCode(200);
+            given().when().get("/" + bucket + "?policy").then().statusCode(200).body(equalTo(policy));
+
+            iamService.deleteUser(bucket);
+            given().when().get("/" + bucket + "?policy").then().statusCode(200)
+                    .body(equalTo(policy.replace(arn, user.getUserId())));
+            iamService.createUser(bucket, "/");
+            given().when().get("/" + bucket + "?policy").then().statusCode(200)
+                    .body(equalTo(policy.replace(arn, user.getUserId())));
+        } finally {
+            given().when().delete("/" + bucket + "?policy");
+            given().when().delete("/" + bucket);
+            if (iamService.findUser(bucket).isPresent()) {
+                iamService.deleteUser(bucket);
+            }
+        }
     }
 
     @Test

@@ -55,6 +55,11 @@ final class EmrHbase {
      */
     static final String WAL_FOLDER = ROOT_FOLDER + "/WAL";
     /**
+     * The {@code hbase-site} properties that every node of a cluster's HBase reads alike, as its master and region
+     * servers share its root folder and write-ahead logs.
+     */
+    static final List<String> SHARED_SITE = List.of("hbase.rootdir", "hbase.wal.dir");
+    /**
      * The property of the cluster's {@code hbase} classification that puts HBase's root folder in S3, given {@link
      * #S3_STORAGE}, with an {@code s3://} {@code hbase.rootdir} in its {@code hbase-site} (Release Guide, "HBase on
      * Amazon S3").

@@ -72,8 +72,7 @@ class SesReputationEntityTest {
         ReputationEntity entity = response.reputationEntities().get(0);
         assertThat(entity.reputationEntityReference()).isEqualTo(tenantArn);
         assertThat(entity.reputationEntityType()).isEqualTo(ReputationEntityType.RESOURCE);
-        assertThat(entity.reputationImpact()).isEqualTo(RecommendationImpact.UNKNOWN_TO_SDK_VERSION);
-        assertThat(entity.reputationImpactAsString()).isEqualTo("NONE");
+        assertThat(entity.reputationImpact()).isEqualTo(RecommendationImpact.NONE);
         assertThat(entity.reputationManagementPolicy()).endsWith(":aws:reputation-policy/standard");
         assertThat(entity.customerManagedStatus()).isNull();
         assertThat(entity.sendingStatusAggregate()).isEqualTo(SendingStatus.ENABLED);

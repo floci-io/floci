@@ -89,6 +89,11 @@ def text(fragment: str) -> str:
     return re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", " ", fragment))).strip()
 
 
+def inline_text(markup: str) -> str:
+    """The markup's text, its tags taken off where they stand and its runs of white space made one space."""
+    return re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", "", markup))).strip()
+
+
 def body(page: str, url: str) -> str:
     """The page's main column, without its footer."""
     if '<div id="main-col-body">' not in page:

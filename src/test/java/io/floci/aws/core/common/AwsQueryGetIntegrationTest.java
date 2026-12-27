@@ -1,6 +1,7 @@
 package io.floci.aws.core.common;
 
 import io.floci.aws.testing.PartitionCleanup;
+import io.floci.aws.testing.SignedRestRequests;
 import io.floci.aws.testutil.AwsRequestSigner;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
@@ -144,7 +145,6 @@ class AwsQueryGetIntegrationTest {
     private static ValidatableResponse presignedClassicGet(AwsRequestSigner signer, String name) throws Exception {
         Map<String, String> query = Map.of("Action", "DescribeLoadBalancers", "Version", "2012-06-01",
                 "LoadBalancerNames.member.1", name);
-        return given().urlEncodingEnabled(false)
-                .get(signer.presignedUri("GET", baseUri, query, new byte[0])).then();
+        return SignedRestRequests.getPresigned(baseUri, signer, query).then();
     }
 }

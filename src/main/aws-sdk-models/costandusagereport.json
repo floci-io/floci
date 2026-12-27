@@ -1,0 +1,28 @@
+{
+ "metadata": {"jsonVersion": "1.1", "targetPrefix": "AWSOrigamiServiceGatewayService", "endpointPrefix": "cur", "signingName": "cur"},
+ "operations": {
+  "deleteReportDefinition": {"input": "DeleteReportDefinitionRequest"},
+  "describeReportDefinitions": {"input": "DescribeReportDefinitionsRequest"},
+  "listTagsForResource": {"input": "ListTagsForResourceRequest"},
+  "modifyReportDefinition": {"input": "ModifyReportDefinitionRequest"},
+  "putReportDefinition": {"input": "PutReportDefinitionRequest"},
+  "tagResource": {"input": "TagResourceRequest"},
+  "untagResource": {"input": "UntagResourceRequest"}
+ },
+ "shapes": {
+  "AdditionalArtifactList": {"type": "list", "member": "string"},
+  "DeleteReportDefinitionRequest": {"type": "structure", "members": {"ReportName": {"shape": "string"}}},
+  "DescribeReportDefinitionsRequest": {"type": "structure", "members": {"MaxResults": {"shape": "integer"}, "NextToken": {"shape": "string"}}},
+  "ListTagsForResourceRequest": {"type": "structure", "members": {"ReportName": {"shape": "string"}}},
+  "ModifyReportDefinitionRequest": {"type": "structure", "members": {"ReportName": {"shape": "string"}, "ReportDefinition": {"shape": "ReportDefinition"}}},
+  "PutReportDefinitionRequest": {"type": "structure", "members": {"ReportDefinition": {"shape": "ReportDefinition"}, "Tags": {"shape": "TagList"}}},
+  "ReportDefinition": {"type": "structure", "members": {"ReportName": {"shape": "string"}, "TimeUnit": {"shape": "string"}, "Format": {"shape": "string"}, "Compression": {"shape": "string"}, "AdditionalSchemaElements": {"shape": "SchemaElementList"}, "S3Bucket": {"shape": "string"}, "S3Prefix": {"shape": "string"}, "S3Region": {"shape": "string"}, "AdditionalArtifacts": {"shape": "AdditionalArtifactList"}, "RefreshClosedReports": {"shape": "boolean"}, "ReportVersioning": {"shape": "string"}, "BillingViewArn": {"shape": "string"}, "ReportStatus": {"shape": "ReportStatus"}}},
+  "ReportStatus": {"type": "structure", "members": {"lastDelivery": {"shape": "string", "sdkName": "LastDelivery"}, "lastStatus": {"shape": "string", "sdkName": "LastStatus"}}},
+  "SchemaElementList": {"type": "list", "member": "string"},
+  "Tag": {"type": "structure", "members": {"Key": {"shape": "string"}, "Value": {"shape": "string"}}},
+  "TagKeyList": {"type": "list", "member": "string"},
+  "TagList": {"type": "list", "member": "Tag"},
+  "TagResourceRequest": {"type": "structure", "members": {"ReportName": {"shape": "string"}, "Tags": {"shape": "TagList"}}},
+  "UntagResourceRequest": {"type": "structure", "members": {"ReportName": {"shape": "string"}, "TagKeys": {"shape": "TagKeyList"}}}
+ }
+}

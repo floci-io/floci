@@ -1,5 +1,7 @@
 package io.floci.aws.core.common.dns;
 
+import io.floci.core.dns.DnsRecord;
+
 import java.util.List;
 
 /**

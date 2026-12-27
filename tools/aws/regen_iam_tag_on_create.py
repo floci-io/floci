@@ -108,6 +108,13 @@ operation's `requestTagKeys` names it, and Floci gives it each tag of the reques
 User Guide says of `s3tables:TableBucketTag` that "When you create a table bucket with tags, this condition key acts on
 the tags in the request".
 
+A service can name a key of its own for the tags of a request, beside `aws:RequestTag`. Where a vendored source
+(`REQUEST_TAG_ACTION_SOURCES`), copied from an AWS page, says a key holds them, `requestTagActions` gives, for the start
+of that key, every action of the file the reference lists it on, and Floci gives it each tag of the request on a check
+of one of those actions alone: the Service Authorization Reference says `rds:req-tag/${TagKey}` filters by "the set of
+tag keys and values that can be used to tag a resource", and the reference lists it on `rds:AddTagsToResource` and on
+most creates, but not on `rds:CreateDBProxy`.
+
 A tag specification names the type of the resource its tags go to, as EC2's `ResourceType` does, so
 its member says which of the specification's members that is (`resourceType`), and `resourceArns`
 gives, for each namespace with such a member, every resource type the reference lists as the ARN of
@@ -126,7 +133,8 @@ byte-identical. The two gates split along the sources:
 - `--verify` is online and stdlib-only. Every operation the file carries must still list the same
   tagging actions, with the same `createAction`, `requestTags` and `sharedKeys`, for the same SDK clients, and
   every resource type in `resourceArns` must still have its ARN, every vendored source
-  (`TAG_ACTION_SOURCES`, `REQUEST_TAG_KEY_SOURCES`, `TAG_MEMBER_DESCRIPTIONS`, `QUERY_NAMES`) must still say what its
+  (`TAG_ACTION_SOURCES`, `REQUEST_TAG_KEY_SOURCES`, `REQUEST_TAG_ACTION_SOURCES`, `TAG_MEMBER_DESCRIPTIONS`,
+  `QUERY_NAMES`) must still say what its
   page or release does, and the
   reference must still give each create the key its source names. An operation AWS has added
   is reported without failing: until the next sync it tags on creation unchecked, which is where it
@@ -151,8 +159,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import fetch_query_member_names
+import fetch_rds_conditions
 import fetch_rds_tag_actions
+import fetch_s3_access_points
 import fetch_s3_object_tag_keys
+import fetch_s3express_permissions
 import fetch_s3tables_tag_keys
 import fetch_tag_member_descriptions
 from regen_iam_authorized_actions import fetch_references
@@ -165,6 +176,7 @@ from regen_query_services import SERVICES as QUERY_SERVICES
 from regen_query_services import client_of
 from regen_rest_routes import MODELS as REST_CLIENTS
 from regen_rest_routes import scopes as rest_scopes
+from request_shapes import reached, referred
 from served_namespaces import served_namespaces
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -215,6 +227,15 @@ KEY_FAMILY_RE = re.compile(r"/(?:<\w+>|\$\{\w+}|tag-key)$")
 # object requests"; tools/aws/fetch_s3_object_tag_keys.py vendors that page and `typed_request_tag_pairs` reads it. The
 # file is written by its script from the page, unchanged, and nothing about an operation is stated here.
 TYPED_REQUEST_TAG_FETCHERS = (fetch_s3_object_tag_keys,)
+# The vendored user guide pages saying which actions a policy must include to allow tagging during an operation, each
+# for the namespace its pages are about. Granted for S3: the page on tagging access points says "To allow tagging during
+# the CreateAccessPoint API operation, you must create a policy that includes both the s3:TagResource and
+# s3:CreateAccessPoint actions", while neither the reference nor the operation's API reference names a tagging action;
+# tools/aws/fetch_s3_access_points.py vendors that page and `guide_stated` reads it. Granted for S3 Express One Zone:
+# the pages on tagging directory buckets and their access points say the same of CreateBucket and CreateAccessPoint
+# with s3express:TagResource; tools/aws/fetch_s3express_permissions.py vendors them. Each file is written by its script
+# from the pages, unchanged, and nothing about an operation is stated here.
+GUIDE_TAGGING_FETCHERS = {"s3": fetch_s3_access_points, "s3express": fetch_s3express_permissions}
 # The words a model's documentation of a request's header member says it holds a tag set encoded as a query string in,
 # which have it read as one in every namespace: S3's PutObject, CopyObject and CreateMultipartUpload send the object's
 # tags as `Tagging`, in the `x-amz-tagging` header, documented "The tag-set must be encoded as URL Query parameters.
@@ -263,6 +284,19 @@ REQUEST_TAG_KEY_SOURCES: dict[str, Path] = {
 # The script that writes each namespace's source, whose page `verify_vendored_sources` reads it against.
 REQUEST_TAG_KEY_FETCHERS = {
     "s3tables": fetch_s3tables_tag_keys,
+}
+
+# The vendored sources giving a key of a namespace's own for the tags of a request (`requestTagKey`), each granted for
+# the namespace its page is about. Granted for RDS: its row in the Service Authorization Reference says
+# `rds:req-tag/${TagKey}` "Filters access by the set of tag keys and values that can be used to tag a resource";
+# tools/aws/fetch_rds_conditions.py vendors that page. Which actions take the key is the Service Reference's to say, and
+# is not stated here.
+REQUEST_TAG_ACTION_SOURCES: dict[str, Path] = {
+    "rds": REPO_ROOT / "tools/aws/sources/rds-condition-keys.json",
+}
+# The script that writes each namespace's source, whose pages `verify_vendored_sources` reads it against.
+REQUEST_TAG_ACTION_FETCHERS = {
+    "rds": fetch_rds_conditions,
 }
 
 # What each operation's API reference says of its tag members: whether one named other than a bare tag name holds the
@@ -712,24 +746,10 @@ def names_tags(name: str) -> bool:
 def _nested_tags(model: dict, root: dict) -> bool:
     """Whether a structure nested in the request, below the members `tag_members` reads, has a member holding tags,
     as RequestSpotFleet's `SpotFleetRequestConfig` holds its `TagSpecifications`."""
-    seen: set[str] = set()
-    pending = [member["shape"] for member in root.get("members", {}).values()]
-    while pending:
-        name = pending.pop()
-        if name in seen:
-            continue
-        seen.add(name)
-        shape = model["shapes"][name]
-        if shape["type"] == "structure":
-            for inner_name, inner in shape.get("members", {}).items():
-                if TAG_MEMBER_RE.match(inner_name) and _collection(model, inner["shape"]) is not None:
-                    return True
-                pending.append(inner["shape"])
-        elif shape["type"] == "list":
-            pending.append(shape["member"]["shape"])
-        elif shape["type"] == "map":
-            pending.append(shape["value"]["shape"])
-    return False
+    below = reached((member["shape"] for member in root.get("members", {}).values()),
+                    lambda name: referred(model["shapes"][name]))
+    return any(TAG_MEMBER_RE.match(inner_name) and _collection(model, inner["shape"]) is not None
+               for name in below for inner_name, inner in model["shapes"][name].get("members", {}).items())
 
 
 def scoped_members(model: dict, operation: str, name: str) -> list[dict]:
@@ -1073,14 +1093,34 @@ def vendored_stated(operation: str) -> list[str]:
                    for action in entry.get("needs", []) if namespace_of(action) == namespace_of(operation)})
 
 
+def guide_rows(operation: str) -> list[dict]:
+    """The rows of the vendored user guide pages of the operation's namespace (`GUIDE_TAGGING_FETCHERS`) saying which
+    actions a policy must include to allow tagging during it."""
+    fetcher = GUIDE_TAGGING_FETCHERS.get(namespace_of(operation))
+    if fetcher is None:
+        return []
+    vendored = json.loads(fetcher.OUTPUT.read_text(encoding="utf-8"))
+    return [row for row in vendored.get("tagOnCreate", [])
+            if f"{namespace_of(operation)}:{row['operation']}" == operation]
+
+
+def guide_stated(operation: str, actions: dict[str, dict]) -> list[str]:
+    """The actions of the operation's own namespace that only tag (`_tagging_only`) among those the vendored user guide
+    page says a policy must include to allow tagging during it (`guide_rows`), sorted: of CreateAccessPoint's
+    "s3:TagResource and s3:CreateAccessPoint", s3:TagResource."""
+    return sorted({action for row in guide_rows(operation) for action in row["actions"]
+                   if namespace_of(action) == namespace_of(operation) and _tagging_only(actions.get(action))})
+
+
 def with_stated_tagging(upstream: dict[str, dict], documents: list[dict]) -> dict[str, dict]:
     """`upstream` with, for each operation the reference lists no tagging action for, the ones its API reference says
-    the tags it carries need (`vendored_stated`), taking their namespace's CreateAction key as the reference gives
-    it."""
+    the tags it carries need (`vendored_stated`), or else the ones its namespace's user guide page says a policy must
+    include to allow tagging during it (`guide_stated`), taking their namespace's CreateAction key as the reference
+    gives it."""
     actions = _actions(documents)
     found = dict(upstream)
     for operation, value in upstream.items():
-        stated = vendored_stated(operation)
+        stated = vendored_stated(operation) or guide_stated(operation, actions)
         if stated and not value["tagging"]:
             found[operation] = {**value, "tagging": stated, "createAction": any(
                 f"{namespace_of(action)}:{CREATE_ACTION}" in (actions.get(action) or {}).get("ActionConditionKeys", [])
@@ -1140,6 +1180,16 @@ def stated_tagging_problems(documents: list[dict], upstream: dict[str, dict]) ->
         problems += [f"{TAG_MEMBER_DESCRIPTIONS.name} gives {operation} {action}, which the reference does not list as "
                      f"an action that only tags" for action in vendored_stated(operation)
                      if not _tagging_only(actions.get(action))]
+    referenced = {document.get("Name") for document in documents}
+    for namespace, fetcher in sorted(GUIDE_TAGGING_FETCHERS.items()):
+        if namespace not in referenced:
+            continue
+        vendored = json.loads(fetcher.OUTPUT.read_text(encoding="utf-8"))
+        for row in vendored.get("tagOnCreate", []):
+            operation = f"{namespace}:{row['operation']}"
+            if operation not in upstream or not guide_stated(operation, actions):
+                problems.append(f"{fetcher.OUTPUT.name} says {row['sentence']!r}, while the reference lists no "
+                                f"{operation} needing a tagging action, or no action it names as one that only tags")
     return problems
 
 
@@ -1271,6 +1321,40 @@ def request_tag_key_problems(documents: list[dict], upstream: dict[str, dict]) -
     return problems
 
 
+def request_tag_prefixes() -> list[str]:
+    """The start of each key a vendored source (`REQUEST_TAG_ACTION_SOURCES`) says holds the tags of a request, sorted;
+    refused for a key of another namespace than the source is granted for."""
+    prefixes = []
+    for namespace, path in REQUEST_TAG_ACTION_SOURCES.items():
+        prefix = json.loads(path.read_text(encoding="utf-8"))["requestTagKey"]["prefix"]
+        if namespace_of(prefix) != namespace:
+            raise ValueError(f"{path.name} gives {prefix}, not a key of {namespace}")
+        prefixes.append(prefix)
+    return sorted(prefixes)
+
+
+def tagged_actions(operations: dict[str, dict]) -> set[str]:
+    """Every action the file checks with a request's tags: each operation whose own action takes them, and each tagging
+    action."""
+    return ({operation for operation, entry in operations.items() if entry.get("requestTags")}
+            | {action for entry in operations.values() for action in all_tagging(entry)})
+
+
+def request_tag_actions(documents: list[dict], operations: dict[str, dict]) -> dict[str, list[str]]:
+    """The actions the file checks with a request's tags (`tagged_actions`) that the reference lists each key of
+    `request_tag_prefixes` on, for the action itself or for a resource it acts on."""
+    actions = _actions(documents)
+    resource_keys = _resource_keys(documents)
+    found = {}
+    for prefix in request_tag_prefixes():
+        found[prefix] = sorted(action for action in tagged_actions(operations) if action in actions
+                               and f"{prefix}${{TagKey}}"
+                               in _condition_keys(namespace_of(action), actions[action], resource_keys))
+        if not found[prefix]:
+            raise ValueError(f"the reference lists {prefix}${{TagKey}} on no action the file checks with tags")
+    return found
+
+
 def covered_operations(documents: list[dict], data: Path) -> tuple[dict[str, dict], dict[str, dict],
                                                                      dict[str, list[str]]]:
     """Every operation the reference lists with a tagging action, the ones of the namespaces this file reads, and the
@@ -1384,6 +1468,7 @@ def build(documents: list[dict], provenance: str, data: Path, botocore: str) -> 
     elsewhere = sorted({namespace_of(operation) for operation in upstream} - set(NAMESPACES))
     typed = {namespace_of(operation) for operation, entry in operations.items()
              for member in entry.get("tags", []) if "resourceType" in member}
+    keyed_actions = request_tag_actions(documents, operations)
     return {
         "_source": {
             "generator": "tools/aws/regen_iam_tag_on_create.py",
@@ -1397,6 +1482,7 @@ def build(documents: list[dict], provenance: str, data: Path, botocore: str) -> 
         "notCovered": dict(sorted(NOT_COVERED.items())),
         "otherNamespaces": [namespace for namespace in elsewhere if namespace not in NOT_COVERED],
         "resourceArns": resource_arns(documents, typed),
+        **({"requestTagActions": keyed_actions} if keyed_actions else {}),
         "operations": operations,
     }
 
@@ -1438,6 +1524,8 @@ def render(document: dict) -> str:
     lines = ["{"]
     for key in ("_source", "namespaces", "notCovered", "otherNamespaces", "resourceArns"):
         lines.append(f'  "{key}": {json.dumps(document[key])},')
+    if "requestTagActions" in document:
+        lines.append(f'  "requestTagActions": {json.dumps(document["requestTagActions"])},')
     lines.append('  "operations": {')
     operations = list(document["operations"].items())
     for index, (operation, entry) in enumerate(operations):
@@ -1481,6 +1569,20 @@ def _shared_keys_hold(entry: dict) -> bool:
         for action, keys in shared.items())
 
 
+def _request_tag_action_problems(keyed: object, operations: dict[str, dict]) -> list[str]:
+    """Where `requestTagActions` is not, for each key a vendored source gives, sorted actions the file checks with a
+    request's tags."""
+    if not isinstance(keyed, dict) or list(keyed) != request_tag_prefixes():
+        return [f"requestTagActions gives {list(keyed) if isinstance(keyed, dict) else keyed!r}, not the keys "
+                f"REQUEST_TAG_ACTION_SOURCES gives, {request_tag_prefixes()}"]
+    # An entry too malformed to name its tagging actions is reported on its own.
+    tagged = tagged_actions({operation: entry for operation, entry in operations.items()
+                             if isinstance(entry.get("tagging"), list)}) if keyed else set()
+    return [f"requestTagActions gives {prefix} no sorted list of actions the file checks with tags"
+            for prefix, actions in keyed.items()
+            if not isinstance(actions, list) or not actions or actions != sorted(set(actions)) or set(actions) - tagged]
+
+
 def validate(document: dict) -> list[str]:
     """Problems that make the vendored file unusable, rather than out of date."""
     problems: list[str] = []
@@ -1508,6 +1610,7 @@ def validate(document: dict) -> list[str]:
             for namespace, types in arns.items()):
         problems.append("resourceArns is not an ARN for each resource type of namespaces the file reads")
         arns = {}
+    problems += _request_tag_action_problems(document.get("requestTagActions", {}), operations)
     for operation, entry in operations.items():
         if not OPERATION_RE.match(operation) or namespace_of(operation) not in namespaces:
             problems.append(f"{operation!r} is not an operation of a namespace the file reads")
@@ -1760,6 +1863,14 @@ def verify_vendored_inputs() -> list[str]:
     return untrue
 
 
+def request_tag_action_changes(documents: list[dict], document: dict) -> list[str]:
+    """Where the reference lists a key for a request's tags on other actions of the file than it gives."""
+    actual = request_tag_actions(documents, document["operations"])
+    return [f"AWS lists {prefix}${{TagKey}} otherwise than the file for "
+            f"{', '.join(sorted(set(actions) ^ set(actual.get(prefix, []))))}"
+            for prefix, actions in document.get("requestTagActions", {}).items() if actions != actual.get(prefix)]
+
+
 def verify_against(vendored: dict, upstream: dict[str, dict], arns: dict[str, dict[str, str]] | None = None,
                    listed: dict[str, set[str]] | None = None) -> tuple[list[str], list[str]]:
     """What the file claims and AWS does not, and the operations AWS has added since. `arns` are the resource
@@ -1847,10 +1958,12 @@ def main(argv: list[str] | None = None) -> int:
         try:
             sources = (verify_tag_action_sources()
                        + verify_vendored_sources(REQUEST_TAG_KEY_SOURCES, REQUEST_TAG_KEY_FETCHERS)
-                       + [problem for fetcher in TYPED_REQUEST_TAG_FETCHERS
+                       + verify_vendored_sources(REQUEST_TAG_ACTION_SOURCES, REQUEST_TAG_ACTION_FETCHERS)
+                       + [problem for fetcher in TYPED_REQUEST_TAG_FETCHERS + tuple(GUIDE_TAGGING_FETCHERS.values())
                           for problem in fetcher.problems(fetcher.read_pages())]
                        + verify_vendored_inputs()
                        + request_tag_key_problems(documents, upstream)
+                       + request_tag_action_changes(documents, document)
                        + stated_tagging_problems(documents, upstream))
         except OSError as e:
             print(f"error: {e}", file=sys.stderr)

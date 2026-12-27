@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.identitystore.IdentityStoreService;
+import io.floci.aws.services.identitystore.model.Group;
 import io.floci.aws.services.mwaa.model.Environment;
 import io.floci.aws.services.mwaa.model.IdentityCenterConfiguration;
 import io.floci.aws.services.mwaa.proxy.IdentityCenterSignIn;
@@ -25,7 +26,11 @@ import java.time.Instant;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
+import java.util.TreeSet;
+import java.util.stream.Collectors;
 
 /**
  * The IAM Identity Center integration of an environment with an {@code IdentityCenterConfiguration}: what Amazon MWAA
@@ -47,12 +52,15 @@ public class MwaaIdentityCenter {
     private final SsoOidcService oidc;
     private final SsoAdminService ssoAdmin;
     private final IdentityStoreService identityStore;
+    private final MwaaAuthorizationChecks checks;
 
     @Inject
-    public MwaaIdentityCenter(SsoOidcService oidc, SsoAdminService ssoAdmin, IdentityStoreService identityStore) {
+    public MwaaIdentityCenter(SsoOidcService oidc, SsoAdminService ssoAdmin, IdentityStoreService identityStore,
+                              MwaaAuthorizationChecks checks) {
         this.oidc = oidc;
         this.ssoAdmin = ssoAdmin;
         this.identityStore = identityStore;
+        this.checks = checks;
     }
 
     static boolean isEnabled(Environment environment) {
@@ -86,8 +94,9 @@ public class MwaaIdentityCenter {
 
     /** The sign-in to {@code environment} with the configuration it has now. */
     IdentityCenterSignIn signInTo(Environment environment, String region) {
-        return new SignIn(environment.getIdentityCenterConfiguration(),
-                MwaaEnvironmentManager.environmentAccount(environment), region, sessionOption(environment));
+        return new SignIn(environment.getArn(), environment.getIdentityCenterConfiguration(),
+                MwaaEnvironmentManager.environmentAccount(environment), region, sessionOption(environment),
+                MwaaTeams.of(environment).keySet());
     }
 
     private static Duration sessionOption(Environment environment) {
@@ -108,18 +117,22 @@ public class MwaaIdentityCenter {
 
     private final class SignIn implements IdentityCenterSignIn {
 
+        private final String environmentArn;
         private final IdentityCenterConfiguration configuration;
         private final String accountId;
         private final String region;
         private final Duration longestSession;
+        private final Set<String> teams;
         private RegisteredClient client;
 
-        private SignIn(IdentityCenterConfiguration configuration, String accountId, String region,
-                       Duration longestSession) {
+        private SignIn(String environmentArn, IdentityCenterConfiguration configuration, String accountId,
+                       String region, Duration longestSession, Set<String> teams) {
+            this.environmentArn = environmentArn;
             this.configuration = configuration;
             this.accountId = accountId;
             this.region = region;
             this.longestSession = longestSession;
+            this.teams = teams;
         }
 
         @Override
@@ -139,7 +152,7 @@ public class MwaaIdentityCenter {
         }
 
         @Override
-        public Optional<List<Role>> roles(DeviceCode code) {
+        public Optional<User> user(DeviceCode code) {
             String userId;
             try {
                 // Asked first, as a token request for a code that waits makes the next one too early.
@@ -157,13 +170,23 @@ public class MwaaIdentityCenter {
             }
             SsoInstance instance = instance();
             // IAM Identity Center's assignments are kept in the account of its instance.
-            List<Role> roles = RequestScopes.callAsService(instance.ownerAccountId(), region,
-                    () -> rolesOf(userId, instance));
-            if (roles.isEmpty()) {
+            User user = RequestScopes.callAsService(instance.ownerAccountId(), region, () -> {
+                List<Role> roles = rolesOf(userId, instance);
+                Set<String> groups = groupsOf(userId, instance);
+                return new User(userId, roles, groups,
+                        groups.stream().filter(teams::contains).collect(Collectors.toCollection(TreeSet::new)));
+            });
+            if (user.roles().isEmpty()) {
                 throw new SignInException(403, "Your account does not have access to this Airflow environment. "
                         + "Contact your administrator.");
             }
-            return Optional.of(roles);
+            return Optional.of(user);
+        }
+
+        @Override
+        public Optional<String> session(User user, Role role) {
+            return RequestScopes.callAsService(instance().ownerAccountId(), region,
+                    () -> checks.open(environmentArn, user, role));
         }
 
         private List<Role> rolesOf(String userId, SsoInstance instance) {
@@ -178,12 +201,23 @@ public class MwaaIdentityCenter {
                         .filter(arn -> instance.instanceArn()
                                 .equals(ssoAdmin.instanceForPermissionSetForPortal(arn).instanceArn()))
                         .map(ssoAdmin::permissionSetForPortal)
-                        .map(permissionSet -> new Role(permissionSet.name(), sessionOf(permissionSet)))
+                        .map(permissionSet -> new Role(permissionSet.name(), permissionSet.arn(),
+                                sessionOf(permissionSet)))
                         .toList();
             } catch (AwsException e) {
                 LOG.warnv(e, "Could not look up an IAM Identity Center user: {0}", e.getMessage());
                 throw unknownUser();
             }
+        }
+
+        /** The display names of the user's groups. */
+        private Set<String> groupsOf(String userId, SsoInstance instance) {
+            return identityStore.groupIdsForUser(instance.identityStoreId(), userId).stream()
+                    .map(groupId -> identityStore.findGroup(instance.identityStoreId(), groupId))
+                    .flatMap(Optional::stream)
+                    .map(Group::displayName)
+                    .filter(Objects::nonNull)
+                    .collect(Collectors.toCollection(TreeSet::new));
         }
 
         private Duration sessionOf(PermissionSet permissionSet) {

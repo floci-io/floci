@@ -1,6 +1,8 @@
 package io.floci.aws.services.ses;
 
+import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServiceCallAuthorizer;
@@ -65,8 +67,9 @@ class SesReceiptRuleServiceTest {
                 .thenReturn(Decision.ALLOW);
         service = new SesReceiptRuleService(new InMemoryStorage<>(), new InMemoryStorage<>(),
                 s3Service, snsService, lambdaService,
-                new SesServiceAccess(snsService, mock(KmsService.class), serviceCallAuthorizer,
-                        mock(ServiceRoleAuthorizer.class)),
+                new SesServiceAccess(mock(EmulatorConfig.class), snsService, mock(KmsService.class), s3Service,
+                        serviceCallAuthorizer, mock(ServiceRoleAuthorizer.class),
+                        mock(IamConditionContextResolver.class)),
                 new RegionResolver(REGION, "000000000000"), Clock.systemUTC());
     }
 

@@ -3,6 +3,7 @@ package io.floci.aws.core.common.docker;
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.async.ResultCallback;
 import com.github.dockerjava.api.model.Frame;
+import io.floci.core.docker.RetryingTarCopier;
 import org.jboss.logging.Logger;
 
 import java.io.ByteArrayInputStream;

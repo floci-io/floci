@@ -1,11 +1,11 @@
 package io.floci.aws.services.mwaa.proxy;
 
-import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.services.mwaa.proxy.IdentityCenterSignIn.DeviceCode;
 import io.floci.aws.services.mwaa.proxy.IdentityCenterSignIn.Role;
 import io.floci.aws.services.mwaa.proxy.IdentityCenterSignIn.SignInException;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testutil.FreePorts;
+import io.floci.core.docker.ContainerExec;
 import io.vertx.core.Vertx;
 import io.vertx.core.http.HttpServer;
 import org.junit.jupiter.api.AfterEach;
@@ -23,6 +23,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -37,6 +38,7 @@ class IdentityCenterLoginTest {
 
     private final HttpClient client = HttpClient.newHttpClient();
     private final FakeSignIn signIn = new FakeSignIn();
+    private volatile String credentials;
     private Vertx vertx;
     private MwaaWebProxy proxy;
     private String url;
@@ -47,6 +49,9 @@ class IdentityCenterLoginTest {
         HttpServer airflow = vertx.createHttpServer()
                 .requestHandler(req -> {
                     boolean token = "/auth/token".equals(req.path());
+                    if (token) {
+                        req.bodyHandler(body -> credentials = body.toString());
+                    }
                     req.response().setStatusCode(token ? 201 : 200)
                             .end(token ? "{\"access_token\":\"a.jwt.token\"}" : "forwarded " + req.uri()
                                     + (req.getHeader("Cookie") == null ? "" : " with " + req.getHeader("Cookie"))
@@ -55,7 +60,8 @@ class IdentityCenterLoginTest {
                 .listen(0, "127.0.0.1").toCompletionStage().toCompletableFuture().get(2, TimeUnit.SECONDS);
         proxy = new MwaaWebProxy("000000000000/us-east-1/env1", vertx, "127.0.0.1", airflow.actualPort(),
                 (environmentName, token) -> false, command -> new ContainerExec.Result(0, "", "", false),
-                (environmentName, token) -> true, new MwaaWebProxy.AirflowAccount("admin", "pw", "3.3.1"), signIn);
+                (environmentName, token) -> Optional.of(AirflowUser.ADMIN),
+                new MwaaWebProxy.AirflowAccount("admin", "pw", "3.3.1"), signIn);
         int port = FreePorts.anyInterfacePort();
         proxy.start(port);
         url = "http://127.0.0.1:" + port;
@@ -124,7 +130,7 @@ class IdentityCenterLoginTest {
         assertTrue(waiting.body().contains("href=\"http://floci/device?user_code=SMCL-BTVJ\""), waiting.body());
         assertTrue(waiting.body().contains("http-equiv=\"refresh\""), waiting.body());
 
-        signIn.roles = List.of(new Role("Airflow", Duration.ofHours(1)));
+        signIn.roles = List.of(new Role("Airflow", "arn:aws:sso:::permissionSet/Airflow", Duration.ofHours(1)));
         HttpResponse<String> signedIn = get(PATH, cookie);
 
         assertEquals(303, signedIn.statusCode());
@@ -137,7 +143,8 @@ class IdentityCenterLoginTest {
     void aUserWithSeveralPermissionSetsSelectsOne() throws Exception {
         String cookie = start("/");
         assertEquals(PATH, location(post(PATH + "/role", cookie, "role", "Admins")));
-        signIn.roles = List.of(new Role("Admins", Duration.ofHours(2)), new Role("Readers", Duration.ofMinutes(15)));
+        signIn.roles = List.of(new Role("Admins", "arn:aws:sso:::permissionSet/Admins", Duration.ofHours(2)),
+                new Role("Readers", "arn:aws:sso:::permissionSet/Readers", Duration.ofMinutes(15)));
 
         HttpResponse<String> choice = get(PATH, cookie);
         assertTrue(choice.body().contains("Select Your Role"), choice.body());
@@ -151,18 +158,28 @@ class IdentityCenterLoginTest {
     }
 
     @Test
+    void airflowsTokenIsAskedForWithTheTeamsOfTheUser() throws Exception {
+        signIn.roles = List.of(new Role("Airflow", "arn:aws:sso:::permissionSet/Airflow", Duration.ofHours(1)));
+        signIn.teams = Set.of("ml-ops");
+
+        assertEquals(303, get(PATH, start("/")).statusCode());
+
+        assertEquals("{\"username\":\"admin\",\"password\":\"pw\",\"teams\":[\"ml-ops\"]}", credentials);
+    }
+
+    @Test
     void airflowGetsATokenOnlyWhileItsSessionLasts() throws Exception {
         String token = "_token=a.jwt.token";
         assertEquals("forwarded /dags", get("/dags", token).body());
 
-        signIn.roles = List.of(new Role("Airflow", Duration.ofHours(1)));
+        signIn.roles = List.of(new Role("Airflow", "arn:aws:sso:::permissionSet/Airflow", Duration.ofHours(1)));
         get(PATH, start("/"));
         assertEquals("forwarded /dags with " + token, get("/dags", token).body());
         assertEquals("forwarded /dags as a client", getAs("Bearer a.jwt.token").body());
         assertEquals("forwarded /dags", getAs("Bearer another.jwt.token").body());
         assertEquals("forwarded /dags", getAs("Basic YWRtaW46cHc=").body());
 
-        signIn.roles = List.of(new Role("Airflow", Duration.ZERO));
+        signIn.roles = List.of(new Role("Airflow", "arn:aws:sso:::permissionSet/Airflow", Duration.ZERO));
         get(PATH, start("/"));
         assertEquals("forwarded /dags", get("/dags", token).body());
         assertEquals("forwarded /dags", getAs("Bearer a.jwt.token").body());
@@ -189,7 +206,7 @@ class IdentityCenterLoginTest {
 
     @Test
     void aBrowserThatDidNotStartTheSignInOrIsTooLateStartsAgain() throws Exception {
-        signIn.roles = List.of(new Role("Airflow", Duration.ofHours(1)));
+        signIn.roles = List.of(new Role("Airflow", "arn:aws:sso:::permissionSet/Airflow", Duration.ofHours(1)));
         start("/");
         signIn.expiresAt = Instant.now().minusSeconds(1);
         String expired = start("/");
@@ -212,6 +229,17 @@ class IdentityCenterLoginTest {
     }
 
     @Test
+    void theTokenNamesTheSessionTheUsersRequestsAreCheckedUnder() throws Exception {
+        signIn.roles = List.of(new Role("Viewer", "arn:aws:sso:::permissionSet/Viewer", Duration.ofHours(1)));
+        signIn.session = "session-1";
+
+        HttpResponse<String> response = get(PATH, start("/dags"));
+
+        assertEquals(303, response.statusCode(), response.body());
+        assertTrue(credentials.contains("\"session\":\"session-1 of user-1 as Viewer\""), credentials);
+    }
+
+    @Test
     void theSignInLeadsBackToAirflowOnly() {
         assertEquals("/dags?a=b", IdentityCenterLogin.localPath("https://other.example/dags?a=b"));
         assertEquals("/x", IdentityCenterLogin.localPath("//other.example/x"));
@@ -224,9 +252,11 @@ class IdentityCenterLoginTest {
     private static final class FakeSignIn implements IdentityCenterSignIn {
 
         private volatile List<Role> roles;
+        private volatile Set<String> teams = Set.of();
         private volatile SignInException failure;
         private volatile Instant expiresAt = Instant.now().plusSeconds(600);
         private volatile int answers;
+        private volatile String session;
 
         @Override
         public DeviceCode start() {
@@ -235,12 +265,17 @@ class IdentityCenterLoginTest {
         }
 
         @Override
-        public synchronized Optional<List<Role>> roles(DeviceCode code) {
+        public synchronized Optional<User> user(DeviceCode code) {
             refuse();
             if (roles != null) {
                 answers++;
             }
-            return Optional.ofNullable(roles);
+            return Optional.ofNullable(roles).map(list -> new User("user-1", list, teams, teams));
+        }
+
+        @Override
+        public Optional<String> session(User user, Role role) {
+            return Optional.ofNullable(session).map(name -> name + " of " + user.id() + " as " + role.name());
         }
 
         private void refuse() {

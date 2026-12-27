@@ -1,10 +1,14 @@
 package io.floci.aws.services.applicationautoscaling;
 
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.applicationautoscaling.model.PredefinedMetricSpecification;
+import io.floci.aws.services.applicationautoscaling.model.PredictiveScalingConfiguration;
 import io.floci.aws.services.applicationautoscaling.model.StepAdjustment;
 import io.floci.aws.services.applicationautoscaling.model.StepScalingConfiguration;
 import io.floci.aws.services.applicationautoscaling.model.TargetTrackingConfiguration;
+import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -13,15 +17,18 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Reads the two scaling-policy configuration blocks out of JSON.
+ * Reads the three scaling-policy configuration blocks out of JSON.
  *
  * <p>Shared by {@link ApplicationAutoScalingJsonHandler} and the CloudFormation provisioner,
  * because {@code AWS::ApplicationAutoScaling::ScalingPolicy} spells
- * {@code TargetTrackingScalingPolicyConfiguration} and {@code StepScalingPolicyConfiguration}
- * with the same member names {@code PutScalingPolicy} does. One parser means a template and an
- * API call cannot disagree about what a policy means.
+ * {@code TargetTrackingScalingPolicyConfiguration}, {@code StepScalingPolicyConfiguration}
+ * and {@code PredictiveScalingPolicyConfiguration} with the same member names
+ * {@code PutScalingPolicy} does. One parser means a template and an API call cannot disagree
+ * about what a policy means.
  */
 public final class ScalingConfigurationParser {
+
+    private static final Logger LOG = Logger.getLogger(ScalingConfigurationParser.class);
 
     private ScalingConfigurationParser() {
     }
@@ -86,6 +93,19 @@ public final class ScalingConfigurationParser {
         }
         config.setStepAdjustments(steps);
         return config;
+    }
+
+    public static PredictiveScalingConfiguration parsePredictiveScaling(JsonNode node, ObjectMapper mapper) {
+        if (node == null || node.isMissingNode() || node.isNull()) {
+            return null;
+        }
+        try {
+            return mapper.convertValue(node, PredictiveScalingConfiguration.class);
+        } catch (IllegalArgumentException | JacksonException e) {
+            LOG.debugv(e, "Unreadable predictive scaling configuration");
+            throw new AwsException("SerializationException",
+                    "PredictiveScalingPolicyConfiguration has a value of the wrong type.", 400);
+        }
     }
 
     private static String text(JsonNode node, String field) {

@@ -20,10 +20,12 @@ import java.util.UUID;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
  * What SES needs of another service's resource under IAM enforcement, read by the policy evaluator itself: the key of
- * an encrypted topic, a receipt rule's bucket and its key, and a Firehose destination's role.
+ * an encrypted topic, a receipt rule's bucket and its key, a Firehose destination's role, and an import job's source
+ * object and its key.
  */
 @QuarkusTest
 @TestProfile(IamEnforcementProfile.class)
@@ -169,6 +171,120 @@ class SesServiceAccessAuthorizationIntegrationTest {
                 .body("{\"DeliveryStreamName\":\"" + streamName + "\"}")
                 .when().post("/").then().statusCode(200));
         firehoseDestination(set, usable, streamArn).statusCode(200);
+    }
+
+    /**
+     * SES reads an import's source as itself: the bucket's policy must let it read the object for the import's account
+     * as {@code aws:Referer}, deciding on the object's tags, and an object under KMS must be under a customer managed
+     * key whose policy lets SES
+     * decrypt on the request S3 sends KMS, through S3 and under the object's ARN as its encryption context, the AWS
+     * managed {@code aws/s3} key refusing it. A refused read fails the job with S3's AccessDenied, and so does a
+     * missing object unless the policy also lets SES list the bucket; a missing bucket is S3's NoSuchBucket.
+     */
+    @Test
+    void anImportReadsItsSourceOnlyAsTheBucketAndTheObjectsKeyLetSes() {
+        String bucket = "ses-import-" + suffix();
+        s3().when().put("/" + bucket).then().statusCode(200);
+        cleanup.register(() -> EnforcementFixtures.removeBucket(baseUri.getPort(),
+                EnforcementFixtures.auth(OWNER, "s3"), bucket));
+        String address = "import-" + suffix() + "@example.com";
+        putSource(bucket, "plain.csv", address, Map.of());
+
+        assertImport(bucket, "plain.csv", "FAILED", "Access Denied");
+        putReadGrant(bucket, "999999999999");
+        assertImport(bucket, "plain.csv", "FAILED", "Access Denied");
+        putReadGrant(bucket, OWNER);
+        assertImport(bucket, "plain.csv", "COMPLETED", null);
+        cleanup.register(() -> given().header("Authorization", EnforcementFixtures.auth(OWNER, "ses"))
+                .when().delete("/v2/email/suppression/addresses/" + address).then().statusCode(200));
+
+        assertImport(bucket, "missing.csv", "FAILED", "Access Denied");
+        putReadAndListGrant(bucket);
+        assertImport(bucket, "missing.csv", "FAILED", "The specified key does not exist.");
+        assertImport("ses-import-missing-" + suffix(), "plain.csv", "FAILED", "The specified bucket does not exist");
+
+        putReadGrantDenyingPrivate(bucket);
+        putSource(bucket, "private.csv", address, Map.of("x-amz-tagging", "classification=private"));
+        assertImport(bucket, "private.csv", "FAILED", "Access Denied");
+
+        putSource(bucket, "managed.csv", address, Map.of("x-amz-server-side-encryption", "aws:kms"));
+        assertImport(bucket, "managed.csv", "FAILED", "Access Denied");
+
+        String key = EnforcementFixtures.createKmsKeyNamed(baseUri.getPort(), EnforcementFixtures.auth(OWNER, "kms"),
+                "alias/ses-import-" + suffix());
+        putSource(bucket, "customer.csv", address, Map.of("x-amz-server-side-encryption", "aws:kms",
+                "x-amz-server-side-encryption-aws-kms-key-id", key));
+        assertImport(bucket, "customer.csv", "FAILED", "Access Denied");
+        putKeyPolicy(key, decryptingFor(bucket + "/other.csv"));
+        assertImport(bucket, "customer.csv", "FAILED", "Access Denied");
+        putKeyPolicy(key, decryptingFor(bucket + "/customer.csv"));
+        assertImport(bucket, "customer.csv", "COMPLETED", null);
+    }
+
+    /** A key policy letting SES decrypt through S3 only the object {@code object} names, as its encryption context. */
+    private static String decryptingFor(String object) {
+        return """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Principal":{"AWS":"arn:aws:iam::%1$s:root"},"Action":"kms:*","Resource":"*"},
+                  {"Effect":"Allow","Principal":{"Service":"ses.amazonaws.com"},"Action":"kms:Decrypt","Resource":"*",
+                   "Condition":{"StringEquals":{"kms:EncryptionContext:aws:s3:arn":"arn:aws:s3:::%2$s"},
+                                "StringLike":{"kms:ViaService":"s3.*.amazonaws.com"}}}]}""".formatted(OWNER, object);
+    }
+
+    private static void putSource(String bucket, String key, String address, Map<String, String> headers) {
+        given().header("Authorization", EnforcementFixtures.auth(OWNER, "s3")).headers(headers)
+                .contentType("text/plain").body(address + ",BOUNCE\n")
+                .when().put("/" + bucket + "/" + key).then().statusCode(200);
+    }
+
+    /** The statement the SES guide's import steps give the bucket, its {@code aws:Referer} the account {@code referer}. */
+    private static void putReadGrant(String bucket, String referer) {
+        s3().contentType("application/json").body("""
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Service":"ses.amazonaws.com"},
+                  "Action":"s3:GetObject","Resource":"arn:aws:s3:::%s/*",
+                  "Condition":{"StringEquals":{"aws:Referer":"%s"}}}]}""".formatted(bucket, referer))
+                .when().put("/" + bucket + "?policy").then().statusCode(200);
+    }
+
+    /** The guide's statement for the owner's imports, and s3:ListBucket on the bucket for the same referer. */
+    private static void putReadAndListGrant(String bucket) {
+        s3().contentType("application/json").body("""
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Service":"ses.amazonaws.com"},
+                  "Action":"s3:GetObject","Resource":"arn:aws:s3:::%1$s/*",
+                  "Condition":{"StringEquals":{"aws:Referer":"%2$s"}}},
+                 {"Effect":"Allow","Principal":{"Service":"ses.amazonaws.com"},"Action":"s3:ListBucket",
+                  "Resource":"arn:aws:s3:::%1$s","Condition":{"StringEquals":{"aws:Referer":"%2$s"}}}]}"""
+                .formatted(bucket, OWNER))
+                .when().put("/" + bucket + "?policy").then().statusCode(200);
+    }
+
+    /** The guide's statement for the owner's imports, and a deny of objects tagged {@code classification=private}. */
+    private static void putReadGrantDenyingPrivate(String bucket) {
+        s3().contentType("application/json").body("""
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Service":"ses.amazonaws.com"},
+                  "Action":"s3:GetObject","Resource":"arn:aws:s3:::%1$s/*",
+                  "Condition":{"StringEquals":{"aws:Referer":"%2$s"}}},
+                 {"Effect":"Deny","Principal":{"Service":"ses.amazonaws.com"},"Action":"s3:GetObject",
+                  "Resource":"arn:aws:s3:::%1$s/*",
+                  "Condition":{"StringEquals":{"s3:ExistingObjectTag/classification":"private"}}}]}"""
+                .formatted(bucket, OWNER))
+                .when().put("/" + bucket + "?policy").then().statusCode(200);
+    }
+
+    private static void assertImport(String bucket, String key, String status, String errorMessage) {
+        String auth = EnforcementFixtures.auth(OWNER, "ses");
+        String jobId = given().header("Authorization", auth).contentType("application/json")
+                .body("""
+                    {"ImportDataSource":{"S3Url":"s3://%s/%s","DataFormat":"CSV"},
+                     "ImportDestination":{"SuppressionListDestination":{"SuppressionListImportAction":"PUT"}}}
+                    """.formatted(bucket, key))
+                .when().post("/v2/email/import-jobs").then().statusCode(200)
+                .extract().jsonPath().getString("JobId");
+
+        assertEquals(status, SesJobWaits.awaitImportJob(auth, jobId), key);
+        assertEquals(errorMessage, given().header("Authorization", auth)
+                .when().get("/v2/email/import-jobs/" + jobId).then().statusCode(200)
+                .extract().jsonPath().getString("FailureInfo.ErrorMessage"), key);
     }
 
     private static String trust(String service, String setArn) {

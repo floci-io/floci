@@ -64,6 +64,17 @@ class ParallelLocksInventoryTest {
     private static final Pattern DOCKER_ACTIVE_STREAMS_LOCK = Pattern.compile(
             "@ResourceLock\\(\\s*(?:value\\s*=\\s*)?ParallelLocks\\.DOCKER_ACTIVE_STREAMS\\b");
 
+    /**
+     * A write to the statics REST Assured routes every request through. A plain class shares its fork with three
+     * others, so while one of them points the statics at its own server its neighbours send their requests there too.
+     * Following the helpers that write these fields is not done here, because
+     * {@link RestAssuredJsonUtils#configureAwsContentTypes()} is called by nearly every integration test, and those
+     * run one class at a time.
+     */
+    private static final Pattern WRITES_THE_RESTASSURED_GLOBALS = Pattern.compile(
+            "RestAssured\\.(config|baseURI|basePath|rootPath|port|urlEncodingEnabled)\\s*="
+                    + "|RestAssured\\.replaceFiltersWith\\(|RestAssured\\.filters\\(|RestAssured\\.reset\\(");
+
     @Test
     void everyPlainFlociDockerStreamConsumerDeclaresItsLock() {
         Set<String> missing = missingLocks(USES_FLOCI_DOCKER_STREAMS, DOCKER_ACTIVE_STREAMS_LOCK);
@@ -122,6 +133,14 @@ class ParallelLocksInventoryTest {
         Set<String> missing = missingLocks(BUILDS_THE_CONFIG_MAPPING, CONFIG_MAPPING_LOCK);
         assertTrue(missing.isEmpty(), "Plain test classes that build the EmulatorConfig mapping without "
                 + "@ResourceLock(ParallelLocks.CONFIG_MAPPING): " + missing);
+    }
+
+    @Test
+    void everyPlainClassThatWritesTheRestAssuredGlobalsDeclaresThePortsLock() {
+        Set<String> missing = missingLocks(WRITES_THE_RESTASSURED_GLOBALS, PORTS_LOCK);
+        assertTrue(missing.isEmpty(), "Plain test classes that write the RestAssured globals without "
+                + "@ResourceLock(ParallelLocks.PORTS): " + missing + ". No other plain class may rewrite the statics "
+                + "while one of them points them at its own server.");
     }
 
     private static Set<String> missingLocks(Pattern usage, Pattern lock) {

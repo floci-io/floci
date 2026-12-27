@@ -126,7 +126,7 @@ class DynamoDbGsiRowsTest {
         service.updateTable(TABLE, null, null, List.of(new GlobalSecondaryIndex("ByNew",
                 List.of(new KeySchemaElement("new", "HASH")), null, "ALL", List.of())), List.of(),
                 List.of(new AttributeDefinition("new", "S")), REGION);
-        Map<DynamoDbGsiRows.Key, DynamoDbGsiRows> built = builtIndexes();
+        Map<DynamoDbIndexRows.Key, DynamoDbIndexRows> built = builtIndexes();
         assertEquals(2, built.size());
 
         JsonNode values = mapper.readTree("{\":v\": {\"S\": \"x\"}}");
@@ -377,13 +377,13 @@ class DynamoDbGsiRowsTest {
 
     // An index that is built twice gives the right rows, so only a look at the built ones can tell.
     @SuppressWarnings("unchecked")
-    private Map<DynamoDbGsiRows.Key, DynamoDbGsiRows> builtIndexes() throws ReflectiveOperationException {
+    private Map<DynamoDbIndexRows.Key, DynamoDbIndexRows> builtIndexes() throws ReflectiveOperationException {
         Field itemsByTable = DynamoDbService.class.getDeclaredField("itemsByTable");
         itemsByTable.setAccessible(true);
         Field indexes = DynamoDbTableItems.class.getDeclaredField("indexes");
         indexes.setAccessible(true);
         Object items = ((Map<String, DynamoDbTableItems>) itemsByTable.get(service)).values().iterator().next();
-        return Map.copyOf((Map<DynamoDbGsiRows.Key, DynamoDbGsiRows>) indexes.get(items));
+        return Map.copyOf((Map<DynamoDbIndexRows.Key, DynamoDbIndexRows>) indexes.get(items));
     }
 
     private DynamoDbService restarted(Path directory) {

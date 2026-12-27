@@ -11,6 +11,7 @@ import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.dsql.model.DsqlCluster;
 import io.floci.aws.services.iam.AccessDeniedMessages;
 import io.floci.aws.services.iam.AccessDeniedMessages.PolicyType;
+import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.IamPolicyEvaluator.ResourcePolicyDecision;
 import io.floci.aws.services.iam.IamService.CallerArns;
@@ -60,8 +61,8 @@ public class DsqlService implements Resettable {
     static final String PENDING_DELETE = "PENDING_DELETE";
 
     private static final int MAX_RESULTS = 100;
-    private static final String PUT_POLICY = "dsql:PutClusterPolicy";
-    private static final String DELETE_POLICY = "dsql:DeleteClusterPolicy";
+    private static final String PUT_POLICY = IamAuthorizedActions.actionFor("dsql", "PutClusterPolicy");
+    private static final String DELETE_POLICY = IamAuthorizedActions.actionFor("dsql", "DeleteClusterPolicy");
     private static final String INVALID_PAGE_TOKEN = "Invalid pagination token. Request a new token and try again.";
     static final String LOCKOUT = "The new policy would result in the calling principal being unable to further"
             + " update and delete this cluster's policy. Set the 'bypassPolicyLockoutSafetyCheck' parameter to"

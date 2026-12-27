@@ -791,7 +791,7 @@ class CloudFormationSchedulerScheduleIntegrationTest {
             assertEquals(output.get("ScheduleArn"), schedule.path("Arn").asString());
             assertEquals("OFF", schedule.path("FlexibleTimeWindow").path("Mode").asString());
             assertFalse(schedule.path("FlexibleTimeWindow").has("MaximumWindowInMinutes"));
-            assertFalse(schedule.path("Target").has("RetryPolicy"));
+            assertEquals(185, schedule.path("Target").path("RetryPolicy").path("MaximumRetryAttempts").asInt());
             assertFalse(schedule.path("Target").has("DeadLetterConfig"));
             assertFalse(schedule.path("Target").has("Input"));
             assertEquals(sqs.getQueueAttributes(queue.getQueueUrl(), List.of("QueueArn"), "us-east-1")
@@ -826,7 +826,7 @@ class CloudFormationSchedulerScheduleIntegrationTest {
             assertEquals("ENABLED", omitted.path("State").asString());
             assertOptionalScalarsAbsent(omitted);
             assertFalse(omitted.path("Target").has("Input"));
-            assertFalse(omitted.path("Target").has("RetryPolicy"));
+            assertEquals(185, omitted.path("Target").path("RetryPolicy").path("MaximumRetryAttempts").asInt());
             assertFalse(omitted.path("Target").has("DeadLetterConfig"));
             assertEquals("OFF", omitted.path("FlexibleTimeWindow").path("Mode").asString());
             assertFalse(omitted.path("FlexibleTimeWindow").has("MaximumWindowInMinutes"));
@@ -988,9 +988,10 @@ class CloudFormationSchedulerScheduleIntegrationTest {
     }
 
     private static void assertOptionalScalarsAbsent(JsonNode schedule) {
-        for (String field : List.of("Description", "ScheduleExpressionTimezone", "StartDate", "EndDate", "KmsKeyArn")) {
+        for (String field : List.of("Description", "StartDate", "EndDate", "KmsKeyArn")) {
             assertFalse(schedule.has(field), field);
         }
+        assertEquals("UTC", schedule.path("ScheduleExpressionTimezone").asString());
     }
 
     private String conditionalScheduleTemplate(Queue queue, boolean conditionalAddress,

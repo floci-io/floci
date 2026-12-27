@@ -198,6 +198,16 @@ name, while `Random` assigns a randomized UUID partition key. Cross-account Logs
 (`PutDestination`), IAM role permission checks, and the `CONTROL_MESSAGE` ping on filter creation
 are deferred.
 
+Floci does not deliver to an OTLP endpoint (`otlpDestination`, or `OtlpDestination` in a subscription filter policy),
+but with IAM enforcement on it checks the caller for the secret such a request names, as AWS does: "You must have
+`secretsmanager:GetSecretValue` permission on the secret and `kms:Decrypt` permission on its key". Both
+`PutSubscriptionFilter` and `PutAccountPolicy` need the read on the secret and, for a secret under a customer managed
+key, the decrypt on that key, made through Secrets Manager: `kms:ViaService` is `secretsmanager.<region>.amazonaws.com`
+and `kms:EncryptionContext:SecretARN` the secret's ARN. A key that is disabled, deleted or pending deletion is refused.
+The key is the one the secret's current value was written under, whatever an alias naming it points at since. The
+secret's version, which Secrets Manager also sends, is not in the context, and whether
+CloudWatch Logs itself may read the secret is not checked.
+
 ### Metric filters {#metric-filters}
 
 A metric filter turns newly ingested log events into CloudWatch metric samples. Each matching
@@ -466,6 +476,21 @@ aws logs put-retention-policy \
 adjacent query windows do not count their shared boundary twice. A whole-second sample
 before a fractional-second `EndTime` remains included.
 
+`GetMetricData` returns the `Timestamps` and `Values` of each result newest first, or oldest
+first when `ScanBy` is `TimestampAscending`.
+
+`MaxDatapoints` limits the datapoints of one `GetMetricData` page, counted over all its queries
+together. The default is 100,800. AWS documents neither an error for other values nor how a page is
+divided over the queries, so these are Floci's choices:
+
+- A `MaxDatapoints` below 1 or above 100,800 is read as the default.
+- A page takes the datapoints of all queries in time order, in the direction of `ScanBy`. The first
+  page lists every query, a later one only the queries it has datapoints of.
+- A result is `PartialData` while datapoints of it are left for a later page, and `Complete` on the
+  page that ends it.
+- `NextToken` continues the same queries, time range and `ScanBy`, with any `MaxDatapoints`. A token
+  from another request is refused with `InvalidNextToken`.
+
 The OTLP HTTP metrics endpoint accepts `POST /v1/metrics` with `application/json` or
 `application/x-protobuf`, optionally gzip-compressed. Requests are stored separately from classic
 CloudWatch metrics, retaining their OTLP resource, scope and metric data. The uncompressed request
@@ -622,7 +647,9 @@ SQS publishes its queue metrics under `AWS/SQS` once a minute; see
 [SQS CloudWatch Metrics](sqs.md#cloudwatch-metrics). EMR publishes its cluster metrics under
 `AWS/ElasticMapReduce` every five minutes; see [EMR CloudWatch metrics](emr.md#cloudwatch-metrics).
 MWAA publishes its environments' metrics under `AmazonMWAA` and `AWS/MWAA` once a minute; see
-[MWAA CloudWatch metrics](mwaa.md#cloudwatch-metrics).
+[MWAA CloudWatch metrics](mwaa.md#cloudwatch-metrics). Managed Service for Prometheus publishes its workspaces' and
+anomaly detectors' metrics under `AWS/Prometheus` once a minute; see
+[Managed Prometheus CloudWatch metrics](managed-prometheus.md#cloudwatch-metrics).
 
 Composite alarms support boolean rules over alarm states. Request `AlarmTypes` containing
 `CompositeAlarm` when describing them; the default describes metric alarms. Composite
@@ -636,7 +663,7 @@ whole: about 500 bytes of JSON each in `cwmetrics.json`. Services that publish t
 fill it without a `PutMetricData` call: an active SQS queue adds 8 to 11 datapoints a minute.
 
 Floci therefore keeps at most 100,000 datapoints per account in each namespace it publishes
-itself, `AWS/SQS`, `AWS/Redshift`, `AWS/ElasticMapReduce`, `AmazonMWAA` and `AWS/MWAA`
+itself, `AWS/SQS`, `AWS/Redshift`, `AWS/ElasticMapReduce`, `AmazonMWAA`, `AWS/MWAA` and `AWS/Prometheus`
 (`FLOCI_SERVICES_CLOUDWATCHMETRICS_MAX_STORED_DATAPOINTS`).
 Once a minute, an account holding more than that in one of those namespaces loses its oldest
 datapoints there, by datapoint timestamp and whichever metrics they belong to, until nine tenths

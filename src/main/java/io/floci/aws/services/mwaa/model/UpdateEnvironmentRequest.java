@@ -55,6 +55,9 @@ public class UpdateEnvironmentRequest {
     @JsonProperty("IdentityCenterConfiguration")
     private IdentityCenterConfiguration identityCenterConfiguration;
 
+    @JsonProperty("Teams")
+    private UpdateTeamsInput teams;
+
     @JsonProperty("WebserverAccessMode")
     private String webserverAccessMode;
 
@@ -136,6 +139,9 @@ public class UpdateEnvironmentRequest {
     public void setIdentityCenterConfiguration(IdentityCenterConfiguration identityCenterConfiguration) {
         this.identityCenterConfiguration = identityCenterConfiguration;
     }
+
+    public UpdateTeamsInput getTeams() { return teams; }
+    public void setTeams(UpdateTeamsInput teams) { this.teams = teams; }
 
     public String getWorkerReplacementStrategy() { return workerReplacementStrategy; }
     public void setWorkerReplacementStrategy(String workerReplacementStrategy) {

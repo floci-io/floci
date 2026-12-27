@@ -335,7 +335,10 @@ public final class RedshiftAuditSql {
         return i;
     }
 
-    private static String dollarDelimiter(String sql, int start) {
+    public static String dollarDelimiter(String sql, int start) {
+        if (start < 0 || start >= sql.length() || sql.charAt(start) != '$') {
+            return null;
+        }
         int i = start + 1;
         if (i < sql.length() && sql.charAt(i) == '$') {
             return "$$";

@@ -1,17 +1,25 @@
 package io.floci.aws.services.mwaa;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.IamEnforcementFilter;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.services.iam.IamAuthorizedActions;
+import io.floci.aws.services.kms.CallerKeyRequests;
+import io.floci.aws.services.kms.KmsJsonHandler;
 import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.kms.model.KmsGrant;
 import io.floci.aws.services.kms.model.KmsKey;
 import io.floci.aws.services.mwaa.model.Environment;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
+import tools.jackson.databind.JsonNode;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
@@ -21,8 +29,14 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.startsWith;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 /** The key checks and the grants, against the real KMS service. */
 class MwaaKmsKeyTest {
@@ -33,7 +47,13 @@ class MwaaKmsKeyTest {
 
     private final RegionResolver regionResolver = new RegionResolver(REGION, ACCOUNT);
     private final KmsService kms = new KmsService(new InMemoryStorageFactory(ACCOUNT), regionResolver);
-    private final MwaaKmsKey kmsKeys = new MwaaKmsKey(kms, regionResolver);
+    private final IamEnforcementFilter iam = Mockito.mock(IamEnforcementFilter.class);
+    private final MwaaKmsKey kmsKeys = keysOn(kms);
+
+    private MwaaKmsKey keysOn(KmsService service) {
+        return new MwaaKmsKey(new CallerKeyRequests(iam, service, new KmsJsonHandler(service,
+                JacksonConfig.jsonMapper(), regionResolver, null, null)), service, regionResolver);
+    }
 
     private static Environment environment(String name, String kmsKey) {
         Environment environment = new Environment();
@@ -104,6 +124,39 @@ class MwaaKmsKeyTest {
         assertTrue(grants.get("mwaa-fargate-access-for-etl").getOperations().contains("RetireGrant"));
     }
 
+    /** Each of the requests the table gives is decided as the caller, a grant with the name it will have. */
+    @Test
+    void theCallerNeedsEachRequestMadeForTheKey() {
+        String key = "arn:aws:kms:us-east-1:111122223333:key/11111111-2222-3333-4444-555555555555";
+        when(iam.enforces()).thenReturn(true);
+        when(iam.forwardedRefusal(any(), any(), any(), any(), any(), any())).thenReturn(Optional.empty());
+
+        kmsKeys.authorize("etl", key, REGION, "signed");
+
+        ArgumentCaptor<IamAuthorizedActions.Forwarded> uses = ArgumentCaptor.captor();
+        ArgumentCaptor<JsonNode> sent = ArgumentCaptor.captor();
+        verify(iam, times(5)).forwardedRefusal(eq("signed"), uses.capture(), eq(key), eq("111122223333"), eq(REGION),
+                sent.capture());
+        assertEquals("kms:DescribeKey", uses.getAllValues().getFirst().action());
+        assertEquals("mwaa-grant-for-env-mgmt-role-etl", sent.getAllValues().get(1).path("Name").asString());
+        assertEquals(PRINCIPAL, sent.getAllValues().get(1).path("GranteePrincipal").asString());
+
+        when(iam.forwardedRefusal(any(), any(), any(), any(), any(), any())).thenReturn(Optional.of("not authorized"));
+        AwsException refused = assertThrows(AwsException.class,
+                () -> kmsKeys.authorize("etl", key, REGION, "signed"));
+        assertEquals("AccessDeniedException", refused.getErrorCode());
+        assertEquals("ValidationException", assertThrows(AwsException.class,
+                () -> kmsKeys.authorize("etl", "alias/mwaa", REGION, "signed")).getErrorCode());
+    }
+
+    @Test
+    void nothingIsDecidedWithoutAKeyOrWithEnforcementOff() {
+        kmsKeys.authorize("etl", null, REGION, "signed");
+        kmsKeys.authorize("etl", "11111111-2222-3333-4444-555555555555", REGION, "signed");
+
+        verify(iam, never()).forwardedRefusal(any(), any(), any(), any(), any(), any());
+    }
+
     /** Another grant on the key stays, even one of the same name and principal. */
     @Test
     void onlyTheEnvironmentsOwnGrantsAreRetired() {
@@ -120,13 +173,44 @@ class MwaaKmsKeyTest {
                 kms.findKeyGrants(key.getArn()).stream().map(KmsGrant::getGrantId).toList());
     }
 
+    /** A service principal has the same suffix in every partition, unlike the endpoint a request is sent from. */
+    @Test
+    void aGrantInAChinaRegionNamesTheServicePrincipal() {
+        when(iam.enforces()).thenReturn(true);
+        when(iam.forwardedRefusal(any(), any(), any(), any(), any(), any())).thenReturn(Optional.empty());
+
+        kmsKeys.authorize("etl", "11111111-2222-3333-4444-555555555555", "cn-north-1", "signed");
+
+        ArgumentCaptor<JsonNode> sent = ArgumentCaptor.captor();
+        verify(iam, times(5)).forwardedRefusal(any(), any(), any(), any(), eq("cn-north-1"), sent.capture());
+        assertEquals("airflow.cn-north-1.amazonaws.com",
+                sent.getAllValues().get(1).path("GranteePrincipal").asString());
+    }
+
+    @Test
+    void aGrantThatCannotBeTakenOffDoesNotHideWhyTheEnvironmentFailed() {
+        KmsKey key = kms.createKey("mwaa", REGION);
+        KmsService failing = Mockito.spy(kms);
+        doThrow(new AwsException("LimitExceededException", "Too many grants", 400)).when(failing)
+                .createGrant(any(), any(), any(), any(), startsWith("mwaa-grant-for-cfn-mgmt-"), any(), any(),
+                        anyBoolean());
+        doThrow(new AwsException("KMSInternalException", "Try again", 500)).when(failing)
+                .retireGrant(any(), any(), any(), any());
+
+        AwsException failure = assertThrows(AwsException.class,
+                () -> keysOn(failing).attachGrants(environment("etl", key.getArn())));
+
+        assertEquals("LimitExceededException", failure.getErrorCode());
+    }
+
     @Test
     void aGrantThatCannotBeMadeTakesTheOnesBeforeItOff() {
         KmsKey key = kms.createKey("mwaa", REGION);
         KmsService failing = Mockito.spy(kms);
         doThrow(new AwsException("LimitExceededException", "Too many grants", 400)).when(failing)
-                .createGrant(any(), any(), any(), any(), startsWith("mwaa-grant-for-cfn-mgmt-"), any(), any());
-        MwaaKmsKey withFailingKms = new MwaaKmsKey(failing, regionResolver);
+                .createGrant(any(), any(), any(), any(), startsWith("mwaa-grant-for-cfn-mgmt-"), any(), any(),
+                        anyBoolean());
+        MwaaKmsKey withFailingKms = keysOn(failing);
 
         AwsException failure = assertThrows(AwsException.class,
                 () -> withFailingKms.attachGrants(environment("etl", key.getArn())));

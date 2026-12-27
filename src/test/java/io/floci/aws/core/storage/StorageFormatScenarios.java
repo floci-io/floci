@@ -194,8 +194,8 @@ final class StorageFormatScenarios {
      * {@code persistent/scoped-records.json}: the keys a service's account store keeps, written through
      * the storage factory: unprefixed keys left by a release before multi-account support (written to
      * the file directly, as that release did), account-prefixed keys in two accounts, and Region-scoped
-     * keys ({@code <account>/<region>/<key>}) written through a {@link RegionScopedStorage} view in two
-     * Regions. Nothing reads the unprefixed keys here, so they are not migrated.
+     * keys ({@code <account>/<region>/<key>}) from the legacy regional format. These inputs remain
+     * frozen for upgrade compatibility; new regional writes use the separately versioned dataset. Nothing reads the unprefixed keys here, so they are not migrated.
      */
     static void writeScopedRecordsPersistent(Path work, Path out) {
         Path file = work.resolve(SCOPED_RECORDS);
@@ -209,8 +209,8 @@ final class StorageFormatScenarios {
             AccountAwareStorageBackend<String> store = factory.create("appconfig", SCOPED_RECORDS, STRINGS);
             store.put("account-record", "default account");
             store.putForAccount(OTHER_ACCOUNT, "account-record", "other account");
-            regionView(factory, "us-east-1").put("regional", "default Region");
-            regionView(factory, "eu-west-1").put("regional", "other Region");
+            store.put("us-east-1/regional", "default Region");
+            store.put("eu-west-1/regional", "other Region");
             factory.flushAll();
             copy(file, out.resolve("persistent/" + SCOPED_RECORDS));
         } finally {

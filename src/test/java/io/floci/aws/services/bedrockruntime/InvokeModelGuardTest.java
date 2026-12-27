@@ -55,7 +55,7 @@ class InvokeModelGuardTest {
     void refuseTheUnknownGuardrail() {
         doThrow(new AwsException("ValidationException",
                 "The guardrail identifier or version provided in the request does not exist.", 400))
-                .when(guardrails).requireGuardrail(eq(REGION), eq(UNKNOWN_ID), any(), anyBoolean());
+                .when(guardrails).requireGuardrail(eq(REGION), eq(UNKNOWN_ID), any(), anyBoolean(), anyBoolean());
     }
 
     private InvokeModelGuard guard(String identifier, String version, String trace) {

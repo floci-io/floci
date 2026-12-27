@@ -2,6 +2,8 @@ package io.floci.aws.services.ec2instanceconnect;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.IamEnforcementFilter;
+import io.floci.aws.services.ec2.Ec2Service;
+import io.floci.aws.services.ec2.model.Tag;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.model.AccessKey;
 import io.floci.aws.testing.IamEnforcementProfile;
@@ -10,6 +12,7 @@ import io.quarkus.test.junit.TestProfile;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
 
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
@@ -27,12 +30,15 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 class InstanceConnectTunnelConditionKeysIntegrationTest {
 
     private static final String ACTION = "ec2-instance-connect:OpenTunnel";
-    private static final String ENDPOINT = "arn:aws:ec2:us-east-1:000000000000:instance-connect-endpoint/eice-0123456789abcdef0";
+    private static final String ENDPOINTS = "arn:aws:ec2:us-east-1:000000000000:instance-connect-endpoint/";
+    private static final String ENDPOINT = ENDPOINTS + "eice-0123456789abcdef0";
 
     @Inject
     IamService iam;
     @Inject
     IamEnforcementFilter enforcement;
+    @Inject
+    Ec2Service ec2;
 
     @Test
     void anAllowScopedToPortAddressAndDurationAppliesToTheTunnelsQuery() {
@@ -61,6 +67,23 @@ class InstanceConnectTunnelConditionKeysIntegrationTest {
         assertDenied(key, "3389", "10.0.0.5", "300");
     }
 
+    @Test
+    void anAllowScopedToATagReadsTheEndpointsTags() {
+        String key = userWith("""
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"ec2-instance-connect:OpenTunnel",
+                  "Resource":"*","Condition":{"StringEquals":{"aws:ResourceTag/Team":"ops"}}}]}""");
+        assertDenied(key, "22", "10.0.0.5", "300");
+
+        String subnet = ec2.describeSubnets("us-east-1", List.of(), Map.of()).getFirst().getSubnetId();
+        String tagged = ec2.createInstanceConnectEndpoint("us-east-1", subnet, List.of(), null, null,
+                List.of(new Tag("Team", "ops")), null).getInstanceConnectEndpointId();
+        try {
+            assertDoesNotThrow(() -> open(key, ENDPOINTS + tagged, "22", "10.0.0.5", "300"));
+        } finally {
+            ec2.deleteInstanceConnectEndpoint("us-east-1", tagged);
+        }
+    }
+
     private String userWith(String policy) {
         String user = "eice-" + UUID.randomUUID().toString().substring(0, 8);
         iam.createUser(user, "/");
@@ -70,8 +93,12 @@ class InstanceConnectTunnelConditionKeysIntegrationTest {
     }
 
     private void open(String accessKeyId, String port, String ip, String max) {
+        open(accessKeyId, ENDPOINT, port, ip, max);
+    }
+
+    private void open(String accessKeyId, String endpoint, String port, String ip, String max) {
         Map<String, String> query = Map.of("remotePort", port, "privateIpAddress", ip, "maxTunnelDuration", max);
-        enforcement.authorizeRequestParameters(auth(accessKeyId, "ec2-instance-connect"), ACTION, ENDPOINT,
+        enforcement.authorizeRequestParameters(auth(accessKeyId, "ec2-instance-connect"), ACTION, endpoint,
                 query::get);
     }
 

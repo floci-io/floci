@@ -4,6 +4,7 @@ import com.github.dockerjava.api.DockerClient;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.docker.ContainerBuilder;
+import io.floci.aws.core.common.docker.ContainerCommands;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
@@ -232,7 +233,7 @@ class CodeBuildRunnerServiceRoleTest {
                 mock(Ec2Service.class),
                 new CodeBuildRoleCredentials(credentials,
                         new ContainerCredentialsEndpoint(server, proxy, new EcsTaskLinkLocalAddresses()))));
-        doReturn(CodeBuildRunner.PhaseResult.ofSuccess()).when(runner)
+        doReturn(ContainerCommands.Result.ofSuccess()).when(runner)
                 .runPhase(anyString(), anyString(), anyList(), anyList(), anyInt(), any(AtomicBoolean.class), any());
 
         Build build = new Build();

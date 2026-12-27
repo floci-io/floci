@@ -92,6 +92,7 @@ class EcsTaskRoleCredentialsServerIntegrationTest {
 
             HttpResponse<String> response = get(client, endpoint + path);
             assertEquals(200, response.statusCode());
+            assertEquals(HttpClient.Version.HTTP_1_1, response.version());
             assertTrue(workerLookup.get(), "Credential storage must run on a worker thread");
             JsonObject body = new JsonObject(response.body());
             assertEquals(roleArn, body.getString("RoleArn"));

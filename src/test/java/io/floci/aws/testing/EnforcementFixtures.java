@@ -8,6 +8,7 @@ import io.restassured.path.xml.XmlPath;
 import io.restassured.response.ValidatableResponse;
 import io.restassured.specification.RequestSpecification;
 import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.net.URI;
 import java.net.URLEncoder;
@@ -288,21 +289,29 @@ public final class EnforcementFixtures {
      */
     public static ValidatableResponse executeApiGet(int port, String path, SignedSession session, String region)
             throws Exception {
-        return given().headers(executeApiHeaders("localhost:" + port, path, session, region)).when().get(path).then();
+        return given().headers(executeApiHeaders("GET", "localhost:" + port, path, null, session, region))
+                .when().get(path).then();
     }
 
     /** As above, on the execute-api host {@code host}, which the request names in its {@code Host} header. */
     public static ValidatableResponse executeApiGetOnHost(String host, String path, SignedSession session,
                                                           String region) throws Exception {
-        return given().headers(executeApiHeaders(host, path, session, region)).header("Host", host)
+        return given().headers(executeApiHeaders("GET", host, path, null, session, region)).header("Host", host)
                 .when().get(path).then();
     }
 
-    /** The headers a GET of {@code path} sent to {@code host} carries, signed by {@code session} for real. */
-    private static Map<String, String> executeApiHeaders(String host, String path, SignedSession session,
-                                                         String region) throws Exception {
-        Map<String, String> headers = new LinkedHashMap<>(ExecuteApiRequestSigner.signedHeaders("GET", path, Map.of(),
-                host, null, session.accessKeyId(), session.secretAccessKey(), region, Instant.now()));
+    /** As {@link #executeApiGet}, a POST of the JSON {@code body}. */
+    public static ValidatableResponse executeApiPost(int port, String path, byte[] body, SignedSession session,
+                                                     String region) throws Exception {
+        return given().headers(executeApiHeaders("POST", "localhost:" + port, path, body, session, region))
+                .contentType("application/json").body(body).when().post(path).then();
+    }
+
+    /** The headers a {@code method} of {@code path} sent to {@code host} carries, signed by {@code session} for real. */
+    private static Map<String, String> executeApiHeaders(String method, String host, String path, byte[] body,
+                                                         SignedSession session, String region) throws Exception {
+        Map<String, String> headers = new LinkedHashMap<>(ExecuteApiRequestSigner.signedHeaders(method, path,
+                Map.of(), host, body, session.accessKeyId(), session.secretAccessKey(), region, Instant.now()));
         headers.put("X-Amz-Security-Token", session.sessionToken());
         return headers;
     }
@@ -517,6 +526,19 @@ public final class EnforcementFixtures {
     }
 
     /**
+     * Replaces {@code bucket}'s policy with a single statement for {@code principalArn} covering
+     * the bucket and its objects.
+     */
+    public static void putBucketPolicy(int port, Filter signer, String bucket, String effect,
+                                       String action, String principalArn) {
+        String body = policyOf("{\"Effect\":\"" + effect + "\",\"Principal\":{\"AWS\":\"" + principalArn
+                + "\"},\"Action\":\"" + action + "\",\"Resource\":[\"arn:aws:s3:::" + bucket
+                + "\",\"arn:aws:s3:::" + bucket + "/*\"]}");
+        given().port(port).filter(signer).body(body)
+                .when().put("/" + bucket + "?policy").then().statusCode(200);
+    }
+
+    /**
      * Creates a versioned bucket holding {@code present.txt}, and {@code deleted.txt} under a delete
      * marker, registering its removal with {@code cleanup} as soon as it exists, and returns its name.
      * Both objects hold a two-line CSV body, so SelectObjectContent can read {@code present.txt}.
@@ -661,15 +683,33 @@ public final class EnforcementFixtures {
         return prefix + "-" + UUID.randomUUID().toString().substring(0, 8);
     }
 
+    /** An assume-role trust policy allowing {@code principal} (a statement's Principal as JSON) to call {@code sts:AssumeRole}. */
+    public static String trustPolicy(String principal) {
+        return policyOf("{\"Effect\":\"Allow\",\"Principal\":" + principal + ",\"Action\":\"sts:AssumeRole\"}");
+    }
+
     /** An IAM policy document of {@code statements}, each as {@link #statement} gives one, joined by commas. */
     public static String policyOf(String statements) {
         return "{\"Version\":\"2012-10-17\",\"Statement\":[" + statements + "]}";
+    }
+
+    /** A trust policy that lets the service principal {@code service} assume the role. */
+    public static String serviceTrust(String service) {
+        return policyOf("{\"Effect\":\"Allow\",\"Principal\":{\"Service\":\"" + service
+                + "\"},\"Action\":\"sts:AssumeRole\"}");
     }
 
     /** A single-action, single-resource IAM statement, ready to place in a policy's Statement array. */
     public static String statement(String effect, String action, String resource) {
         return JsonNodeFactory.instance.objectNode().put("Effect", effect).put("Action", action)
                 .put("Resource", resource).toPrettyString();
+    }
+
+    /** A single-resource IAM statement of several actions, ready to place in a policy's Statement array. */
+    public static String statement(String effect, List<String> actions, String resource) {
+        ObjectNode statement = JsonNodeFactory.instance.objectNode().put("Effect", effect);
+        actions.forEach(statement.putArray("Action")::add);
+        return statement.put("Resource", resource).toPrettyString();
     }
 
     private static RequestSpecification s3(int port, String authorization) {

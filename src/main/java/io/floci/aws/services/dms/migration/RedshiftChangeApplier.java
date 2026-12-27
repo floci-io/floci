@@ -28,6 +28,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.UUID;
+import java.util.function.BiPredicate;
 import java.util.stream.Collectors;
 
 /**
@@ -97,13 +98,23 @@ public class RedshiftChangeApplier {
      * @return the end of the last transaction the target holds, or {@code null} when none
      */
     String appliedThrough(DmsMigrationRun run, RedshiftTarget target) throws SQLException {
+        return appliedThrough(run, target, PostgresChangeSource::isBefore);
+    }
+
+    /**
+     * Where the target's changes from the task's source end, ordering positions with {@code isBefore}.
+     *
+     * @return the end of the last transaction the target holds, or {@code null} when none
+     */
+    String appliedThrough(DmsMigrationRun run, RedshiftTarget target, BiPredicate<String, String> isBefore)
+            throws SQLException {
         try (Connection connection = tableLoader.openConnection(target)) {
             String table = createCheckpointTable(connection, run);
             // Only the tables that hold this task's position are touched; another task's may be read-only to us.
             Map<String, String> holding = new LinkedHashMap<>();
             for (String saved : checkpointTables(connection)) {
                 try {
-                    String found = savedPosition(connection, saved, run);
+                    String found = savedPosition(connection, saved, run, isBefore);
                     if (found != null) {
                         holding.put(saved, found);
                     }
@@ -117,7 +128,7 @@ public class RedshiftChangeApplier {
             String through = null;
             if (run.resumed()) {
                 for (String found : holding.values()) {
-                    if (through == null || PostgresChangeSource.isBefore(through, found)) {
+                    if (through == null || isBefore.test(through, found)) {
                         through = found;
                     }
                 }
@@ -162,8 +173,8 @@ public class RedshiftChangeApplier {
         return tables;
     }
 
-    private static String savedPosition(Connection connection, String table, DmsMigrationRun run)
-            throws SQLException {
+    private static String savedPosition(Connection connection, String table, DmsMigrationRun run,
+                                        BiPredicate<String, String> isBefore) throws SQLException {
         try (PreparedStatement statement = connection.prepareStatement("SELECT "
                 + PostgresWire.quoteIdentifier("checkpoint") + " FROM " + table + " WHERE "
                 + PostgresWire.quoteIdentifier("task_arn") + " = ?")) {
@@ -172,7 +183,7 @@ public class RedshiftChangeApplier {
             try (ResultSet rows = statement.executeQuery()) {
                 while (rows.next()) {
                     String found = rows.getString(1);
-                    if (found != null && (through == null || PostgresChangeSource.isBefore(through, found))) {
+                    if (found != null && (through == null || isBefore.test(through, found))) {
                         through = found;
                     }
                 }

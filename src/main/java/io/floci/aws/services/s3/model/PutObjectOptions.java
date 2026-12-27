@@ -30,6 +30,9 @@ public class PutObjectOptions {
     private String checksumAlgorithm;
     private String ifMatch;
     private String ifNoneMatch;
+    // The operation storing the object, as botocore names it, which a Block Public Access setting may refuse a public
+    // ACL; null for a write no setting refuses one, as a completed multipart upload.
+    private String storingOperation;
     private Map<String, String> tagging;
 
     public String getStorageClass() { return storageClass; }
@@ -109,6 +112,12 @@ public class PutObjectOptions {
 
     public String getIfNoneMatch() { return ifNoneMatch; }
     public PutObjectOptions withIfNoneMatch(String ifNoneMatch) { this.ifNoneMatch = ifNoneMatch; return this; }
+
+    public String getStoringOperation() { return storingOperation; }
+    public PutObjectOptions withStoringOperation(String storingOperation) {
+        this.storingOperation = storingOperation;
+        return this;
+    }
 
     public Map<String, String> getTagging() { return tagging; }
     public PutObjectOptions withTagging(Map<String, String> tagging) { this.tagging = tagging; return this; }

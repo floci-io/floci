@@ -15,8 +15,8 @@ result shape and the element it is wrapped in with `results=True`, the shapes th
 `record_check` builds for any service's CloudTrail shapes; `regen_sts_cloudtrail_shapes.py` keeps the
 same for STS but its errors.
 A generator that names its operations instead switches `main()` to `build_constraints()`, as
-`regen_iam_shapes.py`, `regen_sts_shapes.py`, `regen_ecr_shapes.py`, `regen_resource_groups_shapes.py` and
-`regen_logs_delivery_shapes.py` do, and so does one passing `constraints=True` for every operation with an input.
+`regen_iam_shapes.py`, `regen_sts_shapes.py`, `regen_ecr_shapes.py`, `regen_resource_groups_shapes.py`,
+`regen_logs_delivery_shapes.py` and `regen_wafv2_shapes.py` do, and so does one passing `constraints=True` for every operation with an input.
 A generator adds a reading of its own model beside the shapes with `extend`, as `regen_kms_shapes.py` adds the key
 members KMS refuses an alias in.
 
@@ -28,7 +28,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 
 from regen_partitions import load_model as load_json_model
@@ -90,6 +90,29 @@ def record_check(member_traits: set[str]) -> Callable[[str, dict], None]:
     return readable
 
 
+def referred(shape: dict, keys: bool = False) -> list[str]:
+    """The shapes `shape` names: those of its members, of its elements, or of its values and, with `keys`, its keys."""
+    if shape["type"] == "structure":
+        return [spec["shape"] for spec in shape.get("members", {}).values()]
+    if shape["type"] == "list":
+        return [shape["member"]["shape"]]
+    if shape["type"] == "map":
+        return [shape[side]["shape"] for side in (("key", "value") if keys else ("value",))]
+    return []
+
+
+def reached(roots: Iterable[str], follow: Callable[[str], Iterable[str]]) -> list[str]:
+    """`roots` and every shape one leads to, each named once. `follow` gives the shapes a shape leads to."""
+    seen: dict[str, None] = {}
+    pending = list(roots)
+    while pending:
+        name = pending.pop()
+        if name not in seen:
+            seen[name] = None
+            pending.extend(follow(name))
+    return list(seen)
+
+
 def build(model: dict, provenance: str, generator: str, outputs: bool = False, required: bool = False,
           results: bool = False, sensitive: bool = False, errors: bool = False,
           check: Callable[[str, dict], None] | None = None) -> dict:
@@ -102,45 +125,49 @@ def build(model: dict, provenance: str, generator: str, outputs: bool = False, r
     each modeled error code is answered by. `check` sees every shape kept, by name and as the model
     declares it, and raises for one the file's reader cannot read."""
     shapes = model["shapes"]
-    kept: dict[str, dict] = {}
+    operations = {}
+    wrapped = {}
+    roots: list[str] = []
+    for name, operation in sorted(model["operations"].items()):
+        if "input" in operation:
+            operations[name] = operation["input"]["shape"]
+            roots.append(operation["input"]["shape"])
+        if (outputs or results) and "output" in operation:
+            roots.append(operation["output"]["shape"])
+        if results and "output" in operation:
+            wrapped[name] = {"shape": operation["output"]["shape"],
+                             "resultWrapper": operation["output"].get("resultWrapper")}
 
-    def keep(name: str, body_only: bool = False) -> None:
-        if name in kept:
-            return
+    def members(name: str) -> dict[str, str]:
+        return {member: spec["shape"] for member, spec in shapes[name].get("members", {}).items()
+                if not (name in roots and "location" in spec)}
+
+    def follow(name: str) -> Iterable[str]:
+        led = members(name).values() if shapes[name]["type"] == "structure" else referred(shapes[name])
+        for child in led:
+            if child in roots and len(members(child)) != len(shapes[child].get("members", {})):
+                raise ValueError(f"{name} holds {child}, whose members outside the body are left out")
+        return led
+
+    def entry(name: str) -> dict:
         shape = shapes[name]
         if check is not None:
             check(name, shape)
         kind = shape["type"]
-        entry: dict = {"type": kind}
+        kept: dict = {"type": kind}
         if sensitive and shape.get("sensitive"):
-            entry["sensitive"] = True
-        kept[name] = entry
+            kept["sensitive"] = True
         if kind == "structure":
-            members = {member: spec for member, spec in shape.get("members", {}).items()
-                       if not (body_only and "location" in spec)}
             if required and "required" in shape:
-                entry["required"] = [member for member in shape["required"] if member in members]
-            entry["members"] = {member: spec["shape"] for member, spec in members.items()}
-            for spec in members.values():
-                keep(spec["shape"])
+                kept["required"] = [member for member in shape["required"] if member in members(name)]
+            kept["members"] = members(name)
         elif kind == "list":
-            entry["member"] = shape["member"]["shape"]
-            keep(shape["member"]["shape"])
+            kept["member"] = shape["member"]["shape"]
         elif kind == "map":
-            entry["value"] = shape["value"]["shape"]
-            keep(shape["value"]["shape"])
+            kept["value"] = shape["value"]["shape"]
+        return kept
 
-    operations = {}
-    wrapped = {}
-    for name, operation in sorted(model["operations"].items()):
-        if "input" in operation:
-            operations[name] = operation["input"]["shape"]
-            keep(operation["input"]["shape"], body_only=True)
-        if (outputs or results) and "output" in operation:
-            keep(operation["output"]["shape"], body_only=True)
-        if results and "output" in operation:
-            wrapped[name] = {"shape": operation["output"]["shape"],
-                             "resultWrapper": operation["output"].get("resultWrapper")}
+    kept = {name: entry(name) for name in reached(roots, follow)}
 
     document = {
         "_source": {
@@ -188,34 +215,27 @@ def build_constraints(model: dict, operations: tuple[str, ...], provenance: str,
     the URI, query string or headers, so it suits the JSON protocols, whose members all travel in
     the body. `query` names, under `query`, the members each operation carries in the query string
     (`query_members`), for a service that also answers the REST protocol its model gives."""
-    kept: dict[str, dict] = {}
+    shapes = model["shapes"]
 
-    def keep(name: str) -> None:
-        if name in kept:
-            return
-        shape = model["shapes"][name]
-        entry = {k: shape[k] for k in ("type", "required", "min", "max", "pattern", "quotedPattern", "enum")
-                 if k in shape}
+    def entry(name: str) -> dict:
+        shape = shapes[name]
+        kept = {k: shape[k] for k in ("type", "required", "min", "max", "pattern", "quotedPattern", "enum")
+                if k in shape}
         if sensitive and shape.get("sensitive"):
-            entry["sensitive"] = True
+            kept["sensitive"] = True
         if union and shape.get("union"):
-            entry["union"] = True
-        kept[name] = entry
+            kept["union"] = True
         if shape["type"] == "structure":
-            entry["members"] = {k: v["shape"] for k, v in shape.get("members", {}).items()}
-            for child in entry["members"].values():
-                keep(child)
+            kept["members"] = {k: v["shape"] for k, v in shape.get("members", {}).items()}
         elif shape["type"] == "list":
-            entry["member"] = shape["member"]["shape"]
-            keep(entry["member"])
+            kept["member"] = shape["member"]["shape"]
         elif shape["type"] == "map":
             for side in ("key", "value"):
-                entry[side] = shape[side]["shape"]
-                keep(entry[side])
+                kept[side] = shape[side]["shape"]
+        return kept
 
     inputs = {name: model["operations"][name]["input"]["shape"] for name in operations}
-    for name in inputs.values():
-        keep(name)
+    kept = {name: entry(name) for name in reached(inputs.values(), lambda name: referred(shapes[name], keys=True))}
     document = {"_source": {"generator": generator, "botocore": provenance}, "operations": inputs}
     if query:
         document["query"] = query_members(model, operations)
@@ -292,6 +312,19 @@ def generator_name(script: str) -> str:
     its file name when it runs from outside the repository."""
     path = Path(script).resolve()
     return path.relative_to(REPO_ROOT).as_posix() if path.is_relative_to(REPO_ROOT) else path.name
+
+
+def body_members(operations: tuple[str, ...]) -> Callable[[dict], dict]:
+    """A `prepare` for `main` that keeps only the JSON body members of `operations`' inputs: URI, query
+    and header members are transport inputs, outside the body a handler checks."""
+    def prepare(model: dict) -> dict:
+        for operation in operations:
+            shape = model["shapes"][model["operations"][operation]["input"]["shape"]]
+            shape["members"] = {name: member for name, member in shape["members"].items()
+                                if "location" not in member}
+            shape["required"] = [name for name in shape.get("required", []) if name in shape["members"]]
+        return model
+    return prepare
 
 
 def main(argv: list[str] | None, *, script: str, model: Path, output: Path,

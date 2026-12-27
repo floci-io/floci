@@ -150,7 +150,7 @@ class Ec2ModifyVolumeIntegrationTest {
             .when().post("/")
             .then().statusCode(400)
                 .body("Response.Errors.Error.Code", equalTo("InvalidParameterCombination"))
-                .body("Response.Errors.Error.Message", equalTo("The parameter Throughput is not supported for standard volumes"));
+                .body("Response.Errors.Error.Message", equalTo("The throughput parameter is not supported for standard volumes."));
 
         given().header("Authorization", AUTH_HEADER)
                 .formParam("Action", "ModifyVolume")
@@ -159,7 +159,7 @@ class Ec2ModifyVolumeIntegrationTest {
             .when().post("/")
             .then().statusCode(400)
                 .body("Response.Errors.Error.Code", equalTo("InvalidParameterCombination"))
-                .body("Response.Errors.Error.Message", equalTo("The parameter iops is not supported for standard volumes"));
+                .body("Response.Errors.Error.Message", equalTo("The parameter iops is not supported for standard volumes."));
 
         given().header("Authorization", AUTH_HEADER)
                 .formParam("Action", "ModifyVolume")

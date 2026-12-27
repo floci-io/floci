@@ -4,6 +4,7 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.dns.DnsForwardingRule;
 import io.floci.aws.core.common.dns.DnsForwardingRuleSource;
+import io.floci.core.dns.DnsTarget;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.databind.JsonNode;
@@ -74,16 +75,16 @@ public class Route53ResolverDnsForwardingRules implements DnsForwardingRuleSourc
      * binds and forwards over IPv4 only, and a rule left with no usable target is dropped rather
      * than applied, so its queries resolve as they would without it.
      */
-    private static Optional<List<DnsForwardingRule.Target>> targetsOf(ObjectNode rule) {
-        List<DnsForwardingRule.Target> targets = new ArrayList<>();
+    private static Optional<List<DnsTarget>> targetsOf(ObjectNode rule) {
+        List<DnsTarget> targets = new ArrayList<>();
         for (JsonNode target : rule.path("TargetIps")) {
             String address = text(target, "Ip");
             if (address == null || address.isBlank()) {
                 continue;
             }
-            int port = JsonNodes.asInt(target.path("Port"), DnsForwardingRule.Target.DEFAULT_DNS_PORT);
-            targets.add(new DnsForwardingRule.Target(address.trim(),
-                    port > 0 && port <= 65535 ? port : DnsForwardingRule.Target.DEFAULT_DNS_PORT));
+            int port = JsonNodes.asInt(target.path("Port"), DnsTarget.DEFAULT_PORT);
+            targets.add(new DnsTarget(address.trim(),
+                    port > 0 && port <= 65535 ? port : DnsTarget.DEFAULT_PORT));
         }
         return targets.isEmpty() ? Optional.empty() : Optional.of(targets);
     }

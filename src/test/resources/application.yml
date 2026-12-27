@@ -23,6 +23,7 @@ floci:
     allow-unknown-regions: false
   ai-mock-config-file: ${AI_MOCK_CONFIG:src/test/resources/fixtures/ai-mock-config.json}
   storage:
+    # region-migration-file: /path/to/region-mappings.json  # FLOCI_STORAGE_REGION_MIGRATION_FILE
     mode: memory
     persistent-path: ./target/test-data
     prune-volumes-on-delete: true
@@ -328,6 +329,9 @@ floci:
       enabled: true
       xks:
         allowed-private-proxy-hosts: []
+      attestation:
+        trusted-root-certificates-path: ""
+        pcr8-service-names: {}
     cognito:
       enabled: true
       google-issuer: https://accounts.google.com
@@ -438,6 +442,7 @@ floci:
       enabled: true
       guardrails:
         enabled: false
+        semantic-checks: none
     eks:
       enabled: true
       mock: true
@@ -633,6 +638,10 @@ floci:
       enabled: true
     signer:
       enabled: true
+    amplify:
+      enabled: true
+    rolesanywhere:
+      enabled: true
     xray:
       enabled: true
     cognitoidentity:
@@ -643,6 +652,7 @@ floci:
       enabled: true
     aps:
       enabled: true
+      cloudwatch-metrics-enabled: false   # tests publish themselves, so no tick drains another test's evaluations
       endpoint-strategy: floci
     lakeformation:
       enabled: true

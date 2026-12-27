@@ -1,6 +1,9 @@
 package io.floci.aws.services.iam;
 
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.RequestResources;
+import io.floci.aws.services.iam.IamAuthorizedActions.BrokerCheck;
+import io.floci.aws.services.iam.ServiceRoleAuthorizer.Permission;
 import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
 import org.junit.jupiter.api.Test;
@@ -22,6 +25,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -40,6 +44,68 @@ class IamAuthorizedActionsTest {
         assertEquals(List.of(new IamAuthorizedActions.PerEntry("secretsmanager:GetSecretValue", "Secret")),
                 IamAuthorizedActions.perEntry("secretsmanager:BatchGetSecretValue"));
         assertEquals(List.of(), IamAuthorizedActions.perEntry("secretsmanager:GetSecretValue"));
+    }
+
+    /**
+     * The S3 user guide's ACL overview gives the default ACL as the owner's full control, each canned ACL's grants as
+     * its table does ("The AllUsers group ... gets READ access", "Bucket owner gets READ access. If you specify this
+     * canned ACL when creating a bucket, Amazon S3 ignores it."), and the All Users group, not the Authenticated Users
+     * group, as admitting unsigned requests.
+     */
+    @Test
+    void cannedAclsAndPredefinedGroupsAreAsTheAclOverviewGivesThem() {
+        String allUsers = "http://acs.amazonaws.com/groups/global/AllUsers";
+        assertEquals(List.of(new IamAuthorizedActions.AclGrant("owner", "", List.of("FULL_CONTROL"))),
+                IamAuthorizedActions.defaultAclGrants());
+        assertEquals(List.of(new IamAuthorizedActions.AclGrant("owner", "", List.of("FULL_CONTROL")),
+                        new IamAuthorizedActions.AclGrant("group", allUsers, List.of("READ"))),
+                IamAuthorizedActions.cannedAcl("public-read").orElseThrow().grants());
+        IamAuthorizedActions.CannedAcl bucketOwnerRead = IamAuthorizedActions.cannedAcl("bucket-owner-read")
+                .orElseThrow();
+        assertTrue(bucketOwnerRead.grants().get(1).toBucketOwner());
+        assertEquals(Set.of("bucket"), bucketOwnerRead.ignoredCreating());
+        assertEquals(Set.of(), IamAuthorizedActions.cannedAcl("public-read").orElseThrow().ignoredCreating());
+        assertEquals(Optional.empty(), IamAuthorizedActions.cannedAcl("public-write"));
+        assertEquals(Optional.empty(), IamAuthorizedActions.cannedAcl(null));
+        assertTrue(IamAuthorizedActions.aclGroupAdmitsUnsigned(allUsers));
+        assertFalse(IamAuthorizedActions.aclGroupAdmitsUnsigned(
+                "http://acs.amazonaws.com/groups/global/AuthenticatedUsers"));
+        assertFalse(IamAuthorizedActions.aclGroupAdmitsUnsigned(null));
+        assertTrue(IamAuthorizedActions.aclPermissionCovers("FULL_CONTROL", "READ"));
+        assertTrue(IamAuthorizedActions.aclPermissionCovers("READ", "READ"));
+        assertFalse(IamAuthorizedActions.aclPermissionCovers("READ", "FULL_CONTROL"));
+        assertFalse(IamAuthorizedActions.aclPermissionCovers("READ", "WRITE"));
+    }
+
+    /**
+     * The S3 user guide's Object Ownership page lists Bucket owner enforced under "ACLs disabled", says such a bucket
+     * accepts "the bucket-owner-full-control canned ACL or equivalent forms of this ACL expressed in XML", and gives
+     * the bucket owner the new objects other accounts write with that canned ACL where Bucket owner preferred is set.
+     */
+    @Test
+    void eachObjectOwnershipSettingIsAsTheObjectOwnershipPageSays() {
+        assertEquals(Optional.of(new IamAuthorizedActions.ObjectOwnershipSetting(true, "bucket-owner-full-control",
+                null)), IamAuthorizedActions.objectOwnership("BucketOwnerEnforced"));
+        assertEquals(Optional.of(new IamAuthorizedActions.ObjectOwnershipSetting(false, null,
+                "bucket-owner-full-control")), IamAuthorizedActions.objectOwnership("BucketOwnerPreferred"));
+        assertEquals(Optional.of(new IamAuthorizedActions.ObjectOwnershipSetting(false, null, null)),
+                IamAuthorizedActions.objectOwnership("ObjectWriter"));
+        assertEquals(Optional.empty(), IamAuthorizedActions.objectOwnership("bucketownerenforced"));
+        assertEquals(Optional.empty(), IamAuthorizedActions.objectOwnership(null));
+        Set<String> canned = Set.of("private", "bucket-owner-full-control");
+        for (String broken : List.of("{\"aclsDisabled\": true}", "{\"aclsDisabled\": false, \"accepts\": \"private\"}",
+                "{\"aclsDisabled\": \"yes\", \"accepts\": \"private\"}",
+                "{\"aclsDisabled\": true, \"accepts\": \"owner-only\"}",
+                "{\"aclsDisabled\": false, \"ownedByBucketOwnerWith\": \"owner-only\"}")) {
+            assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.readObjectOwnership(
+                    JacksonConfig.jsonMapper().readTree("{\"BucketOwnerEnforced\": " + broken + "}"), canned), broken);
+        }
+        for (String withoutAclsDisabled : List.of("{}", "{\"ObjectWriter\": {\"aclsDisabled\": false}}")) {
+            assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.readObjectOwnership(
+                    JacksonConfig.jsonMapper().readTree(withoutAclsDisabled), canned), withoutAclsDisabled);
+        }
+        assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.readObjectOwnership(
+                JacksonConfig.jsonMapper().readTree("{}").path("objectOwnership"), canned));
     }
 
     @Test
@@ -375,6 +441,53 @@ class IamAuthorizedActionsTest {
         }
     }
 
+    /**
+     * A DynamoDB UpdateTable adding a replica needs, in the Region of each replica it adds, the action botocore says
+     * that request invokes there, dynamodb:CreateTableReplica, and those the global tables security page lists beside
+     * it; one updating a replica needs dynamodb:UpdateTable in the replica's Region. Each value that is not blank is
+     * the Region itself, one no Region table lists included, and a companion of this kind also giving Regions, or
+     * naming no path or types, is refused.
+     */
+    @Test
+    void aReplicaUpdateNeedsItsActionsInTheReplicasRegion() throws IOException {
+        List<IamAuthorizedActions.Companion> placed = IamAuthorizedActions.companions("dynamodb:UpdateTable").stream()
+                .filter(IamAuthorizedActions.Companion::checkedInRegions).toList();
+        assertEquals(List.of("dynamodb:CreateTableReplica", "dynamodb:CreateTable", "dynamodb:Query", "dynamodb:Scan",
+                "dynamodb:UpdateItem", "dynamodb:PutItem", "dynamodb:GetItem", "dynamodb:DeleteItem",
+                "dynamodb:BatchWriteItem", "dynamodb:UpdateTable"),
+                placed.stream().map(IamAuthorizedActions.Companion::action).toList());
+        for (IamAuthorizedActions.Companion companion : placed) {
+            assertEquals(companion.action().equals("dynamodb:UpdateTable") ? "ReplicaUpdates.*.Update.RegionName"
+                    : "ReplicaUpdates.*.Create.RegionName", companion.member());
+            assertTrue(companion.namesRegion());
+            assertEquals(Map.of(), companion.regions());
+            assertEquals(List.of(), companion.values());
+            assertEquals(List.of("table"), companion.types());
+            assertEquals(Map.of(), companion.keys());
+            assertEquals(List.of("eu-west-1", "us-fake-1", "US-EAST-2"),
+                    companion.regionsNamed(List.of("eu-west-1", "us-fake-1", " ", "US-EAST-2", "eu-west-1")));
+        }
+
+        String base = "{\"authorizedActions\": {\"sqs\": {\"A\": \"sqs:B\"}}, \"actionsWithoutResourceTypes\": {}, "
+                + "\"authorizedByMethod\": {}, \"companions\": {\"dynamodb\": {\"UpdateTable\": [";
+        IamAuthorizedActions.Companion parsed = IamAuthorizedActions.parse(json(base + "{\"action\": \"dynamodb:A\", "
+                + "\"member\": \"a.b\", \"namesRegion\": true, \"types\": [\"table\"], \"keys\": {}, "
+                + "\"callerPolicyWhenChained\": false}]}}}")).companions().get("dynamodb:UpdateTable").getFirst();
+        assertTrue(parsed.checkedInRegions());
+        assertEquals(List.of("anywhere-1"), parsed.regionsNamed(List.of("anywhere-1")));
+        for (String companion : List.of(
+                "{\"action\": \"dynamodb:A\", \"member\": \"a.b\", \"namesRegion\": true, "
+                        + "\"regions\": {\"X\": \"us-west-2\"}, \"types\": [\"table\"], \"keys\": {}}",
+                "{\"action\": \"dynamodb:A\", \"member\": \"a.b\", \"namesRegion\": true, \"regions\": {}, "
+                        + "\"types\": [\"table\"], \"keys\": {}}",
+                "{\"action\": \"dynamodb:A\", \"member\": \"b\", \"namesRegion\": true, \"types\": [\"table\"], "
+                        + "\"keys\": {}}",
+                "{\"action\": \"dynamodb:A\", \"member\": \"a.b\", \"namesRegion\": true, \"keys\": {}}")) {
+            assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.parse(json(base + companion + "]}}}")),
+                    companion);
+        }
+    }
+
     @Test
     void onlyACompanionEveryRequestOrAPathToAMemberCallsForIsCheckedOnAnyResourceAndEachKeyHasOneSource()
             throws IOException {
@@ -596,6 +709,19 @@ class IamAuthorizedActionsTest {
         assertFalse(IamAuthorizedActions.aclAdmitsOwnersOnly("s3:PutObject"));
     }
 
+    /**
+     * The file gives the actions a grant on an object admits for some permission: reading the object and its ACL, and
+     * writing its ACL; no deletion, which only a grant on the bucket admits.
+     */
+    @Test
+    void theFileGivesTheActionsAGrantOnAnObjectAdmits() {
+        assertTrue(IamAuthorizedActions.aclObjectGrantAdmits("s3:GetObject"));
+        assertTrue(IamAuthorizedActions.aclObjectGrantAdmits("s3:GetObjectVersionAcl"));
+        assertTrue(IamAuthorizedActions.aclObjectGrantAdmits("s3:PutObjectAcl"));
+        assertFalse(IamAuthorizedActions.aclObjectGrantAdmits("s3:DeleteObject"));
+        assertFalse(IamAuthorizedActions.aclObjectGrantAdmits("s3:PutObject"));
+    }
+
     @Test
     void theFileGivesTheFormFieldABrowserPostGivesTheObjectsTagsIn() {
         assertEquals("tagging", IamAuthorizedActions.postObjectTaggingField());
@@ -649,11 +775,67 @@ class IamAuthorizedActionsTest {
         assertEquals(List.of(), IamAuthorizedActions.grantedFor("ses", "BounceAction", "s3"));
     }
 
+    /**
+     * What an operation needs a resource's policy to allow the service, as the guide's procedure ending in it gives the
+     * statements: SES's import steps let it read the object for the account the import runs in as {@code aws:Referer},
+     * and decrypt the object's key.
+     */
+    @Test
+    void theFileGivesWhatAnOperationNeedsAResourcePolicyToAllowTheService() {
+        IamAuthorizedActions.OperationGrant object =
+                IamAuthorizedActions.grantedForOperation("ses", "CreateImportJob", "s3");
+        assertEquals(List.of("s3:GetObject"), object.actions());
+        assertEquals(Map.of("aws:Referer", List.of("111122223333")), object.requestKeys("111122223333"));
+
+        IamAuthorizedActions.OperationGrant key =
+                IamAuthorizedActions.grantedForOperation("ses", "CreateImportJob", "kms");
+        assertEquals(List.of("kms:Decrypt"), key.actions());
+        assertEquals(Map.of(), key.requestKeys("111122223333"));
+
+        assertEquals(List.of(), IamAuthorizedActions.grantedForOperation("ses", "CreateImportJob", "sns").actions());
+        assertEquals(List.of(), IamAuthorizedActions.grantedForOperation("ses", "SendEmail", "s3").actions());
+    }
+
     /** What the key of an encrypted topic must allow SES, as the SES page the SNS guide's table links gives it. */
     @Test
     void theFileGivesWhatTheKeyOfAnEncryptedTopicMustAllowAPublishingService() {
         assertEquals(List.of("kms:GenerateDataKey", "kms:Decrypt"), IamAuthorizedActions.topicKeyGrantedTo("ses"));
         assertEquals(List.of(), IamAuthorizedActions.topicKeyGrantedTo("sqs"));
+    }
+
+    /** The principal AMP calls another Region as from af-south-1, as its alert manager page's table lists it. */
+    @Test
+    void theFileGivesTheRequestsAmpMakesToKmsAsItselfWithTheWorkspacesArnAsItsEncryptionContext() {
+        String workspace = "arn:aws:aps:eu-west-1:111122223333:workspace/ws-1";
+        List<IamAuthorizedActions.ServiceKeyUse> uses = IamAuthorizedActions.serviceKeyUses("aps");
+        assertEquals(List.of("kms:GenerateDataKey", "kms:Decrypt"),
+                uses.stream().map(IamAuthorizedActions.ServiceKeyUse::action).toList());
+        for (IamAuthorizedActions.ServiceKeyUse use : uses) {
+            assertEquals("key", use.type());
+            assertEquals("workspace", use.of());
+            assertEquals(workspace, use.requestFor(workspace).path("EncryptionContext").path("aws:aps:arn").asString());
+        }
+        assertEquals(List.of(), IamAuthorizedActions.serviceKeyUses("ses"));
+    }
+
+    @Test
+    void theFileGivesTheRegionalServicePrincipalAGuidesTableListsForAnOptInRegion() {
+        assertEquals(Optional.of("af-south-1.aps.amazonaws.com"),
+                IamAuthorizedActions.regionalServicePrincipal("aps", "af-south-1"));
+        assertEquals(Optional.empty(), IamAuthorizedActions.regionalServicePrincipal("aps", "us-east-1"));
+        assertEquals(Optional.empty(), IamAuthorizedActions.regionalServicePrincipal("ses", "af-south-1"));
+    }
+
+    @Test
+    void theFileGivesRedshiftsAuditLoggingActionsAndItsPrincipalInAnOptInRegion() {
+        assertEquals(List.of("s3:GetBucketAcl", "s3:PutObject"), IamAuthorizedActions.grantedTo("redshift", "s3"));
+        assertEquals(Optional.of("redshift.af-south-1.amazonaws.com"),
+                IamAuthorizedActions.optInServicePrincipal("redshift", "s3", "af-south-1"));
+        assertEquals(Optional.empty(), IamAuthorizedActions.optInServicePrincipal("redshift", "s3", "us-east-1"));
+        assertEquals(Optional.empty(), IamAuthorizedActions.optInServicePrincipal("redshift", "kms", "af-south-1"));
+        assertTrue(IamAuthorizedActions.optInServicePrincipals("redshift", "s3")
+                .contains("redshift.af-south-1.amazonaws.com"));
+        assertEquals(Set.of(), IamAuthorizedActions.optInServicePrincipals("redshift", "kms"));
     }
 
     /**
@@ -688,6 +870,18 @@ class IamAuthorizedActionsTest {
         assertEquals(Optional.of("s3:ListBucket"), IamAuthorizedActions.missingObject("s3", "GetObject"));
         assertEquals(Optional.of("s3:ListBucket"), IamAuthorizedActions.missingObject("s3", "HeadObject"));
         assertEquals(Optional.empty(), IamAuthorizedActions.missingObject("s3", "PutObject"));
+    }
+
+    /**
+     * A read granted as an action, by a guide naming no operation, is told apart as every operation authorized as the
+     * action is: GetObject, HeadObject and SelectObjectContent, all s3:GetObject, by s3:ListBucket. An action no
+     * operation of a missing object is authorized as has none.
+     */
+    @Test
+    void aReadGrantedAsAnActionTellsAMissingObjectApartAsTheOperationsAuthorizedAsItDo() {
+        assertEquals(Optional.of("s3:ListBucket"), IamAuthorizedActions.missingObjectOf("s3:GetObject"));
+        assertEquals(Optional.empty(), IamAuthorizedActions.missingObjectOf("s3:PutObject"));
+        assertEquals(Optional.empty(), IamAuthorizedActions.missingObjectOf("sqs:ReceiveMessage"));
     }
 
     /**
@@ -794,6 +988,7 @@ class IamAuthorizedActionsTest {
             assertTrue(targets.needRole(service), service);
         }
         assertTrue(targets.needRole(null));
+        assertEquals("FAILED_TO_ASSUME_ROLE", targets.roleNotAssumed());
     }
 
     /**
@@ -1021,6 +1216,101 @@ class IamAuthorizedActionsTest {
     }
 
     /**
+     * A call on a table's items has DynamoDB use the customer managed key the table's description names as the caller,
+     * through DynamoDB's endpoint, with the table's name and account as the encryption context, as AWS's emulator of
+     * DynamoDB decides it, and so does an update of its Contributor Insights, as the developer guide says it needs
+     * {@code kms:Decrypt}; a call on the table itself does not.
+     */
+    @Test
+    void aCallOnATablesItemsUsesTheCustomerManagedKeyItsDescriptionNames() {
+        for (String operation : List.of("dynamodb:GetItem", "dynamodb:Query", "dynamodb:TransactWriteItems",
+                "dynamodb:BatchGetItem", "dynamodb:ExecuteStatement", "dynamodb:StartBulkPutItems",
+                "dynamodb:UpdateContributorInsights")) {
+            List<IamAuthorizedActions.HeldUse> uses = IamAuthorizedActions.heldUses(operation);
+            assertEquals(1, uses.size(), operation);
+            IamAuthorizedActions.HeldUse decrypt = uses.get(0);
+            assertEquals("kms:Decrypt", decrypt.use().action());
+            assertEquals("key", decrypt.use().type());
+            assertEquals("kms:ViaService", decrypt.use().viaService());
+            assertEquals("dynamodb", decrypt.use().endpoint());
+            assertNull(decrypt.use().context());
+            assertEquals("table", decrypt.of());
+            assertEquals("SSEDescription.KMSMasterKeyArn", decrypt.held());
+            assertEquals("KeyManager", decrypt.managerMember());
+            assertEquals("CUSTOMER", decrypt.manager());
+            assertEquals("{\"EncryptionContext\":{\"aws:dynamodb:tableName\":\"orders\","
+                    + "\"aws:dynamodb:subscriberId\":\"111122223333\"}}", decrypt.request(RequestResources.within(
+                    "arn:aws:dynamodb:us-east-1:111122223333:table/orders", "table").orElseThrow()).toString());
+            assertEquals(Map.of(), decrypt.refusals());
+        }
+        assertEquals(List.of(), IamAuthorizedActions.heldUses("dynamodb:DescribeTable"));
+        assertEquals(List.of(), IamAuthorizedActions.heldUses("dynamodb:DescribeContributorInsights"));
+        assertEquals(List.of(), IamAuthorizedActions.heldUses("dynamodb:UpdateTable"));
+    }
+
+    /**
+     * The Kinesis guide: "Your Kinesis stream producers must have the kms:GenerateDataKey permission", its consumers
+     * {@code kms:Decrypt}, on the key the stream's description names, with the stream's ARN as the encryption context.
+     * A consumer's {@code DescribeStream}, which botocore gives no AWS KMS error, asks nothing.
+     */
+    @Test
+    void aReadOrWriteOfAnEncryptedStreamUsesTheKeyItsDescriptionNames() {
+        String stream = "arn:aws:kinesis:us-east-1:111122223333:stream/orders";
+        Map<String, String> needed = Map.of("PutRecord", "kms:GenerateDataKey", "PutRecords", "kms:GenerateDataKey",
+                "GetRecords", "kms:Decrypt", "SubscribeToShard", "kms:Decrypt", "ReceiveQueueRecords", "kms:Decrypt",
+                "ReceiveDeadLetterQueueRecords", "kms:Decrypt");
+        needed.forEach((operation, action) -> {
+            List<IamAuthorizedActions.HeldUse> uses = IamAuthorizedActions.heldUses("kinesis:" + operation);
+            assertEquals(1, uses.size(), operation);
+            IamAuthorizedActions.HeldUse use = uses.getFirst();
+            assertEquals(action, use.use().action(), operation);
+            assertEquals("kinesis", use.use().endpoint());
+            assertEquals("stream", use.of());
+            assertEquals("KeyId", use.held());
+            assertEquals("CUSTOMER", use.manager());
+            assertEquals("KMSAccessDeniedException", use.refusals().get("AccessDeniedException"));
+            assertEquals("KMSDisabledException", use.refusals().get("DisabledException"));
+            for (String resource : List.of(stream, stream + "/consumer/reader:1")) {
+                assertEquals("{\"EncryptionContext\":{\"aws:kinesis:arn\":\"" + stream + "\"}}",
+                        use.request(RequestResources.within(resource, "stream").orElseThrow()).toString());
+            }
+        });
+        assertEquals(List.of(), IamAuthorizedActions.heldUses("kinesis:DescribeStream"));
+        assertEquals(List.of(), IamAuthorizedActions.heldUses("kinesis:GetShardIterator"));
+    }
+
+    /**
+     * The DynamoDB developer guide's example policies allow creating the Contributor Insights role beside
+     * UpdateContributorInsights and the Kinesis Data Streams role beside EnableKinesisStreamingDestination; each role
+     * is the one IAM's table of service-linked roles names for its principal, made "When you enable" the feature: an
+     * update of Contributor Insights that enables it, any enable of Kinesis streaming.
+     */
+    @Test
+    void anUpdateOfContributorInsightsAndAnEnableOfKinesisStreamingCreateTheirServicesRoles() {
+        for (String operation : List.of("dynamodb:UpdateContributorInsights",
+                "dynamodb:EnableKinesisStreamingDestination")) {
+            List<IamAuthorizedActions.CreatedRole> roles = IamAuthorizedActions.createdRoles(operation);
+            assertEquals(1, roles.size(), operation);
+            IamAuthorizedActions.CreatedRole role = roles.getFirst();
+            assertEquals("iam:CreateServiceLinkedRole", role.action());
+            assertEquals("role", role.type());
+            assertEquals(Map.of("AWSServiceName", role.principal()), role.request());
+            assertEquals(Optional.of(role.role()), ServiceLinkedRoles.roleName(role.principal()), operation);
+        }
+        assertEquals("contributorinsights.dynamodb.amazonaws.com",
+                IamAuthorizedActions.createdRoles("dynamodb:UpdateContributorInsights").getFirst().principal());
+        assertEquals(Map.of("ContributorInsightsAction", "ENABLE"),
+                IamAuthorizedActions.createdRoles("dynamodb:UpdateContributorInsights").getFirst().when());
+        assertEquals(Map.of(),
+                IamAuthorizedActions.createdRoles("dynamodb:EnableKinesisStreamingDestination").getFirst().when());
+        assertEquals("kinesisreplication.dynamodb.amazonaws.com",
+                IamAuthorizedActions.createdRoles("dynamodb:EnableKinesisStreamingDestination").getFirst()
+                        .principal());
+        assertEquals(List.of(), IamAuthorizedActions.createdRoles("dynamodb:DisableKinesisStreamingDestination"));
+        assertEquals(List.of(), IamAuthorizedActions.createdRoles("dynamodb:DescribeContributorInsights"));
+    }
+
+    /**
      * The Step Functions guide's two tables: what each operation needs on a state machine's key and an activity's, in
      * their order, with the encryption context the page gives each and the option that needs no KMS permission.
      */
@@ -1089,17 +1379,109 @@ class IamAuthorizedActionsTest {
             assertEquals("aps", use.endpoint());
         }
         assertNull(uses.get(0).request());
-        ObjectNode grant = JsonNodeFactory.instance.objectNode().put("RetiringPrincipal", "${ViaService}")
-                .put("GranteePrincipal", "${ViaService}");
+        ObjectNode grant = JsonNodeFactory.instance.objectNode().put("RetiringPrincipal", "${ServicePrincipal}")
+                .put("GranteePrincipal", "${ServicePrincipal}");
         grant.putArray("Operations").add("GenerateDataKey").add("Decrypt").add("DescribeKey");
         assertEquals(grant, uses.get(1).request());
-        // Sent from AMP's endpoint, which fills each place the table writes it, the table's own request unchanged.
+        // Sent by AMP, whose principal fills each place the table writes it, the table's own request unchanged.
         ObjectNode sent = grant.deepCopy().put("RetiringPrincipal", "aps.eu-west-1.amazonaws.com")
                 .put("GranteePrincipal", "aps.eu-west-1.amazonaws.com");
-        assertEquals(sent, uses.get(1).requestSentFrom("aps.eu-west-1.amazonaws.com"));
+        assertEquals(sent, uses.get(1).requestSentBy("aps.eu-west-1.amazonaws.com", null));
         assertEquals(grant, uses.get(1).request());
-        assertNull(uses.get(0).requestSentFrom("aps.eu-west-1.amazonaws.com"));
+        assertNull(uses.get(0).requestSentBy("aps.eu-west-1.amazonaws.com", null));
         assertEquals(List.of(), IamAuthorizedActions.forwarded("aps:UpdateWorkspaceAlias"));
+    }
+
+    /** A grant Amazon MWAA attaches to an environment's key is named after the environment its creation names. */
+    @Test
+    void aForwardedRequestTakesTheMembersOfTheOperationsOwnRequestItNames() {
+        List<IamAuthorizedActions.Forwarded> uses = IamAuthorizedActions.forwarded("airflow:CreateEnvironment");
+        assertEquals(List.of("kms:DescribeKey", "kms:CreateGrant", "kms:CreateGrant", "kms:CreateGrant",
+                "kms:CreateGrant"), uses.stream().map(IamAuthorizedActions.Forwarded::action).toList());
+
+        JsonNode sent = uses.get(1).requestSentBy("airflow.eu-west-1.amazonaws.com",
+                JsonNodeFactory.instance.objectNode().put("Name", "etl$1"));
+
+        assertEquals("mwaa-grant-for-env-mgmt-role-etl$1", sent.path("Name").asString());
+        assertEquals("airflow.eu-west-1.amazonaws.com", sent.path("GranteePrincipal").asString());
+    }
+
+    /**
+     * A table selecting a customer managed key has DynamoDB make, as the caller, DescribeKey and then the CreateGrant
+     * the DynamoDB developer guide's event gives, each read from the member of the operation's own request naming the
+     * key: the grant for DynamoDB in the Region, constrained to the table's encryption context, whose pairs the table
+     * writes as the variables of the table's ARN.
+     */
+    @Test
+    void aTableSelectingACustomerManagedKeyHasDynamoDbMakeTheGuidesKmsRequestsAsTheCaller() {
+        List<IamAuthorizedActions.Forwarded> uses = IamAuthorizedActions.forwarded("dynamodb:CreateTable");
+        assertEquals(List.of("kms:DescribeKey", "kms:CreateGrant"),
+                uses.stream().map(IamAuthorizedActions.Forwarded::action).toList());
+        for (IamAuthorizedActions.Forwarded use : uses) {
+            assertEquals("SSESpecification.KMSMasterKeyId", use.named().member());
+            assertEquals("kms:ViaService", use.viaService());
+            assertEquals("dynamodb", use.endpoint());
+        }
+        assertEquals("TableCreationParameters.SSESpecification.KMSMasterKeyId",
+                IamAuthorizedActions.forwarded("dynamodb:ImportTable").get(0).named().member());
+        assertEquals("SSESpecificationOverride.KMSMasterKeyId",
+                IamAuthorizedActions.forwarded("dynamodb:RestoreTableFromBackup").get(0).named().member());
+
+        JsonNode subset = uses.get(1).request().path("Constraints").path("EncryptionContextSubset");
+        assertEquals("${TableName}", subset.path("aws:dynamodb:tableName").asString());
+        assertEquals("${Account}", subset.path("aws:dynamodb:subscriberId").asString());
+
+        JsonNode sent = uses.get(1).requestSentBy("dynamodb.eu-west-1.amazonaws.com", null);
+
+        assertEquals("dynamodb.eu-west-1.amazonaws.com", sent.path("GranteePrincipal").asString());
+        assertEquals("dynamodb.eu-west-1.amazonaws.com", sent.path("RetiringPrincipal").asString());
+        assertEquals(List.of("DescribeKey", "GenerateDataKey", "Decrypt", "Encrypt", "ReEncryptFrom", "ReEncryptTo",
+                "RetireGrant"), sent.path("Operations").valueStream().map(JsonNode::asString).toList());
+        // Sent with no request of its own, a variable the principal does not fill is left empty.
+        assertEquals("", sent.path("Constraints").path("EncryptionContextSubset").path("aws:dynamodb:tableName")
+                .asString());
+        assertNull(IamAuthorizedActions.forwarded("aps:CreateWorkspace").get(0).named());
+        assertEquals(List.of(), IamAuthorizedActions.forwarded("dynamodb:DescribeTable"));
+    }
+
+    /**
+     * DynamoDB makes DescribeKey as the caller on a customer managed key alone, and the CreateGrant on the AWS managed
+     * key too, which a table takes where its {@code SSESpecification} is {@code Enabled} and names no key: "the default
+     * DynamoDB key alias/aws/dynamodb", as botocore's model says.
+     */
+    @Test
+    void aTableTakingTheAwsManagedKeyWithoutNamingItHasDynamoDbMakeTheGrantOnIt() {
+        List<IamAuthorizedActions.Forwarded> uses = IamAuthorizedActions.forwarded("dynamodb:CreateTable");
+        IamAuthorizedActions.ForwardedNamed describe = uses.get(0).named();
+        IamAuthorizedActions.ForwardedNamed grant = uses.get(1).named();
+        assertEquals("KeyManager", describe.managerMember());
+        assertEquals("CUSTOMER", describe.manager());
+        assertNull(describe.unnamed());
+        assertNull(grant.manager());
+        assertEquals(new IamAuthorizedActions.ForwardedUnnamed("SSESpecification.Enabled", "alias/aws/dynamodb"),
+                grant.unnamed());
+        assertEquals("TableCreationParameters.SSESpecification.Enabled",
+                IamAuthorizedActions.forwarded("dynamodb:ImportTable").get(1).named().unnamed().when());
+
+        assertTrue(describe.madeOn(member -> Optional.of("CUSTOMER")));
+        assertFalse(describe.madeOn(member -> Optional.of("AWS")));
+        assertFalse(describe.madeOn(member -> Optional.empty()));
+        assertTrue(grant.madeOn(member -> Optional.of("AWS")));
+
+        assertEquals("alias/aws/dynamodb", grant.in(request("{\"SSESpecification\":{\"Enabled\":true}}")));
+        // As the handler reads Enabled: a string "true" counts, a JSON null key is no key.
+        assertEquals("alias/aws/dynamodb", grant.in(request(
+                "{\"SSESpecification\":{\"Enabled\":\"true\",\"KMSMasterKeyId\":null}}")));
+        assertEquals("alias/my-key", grant.in(request(
+                "{\"SSESpecification\":{\"Enabled\":true,\"KMSMasterKeyId\":\"alias/my-key\"}}")));
+        assertNull(grant.in(request("{\"SSESpecification\":{\"Enabled\":false}}")));
+        assertNull(grant.in(request("{\"SSESpecification\":{\"SSEType\":\"KMS\"}}")));
+        assertNull(grant.in(request("{}")));
+        assertNull(describe.in(request("{\"SSESpecification\":{\"Enabled\":true}}")));
+    }
+
+    private static JsonNode request(String text) {
+        return JacksonConfig.jsonMapper().readTree(text);
     }
 
     /** Step Functions names each kind of execution and task as the guide does, so each has to be in the table. */
@@ -1512,13 +1894,64 @@ class IamAuthorizedActionsTest {
                               "keys": {"sts:ExternalId": {"namespace": "states", "type": "statemachine"}}},
               "distributedMap": {"running": [{"action": "states:StartExecution", "type": "statemachine"}]}}""";
 
+    /** What a scraper's managed Kafka exporter needs and the clusters refusing its actions, as the file gives them. */
+    private static final String SCRAPER_EXPORTER = """
+            "exporterGrants": {"kafkaConfiguration": [
+              {"action": "kafka-cluster:Connect", "type": "cluster", "member": "clusterArn",
+               "arnFormat": "arn:${Partition}:kafka:${Region}:${Account}:cluster/${ClusterName}/${ClusterUuid}"},
+              {"action": "kafka-cluster:DescribeTopic", "type": "topic", "member": "topicFilter", "name": "TopicName",
+               "arnFormat": "%s"}]},
+            "credentialOperations": {"redshift-data": {"ExecuteStatement": [
+                {"members": ["ClusterIdentifier"], "operation": "redshift:GetClusterCredentialsWithIAM"}]}},
+            "clusterPolicyRefusals": {"kafka": [
+                {"shape": "ClusterType", "value": "SERVERLESS", "namespace": "kafka-cluster"}]}""".formatted(
+            "arn:${Partition}:kafka:${Region}:${Account}:topic/${ClusterName}/${ClusterUuid}/${TopicName}");
+
+    /** A request a service makes to AWS KMS as itself, for a fixture that has to carry one. */
+    private static final String SERVICE_KEY_USES = """
+            "serviceKeyUses": {"aps": [{"action": "kms:Decrypt", "type": "key", "of": "workspace",
+                "request": {"EncryptionContext": {"aws:aps:arn": "${Arn}"}}}]}""";
+
+    /** A request a service makes as the caller, for a fixture that has to carry one. */
+    private static final String RUN_GET = "{\"action\": \"s3:GetObject\", \"arnFormats\": [\"arn:aws:s3:::b/k\"]}";
+
+    /** What a service checks again of its caller while an operation runs, for a fixture that has to carry it. */
+    private static final String RUN_CHECKS = """
+            "callerRunChecks": {"dynamodb": {"StartBulkPutItems": [
+                {"held": "kms", "failureCode": "KmsAccessDeniedException"}]}},
+            "resourcePolicyActions": {"bedrock": {"guardrail": ["bedrock:ApplyGuardrail"]}},
+            "brokerActions": {"iot": {"CONNECT": {"action": "iot:Connect", "resource": "client/${ClientId}"},
+                "PUBLISH": {"action": "iot:Publish", "resource": "topic/${TopicName}"},
+                "RETAIN": {"action": "iot:RetainPublish", "resource": "topic/${TopicName}"},
+                "SUBSCRIBE": {"action": "iot:Subscribe", "resource": "topicfilter/${TopicFilter}"},
+                "delivery": {"action": "iot:Receive", "resource": "topic/${TopicName}"}}},
+            "graphqlInvocation": {"action": "appsync:GraphQL"}""";
+
+    /** What a service asks of others as an operation's caller, for a fixture that has to carry it. */
+    private static final String CALLER_REQUESTS = """
+            "callerRequests": {"dynamodb": {"ImportTable": {"s3": [
+                {"action": "s3:GetObject", "arnFormats": ["arn:aws:s3:::b/k"]}]}}}""";
+
+    /** The principal a service calls another Region as from an opt-in one, for a fixture that has to carry one. */
+    private static final String REGIONAL_PRINCIPALS = """
+            "regionalServicePrincipals": {"aps": {"af-south-1": "af-south-1.aps.amazonaws.com"}},
+            "optInServicePrincipals": {"redshift": {"s3": {"af-south-1": "redshift.af-south-1.amazonaws.com"}}},
+            "guideRoleGrants": {"redshift": [{"page": "https://docs/kinesis", "grants": {"kinesis": [{"type": "stream",
+                "arnFormats": ["arn:${Partition}:kinesis:${Region}:${Account}:stream/${StreamName}"],
+                "actions": ["kinesis:GetRecords"]}]}}]}""";
+
     @Test
     void theVendoredFileMustGiveTheNamesClientsSignUnderThatAreNoNamespace() throws IOException {
         String actions = """
                 {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
-                 "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},""" + URL_INVOCATION + "," + API_INVOCATION
-                + "," + MAPPING_ROLE + "," + AUTH_TOKENS + "," + BEARER_TOKENS + "," + PACKAGE_ENDPOINTS
-                + "," + STEP_FUNCTIONS_TASKS;
+                 "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
+                 "callerRunRequests": {"dynamodb": {"StartBulkPutItems": {"InputS3Configuration": [
+                     {"action": "s3:GetObject", "arnFormats": ["arn:aws:s3:::b/k"]}]}}},""" + RUN_CHECKS
+                + "," + CALLER_REQUESTS + "," + URL_INVOCATION
+                + "," + API_INVOCATION + "," + MAPPING_ROLE + "," + AUTH_TOKENS + "," + BEARER_TOKENS + ","
+                + PACKAGE_ENDPOINTS
+                + "," + STEP_FUNCTIONS_TASKS
+                + "," + SCRAPER_EXPORTER + "," + REGIONAL_PRINCIPALS + "," + SERVICE_KEY_USES;
         assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.vendored(json(actions + "}")));
         assertThrows(IllegalStateException.class,
                 () -> IamAuthorizedActions.vendored(json(actions + ", \"scopeNamespaces\": {}}")));
@@ -1531,8 +1964,12 @@ class IamAuthorizedActionsTest {
         String actions = """
                 {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
                  "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
-                 "scopeNamespaces": {"iotdata": "iot"},""" + API_INVOCATION + "," + MAPPING_ROLE + "," + AUTH_TOKENS
-                + "," + BEARER_TOKENS + "," + PACKAGE_ENDPOINTS + "," + STEP_FUNCTIONS_TASKS;
+                 "callerRunRequests": {"dynamodb": {"StartBulkPutItems": {"InputS3Configuration": [
+                     {"action": "s3:GetObject", "arnFormats": ["arn:aws:s3:::b/k"]}]}}},
+                 "scopeNamespaces": {"iotdata": "iot"},""" + RUN_CHECKS + "," + CALLER_REQUESTS
+                + "," + API_INVOCATION + "," + MAPPING_ROLE + "," + AUTH_TOKENS
+                + "," + BEARER_TOKENS + "," + PACKAGE_ENDPOINTS + "," + STEP_FUNCTIONS_TASKS
+                + "," + SCRAPER_EXPORTER + "," + REGIONAL_PRINCIPALS + "," + SERVICE_KEY_USES;
         assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.vendored(json(actions + "}")));
         assertThrows(IllegalStateException.class,
                 () -> IamAuthorizedActions.vendored(json(actions + ", \"functionUrlInvocation\": {}}")));
@@ -1549,8 +1986,12 @@ class IamAuthorizedActionsTest {
         String actions = """
                 {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
                  "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
-                 "scopeNamespaces": {"iotdata": "iot"},""" + URL_INVOCATION + "," + MAPPING_ROLE + ","
-                + AUTH_TOKENS + "," + BEARER_TOKENS + "," + PACKAGE_ENDPOINTS + "," + STEP_FUNCTIONS_TASKS;
+                 "callerRunRequests": {"dynamodb": {"StartBulkPutItems": {"InputS3Configuration": [
+                     {"action": "s3:GetObject", "arnFormats": ["arn:aws:s3:::b/k"]}]}}},
+                 "scopeNamespaces": {"iotdata": "iot"},""" + RUN_CHECKS + "," + CALLER_REQUESTS
+                + "," + URL_INVOCATION + "," + MAPPING_ROLE + ","
+                + AUTH_TOKENS + "," + BEARER_TOKENS + "," + PACKAGE_ENDPOINTS + "," + STEP_FUNCTIONS_TASKS
+                + "," + SCRAPER_EXPORTER + "," + REGIONAL_PRINCIPALS + "," + SERVICE_KEY_USES;
         assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.vendored(json(actions + "}")));
         assertThrows(IllegalStateException.class,
                 () -> IamAuthorizedActions.vendored(json(actions + ", \"executeApiInvocation\": {}}")));
@@ -1631,8 +2072,12 @@ class IamAuthorizedActionsTest {
         String actions = """
                 {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
                  "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
-                 "scopeNamespaces": {"iotdata": "iot"},""" + URL_INVOCATION + "," + API_INVOCATION + ","
-                + AUTH_TOKENS + "," + BEARER_TOKENS + "," + PACKAGE_ENDPOINTS + "," + STEP_FUNCTIONS_TASKS;
+                 "callerRunRequests": {"dynamodb": {"StartBulkPutItems": {"InputS3Configuration": [
+                     {"action": "s3:GetObject", "arnFormats": ["arn:aws:s3:::b/k"]}]}}},
+                 "scopeNamespaces": {"iotdata": "iot"},""" + RUN_CHECKS + "," + CALLER_REQUESTS
+                + "," + URL_INVOCATION + "," + API_INVOCATION + ","
+                + AUTH_TOKENS + "," + BEARER_TOKENS + "," + PACKAGE_ENDPOINTS + "," + STEP_FUNCTIONS_TASKS
+                + "," + SCRAPER_EXPORTER + "," + REGIONAL_PRINCIPALS + "," + SERVICE_KEY_USES;
         for (String incomplete : List.of(DESTINATION_ROLE, DESTINATION_ROLE + ", \"eventSourceMappingRoleActions\": {}",
                 QUEUE_ROLE, QUEUE_ROLE + ", \"onFailureDestinationRoleActions\": {}")) {
             assertThrows(IllegalStateException.class,
@@ -1642,6 +2087,195 @@ class IamAuthorizedActionsTest {
         assertEquals(Map.of("sqs", List.of("sqs:ReceiveMessage", "sqs:DeleteMessage", "sqs:GetQueueAttributes")),
                 table.eventSourceMappingRoleActions());
         assertEquals(Map.of("s3", BUCKET_WRITES), table.onFailureDestinationRoleActions());
+    }
+
+    @Test
+    void eachRoleOfARedshiftChainAssumesTheNextWithTheActionItsGuideAllows() {
+        assertEquals("sts:AssumeRole", IamAuthorizedActions.roleChainAction("redshift"));
+        assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.roleChainAction("sqs"));
+    }
+
+    // Catches: a table without what a scraper's managed exporter needs loaded, which would let every exporter read
+    // whatever its filters select, or every serverless cluster keep a policy with kafka-cluster actions.
+    @Test
+    void theVendoredFileMustGiveWhatAScrapersExporterNeeds() throws IOException {
+        String actions = """
+                {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
+                 "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
+                 "callerRunRequests": {"dynamodb": {"StartBulkPutItems": {"InputS3Configuration": [
+                     {"action": "s3:GetObject", "arnFormats": ["arn:aws:s3:::b/k"]}]}}},
+                 "scopeNamespaces": {"iotdata": "iot"},""" + RUN_CHECKS + "," + CALLER_REQUESTS
+                + "," + URL_INVOCATION + "," + API_INVOCATION + ","
+                + MAPPING_ROLE + "," + AUTH_TOKENS + "," + BEARER_TOKENS + "," + PACKAGE_ENDPOINTS + ","
+                + STEP_FUNCTIONS_TASKS + "," + REGIONAL_PRINCIPALS + "," + SERVICE_KEY_USES;
+        String grants = SCRAPER_EXPORTER.substring(0, SCRAPER_EXPORTER.indexOf(",\n\"clusterPolicyRefusals\""));
+        String refusals = SCRAPER_EXPORTER.substring(SCRAPER_EXPORTER.indexOf("\"clusterPolicyRefusals\""));
+        for (String incomplete : List.of(grants, refusals, grants + ", \"clusterPolicyRefusals\": {}",
+                refusals + ", \"exporterGrants\": {}")) {
+            assertThrows(IllegalStateException.class,
+                    () -> IamAuthorizedActions.vendored(json(actions + "," + incomplete + "}")), incomplete);
+        }
+        IamAuthorizedActions.Table table = IamAuthorizedActions.vendored(json(actions + "," + SCRAPER_EXPORTER + "}"));
+        assertEquals(2, table.exporterGrants().get("kafkaConfiguration").size());
+        assertEquals(List.of(new IamAuthorizedActions.ClusterPolicyRefusal("ClusterType", "SERVERLESS",
+                "kafka-cluster")), table.clusterPolicyRefusals().get("kafka"));
+    }
+
+    /**
+     * The vendored file gives what a resource's policy may allow and what a broker checks, as the Bedrock and IoT
+     * guides and botocore's Signer model do, and a file without either, or with a broker's check missing or on no
+     * resource of one variable, is not loaded.
+     */
+    @Test
+    void aResourcesPolicyActionsAndABrokersChecksAreRequiredWhole() {
+        assertEquals(List.of("bedrock:ApplyGuardrail", "bedrock:GetGuardrail"),
+                IamAuthorizedActions.resourcePolicyActions("bedrock", "guardrail"));
+        assertEquals(List.of("bedrock:ApplyGuardrail"),
+                IamAuthorizedActions.resourcePolicyActions("bedrock", "guardrail-profile"));
+        assertEquals(List.of("signer:StartSigningJob", "signer:SignPayload", "signer:GetSigningProfile",
+                "signer:RevokeSignature"), IamAuthorizedActions.resourcePolicyActions("signer", "signing-profile"));
+        assertThrows(IllegalStateException.class,
+                () -> IamAuthorizedActions.resourcePolicyActions("signer", "signing-job"));
+        IamAuthorizedActions.BrokerAction retained = IamAuthorizedActions.brokerAction("iot", BrokerCheck.RETAIN);
+        assertEquals("iot:RetainPublish", retained.action());
+        assertEquals("topic/a/b", retained.on("a/b"));
+        assertEquals("topicfilter/a/#", IamAuthorizedActions.brokerAction("iot", BrokerCheck.SUBSCRIBE).on("a/#"));
+        assertEquals("appsync:GraphQL", IamAuthorizedActions.graphqlAction());
+
+        for (String broken : List.of("\"resourcePolicyActions\": {\"bedrock\": {\"guardrail\": []}}",
+                "\"resourcePolicyActions\": {\"bedrock\": {\"guardrail\": [\"s3:GetObject\"]}}",
+                "\"graphqlInvocation\": {\"action\": \"GraphQL\"}}",
+                "\"brokerActions\": {\"iot\": {\"CONNECT\": {\"action\": \"iot:Connect\", "
+                        + "\"resource\": \"client/${ClientId}\"}}}",
+                RUN_CHECKS.substring(RUN_CHECKS.indexOf("\"brokerActions\"")).replace("client/${ClientId}", "*"))) {
+            assertThrows(IllegalStateException.class,
+                    () -> IamAuthorizedActions.parse(json("{" + broken + "}")), broken);
+        }
+    }
+
+    // Catches: a table without the Regional service principals loaded, which would decide AMP's alert manager in an
+    // opt-in Region as aps.amazonaws.com on a topic in another Region.
+    @Test
+    void theVendoredFileMustGiveTheRegionalServicePrincipals() throws IOException {
+        String actions = """
+                {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
+                 "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
+                 "callerRunRequests": {"dynamodb": {"StartBulkPutItems": {"InputS3Configuration": [
+                     {"action": "s3:GetObject", "arnFormats": ["arn:aws:s3:::b/k"]}]}}},
+                 "scopeNamespaces": {"iotdata": "iot"},""" + RUN_CHECKS + "," + CALLER_REQUESTS
+                + "," + URL_INVOCATION + "," + API_INVOCATION + ","
+                + MAPPING_ROLE + "," + AUTH_TOKENS + "," + BEARER_TOKENS + "," + PACKAGE_ENDPOINTS + ","
+                + STEP_FUNCTIONS_TASKS + "," + SCRAPER_EXPORTER;
+        assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.vendored(json(actions + "}")));
+        assertThrows(IllegalStateException.class,
+                () -> IamAuthorizedActions.vendored(json(actions + ", \"regionalServicePrincipals\": {}}")));
+        assertEquals(Map.of("aps", Map.of("af-south-1", "af-south-1.aps.amazonaws.com")), IamAuthorizedActions.vendored(
+                json(actions + "," + REGIONAL_PRINCIPALS + "," + SERVICE_KEY_USES + "}")).regionalServicePrincipals());
+    }
+
+    @Test
+    void theVendoredFileMustGiveTheOptInServicePrincipals() throws IOException {
+        String complete = """
+                {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
+                 "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
+                 "callerRunRequests": {"dynamodb": {"StartBulkPutItems": {"InputS3Configuration": [
+                     {"action": "s3:GetObject", "arnFormats": ["arn:aws:s3:::b/k"]}]}}},
+                 "scopeNamespaces": {"iotdata": "iot"},""" + RUN_CHECKS + "," + CALLER_REQUESTS
+                + "," + URL_INVOCATION + "," + API_INVOCATION + ","
+                + MAPPING_ROLE + "," + AUTH_TOKENS + "," + BEARER_TOKENS + "," + PACKAGE_ENDPOINTS + ","
+                + STEP_FUNCTIONS_TASKS + "," + SCRAPER_EXPORTER
+                + "," + REGIONAL_PRINCIPALS + "," + SERVICE_KEY_USES + "}";
+        assertEquals(Map.of("redshift", Map.of("s3", Map.of("af-south-1", "redshift.af-south-1.amazonaws.com"))),
+                IamAuthorizedActions.vendored(json(complete)).optInServicePrincipals());
+        assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.vendored(
+                json(complete.replace("optInServicePrincipals", "optInServicePrincipalsGone"))));
+        assertEquals(List.of("kinesis:GetRecords"), IamAuthorizedActions.vendored(json(complete)).guideRoleGrants()
+                .get("redshift").getFirst().grants().get("kinesis").getFirst().actions());
+        assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.vendored(
+                json(complete.replace("guideRoleGrants", "guideRoleGrantsGone"))));
+        String grants = "\"grants\": {\"kinesis\"";
+        String anywhere = "\"anywhere\": {\"kinesis\": [\"kinesis:ListStreams\"]}, ";
+        assertEquals(Map.of("kinesis", List.of("kinesis:ListStreams")), IamAuthorizedActions.vendored(
+                json(complete.replace(grants, anywhere + grants))).guideRoleGrants().get("redshift").getFirst()
+                .anywhere());
+        for (String broken : List.of(complete.replace(grants, anywhere.replace("\"kinesis:ListStreams\"", "") + grants),
+                complete.replace(grants, anywhere.replace("kinesis:List", "s3:List") + grants),
+                complete.replace("https://docs/kinesis", ""),
+                complete.replace("\"page\": \"https://docs/kinesis\", \"grants\"",
+                        "\"page\": \"https://docs/kinesis\", \"grants\": {}, \"other\""))) {
+            assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.vendored(json(broken)));
+        }
+    }
+
+    @Test
+    void aRoleRedshiftReadsAStreamOrATopicWithNeedsWhatItsGuideGivesIt() {
+        String stream = "arn:aws-cn:kinesis:cn-north-1:000000000000:stream/events";
+        assertEquals(List.of(new Permission("kinesis:DescribeStreamSummary", stream),
+                new Permission("kinesis:GetShardIterator", stream), new Permission("kinesis:GetRecords", stream),
+                new Permission("kinesis:ListShards", stream), new Permission("kinesis:DescribeStream", stream),
+                new Permission("kinesis:ListStreams", "*")),
+                IamAuthorizedActions.guideRolePermissions("redshift", "kinesis", List.of(stream)));
+        String cluster = "arn:aws:kafka:us-east-1:000000000000:cluster/orders/abc-123";
+        String topic = "arn:aws:kafka:us-east-1:000000000000:topic/orders/abc-123/orders";
+        String group = "arn:aws:kafka:us-east-1:000000000000:group/orders/abc-123/g";
+        assertEquals(List.of(new Permission("kafka-cluster:Connect", cluster),
+                new Permission("kafka-cluster:ReadData", topic), new Permission("kafka-cluster:DescribeTopic", topic),
+                new Permission("kafka-cluster:AlterGroup", group),
+                new Permission("kafka-cluster:DescribeGroup", group)),
+                IamAuthorizedActions.guideRolePermissions("redshift", "kafka-cluster",
+                        List.of(cluster, topic, group)));
+    }
+
+    @Test
+    void aResourceNoRoleOfTheGuideIsForIsRefusedRatherThanLeftUnchecked() {
+        for (List<String> resources : List.of(List.<String>of(), List.of("arn:aws:sqs:us-east-1:000000000000:q"))) {
+            assertThrows(IllegalStateException.class,
+                    () -> IamAuthorizedActions.guideRolePermissions("redshift", "kinesis", resources));
+        }
+        assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.guideRolePermissions("ses", "kinesis",
+                List.of("arn:aws:kinesis:us-east-1:000000000000:stream/events")));
+    }
+
+    @Test
+    void theVendoredFileMustGiveTheRequestsAServiceMakesToKmsAsItself() throws IOException {
+        String actions = """
+                {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
+                 "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
+                 "callerRunRequests": {"dynamodb": {"StartBulkPutItems": {"InputS3Configuration": [
+                     {"action": "s3:GetObject", "arnFormats": ["arn:aws:s3:::b/k"]}]}}},
+                 "scopeNamespaces": {"iotdata": "iot"},""" + RUN_CHECKS + "," + CALLER_REQUESTS
+                + "," + URL_INVOCATION + "," + API_INVOCATION + ","
+                + MAPPING_ROLE + "," + AUTH_TOKENS + "," + BEARER_TOKENS + "," + PACKAGE_ENDPOINTS + ","
+                + STEP_FUNCTIONS_TASKS + "," + SCRAPER_EXPORTER + "," + REGIONAL_PRINCIPALS;
+        assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.vendored(json(actions + "}")));
+        assertThrows(IllegalStateException.class,
+                () -> IamAuthorizedActions.vendored(json(actions + ", \"serviceKeyUses\": {}}")));
+        for (String malformed : List.of(
+                "{\"action\": \"Decrypt\", \"type\": \"key\", \"of\": \"workspace\", "
+                        + "\"request\": {\"EncryptionContext\": {\"aws:aps:arn\": \"${Arn}\"}}}",
+                "{\"action\": \"kms:Decrypt\", \"type\": \"\", \"of\": \"workspace\", "
+                        + "\"request\": {\"EncryptionContext\": {\"aws:aps:arn\": \"${Arn}\"}}}",
+                "{\"action\": \"kms:Decrypt\", \"type\": \"key\", \"of\": \"\", "
+                        + "\"request\": {\"EncryptionContext\": {\"aws:aps:arn\": \"${Arn}\"}}}",
+                "{\"action\": \"kms:Decrypt\", \"type\": \"key\", \"of\": \"workspace\", "
+                        + "\"request\": {\"EncryptionAlgorithm\": \"SYMMETRIC_DEFAULT\"}}",
+                // The ARN's placeholder in a member's name, which is never filled, and beside another placeholder.
+                "{\"action\": \"kms:Decrypt\", \"type\": \"key\", \"of\": \"workspace\", "
+                        + "\"request\": {\"EncryptionContext\": {\"${Arn}\": \"x\"}}}",
+                "{\"action\": \"kms:Decrypt\", \"type\": \"key\", \"of\": \"workspace\", "
+                        + "\"request\": {\"EncryptionContext\": {\"k\": \"${Arn}\", \"j\": \"${Region}\"}}}")) {
+            assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.vendored(
+                    json(actions + ", \"serviceKeyUses\": {\"aps\": [" + malformed + "]}}")), malformed);
+        }
+        // A service with no request would leave every one of its resources undecided.
+        assertThrows(IllegalStateException.class,
+                () -> IamAuthorizedActions.vendored(json(actions + ", \"serviceKeyUses\": {\"aps\": []}}")));
+        List<IamAuthorizedActions.ServiceKeyUse> uses = IamAuthorizedActions.vendored(
+                json(actions + "," + SERVICE_KEY_USES + "}")).serviceKeyUses().get("aps");
+        assertEquals(List.of("kms:Decrypt"), uses.stream().map(IamAuthorizedActions.ServiceKeyUse::action).toList());
+        assertEquals("arn:aws:aps:us-east-1:111122223333:workspace/ws-1", uses.get(0)
+                .requestFor("arn:aws:aps:us-east-1:111122223333:workspace/ws-1")
+                .path("EncryptionContext").path("aws:aps:arn").asString());
     }
 
     @Test
@@ -1692,6 +2326,256 @@ class IamAuthorizedActionsTest {
         assertEquals(List.of(), IamAuthorizedActions.onFailureDestinationRoleActions("events"));
     }
 
+    @Test
+    void theVendoredFileMustGiveTheRequestsAnOperationsServiceMakesAsItsCaller() throws IOException {
+        String actions = """
+                {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
+                 "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
+                 "scopeNamespaces": {"iotdata": "iot"},""" + URL_INVOCATION + "," + API_INVOCATION + ","
+                + MAPPING_ROLE + "," + AUTH_TOKENS + "," + BEARER_TOKENS + "," + PACKAGE_ENDPOINTS + ","
+                + STEP_FUNCTIONS_TASKS + "," + SCRAPER_EXPORTER + "," + REGIONAL_PRINCIPALS + "," + SERVICE_KEY_USES
+                + "," + RUN_CHECKS + "," + CALLER_REQUESTS;
+        assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.vendored(json(actions + "}")));
+        assertThrows(IllegalStateException.class,
+                () -> IamAuthorizedActions.vendored(json(actions + ", \"callerRunRequests\": {}}")));
+        String requests = "{\"dynamodb\": {\"StartBulkPutItems\": {\"InputS3Configuration\": [" + RUN_GET + "]}}}";
+        assertEquals(Map.of("dynamodb", Map.of("StartBulkPutItems", Map.of("InputS3Configuration", List.of(
+                        new IamAuthorizedActions.RunRequest("s3:GetObject", List.of("arn:aws:s3:::b/k")))))),
+                IamAuthorizedActions.vendored(json(actions + ", \"callerRunRequests\": " + requests + "}"))
+                        .callerRunRequests());
+    }
+
+    @Test
+    void aRequestAServiceMakesAsTheCallerIsAnActionOfAnotherNamespaceOnceWithItsTypes() throws IOException {
+        String actions = """
+                {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
+                 "actionsWithoutResourceTypes": {}, "authorizedByMethod": {}, "callerRunRequests": %s}""";
+        for (String malformed : List.of("[]", "{\"dynamodb\": []}", "{\"dynamodb\": {}}",
+                "{\"dynamodb\": {\"StartBulkPutItems\": {}}}",
+                "{\"dynamodb\": {\"StartBulkPutItems\": {\"InputS3Configuration\": " + RUN_GET + "}}}",
+                runRequests(""), runRequests(RUN_GET + ", " + RUN_GET),
+                runRequests("{\"action\": \"dynamodb:BulkPutItems\", \"arnFormats\": [\"arn:aws:s3:::b/k\"]}"),
+                runRequests("{\"action\": \"GetObject\", \"arnFormats\": [\"arn:aws:s3:::b/k\"]}"),
+                runRequests("{\"action\": \"s3:GetObject\"}"),
+                runRequests("{\"action\": \"s3:GetObject\", \"arnFormats\": []}"))) {
+            assertThrows(IllegalStateException.class,
+                    () -> IamAuthorizedActions.parse(json(actions.formatted(malformed))), malformed);
+        }
+        assertEquals(Map.of(), IamAuthorizedActions.parse(json(actions.formatted("{}"))).callerRunRequests());
+    }
+
+    /**
+     * The bulk put items page's lists: "s3:ListBucket on the bucket and s3:GetObject on the input prefix", and
+     * "s3:PutObject and s3:AbortMultipartUpload on the output prefix".
+     */
+    @Test
+    void theShippedFileGivesWhatABulkPutItemsOperationReadsAndWritesAsItsCaller() {
+        List<IamAuthorizedActions.RunRequest> input =
+                IamAuthorizedActions.callerRunRequests("dynamodb", "StartBulkPutItems", "InputS3Configuration");
+        assertEquals(List.of("s3:ListBucket", "s3:GetObject"),
+                input.stream().map(IamAuthorizedActions.RunRequest::action).toList());
+        assertTrue(input.getFirst().describes("arn:aws:s3:::input"));
+        assertFalse(input.getFirst().describes("arn:aws:s3:::input/in/part-1.json"));
+        assertTrue(input.getLast().describes("arn:aws:s3:::input/in/part-1.json"));
+        assertFalse(input.getLast().describes("arn:aws:s3:::input"));
+        List<IamAuthorizedActions.RunRequest> output =
+                IamAuthorizedActions.callerRunRequests("dynamodb", "StartBulkPutItems", "OutputS3Configuration");
+        assertEquals(List.of("s3:PutObject", "s3:AbortMultipartUpload"),
+                output.stream().map(IamAuthorizedActions.RunRequest::action).toList());
+        assertTrue(output.stream().allMatch(request -> request.describes("arn:aws:s3:::output/out/manifest.json")));
+        assertTrue(output.stream().noneMatch(request -> request.describes("arn:aws:s3:::output")));
+        assertEquals(List.of(), IamAuthorizedActions.callerRunRequests("dynamodb", "ImportTable", "S3BucketSource"));
+    }
+
+    @Test
+    void theVendoredFileMustGiveTheRequestsAnOperationsServiceMakesToOthersAsItsCaller() throws IOException {
+        String actions = """
+                {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
+                 "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
+                 "callerRunRequests": {"dynamodb": {"StartBulkPutItems": {"InputS3Configuration": [
+                     {"action": "s3:GetObject", "arnFormats": ["arn:aws:s3:::b/k"]}]}}},
+                 "scopeNamespaces": {"iotdata": "iot"},""" + URL_INVOCATION + "," + API_INVOCATION + ","
+                + MAPPING_ROLE + "," + AUTH_TOKENS + "," + BEARER_TOKENS + "," + PACKAGE_ENDPOINTS + ","
+                + STEP_FUNCTIONS_TASKS + "," + SCRAPER_EXPORTER + "," + REGIONAL_PRINCIPALS + "," + SERVICE_KEY_USES
+                + "," + RUN_CHECKS;
+        assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.vendored(json(actions + "}")));
+        assertThrows(IllegalStateException.class,
+                () -> IamAuthorizedActions.vendored(json(actions + ", \"callerRequests\": {}}")));
+        String requests = "{\"dynamodb\": {\"ImportTable\": {\"s3\": [" + RUN_GET + "], \"logs\": ["
+                + "{\"action\": \"logs:DescribeLogGroups\", \"arnFormats\": []}]}}}";
+        assertEquals(Map.of("dynamodb", Map.of("ImportTable", List.of(
+                        new IamAuthorizedActions.RunRequest("s3:GetObject", List.of("arn:aws:s3:::b/k")),
+                        new IamAuthorizedActions.RunRequest("logs:DescribeLogGroups", List.of())))),
+                IamAuthorizedActions.vendored(json(actions + ", \"callerRequests\": " + requests + "}"))
+                        .callerRequests());
+    }
+
+    @Test
+    void aRequestAServiceMakesOfAnotherAsTheCallerIsAnActionOfTheNamespaceItIsListedUnderOnce() throws IOException {
+        String actions = """
+                {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
+                 "actionsWithoutResourceTypes": {}, "authorizedByMethod": {}, "callerRequests": %s}""";
+        for (String malformed : List.of("[]", "{\"dynamodb\": []}", "{\"dynamodb\": {}}",
+                "{\"dynamodb\": {\"ImportTable\": {}}}", "{\"dynamodb\": {\"ImportTable\": []}}",
+                "{\"dynamodb\": {\"ImportTable\": {\"s3\": " + RUN_GET + "}}}",
+                callerRequests("s3", ""), callerRequests("s3", RUN_GET + ", " + RUN_GET),
+                callerRequests("dynamodb", "{\"action\": \"dynamodb:Scan\", \"arnFormats\": []}"),
+                callerRequests("s3", "{\"action\": \"logs:CreateLogGroup\", \"arnFormats\": []}"),
+                callerRequests("s3", "{\"action\": \"GetObject\", \"arnFormats\": [\"arn:aws:s3:::b/k\"]}"),
+                callerRequests("s3", "{\"action\": \"s3:GetObject\"}"))) {
+            assertThrows(IllegalStateException.class,
+                    () -> IamAuthorizedActions.parse(json(actions.formatted(malformed))), malformed);
+        }
+        assertEquals(Map.of(), IamAuthorizedActions.parse(json(actions.formatted("{}"))).callerRequests());
+    }
+
+    private static String callerRequests(String space, String entries) {
+        return "{\"dynamodb\": {\"ImportTable\": {\"" + space + "\": [" + entries + "]}}}";
+    }
+
+    /**
+     * The import page's policy of a caller starting one: "s3:GetObject" and "s3:ListBucket" on the bucket and its
+     * objects, and the CloudWatch Logs actions; the export page's "s3:AbortMultipartUpload, s3:PutObject, and
+     * s3:PutObjectAcl".
+     */
+    @Test
+    void theShippedFileGivesWhatAnImportReadsAndAnExportWritesAsItsCaller() {
+        List<IamAuthorizedActions.RunRequest> importing =
+                IamAuthorizedActions.callerRequests("dynamodb", "ImportTable");
+        assertEquals(List.of("s3:GetObject", "s3:ListBucket"), importing.stream()
+                .map(IamAuthorizedActions.RunRequest::action).filter(action -> action.startsWith("s3:")).toList());
+        assertEquals(List.of("s3:GetObject"), importing.stream()
+                .filter(request -> request.describes("arn:aws:s3:::source/in/part-1.json"))
+                .map(IamAuthorizedActions.RunRequest::action).toList());
+        assertEquals(List.of("s3:ListBucket"), importing.stream()
+                .filter(request -> request.describes("arn:aws:s3:::source"))
+                .map(IamAuthorizedActions.RunRequest::action).toList());
+        IamAuthorizedActions.RunRequest describing = importing.stream()
+                .filter(request -> request.action().equals("logs:DescribeLogGroups")).findFirst().orElseThrow();
+        assertEquals(List.of(), describing.arnFormats());
+        assertFalse(describing.describes("arn:aws:logs:us-east-1:111122223333:log-group:/aws-dynamodb/imports"));
+        List<IamAuthorizedActions.RunRequest> exporting =
+                IamAuthorizedActions.callerRequests("dynamodb", "ExportTableToPointInTime");
+        assertEquals(List.of("s3:AbortMultipartUpload", "s3:PutObject", "s3:PutObjectAcl"),
+                exporting.stream().map(IamAuthorizedActions.RunRequest::action).toList());
+        assertTrue(exporting.stream().allMatch(request -> request.describes("arn:aws:s3:::target/AWSDynamoDB/x")));
+        assertTrue(exporting.stream().noneMatch(request -> request.describes("arn:aws:s3:::target")));
+        assertEquals(List.of(), IamAuthorizedActions.callerRequests("dynamodb", "DescribeImport"));
+    }
+
+    @Test
+    void theVendoredFileMustGiveWhatAnOperationsServiceChecksAgainOfItsCaller() throws IOException {
+        String actions = """
+                {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
+                 "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
+                 "callerRunRequests": {"dynamodb": {"StartBulkPutItems": {"InputS3Configuration": [
+                     {"action": "s3:GetObject", "arnFormats": ["arn:aws:s3:::b/k"]}]}}},
+                 "scopeNamespaces": {"iotdata": "iot"},""" + URL_INVOCATION + "," + API_INVOCATION + ","
+                + MAPPING_ROLE + "," + AUTH_TOKENS + "," + BEARER_TOKENS + "," + PACKAGE_ENDPOINTS + ","
+                + STEP_FUNCTIONS_TASKS + "," + SCRAPER_EXPORTER + "," + REGIONAL_PRINCIPALS + "," + SERVICE_KEY_USES
+                + "," + CALLER_REQUESTS;
+        assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.vendored(json(actions + "}")));
+        assertThrows(IllegalStateException.class,
+                () -> IamAuthorizedActions.vendored(json(actions + ", \"callerRunChecks\": {}}")));
+        assertEquals(Map.of("dynamodb", Map.of("StartBulkPutItems", List.of(
+                        new IamAuthorizedActions.RunCheck(null, List.of(), "kms", "KmsAccessDeniedException",
+                                List.of())))),
+                IamAuthorizedActions.vendored(json(actions + "," + RUN_CHECKS + "}")).callerRunChecks());
+    }
+
+    @Test
+    void aCheckAServiceMakesAgainIsAnActionOfItsOwnOrAnotherNamespacesHeldRequestsWithACodeOfItsOwn()
+            throws IOException {
+        String actions = """
+                {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
+                 "actionsWithoutResourceTypes": {}, "authorizedByMethod": {}, "callerRunChecks": %s}""";
+        String table = "\"arnFormats\": [\"arn:${Partition}:dynamodb:${Region}:${Account}:table/${TableName}\"]";
+        String own = "{\"action\": \"dynamodb:BulkPutItems\", " + table
+                + ", \"failureCode\": \"DynamoDBAccessDeniedException\"}";
+        for (String malformed : List.of("[]", "{\"dynamodb\": []}", "{\"dynamodb\": {}}",
+                runChecks(""), runChecks(own + ", " + own),
+                runChecks("{\"action\": \"s3:GetObject\", " + table + ", \"failureCode\": \"S3Exception\"}"),
+                runChecks("{\"action\": \"dynamodb:BulkPutItems\", "
+                        + "\"failureCode\": \"DynamoDBAccessDeniedException\"}"),
+                runChecks("{\"action\": \"dynamodb:BulkPutItems\", " + table + ", \"failureCode\": \"\"}"),
+                runChecks("{\"action\": \"dynamodb:BulkPutItems\", " + table + ", \"failureCode\": \"no access\"}"),
+                runChecks("{\"held\": \"dynamodb\", \"failureCode\": \"KmsAccessDeniedException\"}"),
+                runChecks("{\"held\": \"kms\", " + table + ", \"failureCode\": \"KmsAccessDeniedException\"}"),
+                runChecks("{\"held\": \"kms\", \"action\": \"kms:Decrypt\", "
+                        + "\"failureCode\": \"KmsAccessDeniedException\"}"),
+                runChecks(heldThrough("[]")), runChecks(heldThrough("null")), runChecks(heldThrough("\"s3\"")),
+                runChecks(heldThrough("[\"s3\", \"s3\"]")), runChecks(heldThrough("[\"S3\"]")),
+                runChecks(heldThrough("[\"kms\"]")), runChecks(heldThrough("[\"dynamodb\"]")),
+                runChecks("{\"action\": \"dynamodb:BulkPutItems\", " + table
+                        + ", \"failureCode\": \"DynamoDBAccessDeniedException\", \"through\": [\"s3\"]}"))) {
+            assertThrows(IllegalStateException.class,
+                    () -> IamAuthorizedActions.parse(json(actions.formatted(malformed))), malformed);
+        }
+        assertEquals(Map.of(), IamAuthorizedActions.parse(json(actions.formatted("{}"))).callerRunChecks());
+        assertEquals("S3AccessDenied", IamAuthorizedActions.parse(json(actions.formatted(runChecks(
+                "{\"held\": \"s3\", \"failureCode\": \"S3AccessDenied\"}")))).callerRunChecks()
+                .get("dynamodb").get("StartBulkPutItems").getFirst().failureCode());
+        assertEquals(List.of("s3"), IamAuthorizedActions.parse(json(actions.formatted(runChecks(
+                heldThrough("[\"s3\"]"))))).callerRunChecks().get("dynamodb").get("StartBulkPutItems")
+                .getFirst().through());
+    }
+
+    /** A check of the held requests to AWS KMS, failing through the namespaces {@code through} (JSON). */
+    private static String heldThrough(String through) {
+        return "{\"held\": \"kms\", \"failureCode\": \"KmsAccessDeniedException\", \"through\": " + through + "}";
+    }
+
+    /**
+     * The bulk put items page: "If the caller loses dynamodb:BulkPutItems on the table, or AWS KMS access to the
+     * table's customer managed key, the operation ends FAILED with DynamoDBAccessDeniedException or
+     * KmsAccessDeniedException."
+     */
+    @Test
+    void theShippedFileGivesWhatABulkPutItemsOperationChecksAgainOfItsCaller() {
+        List<IamAuthorizedActions.RunCheck> checks =
+                IamAuthorizedActions.callerRunChecks("dynamodb", "StartBulkPutItems");
+        assertEquals(List.of("DynamoDBAccessDeniedException", "KmsAccessDeniedException"),
+                checks.stream().map(IamAuthorizedActions.RunCheck::failureCode).toList());
+        assertEquals("dynamodb:BulkPutItems", checks.getFirst().action());
+        assertTrue(checks.getFirst().describes("arn:aws:dynamodb:us-east-1:111122223333:table/MyTable"));
+        assertFalse(checks.getFirst().describes("arn:aws:dynamodb:us-east-1:111122223333:table/MyTable/index/i"));
+        assertFalse(checks.getLast().describes("arn:aws:dynamodb:us-east-1:111122223333:table/MyTable"));
+        List<IamAuthorizedActions.HeldUse> held = IamAuthorizedActions.heldUses("dynamodb:StartBulkPutItems");
+        assertTrue(held.stream().anyMatch(checks.getLast()::asksAgain));
+        assertTrue(held.stream().noneMatch(checks.getFirst()::asksAgain));
+        assertEquals(List.of(), IamAuthorizedActions.callerRunChecks("dynamodb", "ImportTable"));
+    }
+
+    /**
+     * The running page's table of failure codes: "KmsAccessDeniedException, ... | DynamoDB could not use an AWS KMS key
+     * for the table or the Amazon S3 objects during the operation". The code a lost key fails with is also the one of a
+     * refused request S3 makes to AWS KMS as the caller for the operation's reads and writes, and of nothing else.
+     */
+    @Test
+    void theShippedFileFailsAKeyRequestS3MakesForABulkOperationWithTheCodeOfItsTablesKey() {
+        List<IamAuthorizedActions.RunCheck> checks =
+                IamAuthorizedActions.callerRunChecks("dynamodb", "StartBulkPutItems");
+        IamAuthorizedActions.RunCheck key = checks.getLast();
+        assertEquals(List.of("s3"), key.through());
+        assertEquals(List.of(), checks.getFirst().through());
+        IamAuthorizedActions.Forwarded decrypt = IamAuthorizedActions.forwarded("s3:GetObject").getFirst();
+        IamAuthorizedActions.Forwarded generate = IamAuthorizedActions.forwarded("s3:PutObject").getFirst();
+        assertTrue(key.failsThrough("s3:GetObject", decrypt));
+        assertTrue(key.failsThrough("s3:PutObject", generate));
+        assertFalse(checks.getFirst().failsThrough("s3:GetObject", decrypt));
+        assertFalse(key.failsThrough("sqs:SendMessage", decrypt));
+    }
+
+    /** The section giving StartBulkPutItems the checks {@code entries}. */
+    private static String runChecks(String entries) {
+        return "{\"dynamodb\": {\"StartBulkPutItems\": [" + entries + "]}}";
+    }
+
+    /** The section giving StartBulkPutItems's {@code InputS3Configuration} the requests {@code entries}. */
+    private static String runRequests(String entries) {
+        return "{\"dynamodb\": {\"StartBulkPutItems\": {\"InputS3Configuration\": [" + entries + "]}}}";
+    }
+
     /** The reads of a queue Lambda checks a mapping's execution role for, in the order it names the first missing. */
     @Test
     void theShippedFileChecksASqsMappingsRoleForItsQueueReadsInLambdasOrder() {
@@ -1705,8 +2589,12 @@ class IamAuthorizedActionsTest {
         String actions = """
                 {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
                  "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
-                 "scopeNamespaces": {"iotdata": "iot"},""" + URL_INVOCATION + "," + API_INVOCATION + ","
-                + MAPPING_ROLE + "," + BEARER_TOKENS + "," + PACKAGE_ENDPOINTS + "," + STEP_FUNCTIONS_TASKS;
+                 "callerRunRequests": {"dynamodb": {"StartBulkPutItems": {"InputS3Configuration": [
+                     {"action": "s3:GetObject", "arnFormats": ["arn:aws:s3:::b/k"]}]}}},
+                 "scopeNamespaces": {"iotdata": "iot"},""" + RUN_CHECKS + "," + CALLER_REQUESTS
+                + "," + URL_INVOCATION + "," + API_INVOCATION + ","
+                + MAPPING_ROLE + "," + BEARER_TOKENS + "," + PACKAGE_ENDPOINTS + "," + STEP_FUNCTIONS_TASKS
+                + "," + SCRAPER_EXPORTER + "," + REGIONAL_PRINCIPALS + "," + SERVICE_KEY_USES;
         assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.vendored(json(actions + "}")));
         assertThrows(IllegalStateException.class,
                 () -> IamAuthorizedActions.vendored(json(actions + ", \"authTokens\": {}}")));
@@ -1720,8 +2608,12 @@ class IamAuthorizedActionsTest {
         String actions = """
                 {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
                  "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
-                 "scopeNamespaces": {"iotdata": "iot"},""" + URL_INVOCATION + "," + API_INVOCATION + ","
-                + MAPPING_ROLE + "," + AUTH_TOKENS + "," + PACKAGE_ENDPOINTS + "," + STEP_FUNCTIONS_TASKS;
+                 "callerRunRequests": {"dynamodb": {"StartBulkPutItems": {"InputS3Configuration": [
+                     {"action": "s3:GetObject", "arnFormats": ["arn:aws:s3:::b/k"]}]}}},
+                 "scopeNamespaces": {"iotdata": "iot"},""" + RUN_CHECKS + "," + CALLER_REQUESTS
+                + "," + URL_INVOCATION + "," + API_INVOCATION + ","
+                + MAPPING_ROLE + "," + AUTH_TOKENS + "," + PACKAGE_ENDPOINTS + "," + STEP_FUNCTIONS_TASKS
+                + "," + SCRAPER_EXPORTER + "," + REGIONAL_PRINCIPALS + "," + SERVICE_KEY_USES;
         assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.vendored(json(actions + "}")));
         assertThrows(IllegalStateException.class,
                 () -> IamAuthorizedActions.vendored(json(actions + ", \"bearerTokens\": {}}")));
@@ -1735,8 +2627,12 @@ class IamAuthorizedActionsTest {
         String actions = """
                 {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
                  "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
-                 "scopeNamespaces": {"iotdata": "iot"},""" + URL_INVOCATION + "," + API_INVOCATION + ","
-                + MAPPING_ROLE + "," + AUTH_TOKENS + "," + BEARER_TOKENS + "," + STEP_FUNCTIONS_TASKS;
+                 "callerRunRequests": {"dynamodb": {"StartBulkPutItems": {"InputS3Configuration": [
+                     {"action": "s3:GetObject", "arnFormats": ["arn:aws:s3:::b/k"]}]}}},
+                 "scopeNamespaces": {"iotdata": "iot"},""" + RUN_CHECKS + "," + CALLER_REQUESTS
+                + "," + URL_INVOCATION + "," + API_INVOCATION + ","
+                + MAPPING_ROLE + "," + AUTH_TOKENS + "," + BEARER_TOKENS + "," + STEP_FUNCTIONS_TASKS
+                + "," + SCRAPER_EXPORTER + "," + REGIONAL_PRINCIPALS + "," + SERVICE_KEY_USES;
         assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.vendored(json(actions + "}")));
         assertThrows(IllegalStateException.class,
                 () -> IamAuthorizedActions.vendored(json(actions + ", \"packageEndpoints\": {}}")));
@@ -1756,8 +2652,12 @@ class IamAuthorizedActionsTest {
         String actions = """
                 {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
                  "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
-                 "scopeNamespaces": {"iotdata": "iot"},""" + URL_INVOCATION + "," + API_INVOCATION + ","
-                + MAPPING_ROLE + "," + AUTH_TOKENS + "," + BEARER_TOKENS + "," + PACKAGE_ENDPOINTS;
+                 "callerRunRequests": {"dynamodb": {"StartBulkPutItems": {"InputS3Configuration": [
+                     {"action": "s3:GetObject", "arnFormats": ["arn:aws:s3:::b/k"]}]}}},
+                 "scopeNamespaces": {"iotdata": "iot"},""" + RUN_CHECKS + "," + CALLER_REQUESTS
+                + "," + URL_INVOCATION + "," + API_INVOCATION + ","
+                + MAPPING_ROLE + "," + AUTH_TOKENS + "," + BEARER_TOKENS + "," + PACKAGE_ENDPOINTS + ","
+                + SCRAPER_EXPORTER + "," + REGIONAL_PRINCIPALS + "," + SERVICE_KEY_USES;
         assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.vendored(json(actions + "}")));
         for (String malformed : List.of("{}", STEP_FUNCTIONS_TASKS.substring(STEP_FUNCTIONS_TASKS.indexOf('{'))
                         .replace("\"elasticmapreduce:ListInstanceFleets\"", "\"emr-serverless:ListJobRuns\""),
@@ -1847,13 +2747,92 @@ class IamAuthorizedActionsTest {
         }
     }
 
+    /**
+     * A subscription filter's OTLP endpoint is authenticated with a secret its caller must be able to read: "You must
+     * have secretsmanager:GetSecretValue permission on the secret and kms:Decrypt permission on its key".
+     */
+    @Test
+    void anOtlpDestinationNeedsReadingItsSecretAndDecryptingWithItsKey() {
+        Map<String, List<String>> paths = Map.of(
+                "PutSubscriptionFilter", List.of("otlpDestination.authentication.apiKey.secretArn",
+                        "otlpDestination.authentication.bearerToken.secretArn",
+                        "otlpDestination.authentication.httpBasic.secretArn"),
+                "PutAccountPolicy", List.of("policyDocument#OtlpDestination.Authentication.ApiKey.SecretArn",
+                        "policyDocument#OtlpDestination.Authentication.BearerToken.SecretArn",
+                        "policyDocument#OtlpDestination.Authentication.HttpBasic.SecretArn"));
+        paths.forEach((operation, named) -> {
+            List<IamAuthorizedActions.Companion> companions = IamAuthorizedActions.companions("logs:" + operation).stream()
+                    .filter(companion -> !companion.on().isEmpty()).toList();
+            assertEquals(named, companions.stream().flatMap(companion -> companion.on().stream()).toList());
+            for (IamAuthorizedActions.Companion companion : companions) {
+                assertEquals("secretsmanager:GetSecretValue", companion.action());
+                assertTrue(companion.readsPath());
+                assertEquals("KmsKeyId", companion.forwarded().held());
+                assertEquals("kms:Decrypt", companion.forwarded().use().action());
+                assertEquals("secretsmanager", companion.forwarded().use().endpoint());
+                assertEquals("SecretARN", companion.forwarded().use().context().key());
+            }
+        });
+    }
+
+    /**
+     * botocore's documentation of the account policy operations needs an action for each type of policy: "To create a
+     * data protection policy, you must have the logs:PutDataProtectionPolicy and logs:PutAccountPolicy permissions."
+     */
+    @Test
+    void anAccountPolicyNeedsTheActionOfItsType() {
+        Map<String, Map<String, String>> needed = Map.of(
+                "PutAccountPolicy", Map.of("DATA_PROTECTION_POLICY", "logs:PutDataProtectionPolicy",
+                        "SUBSCRIPTION_FILTER_POLICY", "logs:PutSubscriptionFilter",
+                        "FIELD_INDEX_POLICY", "logs:PutIndexPolicy",
+                        "TRANSFORMER_POLICY", "logs:PutTransformer",
+                        "METRIC_EXTRACTION_POLICY", "logs:PutMetricExtractionPolicy",
+                        "RETENTION_POLICY", "logs:PutRetentionPolicy"),
+                "DescribeAccountPolicies", Map.of("DATA_PROTECTION_POLICY", "logs:GetDataProtectionPolicy",
+                        "SUBSCRIPTION_FILTER_POLICY", "logs:DescribeSubscriptionFilters",
+                        "FIELD_INDEX_POLICY", "logs:DescribeIndexPolicies",
+                        "TRANSFORMER_POLICY", "logs:GetTransformer"),
+                "DeleteAccountPolicy", Map.of("DATA_PROTECTION_POLICY", "logs:DeleteDataProtectionPolicy",
+                        "SUBSCRIPTION_FILTER_POLICY", "logs:DeleteSubscriptionFilter",
+                        "FIELD_INDEX_POLICY", "logs:DeleteIndexPolicy",
+                        "TRANSFORMER_POLICY", "logs:DeleteTransformer",
+                        "RETENTION_POLICY", "logs:DeleteRetentionPolicy"));
+        needed.forEach((operation, byType) -> assertEquals(byType,
+                IamAuthorizedActions.companions("logs:" + operation).stream()
+                        .filter(companion -> "policyType".equals(companion.member()))
+                        .collect(Collectors.toMap(companion -> companion.values().getFirst(),
+                                IamAuthorizedActions.Companion::action))));
+    }
+
+    @Test
+    void aCompanionsForwardedRequestIsAnotherServicesOnWhatARecordHolds() {
+        String base = "{\"authorizedActions\": {\"sqs\": {\"A\": \"sqs:B\"}}, \"actionsWithoutResourceTypes\": {}, "
+                + "\"authorizedByMethod\": {}, \"companions\": {\"logs\": {\"PutSubscriptionFilter\": [{\"action\": "
+                + "\"secretsmanager:GetSecretValue\", \"member\": \"a.b\", \"on\": [\"a.b\"], \"types\": [\"Secret\"], "
+                + "\"forwarded\": %s}]}}}";
+        for (String forwarded : List.of(
+                // No member of the record, an action of the same service, no type, or no endpoint.
+                "{\"action\": \"kms:Decrypt\", \"type\": \"key\", \"endpoint\": \"secretsmanager\"}",
+                "{\"action\": \"secretsmanager:DescribeSecret\", \"type\": \"Secret\", \"endpoint\": "
+                        + "\"secretsmanager\", \"held\": \"KmsKeyId\"}",
+                "{\"action\": \"kms:Decrypt\", \"endpoint\": \"secretsmanager\", \"held\": \"KmsKeyId\"}",
+                "{\"action\": \"kms:Decrypt\", \"type\": \"key\", \"held\": \"KmsKeyId\"}")) {
+            assertThrows(IllegalStateException.class,
+                    () -> IamAuthorizedActions.parse(json(base.formatted(forwarded))), forwarded);
+        }
+    }
+
     @Test
     void aPackageManagersRequestNeedsActionsOfItsOwnNamespaceOnAResourceType() throws IOException {
         String actions = """
                 {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
                  "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
-                 "scopeNamespaces": {"iotdata": "iot"},""" + URL_INVOCATION + "," + API_INVOCATION + ","
-                + MAPPING_ROLE + "," + AUTH_TOKENS + "," + BEARER_TOKENS + "," + STEP_FUNCTIONS_TASKS
+                 "callerRunRequests": {"dynamodb": {"StartBulkPutItems": {"InputS3Configuration": [
+                     {"action": "s3:GetObject", "arnFormats": ["arn:aws:s3:::b/k"]}]}}},
+                 "scopeNamespaces": {"iotdata": "iot"},""" + RUN_CHECKS + "," + CALLER_REQUESTS
+                + "," + URL_INVOCATION + "," + API_INVOCATION + ","
+                + MAPPING_ROLE + "," + AUTH_TOKENS + "," + BEARER_TOKENS + "," + STEP_FUNCTIONS_TASKS + ","
+                + SCRAPER_EXPORTER + "," + REGIONAL_PRINCIPALS + "," + SERVICE_KEY_USES
                 + ", \"packageEndpoints\": {\"codeartifact\": {%s, %s, %s, %s}}}";
         assertEquals(1, IamAuthorizedActions.vendored(json(actions.formatted(PACKAGE_READ, PACKAGE_PUBLISH,
                 PACKAGE_FORMAT_PUBLISH, PACKAGE_TAG_CHANGE))).packageEndpoints().size());
@@ -2070,6 +3049,100 @@ class IamAuthorizedActionsTest {
         assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.parse(json("""
                 {"authorizedActions": {"sqs": ["SendMessageBatch"]}}
                 """)));
+    }
+
+    // Catches: the managed Kafka exporter's actions, or the clusters refusing kafka-cluster actions in their policy,
+    // missing from the vendored table, or another action than Connect decided on the cluster the configuration names.
+    @Test
+    void theKafkaExportersActionsAreTheGuidesOnItsClusterTopicsAndGroups() {
+        List<IamAuthorizedActions.ExporterGrant> grants = IamAuthorizedActions.exporterGrants("kafkaConfiguration");
+
+        assertEquals(List.of("kafka-cluster:Connect", "kafka-cluster:DescribeTopic", "kafka-cluster:DescribeGroup"),
+                grants.stream().map(IamAuthorizedActions.ExporterGrant::action).toList());
+        assertEquals(List.of("clusterArn", "topicFilter", "consumerGroupFilter"),
+                grants.stream().map(IamAuthorizedActions.ExporterGrant::member).toList());
+        assertEquals(List.of(true, false, false),
+                grants.stream().map(IamAuthorizedActions.ExporterGrant::onNamed).toList());
+        assertEquals(List.of(), IamAuthorizedActions.exporterGrants("openSearchConfiguration"));
+        assertEquals(List.of(new IamAuthorizedActions.ClusterPolicyRefusal("ClusterType", "SERVERLESS",
+                "kafka-cluster")), IamAuthorizedActions.clusterPolicyRefusals("kafka"));
+        assertEquals(List.of(), IamAuthorizedActions.clusterPolicyRefusals("kafka-cluster"));
+    }
+
+    // Catches: a topic or group decided without its cluster's policy, or an ARN of another kind taken for one.
+    @Test
+    void aTopicOrAGroupOfAClusterBelongsToTheCluster() {
+        String cluster = "arn:aws:kafka:us-west-2:111122223333:cluster/my-cluster/abcd-1";
+
+        assertEquals(Optional.of(cluster), IamAuthorizedActions.exporterNamedResource(
+                "arn:aws:kafka:us-west-2:111122223333:topic/my-cluster/abcd-1/orders"));
+        assertEquals(Optional.of(cluster), IamAuthorizedActions.exporterNamedResource(
+                "arn:aws:kafka:us-west-2:111122223333:group/my-cluster/abcd-1/payments-g1"));
+        assertEquals(Optional.of("arn:aws-cn:kafka:cn-north-1:111122223333:cluster/c/1"),
+                IamAuthorizedActions.exporterNamedResource("arn:aws-cn:kafka:cn-north-1:111122223333:topic/c/1/t"));
+        for (String arn : List.of(cluster, "arn:aws:kafka:us-west-2:111122223333:configuration/settings/1",
+                "arn:aws:kafka:us-west-2:111122223333:transactional-id/my-cluster/abcd-1/t1", "not-an-arn")) {
+            assertEquals(Optional.empty(), IamAuthorizedActions.exporterNamedResource(arn), arn);
+        }
+    }
+
+    @Test
+    void aMalformedExporterSectionIsRefused() throws IOException {
+        String base = """
+                {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
+                 "actionsWithoutResourceTypes": {}, "authorizedByMethod": {}, "exporterGrants": {"kafkaConfiguration": [
+                """;
+        String connect = "{\"action\": \"kafka-cluster:Connect\", \"type\": \"cluster\", \"arnFormat\": \"c\","
+                + " \"member\": \"clusterArn\"}";
+        String topics = "{\"action\": \"kafka-cluster:DescribeTopic\", \"type\": \"topic\", \"arnFormat\": \"t\","
+                + " \"member\": \"topicFilter\", \"name\": \"TopicName\"}";
+        assertEquals(2, IamAuthorizedActions.parse(json(base + connect + ", " + topics + "]}}"))
+                .exporterGrants().get("kafkaConfiguration").size());
+        for (String grants : List.of(topics, connect + ", " + connect, connect.replace("kafka-cluster:", ""),
+                topics.replace("\"TopicName\"", "\"\""), connect.replace("\"c\"", "\"\""))) {
+            assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.parse(json(base + grants + "]}}")),
+                    grants);
+        }
+    }
+
+    @Test
+    void aMalformedClusterPolicyRefusalIsRefused() {
+        String base = """
+                {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
+                 "actionsWithoutResourceTypes": {}, "authorizedByMethod": {}, "clusterPolicyRefusals": {"kafka": """;
+        for (String refusals : List.of("[]", "[{\"shape\": \"ClusterType\", \"value\": \"\", \"namespace\": \"x\"}]",
+                "[{\"shape\": \"ClusterType\", \"value\": \"SERVERLESS\", \"namespace\": \"kafka\"}]")) {
+            assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.parse(json(base + refusals + "}}")),
+                    refusals);
+        }
+    }
+
+    @Test
+    void aMalformedCredentialOperationIsRefused() {
+        String base = """
+                {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
+                 "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
+                 "credentialOperations": {"redshift-data": {"ExecuteStatement": """;
+        for (String choices : List.of("[]", "[{\"members\": [], \"operation\": \"redshift:GetClusterCredentials\"}]",
+                "[{\"members\": [\"DbUser\"], \"operation\": \"\"}]")) {
+            assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.parse(json(base + choices + "}}}")),
+                    choices);
+        }
+    }
+
+    /** botocore: "When connecting to a cluster as a database user, specify" the most members of its choices. */
+    @Test
+    void aCallNeedsTheCredentialsOfTheChoiceNamingTheMostOfItsMembers() {
+        assertEquals(Optional.of("redshift:GetClusterCredentials"), IamAuthorizedActions.credentialOperation(
+                "redshift-data", "ExecuteStatement", Set.of("ClusterIdentifier", "DbUser", "Database")::contains));
+        assertEquals(Optional.of("redshift:GetClusterCredentialsWithIAM"), IamAuthorizedActions.credentialOperation(
+                "redshift-data", "ExecuteStatement", Set.of("ClusterIdentifier", "Database")::contains));
+        assertEquals(Optional.of("redshift-serverless:GetCredentials"), IamAuthorizedActions.credentialOperation(
+                "redshift-data", "ListTables", Set.of("WorkgroupName")::contains));
+        assertEquals(Optional.empty(), IamAuthorizedActions.credentialOperation(
+                "redshift-data", "ExecuteStatement", Set.of("SessionId")::contains));
+        assertEquals(Optional.empty(), IamAuthorizedActions.credentialOperation(
+                "redshift-data", "CancelStatement", Set.of("ClusterIdentifier")::contains));
     }
 
     private static InputStream json(String text) {

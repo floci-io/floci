@@ -95,6 +95,9 @@ import java.util.stream.Stream;
  *   <li>in a statement with such a cast, what reads a value on its zone's clock, {@code hour(x)},
  *       {@code date_trunc} and a cast to {@code DATE} or {@code VARCHAR} among them, into the macro that reads a
  *       zoned type (see {@link #zonedRead});</li>
+ *   <li>in such a statement too, the value compared with a subquery's rows, into its instant (see
+ *       {@link #withInstantComparisons}), and the default of a {@code lag} or a {@code lead}, into one of the
+ *       type its value has (see {@link #neighbourDefault});</li>
  *   <li>a {@code to_iso8601} whose argument is {@code with_timezone}, {@code from_iso8601_timestamp},
  *       {@code at_timezone} or {@code AT TIME ZONE} itself, into a call that is also given the zone (see
  *       {@link #zonedToIso8601}).</li>
@@ -143,6 +146,10 @@ final class TrinoSqlCompatibility {
     private static final String NAMED_ZONE_OFFSET = "CAST(epoch(" + DUCKDB_TIMEZONE
             + "(CASE WHEN floci_offset_seconds(z) IS NULL THEN z ELSE 'UTC' END, i)) - epoch(" + DUCKDB_TIMEZONE
             + "('UTC', i)) AS BIGINT)";
+
+    /** DuckDB's date and time types that hold no zone, which its zoned timestamp type would otherwise stand in for. */
+    private static final List<String> UNZONED_TYPES = List.of("DATE", "TIMESTAMP", "TIMESTAMP_S", "TIMESTAMP_MS",
+            "TIMESTAMP_NS");
 
     static final String FUNCTION_MACROS = String.join("\n",
             "SET TimeZone = 'UTC';",
@@ -238,6 +245,13 @@ final class TrinoSqlCompatibility {
                     + " THEN date_sub(p, floci_zone_time(" + INSTANT_A + ", floci_type_zone(typeof(a))), "
                     + "floci_zone_time(" + INSTANT_B + ", floci_type_zone(typeof(a))))"
                     + " ELSE date_sub(p, " + INSTANT_A + ", " + INSTANT_B + ") END;",
+            "CREATE OR REPLACE MACRO floci_instant_of" + byZonedType("t", "t", "CAST(t AS TIMESTAMP WITH TIME ZONE)")
+                    + ";",
+            "CREATE OR REPLACE MACRO floci_instant(t) AS " + let("floci_t", "t", "floci_instant_of(floci_t)") + ";",
+            "CREATE OR REPLACE MACRO floci_default_of" + byZonedType("v, d", "d",
+                    "CASE WHEN FALSE THEN v ELSE CAST(d AS TIMESTAMP WITH TIME ZONE) END") + ";",
+            "CREATE OR REPLACE MACRO floci_default(v, d) AS list_transform(list_zip([v], [d]), lambda floci_p:"
+                    + " floci_default_of(floci_p[1], floci_p[2]))[1];",
             "CREATE OR REPLACE MACRO floci_at_timezone(t, z) AS " + let("floci_t", "t", "CASE"
                     + " WHEN typeof(floci_t) IN ('TIME', 'TIME WITH TIME ZONE')"
                     + " THEN error('NOT_SUPPORTED: AT TIME ZONE is not bridged for a time value')"
@@ -316,6 +330,8 @@ final class TrinoSqlCompatibility {
     private static final Pattern SORT_KEY = Pattern.compile("(?is)(.*?)((?:\\s*(?<![.\\w])(?:ASC|DESC))?"
             + "(?:\\s*(?<![.\\w])NULLS\\s+(?:FIRST|LAST))?\\s*)");
     private static final Pattern ARRAY_TYPE = Pattern.compile("(?is)ARRAY\\s*(?:\\((.*)\\)|<(.*)>)");
+    /** Trino's other spelling of an array type, {@code bigint array}. */
+    private static final Pattern POSTFIX_ARRAY_TYPE = Pattern.compile("(?is)(.*\\S)\\s*(?<!\\w)ARRAY");
     /** Trino's MySQL-style date format specifiers but {@code %f}, each as DuckDB's {@code strptime} spells it. */
     private static final Map<Character, String> MYSQL_TO_DUCKDB_SPECIFIERS = Map.ofEntries(
             Map.entry('a', "%a"), Map.entry('b', "%b"), Map.entry('c', "%-m"), Map.entry('d', "%d"),
@@ -368,6 +384,7 @@ final class TrinoSqlCompatibility {
     private static final List<String> AT_TIME_ZONE = List.of("AT", "TIME", "ZONE");
     private static final String AT_TIMEZONE = "AT_TIMEZONE";
     private static final String FLOCI_ZONED_TIME = "FLOCI_ZONED_TIME";
+    private static final String FLOCI_ZONED = "FLOCI_ZONED";
     /** The functions whose value is one of their arguments, which DuckDB gives the type of all of them. */
     private static final Set<String> MERGING_CALLS = Set.of("COALESCE", "IF", "GREATEST", "LEAST");
     private static final Set<String> QUERY_KEYWORDS = Set.of("SELECT", "WITH", "VALUES", "TABLE");
@@ -405,8 +422,15 @@ final class TrinoSqlCompatibility {
             Map.entry("LAG", OTHER_ROW), Map.entry("LEAD", OTHER_ROW));
     private static final String DATE_DIFF = "DATE_DIFF";
     private static final List<String> TO = List.of("TO");
+    /** The words a comparison with each of a subquery's rows is written with. */
+    private static final List<String> IN = List.of("IN");
+    private static final List<List<String>> ROW_QUANTIFIERS = List.of(IN, List.of("ANY"), List.of("SOME"), List.of("ALL"));
+    private static final Set<String> TWO_CHARACTER_COMPARISONS = Set.of("<>", "!=", "<=", ">=");
+    private static final List<String> NEIGHBOUR_FUNCTIONS = List.of("LAG", "LEAD");
+    private static final String ROW = "ROW";
+    private static final String NULL = "NULL";
     /** The zones other than UTC whose types floci-duck casts to one another in one request. */
-    private static final int CASTABLE_ZONE_TYPES = 32;
+    static final int CASTABLE_ZONE_TYPES = 32;
     /** The types a literal is written with that {@code AT TIME ZONE} can follow. */
     private static final Set<String> LITERAL_TYPES = Set.of("TIMESTAMP", "TIME", "DATE");
     /** Words that come between a call and its filter or its window, which are part of the value it gives. */
@@ -474,6 +498,20 @@ final class TrinoSqlCompatibility {
     }
 
     /**
+     * The overloads of a macro that picks its body by the type of the last of its {@code parameters}:
+     * {@code zoned} for DuckDB's zoned timestamp type, which a zone's type is given as, and {@code same} for any
+     * other. Each of the {@link #UNZONED_TYPES} is named too, since a date or a timestamp without its own overload
+     * would be widened to the zoned one.
+     */
+    private static String byZonedType(String parameters, String same, String zoned) {
+        StringBuilder overloads = new StringBuilder("(" + parameters + ") AS " + same);
+        for (String type : UNZONED_TYPES) {
+            overloads.append(", (").append(parameters).append(' ').append(type).append(") AS ").append(same);
+        }
+        return overloads.append(", (").append(parameters).append(" TIMESTAMPTZ) AS ").append(zoned).toString();
+    }
+
+    /**
      * A macro's {@code body} with its {@code i} and {@code z} as {@code floci_i} and {@code floci_z}. One name
      * each, not a struct of both: DuckDB takes the field of such a struct for a column in a grouped query.
      */
@@ -483,8 +521,9 @@ final class TrinoSqlCompatibility {
 
     /**
      * {@code sql} with Trino's cast types, literal JSON paths and multi-argument UNNEST in DuckDB's syntax, with
-     * each value written with a literal zone, or moved to one, cast to that zone's type, and with each
-     * {@code to_iso8601} of a value written with any other zone given that zone.
+     * each value written with a literal zone, or moved to one, cast to that zone's type, with what such a type
+     * cannot do bridged in a statement that names one, and with each {@code to_iso8601} of a value written with
+     * any other zone given that zone.
      */
     static String translate(String sql) {
         if (sql == null) {
@@ -502,7 +541,7 @@ final class TrinoSqlCompatibility {
         }
         String read = typed;
         if (zoneTypes(moved) > 0) {
-            read = withZonedReads(withZonedIntervals(typed));
+            read = withZonedReads(withInstantComparisons(withZonedIntervals(typed)));
         } else if (!moved.isEmpty()) {
             // Only UTC is named, which has no type: the fields of such a value are UTC's, as DuckDB reads them,
             // and date_diff alone counts differently.
@@ -534,7 +573,7 @@ final class TrinoSqlCompatibility {
                 continue;
             }
             String function = functionAt(sql, i);
-            int open = function == null ? -1 : sql.indexOf('(', i + function.length());
+            int open = function == null ? -1 : skipSpaceAndComments(sql, i + function.length());
             int close = open < 0 ? -1 : matchingParen(sql, open);
             if (close < 0) {
                 out.append(sql.charAt(i));
@@ -886,7 +925,193 @@ final class TrinoSqlCompatibility {
                         : new Rewrite(datePart(field, argumentsOf(sql, i, field, close)), close + 1);
             }
         }
+        for (String function : NEIGHBOUR_FUNCTIONS) {
+            close = callClose(sql, i, function);
+            if (close >= 0) {
+                String inner = argumentsOf(sql, i, function, close);
+                String arguments = namesRelation(sql, i, close) ? null : neighbourDefault(inner);
+                return arguments == null ? null
+                        : new Rewrite(sql.substring(i, close - inner.length()) + arguments + ")", close + 1);
+            }
+        }
         return null;
+    }
+
+    /**
+     * What the parentheses of a {@code lag} or {@code lead} call with a default hold, with the default as the
+     * {@code floci_default} macro gives it; null for a call without one, and for one whose default is a
+     * {@code floci_zoned} call, as it is where the value carries its zone beside its instant too (see
+     * {@link #withMixedZonesPaired}). A default that carries one in any other form, such as a
+     * {@code floci_zoned_at} call or a {@code CASE} that mixes zones, goes to the macro, which gives it as it is.
+     *
+     * <p>DuckDB casts the default to the type of the value, and floci-duck has no cast to a zone's type from
+     * DuckDB's zoned type or from another zone's. A {@code CASE} takes a zone's type when one of its branches has
+     * it, so the macro gives a zoned default as the branch that is taken of a {@code CASE} whose other branch is
+     * the value. It picks that by the type of the default alone, and gives any other default as it is: DuckDB
+     * casts a number or a text to the value's type where a {@code CASE} would refuse to mix the two.
+     *
+     * <p>The macro binds the value and the default as one pair, in the list a lambda reads and not in its body,
+     * where DuckDB refuses a subquery; the pair's fields keep their types, a zone's included. The value is
+     * written a second time without its comments, and the default's stay behind the call, so a line comment
+     * that ends either one hides no parenthesis.
+     */
+    private static String neighbourDefault(String inner) {
+        List<String> arguments = splitTopLevel(inner, true).stream().map(TrinoSqlCompatibility::withZonedReads).toList();
+        if (arguments.size() != 3 || callClose(arguments.get(2).strip(), 0, FLOCI_ZONED) >= 0) {
+            return null;
+        }
+        String fallback = arguments.get(2).stripLeading();
+        int end = valueEnd(fallback);
+        return arguments.get(0) + "," + arguments.get(1) + ", floci_default(" + withoutComments(arguments.get(0)).strip()
+                + ", " + fallback.substring(0, end) + ")" + fallback.substring(end);
+    }
+
+    /** Index just past the last word, literal or other character of {@code text}: only space and comments follow. */
+    private static int valueEnd(String text) {
+        List<Span> tokens = tokens(text, text.length());
+        return tokens.isEmpty() ? 0 : tokens.getLast().end();
+    }
+
+    /**
+     * {@code sql}, which names a zone type, with the value on the left of each comparison with a subquery's rows
+     * ({@code x IN (SELECT ...)}, {@code x NOT IN (...)}, {@code x = ANY (...)}, {@code x > ALL (...)},
+     * {@code x <> SOME (...)}) as the {@code floci_instant} macro gives it: a value of a zone's type as DuckDB's
+     * zoned type, and any other as it is. DuckDB casts the rows to the type of that value, and floci-duck has no
+     * cast to a zone's type from DuckDB's zoned type or from another zone's, while every one of them casts to
+     * DuckDB's. Trino compares zoned values by their instants, so nothing is lost.
+     *
+     * <p>The macro picks by the value's type, which DuckDB does not know for an aggregate or a window function
+     * when it chooses an overload, so it binds the value in a lambda first (see {@link #let}).
+     *
+     * <p>A row is compared field by field, so each of its fields is given so. That takes a row that is written out:
+     * a macro cannot take apart a column of a row, an array or a map, whose zoned values keep their type and fail
+     * against another zone's.
+     *
+     * <p>Left as written: a list of values, which DuckDB compares one by one; a {@code NULL}, which has no type for
+     * the macro to pick by; and a left side that is more than one value (see {@link #operandBefore}), since any sum
+     * or difference of a zoned value that {@link #withZonedIntervals} made no call of has DuckDB's zoned type
+     * already.
+     */
+    private static String withInstantComparisons(String sql) {
+        String text = sql;
+        int from = 0;
+        while (true) {
+            int at = nextRowQuantifier(text, from);
+            if (at < 0) {
+                return text;
+            }
+            int end = comparedEnd(text, at);
+            Span operand = end < 0 ? null : operandBefore(text, end);
+            String instant = operand == null || !startsExpression(text, operand.start()) ? null
+                    : instantOf(text.substring(operand.start(), operand.end()));
+            if (instant == null) {
+                from = at + 1;
+                continue;
+            }
+            text = text.substring(0, operand.start()) + instant + text.substring(operand.end());
+            from = at + 1 + instant.length() - (operand.end() - operand.start());
+        }
+    }
+
+    /**
+     * Index of the first of the {@link #ROW_QUANTIFIERS} at or after {@code from}, outside literals and comments,
+     * that a subquery in parentheses follows; -1 when there is none.
+     */
+    private static int nextRowQuantifier(String text, int from) {
+        int i = 0;
+        while (i < text.length()) {
+            int skipped = skipLiteralOrComment(text, i);
+            if (skipped > i) {
+                i = skipped;
+                continue;
+            }
+            if (i >= from) {
+                for (List<String> quantifier : ROW_QUANTIFIERS) {
+                    int end = keywordsEnd(text, i, quantifier);
+                    if (end > i && opensSubquery(text, skipSpaceAndComments(text, end))) {
+                        return i;
+                    }
+                }
+            }
+            i++;
+        }
+        return -1;
+    }
+
+    /** Whether the parenthesis at {@code open} holds a query, itself in more parentheses or not. */
+    private static boolean opensSubquery(String text, int open) {
+        int i = open;
+        while (i < text.length() && text.charAt(i) == '(') {
+            i = skipSpaceAndComments(text, i + 1);
+        }
+        return i > open && QUERY_KEYWORDS.contains(text.substring(i, identifierEnd(text, i)).toUpperCase(Locale.ROOT));
+    }
+
+    /**
+     * Index just past the value that the quantifier at {@code at} compares with a subquery's rows: before the
+     * {@code NOT} of a {@code NOT IN}, and before the comparison operator that {@code ANY}, {@code SOME} or
+     * {@code ALL} follows. -1 when no operator stands there, as in {@code UNION ALL (SELECT ...)}.
+     */
+    private static int comparedEnd(String text, int at) {
+        List<Span> tokens = tokens(text, at);
+        if (tokens.isEmpty()) {
+            return -1;
+        }
+        Span last = tokens.getLast();
+        if (keywordsEnd(text, at, IN) > at) {
+            return "NOT".equals(word(text, last)) ? last.start() : at;
+        }
+        if ("=<>".indexOf(text.charAt(last.start())) < 0) {
+            return -1;
+        }
+        Span before = tokens.size() > 1 ? tokens.get(tokens.size() - 2) : null;
+        boolean twoCharacters = before != null && before.end() == last.start()
+                && TWO_CHARACTER_COMPARISONS.contains(text.substring(before.start(), last.end()));
+        return twoCharacters ? before.start() : last.start();
+    }
+
+    /** Whether an expression starts at {@code start}: at the start of {@code text}, or after what no value ends with. */
+    private static boolean startsExpression(String text, int start) {
+        List<Span> tokens = tokens(text, start);
+        if (tokens.isEmpty()) {
+            return true;
+        }
+        char before = text.charAt(tokens.getLast().start());
+        return before == '(' || before == ',' || NO_VALUE_KEYWORDS.contains(word(text, tokens.getLast()));
+    }
+
+    /**
+     * {@code operand}, which ends with its last character, as the {@code floci_instant} macro gives it, a row
+     * field by field; null for a {@code NULL}, which stays as written. A row in more parentheses is one too: DuckDB
+     * compares a row a macro gives as one value, in which a {@code NULL} equals another.
+     */
+    private static String instantOf(String operand) {
+        if (NULL.equalsIgnoreCase(withoutEnclosingParentheses(withoutComments(operand)))) {
+            return null;
+        }
+        boolean call = callClose(operand, 0, ROW) == operand.length() - 1;
+        int open = call ? skipSpaceAndComments(operand, ROW.length()) : 0;
+        if (call || operand.startsWith("(") && matchingParen(operand, 0) == operand.length() - 1
+                && !opensSubquery(operand, 0)) {
+            List<String> fields = splitTopLevel(operand.substring(open + 1, operand.length() - 1), true);
+            if (call || fields.size() > 1) {
+                return operand.substring(0, open + 1) + fields.stream().map(String::stripLeading)
+                        .map(TrinoSqlCompatibility::fieldInstant).collect(Collectors.joining(", ")) + ")";
+            }
+            int start = skipSpaceAndComments(operand, 1);
+            return operand.substring(0, start) + fieldInstant(operand.substring(start, operand.length() - 1)) + ")";
+        }
+        return "floci_instant(" + operand + ")";
+    }
+
+    /**
+     * A row's {@code field} as {@link #instantOf} gives it, with the space and comments that end it left behind
+     * the call, so a line comment there hides no parenthesis.
+     */
+    private static String fieldInstant(String field) {
+        int end = valueEnd(field);
+        String instant = instantOf(field.substring(0, end));
+        return (instant == null ? field.substring(0, end) : instant) + field.substring(end);
     }
 
     /**
@@ -1002,11 +1227,9 @@ final class TrinoSqlCompatibility {
         }
         String type = withoutComments(inner.substring(as + 2)).trim();
         int depth = 0;
-        Matcher array = ARRAY_TYPE.matcher(type);
-        while (array.matches()) {
-            type = (array.group(1) == null ? array.group(2) : array.group(1)).trim();
+        for (String element = arrayElement(type); element != null; element = arrayElement(type)) {
+            type = element;
             depth++;
-            array = ARRAY_TYPE.matcher(type);
         }
         if (!DATE.equalsIgnoreCase(type)) {
             return null;
@@ -1025,6 +1248,16 @@ final class TrinoSqlCompatibility {
         dates.append("floci_zone_date(").append(element).append(", typeof(floci_a))").append(")".repeat(depth));
         return "list_transform([" + value + "], lambda floci_a: CASE WHEN floci_is_zone_type(typeof(floci_a)) THEN "
                 + dates + " ELSE " + function + "(floci_a AS DATE" + dimensions + ") END)[1]";
+    }
+
+    /** The element type of the array type {@code type}, in any of Trino's spellings; null for any other type. */
+    private static String arrayElement(String type) {
+        Matcher postfix = POSTFIX_ARRAY_TYPE.matcher(type);
+        if (postfix.matches()) {
+            return postfix.group(1);
+        }
+        Matcher array = ARRAY_TYPE.matcher(type);
+        return array.matches() ? (array.group(1) == null ? array.group(2) : array.group(1)).trim() : null;
     }
 
     /**
@@ -2775,6 +3008,10 @@ final class TrinoSqlCompatibility {
 
     /** A Trino type name in DuckDB's syntax, whose types with a time zone take no precision. */
     static String translateType(String type) {
+        Matcher postfix = POSTFIX_ARRAY_TYPE.matcher(type);
+        if (postfix.matches()) {
+            return translateType(postfix.group(1)) + "[]";
+        }
         Matcher multiWord = MULTI_WORD_TYPE.matcher(type);
         if (multiWord.matches() && multiWord.group(2) != null && multiWord.group(3) == null) {
             return multiWord.group(1) + type.substring(multiWord.end(2));
@@ -2803,9 +3040,16 @@ final class TrinoSqlCompatibility {
         List<String> translated = new ArrayList<>();
         for (int i = 0; i < fields.size(); i++) {
             String field = fields.get(i).trim();
-            int nameEnd = nameEnd(field);
-            boolean unnamed = nameEnd < 0 || MULTI_WORD_TYPE.matcher(field).matches()
-                    || field.substring(nameEnd).trim().startsWith("<") || field.substring(nameEnd).trim().startsWith("(");
+            // As Trino reads it, "bigint array" is a type alone and "a bigint array" has a name.
+            String element = field;
+            for (Matcher array = POSTFIX_ARRAY_TYPE.matcher(element); array.matches();
+                    array = POSTFIX_ARRAY_TYPE.matcher(element)) {
+                element = array.group(1);
+            }
+            int nameEnd = nameEnd(element);
+            boolean unnamed = nameEnd < 0 || MULTI_WORD_TYPE.matcher(element).matches()
+                    || element.substring(nameEnd).trim().startsWith("<")
+                    || element.substring(nameEnd).trim().startsWith("(");
             translated.add(unnamed
                     ? "field" + i + " " + translateType(field)
                     : field.substring(0, nameEnd) + " " + translateType(field.substring(nameEnd).trim()));
@@ -2839,10 +3083,7 @@ final class TrinoSqlCompatibility {
         for (List<String> names : List.of(CAST_FUNCTIONS, PATH_FUNCTIONS, List.of(DATE_PARSE))) {
             for (String name : names) {
                 if (sql.regionMatches(true, i, name, 0, name.length())) {
-                    int j = i + name.length();
-                    while (j < sql.length() && Character.isWhitespace(sql.charAt(j))) {
-                        j++;
-                    }
+                    int j = skipSpaceAndComments(sql, i + name.length());
                     if (j < sql.length() && sql.charAt(j) == '(') {
                         return name;
                     }

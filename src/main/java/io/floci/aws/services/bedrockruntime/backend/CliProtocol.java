@@ -243,6 +243,16 @@ final class CliProtocol {
         return kind == null ? MODEL_ERROR : ERRORS.getOrDefault(kind, MODEL_ERROR);
     }
 
+    /** The stream exception for an error code after the stream starts, as for a command's errors; else a server error. */
+    static String streamExceptionType(String errorCode) {
+        for (ErrorMapping mapping : ERRORS.values()) {
+            if (mapping.errorCode().equals(errorCode)) {
+                return mapping.streamExceptionType();
+            }
+        }
+        return ERRORS.get("internal").streamExceptionType();
+    }
+
     static String errorMessage(ObjectNode errorBody) {
         JsonNode message = errorBody.path("message");
         return message.isString() && !message.stringValue().isBlank()

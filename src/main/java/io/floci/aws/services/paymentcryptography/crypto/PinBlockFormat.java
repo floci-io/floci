@@ -6,16 +6,16 @@ import java.util.List;
 /**
  * The ISO 9564-1 PIN block formats the service makes.
  *
- * <p>Three of the four formats the API names are made: the format 0 and the format 3 are
- * eight-byte Triple DES blocks, and the format 4 is a sixteen-byte AES block. The format 1
- * the API also names is a format ISO 9564-1 defines, a block that carries no PAN, but this
- * service does not make it, so a request that asks for one is refused rather than answered
- * with a block of some other format.
+ * <p>The formats 0, 1 and 3 are eight-byte Triple DES blocks, and the format 4 is a
+ * sixteen-byte AES block. The format 1 is the one that is not bound to an account number.
  */
 public enum PinBlockFormat {
 
     /** The eight-byte Triple DES block that fills with F. */
     ISO_FORMAT_0(8, false),
+
+    /** The eight-byte Triple DES block that carries no account number. */
+    ISO_FORMAT_1(8, false),
 
     /** The eight-byte Triple DES block that fills with random nibbles. */
     ISO_FORMAT_3(8, false),
@@ -47,6 +47,11 @@ public enum PinBlockFormat {
     /** Whether the format is protected by an AES key rather than a Triple DES one. */
     public boolean isAes() {
         return aes;
+    }
+
+    /** Whether the block binds the PIN to the account number. */
+    public boolean bindsAccount() {
+        return this != ISO_FORMAT_1;
     }
 
     /** How the format is named in a message. */
@@ -99,11 +104,13 @@ public enum PinBlockFormat {
         return null;
     }
 
-    /** The formats this service makes, for a message. */
-    public static String supported() {
+    /** The formats a PIN is generated in, for a message: the ones bound to an account number. */
+    public static String generated() {
         List<String> names = new ArrayList<>();
         for (PinBlockFormat format : values()) {
-            names.add(format.name());
+            if (format.bindsAccount()) {
+                names.add(format.name());
+            }
         }
         return String.join(", ", names);
     }

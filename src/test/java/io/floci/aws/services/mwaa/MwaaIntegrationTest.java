@@ -544,6 +544,30 @@ class MwaaIntegrationTest {
         }
     }
 
+    @Test
+    void teamsAreReturnedAndChangedByName() {
+        String name = "mwaa-it-teams";
+        given().contentType(JSON).body(createBody("\"AirflowVersion\":\"3.3.1\",\"IdentityCenterConfiguration\":"
+                        + "{\"StartUrl\":\"https://example.awsapps.com/start\",\"IdentityStoreId\":\"d-1234567890\"},"
+                        + "\"Teams\":{\"analytics\":{\"SourceBucketArn\":\"arn:aws:s3:::team-bucket\","
+                        + "\"DagS3Path\":\"analytics/\"}}"))
+                .when().put("/environments/" + name).then().statusCode(200);
+        try {
+            given().contentType(JSON).body("{\"Teams\":{\"AddOrUpdate\":{\"ml-ops\":{\"SourceBucketArn\":"
+                            + "\"arn:aws:s3:::team-bucket\",\"DagS3Path\":\"ml-ops/\"}},\"Remove\":[\"analytics\"]}}")
+                    .when().patch("/environments/" + name).then().statusCode(200);
+            given().when().get("/environments/" + name).then().statusCode(200)
+                    .body("Environment.Teams.size()", equalTo(1))
+                    .body("Environment.Teams.'ml-ops'.SourceBucketArn", equalTo("arn:aws:s3:::team-bucket"))
+                    .body("Environment.Teams.'ml-ops'.DagS3Path", equalTo("ml-ops/"));
+            given().contentType(JSON).body("{\"Teams\":{\"Remove\":[\"a\"]}}")
+                    .when().patch("/environments/" + name)
+                    .then().statusCode(400).body("__type", equalTo("ValidationException"));
+        } finally {
+            given().when().delete("/environments/" + name);
+        }
+    }
+
     /** As the user guide's Lambda function does it: the PENDING event names the services to create endpoints to. */
     @Test
     void anEnvironmentGoesOnOnceTheEndpointsItsPendingEventNamesAreCreated() {

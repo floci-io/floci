@@ -158,6 +158,7 @@ action_count_sources:
   backup:
     sources:
       - { path: services/backup/BackupController.java, mode: rest }
+      - { path: services/backup/BackupRestoreTestingController.java, mode: rest }
       - { path: services/backup/BackupTagHandler.java, mode: tag_handler }
     rename_actions:
       ListTagsForResource: ListTags

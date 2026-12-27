@@ -80,6 +80,10 @@ class Ec2LifecycleRecoveryTest {
     @AfterEach
     void stopNodes() {
         nodes.forEach(node -> node.manager.stop());
+        // A stop interrupts a node's work without waiting for it, and work still running stores its instance in the
+        // directory JUnit removes next.
+        await().atMost(Duration.ofSeconds(WAIT_SECONDS)).pollInterval(Duration.ofMillis(10))
+                .until(() -> nodes.stream().allMatch(node -> node.manager.workersStopped()));
     }
 
     @Test

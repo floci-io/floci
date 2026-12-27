@@ -37,12 +37,12 @@ import java.util.Set;
  * create keeps it in {@link CfnRollback#CREATE_UNDO_SNAPSHOT_ATTR} until the stack operation commits, so deleting
  * the resource as the rollback of its create restores the retained grants (measured on AWS: V8). Only that
  * rollback restores: on AWS, a create that failed with rollback disabled keeps the new policy, and a later
- * DeleteStack deletes it (measured on AWS: B13+DV). Deviation from AWS (docs/services/cloudformation.md): Floci ignores
- * rollback being disabled, so a failed create rolls back. A create that fails after its resources succeeded (an
- * export name conflict) ends {@code CREATE_FAILED} with the snapshot kept, so a later DeleteStack restores;
- * unmeasured on AWS. Deviation from AWS (docs/services/cloudformation.md): the rollback of an in-place update puts
- * back the live policy, as other provisioners put back what an update overwrote; AWS writes the previous template's
- * document, which drops a grant added outside the stack since (measured on AWS: B6O).
+ * DeleteStack deletes it (measured on AWS: B13+DV). A create that fails after its resources succeeded (an
+ * export name conflict) ends {@code CREATE_FAILED}: under the default {@code OnFailure} the snapshot is kept, so a
+ * later DeleteStack restores, and otherwise it is dropped; unmeasured on AWS. Deviation from AWS
+ * (docs/services/cloudformation.md): the rollback of an in-place update puts back the live policy, as other
+ * provisioners put back what an update overwrote; AWS writes the previous template's document, which drops a grant
+ * added outside the stack since (measured on AWS: B6O).
  *
  * <p>A statement must name exactly its target in {@code Resource}, as on AWS, which refuses
  * {@code *}, another target and {@code NotResource}. AWS also accepts {@code <function>:*} on a

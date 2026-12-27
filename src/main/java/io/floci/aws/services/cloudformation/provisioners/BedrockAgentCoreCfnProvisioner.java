@@ -110,7 +110,6 @@ public class BedrockAgentCoreCfnProvisioner implements CfnResourceProvisioner {
 
     @Override
     public void provision(StackResource r, JsonNode props, ProvisionContext ctx) {
-        Map<String, String> attributesBefore = Map.copyOf(r.getAttributes());
         switch (r.getResourceType()) {
             case RUNTIME -> provisionRuntime(r, props, ctx);
             case RUNTIME_ENDPOINT -> provisionRuntimeEndpoint(r, props, ctx);
@@ -118,7 +117,6 @@ public class BedrockAgentCoreCfnProvisioner implements CfnResourceProvisioner {
             default -> throw new AwsException("ValidationError",
                     "Unsupported resource type: " + r.getResourceType(), 400);
         }
-        ReplacementCleanup.record(r, ctx, attributesBefore);
     }
 
     // ──────────────────────────── Runtime ────────────────────────────

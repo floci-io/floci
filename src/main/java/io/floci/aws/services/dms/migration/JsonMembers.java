@@ -45,7 +45,7 @@ final class JsonMembers {
         long number;
         if (value.isIntegralNumber() && value.canConvertToLong()) {
             number = value.longValue();
-        } else if (value.isString() && value.stringValue("").matches("\\d{1,10}")) {
+        } else if (value.isString() && value.stringValue("").matches("-?\\d{1,10}")) {
             number = Long.parseLong(value.stringValue(""));
         } else {
             throw new IllegalArgumentException(owner + " has a " + member + " that is not a whole number.");
@@ -54,6 +54,18 @@ final class JsonMembers {
             throw new IllegalArgumentException(owner + " has a " + member + " outside " + min + " to " + max + ".");
         }
         return (int) number;
+    }
+
+    /** The JSON boolean in {@code member}; {@code defaultValue} when it is absent or JSON {@code null}. */
+    static boolean optionalBoolean(JsonNode node, String member, boolean defaultValue, String owner) {
+        JsonNode value = node.get(member);
+        if (value == null || value.isNull()) {
+            return defaultValue;
+        }
+        if (!value.isBoolean()) {
+            throw new IllegalArgumentException(owner + " has a " + member + " that is not a boolean.");
+        }
+        return value.booleanValue();
     }
 
     /** {@code member} as an object, or {@code null} when it is absent or JSON {@code null}. */
