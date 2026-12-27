@@ -13,6 +13,7 @@ import io.floci.aws.services.sqs.model.MessageAttributeValue;
 import io.floci.aws.services.sqs.model.Queue;
 import io.floci.aws.testing.MutableClock;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.aws.testing.SqsFifoQueues;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ContextNotActiveException;
