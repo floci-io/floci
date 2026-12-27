@@ -73,7 +73,7 @@ public final class RedshiftDateSqlRewriter {
             "greatest", "least", "coalesce", "nullif", "check"
     );
 
-    private static final int MAX_ROUTINE_NESTING_DEPTH = 16;
+    static final int MAX_ROUTINE_NESTING_DEPTH = 16;
 
     private static final Set<String> PLPGSQL_EXPRESSION_LEADING_KEYWORDS = Set.of(
             "if", "elsif", "elseif", "while", "perform", "assert"
@@ -91,17 +91,17 @@ public final class RedshiftDateSqlRewriter {
             "global", "local", "temp", "temporary", "unlogged"
     );
 
-    private enum RoutineKind {
+    enum RoutineKind {
         NONE,
         CREATE_ROUTINE,
         DO_BLOCK
     }
 
-    private record RoutineContext(RoutineKind kind, boolean isPlpgsql) {
-        private static final RoutineContext NONE = new RoutineContext(RoutineKind.NONE, false);
+    record RoutineContext(RoutineKind kind, boolean isPlpgsql) {
+        static final RoutineContext NONE = new RoutineContext(RoutineKind.NONE, false);
     }
 
-    private record Replacement(int start, int end, String text) {
+    record Replacement(int start, int end, String text) {
     }
 
     private RedshiftDateSqlRewriter() {
@@ -431,7 +431,7 @@ public final class RedshiftDateSqlRewriter {
         replacements.add(new Replacement(tok.start(), tok.end(), replacement));
     }
 
-    private static RoutineContext detectRoutineContext(List<Token> tokens, int start, int end) {
+    static RoutineContext detectRoutineContext(List<Token> tokens, int start, int end) {
         int idx = start;
         while (idx < end && tokens.get(idx).kind() == Kind.INVALID) {
             idx++;
@@ -517,7 +517,7 @@ public final class RedshiftDateSqlRewriter {
                 && isWord(tokens.get(beforeTarget - 1), "select");
     }
 
-    private static String extractDollarDelimiter(String text) {
+    static String extractDollarDelimiter(String text) {
         String delimiter = RedshiftAuditSql.dollarDelimiter(text, 0);
         if (delimiter == null || text.length() < delimiter.length() * 2 || !text.endsWith(delimiter)) {
             return null;
@@ -525,7 +525,7 @@ public final class RedshiftDateSqlRewriter {
         return delimiter;
     }
 
-    private static boolean isPgCatalogQualified(List<Token> tokens, int i) {
+    static boolean isPgCatalogQualified(List<Token> tokens, int i) {
         if (i < 2) {
             return false;
         }
@@ -537,7 +537,7 @@ public final class RedshiftDateSqlRewriter {
         return i < 3 || !isSymbol(tokens.get(i - 3), ".");
     }
 
-    private static int findStatementEnd(List<Token> tokens, int start) {
+    static int findStatementEnd(List<Token> tokens, int start) {
         for (int i = start; i < tokens.size(); i++) {
             if (isSymbol(tokens.get(i), ";")) {
                 return i;
@@ -576,15 +576,15 @@ public final class RedshiftDateSqlRewriter {
         return tok.kind() == Kind.WORD || tok.kind() == Kind.IDENTIFIER;
     }
 
-    private static boolean isSymbol(Token tok, String expected) {
+    static boolean isSymbol(Token tok, String expected) {
         return tok != null && tok.kind() == Kind.SYMBOL && expected.equals(tok.text());
     }
 
-    private static boolean isWord(Token tok, String expectedLower) {
+    static boolean isWord(Token tok, String expectedLower) {
         return tok != null && tok.keyword(expectedLower);
     }
 
-    private static String lower(Token tok) {
+    static String lower(Token tok) {
         return tok.text().toLowerCase(Locale.ROOT);
     }
 
@@ -594,7 +594,7 @@ public final class RedshiftDateSqlRewriter {
                 || containsIgnoreCase(sql, "sysdate");
     }
 
-    private static boolean containsIgnoreCase(String haystack, String needle) {
+    static boolean containsIgnoreCase(String haystack, String needle) {
         int max = haystack.length() - needle.length();
         for (int i = 0; i <= max; i++) {
             if (haystack.regionMatches(true, i, needle, 0, needle.length())) {
@@ -604,7 +604,7 @@ public final class RedshiftDateSqlRewriter {
         return false;
     }
 
-    private static String applyReplacements(String sql, List<Replacement> replacements) {
+    static String applyReplacements(String sql, List<Replacement> replacements) {
         StringBuilder sb = new StringBuilder(sql.length() + replacements.size() * 12);
         int cursor = 0;
         for (Replacement r : replacements) {
