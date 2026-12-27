@@ -52,6 +52,7 @@ import static io.floci.aws.testing.SqsRedrivePolicies.OTHER_QUEUE_TYPE;
 import static io.floci.aws.testing.SqsRedrivePolicies.countOutOfRange;
 import static io.floci.aws.testing.SqsRedrivePolicies.redrivePolicy;
 import static io.floci.aws.testing.SqsRedrivePolicies.redrivePolicyRefusal;
+import static io.floci.aws.testing.SqsRedrivePolicies.storedRedrivePolicy;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
@@ -2410,18 +2411,13 @@ class SqsServiceTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"1", "1000", "\"3\"", "\"1000\""})
-    void redrivePolicyWithAMaxReceiveCountInRangeIsStored(String count) {
+    @CsvSource(quoteCharacter = '`', value = {"1, 1", "1000, 1000", "\"3\", 3", "\"1000\", 1000", "\"003\", 3"})
+    void redrivePolicyWithAMaxReceiveCountInRangeIsStoredWithANumber(String count, int stored) {
         sqsService.createQueue("orders-dlq", null, "us-east-1");
-        String policy = "{\"deadLetterTargetArn\":\"" + queueArn("orders-dlq") + "\",\"maxReceiveCount\":" + count + "}";
-        Queue created = sqsService.createQueue("orders-created", Map.of("RedrivePolicy", policy), "us-east-1");
-        Queue updated = sqsService.createQueue("orders-updated", null, "us-east-1");
-        sqsService.setQueueAttributes(updated.getQueueUrl(), Map.of("RedrivePolicy", policy), "us-east-1");
+        String dlqArn = queueArn("orders-dlq");
 
-        for (Queue queue : List.of(created, updated)) {
-            assertEquals(policy, sqsService.getQueueAttributes(queue.getQueueUrl(), List.of("RedrivePolicy"),
-                    "us-east-1").get("RedrivePolicy"));
-        }
+        assertRedrivePolicyReadsBack("{\"deadLetterTargetArn\":\"" + dlqArn + "\",\"maxReceiveCount\":" + count + "}",
+                storedRedrivePolicy(dlqArn, stored));
     }
 
     /** SetQueueAttributes keeps the policy the queue had, and CreateQueue makes no queue. */
@@ -2440,9 +2436,88 @@ class SqsServiceTest {
             assertEquals(message, refused.getMessage());
             assertEquals(400, refused.getHttpStatus());
         }
-        assertEquals(kept, sqsService.getQueueAttributes(queueUrl, List.of("RedrivePolicy"), "us-east-1")
-                .get("RedrivePolicy"));
+        assertEquals(storedRedrivePolicy(queueArn("kept-dlq" + suffix), 1), sqsService.getQueueAttributes(queueUrl,
+                List.of("RedrivePolicy"), "us-east-1").get("RedrivePolicy"));
         assertThrows(AwsException.class, () -> sqsService.getQueueUrl(createdName, "us-east-1"));
+    }
+
+    @Test
+    void redrivePolicyWithAStringMaxReceiveCountKeepsItsOtherMembersAndTheirOrder() {
+        sqsService.createQueue("orders-dlq", null, "us-east-1");
+        String policy = "{\"maxReceiveCount\":%s,\"note\":\"7\",\"deadLetterTargetArn\":\"" + queueArn("orders-dlq") + "\"}";
+
+        assertRedrivePolicyReadsBack(policy.formatted("\"3\""), policy.formatted("3"));
+    }
+
+    @Test
+    void redrivePolicyWithAMaxReceiveCountThatIsNotAnIntegerIsStoredAsSent() {
+        sqsService.createQueue("orders-dlq", null, "us-east-1");
+        String policy = "{\"deadLetterTargetArn\":\"" + queueArn("orders-dlq") + "\",\"maxReceiveCount\":\"many\"}";
+
+        assertRedrivePolicyReadsBack(policy, policy);
+    }
+
+    /** CreateQueue and SetQueueAttributes both store {@code policy} as {@code stored}. */
+    private void assertRedrivePolicyReadsBack(String policy, String stored) {
+        Queue created = sqsService.createQueue("orders-created", Map.of("RedrivePolicy", policy), "us-east-1");
+        Queue updated = sqsService.createQueue("orders-updated", null, "us-east-1");
+        sqsService.setQueueAttributes(updated.getQueueUrl(), Map.of("RedrivePolicy", policy), "us-east-1");
+
+        for (Queue queue : List.of(created, updated)) {
+            assertEquals(stored, sqsService.getQueueAttributes(queue.getQueueUrl(), List.of("RedrivePolicy"),
+                    "us-east-1").get("RedrivePolicy"));
+        }
+    }
+
+    @Test
+    void createQueue_recreateMatchesAMaxReceiveCountSentAsAStringOrANumber() {
+        sqsService.createQueue("orders-dlq", null, "us-east-1");
+        String dlqArn = queueArn("orders-dlq");
+        String queueUrl = sqsService.createQueue("orders", Map.of("RedrivePolicy", redrivePolicy(dlqArn, 3)),
+                "us-east-1").getQueueUrl();
+
+        assertRecreateMatchesCountThree(sqsService, queueUrl, dlqArn);
+    }
+
+    @Test
+    void aQueueSavedWithAStringMaxReceiveCountKeepsWorking() {
+        InMemoryStorage<String, Queue> store = new InMemoryStorage<>();
+        SqsService service = new SqsService(store, 30, 1048576, BASE_URL, clock);
+        Queue dlq = service.createQueue("orders-dlq", null, "us-east-1");
+        String dlqArn = queueArn("orders-dlq");
+        String queueUrl = service.createQueue("orders", null, "us-east-1").getQueueUrl();
+        // What a build that stored the string wrote.
+        String saved = redrivePolicy(dlqArn, 3);
+        String storageKey = store.keys().stream().filter(key -> key.endsWith("/orders")).findFirst().orElseThrow();
+        Queue stored = store.get(storageKey).orElseThrow();
+        stored.getAttributes().put("RedrivePolicy", saved);
+        store.put(storageKey, stored);
+
+        assertEquals(saved, service.getQueueAttributes(queueUrl, List.of("RedrivePolicy"), "us-east-1")
+                .get("RedrivePolicy"));
+        assertEquals(List.of(queueUrl), service.listDeadLetterSourceQueues(dlq.getQueueUrl(), "us-east-1"));
+        assertRecreateMatchesCountThree(service, queueUrl, dlqArn);
+
+        service.sendMessage(queueUrl, "m", 0, null, null, "us-east-1");
+        for (int receive = 1; receive <= 3; receive++) {
+            assertEquals(1, service.receiveMessage(queueUrl, 1, 0, 0, "us-east-1").size());
+        }
+        assertEquals(0, service.receiveMessage(queueUrl, 1, 0, 0, "us-east-1").size());
+        assertEquals(List.of("m"), bodies(service.peekMessages(dlq.getQueueUrl(), "us-east-1")));
+
+        service.setQueueAttributes(queueUrl, Map.of("RedrivePolicy", saved), "us-east-1");
+        assertEquals(storedRedrivePolicy(dlqArn, 3), service.getQueueAttributes(queueUrl, List.of("RedrivePolicy"),
+                "us-east-1").get("RedrivePolicy"));
+    }
+
+    private static void assertRecreateMatchesCountThree(SqsService service, String queueUrl, String dlqArn) {
+        for (String same : List.of(redrivePolicy(dlqArn, 3), storedRedrivePolicy(dlqArn, 3))) {
+            assertEquals(queueUrl, service.createQueue("orders", Map.of("RedrivePolicy", same), "us-east-1")
+                    .getQueueUrl());
+        }
+        AwsException conflict = assertThrows(AwsException.class, () -> service.createQueue("orders",
+                Map.of("RedrivePolicy", redrivePolicy(dlqArn, 4)), "us-east-1"));
+        assertEquals("QueueAlreadyExists", conflict.getErrorCode());
     }
 
     @Test

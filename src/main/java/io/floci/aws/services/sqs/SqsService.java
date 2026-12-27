@@ -1425,10 +1425,14 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
             .build();
 
+    /** An integer from 1 to 1000, leading zeros included. */
+    private static final Pattern MAX_RECEIVE_COUNT = Pattern.compile("0*([1-9]\\d{0,2}|1000)");
+
     /**
      * AWS stores RedrivePolicy and RedriveAllowPolicy as compact JSON, so a document sent with
-     * whitespace (a trailing newline, pretty-printing) reads back without it. A value that is not
-     * a JSON object is left as supplied.
+     * whitespace (a trailing newline, pretty-printing) reads back without it. It stores a RedrivePolicy's
+     * maxReceiveCount as a number, also when it was sent as a string. A value that is not a JSON object
+     * is left as supplied.
      */
     private static Map<String, String> compactRedrivePolicies(Map<String, String> attributes) {
         if (attributes == null) {
@@ -1445,6 +1449,12 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
                 JsonNode document = STRICT_JSON_MAPPER.readTree(value);
                 if (document == null || !document.isObject()) {
                     continue;
+                }
+                if ("RedrivePolicy".equals(name)) {
+                    JsonNode count = document.path("maxReceiveCount");
+                    if (count.isString() && MAX_RECEIVE_COUNT.matcher(count.asString()).matches()) {
+                        ((ObjectNode) document).put("maxReceiveCount", Integer.parseInt(count.asString()));
+                    }
                 }
                 compact = STRICT_JSON_MAPPER.writeValueAsString(document);
             } catch (JacksonException ignored) {
@@ -1525,7 +1535,7 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
             }
         }
         String count = JsonNodes.asText(policy.get("maxReceiveCount"));
-        if (count.matches("-?\\d+") && !count.matches("0*([1-9]\\d{0,2}|1000)")) {
+        if (count.matches("-?\\d+") && !MAX_RECEIVE_COUNT.matcher(count).matches()) {
             throw invalidRedrivePolicy(value, "Invalid value for maxReceiveCount: " + count
                     + ", valid values are from 1 to 1000 both inclusive.");
         }

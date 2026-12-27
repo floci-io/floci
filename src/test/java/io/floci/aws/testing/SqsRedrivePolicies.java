@@ -22,6 +22,11 @@ public final class SqsRedrivePolicies {
         return "{\"deadLetterTargetArn\":\"" + dlqArn + "\",\"maxReceiveCount\":\"" + maxReceiveCount + "\"}";
     }
 
+    /** {@link #redrivePolicy(String, int)} as GetQueueAttributes returns it, with the count as a number. */
+    public static String storedRedrivePolicy(String dlqArn, int maxReceiveCount) {
+        return "{\"deadLetterTargetArn\":\"" + dlqArn + "\",\"maxReceiveCount\":" + maxReceiveCount + "}";
+    }
+
     /** The reason for a {@code maxReceiveCount} outside the range. */
     public static String countOutOfRange(String count) {
         return "Invalid value for maxReceiveCount: " + count + ", valid values are from 1 to 1000 both inclusive.";

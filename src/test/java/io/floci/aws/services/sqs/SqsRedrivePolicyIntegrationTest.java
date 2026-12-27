@@ -21,6 +21,7 @@ import static io.floci.aws.testing.SqsRedrivePolicies.OTHER_QUEUE_TYPE;
 import static io.floci.aws.testing.SqsRedrivePolicies.countOutOfRange;
 import static io.floci.aws.testing.SqsRedrivePolicies.redrivePolicy;
 import static io.floci.aws.testing.SqsRedrivePolicies.redrivePolicyRefusal;
+import static io.floci.aws.testing.SqsRedrivePolicies.storedRedrivePolicy;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 
@@ -65,10 +66,23 @@ class SqsRedrivePolicyIntegrationTest {
     @Test
     void anEmptyPolicyRemovesTheStoredOne() {
         setRedrivePolicy(redrivePolicy(dlqArn, 1000));
-        assertEquals(redrivePolicy(dlqArn, 1000), attributes(sourceUrl).get(QueueAttributeName.REDRIVE_POLICY));
+        assertEquals(storedRedrivePolicy(dlqArn, 1000), attributes(sourceUrl).get(QueueAttributeName.REDRIVE_POLICY));
 
         setRedrivePolicy("");
         assertFalse(attributes(sourceUrl).containsKey(QueueAttributeName.REDRIVE_POLICY));
+    }
+
+    @Test
+    void aMaxReceiveCountSentAsAStringReadsBackAsANumber() {
+        String policy = redrivePolicy(dlqArn, 3);
+        String created = createQueue(unique + "-created", Map.of(QueueAttributeName.REDRIVE_POLICY, policy));
+        setRedrivePolicy(policy);
+
+        for (String url : List.of(created, sourceUrl)) {
+            assertEquals(storedRedrivePolicy(dlqArn, 3), attributes(url).get(QueueAttributeName.REDRIVE_POLICY));
+        }
+        assertEquals(created, sqs.createQueue(r -> r.queueName(unique + "-created")
+                .attributes(Map.of(QueueAttributeName.REDRIVE_POLICY, policy))).queueUrl());
     }
 
     private void assertRefused(String policy, String code, String message) {
