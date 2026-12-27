@@ -168,7 +168,8 @@ the `public` schema and can create roles and databases, and DSQL's dialect insta
   in `RAISE`. Floci refuses an `EXCEPTION` block or an explicit cursor when the function is created or
   the `DO` block sent, with a message of its own, and does not see one in a function that a body
   creates with `EXECUTE`.
-- Floci checks the statements a client sends, not what a function's or a `DO` block's body runs. In one, `SET`,
+- Floci checks the statements a client sends, not what a function's or a `DO` block's body runs, but
+  for an advisory lock a PL/pgSQL body calls, which it refuses when the body is sent. In a body, `SET`,
   `RESET` and `set_config` of a `dsql.` parameter set it where DSQL refuses it, since only a
   PostgreSQL extension written in C can reserve a prefix, and so does `set_config` of a name built
   at run time, as in `set_config(chr(100) || 'sql.x', ...)`. Nothing Floci reads lives in such a

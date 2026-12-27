@@ -51,6 +51,12 @@ class DsqlStatementsTest {
         "CREATE PROCEDURE p() LANGUAGE plpgsql AS $$ DECLARE c refcursor; BEGIN NULL; END $$|0A000|explicit cursors not supported in PL/pgSQL",
         "DO $$ DECLARE c pg_catalog.refcursor := 'x'; BEGIN NULL; END $$|0A000|explicit cursors not supported in PL/pgSQL",
         "CREATE FUNCTION f(c refcursor) RETURNS int LANGUAGE plpgsql AS $$ BEGIN CLOSE c; RETURN 1; END $$|0A000|explicit cursors not supported in PL/pgSQL",
+        "CREATE FUNCTION f() RETURNS SETOF refcursor LANGUAGE plpgsql AS $$ BEGIN RETURN; END $$|0A000|explicit cursors not supported in PL/pgSQL",
+        "CREATE FUNCTION f() RETURNS pg_catalog.refcursor LANGUAGE plpgsql AS $$ BEGIN RETURN NULL; END $$|0A000|explicit cursors not supported in PL/pgSQL",
+        "CREATE PROCEDURE p(INOUT c refcursor[] DEFAULT NULL) LANGUAGE plpgsql AS $$ BEGIN NULL; END $$|0A000|explicit cursors not supported in PL/pgSQL",
+        "DO $$ BEGIN DECLARE x int := (SELECT 1 AS begin); c CURSOR FOR SELECT 1; BEGIN NULL; END; END $$|0A000|explicit cursors not supported in PL/pgSQL",
+        "DO $$ BEGIN PERFORM pg_advisory_lock(42); END $$|0A000|function pg_advisory_lock not supported",
+        "CREATE FUNCTION f() RETURNS void LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_try_advisory_xact_lock(1); END $$|0A000|function pg_try_advisory_xact_lock not supported",
         "CREATE DATABASE x|0A000|CREATE DATABASE not supported",
         "CREATE TABLESPACE ts LOCATION '/tmp'|0A000|unsupported statement: CreateTableSpace",
         "CREATE EXTENSION pgcrypto|0A000|unsupported statement: CreateExtension",
@@ -178,6 +184,9 @@ class DsqlStatementsTest {
         "DO $$ DECLARE n cursor.id%TYPE; refcursor int; BEGIN NULL; END $$",
         "CREATE FUNCTION f(refcursor int) RETURNS int LANGUAGE plpgsql AS $$ BEGIN RETURN 1; END $$",
         "CREATE FUNCTION f() RETURNS text LANGUAGE sql AS $$ SELECT 'x' AS exception $$",
+        "CREATE FUNCTION f() RETURNS int LANGUAGE plpgsql AS $$ BEGIN RETURN 1; END $$ SET search_path TO refcursor, public",
+        "CREATE FUNCTION f(n int) RETURNS TABLE (refcursor int) LANGUAGE plpgsql AS $$ BEGIN RETURN; END $$",
+        "DO $$ BEGIN RAISE NOTICE 'pg_advisory_lock(1)'; END $$",
     })
     void whatDsqlAcceptsPassesUnchanged(String sql) {
         assertEquals(sql, DsqlStatements.rewrite(sql).get(0).sql());

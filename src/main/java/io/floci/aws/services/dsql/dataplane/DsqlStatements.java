@@ -328,21 +328,27 @@ public final class DsqlStatements {
         if (locking != null) {
             return locking;
         }
+        Statement lock = advisoryLock(tokens);
+        return lock != null ? lock : new Statement(text, null);
+    }
+
+    /** A call of an advisory lock function, of which DSQL has none. */
+    private static Statement advisoryLock(List<Token> tokens) {
         for (int i = 0; i + 1 < tokens.size(); i++) {
-            Token token = tokens.get(i);
-            boolean name = token.type() == Type.WORD || token.type() == Type.QUOTED_IDENTIFIER;
-            if (name && ADVISORY_LOCKS.contains(identifier(token)) && "(".equals(tokens.get(i + 1).text())) {
-                return rejected("0A000", "function " + identifier(token) + " not supported");
+            String name = nameAt(tokens, i);
+            if (name != null && ADVISORY_LOCKS.contains(name) && "(".equals(tokens.get(i + 1).text())) {
+                return rejected("0A000", "function " + name + " not supported");
             }
         }
-        return new Statement(text, null);
+        return null;
     }
 
     /**
      * {@code DO}, {@code CREATE FUNCTION} or {@code CREATE PROCEDURE} in PL/pgSQL that uses what DSQL's
      * user guide says it refuses with {@code 0A000}: an {@code EXCEPTION} block or an explicit cursor.
      * The guide gives no message and does not say when it refuses; the messages are Floci's own, and
-     * it refuses the statement that carries the body.
+     * it refuses the statement that carries the body. An advisory lock the body calls is refused as
+     * one a client calls itself.
      */
     private static Statement plpgsqlBody(List<Token> tokens, String first) {
         boolean block = "DO".equals(first);
@@ -368,10 +374,10 @@ public final class DsqlStatements {
         if (hasExceptionBlock(code)) {
             return rejected("0A000", "EXCEPTION blocks not supported in PL/pgSQL");
         }
-        if (declaresCursor(code) || routine && passesCursor(tokens)) {
+        if (declaresCursor(code) || routine && passesCursor(tokens, kind + 1)) {
             return rejected("0A000", "explicit cursors not supported in PL/pgSQL");
         }
-        return null;
+        return advisoryLock(code);
     }
 
     /** {@code EXCEPTION WHEN}, which {@code RAISE EXCEPTION} never reads as. */
@@ -394,7 +400,9 @@ public final class DsqlStatements {
         for (int i = 0; i < code.size(); i++) {
             if ("DECLARE".equals(word(code, i))) {
                 declaring = true;
-            } else if ("BEGIN".equals(word(code, i))) {
+            } else if (declaring && "BEGIN".equals(word(code, i))
+                    && (";".equals(code.get(i - 1).text()) || "DECLARE".equals(word(code, i - 1)))) {
+                // The BEGIN that opens the block: a column in an initializer may be named so.
                 declaring = false;
             } else if (declaring && isName(code, i)
                     && ("DECLARE".equals(word(code, i - 1)) || ";".equals(code.get(i - 1).text()))) {
@@ -418,15 +426,72 @@ public final class DsqlStatements {
         return false;
     }
 
-    /** Whether a routine takes or returns a {@code refcursor}, a parameter only named so aside. */
-    private static boolean passesCursor(List<Token> tokens) {
-        for (int i = 1; i + 1 < tokens.size(); i++) {
-            if ("refcursor".equals(nameAt(tokens, i)) && ("RETURNS".equals(word(tokens, i - 1))
-                    || Set.of(",", ")", "=", "DEFAULT").contains(tokens.get(i + 1).upper()))) {
+    /**
+     * Whether a routine takes or returns a {@code refcursor}: in its parameters, which open at or
+     * after {@code from}, or in the {@code RETURNS} that follows them. A parameter only named so is
+     * none, and neither is a name after the signature, as in a {@code SET search_path}.
+     */
+    private static boolean passesCursor(List<Token> tokens, int from) {
+        int open = from;
+        while (open < tokens.size() && !symbol(tokens, open, "(")) {
+            open++;
+        }
+        int close = closing(tokens, open);
+        if (cursorTypeWithin(tokens, open, close)) {
+            return true;
+        }
+        if (!"RETURNS".equals(word(tokens, close + 1))) {
+            return false;
+        }
+        int type = close + 2;
+        if ("TABLE".equals(word(tokens, type)) && symbol(tokens, type + 1, "(")) {
+            return cursorTypeWithin(tokens, type + 1, closing(tokens, type + 1));
+        }
+        if ("SETOF".equals(word(tokens, type))) {
+            type++;
+        }
+        while (isName(tokens, type) && symbol(tokens, type + 1, ".")) {
+            type += 2;
+        }
+        return isCursorType(tokens, type);
+    }
+
+    /** Whether a parameter or column between the parentheses at {@code open} and {@code close} is a cursor. */
+    private static boolean cursorTypeWithin(List<Token> tokens, int open, int close) {
+        Set<String> ends = Set.of(",", ")", "=", ":", "[", "DEFAULT");
+        for (int i = open + 1; i < close && i + 1 < tokens.size(); i++) {
+            if (isCursorType(tokens, i) && ends.contains(tokens.get(i + 1).upper())) {
                 return true;
             }
         }
         return false;
+    }
+
+    /** Whether the name at {@code index} is the type {@code refcursor}, by itself or as {@code pg_catalog}'s. */
+    private static boolean isCursorType(List<Token> tokens, int index) {
+        return "refcursor".equals(nameAt(tokens, index))
+                && (!symbol(tokens, index - 1, ".") || "pg_catalog".equals(nameAt(tokens, index - 2)));
+    }
+
+    /** The index of the parenthesis closing the one at {@code open}, or the end when none does. */
+    private static int closing(List<Token> tokens, int open) {
+        int depth = 0;
+        for (int i = open; i < tokens.size(); i++) {
+            if (symbol(tokens, i, "(")) {
+                depth++;
+            } else if (symbol(tokens, i, ")")) {
+                depth--;
+                if (depth == 0) {
+                    return i;
+                }
+            }
+        }
+        return tokens.size();
+    }
+
+    private static boolean symbol(List<Token> tokens, int index, String text) {
+        return index >= 0 && index < tokens.size() && tokens.get(index).type() == Type.SYMBOL
+                && text.equals(tokens.get(index).text());
     }
 
     /** The name at {@code index}, as PostgreSQL folds it, or null when the token there is none. */
