@@ -1684,6 +1684,16 @@ holding the driver and its executors, or a command or a script. The cluster itse
   trusts the caller the relay names only from the relays Floci started. A relay that cannot start fails the step that
   would read it, or ends the cluster as bootstrap actions that could not run do. Where the steps share a namespace or
   have none, there is no relay.
+  A cluster whose security configuration's `InstanceMetadataServiceConfiguration` sets
+  `MinimumInstanceMetadataServiceVersion` 2 allows only IMDSv2: "A value of 2 allows only IMDSv2", and "When you specify
+  that IMDSv2 must be used, IMDSv1 no longer works" (Management Guide, "Create a security configuration"), so each of
+  its nodes' metadata answers a read without a token with 401, as an EC2 instance whose `HttpTokens` is `required` does.
+  That is as the configuration stood when `RunJobFlow` created the cluster; deleting it, or making another of the same
+  name, changes nothing for the cluster. `CreateSecurityConfiguration` refuses a `MinimumInstanceMetadataServiceVersion`
+  other than 1 or 2 and an `HttpPutResponseHopLimit` outside 1 to 64, each a JSON integer, the guide's bounds, with
+  `InvalidRequestException` in Floci's wording, as no source gives AWS's. Floci keeps no hop limit, as a request reaches
+  its metadata server through the relay whatever the hops, and an earlier release, on which the guide says "turning off
+  IMDSv1 causes cluster startup failure", starts as any other.
 * **Output**: the driver's output goes to Floci's log, prefixed `emr:<stepId>`. With a `LogUri` on the
   cluster, its standard output and error also go to Floci's S3 once the step ends, gzipped, as
   `stdout.gz` and `stderr.gz` under `<LogUri>/<cluster-id>/steps/<step-id>/`, the step log folder of the

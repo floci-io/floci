@@ -123,6 +123,30 @@ class EmrServiceTest {
     }
 
     @Test
+    void aSecurityConfigurationsInstanceMetadataSettingsStayWithinTheBoundsTheGuideGivesThem() {
+        EmrService service = new EmrServiceFixture(0, 0, 0).service;
+        // Each an integer, as the guide has them: no fraction, string, boolean or number past an int's range, each of
+        // which would read as one.
+        for (String imds : List.of("{\"MinimumInstanceMetadataServiceVersion\": 3}",
+                "{\"MinimumInstanceMetadataServiceVersion\": 0}", "{\"MinimumInstanceMetadataServiceVersion\": 2.9}",
+                "{\"MinimumInstanceMetadataServiceVersion\": \"2\"}", "{\"HttpPutResponseHopLimit\": 0}",
+                "{\"HttpPutResponseHopLimit\": 65}", "{\"HttpPutResponseHopLimit\": true}",
+                "{\"HttpPutResponseHopLimit\": 1.5}", "{\"HttpPutResponseHopLimit\": 4294967297}")) {
+            AwsException refused = assertThrows(AwsException.class, () -> service.createSecurityConfiguration("imds",
+                    "{\"InstanceMetadataServiceConfiguration\": " + imds + "}", REGION));
+            assertEquals("InvalidRequestException", refused.getErrorCode());
+            // And none is kept.
+            assertThrows(AwsException.class, () -> service.describeSecurityConfiguration("imds", REGION));
+        }
+        // Its bounds themselves, and a configuration naming neither.
+        service.createSecurityConfiguration("imds-low", "{\"InstanceMetadataServiceConfiguration\": "
+                + "{\"MinimumInstanceMetadataServiceVersion\": 1, \"HttpPutResponseHopLimit\": 1}}", REGION);
+        service.createSecurityConfiguration("imds-high", "{\"InstanceMetadataServiceConfiguration\": "
+                + "{\"MinimumInstanceMetadataServiceVersion\": 2, \"HttpPutResponseHopLimit\": 64}}", REGION);
+        service.createSecurityConfiguration("imds-none", "{\"InstanceMetadataServiceConfiguration\": {}}", REGION);
+    }
+
+    @Test
     void aTagCallsResourceIdIsTheClusterTheTagHandlersFind() {
         EmrServiceFixture fixture = new EmrServiceFixture(0, 0, 0);
         EmrService service = fixture.service;

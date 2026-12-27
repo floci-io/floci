@@ -1149,6 +1149,32 @@ class EmrServiceContainerStepsTest {
     }
 
     @Test
+    void theNodesOfAClusterWhoseSecurityConfigurationAllowsOnlyImdsV2RefuseImdsV1AsItWasCreated() {
+        service.createSecurityConfiguration("imds-v2", "{\"InstanceMetadataServiceConfiguration\": "
+                + "{\"MinimumInstanceMetadataServiceVersion\": 2, \"HttpPutResponseHopLimit\": 2}}", REGION);
+        service.createSecurityConfiguration("imds-v1", "{\"InstanceMetadataServiceConfiguration\": "
+                + "{\"MinimumInstanceMetadataServiceVersion\": 1}}", REGION);
+        EmrCluster requested = cluster("imds-v2", true);
+        requested.setSecurityConfiguration("imds-v2");
+        requested.setInstanceGroups(new ArrayList<>(List.of(group("MASTER", 1), group("CORE", 1))));
+        EmrCluster v2 = service.runJobFlow(requested, REGION);
+        EmrCluster v1 = cluster("imds-v1", true);
+        v1.setSecurityConfiguration("imds-v1");
+        v1 = service.runJobFlow(v1, REGION);
+        EmrCluster none = service.runJobFlow(cluster("imds-none", true), REGION);
+        // What the cluster was created with holds, whatever later becomes of the configuration's name.
+        service.deleteSecurityConfiguration("imds-v2", REGION);
+        service.createSecurityConfiguration("imds-v2", "{}", REGION);
+
+        // Its primary and core nodes' metadata refuse a read without a token; the others', with IMDSv1, take one.
+        assertEquals("required", service.nodeInstance(v2, ACCOUNT, 0, 1).effectiveMetadataOptions().getHttpTokens());
+        assertEquals("required", service.nodeInstance(v2, ACCOUNT, 1, 1).effectiveMetadataOptions().getHttpTokens());
+        assertEquals("optional", service.nodeInstance(v1, ACCOUNT, 0, 1).effectiveMetadataOptions().getHttpTokens());
+        assertEquals("optional",
+                service.nodeInstance(none, ACCOUNT, 0, 1).effectiveMetadataOptions().getHttpTokens());
+    }
+
+    @Test
     void aNodeOfAGroupWithItsOwnAmiRunsThatAmiAndHasThePublicAddressItsNameNames() {
         EmrCluster requested = cluster("own-ami", true);
         requested.setCustomAmiId("ami-0000000000000c1a5");
