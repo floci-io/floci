@@ -64,7 +64,6 @@ io.floci.aws.lifecycle.EmulatorInfoController
 io.floci.aws.lifecycle.InfoContributor
 io.floci.aws.lifecycle.ResetPreservedPaths
 io.floci.aws.lifecycle.ControlPlaneNotFoundFilter
-io.floci.aws.lifecycle.inithook.*
 
 # Service registry SPI (Tier 2)
 io.floci.aws.core.common.ServiceRegistry
