@@ -82,6 +82,8 @@
 # src/main/resources/aws/appintegrations-request-shapes.json, the AppIntegrations request constraints of the
 # application and data integration association operations, is generated from botocore's AppIntegrations model by
 # tools/aws/regen_appintegrations_shapes.py.
+# src/main/resources/aws/rum-request-shapes.json, the CloudWatch RUM request constraints of the event and resource
+# policy operations, is generated from botocore's RUM model by tools/aws/regen_rum_shapes.py.
 # src/main/resources/aws/mwaa-request-shapes.json, the Amazon MWAA request constraints of the environment
 # create, update and list operations, is generated from botocore's MWAA model by tools/aws/regen_mwaa_shapes.py.
 # src/main/resources/aws/amplify-request-shapes.json, the AWS Amplify request constraints for every operation, is
@@ -570,6 +572,7 @@ aws-data-sync-botocore: ## Regenerate only the AWS data derived from botocore, s
 	$(PYTHON) tools/aws/regen_marketplace_reporting_shapes.py
 	$(PYTHON) tools/aws/regen_marketplace_discovery_shapes.py
 	$(PYTHON) tools/aws/regen_appintegrations_shapes.py
+	$(PYTHON) tools/aws/regen_rum_shapes.py
 	$(PYTHON) tools/aws/regen_mwaa_shapes.py
 	$(PYTHON) tools/aws/regen_amplify_shapes.py
 	$(PYTHON) tools/aws/regen_kinesisvideo_shapes.py
@@ -773,6 +776,10 @@ aws-data-check-botocore: ## The AWS data derived from botocore must match a fres
 	}
 	@$(PYTHON) tools/aws/regen_appintegrations_shapes.py --check || { \
 		echo "error: AppIntegrations request shapes are out of date; run 'make aws-data-sync'."; \
+		exit 1; \
+	}
+	@$(PYTHON) tools/aws/regen_rum_shapes.py --check || { \
+		echo "error: CloudWatch RUM request shapes are out of date; run 'make aws-data-sync'."; \
 		exit 1; \
 	}
 	@$(PYTHON) tools/aws/regen_mwaa_shapes.py --check || { \

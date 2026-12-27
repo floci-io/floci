@@ -9,10 +9,9 @@ import java.util.Map;
 import java.util.Optional;
 
 /**
- * What IAM asks CloudWatch RUM of the resources a request names: the tags it keeps on an app monitor, which the
- * request-resources table's resource-tag keys for the type take as their values ({@code aws:ResourceTag/<key>}).
- * Only {@code PutRumEvents} names a monitor by its id, which the table asks to be found, and Floci does not serve it,
- * so there is nothing to find.
+ * What IAM asks CloudWatch RUM of the resources a request names: the app monitor {@code PutRumEvents} names by its
+ * id, which the request-resources table asks to be found, its ARN carrying the name; and the tags RUM keeps on an app
+ * monitor, which the table's resource-tag keys for the type take as their values ({@code aws:ResourceTag/<key>}).
  */
 @ApplicationScoped
 public class RumStoredResourceArns implements StoredResourceArns {
@@ -32,6 +31,15 @@ public class RumStoredResourceArns implements StoredResourceArns {
     @Override
     public Optional<String> find(String type, List<String> names, String region) {
         return Optional.empty();
+    }
+
+    /** The app monitor of the id {@code PutRumEvents} gives. Reads only. */
+    @Override
+    public Optional<String> findByMembers(String type, List<String> names, String region) {
+        if (names.size() != 1 || names.getFirst() == null) {
+            return Optional.empty();
+        }
+        return rum.findAppMonitorArn(region, names.getFirst());
     }
 
     @Override

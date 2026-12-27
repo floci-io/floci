@@ -1,0 +1,186 @@
+{
+  "_source": {
+    "generator": "tools/aws/regen_rum_shapes.py",
+    "botocore": "botocore 1.45.5 (installed package)"
+  },
+  "operations": {
+    "GetAppMonitorData": "GetAppMonitorDataRequest",
+    "PutResourcePolicy": "PutResourcePolicyRequest",
+    "PutRumEvents": "PutRumEventsRequest"
+  },
+  "shapes": {
+    "Alias": {
+      "type": "string",
+      "min": 1,
+      "max": 255
+    },
+    "AppMonitorDetails": {
+      "type": "structure",
+      "members": {
+        "name": "String",
+        "id": "String",
+        "version": "String"
+      }
+    },
+    "AppMonitorName": {
+      "type": "string",
+      "min": 1,
+      "max": 255,
+      "pattern": "(?!\\.)[\\.\\-_#A-Za-z0-9]+"
+    },
+    "GetAppMonitorDataRequest": {
+      "type": "structure",
+      "required": [
+        "Name",
+        "TimeRange"
+      ],
+      "members": {
+        "Name": "AppMonitorName",
+        "TimeRange": "TimeRange",
+        "Filters": "QueryFilters",
+        "MaxResults": "MaxQueryResults",
+        "NextToken": "Token"
+      }
+    },
+    "JsonValue": {
+      "type": "string"
+    },
+    "MaxQueryResults": {
+      "type": "integer",
+      "min": 0,
+      "max": 100
+    },
+    "PolicyRevisionId": {
+      "type": "string",
+      "min": 1,
+      "max": 255
+    },
+    "PutResourcePolicyRequest": {
+      "type": "structure",
+      "required": [
+        "Name",
+        "PolicyDocument"
+      ],
+      "members": {
+        "Name": "AppMonitorName",
+        "PolicyDocument": "String",
+        "PolicyRevisionId": "PolicyRevisionId"
+      }
+    },
+    "PutRumEventsRequest": {
+      "type": "structure",
+      "required": [
+        "Id",
+        "BatchId",
+        "AppMonitorDetails",
+        "UserDetails",
+        "RumEvents"
+      ],
+      "members": {
+        "Id": "PutRumEventsRequestIdString",
+        "BatchId": "PutRumEventsRequestBatchIdString",
+        "AppMonitorDetails": "AppMonitorDetails",
+        "UserDetails": "UserDetails",
+        "RumEvents": "RumEventList",
+        "Alias": "Alias",
+        "SessionMetadata": "JsonValue"
+      }
+    },
+    "PutRumEventsRequestBatchIdString": {
+      "type": "string",
+      "min": 36,
+      "max": 36,
+      "pattern": "[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}"
+    },
+    "PutRumEventsRequestIdString": {
+      "type": "string",
+      "min": 36,
+      "max": 36,
+      "pattern": "[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}"
+    },
+    "QueryFilter": {
+      "type": "structure",
+      "members": {
+        "Name": "QueryFilterKey",
+        "Values": "QueryFilterValueList"
+      }
+    },
+    "QueryFilterKey": {
+      "type": "string"
+    },
+    "QueryFilterValue": {
+      "type": "string"
+    },
+    "QueryFilterValueList": {
+      "type": "list",
+      "member": "QueryFilterValue"
+    },
+    "QueryFilters": {
+      "type": "list",
+      "member": "QueryFilter"
+    },
+    "QueryTimestamp": {
+      "type": "long"
+    },
+    "RumEvent": {
+      "type": "structure",
+      "required": [
+        "id",
+        "timestamp",
+        "type",
+        "details"
+      ],
+      "members": {
+        "id": "RumEventIdString",
+        "type": "String",
+        "metadata": "JsonValue",
+        "details": "JsonValue"
+      }
+    },
+    "RumEventIdString": {
+      "type": "string",
+      "min": 36,
+      "max": 36,
+      "pattern": "[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}"
+    },
+    "RumEventList": {
+      "type": "list",
+      "member": "RumEvent"
+    },
+    "String": {
+      "type": "string"
+    },
+    "TimeRange": {
+      "type": "structure",
+      "required": [
+        "After"
+      ],
+      "members": {
+        "After": "QueryTimestamp",
+        "Before": "QueryTimestamp"
+      }
+    },
+    "Token": {
+      "type": "string"
+    },
+    "UserDetails": {
+      "type": "structure",
+      "members": {
+        "userId": "UserDetailsUserIdString",
+        "sessionId": "UserDetailsSessionIdString"
+      }
+    },
+    "UserDetailsSessionIdString": {
+      "type": "string",
+      "min": 36,
+      "max": 36,
+      "pattern": "[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}"
+    },
+    "UserDetailsUserIdString": {
+      "type": "string",
+      "min": 36,
+      "max": 36,
+      "pattern": "[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}"
+    }
+  }
+}

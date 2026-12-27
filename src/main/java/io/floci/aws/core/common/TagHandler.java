@@ -149,6 +149,11 @@ public interface TagHandler {
         return 204;
     }
 
+    /** Whether ListTagsForResource answers with the {@code ResourceArn} beside the tags. CloudWatch RUM does. */
+    default boolean listsResourceArn() {
+        return false;
+    }
+
     /**
      * Whether a successful path-based TagResource or UntagResource answers with the body {@code {}} in place of
      * none. EventBridge Scheduler does. A 204 has no body either way.
