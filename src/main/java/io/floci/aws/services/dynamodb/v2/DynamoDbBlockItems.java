@@ -293,11 +293,8 @@ public final class DynamoDbBlockItems extends AbstractMap<String, JsonNode> impl
     @Override
     public boolean updateIndexes(TableDefinition table) {
         Map<DynamoDbAccessPath.IndexKey, DynamoDbBlockIndexRows> wanted = new LinkedHashMap<>();
-        Stream.concat(table.getGlobalSecondaryIndexes().stream().map(GlobalSecondaryIndex::getKeySchema),
-                table.getLocalSecondaryIndexes().stream().map(LocalSecondaryIndex::getKeySchema)).forEach(keySchema -> {
-            DynamoDbAccessPath accessPath = DynamoDbAccessPath.ofKeySchema(table, keySchema);
-            wanted.put(accessPath.indexKey(), new DynamoDbBlockIndexRows(table, accessPath));
-        });
+        DynamoDbAccessPath.ofIndexes(table).forEach((key, accessPath) ->
+                wanted.put(key, new DynamoDbBlockIndexRows(table, accessPath)));
         lock.lock();
         try {
             // The slot of a deleted index stays until the table gets a new one.

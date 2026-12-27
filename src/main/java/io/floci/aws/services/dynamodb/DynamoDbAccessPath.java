@@ -10,10 +10,12 @@ import tools.jackson.databind.JsonNode;
 
 import java.util.Collection;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 public record DynamoDbAccessPath(String indexName, Kind kind, List<KeySchemaElement> keySchema,
                           String projectionType, List<String> nonKeyAttributes, Map<String, String> keyTypes) {
@@ -65,6 +67,17 @@ public record DynamoDbAccessPath(String indexName, Kind kind, List<KeySchemaElem
     public static DynamoDbAccessPath ofKeySchema(TableDefinition table, List<KeySchemaElement> keySchema) {
         return new DynamoDbAccessPath(null, Kind.GLOBAL_SECONDARY_INDEX, keySchema, "ALL", List.of(),
                 keyTypes(table, keySchema));
+    }
+
+    /** The secondary indexes of a table by what they hold, in a new map. Indexes with the same key are one entry. */
+    public static Map<IndexKey, DynamoDbAccessPath> ofIndexes(TableDefinition table) {
+        Map<IndexKey, DynamoDbAccessPath> accessPaths = new LinkedHashMap<>();
+        Stream.concat(table.getGlobalSecondaryIndexes().stream().map(GlobalSecondaryIndex::getKeySchema),
+                table.getLocalSecondaryIndexes().stream().map(LocalSecondaryIndex::getKeySchema)).forEach(keySchema -> {
+            DynamoDbAccessPath accessPath = ofKeySchema(table, keySchema);
+            accessPaths.put(accessPath.indexKey(), accessPath);
+        });
+        return accessPaths;
     }
 
     private static Map<String, String> keyTypes(TableDefinition table, List<KeySchemaElement> keySchema) {

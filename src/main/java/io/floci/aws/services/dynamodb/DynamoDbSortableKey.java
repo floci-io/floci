@@ -9,7 +9,8 @@ import java.util.NavigableMap;
 /**
  * A text key that sorts like the key values in it: it starts with a partition, and each value follows as the hex
  * digits of its sortable bytes behind a separator. The separator sorts before every digit, so a value comes before
- * the longer ones it starts. The keys of the items of a table and of the rows of its indexes are built here.
+ * the longer ones it starts. The keys of the items of a table are built here, and in the package {@code v1} those of
+ * the rows of its indexes too.
  */
 public final class DynamoDbSortableKey {
 

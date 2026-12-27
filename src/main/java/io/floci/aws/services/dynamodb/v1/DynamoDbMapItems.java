@@ -6,8 +6,6 @@ import io.floci.aws.services.dynamodb.DynamoDbPage;
 import io.floci.aws.services.dynamodb.DynamoDbRange;
 import io.floci.aws.services.dynamodb.DynamoDbSortableKey;
 import io.floci.aws.services.dynamodb.DynamoDbTableItems;
-import io.floci.aws.services.dynamodb.model.GlobalSecondaryIndex;
-import io.floci.aws.services.dynamodb.model.LocalSecondaryIndex;
 import io.floci.aws.services.dynamodb.model.TableDefinition;
 import tools.jackson.databind.JsonNode;
 
@@ -25,7 +23,6 @@ import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.function.ToIntFunction;
-import java.util.stream.Stream;
 
 /**
  * The items of one table by item key, and the rows of its secondary indexes. An index is built by
@@ -152,12 +149,7 @@ public final class DynamoDbMapItems extends AbstractMap<String, JsonNode> implem
 
     @Override
     public boolean updateIndexes(TableDefinition table) {
-        Map<DynamoDbAccessPath.IndexKey, DynamoDbAccessPath> accessPaths = new HashMap<>();
-        Stream.concat(table.getGlobalSecondaryIndexes().stream().map(GlobalSecondaryIndex::getKeySchema),
-                table.getLocalSecondaryIndexes().stream().map(LocalSecondaryIndex::getKeySchema)).forEach(keySchema -> {
-            DynamoDbAccessPath accessPath = DynamoDbAccessPath.ofKeySchema(table, keySchema);
-            accessPaths.put(accessPath.indexKey(), accessPath);
-        });
+        Map<DynamoDbAccessPath.IndexKey, DynamoDbAccessPath> accessPaths = DynamoDbAccessPath.ofIndexes(table);
         lock.writeLock().lock();
         try {
             indexes.keySet().retainAll(accessPaths.keySet());
