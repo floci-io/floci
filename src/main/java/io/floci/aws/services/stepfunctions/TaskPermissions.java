@@ -592,7 +592,7 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
         List<Permission> permissions = new ArrayList<>();
         for (String target : RequestResources.ofBody(namedAs, input, owner.partition(), owner.region(),
                 owner.accountId(), stored)) {
-            RedshiftDataTargetSubmitter.permissions(action, target, input, owner.accountId(), owner.region())
+            RedshiftDataTargetSubmitter.permissions(operation, target, input, owner.accountId(), owner.region())
                     .forEach(required -> permissions.add(new Permission(required.action(), required.resourceArn())));
         }
         return accessDenied(REDSHIFT_DATA_PREFIX, permissions);

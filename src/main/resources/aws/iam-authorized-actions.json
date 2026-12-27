@@ -8540,6 +8540,136 @@
   "graphqlInvocation": {
     "action": "appsync:GraphQL"
   },
+  "credentialOperations": {
+    "redshift-data": {
+      "BatchExecuteStatement": [
+        {
+          "members": [
+            "ClusterIdentifier"
+          ],
+          "operation": "redshift:GetClusterCredentialsWithIAM"
+        },
+        {
+          "members": [
+            "ClusterIdentifier",
+            "DbUser"
+          ],
+          "operation": "redshift:GetClusterCredentials"
+        },
+        {
+          "members": [
+            "WorkgroupName"
+          ],
+          "operation": "redshift-serverless:GetCredentials"
+        }
+      ],
+      "DescribeTable": [
+        {
+          "members": [
+            "ClusterIdentifier"
+          ],
+          "operation": "redshift:GetClusterCredentialsWithIAM"
+        },
+        {
+          "members": [
+            "ClusterIdentifier",
+            "DbUser"
+          ],
+          "operation": "redshift:GetClusterCredentials"
+        },
+        {
+          "members": [
+            "WorkgroupName"
+          ],
+          "operation": "redshift-serverless:GetCredentials"
+        }
+      ],
+      "ExecuteStatement": [
+        {
+          "members": [
+            "ClusterIdentifier"
+          ],
+          "operation": "redshift:GetClusterCredentialsWithIAM"
+        },
+        {
+          "members": [
+            "ClusterIdentifier",
+            "DbUser"
+          ],
+          "operation": "redshift:GetClusterCredentials"
+        },
+        {
+          "members": [
+            "WorkgroupName"
+          ],
+          "operation": "redshift-serverless:GetCredentials"
+        }
+      ],
+      "ListDatabases": [
+        {
+          "members": [
+            "ClusterIdentifier"
+          ],
+          "operation": "redshift:GetClusterCredentialsWithIAM"
+        },
+        {
+          "members": [
+            "ClusterIdentifier",
+            "DbUser"
+          ],
+          "operation": "redshift:GetClusterCredentials"
+        },
+        {
+          "members": [
+            "WorkgroupName"
+          ],
+          "operation": "redshift-serverless:GetCredentials"
+        }
+      ],
+      "ListSchemas": [
+        {
+          "members": [
+            "ClusterIdentifier"
+          ],
+          "operation": "redshift:GetClusterCredentialsWithIAM"
+        },
+        {
+          "members": [
+            "ClusterIdentifier",
+            "DbUser"
+          ],
+          "operation": "redshift:GetClusterCredentials"
+        },
+        {
+          "members": [
+            "WorkgroupName"
+          ],
+          "operation": "redshift-serverless:GetCredentials"
+        }
+      ],
+      "ListTables": [
+        {
+          "members": [
+            "ClusterIdentifier"
+          ],
+          "operation": "redshift:GetClusterCredentialsWithIAM"
+        },
+        {
+          "members": [
+            "ClusterIdentifier",
+            "DbUser"
+          ],
+          "operation": "redshift:GetClusterCredentials"
+        },
+        {
+          "members": [
+            "WorkgroupName"
+          ],
+          "operation": "redshift-serverless:GetCredentials"
+        }
+      ]
+    }
+  },
   "authTokens": {
     "dsql": {
       "action": "dsql:DbConnect",

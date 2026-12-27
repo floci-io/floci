@@ -302,6 +302,7 @@ As with `regen_iam_action_resources.py`, what must hold is that nothing here is 
   `resourcePolicyActions` the only actions the policy of a type of resource may allow, and `brokerActions` what a
   message broker checks for each request of a client, and `graphqlInvocation` the one action a query of a GraphQL API
   is checked for;
+  and `credentialOperations` gives an operation, for each choice of request members, another operation;
   and `authTokens` gives
   each namespace one action of its own, another of its own for each database role that names one, and global
   condition keys by resource type; and `bearerTokens` gives each namespace one action and one condition key of its
@@ -315,6 +316,7 @@ As with `regen_iam_action_resources.py`, what must hold is that nothing here is 
   guide, the reference and botocore's function URL give, `executeApiInvocation` what the API Gateway developer guide
   and the reference give, `eventSourceMappingRoleActions` what the Lambda developer guide, the managed policy catalog
   and the reference give, `onFailureDestinationRoleActions` what the Lambda developer guide and the reference give,
+  `credentialOperations` what botocore's Redshift Data API model documents,
   `exporterGrants` and `clusterPolicyRefusals` what the AMP user guide, the reference and botocore's AMP and MSK models
   give, `authTokens` what the ElastiCache, MemoryDB, RDS and
   Aurora DSQL guides and the reference give, `bearerTokens` what the Amazon Bedrock guide and the reference give, and
@@ -3240,6 +3242,13 @@ def published_flag_companions(documents: list[dict], source: dict | None,
     return found
 
 
+DATA_API = "redshift-data"
+# How botocore documents each choice of temporary credentials of a Data API operation: what the request names, then the
+# operation the caller must be allowed to call.
+CREDENTIAL_CHOICE_RE = re.compile(r"When connecting to [^.,]+, specify the (?P<named>[^.]+)\.(?:(?!When connecting to ).)*?"
+                                  r"permission to call the (?P<operation>[a-z-]+:[A-Za-z]+) operation is required\.")
+
+
 def cluster_policy_refusals(documents: list[dict], source: dict, model: dict | None = None) -> dict[str, list[dict]]:
     """The clusters whose policy may not allow actions of a namespace, by the namespace of the cluster's ARN, from the
     AMP user guide (`source`, `load_aps_kafka_exporter_access`): "Serverless clusters do not accept cluster policies
@@ -3269,6 +3278,55 @@ def cluster_policy_refusals(documents: list[dict], source: dict, model: dict | N
         raise ValueError(f"the AMP user guide refuses cluster policies on {refused['clusters']} clusters, which "
                          f"{len(spelled)} values of botocore's {namespace} enumerations spell, not one")
     return {namespace: [{"shape": spelled[0][0], "value": spelled[0][1], "namespace": refused["namespace"]}]}
+
+
+def credential_operations(documents: list[dict], model: dict | None = None) -> dict[str, dict[str, list[dict]]]:
+    """The operation whose permission a call needs for the temporary credentials it connects with, by the members of its
+    request naming what it connects to and as whom, as botocore's model of the Redshift Data API (`model`, unless given)
+    documents each of its operations: "When connecting to a cluster as a database user, specify the cluster identifier,
+    the database name, and the database user name. Also, permission to call the redshift:GetClusterCredentials operation
+    is required." A name the sentence gives is the member whose own documentation opens with it, "The database user
+    name" or "The name of the database". A member every one of an operation's choices names tells none apart and is left out. A choice this does not
+    read, or an operation the reference does not hold, fails the generation. None where the reference does not hold the
+    Data API."""
+    by_name = {document.get("Name"): document for document in documents}
+    if DATA_API not in by_name:
+        return {}
+    if model is None:
+        model = load_model(latest_model_dir(resolve_botocore_data(None)[0], DATA_API))
+    held = {f"{name}:{operation.get('Name')}" for name, document in by_name.items()
+            for operation in document.get("Operations") or []}
+    found: dict[str, list[dict]] = {}
+    for name, operation in sorted(model["operations"].items()):
+        documentation = _plain(operation.get("documentation") or "")
+        choices = [(match["named"], match["operation"]) for match in CREDENTIAL_CHOICE_RE.finditer(documentation)]
+        if not choices:
+            continue
+        members = model["shapes"][operation["input"]["shape"]]["members"]
+        opening = {member: _plain(spec.get("documentation") or "") for member, spec in members.items()}
+        read = []
+        for named, needed in choices:
+            chosen = set()
+            for each in re.split(r",? and (?:the )?|, (?:the )?", named):
+                thing = re.sub(r" name$", "", each)
+                fits = [member for member, words in opening.items()
+                        if re.match(rf"The (?:\w+ )?{re.escape(each)}\b|The name of the {re.escape(thing)}\b", words)]
+                if len(fits) != 1:
+                    raise ValueError(f"botocore documents {DATA_API}:{name} by {each!r}, which opens the documentation "
+                                     f"of {fits}, not of one of its members")
+                chosen.add(fits[0])
+            if needed.split(":")[0] in by_name and needed not in held:
+                raise ValueError(f"botocore has {DATA_API}:{name} need {needed}, no operation of the reference")
+            read.append((chosen, needed))
+        shared = set.intersection(*(chosen for chosen, _ in read)) if len(read) > 1 else set()
+        entries = [{"members": sorted(chosen - shared), "operation": needed} for chosen, needed in read]
+        if not all(entry["members"] for entry in entries) \
+                or len({tuple(entry["members"]) for entry in entries}) != len(entries):
+            raise ValueError(f"botocore documents {DATA_API}:{name} by {entries}, which its members do not tell apart")
+        found[name] = sorted(entries, key=lambda entry: entry["members"])
+    if not found:
+        raise ValueError(f"botocore documents no {DATA_API} operation by the credentials it connects with")
+    return {DATA_API: found}
 
 
 def web_socket_connections(document: dict, used: str, websocket: dict) -> dict:
@@ -8334,6 +8392,7 @@ def build(documents: list[dict], provenance: str, routed: list[str],
             documents, load_bedrock_permissions(BEDROCK_GUARDRAIL_POLICIES)),
         "brokerActions": broker_actions(documents, load_iot_broker_permissions()),
         "graphqlInvocation": graphql_invocation(documents, load_appsync_graphql_permissions()),
+        "credentialOperations": credential_operations(documents),
         "authTokens": auth_tokens(documents, load_auth_token_permissions()),
         "bearerTokens": bearer_tokens(documents, load_bearer_token_permissions()),
         "packageEndpoints": package_endpoints(documents, load_codeartifact_permissions()),
@@ -8975,6 +9034,9 @@ def _section_problems(document: dict, types: dict[str, frozenset[str]]) -> list[
                         "MQTT request, flag and delivery, and the resource it is checked on")
     if not _graphql_invocation_holds(document.get("graphqlInvocation", {})):
         problems.append("graphqlInvocation is not the one action a query of a GraphQL API is checked for")
+    if not _credential_operations_hold(document.get("credentialOperations")):
+        problems.append("credentialOperations is not a map from a namespace's operations to the operation giving the "
+                        "credentials each choice of request members connects with")
     if not _cluster_policy_refusals_hold(document.get("clusterPolicyRefusals")):
         problems.append("clusterPolicyRefusals is not a map from a namespace to the enumeration values of its clusters "
                         "whose policy may not allow actions of another namespace, with that namespace")
@@ -9289,6 +9351,21 @@ def _graphql_invocation_holds(invocation: object) -> bool:
     """Whether the GraphQL section is empty or gives one action."""
     return invocation == {} or isinstance(invocation, dict) and set(invocation) == {"action"} \
         and ACTION_RE.match(str(invocation["action"])) is not None
+
+
+def _credential_operations_hold(namespaces: object) -> bool:
+    """Whether the credential operations section gives an operation, for each choice of its request's members, the
+    operation whose permission the credentials it connects with need, no two choices alike."""
+    return isinstance(namespaces, dict) and all(
+        re.fullmatch(r"[a-z][a-z0-9-]*", str(namespace)) and isinstance(operations, dict) and operations
+        and all(re.fullmatch(r"[A-Z]\w*", str(name)) and isinstance(entries, list) and entries
+                and all(isinstance(entry, dict) and set(entry) == {"members", "operation"}
+                        and isinstance(entry["members"], list) and entry["members"]
+                        and all(re.fullmatch(r"[A-Z]\w*", str(member)) for member in entry["members"])
+                        and ACTION_RE.match(str(entry["operation"])) for entry in entries)
+                and len({tuple(entry["members"]) for entry in entries}) == len(entries)
+                for name, entries in operations.items())
+        for namespace, operations in namespaces.items())
 
 
 def _cluster_policy_refusals_hold(refusals: object) -> bool:
@@ -10160,6 +10237,7 @@ def main(argv: list[str] | None = None) -> int:
                         documents, load_bedrock_permissions(BEDROCK_GUARDRAIL_POLICIES)),
                     "brokerActions": broker_actions(documents, load_iot_broker_permissions()),
                     "graphqlInvocation": graphql_invocation(documents, load_appsync_graphql_permissions()),
+                    "credentialOperations": credential_operations(documents),
                     "authTokens": auth_tokens(documents, auth_token_permissions),
                     "bearerTokens": bearer_tokens(documents, bearer_token_permissions),
                     "packageEndpoints": package_endpoints(documents, codeartifact_permissions),

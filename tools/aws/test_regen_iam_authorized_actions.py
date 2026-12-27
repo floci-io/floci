@@ -2888,6 +2888,72 @@ def test_malformed_cluster_policy_refusals_are_rejected(refusals):
     assert any(problem.startswith("clusterPolicyRefusals") for problem in r.validate(document, []))
 
 # --------------------------------------------------------------------------- #
+# credential_operations: the operation giving the temporary credentials a Data API call connects with
+# --------------------------------------------------------------------------- #
+CREDENTIALS = ("<p>Runs SQL.</p> <ul> <li><p>When connecting to a serverless workgroup, specify the workgroup name and "
+               "database name. The user is derived. Also, permission to call the "
+               "<code>redshift-serverless:GetCredentials</code> operation is required.</p></li> "
+               "<li><p>When connecting to a cluster as an IAM identity, specify the cluster identifier and the database "
+               "name. Also, permission to call the <code>redshift:GetClusterCredentialsWithIAM</code> operation is "
+               "required.</p></li> <li><p>When connecting to a cluster as a database user, specify the cluster "
+               "identifier, the database name, and the database user name. Also, permission to call the "
+               "<code>redshift:GetClusterCredentials</code> operation is required.</p></li> </ul>")
+DATA_API_MEMBERS = {
+    "ClusterIdentifier": "<p>The cluster identifier. Required for a cluster.</p>",
+    "ConnectedDatabase": "<p>A database name. The connected database.</p>",
+    "Database": "<p>The name of the database. Required.</p>",
+    "DbUser": "<p>The database user name. Optional.</p>",
+    "WorkgroupName": "<p>The serverless workgroup name or Amazon Resource Name (ARN).</p>",
+}
+
+
+def data_api_model(documentation: str = CREDENTIALS, **members: str) -> dict:
+    return {"operations": {"ExecuteStatement": {"input": {"shape": "Request"}, "documentation": documentation},
+                           "ListStatements": {"documentation": "<p>Lists.</p>"}},
+            "shapes": {"Request": {"type": "structure", "members": {
+                name: {"shape": "String", "documentation": said}
+                for name, said in {**DATA_API_MEMBERS, **members}.items()}}}}
+
+
+def data_api_references(*redshift: str) -> list[dict]:
+    return [{"Name": "redshift-data", "Operations": [{"Name": "ExecuteStatement"}]},
+            {"Name": "redshift", "Operations": [{"Name": each} for each in redshift]}]
+
+
+def test_each_choice_of_credentials_gives_the_operation_its_members_need():
+    documents = data_api_references("GetClusterCredentials", "GetClusterCredentialsWithIAM")
+    assert r.credential_operations(documents, data_api_model()) == {"redshift-data": {"ExecuteStatement": [
+        {"members": ["ClusterIdentifier"], "operation": "redshift:GetClusterCredentialsWithIAM"},
+        {"members": ["ClusterIdentifier", "DbUser"], "operation": "redshift:GetClusterCredentials"},
+        {"members": ["WorkgroupName"], "operation": "redshift-serverless:GetCredentials"}]}}
+    assert r.credential_operations(documents[1:], data_api_model()) == {}
+
+
+def test_a_choice_of_credentials_it_cannot_read_fails_the_generation():
+    documents = data_api_references("GetClusterCredentials", "GetClusterCredentialsWithIAM")
+    with pytest.raises(ValueError, match="'database user name', which opens the documentation of .., not of one"):
+        r.credential_operations(documents, data_api_model(DbUser="<p>Who.</p>"))
+    with pytest.raises(ValueError, match="need redshift:GetClusterCredentials, no operation of the reference"):
+        r.credential_operations(data_api_references("GetClusterCredentialsWithIAM"), data_api_model())
+    with pytest.raises(ValueError, match="documents no redshift-data operation by the credentials"):
+        r.credential_operations(documents, data_api_model("<p>Runs SQL.</p>"))
+    with pytest.raises(ValueError, match="which its members do not tell apart"):
+        r.credential_operations(documents, data_api_model(CREDENTIALS.replace(", and the database user name", "")
+                                                          .replace("identifier, the database", "identifier and the database")))
+
+
+@pytest.mark.parametrize("operations", [
+    None, {"redshift-data": {}}, {"redshift-data": {"ExecuteStatement": []}},
+    {"redshift-data": {"ExecuteStatement": [{"members": [], "operation": "redshift:GetClusterCredentials"}]}},
+    {"redshift-data": {"ExecuteStatement": [{"members": ["DbUser"], "operation": "GetClusterCredentials"}]}},
+])
+def test_malformed_credential_operations_are_rejected(operations):
+    document = anchored()
+    document["credentialOperations"] = operations
+    assert any(problem.startswith("credentialOperations") for problem in r.validate(document, []))
+
+
+# --------------------------------------------------------------------------- #
 # auth_tokens: what an IAM authentication token's connection is checked for
 # --------------------------------------------------------------------------- #
 def token_page(namespace: str, action: str, resources: list[str] | str, context: list[dict] | None = None,
