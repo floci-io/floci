@@ -55,12 +55,12 @@ class IamDataVerifyTest(unittest.TestCase):
     def test_empty_diff_keeps_full_verification(self):
         result, calls = self.run_gate(self.changed_file(""))
         self.assertEqual(0, result.returncode, result.stderr)
-        self.assertEqual(51, len(calls))
+        self.assertEqual(52, len(calls))
 
     def test_weekly_run_checks_every_file(self):
         result, calls = self.run_gate()
         self.assertEqual(0, result.returncode, result.stderr)
-        self.assertEqual(51, len(calls))
+        self.assertEqual(52, len(calls))
 
     def test_the_cloudtrail_s3_data_events_check_covers_its_fetcher(self):
         result, calls = self.run_gate(self.changed_file("tools/aws/fetch_cloudtrail_s3_data_events.py\n"))
@@ -513,6 +513,12 @@ class IamDataVerifyTest(unittest.TestCase):
                            "src/main/resources/aws/redshift-role-trust.json",
                            "tools/aws/fetch_redshift_role_trust.py",
                            "tools/aws/test_fetch_redshift_role_trust.py")
+
+    def test_the_delegation_owner_check_covers_its_fetcher(self):
+        self.assert_covers("iam-delegation-owner-permissions-verify",
+                           "src/main/resources/aws/iam-delegation-owner-permissions.json",
+                           "tools/aws/fetch_iam_delegation_owner_permissions.py",
+                           "tools/aws/test_fetch_iam_delegation_owner_permissions.py")
 
     def test_the_sam_policies_check_covers_its_fetcher(self):
         self.assert_covers("sam-policies-verify",
