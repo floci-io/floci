@@ -23,11 +23,11 @@ class ControlTowerStoredResourceArnsTest {
 
     private final ObjectMapper objectMapper = JacksonConfig.jsonMapper();
     private final InMemoryStorage<String, LandingZone> rawLandingZones = new InMemoryStorage<>();
-    private final ControlTowerService landingZones = new ControlTowerService(
-            new AccountAwareStorageBackend<>(rawLandingZones, null, ACCOUNT),
-            AccountAwareStorageBackend.inMemory(ACCOUNT));
     private final ControlTowerControlService controls =
             new ControlTowerControlService(AccountAwareStorageBackend.inMemory(ACCOUNT));
+    private final ControlTowerService landingZones = new ControlTowerService(
+            new AccountAwareStorageBackend<>(rawLandingZones, null, ACCOUNT),
+            AccountAwareStorageBackend.inMemory(ACCOUNT), controls);
     private final ControlTowerStoredResourceArns stored =
             new ControlTowerStoredResourceArns(new RegionResolver(REGION, ACCOUNT), landingZones, controls);
 

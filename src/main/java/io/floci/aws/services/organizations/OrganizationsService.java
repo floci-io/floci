@@ -1182,10 +1182,7 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
             return;
         }
         Set<String> targetIds = new LinkedHashSet<>(registeredOuIds);
-        organizationalUnitsIn(organization).stream()
-                .filter(ou -> "Security".equals(ou.getName()))
-                .map(OrganizationalUnit::getId)
-                .forEach(targetIds::add);
+        targetIds.addAll(landingZoneOrganizationalUnits(organization));
         if (targetIds.isEmpty()) {
             return;
         }
@@ -1211,6 +1208,51 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
         if (guardrail.getTargets().addAll(targetIds) || guardrail.getTargets().isEmpty()) {
             policies.putForAccount(organization.getMasterAccountId(), guardrail.getId(), guardrail);
         }
+    }
+
+    /** The units the landing zone itself governs, whether or not a baseline is enabled on them. */
+    private List<String> landingZoneOrganizationalUnits(Organization organization) {
+        return organizationalUnitsIn(organization).stream()
+                .filter(ou -> "Security".equals(ou.getName()))
+                .map(OrganizationalUnit::getId)
+                .toList();
+    }
+
+    /** Takes the guardrail off an organizational unit Control Tower no longer governs: not one the landing zone does. */
+    public void removeControlTowerGuardrail(String callerAccountId, String ouId) {
+        Organization organization;
+        try {
+            organization = requireManagementAccount(callerAccountId);
+        } catch (AwsException e) {
+            return;
+        }
+        if (landingZoneOrganizationalUnits(organization).contains(ouId)) {
+            return;
+        }
+        for (OrganizationPolicy policy : policiesIn(organization)) {
+            if (SERVICE_CONTROL_POLICY.equals(policy.getType())
+                    && CONTROL_TOWER_GUARDRAIL_NAME.equals(policy.getName())
+                    && policy.getTargets().remove(ouId)) {
+                policies.putForAccount(organization.getMasterAccountId(), policy.getId(), policy);
+            }
+        }
+    }
+
+    /** Whether the caller's organization holds the organizational unit. */
+    public boolean organizationalUnitExists(String callerAccountId, String ouId) {
+        try {
+            describeOrganizationalUnit(callerAccountId, ouId);
+            return true;
+        } catch (AwsException e) {
+            return false;
+        }
+    }
+
+    /** Whether one of the candidates lies anywhere below the organizational unit. */
+    public boolean hasDescendantOrganizationalUnit(String callerAccountId, String ouId, Set<String> candidates) {
+        return listOrganizationalUnitsForParent(callerAccountId, ouId).stream()
+                .anyMatch(child -> candidates.contains(child.getId())
+                        || hasDescendantOrganizationalUnit(callerAccountId, child.getId(), candidates));
     }
 
     // ──────────────────────────── SCP provider ────────────────────────────
