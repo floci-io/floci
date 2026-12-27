@@ -56,7 +56,8 @@ class AmplifyAccessLogsTest {
                 mock(AmplifyBuilder.class), mock(AmplifyCompute.class));
         amplify = new AmplifyService(AccountAwareStorageBackend.inMemory(ACCOUNT),
                 AccountAwareStorageBackend.inMemory(ACCOUNT), AccountAwareStorageBackend.inMemory(ACCOUNT),
-                AccountAwareStorageBackend.inMemory(ACCOUNT), store, visits, regions);
+                AccountAwareStorageBackend.inMemory(ACCOUNT), store, visits,
+                mock(AmplifyDomainStore.class), regions);
         when(s3.ownsBucket(anyString())).thenReturn(true);
         PreSignedUrlGenerator urls = mock(PreSignedUrlGenerator.class);
         when(urls.generatePresignedUrl(anyString(), anyString(), startsWith("accesslogs/"), eq("GET"), anyInt(),

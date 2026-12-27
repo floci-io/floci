@@ -75,7 +75,7 @@ class AmplifyDeploymentServiceTest {
         amplify = new AmplifyService(AccountAwareStorageBackend.inMemory(ACCOUNT),
                 AccountAwareStorageBackend.inMemory(ACCOUNT), AccountAwareStorageBackend.inMemory(ACCOUNT),
                 AccountAwareStorageBackend.inMemory(ACCOUNT), jobs, new AmplifyVisits(),
-                new RegionResolver(REGION, ACCOUNT));
+                mock(AmplifyDomainStore.class), new RegionResolver(REGION, ACCOUNT));
         deployments = deploymentsAt(START);
         when(s3.ownsBucket(anyString())).thenReturn(true);
         appId = amplify.createApp(json("{\"name\":\"site\"}"), REGION).getAppId();

@@ -291,6 +291,45 @@ class AmplifyIntegrationTest {
     }
 
     @Test
+    void customDomainLeadsToItsBranch() {
+        String appId = appWithBranch();
+        String domains = "/apps/" + appId + "/domains";
+        String zoneId = route53().body("""
+                <CreateHostedZoneRequest xmlns="https://route53.amazonaws.com/doc/2013-04-01/">
+                  <Name>amplify-custom.test</Name><CallerReference>%s</CallerReference>
+                </CreateHostedZoneRequest>""".formatted(appId)).when().post("/2013-04-01/hostedzone")
+                .then().statusCode(201).extract().xmlPath().getString("CreateHostedZoneResponse.HostedZone.Id");
+        try {
+            amplify().body("""
+                    {"domainName":"amplify-custom.test",
+                     "subDomainSettings":[{"prefix":"www","branchName":"main"}]}""").when().post(domains)
+                    .then().statusCode(200).body("domainAssociation.domainStatus", equalTo("CREATING"));
+            amplify().when().get(domains + "/amplify-custom.test").then().statusCode(200)
+                    .body("domainAssociation.domainStatus", equalTo("AVAILABLE"))
+                    .body("domainAssociation.subDomains[0].dnsRecord", startsWith("www CNAME d"));
+            amplify().when().get(domains).then().statusCode(200)
+                    .body("domainAssociations.domainName", equalTo(List.of("amplify-custom.test")));
+            amplify().when().get("/apps/" + appId + "/branches/main").then().statusCode(200)
+                    .body("branch.customDomains", equalTo(List.of("www.amplify-custom.test")));
+            route53().when().get("/2013-04-01" + zoneId + "/rrset").then().statusCode(200)
+                    .body(containsString("<Name>www.amplify-custom.test.</Name>"));
+
+            // Reached, though nothing was deployed: the password is asked for.
+            amplify().body("{\"enableBasicAuth\":true,\"basicAuthCredentials\":\"dXNlcjpwYXNz\"}")
+                    .when().post("/apps/" + appId + "/branches/main").then().statusCode(200);
+            visitor("www.amplify-custom.test").when().get("/").then().statusCode(401);
+
+            amplify().body("{\"subDomainSettings\":[]}").when().post(domains + "/amplify-custom.test")
+                    .then().statusCode(200).body("domainAssociation.updateStatus", equalTo("PENDING_DEPLOYMENT"));
+            amplify().when().delete(domains + "/amplify-custom.test").then().statusCode(200);
+            amplify().when().get(domains + "/amplify-custom.test").then().statusCode(404);
+        } finally {
+            amplify().when().delete("/apps/" + appId).then().statusCode(200);
+            route53().when().delete("/2013-04-01" + zoneId).then().statusCode(200);
+        }
+    }
+
+    @Test
     void filesOfAFileMapAreUploadedOneByOne() {
         String branch = "/apps/" + appWithBranch() + "/branches/main";
         try {
@@ -399,6 +438,10 @@ class AmplifyIntegrationTest {
 
     private static RequestSpecification amplify() {
         return given().header("Authorization", auth(ACCOUNT, "amplify")).contentType("application/json");
+    }
+
+    private static RequestSpecification route53() {
+        return given().header("Authorization", auth(ACCOUNT, "route53")).contentType("application/xml");
     }
 
     private static RequestSpecification s3() {

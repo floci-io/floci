@@ -47,19 +47,23 @@ public class AmplifyController {
     private static final List<String> NOT_KEPT_OF_A_BRANCH = List.of("associatedResources", "destinationBranch",
             "sourceBranch", "thumbnailUrl");
 
+    private static final String DOMAIN = "domainAssociation";
+
     private final AmplifyService service;
     private final AmplifyDeploymentService deployments;
     private final AmplifyAccessLogs accessLogs;
+    private final AmplifyDomainService domains;
     private final RegionResolver regionResolver;
     private final ObjectMapper objectMapper;
 
     @Inject
     public AmplifyController(AmplifyService service, AmplifyDeploymentService deployments,
-                             AmplifyAccessLogs accessLogs, RegionResolver regionResolver,
-                             ObjectMapper objectMapper) {
+                             AmplifyAccessLogs accessLogs, AmplifyDomainService domains,
+                             RegionResolver regionResolver, ObjectMapper objectMapper) {
         this.service = service;
         this.deployments = deployments;
         this.accessLogs = accessLogs;
+        this.domains = domains;
         this.regionResolver = regionResolver;
         this.objectMapper = objectMapper;
     }
@@ -145,6 +149,45 @@ public class AmplifyController {
     public Response deleteBranch(@Context HttpHeaders headers, @PathParam("appId") String appId,
                                  @PathParam("branchName") String branchName) {
         return one("branch", deleted(branchNode(service.deleteBranch(appId, branchName, region(headers)))));
+    }
+
+    @POST
+    @Path("/apps/{appId}/domains")
+    @Consumes(MediaType.APPLICATION_JSON)
+    public Response createDomainAssociation(@Context HttpHeaders headers, @PathParam("appId") String appId,
+                                            String body) {
+        return one(DOMAIN, domains.create(appId, readTree(body), region(headers)));
+    }
+
+    @GET
+    @Path("/apps/{appId}/domains")
+    public Response listDomainAssociations(@Context HttpHeaders headers, @PathParam("appId") String appId,
+                                           @QueryParam("maxResults") String maxResults,
+                                           @QueryParam("nextToken") String nextToken) {
+        return page("domainAssociations", domains.list(appId, pageSize(maxResults), nextToken, region(headers)),
+                Function.identity());
+    }
+
+    @GET
+    @Path("/apps/{appId}/domains/{domainName}")
+    public Response getDomainAssociation(@Context HttpHeaders headers, @PathParam("appId") String appId,
+                                         @PathParam("domainName") String domainName) {
+        return one(DOMAIN, domains.get(appId, domainName, region(headers)));
+    }
+
+    @POST
+    @Path("/apps/{appId}/domains/{domainName}")
+    @Consumes(MediaType.APPLICATION_JSON)
+    public Response updateDomainAssociation(@Context HttpHeaders headers, @PathParam("appId") String appId,
+                                            @PathParam("domainName") String domainName, String body) {
+        return one(DOMAIN, domains.update(appId, domainName, readTree(body), region(headers)));
+    }
+
+    @DELETE
+    @Path("/apps/{appId}/domains/{domainName}")
+    public Response deleteDomainAssociation(@Context HttpHeaders headers, @PathParam("appId") String appId,
+                                            @PathParam("domainName") String domainName) {
+        return one(DOMAIN, domains.delete(appId, domainName, region(headers)));
     }
 
     @POST
@@ -364,6 +407,7 @@ public class AmplifyController {
     private ObjectNode branchNode(Branch branch) {
         ObjectNode node = objectMapper.valueToTree(branch);
         node.remove("lastJobNumber");
+        node.set("customDomains", objectMapper.valueToTree(service.customDomains(branch)));
         NOT_KEPT_OF_A_BRANCH.forEach(node::putNull);
         return node;
     }
