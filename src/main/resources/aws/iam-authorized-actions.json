@@ -6082,9 +6082,58 @@
         "ses:SendRawEmail"
       ]
     },
+    "events": {
+      "sns": [
+        "sns:Publish"
+      ],
+      "sts": [
+        "sts:AssumeRole"
+      ]
+    },
+    "forecast": {
+      "sts": [
+        "sts:AssumeRole"
+      ]
+    },
     "iam": {
       "sns": [
         "sns:Publish"
+      ]
+    },
+    "maintenance.s3tables": {
+      "kms": [
+        "kms:Decrypt",
+        "kms:GenerateDataKey"
+      ]
+    },
+    "redshift": {
+      "kms": [
+        "kms:CreateGrant"
+      ],
+      "redshift": [
+        "redshift:AuthorizeInboundIntegration"
+      ],
+      "s3": [
+        "s3:GetBucketAcl",
+        "s3:PutObject"
+      ],
+      "sts": [
+        "sts:AssumeRole"
+      ]
+    },
+    "redshift-serverless": {
+      "sts": [
+        "sts:AssumeRole"
+      ]
+    },
+    "redshift.us-east-1": {
+      "sts": [
+        "sts:AssumeRole"
+      ]
+    },
+    "redshift.us-west-2": {
+      "sts": [
+        "sts:AssumeRole"
       ]
     },
     "s3": {
@@ -6100,6 +6149,16 @@
       ],
       "sqs": [
         "sqs:SendMessage"
+      ]
+    },
+    "sagemaker": {
+      "sts": [
+        "sts:AssumeRole"
+      ]
+    },
+    "scheduler.redshift": {
+      "sts": [
+        "sts:AssumeRole"
       ]
     },
     "scraper.aps": {
@@ -6144,6 +6203,13 @@
       ],
       "sqs": [
         "sqs:SendMessage"
+      ]
+    },
+    "systemtables.redshift": {
+      "kms": [
+        "kms:Decrypt",
+        "kms:DescribeKey",
+        "kms:GenerateDataKey"
       ]
     }
   },
@@ -6319,6 +6385,46 @@
     ]
   },
   "serviceRoleGrants": {
+    "redshift": {
+      "cluster": {
+        "arnFormats": [
+          "arn:${Partition}:redshift:${Region}:${Account}:cluster:${ClusterName}"
+        ],
+        "grants": {
+          "redshift": [
+            {
+              "type": "cluster",
+              "arnFormats": [
+                "arn:${Partition}:redshift:${Region}:${Account}:cluster:${ClusterName}"
+              ],
+              "actions": [
+                "redshift:ModifyCluster"
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "redshift-serverless": {
+      "workgroup": {
+        "arnFormats": [
+          "arn:${Partition}:redshift-serverless:${Region}:${Account}:workgroup/${WorkgroupId}"
+        ],
+        "grants": {
+          "redshift": [
+            {
+              "type": "cluster",
+              "arnFormats": [
+                "arn:${Partition}:redshift:${Region}:${Account}:cluster:${ClusterName}"
+              ],
+              "actions": [
+                "redshift:ModifyCluster"
+              ]
+            }
+          ]
+        }
+      }
+    },
     "ses": {
       "configuration-set": {
         "arnFormats": [
@@ -6431,6 +6537,31 @@
       "eu-central-2": "eu-central-2.aps.amazonaws.com",
       "eu-south-1": "eu-south-1.aps.amazonaws.com",
       "me-central-1": "me-central-1.aps.amazonaws.com"
+    }
+  },
+  "optInServicePrincipals": {
+    "redshift": {
+      "s3": {
+        "af-south-1": "redshift.af-south-1.amazonaws.com",
+        "ap-east-1": "redshift.ap-east-1.amazonaws.com",
+        "ap-east-2": "redshift.ap-east-2.amazonaws.com",
+        "ap-south-2": "redshift.ap-south-2.amazonaws.com",
+        "ap-southeast-3": "redshift.ap-southeast-3.amazonaws.com",
+        "ap-southeast-4": "redshift.ap-southeast-4.amazonaws.com",
+        "ap-southeast-5": "redshift.ap-southeast-5.amazonaws.com",
+        "ap-southeast-6": "redshift.ap-southeast-6.amazonaws.com",
+        "ap-southeast-7": "redshift.ap-southeast-7.amazonaws.com",
+        "ca-west-1": "redshift.ca-west-1.amazonaws.com",
+        "eu-central-2": "redshift.eu-central-2.amazonaws.com",
+        "eu-south-1": "redshift.eu-south-1.amazonaws.com",
+        "eu-south-2": "redshift.eu-south-2.amazonaws.com",
+        "il-central-1": "redshift.il-central-1.amazonaws.com",
+        "me-central-1": "redshift.me-central-1.amazonaws.com",
+        "me-south-1": "redshift.me-south-1.amazonaws.com",
+        "me-west-1": "redshift.me-west-1.amazonaws.com",
+        "mx-central-1": "redshift.mx-central-1.amazonaws.com",
+        "sa-west-1": "redshift.sa-west-1.amazonaws.com"
+      }
     }
   },
   "serviceKeyUses": {

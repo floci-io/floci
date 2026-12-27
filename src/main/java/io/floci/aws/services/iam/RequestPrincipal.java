@@ -1,5 +1,9 @@
 package io.floci.aws.services.iam;
 
+import io.floci.aws.core.common.ServicePrincipals;
+
+import java.util.Set;
+
 /**
  * Who a request comes from, as a resource policy's {@code Principal} element sees it. Each kind is
  * matched only by the principal types that can name it (IAM User Guide, "AWS JSON policy elements:
@@ -15,9 +19,17 @@ package io.floci.aws.services.iam;
  *                         null for the other kinds
  * @param permissionsBoundary whether an IAM caller has a permissions boundary attached, which a
  *                         Deny's {@code NotPrincipal} never spares
+ * @param regionSpecific   the principals a guide requires of a service caller in its opt-in Regions for this request
+ *                         ({@link IamAuthorizedActions#optInServicePrincipals}), each of which names that Region's
+ *                         callers alone; empty for a service no guide requires any of, and for the other kinds
  */
 public record RequestPrincipal(Type type, String arn, String roleArn, String servicePrincipal,
-                               boolean permissionsBoundary) {
+                               boolean permissionsBoundary, Set<String> regionSpecific) {
+
+    public RequestPrincipal(Type type, String arn, String roleArn, String servicePrincipal,
+                            boolean permissionsBoundary) {
+        this(type, arn, roleArn, servicePrincipal, permissionsBoundary, Set.of());
+    }
 
     public enum Type { IAM, SERVICE, ANONYMOUS }
 
@@ -49,6 +61,24 @@ public record RequestPrincipal(Type type, String arn, String roleArn, String ser
     /** An AWS service acting on its own behalf, such as SNS delivering to a queue. */
     public static RequestPrincipal service(String servicePrincipal) {
         return new RequestPrincipal(Type.SERVICE, null, null, servicePrincipal, false);
+    }
+
+    /** As {@link #service(String)}, for a request the service makes as a {@code regionSpecific} one in some Regions. */
+    public static RequestPrincipal service(String servicePrincipal, Set<String> regionSpecific) {
+        return new RequestPrincipal(Type.SERVICE, null, null, servicePrincipal, false, regionSpecific);
+    }
+
+    /**
+     * Whether {@code named}, an entry of a policy's {@code Service} principals, names this service caller. The regional
+     * and partition forms of a name are one ({@link ServicePrincipals#canonical}), except a {@link #regionSpecific}
+     * one, which names only the caller of its own Region.
+     */
+    boolean isService(String named) {
+        String name = named.trim();
+        if (regionSpecific.contains(servicePrincipal) || regionSpecific.contains(name)) {
+            return name.equals(servicePrincipal);
+        }
+        return ServicePrincipals.canonical(name).equals(ServicePrincipals.canonical(servicePrincipal));
     }
 
     /** A caller with no credentials. */

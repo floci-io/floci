@@ -10,7 +10,6 @@ import io.floci.aws.core.common.IamGlobalConditionKeys;
 import io.floci.aws.core.common.IamGlobalConditionKeys.ValueSource;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.ResourcePolicyRequirements;
-import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.services.iam.model.CallerContext;
 import io.floci.aws.services.iam.model.PolicySource;
 import io.floci.aws.services.iam.model.PolicyStatement;
@@ -1803,9 +1802,8 @@ public class IamPolicyEvaluator {
                 }
             } else if ("Service".equalsIgnoreCase(type)) {
                 if (principal.type() == RequestPrincipal.Type.SERVICE && principal.servicePrincipal() != null) {
-                    String wanted = ServicePrincipals.canonical(principal.servicePrincipal());
                     for (String pattern : patterns) {
-                        if (!"*".equals(pattern) && ServicePrincipals.canonical(pattern).equals(wanted)) {
+                        if (!"*".equals(pattern) && principal.isService(pattern)) {
                             return PrincipalMatch.CALLER;
                         }
                     }

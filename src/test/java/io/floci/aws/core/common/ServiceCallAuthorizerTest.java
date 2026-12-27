@@ -280,6 +280,25 @@ class ServiceCallAuthorizerTest {
         assertEquals("aps.amazonaws.com", ServiceCallAuthorizer.principalOf("aps", null, TOPIC));
     }
 
+    @Test
+    void aClusterInAnOptInRegionLogsToABucketAsItsRegionalPrincipalWhateverTheBucketsRegion() {
+        String object = "arn:aws:s3:::audit-logs/AWSLogs/log.gz";
+        assertEquals("redshift.af-south-1.amazonaws.com", ServiceCallAuthorizer.principalOf("redshift",
+                "arn:aws:redshift:af-south-1:" + OWNER + ":cluster:my-cluster", object));
+        assertEquals("redshift.amazonaws.com", ServiceCallAuthorizer.principalOf("redshift",
+                "arn:aws:redshift:us-east-1:" + OWNER + ":cluster:my-cluster", object));
+        assertEquals("redshift.amazonaws.com", ServiceCallAuthorizer.principalOf("redshift",
+                "arn:aws:redshift:af-south-1:" + OWNER + ":cluster:my-cluster", TOPIC));
+    }
+
+    @Test
+    void aClustersRegionalPrincipalIsAnotherFormOfItsGlobalOneWhereNoGuideRequiresIt() {
+        alertManagerTopicPolicy("redshift.af-south-1.amazonaws.com");
+
+        assertEquals(Decision.ALLOW, authorizer.authorize("redshift", "sns:Publish", TOPIC,
+                "arn:aws:redshift:af-south-1:" + OWNER + ":cluster:my-cluster", OWNER));
+    }
+
     private static final String KEY = "arn:aws:kms:eu-west-1:" + OWNER + ":key/1234abcd-12ab-34cd-56ef-1234567890ab";
     private static final String WORKSPACE = "arn:aws:aps:eu-west-1:" + OWNER + ":workspace/ws-1";
 
