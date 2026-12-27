@@ -12,6 +12,8 @@ import org.junit.jupiter.api.TestMethodOrder;
 import java.util.List;
 import java.util.Map;
 
+import static io.floci.aws.testing.SqsRedrivePolicies.MISSING_TARGET;
+import static io.floci.aws.testing.SqsRedrivePolicies.redrivePolicyRefusal;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.*;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -1361,8 +1363,7 @@ class SqsJsonProtocolTest {
         .when().post("/")
         .then().statusCode(400)
             .body("__type", containsString("InvalidParameterValue"))
-            .body("message", equalTo("Value " + policy + " for parameter RedrivePolicy is invalid. "
-                    + "Reason: Dead letter target does not exist."));
+            .body("message", equalTo(redrivePolicyRefusal(policy, MISSING_TARGET)));
 
         given()
             .contentType(CONTENT_TYPE)
