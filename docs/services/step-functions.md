@@ -897,7 +897,8 @@ the service reference, so they are checked on `*`. The others are checked on the
 `ClusterIdentifier` names, the workgroup `WorkgroupName` names, or the target of the session
 `SessionId` names, with what an [EventBridge target](eventbridge.md) needs to authenticate:
 `secretsmanager:GetSecretValue` on `SecretArn`, `redshift-serverless:GetCredentials` on the workgroup,
-or `redshift:GetClusterCredentials` on the `dbuser` and `dbname` of a `DbUser`. A workgroup Floci does
+`redshift:GetClusterCredentials` on the `dbuser` and `dbname` of a `DbUser`, or
+`redshift:GetClusterCredentialsWithIAM` on the `dbname` for a cluster named with neither. A workgroup Floci does
 not hold is evaluated on `workgroup/*`.
 
 `secretsmanager:GetSecretValue` on an RDS Data `SecretArn` is what the Aurora user guide says the Data API needs of its

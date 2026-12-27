@@ -19,6 +19,7 @@ import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.EnumMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -167,6 +168,7 @@ public final class IamAuthorizedActions {
                  Map<String, Map<String, List<String>>> resourcePolicyActions,
                  Map<String, Map<BrokerCheck, BrokerAction>> brokerActions,
                  String graphqlAction,
+                 Map<String, Map<String, List<CredentialChoice>>> credentialOperations,
                  Map<String, Map<String, String>> regionalServicePrincipals,
                  Map<String, Map<String, Map<String, String>>> optInServicePrincipals,
                  Map<String, List<GuideRole>> guideRoleGrants,
@@ -191,6 +193,13 @@ public final class IamAuthorizedActions {
         public boolean onNamed() {
             return name == null;
         }
+    }
+
+    /**
+     * The operation, as {@code <namespace>:<Operation>}, giving the credentials a call connects with when its request
+     * names {@code members}.
+     */
+    record CredentialChoice(List<String> members, String operation) {
     }
 
     /**
@@ -1335,6 +1344,9 @@ public final class IamAuthorizedActions {
         if (table.graphqlAction() == null) {
             throw new IllegalStateException(RESOURCE_NAME + " carries no graphqlInvocation");
         }
+        if (table.credentialOperations().isEmpty()) {
+            throw new IllegalStateException(RESOURCE_NAME + " carries no credentialOperations");
+        }
         if (table.regionalServicePrincipals().isEmpty()) {
             throw new IllegalStateException(RESOURCE_NAME + " carries no regionalServicePrincipals");
         }
@@ -2286,6 +2298,21 @@ public final class IamAuthorizedActions {
     }
 
     /**
+     * The operation, as {@code <namespace>:<Operation>}, a call of {@code operation} of {@code namespace} also needs the
+     * permission of, for the temporary credentials it connects with: the choice botocore documents naming the most
+     * members {@code named} says the request has ("When connecting to a cluster as a database user, specify the cluster
+     * identifier, the database name, and the database user name. Also, permission to call the
+     * redshift:GetClusterCredentials operation is required"). Empty where the request makes none of them.
+     */
+    public static Optional<String> credentialOperation(String namespace, String operation, Predicate<String> named) {
+        return Holder.TABLE.credentialOperations().getOrDefault(namespace, Map.of())
+                .getOrDefault(operation, List.of()).stream()
+                .filter(choice -> choice.members().stream().allMatch(named))
+                .max(Comparator.comparingInt(choice -> choice.members().size()))
+                .map(CredentialChoice::operation);
+    }
+
+    /**
      * What a call to a WebSocket API's {@code @connections} API is checked for, as the API Gateway developer guide
      * gives it: {@code execute-api:ManageConnections}, on the ARN format of REST APIs, in the Service Reference's form
      * ({@code arn:${Partition}:execute-api:${Region}:${Account}:${ApiId}/${Stage}/${Method}/...}).
@@ -2508,6 +2535,7 @@ public final class IamAuthorizedActions {
                 resourcePolicyActions(document.path("resourcePolicyActions")),
                 brokerActions(document.path("brokerActions")),
                 graphqlAction(document.path("graphqlInvocation")),
+                credentialOperations(document.path("credentialOperations")),
                 regionalServicePrincipals(document.path("regionalServicePrincipals")),
                 optInServicePrincipals(document.path("optInServicePrincipals")),
                 guideRoleGrants(document.path("guideRoleGrants")),
@@ -2693,6 +2721,29 @@ public final class IamAuthorizedActions {
                         + " each with the variable naming what it selects");
             }
             found.put(member.getKey(), List.copyOf(grants));
+        });
+        return Map.copyOf(found);
+    }
+
+    /** The operation giving the credentials of each choice of request members, by namespace and operation. */
+    private static Map<String, Map<String, List<CredentialChoice>>> credentialOperations(JsonNode namespaces) {
+        Map<String, Map<String, List<CredentialChoice>>> found = new LinkedHashMap<>();
+        namespaces.properties().forEach(namespace -> {
+            Map<String, List<CredentialChoice>> operations = new LinkedHashMap<>();
+            namespace.getValue().properties().forEach(operation -> {
+                List<CredentialChoice> choices = new ArrayList<>();
+                operation.getValue().forEach(entry -> choices.add(new CredentialChoice(
+                        entry.path("members").valueStream().map(JsonNodes::asText).toList(),
+                        JsonNodes.asText(entry.path("operation"), ""))));
+                if (choices.isEmpty() || choices.stream().anyMatch(choice -> choice.members().isEmpty()
+                        || !ACTION.matcher(choice.operation()).matches())) {
+                    throw new IllegalStateException(RESOURCE_NAME + " gives credentialOperations." + namespace.getKey()
+                            + "." + operation.getKey() + " " + operation.getValue()
+                            + ", not an operation for each choice of request members");
+                }
+                operations.put(operation.getKey(), List.copyOf(choices));
+            });
+            found.put(namespace.getKey(), Map.copyOf(operations));
         });
         return Map.copyOf(found);
     }

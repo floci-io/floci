@@ -539,10 +539,18 @@ class TaskPermissionsTest {
     void aRedshiftDataCallAsADatabaseUserNeedsItsClusterCredentials() throws Exception {
         String prefix = "arn:aws:redshift:eu-west-1:" + ACCOUNT;
         assertEquals(List.of(new Permission("redshift-data:ExecuteStatement", REDSHIFT_CLUSTER),
-                new Permission("redshift:GetClusterCredentials", prefix + ":dbuser:orders/admin"),
-                new Permission("redshift:GetClusterCredentials", prefix + ":dbname:orders/dev")),
+                new Permission("redshift:GetClusterCredentials", prefix + ":dbname:orders/dev"),
+                new Permission("redshift:GetClusterCredentials", prefix + ":dbuser:orders/admin")),
                 redshiftPermissions("executeStatement",
                         "{\"ClusterIdentifier\":\"orders\",\"DbUser\":\"admin\",\"Database\":\"dev\"}", null));
+    }
+
+    @Test
+    void aRedshiftDataCallOnAClusterAsAnIamIdentityNeedsItsCredentialsWithIam() throws Exception {
+        assertEquals(List.of(new Permission("redshift-data:ListTables", REDSHIFT_CLUSTER),
+                new Permission("redshift:GetClusterCredentialsWithIAM",
+                        "arn:aws:redshift:eu-west-1:" + ACCOUNT + ":dbname:orders/dev")),
+                redshiftPermissions("listTables", "{\"ClusterIdentifier\":\"orders\",\"Database\":\"dev\"}", null));
     }
 
     @Test

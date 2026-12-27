@@ -1901,6 +1901,8 @@ class IamAuthorizedActionsTest {
                "arnFormat": "arn:${Partition}:kafka:${Region}:${Account}:cluster/${ClusterName}/${ClusterUuid}"},
               {"action": "kafka-cluster:DescribeTopic", "type": "topic", "member": "topicFilter", "name": "TopicName",
                "arnFormat": "%s"}]},
+            "credentialOperations": {"redshift-data": {"ExecuteStatement": [
+                {"members": ["ClusterIdentifier"], "operation": "redshift:GetClusterCredentialsWithIAM"}]}},
             "clusterPolicyRefusals": {"kafka": [
                 {"shape": "ClusterType", "value": "SERVERLESS", "namespace": "kafka-cluster"}]}""".formatted(
             "arn:${Partition}:kafka:${Region}:${Account}:topic/${ClusterName}/${ClusterUuid}/${TopicName}");
@@ -3113,6 +3115,34 @@ class IamAuthorizedActionsTest {
             assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.parse(json(base + refusals + "}}")),
                     refusals);
         }
+    }
+
+    @Test
+    void aMalformedCredentialOperationIsRefused() {
+        String base = """
+                {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
+                 "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
+                 "credentialOperations": {"redshift-data": {"ExecuteStatement": """;
+        for (String choices : List.of("[]", "[{\"members\": [], \"operation\": \"redshift:GetClusterCredentials\"}]",
+                "[{\"members\": [\"DbUser\"], \"operation\": \"\"}]")) {
+            assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.parse(json(base + choices + "}}}")),
+                    choices);
+        }
+    }
+
+    /** botocore: "When connecting to a cluster as a database user, specify" the most members of its choices. */
+    @Test
+    void aCallNeedsTheCredentialsOfTheChoiceNamingTheMostOfItsMembers() {
+        assertEquals(Optional.of("redshift:GetClusterCredentials"), IamAuthorizedActions.credentialOperation(
+                "redshift-data", "ExecuteStatement", Set.of("ClusterIdentifier", "DbUser", "Database")::contains));
+        assertEquals(Optional.of("redshift:GetClusterCredentialsWithIAM"), IamAuthorizedActions.credentialOperation(
+                "redshift-data", "ExecuteStatement", Set.of("ClusterIdentifier", "Database")::contains));
+        assertEquals(Optional.of("redshift-serverless:GetCredentials"), IamAuthorizedActions.credentialOperation(
+                "redshift-data", "ListTables", Set.of("WorkgroupName")::contains));
+        assertEquals(Optional.empty(), IamAuthorizedActions.credentialOperation(
+                "redshift-data", "ExecuteStatement", Set.of("SessionId")::contains));
+        assertEquals(Optional.empty(), IamAuthorizedActions.credentialOperation(
+                "redshift-data", "CancelStatement", Set.of("ClusterIdentifier")::contains));
     }
 
     private static InputStream json(String text) {
