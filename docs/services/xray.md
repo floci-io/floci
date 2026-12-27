@@ -86,8 +86,8 @@ answers each rule's fixed rate with its reservoir size as the quota, renewed eve
 changed rule still refetches the set.
 
 `GetGroups` answers the one group AWS serves in every Region, `Default`, with its Insights and
-notifications disabled. Its ARN ends with an id derived from the account and Region, so it is the
-same on every call. Groups cannot be created, so no other group is ever listed. A client that
+notifications disabled. Its ARN is `arn:aws:xray:<region>:<account>:group/Default`. Groups cannot be
+created, so no other group is ever listed. A client that
 checks its connection with `GetGroups`, as Grafana's X-Ray data source does, works against Floci.
 
 A sampling rule keeps the `Tags` it was created with, and the tagging operations change them by the

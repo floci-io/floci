@@ -16,9 +16,7 @@ import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.greaterThanOrEqualTo;
 import static org.hamcrest.Matchers.hasItems;
 import static org.hamcrest.Matchers.hasSize;
-import static org.hamcrest.Matchers.matchesPattern;
 import static org.hamcrest.Matchers.notNullValue;
-import static org.hamcrest.Matchers.startsWith;
 
 @QuarkusTest
 class XrayIntegrationTest {
@@ -282,7 +280,7 @@ class XrayIntegrationTest {
                 .body("Groups", hasSize(1))
                 .body("Groups[0].GroupName", equalTo("Default"))
                 .body("Groups[0].GroupARN",
-                        matchesPattern("arn:aws:xray:us-east-1:000000000000:group/Default/[0-9A-F]{12}"))
+                        equalTo("arn:aws:xray:us-east-1:000000000000:group/Default"))
                 .body("Groups[0].InsightsConfiguration.InsightsEnabled", equalTo(false))
                 .body("Groups[0].InsightsConfiguration.NotificationsEnabled", equalTo(false));
 
@@ -291,7 +289,8 @@ class XrayIntegrationTest {
                 .post("/Groups")
         .then()
                 .statusCode(200)
-                .body("Groups[0].GroupARN", startsWith("arn:aws:xray:eu-west-1:000000000000:group/Default/"));
+                .body("Groups[0].GroupARN",
+                        equalTo("arn:aws:xray:eu-west-1:000000000000:group/Default"));
     }
 
     @Test

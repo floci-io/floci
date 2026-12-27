@@ -141,7 +141,7 @@ class XrayTest {
         assertThat(group.groupName()).isEqualTo("Default");
         assertThat(group.groupARN())
                 .startsWith("arn:" + TestFixtures.partition() + ":xray:" + TestFixtures.region().id() + ":")
-                .contains(":group/Default/");
+                .endsWith(":group/Default");
         assertThat(group.insightsConfiguration().insightsEnabled()).isFalse();
         assertThat(group.insightsConfiguration().notificationsEnabled()).isFalse();
     }
