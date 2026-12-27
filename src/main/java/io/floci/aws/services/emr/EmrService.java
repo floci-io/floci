@@ -750,7 +750,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
             cluster.setRuntimeRoleEnabled(runtimeRoleEnabled(region, cluster.getSecurityConfiguration()));
             cluster.setImdsV2Only(imdsV2Only(region, cluster.getSecurityConfiguration()));
             cluster.setSecurityConfigurations(securityConfigurationJson(region, cluster.getSecurityConfiguration())
-                    .map(EmrService::atRestEncryptionConfigurations).orElse(null));
+                    .map(EmrService::encryptionConfigurations).orElse(null));
             String id = "j-" + randomId(13);
             cluster.setId(id);
             cluster.setRegion(region);
@@ -2772,7 +2772,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
 
     /**
      * The configurations every node of a cluster runs with before its group's or fleet's: its Configurations, over
-     * those its security configuration gave it as it was created ({@link #atRestEncryptionConfigurations}), which EMR
+     * those its security configuration gave it as it was created ({@link #encryptionConfigurations}), which EMR
      * sets on the cluster itself, so a setting the cluster's Configurations name takes their place.
      */
     static String clusterConfigurations(EmrCluster cluster) {
@@ -2804,9 +2804,28 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
     }
 
     /**
-     * The configurations a security configuration gives a cluster's nodes for its encryption at rest, raw JSON; null
-     * where it gives none. Its {@code AtRestEncryptionConfiguration.LocalDiskEncryptionConfiguration} gives {@code
-     * hdfs-site} {@link #HDFS_TRANSFER_ENCRYPTION}. Its {@code S3EncryptionConfiguration} applies "when
+     * What in-transit encryption turns on in a cluster's Spark: "spark.authenticate is automatically set to true and
+     * uses AES-based encryption for RPC connections" (Management Guide, "Understanding in-transit encryption"), which
+     * is Spark's {@code spark.network.crypto.enabled}, "AES-based RPC encryption" (Spark's "Security"), on the
+     * connections of its driver and executors, which need no certificate. Spark makes an application's secret itself on
+     * YARN and in local mode, and its driver and executors then authenticate with its AES-based protocol rather than
+     * SASL (measured on the emr-7.5.0 image's Spark, with executors in JVMs of their own).
+     */
+    static final Map<String, String> SPARK_RPC_ENCRYPTION = sparkRpcEncryption();
+
+    private static Map<String, String> sparkRpcEncryption() {
+        Map<String, String> defaults = new LinkedHashMap<>();
+        defaults.put("spark.authenticate", "true");
+        defaults.put("spark.network.crypto.enabled", "true");
+        return Collections.unmodifiableMap(defaults);
+    }
+
+    /**
+     * The configurations a security configuration gives a cluster's nodes for its encryption, raw JSON; null where it
+     * gives none. Its in-transit encryption gives {@code spark-defaults} {@link #SPARK_RPC_ENCRYPTION}; the TLS of the
+     * endpoints its certificates are for is not applied. Its {@code
+     * AtRestEncryptionConfiguration.LocalDiskEncryptionConfiguration} gives {@code hdfs-site} {@link
+     * #HDFS_TRANSFER_ENCRYPTION}. Its {@code S3EncryptionConfiguration} applies "when
      * EnableAtRestEncryption is true" and encrypts what EMRFS writes to S3 (Management Guide, "Create a security
      * configuration"); Floci's nodes write S3 through S3A, so its {@code SSE-S3} and {@code SSE-KMS} become S3A's
      * {@code fs.s3a.encryption.algorithm}, {@code AES256} or {@code SSE-KMS}, and {@code fs.s3a.encryption.key}, the
@@ -2816,12 +2835,22 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
      * cluster", give none, and a bucket that asks for them a blank algorithm and key, so it is written without the
      * rest's: S3A has no client-side encryption in the images Floci runs.
      */
-    static String atRestEncryptionConfigurations(JsonNode securityConfiguration) {
+    static String encryptionConfigurations(JsonNode securityConfiguration) {
         JsonNode encryption = securityConfiguration.path("EncryptionConfiguration");
-        if (!JsonNodes.asBoolean(encryption.path("EnableAtRestEncryption"), false)) {
-            return null;
+        ArrayNode configurations = SNAPSHOT_MAPPER.createArrayNode();
+        if (JsonNodes.asBoolean(encryption.path("EnableAtRestEncryption"), false)) {
+            addAtRestEncryption(configurations, encryption.path("AtRestEncryptionConfiguration"));
         }
-        JsonNode atRest = encryption.path("AtRestEncryptionConfiguration");
+        if (JsonNodes.asBoolean(encryption.path("EnableInTransitEncryption"), false)) {
+            ObjectNode properties = configurations.addObject().put("Classification", "spark-defaults")
+                    .putObject("Properties");
+            SPARK_RPC_ENCRYPTION.forEach(properties::put);
+        }
+        return configurations.isEmpty() ? null : configurations.toString();
+    }
+
+    // Adds to configurations those encryption at rest, atRest, gives a cluster (encryptionConfigurations).
+    private static void addAtRestEncryption(ArrayNode configurations, JsonNode atRest) {
         JsonNode s3 = atRest.path("S3EncryptionConfiguration");
         Map<String, String> site = new LinkedHashMap<>();
         putS3aEncryption(site, "fs.s3a.", s3);
@@ -2833,7 +2862,6 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
                 site.put(prefix + "encryption.key", S3A_BLANK);
             }
         }
-        ArrayNode configurations = SNAPSHOT_MAPPER.createArrayNode();
         if (!site.isEmpty()) {
             ObjectNode properties = configurations.addObject().put("Classification", "core-site")
                     .putObject("Properties");
@@ -2844,7 +2872,6 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
                     .putObject("Properties");
             HDFS_TRANSFER_ENCRYPTION.forEach(properties::put);
         }
-        return configurations.isEmpty() ? null : configurations.toString();
     }
 
     // Puts the S3A settings, under prefix, of an S3 encryption's EncryptionMode and AwsKmsKey in site, and says whether
@@ -5368,7 +5395,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
     }
 
     // The hbase-site of a cluster's HBase on S3 with, before it, the S3A settings its security configuration gave it
-    // (atRestEncryptionConfigurations), as these classifications' core-site has them, the cluster's own in their place
+    // (encryptionConfigurations), as these classifications' core-site has them, the cluster's own in their place
     // where they name them: HBase's daemons write S3 with their hbase-site, where Floci's S3A settings are
     // (EmrHbase#site), as EMR's write it through EMRFS, whose writes the security configuration encrypts.
     private static Map<String, String> withS3Encryption(EmrCluster cluster, String configurations,
@@ -5384,7 +5411,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
     }
 
     // The hdfs-site settings the HDFS daemons of a cluster's node take from its security configuration
-    // (atRestEncryptionConfigurations), as configurations, the node's (primaryConfigurations, groupConfigurations,
+    // (encryptionConfigurations), as configurations, the node's (primaryConfigurations, groupConfigurations,
     // fleetConfigurations), have them, their own in their place where they name them; its own hdfs-site does not reach
     // them otherwise.
     private static Map<String, String> securityHdfsSite(EmrCluster cluster, String configurations) {
