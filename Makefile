@@ -1383,6 +1383,8 @@ REQUEST_CONDITION_KEYS_PATHS := src/main/resources/aws/request-condition-keys.js
 	tools/aws/sources/emr-containers-condition-keys.json tools/aws/fetch_emr_containers_conditions.py \
 	tools/aws/test_fetch_emr_containers_conditions.py \
 	tools/aws/sources/ecs-condition-keys.json tools/aws/fetch_ecs_conditions.py tools/aws/test_fetch_ecs_conditions.py \
+	tools/aws/sources/elasticbeanstalk-condition-keys.json tools/aws/fetch_elasticbeanstalk_conditions.py \
+	tools/aws/test_fetch_elasticbeanstalk_conditions.py \
 	tools/aws/sources/s3-condition-keys.json tools/aws/fetch_s3_conditions.py tools/aws/test_fetch_s3_conditions.py \
 	tools/aws/sources/s3express-condition-keys.json tools/aws/fetch_s3express_conditions.py \
 	tools/aws/test_fetch_s3express_conditions.py \
@@ -1457,6 +1459,8 @@ IAM_REQUEST_RESOURCES_PATHS := src/main/resources/aws/iam-request-resources.json
 	tools/aws/test_fetch_eks_access_entry_principals.py \
 	tools/aws/sources/mwaa-airflow-roles.json tools/aws/fetch_mwaa_airflow_roles.py \
 	tools/aws/test_fetch_mwaa_airflow_roles.py \
+	tools/aws/sources/elasticbeanstalk-condition-keys.json tools/aws/fetch_elasticbeanstalk_conditions.py \
+	tools/aws/test_fetch_elasticbeanstalk_conditions.py \
 	tools/aws/sources/eks-condition-keys.json tools/aws/fetch_eks_conditions.py \
 	tools/aws/test_fetch_eks_conditions.py \
 	tools/aws/sources/kms-condition-keys.json tools/aws/fetch_kms_conditions.py \

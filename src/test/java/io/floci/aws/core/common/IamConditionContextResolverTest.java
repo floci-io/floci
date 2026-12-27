@@ -73,6 +73,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.Function;
@@ -1746,6 +1747,56 @@ class IamConditionContextResolverTest {
     }
 
     /**
+     * Elastic Beanstalk's {@code From} keys hold the ARN of the resource the member a vendored source names gives:
+     * UpdateEnvironment's {@code elasticbeanstalk:FromApplicationVersion} the version its {@code VersionLabel} names
+     * and {@code elasticbeanstalk:FromConfigurationTemplate} the template its {@code TemplateName} names, each in the
+     * application its {@code ApplicationName} names or, where it names none, in the application of the environment
+     * checked; CreateConfigurationTemplate's {@code elasticbeanstalk:FromSolutionStack} the solution stack its
+     * {@code SolutionStackName} names.
+     */
+    @Test
+    void anElasticBeanstalkRequestHoldsTheArnsOfTheVersionTemplateAndStackItNames() {
+        IamConditionContextResolver reading = resolverReading(beanstalkHolding(Set.of()));
+        String prefix = "arn:aws:elasticbeanstalk:us-east-1:123456789012:";
+        String update = "elasticbeanstalk:UpdateEnvironment";
+        Map<String, String> form = new LinkedHashMap<>(Map.of("Action", "UpdateEnvironment", "ApplicationName", "shop",
+                "EnvironmentName", "prod", "VersionLabel", "v1", "TemplateName", "base"));
+        Map<String, List<String>> named = reading.requestConditions(update, new SentRequest(null, form), "us-east-1",
+                "123456789012");
+        assertEquals(List.of(prefix + "applicationversion/shop/v1"),
+                named.get("elasticbeanstalk:FromApplicationVersion"));
+        assertEquals(List.of(prefix + "configurationtemplate/shop/base"),
+                named.get("elasticbeanstalk:FromConfigurationTemplate"));
+        form.remove("ApplicationName");
+        Map<String, List<String>> unnamed = reading.requestConditions(update, new SentRequest(null, form),
+                "us-east-1", "123456789012");
+        String version = "elasticbeanstalk:FromApplicationVersion";
+        Map<String, List<String>> checked = reading.withResourceContext(unnamed, update,
+                prefix + "environment/shop/prod");
+        assertEquals(List.of(prefix + "applicationversion/shop/v1"), checked.get(version));
+        assertEquals(List.of(prefix + "configurationtemplate/shop/base"),
+                checked.get("elasticbeanstalk:FromConfigurationTemplate"));
+        assertEquals(unnamed.get(version),
+                reading.withResourceContext(unnamed, update, prefix + "environment/*/prod").get(version));
+        assertEquals(named.get(version),
+                reading.withResourceContext(named, update, prefix + "environment/other/prod").get(version));
+        // An environment of application team/shop is its environment prod, which Elastic Beanstalk holds, not
+        // shop/prod of team; with neither held, the application is left open.
+        String slashed = prefix + "environment/team/shop/prod";
+        assertEquals(List.of(prefix + "applicationversion/team/shop/v1"),
+                resolverReading(beanstalkHolding(Set.of("environment team/shop prod"))).withResourceContext(unnamed,
+                        update, slashed).get(version));
+        assertEquals(unnamed.get(version), reading.withResourceContext(unnamed, update, slashed).get(version));
+
+        String stack = "64bit Amazon Linux 2023 v4.3.0 running Python 3.11";
+        assertEquals(List.of("arn:aws:elasticbeanstalk:us-east-1::solutionstack/" + stack),
+                reading.requestConditions("elasticbeanstalk:CreateConfigurationTemplate", new SentRequest(null,
+                        Map.of("Action", "CreateConfigurationTemplate", "ApplicationName", "shop", "TemplateName", "t",
+                                "SolutionStackName", stack)), "us-east-1", "123456789012")
+                        .get("elasticbeanstalk:FromSolutionStack"));
+    }
+
+    /**
      * SES's Mail Manager keys, which its developer guide pairs with what each restricts: a CreateIngressPoint request
      * holds the type it selects as {@code ses:MailManagerIngressPointType}, and the ARNs of the traffic policy and the
      * rule set it attaches by their IDs as {@code ses:MailManagerTrafficPolicyArn} and
@@ -2032,7 +2083,7 @@ class IamConditionContextResolverTest {
                 read++;
             }
         }
-        assertEquals(53, read);
+        assertEquals(56, read);
         assertEquals(7, found);
         assertEquals(4, placed);
         assertEquals(new RequestConditionKeys.FoundResource("kms", "key"), RequestConditionKeys.foundResource(
@@ -2266,6 +2317,68 @@ class IamConditionContextResolverTest {
         assertEquals(List.of("dedicated"), instances.getFirst().get("ec2:Tenancy"));
         assertEquals(List.of("enabled"), instances.getFirst().get("ec2:InstanceMetadataTags"));
         assertEquals(List.of("t3.micro"), instances.getFirst().get("ec2:InstanceType"));
+    }
+
+    /**
+     * {@code elasticbeanstalk:InApplication} holds the ARN of the application an environment, an application version
+     * or a configuration template lies in, read from the resource's ARN with no record of it, and none for an
+     * application or an environment whose application the ARN leaves open. Where names holding a {@code /} let the ARN
+     * split several ways, the application is the one Elastic Beanstalk holds the resource in or, for one not made yet,
+     * the one of those it holds; none where it holds neither.
+     */
+    @Test
+    void anElasticBeanstalkResourcesApplicationIsReadFromItsArn() {
+        IamConditionContextResolver reading = resolverReading(beanstalkHolding(Set.of()));
+        String prefix = "arn:aws:elasticbeanstalk:us-east-1:123456789012:";
+        String update = "elasticbeanstalk:UpdateEnvironment";
+        String deleteVersion = "elasticbeanstalk:DeleteApplicationVersion";
+        assertEquals(Map.of("elasticbeanstalk:InApplication", List.of(prefix + "application/shop")),
+                reading.resourceKeys(update, prefix + "environment/shop/prod"));
+        assertEquals(Map.of("elasticbeanstalk:InApplication", List.of(prefix + "application/shop")),
+                reading.resourceKeys(deleteVersion, prefix + "applicationversion/shop/v1"));
+        assertNull(reading.resourceKeys("elasticbeanstalk:UpdateApplication", prefix + "application/shop"));
+        assertNull(reading.resourceKeys(update, prefix + "environment/*/prod"));
+
+        // Version c/d of application a/b, or a not made yet in a/b, never b/c/d of a or d of a/b/c.
+        String version = prefix + "applicationversion/a/b/c/d";
+        assertNull(reading.resourceKeys(deleteVersion, version));
+        assertEquals(Map.of("elasticbeanstalk:InApplication", List.of(prefix + "application/a/b")),
+                resolverReading(beanstalkHolding(Set.of("applicationversion a/b c/d", "application a",
+                        "application a/b", "application a/b/c"))).resourceKeys(deleteVersion, version));
+        assertEquals(Map.of("elasticbeanstalk:InApplication", List.of(prefix + "application/a/b")),
+                resolverReading(beanstalkHolding(Set.of("application a/b")))
+                        .resourceKeys("elasticbeanstalk:CreateApplicationVersion", version));
+        assertNull(resolverReading(beanstalkHolding(Set.of("application a", "application a/b")))
+                .resourceKeys("elasticbeanstalk:CreateApplicationVersion", version));
+        assertEquals(Map.of("elasticbeanstalk:InApplication", List.of(prefix + "application/team/shop")),
+                resolverReading(beanstalkHolding(Set.of("environment team/shop prod", "application team")))
+                        .resourceKeys(update, prefix + "environment/team/shop/prod"));
+    }
+
+    /**
+     * An Elastic Beanstalk stored resource reader holding the resources {@code held} names, each as its type, its
+     * application's name and the name of its own beside it (a version's label, an environment's name).
+     */
+    private static StoredResourceArns beanstalkHolding(Set<String> held) {
+        return new StoredResourceArns() {
+            @Override
+            public String namespace() {
+                return "elasticbeanstalk";
+            }
+
+            @Override
+            public Optional<String> find(String type, List<String> names, String region) {
+                return Optional.empty();
+            }
+
+            @Override
+            public boolean holds(String type, Map<String, String> values) {
+                String own = Objects.requireNonNullElse(values.get("VersionLabel"),
+                        Objects.requireNonNullElse(values.get("EnvironmentName"), ""));
+                return "123456789012".equals(values.get("Account"))
+                        && held.contains((type + " " + values.get("ApplicationName") + " " + own).strip());
+            }
+        };
     }
 
     @Test

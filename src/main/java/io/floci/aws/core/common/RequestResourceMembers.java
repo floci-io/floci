@@ -42,6 +42,8 @@ final class RequestResourceMembers {
 
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final Pattern VARIABLE = Pattern.compile("\\$\\{(\\w+)}");
+    /** The most ways {@link #splits} gives one ARN, past which it gives none. */
+    private static final int MOST_SPLITS = 16;
     private static final Pattern MEMBER = Pattern.compile("[A-Za-z][A-Za-z0-9_]*(\\[]|\\{\\})?");
     /** An ARN may be nested in structures, array elements or map values. */
     private static final Pattern ARN_MEMBER = Pattern.compile(
@@ -922,7 +924,8 @@ final class RequestResourceMembers {
                  Map<String, List<Forwarded>> forwarded, Map<String, Map<String, List<StatementRequest>>> statements,
                  Map<String, Map<String, Map<String, String>>> locatedApart, Set<String> unread,
                  Map<String, Map<String, List<Resource>>> checkedAs, Map<String, Map<String, TagParent>> tagParents,
-                 Map<String, Map<String, Map<String, TagParent>>> containerTagKeys, Map<String, Inherits> inherits,
+                 Map<String, Map<String, Map<String, TagParent>>> containerTagKeys,
+                 Map<String, Map<String, Map<String, TagParent>>> containerKeys, Map<String, Inherits> inherits,
                  Map<String, InheritedAs> inheritedAs, Map<String, Routes> routes,
                  Map<String, List<HeaderArn>> headerArns, Map<String, List<KeyResource>> keyResources,
                  Map<String, AccessPoints> accessPoints,
@@ -1001,18 +1004,45 @@ final class RequestResourceMembers {
          * such a key.
          */
         Map<String, String> containerTagKeys(String arn) {
+            return contained(containerTagKeys, arn)
+                    .flatMap(inner -> variables(inner.format(), arn).map(values -> filledEach(inner.keys(), values)))
+                    .orElse(Map.of());
+        }
+
+        /**
+         * The type of the resource {@code arn} names, its format and the keys the table gives it as the ARN of the
+         * resource of another type it lies in ({@code containerKeys}, an Elastic Beanstalk environment's
+         * {@code elasticbeanstalk:InApplication}); empty for an ARN of no type the table gives such a key. Which values
+         * the ARN gives the variables those ARNs share is the condition resolver's to settle, as a variable of the type
+         * may hold a {@code /} ({@link #splits}).
+         */
+        Optional<Contained> containerKeysOf(String arn) {
+            return contained(containerKeys, arn);
+        }
+
+        /**
+         * Of a section keyed by namespace and type ({@code containerTagKeys}, {@code containerKeys}), the first type,
+         * by name, of the namespace of the resource {@code arn} names whose format it fits, with its keys.
+         */
+        private Optional<Contained> contained(Map<String, Map<String, Map<String, TagParent>>> section, String arn) {
             if (!AwsArnUtils.isArn(arn)) {
-                return Map.of();
+                return Optional.empty();
             }
             String namespace = AwsArnUtils.parse(arn).service();
             Map<String, ArnFormat> kinds = formats.getOrDefault(namespace, Map.of());
-            return containerTagKeys.getOrDefault(namespace, Map.of()).entrySet().stream()
+            return section.getOrDefault(namespace, Map.of()).entrySet().stream()
                     .sorted(Map.Entry.comparingByKey())
-                    .flatMap(inner -> variables(kinds.get(inner.getKey()).format(), arn).stream()
-                            .map(values -> filledEach(inner.getValue(), values)))
-                    .findFirst()
-                    .orElse(Map.of());
+                    .filter(inner -> variables(kinds.get(inner.getKey()).format(), arn).isPresent())
+                    .map(inner -> new Contained(inner.getKey(), kinds.get(inner.getKey()).format(), inner.getValue()))
+                    .findFirst();
         }
+    }
+
+    /**
+     * A type whose resources lie in resources of other types ({@code containerTagKeys}, {@code containerKeys}): its
+     * name, its ARN format, and each key with the resource it reads.
+     */
+    record Contained(String type, String format, Map<String, TagParent> keys) {
     }
 
     /** Each key's container ARN, its format filled with {@code values}. */
@@ -1049,8 +1079,69 @@ final class RequestResourceMembers {
         return Optional.of(found);
     }
 
+    /**
+     * Every way an ARN gives a format's variables their values, in the order its variables' values end (an Elastic
+     * Beanstalk application version's {@code applicationversion/a/b/c} is application {@code a} and label {@code b/c},
+     * or {@code a/b} and {@code c}, as either may hold a {@code /}); empty when it fits no way, and at most
+     * {@value #MOST_SPLITS}, the ARN then left unsplit.
+     */
+    static List<Map<String, String>> splits(String format, String arn) {
+        List<String> literals = new ArrayList<>();
+        List<String> names = new ArrayList<>();
+        Matcher variable = VARIABLE.matcher(format);
+        int at = 0;
+        while (variable.find()) {
+            literals.add(format.substring(at, variable.start()));
+            names.add(variable.group(1));
+            at = variable.end();
+        }
+        literals.add(format.substring(at));
+        List<Map<String, String>> found = new ArrayList<>();
+        if (arn.startsWith(literals.getFirst())) {
+            split(arn, literals.getFirst().length(), 0, literals, names, new ArrayList<>(), found);
+        }
+        return found.size() > MOST_SPLITS ? List.of() : List.copyOf(found);
+    }
+
+    private static void split(String arn, int at, int index, List<String> literals, List<String> names,
+                              List<String> values, List<Map<String, String>> found) {
+        if (found.size() > MOST_SPLITS) {
+            return;
+        }
+        if (index == names.size()) {
+            if (at == arn.length()) {
+                Map<String, String> split = new LinkedHashMap<>();
+                for (int position = 0; position < names.size(); position++) {
+                    split.put(names.get(position), values.get(position));
+                }
+                found.add(Collections.unmodifiableMap(split));
+            }
+            return;
+        }
+        String name = names.get(index);
+        String after = literals.get(index + 1);
+        boolean last = index == names.size() - 1;
+        // The partition, Region and account hold no `:`; the partition and every other variable hold something.
+        boolean scoped = List.of("Partition", "Region", "Account").contains(name);
+        boolean blankable = List.of("Region", "Account").contains(name);
+        for (int end = at; end <= arn.length(); end++) {
+            String value = arn.substring(at, end);
+            if (scoped && value.indexOf(':') >= 0) {
+                return;
+            }
+            if (value.isEmpty() && !blankable) {
+                continue;
+            }
+            if (last ? arn.substring(end).equals(after) : arn.startsWith(after, end)) {
+                values.add(value);
+                split(arn, end + after.length(), index + 1, literals, names, values, found);
+                values.removeLast();
+            }
+        }
+    }
+
     /** The format with the value given each of its variables in its place. */
-    private static String filled(String format, Map<String, String> values) {
+    static String filled(String format, Map<String, String> values) {
         return VARIABLE.matcher(format).replaceAll(found -> Matcher.quoteReplacement(values.get(found.group(1))));
     }
 
@@ -1425,7 +1516,7 @@ final class RequestResourceMembers {
                 keys(document.path("notCovered")),
                 names(document.path("otherNamespaces")), Map.copyOf(forwarded), statements(document, formats),
                 Map.copyOf(locatedApart), Set.copyOf(unread), Map.copyOf(checkedAs), tagParents(document, formats),
-                containerTagKeys(document, formats), Map.copyOf(inherits),
+                containerTagKeys(document, formats), containerKeys(document, formats), Map.copyOf(inherits),
                 inheritedAs(document.path("inheritedAs"), actsOn, inherits),
                 routes(document.path("routes"), actsOn, formats), headerArns(document.path("headerArns"), entries),
                 keyResources(document.path("keyResources"), entries, formats, actsOn),
@@ -2016,14 +2107,39 @@ final class RequestResourceMembers {
 
     /**
      * The table's {@code containerTagKeys}: each type of a namespace with the resource-tag key prefixes named after
-     * another type of its namespace, each with the resource of that type it lies in, refused when the type or the
-     * container has no ARN format, the prefix does not name the container, or the container's format names a variable
-     * the type's does not give.
+     * another type of its namespace, each with the resource of that type it lies in, refused as {@link #containers}
+     * refuses one and when the prefix does not name the container.
      */
     private static Map<String, Map<String, Map<String, TagParent>>> containerTagKeys(
             JsonNode document, Map<String, Map<String, ArnFormat>> formats) {
+        return containers(document, formats, "containerTagKeys", "container tag key",
+                (namespace, key, container, arn, format) -> key.equalsIgnoreCase(namespace + ":" + container + "Tag/")
+                        && arn.startsWith("arn:${Partition}:"));
+    }
+
+    /**
+     * The table's {@code containerKeys}: each type of a namespace with the keys holding the ARN of the resource of
+     * another type of its namespace it lies in, refused as {@link #containers} refuses one and when the key is not of
+     * the namespace or the ARN is not the container's format.
+     */
+    private static Map<String, Map<String, Map<String, TagParent>>> containerKeys(
+            JsonNode document, Map<String, Map<String, ArnFormat>> formats) {
+        return containers(document, formats, "containerKeys", "container key",
+                (namespace, key, container, arn, format) -> key.startsWith(namespace + ":")
+                        && arn.equals(format.format()));
+    }
+
+    /**
+     * A section of the table keyed by namespace and type ({@code containerTagKeys}, {@code containerKeys}): each type
+     * with its keys, each with the resource of another type of its namespace it lies in, refused when the type or the
+     * container has no ARN format, the container is the type, the container's ARN names a variable the type's format
+     * does not give, or {@code fits} refuses it.
+     */
+    private static Map<String, Map<String, Map<String, TagParent>>> containers(
+            JsonNode document, Map<String, Map<String, ArnFormat>> formats, String section, String what,
+            ContainerFits fits) {
         Map<String, Map<String, Map<String, TagParent>>> containers = new LinkedHashMap<>();
-        document.path("containerTagKeys").properties().forEach(namespace -> {
+        document.path(section).properties().forEach(namespace -> {
             Map<String, ArnFormat> kinds = formats.getOrDefault(namespace.getKey(), Map.of());
             Map<String, Map<String, TagParent>> types = new LinkedHashMap<>();
             namespace.getValue().properties().forEach(type -> {
@@ -2033,11 +2149,10 @@ final class RequestResourceMembers {
                     String container = JsonNodes.asText(key.getValue().path("type"), "");
                     String arn = JsonNodes.asText(key.getValue().path("arn"), "");
                     if (inner == null || !kinds.containsKey(container) || container.equals(type.getKey())
-                            || !key.getKey().equalsIgnoreCase(namespace.getKey() + ":" + container + "Tag/")
-                            || !arn.startsWith("arn:${Partition}:")
+                            || !fits.fits(namespace.getKey(), key.getKey(), container, arn, kinds.get(container))
                             || !variableNames(inner.format()).containsAll(variableNames(arn))) {
                         throw new IllegalStateException(RESOURCE_NAME + " gives " + namespace.getKey() + "'s "
-                                + type.getKey() + " the container tag key " + key.getKey() + " " + key.getValue()
+                                + type.getKey() + " the " + what + " " + key.getKey() + " " + key.getValue()
                                 + ", no other type of its namespace whose format its own fills");
                     }
                     keys.put(key.getKey(), new TagParent(container, arn));
@@ -2049,7 +2164,13 @@ final class RequestResourceMembers {
         return Map.copyOf(containers);
     }
 
-    private static Set<String> variableNames(String format) {
+    /** Whether a key of a section {@link #containers} reads fits its namespace, its container and that one's format. */
+    @FunctionalInterface
+    private interface ContainerFits {
+        boolean fits(String namespace, String key, String container, String arn, ArnFormat format);
+    }
+
+    static Set<String> variableNames(String format) {
         return VARIABLE.matcher(format).results().map(found -> found.group(1)).collect(Collectors.toSet());
     }
 

@@ -1211,6 +1211,26 @@
     "elasticache:ResetCacheParameterGroup": [
       "elasticache:CacheParameterGroupName"
     ],
+    "elasticbeanstalk:CreateConfigurationTemplate": [
+      "elasticbeanstalk:FromApplicationVersion",
+      "elasticbeanstalk:FromConfigurationTemplate",
+      "elasticbeanstalk:FromSolutionStack"
+    ],
+    "elasticbeanstalk:CreateEnvironment": [
+      "elasticbeanstalk:FromApplicationVersion",
+      "elasticbeanstalk:FromConfigurationTemplate",
+      "elasticbeanstalk:FromSolutionStack"
+    ],
+    "elasticbeanstalk:UpdateConfigurationTemplate": [
+      "elasticbeanstalk:FromApplicationVersion",
+      "elasticbeanstalk:FromConfigurationTemplate",
+      "elasticbeanstalk:FromSolutionStack"
+    ],
+    "elasticbeanstalk:UpdateEnvironment": [
+      "elasticbeanstalk:FromApplicationVersion",
+      "elasticbeanstalk:FromConfigurationTemplate",
+      "elasticbeanstalk:FromSolutionStack"
+    ],
     "elasticfilesystem:CreateFileSystem": [
       "elasticfilesystem:Encrypted"
     ],
@@ -4637,6 +4657,15 @@
     ],
     "elasticache:KmsKeyId": [
       "String"
+    ],
+    "elasticbeanstalk:FromApplicationVersion": [
+      "ARN"
+    ],
+    "elasticbeanstalk:FromConfigurationTemplate": [
+      "ARN"
+    ],
+    "elasticbeanstalk:FromSolutionStack": [
+      "ARN"
     ],
     "elasticfilesystem:Encrypted": [
       "Bool"
@@ -8959,6 +8988,19 @@
     "elasticache:ResetCacheParameterGroup": {
       "elasticache:CacheParameterGroupName": [
         "CacheParameterGroupName"
+      ]
+    },
+    "elasticbeanstalk:CreateConfigurationTemplate": {
+      "elasticbeanstalk:FromSolutionStack": [
+        "SolutionStackName"
+      ]
+    },
+    "elasticbeanstalk:UpdateEnvironment": {
+      "elasticbeanstalk:FromApplicationVersion": [
+        "VersionLabel"
+      ],
+      "elasticbeanstalk:FromConfigurationTemplate": [
+        "TemplateName"
       ]
     },
     "elasticfilesystem:CreateFileSystem": {
@@ -13350,6 +13392,13 @@
     "elasticache:ResetCacheParameterGroup": {
       "CacheParameterGroupName": "String"
     },
+    "elasticbeanstalk:CreateConfigurationTemplate": {
+      "SolutionStackName": "SolutionStackName"
+    },
+    "elasticbeanstalk:UpdateEnvironment": {
+      "TemplateName": "ConfigurationTemplateName",
+      "VersionLabel": "VersionLabel"
+    },
     "elasticfilesystem:CreateFileSystem": {
       "Encrypted": "Encrypted"
     },
@@ -15951,6 +16000,13 @@
     "elasticache:ResetCacheParameterGroup": {
       "CacheParameterGroupName": "string"
     },
+    "elasticbeanstalk:CreateConfigurationTemplate": {
+      "SolutionStackName": "string"
+    },
+    "elasticbeanstalk:UpdateEnvironment": {
+      "TemplateName": "string",
+      "VersionLabel": "string"
+    },
     "elasticfilesystem:CreateFileSystem": {
       "Encrypted": "boolean"
     },
@@ -17743,6 +17799,8 @@
     "elasticache:ModifyCacheParameterGroup": "query",
     "elasticache:ModifyGlobalReplicationGroup": "query",
     "elasticache:ResetCacheParameterGroup": "query",
+    "elasticbeanstalk:CreateConfigurationTemplate": "query",
+    "elasticbeanstalk:UpdateEnvironment": "query",
     "elasticfilesystem:CreateFileSystem": "rest-json",
     "elasticloadbalancing:ApplySecurityGroupsToLoadBalancer": "query",
     "elasticloadbalancing:AttachLoadBalancerToSubnets": "query",
@@ -19801,6 +19859,30 @@
         },
         "arnOf": {
           "cluster": "cluster"
+        }
+      }
+    },
+    "elasticbeanstalk:CreateConfigurationTemplate": {
+      "elasticbeanstalk:FromSolutionStack": {
+        "type": "solutionstack",
+        "fill": {
+          "SolutionStackName": "SolutionStackName"
+        }
+      }
+    },
+    "elasticbeanstalk:UpdateEnvironment": {
+      "elasticbeanstalk:FromApplicationVersion": {
+        "type": "applicationversion",
+        "fill": {
+          "ApplicationName": "ApplicationName",
+          "VersionLabel": "VersionLabel"
+        }
+      },
+      "elasticbeanstalk:FromConfigurationTemplate": {
+        "type": "configurationtemplate",
+        "fill": {
+          "ApplicationName": "ApplicationName",
+          "TemplateName": "TemplateName"
         }
       }
     },
