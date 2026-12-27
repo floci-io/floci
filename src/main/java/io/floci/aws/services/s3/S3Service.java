@@ -3656,8 +3656,9 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
      * a denial removes nothing.
      */
     public int deleteObjectsWithPrefix(String bucketName, String prefix, Consumer<String> authorizeDelete) {
-        Bucket bucket = bucketStore.get(bucketName)
-                .orElseThrow(() -> noSuchBucket());
+        Bucket bucket = resolveBucketEntry(bucketName)
+                .orElseThrow(() -> noSuchBucket())
+                .value();
         synchronized (bucket) {
             List<String> keys = new ArrayList<>();
             String continuationToken = null;
