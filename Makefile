@@ -1134,9 +1134,9 @@ iam-action-resources-verify: ## CI gate (online): every vendored IAM action reso
 IAM_PASSED_ROLES_GENERATOR := tools/aws/regen_iam_passed_roles.py tools/aws/regen_iam_authorized_actions.py \
 	tools/aws/regen_partitions.py tools/aws/regen_query_services.py tools/aws/regen_rest_routes.py \
 	tools/aws/sources/s3express-permissions.json tools/aws/sources/s3-object-lambda.json
-# The namespaces the passed-roles, tag-on-create and request-resources tables read are those Floci's service catalog
+# The namespaces the tag-on-create table reads are those Floci's service catalog
 # serves, and those a served client signs an operation for (rest-routes' signedElsewhere), each as the
-# authorized-actions table's scopeNamespaces gives it.
+# authorized-actions table's scopeNamespaces gives it; the passed-roles and request-resources tables read every one.
 SERVED_NAMESPACES_PATHS := tools/aws/served_namespaces.py tools/aws/test_served_namespaces.py \
 	src/main/java/io/floci/aws/core/common/ResolvedServiceCatalog.java src/main/resources/aws/iam-authorized-actions.json \
 	src/main/resources/aws/rest-routes.json
@@ -1279,7 +1279,11 @@ IAM_AUTHORIZED_ACTIONS_PATHS := src/main/resources/aws/iam-authorized-actions.js
 	tools/aws/test_fetch_apigateway_authorization.py tools/aws/sources/apigateway-roles.json \
 	tools/aws/fetch_apigateway_roles.py
 IAM_PASSED_ROLES_PATHS := src/main/resources/aws/iam-passed-roles.json $(IAM_PASSED_ROLES_GENERATOR) \
-	$(SERVED_NAMESPACES_PATHS) \
+	tools/aws/served_namespaces.py tools/aws/test_served_namespaces.py \
+	src/main/resources/aws/iam-service-namespaces.json \
+	tools/aws/fetch_aps_kms_permissions.py tools/aws/sources/appflow-roles.json \
+	tools/aws/sources/partnercentral-roles.json tools/aws/sources/securitylake-roles.json \
+	tools/aws/sources/ssm-quicksetup-roles.json \
 	tools/aws/test_regen_iam_passed_roles.py tools/aws/sources/eks-roles.json tools/aws/fetch_eks_roles.py \
 	tools/aws/test_fetch_eks_roles.py tools/aws/sources/emr-roles.json tools/aws/fetch_emr_roles.py \
 	tools/aws/test_fetch_emr_roles.py tools/aws/sources/apigateway-roles.json tools/aws/fetch_apigateway_roles.py \
@@ -1437,6 +1441,7 @@ IAM_REQUEST_RESOURCES_PATHS := src/main/resources/aws/iam-request-resources.json
 	tools/aws/test_fetch_verifiedpermissions_required_actions.py \
 	tools/aws/sources/apigateway-arn-formats.json tools/aws/fetch_apigateway_arn_formats.py \
 	tools/aws/test_fetch_apigateway_arn_formats.py src/main/resources/aws/iam-authorized-actions.json \
+	src/main/resources/aws/iam-passed-roles.json \
 	src/main/resources/aws/iam-tag-on-create.json src/main/resources/aws/iam-passed-network-connectors.json \
 	tools/aws/sources/kms-api-permissions.json tools/aws/fetch_kms_api_permissions.py \
 	tools/aws/test_fetch_kms_api_permissions.py tools/aws/sources/dynamodb-permissions.json \
@@ -1925,7 +1930,7 @@ iam-authorized-actions-verify: ## CI gate (online): every vendored operation mus
 iam-authorized-actions-test: ## Run the IAM authorized-action generator's unit tests and those of each source it vendors
 	$(PYTHON) -m pytest $(filter tools/aws/test_%.py,$(IAM_AUTHORIZED_ACTIONS_PATHS)) -q
 
-iam-passed-roles-sync: ## Regenerate src/main/resources/aws/iam-passed-roles.json from AWS and botocore (commit the result)
+iam-passed-roles-sync: iam-namespaces-sync ## Regenerate src/main/resources/aws/iam-passed-roles.json from AWS and botocore (commit the result)
 	$(PYTHON) tools/aws/regen_iam_passed_roles.py
 
 iam-passed-roles-check: ## CI gate (offline): every vendored role member must be what the pinned botocore gives
