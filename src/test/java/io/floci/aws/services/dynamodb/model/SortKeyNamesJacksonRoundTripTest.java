@@ -43,7 +43,7 @@ class SortKeyNamesJacksonRoundTripTest {
         GlobalSecondaryIndex reloaded =
                 assertDoesNotThrow(() -> mapper.readValue(json, GlobalSecondaryIndex.class));
 
-        assertEquals("GSI1SK", reloaded.getSortKeyName());
+        assertEquals("GSI1SK", reloaded.getKeySchema().getLast().getAttributeName());
     }
 
     @Test
