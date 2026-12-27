@@ -63,8 +63,9 @@ class AmplifyDeploymentServiceTest {
     private final Deque<Runnable> workers = new ArrayDeque<>();
     private final S3Service s3 = mock(S3Service.class);
     private final AccountAwareStorageBackend<Job> stored = AccountAwareStorageBackend.inMemory(ACCOUNT);
+    private final AmplifyBuilder builder = mock(AmplifyBuilder.class);
     private final AmplifyJobStore jobs = new AmplifyJobStore(stored, s3,
-            new RegionResolver(REGION, ACCOUNT));
+            new RegionResolver(REGION, ACCOUNT), builder);
     private AmplifyService amplify;
     private AmplifyDeploymentService deployments;
     private String appId;
@@ -351,7 +352,7 @@ class AmplifyDeploymentServiceTest {
 
     private AmplifyDeploymentService deploymentsAt(Instant now, AmplifySiteFiles files, Executor executor) {
         PreSignedUrlGenerator urls = mock(PreSignedUrlGenerator.class);
-        return new AmplifyDeploymentService(amplify, jobs, files, urls,
+        return new AmplifyDeploymentService(amplify, jobs, files, builder, urls,
                 new RegionResolver(REGION, ACCOUNT), Clock.fixed(now, ZoneOffset.UTC), executor,
                 "http://floci.example");
     }

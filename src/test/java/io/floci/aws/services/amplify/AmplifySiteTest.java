@@ -226,7 +226,7 @@ class AmplifySiteTest {
 
     private HostedBranch hosted() {
         Job job = new Job("000000000000", "us-east-1", "dabc", "main", 1, "arn", Job.SUCCEED, 0, true, 0.0, 0.0, null,
-                null, null, "files", List.of());
+                null, null, "files", List.of(), null);
         return new HostedBranch("000000000000", "us-east-1", app, branch, Optional.of(job));
     }
 

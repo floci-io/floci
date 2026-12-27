@@ -249,6 +249,14 @@ public class AmplifyController {
                 region(headers)), this::summaryNode);
     }
 
+    @POST
+    @Path("/apps/{appId}/branches/{branchName}/jobs")
+    @Consumes(MediaType.APPLICATION_JSON)
+    public Response startJob(@Context HttpHeaders headers, @PathParam("appId") String appId,
+                             @PathParam("branchName") String branchName, String body) {
+        return one("jobSummary", summaryNode(deployments.startJob(appId, branchName, readTree(body), region(headers))));
+    }
+
     @GET
     @Path("/apps/{appId}/branches/{branchName}/jobs/{jobId}")
     public Response getJob(@Context HttpHeaders headers, @PathParam("appId") String appId,
@@ -295,16 +303,17 @@ public class AmplifyController {
 
     /** A job's summary. AWS answers null for the commit, and the type, of a job that deployed no repository. */
     private ObjectNode summaryNode(Job job) {
+        Job.Build build = job.build();
         return objectMapper.createObjectNode()
                 .put("jobArn", job.jobArn())
                 .put("jobId", String.valueOf(job.number()))
-                .putNull("commitId")
-                .putNull("commitMessage")
-                .putNull("commitTime")
+                .put("commitId", build == null ? null : build.commitId())
+                .put("commitMessage", build == null ? null : build.commitMessage())
+                .put("commitTime", build == null ? null : build.commitTime())
                 .put("startTime", job.startTime())
                 .put("status", job.status())
                 .put("endTime", job.endTime())
-                .putNull("jobType")
+                .put("jobType", build == null ? null : build.type())
                 .put("sourceUrl", job.sourceUrl())
                 .put("sourceUrlType", job.sourceUrlType());
     }
@@ -315,7 +324,7 @@ public class AmplifyController {
                 .put("startTime", step.startTime())
                 .put("status", step.status())
                 .put("endTime", step.endTime())
-                .put("logUrl", step.hasFiles() ? deployments.logUrl(job) : null)
+                .put("logUrl", step.hasFiles() || step.hasLog() ? deployments.logUrl(job, step) : null)
                 .put("artifactsUrl", step.hasFiles() ? deployments.artifactUrl(job) : null)
                 .putNull("testArtifactsUrl")
                 .putNull("testConfigUrl")

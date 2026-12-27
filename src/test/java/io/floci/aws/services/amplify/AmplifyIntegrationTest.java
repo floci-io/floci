@@ -193,6 +193,8 @@ class AmplifyIntegrationTest {
     void uploadedZipIsDeployed() {
         String branch = "/apps/" + appWithBranch() + "/branches/main";
         try {
+            amplify().body("{\"jobType\":\"RELEASE\"}").when().post(branch + "/jobs").then().statusCode(400)
+                    .body("message", startsWith("Operation not supported for app that was not connected"));
             String url = amplify().body("{}").when().post(branch + "/deployments")
                     .then().statusCode(200)
                     .body("jobId", equalTo("1"))
