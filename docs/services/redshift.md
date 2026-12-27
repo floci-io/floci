@@ -1401,10 +1401,10 @@ registration; a `DROP FUNCTION` of any function Floci does not track is left to 
   The defaults are the documented 20000 ms, 2147483647 rows and 5 MB.
 - When IAM enforcement is enabled, the function's `IAM_ROLE` must trust `redshift.amazonaws.com` and be allowed to call
   `lambda:InvokeFunction` on the target Lambda function; refusals fail with SQLSTATE `42501`.
-- `IAM_ROLE` also takes a chain of up to 10 roles, `'<RoleA>,<RoleB>'` with no spaces. Under IAM enforcement the first
-  role must trust `redshift.amazonaws.com`, each role must be allowed to assume the next, and the last role must be
-  allowed to call `lambda:InvokeFunction`. A bare function name is still one of the cluster's account, so name a
-  function of another account by its ARN. Whether the first role is associated with the cluster is not checked.
+- `IAM_ROLE` also takes a chain of roles, `'<RoleA>,<RoleB>'` with no spaces. A bare function name resolves in the last
+  role's account in the cluster's Region. Under IAM enforcement the first role must trust `redshift.amazonaws.com` and
+  the last role must be allowed to call `lambda:InvokeFunction`; intermediate hops and cluster role association are not
+  checked.
 - An unqualified name is created in the session's current schema (`search_path`), failing with `3F000` if no schema is
   selected, and unqualified `DROP FUNCTION` resolves through `search_path`. The role and the Lambda function are not
   checked at creation.

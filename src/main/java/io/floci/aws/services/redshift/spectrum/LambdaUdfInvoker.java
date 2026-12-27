@@ -1,6 +1,7 @@
 package io.floci.aws.services.redshift.spectrum;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AwsArnShapes;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
@@ -8,15 +9,11 @@ import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.LambdaFunctionErrors;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.iam.IamAuthorizedActions;
-import io.floci.aws.services.iam.RoleAssumptionAuthorizer;
 import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.InvokeResult;
-import io.floci.aws.services.redshift.proxy.RedshiftRoleAccess;
-import io.floci.aws.services.redshift.proxy.RedshiftRoleAccess.RoleChain;
-import io.floci.aws.services.redshift.proxy.S3CopySimulator;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -57,6 +54,7 @@ public class LambdaUdfInvoker {
     private static final Logger LOG = Logger.getLogger(LambdaUdfInvoker.class);
     private static final String INVOKE_ACTION = IamAuthorizedActions.actionFor("lambda", "Invoke");
     private static final String FUNCTION_ERROR = "XX000";
+    private static final String NOT_AUTHORIZED = "42501";
     private static final long FIRST_RETRY_DELAY_MILLIS = 50;
     private static final long MAX_RETRY_DELAY_MILLIS = 1_000;
     // floats stay exact: a numeric result read as a double would lose digits, and stripping zeroes loses scale
@@ -69,7 +67,6 @@ public class LambdaUdfInvoker {
     private final LambdaService lambda;
     private final ServiceRoleAuthorizer authorizer;
     private final RoleResourceAccessAuthorizer roleAccess;
-    private final RoleAssumptionAuthorizer roleAssumption;
     private final EmulatorConfig config;
     private final RegionResolver regionResolver;
     private final Clock clock;
@@ -77,18 +74,17 @@ public class LambdaUdfInvoker {
 
     @Inject
     public LambdaUdfInvoker(LambdaService lambda, ServiceRoleAuthorizer authorizer,
-                            RoleResourceAccessAuthorizer roleAccess, RoleAssumptionAuthorizer roleAssumption,
-                            EmulatorConfig config, RegionResolver regionResolver, Clock clock) {
-        this(lambda, authorizer, roleAccess, roleAssumption, config, regionResolver, clock, LambdaUdfInvoker::sleep);
+                            RoleResourceAccessAuthorizer roleAccess, EmulatorConfig config,
+                            RegionResolver regionResolver, Clock clock) {
+        this(lambda, authorizer, roleAccess, config, regionResolver, clock, LambdaUdfInvoker::sleep);
     }
 
     LambdaUdfInvoker(LambdaService lambda, ServiceRoleAuthorizer authorizer,
-                     RoleResourceAccessAuthorizer roleAccess, RoleAssumptionAuthorizer roleAssumption,
-                     EmulatorConfig config, RegionResolver regionResolver, Clock clock, LongConsumer sleeper) {
+                     RoleResourceAccessAuthorizer roleAccess, EmulatorConfig config, RegionResolver regionResolver,
+                     Clock clock, LongConsumer sleeper) {
         this.lambda = lambda;
         this.authorizer = authorizer;
         this.roleAccess = roleAccess;
-        this.roleAssumption = roleAssumption;
         this.config = config;
         this.regionResolver = regionResolver;
         this.clock = clock;
@@ -108,8 +104,8 @@ public class LambdaUdfInvoker {
     public List<String> invoke(ExternalFunctionBinding function, SpectrumSession session, String clusterRegion,
                                String user, long queryId, List<List<String>> rows) {
         String region = clusterRegion != null ? clusterRegion : regionResolver.getDefaultRegion();
-        String functionArn = functionArn(function, session.accountId(), region);
-        requireAuthorized(function, session.accountId(), region, functionArn);
+        String functionArn = functionArn(function, callerAccount(function.iamRoleArn(), session.accountId()), region);
+        requireAuthorized(function, session.accountId(), functionArn);
         String clusterArn = new AwsArnUtils.Arn(regionResolver.partitionForRegion(region), "redshift", region,
                 session.accountId(), "cluster:" + session.clusterIdentifier()).toString();
         List<String> results = new ArrayList<>(rows.size());
@@ -253,7 +249,7 @@ public class LambdaUdfInvoker {
         return message != null ? message : result.getFunctionError();
     }
 
-    /** A bare function name is one of the cluster's account in the cluster's Region, as Lambda resolves it. */
+    /** A bare function name resolves in the caller (last role's) account in the cluster's Region. */
     private String functionArn(ExternalFunctionBinding function, String accountId, String region) {
         String reference = function.lambdaFunction();
         if (AwsArnUtils.looksLikeArn(reference)) {
@@ -282,22 +278,61 @@ public class LambdaUdfInvoker {
         return new SpectrumSqlException(FUNCTION_ERROR, "\"" + reference + "\" is not a Lambda function ARN");
     }
 
-    /** The cluster assumes the first role of the chain, each role assumes the next, and the last one makes the call. */
-    private void requireAuthorized(ExternalFunctionBinding function, String accountId, String region,
-                                   String functionArn) {
+    /** The cluster assumes the first role of the chain, and the last one invokes the Lambda function. */
+    private void requireAuthorized(ExternalFunctionBinding function, String accountId, String functionArn) {
         if (!config.services().iam().enforcementEnabled()) {
             return;
         }
-        try {
-            RoleChain chain = RoleChain.parse(function.iamRoleArn());
-            ExternalInvocationSupport.requireAuthorized(authorizer, config, chain.first(), accountId, () -> {
-                RedshiftRoleAccess.verifyChainHops(chain, roleAssumption, region);
-                return roleAccess.refusal(chain.terminal(), INVOKE_ACTION, functionArn,
-                        AwsArnUtils.parse(functionArn).region(), Map.of());
-            });
-        } catch (S3CopySimulator.S3TransferException e) {
-            throw new SpectrumSqlException(e.sqlState(), e.getMessage());
+        List<String> roles = parseRoleChain(function.iamRoleArn());
+        ExternalInvocationSupport.requireAuthorized(authorizer, config, roles.getFirst(), accountId,
+                () -> roleAccess.refusal(roles.getLast(), INVOKE_ACTION, functionArn,
+                        AwsArnUtils.parse(functionArn).region(), Map.of()));
+    }
+
+    private static String callerAccount(String iamRoleArn, String clusterAccountId) {
+        if (iamRoleArn == null || iamRoleArn.isBlank()) {
+            return clusterAccountId;
         }
+        String[] segments = iamRoleArn.split(",", -1);
+        String last = segments[segments.length - 1];
+        if (last.isEmpty() || !last.equals(last.trim())) {
+            return clusterAccountId;
+        }
+        try {
+            AwsArnUtils.Arn parsed = AwsArnUtils.parse(last);
+            return AwsArnShapes.isIamRole(parsed) ? parsed.accountId() : clusterAccountId;
+        } catch (IllegalArgumentException ignored) {
+            // Malformed role ARNs fall back here so requireAuthorized or Lambda surfaces the real error.
+            return clusterAccountId;
+        }
+    }
+
+    private static List<String> parseRoleChain(String raw) {
+        if (raw == null || raw.isBlank()) {
+            throw new SpectrumSqlException(NOT_AUTHORIZED,
+                    "IAM Role '" + raw + "' could not be assumed: malformed ARN");
+        }
+        String[] segments = raw.split(",", -1);
+        List<String> roles = new ArrayList<>(segments.length);
+        for (String segment : segments) {
+            if (segment.isEmpty() || !segment.equals(segment.trim())) {
+                throw new SpectrumSqlException(NOT_AUTHORIZED,
+                        "IAM Role '" + raw + "' could not be assumed: malformed ARN");
+            }
+            AwsArnUtils.Arn parsed;
+            try {
+                parsed = AwsArnUtils.parse(segment);
+            } catch (IllegalArgumentException e) {
+                throw new SpectrumSqlException(NOT_AUTHORIZED,
+                        "IAM Role '" + segment + "' could not be assumed: malformed ARN");
+            }
+            if (!AwsArnShapes.isIamRole(parsed)) {
+                throw new SpectrumSqlException(NOT_AUTHORIZED,
+                        "IAM Role '" + segment + "' could not be assumed: not an IAM role ARN");
+            }
+            roles.add(segment);
+        }
+        return roles;
     }
 
     private static void sleep(long millis) {

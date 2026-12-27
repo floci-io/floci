@@ -45,23 +45,23 @@ class LambdaUdfRoleChainIntegrationTest {
     @Test
     void aChainEndingInAnotherAccountMayInvokeWhatItsLastRoleMay() {
         String suffix = UUID.randomUUID().toString().substring(0, 8);
-        String functionArn = "arn:aws:lambda:" + REGION + ":" + OTHER_ACCOUNT + ":function:missing-" + suffix;
+        String functionName = "missing-" + suffix;
+        String functionArn = "arn:aws:lambda:" + REGION + ":" + OTHER_ACCOUNT + ":function:" + functionName;
         String lastName = "udf-last-" + suffix;
         String lastArn = "arn:aws:iam::" + OTHER_ACCOUNT + ":role/" + lastName;
         String first = redshiftRole("udf-first-" + suffix, "sts:AssumeRole", lastArn);
-        // trusted by the last role, but not allowed to assume it by its own policies
-        String unable = redshiftRole("udf-unable-" + suffix, "s3:GetObject", "*");
-        String untrusted = redshiftRole("udf-untrusted-" + suffix, "sts:AssumeRole", lastArn);
         EnforcementFixtures.createRole(cleanup, endpoint.getPort(), OTHER_ACCOUNT, "/", lastName,
-                EnforcementFixtures.trustPolicy("{\"AWS\":[\"" + first + "\",\"" + unable + "\"]}"),
+                EnforcementFixtures.trustPolicy("{\"AWS\":[\"" + first + "\"]}"),
                 EnforcementFixtures.policyOf(
                         EnforcementFixtures.statement("Allow", "lambda:InvokeFunction", functionArn)));
 
-        SpectrumSqlException reachedLambda = failure(first + "," + lastArn, functionArn);
-        assertThat(reachedLambda.getMessage(), reachedLambda.sqlState(), equalTo("XX000"));
+        SpectrumSqlException reachedByArn = failure(first + "," + lastArn, functionArn);
+        assertThat(reachedByArn.getMessage(), reachedByArn.sqlState(), equalTo("XX000"));
 
-        assertRefused("could not be assumed by", unable + "," + lastArn, functionArn);
-        assertRefused("could not be assumed by", untrusted + "," + lastArn, functionArn);
+        SpectrumSqlException reachedByBareName = failure(first + "," + lastArn, functionName);
+        assertThat(reachedByBareName.getMessage(), reachedByBareName.sqlState(), equalTo("XX000"));
+
+        assertRefused("lambda:InvokeFunction", first + "," + lastArn, functionName + "-other");
         assertRefused("lambda:InvokeFunction", first + "," + lastArn, functionArn + "-other");
         assertRefused("belongs to another account", lastArn, functionArn);
     }

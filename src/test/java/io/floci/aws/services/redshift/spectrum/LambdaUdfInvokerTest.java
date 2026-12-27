@@ -4,7 +4,6 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.services.iam.RoleAssumptionAuthorizer;
 import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.floci.aws.services.lambda.LambdaService;
@@ -45,7 +44,6 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
-import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 class LambdaUdfInvokerTest {
@@ -62,7 +60,6 @@ class LambdaUdfInvokerTest {
     private LambdaService lambda;
     private ServiceRoleAuthorizer authorizer;
     private RoleResourceAccessAuthorizer roleAccess;
-    private RoleAssumptionAuthorizer roleAssumption;
     private EmulatorConfig config;
     private AtomicLong now;
     private List<Long> sleeps;
@@ -76,8 +73,6 @@ class LambdaUdfInvokerTest {
                 .thenReturn(Optional.empty());
         roleAccess = mock(RoleResourceAccessAuthorizer.class);
         when(roleAccess.refusal(anyString(), anyString(), anyString(), any(), any())).thenReturn(Optional.empty());
-        roleAssumption = mock(RoleAssumptionAuthorizer.class);
-        when(roleAssumption.refusal(anyString(), anyString(), anyString(), any(), any())).thenReturn(Optional.empty());
         config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.services().iam().enforcementEnabled()).thenReturn(true);
         RegionResolver regions = mock(RegionResolver.class);
@@ -101,7 +96,7 @@ class LambdaUdfInvokerTest {
                 return Instant.ofEpochMilli(now.get());
             }
         };
-        invoker = new LambdaUdfInvoker(lambda, authorizer, roleAccess, roleAssumption,
+        invoker = new LambdaUdfInvoker(lambda, authorizer, roleAccess,
                 config, regions, clock, millis -> {
             sleeps.add(millis);
             now.addAndGet(millis);
@@ -472,8 +467,9 @@ class LambdaUdfInvokerTest {
     }
 
     @Test
-    void aRoleChainIsAssumedHopByHopAndItsLastRoleInvokesTheFunction() {
-        when(lambda.invokeArn(eq("arn:aws:lambda:eu-west-1:000000000000:function:sum"), any(), any())).thenReturn(
+    void aBareFunctionNameResolvesInTheLastRolesAccountAndLastRoleInvokesIt() {
+        String targetArn = "arn:aws:lambda:eu-west-1:222222222222:function:sum";
+        when(lambda.invokeArn(eq(targetArn), any(), any())).thenReturn(
                 ok("{\"success\":true,\"num_records\":1,\"results\":[5]}"));
 
         List<String> results = invoker.invoke(withRoles(ROLE + "," + ROLE_B + "," + ROLE_C), SESSION, "eu-west-1",
@@ -481,25 +477,8 @@ class LambdaUdfInvokerTest {
 
         assertThat(results, equalTo(List.of("5")));
         verify(authorizer).refusal(eq(ROLE), eq(ACCOUNT), eq("redshift.amazonaws.com"), isNull(), anyList());
-        verify(roleAssumption).refusal(eq(ROLE), eq("sts:AssumeRole"), eq(ROLE_B), eq("eu-west-1"), any());
-        verify(roleAssumption).refusal(eq(ROLE_B), eq("sts:AssumeRole"), eq(ROLE_C), eq("eu-west-1"), any());
-        verify(roleAccess).refusal(eq(ROLE_C), eq("lambda:InvokeFunction"),
-                eq("arn:aws:lambda:eu-west-1:000000000000:function:sum"), eq("eu-west-1"), any());
+        verify(roleAccess).refusal(eq(ROLE_C), eq("lambda:InvokeFunction"), eq(targetArn), eq("eu-west-1"), any());
         verify(roleAccess, times(1)).refusal(anyString(), anyString(), anyString(), any(), any());
-    }
-
-    @Test
-    void aRefusedHopOfARoleChainIsReportedBeforeAnyCall() {
-        when(roleAssumption.refusal(eq(ROLE_B), anyString(), eq(ROLE_C), any(), any()))
-                .thenReturn(Optional.of("not authorized to perform: sts:AssumeRole"));
-
-        SpectrumSqlException refused = assertThrows(SpectrumSqlException.class,
-                () -> invoker.invoke(withRoles(ROLE + "," + ROLE_B + "," + ROLE_C), SESSION, REGION, "u", 1,
-                        rows(new String[] {"1"})));
-
-        assertThat(refused.sqlState(), equalTo("42501"));
-        assertThat(refused.getMessage(), containsString("'" + ROLE_C + "' could not be assumed by '" + ROLE_B + "'"));
-        verify(lambda, never()).invokeArn(anyString(), any(), any());
     }
 
     @Test
@@ -513,14 +492,15 @@ class LambdaUdfInvokerTest {
     }
 
     @Test
-    void theHopsOfARoleChainAreNotCheckedWhenEnforcementIsOff() {
+    void aBareFunctionNameResolvesInTheLastRolesAccountWhenEnforcementIsOff() {
         when(config.services().iam().enforcementEnabled()).thenReturn(false);
-        when(lambda.invokeArn(eq(FUNCTION_ARN), any(), any())).thenReturn(
+        String targetArn = "arn:aws:lambda:us-east-1:111111111111:function:sum";
+        when(lambda.invokeArn(eq(targetArn), any(), any())).thenReturn(
                 ok("{\"success\":true,\"num_records\":1,\"results\":[5]}"));
 
         assertThat(invoker.invoke(withRoles(ROLE + "," + ROLE_B), SESSION, REGION, "u", 1,
                 rows(new String[] {"1"})), equalTo(List.of("5")));
-        verifyNoInteractions(roleAssumption);
+        verify(roleAccess, never()).refusal(anyString(), anyString(), anyString(), any(), any());
     }
 
     @Test
