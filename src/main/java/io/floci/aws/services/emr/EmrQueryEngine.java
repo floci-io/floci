@@ -168,18 +168,10 @@ interface EmrQueryEngine {
 
     /**
      * The port the engine listens on: the {@code http-server.http.port} of the cluster's {@code <engine>-config}, or
-     * EMR's.
+     * EMR's, as for one that names no port, which the engine refuses as it starts, saying so in its log.
      */
     static int port(Map<String, String> config) {
-        String port = config.get("http-server.http.port");
-        if (port != null) {
-            try {
-                return Integer.parseInt(port.trim());
-            } catch (NumberFormatException ignored) {
-                // The engine refuses it as it starts, and says so in its log.
-            }
-        }
-        return PORT;
+        return EmrSparkSteps.port(config.get("http-server.http.port"), PORT);
     }
 
     /** The address a step's CLI reaches the coordinator at, on the primary node named {@code host}. */

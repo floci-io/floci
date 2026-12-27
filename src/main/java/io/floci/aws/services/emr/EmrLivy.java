@@ -120,13 +120,7 @@ final class EmrLivy {
      * where it names none, or a value that names no port.
      */
     static int port(Map<String, String> livyConf) {
-        String value = livyConf.get(PORT_PROPERTY);
-        try {
-            int port = value == null ? PORT : Integer.parseInt(value.trim());
-            return port > 0 && port < 65536 ? port : PORT;
-        } catch (NumberFormatException e) {
-            return PORT;
-        }
+        return EmrSparkSteps.port(livyConf.get(PORT_PROPERTY), PORT);
     }
 
     /**

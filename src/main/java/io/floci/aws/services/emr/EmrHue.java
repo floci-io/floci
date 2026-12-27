@@ -199,21 +199,13 @@ final class EmrHue {
         return ini.toString();
     }
 
-    /** The port the cluster's Hue takes: its {@code hue-ini}'s {@code desktop} {@code http_port}, else the default. */
+    /**
+     * The port the cluster's Hue takes: its {@code hue-ini}'s {@code desktop} {@code http_port}, else the default, as
+     * for one that names no port, on which Hue itself fails to start.
+     */
     static int port(Section root) {
         Section desktop = root.sections().get(DESKTOP);
-        String port = desktop == null ? null : desktop.properties().get(HTTP_PORT);
-        if (port != null) {
-            try {
-                int number = Integer.parseInt(port.trim());
-                if (number > 0 && number < 65536) {
-                    return number;
-                }
-            } catch (NumberFormatException ignored) {
-                // Hue itself fails to start on it; its host keeps the default.
-            }
-        }
-        return DEFAULT_PORT;
+        return EmrSparkSteps.port(desktop == null ? null : desktop.properties().get(HTTP_PORT), DEFAULT_PORT);
     }
 
     /**
