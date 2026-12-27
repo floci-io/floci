@@ -55,7 +55,7 @@ account owning that role, as the Amazon Redshift management guide does for RoleA
 
     https://docs.aws.amazon.com/redshift/latest/mgmt/authorizing-redshift-service-chaining-roles.html
 
-Both kinds of statement of each page of `ROLE_CHAIN_PAGES` are copied with the service it is the page of
+Both kinds of statement of the page on each service's chains of roles are copied with the service it is the page of
 (`roleChains`). A page missing either half is refused, its layout having changed.
 
 An AWS service publishing to a topic encrypted with a customer managed key needs the key's policy to let it, as the
@@ -173,9 +173,17 @@ GUIDES = ("https://docs.aws.amazon.com/ses/latest/dg/", "https://docs.aws.amazon
 # developer guide's, which AWS archived on GitHub.
 ARCHIVES = {"https://docs.aws.amazon.com/ses/latest/dg/":
             "https://raw.githubusercontent.com/awsdocs/amazon-ses-developer-guide/5b3d6427a09a/doc-source/"}
-# The page on which a service taking a chain of roles gives the policies of a hop, by the service (`roleChains`).
-ROLE_CHAIN_PAGES = {
-    "redshift": "https://docs.aws.amazon.com/redshift/latest/mgmt/authorizing-redshift-service-chaining-roles.html"}
+# What a service's guides say of a chain of roles (`roleChains`): the title of the page giving the policies of a hop, how
+# many roles one takes, and whose role the first can be, one attached to the service's cluster.
+CHAIN_TITLE = "Chaining IAM roles in {name}"
+CHAIN_MAXIMUM_RE = re.compile(r"You can chain (?:a maximum of|up to) (?P<maximum>\d+) roles\b")
+CHAIN_ATTACHED = ("An IAM role can be associated with an {name} cluster only if both the IAM role and the cluster are "
+                  "owned by the same AWS account.")
+# A guide's changelog, which keeps what the guide said before.
+HISTORY_TITLE = "<title>Document history - "
+# The IAM User Guide's page saying a role of another account is assumed within one partition alone (`roleDelegation`).
+DELEGATION_PAGE = "https://docs.aws.amazon.com/IAM/latest/UserGuide/access_policies-cross-account-resource-access.html"
+DELEGATION = ("IAM roles and resource-based policies delegate access across accounts only within a single partition.")
 # The guide giving the policies of the roles a service uses, by the service, with the name the guide calls it by
 # (`guideRolePolicies`).
 ROLE_GUIDES = {"redshift": ("https://docs.aws.amazon.com/redshift/latest/dg/", "Amazon Redshift")}
@@ -185,7 +193,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 FETCHER = str(Path(__file__).resolve().relative_to(REPO_ROOT))
 OUTPUT = REPO_ROOT / "tools/aws/sources/service-principal-grants.json"
 FIELDS = ("grants", "rolePolicies", "awsPrincipalGrants", "topicKeys", "operationGrants", "accountFields",
-          "regionalPrincipals", "optInPrincipalFormats", "guideRolePolicies", "roleChains")
+          "regionalPrincipals", "optInPrincipalFormats", "guideRolePolicies", "roleChains", "roleDelegation")
 PRE_RE = re.compile(r"<pre[^>]*>(?P<pre>.*?)</pre>", re.S)
 SERVICE_PRINCIPAL_RE = re.compile(r"^(?P<service>[a-z0-9-]+(?:\.[a-z0-9-]+)*)\.amazonaws\.com$")
 NAMED_PRINCIPAL_RE = re.compile(r"\b(?P<service>[a-z0-9-]+(?:\.[a-z0-9-]+)*)\.amazonaws\.com\b")
@@ -335,6 +343,44 @@ def read_role_chain(service: str, url: str, page: str) -> dict:
         raise ValueError(f"{url} does not give both the policy of a role assuming another and the trust of the role "
                          f"it assumes: its layout changed")
     return {"service": service, "page": url, "policies": policies, "trusts": trusts}
+
+
+def _words(page: str) -> str:
+    """The text of a page on one line."""
+    return " ".join(_text(page).split())
+
+
+def _sentence(url: str, sentence: str, fetch) -> str:
+    """`sentence`, which the page at `url` has to say."""
+    if sentence not in _words(fetch(url)):
+        raise ValueError(f"{url} does not say '{sentence}': its wording changed")
+    return sentence
+
+
+def role_chains(urls: list[str], fetch) -> list[dict]:
+    """What the guides of each service of `ROLE_GUIDES` say of a chain of roles, from every page the tables of contents
+    of its guides list, `urls` holding those of `GUIDES`: the policies of a hop, from the one page the title says is on
+    them (`read_role_chain`), how many roles each page saying so lets one take ("You can chain a maximum of 10 roles"), but the guide's changelog, which keeps the numbers of before,
+    and the sentence on whose role can be attached to its cluster, which the first of a chain has to be. A service's
+    guides missing any of them fail the fetch."""
+    found = []
+    for service, own in role_guide_urls(fetch).items():
+        guide, name = ROLE_GUIDES[service]
+        documentation = guide.split("/latest/")[0] + "/"
+        pages = {url: fetch(url) for url in dict.fromkeys(own + [url for url in urls if url.startswith(documentation)])}
+        titled = [url for url, page in pages.items()
+                  if f"<title>{CHAIN_TITLE.format(name=name)} - " in page]
+        limits = [{"page": url, "maximum": maximum} for url, page in pages.items()
+                  if HISTORY_TITLE not in page for maximum in dict.fromkeys(
+            int(said.group("maximum")) for said in CHAIN_MAXIMUM_RE.finditer(_words(page)))]
+        sentence = CHAIN_ATTACHED.format(name=name)
+        attached = [url for url, page in pages.items() if sentence in _words(page)]
+        if len(titled) != 1 or not limits or len(attached) != 1:
+            raise ValueError(f"the guides of {documentation} give a chain of roles the pages {titled}, the limits {limits} "
+                             f"and '{sentence}' on {attached}, not one page, a limit and one page: a layout changed")
+        found.append(dict(read_role_chain(service, titled[0], pages[titled[0]]), limits=limits,
+                          attached={"page": attached[0], "sentence": sentence}))
+    return found
 
 
 def _section(page: str, section: str) -> str:
@@ -579,7 +625,7 @@ def build(fetch) -> dict:
         "_source": {
             "pages": list(PAGES) + [guide + "toc-contents.json" for guide in GUIDES] + [TOPIC_KEYS_PAGE]
                      + [guide + "toc-contents.json" for guide, _ in ROLE_GUIDES.values()]
-                     + list(ROLE_CHAIN_PAGES.values())
+                     + [DELEGATION_PAGE]
                      + [archive + "<page>.md" for archive in ARCHIVES.values()],
             "fetcher": FETCHER,
             "retrieved": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
@@ -598,7 +644,9 @@ def build(fetch) -> dict:
                     "and each statement naming no principal of a guide's page saying its service uses an IAM role, "
                     "with the sentence saying so; "
                     "and the policy and the trust the page of a service taking a chain of roles gives "
-                    "the two roles of a hop.",
+                    "the two roles of a hop, with how many roles each page of its guides says one takes and the "
+                    "sentence on whose role is attached to a cluster; and the IAM User Guide's sentence on the "
+                    "partition a role of another account is assumed within.",
         },
         "grants": grants,
         "rolePolicies": [policy for url in urls for policy in read_role_policies(url, fetch(url))],
@@ -610,7 +658,8 @@ def build(fetch) -> dict:
         "regionalPrincipals": regional_principals(urls, fetch),
         "optInPrincipalFormats": opt_in_principal_formats(urls, fetch),
         "guideRolePolicies": guide_role_policies(fetch),
-        "roleChains": [read_role_chain(service, url, fetch(url)) for service, url in ROLE_CHAIN_PAGES.items()],
+        "roleChains": role_chains(urls, fetch),
+        "roleDelegation": {"page": DELEGATION_PAGE, "sentence": _sentence(DELEGATION_PAGE, DELEGATION, fetch)},
     }
 
 
@@ -636,8 +685,8 @@ def opt_in_principal_formats(urls: list[str], fetch) -> list[dict]:
 
 def fetch_all(fetch=fetch_url) -> dict[str, str]:
     """Every page of `PAGES`, every page the guides' tables of contents list, read a few at a time, the SNS page
-    on encrypted topics with the pages its table links, every page of the guides of `ROLE_GUIDES`, and the pages on
-    chains of roles, by URL."""
+    on encrypted topics with the pages its table links, every page of the guides of `ROLE_GUIDES`, and the IAM
+    User Guide's on access across accounts, by URL."""
     pages = Pages(fetch)
     listed = [url for url in guide_urls(pages) if url not in PAGES]
     listed += [url for urls in role_guide_urls(pages).values() for url in urls]

@@ -7235,7 +7235,12 @@
     }
   },
   "roleChains": {
-    "redshift": "sts:AssumeRole"
+    "redshift": {
+      "action": "sts:AssumeRole",
+      "maximum": 10,
+      "attachedInAccount": true,
+      "assumedInPartition": true
+    }
   },
   "loadBalancerLogDelivery": {
     "service": "logdelivery.elasticloadbalancing.amazonaws.com",
