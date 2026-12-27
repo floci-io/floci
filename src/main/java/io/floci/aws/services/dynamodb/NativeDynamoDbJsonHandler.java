@@ -2738,7 +2738,7 @@ public class NativeDynamoDbJsonHandler {
         ContributorInsights insights = target.insights();
         if (target.enabled()) {
             ArrayNode rules = response.putArray("ContributorInsightsRuleList");
-            contributorInsightsRuleNames(target).forEach(rules::add);
+            DynamoDbInsightRules.names(target).forEach(rules::add);
             response.put("ContributorInsightsStatus", "ENABLED");
             response.put("ContributorInsightsMode", insights.getMode());
         } else {
@@ -2791,34 +2791,6 @@ public class NativeDynamoDbJsonHandler {
             node.put("IndexName", target.indexName());
         }
         return node;
-    }
-
-    /**
-     * The rules AWS creates, named {@code DynamoDBContributorInsights-<kind>-<resource>-<creation millis>}
-     * where the resource is the table name, or {@code <table>-<index>} for an index: the accessed-key
-     * rules (PKC, SKC) only in ACCESSED_AND_THROTTLED_KEYS mode, the sort-key rules (SKC, SKT) only
-     * when the table or index has a sort key.
-     */
-    private static List<String> contributorInsightsRuleNames(DynamoDbService.ContributorInsightsTarget target) {
-        List<String> kinds = new ArrayList<>();
-        if ("ACCESSED_AND_THROTTLED_KEYS".equals(target.insights().getMode())) {
-            kinds.add("PKC");
-            if (target.hasSortKey()) {
-                kinds.add("SKC");
-            }
-        }
-        kinds.add("PKT");
-        if (target.hasSortKey()) {
-            kinds.add("SKT");
-        }
-        String resource = target.indexName() != null
-                ? target.tableName() + "-" + target.indexName() : target.tableName();
-        String suffix = "-" + resource + "-" + target.insights().getRulesCreatedAt().toEpochMilli();
-        List<String> names = new ArrayList<>();
-        for (String kind : kinds) {
-            names.add("DynamoDBContributorInsights-" + kind + suffix);
-        }
-        return names;
     }
 
     private Response handleCreateBackup(JsonNode request, String region) {

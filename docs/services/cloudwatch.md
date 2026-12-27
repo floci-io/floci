@@ -608,6 +608,7 @@ returns HTTP 404.
 | `ListMetrics` | List available metrics |
 | `GetMetricStatistics` | Get metric statistics (Average, Sum, etc.) |
 | `GetMetricData` | Query metrics with math expressions |
+| `GetInsightRuleReport` | Report the top contributors of a DynamoDB Contributor Insights rule (see [Contributor Insights](#contributor-insights)) |
 | `PutMetricAlarm` | Create a metric alarm |
 | `PutCompositeAlarm` | Create or update a composite alarm rule |
 | `DescribeAlarms` | List alarms |
@@ -1147,6 +1148,22 @@ configuration already deleted with its replication group is taken as deleted. Th
 model validation also fails with `InvalidRequest` before anything is configured: a `MetricSelections`
 the template gives holds exactly one selection (`Model validation failed (#/MetricSelections: expected
 maximum item count: 1, found: 2)`), and its `IncludeMetrics` 1 to 500 names.
+
+### Contributor Insights {#contributor-insights}
+
+`GetInsightRuleReport` answers which partition keys of a DynamoDB table or global secondary index are hot. The rules are the ones DynamoDB creates for [Contributor Insights](dynamodb.md#contributor-insights), and `DescribeContributorInsights` lists their names. There are no other rules: `PutInsightRule`, `DescribeInsightRules` and the metric math function `INSIGHT_RULE_METRIC` are not supported.
+
+```bash
+aws cloudwatch get-insight-rule-report --endpoint-url $AWS_ENDPOINT_URL \
+  --rule-name DynamoDBContributorInsights-PKC-Users-1767225600000 \
+  --start-time "$(date -u -d '1 hour ago' +%Y-%m-%dT%H:%M:%SZ)" \
+  --end-time "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+  --period 60 --max-contributor-count 25 --order-by Sum
+```
+
+`OrderBy` decides more than the order. `Sum` adds up the minutes of a key, `Maximum`, the default, takes its highest minute, both for the value of a contributor and for its data points when `Period` is longer than a minute. Periods start at the minute of `StartTime`. With `Metrics`, every period with data has a data point. An empty period has one only for `UniqueContributors` and `SampleCount`, which are 0. As a limit of Floci, that covers the first 21,600 periods of the range, which is 15 days of minutes.
+
+Only the rule for accessed partition keys (`PKC`) has data. The rules for sort keys (`SKC`) and for throttled keys (`PKT`, `SKT`) report no contributors, where AWS counts each pair of partition and sort key under `SKC`. Counts are in memory for 180 minutes, at most 100 keys per minute and table or index, and are gone after a restart. When a minute has more keys, a new key replaces the quietest one and takes over its count, so the value of a key can be too high by up to 1% of the units of that minute, and `UniqueContributors` and `ApproximateUniqueCount` count only the keys that are kept.
 
 ### Composite alarm evaluation
 

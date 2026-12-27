@@ -58,6 +58,12 @@ final class ContributorInsightsRequests {
         }
     }
 
+    /** The rule of a kind, such as PKC, in an answer of DescribeContributorInsights. */
+    static String ruleName(JsonNode description, String kind) {
+        return description.path("ContributorInsightsRuleList").valueStream().map(JsonNode::asString)
+                .filter(name -> name.contains("-" + kind + "-")).findFirst().orElseThrow();
+    }
+
     /** The units counted so far, over all minutes, so a test may run over the end of one. */
     static Map<List<String>, Double> countedUnits(DynamoDbService service, String arn) {
         Map<List<String>, Double> units = new HashMap<>();

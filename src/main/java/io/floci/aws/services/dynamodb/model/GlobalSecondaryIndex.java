@@ -107,13 +107,4 @@ public class GlobalSecondaryIndex {
     public boolean inAllocation() { return creating() && !Boolean.TRUE.equals(backfilling); }
 
     public boolean inBackfill() { return creating() && Boolean.TRUE.equals(backfilling); }
-
-    @JsonIgnore
-    public String getSortKeyName() {
-        return keySchema.stream()
-                .filter(k -> "RANGE".equals(k.getKeyType()))
-                .map(KeySchemaElement::getAttributeName)
-                .findFirst()
-                .orElse(null);
-    }
 }

@@ -4073,10 +4073,14 @@ public class DynamoDbService implements AccountPurgeable {
      * A table or global secondary index as the Contributor Insights operations see it. {@code arn}
      * orders and pages ListContributorInsights; {@code insights} is null until the first update.
      */
-    public record ContributorInsightsTarget(String tableName, String indexName, String arn, boolean hasSortKey,
-                                            ContributorInsights insights) {
+    public record ContributorInsightsTarget(String tableName, String indexName, String arn,
+                                            List<KeySchemaElement> keySchema, ContributorInsights insights) {
         public boolean enabled() {
             return insights != null && insights.isEnabled();
+        }
+
+        public boolean hasSortKey() {
+            return keySchema.stream().anyMatch(key -> "RANGE".equals(key.getKeyType()));
         }
     }
 
@@ -4130,7 +4134,7 @@ public class DynamoDbService implements AccountPurgeable {
         LOG.infov("Updated Contributor Insights for table {0} index {1}: enabled={2}, mode={3}",
                 canonicalTableName, indexName, enable, insights.getMode());
         return new ContributorInsightsTarget(target.tableName(), target.indexName(), target.arn(),
-                target.hasSortKey(), insights);
+                target.keySchema(), insights);
     }
 
     /** The tables and global secondary indexes with Contributor Insights enabled, in ARN order. */
@@ -4152,14 +4156,7 @@ public class DynamoDbService implements AccountPurgeable {
         } else {
             tables = tableStore.scan(k -> k.startsWith(region + "::"));
         }
-        List<ContributorInsightsTarget> enabled = new ArrayList<>();
-        for (TableDefinition table : tables) {
-            enabled.add(contributorInsightsTarget(table, null));
-            for (GlobalSecondaryIndex gsi : table.getGlobalSecondaryIndexes()) {
-                enabled.add(contributorInsightsTarget(table, gsi.getIndexName()));
-            }
-        }
-        enabled.removeIf(target -> !target.enabled());
+        List<ContributorInsightsTarget> enabled = enabledContributorInsights(tables);
         enabled.sort(Comparator.comparing(ContributorInsightsTarget::arn));
 
         int start = 0;
@@ -4174,18 +4171,34 @@ public class DynamoDbService implements AccountPurgeable {
         return new ContributorInsightsPage(page, end < enabled.size() ? page.getLast().arn() : null);
     }
 
+    List<ContributorInsightsTarget> enabledContributorInsights(String region) {
+        return enabledContributorInsights(tableStore.scan(k -> k.startsWith(region + "::")));
+    }
+
+    private static List<ContributorInsightsTarget> enabledContributorInsights(List<TableDefinition> tables) {
+        List<ContributorInsightsTarget> enabled = new ArrayList<>();
+        for (TableDefinition table : tables) {
+            enabled.add(contributorInsightsTarget(table, null));
+            for (GlobalSecondaryIndex gsi : table.getGlobalSecondaryIndexes()) {
+                enabled.add(contributorInsightsTarget(table, gsi.getIndexName()));
+            }
+        }
+        enabled.removeIf(target -> !target.enabled());
+        return enabled;
+    }
+
     /** Contributor Insights covers a table and its global secondary indexes, never a local one. */
     private static ContributorInsightsTarget contributorInsightsTarget(TableDefinition table, String indexName) {
         if (indexName == null) {
             return new ContributorInsightsTarget(table.getTableName(), null, table.getTableArn(),
-                    table.getSortKeyName() != null, table.getContributorInsights());
+                    table.getKeySchema(), table.getContributorInsights());
         }
         GlobalSecondaryIndex gsi = table.findGsi(indexName)
                 .orElseThrow(() -> new AwsException("ResourceNotFoundException",
                         "Requested resource not found: Index: " + indexName + " not found for table: "
                         + table.getTableName(), 400));
         return new ContributorInsightsTarget(table.getTableName(), indexName, gsi.getIndexArn(),
-                gsi.getSortKeyName() != null, gsi.getContributorInsights());
+                gsi.getKeySchema(), gsi.getContributorInsights());
     }
 
     /** The restore window is null while point-in-time recovery is disabled. */
