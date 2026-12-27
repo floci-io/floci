@@ -87,6 +87,8 @@ public class AthenaService {
     public static final String DEFAULT_CATALOG = "AwsDataCatalog";
     private static final String DEFAULT_OUTPUT_BUCKET = "floci-athena-results";
     private static final String DEFAULT_WORKGROUP = "primary";
+    /** The page size of a list request without MaxResults, for which AWS documents no default. */
+    static final int DEFAULT_PAGE_SIZE = 50;
     private static final String START_QUERY_EXECUTION = "athena:StartQueryExecution";
     private static final String PUT_OBJECT = IamAuthorizedActions.actionFor("s3", "PutObject");
     private static final String DEFAULT_ENGINE_VERSION = "Athena engine version 3";
@@ -488,10 +490,10 @@ public class AthenaService {
                 .filter(execution -> group.equals(Objects.requireNonNullElse(execution.getWorkGroup(), DEFAULT_WORKGROUP)))
                 .filter(execution -> answeredIn(execution.getQueryExecutionId(), region))
                 .toList();
-        int limit = maxResults == null || maxResults == 0 ? 50 : maxResults;
+        int limit = maxResults == null || maxResults == 0 ? DEFAULT_PAGE_SIZE : maxResults;
         return Pagination.paginate(executions, QueryExecution::getQueryExecutionId, limit, nextToken,
                 "ListQueryExecutions:" + regionResolver.getAccountId() + ":" + region + ":" + group,
-                token -> new AwsException("InvalidRequestException", "Invalid NextToken.", 400));
+                AthenaService::invalidNextToken);
     }
 
     public void stopQueryExecution(String region, String id) {
@@ -708,7 +710,7 @@ public class AthenaService {
     }
 
     public PaginatedResult<Map<String, Object>> listDataCatalogsPage(String region, Integer maxResults, String nextToken) {
-        int limit = maxResults == null ? 50 : maxResults;
+        int limit = maxResults == null ? DEFAULT_PAGE_SIZE : maxResults;
         if (limit < 2 || limit > 50) {
             throw new AwsException("InvalidRequestException", "MaxResults must be between 2 and 50.", 400);
         }
@@ -719,7 +721,7 @@ public class AthenaService {
             String name = (String) catalog.get("CatalogName");
             return DEFAULT_CATALOG.equals(name) ? "0" : "1" + name;
         }, limit, nextToken, "ListDataCatalogs:" + regionResolver.getAccountId() + ":" + region,
-                token -> new AwsException("InvalidRequestException", "Invalid NextToken.", 400));
+                AthenaService::invalidNextToken);
     }
 
     public Map<String, Object> getDataCatalog(String region, String name) {
@@ -818,11 +820,15 @@ public class AthenaService {
             throw new AwsException("MetadataException", AwsErrorMessages.relayedBySdkV1(
                     e.getMessage(), "AmazonDataCatalog", e.getHttpStatus(), e.getErrorCode()), 400);
         }
-        PaginatedResult<Table> page = Pagination.slice(tables, Table::getName, maxResults == null ? 50 : maxResults,
-                nextToken, tableListingMarkers, tableListingScope(region, catalog, database, expression),
-                token -> new AwsException("InvalidRequestException", "Invalid NextToken.", 400));
+        PaginatedResult<Table> page = Pagination.slice(tables, Table::getName,
+                maxResults == null ? DEFAULT_PAGE_SIZE : maxResults, nextToken, tableListingMarkers,
+                tableListingScope(region, catalog, database, expression), AthenaService::invalidNextToken);
         return new PaginatedResult<>(page.items().stream()
                 .map(table -> tableMetadata(catalog, database, table)).toList(), page.nextToken());
+    }
+
+    static AwsException invalidNextToken(String token) {
+        return new AwsException("InvalidRequestException", "Invalid NextToken.", 400);
     }
 
     /** The catalog and database are length-prefixed, as either may hold the separator. */

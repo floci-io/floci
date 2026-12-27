@@ -144,7 +144,7 @@ public class AthenaJsonHandler {
                 if (maxResults != null && (!maxResults.isIntegralNumber() || !JsonNodes.canConvertToInt(maxResults))) {
                     throw new AwsException("InvalidRequestException", "Invalid MaxResults", 400);
                 }
-                int pageSize = maxResults == null ? 50 : JsonNodes.asInt(maxResults, 0);
+                int pageSize = maxResults == null ? AthenaService.DEFAULT_PAGE_SIZE : JsonNodes.asInt(maxResults, 0);
                 String nextToken = request.hasNonNull("NextToken") ? JsonNodes.asText(request.get("NextToken")) : null;
                 PaginatedResult<Map<String, Object>> page = athenaService.listWorkGroupsPage(region, pageSize, nextToken);
                 Map<String, Object> response = new LinkedHashMap<>();
