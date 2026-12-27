@@ -5,6 +5,8 @@ import io.floci.aws.services.s3.model.LambdaNotification;
 import io.floci.aws.services.s3.model.QueueNotification;
 import io.floci.aws.services.s3.model.TopicNotification;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.api.parallel.Resources;
 
 import java.util.List;
 
@@ -81,6 +83,7 @@ class S3NotificationModelTest {
     }
 
     @Test
+    @ResourceLock(Resources.GLOBAL)
     void filterRuleNameIsCaseInsensitiveUnderTurkishLocale() {
         withTurkishLocale(() -> {
             assertTrue(new FilterRule("PREFIX", "images/").matches("images/photo.jpg"));
