@@ -3,6 +3,7 @@ package io.floci.aws.services.dynamodb;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.services.iam.IamAuthorizedActions;
+import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
 import io.floci.aws.services.s3.S3Service;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
@@ -15,7 +16,11 @@ import java.util.Optional;
 import java.util.function.Supplier;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
 
 /**
  * A bulk put items operation asks, for each request it makes to Amazon S3, each action the generated table gives the
@@ -29,6 +34,7 @@ class DynamoDbCallerAccessTest {
     private static final String BUCKET = "arn:aws:s3:::input";
     private static final String OBJECT = "arn:aws:s3:::input/in/part-1.json";
     private static final String TABLE = "arn:aws:dynamodb:us-east-1:111122223333:table/MyTable";
+    private static final String ROLE = "arn:aws:iam::111122223333:role/task";
     private static final S3Service.NamedKmsKey KEY = new S3Service.NamedKmsKey("alias/data", "111122223333",
             "us-east-1", "input", "in/part-1.json", false, Map.of());
     private static final JsonNode KEY_REQUEST = JsonNodeFactory.instance.objectNode().put("KeyId", "alias/data");
@@ -246,6 +252,49 @@ class DynamoDbCallerAccessTest {
                 looking(KEY));
 
         assertEquals(0, keysLooked);
+    }
+
+    /**
+     * An operation another service calls as a role it acts as reads and writes as that role: the caller it takes is
+     * the role's checks, only while it runs, the signer's again after, a failure included.
+     */
+    @Test
+    void anOperationCalledAsARoleTakesTheRolesChecksWhileItRuns() throws Exception {
+        IamEnforcementFilter enforcement = mock(IamEnforcementFilter.class);
+        when(enforcement.enforces()).thenReturn(true);
+        IamEnforcementFilter.CallerRequestCheck signers = (via, action, resource) -> Optional.of("signer");
+        when(enforcement.callerRequestCheck()).thenReturn(signers);
+        RoleResourceAccessAuthorizer roleAccess = mock(RoleResourceAccessAuthorizer.class);
+        IamEnforcementFilter.CallerRequestCheck roles = (via, action, resource) -> Optional.of("role");
+        IamEnforcementFilter.ForwardedRequestCheck rolesForwarded =
+                (via, use, name, account, region, request) -> Optional.of("role key");
+        IamEnforcementFilter.OperationRecheck rolesRecheck = rechecking(Optional.of("again"), Optional.empty());
+        when(roleAccess.requestCheck(ROLE, "eu-west-1")).thenReturn(roles);
+        when(roleAccess.forwardedRequestCheck(ROLE)).thenReturn(rolesForwarded);
+        when(roleAccess.operationRecheck(ROLE, "eu-west-1")).thenReturn(rolesRecheck);
+        DynamoDbCallerAccess access = new DynamoDbCallerAccess(enforcement, mock(S3Service.class), roleAccess);
+
+        DynamoDbCallerAccess.Caller during = access.asRole(ROLE, "eu-west-1", access::currentCaller);
+
+        assertSame(roles, during.check());
+        assertSame(rolesForwarded, during.forwarded());
+        assertSame(rolesRecheck, during.recheck());
+        assertSame(signers, access.currentCaller().check());
+        assertThrows(IllegalStateException.class, () -> access.asRole(ROLE, "eu-west-1", () -> {
+            throw new IllegalStateException("failed");
+        }));
+        assertSame(signers, access.currentCaller().check());
+    }
+
+    /** With IAM enforcement off an operation called as a role checks nothing, as one its signer calls. */
+    @Test
+    void anOperationCalledAsARoleWithEnforcementOffIsUnchecked() throws Exception {
+        IamEnforcementFilter enforcement = mock(IamEnforcementFilter.class);
+        RoleResourceAccessAuthorizer roleAccess = mock(RoleResourceAccessAuthorizer.class);
+        DynamoDbCallerAccess access = new DynamoDbCallerAccess(enforcement, mock(S3Service.class), roleAccess);
+
+        assertSame(DynamoDbCallerAccess.Caller.UNCHECKED, access.asRole(ROLE, "eu-west-1", access::currentCaller));
+        verifyNoInteractions(roleAccess);
     }
 
     private DynamoDbCallerAccess.Caller allowingAll() {

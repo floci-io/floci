@@ -223,6 +223,7 @@ class DynamoDbImportExportCallerAccessIntegrationTest {
         ExportDescription done = runExport(user, table);
 
         assertEquals(ExportStatus.FAILED, done.exportStatus());
+        assertEquals("S3AccessDenied", done.failureCode());
         assertTrue(done.failureMessage().startsWith("User: arn:aws:iam::000000000000:user/" + user.name()
                 + " is not authorized to perform: " + missing + " on resource: arn:aws:s3:::" + table + "-output/"),
                 done.failureMessage());
