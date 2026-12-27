@@ -16,6 +16,9 @@ import java.util.UUID;
 
 import static io.floci.aws.testing.AwsSdkErrors.assertAwsError;
 import static io.floci.aws.testing.SqsQueueAssertions.assertQueueAbsent;
+import static io.floci.aws.testing.SqsRedrivePolicies.NOT_A_JSON_MAP;
+import static io.floci.aws.testing.SqsRedrivePolicies.OTHER_QUEUE_TYPE;
+import static io.floci.aws.testing.SqsRedrivePolicies.countOutOfRange;
 import static io.floci.aws.testing.SqsRedrivePolicies.redrivePolicy;
 import static io.floci.aws.testing.SqsRedrivePolicies.redrivePolicyRefusal;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -49,17 +52,14 @@ class SqsRedrivePolicyIntegrationTest {
 
     @Test
     void aBrokenPolicyIsRefused() {
-        assertRefused("not-json", "InvalidAttributeValue",
-                "Invalid value for the parameter RedrivePolicy. Reason: Redrive policy is not a valid JSON map.");
+        assertRefused("not-json", "InvalidAttributeValue", NOT_A_JSON_MAP);
 
         String tooMany = redrivePolicy(dlqArn, 1001);
-        assertRefused(tooMany, "InvalidParameterValue", redrivePolicyRefusal(tooMany,
-                "Invalid value for maxReceiveCount: 1001, valid values are from 1 to 1000 both inclusive."));
+        assertRefused(tooMany, "InvalidParameterValue", redrivePolicyRefusal(tooMany, countOutOfRange("1001")));
 
         String fifoDlqArn = queueArn(createQueue(unique + "-dlq.fifo", Map.of(QueueAttributeName.FIFO_QUEUE, "true")));
         String otherType = redrivePolicy(fifoDlqArn);
-        assertRefused(otherType, "InvalidParameterValue", redrivePolicyRefusal(otherType,
-                "Dead-letter queue must be same type of queue as the source.."));
+        assertRefused(otherType, "InvalidParameterValue", redrivePolicyRefusal(otherType, OTHER_QUEUE_TYPE));
     }
 
     @Test

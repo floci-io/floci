@@ -46,6 +46,10 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
+import static io.floci.aws.testing.SqsRedrivePolicies.MISSING_TARGET;
+import static io.floci.aws.testing.SqsRedrivePolicies.NOT_A_JSON_MAP;
+import static io.floci.aws.testing.SqsRedrivePolicies.OTHER_QUEUE_TYPE;
+import static io.floci.aws.testing.SqsRedrivePolicies.countOutOfRange;
 import static io.floci.aws.testing.SqsRedrivePolicies.redrivePolicy;
 import static io.floci.aws.testing.SqsRedrivePolicies.redrivePolicyRefusal;
 import static org.awaitility.Awaitility.await;
@@ -2289,8 +2293,7 @@ class SqsServiceTest {
                 Map.of("RedrivePolicy", policy), "us-east-1"));
 
         assertEquals("InvalidParameterValue", ex.getErrorCode());
-        assertEquals("Value " + policy + " for parameter RedrivePolicy is invalid. "
-                + "Reason: Dead letter target does not exist.", ex.getMessage());
+        assertEquals(redrivePolicyRefusal(policy, MISSING_TARGET), ex.getMessage());
         assertThrows(AwsException.class, () -> sqsService.getQueueUrl("orders", "us-east-1"));
     }
 
@@ -2304,18 +2307,16 @@ class SqsServiceTest {
                 Map.of("VisibilityTimeout", "7", "RedrivePolicy", policy), "us-east-1"));
 
         assertEquals("InvalidParameterValue", ex.getErrorCode());
-        assertEquals("Value " + policy + " for parameter RedrivePolicy is invalid. "
-                + "Reason: Dead letter target does not exist.", ex.getMessage());
+        assertEquals(redrivePolicyRefusal(policy, MISSING_TARGET), ex.getMessage());
         Map<String, String> stored = sqsService.getQueueAttributes(source.getQueueUrl(), List.of("All"), "us-east-1");
         assertFalse(stored.containsKey("RedrivePolicy"));
         assertEquals("30", stored.get("VisibilityTimeout"));
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"not-json", "[]", "5"})
+    @ValueSource(strings = {"not-json", "[]", "5", "null", "   "})
     void redrivePolicyThatIsNotAJsonMapIsRefused(String policy) {
-        assertRedrivePolicyRefused("orders", policy, "InvalidAttributeValue",
-                "Invalid value for the parameter RedrivePolicy. Reason: Redrive policy is not a valid JSON map.");
+        assertRedrivePolicyRefused("orders", policy, "InvalidAttributeValue", NOT_A_JSON_MAP);
     }
 
     @ParameterizedTest
@@ -2324,18 +2325,19 @@ class SqsServiceTest {
         sqsService.createQueue("orders-dlq", null, "us-east-1");
         String policy = "{\"deadLetterTargetArn\": \"" + queueArn("orders-dlq") + "\", \"maxReceiveCount\": " + count + "}";
 
-        assertRedrivePolicyRefused("orders", policy, "InvalidParameterValue", redrivePolicyRefusal(policy,
-                "Invalid value for maxReceiveCount: " + count.replace("\"", "")
-                        + ", valid values are from 1 to 1000 both inclusive."));
+        assertRedrivePolicyRefused("orders", policy, "InvalidParameterValue",
+                redrivePolicyRefusal(policy, countOutOfRange(count.replace("\"", ""))));
     }
 
-    @Test
-    void redrivePolicyWithoutAMaxReceiveCountIsRefused() {
+    @ParameterizedTest
+    @CsvSource(quoteCharacter = '`', value = {
+            "maxReceiveCount, {\"deadLetterTargetArn\": \"arn:aws:sqs:us-east-1:000000000000:orders-dlq\"}",
+            "deadLetterTargetArn, {\"maxReceiveCount\": 5}"})
+    void redrivePolicyWithoutAMandatoryAttributeIsRefused(String missing, String policy) {
         sqsService.createQueue("orders-dlq", null, "us-east-1");
-        String policy = "{\"deadLetterTargetArn\": \"" + queueArn("orders-dlq") + "\"}";
 
         assertRedrivePolicyRefused("orders", policy, "InvalidParameterValue", redrivePolicyRefusal(policy,
-                "Redrive policy does not contain mandatory attribute: maxReceiveCount."));
+                "Redrive policy does not contain mandatory attribute: " + missing + "."));
     }
 
     @ParameterizedTest
@@ -2344,8 +2346,8 @@ class SqsServiceTest {
         sqsService.createQueue(dlqName, null, "us-east-1");
         String policy = redrivePolicy(queueArn(dlqName));
 
-        assertRedrivePolicyRefused(sourceName, policy, "InvalidParameterValue", redrivePolicyRefusal(policy,
-                "Dead-letter queue must be same type of queue as the source.."));
+        assertRedrivePolicyRefused(sourceName, policy, "InvalidParameterValue",
+                redrivePolicyRefusal(policy, OTHER_QUEUE_TYPE));
     }
 
     @Test
@@ -2363,7 +2365,7 @@ class SqsServiceTest {
         String policy = redrivePolicy(queueArn("no-such-dlq")).replace(":\"", ": \"");
 
         assertRedrivePolicyRefused("orders", policy, "InvalidParameterValue",
-                redrivePolicyRefusal(policy, "Dead letter target does not exist."));
+                redrivePolicyRefusal(policy, MISSING_TARGET));
     }
 
     @ParameterizedTest
