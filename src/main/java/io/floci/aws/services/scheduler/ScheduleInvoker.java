@@ -182,7 +182,7 @@ public class ScheduleInvoker {
     }
 
     /**
-     * Delivers one attempt of the occurrence of {@code schedule} scheduled at {@code scheduledAt}
+     * Delivers one attempt of the occurrence of {@code stored} scheduled at {@code scheduledAt}
      * to its target and returns the JSON request that was sent (see {@link #materializeRequest}).
      * {@code executionId} and the 1-based {@code attemptNumber} fill the context attributes of
      * the target's {@code Input} and parameters.
