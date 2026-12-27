@@ -1,16 +1,11 @@
 package io.floci.aws.services.redshift.spectrum;
 
-import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.common.SentRequest;
-import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
-import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.floci.aws.services.sagemaker.SageMakerRuntimeInvoker;
 import io.floci.aws.services.sagemaker.SageMakerService;
 import io.floci.aws.services.sagemaker.model.SageMakerEntities.EndpointResource;
 import io.floci.aws.testing.FakeSageMakerContainer;
 import io.floci.aws.testing.ParallelLocks;
-import io.floci.aws.testing.RoleAccessMocks;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -20,22 +15,16 @@ import org.junit.jupiter.api.parallel.ResourceLock;
 import java.io.IOException;
 import java.util.Arrays;
 import java.util.List;
-import java.util.Map;
 import java.util.Optional;
 
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.empty;
 import static org.hamcrest.Matchers.equalTo;
-import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.lessThan;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyList;
-import static org.mockito.ArgumentMatchers.anyString;
-import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -44,19 +33,13 @@ class RedshiftMlInvokerTest {
     private static final String ACCOUNT = "000000000000";
     private static final String REGION = "eu-west-1";
     private static final String ROLE = "arn:aws:iam::000000000000:role/ml";
-    private static final String ENDPOINT_ARN = "arn:aws:sagemaker:eu-west-1:000000000000:endpoint/churn";
     private static final String SUPER = "pg_catalog.super";
     private static final SpectrumSession SESSION = new SpectrumSession(ACCOUNT, ACCOUNT + ":cluster-1", "dev",
             List.of(), false);
 
-    private Map<String, List<String>> resourceContext = Map.of();
-
     private FakeSageMakerContainer container;
     private EndpointResource endpoint;
     private SageMakerService sageMaker;
-    private ServiceRoleAuthorizer authorizer;
-    private RoleResourceAccessAuthorizer roleAccess;
-    private EmulatorConfig config;
     private RedshiftMlInvoker invoker;
 
     @BeforeEach
@@ -66,19 +49,9 @@ class RedshiftMlInvokerTest {
         sageMaker = mock(SageMakerService.class);
         when(sageMaker.endpoint(any(), any(), any())).thenReturn(Optional.empty());
         when(sageMaker.endpoint(ACCOUNT, REGION, "churn")).thenReturn(Optional.of(endpoint));
-        authorizer = mock(ServiceRoleAuthorizer.class);
-        when(authorizer.refusal(anyString(), anyString(), anyString(), any(), anyList()))
-                .thenReturn(Optional.empty());
-        roleAccess = mock(RoleResourceAccessAuthorizer.class);
-        when(roleAccess.refusal(anyString(), anyString(), anyString(), any(), any())).thenReturn(Optional.empty());
-        RoleAccessMocks.decideRequestChecks(roleAccess, () -> resourceContext);
-        config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
-        when(config.services().iam().enforcementEnabled()).thenReturn(true);
         RegionResolver regions = mock(RegionResolver.class);
         when(regions.getDefaultRegion()).thenReturn("us-east-1");
-        when(regions.partitionForRegion(anyString())).thenReturn("aws");
-        invoker = new RedshiftMlInvoker(new SageMakerRuntimeInvoker(sageMaker), authorizer, roleAccess, config,
-                regions);
+        invoker = new RedshiftMlInvoker(new SageMakerRuntimeInvoker(sageMaker), regions);
     }
 
     @AfterEach
@@ -324,73 +297,6 @@ class RedshiftMlInvokerTest {
         invoke(binding(List.of("integer"), "integer", 1, "company_a/model.tar.gz"), column("1"));
 
         assertThat(header("X-Amzn-SageMaker-Target-Model"), equalTo("company_a/model.tar.gz"));
-        verify(roleAccess).refusal(ROLE, "sagemaker:InvokeEndpoint", ENDPOINT_ARN, REGION,
-                Map.of("sagemaker:TargetModel", List.of("company_a/model.tar.gz")));
-    }
-
-    @Test
-    void theEndpointResourceTagsReachTheRoleCheck() {
-        resourceContext = Map.of("aws:ResourceTag/env", List.of("prod"));
-
-        invoke(scalar("integer"), rows(new String[] {"a", "1"}));
-
-        verify(roleAccess).refusal(ROLE, "sagemaker:InvokeEndpoint", ENDPOINT_ARN, REGION,
-                Map.of("aws:ResourceTag/env", List.of("prod")));
-    }
-
-    @Test
-    void theEndpointResourceTagsAndTargetModelReachTheRoleCheckTogether() {
-        resourceContext = Map.of("aws:ResourceTag/env", List.of("prod"));
-
-        invoke(binding(List.of("integer"), "integer", 1, "company_a/model.tar.gz"), column("1"));
-
-        verify(roleAccess).refusal(ROLE, "sagemaker:InvokeEndpoint", ENDPOINT_ARN, REGION,
-                Map.of("aws:ResourceTag/env", List.of("prod"),
-                        "sagemaker:TargetModel", List.of("company_a/model.tar.gz")));
-    }
-
-    @Test
-    void theRoleMustTrustRedshiftAndBeAllowedToInvokeTheEndpoint() {
-        invoke(scalar("integer"), rows(new String[] {"a", "1"}));
-
-        verify(authorizer).refusal(ROLE, ACCOUNT, "redshift.amazonaws.com", null, List.of());
-        verify(roleAccess).refusal(ROLE, "sagemaker:InvokeEndpoint", ENDPOINT_ARN, REGION, Map.of());
-        assertThat(container.requests(), hasSize(1));
-    }
-
-    @Test
-    void aRoleRedshiftCannotAssumeIsRefused() {
-        when(authorizer.refusal(anyString(), anyString(), anyString(), any(), anyList()))
-                .thenReturn(Optional.of("no trust"));
-
-        SpectrumSqlException error = failure(scalar("integer"), rows(new String[] {"a", "1"}));
-
-        assertThat(error.sqlState(), equalTo("42501"));
-        assertThat(error.getMessage(), equalTo("no trust"));
-        assertThat(container.requests(), empty());
-    }
-
-    @Test
-    void aRoleNotAllowedToInvokeTheEndpointIsRefused() {
-        when(roleAccess.refusal(anyString(), anyString(), anyString(), any(), any()))
-                .thenReturn(Optional.of("denied"));
-
-        SpectrumSqlException error = failure(scalar("integer"), rows(new String[] {"a", "1"}));
-
-        assertThat(error.sqlState(), equalTo("42501"));
-        assertThat(error.getMessage(), equalTo("denied"));
-        assertThat(container.requests(), empty());
-    }
-
-    @Test
-    void theRolesPoliciesAreNotReadWhenIamIsNotEnforced() {
-        when(config.services().iam().enforcementEnabled()).thenReturn(false);
-
-        invoke(scalar("integer"), rows(new String[] {"a", "1"}));
-
-        verify(roleAccess, never()).requestRefusalAs(anyString(), any(SentRequest.class), anyString(), anyString(),
-                anyString(), any());
-        verify(roleAccess, never()).refusal(anyString(), anyString(), anyString(), any(), any());
     }
 
     @Test

@@ -715,4 +715,217 @@ class RedshiftInterceptorDockerNightlyIntegrationTest {
             service.deleteSnapshotSchedule(scheduleId);
         }
     }
+
+    @Test
+    void supportsDateaddDatediffAndSysdateInSimpleAndExtendedQuery() throws Exception {
+        for (String url : List.of(simpleQueryJdbcUrl(sharedCluster), namedPreparedJdbcUrl(sharedCluster))) {
+            try (Connection c = waitForConnection(url, "admin", "Secret123")) {
+                assertDateFunctions(c);
+            }
+        }
+    }
+
+    private static void assertDateFunctions(Connection c) throws Exception {
+        try (Statement s = c.createStatement()) {
+            try (ResultSet rs = s.executeQuery("""
+                    SELECT
+                        dateadd(mil, 1, TIMESTAMP '2000-01-01 00:00:00'),
+                        dateadd(c, 1, TIMESTAMP '1900-01-01 00:00:00'),
+                        dateadd(dec, 2, TIMESTAMP '2000-01-01 00:00:00'),
+                        dateadd(yr, 1, DATE '2024-02-29'),
+                        dateadd(year, 1, DATE '2016-02-29'),
+                        dateadd(month, 12, DATE '2016-02-29'),
+                        dateadd(qtr, 1, DATE '2025-01-15'),
+                        dateadd(mon, 1, DATE '2025-01-31'),
+                        dateadd(w, -1, DATE '2025-01-15'),
+                        dateadd(d, 5, DATE '2025-01-01'),
+                        dateadd(h, 2, TIME '10:00:00'),
+                        dateadd(min, 30, TIME '10:15:00'),
+                        dateadd(s, 45, TIME '10:00:10'),
+                        dateadd(ms, 250, TIMESTAMP '2025-01-01 00:00:00'),
+                        dateadd(us, 500, TIMESTAMP '2025-01-01 00:00:00'),
+                        dateadd(millisecon, 100, TIMESTAMP '2025-01-01 00:00:00'),
+                        dateadd(usecs, 100, TIMESTAMP '2025-01-01 00:00:00'),
+                        dateadd(day, 1, NULL::timestamp)
+                    """)) {
+                assertTrue(rs.next());
+                assertEquals("3000-01-01 00:00:00", rs.getString(1));
+                assertEquals("2000-01-01 00:00:00", rs.getString(2));
+                assertEquals("2020-01-01 00:00:00", rs.getString(3));
+                assertEquals("2025-03-01 00:00:00", rs.getString(4));
+                assertEquals("2017-03-01 00:00:00", rs.getString(5));
+                assertEquals("2017-02-28 00:00:00", rs.getString(6));
+                assertEquals("2025-04-15 00:00:00", rs.getString(7));
+                assertEquals("2025-02-28 00:00:00", rs.getString(8));
+                assertEquals("2025-01-08 00:00:00", rs.getString(9));
+                assertEquals("2025-01-06 00:00:00", rs.getString(10));
+                assertEquals("12:00:00", rs.getString(11));
+                assertEquals("10:45:00", rs.getString(12));
+                assertEquals("10:00:55", rs.getString(13));
+                assertEquals("2025-01-01 00:00:00.25", rs.getString(14));
+                assertEquals("2025-01-01 00:00:00.0005", rs.getString(15));
+                assertEquals("2025-01-01 00:00:00.1", rs.getString(16));
+                assertEquals("2025-01-01 00:00:00.0001", rs.getString(17));
+                assertEquals(null, rs.getString(18));
+            }
+
+            try (ResultSet rs = s.executeQuery("""
+                    SELECT
+                        datediff(mil, DATE '1999-12-31', DATE '2000-01-01'),
+                        datediff(mil, DATE '2000-12-31', DATE '2001-01-01'),
+                        datediff(c, DATE '1999-12-31', DATE '2000-01-01'),
+                        datediff(c, DATE '2000-12-31', DATE '2001-01-01'),
+                        datediff(dec, DATE '2019-12-31', DATE '2020-01-01'),
+                        datediff(yr, DATE '2024-12-31', DATE '2025-01-01'),
+                        datediff(qtr, DATE '2025-03-31', DATE '2025-04-01'),
+                        datediff(mon, DATE '2025-01-31', DATE '2025-02-01'),
+                        datediff(w, DATE '2025-01-04', DATE '2025-01-05'),
+                        datediff(w, DATE '2025-01-05', DATE '2025-01-11'),
+                        datediff(d, TIMESTAMP '2025-01-01 23:59:59', TIMESTAMP '2025-01-02 00:00:01'),
+                        datediff(d, DATE '2025-01-05', DATE '2025-01-01'),
+                        datediff(h, TIMESTAMP '2025-01-01 10:59:59', TIMESTAMP '2025-01-01 11:00:00'),
+                        datediff(min, TIMESTAMP '2025-01-01 10:00:59', TIMESTAMP '2025-01-01 10:01:00'),
+                        datediff(s, TIMESTAMP '2025-01-01 10:00:00.999', TIMESTAMP '2025-01-01 10:00:01.001'),
+                        datediff(ms, TIMESTAMP '2025-01-01 10:00:00.0019', TIMESTAMP '2025-01-01 10:00:00.0021'),
+                        datediff(us, TIMESTAMP '2025-01-01 10:00:00.000001', TIMESTAMP '2025-01-01 10:00:00.000005'),
+                        datediff(h, TIME '09:59:00', TIME '11:00:00'),
+                        datediff(day, DATE '2025-01-01', NULL::date)
+                    """)) {
+                assertTrue(rs.next());
+                assertEquals(0L, rs.getLong(1));
+                assertEquals(1L, rs.getLong(2));
+                assertEquals(0L, rs.getLong(3));
+                assertEquals(1L, rs.getLong(4));
+                assertEquals(1L, rs.getLong(5));
+                assertEquals(1L, rs.getLong(6));
+                assertEquals(1L, rs.getLong(7));
+                assertEquals(1L, rs.getLong(8));
+                assertEquals(1L, rs.getLong(9));
+                assertEquals(0L, rs.getLong(10));
+                assertEquals(1L, rs.getLong(11));
+                assertEquals(-4L, rs.getLong(12));
+                assertEquals(1L, rs.getLong(13));
+                assertEquals(1L, rs.getLong(14));
+                assertEquals(1L, rs.getLong(15));
+                assertEquals(1L, rs.getLong(16));
+                assertEquals(4L, rs.getLong(17));
+                assertEquals(2L, rs.getLong(18));
+                rs.getLong(19);
+                assertTrue(rs.wasNull());
+            }
+
+            try (ResultSet rs = s.executeQuery("SELECT sysdate")) {
+                assertEquals("sysdate", rs.getMetaData().getColumnLabel(1));
+                assertTrue(rs.next());
+                assertNotNull(rs.getTimestamp(1));
+            }
+
+            SQLException unsupported = assertThrows(SQLException.class,
+                    () -> s.executeQuery("SELECT dateadd(dow, 1, DATE '2025-01-01')"));
+            assertTrue(unsupported.getMessage().toLowerCase().contains("not supported"), unsupported.getMessage());
+
+            SQLException unsupportedDateaddTime = assertThrows(SQLException.class,
+                    () -> s.executeQuery("SELECT dateadd(day, 1, TIME '10:00:00')"));
+            assertTrue(unsupportedDateaddTime.getMessage().toLowerCase().contains("not supported"),
+                    unsupportedDateaddTime.getMessage());
+
+            SQLException unsupportedDatediffTime = assertThrows(SQLException.class,
+                    () -> s.executeQuery("SELECT datediff(day, TIME '10:00:00', TIME '11:00:00')"));
+            assertTrue(unsupportedDatediffTime.getMessage().toLowerCase().contains("not supported"),
+                    unsupportedDatediffTime.getMessage());
+
+            try (ResultSet rs = s.executeQuery("""
+                    SELECT
+                        dateadd(day, 1, '2025-01-01'),
+                        datediff(day, '2025-01-01', '2025-01-03'),
+                        dateadd(hour, 1, TIMESTAMPTZ '2025-01-01 00:00:00+00'),
+                        datediff(hour, TIMESTAMPTZ '2025-01-01 00:00:00+00', TIMESTAMPTZ '2025-01-01 02:00:00+00'),
+                        dateadd(hour, 1, TIMETZ '10:00:00+00'),
+                        datediff(hour, TIMETZ '10:00:00+00', TIMETZ '12:00:00+00'),
+                        datediff(hours, TIMETZ '20:00:00 PST', TIMETZ '00:58:00 EST'),
+                        datediff(day, DATE '2025-01-01', TIMESTAMP '2025-01-02 12:00:00')
+                    """)) {
+                assertTrue(rs.next());
+                assertEquals("2025-01-02 00:00:00", rs.getString(1));
+                assertEquals(2L, rs.getLong(2));
+                assertNotNull(rs.getTimestamp(3));
+                assertEquals(2L, rs.getLong(4));
+                assertNotNull(rs.getString(5));
+                assertEquals(2L, rs.getLong(6));
+                assertEquals(1L, rs.getLong(7));
+                assertEquals(1L, rs.getLong(8));
+            }
+
+            s.execute("SET TIME ZONE 'America/New_York'");
+            try (ResultSet rs = s.executeQuery("""
+                    SELECT
+                        datediff(day, '2025-01-01 23:00:00', '2025-01-02 01:00:00'),
+                        datediff(day, TIMESTAMPTZ '2025-01-01 23:00:00-05', TIMESTAMPTZ '2025-01-02 01:00:00-05'),
+                        dateadd(hour, 1, TIMESTAMPTZ '2025-01-01 23:00:00-05')::text,
+                        pg_typeof(dateadd(hour, 1, TIMESTAMPTZ '2025-01-01 23:00:00-05'))::text,
+                        dateadd(year, 1, TIMESTAMPTZ '2024-02-29 23:00:00-05')::text,
+                        dateadd(day, 1, 'today')::date = current_date + 1
+                    """)) {
+                assertTrue(rs.next());
+                assertEquals(1L, rs.getLong(1));
+                assertEquals(1L, rs.getLong(2));
+                assertEquals("2025-01-02 00:00:00", rs.getString(3));
+                assertEquals("timestamp without time zone", rs.getString(4));
+                assertEquals("2025-03-01 23:00:00", rs.getString(5));
+                assertTrue(rs.getBoolean(6));
+            } finally {
+                s.execute("SET TIME ZONE 'UTC'");
+            }
+
+            String suffix = UUID.randomUUID().toString().substring(0, 8);
+            String table = "date_cols_" + suffix;
+            s.execute("CREATE TEMP TABLE " + table + " (day int, \"sysdate\" text, ts timestamp)");
+            s.execute("INSERT INTO " + table + " (day, \"sysdate\", ts) VALUES (3, 'kept', TIMESTAMP '2025-01-01 00:00:00')");
+            try (ResultSet rs = s.executeQuery(
+                    "SELECT day, \"sysdate\", dateadd(day, day, ts), 'sysdate', /* sysdate */ 'dateadd(day, 1, x)' "
+                            + "FROM " + table)) {
+                assertTrue(rs.next());
+                assertEquals(3, rs.getInt(1));
+                assertEquals("kept", rs.getString(2));
+                assertEquals("2025-01-04 00:00:00", rs.getString(3));
+                assertEquals("sysdate", rs.getString(4));
+                assertEquals("dateadd(day, 1, x)", rs.getString(5));
+            }
+        }
+
+        try (PreparedStatement ps = c.prepareStatement("SELECT dateadd(day, ?, ?::date), datediff(day, ?::date, ?::date)")) {
+            ps.setLong(1, 7L);
+            ps.setString(2, "2025-01-01");
+            ps.setString(3, "2025-01-01");
+            ps.setString(4, "2025-01-11");
+            try (ResultSet rs = ps.executeQuery()) {
+                assertTrue(rs.next());
+                assertEquals("2025-01-08 00:00:00", rs.getString(1));
+                assertEquals(10L, rs.getLong(2));
+            }
+        }
+
+        boolean previousAutoCommit = c.getAutoCommit();
+        c.setAutoCommit(false);
+        try (Statement s = c.createStatement()) {
+            s.execute("SET TIME ZONE 'America/New_York'");
+            String firstSysdate;
+            try (ResultSet rs = s.executeQuery(
+                    "SELECT sysdate::text, (transaction_timestamp()::timestamp without time zone)::text, "
+                            + "(transaction_timestamp() AT TIME ZONE 'UTC')::text")) {
+                assertTrue(rs.next());
+                firstSysdate = rs.getString(1);
+                assertEquals(rs.getString(2), firstSysdate);
+                assertTrue(!rs.getString(3).equals(firstSysdate));
+            }
+            try (ResultSet rs = s.executeQuery("SELECT sysdate::text")) {
+                assertTrue(rs.next());
+                assertEquals(firstSysdate, rs.getString(1));
+            }
+            s.execute("SET TIME ZONE 'UTC'");
+            c.commit();
+        } finally {
+            c.setAutoCommit(previousAutoCommit);
+        }
+    }
 }

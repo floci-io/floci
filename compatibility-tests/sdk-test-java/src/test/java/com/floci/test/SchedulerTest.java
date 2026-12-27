@@ -306,6 +306,31 @@ class SchedulerTest {
     }
 
     @Test
+    @Order(18)
+    @DisplayName("CreateSchedule - with KinesisParameters")
+    void createScheduleWithKinesisParameters() {
+        scheduler.createSchedule(CreateScheduleRequest.builder()
+                .name("kinesis-schedule")
+                .scheduleExpression("rate(10 minutes)")
+                .flexibleTimeWindow(FlexibleTimeWindow.builder().mode(FlexibleTimeWindowMode.OFF).build())
+                .target(Target.builder()
+                        .arn("arn:aws:kinesis:us-east-1:000000000000:stream/orders")
+                        .roleArn("arn:aws:iam::000000000000:role/r")
+                        .kinesisParameters(KinesisParameters.builder().partitionKey("order-1").build())
+                        .build())
+                .build());
+
+        try {
+            GetScheduleResponse get = scheduler.getSchedule(GetScheduleRequest.builder()
+                    .name("kinesis-schedule").build());
+            assertThat(get.target().kinesisParameters().partitionKey()).isEqualTo("order-1");
+        } finally {
+            scheduler.deleteSchedule(DeleteScheduleRequest.builder()
+                    .name("kinesis-schedule").build());
+        }
+    }
+
+    @Test
     @Order(19)
     @DisplayName("CreateSchedule - with RetryPolicy")
     void createScheduleWithRetryPolicy() {

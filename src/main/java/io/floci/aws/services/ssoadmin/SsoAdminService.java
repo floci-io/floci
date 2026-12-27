@@ -328,6 +328,36 @@ public class SsoAdminService implements Resettable, StoredResourceArns {
     }
 
     /**
+     * The instances whose identity stores the account may at least read ({@link #identityStoreAccess}): its own, and
+     * its organization's.
+     */
+    public List<SsoInstance> instancesWithReadableIdentityStore(String callerAccountId) {
+        List<SsoInstance> readable = new ArrayList<>(listInstances(callerAccountId));
+        organizationsService.findManagementAccountForResource(callerAccountId)
+                .filter(management -> !management.equals(callerAccountId))
+                .flatMap(management -> {
+                    if (management.equals(defaultAccountId)) {
+                        ensureBootstrapInstance(defaultAccountId, defaultRegion);
+                    }
+                    return AccountAwareStorageBackend.getInAccount(instances, management, management);
+                })
+                .filter(instance -> !instance.accountInstance())
+                .ifPresent(readable::add);
+        return readable;
+    }
+
+    /**
+     * The ARN of the identity store in the account whose instance holds it, or in {@code callerAccountId} and the
+     * partition of {@code region} for a store no instance holds.
+     */
+    public String identityStoreArn(String identityStoreId, String callerAccountId, String region) {
+        return instanceHoldingIdentityStore(identityStoreId, callerAccountId)
+                .map(instance -> identityStoreArn(instance, callerAccountId))
+                .orElseGet(() -> globalArn("identitystore", region, callerAccountId,
+                        "identitystore/" + identityStoreId));
+    }
+
+    /**
      * The instance holding the identity store, read where its account keeps its one instance: the caller's, the
      * default account's, or the one last found holding it ({@code identityStoreOwners}). Only a store none of those
      * holds is looked for among every account's instances, which records each instance's store for the next request,
@@ -420,7 +450,7 @@ public class SsoAdminService implements Resettable, StoredResourceArns {
                 .findFirst();
     }
 
-    private static String identityStoreArn(SsoInstance instance, String accountId) {
+    public static String identityStoreArn(SsoInstance instance, String accountId) {
         String ownerAccountId = instance.ownerAccountId() == null ? accountId : instance.ownerAccountId();
         String partition = AwsArnUtils.partitionOrDefault(
                 instance.instanceArn(), AwsRegions.partitionFor(instance.primaryRegion()));

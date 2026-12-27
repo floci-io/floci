@@ -21135,6 +21135,7 @@
   "entityresolution": {"code": "AccessDeniedException", "status": 403},
   "eventbridge": {"code": "AccessDeniedException", "status": 400},
   "eventbridgev2": {"code": "AccessDeniedException", "status": 403},
+  "firehose": {"code": "AccessDeniedException", "status": 400},
   "fis": {"code": "AccessDeniedException", "status": 400},
   "frauddetector": {"code": "AccessDeniedException", "status": 400},
   "freetier": {"code": "AccessDeniedException", "status": 400},

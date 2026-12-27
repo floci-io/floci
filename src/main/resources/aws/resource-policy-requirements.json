@@ -14,7 +14,7 @@
       "https://docs.aws.amazon.com/prometheus/latest/userguide/AMP-APIReference-Prometheus-Compatible-Apis.html"
     ],
     "fetcher": "tools/aws/fetch_resource_policy_requirements.py",
-    "retrieved": "2026-12-24",
+    "retrieved": "2026-12-27",
     "note": "By the Service Reference's namespace and type, with the paragraph of the AWS page saying so, copied as it stands: each resource type whose own policy must allow a request, which identity policies cannot grant without it within the account either (requirements); each whose grants allow their grantees what policies do not (grants); each permission a type's policy does not give (notEffective); by the Service Reference's namespace, each service whose resources take no resource-based policy, with its page's sentence or its row of the IAM User Guide's table (unsupported); each service whose resource-based policy gives only the actions its page lists (givenOnly); and each service whose resource-based policies do not restrict the root of the account owning the resource (rootUnrestricted)."
   },
   "requirements": [
@@ -76,6 +76,13 @@
     }
   ],
   "unsupported": [
+    {
+      "namespace": "identitystore",
+      "page": "https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_aws-services-that-work-with-iam.html",
+      "row": "IAM Identity Center Identity Store",
+      "column": "Resource-based policies",
+      "value": "No"
+    },
     {
       "namespace": "ram",
       "page": "https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_aws-services-that-work-with-iam.html",
