@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.PassedRoleLookups;
 import io.floci.aws.core.common.RequestChecks;
+import io.floci.aws.core.common.RequestResources;
 import io.floci.aws.core.common.SentRequest;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.services.iam.AccessDeniedMessages.PolicyType;
@@ -229,6 +230,32 @@ public class RoleResourceAccessAuthorizer {
         return heldResourceRefusal(roleArn, use.action(), use.type(), name, account, region, request,
                 target -> conditionContext.forwardedConditions(use, target, region,
                         AwsArnUtils.parse(target).partition(), AwsArnUtils.parse(roleArn).accountId(), request));
+    }
+
+    /**
+     * Returns why the request {@code held} gives an operation may not be made for {@code roleArn}, whose call on
+     * {@code resource} a service is serving: the request that service makes to another as the role, on what the record
+     * of the resource {@code resource} is or lies in holds (DynamoDB's {@code kms:Decrypt} on the customer managed key
+     * a table is encrypted with), decided as {@link #forwardedRefusal} decides it in that resource's account and
+     * Region. Nothing is decided where that service holds no target there ({@link ResourceArnBuilder#heldTarget}); a
+     * target it holds but no longer acts on (a disabled key, or one pending deletion) is refused, as IAM enforcement
+     * refuses it for the signer of a request.
+     */
+    public Optional<String> heldUseRefusal(String roleArn, IamAuthorizedActions.HeldUse held, String resource) {
+        Optional<RequestResources.Within> holder = RequestResources.within(resource, held.of());
+        Optional<String> target = holder.flatMap(within -> resourceArns.heldTarget(held, within));
+        if (target.isEmpty()) {
+            return Optional.empty();
+        }
+        IamAuthorizedActions.Forwarded use = held.use();
+        if (!resourceArns.forwardedService(use).usable(target.get())) {
+            LOG.infov("Role {0} may not have {1} made on {2}, which its service does not act on", roleArn,
+                    use.action(), target.get());
+            return Optional.of(denied(roleArn, use.action(), target.get(), null));
+        }
+        AwsArnUtils.Arn arn = AwsArnUtils.parse(holder.get().arn());
+        return forwardedRefusal(roleArn, use, target.get(), arn.accountId(), arn.region(),
+                held.request(holder.get().variables()));
     }
 
     /**

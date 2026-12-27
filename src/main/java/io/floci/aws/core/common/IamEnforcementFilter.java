@@ -1335,7 +1335,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
             resources.forEach(resource -> RequestResources.within(resource, held.of()).ifPresent(holders::add));
             for (RequestResources.Within holder : holders) {
                 AwsArnUtils.Arn arn = AwsArnUtils.parse(holder.arn());
-                Optional<String> target = heldTarget(held, service, holder);
+                Optional<String> target = arnBuilder.heldTarget(held, holder);
                 if (target.isEmpty()) {
                     continue;
                 }
@@ -1351,25 +1351,6 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
             }
         }
         return false;
-    }
-
-    /**
-     * The resource {@code held}'s request is made on for {@code holder}: what the action's {@code service} holds under
-     * the value the record of {@code holder} holds in the held member, read in its account and Region, where its own
-     * record holds the manager {@code held} is made on (a customer managed key); empty where the record holds nothing
-     * there, the value names nothing the service holds, or it holds another manager.
-     */
-    private Optional<String> heldTarget(IamAuthorizedActions.HeldUse held, StoredResourceArns service,
-                                        RequestResources.Within holder) {
-        AwsArnUtils.Arn arn = AwsArnUtils.parse(holder.arn());
-        StoredResourceArns stored = arnBuilder.storedResourceArns(arn.service());
-        List<String> named = stored == null ? List.of() : stored
-                .recordedValues(holder.arn(), List.of(held.held())).getOrDefault(held.held(), List.of());
-        return named.stream().findFirst()
-                .flatMap(value -> service.findInAccount(held.use().type(), List.of(value), arn.accountId(),
-                        arn.region()))
-                .filter(found -> service.recorded(found, held.managerMember()).filter(held.manager()::equals)
-                        .isPresent());
     }
 
     /**
@@ -2494,7 +2475,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
 
     /** The service a forwarded request goes to, as it holds its resources; null for one holding none by name. */
     private StoredResourceArns forwardedService(IamAuthorizedActions.Forwarded use) {
-        return arnBuilder.storedResourceArns(use.action().substring(0, use.action().indexOf(':')));
+        return arnBuilder.forwardedService(use);
     }
 
     /**
@@ -2919,7 +2900,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         StoredResourceArns service = forwardedService(use);
         Optional<RequestResources.Within> holder = RequestResources.within(resource, held.of());
         Optional<String> target = service == null || holder.isEmpty() ? Optional.empty()
-                : heldTarget(held, service, holder.get());
+                : arnBuilder.heldTarget(held, holder.get());
         if (target.isEmpty()) {
             return Optional.empty();
         }
