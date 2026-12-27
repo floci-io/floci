@@ -208,6 +208,7 @@ AWS::Redshift::ClusterParameterGroup	provisioner
 AWS::Redshift::ClusterSecurityGroup	unchecked:not read yet
 AWS::Redshift::ClusterSubnetGroup	unchecked:not read yet
 AWS::Redshift::EventSubscription	provisioner
+AWS::Redshift::ScheduledAction	engine
 AWS::RedshiftServerless::Namespace	provisioner
 AWS::RedshiftServerless::Workgroup	provisioner
 AWS::Route53::HealthCheck	provisioner

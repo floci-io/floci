@@ -208,6 +208,7 @@ AWS::Redshift::ClusterParameterGroup	none:the update cannot clear every property
 AWS::Redshift::ClusterSecurityGroup	none:an update changes nothing
 AWS::Redshift::ClusterSubnetGroup	unchecked:replaying the previous properties is not checked yet
 AWS::Redshift::EventSubscription	own
+AWS::Redshift::ScheduledAction	own
 AWS::RedshiftServerless::Namespace	own
 AWS::RedshiftServerless::Workgroup	none:the update cannot clear every property
 AWS::Route53::HealthCheck	own
