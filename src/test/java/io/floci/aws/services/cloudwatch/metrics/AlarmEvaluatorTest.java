@@ -30,6 +30,7 @@ import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -546,5 +547,52 @@ class AlarmEvaluatorTest {
         verify(metricsService, never()).setAlarmState(
                 anyString(), anyString(), anyString(), any(), anyString());
         verify(handler).handle(eq(POLICY_ARN), eq(alarm), eq(80.0), eq(REGION));
+    }
+
+    /**
+     * A SetAlarmState call can land, and hold, between this evaluation's read of the alarm and its
+     * own write: the stored state stays whatever that call set, not this tick's computed newState.
+     * Dispatch must follow the stored state, not the local variable the held write never reached.
+     */
+    @Test
+    void aHoldThatLandsDuringEvaluationSuppressesDispatchToo() {
+        MetricAlarm alarm = alarm();
+        when(handlers.iterator()).thenAnswer(inv -> List.of(handler).iterator());
+        when(handler.supports(POLICY_ARN)).thenReturn(true);
+        doAnswer(invocation -> {
+            // simulates a client's SetAlarmState landing after evaluate()'s initial stateHeld
+            // check but before its own write further down.
+            metricsService.forceAlarmState(alarm.getAlarmName(), "OK", "raced", null, REGION);
+            return datapoints(80, 85, 90);
+        }).when(metricsService).getMetricStatistics(
+                any(), any(), any(), any(), any(), anyInt(), any(), any(), anyString());
+
+        evaluator.evaluate(alarm);
+
+        assertEquals("OK", metricsService.describeAlarms(List.of(alarm.getAlarmName()), null, REGION)
+                .getFirst().getStateValue());
+        verify(handler, never()).handle(anyString(), any(), anyDouble(), anyString());
+    }
+
+    /**
+     * A forced ALARM is not evaluated while it holds, and its actions fire once, from SetAlarmState
+     * itself (as on AWS); evaluator ticks during the hold must not dispatch them again. The metrics
+     * say nothing about a forced state, so NaN is handed over and the handler applies its own policy.
+     */
+    @Test
+    void aHeldForcedAlarmDispatchesItsActionsOnceNotOnEveryTick() {
+        MetricAlarm alarm = alarm();
+        when(handlers.iterator()).thenAnswer(inv -> List.of(handler).iterator());
+        when(handler.supports(POLICY_ARN)).thenReturn(true);
+        metricsService.forceAlarmState(alarm.getAlarmName(), "ALARM", "forced", null, REGION);
+
+        evaluator.evaluate(alarm);
+        evaluator.evaluateAll();
+        evaluator.evaluateAll();
+        evaluator.evaluateAll();
+
+        verify(handler, times(1)).handle(eq(POLICY_ARN), any(), eq(Double.NaN), eq(REGION));
+        verify(metricsService, never()).getMetricStatistics(
+                any(), any(), any(), any(), any(), anyInt(), any(), any(), anyString());
     }
 }

@@ -2,6 +2,7 @@ package io.floci.aws.services.apigatewayv2.websocket;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsEndpoints;
+import io.floci.aws.core.common.Base64Url;
 import io.floci.aws.core.common.RegionResolver;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -18,6 +19,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.ThreadLocalRandom;
 
 /**
  * Constructs AWS-compatible WebSocket proxy event JSON payloads for Lambda invocations.
@@ -150,7 +152,7 @@ public class WebSocketProxyEventBuilder {
         requestContext.put("apiId", connection.getApiId());
         requestContext.put("stage", connection.getStageName());
         requestContext.put("connectionId", connection.getConnectionId());
-        requestContext.put("domainName", buildDomainName(connection.getApiId(), connection.getRegion()));
+        requestContext.put("domainName", domainName(connection));
 
         String requestId = UUID.randomUUID().toString();
         requestContext.put("requestId", requestId);
@@ -177,9 +179,13 @@ public class WebSocketProxyEventBuilder {
 
         ctx.put("routeKey", routeKey);
         ctx.put("eventType", eventType);
+        if ("MESSAGE".equals(eventType)) {
+            ctx.put("messageId", newId());
+        }
 
-        String extendedRequestId = UUID.randomUUID().toString();
-        ctx.put("extendedRequestId", extendedRequestId);
+        // AWS gives a WebSocket event one id as both its requestId and its extendedRequestId
+        String requestId = UUID.randomUUID().toString();
+        ctx.put("extendedRequestId", requestId);
 
         long now = System.currentTimeMillis();
         ctx.put("requestTime", formatRequestTime(now));
@@ -190,9 +196,8 @@ public class WebSocketProxyEventBuilder {
 
         putIdentity(ctx, connection);
 
-        String requestId = UUID.randomUUID().toString();
         ctx.put("requestId", requestId);
-        ctx.put("domainName", buildDomainName(connection.getApiId(), connection.getRegion()));
+        ctx.put("domainName", domainName(connection));
         ctx.put("connectionId", connection.getConnectionId());
         ctx.put("apiId", connection.getApiId());
 
@@ -285,8 +290,24 @@ public class WebSocketProxyEventBuilder {
         }
     }
 
-    private String buildDomainName(String apiId, String region) {
-        return AwsEndpoints.executeApiHost(apiId, region);
+    /**
+     * A new connection or message id: URL-safe base64 of 9 random bytes, 12 characters with no padding. AWS gives a
+     * connection's {@code connectionId} and each message's {@code messageId} in one shape, base64 of random bytes
+     * such as {@code "L0SM9cOFvHcCIhw="}.
+     */
+    static String newId() {
+        byte[] bytes = new byte[9];
+        ThreadLocalRandom.current().nextBytes(bytes);
+        return Base64Url.encode(bytes);
+    }
+
+    /**
+     * The event's {@code domainName}: the custom domain the connection came through, as AWS gives it, or else the
+     * API's execute-api host.
+     */
+    private static String domainName(ConnectionInfo connection) {
+        return connection.getDomainName() != null ? connection.getDomainName()
+                : AwsEndpoints.executeApiHost(connection.getApiId(), connection.getRegion());
     }
 
     String buildMethodArn(String region, String apiId, String stageName) {

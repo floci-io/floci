@@ -3,11 +3,9 @@ package io.floci.aws.services.emr;
 import com.github.dockerjava.api.command.TopContainerResponse;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.JacksonConfig;
-import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLiveness;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
-import io.floci.aws.core.common.docker.RetryingTarCopier;
 import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsService;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.CloudFormationSettingsProfile;
@@ -16,6 +14,8 @@ import io.floci.aws.testing.EmrRequests;
 import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.floci.aws.testing.S3TestClients;
+import io.floci.core.docker.ContainerExec;
+import io.floci.core.docker.RetryingTarCopier;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import io.restassured.response.Response;
@@ -379,6 +379,46 @@ class EmrDockerRunnerNightlyIntegrationTest {
     }
 
     @Test
+    void aClusterWhoseSecurityConfigurationEncryptsItsLocalDisksCarriesItsHdfsBlocksEncryptedWithAes() {
+        String securityConfiguration = "docker-runner-local-disk-" + System.nanoTime();
+        emr("CreateSecurityConfiguration", JSON.createObjectNode().put("Name", securityConfiguration)
+                .put("SecurityConfiguration", """
+                    {"EncryptionConfiguration": {"EnableInTransitEncryption": false, "EnableAtRestEncryption": true,
+                      "AtRestEncryptionConfiguration": {"LocalDiskEncryptionConfiguration": {
+                        "EncryptionKeyProviderType": "AwsKms",
+                        "AwsKmsKey": "arn:aws:kms:us-east-1:000000000000:key/disks"}}}}""").toString())
+                .then().statusCode(200);
+        cleanup.register(() -> emr("DeleteSecurityConfiguration", "{\"Name\":\"" + securityConfiguration + "\"}"));
+        startCluster("[]", null, "", securityConfiguration);
+
+        // A step's copies into the cluster's HDFS and back out go through its DataNode, which asks for encryption.
+        assertEquals("COMPLETED", runStep("command-runner.jar", "s3-dist-cp",
+                "--src", s3Uri("in/"), "--dest", "hdfs:///encrypted/"));
+        assertEquals("COMPLETED", runStep("command-runner.jar", "s3-dist-cp",
+                "--src", "hdfs:///encrypted/", "--dest", s3Uri("encrypted/")));
+        assertEquals(WORDS,
+                s3.getObjectAsBytes(request -> request.bucket(bucket).key("encrypted/words.txt")).asUtf8String());
+        // A Hadoop client logging its handshake with the DataNode.
+        String saslLogged = "printf '%s\\n' 'log4j.rootLogger=WARN,console'"
+                + " 'log4j.appender.console=org.apache.log4j.ConsoleAppender'"
+                + " 'log4j.appender.console.layout=org.apache.log4j.PatternLayout'"
+                + " 'log4j.logger.org.apache.hadoop.hdfs.protocol.datatransfer.sasl=DEBUG'"
+                + " > /tmp/floci-sasl-log4j.properties"
+                + " && HADOOP_CLIENT_OPTS=-Dlog4j.configuration=file:/tmp/floci-sasl-log4j.properties";
+        // A step's own client, with the step's configuration, reads the block encrypted with AES, and fails otherwise.
+        assertEquals("COMPLETED", runStep("command-runner.jar", "bash", "-c", saslLogged
+                + " hadoop fs -cat hdfs:///encrypted/words.txt 2>&1"
+                + " | grep -q 'Client using cipher suite AES/CTR/NoPadding'"));
+        // So does a client on the node, with the node's configuration.
+        String hdfs = ContainerStorageHelper.dockerName(config, "emr-" + clusterId + "-hdfs");
+        ContainerExec.Result read = ContainerExec.runMerged(lifecycle.getDockerClient(), hdfs,
+                new String[]{"bash", "-c", saslLogged + " hdfs dfs -cat hdfs:///encrypted/words.txt"}, 120);
+        assertEquals(0, read.exitCode(), read.summary());
+        assertTrue(read.stdout().contains("Client using cipher suite AES/CTR/NoPadding"), read.stdout());
+        assertTrue(read.stdout().contains("a b a") && read.stdout().contains("c b a"), read.stdout());
+    }
+
+    @Test
     void aClustersSparkEnvExportReachesItsSparkStepsDriver() {
         put("side/env.py", """
                 import os, sys
@@ -528,8 +568,15 @@ class EmrDockerRunnerNightlyIntegrationTest {
 
     /** The same, with the instance groups {@code moreGroups}, each led by a comma, after its primary node's. */
     private void startCluster(String configurations, String logUri, String moreGroups) {
+        startCluster(configurations, logUri, moreGroups, null);
+    }
+
+    /** The same, with {@code securityConfiguration} as its SecurityConfiguration when that is not null. */
+    private void startCluster(String configurations, String logUri, String moreGroups, String securityConfiguration) {
         clusterId = emr("RunJobFlow", "{\"Name\":\"docker-runner\",\"ReleaseLabel\":\"emr-7.5.0\","
                 + (logUri == null ? "" : "\"LogUri\":\"" + logUri + "\",")
+                + (securityConfiguration == null ? ""
+                        : "\"SecurityConfiguration\":\"" + securityConfiguration + "\",")
                 + "\"Applications\":[{\"Name\":\"Hadoop\"},{\"Name\":\"Spark\"}],"
                 + "\"Configurations\":" + configurations + ","
                 + "\"Instances\":{\"KeepJobFlowAliveWhenNoSteps\":true,\"InstanceGroups\":[{\"Name\":\"primary\","

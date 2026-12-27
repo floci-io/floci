@@ -1,12 +1,10 @@
 package io.floci.aws.services.ses;
 
-import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.services.ses.model.Tenant;
 import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.function.Executable;
 
 import java.security.SecureRandom;
 import java.time.Clock;
@@ -14,9 +12,9 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 
+import static io.floci.aws.services.ses.SesAssertions.assertBadRequest;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
  * The ListTenants {@code Filter}. Every message and precedence below is what SES v2 answered in
@@ -62,29 +60,29 @@ class SesTenantListFilterServiceTest {
 
     @Test
     void name_needsThreeCharacters_andHasNoUpperBoundOfItsOwn() {
-        assertRefused("TENANT_NAME_CONTAINS must be at least 3 characters.",
+        assertBadRequest("TENANT_NAME_CONTAINS must be at least 3 characters.",
                 () -> list(Map.of("TENANT_NAME_CONTAINS", "ab"), null, null));
-        assertRefused("TENANT_NAME_CONTAINS must be at least 3 characters.",
+        assertBadRequest("TENANT_NAME_CONTAINS must be at least 3 characters.",
                 () -> list(Map.of("TENANT_NAME_CONTAINS", "😀😀"), null, null));
         assertEquals(List.of(), names(Map.of("TENANT_NAME_CONTAINS", "a".repeat(65))));
     }
 
     @Test
     void sendingStatus_isCaseSensitive() {
-        assertRefused("Invalid sending status <enabled>.",
+        assertBadRequest("Invalid sending status <enabled>.",
                 () -> list(Map.of("SENDING_STATUS", "enabled"), null, null));
-        assertRefused("Invalid sending status <BOGUS>.", () -> list(Map.of("SENDING_STATUS", "BOGUS"), null, null));
+        assertBadRequest("Invalid sending status <BOGUS>.", () -> list(Map.of("SENDING_STATUS", "BOGUS"), null, null));
     }
 
     @Test
     void precedence_pageSizeAndEmptyTokenComeBeforeTheFilter() {
-        assertRefused("1 validation error detected: Value '0' at 'pageSize' failed to satisfy constraint: "
+        assertBadRequest("1 validation error detected: Value '0' at 'pageSize' failed to satisfy constraint: "
                         + "Member must have value greater than or equal to 1",
                 () -> list(Map.of("SENDING_STATUS", "BOGUS"), 0, null));
-        assertRefused("1 validation error detected: Value '' at 'nextToken' failed to satisfy constraint: "
+        assertBadRequest("1 validation error detected: Value '' at 'nextToken' failed to satisfy constraint: "
                         + "Member must have length greater than or equal to 1",
                 () -> list(Map.of("TENANT_NAME_CONTAINS", "ab"), null, ""));
-        assertRefused("Invalid sending status <BOGUS>.",
+        assertBadRequest("Invalid sending status <BOGUS>.",
                 () -> list(Map.of("SENDING_STATUS", "BOGUS"), null, "garbage"));
     }
 
@@ -100,10 +98,10 @@ class SesTenantListFilterServiceTest {
     @Test
     void token_isBoundToTheFilter_bothWays() {
         String filtered = list(Map.of("TENANT_NAME_CONTAINS", "filter"), 1, null).nextToken();
-        assertRefused("Invalid Next Token", () -> list(Map.of(), 1, filtered));
-        assertRefused("Invalid Next Token", () -> list(Map.of("SENDING_STATUS", "ENABLED"), 1, filtered));
+        assertBadRequest("Invalid Next Token", () -> list(Map.of(), 1, filtered));
+        assertBadRequest("Invalid Next Token", () -> list(Map.of("SENDING_STATUS", "ENABLED"), 1, filtered));
         String unfiltered = list(Map.of(), 1, null).nextToken();
-        assertRefused("Invalid Next Token", () -> list(Map.of("TENANT_NAME_CONTAINS", "filter"), 1, unfiltered));
+        assertBadRequest("Invalid Next Token", () -> list(Map.of("TENANT_NAME_CONTAINS", "filter"), 1, unfiltered));
         assertEquals(List.of("filter-beta"), names(list(Map.of(), 1, unfiltered)));
     }
 
@@ -117,11 +115,5 @@ class SesTenantListFilterServiceTest {
 
     private static List<String> names(PaginatedResult<Tenant> page) {
         return page.items().stream().map(Tenant::tenantName).toList();
-    }
-
-    private static void assertRefused(String message, Executable call) {
-        AwsException e = assertThrows(AwsException.class, call);
-        assertEquals("BadRequestException", e.getErrorCode());
-        assertEquals(message, e.getMessage());
     }
 }

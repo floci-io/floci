@@ -1,0 +1,1812 @@
+{
+  "_source": {
+    "generator": "tools/aws/regen_firehose_shapes.py",
+    "botocore": "botocore 1.45.5 (local/aws/botocore)"
+  },
+  "operations": {
+    "CreateDeliveryStream": "CreateDeliveryStreamInput",
+    "UpdateDestination": "UpdateDestinationInput"
+  },
+  "shapes": {
+    "AWSKMSKeyARN": {
+      "type": "string",
+      "min": 1,
+      "max": 512,
+      "pattern": "arn:.*:kms:[a-zA-Z0-9\\-]+:\\d{12}:(key|alias)/[a-zA-Z_0-9+=,.@\\-_/]+"
+    },
+    "AWSKMSKeyARNForSSE": {
+      "type": "string",
+      "min": 1,
+      "max": 512,
+      "pattern": "arn:.*:kms:[a-zA-Z0-9\\-]+:\\d{12}:key/[a-zA-Z_0-9+=,.@\\-_/]+"
+    },
+    "AmazonOpenSearchServerlessBufferingHints": {
+      "type": "structure",
+      "members": {
+        "IntervalInSeconds": "AmazonOpenSearchServerlessBufferingIntervalInSeconds",
+        "SizeInMBs": "AmazonOpenSearchServerlessBufferingSizeInMBs"
+      }
+    },
+    "AmazonOpenSearchServerlessBufferingIntervalInSeconds": {
+      "type": "integer",
+      "min": 0,
+      "max": 900
+    },
+    "AmazonOpenSearchServerlessBufferingSizeInMBs": {
+      "type": "integer",
+      "min": 1,
+      "max": 100
+    },
+    "AmazonOpenSearchServerlessCollectionEndpoint": {
+      "type": "string",
+      "min": 1,
+      "max": 512,
+      "pattern": "https:.*"
+    },
+    "AmazonOpenSearchServerlessDestinationConfiguration": {
+      "type": "structure",
+      "required": [
+        "RoleARN",
+        "IndexName",
+        "S3Configuration"
+      ],
+      "members": {
+        "RoleARN": "RoleARN",
+        "CollectionEndpoint": "AmazonOpenSearchServerlessCollectionEndpoint",
+        "IndexName": "AmazonOpenSearchServerlessIndexName",
+        "BufferingHints": "AmazonOpenSearchServerlessBufferingHints",
+        "RetryOptions": "AmazonOpenSearchServerlessRetryOptions",
+        "S3BackupMode": "AmazonOpenSearchServerlessS3BackupMode",
+        "S3Configuration": "S3DestinationConfiguration",
+        "ProcessingConfiguration": "ProcessingConfiguration",
+        "CloudWatchLoggingOptions": "CloudWatchLoggingOptions",
+        "VpcConfiguration": "VpcConfiguration"
+      }
+    },
+    "AmazonOpenSearchServerlessDestinationUpdate": {
+      "type": "structure",
+      "members": {
+        "RoleARN": "RoleARN",
+        "CollectionEndpoint": "AmazonOpenSearchServerlessCollectionEndpoint",
+        "IndexName": "AmazonOpenSearchServerlessIndexName",
+        "BufferingHints": "AmazonOpenSearchServerlessBufferingHints",
+        "RetryOptions": "AmazonOpenSearchServerlessRetryOptions",
+        "S3Update": "S3DestinationUpdate",
+        "ProcessingConfiguration": "ProcessingConfiguration",
+        "CloudWatchLoggingOptions": "CloudWatchLoggingOptions"
+      }
+    },
+    "AmazonOpenSearchServerlessIndexName": {
+      "type": "string",
+      "min": 1,
+      "max": 80,
+      "pattern": ".*"
+    },
+    "AmazonOpenSearchServerlessRetryDurationInSeconds": {
+      "type": "integer",
+      "min": 0,
+      "max": 7200
+    },
+    "AmazonOpenSearchServerlessRetryOptions": {
+      "type": "structure",
+      "members": {
+        "DurationInSeconds": "AmazonOpenSearchServerlessRetryDurationInSeconds"
+      }
+    },
+    "AmazonOpenSearchServerlessS3BackupMode": {
+      "type": "string",
+      "enum": [
+        "FailedDocumentsOnly",
+        "AllDocuments"
+      ]
+    },
+    "AmazonopensearchserviceBufferingHints": {
+      "type": "structure",
+      "members": {
+        "IntervalInSeconds": "AmazonopensearchserviceBufferingIntervalInSeconds",
+        "SizeInMBs": "AmazonopensearchserviceBufferingSizeInMBs"
+      }
+    },
+    "AmazonopensearchserviceBufferingIntervalInSeconds": {
+      "type": "integer",
+      "min": 0,
+      "max": 900
+    },
+    "AmazonopensearchserviceBufferingSizeInMBs": {
+      "type": "integer",
+      "min": 1,
+      "max": 100
+    },
+    "AmazonopensearchserviceClusterEndpoint": {
+      "type": "string",
+      "min": 1,
+      "max": 512,
+      "pattern": "https:.*"
+    },
+    "AmazonopensearchserviceDestinationConfiguration": {
+      "type": "structure",
+      "required": [
+        "RoleARN",
+        "IndexName",
+        "S3Configuration"
+      ],
+      "members": {
+        "RoleARN": "RoleARN",
+        "DomainARN": "AmazonopensearchserviceDomainARN",
+        "ClusterEndpoint": "AmazonopensearchserviceClusterEndpoint",
+        "IndexName": "AmazonopensearchserviceIndexName",
+        "TypeName": "AmazonopensearchserviceTypeName",
+        "IndexRotationPeriod": "AmazonopensearchserviceIndexRotationPeriod",
+        "BufferingHints": "AmazonopensearchserviceBufferingHints",
+        "RetryOptions": "AmazonopensearchserviceRetryOptions",
+        "S3BackupMode": "AmazonopensearchserviceS3BackupMode",
+        "S3Configuration": "S3DestinationConfiguration",
+        "ProcessingConfiguration": "ProcessingConfiguration",
+        "CloudWatchLoggingOptions": "CloudWatchLoggingOptions",
+        "VpcConfiguration": "VpcConfiguration",
+        "DocumentIdOptions": "DocumentIdOptions"
+      }
+    },
+    "AmazonopensearchserviceDestinationUpdate": {
+      "type": "structure",
+      "members": {
+        "RoleARN": "RoleARN",
+        "DomainARN": "AmazonopensearchserviceDomainARN",
+        "ClusterEndpoint": "AmazonopensearchserviceClusterEndpoint",
+        "IndexName": "AmazonopensearchserviceIndexName",
+        "TypeName": "AmazonopensearchserviceTypeName",
+        "IndexRotationPeriod": "AmazonopensearchserviceIndexRotationPeriod",
+        "BufferingHints": "AmazonopensearchserviceBufferingHints",
+        "RetryOptions": "AmazonopensearchserviceRetryOptions",
+        "S3Update": "S3DestinationUpdate",
+        "ProcessingConfiguration": "ProcessingConfiguration",
+        "CloudWatchLoggingOptions": "CloudWatchLoggingOptions",
+        "DocumentIdOptions": "DocumentIdOptions"
+      }
+    },
+    "AmazonopensearchserviceDomainARN": {
+      "type": "string",
+      "min": 1,
+      "max": 512,
+      "pattern": "arn:.*:es:[a-zA-Z0-9\\-]+:\\d{12}:domain/[a-z][-0-9a-z]{2,27}"
+    },
+    "AmazonopensearchserviceIndexName": {
+      "type": "string",
+      "min": 1,
+      "max": 80,
+      "pattern": ".*"
+    },
+    "AmazonopensearchserviceIndexRotationPeriod": {
+      "type": "string",
+      "enum": [
+        "NoRotation",
+        "OneHour",
+        "OneDay",
+        "OneWeek",
+        "OneMonth"
+      ]
+    },
+    "AmazonopensearchserviceRetryDurationInSeconds": {
+      "type": "integer",
+      "min": 0,
+      "max": 7200
+    },
+    "AmazonopensearchserviceRetryOptions": {
+      "type": "structure",
+      "members": {
+        "DurationInSeconds": "AmazonopensearchserviceRetryDurationInSeconds"
+      }
+    },
+    "AmazonopensearchserviceS3BackupMode": {
+      "type": "string",
+      "enum": [
+        "FailedDocumentsOnly",
+        "AllDocuments"
+      ]
+    },
+    "AmazonopensearchserviceTypeName": {
+      "type": "string",
+      "min": 0,
+      "max": 100,
+      "pattern": ".*"
+    },
+    "AuthenticationConfiguration": {
+      "type": "structure",
+      "required": [
+        "RoleARN",
+        "Connectivity"
+      ],
+      "members": {
+        "RoleARN": "RoleARN",
+        "Connectivity": "Connectivity"
+      }
+    },
+    "BlockSizeBytes": {
+      "type": "integer",
+      "min": 67108864
+    },
+    "BooleanObject": {
+      "type": "boolean"
+    },
+    "BucketARN": {
+      "type": "string",
+      "min": 1,
+      "max": 2048,
+      "pattern": "arn:.*:s3:::[\\w\\.\\-]{1,255}"
+    },
+    "BufferingHints": {
+      "type": "structure",
+      "members": {
+        "SizeInMBs": "SizeInMBs",
+        "IntervalInSeconds": "IntervalInSeconds"
+      }
+    },
+    "CatalogConfiguration": {
+      "type": "structure",
+      "members": {
+        "CatalogARN": "GlueDataCatalogARN",
+        "WarehouseLocation": "WarehouseLocation"
+      }
+    },
+    "CloudWatchLoggingOptions": {
+      "type": "structure",
+      "members": {
+        "Enabled": "BooleanObject",
+        "LogGroupName": "LogGroupName",
+        "LogStreamName": "LogStreamName"
+      }
+    },
+    "ClusterJDBCURL": {
+      "type": "string",
+      "min": 1,
+      "max": 512,
+      "pattern": "jdbc:(redshift|postgresql)://((?!-)[A-Za-z0-9-]{1,63}(?<!-)\\.)+(redshift(-serverless)?)\\.([a-zA-Z0-9\\.\\-]+):\\d{1,5}/[a-zA-Z0-9_$-]+"
+    },
+    "ColumnToJsonKeyMappings": {
+      "type": "map",
+      "key": "NonEmptyStringWithoutWhitespace",
+      "value": "NonEmptyString"
+    },
+    "CompressionFormat": {
+      "type": "string",
+      "enum": [
+        "UNCOMPRESSED",
+        "GZIP",
+        "ZIP",
+        "Snappy",
+        "HADOOP_SNAPPY"
+      ]
+    },
+    "Connectivity": {
+      "type": "string",
+      "enum": [
+        "PUBLIC",
+        "PRIVATE"
+      ]
+    },
+    "ContentEncoding": {
+      "type": "string",
+      "enum": [
+        "NONE",
+        "GZIP"
+      ]
+    },
+    "CopyCommand": {
+      "type": "structure",
+      "required": [
+        "DataTableName"
+      ],
+      "members": {
+        "DataTableName": "DataTableName",
+        "DataTableColumns": "DataTableColumns",
+        "CopyOptions": "CopyOptions"
+      }
+    },
+    "CopyOptions": {
+      "type": "string",
+      "min": 0,
+      "max": 10240,
+      "pattern": ".*"
+    },
+    "CreateDeliveryStreamInput": {
+      "type": "structure",
+      "required": [
+        "DeliveryStreamName"
+      ],
+      "members": {
+        "DeliveryStreamName": "DeliveryStreamName",
+        "DeliveryStreamType": "DeliveryStreamType",
+        "DirectPutSourceConfiguration": "DirectPutSourceConfiguration",
+        "KinesisStreamSourceConfiguration": "KinesisStreamSourceConfiguration",
+        "DeliveryStreamEncryptionConfigurationInput": "DeliveryStreamEncryptionConfigurationInput",
+        "S3DestinationConfiguration": "S3DestinationConfiguration",
+        "ExtendedS3DestinationConfiguration": "ExtendedS3DestinationConfiguration",
+        "RedshiftDestinationConfiguration": "RedshiftDestinationConfiguration",
+        "ElasticsearchDestinationConfiguration": "ElasticsearchDestinationConfiguration",
+        "AmazonopensearchserviceDestinationConfiguration": "AmazonopensearchserviceDestinationConfiguration",
+        "SplunkDestinationConfiguration": "SplunkDestinationConfiguration",
+        "HttpEndpointDestinationConfiguration": "HttpEndpointDestinationConfiguration",
+        "Tags": "TagDeliveryStreamInputTagList",
+        "AmazonOpenSearchServerlessDestinationConfiguration": "AmazonOpenSearchServerlessDestinationConfiguration",
+        "MSKSourceConfiguration": "MSKSourceConfiguration",
+        "SnowflakeDestinationConfiguration": "SnowflakeDestinationConfiguration",
+        "IcebergDestinationConfiguration": "IcebergDestinationConfiguration",
+        "DatabaseSourceConfiguration": "DatabaseSourceConfiguration"
+      }
+    },
+    "CustomTimeZone": {
+      "type": "string",
+      "min": 0,
+      "max": 50,
+      "pattern": "^$|[a-zA-Z/_]+"
+    },
+    "DataFormatConversionConfiguration": {
+      "type": "structure",
+      "members": {
+        "SchemaConfiguration": "SchemaConfiguration",
+        "InputFormatConfiguration": "InputFormatConfiguration",
+        "OutputFormatConfiguration": "OutputFormatConfiguration",
+        "Enabled": "BooleanObject"
+      }
+    },
+    "DataTableColumns": {
+      "type": "string",
+      "min": 0,
+      "max": 10240,
+      "pattern": ".*"
+    },
+    "DataTableName": {
+      "type": "string",
+      "min": 1,
+      "max": 512,
+      "pattern": ".*"
+    },
+    "DatabaseColumnIncludeOrExcludeList": {
+      "type": "list",
+      "member": "DatabaseColumnName"
+    },
+    "DatabaseColumnList": {
+      "type": "structure",
+      "members": {
+        "Include": "DatabaseColumnIncludeOrExcludeList",
+        "Exclude": "DatabaseColumnIncludeOrExcludeList"
+      }
+    },
+    "DatabaseColumnName": {
+      "type": "string",
+      "min": 1,
+      "max": 194,
+      "pattern": "[\\u0001-\\uFFFF]*"
+    },
+    "DatabaseEndpoint": {
+      "type": "string",
+      "min": 1,
+      "max": 255,
+      "pattern": "^(?!\\s*$).+"
+    },
+    "DatabaseIncludeOrExcludeList": {
+      "type": "list",
+      "member": "DatabaseName"
+    },
+    "DatabaseList": {
+      "type": "structure",
+      "members": {
+        "Include": "DatabaseIncludeOrExcludeList",
+        "Exclude": "DatabaseIncludeOrExcludeList"
+      }
+    },
+    "DatabaseName": {
+      "type": "string",
+      "min": 1,
+      "max": 64,
+      "pattern": "[\\u0001-\\uFFFF]*"
+    },
+    "DatabasePort": {
+      "type": "integer",
+      "min": 0,
+      "max": 65535
+    },
+    "DatabaseSourceAuthenticationConfiguration": {
+      "type": "structure",
+      "required": [
+        "SecretsManagerConfiguration"
+      ],
+      "members": {
+        "SecretsManagerConfiguration": "SecretsManagerConfiguration"
+      }
+    },
+    "DatabaseSourceConfiguration": {
+      "type": "structure",
+      "required": [
+        "Type",
+        "Endpoint",
+        "Port",
+        "Databases",
+        "Tables",
+        "SnapshotWatermarkTable",
+        "DatabaseSourceAuthenticationConfiguration",
+        "DatabaseSourceVPCConfiguration"
+      ],
+      "members": {
+        "Type": "DatabaseType",
+        "Endpoint": "DatabaseEndpoint",
+        "Port": "DatabasePort",
+        "SSLMode": "SSLMode",
+        "Databases": "DatabaseList",
+        "Tables": "DatabaseTableList",
+        "Columns": "DatabaseColumnList",
+        "SurrogateKeys": "DatabaseSurrogateKeyList",
+        "SnapshotWatermarkTable": "DatabaseTableName",
+        "DatabaseSourceAuthenticationConfiguration": "DatabaseSourceAuthenticationConfiguration",
+        "DatabaseSourceVPCConfiguration": "DatabaseSourceVPCConfiguration"
+      }
+    },
+    "DatabaseSourceVPCConfiguration": {
+      "type": "structure",
+      "required": [
+        "VpcEndpointServiceName"
+      ],
+      "members": {
+        "VpcEndpointServiceName": "VpcEndpointServiceName"
+      }
+    },
+    "DatabaseSurrogateKeyList": {
+      "type": "list",
+      "member": "NonEmptyStringWithoutWhitespace"
+    },
+    "DatabaseTableIncludeOrExcludeList": {
+      "type": "list",
+      "member": "DatabaseTableName"
+    },
+    "DatabaseTableList": {
+      "type": "structure",
+      "members": {
+        "Include": "DatabaseTableIncludeOrExcludeList",
+        "Exclude": "DatabaseTableIncludeOrExcludeList"
+      }
+    },
+    "DatabaseTableName": {
+      "type": "string",
+      "min": 1,
+      "max": 129,
+      "pattern": "[\\u0001-\\uFFFF]*"
+    },
+    "DatabaseType": {
+      "type": "string",
+      "enum": [
+        "MySQL",
+        "PostgreSQL"
+      ]
+    },
+    "DefaultDocumentIdFormat": {
+      "type": "string",
+      "enum": [
+        "FIREHOSE_DEFAULT",
+        "NO_DOCUMENT_ID"
+      ]
+    },
+    "DeliveryStreamEncryptionConfigurationInput": {
+      "type": "structure",
+      "required": [
+        "KeyType"
+      ],
+      "members": {
+        "KeyARN": "AWSKMSKeyARNForSSE",
+        "KeyType": "KeyType"
+      }
+    },
+    "DeliveryStreamName": {
+      "type": "string",
+      "min": 1,
+      "max": 64,
+      "pattern": "[a-zA-Z0-9_.-]+"
+    },
+    "DeliveryStreamType": {
+      "type": "string",
+      "enum": [
+        "DirectPut",
+        "KinesisStreamAsSource",
+        "MSKAsSource",
+        "DatabaseAsSource"
+      ]
+    },
+    "DeliveryStreamVersionId": {
+      "type": "string",
+      "min": 1,
+      "max": 50,
+      "pattern": "[0-9]+"
+    },
+    "Deserializer": {
+      "type": "structure",
+      "members": {
+        "OpenXJsonSerDe": "OpenXJsonSerDe",
+        "HiveJsonSerDe": "HiveJsonSerDe"
+      }
+    },
+    "DestinationId": {
+      "type": "string",
+      "min": 1,
+      "max": 100,
+      "pattern": "[a-zA-Z0-9-]+"
+    },
+    "DestinationTableConfiguration": {
+      "type": "structure",
+      "required": [
+        "DestinationTableName",
+        "DestinationDatabaseName"
+      ],
+      "members": {
+        "DestinationTableName": "StringWithLettersDigitsUnderscoresDots",
+        "DestinationDatabaseName": "StringWithLettersDigitsUnderscoresDots",
+        "UniqueKeys": "ListOfNonEmptyStringsWithoutWhitespace",
+        "PartitionSpec": "PartitionSpec",
+        "S3ErrorOutputPrefix": "ErrorOutputPrefix"
+      }
+    },
+    "DestinationTableConfigurationList": {
+      "type": "list",
+      "member": "DestinationTableConfiguration"
+    },
+    "DirectPutSourceConfiguration": {
+      "type": "structure",
+      "required": [
+        "ThroughputHintInMBs"
+      ],
+      "members": {
+        "ThroughputHintInMBs": "ThroughputHintInMBs"
+      }
+    },
+    "DocumentIdOptions": {
+      "type": "structure",
+      "required": [
+        "DefaultDocumentIdFormat"
+      ],
+      "members": {
+        "DefaultDocumentIdFormat": "DefaultDocumentIdFormat"
+      }
+    },
+    "DynamicPartitioningConfiguration": {
+      "type": "structure",
+      "members": {
+        "RetryOptions": "RetryOptions",
+        "Enabled": "BooleanObject"
+      }
+    },
+    "ElasticsearchBufferingHints": {
+      "type": "structure",
+      "members": {
+        "IntervalInSeconds": "ElasticsearchBufferingIntervalInSeconds",
+        "SizeInMBs": "ElasticsearchBufferingSizeInMBs"
+      }
+    },
+    "ElasticsearchBufferingIntervalInSeconds": {
+      "type": "integer",
+      "min": 0,
+      "max": 900
+    },
+    "ElasticsearchBufferingSizeInMBs": {
+      "type": "integer",
+      "min": 1,
+      "max": 100
+    },
+    "ElasticsearchClusterEndpoint": {
+      "type": "string",
+      "min": 1,
+      "max": 512,
+      "pattern": "https:.*"
+    },
+    "ElasticsearchDestinationConfiguration": {
+      "type": "structure",
+      "required": [
+        "RoleARN",
+        "IndexName",
+        "S3Configuration"
+      ],
+      "members": {
+        "RoleARN": "RoleARN",
+        "DomainARN": "ElasticsearchDomainARN",
+        "ClusterEndpoint": "ElasticsearchClusterEndpoint",
+        "IndexName": "ElasticsearchIndexName",
+        "TypeName": "ElasticsearchTypeName",
+        "IndexRotationPeriod": "ElasticsearchIndexRotationPeriod",
+        "BufferingHints": "ElasticsearchBufferingHints",
+        "RetryOptions": "ElasticsearchRetryOptions",
+        "S3BackupMode": "ElasticsearchS3BackupMode",
+        "S3Configuration": "S3DestinationConfiguration",
+        "ProcessingConfiguration": "ProcessingConfiguration",
+        "CloudWatchLoggingOptions": "CloudWatchLoggingOptions",
+        "VpcConfiguration": "VpcConfiguration",
+        "DocumentIdOptions": "DocumentIdOptions"
+      }
+    },
+    "ElasticsearchDestinationUpdate": {
+      "type": "structure",
+      "members": {
+        "RoleARN": "RoleARN",
+        "DomainARN": "ElasticsearchDomainARN",
+        "ClusterEndpoint": "ElasticsearchClusterEndpoint",
+        "IndexName": "ElasticsearchIndexName",
+        "TypeName": "ElasticsearchTypeName",
+        "IndexRotationPeriod": "ElasticsearchIndexRotationPeriod",
+        "BufferingHints": "ElasticsearchBufferingHints",
+        "RetryOptions": "ElasticsearchRetryOptions",
+        "S3Update": "S3DestinationUpdate",
+        "ProcessingConfiguration": "ProcessingConfiguration",
+        "CloudWatchLoggingOptions": "CloudWatchLoggingOptions",
+        "DocumentIdOptions": "DocumentIdOptions"
+      }
+    },
+    "ElasticsearchDomainARN": {
+      "type": "string",
+      "min": 1,
+      "max": 512,
+      "pattern": "arn:.*:es:[a-zA-Z0-9\\-]+:\\d{12}:domain/[a-z][-0-9a-z]{2,27}"
+    },
+    "ElasticsearchIndexName": {
+      "type": "string",
+      "min": 1,
+      "max": 80,
+      "pattern": ".*"
+    },
+    "ElasticsearchIndexRotationPeriod": {
+      "type": "string",
+      "enum": [
+        "NoRotation",
+        "OneHour",
+        "OneDay",
+        "OneWeek",
+        "OneMonth"
+      ]
+    },
+    "ElasticsearchRetryDurationInSeconds": {
+      "type": "integer",
+      "min": 0,
+      "max": 7200
+    },
+    "ElasticsearchRetryOptions": {
+      "type": "structure",
+      "members": {
+        "DurationInSeconds": "ElasticsearchRetryDurationInSeconds"
+      }
+    },
+    "ElasticsearchS3BackupMode": {
+      "type": "string",
+      "enum": [
+        "FailedDocumentsOnly",
+        "AllDocuments"
+      ]
+    },
+    "ElasticsearchTypeName": {
+      "type": "string",
+      "min": 0,
+      "max": 100,
+      "pattern": ".*"
+    },
+    "EncryptionConfiguration": {
+      "type": "structure",
+      "members": {
+        "NoEncryptionConfig": "NoEncryptionConfig",
+        "KMSEncryptionConfig": "KMSEncryptionConfig"
+      }
+    },
+    "ErrorOutputPrefix": {
+      "type": "string",
+      "min": 0,
+      "max": 1024,
+      "pattern": ".*"
+    },
+    "ExtendedS3DestinationConfiguration": {
+      "type": "structure",
+      "required": [
+        "RoleARN",
+        "BucketARN"
+      ],
+      "members": {
+        "RoleARN": "RoleARN",
+        "BucketARN": "BucketARN",
+        "Prefix": "Prefix",
+        "ErrorOutputPrefix": "ErrorOutputPrefix",
+        "BufferingHints": "BufferingHints",
+        "CompressionFormat": "CompressionFormat",
+        "EncryptionConfiguration": "EncryptionConfiguration",
+        "CloudWatchLoggingOptions": "CloudWatchLoggingOptions",
+        "ProcessingConfiguration": "ProcessingConfiguration",
+        "S3BackupMode": "S3BackupMode",
+        "S3BackupConfiguration": "S3DestinationConfiguration",
+        "DataFormatConversionConfiguration": "DataFormatConversionConfiguration",
+        "DynamicPartitioningConfiguration": "DynamicPartitioningConfiguration",
+        "FileExtension": "FileExtension",
+        "CustomTimeZone": "CustomTimeZone"
+      }
+    },
+    "ExtendedS3DestinationUpdate": {
+      "type": "structure",
+      "members": {
+        "RoleARN": "RoleARN",
+        "BucketARN": "BucketARN",
+        "Prefix": "Prefix",
+        "ErrorOutputPrefix": "ErrorOutputPrefix",
+        "BufferingHints": "BufferingHints",
+        "CompressionFormat": "CompressionFormat",
+        "EncryptionConfiguration": "EncryptionConfiguration",
+        "CloudWatchLoggingOptions": "CloudWatchLoggingOptions",
+        "ProcessingConfiguration": "ProcessingConfiguration",
+        "S3BackupMode": "S3BackupMode",
+        "S3BackupUpdate": "S3DestinationUpdate",
+        "DataFormatConversionConfiguration": "DataFormatConversionConfiguration",
+        "DynamicPartitioningConfiguration": "DynamicPartitioningConfiguration",
+        "FileExtension": "FileExtension",
+        "CustomTimeZone": "CustomTimeZone"
+      }
+    },
+    "FileExtension": {
+      "type": "string",
+      "min": 0,
+      "max": 128,
+      "pattern": "^$|\\.[0-9a-z!\\-_.*'()]+"
+    },
+    "GlueDataCatalogARN": {
+      "type": "string",
+      "min": 1,
+      "max": 512,
+      "pattern": "arn:.*:glue:.*:\\d{12}:catalog(?:(/[a-z0-9_-]+){1,2})?"
+    },
+    "HECAcknowledgmentTimeoutInSeconds": {
+      "type": "integer",
+      "min": 180,
+      "max": 600
+    },
+    "HECEndpoint": {
+      "type": "string",
+      "min": 0,
+      "max": 2048,
+      "pattern": ".*"
+    },
+    "HECEndpointType": {
+      "type": "string",
+      "enum": [
+        "Raw",
+        "Event"
+      ]
+    },
+    "HECToken": {
+      "type": "string",
+      "min": 0,
+      "max": 2048,
+      "pattern": ".*"
+    },
+    "HiveJsonSerDe": {
+      "type": "structure",
+      "members": {
+        "TimestampFormats": "ListOfNonEmptyStrings"
+      }
+    },
+    "HttpEndpointAccessKey": {
+      "type": "string",
+      "min": 0,
+      "max": 4096,
+      "pattern": ".*",
+      "sensitive": true
+    },
+    "HttpEndpointAttributeName": {
+      "type": "string",
+      "min": 1,
+      "max": 256,
+      "pattern": "^(?!\\s*$).+",
+      "sensitive": true
+    },
+    "HttpEndpointAttributeValue": {
+      "type": "string",
+      "min": 0,
+      "max": 1024,
+      "pattern": ".*",
+      "sensitive": true
+    },
+    "HttpEndpointBufferingHints": {
+      "type": "structure",
+      "members": {
+        "SizeInMBs": "HttpEndpointBufferingSizeInMBs",
+        "IntervalInSeconds": "HttpEndpointBufferingIntervalInSeconds"
+      }
+    },
+    "HttpEndpointBufferingIntervalInSeconds": {
+      "type": "integer",
+      "min": 0,
+      "max": 900
+    },
+    "HttpEndpointBufferingSizeInMBs": {
+      "type": "integer",
+      "min": 1,
+      "max": 64
+    },
+    "HttpEndpointCommonAttribute": {
+      "type": "structure",
+      "required": [
+        "AttributeName",
+        "AttributeValue"
+      ],
+      "members": {
+        "AttributeName": "HttpEndpointAttributeName",
+        "AttributeValue": "HttpEndpointAttributeValue"
+      }
+    },
+    "HttpEndpointCommonAttributesList": {
+      "type": "list",
+      "min": 0,
+      "max": 50,
+      "member": "HttpEndpointCommonAttribute"
+    },
+    "HttpEndpointConfiguration": {
+      "type": "structure",
+      "required": [
+        "Url"
+      ],
+      "members": {
+        "Url": "HttpEndpointUrl",
+        "Name": "HttpEndpointName",
+        "AccessKey": "HttpEndpointAccessKey"
+      }
+    },
+    "HttpEndpointDestinationConfiguration": {
+      "type": "structure",
+      "required": [
+        "EndpointConfiguration",
+        "S3Configuration"
+      ],
+      "members": {
+        "EndpointConfiguration": "HttpEndpointConfiguration",
+        "BufferingHints": "HttpEndpointBufferingHints",
+        "CloudWatchLoggingOptions": "CloudWatchLoggingOptions",
+        "RequestConfiguration": "HttpEndpointRequestConfiguration",
+        "ProcessingConfiguration": "ProcessingConfiguration",
+        "RoleARN": "RoleARN",
+        "RetryOptions": "HttpEndpointRetryOptions",
+        "S3BackupMode": "HttpEndpointS3BackupMode",
+        "S3Configuration": "S3DestinationConfiguration",
+        "SecretsManagerConfiguration": "SecretsManagerConfiguration"
+      }
+    },
+    "HttpEndpointDestinationUpdate": {
+      "type": "structure",
+      "members": {
+        "EndpointConfiguration": "HttpEndpointConfiguration",
+        "BufferingHints": "HttpEndpointBufferingHints",
+        "CloudWatchLoggingOptions": "CloudWatchLoggingOptions",
+        "RequestConfiguration": "HttpEndpointRequestConfiguration",
+        "ProcessingConfiguration": "ProcessingConfiguration",
+        "RoleARN": "RoleARN",
+        "RetryOptions": "HttpEndpointRetryOptions",
+        "S3BackupMode": "HttpEndpointS3BackupMode",
+        "S3Update": "S3DestinationUpdate",
+        "SecretsManagerConfiguration": "SecretsManagerConfiguration"
+      }
+    },
+    "HttpEndpointName": {
+      "type": "string",
+      "min": 1,
+      "max": 256,
+      "pattern": "^(?!\\s*$).+"
+    },
+    "HttpEndpointRequestConfiguration": {
+      "type": "structure",
+      "members": {
+        "ContentEncoding": "ContentEncoding",
+        "CommonAttributes": "HttpEndpointCommonAttributesList"
+      }
+    },
+    "HttpEndpointRetryDurationInSeconds": {
+      "type": "integer",
+      "min": 0,
+      "max": 7200
+    },
+    "HttpEndpointRetryOptions": {
+      "type": "structure",
+      "members": {
+        "DurationInSeconds": "HttpEndpointRetryDurationInSeconds"
+      }
+    },
+    "HttpEndpointS3BackupMode": {
+      "type": "string",
+      "enum": [
+        "FailedDataOnly",
+        "AllData"
+      ]
+    },
+    "HttpEndpointUrl": {
+      "type": "string",
+      "min": 1,
+      "max": 1000,
+      "pattern": "https://.*",
+      "sensitive": true
+    },
+    "IcebergDestinationConfiguration": {
+      "type": "structure",
+      "required": [
+        "RoleARN",
+        "CatalogConfiguration",
+        "S3Configuration"
+      ],
+      "members": {
+        "DestinationTableConfigurationList": "DestinationTableConfigurationList",
+        "SchemaEvolutionConfiguration": "SchemaEvolutionConfiguration",
+        "TableCreationConfiguration": "TableCreationConfiguration",
+        "BufferingHints": "BufferingHints",
+        "CloudWatchLoggingOptions": "CloudWatchLoggingOptions",
+        "ProcessingConfiguration": "ProcessingConfiguration",
+        "S3BackupMode": "IcebergS3BackupMode",
+        "RetryOptions": "RetryOptions",
+        "RoleARN": "RoleARN",
+        "AppendOnly": "BooleanObject",
+        "CatalogConfiguration": "CatalogConfiguration",
+        "S3Configuration": "S3DestinationConfiguration"
+      }
+    },
+    "IcebergDestinationUpdate": {
+      "type": "structure",
+      "members": {
+        "DestinationTableConfigurationList": "DestinationTableConfigurationList",
+        "SchemaEvolutionConfiguration": "SchemaEvolutionConfiguration",
+        "TableCreationConfiguration": "TableCreationConfiguration",
+        "BufferingHints": "BufferingHints",
+        "CloudWatchLoggingOptions": "CloudWatchLoggingOptions",
+        "ProcessingConfiguration": "ProcessingConfiguration",
+        "S3BackupMode": "IcebergS3BackupMode",
+        "RetryOptions": "RetryOptions",
+        "RoleARN": "RoleARN",
+        "AppendOnly": "BooleanObject",
+        "CatalogConfiguration": "CatalogConfiguration",
+        "S3Configuration": "S3DestinationConfiguration"
+      }
+    },
+    "IcebergS3BackupMode": {
+      "type": "string",
+      "enum": [
+        "FailedDataOnly",
+        "AllData"
+      ]
+    },
+    "InputFormatConfiguration": {
+      "type": "structure",
+      "members": {
+        "Deserializer": "Deserializer"
+      }
+    },
+    "IntervalInSeconds": {
+      "type": "integer",
+      "min": 0,
+      "max": 900
+    },
+    "KMSEncryptionConfig": {
+      "type": "structure",
+      "required": [
+        "AWSKMSKeyARN"
+      ],
+      "members": {
+        "AWSKMSKeyARN": "AWSKMSKeyARN"
+      }
+    },
+    "KeyType": {
+      "type": "string",
+      "enum": [
+        "AWS_OWNED_CMK",
+        "CUSTOMER_MANAGED_CMK"
+      ]
+    },
+    "KinesisStreamARN": {
+      "type": "string",
+      "min": 1,
+      "max": 512,
+      "pattern": "arn:.*:kinesis:[a-zA-Z0-9\\-]+:\\d{12}:stream/[a-zA-Z0-9_.-]+"
+    },
+    "KinesisStreamSourceConfiguration": {
+      "type": "structure",
+      "required": [
+        "KinesisStreamARN",
+        "RoleARN"
+      ],
+      "members": {
+        "KinesisStreamARN": "KinesisStreamARN",
+        "RoleARN": "RoleARN"
+      }
+    },
+    "ListOfNonEmptyStrings": {
+      "type": "list",
+      "member": "NonEmptyString"
+    },
+    "ListOfNonEmptyStringsWithoutWhitespace": {
+      "type": "list",
+      "member": "NonEmptyStringWithoutWhitespace"
+    },
+    "LogGroupName": {
+      "type": "string",
+      "min": 0,
+      "max": 512,
+      "pattern": "[\\.\\-_/#A-Za-z0-9]*"
+    },
+    "LogStreamName": {
+      "type": "string",
+      "min": 0,
+      "max": 512,
+      "pattern": "[^:*]*"
+    },
+    "MSKClusterARN": {
+      "type": "string",
+      "min": 1,
+      "max": 512,
+      "pattern": "arn:.*"
+    },
+    "MSKSourceConfiguration": {
+      "type": "structure",
+      "required": [
+        "MSKClusterARN",
+        "TopicName",
+        "AuthenticationConfiguration"
+      ],
+      "members": {
+        "MSKClusterARN": "MSKClusterARN",
+        "TopicName": "TopicName",
+        "AuthenticationConfiguration": "AuthenticationConfiguration",
+        "ReadFromTimestamp": "ReadFromTimestamp"
+      }
+    },
+    "NoEncryptionConfig": {
+      "type": "string",
+      "enum": [
+        "NoEncryption"
+      ]
+    },
+    "NonEmptyString": {
+      "type": "string",
+      "min": 1,
+      "max": 1024,
+      "pattern": "^(?!\\s*$).+"
+    },
+    "NonEmptyStringWithoutWhitespace": {
+      "type": "string",
+      "min": 1,
+      "max": 1024,
+      "pattern": "^\\S+$"
+    },
+    "NonNegativeIntegerObject": {
+      "type": "integer",
+      "min": 0
+    },
+    "OpenXJsonSerDe": {
+      "type": "structure",
+      "members": {
+        "ConvertDotsInJsonKeysToUnderscores": "BooleanObject",
+        "CaseInsensitive": "BooleanObject",
+        "ColumnToJsonKeyMappings": "ColumnToJsonKeyMappings"
+      }
+    },
+    "OrcCompression": {
+      "type": "string",
+      "enum": [
+        "NONE",
+        "ZLIB",
+        "SNAPPY"
+      ]
+    },
+    "OrcFormatVersion": {
+      "type": "string",
+      "enum": [
+        "V0_11",
+        "V0_12"
+      ]
+    },
+    "OrcRowIndexStride": {
+      "type": "integer",
+      "min": 1000
+    },
+    "OrcSerDe": {
+      "type": "structure",
+      "members": {
+        "StripeSizeBytes": "OrcStripeSizeBytes",
+        "BlockSizeBytes": "BlockSizeBytes",
+        "RowIndexStride": "OrcRowIndexStride",
+        "EnablePadding": "BooleanObject",
+        "PaddingTolerance": "Proportion",
+        "Compression": "OrcCompression",
+        "BloomFilterColumns": "ListOfNonEmptyStringsWithoutWhitespace",
+        "BloomFilterFalsePositiveProbability": "Proportion",
+        "DictionaryKeyThreshold": "Proportion",
+        "FormatVersion": "OrcFormatVersion"
+      }
+    },
+    "OrcStripeSizeBytes": {
+      "type": "integer",
+      "min": 8388608
+    },
+    "OutputFormatConfiguration": {
+      "type": "structure",
+      "members": {
+        "Serializer": "Serializer"
+      }
+    },
+    "ParquetCompression": {
+      "type": "string",
+      "enum": [
+        "UNCOMPRESSED",
+        "GZIP",
+        "SNAPPY"
+      ]
+    },
+    "ParquetPageSizeBytes": {
+      "type": "integer",
+      "min": 65536
+    },
+    "ParquetSerDe": {
+      "type": "structure",
+      "members": {
+        "BlockSizeBytes": "BlockSizeBytes",
+        "PageSizeBytes": "ParquetPageSizeBytes",
+        "Compression": "ParquetCompression",
+        "EnableDictionaryCompression": "BooleanObject",
+        "MaxPaddingBytes": "NonNegativeIntegerObject",
+        "WriterVersion": "ParquetWriterVersion"
+      }
+    },
+    "ParquetWriterVersion": {
+      "type": "string",
+      "enum": [
+        "V1",
+        "V2"
+      ]
+    },
+    "PartitionField": {
+      "type": "structure",
+      "required": [
+        "SourceName"
+      ],
+      "members": {
+        "SourceName": "NonEmptyStringWithoutWhitespace"
+      }
+    },
+    "PartitionFields": {
+      "type": "list",
+      "member": "PartitionField"
+    },
+    "PartitionSpec": {
+      "type": "structure",
+      "members": {
+        "Identity": "PartitionFields"
+      }
+    },
+    "Password": {
+      "type": "string",
+      "min": 6,
+      "max": 512,
+      "pattern": ".*",
+      "sensitive": true
+    },
+    "Prefix": {
+      "type": "string",
+      "min": 0,
+      "max": 1024,
+      "pattern": ".*"
+    },
+    "ProcessingConfiguration": {
+      "type": "structure",
+      "members": {
+        "Enabled": "BooleanObject",
+        "Processors": "ProcessorList"
+      }
+    },
+    "Processor": {
+      "type": "structure",
+      "required": [
+        "Type"
+      ],
+      "members": {
+        "Type": "ProcessorType",
+        "Parameters": "ProcessorParameterList"
+      }
+    },
+    "ProcessorList": {
+      "type": "list",
+      "member": "Processor"
+    },
+    "ProcessorParameter": {
+      "type": "structure",
+      "required": [
+        "ParameterName",
+        "ParameterValue"
+      ],
+      "members": {
+        "ParameterName": "ProcessorParameterName",
+        "ParameterValue": "ProcessorParameterValue"
+      }
+    },
+    "ProcessorParameterList": {
+      "type": "list",
+      "member": "ProcessorParameter"
+    },
+    "ProcessorParameterName": {
+      "type": "string",
+      "enum": [
+        "LambdaArn",
+        "NumberOfRetries",
+        "MetadataExtractionQuery",
+        "JsonParsingEngine",
+        "RoleArn",
+        "BufferSizeInMBs",
+        "BufferIntervalInSeconds",
+        "SubRecordType",
+        "Delimiter",
+        "CompressionFormat",
+        "DataMessageExtraction"
+      ]
+    },
+    "ProcessorParameterValue": {
+      "type": "string",
+      "min": 1,
+      "max": 5120,
+      "pattern": "^(?!\\s*$).+"
+    },
+    "ProcessorType": {
+      "type": "string",
+      "enum": [
+        "RecordDeAggregation",
+        "Decompression",
+        "CloudWatchLogProcessing",
+        "Lambda",
+        "MetadataExtraction",
+        "AppendDelimiterToRecord"
+      ]
+    },
+    "Proportion": {
+      "type": "double",
+      "min": 0,
+      "max": 1
+    },
+    "ReadFromTimestamp": {
+      "type": "timestamp"
+    },
+    "RedshiftDestinationConfiguration": {
+      "type": "structure",
+      "required": [
+        "RoleARN",
+        "ClusterJDBCURL",
+        "CopyCommand",
+        "S3Configuration"
+      ],
+      "members": {
+        "RoleARN": "RoleARN",
+        "ClusterJDBCURL": "ClusterJDBCURL",
+        "CopyCommand": "CopyCommand",
+        "Username": "Username",
+        "Password": "Password",
+        "RetryOptions": "RedshiftRetryOptions",
+        "S3Configuration": "S3DestinationConfiguration",
+        "ProcessingConfiguration": "ProcessingConfiguration",
+        "S3BackupMode": "RedshiftS3BackupMode",
+        "S3BackupConfiguration": "S3DestinationConfiguration",
+        "CloudWatchLoggingOptions": "CloudWatchLoggingOptions",
+        "SecretsManagerConfiguration": "SecretsManagerConfiguration"
+      }
+    },
+    "RedshiftDestinationUpdate": {
+      "type": "structure",
+      "members": {
+        "RoleARN": "RoleARN",
+        "ClusterJDBCURL": "ClusterJDBCURL",
+        "CopyCommand": "CopyCommand",
+        "Username": "Username",
+        "Password": "Password",
+        "RetryOptions": "RedshiftRetryOptions",
+        "S3Update": "S3DestinationUpdate",
+        "ProcessingConfiguration": "ProcessingConfiguration",
+        "S3BackupMode": "RedshiftS3BackupMode",
+        "S3BackupUpdate": "S3DestinationUpdate",
+        "CloudWatchLoggingOptions": "CloudWatchLoggingOptions",
+        "SecretsManagerConfiguration": "SecretsManagerConfiguration"
+      }
+    },
+    "RedshiftRetryDurationInSeconds": {
+      "type": "integer",
+      "min": 0,
+      "max": 7200
+    },
+    "RedshiftRetryOptions": {
+      "type": "structure",
+      "members": {
+        "DurationInSeconds": "RedshiftRetryDurationInSeconds"
+      }
+    },
+    "RedshiftS3BackupMode": {
+      "type": "string",
+      "enum": [
+        "Disabled",
+        "Enabled"
+      ]
+    },
+    "RetryDurationInSeconds": {
+      "type": "integer",
+      "min": 0,
+      "max": 7200
+    },
+    "RetryOptions": {
+      "type": "structure",
+      "members": {
+        "DurationInSeconds": "RetryDurationInSeconds"
+      }
+    },
+    "RoleARN": {
+      "type": "string",
+      "min": 1,
+      "max": 512,
+      "pattern": "arn:.*:iam::\\d{12}:role/[a-zA-Z_0-9+=,.@\\-_/]+"
+    },
+    "S3BackupMode": {
+      "type": "string",
+      "enum": [
+        "Disabled",
+        "Enabled"
+      ]
+    },
+    "S3DestinationConfiguration": {
+      "type": "structure",
+      "required": [
+        "RoleARN",
+        "BucketARN"
+      ],
+      "members": {
+        "RoleARN": "RoleARN",
+        "BucketARN": "BucketARN",
+        "Prefix": "Prefix",
+        "ErrorOutputPrefix": "ErrorOutputPrefix",
+        "BufferingHints": "BufferingHints",
+        "CompressionFormat": "CompressionFormat",
+        "EncryptionConfiguration": "EncryptionConfiguration",
+        "CloudWatchLoggingOptions": "CloudWatchLoggingOptions"
+      }
+    },
+    "S3DestinationUpdate": {
+      "type": "structure",
+      "members": {
+        "RoleARN": "RoleARN",
+        "BucketARN": "BucketARN",
+        "Prefix": "Prefix",
+        "ErrorOutputPrefix": "ErrorOutputPrefix",
+        "BufferingHints": "BufferingHints",
+        "CompressionFormat": "CompressionFormat",
+        "EncryptionConfiguration": "EncryptionConfiguration",
+        "CloudWatchLoggingOptions": "CloudWatchLoggingOptions"
+      }
+    },
+    "SSLMode": {
+      "type": "string",
+      "enum": [
+        "Disabled",
+        "Enabled"
+      ]
+    },
+    "SchemaConfiguration": {
+      "type": "structure",
+      "members": {
+        "RoleARN": "NonEmptyStringWithoutWhitespace",
+        "CatalogId": "NonEmptyStringWithoutWhitespace",
+        "DatabaseName": "NonEmptyStringWithoutWhitespace",
+        "TableName": "NonEmptyStringWithoutWhitespace",
+        "Region": "NonEmptyStringWithoutWhitespace",
+        "VersionId": "NonEmptyStringWithoutWhitespace"
+      }
+    },
+    "SchemaEvolutionConfiguration": {
+      "type": "structure",
+      "required": [
+        "Enabled"
+      ],
+      "members": {
+        "Enabled": "BooleanObject"
+      }
+    },
+    "SecretARN": {
+      "type": "string",
+      "min": 1,
+      "max": 2048,
+      "pattern": "arn:.*:secretsmanager:[a-zA-Z0-9\\-]+:\\d{12}:secret:[a-zA-Z0-9\\-/_+=.@!]+"
+    },
+    "SecretsManagerConfiguration": {
+      "type": "structure",
+      "required": [
+        "Enabled"
+      ],
+      "members": {
+        "SecretARN": "SecretARN",
+        "RoleARN": "RoleARN",
+        "Enabled": "BooleanObject"
+      }
+    },
+    "SecurityGroupIdList": {
+      "type": "list",
+      "min": 1,
+      "max": 5,
+      "member": "NonEmptyStringWithoutWhitespace"
+    },
+    "Serializer": {
+      "type": "structure",
+      "members": {
+        "ParquetSerDe": "ParquetSerDe",
+        "OrcSerDe": "OrcSerDe"
+      }
+    },
+    "SizeInMBs": {
+      "type": "integer",
+      "min": 1,
+      "max": 128
+    },
+    "SnowflakeAccountUrl": {
+      "type": "string",
+      "min": 24,
+      "max": 2048,
+      "pattern": ".+?\\.snowflakecomputing\\.com",
+      "sensitive": true
+    },
+    "SnowflakeBufferingHints": {
+      "type": "structure",
+      "members": {
+        "SizeInMBs": "SnowflakeBufferingSizeInMBs",
+        "IntervalInSeconds": "SnowflakeBufferingIntervalInSeconds"
+      }
+    },
+    "SnowflakeBufferingIntervalInSeconds": {
+      "type": "integer",
+      "min": 0,
+      "max": 900
+    },
+    "SnowflakeBufferingSizeInMBs": {
+      "type": "integer",
+      "min": 1,
+      "max": 128
+    },
+    "SnowflakeContentColumnName": {
+      "type": "string",
+      "min": 1,
+      "max": 255,
+      "sensitive": true
+    },
+    "SnowflakeDataLoadingOption": {
+      "type": "string",
+      "enum": [
+        "JSON_MAPPING",
+        "VARIANT_CONTENT_MAPPING",
+        "VARIANT_CONTENT_AND_METADATA_MAPPING"
+      ]
+    },
+    "SnowflakeDatabase": {
+      "type": "string",
+      "min": 1,
+      "max": 255,
+      "sensitive": true
+    },
+    "SnowflakeDestinationConfiguration": {
+      "type": "structure",
+      "required": [
+        "AccountUrl",
+        "Database",
+        "Schema",
+        "Table",
+        "RoleARN",
+        "S3Configuration"
+      ],
+      "members": {
+        "AccountUrl": "SnowflakeAccountUrl",
+        "PrivateKey": "SnowflakePrivateKey",
+        "KeyPassphrase": "SnowflakeKeyPassphrase",
+        "User": "SnowflakeUser",
+        "Database": "SnowflakeDatabase",
+        "Schema": "SnowflakeSchema",
+        "Table": "SnowflakeTable",
+        "SnowflakeRoleConfiguration": "SnowflakeRoleConfiguration",
+        "DataLoadingOption": "SnowflakeDataLoadingOption",
+        "MetaDataColumnName": "SnowflakeMetaDataColumnName",
+        "ContentColumnName": "SnowflakeContentColumnName",
+        "SnowflakeVpcConfiguration": "SnowflakeVpcConfiguration",
+        "CloudWatchLoggingOptions": "CloudWatchLoggingOptions",
+        "ProcessingConfiguration": "ProcessingConfiguration",
+        "RoleARN": "RoleARN",
+        "RetryOptions": "SnowflakeRetryOptions",
+        "S3BackupMode": "SnowflakeS3BackupMode",
+        "S3Configuration": "S3DestinationConfiguration",
+        "SecretsManagerConfiguration": "SecretsManagerConfiguration",
+        "BufferingHints": "SnowflakeBufferingHints"
+      }
+    },
+    "SnowflakeDestinationUpdate": {
+      "type": "structure",
+      "members": {
+        "AccountUrl": "SnowflakeAccountUrl",
+        "PrivateKey": "SnowflakePrivateKey",
+        "KeyPassphrase": "SnowflakeKeyPassphrase",
+        "User": "SnowflakeUser",
+        "Database": "SnowflakeDatabase",
+        "Schema": "SnowflakeSchema",
+        "Table": "SnowflakeTable",
+        "SnowflakeRoleConfiguration": "SnowflakeRoleConfiguration",
+        "DataLoadingOption": "SnowflakeDataLoadingOption",
+        "MetaDataColumnName": "SnowflakeMetaDataColumnName",
+        "ContentColumnName": "SnowflakeContentColumnName",
+        "CloudWatchLoggingOptions": "CloudWatchLoggingOptions",
+        "ProcessingConfiguration": "ProcessingConfiguration",
+        "RoleARN": "RoleARN",
+        "RetryOptions": "SnowflakeRetryOptions",
+        "S3BackupMode": "SnowflakeS3BackupMode",
+        "S3Update": "S3DestinationUpdate",
+        "SecretsManagerConfiguration": "SecretsManagerConfiguration",
+        "BufferingHints": "SnowflakeBufferingHints"
+      }
+    },
+    "SnowflakeKeyPassphrase": {
+      "type": "string",
+      "min": 7,
+      "max": 255,
+      "sensitive": true
+    },
+    "SnowflakeMetaDataColumnName": {
+      "type": "string",
+      "min": 1,
+      "max": 255,
+      "sensitive": true
+    },
+    "SnowflakePrivateKey": {
+      "type": "string",
+      "min": 256,
+      "max": 4096,
+      "pattern": "^(?:[A-Za-z0-9+\\/]{4})*(?:[A-Za-z0-9+\\/]{2}==|[A-Za-z0-9+\\/]{3}=)?$",
+      "sensitive": true
+    },
+    "SnowflakePrivateLinkVpceId": {
+      "type": "string",
+      "min": 47,
+      "max": 255,
+      "pattern": "([a-zA-Z0-9\\-\\_]+\\.){2,3}vpce\\.[a-zA-Z0-9\\-]*\\.vpce-svc\\-[a-zA-Z0-9\\-]{17}$",
+      "sensitive": true
+    },
+    "SnowflakeRetryDurationInSeconds": {
+      "type": "integer",
+      "min": 0,
+      "max": 7200
+    },
+    "SnowflakeRetryOptions": {
+      "type": "structure",
+      "members": {
+        "DurationInSeconds": "SnowflakeRetryDurationInSeconds"
+      }
+    },
+    "SnowflakeRole": {
+      "type": "string",
+      "min": 1,
+      "max": 255,
+      "sensitive": true
+    },
+    "SnowflakeRoleConfiguration": {
+      "type": "structure",
+      "members": {
+        "Enabled": "BooleanObject",
+        "SnowflakeRole": "SnowflakeRole"
+      }
+    },
+    "SnowflakeS3BackupMode": {
+      "type": "string",
+      "enum": [
+        "FailedDataOnly",
+        "AllData"
+      ]
+    },
+    "SnowflakeSchema": {
+      "type": "string",
+      "min": 1,
+      "max": 255,
+      "sensitive": true
+    },
+    "SnowflakeTable": {
+      "type": "string",
+      "min": 1,
+      "max": 255,
+      "sensitive": true
+    },
+    "SnowflakeUser": {
+      "type": "string",
+      "min": 1,
+      "max": 255,
+      "sensitive": true
+    },
+    "SnowflakeVpcConfiguration": {
+      "type": "structure",
+      "required": [
+        "PrivateLinkVpceId"
+      ],
+      "members": {
+        "PrivateLinkVpceId": "SnowflakePrivateLinkVpceId"
+      }
+    },
+    "SplunkBufferingHints": {
+      "type": "structure",
+      "members": {
+        "IntervalInSeconds": "SplunkBufferingIntervalInSeconds",
+        "SizeInMBs": "SplunkBufferingSizeInMBs"
+      }
+    },
+    "SplunkBufferingIntervalInSeconds": {
+      "type": "integer",
+      "min": 0,
+      "max": 60
+    },
+    "SplunkBufferingSizeInMBs": {
+      "type": "integer",
+      "min": 1,
+      "max": 5
+    },
+    "SplunkDestinationConfiguration": {
+      "type": "structure",
+      "required": [
+        "HECEndpoint",
+        "HECEndpointType",
+        "S3Configuration"
+      ],
+      "members": {
+        "HECEndpoint": "HECEndpoint",
+        "HECEndpointType": "HECEndpointType",
+        "HECToken": "HECToken",
+        "HECAcknowledgmentTimeoutInSeconds": "HECAcknowledgmentTimeoutInSeconds",
+        "RetryOptions": "SplunkRetryOptions",
+        "S3BackupMode": "SplunkS3BackupMode",
+        "S3Configuration": "S3DestinationConfiguration",
+        "ProcessingConfiguration": "ProcessingConfiguration",
+        "CloudWatchLoggingOptions": "CloudWatchLoggingOptions",
+        "BufferingHints": "SplunkBufferingHints",
+        "SecretsManagerConfiguration": "SecretsManagerConfiguration"
+      }
+    },
+    "SplunkDestinationUpdate": {
+      "type": "structure",
+      "members": {
+        "HECEndpoint": "HECEndpoint",
+        "HECEndpointType": "HECEndpointType",
+        "HECToken": "HECToken",
+        "HECAcknowledgmentTimeoutInSeconds": "HECAcknowledgmentTimeoutInSeconds",
+        "RetryOptions": "SplunkRetryOptions",
+        "S3BackupMode": "SplunkS3BackupMode",
+        "S3Update": "S3DestinationUpdate",
+        "ProcessingConfiguration": "ProcessingConfiguration",
+        "CloudWatchLoggingOptions": "CloudWatchLoggingOptions",
+        "BufferingHints": "SplunkBufferingHints",
+        "SecretsManagerConfiguration": "SecretsManagerConfiguration"
+      }
+    },
+    "SplunkRetryDurationInSeconds": {
+      "type": "integer",
+      "min": 0,
+      "max": 7200
+    },
+    "SplunkRetryOptions": {
+      "type": "structure",
+      "members": {
+        "DurationInSeconds": "SplunkRetryDurationInSeconds"
+      }
+    },
+    "SplunkS3BackupMode": {
+      "type": "string",
+      "enum": [
+        "FailedEventsOnly",
+        "AllEvents"
+      ]
+    },
+    "StringWithLettersDigitsUnderscoresDots": {
+      "type": "string",
+      "min": 1,
+      "max": 255,
+      "pattern": "[a-zA-Z0-9\\.\\_]+"
+    },
+    "SubnetIdList": {
+      "type": "list",
+      "min": 1,
+      "max": 16,
+      "member": "NonEmptyStringWithoutWhitespace"
+    },
+    "TableCreationConfiguration": {
+      "type": "structure",
+      "required": [
+        "Enabled"
+      ],
+      "members": {
+        "Enabled": "BooleanObject"
+      }
+    },
+    "Tag": {
+      "type": "structure",
+      "required": [
+        "Key"
+      ],
+      "members": {
+        "Key": "TagKey",
+        "Value": "TagValue"
+      }
+    },
+    "TagDeliveryStreamInputTagList": {
+      "type": "list",
+      "min": 1,
+      "max": 50,
+      "member": "Tag"
+    },
+    "TagKey": {
+      "type": "string",
+      "min": 1,
+      "max": 128,
+      "pattern": "^(?!aws:)[\\p{L}\\p{Z}\\p{N}_.:\\/=+\\-@%]*$"
+    },
+    "TagValue": {
+      "type": "string",
+      "min": 0,
+      "max": 256,
+      "pattern": "^[\\p{L}\\p{Z}\\p{N}_.:\\/=+\\-@%]*$"
+    },
+    "ThroughputHintInMBs": {
+      "type": "integer",
+      "min": 1,
+      "max": 100
+    },
+    "TopicName": {
+      "type": "string",
+      "min": 1,
+      "max": 255,
+      "pattern": "[a-zA-Z0-9\\\\._\\\\-]+"
+    },
+    "UpdateDestinationInput": {
+      "type": "structure",
+      "required": [
+        "DeliveryStreamName",
+        "CurrentDeliveryStreamVersionId",
+        "DestinationId"
+      ],
+      "members": {
+        "DeliveryStreamName": "DeliveryStreamName",
+        "CurrentDeliveryStreamVersionId": "DeliveryStreamVersionId",
+        "DestinationId": "DestinationId",
+        "S3DestinationUpdate": "S3DestinationUpdate",
+        "ExtendedS3DestinationUpdate": "ExtendedS3DestinationUpdate",
+        "RedshiftDestinationUpdate": "RedshiftDestinationUpdate",
+        "ElasticsearchDestinationUpdate": "ElasticsearchDestinationUpdate",
+        "AmazonopensearchserviceDestinationUpdate": "AmazonopensearchserviceDestinationUpdate",
+        "SplunkDestinationUpdate": "SplunkDestinationUpdate",
+        "HttpEndpointDestinationUpdate": "HttpEndpointDestinationUpdate",
+        "AmazonOpenSearchServerlessDestinationUpdate": "AmazonOpenSearchServerlessDestinationUpdate",
+        "SnowflakeDestinationUpdate": "SnowflakeDestinationUpdate",
+        "IcebergDestinationUpdate": "IcebergDestinationUpdate"
+      }
+    },
+    "Username": {
+      "type": "string",
+      "min": 1,
+      "max": 512,
+      "pattern": ".*",
+      "sensitive": true
+    },
+    "VpcConfiguration": {
+      "type": "structure",
+      "required": [
+        "SubnetIds",
+        "RoleARN",
+        "SecurityGroupIds"
+      ],
+      "members": {
+        "SubnetIds": "SubnetIdList",
+        "RoleARN": "RoleARN",
+        "SecurityGroupIds": "SecurityGroupIdList"
+      }
+    },
+    "VpcEndpointServiceName": {
+      "type": "string",
+      "min": 47,
+      "max": 255,
+      "pattern": "([a-zA-Z0-9\\-\\_]+\\.){2,3}vpce\\.[a-zA-Z0-9\\-]*\\.vpce-svc\\-[a-zA-Z0-9\\-]{17}$"
+    },
+    "WarehouseLocation": {
+      "type": "string",
+      "min": 1,
+      "max": 2048,
+      "pattern": "s3:\\/\\/.*"
+    }
+  }
+}

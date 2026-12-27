@@ -28,11 +28,12 @@ class CloudFormationIgnoredPropertiesIntegrationTest {
 
         createStack(stack, template(stack, """
                 "LoggingConfiguration": {"LogFilePrefix": "logs/"},
+                "MetricsConfigurations": [{"Id": "counts"}],
                 "WebsiteConfiguration": {"Fn::If": ["Never", {"IndexDocument": "index.html"}, {"Ref": "AWS::NoValue"}]}
                 """));
         CfnStackWaits.awaitStatus(stack, "CREATE_COMPLETE", CFN_AUTH);
         assertEquals("Floci does not apply these properties of AWS::S3::Bucket: AccelerateConfiguration, "
-                + "LoggingConfiguration. They were accepted and have no effect.", reason(stack, "CREATE_COMPLETE"));
+                + "MetricsConfigurations. They were accepted and have no effect.", reason(stack, "CREATE_COMPLETE"));
 
         cfn("UpdateStack", stack).formParam("TemplateBody", template(stack, """
                 "WebsiteConfiguration": {"IndexDocument": "index.html"}

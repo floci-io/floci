@@ -13,10 +13,15 @@ Floci Batch implements the AWS Batch control plane for local integration tests. 
 | `DescribeComputeEnvironments` | `POST /v1/describecomputeenvironments` | Describe all or selected compute environments |
 | `UpdateComputeEnvironment` | `POST /v1/updatecomputeenvironment` | Update a compute environment's state, service role, and compute resources |
 | `DeleteComputeEnvironment` | `POST /v1/deletecomputeenvironment` | Delete a `DISABLED` compute environment not referenced by any job queue; deleting a missing one is a no-op |
-| `CreateJobQueue` | `POST /v1/createjobqueue` | Store a local job queue attached to compute environments |
-| `UpdateJobQueue` | `POST /v1/updatejobqueue` | Update a job queue's state, priority, and compute environment order |
+| `CreateJobQueue` | `POST /v1/createjobqueue` | Store a local job queue attached to compute environments, with an optional scheduling policy |
+| `UpdateJobQueue` | `POST /v1/updatejobqueue` | Update a job queue's state, priority, compute environment order, and fair-share scheduling policy. A queue created without one stays FIFO |
 | `DeleteJobQueue` | `POST /v1/deletejobqueue` | Delete a `DISABLED` job queue; deleting a missing queue is a no-op |
 | `DescribeJobQueues` | `POST /v1/describejobqueues` | Describe all or selected job queues |
+| `CreateSchedulingPolicy` | `POST /v1/createschedulingpolicy` | Create a fair-share or quota-share scheduling policy |
+| `DescribeSchedulingPolicies` | `POST /v1/describeschedulingpolicies` | Describe scheduling policies by ARN |
+| `ListSchedulingPolicies` | `POST /v1/listschedulingpolicies` | List scheduling policy ARNs with pagination |
+| `UpdateSchedulingPolicy` | `POST /v1/updateschedulingpolicy` | Replace the fair-share or quota-share settings of a policy; the policy type cannot change |
+| `DeleteSchedulingPolicy` | `POST /v1/deleteschedulingpolicy` | Delete a policy that no job queue uses; deleting a missing one is a no-op |
 | `RegisterJobDefinition` | `POST /v1/registerjobdefinition` | Register a revisioned `container` or `multinode` job definition |
 | `DeregisterJobDefinition` | `POST /v1/deregisterjobdefinition` | Mark a job definition revision inactive |
 | `DescribeJobDefinitions` | `POST /v1/describejobdefinitions` | List job definitions by name, ARN, revision, and status |
@@ -25,7 +30,7 @@ Floci Batch implements the AWS Batch control plane for local integration tests. 
 | `TerminateJob` | `POST /v1/terminatejob` | Terminate a nonterminal job and stop its running container or nodes |
 | `DescribeJobs` | `POST /v1/describejobs` | Describe jobs by job ID |
 | `ListJobs` | `POST /v1/listjobs` | List jobs by queue, status, AWS `filters`, and pagination |
-| `ListTagsForResource` | `GET /v1/tags/{resourceArn}` | List the tags of a compute environment, job queue, job definition, or job |
+| `ListTagsForResource` | `GET /v1/tags/{resourceArn}` | List the tags of a compute environment, job queue, scheduling policy, job definition, or job |
 | `TagResource` | `POST /v1/tags/{resourceArn}` | Add or overwrite tags on a resource; tags the request omits are kept |
 | `UntagResource` | `DELETE /v1/tags/{resourceArn}?tagKeys=...` | Remove the named tag keys from a resource |
 

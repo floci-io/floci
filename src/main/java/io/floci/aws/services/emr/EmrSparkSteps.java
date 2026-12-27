@@ -259,13 +259,28 @@ final class EmrSparkSteps {
         } else {
             return null;
         }
+        List<String> arguments = new ArrayList<>(hiveClassifications(configurations, objectMapper));
+        arguments.addAll(own);
+        return new HiveCommand(List.copyOf(runner), arguments);
+    }
+
+    /**
+     * The cluster's Hive classifications as what its Hive gets after Floci's settings, each property a {@code
+     * --hiveconf}: {@code core-site}, {@code tez-site}, then {@code hive-site}, a later one winning, as Hive reads
+     * their files. A Hive step's {@code hive} and the cluster's HiveServer2 get them.
+     */
+    static List<String> hiveClassifications(String configurations, ObjectMapper objectMapper) {
         List<String> arguments = new ArrayList<>();
         for (String classification : HIVE_CLASSIFICATIONS) {
             arguments.addAll(EmrServerlessSparkRunner.hiveSettings(properties(configurations, objectMapper,
                     classification)));
         }
-        arguments.addAll(own);
-        return new HiveCommand(List.copyOf(runner), arguments);
+        return arguments;
+    }
+
+    /** The properties of a cluster's {@code hive-site}, which will "Change values in Hive's hive-site.xml". */
+    static Map<String, String> hiveSite(String configurations, ObjectMapper objectMapper) {
+        return properties(configurations, objectMapper, HIVE_SITE);
     }
 
     /**
@@ -293,6 +308,15 @@ final class EmrSparkSteps {
      */
     static boolean installsHive(String releaseLabel, String applications, ObjectMapper objectMapper) {
         return installs(releaseLabel, applications, objectMapper, HIVE, HCATALOG);
+    }
+
+    /**
+     * Whether a cluster runs HiveServer2: its {@code Applications} name Hive, among whose "Components Installed With
+     * Hive" is "hive-server2" (Release Guide, "Apache Hive"), and not HCatalog alone, whose components have
+     * "hive-client" and "hcatalog-server" but not it (Release Guide, "Apache HCatalog").
+     */
+    static boolean installsHiveServer2(String releaseLabel, String applications, ObjectMapper objectMapper) {
+        return installs(releaseLabel, applications, objectMapper, HIVE);
     }
 
     /**
@@ -441,11 +465,62 @@ final class EmrSparkSteps {
     }
 
     /**
-     * Whether a cluster installs Livy: its {@code Applications} name it, unless its release is of the AWS runtime for
+     * Whether a cluster installs Livy: its {@code Applications} name it, or JupyterHub, as "Spark and Apache Livy are
+     * installed automatically when you create a cluster with JupyterHub", unless its release is of the AWS runtime for
      * Apache Spark, whose Spark's Scala Floci's Livy does not run on ({@link LivyDistribution}).
      */
     static boolean installsLivy(String releaseLabel, String applications, ObjectMapper objectMapper) {
-        return installs(releaseLabel, applications, objectMapper, EmrLivy.APPLICATION);
+        return installs(releaseLabel, applications, objectMapper, EmrLivy.APPLICATION, EmrJupyterHub.APPLICATION);
+    }
+
+    /**
+     * Whether a cluster has Spark: its {@code Applications} name it, or JupyterHub, as "Spark and Apache Livy are
+     * installed automatically when you create a cluster with JupyterHub".
+     */
+    static boolean hasSpark(String applications, ObjectMapper objectMapper) {
+        return names(applications, objectMapper, "Spark", EmrJupyterHub.APPLICATION);
+    }
+
+    /**
+     * Whether a cluster installs JupyterHub: its {@code Applications} name it, unless its release is of the AWS runtime
+     * for Apache Spark, whose applications do not include it.
+     */
+    static boolean installsJupyterHub(String releaseLabel, String applications, ObjectMapper objectMapper) {
+        return installs(releaseLabel, applications, objectMapper, EmrJupyterHub.APPLICATION);
+    }
+
+    /** The properties of a cluster's {@code jupyter-sparkmagic-conf}, keys of Sparkmagic's {@code config.json}. */
+    static Map<String, String> sparkmagicConf(String configurations, ObjectMapper objectMapper) {
+        return properties(configurations, objectMapper, EmrJupyterHub.SPARKMAGIC_CLASSIFICATION);
+    }
+
+    /** The properties of a cluster's {@code jupyter-s3-conf}, which say where its users' notebooks are saved. */
+    static Map<String, String> jupyterS3Conf(String configurations, ObjectMapper objectMapper) {
+        return properties(configurations, objectMapper, EmrJupyterHub.S3_CLASSIFICATION);
+    }
+
+    /**
+     * Whether a cluster installs Zeppelin: its {@code Applications} name it, unless its release is of the AWS runtime
+     * for Apache Spark, whose applications do not include it.
+     */
+    static boolean installsZeppelin(String releaseLabel, String applications, ObjectMapper objectMapper) {
+        return installs(releaseLabel, applications, objectMapper, EmrZeppelin.APPLICATION);
+    }
+
+    /**
+     * Whether a cluster installs Oozie: its {@code Applications} name it, unless its release is of the AWS runtime for
+     * Apache Spark, whose release notes say "Pig and Oozie are not included".
+     */
+    static boolean installsOozie(String releaseLabel, String applications, ObjectMapper objectMapper) {
+        return installs(releaseLabel, applications, objectMapper, EmrOozie.APPLICATION);
+    }
+
+    /**
+     * Whether a cluster installs Hue: its {@code Applications} name it, unless its release is of the AWS runtime for
+     * Apache Spark, whose applications do not include it.
+     */
+    static boolean installsHue(String releaseLabel, String applications, ObjectMapper objectMapper) {
+        return installs(releaseLabel, applications, objectMapper, EmrHue.APPLICATION);
     }
 
     /**
@@ -546,6 +621,42 @@ final class EmrSparkSteps {
      */
     static Map<String, String> livyLog4j(String configurations, ObjectMapper objectMapper) {
         return properties(configurations, objectMapper, "livy-log4j");
+    }
+
+    /**
+     * The variables a cluster's {@code zeppelin-env} exports, its nested {@code export} classification's properties,
+     * which "Change values in the Zeppelin environment" and go in Zeppelin's {@code zeppelin-env.sh}.
+     */
+    static Map<String, String> zeppelinEnvironment(String configurations, ObjectMapper objectMapper) {
+        return exports(configurations, objectMapper, "zeppelin-env");
+    }
+
+    /**
+     * The properties of a cluster's {@code zeppelin-site}, which "Change configuration settings in zeppelin-site.xml".
+     */
+    static Map<String, String> zeppelinSite(String configurations, ObjectMapper objectMapper) {
+        return properties(configurations, objectMapper, "zeppelin-site");
+    }
+
+    /**
+     * The variables a cluster's {@code oozie-env} exports, its nested {@code export} classification's properties,
+     * which "Change values in Oozie's environment" and go in Oozie's {@code oozie-env.sh}.
+     */
+    static Map<String, String> oozieEnvironment(String configurations, ObjectMapper objectMapper) {
+        return exports(configurations, objectMapper, "oozie-env");
+    }
+
+    /**
+     * The sections of a cluster's {@code hue-ini}, which "Change values in Hue's ini file", each a nested
+     * classification ({@link EmrHue.Section#merged}).
+     */
+    static EmrHue.Section hueIni(String configurations, ObjectMapper objectMapper) {
+        return EmrHue.Section.merged(classified(configurations, objectMapper, EmrHue.CLASSIFICATION));
+    }
+
+    /** The properties of a cluster's {@code oozie-site}, which "Change values in Oozie's oozie-site.xml file". */
+    static Map<String, String> oozieSite(String configurations, ObjectMapper objectMapper) {
+        return properties(configurations, objectMapper, "oozie-site");
     }
 
     /**

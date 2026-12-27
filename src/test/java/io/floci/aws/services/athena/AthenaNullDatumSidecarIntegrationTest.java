@@ -1,7 +1,5 @@
 package io.floci.aws.services.athena;
 
-import io.floci.aws.services.athena.model.QueryExecution;
-import io.floci.aws.services.athena.model.QueryExecutionState;
 import io.floci.aws.services.athena.model.ResultSet;
 import io.floci.aws.testing.SidecarContainersProfile;
 import io.quarkus.test.junit.QuarkusTest;
@@ -52,7 +50,7 @@ class AthenaNullDatumSidecarIntegrationTest {
 
     @Test
     void aNullIsADatumWithoutAValueAndAnEmptyStringIsEmpty() {
-        ResultSet results = results("SELECT CAST(NULL AS VARCHAR) AS n, '' AS e, CAST(NULL AS INTEGER) AS i, 'x' AS s");
+        ResultSet results = athena.results("SELECT CAST(NULL AS VARCHAR) AS n, '' AS e, CAST(NULL AS INTEGER) AS i, 'x' AS s");
 
         assertEquals(List.of(List.of("n", "e", "i", "s"), Arrays.asList(null, "", null, "x")), values(results));
         assertEquals("[{},{\"VarCharValue\":\"\"},{},{\"VarCharValue\":\"x\"}]",
@@ -62,7 +60,7 @@ class AthenaNullDatumSidecarIntegrationTest {
     /** A one-column row holding a NULL is an empty line of the result CSV, the last one included. */
     @Test
     void aNullInTheOnlyColumnIsADatumWithoutAValue() {
-        ResultSet results = results("SELECT n FROM (VALUES (1, CAST(NULL AS VARCHAR)), (2, ''),"
+        ResultSet results = athena.results("SELECT n FROM (VALUES (1, CAST(NULL AS VARCHAR)), (2, ''),"
                 + " (3, CAST(NULL AS VARCHAR))) AS t (id, n) ORDER BY id");
 
         List<String> nullRow = Arrays.asList((String) null);
@@ -72,13 +70,6 @@ class AthenaNullDatumSidecarIntegrationTest {
     @Test
     void aValueHoldingALineBreakStaysInOneRow() {
         assertEquals(List.of(List.of("t", "i"), List.of("a\nb", "1")),
-                values(results("SELECT 'a' || chr(10) || 'b' AS t, 1 AS i")));
-    }
-
-    private ResultSet results(String sql) {
-        QueryExecution execution = athena.execute(sql, null);
-        assertEquals(QueryExecutionState.SUCCEEDED, execution.getStatus().getState(),
-                execution.getStatus().getStateChangeReason());
-        return athena.results(execution);
+                values(athena.results("SELECT 'a' || chr(10) || 'b' AS t, 1 AS i")));
     }
 }

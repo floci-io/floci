@@ -18,6 +18,7 @@ import java.net.http.HttpTimeoutException;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.List;
+import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
@@ -70,9 +71,10 @@ final class Ec2MetadataTestFixture implements AutoCloseable {
 
     private void start(EmulatorConfig config, IamService iam, Instance registeredInstance,
                        Clock serverClock) throws Exception {
-        int port = FreePorts.anyInterfacePort();
-        when(config.services().ec2().imdsPort()).thenReturn(port);
         vertx = Vertx.vertx();
+        int port = FreePorts.loopbackIpv4Port();
+        when(config.services().ec2().imdsPort()).thenReturn(port);
+        when(config.services().ec2().imdsHost()).thenReturn(Optional.of(CALLER_IP));
         server = new Ec2MetadataServer(vertx, config, iam, serverClock, instanceConnect, ec2 == null ? null : () -> ec2);
         server.start().get(10, TimeUnit.SECONDS);
         endpoint = "http://127.0.0.1:" + port;

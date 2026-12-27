@@ -53,8 +53,13 @@ class IamTagKeysEnforcementIntegrationTest {
                 .body("Response.Errors.Error.Code", equalTo("UnauthorizedOperation"));
     }
 
+    /**
+     * A PutBucketTagging carries no {@code aws:TagKeys}: the Service Reference gives {@code s3:PutBucketTagging} no tag
+     * key, and the S3 user guide names TagResource and CreateBucket as the operations whose tags the global keys
+     * restrict. A {@code ForAllValues} condition on the absent key holds, so either tag set is served.
+     */
     @Test
-    void s3BucketTaggingRejectsAnUnlistedKeyWithoutNullGuard() {
+    void s3BucketTaggingCarriesNoTagKeys() {
         String bucket = bucket();
         String key = scopedUser("s3:PutBucketTagging", "aws:TagKeys");
         String allowed = "<Tag><Key>Team</Key><Value>payments</Value></Tag>";
@@ -64,7 +69,7 @@ class IamTagKeysEnforcementIntegrationTest {
         given().header("Authorization", auth(key, "s3")).queryParam("tagging", "")
                 .body("<Tagging><TagSet>" + allowed
                         + "<Tag><Key>Admin</Key><Value>true</Value></Tag></TagSet></Tagging>")
-                .put("/" + bucket).then().statusCode(403).body(containsString("AccessDenied"));
+                .put("/" + bucket).then().statusCode(204);
     }
 
     @ParameterizedTest

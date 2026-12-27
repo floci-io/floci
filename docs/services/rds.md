@@ -100,9 +100,7 @@ backends asleep. Each sample expires according to the retention setting in effec
 recorded. History also has estimated storage budgets of 64 MiB per resource, 256 MiB per account,
 and 512 MiB across the emulator. The oldest samples in a scope are evicted when its budget is reached.
 Use the `persistent`, `hybrid`, or `wal` RDS storage mode to retain history across a normal
-emulator restart. The Performance Insights API and dashboard are tracked in
-[#11395](https://github.com/floci-io/floci/issues/11395) and
-[floci-ui #676](https://github.com/floci-io/floci-ui/issues/676).
+emulator restart. Query retained samples through the [Performance Insights API](pi.md).
 
 ## Supported Management Actions
 
@@ -235,6 +233,8 @@ emulator restart. The Performance Insights API and dashboard are tracked in
 | `ListTagsForResource` | List tags for a DB resource |
 | `RemoveTagsFromResource` | Remove tags from a DB resource |
 <!-- floci:actions:end -->
+
+DB subnet group names are stored in lower case, as on AWS: Create and Describe report the lower-case name and any case finds the group. A group persisted before this by an older build under a mixed-case name keeps working and is renamed to lower case, with its tags, the first time it is looked up, listed or tagged.
 
 `CreateDBInstance` stores `StorageEncrypted`, `KmsKeyId`, `BackupRetentionPeriod`,
 `PreferredBackupWindow`, `PreferredMaintenanceWindow` and `CopyTagsToSnapshot`, and
@@ -370,6 +370,14 @@ this does not change a plan.
 `DescribeDBClusterParameterGroups` includes `DBClusterParameterGroupArn` for managed `default.*`
 groups as well as customer-created groups, in both named and list responses. Managed default ARNs
 use the request's account, region, and partition with the `cluster-pg:<group-name>` resource form.
+
+## IAM condition keys
+
+With IAM enforcement on, a policy can condition on the DB instance a request asks for or names: `rds:DatabaseClass`,
+`rds:DatabaseEngine`, `rds:DatabaseName`, `rds:MultiAz`, `rds:Piops`, `rds:StorageEncrypted`, `rds:StorageSize` and
+`rds:Vpc`, and on a resource's tags by its own key (`rds:db-tag/<key>`, `rds:pg-tag/<key>`). The tags a
+request gives are read as `rds:req-tag/<key>` beside `aws:RequestTag/<key>`, on the actions AWS lists the key for. See
+[IAM](iam.md) for where each value comes from.
 
 ## Boolean parameters
 
@@ -553,7 +561,10 @@ services:
     data-plane behaviors. `SessionPinningFilters` is accepted and stored on every engine family; AWS
     documents it as effective only for the MySQL engine family. `DefaultAuthScheme=IAM_AUTH` is
     supported for control-plane workflows, but a real-mode proxy using that scheme cannot register a
-    target until backend IAM authentication is implemented.
+    target until backend IAM authentication is implemented. `SQLSERVER` proxies register RDS for
+    SQL Server instance targets, but a real-mode `SQLSERVER` proxy with `IAMAuth` `REQUIRED` or
+    `ENABLED` cannot register a target because the relay does not implement IAM authentication for
+    SQL Server.
     Requests to `RegisterDBProxyTargets`, `DeregisterDBProxyTargets`, and
     `DescribeDBProxyTargets` use the `default` target group when `TargetGroupName` is omitted,
     matching the RDS API contract.
@@ -1175,6 +1186,19 @@ one creates nothing. MySQL, MariaDB and Aurora MySQL list none, so their roles t
 Associations are recorded, not exercised: Floci does not check the role in IAM and does not hand the
 role's credentials to the database, so an `aws_s3` import still needs credentials of its own. Deleting a cluster or instance drops its
 associations, and snapshots, restores and read replicas start without any.
+
+## Managed master user password validation
+
+`CreateDBCluster`, `CreateDBInstance`, `ModifyDBCluster` and `ModifyDBInstance` reject a request that
+sets `ManageMasterUserPassword=true` together with `MasterUserPassword`
+(`InvalidParameterValue`, "mutually exclusive"), and a request that names
+`MasterUserSecretKmsKeyId` without `ManageMasterUserPassword=true`
+(`InvalidParameterCombination`). A modify of a cluster or instance that already manages its
+password may carry the key without `ManageMasterUserPassword`. `ModifyDBCluster` and `ModifyDBInstance` also
+refuse `ManageMasterUserPassword=false` without `MasterUserPassword` on a resource that currently
+manages its password (`InvalidParameterCombination`, "You must specify MasterUserPassword when you
+stop managing the master user password..."), and a supplied `MasterUserPassword` shorter than 8 characters
+(`InvalidParameterValue`, "not a valid password because it is shorter than 8 characters") before the managed secret is released; on an unmanaged resource `false` is accepted. Refusals happen before anything is created or changed.
 
 ## Aurora managed password rotation
 

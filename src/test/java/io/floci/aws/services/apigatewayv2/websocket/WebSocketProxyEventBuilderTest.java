@@ -10,6 +10,7 @@ import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class WebSocketProxyEventBuilderTest {
@@ -48,6 +49,39 @@ class WebSocketProxyEventBuilderTest {
         assertFalse(connect(connection, 0L).has("authorizer"));
         assertFalse(message(connection).has("authorizer"));
         assertFalse(disconnect(connection).has("authorizer"));
+    }
+
+    @Test
+    void onlyAMessageEventHasAMessageIdAndEachEventOneRequestId() {
+        ConnectionInfo connection = connection(null);
+        JsonNode connect = connect(connection, 0L);
+        JsonNode message = message(connection);
+        JsonNode next = message(connection);
+        JsonNode disconnect = disconnect(connection);
+
+        assertFalse(connect.has("messageId"));
+        assertFalse(disconnect.has("messageId"));
+        assertFalse(message.path("messageId").asString().isEmpty());
+        assertNotEquals(message.path("messageId").asString(), next.path("messageId").asString());
+        for (JsonNode requestContext : new JsonNode[] {connect, message, disconnect}) {
+            assertEquals(requestContext.path("requestId").asString(),
+                    requestContext.path("extendedRequestId").asString());
+        }
+    }
+
+    @Test
+    void aConnectionThroughACustomDomainGivesItsNameAsEachEventsDomainName() {
+        ConnectionInfo connection = connection(null);
+        connection.setDomainName("ws.example.test");
+        JsonNode authorizerEvent = requestContext(builder.buildAuthorizerEvent(connection, Map.of(), Map.of(),
+                Map.of()));
+
+        for (JsonNode requestContext : new JsonNode[] {authorizerEvent, connect(connection, 0L), message(connection),
+                disconnect(connection)}) {
+            assertEquals("ws.example.test", requestContext.path("domainName").asString());
+        }
+        assertEquals("api.execute-api.us-east-1.amazonaws.com",
+                message(connection(null)).path("domainName").asString());
     }
 
     /** A connection to API {@code api}'s {@code prod} stage, with what its authorizer returned. */

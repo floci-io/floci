@@ -3,13 +3,17 @@ package io.floci.aws.services.cloudformation.provisioners;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.sqs.SqsService;
+import io.floci.aws.services.sqs.SqsServiceFactory;
 import io.floci.aws.services.sqs.model.Queue;
 import io.floci.aws.testing.ParallelLocks;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -19,10 +23,12 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.UnaryOperator;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -90,6 +96,15 @@ class SqsCfnProvisionerTest {
             }
             return out;
         });
+        when(engine.omitNoValue(any())).thenAnswer(inv -> inv.getArgument(0));
+        when(engine.resolveLiteralList(any())).thenAnswer(inv -> engine.resolveStringList(inv.getArgument(0)));
+        return new ProvisionContext(engine, "us-east-1", "000000000000", "my-stack");
+    }
+
+    /** The real template engine, which resolves intrinsics such as {@code Fn::Split} as a stack does. */
+    private ProvisionContext templateCtx() {
+        CloudFormationTemplateEngine engine = CloudFormationTemplateEngine.standalone("000000000000", "us-east-1",
+                "my-stack", mapper, UnaryOperator.identity());
         return new ProvisionContext(engine, "us-east-1", "000000000000", "my-stack");
     }
 
@@ -200,6 +215,28 @@ class SqsCfnProvisionerTest {
 
         Map<String, String> attrs = capturedCreateQueueAttributes("orders.fifo");
         assertEquals(serializedRedrive, attrs.get("RedrivePolicy"));
+    }
+
+    /** Against the real SqsService, which refuses a broken policy: the shapes templates and CDK send stay valid. */
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "{\"deadLetterTargetArn\": \"arn:aws:sqs:us-east-1:000000000000:Dlq\", \"maxReceiveCount\": 5}",
+            "{\"deadLetterTargetArn\": \"arn:aws:sqs:us-east-1:000000000000:Dlq\", \"maxReceiveCount\": {\"Fn::Sub\": \"5\"}}",
+            "{\"Fn::Join\": [\"\", [\"{\\\"deadLetterTargetArn\\\":\\\"\", \"arn:aws:sqs:us-east-1:000000000000:Dlq\", \"\\\",\\\"maxReceiveCount\\\":5}\"]]}"})
+    void queueDeploysWithEachFormOfRedrivePolicyATemplateSends(String redrivePolicy) {
+        SqsService realSqs = SqsServiceFactory.createInMemory("http://localhost:4566",
+                new RegionResolver("us-east-1", "000000000000"));
+        SqsCfnProvisioner realProvisioner = new SqsCfnProvisioner(realSqs);
+        realProvisioner.provision(resource("AWS::SQS::Queue", "Dlq"),
+                mapper.createObjectNode().put("QueueName", "Dlq"), templateCtx());
+        ObjectNode props = mapper.createObjectNode().put("QueueName", "orders");
+        props.set("RedrivePolicy", mapper.readTree(redrivePolicy));
+        StackResource r = resource("AWS::SQS::Queue", "Orders");
+
+        realProvisioner.provision(r, props, templateCtx());
+
+        assertEquals(List.of(r.getPhysicalId()), realSqs.listDeadLetterSourceQueues(
+                "http://localhost:4566/000000000000/Dlq", "us-east-1"));
     }
 
     @Test
@@ -426,6 +463,44 @@ class SqsCfnProvisionerTest {
         queueUrls.forEach(props.putArray("Queues")::add);
         props.putObject("PolicyDocument").put("Version", version);
         return props;
+    }
+
+    @Test
+    void aQueuePolicyRefusesQueuesGivenAsOneUrlBeforeWritingAnyPolicy() {
+        ObjectNode props = queuePolicyProps(List.of(), "2012-10-17");
+        props.put("Queues", "http://localhost:4566/000000000000/queue-a");
+
+        AwsException failure = assertThrows(AwsException.class, () -> provisioner.provision(
+                resource("AWS::SQS::QueuePolicy", "MyPolicy"), props, templateCtx()));
+
+        assertEquals("ValidationError", failure.getErrorCode());
+        assertEquals("Property [Queues] expected type: JSONArray, found: String", failure.getMessage());
+        verifyNoInteractions(sqs);
+    }
+
+    @Test
+    void aQueuePolicyRefusesQueuesGivenAsCommaSeparatedUrlsBeforeWritingAnyPolicy() {
+        ObjectNode props = queuePolicyProps(List.of(), "2012-10-17");
+        props.put("Queues", "http://localhost:4566/000000000000/queue-a,http://localhost:4566/000000000000/queue-b");
+
+        AwsException failure = assertThrows(AwsException.class, () -> provisioner.provision(
+                resource("AWS::SQS::QueuePolicy", "MyPolicy"), props, templateCtx()));
+
+        assertEquals("Property [Queues] expected type: JSONArray, found: String", failure.getMessage());
+        verifyNoInteractions(sqs);
+    }
+
+    @Test
+    void aQueuePolicyTakesQueuesFromAnIntrinsicThatYieldsAList() {
+        String queueA = "http://localhost:4566/000000000000/queue-a";
+        String queueB = "http://localhost:4566/000000000000/queue-b";
+        ObjectNode props = queuePolicyProps(List.of(), "2012-10-17");
+        props.putObject("Queues").putArray("Fn::Split").add(",").add(queueA + "," + queueB);
+
+        provisioner.provision(resource("AWS::SQS::QueuePolicy", "MyPolicy"), props, templateCtx());
+
+        verify(sqs).setQueueAttributes(queueA, Map.of("Policy", "{\"Version\":\"2012-10-17\"}"), "us-east-1");
+        verify(sqs).setQueueAttributes(queueB, Map.of("Policy", "{\"Version\":\"2012-10-17\"}"), "us-east-1");
     }
 
     @Test
@@ -669,6 +744,28 @@ class SqsCfnProvisionerTest {
     void deleteQueueDelegatesToService() {
         provisioner.delete("AWS::SQS::Queue", "http://q/url", "us-east-1");
         verify(sqs).deleteQueue("http://q/url", "us-east-1");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"AWS.SimpleQueueService.NonExistentQueue", "QueueDoesNotExist"})
+    void deletingAMissingQueueCompletes(String errorCode) {
+        doThrow(new AwsException(errorCode, "Queue missing", 400))
+                .when(sqs).deleteQueue("http://q/url", "us-east-1");
+
+        provisioner.delete("AWS::SQS::Queue", "http://q/url", "us-east-1");
+
+        verify(sqs).deleteQueue("http://q/url", "us-east-1");
+    }
+
+    @Test
+    void deletingAQueuePropagatesOtherSqsErrors() {
+        AwsException throttled = new AwsException("RequestThrottled", "Too many requests", 400);
+        doThrow(throttled).when(sqs).deleteQueue("http://q/url", "us-east-1");
+
+        AwsException failure = assertThrows(AwsException.class,
+                () -> provisioner.delete("AWS::SQS::Queue", "http://q/url", "us-east-1"));
+
+        assertSame(throttled, failure);
     }
 
     @Test

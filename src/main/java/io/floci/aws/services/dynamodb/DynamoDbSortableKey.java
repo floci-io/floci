@@ -1,0 +1,56 @@
+package io.floci.aws.services.dynamodb;
+
+import tools.jackson.databind.JsonNode;
+
+import java.util.Collections;
+import java.util.HexFormat;
+import java.util.NavigableMap;
+
+/**
+ * A text key that sorts like the key values in it: it starts with a partition, and each value follows as the hex
+ * digits of its sortable bytes behind a separator. The separator sorts before every digit, so a value comes before
+ * the longer ones it starts. The keys of the items of a table and of the rows of its indexes are built here.
+ */
+final class DynamoDbSortableKey {
+
+    private static final char SEPARATOR = '#';
+    // The next character after the separator, which sorts before every digit too.
+    private static final char AFTER_SEPARATOR = '$';
+
+    private final StringBuilder text;
+
+    DynamoDbSortableKey(String partition) {
+        this.text = new StringBuilder(partition);
+    }
+
+    /** Adds a key value. A missing one sorts before all others. */
+    DynamoDbSortableKey add(JsonNode value) {
+        return add(value == null ? new byte[0] : DynamoDbKeyHash.bytesOf(value));
+    }
+
+    DynamoDbSortableKey add(byte[] bytes) {
+        text.append(SEPARATOR).append(HexFormat.of().formatHex(bytes));
+        return this;
+    }
+
+    /** The position before or after every key that starts with the values added so far, this one included. */
+    String position(boolean before) {
+        return before ? text() : text() + AFTER_SEPARATOR;
+    }
+
+    /** The key with a text at its end that tells it apart from an equal one. The text itself is not sortable. */
+    String textWith(String distinction) {
+        return text() + SEPARATOR + distinction;
+    }
+
+    String text() {
+        return text.toString();
+    }
+
+    /** A read-only view of the entries between two positions, in the read direction from the first to the second. */
+    static <V> NavigableMap<String, V> range(NavigableMap<String, V> entries, String from, String to,
+                                             boolean forward) {
+        return Collections.unmodifiableNavigableMap(forward ? entries.subMap(from, true, to, false)
+                : entries.subMap(to, true, from, false).descendingMap());
+    }
+}

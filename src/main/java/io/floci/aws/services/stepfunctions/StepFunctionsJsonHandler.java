@@ -425,7 +425,7 @@ public class StepFunctionsJsonHandler {
 
     private Response handleStartExecution(JsonNode request, String region) {
         Execution exec = service.startExecution(
-                JsonNodes.asText(request.path("stateMachineArn")),
+                JsonNodes.asText(request.path("stateMachineArn"), null),
                 JsonNodes.asText(request.path("name"), null),
                 JsonNodes.asText(request.path("input"), null),
                 region
@@ -439,7 +439,7 @@ public class StepFunctionsJsonHandler {
     private Response handleStartSyncExecution(JsonNode request, String region, Consumer<EncryptionKey> keyCheck) {
         boolean metadataOnly = metadataOnly(request);
         Execution exec = service.startSyncExecution(
-                JsonNodes.asText(request.path("stateMachineArn")),
+                JsonNodes.asText(request.path("stateMachineArn"), null),
                 JsonNodes.asText(request.path("name"), null),
                 JsonNodes.asText(request.path("input"), null),
                 region,

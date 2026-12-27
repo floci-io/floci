@@ -33,6 +33,13 @@ class S3AnonymousIamEnforcementIntegrationTest {
 
     private static final String ROOT = auth("test", "s3");
     private static final String BODY = "private body";
+    private static final String SELECT = """
+            <SelectObjectContentRequest>
+              <Expression>SELECT * FROM S3Object</Expression>
+              <InputSerialization><CSV><FileHeaderInfo>NONE</FileHeaderInfo></CSV></InputSerialization>
+              <OutputSerialization><CSV /></OutputSerialization>
+            </SelectObjectContentRequest>
+            """;
 
     @TestHTTPResource("/")
     URI endpoint;
@@ -121,6 +128,29 @@ class S3AnonymousIamEnforcementIntegrationTest {
             .statusCode(200)
             .body(equalTo(BODY));
         given().body("anonymous").when().put("/" + bucket + "/anonymous.txt")
+        .then()
+            .statusCode(403)
+            .body("Error.Code", equalTo("AccessDenied"));
+    }
+
+    /**
+     * A bucket policy allowing everyone {@code s3:GetObject} serves an anonymous GetObject, but not an anonymous
+     * SelectObjectContent, which its botocore page refuses every anonymous request: "Amazon S3 Select does not support
+     * anonymous access."
+     */
+    @Test
+    void aBucketPolicyAllowingEveryoneServesNoAnonymousSelect() {
+        String bucket = bucketHoldingAnObject();
+        given().header("Authorization", ROOT).when().delete("/" + bucket + "?publicAccessBlock").then().statusCode(204);
+        putBucketPolicy(bucket, publicRead(bucket));
+
+        given().when().get("/" + bucket + "/object.txt")
+        .then()
+            .statusCode(200)
+            .body(equalTo(BODY));
+        given().contentType("application/xml").body(SELECT)
+        .when()
+            .post("/" + bucket + "/object.txt?select&select-type=2")
         .then()
             .statusCode(403)
             .body("Error.Code", equalTo("AccessDenied"));
@@ -286,6 +316,26 @@ class S3AnonymousIamEnforcementIntegrationTest {
      * hundred, of the objects or of their versions, and not one asking for five. A bearer token is no SigV4
      * credential, so a listing carrying one is anonymous to S3 and carries the same keys.
      */
+    /**
+     * A request S3 reads as anonymous, sending a token of another scheme in its Authorization header, was signed in no
+     * way the signing keys hold, so a grant to header- or query-string-signed requests serves it nothing.
+     */
+    @Test
+    void anAnonymousRequestCarriesNoWayOfSigning() {
+        String bucket = bucketHoldingAnObject();
+        given().header("Authorization", ROOT).when().delete("/" + bucket + "?publicAccessBlock").then().statusCode(204);
+        putBucketPolicy(bucket, """
+                {"Version":"2012-10-17","Statement":[
+                 {"Effect":"Allow","Principal":"*","Action":"s3:GetObject","Resource":"arn:aws:s3:::%s/*",
+                  "Condition":{"StringEquals":{"s3:authType":["REST-HEADER","REST-QUERY-STRING"]}}}]}"""
+                .formatted(bucket));
+
+        given().header("Authorization", "Bearer not-an-aws-credential").when().get("/" + bucket + "/object.txt")
+        .then()
+            .statusCode(403)
+            .body("Error.Code", equalTo("AccessDenied"));
+    }
+
     @Test
     void anAnonymousListingCarriesTheKeysItsQueryStringNames() {
         String bucket = bucketHoldingAnObject();
@@ -326,8 +376,9 @@ class S3AnonymousIamEnforcementIntegrationTest {
 
     /**
      * An anonymous write carries the keys its own members set, as the filter reads them for a signed one: the tags a
-     * PutBucketTagging or PutObjectTagging body sets. A deny limited by one refuses the request setting it, and not one
-     * setting another.
+     * PutObjectTagging body sets. A deny limited by one refuses the request setting it, and not one setting another. A
+     * PutBucketTagging body sets no key, the Service Reference giving {@code s3:PutBucketTagging} no tag key, so a
+     * deny limited by {@code aws:RequestTag} refuses neither.
      */
     @Test
     void anAnonymousWriteCarriesTheKeysItsMembersSet() {
@@ -347,8 +398,7 @@ class S3AnonymousIamEnforcementIntegrationTest {
             .statusCode(204);
         given().contentType("application/xml").body(tagging("protected", "true")).when().put("/" + bucket + "?tagging")
         .then()
-            .statusCode(403)
-            .body("Error.Code", equalTo("AccessDenied"));
+            .statusCode(204);
         given().contentType("application/xml").body(tagging("team", "web"))
         .when().put("/" + bucket + "/object.txt?tagging")
         .then()

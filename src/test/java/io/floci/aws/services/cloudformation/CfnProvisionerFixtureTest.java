@@ -39,12 +39,13 @@ class CfnProvisionerFixtureTest {
 
     /**
      * Provisioners the fixture cannot build from a single service, so they must be passed to
-     * {@code provisioners(...)} explicitly. The CodeBuild and CodePipeline ones take collaborators beyond one
+     * {@code provisioners(...)} explicitly. The Amplify, CodeBuild and CodePipeline ones take collaborators beyond one
      * service ({@code RegionResolver} and an {@code ObjectMapper}), which the Builder does not model, and the
      * StackSet one takes CloudFormation's own services, which deploy each stack instance as a stack.
      */
     private static final Set<String> NOT_INFERABLE =
-            Set.of("CodeBuildCfnProvisioner", "CodePipelineCfnProvisioner", "StackSetCfnProvisioner");
+            Set.of("AmplifyCfnProvisioner", "CodeBuildCfnProvisioner", "CodePipelineCfnProvisioner",
+                    "StackSetCfnProvisioner");
 
     /**
      * Builder setters that replace the inferred registry outright rather than naming a service.

@@ -1,5 +1,7 @@
 package io.floci.aws.core.common;
 
+import tools.jackson.databind.JsonNode;
+
 import java.util.List;
 import java.util.Map;
 
@@ -76,6 +78,14 @@ public interface TagHandler {
         return false;
     }
 
+    /**
+     * Checks a {@code TagResource} body as sent, before it is parsed into tags, for a service that refuses a
+     * malformed body in words the parsed tags no longer carry (a number given as a tag value, a null value).
+     * Throws the service's own error; does nothing by default.
+     */
+    default void checkTagRequest(String arn, JsonNode request) {
+    }
+
     /** AWS error code used when strict tag payload validation fails. */
     default String tagValidationErrorCode() {
         return "ValidationException";
@@ -137,6 +147,19 @@ public interface TagHandler {
     /** HTTP status for successful path-based UntagResource requests. */
     default int untagResourceSuccessStatus() {
         return 204;
+    }
+
+    /** Whether ListTagsForResource answers with the {@code ResourceArn} beside the tags. CloudWatch RUM does. */
+    default boolean listsResourceArn() {
+        return false;
+    }
+
+    /**
+     * Whether a successful path-based TagResource or UntagResource answers with the body {@code {}} in place of
+     * none. EventBridge Scheduler does. A 204 has no body either way.
+     */
+    default boolean emptyObjectOnSuccess() {
+        return false;
     }
 
     Map<String, String> listTags(String region, String arn);

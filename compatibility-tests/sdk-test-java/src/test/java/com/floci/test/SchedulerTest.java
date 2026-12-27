@@ -190,7 +190,7 @@ class SchedulerTest {
                 .name(SCHEDULE_NAME)
                 .scheduleExpression("rate(1 hour)")
                 .flexibleTimeWindow(FlexibleTimeWindow.builder().mode(FlexibleTimeWindowMode.OFF).build())
-                .target(Target.builder().arn("arn:t")
+                .target(Target.builder().arn("arn:aws:sqs:us-east-1:000000000000:my-queue")
                         .roleArn("arn:aws:iam::000000000000:role/r").build())
                 .build()))
                 .isInstanceOf(ConflictException.class);
@@ -210,6 +210,10 @@ class SchedulerTest {
         assertThat(resp.scheduleExpression()).isEqualTo("rate(1 hour)");
         assertThat(resp.flexibleTimeWindow().mode()).isEqualTo(FlexibleTimeWindowMode.OFF);
         assertThat(resp.target().arn()).contains("function:my-func");
+        assertThat(resp.scheduleExpressionTimezone()).isEqualTo("UTC");
+        assertThat(resp.actionAfterCompletion()).isEqualTo(ActionAfterCompletion.NONE);
+        assertThat(resp.target().retryPolicy().maximumEventAgeInSeconds()).isEqualTo(86400);
+        assertThat(resp.target().retryPolicy().maximumRetryAttempts()).isEqualTo(185);
         assertThat(resp.creationDate()).isNotNull();
         assertThat(resp.lastModificationDate()).isNotNull();
     }
@@ -299,6 +303,63 @@ class SchedulerTest {
         // Cleanup
         scheduler.deleteSchedule(DeleteScheduleRequest.builder()
                 .name("dlc-schedule").build());
+    }
+
+    @Test
+    @Order(18)
+    @DisplayName("CreateSchedule - with KinesisParameters")
+    void createScheduleWithKinesisParameters() {
+        scheduler.createSchedule(CreateScheduleRequest.builder()
+                .name("kinesis-schedule")
+                .scheduleExpression("rate(10 minutes)")
+                .flexibleTimeWindow(FlexibleTimeWindow.builder().mode(FlexibleTimeWindowMode.OFF).build())
+                .target(Target.builder()
+                        .arn("arn:aws:kinesis:us-east-1:000000000000:stream/orders")
+                        .roleArn("arn:aws:iam::000000000000:role/r")
+                        .kinesisParameters(KinesisParameters.builder().partitionKey("order-1").build())
+                        .build())
+                .build());
+
+        try {
+            GetScheduleResponse get = scheduler.getSchedule(GetScheduleRequest.builder()
+                    .name("kinesis-schedule").build());
+            assertThat(get.target().kinesisParameters().partitionKey()).isEqualTo("order-1");
+        } finally {
+            scheduler.deleteSchedule(DeleteScheduleRequest.builder()
+                    .name("kinesis-schedule").build());
+        }
+    }
+
+    @Test
+    @Order(27)
+    @DisplayName("CreateSchedule - with the EventBridge V2 bus parameters")
+    void createScheduleWithEventBridgeV2Parameters() {
+        Target target = Target.builder()
+                .arn("arn:aws:events:us-east-1:000000000000:event-busv2/b/a1b2c3d4e5f6g7h8i9j0k1l2m")
+                .roleArn("arn:aws:iam::000000000000:role/r")
+                .input("{}")
+                .build();
+        scheduler.createSchedule(r -> r.name("v2-bus-schedule")
+                .scheduleExpression("rate(10 minutes)")
+                .flexibleTimeWindow(w -> w.mode(FlexibleTimeWindowMode.OFF))
+                .target(target.toBuilder()
+                        .eventBridgePutEventsV2Parameters(p -> p.detailType("run").source("my.app")).build()));
+
+        try {
+            Target events = scheduler.getSchedule(r -> r.name("v2-bus-schedule")).target();
+            assertThat(events.eventBridgePutEventsV2Parameters().detailType()).isEqualTo("run");
+            assertThat(events.eventBridgePutEventsV2Parameters().source()).isEqualTo("my.app");
+
+            scheduler.updateSchedule(r -> r.name("v2-bus-schedule")
+                    .scheduleExpression("rate(10 minutes)")
+                    .flexibleTimeWindow(w -> w.mode(FlexibleTimeWindowMode.OFF))
+                    .target(target.toBuilder()
+                            .eventBridgePutRawEventsParameters(p -> p.metadata(Map.of("app", "shop"))).build()));
+            Target raw = scheduler.getSchedule(r -> r.name("v2-bus-schedule")).target();
+            assertThat(raw.eventBridgePutRawEventsParameters().metadata()).containsExactly(Map.entry("app", "shop"));
+        } finally {
+            scheduler.deleteSchedule(r -> r.name("v2-bus-schedule"));
+        }
     }
 
     @Test
@@ -484,7 +545,7 @@ class SchedulerTest {
                 .name("does-not-exist-schedule")
                 .scheduleExpression("rate(1 hour)")
                 .flexibleTimeWindow(FlexibleTimeWindow.builder().mode(FlexibleTimeWindowMode.OFF).build())
-                .target(Target.builder().arn("arn:t")
+                .target(Target.builder().arn("arn:aws:sqs:us-east-1:000000000000:my-queue")
                         .roleArn("arn:aws:iam::000000000000:role/r").build())
                 .build()))
                 .isInstanceOf(ResourceNotFoundException.class);

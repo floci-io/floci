@@ -42,8 +42,6 @@ import tools.jackson.databind.node.ObjectNode;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
-import java.time.OffsetDateTime;
-import java.time.format.DateTimeParseException;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -699,25 +697,6 @@ public class EmrServerlessJobRunService implements Resettable {
             return Integer.parseInt(value);
         } catch (NumberFormatException e) {
             throw new AwsException("ValidationException", member + " must be an integer.", 400);
-        }
-    }
-
-    /**
-     * A ListJobRuns time filter. Query-string timestamps are ISO 8601 in restJson1; epoch seconds
-     * are accepted too.
-     */
-    static Instant parseTimestamp(String value, String member) {
-        if (value == null || value.isBlank()) {
-            return null;
-        }
-        try {
-            return OffsetDateTime.parse(value).toInstant();
-        } catch (DateTimeParseException notIso) {
-            try {
-                return Instant.ofEpochMilli(Math.round(Double.parseDouble(value) * 1000));
-            } catch (NumberFormatException notEpoch) {
-                throw new AwsException("ValidationException", member + " must be a timestamp.", 400);
-            }
         }
     }
 

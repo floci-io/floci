@@ -505,7 +505,7 @@ public class GlobalAcceleratorService implements StoredResourceArns {
      * them the same way their ARNs would.
      */
     private static String idOf(String arn) {
-        return arn.substring(arn.lastIndexOf('/') + 1);
+        return AwsArnUtils.parse(arn).resourceId();
     }
 
     /**

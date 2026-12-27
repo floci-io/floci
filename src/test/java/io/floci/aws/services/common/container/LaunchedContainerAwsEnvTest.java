@@ -18,7 +18,9 @@ import static org.mockito.Mockito.when;
 
 /**
  * Unit tests for {@link LaunchedContainerAwsEnv#sdkBaselineEnv}: the AWS SDK baseline
- * (region, credentials and the Floci endpoint) injected into every container Floci launches.
+ * (region, credentials and the Floci endpoint) injected into every container Floci launches,
+ * and {@link LaunchedContainerAwsEnv#fallbackCredentials}, its credentials for one without a
+ * session of its own.
  * The Floci endpoint is stubbed via {@link ContainerReachableEndpoint} so the test does not
  * depend on host networking.
  */
@@ -208,6 +210,19 @@ class LaunchedContainerAwsEnvTest {
                 "us-east-1", Optional.empty(), Optional.of(credentials), "041922743467");
 
         assertTrue(env.contains("AWS_ACCESS_KEY_ID=ASIAEXECUTIONROLE"));
+    }
+
+    @Test
+    void fallbackCredentialsAreTheOnesTheBaselineGivesAContainerWithoutASessionOfItsOwn() {
+        // For a client that takes credentials in its own settings rather than from the environment.
+        LaunchedContainerAwsEnv awsEnv = awsEnvWithHostEnv("http://localhost:4566",
+                Map.of("AWS_ACCESS_KEY_ID", "AKIAHOSTKEY", "AWS_SECRET_ACCESS_KEY", "host-secret"));
+
+        assertEquals(new SessionCreds("041922743467", "test", "test"), awsEnv.fallbackCredentials("041922743467"));
+        assertEquals(new SessionCreds("AKIAHOSTKEY", "host-secret", "test"), awsEnv.fallbackCredentials(null));
+        List<String> env = awsEnv.sdkBaselineEnv("us-east-1", Optional.empty(), Optional.empty(), null);
+        assertTrue(env.containsAll(List.of("AWS_ACCESS_KEY_ID=AKIAHOSTKEY", "AWS_SECRET_ACCESS_KEY=host-secret",
+                "AWS_SESSION_TOKEN=test")), env::toString);
     }
 
     @Test

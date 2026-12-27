@@ -4,6 +4,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.iam.model.CallerContext;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.List;
@@ -18,8 +19,13 @@ class LogGroupArnPolicyCompatibilityTest {
     private static final String OTHER = "arn:aws:logs:us-east-1:111111111111:log-group:/app/other";
     private final IamPolicyEvaluator evaluator = new IamPolicyEvaluator(JacksonConfig.jsonMapper());
 
+    private static List<String> groupOperations() {
+        return List.of("CreateLogGroup", "DeleteLogGroup", "PutRetentionPolicy", "DeleteRetentionPolicy", "TagLogGroup",
+                "DescribeLogStreams", "FilterLogEvents", "PutMetricFilter", "PutSubscriptionFilter", "StartQuery");
+    }
+
     @ParameterizedTest
-    @ValueSource(strings = {"CreateLogGroup", "DeleteLogGroup", "PutRetentionPolicy", "DeleteRetentionPolicy", "TagLogGroup"})
+    @MethodSource("groupOperations")
     void documentedGroupArnsAndLegacySuffixesSelectTheSameGroup(String operation) {
         String action = "logs:" + operation;
         for (String location : List.of("aws:logs:us-east-1", "aws-cn:logs:cn-north-1", "aws-us-gov:logs:us-gov-west-1")) {
@@ -38,7 +44,7 @@ class LogGroupArnPolicyCompatibilityTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"CreateLogGroup", "DeleteLogGroup", "PutRetentionPolicy", "DeleteRetentionPolicy", "TagLogGroup"})
+    @MethodSource("groupOperations")
     void explicitDenyWinsEvenWhenItsArnUsesTheOtherForm(String operation) {
         String action = "logs:" + operation;
         for (String denySuffix : List.of("", ":*")) {

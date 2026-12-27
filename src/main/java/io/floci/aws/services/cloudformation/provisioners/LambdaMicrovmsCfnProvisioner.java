@@ -25,12 +25,9 @@ import java.util.regex.Pattern;
  * CloudFormation provisioning for AWS Lambda MicroVMs:
  * {@code AWS::Lambda::MicrovmImage} and {@code AWS::Lambda::NetworkConnector}.
  *
- * <p>Connector configuration nests under
- * {@code Configuration.VpcEgressConfiguration}, whose {@code SecurityGroupIds}
- * entries commonly arrive as {@code Fn::GetAtt} references to a security
- * group's {@code GroupId} — each array element resolves through the engine
- * individually. An image's {@code EgressNetworkConnectors} likewise arrive as
- * references to connector ARNs.</p>
+ * <p>A list in {@code Configuration.VpcEgressConfiguration} can come from one intrinsic
+ * such as {@code Fn::Split} or contain individual references such as a security group's
+ * {@code Fn::GetAtt}.</p>
  *
  * <p>Both types are identified by their ARN, the registry schemas' primaryIdentifier, so {@code Ref}
  * returns it. {@code Name} is the only createOnly property of either: an update that keeps it
@@ -182,11 +179,10 @@ public class LambdaMicrovmsCfnProvisioner implements CfnResourceProvisioner {
         if (vpc != null && vpc.has("NetworkProtocol")) {
             networkProtocol = ctx.engine().resolve(vpc.get("NetworkProtocol"));
         }
-        List<String> subnetIds = resolveList(vpc == null ? null : vpc.get("SubnetIds"), ctx);
-        List<String> securityGroupIds = resolveList(vpc == null ? null : vpc.get("SecurityGroupIds"), ctx);
+        List<String> subnetIds = vpcList(vpc, "SubnetIds", ctx);
+        List<String> securityGroupIds = vpcList(vpc, "SecurityGroupIds", ctx);
         String operatorRole = ctx.resolveOptional(props, "OperatorRole");
-        List<String> computeResourceTypes =
-                resolveList(vpc == null ? null : vpc.get("AssociatedComputeResourceTypes"), ctx);
+        List<String> computeResourceTypes = vpcList(vpc, "AssociatedComputeResourceTypes", ctx);
         // The schema's update handler is UpdateNetworkConnector, so an update that keeps the name
         // reconciles the connector it already has instead of creating a second one.
         boolean reused = ctx.isUpdate() && name.equals(priorName);
@@ -279,13 +275,9 @@ public class LambdaMicrovmsCfnProvisioner implements CfnResourceProvisioner {
         ReplacementCleanup.record(r, ctx, attributesBefore);
     }
 
-    /** Resolves each array element through the engine so intrinsic refs work per entry. */
-    private List<String> resolveList(JsonNode node, ProvisionContext ctx) {
-        if (node == null || !node.isArray()) {
-            return null;
-        }
-        List<String> out = new ArrayList<>();
-        node.forEach(item -> out.add(ctx.engine().resolve(item)));
-        return out;
+    private static List<String> vpcList(JsonNode vpc, String property, ProvisionContext ctx) {
+        return vpc != null && vpc.has(property)
+                ? CfnPropertyTypes.readStringList(property, vpc.get(property), ctx.engine())
+                : null;
     }
 }

@@ -12,6 +12,9 @@ public interface ImageProvider {
      */
     String ensureImageExists(String imageUri);
 
+    /** Whether {@link #ensureImageExists(String)} would pull the image: the daemon has none for its own platform. */
+    boolean needsPull(String imageUri);
+
     /**
      * Makes the image present for a platform, pulling it at most once per process and platform.
      *

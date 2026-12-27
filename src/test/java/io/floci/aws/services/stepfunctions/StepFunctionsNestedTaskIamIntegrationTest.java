@@ -131,6 +131,43 @@ class StepFunctionsNestedTaskIamIntegrationTest {
                 .then().statusCode(200).body("executions.size()", equalTo(1));
     }
 
+    /**
+     * A {@code .sync} task ending before its child aborts the child as the role its calls run as. A role that may not
+     * stop it leaves it running: "it is possible that Step Functions will be unable to cancel the task. Reasons for this
+     * include, but are not limited to: Your IAM execution role lacks permission to make the corresponding API call".
+     */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aTimedOutSyncTaskAbortsItsChildOnlyIfItsRoleMayStopIt(boolean mayStop) throws Exception {
+        String childRole = role(SOURCE, STATES_TRUST, """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"states:*","Resource":"*"}]}
+                """);
+        String child = machine(SOURCE, """
+                {"StartAt":"Wait","States":{"Wait":{"Type":"Wait","Seconds":30,"End":true}}}
+                """, "STANDARD", childRole);
+        String childExecutions = child.replace(":stateMachine:", ":execution:") + ":*";
+        String executionRole = role(SOURCE, STATES_TRUST, """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":"states:StartExecution","Resource":"%s"},
+                  {"Effect":"%s","Action":"states:StopExecution","Resource":"%s"}]}
+                """.formatted(child, mayStop ? "Allow" : "Deny", childExecutions));
+        String parent = machine(SOURCE, MAPPER.writeValueAsString(Map.of("StartAt", "Child", "States", Map.of(
+                "Child", Map.of("Type", "Task", "Resource", "arn:aws:states:::states:startExecution.sync",
+                        "TimeoutSeconds", 1, "Parameters", Map.of("StateMachineArn", child), "End", true)))),
+                "STANDARD", executionRole);
+
+        Response completed = terminal(start(parent));
+
+        assertEquals("States.Timeout", completed.jsonPath().getString("error"), completed.asString());
+        String childExecution = request(SOURCE, "ListExecutions", Map.of("stateMachineArn", child))
+                .jsonPath().getString("executions[0].executionArn");
+        Response described = request(SOURCE, "DescribeExecution", Map.of("executionArn", childExecution));
+        assertEquals(mayStop ? "ABORTED" : "RUNNING", described.jsonPath().getString("status"), described.asString());
+        if (!mayStop) {
+            request(SOURCE, "StopExecution", Map.of("executionArn", childExecution)).then().statusCode(200);
+        }
+    }
+
     private Fixture fixture(String integration, String scenario) throws Exception {
         String executionRole = role(SOURCE, STATES_TRUST, """
                 {"Version":"2012-10-17","Statement":[{"Effect":"%s","Action":"sts:AssumeRole","Resource":"*"}]}

@@ -1,7 +1,9 @@
 package io.floci.aws.services.iam;
 
 import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
+import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PassedRoleLookups;
@@ -24,6 +26,7 @@ import java.io.InputStream;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 /**
  * Constructs the target resource ARN for a request so the policy evaluator
@@ -201,13 +204,16 @@ public class ResourceArnBuilder {
         return Map.copyOf(merged);
     }
 
-    /** The registered reader of the namespace's path labels; null when there is none. */
+    /**
+     * The registered reader of the namespace's path labels; null when there is none, a reader naming no namespace
+     * serving none.
+     */
     private RequestPathLabels requestPathLabels(String namespace) {
         if (requestPathLabels == null || requestPathLabels.isUnsatisfied()) {
             return null;
         }
         for (RequestPathLabels read : requestPathLabels) {
-            if (read.namespace().equals(namespace)) {
+            if (namespace != null && namespace.equals(read.namespace())) {
                 return read;
             }
         }
@@ -271,17 +277,73 @@ public class ResourceArnBuilder {
         return stored != null && stored.reachedInItsAccount(arn, accountId);
     }
 
-    /** The registered finder of the namespace's stored ARNs; null when there is none. */
+    /**
+     * The registered finder of the namespace's stored ARNs; null when there is none, a finder naming no namespace
+     * serving none.
+     */
     public StoredResourceArns storedResourceArns(String namespace) {
         if (storedResourceArns == null || storedResourceArns.isUnsatisfied()) {
             return null;
         }
         for (StoredResourceArns stored : storedResourceArns) {
-            if (stored.namespace().equals(namespace)) {
+            if (namespace != null && namespace.equals(stored.namespace())) {
                 return stored;
             }
         }
         return null;
+    }
+
+    /**
+     * The service a request one service makes to another as the caller goes to, as it holds its resources: the
+     * namespace of {@code use}'s action; null for one holding none by name.
+     */
+    public StoredResourceArns forwardedService(IamAuthorizedActions.Forwarded use) {
+        return storedResourceArns(use.action().substring(0, use.action().indexOf(':')));
+    }
+
+    /**
+     * The resource {@code held}'s request is made on for {@code holder}: what the service of its action holds under the
+     * value the record of {@code holder} holds in the held member, read in the holder's account and Region, where its
+     * own record holds the manager {@code held} is made on (a customer managed key); empty where the record holds
+     * nothing there, the value names nothing that service holds, or it holds another manager.
+     */
+    public Optional<String> heldTarget(IamAuthorizedActions.HeldUse held, RequestResources.Within holder) {
+        StoredResourceArns service = forwardedService(held.use());
+        AwsArnUtils.Arn arn = AwsArnUtils.parse(holder.arn());
+        StoredResourceArns stored = storedResourceArns(arn.service());
+        if (service == null || stored == null) {
+            return Optional.empty();
+        }
+        return stored.recordedValues(holder.arn(), List.of(held.held())).getOrDefault(held.held(), List.of())
+                .stream().findFirst()
+                .flatMap(value -> service.findInAccount(held.use().type(), List.of(value), arn.accountId(),
+                        arn.region()))
+                .filter(found -> service.recorded(found, held.managerMember()).filter(held.manager()::equals)
+                        .isPresent());
+    }
+
+    /**
+     * The error of its own ({@link IamAuthorizedActions.HeldUse#refusals}) the operation {@code held} is made for
+     * answers with where the service of {@code held}'s action does not act on what the record of {@code holder} holds,
+     * whatever any policy says: a key KMS holds no longer, or one it will not use (disabled, or pending deletion).
+     * Empty for an operation with no such errors, a holder whose record holds nothing there, and a usable target.
+     */
+    public Optional<AwsException> heldRefusal(IamAuthorizedActions.HeldUse held, RequestResources.Within holder) {
+        StoredResourceArns service = forwardedService(held.use());
+        AwsArnUtils.Arn arn = AwsArnUtils.parse(holder.arn());
+        StoredResourceArns stored = storedResourceArns(arn.service());
+        if (held.refusals().isEmpty() || service == null || stored == null) {
+            return Optional.empty();
+        }
+        return stored.recordedValues(holder.arn(), List.of(held.held())).getOrDefault(held.held(), List.of())
+                .stream().findFirst()
+                .flatMap(value -> service.findInAccount(held.use().type(), List.of(value), arn.accountId(),
+                                arn.region())
+                        .map(service::unusableError)
+                        .orElseGet(() -> service.missingError(held.use().type(), value, arn.accountId(),
+                                arn.region())))
+                .filter(error -> held.refusals().containsKey(error.getErrorCode()))
+                .map(error -> new AwsException(held.refusals().get(error.getErrorCode()), error.getMessage(), 400));
     }
 
     /**
@@ -314,6 +376,9 @@ public class ResourceArnBuilder {
         Object cached = ctx.getProperty("floci.bufferedJsonBody");
         if (cached instanceof JsonNode node) {
             return node;
+        }
+        if (IamConditionContextResolver.sendsNoJsonBody(ctx)) {
+            return null;
         }
         InputStream in = ctx.getEntityStream();
         if (in == null) {

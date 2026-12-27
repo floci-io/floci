@@ -3,10 +3,9 @@ package io.floci.aws.services.apigatewayv2.proxy;
 import com.jayway.jsonpath.Configuration;
 import com.jayway.jsonpath.JsonPath;
 import com.jayway.jsonpath.JsonPathException;
-import com.jayway.jsonpath.spi.json.Jackson3JsonNodeJsonProvider;
-import com.jayway.jsonpath.spi.mapper.Jackson3MappingProvider;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.JsonPaths;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -52,10 +51,7 @@ public class ContextValueResolver {
 
     public ContextValueResolver(ObjectMapper objectMapper) {
         this.objectMapper = objectMapper;
-        this.jsonPathConfiguration = Configuration.builder()
-                .jsonProvider(new Jackson3JsonNodeJsonProvider(objectMapper))
-                .mappingProvider(new Jackson3MappingProvider(objectMapper))
-                .build();
+        this.jsonPathConfiguration = JsonPaths.configuration(objectMapper);
     }
 
     public String resolve(String expression, RequestContext ctx) {

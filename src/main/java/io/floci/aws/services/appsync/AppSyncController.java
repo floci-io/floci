@@ -379,8 +379,9 @@ public class AppSyncController {
 
     @GET
     @Path("/v1/apis/{apiId}/types/{typeName}")
-    public Response getType(@PathParam("apiId") String apiId, @PathParam("typeName") String typeName) {
-        AppSyncType type = service.getType(apiId, typeName);
+    public Response getType(@PathParam("apiId") String apiId, @PathParam("typeName") String typeName,
+                            @QueryParam("format") String format) {
+        AppSyncType type = service.getType(apiId, typeName, format);
         ObjectNode root = objectMapper.createObjectNode();
         root.set("type", objectMapper.valueToTree(type));
         return Response.ok(root).build();
@@ -410,9 +411,10 @@ public class AppSyncController {
     @GET
     @Path("/v1/apis/{apiId}/types")
     public Response listTypes(@PathParam("apiId") String apiId,
+                              @QueryParam("format") String format,
                               @QueryParam("maxResults") Integer maxResults,
                               @QueryParam("nextToken") String nextToken) {
-        AppSyncService.Page<AppSyncType> page = service.listTypes(apiId, maxResults, nextToken);
+        AppSyncService.Page<AppSyncType> page = service.listTypes(apiId, maxResults, nextToken, format);
         ObjectNode root = objectMapper.createObjectNode();
         ArrayNode items = root.putArray("types");
         page.items().forEach(items::addPOJO);

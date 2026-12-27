@@ -155,13 +155,11 @@ class StorageBackendApplyContractTest {
 
         String prefix = switch (kind) {
             case ACCOUNT_OVER_MEMORY, ACCOUNT_OVER_WAL -> ACCOUNT + "/";
-            case REGION_OVER_ACCOUNT_OVER_PERSISTENT -> ACCOUNT + "/us-east-1/";
+            case REGION_OVER_ACCOUNT_OVER_PERSISTENT -> ACCOUNT + "/" + VersionedRegionKeys.INSTANCE.prefix("us-east-1");
             default -> "";
         };
         verify(raw).apply(StorageBatch.puts(Map.of(prefix + "a", 1, prefix + "b", 2)));
-        // In the default Region a Region view also drops the key's regionless copy, as delete does.
-        Set<String> deletes = kind == Kind.REGION_OVER_ACCOUNT_OVER_PERSISTENT
-                ? Set.of(prefix + "a", ACCOUNT + "/a") : Set.of(prefix + "a");
+        Set<String> deletes = Set.of(prefix + "a");
         verify(raw).apply(StorageBatch.deletes(deletes));
         assertEquals(Map.of("b", 2), contents(store));
     }
@@ -169,39 +167,33 @@ class StorageBackendApplyContractTest {
     @Test
     void decoratorsPrefixBothHalvesIntoOneDelegateBatch() {
         InMemoryStorage<String, Integer> raw = spy(new InMemoryStorage<>());
-        raw.put(ACCOUNT + "/us-east-1/gone", 1);
-        RegionScopedStorage<Integer> store = new RegionScopedStorage<>(
+        raw.put(ACCOUNT + "/" + VersionedRegionKeys.INSTANCE.prefix("us-east-1") + "gone", 1);
+        RegionScopedStorage<Integer> store = RegionScopedStorage.versioned(
                 new AccountAwareStorageBackend<>(raw, null, ACCOUNT), regions("us-east-1"));
 
         store.apply(StorageBatch.of(Map.of("kept", 2), Set.of("gone")));
 
-        verify(raw).apply(StorageBatch.of(Map.of(ACCOUNT + "/us-east-1/kept", 2),
-                Set.of(ACCOUNT + "/us-east-1/gone", ACCOUNT + "/gone")));
-        assertEquals(Set.of(ACCOUNT + "/us-east-1/kept"), raw.keys());
+        verify(raw).apply(StorageBatch.of(Map.of(ACCOUNT + "/" + VersionedRegionKeys.INSTANCE.prefix("us-east-1") + "kept", 2),
+                Set.of(ACCOUNT + "/" + VersionedRegionKeys.INSTANCE.prefix("us-east-1") + "gone")));
+        assertEquals(Set.of(ACCOUNT + "/" + VersionedRegionKeys.INSTANCE.prefix("us-east-1") + "kept"), raw.keys());
     }
 
     @Test
-    void aRegionBatchDropsRegionlessCopiesAsPutAndDeleteDo() {
+    void aRegionBatchLeavesOtherRegionsUntouched() {
         InMemoryStorage<String, Integer> raw = new InMemoryStorage<>();
-        raw.put("legacy", 1);
-        raw.put("legacy-deleted", 2);
-        raw.put("us-west-2/elsewhere", 3);
-        RegionScopedStorage<Integer> east = new RegionScopedStorage<>(raw, regions("us-east-1"));
-
+        String eastPrefix = VersionedRegionKeys.INSTANCE.prefix("us-east-1");
+        String westPrefix = VersionedRegionKeys.INSTANCE.prefix("us-west-2");
+        raw.put(eastPrefix + "legacy", 1);
+        raw.put(eastPrefix + "legacy-deleted", 2);
+        raw.put(westPrefix + "elsewhere", 3);
+        RegionScopedStorage<Integer> east = RegionScopedStorage.versioned(raw, regions("us-east-1"));
         east.apply(StorageBatch.of(Map.of("legacy", 10, "fresh", 4), Set.of("legacy-deleted")));
-
-        assertEquals(Map.of("us-east-1/legacy", 10, "us-east-1/fresh", 4, "us-west-2/elsewhere", 3),
-                contents(raw));
-        assertEquals(Optional.of(10), east.get("legacy"));
-        assertTrue(east.get("legacy-deleted").isEmpty());
-
-        // Outside the default Region a regionless key is not this Region's, so it stays.
-        raw.put("legacy", 1);
-        RegionScopedStorage<Integer> west = new RegionScopedStorage<>(raw, regions("us-west-2"));
+        assertEquals(Map.of(eastPrefix + "legacy", 10, eastPrefix + "fresh", 4, westPrefix + "elsewhere", 3), contents(raw));
+        RegionScopedStorage<Integer> west = RegionScopedStorage.versioned(raw, regions("us-west-2"));
         west.apply(StorageBatch.of(Map.of("legacy", 20), Set.of("elsewhere")));
-        assertEquals(Optional.of(1), raw.get("legacy"));
-        assertEquals(Optional.of(20), raw.get("us-west-2/legacy"));
-        assertFalse(raw.get("us-west-2/elsewhere").isPresent());
+        assertEquals(Optional.of(10), east.get("legacy"));
+        assertEquals(Optional.of(20), west.get("legacy"));
+        assertTrue(west.get("elsewhere").isEmpty());
     }
 
     @Test
@@ -265,7 +257,7 @@ class StorageBackendApplyContractTest {
     private static StorageBackend<String, Integer> view(Kind kind, StorageBackend<String, Integer> raw) {
         return switch (kind) {
             case ACCOUNT_OVER_MEMORY, ACCOUNT_OVER_WAL -> new AccountAwareStorageBackend<>(raw, null, ACCOUNT);
-            case REGION_OVER_ACCOUNT_OVER_PERSISTENT -> new RegionScopedStorage<>(
+            case REGION_OVER_ACCOUNT_OVER_PERSISTENT -> RegionScopedStorage.versioned(
                     new AccountAwareStorageBackend<>(raw, null, ACCOUNT), regions("us-east-1"));
             default -> raw;
         };

@@ -627,12 +627,16 @@ public class Route53ResolverService {
     }
 
     /**
-     * The rules of {@code region} matching every filter of {@code filters}, a rule matching a filter when its field
-     * equals any of the filter's values. A filter name may also be given in the legacy upper-case form
-     * ({@code CREATOR_REQUEST_ID}); a name the operation does not list filters nothing.
+     * A page of {@code region}'s rules matching every filter of {@code filters}, a rule matching a filter when its field
+     * equals any of the filter's values, resuming after the rule {@code nextToken} names. A filter name may also be
+     * given in the legacy upper-case form ({@code CREATOR_REQUEST_ID}); a name the operation does not list filters
+     * nothing.
      */
-    public List<ObjectNode> listResolverRules(JsonNode filters, String region) {
-        return filtered(recordsIn(ruleStore, region), filters, RULE_FILTER_FIELDS, "DomainName"::equals);
+    public ObjectNode listResolverRules(JsonNode filters, JsonNode maxResults, String nextToken, String region) {
+        List<ObjectNode> matching = filtered(recordsIn(ruleStore, region), filters, RULE_FILTER_FIELDS,
+                "DomainName"::equals);
+        return page(matching, rule -> text(rule, "Id"), pageSize(maxResults), nextToken,
+                "resolver-rules", "ResolverRules", ArrayNode::add);
     }
 
     public ObjectNode updateResolverRule(String id, JsonNode config, String region) {

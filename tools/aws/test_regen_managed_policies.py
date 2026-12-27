@@ -13,9 +13,6 @@ import pytest
 
 import regen_managed_policies as m
 
-# Read before the autouse fixture below narrows it for the fixture dataset.
-REAL_RETAINED = m.RETAINED
-
 READ_ONLY = {"Statement": [{"Action": "s3:Get*", "Effect": "Allow", "Resource": "*"}], "Version": "2012-10-17"}
 SERVICE_ROLE = {"Statement": [{"Action": "ec2:Describe*", "Effect": "Allow", "Resource": "*"}], "Version": "2012-10-17"}
 NEW_POLICY = {"Statement": [{"Action": "sqs:*", "Effect": "Allow", "Resource": "*"}], "Version": "2012-10-17"}
@@ -34,12 +31,6 @@ def policy(name: str, path: str = "/", version: str = "v1", created: str = "2020
            updated: str | None = "2020-01-01T00:00:00+00:00", deprecated: bool = False) -> dict:
     return {"name": name, "arn": None if deprecated else f"arn:aws:iam::aws:policy{path}{name}",
             "version": version, "createdate": created, "updatedate": updated, "deprecated": deprecated}
-
-
-@pytest.fixture(autouse=True)
-def retained_fixture_policy(monkeypatch):
-    # The fixture dataset models one retained policy; the real list names policies it does not carry.
-    monkeypatch.setattr(m, "RETAINED", ("AWSLambdaFullAccess",))
 
 
 @pytest.fixture(autouse=True)
@@ -151,7 +142,7 @@ def test_regeneration_reproduces_the_vendored_files(dataset: Path, vendored: Pat
         assert (vendored / name).read_text() == text, name
 
 
-def test_deprecated_policies_leave_the_catalog_except_the_retained_ones(dataset: Path, vendored: Path):
+def test_only_previously_vendored_deprecated_policies_stay_in_the_catalog(dataset: Path, vendored: Path):
     catalog, documents, _ = m.build(dataset, *m.read_vendored(vendored)[::2])
     names = [entry["name"] for entry in catalog]
     assert "RetiredPolicy" not in names
@@ -329,8 +320,31 @@ def test_a_dataset_that_is_not_its_own_checkout_has_no_commit(tmp_path: Path):
     assert m.dataset_commit(repository) is not None
 
 
-def test_the_retained_policies_include_every_deprecated_policy_floci_served():
-    assert {"AWSLambdaFullAccess", "AWSIoTEventsFullAccess", "AWSIoTEventsReadOnlyAccess"} <= set(REAL_RETAINED)
+@pytest.mark.parametrize("deprecated", [False, None])
+def test_an_arnless_policy_needs_explicit_deprecation_to_keep_its_vendored_path(tmp_path: Path, deprecated: bool | None):
+    name = "PreviouslyVendored"
+    record = policy(name, deprecated=True)
+    if deprecated is None:
+        del record["deprecated"]
+    else:
+        record["deprecated"] = deprecated
+    dataset = write_dataset(tmp_path, [record], {})
+
+    assert m.build(dataset, [{"name": name, "path": "/"}], {}) == ([], {}, {})
+
+
+@pytest.mark.parametrize("name", ["AWSServiceRoleForSMS", "NewlyDeprecatedPolicy"])
+def test_refresh_preserves_a_vendored_deprecated_policy_and_its_metadata(tmp_path: Path, name: str):
+    record = policy(name, version="v10", created="2020-10-15T17:28:13Z", updated=None, deprecated=True)
+    dataset = write_dataset(tmp_path, [record], {name: SERVICE_ROLE})
+    previous_entry = {"name": name, "path": "/aws-service-role/", "attachable": False}
+    created = "2019-08-06T18:39:00Z"
+
+    catalog, documents, versions = m.build(dataset, [previous_entry], {name: {"createDate": created}})
+
+    assert previous_entry in catalog
+    assert documents[name] == SERVICE_ROLE
+    assert versions[name] == {"defaultVersionId": "v10", "createDate": created, "updateDate": "2020-10-15T17:28:13Z"}
 
 
 def test_check_without_the_dataset_verifies_shape_only(tmp_path: Path, vendored: Path, capsys):

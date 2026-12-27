@@ -237,7 +237,8 @@ class CognitoOAuthControllerTest {
         when(cognitoService.describeIdentityProvider(POOL_ID, "ExampleOidc")).thenReturn(provider);
         when(cognitoService.getIdentityProviderCallbackEndpoint(POOL_ID))
                 .thenReturn("http://localhost:4566/cognito-idp/oauth2/idpresponse");
-        when(cognitoService.provisionFederatedUser(eq(POOL_ID), eq(provider), eq("provider-subject"), any(), any()))
+        when(cognitoService.provisionFederatedUser(eq(POOL_ID), eq(CLIENT_ID), eq(provider), eq("provider-subject"),
+                any(), any()))
                 .thenReturn(user());
         CognitoOidcClient oidcClient = mock(CognitoOidcClient.class);
         when(oidcClient.exchangeCode(eq(provider), eq("provider-code"), any()))
@@ -363,6 +364,42 @@ class CognitoOAuthControllerTest {
 
         assertEquals(302, response.getStatus());
         assertEquals(CALLBACK_URI + "?code=authorization-code&state=relying-party-state", response.getHeaderString("Location"));
+    }
+
+    /**
+     * A refused first federated sign-in goes back to the app's callback URL, as "Errors that Amazon Cognito appends
+     * to request parameters" lays out ({@code error_description}, then {@code error}).
+     */
+    @Test
+    void idpResponseRedirectsARejectedPreSignUpToApplication() {
+        String state = putTransaction("relying-party-state");
+        when(federationService.completeAuthorization(any(CognitoAuthorizationTransaction.class), eq("provider-code")))
+                .thenThrow(rejectedPreSignUp());
+
+        Response response = controller.idpResponse(requestContext(null), state, "provider-code", null, null);
+
+        assertEquals(302, response.getStatus());
+        assertEquals(CALLBACK_URI + "?error_description=PreSignUp+failed+with+error+Not+on+the+list."
+                + "&state=relying-party-state&error=invalid_request", response.getHeaderString("Location"));
+    }
+
+    @Test
+    void samlIdpResponseRedirectsARejectedPreSignUpToApplication() {
+        String state = putTransaction("relying-party-state");
+        when(federationService.completeSamlAuthorization(any(CognitoAuthorizationTransaction.class), eq(state),
+                eq("saml-response"))).thenThrow(rejectedPreSignUp());
+
+        Response response = controller.samlIdpResponse(requestContext(null),
+                form("SAMLResponse", "saml-response", "RelayState", state));
+
+        assertEquals(302, response.getStatus());
+        assertEquals(CALLBACK_URI + "?error_description=PreSignUp+failed+with+error+Not+on+the+list."
+                + "&state=relying-party-state&error=invalid_request", response.getHeaderString("Location"));
+    }
+
+    private static CognitoService.PreSignUpRejected rejectedPreSignUp() {
+        return new CognitoService.PreSignUpRejected(new AwsException("UserLambdaValidationException",
+                "PreSignUp failed with error Not on the list.", 400));
     }
 
     @Test

@@ -578,7 +578,8 @@ class BackupIntegrationTest {
         .when()
             .post("/tags/" + vaultArn)
         .then()
-            .statusCode(204);
+            .statusCode(200)
+            .body(emptyString());
     }
 
     @Test
@@ -618,7 +619,8 @@ class BackupIntegrationTest {
         .when()
             .post("/untag/" + vaultArn)
         .then()
-            .statusCode(204);
+            .statusCode(200)
+            .body(emptyString());
 
         given()
             .header("Authorization", AUTH)
@@ -718,9 +720,9 @@ class BackupIntegrationTest {
             .get("/supported-resource-types")
         .then()
             .statusCode(200)
-            .body("ResourceTypes", hasSize(greaterThan(0)))
-            .body("ResourceTypes", hasItem("S3"))
-            .body("ResourceTypes", hasItem("DynamoDB"));
+            .body("ResourceTypes", containsInAnyOrder("Aurora", "CloudFormation", "DSQL", "DocumentDB", "DynamoDB",
+                    "EBS", "EC2", "EFS", "EKS", "FSx", "Neptune", "RDS", "Redshift", "Redshift Serverless", "S3",
+                    "SAP HANA on Amazon EC2", "Storage Gateway", "Timestream", "VirtualMachine"));
     }
 
     // ── Teardown ───────────────────────────────────────────────────────────────
@@ -2201,7 +2203,7 @@ class BackupIntegrationTest {
         given().header("Authorization", AUTH).when().get("/backup-vaults/" + vault + "/recovery-points/")
                 .then().statusCode(200).body("RecoveryPoints", hasSize(1));
         given().header("Authorization", AUTH).contentType("application/json").body("{\"Tags\":{\"team\":\"us\"}}")
-                .when().post("/tags/" + vaultArn).then().statusCode(204);
+                .when().post("/tags/" + vaultArn).then().statusCode(200);
 
         given().header("Authorization", AUTH)
                 .when().delete("/backup-vaults/" + vault + "/recovery-points/" + point).then().statusCode(204);

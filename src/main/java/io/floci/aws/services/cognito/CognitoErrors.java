@@ -1,6 +1,7 @@
 package io.floci.aws.services.cognito;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.services.cognito.model.UserPoolClient;
 
 import java.util.Locale;
 
@@ -21,6 +22,12 @@ final class CognitoErrors {
     static final String INVALID_REFRESH_TOKEN = "Invalid Refresh Token";
 
     private CognitoErrors() {
+    }
+
+    /** Whether {@code exception} is an unknown user that the client's PreventUserExistenceErrors hides. */
+    static boolean hidesUnknownUser(UserPoolClient client, AwsException exception) {
+        return "UserNotFoundException".equals(exception.getErrorCode())
+                && "ENABLED".equals(client.getPreventUserExistenceErrors());
     }
 
     /** A wrong password, or a user that does not exist where saying so would reveal it. */

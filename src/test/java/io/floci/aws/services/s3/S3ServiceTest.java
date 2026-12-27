@@ -30,11 +30,13 @@ import org.junit.jupiter.api.condition.DisabledOnOs;
 import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.NullAndEmptySource;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
@@ -78,6 +80,59 @@ class S3ServiceTest {
     void setUp() {
         Path dataRoot = tempDir.resolve("s3");
         s3Service = new S3Service(new InMemoryStorage<>(), new InMemoryStorage<>(), dataRoot, false);
+    }
+
+    @Test
+    void restoringAnOlderBucketSnapshotPreservesItsLoggingConfiguration() {
+        s3Service.createBucket("bucket", "us-east-1");
+        s3Service.createBucket("logs", "us-east-1");
+        String configuration = s3Service.snapshotBucketConfiguration("bucket");
+        ObjectNode snapshot = (ObjectNode) JacksonConfig.jsonMapper().readTree(configuration);
+        snapshot.remove("loggingConfiguration");
+        String logging = "<BucketLoggingStatus><LoggingEnabled><TargetBucket>logs</TargetBucket>"
+                + "<TargetPrefix>access/</TargetPrefix></LoggingEnabled></BucketLoggingStatus>";
+        s3Service.putBucketLogging("bucket", logging);
+
+        s3Service.restoreBucketConfiguration("bucket", snapshot.toString());
+
+        assertEquals(logging, s3Service.getBucketLogging("bucket"));
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            <LoggingEnabled/> | MalformedXML | The XML you provided was not well-formed or did not validate against our published schema
+            <LoggingEnabled><TargetBucket/></LoggingEnabled> | InvalidTargetBucketForLogging | The target bucket for logging does not exist
+            """)
+    void enablingLoggingRequiresATargetBucket(String enabled, String expectedCode, String expectedMessage) {
+        s3Service.createBucket("source", "us-east-1");
+        String original = "<BucketLoggingStatus><LoggingEnabled><TargetBucket>source</TargetBucket>"
+                + "<TargetPrefix/></LoggingEnabled></BucketLoggingStatus>";
+        s3Service.putBucketLogging("source", original);
+
+        AwsException error = assertThrows(AwsException.class, () -> s3Service.putBucketLogging("source",
+                "<BucketLoggingStatus>" + enabled + "</BucketLoggingStatus>"));
+        assertEquals(expectedCode, error.getErrorCode());
+        assertEquals(expectedMessage, error.getMessage());
+        assertEquals(400, error.getHttpStatus());
+        assertEquals(original, s3Service.getBucketLogging("source"));
+    }
+
+    @Test
+    void crossRegionLoggingPreservesThePriorConfiguration() {
+        s3Service.createBucket("source", "us-east-1");
+        s3Service.createBucket("other-region", "eu-west-1");
+        String configuration = "<BucketLoggingStatus><LoggingEnabled><TargetBucket>%s</TargetBucket>"
+                + "<TargetPrefix>logs/</TargetPrefix></LoggingEnabled></BucketLoggingStatus>";
+        String original = configuration.formatted("source");
+        s3Service.putBucketLogging("source", original);
+
+        AwsException error = assertThrows(AwsException.class,
+                () -> s3Service.putBucketLogging("source", configuration.formatted("other-region")));
+        assertEquals("CrossLocationLoggingProhibited", error.getErrorCode());
+        assertEquals("Cross-location logging not allowed. Buckets in one geographic location cannot log information "
+                + "to a bucket in another location.", error.getMessage());
+        assertEquals(403, error.getHttpStatus());
+        assertEquals(original, s3Service.getBucketLogging("source"));
     }
 
     /**
@@ -1168,7 +1223,7 @@ class S3ServiceTest {
     }
 
     @Test
-    void eventRecordKeyIsFormUrlEncodedLikeS3() throws IOException {
+    void formEncodedKeyIsFormUrlEncodedLikeS3() throws IOException {
         RecordingLambdaInvoker lambdaInvoker = new RecordingLambdaInvoker();
         S3Service service = bucketNotifyingOnCreation(lambdaInvoker, "notif-s3-encoded-key");
 
@@ -1239,6 +1294,35 @@ class S3ServiceTest {
 
         assertTrue(put.compareTo(stored.getEventSequencer()) > 0, stored.getEventSequencer() + " then " + put);
         assertTrue(deleted.compareTo(put) > 0, put + " then " + deleted);
+    }
+
+    @ParameterizedTest
+    @NullAndEmptySource
+    @ValueSource(strings = {" "})
+    void notificationUsesDefaultRegionAndPartitionForLegacyBucket(String storedRegion) throws IOException {
+        JsonNode event = notificationForBucketRegion("us-gov-west-1", storedRegion);
+        assertEquals("arn:aws-us-gov:s3:::legacy-bucket", event.path("s3").path("bucket").path("arn").asString());
+        assertEquals("us-gov-west-1", event.path("awsRegion").asString());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"cn-north-1,aws-cn", "us-gov-west-1,aws-us-gov"})
+    void notificationKeepsDeploymentPartitionForLocalRegion(String defaultRegion, String partition) throws IOException {
+        JsonNode event = notificationForBucketRegion(defaultRegion, "local-west-9");
+        assertEquals("arn:" + partition + ":s3:::legacy-bucket", event.path("s3").path("bucket").path("arn").asString());
+        assertEquals("local-west-9", event.path("awsRegion").asString());
+    }
+
+    private JsonNode notificationForBucketRegion(String defaultRegion, String storedRegion) throws IOException {
+        RecordingLambdaInvoker invoker = new RecordingLambdaInvoker();
+        S3Service service = new S3Service(new InMemoryStorage<>(), new InMemoryStorage<>(), tempDir,
+                true, invoker, new RegionResolver(defaultRegion, "000000000000"));
+        service.createBucket("legacy-bucket", storedRegion);
+        service.putBucketNotificationConfiguration("legacy-bucket", lambdaNotificationConfig("", ""), true);
+
+        service.putObject("legacy-bucket", "key", new byte[0], "text/plain", null);
+
+        return onlyRecordedS3Event(invoker);
     }
 
     @Test
@@ -2220,5 +2304,17 @@ class S3ServiceTest {
         put.get(10, TimeUnit.SECONDS);
         assertFalse(s3Service.objectExists("prefix-lock", "out/old"));
         assertTrue(s3Service.objectExists("prefix-lock", "out/late"));
+    }
+
+    /**
+     * A write's SSE-C headers ask for a customer-provided key as the write reads them, so the KMS check reads them the
+     * same way: a blank one asks for none, and the write goes under the bucket's default.
+     */
+    @Test
+    void aBlankSseCustomerHeaderAsksForNoCustomerKey() {
+        assertFalse(S3Service.namesCustomerKey("", " ", null));
+        assertNull(S3Service.validateSseCustomerKey("", " ", null));
+        assertTrue(S3Service.namesCustomerKey("AES256", null, null));
+        assertTrue(S3Service.namesCustomerKey(null, null, "md5"));
     }
 }

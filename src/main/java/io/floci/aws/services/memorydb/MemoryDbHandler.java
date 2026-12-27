@@ -3,9 +3,11 @@ package io.floci.aws.services.memorydb;
 import io.floci.aws.core.common.AwsErrorResponse;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsJson11Controller;
+import io.floci.aws.core.common.JsonBooleanCoercion;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
+import io.floci.aws.core.common.RequestShapeCheck;
 import io.floci.aws.services.memorydb.model.Acl;
 import io.floci.aws.services.memorydb.model.AuthMode;
 import io.floci.aws.services.memorydb.model.Cluster;
@@ -25,6 +27,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Function;
+import java.util.function.Supplier;
 
 /**
  * MemoryDB JSON 1.1 handler. Dispatched from {@link AwsJson11Controller} under the
@@ -36,6 +39,14 @@ public class MemoryDbHandler {
     private static final Logger LOG = Logger.getLogger(MemoryDbHandler.class);
     private static final String INVALID_PARAMETER = "InvalidParameterValueException";
     private static final int DEFAULT_PAGE_SIZE = 100;
+    /**
+     * MemoryDB's request bodies, from the vendored {@code aws/memorydb-request-shapes.json}, generated from
+     * botocore's MemoryDB model by {@code tools/aws/regen_memorydb_shapes.py}. MemoryDB's own wording for a boolean
+     * has not been measured, so a body is answered with {@link RequestShapeCheck#UNMEASURED_WORDING}: only a boolean
+     * member's scalar is checked, and a structure, list or map of the wrong kind is refused too.
+     */
+    private static final RequestShapeCheck.Operations SHAPES = new RequestShapeCheck.Operations(
+            "aws/memorydb-request-shapes.json", "MemoryDB request shapes", RequestShapeCheck.UNMEASURED_WORDING);
 
     private final MemoryDbService service;
     private final ObjectMapper objectMapper;
@@ -49,25 +60,31 @@ public class MemoryDbHandler {
     public Response handle(String action, JsonNode request, String region) {
         LOG.debugv("MemoryDB action: {0}", action);
         try {
-            return switch (action) {
-                case "CreateCluster" -> handleCreateCluster(request, region);
-                case "DescribeClusters" -> handleDescribeClusters(request, region);
-                case "UpdateCluster" -> handleUpdateCluster(request, region);
-                case "DeleteCluster" -> handleDeleteCluster(request, region);
-                case "CreateUser" -> handleCreateUser(request, region);
-                case "DescribeUsers" -> handleDescribeUsers(request, region);
-                case "DeleteUser" -> handleDeleteUser(request, region);
-                case "CreateACL" -> handleCreateAcl(request, region);
-                case "DescribeACLs" -> handleDescribeAcls(request, region);
-                case "DeleteACL" -> handleDeleteAcl(request, region);
-                case "ListTags" -> handleListTags(request);
-                case "TagResource" -> handleTagResource(request);
-                case "UntagResource" -> handleUntagResource(request);
-                default -> Response.status(400)
+            Supplier<Response> served = switch (action) {
+                case "CreateCluster" -> () -> handleCreateCluster(request, region);
+                case "DescribeClusters" -> () -> handleDescribeClusters(request, region);
+                case "UpdateCluster" -> () -> handleUpdateCluster(request, region);
+                case "DeleteCluster" -> () -> handleDeleteCluster(request, region);
+                case "CreateUser" -> () -> handleCreateUser(request, region);
+                case "DescribeUsers" -> () -> handleDescribeUsers(request, region);
+                case "DeleteUser" -> () -> handleDeleteUser(request, region);
+                case "CreateACL" -> () -> handleCreateAcl(request, region);
+                case "DescribeACLs" -> () -> handleDescribeAcls(request, region);
+                case "DeleteACL" -> () -> handleDeleteAcl(request, region);
+                case "ListTags" -> () -> handleListTags(request);
+                case "TagResource" -> () -> handleTagResource(request);
+                case "UntagResource" -> () -> handleUntagResource(request);
+                default -> null;
+            };
+            if (served == null) {
+                return Response.status(400)
                         .entity(new AwsErrorResponse("UnknownOperationException",
                                 "Operation " + action + " is not supported."))
                         .build();
-            };
+            }
+            // A number for a boolean, which IAM gives no condition key, is refused before anything reads it.
+            SHAPES.checkKnown(action, request);
+            return served.get();
         } catch (AwsException e) {
             return Response.status(e.getHttpStatus())
                     .entity(new AwsErrorResponse(e.jsonType(), e.getMessage()))
@@ -91,7 +108,7 @@ public class MemoryDbHandler {
         spec.setEngine(text(request, "Engine"));
         spec.setEngineVersion(text(request, "EngineVersion"));
         spec.setAclName(text(request, "ACLName"));
-        spec.setTlsEnabled(JsonNodes.asBoolean(request.path("TLSEnabled"), false));
+        spec.setTlsEnabled(JsonBooleanCoercion.checked(request.path("TLSEnabled")));
         spec.setTags(parseTags(request.path("Tags")));
         Cluster created = service.createCluster(spec, region);
         ObjectNode response = objectMapper.createObjectNode();

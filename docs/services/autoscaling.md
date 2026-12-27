@@ -104,7 +104,7 @@ EC2 instance can use a default subnet in a different zone.
 | Operation | Notes |
 |---|---|
 | `DescribeAutoScalingInstances` | Returns all ASG-tracked instances with their group name, lifecycle state and health status. Health is in capitals here: `HEALTHY`, as the AWS samples show, and `UNHEALTHY` by the same rule. `DescribeAutoScalingGroups` reports `Healthy` or `Unhealthy` |
-| `SetInstanceHealth` | Updates an instance's health status immediately; accepts but does not enforce the grace-period flag |
+| `SetInstanceHealth` | Marks an instance `Healthy` or `Unhealthy`; the reconciler terminates and replaces an unhealthy `InService` instance within 10 s. During the group's `HealthCheckGracePeriod` marking an instance `Unhealthy` has no effect unless `ShouldRespectGracePeriod` is `false`. See [Replacing Unhealthy Instances](#replacing-unhealthy-instances) |
 | `SetInstanceProtection` | Enables or disables scale-in protection for named instances in a group |
 | `SetDesiredCapacity` | Updates desired count; reconciler handles scale-out / scale-in within 10 s |
 | `AttachInstances` | Attaches existing EC2 instances to a group; sets lifecycle state to `InService`. Refuses the whole batch with `ValidationError` when an instance already belongs to a group |
@@ -152,6 +152,27 @@ an instance whose move is still in progress, such as one in `EnteringStandby` or
 back, with `The instance <id> is not in InService or Standby.`, AWS's answer for a state it does not
 detach; Floci does not refuse the other such states yet. Floci does not wait for connection draining and
 does not write the activity's `Details` member.
+
+#### Replacing Unhealthy Instances
+
+The reconciler replaces an `InService` instance that
+[a custom health check](https://docs.aws.amazon.com/autoscaling/ec2/userguide/set-up-a-custom-health-check.html)
+marked `Unhealthy`: it deregisters the instance from the group's load balancers, terminates it, records
+a `Terminating EC2 instance` activity with AWS's cause, `At <time> an instance was taken out of service
+in response to a user health-check.`, and launches a replacement. Scale-in protection makes no
+difference, as on AWS. An instance marked `Healthy` again before the reconciler runs stays in service.
+
+- The grace period starts when the instance enters `InService`: after its launch, after `AttachInstances`
+  and after a return from standby. An instance saved by an older Floci version has no recorded time and
+  counts as past its grace period.
+- With `ReplaceUnhealthy` or `Terminate` suspended, the group goes on listing the instance as `Unhealthy`
+  and replaces it when neither is suspended any more. With `Launch` suspended, the instance is terminated
+  and its replacement waits. Marks set with `SetInstanceHealth` count while `HealthCheck` is suspended.
+- An instance marked in standby stays there and is replaced after it returns to service. A mark on an
+  instance that is still launching is lost: it enters service as `Healthy`.
+
+Floci does not mark instances `Unhealthy` from EC2 status checks or load balancer health checks, and
+runs no termination lifecycle hook before it terminates the instance.
 
 ### Instance Refresh
 
@@ -274,7 +295,8 @@ Floci runs a background reconciler (10 s fixed rate) that keeps each group's InS
 
 - **Scale-out**: calls `RunInstances` with the group's launch configuration; new instances are tracked as `Pending` until the EC2 state transitions to `running`, at which point they move to `InService` and are registered with all attached ELB v2 target groups.
 - **Scale-in**: selects InService instances not protected from scale-in, deregisters them from target groups, then calls `TerminateInstances`.
-- Activity records are written on each scale-out and scale-in event.
+- **Unhealthy instances**: terminates InService instances marked `Unhealthy`, including those protected from scale-in, and launches replacements.
+- Activity records are written on each scale-out, scale-in and unhealthy-instance replacement event.
 - **EKS nodegroups**: the group EKS keeps for a managed nodegroup is left alone. Its instance is the cluster's node, which the reconciler never launches, terminates or replaces, so attaching a target group to such a group registers the node at once and detaching it deregisters the node, and operations that would terminate, replace or move the node are refused. See the [EKS nodegroup Auto Scaling group](eks.md#auto-scaling-group).
 
 `SuspendProcesses` pauses desired-capacity scale-out for `Launch` and scale-in for
@@ -288,6 +310,8 @@ reconciliation check.
 New owned refresh replacements also pause for `InstanceRefresh`, `Launch`, or
 `Terminate`, as described above. Explicitly requested termination and stale-instance
 cleanup continue independently.
+Suspending `ReplaceUnhealthy` or `Terminate` pauses
+[replacing unhealthy instances](#replacing-unhealthy-instances).
 Other suspended process names are stored and returned but do not pause their
 associated activities.
 

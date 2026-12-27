@@ -142,33 +142,14 @@ final class BedrockRequestShapes {
     }
 
     /** Only {@code violations} is used, and it reaches nothing but the type message. */
-    private static final class Messages implements RequestConstraintCheck.Messages {
-        private final RequestConstraintCheck.Messages standard =
-                RequestConstraintCheck.standardMessages(VALIDATION_EXCEPTION);
+    private static final class Messages extends RequestConstraintCheck.StandardMessages {
+        Messages() {
+            super(VALIDATION_EXCEPTION);
+        }
 
         @Override
         public AwsException type(String path, String type) {
             return new AwsException("SerializationException", null, 400);
-        }
-
-        @Override
-        public AwsException bounds(String path, String type, Long min, Long max, Number size) {
-            return standard.bounds(path, type, min, max, size);
-        }
-
-        @Override
-        public AwsException pattern(String path, String pattern) {
-            return standard.pattern(path, pattern);
-        }
-
-        @Override
-        public AwsException enumValue(String path, List<String> values) {
-            return standard.enumValue(path, values);
-        }
-
-        @Override
-        public AwsException required(String path) {
-            return standard.required(path);
         }
     }
 }

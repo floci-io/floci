@@ -99,8 +99,8 @@ public class CognitoFederationService {
         JsonNode claims = oidcClient.fetchClaims(provider, accessToken);
         String subject = requiredText(claims, "sub", "subject");
         String issuer = optionalText(claims, "iss");
-        CognitoUser user = cognitoService.provisionFederatedUser(transaction.userPoolId(), provider,
-                subject, issuer, mapAttributes(provider, claims));
+        CognitoUser user = cognitoService.provisionFederatedUser(transaction.userPoolId(), transaction.clientId(),
+                provider, subject, issuer, mapAttributes(provider, claims));
         Instant signedInAt = clock.instant();
         CognitoAuthorizationCode authorizationCode = new CognitoAuthorizationCode(
                 transaction.userPoolId(), transaction.clientId(), user.getUsername(), transaction.redirectUri(),
@@ -153,8 +153,8 @@ public class CognitoFederationService {
                 attributes.put(mapping.getKey(), CognitoSamlProtocol.mappedValue(values));
             }
         }
-        CognitoUser user = cognitoService.provisionFederatedUser(transaction.userPoolId(), provider,
-                assertion.nameId(), assertion.issuer(), attributes);
+        CognitoUser user = cognitoService.provisionFederatedUser(transaction.userPoolId(), transaction.clientId(),
+                provider, assertion.nameId(), assertion.issuer(), attributes);
         Instant signedInAt = clock.instant();
         CognitoAuthorizationCode authorizationCode = new CognitoAuthorizationCode(
                 transaction.userPoolId(), transaction.clientId(), user.getUsername(), transaction.redirectUri(),

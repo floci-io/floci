@@ -180,6 +180,51 @@ class SsmIntegrationTest {
             .body("Parameters.size()", equalTo(2));
     }
 
+    /**
+     * Recursive is read as IAM reads {@code ssm:Recursive}: {@code "TRUE"} is true, and a number, which IAM gives no
+     * key, is refused before the path is walked.
+     */
+    @Test
+    void getParametersByPathReadsRecursiveAsIamReadsIt() {
+        given()
+            .header("X-Amz-Target", "AmazonSSM.PutParameter")
+            .contentType(SSM_CONTENT_TYPE)
+            .body("""
+                { "Name": "/recursive-read/nested/leaf", "Value": "v", "Type": "String" }
+                """)
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200);
+
+        try {
+            recursiveByPath("\"TRUE\"").statusCode(200).body("Parameters.size()", equalTo(1));
+            recursiveByPath("\"false\"").statusCode(200).body("Parameters.size()", equalTo(0));
+            recursiveByPath("1").statusCode(400)
+                .body("__type", equalTo("SerializationException"))
+                .body("message", equalTo("NUMBER_VALUE can not be converted to a Boolean"));
+        } finally {
+            given()
+                .header("X-Amz-Target", "AmazonSSM.DeleteParameter")
+                .contentType(SSM_CONTENT_TYPE)
+                .body("{ \"Name\": \"/recursive-read/nested/leaf\" }")
+            .when()
+                .post("/")
+            .then()
+                .statusCode(200);
+        }
+    }
+
+    private static ValidatableResponse recursiveByPath(String recursive) {
+        return given()
+            .header("X-Amz-Target", "AmazonSSM.GetParametersByPath")
+            .contentType(SSM_CONTENT_TYPE)
+            .body("{ \"Path\": \"/recursive-read\", \"Recursive\": " + recursive + " }")
+        .when()
+            .post("/")
+        .then();
+    }
+
     @Test
     @Order(7)
     void getParameters() {
@@ -685,6 +730,24 @@ class SsmIntegrationTest {
         .then()
             .statusCode(400)
             .body("__type", equalTo("UnsupportedOperation"));
+    }
+
+    /**
+     * An operation SSM's model has and Floci does not serve is answered as unsupported whatever its body holds, before
+     * the body is checked against the model: CreateMaintenanceWindow with a number for a boolean.
+     */
+    @Test
+    void anOperationNotServedIsUnsupportedWhateverItsBodyHolds() {
+        given()
+            .header("X-Amz-Target", "AmazonSSM.CreateMaintenanceWindow")
+            .contentType(SSM_CONTENT_TYPE)
+            .body("{\"AllowUnassociatedTargets\": 1}")
+        .when()
+            .post("/")
+        .then()
+            .statusCode(400)
+            .body("__type", equalTo("UnsupportedOperation"))
+            .body("message", equalTo("Operation CreateMaintenanceWindow is not supported."));
     }
 
     @Test
@@ -1228,7 +1291,7 @@ class SsmIntegrationTest {
     }
 
     @Test
-    void modifyDocumentPermission_nonListAccountIdsToAddReturnsValidationException() {
+    void modifyDocumentPermission_nonListAccountIdsToAddIsRefusedBeforeItIsRead() {
         createSharableDocument("Non-List-Account-Ids-Document");
 
         given()
@@ -1245,7 +1308,9 @@ class SsmIntegrationTest {
             .post("/")
         .then()
             .statusCode(400)
-            .body("__type", equalTo("ValidationException"));
+            // The body check refuses a scalar where the model gives a list, before the handler reads it.
+            .body("__type", equalTo("SerializationException"))
+            .body("message", equalTo("Expected list or null"));
 
         // Nothing may have been shared — the scalar must not be silently treated as empty.
         given()
@@ -1998,19 +2063,19 @@ class SsmIntegrationTest {
     }
 
     @Test
-    void putParameterIntelligentTieringCutsOverAbove4096Utf8Bytes() {
-        // An e-acute is one char but two UTF-8 bytes, so the multibyte values sit under 4096 chars.
+    void putParameterIntelligentTieringCutsOverAbove4096Characters() {
+        // An e-acute is one character but two UTF-8 bytes: 4096 characters stay Standard whatever they encode to.
         putIntelligentTiering("/attr-it-size/ascii-4096", "a".repeat(4096));
         putIntelligentTiering("/attr-it-size/ascii-4097", "a".repeat(4097));
-        putIntelligentTiering("/attr-it-size/utf8-4096", "\\u00e9".repeat(2048));
-        putIntelligentTiering("/attr-it-size/utf8-4098", "\\u00e9".repeat(2049));
+        putIntelligentTiering("/attr-it-size/utf8-4096", "\\u00e9" + "a".repeat(4095));
+        putIntelligentTiering("/attr-it-size/utf8-4097", "\\u00e9" + "a".repeat(4096));
         describeParameters("""
                 { "ParameterFilters": [{ "Key": "Path", "Values": ["/attr-it-size"] }] }
                 """)
             .body("Parameters.find { it.Name == '/attr-it-size/ascii-4096' }.Tier", equalTo("Standard"))
             .body("Parameters.find { it.Name == '/attr-it-size/ascii-4097' }.Tier", equalTo("Advanced"))
             .body("Parameters.find { it.Name == '/attr-it-size/utf8-4096' }.Tier", equalTo("Standard"))
-            .body("Parameters.find { it.Name == '/attr-it-size/utf8-4098' }.Tier", equalTo("Advanced"));
+            .body("Parameters.find { it.Name == '/attr-it-size/utf8-4097' }.Tier", equalTo("Advanced"));
     }
 
     @Test
@@ -2042,6 +2107,53 @@ class SsmIntegrationTest {
                 { "ParameterFilters": [{ "Key": "Name", "Values": ["/attr-bad-tier/p"] }] }
                 """)
             .body("Parameters", hasSize(0));
+    }
+
+    private static final String STANDARD_TOO_LARGE = "Standard tier parameters support a maximum parameter value of"
+            + " 4096 characters. To create a larger parameter value, upgrade the parameter to use the"
+            + " advanced-parameter tier. For more information, see"
+            + " https://docs.aws.amazon.com/systems-manager/latest/userguide/"
+            + "parameter-store-advanced-parameters.html";
+    private static final String ADVANCED_TOO_LARGE = "The specified parameter value is too large."
+            + " Advanced-tier parameters support a maximum parameter value of 8192 characters.";
+
+    static Stream<Arguments> valuesOverTheTierLimit() {
+        return Stream.of(
+                Arguments.of("", 4097, STANDARD_TOO_LARGE),
+                Arguments.of(", \"Tier\": \"Standard\"", 4097, STANDARD_TOO_LARGE),
+                Arguments.of(", \"Tier\": \"Advanced\"", 8193, ADVANCED_TOO_LARGE),
+                Arguments.of(", \"Tier\": \"Intelligent-Tiering\"", 8193,
+                        ADVANCED_TOO_LARGE));
+    }
+
+    @ParameterizedTest
+    @MethodSource("valuesOverTheTierLimit")
+    void putParameterRejectsAValueOverTheTierLimitAndStoresNothing(String tier, int length, String message) {
+        String name = "/tier-limit/" + UUID.randomUUID();
+        putSizedValue(name, tier, length)
+            .statusCode(400)
+            .body("__type", equalTo("ValidationException"))
+            .body("message", equalTo(message));
+        describeParameters("{ \"ParameterFilters\": [{ \"Key\": \"Name\", \"Values\": [\"" + name + "\"] }] }")
+            .body("Parameters", hasSize(0));
+    }
+
+    @ParameterizedTest
+    @MethodSource("valuesAtTheTierLimit")
+    void putParameterAcceptsAValueAtTheTierLimit(String tier, int length) {
+        putSizedValue("/tier-limit-ok/" + UUID.randomUUID(), tier, length).statusCode(200);
+    }
+
+    static Stream<Arguments> valuesAtTheTierLimit() {
+        return Stream.of(
+                Arguments.of("", 4096),
+                Arguments.of(", \"Tier\": \"Advanced\"", 8192),
+                Arguments.of(", \"Tier\": \"Intelligent-Tiering\"", 8192));
+    }
+
+    private ValidatableResponse putSizedValue(String name, String extra, int length) {
+        return ssm("PutParameter", "{ \"Name\": \"" + name + "\", \"Value\": \"" + "a".repeat(length)
+                + "\", \"Type\": \"String\"" + extra + " }");
     }
 
     @Test

@@ -13,7 +13,10 @@ import jakarta.ws.rs.ext.Provider;
  * route matching. Registered directly, {@code /workspaces/{id}/api/v1/...} would compete with S3's
  * {@code /{bucket}/{key}} routes, so a path-style request for a bucket named {@code workspaces}
  * would reach the data plane. Only a request signed for {@code aps} whose path is one the vendored
- * API table serves is rewritten; anything else keeps its path.
+ * API table serves is rewritten; anything else keeps its path. PreviewAnomalyDetector's, among them,
+ * Floci answers itself ({@link ApsAnomalyDetectorPreviewController}). Its path has the shape of
+ * DescribeAnomalyDetector's on the control plane, which AMP serves on another host, and a detector's
+ * ID starts with {@code ad-}, so the two never meet.
  */
 @Provider
 @PreMatching

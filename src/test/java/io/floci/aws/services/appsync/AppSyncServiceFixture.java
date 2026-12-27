@@ -7,6 +7,7 @@ import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.appsync.graphql.SchemaCreationWorker;
 import io.floci.aws.services.appsync.graphql.SchemaRegistry;
+import io.floci.aws.services.appsync.graphql.SidecarSchemaCompiler;
 import io.floci.aws.services.appsync.graphql.auth.LambdaAuthorizerCache;
 import io.floci.aws.services.appsync.model.ApiKey;
 import io.floci.aws.services.appsync.model.GraphqlApi;
@@ -64,6 +65,7 @@ public final class AppSyncServiceFixture {
                         : new RegionResolver(region, "000000000000", partition),
                 schemaRegistry,
                 mock(SchemaCreationWorker.class),
+                new SidecarSchemaCompiler(mock(GraphqlSidecarClient.class)),
                 requestContext,
                 JacksonConfig.jsonMapper(),
                 AccountAwareStorageBackend.inMemory("000000000000"),

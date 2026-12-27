@@ -5,6 +5,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
 
@@ -23,7 +24,7 @@ class RequestConstraintCheckTest {
                "PutInput": {"type": "structure", "required": ["name"],
                             "members": {"name": "Name", "items": "Items", "count": "Count", "labels": "Labels",
                                         "kind": "Kind", "quoted": "Quoted", "percent": "Percent",
-                                        "double": "Double", "wide": "Wide"}},
+                                        "double": "Double", "wide": "Wide", "data": "Data", "pick": "Pick"}},
                "Name": {"type": "string", "min": 2, "max": 5, "pattern": "[a-z]+"},
                "Quoted": {"type": "string", "pattern": "[a-z]+", "quotedPattern": "[a-z]*"},
                "Items": {"type": "list", "max": 2, "member": "Item"},
@@ -33,7 +34,9 @@ class RequestConstraintCheckTest {
                "Double": {"type": "double", "min": 0, "max": 100},
                "Wide": {"type": "long", "min": 9007199254740993, "max": 9007199254740995},
                "Labels": {"type": "map", "key": "Name", "value": "Name"},
-               "Kind": {"type": "string", "enum": ["A", "B"]}
+               "Kind": {"type": "string", "enum": ["A", "B"]},
+               "Data": {"type": "blob", "max": 3},
+               "Pick": {"type": "structure", "union": true, "members": {"a": "Name", "b": "Name"}}
              }}
             """;
 
@@ -131,6 +134,25 @@ class RequestConstraintCheckTest {
         assertDoesNotThrow(() -> CHECK.checkMember("Put", "kind", json("\"A\"")));
         assertThrows(IllegalArgumentException.class, () -> CHECK.checkMember("Put", "unmodeled", json("\"A\"")));
         assertThrows(IllegalArgumentException.class, () -> CHECK.checkMember("Get", "kind", json("\"A\"")));
+    }
+
+    @Test
+    void aBlobIsItsBytesMeasuredInBytes() {
+        ObjectNode request = MAPPER.createObjectNode().put("name", "abc");
+
+        assertDoesNotThrow(() -> CHECK.check("Put", request.deepCopy().put("data", new byte[] {1, 2, 3})));
+        assertEquals("bounds Put.data blob null..3 4", assertThrows(AwsException.class,
+                () -> CHECK.check("Put", request.deepCopy().put("data", new byte[] {1, 2, 3, 4}))).getMessage());
+        // A JSON protocol's base64 text is decoded by its caller first.
+        assertEquals("type Put.data blob", assertThrows(AwsException.class,
+                () -> CHECK.check("Put", request.deepCopy().put("data", "AQID"))).getMessage());
+    }
+
+    @Test
+    void aUnionSetsExactlyOneMember() {
+        assertDoesNotThrow(() -> CHECK.check("Put", json("{\"name\":\"abc\",\"pick\":{\"a\":\"xy\"}}")));
+        assertEquals("type Put.pick union", violation("{\"name\":\"abc\",\"pick\":{}}"));
+        assertEquals("type Put.pick union", violation("{\"name\":\"abc\",\"pick\":{\"a\":\"xy\",\"b\":\"xy\"}}"));
     }
 
     @Test

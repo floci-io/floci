@@ -15,6 +15,7 @@ import software.amazon.awssdk.services.ec2.model.InstanceType;
 
 import java.net.URI;
 import java.time.Duration;
+import java.util.UUID;
 
 import static io.floci.aws.testing.AwsSdkErrors.assertAwsError;
 import static org.awaitility.Awaitility.await;
@@ -94,6 +95,59 @@ class Ec2AttributeConditionKeyIamIntegrationTest {
             } finally {
                 admin.terminateInstances(r -> r.instanceIds(instanceId));
             }
+        }
+    }
+
+    /**
+     * A key the Service Reference lists in one resource type's row is in the check of a resource of that type alone
+     * ("Pay close attention to whether the key is in the same row as a specific resource type"): {@code ec2:Attribute}
+     * is in ModifyInstanceAttribute's {@code instance} row, so a grant on the attribute it names covers the instance
+     * and none of the security groups the request puts it in.
+     */
+    @Test
+    void anInstanceAttributeKeyIsInTheInstancesCheckAndNotInItsSecurityGroups() throws Exception {
+        try (Ec2Client admin = AwsTestClients.create(Ec2Client.builder(), "test", Region.US_EAST_1, endpoint)) {
+            String allowed = admin.createSecurityGroup(r -> r.groupName("attribute-allowed-" + UUID.randomUUID())
+                    .description("attribute")).groupId();
+            try {
+                String other = admin.createSecurityGroup(r -> r.groupName("attribute-other-" + UUID.randomUUID())
+                        .description("attribute")).groupId();
+                try {
+                    checkAttributeKeyOnTheInstanceAlone(admin, allowed, other);
+                } finally {
+                    admin.deleteSecurityGroup(r -> r.groupId(other));
+                }
+            } finally {
+                admin.deleteSecurityGroup(r -> r.groupId(allowed));
+            }
+        }
+    }
+
+    private void checkAttributeKeyOnTheInstanceAlone(Ec2Client admin, String allowed, String other) throws Exception {
+        String policy = """
+                {"Version":"2012-10-17","Statement":[
+                {"Effect":"Allow","Action":"ec2:ModifyInstanceAttribute","Resource":"*",
+                "Condition":{"StringEquals":{"ec2:Attribute":"groupSet"}}},
+                {"Effect":"Allow","Action":"ec2:ModifyInstanceAttribute",
+                "Resource":"arn:aws:ec2:*:*:security-group/%s"}]}
+                """.formatted(allowed);
+        String instanceId = admin.runInstances(r -> r.imageId("ami-1234567890abcdef0")
+                .instanceType(InstanceType.T3_MICRO).minCount(1).maxCount(1)).instances().get(0).instanceId();
+        try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "attribute-row-", "attribute", policy);
+                Ec2Client caller = AwsTestClients.create(Ec2Client.builder(), user.accessKeyId(),
+                        user.secretAccessKey(), Region.US_EAST_1, endpoint)) {
+            await().atMost(Duration.ofSeconds(10)).pollInterval(Duration.ofMillis(100))
+                    .untilAsserted(() -> assertEquals("running", admin.describeInstances(
+                            r -> r.instanceIds(instanceId)).reservations().get(0).instances().get(0).state()
+                            .nameAsString()));
+            assertAwsError("UnauthorizedOperation", 403, () -> caller.modifyInstanceAttribute(r -> r
+                    .instanceId(instanceId).attribute(InstanceAttributeName.GROUP_SET).groups(other)
+                    .dryRun(true)));
+            assertAwsError("DryRunOperation", 412, () -> caller.modifyInstanceAttribute(r -> r
+                    .instanceId(instanceId).attribute(InstanceAttributeName.GROUP_SET).groups(allowed)
+                    .dryRun(true)));
+        } finally {
+            admin.terminateInstances(r -> r.instanceIds(instanceId));
         }
     }
 

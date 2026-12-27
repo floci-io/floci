@@ -6,9 +6,11 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.services.xray.XRayClient;
 import software.amazon.awssdk.services.xray.model.BatchGetTracesResponse;
+import software.amazon.awssdk.services.xray.model.GetGroupsResponse;
 import software.amazon.awssdk.services.xray.model.GetSamplingTargetsResponse;
 import software.amazon.awssdk.services.xray.model.GetServiceGraphResponse;
 import software.amazon.awssdk.services.xray.model.GetTraceSummariesResponse;
+import software.amazon.awssdk.services.xray.model.GroupSummary;
 import software.amazon.awssdk.services.xray.model.ResourceNotFoundException;
 import software.amazon.awssdk.services.xray.model.SamplingRuleRecord;
 import software.amazon.awssdk.services.xray.model.SamplingStatisticsDocument;
@@ -101,6 +103,47 @@ class XrayTest {
         assertThat(summary.annotations().get("env").get(0).annotationValue().stringValue())
                 .isEqualTo("sdk");
         assertThat(response.tracesProcessedCount()).isGreaterThanOrEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("GetTraceSummaries carries an empty Http block for a trace with no HTTP call")
+    void traceSummaryWithoutAnHttpCall() {
+        String traceId = "1-0a1b2c3d-5f6071829304a5b6c7d8e9f0";
+        double base = NOW.getEpochSecond();
+        String document = String.format(Locale.ROOT,
+                "{\"trace_id\":\"%s\",\"id\":\"2b3c4d5e6f708192\",\"name\":\"sdk-batch-job\","
+                        + "\"start_time\":%.1f,\"end_time\":%.1f}",
+                traceId, base, base + 0.5);
+        xray.putTraceSegments(r -> r.traceSegmentDocuments(document));
+
+        GetTraceSummariesResponse response = xray.getTraceSummaries(r -> r
+                .startTime(NOW.minusSeconds(60))
+                .endTime(NOW.plus(60, ChronoUnit.SECONDS)));
+
+        TraceSummary summary = response.traceSummaries().stream()
+                .filter(candidate -> traceId.equals(candidate.id()))
+                .findFirst()
+                .orElseThrow();
+        // Clients read Http without a null check, so it is always sent, empty here.
+        assertThat(summary.http()).isNotNull();
+        assertThat(summary.http().httpStatus()).isNull();
+        assertThat(summary.http().httpMethod()).isNull();
+        assertThat(summary.http().httpURL()).isNull();
+    }
+
+    @Test
+    @DisplayName("GetGroups answers the Default group AWS serves in every Region")
+    void getGroups() {
+        GetGroupsResponse response = xray.getGroups(r -> { });
+
+        assertThat(response.groups()).hasSize(1);
+        GroupSummary group = response.groups().get(0);
+        assertThat(group.groupName()).isEqualTo("Default");
+        assertThat(group.groupARN())
+                .startsWith("arn:" + TestFixtures.partition() + ":xray:" + TestFixtures.region().id() + ":")
+                .endsWith(":group/Default");
+        assertThat(group.insightsConfiguration().insightsEnabled()).isFalse();
+        assertThat(group.insightsConfiguration().notificationsEnabled()).isFalse();
     }
 
     @Test

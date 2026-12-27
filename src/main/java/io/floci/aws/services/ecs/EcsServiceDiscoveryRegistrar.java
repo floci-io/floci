@@ -340,9 +340,9 @@ public class EcsServiceDiscoveryRegistrar {
             List<EcsTaskAddress> scoped;
             try {
                 String vpc = cloudMapService.getNamespace(
-                        cloudMapService.getService(cloudMapServiceId).getNamespaceId()).getVpc();
+                        cloudMapService.getService(cloudMapServiceId, region).getNamespaceId(), region).getVpc();
                 scoped = addresses.stream().filter(a -> a.appliesTo(vpc)).toList();
-                instances = cloudMapService.listInstances(cloudMapServiceId);
+                instances = cloudMapService.listInstances(cloudMapServiceId, region);
             } catch (Exception e) {
                 // A Cloud Map service deleted while an ECS service still names it: nothing to evict.
                 LOG.debugv("Could not list the instances of Cloud Map service {0}: {1}", cloudMapServiceId,
@@ -616,15 +616,17 @@ public class EcsServiceDiscoveryRegistrar {
     public void deleteServiceConnectServices(List<ServiceConnectServiceResource> resources) {
         for (ServiceConnectServiceResource resource : resources) {
             String id = serviceIdOf(resource.discoveryArn());
-            if (id == null) {
+            String region = AwsArnUtils.regionIfArn(resource.discoveryArn()).orElse(null);
+            if (id == null || region == null) {
                 continue;
             }
             // Under the service's lock, so a task starting meanwhile registers before the release or fails after the
             // deletion, and never leaves an instance that keeps the service from being deleted.
             synchronized (cloudMapServiceLocks.lockFor(id)) {
-                releaseRecordedInstancesOf(id);
                 try {
-                    cloudMapService.deleteService(id);
+                    cloudMapService.getService(id, region);
+                    releaseRecordedInstancesOf(id);
+                    cloudMapService.deleteService(id, region);
                 } catch (AwsException e) {
                     if (!"ServiceNotFound".equals(e.getErrorCode())) {
                         LOG.warnv("Could not delete Cloud Map service {0} of Service Connect endpoint {1}: {2}",

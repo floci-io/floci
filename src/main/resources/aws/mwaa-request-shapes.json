@@ -1,0 +1,362 @@
+{
+  "_source": {
+    "generator": "tools/aws/regen_mwaa_shapes.py",
+    "botocore": "botocore 1.45.5 (local/aws/botocore)"
+  },
+  "operations": {
+    "CreateEnvironment": "CreateEnvironmentInput",
+    "ListEnvironments": "ListEnvironmentsInput",
+    "UpdateEnvironment": "UpdateEnvironmentInput"
+  },
+  "shapes": {
+    "AirflowConfigurationOptions": {
+      "type": "map",
+      "key": "ConfigKey",
+      "value": "ConfigValue"
+    },
+    "AirflowVersion": {
+      "type": "string",
+      "min": 1,
+      "max": 32,
+      "pattern": "[0-9a-z.]+"
+    },
+    "ConfigKey": {
+      "type": "string",
+      "min": 1,
+      "max": 64,
+      "pattern": "[a-z]+([a-z0-9._]*[a-z0-9_]+)?"
+    },
+    "ConfigValue": {
+      "type": "string",
+      "min": 1,
+      "max": 65536,
+      "pattern": "[ -~]+"
+    },
+    "CreateEnvironmentInput": {
+      "type": "structure",
+      "required": [
+        "Name",
+        "ExecutionRoleArn",
+        "SourceBucketArn",
+        "DagS3Path",
+        "NetworkConfiguration"
+      ],
+      "members": {
+        "Name": "EnvironmentName",
+        "ExecutionRoleArn": "IamRoleArn",
+        "SourceBucketArn": "S3BucketArn",
+        "DagS3Path": "RelativePath",
+        "NetworkConfiguration": "NetworkConfiguration",
+        "PluginsS3Path": "RelativePath",
+        "PluginsS3ObjectVersion": "S3ObjectVersion",
+        "RequirementsS3Path": "RelativePath",
+        "RequirementsS3ObjectVersion": "S3ObjectVersion",
+        "StartupScriptS3Path": "RelativePath",
+        "StartupScriptS3ObjectVersion": "S3ObjectVersion",
+        "AirflowConfigurationOptions": "AirflowConfigurationOptions",
+        "EnvironmentClass": "EnvironmentClass",
+        "MaxWorkers": "MaxWorkers",
+        "KmsKey": "KmsKey",
+        "AirflowVersion": "AirflowVersion",
+        "LoggingConfiguration": "LoggingConfigurationInput",
+        "WeeklyMaintenanceWindowStart": "WeeklyMaintenanceWindowStart",
+        "Tags": "TagMap",
+        "WebserverAccessMode": "WebserverAccessMode",
+        "MinWorkers": "MinWorkers",
+        "Schedulers": "Schedulers",
+        "EndpointManagement": "EndpointManagement",
+        "MinWebservers": "MinWebservers",
+        "MaxWebservers": "MaxWebservers",
+        "IdentityCenterConfiguration": "IdentityCenterConfiguration",
+        "Teams": "TeamMap"
+      }
+    },
+    "EndpointManagement": {
+      "type": "string",
+      "enum": [
+        "CUSTOMER",
+        "SERVICE"
+      ]
+    },
+    "EnvironmentClass": {
+      "type": "string",
+      "min": 1,
+      "max": 1024
+    },
+    "EnvironmentName": {
+      "type": "string",
+      "min": 1,
+      "max": 80,
+      "pattern": "[a-zA-Z][0-9a-zA-Z-_]*"
+    },
+    "IamRoleArn": {
+      "type": "string",
+      "min": 1,
+      "max": 1224,
+      "pattern": "arn:aws[a-z0-9-]*:iam::\\d{12}:role/?[a-zA-Z_0-9+=,.@\\-_/]+"
+    },
+    "IdentityCenterConfiguration": {
+      "type": "structure",
+      "members": {
+        "StartUrl": "IdentityCenterStartUrl",
+        "IdentityStoreId": "IdentityCenterIdentityStoreId"
+      }
+    },
+    "IdentityCenterIdentityStoreId": {
+      "type": "string",
+      "min": 1,
+      "max": 36,
+      "pattern": ".*d-[0-9a-f]{10}$|^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}.*"
+    },
+    "IdentityCenterStartUrl": {
+      "type": "string",
+      "min": 1,
+      "max": 512,
+      "pattern": "https://.+"
+    },
+    "KmsKey": {
+      "type": "string",
+      "min": 1,
+      "max": 1224,
+      "pattern": "(((arn:aws[a-z0-9-]*:kms:[a-z]{2,4}(-[a-z]{1,16})+-[0-9]+:\\d+:)?key\\/)?[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}|(arn:aws[a-z0-9-]*:kms:[a-z]{2,4}(-[a-z]{1,16})+-[0-9]+:\\d+:)?alias/.+)"
+    },
+    "ListEnvironmentsInput": {
+      "type": "structure",
+      "members": {
+        "NextToken": "NextToken",
+        "MaxResults": "ListEnvironmentsInputMaxResultsInteger"
+      }
+    },
+    "ListEnvironmentsInputMaxResultsInteger": {
+      "type": "integer",
+      "min": 1,
+      "max": 25
+    },
+    "LoggingConfigurationInput": {
+      "type": "structure",
+      "members": {
+        "DagProcessingLogs": "ModuleLoggingConfigurationInput",
+        "SchedulerLogs": "ModuleLoggingConfigurationInput",
+        "WebserverLogs": "ModuleLoggingConfigurationInput",
+        "WorkerLogs": "ModuleLoggingConfigurationInput",
+        "TaskLogs": "ModuleLoggingConfigurationInput"
+      }
+    },
+    "LoggingEnabled": {
+      "type": "boolean"
+    },
+    "LoggingLevel": {
+      "type": "string",
+      "enum": [
+        "CRITICAL",
+        "ERROR",
+        "WARNING",
+        "INFO",
+        "DEBUG"
+      ]
+    },
+    "MaxWebservers": {
+      "type": "integer",
+      "min": 1
+    },
+    "MaxWorkers": {
+      "type": "integer",
+      "min": 1
+    },
+    "MinWebservers": {
+      "type": "integer",
+      "min": 1
+    },
+    "MinWorkers": {
+      "type": "integer",
+      "min": 1
+    },
+    "ModuleLoggingConfigurationInput": {
+      "type": "structure",
+      "required": [
+        "Enabled",
+        "LogLevel"
+      ],
+      "members": {
+        "Enabled": "LoggingEnabled",
+        "LogLevel": "LoggingLevel"
+      }
+    },
+    "NetworkConfiguration": {
+      "type": "structure",
+      "members": {
+        "SubnetIds": "SubnetList",
+        "SecurityGroupIds": "SecurityGroupList"
+      }
+    },
+    "NextToken": {
+      "type": "string",
+      "min": 0,
+      "max": 2048
+    },
+    "RelativePath": {
+      "type": "string",
+      "min": 0,
+      "max": 1024,
+      "pattern": ".*"
+    },
+    "S3BucketArn": {
+      "type": "string",
+      "min": 1,
+      "max": 1224,
+      "pattern": "arn:aws[a-z0-9-]*:s3:::[a-z0-9.\\-]+"
+    },
+    "S3ObjectVersion": {
+      "type": "string",
+      "min": 0,
+      "max": 1024
+    },
+    "Schedulers": {
+      "type": "integer",
+      "max": 5
+    },
+    "SecurityGroupId": {
+      "type": "string",
+      "min": 1,
+      "max": 1024,
+      "pattern": "sg-[a-zA-Z0-9\\-._]+"
+    },
+    "SecurityGroupList": {
+      "type": "list",
+      "min": 1,
+      "max": 5,
+      "member": "SecurityGroupId"
+    },
+    "SubnetId": {
+      "type": "string",
+      "min": 1,
+      "max": 1024,
+      "pattern": "subnet-[a-zA-Z0-9\\-._]+"
+    },
+    "SubnetList": {
+      "type": "list",
+      "min": 2,
+      "max": 2,
+      "member": "SubnetId"
+    },
+    "TagKey": {
+      "type": "string",
+      "min": 1,
+      "max": 128,
+      "pattern": "([\\p{L}\\p{Z}\\p{N}_.:/=+\\-@]*)"
+    },
+    "TagMap": {
+      "type": "map",
+      "min": 1,
+      "max": 50,
+      "key": "TagKey",
+      "value": "TagValue"
+    },
+    "TagValue": {
+      "type": "string",
+      "min": 1,
+      "max": 256,
+      "pattern": "([\\p{L}\\p{Z}\\p{N}_.:/=+\\-@]*)"
+    },
+    "TeamConfig": {
+      "type": "structure",
+      "required": [
+        "SourceBucketArn",
+        "DagS3Path"
+      ],
+      "members": {
+        "SourceBucketArn": "S3BucketArn",
+        "DagS3Path": "RelativePath"
+      }
+    },
+    "TeamMap": {
+      "type": "map",
+      "min": 1,
+      "max": 20,
+      "key": "TeamNameString",
+      "value": "TeamConfig"
+    },
+    "TeamNameList": {
+      "type": "list",
+      "min": 1,
+      "max": 20,
+      "member": "TeamNameString"
+    },
+    "TeamNameString": {
+      "type": "string",
+      "min": 3,
+      "max": 50,
+      "pattern": "[a-zA-Z0-9][a-zA-Z0-9_-]*"
+    },
+    "UpdateEnvironmentInput": {
+      "type": "structure",
+      "required": [
+        "Name"
+      ],
+      "members": {
+        "Name": "EnvironmentName",
+        "ExecutionRoleArn": "IamRoleArn",
+        "AirflowConfigurationOptions": "AirflowConfigurationOptions",
+        "AirflowVersion": "AirflowVersion",
+        "DagS3Path": "RelativePath",
+        "EnvironmentClass": "EnvironmentClass",
+        "LoggingConfiguration": "LoggingConfigurationInput",
+        "MaxWorkers": "MaxWorkers",
+        "MinWorkers": "MinWorkers",
+        "MaxWebservers": "MaxWebservers",
+        "MinWebservers": "MinWebservers",
+        "WorkerReplacementStrategy": "WorkerReplacementStrategy",
+        "NetworkConfiguration": "UpdateNetworkConfigurationInput",
+        "PluginsS3Path": "RelativePath",
+        "PluginsS3ObjectVersion": "S3ObjectVersion",
+        "RequirementsS3Path": "RelativePath",
+        "RequirementsS3ObjectVersion": "S3ObjectVersion",
+        "Schedulers": "Schedulers",
+        "SourceBucketArn": "S3BucketArn",
+        "StartupScriptS3Path": "RelativePath",
+        "StartupScriptS3ObjectVersion": "S3ObjectVersion",
+        "WebserverAccessMode": "WebserverAccessMode",
+        "WeeklyMaintenanceWindowStart": "WeeklyMaintenanceWindowStart",
+        "IdentityCenterConfiguration": "IdentityCenterConfiguration",
+        "Teams": "UpdateTeamsInput"
+      }
+    },
+    "UpdateNetworkConfigurationInput": {
+      "type": "structure",
+      "required": [
+        "SecurityGroupIds"
+      ],
+      "members": {
+        "SecurityGroupIds": "SecurityGroupList"
+      }
+    },
+    "UpdateTeamsInput": {
+      "type": "structure",
+      "members": {
+        "AddOrUpdate": "TeamMap",
+        "Remove": "TeamNameList"
+      }
+    },
+    "WebserverAccessMode": {
+      "type": "string",
+      "enum": [
+        "PRIVATE_ONLY",
+        "PUBLIC_ONLY",
+        "PUBLIC_AND_PRIVATE"
+      ]
+    },
+    "WeeklyMaintenanceWindowStart": {
+      "type": "string",
+      "min": 1,
+      "max": 9,
+      "pattern": ".*(MON|TUE|WED|THU|FRI|SAT|SUN):([01]\\d|2[0-3]):(00|30).*"
+    },
+    "WorkerReplacementStrategy": {
+      "type": "string",
+      "enum": [
+        "FORCED",
+        "GRACEFUL"
+      ]
+    }
+  }
+}

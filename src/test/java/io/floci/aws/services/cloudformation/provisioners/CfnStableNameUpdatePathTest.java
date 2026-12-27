@@ -329,9 +329,9 @@ class CfnStableNameUpdatePathTest {
         Repository existingRepo = new Repository();
         existingRepo.setRepositoryArn("arn:aws:ecr:us-east-1:000000000000:repository/existing");
         existingRepo.setRepositoryUri("000000000000.dkr.ecr.us-east-1.amazonaws.com/existing");
-        when(ecr.createRepository(anyString(), isNull(), any(), isNull(), isNull(), isNull(), any(),
+        when(ecr.createRepository(anyString(), isNull(), any(), eq(List.of()), isNull(), isNull(), isNull(), any(),
                 anyString())).thenReturn(createdRepo);
-        when(ecr.putImageTagMutability(anyString(), isNull(), eq("IMMUTABLE"), anyString()))
+        when(ecr.putImageTagMutability(anyString(), isNull(), eq("IMMUTABLE"), eq(List.of()), anyString()))
                 .thenReturn(existingRepo);
         EcrCfnProvisioner provisioner = new EcrCfnProvisioner(ecr);
         // The update reads the repository once for its rollback snapshot; the Arn still comes from the write.
@@ -359,9 +359,9 @@ class CfnStableNameUpdatePathTest {
         assertEquals("arn:aws:ecr:us-east-1:000000000000:repository/existing",
                 updated.getAttributes().get("Arn"), "Arn must come from the existing repository");
         // Exactly one create, from the first pass: the update reconciles rather than colliding.
-        verify(ecr, times(1)).createRepository(anyString(), isNull(), any(), isNull(), isNull(),
+        verify(ecr, times(1)).createRepository(anyString(), isNull(), any(), eq(List.of()), isNull(), isNull(),
                 isNull(), any(), anyString());
-        verify(ecr).putImageTagMutability(generatedName, null, "IMMUTABLE", "us-east-1");
+        verify(ecr).putImageTagMutability(generatedName, null, "IMMUTABLE", List.of(), "us-east-1");
         // TagResource alone leaves unspecified tags in place, so the dropped key is untagged.
         verify(ecr).untagResource(generatedName, null, List.of("team"), "us-east-1");
         verify(ecr).tagResource(generatedName, null, Map.of("env", "prod"), "us-east-1");
@@ -378,9 +378,9 @@ class CfnStableNameUpdatePathTest {
         Repository existingRepo = new Repository();
         existingRepo.setRepositoryArn("arn:aws:ecr:us-east-1:000000000000:repository/existing");
         existingRepo.setRepositoryUri("000000000000.dkr.ecr.us-east-1.amazonaws.com/existing");
-        when(ecr.createRepository(anyString(), isNull(), any(), isNull(), isNull(), isNull(), any(),
+        when(ecr.createRepository(anyString(), isNull(), any(), eq(List.of()), isNull(), isNull(), isNull(), any(),
                 anyString())).thenReturn(createdRepo);
-        when(ecr.putImageTagMutability(anyString(), isNull(), anyString(), anyString()))
+        when(ecr.putImageTagMutability(anyString(), isNull(), anyString(), eq(List.of()), anyString()))
                 .thenReturn(existingRepo);
         EcrCfnProvisioner provisioner = new EcrCfnProvisioner(ecr);
         // The update reads the repository once for its rollback snapshot; the Arn still comes from the write.
@@ -398,7 +398,7 @@ class CfnStableNameUpdatePathTest {
 
         assertEquals("arn:aws:ecr:us-east-1:000000000000:repository/existing",
                 updated.getAttributes().get("Arn"));
-        verify(ecr).putImageTagMutability(generatedName, null, "MUTABLE", "us-east-1");
+        verify(ecr).putImageTagMutability(generatedName, null, "MUTABLE", List.of(), "us-east-1");
     }
 
     private static Repository describedRepository() {
@@ -413,7 +413,7 @@ class CfnStableNameUpdatePathTest {
         Repository createdRepo = new Repository();
         createdRepo.setRepositoryArn("arn:aws:ecr:us-east-1:000000000000:repository/renamed");
         createdRepo.setRepositoryUri("000000000000.dkr.ecr.us-east-1.amazonaws.com/renamed");
-        when(ecr.createRepository(eq("renamed"), isNull(), any(), isNull(), isNull(), isNull(), any(),
+        when(ecr.createRepository(eq("renamed"), isNull(), any(), eq(List.of()), isNull(), isNull(), isNull(), any(),
                 anyString())).thenReturn(createdRepo);
         EcrCfnProvisioner provisioner = new EcrCfnProvisioner(ecr);
 
@@ -426,7 +426,7 @@ class CfnStableNameUpdatePathTest {
                 ctx("my-stack-repo-0123456789ab"));
 
         assertEquals("renamed", r.getPhysicalId());
-        verify(ecr).createRepository(eq("renamed"), isNull(), any(), isNull(), isNull(), isNull(),
+        verify(ecr).createRepository(eq("renamed"), isNull(), any(), eq(List.of()), isNull(), isNull(), isNull(),
                 any(), anyString());
         verify(ecr, never()).listTagsForResource(anyString(), isNull(), anyString());
         verify(ecr, never()).describeRepositories(anyList(), isNull(), anyString());
@@ -435,7 +435,7 @@ class CfnStableNameUpdatePathTest {
     @Test
     void ecrCreateFailsOnANameAnotherRepositoryAlreadyHas() {
         EcrService ecr = mock(EcrService.class);
-        when(ecr.createRepository(anyString(), isNull(), any(), isNull(), isNull(), isNull(), any(),
+        when(ecr.createRepository(anyString(), isNull(), any(), eq(List.of()), isNull(), isNull(), isNull(), any(),
                 anyString()))
                 .thenThrow(new AwsException("RepositoryAlreadyExistsException",
                         "The repository already exists", 400));
@@ -450,7 +450,7 @@ class CfnStableNameUpdatePathTest {
         assertEquals("RepositoryAlreadyExistsException", failure.getErrorCode());
         verify(ecr, never()).describeRepositories(anyList(), isNull(), anyString());
         verify(ecr, never()).tagResource(anyString(), isNull(), any(), anyString());
-        verify(ecr, never()).putImageTagMutability(anyString(), isNull(), any(), anyString());
+        verify(ecr, never()).putImageTagMutability(anyString(), isNull(), any(), any(), anyString());
     }
 
     @Test

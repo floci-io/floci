@@ -20,8 +20,12 @@ import java.net.http.HttpResponse.BodyHandlers;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 /**
  * Hands Cortex what a workspace holds besides its samples, as the workspace's tenant: its rule groups, through the
@@ -75,6 +79,33 @@ public class CortexAdminClient {
         return manager.isStarted();
     }
 
+    /** The Cortex in use, without starting one: empty while none is. */
+    Optional<CortexSidecarManager.InUse> inUse() {
+        return manager.inUse();
+    }
+
+    /**
+     * Cortex's own metrics, every tenant's, in the Prometheus text format {@code /metrics} serves them in; empty when
+     * Cortex does not give them. They are read once a minute, so a Cortex that does not answer is logged at debug
+     * level, and one that answers with an error as {@link #send} logs it.
+     */
+    Optional<String> metrics(String url) {
+        try {
+            return Optional.of(send(url, null, "GET", "/metrics", null, false).body());
+        } catch (AwsException e) {
+            LOG.debugv("Cortex's metrics could not be read: {0}", e.getMessage());
+            return Optional.empty();
+        }
+    }
+
+    /**
+     * Whether Cortex keeps what it holds from one container to the next, so what was deleted while none ran is deleted
+     * from it when it is next used.
+     */
+    boolean keepsData() {
+        return manager.keepsData();
+    }
+
     /** Gives the managed Cortex its runtime configuration; false for a Cortex Floci did not start. */
     boolean writeRuntimeConfig(String yaml) {
         return manager.writeRuntimeConfig(yaml);
@@ -120,6 +151,63 @@ public class CortexAdminClient {
         return names;
     }
 
+    /**
+     * The rule groups namespaces Cortex holds, by tenant: every tenant's, from the ruler's listing of them all, which
+     * answers {@code {tenant: {namespace: [group, ...]}}}.
+     */
+    Map<String, Set<String>> ruleNamespaces(String url) {
+        Map<String, Set<String>> held = new HashMap<>();
+        if (listing(url, "/ruler/rule_groups") instanceof MappingNode tenants) {
+            for (NodeTuple tenant : tenants.getValue()) {
+                String name = CortexYaml.text(tenant.getKeyNode());
+                if (name == null) {
+                    continue;
+                }
+                Set<String> namespaces = held.computeIfAbsent(name, ignored -> new HashSet<>());
+                if (tenant.getValueNode() instanceof MappingNode names) {
+                    for (NodeTuple namespace : names.getValue()) {
+                        String namespaceName = CortexYaml.text(namespace.getKeyNode());
+                        if (namespaceName != null) {
+                            namespaces.add(namespaceName);
+                        }
+                    }
+                }
+            }
+        }
+        return held;
+    }
+
+    /**
+     * The tenants Cortex holds an Alertmanager configuration of, from the Alertmanager's listing of them all, which
+     * answers {@code {tenant: {template_files: ..., alertmanager_config: ...}}}.
+     */
+    Set<String> alertManagerTenants(String url) {
+        Set<String> held = new HashSet<>();
+        if (listing(url, "/multitenant_alertmanager/configs") instanceof MappingNode tenants) {
+            for (NodeTuple tenant : tenants.getValue()) {
+                String name = CortexYaml.text(tenant.getKeyNode());
+                if (name != null) {
+                    held.add(name);
+                }
+            }
+        }
+        return held;
+    }
+
+    /**
+     * One of Cortex's listings of every tenant's configurations, which take no tenant: as big as everything Cortex
+     * holds, so read whatever its size.
+     */
+    private Node listing(String url, String path) {
+        String body = send(url, null, "GET", path, null, false).body();
+        try {
+            return CortexYaml.composeWhole(body);
+        } catch (IllegalArgumentException e) {
+            throw new AwsException("InternalServerException", "Cortex answered " + path + " with no YAML: "
+                    + e.getMessage(), 500);
+        }
+    }
+
     /** Stores the tenant's alert manager definition, replacing any; the reason Cortex refused it, or null. */
     String putAlertManagerDefinition(String url, String tenant, String definition) {
         return put(url, tenant, "/api/v1/alerts", definition);
@@ -149,6 +237,18 @@ public class CortexAdminClient {
         return deleted;
     }
 
+    /**
+     * Deletes the tenant's samples, its blocks, and nothing else of it: the data a workspace whose key AMP lost the use
+     * of loses for good. A refusal is logged.
+     */
+    void deleteSamples(String url, String tenant) {
+        try {
+            send(url, tenant, "POST", "/purger/delete_tenant", null, false);
+        } catch (AwsException e) {
+            LOG.warnv("Cortex did not delete tenant {0}''s samples: {1}", tenant, e.getMessage());
+        }
+    }
+
     /** What Cortex answered: its status and its body. */
     private record Answer(int status, String body) {
     }
@@ -167,13 +267,15 @@ public class CortexAdminClient {
     }
 
     /**
-     * Sends a request as the tenant. A server error is thrown, as is any client error but a 404 when
-     * {@code notFoundIsAnswer}, Cortex's answer for something already gone.
+     * Sends a request as the tenant, or as none when {@code tenant} is null. A server error is thrown, as is any client
+     * error but a 404 when {@code notFoundIsAnswer}, Cortex's answer for something already gone.
      */
     private Answer send(String url, String tenant, String method, String path, String yaml, boolean notFoundIsAnswer) {
         HttpRequest.Builder request = HttpRequest.newBuilder(URI.create(url + path))
-                .timeout(CortexSidecarManager.HTTP_READ_TIMEOUT.plus(CortexSidecarManager.HTTP_WRITE_TIMEOUT))
-                .header(CortexSidecarClient.TENANT_HEADER, tenant);
+                .timeout(CortexSidecarManager.HTTP_READ_TIMEOUT.plus(CortexSidecarManager.HTTP_WRITE_TIMEOUT));
+        if (tenant != null) {
+            request.header(CortexSidecarClient.TENANT_HEADER, tenant);
+        }
         if (yaml != null) {
             request.header("Content-Type", YAML).method(method, BodyPublishers.ofString(yaml, StandardCharsets.UTF_8));
         } else {

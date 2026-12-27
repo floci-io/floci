@@ -42,6 +42,8 @@ import static org.hamcrest.Matchers.empty;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasKey;
 import static org.hamcrest.Matchers.not;
+import static org.hamcrest.Matchers.nullValue;
+import static org.hamcrest.Matchers.startsWith;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
@@ -197,6 +199,23 @@ class IamRestRouteEnforcementIntegrationTest {
         String user = user("route-scheduler-scope");
         policy(user, allow("s3:*", "*"));
         refused(as(user, "s3").get("/schedules/route-schedule-" + suffix()).then(), "scheduler:GetSchedule");
+    }
+
+    @Test
+    void aRefusedScheduleRequestIsWrittenAsSchedulerWritesItsErrors() {
+        String user = user("route-scheduler-body");
+        policy(user, allow("s3:*", "*"));
+        as(user, "scheduler").get("/schedules/route-schedule-" + suffix()).then().statusCode(403)
+                .header("x-amzn-ErrorType", startsWith("AccessDeniedException:"))
+                .body("$", hasKey("Context")).body("Context", nullValue())
+                .body("$", not(hasKey("__type")))
+                .body("Message", containsString("scheduler:GetSchedule"));
+        as(user, "scheduler").urlEncodingEnabled(false)
+                .get("/tags/" + encoded(scheduleGroup("route-group-" + suffix()))).then().statusCode(403)
+                .header("x-amzn-ErrorType", startsWith("AccessDeniedException:"))
+                .body("$", hasKey("Context")).body("Context", nullValue())
+                .body("$", not(hasKey("__type")))
+                .body("Message", containsString("scheduler:ListTagsForResource"));
     }
 
     @Test
@@ -2327,6 +2346,29 @@ class IamRestRouteEnforcementIntegrationTest {
                 "resource-explorer-2:GetView");
     }
 
+    /**
+     * BatchGetView needs resource-explorer-2:GetView on each view it names, as its API reference's minimum permissions
+     * say ("Resource: the ARN of each view you want to retrieve"), beside its own action on {@code *}.
+     */
+    @Test
+    void batchGetViewIsCheckedAsGetViewOnEachViewItNames() {
+        String service = "resource-explorer-2";
+        String view = adminOf(service).body("{\"ViewName\":\"route-batch-" + suffix() + "\"}").post("/CreateView")
+                .then().statusCode(200).extract().path("View.ViewArn");
+        cleanup.register(() -> adminOf(service).body("{\"ViewArn\":\"" + view + "\"}").post("/DeleteView"));
+        String other = "arn:aws:resource-explorer-2:us-east-1:" + ACCOUNT + ":view/other/1";
+        String user = user("route-re2-batch");
+
+        policy(user, allow("resource-explorer-2:BatchGetView", "*"));
+        refused(request(user, service, "POST", "/BatchGetView", "{\"ViewArns\":[\"" + view + "\"]}"),
+                "resource-explorer-2:GetView");
+        policy(user, allow("resource-explorer-2:BatchGetView", "*") + "," + allow("resource-explorer-2:GetView", view));
+        request(user, service, "POST", "/BatchGetView", "{\"ViewArns\":[\"" + view + "\"]}")
+                .statusCode(200).body("Views[0].ViewArn", equalTo(view));
+        refused(request(user, service, "POST", "/BatchGetView",
+                "{\"ViewArns\":[\"" + view + "\",\"" + other + "\"]}"), "resource-explorer-2:GetView");
+    }
+
     @Test
     void createsActingOnNoResourceTypeAreCheckedForTheirTagsOnWhatTheyMake() {
         String service = "resource-explorer-2";
@@ -2533,7 +2575,8 @@ class IamRestRouteEnforcementIntegrationTest {
      * resources read: a grant on one cluster lets the caller run a statement against it and not against another, and
      * the secret the request names is no cluster. Floci also runs statements on a DB instance, which AWS's Data API
      * does not serve and gives no resource type: one names no resource the check reads, so it is checked on
-     * {@code *}, and a grant on a cluster does not cover it.
+     * {@code *}, and a grant on a cluster does not cover it. The secret it names needs
+     * {@code secretsmanager:GetSecretValue} as well, which the Data API reads as its caller.
      */
     @Test
     void anRdsDataStatementIsCheckedOnTheClusterItsBodyNames() {
@@ -2550,7 +2593,13 @@ class IamRestRouteEnforcementIntegrationTest {
         refused(as(user, "rds-data").body(statement.formatted("arn:aws:rds:us-east-1:" + ACCOUNT + ":db:route-db"))
                 .post("/Execute").then(), "rds-data:ExecuteStatement");
         as(user, "rds-data").body(statement.formatted(allowed)).post("/Execute").then()
-                .body(not(containsString("rds-data:ExecuteStatement")));
+                .body(not(containsString("rds-data:ExecuteStatement")))
+                .body(not(containsString("secretsmanager:GetSecretValue")));
+
+        // The Data API reads the secret the request names as its caller, as the Aurora user guide says.
+        policy(user, allow("rds-data:ExecuteStatement", allowed));
+        refused(as(user, "rds-data").body(statement.formatted(allowed)).post("/Execute").then(),
+                "secretsmanager:GetSecretValue");
     }
 
     /**
@@ -2806,6 +2855,45 @@ class IamRestRouteEnforcementIntegrationTest {
     }
 
     /**
+     * A Marketplace BatchDescribeEntities, which "uses the same IAM permission action as DescribeEntity API", is
+     * checked as {@code aws-marketplace:DescribeEntity} on each entity it lists, under the ARN the catalog minted it
+     * with, and a StartChangeSet on the entity each change names, as the Catalog API's access control page scopes it to
+     * a seller product and the account's change sets: a grant on one product describes it alone and refuses a batch
+     * listing another beside it, and a grant to change one product changes it and refuses a change to another, and a
+     * change creating a product beside one to it, as it refuses a create alone.
+     */
+    @Test
+    void aMarketplaceBatchOrChangeSetIsCheckedOnEachEntityItNames() {
+        String user = user("route-marketplace-entities");
+        String products = "arn:aws:aws-marketplace:us-east-1:" + ACCOUNT + ":AWSMarketplace/SaaSProduct/";
+        String mine = marketplaceEntity(marketplaceChangeSet("entities-mine"));
+        String other = marketplaceEntity(marketplaceChangeSet("entities-other"));
+        String entry = "{\"Catalog\":\"AWSMarketplace\",\"EntityId\":\"%s\"}";
+        policy(user, allow("aws-marketplace:DescribeEntity", products + mine));
+        as(user, "aws-marketplace").body("{\"EntityRequestList\":[" + entry.formatted(mine) + "]}")
+                .post("/BatchDescribeEntities").then().statusCode(200);
+        refused(as(user, "aws-marketplace").body("{\"EntityRequestList\":[" + entry.formatted(mine) + ","
+                + entry.formatted(other) + "]}").post("/BatchDescribeEntities").then(),
+                "aws-marketplace:DescribeEntity");
+
+        String update = "{\"ChangeType\":\"UpdateInformation\",\"Entity\":{\"Type\":\"SaaSProduct@1.0\","
+                + "\"Identifier\":\"%s\"},\"DetailsDocument\":{}}";
+        policy(user, "{\"Effect\":\"Allow\",\"Action\":\"aws-marketplace:StartChangeSet\",\"Resource\":[\""
+                + products + mine + "\",\"arn:aws:aws-marketplace:us-east-1:" + ACCOUNT
+                + ":AWSMarketplace/ChangeSet/*\"]}");
+        as(user, "aws-marketplace").body(changes(update.formatted(mine))).post("/StartChangeSet").then()
+                .statusCode(200);
+        refused(as(user, "aws-marketplace").body(changes(update.formatted(other))).post("/StartChangeSet").then(),
+                "aws-marketplace:StartChangeSet");
+        String create = "{\"ChangeType\":\"CreateProduct\",\"Entity\":{\"Type\":\"SaaSProduct@1.0\"},"
+                + "\"DetailsDocument\":{}}";
+        refused(as(user, "aws-marketplace").body(changes(create)).post("/StartChangeSet").then(),
+                "aws-marketplace:StartChangeSet");
+        refused(as(user, "aws-marketplace").body(changes(update.formatted(mine), create)).post("/StartChangeSet")
+                .then(), "aws-marketplace:StartChangeSet");
+    }
+
+    /**
      * A Marketplace change adding an AMI product's delivery options passes the role each AMI source's
      * {@code AccessRoleArn} names to AWS Marketplace, read from the change's details whether they come as a JSON value
      * or as a string, so it needs {@code iam:PassRole} on that role.
@@ -2833,11 +2921,51 @@ class IamRestRouteEnforcementIntegrationTest {
         }
     }
 
+    /**
+     * A Marketplace change set is checked once for each change, with {@code catalog:ChangeType}, a key AWS types as one
+     * value, holding that change's type: an allow limited to {@code UpdateInformation} does not let a second change of
+     * another type through, and a deny on {@code ReleaseProduct} refuses it wherever it is listed.
+     */
+    @Test
+    void aMarketplaceChangeSetIsCheckedWithEachChangesType() {
+        String user = user("route-marketplace-change-type");
+        String update = "{\"ChangeType\":\"UpdateInformation\",\"Entity\":{\"Type\":\"SaaSProduct@1.0\","
+                + "\"Identifier\":\"prod-route-type\"},\"DetailsDocument\":{}}";
+        String release = update.replace("UpdateInformation", "ReleaseProduct");
+        policy(user, "{\"Effect\":\"Allow\",\"Action\":\"aws-marketplace:StartChangeSet\",\"Resource\":\"*\","
+                + "\"Condition\":{\"StringEquals\":{\"catalog:ChangeType\":\"UpdateInformation\"}}}");
+        as(user, "aws-marketplace").body(changes(update)).post("/StartChangeSet").then().statusCode(200);
+        refused(as(user, "aws-marketplace").body(changes(update, release)).post("/StartChangeSet").then(),
+                "aws-marketplace:StartChangeSet");
+
+        policy(user, allow("aws-marketplace:StartChangeSet", "*") + ",{\"Effect\":\"Deny\",\"Action\":"
+                + "\"aws-marketplace:StartChangeSet\",\"Resource\":\"*\",\"Condition\":{\"StringEquals\":"
+                + "{\"catalog:ChangeType\":\"ReleaseProduct\"}}}");
+        refused(as(user, "aws-marketplace").body(changes(update, release)).post("/StartChangeSet").then(),
+                "aws-marketplace:StartChangeSet");
+        refused(as(user, "aws-marketplace").body(changes(release, update)).post("/StartChangeSet").then(),
+                "aws-marketplace:StartChangeSet");
+        as(user, "aws-marketplace").body(changes(update)).post("/StartChangeSet").then().statusCode(200);
+    }
+
+    /** A StartChangeSet body on the AWSMarketplace catalog making the {@code changes} given. */
+    private static String changes(String... changes) {
+        return changeSet("", changes);
+    }
+
+    /**
+     * A StartChangeSet body on the AWSMarketplace catalog making the {@code changes} given, followed by the
+     * {@code more} members, each led by its comma.
+     */
+    private static String changeSet(String more, String... changes) {
+        return "{\"Catalog\":\"AWSMarketplace\",\"ChangeSet\":[" + String.join(",", changes) + "]" + more + "}";
+    }
+
     /** Starts a change set creating a product as the account's admin, tagged with {@code team}, and returns its id. */
     private String marketplaceChangeSet(String team) {
-        return adminOf("aws-marketplace").body("{\"Catalog\":\"AWSMarketplace\",\"ChangeSet\":[{\"ChangeType\":"
-                        + "\"CreateProduct\",\"Entity\":{\"Type\":\"SaaSProduct@1.0\",\"Identifier\":\"@1\"},"
-                        + "\"DetailsDocument\":{}}],\"ChangeSetTags\":[{\"Key\":\"team\",\"Value\":\"" + team + "\"}]}")
+        return adminOf("aws-marketplace").body(changeSet(",\"ChangeSetTags\":[{\"Key\":\"team\",\"Value\":\"" + team
+                        + "\"}]", "{\"ChangeType\":\"CreateProduct\",\"Entity\":{\"Type\":\"SaaSProduct@1.0\","
+                        + "\"Identifier\":\"@1\"},\"DetailsDocument\":{}}"))
                 .post("/StartChangeSet").then().statusCode(200).extract().path("ChangeSetId");
     }
 
@@ -3119,6 +3247,68 @@ class IamRestRouteEnforcementIntegrationTest {
                 + "\"Condition\":{\"StringEquals\":{\"aws:ResourceTag/team\":\"data\"}}}");
         as(user, "airflow").get("/environments/" + data).then().statusCode(200);
         refused(as(user, "airflow").get("/environments/" + web).then(), "airflow:GetEnvironment");
+    }
+
+    /**
+     * A web login and a REST API call are checked on the ARN of each Airflow role of the environment, one a policy
+     * allows being enough: the caller signs in as an Airflow user of their own, and another environment's role, or a
+     * denial of every role, refuses them.
+     */
+    @Test
+    void anMwaaLoginNeedsOneOfTheEnvironmentsAirflowRoles() {
+        String user = user("route-mwaa-role");
+        String name = mwaaEnvironment("route-mwaa-role-" + suffix(), "data");
+        String other = mwaaEnvironment("route-mwaa-role-" + suffix(), "web");
+        String role = "arn:aws:airflow:us-east-1:" + ACCOUNT + ":role/";
+        String call = "{\"Path\":\"/dags\",\"Method\":\"GET\"}";
+
+        policy(user, allow("airflow:GetEnvironment", "*"));
+        refused(as(user, "airflow").post("/webtoken/" + name).then(), "airflow:CreateWebLoginToken");
+        refused(as(user, "airflow").body(call).post("/restapi/" + name).then(), "airflow:InvokeRestApi");
+
+        policy(user, allow("airflow:CreateWebLoginToken", role + name + "/Viewer") + ","
+                + allow("airflow:InvokeRestApi", role + name + "/Op"));
+        as(user, "airflow").post("/webtoken/" + name).then().statusCode(200)
+                .body("AirflowIdentity", startsWith("user:route-mwaa-role-"));
+        // The mocked environment has no Airflow to call.
+        as(user, "airflow").body(call).post("/restapi/" + name).then()
+                .statusCode(404).body(containsString("mock mode"));
+        refused(as(user, "airflow").post("/webtoken/" + other).then(), "airflow:CreateWebLoginToken");
+        refused(as(user, "airflow").body(call).post("/restapi/" + other).then(), "airflow:InvokeRestApi");
+
+        policy(user, allow("airflow:CreateWebLoginToken", "*") + ",{\"Effect\":\"Deny\",\"Action\":\"airflow:*\","
+                + "\"Resource\":\"" + role + name + "/*\"}");
+        refused(as(user, "airflow").post("/webtoken/" + name).then(), "airflow:CreateWebLoginToken");
+    }
+
+    /**
+     * An environment with a customer managed key has Amazon MWAA ask AWS KMS for the key as the caller: refused
+     * {@code kms:DescribeKey} or a grant, they get no environment, and a grant is allowed by the conditions a request
+     * MWAA makes for them carries.
+     */
+    @Test
+    void anMwaaEnvironmentsKeyIsItsCreatorsToUse() {
+        String user = user("route-mwaa-key");
+        String name = "route-mwaa-key-" + suffix();
+        String key = EnforcementFixtures.createKmsKeyNamed(baseUri.getPort(), auth(ADMIN, "kms"), "alias/" + name);
+        String body = "{\"ExecutionRoleArn\":\"arn:aws:iam::" + ACCOUNT + ":role/mwaa-execution-role\","
+                + "\"SourceBucketArn\":\"arn:aws:s3:::route-mwaa-bucket\",\"DagS3Path\":\"dags\","
+                + "\"NetworkConfiguration\":{\"SubnetIds\":[\"subnet-1\",\"subnet-2\"],"
+                + "\"SecurityGroupIds\":[\"sg-1\"]},\"KmsKey\":\"" + key.substring(key.lastIndexOf('/') + 1) + "\"}";
+        String create = allow("airflow:CreateEnvironment", "*") + "," + allow("iam:PassRole", "*");
+        String describe = create + "," + allow("kms:DescribeKey", key);
+        cleanup.register(() -> adminOf("airflow").delete("/environments/" + name));
+
+        policy(user, create);
+        refused(as(user, "airflow").body(body).put("/environments/" + name).then(), "kms:DescribeKey");
+        policy(user, describe);
+        refused(as(user, "airflow").body(body).put("/environments/" + name).then(), "kms:CreateGrant");
+        adminOf("airflow").get("/environments/" + name).then().statusCode(404);
+
+        policy(user, describe + ",{\"Effect\":\"Allow\",\"Action\":\"kms:CreateGrant\",\"Resource\":\"" + key + "\","
+                + "\"Condition\":{\"Bool\":{\"kms:GrantIsForAWSResource\":\"true\"},\"StringEquals\":{"
+                + "\"kms:ViaService\":\"airflow.us-east-1.amazonaws.com\"}}}");
+        as(user, "airflow").body(body).put("/environments/" + name).then().statusCode(200);
     }
 
     /**
@@ -3695,6 +3885,12 @@ class IamRestRouteEnforcementIntegrationTest {
         policy(user, allow("iot:Publish", "arn:aws:iot:us-east-1:" + ACCOUNT + ":topic/" + topic));
         as(user, "iotdata").body("{}").post("/topics/" + topic).then().statusCode(200);
         refused(as(user, "iotdata").body("{}").post("/topics/other-" + topic).then(), "iot:Publish");
+
+        // A message with the RETAIN flag set needs iot:RetainPublish on its topic too.
+        as(user, "iotdata").body("{}").post("/topics/" + topic + "?retain=false").then().statusCode(200);
+        refused(as(user, "iotdata").body("{}").post("/topics/" + topic + "?retain=true").then(), "iot:RetainPublish");
+        policy(user, allow("iot:*", "arn:aws:iot:us-east-1:" + ACCOUNT + ":topic/" + topic));
+        as(user, "iotdata").body("{}").post("/topics/" + topic + "?retain=true").then().statusCode(200);
     }
 
     @Test

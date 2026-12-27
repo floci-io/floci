@@ -4,17 +4,19 @@ import org.jboss.logging.Logger;
 import org.junit.jupiter.api.*;
 import software.amazon.awssdk.services.kafka.KafkaClient;
 import software.amazon.awssdk.services.kafka.model.*;
+import software.amazon.awssdk.services.kafka.model.NotFoundException;
 import software.amazon.awssdk.services.kms.KmsClient;
 import software.amazon.awssdk.services.kms.model.CreateKeyRequest;
-import software.amazon.awssdk.services.kms.model.NotFoundException;
 import software.amazon.awssdk.services.secretsmanager.SecretsManagerClient;
 import software.amazon.awssdk.services.secretsmanager.model.CreateSecretResponse;
 import software.amazon.awssdk.services.secretsmanager.model.ResourceNotFoundException;
 
 import java.time.Duration;
+import java.util.List;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 @DisplayName("MSK (Managed Streaming for Kafka)")
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
@@ -54,7 +56,8 @@ class MskTest {
         if (scramKeyId != null) {
             try (KmsClient kms = TestFixtures.kmsClient()) {
                 kms.scheduleKeyDeletion(request -> request.keyId(scramKeyId).pendingWindowInDays(7));
-            } catch (NotFoundException expected) {
+            } catch (software.amazon.awssdk.services.kms.model.NotFoundException expected) {
+                // KMS's NotFoundException, in full: Kafka's, of the same name, is the one imported.
                 // An already-absent key needs no further cleanup.
             } catch (Exception e) {
                 LOG.warnv(e, "Failed to schedule deletion of SCRAM KMS key {0} during test cleanup", scramKeyId);
@@ -160,6 +163,25 @@ class MskTest {
             assertThat(kafka.listClustersV2(ListClustersV2Request.builder().build()).clusterInfoList())
                     .anyMatch(c -> c.provisioned() != null
                             && c.clusterName().equals(v2ClusterName));
+
+            // ListNodes, a page a broker, followed through nextToken as the SDK's paginator reads it.
+            List<NodeInfo> nodes = kafka.listNodesPaginator(ListNodesRequest.builder()
+                    .clusterArn(v2ClusterArn)
+                    .maxResults(1)
+                    .build()).nodeInfoList().stream().toList();
+            assertThat(nodes).hasSize(2);
+            assertThat(nodes).extracting(node -> node.brokerNodeInfo().brokerId()).containsExactly(1.0, 2.0);
+            assertThat(nodes).allSatisfy(node -> {
+                assertThat(node.nodeType()).isEqualTo(NodeType.BROKER);
+                assertThat(node.instanceType()).isEqualTo("kafka.m5.large");
+                assertThat(node.addedToClusterTime()).isNotBlank();
+                assertThat(node.brokerNodeInfo().clientSubnet()).isEqualTo("subnet-12345");
+                assertThat(node.brokerNodeInfo().brokerNodeType()).isEqualTo(BrokerNodeType.STANDARD);
+                assertThat(node.brokerNodeInfo().currentBrokerSoftwareInfo().kafkaVersion()).isEqualTo("3.6.1");
+            });
+            assertThat(nodes.get(1).brokerNodeInfo().endpoints()).singleElement().asString()
+                    .startsWith("b-2." + v2ClusterName + ".")
+                    .contains(".c1.kafka.");
         } finally {
             if (v2ClusterArn != null) {
                 try {
@@ -216,6 +238,35 @@ class MskTest {
 
     @Test
     @Order(9)
+    void putReadReplaceAndDeleteClusterPolicy() {
+        String policy = """
+                {"Version": "2012-10-17", "Statement": [{"Effect": "Allow",
+                  "Principal": {"AWS": "arn:aws:iam::000000000000:role/reader"},
+                  "Action": "kafka:DescribeClusterV2", "Resource": "*"}]}""";
+        assertThatThrownBy(() -> kafka.getClusterPolicy(request -> request.clusterArn(clusterArn)))
+                .isInstanceOf(NotFoundException.class);
+
+        String first = kafka.putClusterPolicy(request -> request.clusterArn(clusterArn).policy(policy))
+                .currentVersion();
+        GetClusterPolicyResponse read = kafka.getClusterPolicy(request -> request.clusterArn(clusterArn));
+        assertThat(read.currentVersion()).isEqualTo(first);
+        assertThat(read.policy()).isEqualTo(policy);
+
+        assertThatThrownBy(() -> kafka.putClusterPolicy(request -> request.clusterArn(clusterArn).policy(policy)))
+                .isInstanceOf(BadRequestException.class);
+        String second = kafka.putClusterPolicy(request -> request.clusterArn(clusterArn).currentVersion(first)
+                .policy(policy)).currentVersion();
+        assertThat(second).isNotEqualTo(first);
+        assertThat(kafka.getClusterPolicy(request -> request.clusterArn(clusterArn)).currentVersion())
+                .isEqualTo(second);
+
+        kafka.deleteClusterPolicy(request -> request.clusterArn(clusterArn));
+        assertThatThrownBy(() -> kafka.getClusterPolicy(request -> request.clusterArn(clusterArn)))
+                .isInstanceOf(NotFoundException.class);
+    }
+
+    @Test
+    @Order(10)
     void deleteCluster() {
         DeleteClusterResponse response = kafka.deleteCluster(DeleteClusterRequest.builder()
                 .clusterArn(clusterArn)

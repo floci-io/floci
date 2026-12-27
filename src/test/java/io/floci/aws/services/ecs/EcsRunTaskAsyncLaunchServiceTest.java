@@ -1,9 +1,7 @@
 package io.floci.aws.services.ecs;
 
-import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
-import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.ecs.container.EcsContainerManager;
 import io.floci.aws.services.ecs.container.EcsTaskHandle;
 import io.floci.aws.services.ecs.model.AwsVpcConfiguration;
@@ -18,6 +16,8 @@ import io.floci.aws.services.ecs.model.NetworkMode;
 import io.floci.aws.services.ecs.model.RunTaskRequest;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.aws.testing.ThreadStates;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -29,14 +29,19 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Duration;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Queue;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
+import static io.floci.aws.services.ecs.EcsTestExecutors.inlineExecutor;
+import static io.floci.aws.services.ecs.EcsTestExecutors.queuedExecutor;
 import static io.floci.aws.testing.EcsTaskWaits.awaitLastStatus;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -47,7 +52,6 @@ import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
-import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
@@ -297,11 +301,8 @@ class EcsRunTaskAsyncLaunchServiceTest {
         releaseStart.countDown();
         EcsTask stopped = awaitLastStatus(() -> describe(service, response), EcsTask::getLastStatus,
                 LAUNCH_BUDGET, "STOPPED");
-        // STOPPED is set before the cluster count is updated under the same task monitor.
-        synchronized (stopped) {
-            verify(containerManager).stopTaskAndCollectExitCodes(any());
-            assertEquals(0, runningTasksCount(service));
-        }
+        verify(containerManager).stopTaskAndCollectExitCodes(any());
+        assertEquals(0, runningTasksCount(service));
     }
 
     @Test
@@ -395,13 +396,120 @@ class EcsRunTaskAsyncLaunchServiceTest {
         verify(containerManager, never()).startTask(any(), any(), any(), anyString());
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void theClusterCountsATaskBeforeTheTaskReadsRunning(boolean mockMode) throws Exception {
+        releaseStart.countDown();
+        Queue<Runnable> launches = new ArrayDeque<>();
+        EcsService service = newService(mockMode, launches);
+        registerTaskDefinition(service, "count-up");
+        EcsTask task = describe(service, run(service, "count-up"));
+
+        assertStatusWaitsForTheCount(service, task, launches.remove(), "PENDING");
+
+        assertEquals("RUNNING", task.getLastStatus());
+        assertEquals(1, runningTasksCount(service));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void theClusterDropsAStoppedTaskBeforeTheTaskReadsStopped(boolean mockMode) throws Exception {
+        releaseStart.countDown();
+        Queue<Runnable> launches = new ArrayDeque<>();
+        EcsService service = newService(mockMode, launches);
+        registerTaskDefinition(service, "count-down");
+        EcsTask task = describe(service, run(service, "count-down"));
+        launches.remove().run();
+        assertEquals(1, runningTasksCount(service));
+
+        assertStatusWaitsForTheCount(service, task,
+                () -> service.stopTask(null, task.getTaskArn(), null, REGION), "STOPPING");
+
+        assertEquals("STOPPED", task.getLastStatus());
+        assertEquals(0, runningTasksCount(service));
+    }
+
+    @Test
+    void theClusterDropsAnExitedTaskBeforeTheTaskReadsStopped() throws Exception {
+        releaseStart.countDown();
+        Queue<Runnable> launches = new ArrayDeque<>();
+        EcsService service = newService(false, launches);
+        registerTaskDefinition(service, "exited");
+        EcsTask task = describe(service, run(service, "exited"));
+        launches.remove().run();
+        assertEquals(1, runningTasksCount(service));
+        when(containerManager.getExitCodeIfStopped(anyString())).thenReturn(0);
+
+        assertStatusWaitsForTheCount(service, task, service::reconcile, "RUNNING");
+
+        assertEquals("STOPPED", task.getLastStatus());
+        assertEquals(0, runningTasksCount(service));
+    }
+
+    /** Once Docker removed the containers nothing retries the stop, so a failed save must not leave it STOPPING. */
+    @Test
+    void aFailedClusterSaveStillLandsTheTaskStopped() throws Exception {
+        releaseStart.countDown();
+        AtomicBoolean savesFail = new AtomicBoolean();
+        InMemoryStorage<String, EcsCluster> clusters = new InMemoryStorage<>() {
+            @Override
+            public void put(String key, EcsCluster cluster) {
+                if (savesFail.get()) {
+                    throw new IllegalStateException("the disk is full");
+                }
+                super.put(key, cluster);
+            }
+        };
+        Queue<Runnable> launches = new ArrayDeque<>();
+        EcsService service = built(serviceBuilder(false)
+                .storageFactory(new InMemoryStorageFactory(EcsServiceFixtures.ACCOUNT)
+                        .withStore("ecs-clusters.json", clusters))
+                .taskExecutors(queuedExecutor(launches), inlineExecutor()));
+        registerTaskDefinition(service, "failed-save");
+        EcsTask task = describe(service, run(service, "failed-save"));
+        launches.remove().run();
+        savesFail.set(true);
+
+        assertThrows(IllegalStateException.class, () -> service.stopTask(null, task.getTaskArn(), null, REGION));
+
+        assertEquals("STOPPED", task.getLastStatus());
+        assertEquals(List.of("STOPPED"), containerStatuses(task));
+        assertEquals(0, runningTasksCount(service));
+    }
+
+    /**
+     * Runs {@code move} with the cluster's monitor held, which stops it right where it changes the
+     * running count. A task that already reads its new status there is one a client can see
+     * together with the old count.
+     */
+    private static void assertStatusWaitsForTheCount(EcsService service, EcsTask task, Runnable move,
+                                                     String statusBefore) throws InterruptedException {
+        EcsCluster cluster = service.describeClusters(List.of("default"), REGION).getFirst();
+        Thread mover = new Thread(move, "ecs-task-mover");
+        synchronized (cluster) {
+            mover.start();
+            ThreadStates.awaitBlockedIn(mover, EcsService.class, "adjustRunningTasksCount", LAUNCH_BUDGET);
+            assertEquals(statusBefore, task.getLastStatus());
+        }
+        assertTrue(mover.join(LAUNCH_BUDGET), "the task's move never finished");
+    }
+
     private EcsService newService(boolean mockMode) {
-        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
-        when(config.services().ecs().mock()).thenReturn(mockMode);
-        when(config.effectiveBaseUrl()).thenReturn("http://localhost:4566");
-        EcsService service = new EcsService(new RegionResolver(REGION, "000000000000"), containerManager,
-                config, mock(EcsLoadBalancerRegistrar.class), new InMemoryStorageFactory("000000000000"), null);
-        service.initializeStorage();
+        return built(serviceBuilder(mockMode));
+    }
+
+    /** With launches that wait in {@code launches} until the test runs them. */
+    private EcsService newService(boolean mockMode, Queue<Runnable> launches) throws InterruptedException {
+        return built(serviceBuilder(mockMode).taskExecutors(queuedExecutor(launches), inlineExecutor()));
+    }
+
+    private EcsServiceFixtures.Builder serviceBuilder(boolean mockMode) {
+        EcsServiceFixtures.Builder builder = EcsServiceFixtures.builder().containerManager(containerManager);
+        return mockMode ? builder : builder.dockerMode();
+    }
+
+    private EcsService built(EcsServiceFixtures.Builder builder) {
+        EcsService service = builder.build();
         services.add(service);
         return service;
     }

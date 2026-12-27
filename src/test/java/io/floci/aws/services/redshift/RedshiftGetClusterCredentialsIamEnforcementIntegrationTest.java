@@ -9,6 +9,8 @@ import io.quarkus.test.junit.TestProfile;
 import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.net.URI;
 import java.util.List;
@@ -52,6 +54,14 @@ class RedshiftGetClusterCredentialsIamEnforcementIntegrationTest {
         assertDenied(credentials(accessKeyId, cluster)
                 .formParam("DbGroups.DbGroup.1", "analysts")
                 .formParam("DbGroups.DbGroup.2", "admins"));
+        // The handler reads every group a request numbers: past a gap, bare, and in both spellings of one index.
+        assertDenied(credentials(accessKeyId, cluster)
+                .formParam("DbGroups.DbGroup.1", "analysts")
+                .formParam("DbGroups.DbGroup.3", "admins"));
+        assertDenied(credentials(accessKeyId, cluster).formParam("DbGroups.1", "admins"));
+        assertDenied(credentials(accessKeyId, cluster)
+                .formParam("DbGroups.DbGroup.1", "analysts")
+                .formParam("DbGroups.member.1", "admins"));
     }
 
     @Test
@@ -68,14 +78,16 @@ class RedshiftGetClusterCredentialsIamEnforcementIntegrationTest {
                 .formParam("DbGroups.DbGroup.2", "admins"));
     }
 
-    @Test
-    void getClusterCredentials_autoCreateWithoutCreateClusterUser_isDenied() {
+    @ParameterizedTest
+    @ValueSource(strings = {"true", "TRUE"})
+    void getClusterCredentials_autoCreateWithoutCreateClusterUser_isDenied(String autoCreate) {
         String cluster = uniqueName("gcc-auto");
         String user = uniqueName("gcc-auto");
         String accessKeyId = createUser(user);
         userPolicy(user, allow("redshift:GetClusterCredentials", "*"));
 
-        assertDenied(credentials(accessKeyId, cluster).formParam("AutoCreate", "true"));
+        // The handler reads AutoCreate letter case aside, so TRUE creates the user as true does.
+        assertDenied(credentials(accessKeyId, cluster).formParam("AutoCreate", autoCreate));
     }
 
     @Test

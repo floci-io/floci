@@ -72,7 +72,7 @@ final class EcrImagePaginationFixture implements AutoCloseable {
         this.registry.createContext("/v2/", this::registryRequest);
         this.registry.start();
         when(registryManager.tryEnsureStarted()).thenReturn(true);
-        when(registryManager.httpClient()).thenReturn(new RegistryHttpClient(
+        when(registryManager.httpClient()).thenReturn(RegistryHttpClient.withoutCredential(
                 "http://127.0.0.1:" + registry.getAddress().getPort()));
         when(registryManager.internalRepoName(anyString(), anyString(), anyString()))
                 .thenAnswer(call -> call.getArgument(0) + "/" + call.getArgument(1) + "/" + call.getArgument(2));

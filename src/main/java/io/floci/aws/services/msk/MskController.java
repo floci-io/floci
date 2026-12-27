@@ -9,6 +9,7 @@ import io.floci.aws.services.msk.model.ConfigurationRevisionDetail;
 import io.floci.aws.services.msk.model.CreateClusterRequest;
 import io.floci.aws.services.msk.model.CreateClusterV2Request;
 import io.floci.aws.services.msk.model.MskCluster;
+import io.floci.aws.services.msk.model.MskClusterPolicy;
 import io.floci.aws.services.msk.model.MskConfiguration;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.Consumes;
@@ -25,6 +26,7 @@ import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 
 import java.nio.charset.StandardCharsets;
+import java.time.format.DateTimeFormatter;
 import java.util.Base64;
 import java.util.HashMap;
 import java.util.List;
@@ -108,6 +110,21 @@ public class MskController {
         return Response.ok(Map.of("bootstrapBrokerString", bootstrapBrokers)).build();
     }
 
+    @GET
+    @Path("/v1/clusters/{clusterArn}/nodes")
+    public Response listNodes(@PathParam("clusterArn") String clusterArn,
+                              @QueryParam("maxResults") String maxResults,
+                              @QueryParam("nextToken") String nextToken) {
+        PaginatedResult<MskService.BrokerNode> result = mskService.listNodes(clusterArn,
+                Pagination.parseMaxResults(maxResults, "BadRequestException"), nextToken);
+        Map<String, Object> response = new HashMap<>();
+        response.put("nodeInfoList", result.items().stream().map(this::toNodeInfo).toList());
+        if (result.nextToken() != null) {
+            response.put("nextToken", result.nextToken());
+        }
+        return Response.ok(response).build();
+    }
+
     @POST
     @Path("/v1/clusters/{clusterArn}/scram-secrets")
     public Response batchAssociateScramSecret(@PathParam("clusterArn") String clusterArn,
@@ -143,6 +160,31 @@ public class MskController {
         List<Map<String, String>> unprocessedScramSecrets =
                 mskScramSecretsService.batchDisassociateScramSecret(clusterArn, secretArns);
         return Response.ok(Map.of("clusterArn", clusterArn, "unprocessedScramSecrets", unprocessedScramSecrets)).build();
+    }
+
+    // ── Cluster policies ─────────────────────────────────────────────────────
+
+    @PUT
+    @Path("/v1/clusters/{clusterArn}/policy")
+    public Response putClusterPolicy(@PathParam("clusterArn") String clusterArn, Map<String, Object> request) {
+        String policy = request == null ? null : asString(request.get("policy"), "policy");
+        String currentVersion = request == null ? null : asString(request.get("currentVersion"), "currentVersion");
+        return Response.ok(Map.of("currentVersion", mskService.putClusterPolicy(clusterArn, currentVersion, policy)))
+                .build();
+    }
+
+    @GET
+    @Path("/v1/clusters/{clusterArn}/policy")
+    public Response getClusterPolicy(@PathParam("clusterArn") String clusterArn) {
+        MskClusterPolicy policy = mskService.getClusterPolicy(clusterArn);
+        return Response.ok(Map.of("currentVersion", policy.getCurrentVersion(), "policy", policy.getPolicy())).build();
+    }
+
+    @DELETE
+    @Path("/v1/clusters/{clusterArn}/policy")
+    public Response deleteClusterPolicy(@PathParam("clusterArn") String clusterArn) {
+        mskService.deleteClusterPolicy(clusterArn);
+        return Response.ok(Map.of()).build();
     }
 
     // ── Configurations ───────────────────────────────────────────────────────
@@ -300,6 +342,25 @@ public class MskController {
         putIfPresent(view, "storageMode", cluster.getStorageMode());
         putIfPresent(view, "rebalancing", cluster.getRebalancing());
         return view;
+    }
+
+    // A NodeInfo of a broker. ListNodes publishes no format for nodeARN, and Floci gives a broker no elastic network
+    // interface of its own, so neither nodeARN nor attachedENIId is reported; both are optional in the shape.
+    private Map<String, Object> toNodeInfo(MskService.BrokerNode node) {
+        MskCluster cluster = node.cluster();
+        Map<String, Object> broker = new HashMap<>();
+        broker.put("brokerId", node.brokerId());
+        putIfPresent(broker, "clientSubnet", node.clientSubnet());
+        putIfPresent(broker, "clientVpcIpAddress", node.address());
+        broker.put("endpoints", List.of(node.endpoint()));
+        putIfPresent(broker, "currentBrokerSoftwareInfo", cluster.getCurrentBrokerSoftwareInfo());
+        broker.put("brokerNodeType", MskBrokerAddresses.expressBrokers(cluster) ? "EXPRESS" : "STANDARD");
+        Map<String, Object> info = new HashMap<>();
+        info.put("addedToClusterTime", DateTimeFormatter.ISO_INSTANT.format(cluster.getCreationTime()));
+        info.put("brokerNodeInfo", broker);
+        putIfPresent(info, "instanceType", MskBrokerAddresses.instanceType(cluster));
+        info.put("nodeType", "BROKER");
+        return info;
     }
 
     private void putIfPresent(Map<String, Object> view, String key, Object value) {

@@ -85,7 +85,7 @@ public class Ec2PrivateLinkService {
         requireIpAddressTypes(ipAddressTypes);
         List<String> regions = request.supportedRegions().isEmpty() ? List.of(region) : request.supportedRegions();
 
-        String serviceId = SERVICE_ID_PREFIX + randomHex(17);
+        String serviceId = newServiceId();
         VpcEndpointServiceConfiguration created = new VpcEndpointServiceConfiguration(serviceId,
                 !Boolean.FALSE.equals(request.acceptanceRequired()),
                 List.copyOf(request.networkLoadBalancerArns()), List.copyOf(request.gatewayLoadBalancerArns()),
@@ -224,6 +224,15 @@ public class Ec2PrivateLinkService {
             }
         }
         throw invalid("The principal " + principal + " is not valid.");
+    }
+
+    /** The name of an endpoint service of another AWS service's own, which no service configuration describes. */
+    public static String newServiceName(String region) {
+        return serviceName(region, newServiceId());
+    }
+
+    private static String newServiceId() {
+        return SERVICE_ID_PREFIX + randomHex(17);
     }
 
     static String serviceName(String region, String serviceId) {

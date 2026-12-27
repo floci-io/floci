@@ -11,6 +11,7 @@ import io.floci.aws.services.firehose.FirehoseService;
 import io.floci.aws.services.firehose.model.Record;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
+import io.floci.aws.services.sns.model.SentSms;
 import io.floci.aws.services.sns.model.Subscription;
 import io.floci.aws.services.sns.model.Topic;
 import io.floci.aws.services.sqs.SqsService;
@@ -30,10 +31,14 @@ import tools.jackson.databind.ObjectMapper;
 import java.lang.management.ManagementFactory;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
@@ -69,6 +74,25 @@ class SnsServiceTest {
             null,
             null
         );
+    }
+
+    @Test
+    void getSentMessages_listsOldestFirstWhateverTheStoreOrder() {
+        InMemoryStorage<String, SentSms> smsStore = new InMemoryStorage<>();
+        SnsService service = new SnsService(new InMemoryStorage<>(), new InMemoryStorage<>(),
+                new InMemoryStorage<>(), new InMemoryStorage<>(), smsStore,
+                new RegionResolver(REGION, ACCOUNT), null, null, BASE_URL, new ObjectMapper());
+        Instant base = Instant.parse("2026-12-19T20:31:27Z");
+        int[] sentAtSeconds = {0, 5, 3, 1, 4, 2};
+        for (int i = 0; i < sentAtSeconds.length; i++) {
+            String id = "message-" + sentAtSeconds[i];
+            smsStore.put("sms::" + REGION + "::" + id, new SentSms(id, REGION, "+61400000001",
+                    "message " + sentAtSeconds[i], null, base.plusSeconds(sentAtSeconds[i])));
+        }
+
+        List<String> order = service.getSentMessages().stream().map(SentSms::getMessage).toList();
+
+        assertEquals(List.of("message 0", "message 1", "message 2", "message 3", "message 4", "message 5"), order);
     }
 
     @Test
@@ -215,6 +239,31 @@ class SnsServiceTest {
         assertEquals("payload", envelope.path("Message").asString());
         assertEquals("subject", envelope.path("Subject").asString());
         assertTrue(envelope.hasNonNull("MessageId"));
+    }
+
+    @Test
+    void purgingAnAccountForgetsOnlyTheDeduplicationIdsOfItsTopics() {
+        SqsService sqs = mock(SqsService.class);
+        SnsService service = new SnsService(new InMemoryStorage<>(), new InMemoryStorage<>(),
+                new RegionResolver(REGION, ACCOUNT), sqs, null);
+        String topicArn = service.createTopic("purged.fifo", Map.of("FifoTopic", "true"), null, REGION).getTopicArn();
+        service.subscribe(topicArn, "sqs", "arn:aws:sqs:us-east-1:000000000000:purged-queue.fifo", REGION, Map.of());
+        Runnable publish = () -> service.publish(topicArn, null, null, "payload", null, null, "group", "same-id",
+                REGION);
+        publish.run();
+
+        service.purgeAccount("111111111111");
+        publish.run();
+        verifyDeliveries(sqs, 1);
+        service.purgeAccount(ACCOUNT);
+        publish.run();
+
+        verifyDeliveries(sqs, 2);
+    }
+
+    private static void verifyDeliveries(SqsService sqs, int deliveries) {
+        verify(sqs, times(deliveries)).sendMessage(eq(BASE_URL + "/" + ACCOUNT + "/purged-queue.fifo"), anyString(),
+                isNull(), eq("group"), eq("same-id"), anyMap(), isNull(), eq(ServicePrincipals.of("sns")), eq(REGION));
     }
 
     @Test
@@ -689,6 +738,26 @@ class SnsServiceTest {
         snsService.tagResource(topic.getTopicArn(), Map.of("env", "test"), REGION);
         Map<String, String> tags = snsService.listTagsForResource(topic.getTopicArn(), REGION);
         assertEquals("test", tags.get("env"));
+    }
+
+    @Test
+    void aTopicHoldsAtMostFiftyTags() {
+        Map<String, String> fifty = IntStream.range(0, 50).boxed()
+                .collect(Collectors.toMap(i -> "key" + i, i -> "value"));
+        Map<String, String> tooMany = new HashMap<>(fifty);
+        tooMany.put("one-more", "value");
+        AwsException refusedCreate = assertThrows(AwsException.class,
+                () -> snsService.createTopic("too-many-tags", null, tooMany, REGION));
+        assertEquals("TagLimitExceeded", refusedCreate.getErrorCode());
+        assertTrue(snsService.listTopics(REGION).isEmpty());
+
+        String arn = snsService.createTopic("fifty-tags", null, fifty, REGION).getTopicArn();
+        snsService.tagResource(arn, Map.of("key0", "changed"), REGION);
+        AwsException refusedTag = assertThrows(AwsException.class,
+                () -> snsService.tagResource(arn, Map.of("one-more", "value"), REGION));
+        assertEquals("TagLimitExceeded", refusedTag.getErrorCode());
+        assertEquals(50, snsService.listTagsForResource(arn, REGION).size());
+        assertEquals("changed", snsService.listTagsForResource(arn, REGION).get("key0"));
     }
 
     @Test

@@ -19,8 +19,8 @@ import java.util.Set;
  * PARTITION}, {@code MSCK REPAIR TABLE} and {@code SHOW PARTITIONS}, and the Iceberg {@code CREATE TABLE ...
  * TBLPROPERTIES ('table_type'='ICEBERG')}, {@code VACUUM} and {@code OPTIMIZE}, which Floci runs against Glue's Iceberg
  * catalog. A table is named {@code t} or {@code db.t}, its catalog being the query's context catalog.
- * {@link #parse} answers null for every other statement, {@code CREATE TABLE AS} included, so those keep going to
- * the query engine.
+ * {@link #parse} answers null for every other statement, {@code CREATE TABLE AS} included ({@link AthenaCreateTableAs}
+ * reads it), so those keep going to the query engine.
  *
  * <p>Names are lower-cased, as Athena stores them in Glue. String literals take Hive's backslash
  * escapes, so {@code FIELDS TERMINATED BY '\t'} stores a tab.
@@ -72,7 +72,7 @@ final class AthenaHiveDdl {
     record Optimize(TableRef ref) implements Statement {
     }
 
-    private record Format(String inputFormat, String outputFormat, String serde) {
+    record Format(String inputFormat, String outputFormat, String serde) {
     }
 
     private static final String LAZY_SIMPLE_SERDE = "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe";
@@ -94,6 +94,11 @@ final class AthenaHiveDdl {
                     "org.apache.hadoop.hive.serde2.avro.AvroSerDe"),
             "ION", new Format("com.amazon.ionhiveserde.formats.IonInputFormat",
                     "com.amazon.ionhiveserde.formats.IonOutputFormat", "com.amazon.ionhiveserde.IonHiveSerDe"));
+
+    /** How a table {@code STORED AS} the format {@code name} is stored. */
+    static Format format(String name) {
+        return FORMATS.get(name);
+    }
 
     /** Words that end a column type when they follow it at the top level. */
     private static final Set<String> TYPE_TERMINATORS = Set.of("COMMENT");

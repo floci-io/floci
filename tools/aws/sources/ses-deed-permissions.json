@@ -1,0 +1,79 @@
+{
+  "_source": {
+    "page": "https://docs.aws.amazon.com/ses/latest/dg/send-email-authentication-dkim-deed.html",
+    "fetcher": "tools/aws/fetch_ses_deed_permissions.py",
+    "retrieved": "2026-12-23",
+    "note": "The sentences of the Amazon SES developer guide's page on Deterministic Easy-DKIM saying how to create a replica identity, what each value of its command is, what DEED needs and which policy allows the replication, each copied as it stands, with the command's client, operation and option values, the option each replacement names, the note's prefix and Region, and the example policy as its JSON."
+  },
+  "command": {
+    "sentence": "To create a replica identity based on a parent identity configured with Easy DKIM, you need to specify the parent's domain name, the region where you want to create the replica identity, and the parent's DKIM signing region as shown in this example:",
+    "command": "aws sesv2 create-email-identity --email-identity example.com --region us-west-2 --dkim-signing-attributes '{\"DomainSigningAttributesOrigin\": \"AWS_SES_US_EAST_1\"}'",
+    "client": "sesv2",
+    "operation": "create-email-identity",
+    "options": {
+      "--email-identity": "example.com",
+      "--region": "us-west-2",
+      "--dkim-signing-attributes": {
+        "DomainSigningAttributesOrigin": "AWS_SES_US_EAST_1"
+      }
+    }
+  },
+  "replacements": [
+    {
+      "sentence": "Replace example.com with the parent domain identity being replicated.",
+      "value": "example.com",
+      "means": "the parent domain identity being replicated",
+      "role": "parentIdentity",
+      "option": "--email-identity"
+    },
+    {
+      "sentence": "Replace us-west-2 with the region where the replica domain identity will be created.",
+      "value": "us-west-2",
+      "means": "the region where the replica domain identity will be created",
+      "role": "replicaRegion",
+      "option": "--region"
+    },
+    {
+      "sentence": "Replace AWS_SES_US_EAST_1 with the parent's DKIM signing region that represents its Easy DKIM signing configuration that will be replicated to the replica identity.",
+      "value": "AWS_SES_US_EAST_1",
+      "means": "the parent's DKIM signing region that represents its Easy DKIM signing configuration that will be replicated to the replica identity",
+      "role": "parentRegion",
+      "option": "--dkim-signing-attributes",
+      "field": "DomainSigningAttributesOrigin"
+    }
+  ],
+  "note": {
+    "sentence": "The AWS_SES_ prefix indicates that DKIM was configured for the parent identity by using Easy DKIM, and US_EAST_1 is the AWS Region where it was created.",
+    "prefix": "AWS_SES_",
+    "region": "US_EAST_1"
+  },
+  "requirements": {
+    "sentence": "To use DEED, you need:",
+    "items": [
+      "Standard permissions for creating email identities in the replica region.",
+      "Permission to replicate the DKIM signing key from the parent region."
+    ]
+  },
+  "policy": {
+    "sentence": "The following policy allows DKIM signing key replication from a parent identity to specified replica regions:",
+    "document": {
+      "Version": "2012-10-17",
+      "Statement": [
+        {
+          "Sid": "AllowDKIMReplication",
+          "Effect": "Allow",
+          "Action": "ses:ReplicateEmailIdentityDKIMSigningKey",
+          "Resource": "arn:aws:ses:us-east-1:123456789124:identity/example.com",
+          "Condition": {
+            "ForAllValues:StringEquals": {
+              "ses:ReplicaRegion": [
+                "us-east-1",
+                "us-east-1"
+              ]
+            }
+          }
+        }
+      ]
+    }
+  }
+}

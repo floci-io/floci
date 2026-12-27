@@ -30,7 +30,9 @@ import java.util.TreeSet;
  *
  * <p>A create, and the replacement a changed name makes, is one {@code PutParameter} that carries
  * the template's tags and does not overwrite, as AWS's handler sends it: a name that already exists
- * outside the stack fails the resource instead of being overwritten or adopted. An update that keeps
+ * outside the stack fails the resource instead of being overwritten or adopted. Both a create and an
+ * update send the template's description, allowed pattern, tier, data type and policies, and leave out
+ * the ones the template does not have, so SSM decides what an omitted one means. An update that keeps
  * the name overwrites the parameter and drives the template's tags, after keeping what it changes on
  * the resource, so a failed stack update can put it back. A replacement leaves the displaced
  * parameter to the {@link ReplacementCleanup} record: deleted once the update commits, unless
@@ -76,15 +78,23 @@ public class SsmCfnProvisioner implements CfnResourceProvisioner {
         if (type == null) {
             type = "String";
         }
+        String description = ctx.resolveOptionalWritten(props, "Description");
+        String allowedPattern = ctx.resolveOptionalWritten(props, "AllowedPattern");
+        String tier = ctx.resolveOptionalWritten(props, "Tier");
+        String dataType = ctx.resolveOptionalWritten(props, "DataType");
+        List<JsonNode> policies = SsmService.parsePolicies(ctx.resolveOptionalWritten(props, "Policies"));
         Map<String, String> tags = ctx.resolveTags(props, "Tags");
         SsmService.validateTagKeys(tags);
         // A dispatcher stub created nothing, so a parameter that takes over its id is a create.
-        if (ctx.isUpdate() && !change.replaces() && !CfnResourceDispatcher.isStub(name, attributesBefore)) {
-            snapshotBeforeUpdate(r, name, attributesBefore, tags.keySet(), ctx.region());
-            ssmService.putParameter(name, value, type, null, true, ctx.region());
+        boolean inPlace = ctx.isUpdate() && !change.replaces()
+                && !CfnResourceDispatcher.isStub(name, attributesBefore);
+        if (inPlace) {
+            snapshotBeforeUpdate(r, name, attributesBefore, tags.keySet(), ctx);
+        }
+        ssmService.putParameter(name, value, type, description, inPlace, inPlace ? null : tags, null,
+                allowedPattern, tier, policies, dataType, null, ctx.region());
+        if (inPlace) {
             reconcileTags(name, templateTagKeys(attributesBefore), tags, ctx.region());
-        } else {
-            ssmService.putParameter(name, value, type, null, false, tags, ctx.region());
         }
         r.setPhysicalId(name);
         r.getAttributes().put("Name", name);
@@ -109,9 +119,9 @@ public class SsmCfnProvisioner implements CfnResourceProvisioner {
      * handler checks that the parameter exists.
      */
     private void snapshotBeforeUpdate(StackResource r, String name, Map<String, String> attributesBefore,
-                                      Set<String> desiredTagKeys, String region) {
+                                      Set<String> desiredTagKeys, ProvisionContext ctx) {
         ObjectNode snapshot = MAPPER.createObjectNode();
-        snapshot.put("region", region);
+        snapshot.put("region", ctx.region());
         snapshot.put("name", name);
         ObjectNode attributes = snapshot.putObject("attributes");
         attributesBefore.forEach((key, attribute) -> {
@@ -119,15 +129,17 @@ public class SsmCfnProvisioner implements CfnResourceProvisioner {
                 attributes.put(key, attribute);
             }
         });
-        Parameter current = ssmService.getParameter(name, region);
+        Parameter current = ssmService.getParameter(name, ctx.region());
         snapshot.put("value", current.getValue());
         snapshot.put("type", current.getType());
         snapshot.put("description", current.getDescription());
         snapshot.put("keyId", current.getKeyId());
         snapshot.put("allowedPattern", current.getAllowedPattern());
-        snapshot.put("tier", current.getTier());
-        if (current.getPolicies() != null) {
-            snapshot.putArray("policies").addAll(current.getPolicies());
+        if (ctx.previouslyDeclared("DataType")) {
+            snapshot.put("dataType", current.getDataType());
+        }
+        if (ctx.previouslyDeclared("Policies")) {
+            snapshot.putArray("policies").addAll(current.getPolicies() == null ? List.of() : current.getPolicies());
         }
         Set<String> managedKeys = new TreeSet<>(templateTagKeys(attributesBefore));
         managedKeys.addAll(desiredTagKeys);
@@ -239,14 +251,18 @@ public class SsmCfnProvisioner implements CfnResourceProvisioner {
         return true;
     }
 
-    /** Puts the snapshot's value, settings and managed tags back on the parameter. */
+    /**
+     * Puts the snapshot's value, settings and managed tags back on the parameter. As in AWS, a data type or
+     * policies the previous template did not declare stay as the update left them, because the put names
+     * none, and so does the tier: SSM cannot move an advanced parameter back to standard.
+     */
     private void restore(Parameter current, JsonNode snapshot, String name, String region) {
         String value = JsonNodes.asText(snapshot.path("value"));
         String type = snapshot.path("type").stringValue(null);
         String description = snapshot.path("description").stringValue(null);
         String keyId = snapshot.path("keyId").stringValue(null);
         String allowedPattern = snapshot.path("allowedPattern").stringValue(null);
-        String tier = snapshot.path("tier").stringValue(null);
+        String dataType = snapshot.path("dataType").stringValue(null);
         List<JsonNode> policies = null;
         if (snapshot.has("policies")) {
             policies = new ArrayList<>();
@@ -256,10 +272,10 @@ public class SsmCfnProvisioner implements CfnResourceProvisioner {
                 && Objects.equals(description, current.getDescription())
                 && Objects.equals(keyId, current.getKeyId())
                 && Objects.equals(allowedPattern, current.getAllowedPattern())
-                && Objects.equals(tier, current.getTier())
-                && Objects.equals(policies, current.getPolicies());
+                && (dataType == null || dataType.equals(current.getDataType()))
+                && (policies == null || policies.equals(Objects.requireNonNullElse(current.getPolicies(), List.of())));
         if (!unchanged) {
-            ssmService.restoreParameter(name, value, type, description, keyId, allowedPattern, tier, policies,
+            ssmService.restoreParameter(name, value, type, description, keyId, allowedPattern, policies, dataType,
                     region);
         }
         reconcileTags(name, CfnRollback.snapshotTagKeys(snapshot), CfnRollback.snapshotTags(snapshot), region);

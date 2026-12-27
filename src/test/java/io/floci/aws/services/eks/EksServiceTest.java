@@ -7,7 +7,6 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.dns.DnsClientVpcSource.ClientVpc;
 import io.floci.aws.core.common.docker.ContainerBuilder;
-import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.PortAllocator;
 import io.floci.aws.core.common.docker.UserDataPipeline;
@@ -48,6 +47,7 @@ import io.floci.aws.services.eks.model.EncryptionConfig;
 import io.floci.aws.services.eks.model.FargateProfile;
 import io.floci.aws.services.eks.model.FargateProfileStatus;
 import io.floci.aws.services.eks.model.KubernetesNetworkConfig;
+import io.floci.aws.services.eks.model.KubernetesPolicyRule;
 import io.floci.aws.services.eks.model.LogSetup;
 import io.floci.aws.services.eks.model.Logging;
 import io.floci.aws.services.eks.model.Nodegroup;
@@ -64,6 +64,7 @@ import io.floci.aws.services.eks.model.UpgradePolicy;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testing.ThreadStates;
 import io.floci.core.docker.ContainerDetector;
+import io.floci.core.docker.ContainerExec;
 import io.floci.core.docker.DockerHostResolver;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.PersistentStorage;
@@ -736,7 +737,7 @@ class EksServiceTest {
     }
 
     @Test
-    void turningAutoModeOnGivesTheRunningNodeBlockStorageAndReplacesItForLoadBalancingAndAPoolChangeDoesNeither() {
+    void turningAutoModeOnGivesTheRunningNodeBlockStorageAndPodIdentityAndReplacesItForLoadBalancingAndAPoolChangeDoesNone() {
         StorageBackend<String, Cluster> rawClusters = new InMemoryStorage<>();
         AccountAwareStorageBackend<Cluster> clusterStore = new AccountAwareStorageBackend<>(rawClusters, null, "000000000000");
         Cluster running = new Cluster();
@@ -770,6 +771,8 @@ class EksServiceTest {
         // ServiceLB is a k3s server flag, so turning load balancing on replaces the node, which the poller verifies.
         verify(clusterManager).replaceNodeForServiceLb(running);
         assertTrue(running.isFinalizePending());
+        // Auto Mode runs the EKS Pod Identity Agent built in, so turning compute on reaches the node's forward.
+        verify(clusterManager).autoModeComputeTurnedOn(running);
 
         service.updateClusterConfig("auto-running", new UpdateClusterConfigRequest(null, null, null, null, null,
                 new ComputeConfig(true, List.of("general-purpose"), nodeRole),
@@ -777,6 +780,7 @@ class EksServiceTest {
 
         verify(clusterManager, times(1)).applyBlockStorage(anyString(), any());
         verify(clusterManager, times(1)).replaceNodeForServiceLb(any());
+        verify(clusterManager, times(1)).autoModeComputeTurnedOn(any());
 
         KubernetesNetworkConfig off = new KubernetesNetworkConfig();
         off.setElasticLoadBalancing(new ElasticLoadBalancing(false));
@@ -788,6 +792,9 @@ class EksServiceTest {
         verify(clusterManager, times(3)).applyCompute(eq("k3s-auto-running"), eq(running));
         // And sets its control plane taint again, as Auto Mode's nodes may now run its pods, or no longer.
         verify(clusterManager, times(3)).applyControlPlaneTaint(running, "k3s-auto-running");
+        // Turning it off leaves the address until the node next starts, as a preserved add-on does.
+        verify(clusterManager, times(1)).autoModeComputeTurnedOn(any());
+        verify(clusterManager, never()).podIdentityAgentChanged(any());
     }
 
     /** An authentication change whose node entry failed makes it on the retry the client token returns. */
@@ -838,6 +845,113 @@ class EksServiceTest {
         assertEquals(List.of(recorded), service.updateClusterConfig("running-cluster", request));
 
         verify(accessEntries, never()).ensureAutoModeNodeEntry(any(), any());
+    }
+
+    // Catches: the creator of a cluster not recorded at CreateCluster, or its access entry not made with the cluster.
+    @Test
+    void aCreatedClusterRecordsItsCreatorAndMakesItsEntry() {
+        EksAccessEntryService accessEntries = mock(EksAccessEntryService.class);
+        when(accessEntries.requestPrincipal()).thenReturn("arn:aws:iam::000000000000:role/admin");
+        when(accessEntries.principalId("arn:aws:iam::000000000000:role/admin")).thenReturn(Optional.of("AROAADMIN"));
+        EksService service = new EksService(storageFactory, testConfig(), regionResolver, null, ec2Service,
+                new EksOidcService(storageFactory, JacksonConfig.jsonMapper()), accessEntries,
+                mock(EksPodIdentityAssociationService.class));
+        CreateClusterRequest request = new CreateClusterRequest();
+        request.setName("created-by-admin");
+        request.setRoleArn("arn:aws:iam::000000000000:role/eks-role");
+        request.setAccessConfig(new AccessConfig("API", null));
+
+        service.createCluster(request);
+
+        assertEquals("arn:aws:iam::000000000000:role/admin",
+                service.describeCluster("created-by-admin").getCreatorPrincipalArn());
+        assertEquals("AROAADMIN", service.describeCluster("created-by-admin").getCreatorPrincipalId());
+        verify(accessEntries).ensureCreatorEntry(argThat(cluster -> "created-by-admin".equals(cluster.getName())));
+    }
+
+    // Catches: a cluster that turns access entries on left without its creator's entry, as the user guide has EKS
+    // make it then.
+    @Test
+    void turningAccessEntriesOnMakesTheCreatorsEntry() {
+        Cluster cluster = activeCluster();
+        cluster.setAccessConfig(new AccessConfig("CONFIG_MAP", true));
+        cluster.setCreatorPrincipalArn("arn:aws:iam::000000000000:role/admin");
+        EksAccessEntryService accessEntries = mock(EksAccessEntryService.class);
+        UpdateClusterConfigRequest request = new UpdateClusterConfigRequest(null, null,
+                new AccessConfig("API_AND_CONFIG_MAP", null), null, null);
+        EksAddonService addons = mock(EksAddonService.class);
+        when(addons.recordUpdate(any(), anyString(), any(), any(), any()))
+                .thenReturn(new Update("u", "Successful", "AccessConfigUpdate", List.of(), 0, List.of()));
+        EksService service = new EksService(fixedStorageFactory(clusterStoreWith(cluster)), testConfig(true),
+                new RegionResolver("us-east-1", "000000000000"), mock(EksClusterManager.class), null,
+                new EksOidcService(fixedStorageFactory(new InMemoryStorage<String, ClusterOidcKey>()),
+                        JacksonConfig.jsonMapper()), accessEntries, mock(EksPodIdentityAssociationService.class),
+                addons);
+
+        service.updateClusterConfig("running-cluster", request);
+
+        verify(accessEntries).ensureCreatorEntry(argThat(updated -> updated.getAccessConfig() != null
+                && "API_AND_CONFIG_MAP".equals(updated.getAccessConfig().authenticationMode())));
+    }
+
+    // Catches: the mode saved before the creator's entry is made, so that a failed write leaves the creator without its
+    // entry and a retry of the same request, answered from the saved update, never makes it.
+    @Test
+    void aFailedCreatorEntryLeavesTheClusterOnConfigMapForTheSameRequestToFinish() {
+        Cluster cluster = activeCluster();
+        cluster.setAccessConfig(new AccessConfig("CONFIG_MAP", true));
+        cluster.setCreatorPrincipalArn("arn:aws:iam::000000000000:role/admin");
+        cluster.setCreatorPrincipalId("AROAADMIN");
+        EksAccessEntryService accessEntries = mock(EksAccessEntryService.class);
+        doThrow(new IllegalStateException("storage unavailable")).doNothing()
+                .when(accessEntries).ensureCreatorEntry(any());
+        UpdateClusterConfigRequest request = new UpdateClusterConfigRequest(null, null,
+                new AccessConfig("API_AND_CONFIG_MAP", null), null, "enable-entries");
+        EksAddonService addons = mock(EksAddonService.class);
+        when(addons.recordUpdate(any(), anyString(), any(), any(), any()))
+                .thenReturn(new Update("u", "Successful", "AccessConfigUpdate", List.of(), 0, List.of()));
+        EksService service = new EksService(fixedStorageFactory(clusterStoreWith(cluster)), testConfig(true),
+                new RegionResolver("us-east-1", "000000000000"), mock(EksClusterManager.class), null,
+                new EksOidcService(fixedStorageFactory(new InMemoryStorage<String, ClusterOidcKey>()),
+                        JacksonConfig.jsonMapper()), accessEntries, mock(EksPodIdentityAssociationService.class),
+                addons);
+
+        assertThrows(IllegalStateException.class, () -> service.updateClusterConfig("running-cluster", request));
+        assertEquals("CONFIG_MAP", service.describeCluster("running-cluster").getAccessConfig().authenticationMode());
+        verify(addons, never()).recordUpdate(any(), anyString(), any(), any(), any());
+
+        service.updateClusterConfig("running-cluster", request);
+
+        assertEquals("API_AND_CONFIG_MAP",
+                service.describeCluster("running-cluster").getAccessConfig().authenticationMode());
+        verify(accessEntries, times(2)).ensureCreatorEntry(argThat(enabling -> "AROAADMIN".equals(
+                enabling.getCreatorPrincipalId())
+                && "API_AND_CONFIG_MAP".equals(enabling.getAccessConfig().authenticationMode())));
+    }
+
+    // Catches: the creator's entry made again on the move from API_AND_CONFIG_MAP to API, which brings back an admin
+    // entry deleted since access entries were turned on; EKS makes it only as they are.
+    @Test
+    void movingFromApiAndConfigMapToApiDoesNotMakeTheCreatorsEntryAgain() {
+        Cluster cluster = activeCluster();
+        cluster.setAccessConfig(new AccessConfig("API_AND_CONFIG_MAP", true));
+        cluster.setCreatorPrincipalArn("arn:aws:iam::000000000000:role/admin");
+        EksAccessEntryService accessEntries = mock(EksAccessEntryService.class);
+        UpdateClusterConfigRequest request = new UpdateClusterConfigRequest(null, null,
+                new AccessConfig("API", null), null, null);
+        EksAddonService addons = mock(EksAddonService.class);
+        when(addons.recordUpdate(any(), anyString(), any(), any(), any()))
+                .thenReturn(new Update("u", "Successful", "AccessConfigUpdate", List.of(), 0, List.of()));
+        EksService service = new EksService(fixedStorageFactory(clusterStoreWith(cluster)), testConfig(true),
+                new RegionResolver("us-east-1", "000000000000"), mock(EksClusterManager.class), null,
+                new EksOidcService(fixedStorageFactory(new InMemoryStorage<String, ClusterOidcKey>()),
+                        JacksonConfig.jsonMapper()), accessEntries, mock(EksPodIdentityAssociationService.class),
+                addons);
+
+        service.updateClusterConfig("running-cluster", request);
+
+        assertEquals("API", service.describeCluster("running-cluster").getAccessConfig().authenticationMode());
+        verify(accessEntries, never()).ensureCreatorEntry(any());
     }
 
     @Test
@@ -945,6 +1059,47 @@ class EksServiceTest {
                 new StorageConfig(new BlockStorage(true)), loadBalancing));
 
         verify(accessEntries, never()).ensureAutoModeNodeEntry(any(), any());
+    }
+
+    /**
+     * A service's own service-linked role gets its entry on the cluster read again under the lock a delete removes
+     * entries under: one being deleted, gone, or of another account gets none.
+     */
+    @Test
+    void aServiceLinkedRoleEntryIsMadeOnlyOnAClusterThatIsThereAndNotBeingDeleted() {
+        StorageBackend<String, Cluster> rawClusters = new InMemoryStorage<>();
+        AccountAwareStorageBackend<Cluster> clusterStore =
+                new AccountAwareStorageBackend<>(rawClusters, null, "000000000000");
+        Cluster cluster = new Cluster();
+        cluster.setName("metrics");
+        cluster.setArn("arn:aws:eks:us-east-1:000000000000:cluster/metrics");
+        cluster.setStatus(ClusterStatus.ACTIVE);
+        cluster.setAccessConfig(new AccessConfig("API", false));
+        clusterStore.putForAccount("000000000000", EksService.clusterKey("us-east-1", "metrics"), cluster);
+        Cluster gone = new Cluster();
+        gone.setName("gone");
+        gone.setArn("arn:aws:eks:us-east-1:000000000000:cluster/gone");
+        EksAccessEntryService accessEntries = mock(EksAccessEntryService.class);
+        EksService service = new EksService(fixedStorageFactory(clusterStore), testConfig(false),
+                new RegionResolver("us-east-1", "000000000000"), mock(EksClusterManager.class), null,
+                new EksOidcService(fixedStorageFactory(new InMemoryStorage<String, ClusterOidcKey>()),
+                        JacksonConfig.jsonMapper()), accessEntries, mock(EksPodIdentityAssociationService.class),
+                mock(EksAddonService.class));
+        String role = "arn:aws:iam::000000000000:role/aws-service-role/scraper.aps.amazonaws.com/"
+                + "AWSServiceRoleForAmazonPrometheusScraper_1234abcd-56ef-7";
+
+        List<KubernetesPolicyRule> rules = List.of(new KubernetesPolicyRule(null, null, List.of("get"),
+                List.of("/metrics")));
+
+        service.ensureServiceLinkedRoleEntry("000000000000", gone, role, rules);
+        service.ensureServiceLinkedRoleEntry("111111111111", cluster, role, rules);
+        service.ensureServiceLinkedRoleEntry("000000000000", cluster, role, rules);
+        // A delete's first step marks the cluster DELETING.
+        cluster.setStatus(ClusterStatus.DELETING);
+        service.ensureServiceLinkedRoleEntry("000000000000", cluster, role, rules);
+
+        verify(accessEntries).ensureServiceLinkedRoleEntry(any(), any(), any());
+        verify(accessEntries).ensureServiceLinkedRoleEntry(cluster, role, rules);
     }
 
     @Test
@@ -1270,6 +1425,26 @@ class EksServiceTest {
         clusterStore.putForAccount("000000000000", EksService.clusterKey(
                 AwsArnUtils.regionOrDefault(cluster.getArn(), "us-east-1"), cluster.getName()), cluster);
         return clusterStore;
+    }
+
+    /**
+     * A stack's {@code Endpoint} is the endpoint name while the manager gives it to every caller, and the endpoint
+     * published on the Docker host otherwise, or without a manager (EKS mocked).
+     */
+    @Test
+    void theStackEndpointIsTheEndpointNameWhileEveryCallerIsGivenIt() {
+        Cluster cluster = new Cluster();
+        cluster.setName("named");
+        cluster.setArn("arn:aws:eks:us-east-1:000000000000:cluster/named");
+        cluster.setEndpoint("https://localhost:6440");
+        EksClusterManager clusterManager = mock(EksClusterManager.class);
+        EksService service = serviceWithCluster(cluster, clusterManager, false);
+
+        assertEquals("https://localhost:6440", service.stackEndpoint(cluster));
+        when(clusterManager.endpointNameForEveryCaller(cluster))
+                .thenReturn(Optional.of("https://ABC.gr7.us-east-1.eks.amazonaws.com"));
+        assertEquals("https://ABC.gr7.us-east-1.eks.amazonaws.com", service.stackEndpoint(cluster));
+        assertEquals("https://localhost:6440", serviceWithCluster(cluster, null, false).stackEndpoint(cluster));
     }
 
     private EksService serviceWithCluster(Cluster cluster, EksClusterManager clusterManager,

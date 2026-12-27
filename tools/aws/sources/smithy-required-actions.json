@@ -1,0 +1,1571 @@
+{
+  "_source": {
+    "repository": "https://github.com/aws/api-models-aws",
+    "commit": "fb6d69ae26df239994b063525a94519af8ef1392",
+    "license": "Apache-2.0",
+    "fetcher": "tools/aws/fetch_smithy_required_actions.py",
+    "retrieved": "2026-12-20",
+    "note": "Each operation's aws.iam#requiredActions and aws.iam#iamAction requiredActions, by the ARN namespace of its model's service and its name, copied as the models give them."
+  },
+  "requiredActions": {
+    "agent-registry:AssociatePublisher": [
+      "agent-registry:GetRegistryRecord"
+    ],
+    "agent-registry:CreatePublisher": [
+      "agent-registry:TagResource"
+    ],
+    "amplifyuibuilder:CreateComponent": [
+      "amplify:GetApp",
+      "amplifyuibuilder:GetComponent",
+      "amplifyuibuilder:TagResource"
+    ],
+    "amplifyuibuilder:CreateForm": [
+      "amplify:GetApp",
+      "amplifyuibuilder:GetForm",
+      "amplifyuibuilder:TagResource",
+      "amplifyuibuilder:UntagResource"
+    ],
+    "amplifyuibuilder:CreateTheme": [
+      "amplify:GetApp",
+      "amplifyuibuilder:GetTheme",
+      "amplifyuibuilder:TagResource"
+    ],
+    "amplifyuibuilder:DeleteComponent": [
+      "amplify:GetApp",
+      "amplifyuibuilder:UntagResource"
+    ],
+    "amplifyuibuilder:DeleteForm": [
+      "amplify:GetApp",
+      "amplifyuibuilder:TagResource",
+      "amplifyuibuilder:UntagResource"
+    ],
+    "amplifyuibuilder:DeleteTheme": [
+      "amplify:GetApp",
+      "amplifyuibuilder:UntagResource"
+    ],
+    "amplifyuibuilder:GetCodegenJob": [
+      "amplify:GetApp"
+    ],
+    "amplifyuibuilder:GetComponent": [
+      "amplify:GetApp"
+    ],
+    "amplifyuibuilder:GetForm": [
+      "amplify:GetApp"
+    ],
+    "amplifyuibuilder:GetTheme": [
+      "amplify:GetApp"
+    ],
+    "amplifyuibuilder:ListCodegenJobs": [
+      "amplify:GetApp"
+    ],
+    "amplifyuibuilder:ListComponents": [
+      "amplify:GetApp"
+    ],
+    "amplifyuibuilder:ListForms": [
+      "amplify:GetApp"
+    ],
+    "amplifyuibuilder:ListThemes": [
+      "amplify:GetApp"
+    ],
+    "amplifyuibuilder:StartCodegenJob": [
+      "amplify:GetApp"
+    ],
+    "amplifyuibuilder:UpdateComponent": [
+      "amplify:GetApp",
+      "amplifyuibuilder:TagResource",
+      "amplifyuibuilder:UntagResource"
+    ],
+    "amplifyuibuilder:UpdateForm": [
+      "amplify:GetApp",
+      "amplifyuibuilder:GetForm",
+      "amplifyuibuilder:TagResource",
+      "amplifyuibuilder:UntagResource"
+    ],
+    "amplifyuibuilder:UpdateTheme": [
+      "amplify:GetApp",
+      "amplifyuibuilder:GetTheme",
+      "amplifyuibuilder:TagResource",
+      "amplifyuibuilder:UntagResource"
+    ],
+    "appmonetization:CreateApp": [
+      "appmonetization:TagResource",
+      "iam:PassRole"
+    ],
+    "appmonetization:CreateMetric": [
+      "appmonetization:TagResource"
+    ],
+    "appmonetization:CreateOneTimePrice": [
+      "appmonetization:TagResource"
+    ],
+    "appmonetization:CreatePlan": [
+      "appmonetization:TagResource"
+    ],
+    "appmonetization:GetAppInfraCostSummary": [
+      "ce:GetCostAndUsage"
+    ],
+    "appmonetization:UpdateApp": [
+      "iam:PassRole"
+    ],
+    "assurance:AcceptInvitation": [
+      "iam:CreateServiceLinkedRole"
+    ],
+    "assurance:AssignPermissionSet": [
+      "sso:CreateApplicationAssignment",
+      "sso:DescribeInstance"
+    ],
+    "assurance:CreateEnvironment": [
+      "iam:CreateServiceLinkedRole",
+      "organizations:DescribeOrganization",
+      "organizations:ListAWSServiceAccessForOrganization"
+    ],
+    "assurance:RevokePermissionSet": [
+      "sso:DeleteApplicationAssignment"
+    ],
+    "assurance:UpdateEnvironment": [
+      "iam:CreateServiceLinkedRole",
+      "organizations:DescribeOrganization",
+      "organizations:ListAWSServiceAccessForOrganization"
+    ],
+    "backup-external:CreateAppliance": [
+      "backup-external:TagResource",
+      "iam:PassRole"
+    ],
+    "backup-external:CreateResourceProvider": [
+      "backup-external:TagResource"
+    ],
+    "backup-external:UpdateAppliance": [
+      "iam:PassRole"
+    ],
+    "backup-external:UpdateResourceProvider": [
+      "backup-external:TagResource"
+    ],
+    "cleanrooms:CreateConfiguredTableAssociation": [
+      "iam:PassRole"
+    ],
+    "cleanrooms:UpdateConfiguredTableAssociation": [
+      "iam:PassRole"
+    ],
+    "coda:AcceptDelegation": [
+      "cloudformation:ActivateOrganizationsAccess",
+      "cloudformation:CreateStack",
+      "cloudformation:CreateStackInstances",
+      "cloudformation:CreateStackSet",
+      "cloudformation:DescribeOrganizationsAccess",
+      "cloudformation:DescribeStackSetOperation",
+      "cloudformation:DescribeStacks",
+      "cloudformation:GetTemplate",
+      "cloudformation:GetTemplateSummary",
+      "cloudformation:ListStackSetOperationResults",
+      "cloudformation:TagResource",
+      "iam:AttachRolePolicy",
+      "iam:CreateRole",
+      "iam:CreateServiceLinkedRole",
+      "iam:GetRole",
+      "iam:GetRolePolicy",
+      "iam:PutRolePolicy",
+      "iam:TagRole",
+      "iam:UntagRole",
+      "organizations:EnableAWSServiceAccess",
+      "organizations:ListAccountsForParent",
+      "organizations:ListRoots"
+    ],
+    "coda:CreateAccessGroup": [
+      "coda:TagResource"
+    ],
+    "coda:CreateCapability": [
+      "coda:TagResource"
+    ],
+    "coda:CreateDelegation": [
+      "coda:TagResource"
+    ],
+    "coda:CreatePackage": [
+      "coda:TagResource"
+    ],
+    "continuum:AssociateCollector": [
+      "iam:PassRole"
+    ],
+    "continuum:CreateCollector": [
+      "config:DescribeConfigurationRecorders",
+      "config:PutServiceLinkedConfigurationRecorder",
+      "iam:CreateServiceLinkedRole",
+      "iam:PassRole"
+    ],
+    "continuum:CreateIntegration": [
+      "iam:PassRole"
+    ],
+    "continuum:DeleteCollector": [
+      "config:DeleteServiceLinkedConfigurationRecorder"
+    ],
+    "continuum:UpdateCollector": [
+      "iam:PassRole"
+    ],
+    "continuum:UpdateIntegration": [
+      "iam:PassRole"
+    ],
+    "credentialbroker:CreateCredentialProvider": [
+      "kms:CreateGrant",
+      "kms:Decrypt",
+      "kms:DescribeKey",
+      "kms:Encrypt",
+      "kms:GenerateDataKeyWithoutPlaintext",
+      "kms:ReEncryptFrom",
+      "kms:ReEncryptTo",
+      "secretsmanager:CreateSecret",
+      "secretsmanager:DescribeSecret",
+      "secretsmanager:GetSecretValue"
+    ],
+    "credentialbroker:CreateCredentialProviderPool": [
+      "kms:CreateGrant",
+      "kms:DescribeKey",
+      "sso:CreateApplication",
+      "sso:PutApplicationAssignmentConfiguration",
+      "sso:PutApplicationAuthenticationMethod",
+      "sso:PutApplicationGrant"
+    ],
+    "credentialbroker:DeleteCredentialProvider": [
+      "secretsmanager:DeleteSecret"
+    ],
+    "credentialbroker:DeleteCredentialProviderPool": [
+      "sso:DeleteApplication"
+    ],
+    "credentialbroker:UpdateCredentialProvider": [
+      "kms:CreateGrant",
+      "kms:Decrypt",
+      "kms:DescribeKey",
+      "kms:Encrypt",
+      "kms:GenerateDataKeyWithoutPlaintext",
+      "kms:ReEncryptFrom",
+      "kms:ReEncryptTo",
+      "secretsmanager:CreateSecret",
+      "secretsmanager:DeleteSecret",
+      "secretsmanager:DescribeSecret",
+      "secretsmanager:GetSecretValue",
+      "secretsmanager:PutSecretValue"
+    ],
+    "credentialbroker:UpdateCredentialProviderPool": [
+      "kms:CreateGrant",
+      "kms:Decrypt",
+      "kms:DescribeKey",
+      "kms:Encrypt",
+      "kms:GenerateDataKeyWithoutPlaintext",
+      "kms:ReEncryptFrom",
+      "kms:ReEncryptTo",
+      "sso:CreateApplication",
+      "sso:DeleteApplication",
+      "sso:PutApplicationAssignmentConfiguration",
+      "sso:PutApplicationAuthenticationMethod",
+      "sso:PutApplicationGrant"
+    ],
+    "deadline:AssociateMemberToFarm": [
+      "identitystore:DescribeGroup",
+      "identitystore:DescribeUser",
+      "identitystore:ListGroupMembershipsForMember"
+    ],
+    "deadline:AssociateMemberToFleet": [
+      "identitystore:DescribeGroup",
+      "identitystore:DescribeUser",
+      "identitystore:ListGroupMembershipsForMember"
+    ],
+    "deadline:AssociateMemberToJob": [
+      "identitystore:DescribeGroup",
+      "identitystore:DescribeUser",
+      "identitystore:ListGroupMembershipsForMember"
+    ],
+    "deadline:AssociateMemberToQueue": [
+      "identitystore:DescribeGroup",
+      "identitystore:DescribeUser",
+      "identitystore:ListGroupMembershipsForMember"
+    ],
+    "deadline:AssumeFleetRoleForRead": [
+      "identitystore:ListGroupMembershipsForMember"
+    ],
+    "deadline:AssumeQueueRoleForRead": [
+      "identitystore:ListGroupMembershipsForMember"
+    ],
+    "deadline:AssumeQueueRoleForUser": [
+      "identitystore:ListGroupMembershipsForMember"
+    ],
+    "deadline:BatchGetJob": [
+      "identitystore:ListGroupMembershipsForMember"
+    ],
+    "deadline:BatchGetSession": [
+      "identitystore:ListGroupMembershipsForMember"
+    ],
+    "deadline:BatchGetSessionAction": [
+      "identitystore:ListGroupMembershipsForMember"
+    ],
+    "deadline:BatchGetStep": [
+      "identitystore:ListGroupMembershipsForMember"
+    ],
+    "deadline:BatchGetTask": [
+      "identitystore:ListGroupMembershipsForMember"
+    ],
+    "deadline:BatchGetWorker": [
+      "identitystore:ListGroupMembershipsForMember"
+    ],
+    "deadline:BatchUpdateJob": [
+      "identitystore:ListGroupMembershipsForMember"
+    ],
+    "deadline:BatchUpdateTask": [
+      "identitystore:ListGroupMembershipsForMember"
+    ],
+    "deadline:CopyJobTemplate": [
+      "identitystore:ListGroupMembershipsForMember",
+      "s3:PutObject"
+    ],
+    "deadline:CreateBudget": [
+      "deadline:TagResource",
+      "identitystore:ListGroupMembershipsForMember"
+    ],
+    "deadline:CreateFarm": [
+      "deadline:TagResource"
+    ],
+    "deadline:CreateFleet": [
+      "deadline:TagResource",
+      "ec2:CreateVpcEndpoint",
+      "iam:PassRole",
+      "identitystore:ListGroupMembershipsForMember",
+      "logs:CreateLogGroup",
+      "vpc-lattice:GetResourceConfiguration",
+      "vpc-lattice:GetResourceGateway"
+    ],
+    "deadline:CreateJob": [
+      "deadline:GetJobTemplate",
+      "identitystore:ListGroupMembershipsForMember"
+    ],
+    "deadline:CreateLicenseEndpoint": [
+      "deadline:TagResource",
+      "ec2:CreateTags",
+      "ec2:CreateVpcEndpoint",
+      "ec2:DescribeVpcEndpoints"
+    ],
+    "deadline:CreateLimit": [
+      "identitystore:ListGroupMembershipsForMember"
+    ],
+    "deadline:CreateMonitor": [
+      "deadline:TagResource",
+      "iam:PassRole",
+      "sso:CreateApplication",
+      "sso:DeleteApplication",
+      "sso:PutApplicationAssignmentConfiguration",
+      "sso:PutApplicationAuthenticationMethod",
+      "sso:PutApplicationGrant"
+    ],
+    "deadline:CreateQueue": [
+      "deadline:TagResource",
+      "iam:PassRole",
+      "identitystore:ListGroupMembershipsForMember",
+      "logs:CreateLogGroup",
+      "s3:ListBucket"
+    ],
+    "deadline:CreateQueueEnvironment": [
+      "identitystore:ListGroupMembershipsForMember"
+    ],
+    "deadline:CreateQueueFleetAssociation": [
+      "identitystore:ListGroupMembershipsForMember"
+    ],
+    "deadline:CreateQueueLimitAssociation": [
+      "identitystore:ListGroupMembershipsForMember"
+    ],
+    "deadline:CreateStorageProfile": [
+      "identitystore:ListGroupMembershipsForMember"
+    ],
+    "deadline:CreateWorker": [
+      "deadline:ListTagsForResource",
+      "deadline:TagResource"
+    ],
+    "deadline:DeleteBudget": [
+      "identitystore:ListGroupMembershipsForMember"
+    ],
+    "deadline:DeleteFarm": [
+      "identitystore:ListGroupMembershipsForMember"
+    ],
+    "deadline:DeleteFleet": [
+      "identitystore:ListGroupMembershipsForMember"
+    ],
+    "deadline:DeleteLicenseEndpoint": [
+      "ec2:DeleteVpcEndpoints",
+      "ec2:DescribeVpcEndpoints"
+    ],
+    "deadline:DeleteLimit": [
+      "identitystore:ListGroupMembershipsForMember"
+    ],
+    "deadline:DeleteMonitor": [
+      "sso:DeleteApplication"
+    ],
+    "deadline:DeleteQueue": [
+      "identitystore:ListGroupMembershipsForMember"
+    ],
+    "deadline:DeleteQueueEnvironment": [
+      "identitystore:ListGroupMembershipsForMember"
+    ],
+    "deadline:DeleteQueueFleetAssociation": [
+      "identitystore:ListGroupMembershipsForMember"
+    ],
+    "deadline:DeleteQueueLimitAssociation": [
+      "identitystore:ListGroupMembershipsForMember"
+    ],
+    "deadline:DeleteStorageProfile": [
+      "identitystore:ListGroupMembershipsForMember"
+    ],
+    "deadline:DeleteVolume": [
+      "identitystore:ListGroupMembershipsForMember"
+    ],
+    "deadline:DisassociateMemberFromFarm": [
+      "identitystore:ListGroupMembershipsForMember"
+    ],
+    "deadline:DisassociateMemberFromFleet": [
+      "identitystore:ListGroupMembershipsForMember"
+    ],
+    "deadline:DisassociateMemberFromJob": [
+      "identitystore:ListGroupMembershipsForMember"
+    ],
+    "deadline:DisassociateMemberFromQueue": [
+      "identitystore:ListGroupMembershipsForMember"
+    ],
+    "deadline:GetBudget": [
+      "identitystore:ListGroupMembershipsForMember"
+    ],
+    "deadline:GetFarm": [
+      "identitystore:ListGroupMembershipsForMember"
+    ],
+    "deadline:GetFleet": [
+      "identitystore:ListGroupMembershipsForMember"
+    ],
+    "deadline:GetJob": [
+      "identitystore:ListGroupMembershipsForMember"
+    ],
+    "deadline:GetLimit": [
+      "identitystore:ListGroupMembershipsForMember"
+    ],
+    "deadline:GetQueue": [
+      "identitystore:ListGroupMembershipsForMember"
+    ],
+    "deadline:GetQueueEnvironment": [
+      "identitystore:ListGroupMembershipsForMember"
+    ],
+    "deadline:GetQueueFleetAssociation": [
+      "identitystore:ListGroupMembershipsForMember"
+    ],
+    "deadline:GetQueueLimitAssociation": [
+      "identitystore:ListGroupMembershipsForMember"
+    ],
+    "deadline:GetSession": [
+      "identitystore:ListGroupMembershipsForMember"
+    ],
+    "deadline:GetSessionAction": [
+      "identitystore:ListGroupMembershipsForMember"
+    ],
+    "deadline:GetSessionsStatisticsAggregation": [
+      "identitystore:ListGroupMembershipsForMember"
+    ],
+    "deadline:GetStep": [
+      "identitystore:ListGroupMembershipsForMember"
+    ],
+    "deadline:GetStorageProfile": [
+      "identitystore:ListGroupMembershipsForMember"
+    ],
+    "deadline:GetStorageProfileForQueue": [
+      "identitystore:ListGroupMembershipsForMember"
+    ],
+    "deadline:GetTask": [
+      "identitystore:ListGroupMembershipsForMember"
+    ],
+    "deadline:GetVolume": [
+      "identitystore:ListGroupMembershipsForMember"
+    ],
+    "deadline:GetWorker": [
+      "identitystore:ListGroupMembershipsForMember"
+    ],
+    "deadline:ListBudgets": [
+      "identitystore:ListGroupMembershipsForMember"
+    ],
+    "deadline:ListFarmMembers": [
+      "identitystore:ListGroupMembershipsForMember"
+    ],
+    "deadline:ListFarms": [
+      "identitystore:DescribeGroup",
+      "identitystore:DescribeUser",
+      "identitystore:ListGroupMembershipsForMember"
+    ],
+    "deadline:ListFleetMembers": [
+      "identitystore:ListGroupMembershipsForMember"
+    ],
+    "deadline:ListFleets": [
+      "identitystore:DescribeGroup",
+      "identitystore:DescribeUser",
+      "identitystore:ListGroupMembershipsForMember"
+    ],
+    "deadline:ListJobMembers": [
+      "identitystore:ListGroupMembershipsForMember"
+    ],
+    "deadline:ListJobParameterDefinitions": [
+      "identitystore:ListGroupMembershipsForMember"
+    ],
+    "deadline:ListJobs": [
+      "identitystore:DescribeGroup",
+      "identitystore:DescribeUser",
+      "identitystore:ListGroupMembershipsForMember"
+    ],
+    "deadline:ListLimits": [
+      "identitystore:ListGroupMembershipsForMember"
+    ],
+    "deadline:ListMemberships": [
+      "identitystore:ListGroupMembershipsForMember"
+    ],
+    "deadline:ListQueueEnvironments": [
+      "identitystore:ListGroupMembershipsForMember"
+    ],
+    "deadline:ListQueueFleetAssociations": [
+      "identitystore:ListGroupMembershipsForMember"
+    ],
+    "deadline:ListQueueLimitAssociations": [
+      "identitystore:ListGroupMembershipsForMember"
+    ],
+    "deadline:ListQueueMembers": [
+      "identitystore:ListGroupMembershipsForMember"
+    ],
+    "deadline:ListQueues": [
+      "identitystore:DescribeGroup",
+      "identitystore:DescribeUser",
+      "identitystore:ListGroupMembershipsForMember"
+    ],
+    "deadline:ListSessionActions": [
+      "identitystore:ListGroupMembershipsForMember"
+    ],
+    "deadline:ListSessions": [
+      "identitystore:ListGroupMembershipsForMember"
+    ],
+    "deadline:ListSessionsForWorker": [
+      "identitystore:ListGroupMembershipsForMember"
+    ],
+    "deadline:ListStepConsumers": [
+      "identitystore:ListGroupMembershipsForMember"
+    ],
+    "deadline:ListStepDependencies": [
+      "identitystore:ListGroupMembershipsForMember"
+    ],
+    "deadline:ListSteps": [
+      "identitystore:ListGroupMembershipsForMember"
+    ],
+    "deadline:ListStorageProfiles": [
+      "identitystore:ListGroupMembershipsForMember"
+    ],
+    "deadline:ListStorageProfilesForQueue": [
+      "identitystore:ListGroupMembershipsForMember"
+    ],
+    "deadline:ListTasks": [
+      "identitystore:ListGroupMembershipsForMember"
+    ],
+    "deadline:ListVolumes": [
+      "identitystore:ListGroupMembershipsForMember"
+    ],
+    "deadline:ListWorkers": [
+      "identitystore:ListGroupMembershipsForMember"
+    ],
+    "deadline:SearchJobs": [
+      "identitystore:ListGroupMembershipsForMember"
+    ],
+    "deadline:SearchSteps": [
+      "identitystore:ListGroupMembershipsForMember"
+    ],
+    "deadline:SearchTasks": [
+      "identitystore:ListGroupMembershipsForMember"
+    ],
+    "deadline:SearchWorkers": [
+      "identitystore:ListGroupMembershipsForMember"
+    ],
+    "deadline:StartSessionsStatisticsAggregation": [
+      "identitystore:ListGroupMembershipsForMember"
+    ],
+    "deadline:UpdateBudget": [
+      "identitystore:ListGroupMembershipsForMember"
+    ],
+    "deadline:UpdateFarm": [
+      "identitystore:ListGroupMembershipsForMember"
+    ],
+    "deadline:UpdateFleet": [
+      "ec2:CreateVpcEndpoint",
+      "iam:PassRole",
+      "identitystore:ListGroupMembershipsForMember",
+      "vpc-lattice:GetResourceConfiguration",
+      "vpc-lattice:GetResourceGateway"
+    ],
+    "deadline:UpdateJob": [
+      "identitystore:ListGroupMembershipsForMember"
+    ],
+    "deadline:UpdateLimit": [
+      "identitystore:ListGroupMembershipsForMember"
+    ],
+    "deadline:UpdateMonitor": [
+      "iam:PassRole",
+      "sso:PutApplicationGrant",
+      "sso:UpdateApplication"
+    ],
+    "deadline:UpdateQueue": [
+      "iam:PassRole",
+      "identitystore:ListGroupMembershipsForMember"
+    ],
+    "deadline:UpdateQueueEnvironment": [
+      "identitystore:ListGroupMembershipsForMember"
+    ],
+    "deadline:UpdateQueueFleetAssociation": [
+      "identitystore:ListGroupMembershipsForMember"
+    ],
+    "deadline:UpdateQueueLimitAssociation": [
+      "identitystore:ListGroupMembershipsForMember"
+    ],
+    "deadline:UpdateSession": [
+      "identitystore:ListGroupMembershipsForMember"
+    ],
+    "deadline:UpdateStep": [
+      "identitystore:ListGroupMembershipsForMember"
+    ],
+    "deadline:UpdateStorageProfile": [
+      "identitystore:ListGroupMembershipsForMember"
+    ],
+    "deadline:UpdateTask": [
+      "identitystore:ListGroupMembershipsForMember"
+    ],
+    "deadline:UpdateWorker": [
+      "logs:CreateLogStream"
+    ],
+    "deadline:UpdateWorkerSchedule": [
+      "logs:CreateLogStream"
+    ],
+    "drs:AssociateSourceNetworkStack": [
+      "cloudformation:DescribeStackResource",
+      "cloudformation:DescribeStacks",
+      "drs:GetLaunchConfiguration",
+      "ec2:CreateLaunchTemplateVersion",
+      "ec2:DescribeLaunchTemplateVersions",
+      "ec2:DescribeLaunchTemplates",
+      "ec2:DescribeSecurityGroups",
+      "ec2:DescribeSubnets",
+      "ec2:DescribeVpcs",
+      "ec2:ModifyLaunchTemplate"
+    ],
+    "drs:CreateSourceNetwork": [
+      "ec2:DescribeInstances",
+      "ec2:DescribeVpcs"
+    ],
+    "drs:DescribeRecoveryInstances": [
+      "drs:DescribeSourceServers",
+      "ec2:DescribeInstances"
+    ],
+    "drs:ExportSourceNetworkCfnTemplate": [
+      "s3:GetBucketLocation",
+      "s3:GetObject",
+      "s3:PutObject"
+    ],
+    "drs:InitializeService": [
+      "iam:AddRoleToInstanceProfile",
+      "iam:CreateInstanceProfile",
+      "iam:CreateServiceLinkedRole",
+      "iam:GetInstanceProfile"
+    ],
+    "drs:ReverseReplication": [
+      "drs:DescribeReplicationConfigurationTemplates",
+      "drs:DescribeSourceServers",
+      "ec2:DescribeInstances"
+    ],
+    "drs:StartRecovery": [
+      "drs:CreateRecoveryInstanceForDrs",
+      "drs:ListTagsForResource",
+      "ec2:AttachVolume",
+      "ec2:AuthorizeSecurityGroupEgress",
+      "ec2:AuthorizeSecurityGroupIngress",
+      "ec2:CreateLaunchTemplate",
+      "ec2:CreateLaunchTemplateVersion",
+      "ec2:CreateSnapshot",
+      "ec2:CreateTags",
+      "ec2:CreateVolume",
+      "ec2:DeleteLaunchTemplateVersions",
+      "ec2:DeleteSnapshot",
+      "ec2:DeleteVolume",
+      "ec2:DescribeAccountAttributes",
+      "ec2:DescribeAvailabilityZones",
+      "ec2:DescribeImages",
+      "ec2:DescribeInstanceAttribute",
+      "ec2:DescribeInstanceStatus",
+      "ec2:DescribeInstanceTypes",
+      "ec2:DescribeInstances",
+      "ec2:DescribeLaunchTemplateVersions",
+      "ec2:DescribeLaunchTemplates",
+      "ec2:DescribeSecurityGroups",
+      "ec2:DescribeSnapshots",
+      "ec2:DescribeSubnets",
+      "ec2:DescribeVolumes",
+      "ec2:DetachVolume",
+      "ec2:ModifyInstanceAttribute",
+      "ec2:ModifyLaunchTemplate",
+      "ec2:RevokeSecurityGroupEgress",
+      "ec2:RunInstances",
+      "ec2:StartInstances",
+      "ec2:StopInstances",
+      "ec2:TerminateInstances",
+      "iam:PassRole"
+    ],
+    "drs:StartSourceNetworkRecovery": [
+      "cloudformation:CreateStack",
+      "cloudformation:DescribeStackResource",
+      "cloudformation:DescribeStacks",
+      "cloudformation:UpdateStack",
+      "drs:GetLaunchConfiguration",
+      "ec2:CreateLaunchTemplateVersion",
+      "ec2:DescribeLaunchTemplateVersions",
+      "ec2:DescribeLaunchTemplates",
+      "ec2:DescribeSecurityGroups",
+      "ec2:DescribeSubnets",
+      "ec2:DescribeVpcs",
+      "ec2:ModifyLaunchTemplate",
+      "s3:GetObject",
+      "s3:PutObject"
+    ],
+    "drs:TerminateRecoveryInstances": [
+      "drs:DescribeSourceServers",
+      "ec2:DeleteVolume",
+      "ec2:DescribeInstances",
+      "ec2:DescribeVolumes",
+      "ec2:TerminateInstances"
+    ],
+    "ecs:CreateExpressGatewayService": [
+      "ecs:RegisterTaskDefinition",
+      "iam:PassRole"
+    ],
+    "ecs:CreateGateway": [
+      "iam:PassRole"
+    ],
+    "ecs:RunTask": [
+      "iam:PassRole"
+    ],
+    "ecs:StartTask": [
+      "iam:PassRole"
+    ],
+    "ecs:UpdateGateway": [
+      "iam:PassRole"
+    ],
+    "gameliftstreams:AddStreamGroupLocations": [
+      "ec2:DescribeRegions"
+    ],
+    "gameliftstreams:CreateApplication": [
+      "gameliftstreams:TagResource",
+      "s3:GetObject",
+      "s3:ListBucket"
+    ],
+    "gameliftstreams:CreateStreamGroup": [
+      "gameliftstreams:TagResource"
+    ],
+    "gameliftstreams:ExportStreamSessionFiles": [
+      "s3:PutObject"
+    ],
+    "health-agent:CreateDomain": [
+      "health-agent:TagResource",
+      "iam:PassRole"
+    ],
+    "lambda:CreateCapacityProvider": [
+      "iam:CreateServiceLinkedRole",
+      "iam:PassRole",
+      "kms:DescribeKey"
+    ],
+    "lambda:CreateFunction": [
+      "iam:PassRole",
+      "lambda:AssociateRuntimeAlias",
+      "lambda:PassCapacityProvider"
+    ],
+    "lambda:CreateMicrovmImage": [
+      "iam:PassRole",
+      "lambda:PassNetworkConnector"
+    ],
+    "lambda:CreateWebFunction": [
+      "iam:PassRole",
+      "lambda:PassNetworkConnector"
+    ],
+    "lambda:CreateWebFunctionRevision": [
+      "iam:PassRole",
+      "lambda:PassNetworkConnector"
+    ],
+    "lambda:DeleteResourcePolicy": [
+      "lambda:RemovePermission"
+    ],
+    "lambda:GetResourcePolicy": [
+      "lambda:GetPolicy"
+    ],
+    "lambda:PutResourcePolicy": [
+      "lambda:AddPermission",
+      "lambda:RemovePermission"
+    ],
+    "lambda:PutRuntimeManagementConfig": [
+      "lambda:AssociateRuntimeVersion"
+    ],
+    "lambda:RunMicrovm": [
+      "iam:PassRole",
+      "lambda:PassNetworkConnector"
+    ],
+    "lambda:StopDurableExecutionsByFunction": [
+      "lambda:StopDurableExecution"
+    ],
+    "lambda:UpdateFunctionConfiguration": [
+      "lambda:AssociateRuntimeAlias"
+    ],
+    "lambda:UpdateMicrovmImage": [
+      "iam:PassRole",
+      "lambda:PassNetworkConnector"
+    ],
+    "m2:CreateApplication": [
+      "s3:GetObject",
+      "s3:ListBucket"
+    ],
+    "m2:CreateDataSetExportTask": [
+      "s3:GetObject"
+    ],
+    "m2:CreateDeployment": [
+      "elasticloadbalancing:CreateListener",
+      "elasticloadbalancing:CreateTargetGroup"
+    ],
+    "m2:CreateEnvironment": [
+      "ec2:DescribeNetworkInterfaces",
+      "ec2:DescribeSecurityGroups",
+      "ec2:DescribeSubnets",
+      "ec2:DescribeVpcAttribute",
+      "ec2:DescribeVpcs",
+      "elasticloadbalancing:CreateLoadBalancer"
+    ],
+    "m2:DeleteApplication": [
+      "elasticloadbalancing:DeleteListener",
+      "elasticloadbalancing:DeleteTargetGroup"
+    ],
+    "m2:DeleteEnvironment": [
+      "elasticloadbalancing:DeleteLoadBalancer"
+    ],
+    "m2:UpdateApplication": [
+      "s3:GetObject",
+      "s3:ListBucket"
+    ],
+    "mediaconnect:CreateRouterInput": [
+      "ec2:CreateNetworkInterface",
+      "ec2:CreateTags",
+      "iam:PassRole",
+      "mediaconnect:AssociateDestination",
+      "mediaconnect:AssociateRouterNetworkInterface",
+      "mediaconnect:CreateRouterInput",
+      "mediaconnect:RegisterDestinationEndpoint",
+      "mediaconnect:TagResource",
+      "mediaconnect:UpdateFlowOutput",
+      "medialive:UpdateChannel"
+    ],
+    "mediaconnect:CreateRouterNetworkInterface": [
+      "iam:CreateServiceLinkedRole",
+      "mediaconnect:CreateRouterNetworkInterface",
+      "mediaconnect:TagResource"
+    ],
+    "mediaconnect:CreateRouterOutput": [
+      "ec2:CreateNetworkInterface",
+      "ec2:CreateTags",
+      "iam:PassRole",
+      "mediaconnect:AssociateRouterNetworkInterface",
+      "mediaconnect:AssociateSource",
+      "mediaconnect:CreateRouterOutput",
+      "mediaconnect:RegisterSourceEndpoint",
+      "mediaconnect:TagResource",
+      "mediaconnect:UpdateFlowSource",
+      "medialive:UpdateInput"
+    ],
+    "mediaconnect:DeleteRouterInput": [
+      "mediaconnect:DeregisterDestinationEndpoint",
+      "mediaconnect:DisassociateDestination"
+    ],
+    "mediaconnect:DeleteRouterOutput": [
+      "mediaconnect:DeregisterSourceEndpoint",
+      "mediaconnect:DisassociateSource"
+    ],
+    "mediaconnect:DeregisterDestinationEndpoint": [
+      "mediaconnect:DisassociateDestination"
+    ],
+    "mediaconnect:DeregisterSourceEndpoint": [
+      "mediaconnect:DisassociateSource"
+    ],
+    "mediaconnect:RegisterDestinationEndpoint": [
+      "ec2:CreateNetworkInterface",
+      "ec2:CreateTags",
+      "iam:CreateServiceLinkedRole",
+      "iam:PassRole",
+      "mediaconnect:AssociateDestination",
+      "mediaconnect:TagResource"
+    ],
+    "mediaconnect:RegisterSourceEndpoint": [
+      "ec2:CreateNetworkInterface",
+      "ec2:CreateTags",
+      "iam:CreateServiceLinkedRole",
+      "mediaconnect:AssociateSource",
+      "mediaconnect:TagResource"
+    ],
+    "mediaconnect:UpdateRouterInput": [
+      "ec2:CreateNetworkInterface",
+      "ec2:CreateTags",
+      "iam:PassRole",
+      "mediaconnect:AssociateRouterNetworkInterface",
+      "mediaconnect:UpdateFlowOutput",
+      "mediaconnect:UpdateRouterInput",
+      "medialive:UpdateChannel"
+    ],
+    "mediaconnect:UpdateRouterNetworkInterface": [
+      "iam:CreateServiceLinkedRole",
+      "mediaconnect:UpdateRouterNetworkInterface"
+    ],
+    "mediaconnect:UpdateRouterOutput": [
+      "ec2:CreateNetworkInterface",
+      "ec2:CreateTags",
+      "iam:PassRole",
+      "mediaconnect:AssociateRouterNetworkInterface",
+      "mediaconnect:UpdateFlowSource",
+      "mediaconnect:UpdateRouterOutput",
+      "medialive:UpdateInput"
+    ],
+    "mediatailor:ConfigureLogsForPlaybackConfiguration": [
+      "iam:CreateServiceLinkedRole"
+    ],
+    "notifications:DisableNotificationsAccessForOrganization": [
+      "organizations:DisableAWSServiceAccess"
+    ],
+    "notifications:EnableNotificationsAccessForOrganization": [
+      "iam:CreateServiceLinkedRole",
+      "organizations:EnableAWSServiceAccess"
+    ],
+    "observabilityadmin:CreateTelemetryPipeline": [
+      "cloudwatch:PutPipelineRule",
+      "iam:PassRole",
+      "logs:PutPipelineRule",
+      "observabilityadmin:GetConnector",
+      "observabilityadmin:GetConnectorTelemetryManifest",
+      "observabilityadmin:GetTelemetryPipeline",
+      "observabilityadmin:ListTagsForResource",
+      "observabilityadmin:TagResource"
+    ],
+    "observabilityadmin:DeleteTelemetryPipeline": [
+      "cloudwatch:DeletePipelineRule",
+      "logs:DeletePipelineRule",
+      "observabilityadmin:GetTelemetryPipeline"
+    ],
+    "observabilityadmin:GetTelemetryPipeline": [
+      "observabilityadmin:ListTagsForResource"
+    ],
+    "observabilityadmin:ListTelemetryPipelines": [
+      "observabilityadmin:ListTagsForResource"
+    ],
+    "observabilityadmin:StartTelemetryPipelineRefresh": [
+      "observabilityadmin:GetConnectorTelemetryManifest"
+    ],
+    "observabilityadmin:UpdateTelemetryPipeline": [
+      "cloudwatch:PutPipelineRule",
+      "iam:PassRole",
+      "logs:DeletePipelineRule",
+      "logs:PutPipelineRule",
+      "observabilityadmin:GetTelemetryPipeline",
+      "observabilityadmin:ListTagsForResource",
+      "observabilityadmin:TagResource",
+      "observabilityadmin:UntagResource"
+    ],
+    "partnercentral:StartEngagementByAcceptingInvitationTask": [
+      "partnercentral:AcceptEngagementInvitation",
+      "partnercentral:CreateOpportunity",
+      "partnercentral:CreateResourceSnapshotJob",
+      "partnercentral:GetEngagementInvitation",
+      "partnercentral:StartResourceSnapshotJob",
+      "partnercentral:SubmitOpportunity"
+    ],
+    "partnercentral:StartEngagementFromOpportunityTask": [
+      "partnercentral:CreateEngagement",
+      "partnercentral:CreateEngagementInvitation",
+      "partnercentral:CreateResourceSnapshotJob",
+      "partnercentral:GetOpportunity",
+      "partnercentral:StartResourceSnapshotJob",
+      "partnercentral:SubmitOpportunity"
+    ],
+    "partnercentral:StartOpportunityFromEngagementTask": [
+      "partnercentral:CreateEngagementContext",
+      "partnercentral:CreateOpportunity",
+      "partnercentral:CreateResourceSnapshot",
+      "partnercentral:CreateResourceSnapshotJob",
+      "partnercentral:GetEngagement",
+      "partnercentral:StartResourceSnapshotJob"
+    ],
+    "qbusiness:CreateApplication": [
+      "iam:GetSAMLProvider",
+      "iam:PassRole",
+      "kms:CreateGrant",
+      "kms:DescribeKey",
+      "qbusiness:GetApplication",
+      "qbusiness:ListTagsForResource",
+      "qbusiness:TagResource",
+      "qbusiness:UpdateApplication",
+      "quicksight:DescribeAccountSubscription",
+      "quicksight:ListNamespaces",
+      "sso:CreateApplication",
+      "sso:DeleteApplication",
+      "sso:DescribeInstance",
+      "sso:PutApplicationAccessScope",
+      "sso:PutApplicationAuthenticationMethod",
+      "sso:PutApplicationGrant"
+    ],
+    "qbusiness:CreateChatResponseConfiguration": [
+      "qbusiness:GetChatResponseConfiguration",
+      "qbusiness:ListTagsForResource",
+      "qbusiness:TagResource"
+    ],
+    "qbusiness:CreateDataAccessor": [
+      "qbusiness:GetDataAccessor",
+      "qbusiness:ListTagsForResource",
+      "qbusiness:TagResource"
+    ],
+    "qbusiness:CreateDataSource": [
+      "iam:PassRole",
+      "qbusiness:GetDataSource",
+      "qbusiness:ListTagsForResource",
+      "qbusiness:TagResource"
+    ],
+    "qbusiness:CreateIndex": [
+      "qbusiness:GetIndex",
+      "qbusiness:ListTagsForResource",
+      "qbusiness:TagResource"
+    ],
+    "qbusiness:CreatePlugin": [
+      "iam:PassRole",
+      "qbusiness:GetPlugin",
+      "qbusiness:ListTagsForResource",
+      "qbusiness:TagResource"
+    ],
+    "qbusiness:CreateRetriever": [
+      "iam:PassRole",
+      "qbusiness:GetRetriever",
+      "qbusiness:ListTagsForResource",
+      "qbusiness:TagResource"
+    ],
+    "qbusiness:CreateWebExperience": [
+      "iam:PassRole",
+      "qbusiness:GetWebExperience",
+      "qbusiness:ListTagsForResource",
+      "qbusiness:TagResource",
+      "sso:PutApplicationGrant",
+      "sso:UpdateApplication"
+    ],
+    "qbusiness:DeleteApplication": [
+      "kms:RetireGrant",
+      "qbusiness:GetApplication",
+      "sso:DeleteApplication"
+    ],
+    "qbusiness:DeleteChatResponseConfiguration": [
+      "qbusiness:GetChatResponseConfiguration"
+    ],
+    "qbusiness:DeleteDataAccessor": [
+      "qbusiness:GetDataAccessor"
+    ],
+    "qbusiness:DeleteDataSource": [
+      "qbusiness:GetDataSource"
+    ],
+    "qbusiness:DeleteIndex": [
+      "qbusiness:GetIndex"
+    ],
+    "qbusiness:DeletePlugin": [
+      "qbusiness:GetPlugin"
+    ],
+    "qbusiness:DeleteRetriever": [
+      "qbusiness:GetRetriever"
+    ],
+    "qbusiness:DeleteWebExperience": [
+      "qbusiness:GetWebExperience"
+    ],
+    "qbusiness:GetApplication": [
+      "qbusiness:ListTagsForResource"
+    ],
+    "qbusiness:GetChatResponseConfiguration": [
+      "qbusiness:ListTagsForResource"
+    ],
+    "qbusiness:GetDataAccessor": [
+      "qbusiness:ListTagsForResource"
+    ],
+    "qbusiness:GetDataSource": [
+      "qbusiness:ListTagsForResource"
+    ],
+    "qbusiness:GetIndex": [
+      "qbusiness:ListTagsForResource"
+    ],
+    "qbusiness:GetPlugin": [
+      "qbusiness:ListTagsForResource"
+    ],
+    "qbusiness:GetRetriever": [
+      "qbusiness:ListTagsForResource"
+    ],
+    "qbusiness:GetWebExperience": [
+      "qbusiness:ListTagsForResource"
+    ],
+    "qbusiness:UpdateApplication": [
+      "iam:PassRole",
+      "qbusiness:GetApplication",
+      "qbusiness:ListTagsForResource",
+      "qbusiness:TagResource",
+      "qbusiness:UntagResource",
+      "sso:CreateApplication",
+      "sso:DeleteApplication",
+      "sso:DescribeInstance",
+      "sso:PutApplicationAccessScope",
+      "sso:PutApplicationAuthenticationMethod",
+      "sso:PutApplicationGrant"
+    ],
+    "qbusiness:UpdateChatResponseConfiguration": [
+      "qbusiness:GetChatResponseConfiguration",
+      "qbusiness:ListTagsForResource",
+      "qbusiness:TagResource",
+      "qbusiness:UntagResource"
+    ],
+    "qbusiness:UpdateDataAccessor": [
+      "qbusiness:GetDataAccessor",
+      "qbusiness:ListTagsForResource",
+      "qbusiness:TagResource",
+      "qbusiness:UntagResource"
+    ],
+    "qbusiness:UpdateDataSource": [
+      "iam:PassRole",
+      "qbusiness:GetDataSource",
+      "qbusiness:ListTagsForResource",
+      "qbusiness:TagResource",
+      "qbusiness:UntagResource"
+    ],
+    "qbusiness:UpdateIndex": [
+      "qbusiness:GetIndex",
+      "qbusiness:ListTagsForResource",
+      "qbusiness:TagResource",
+      "qbusiness:UntagResource"
+    ],
+    "qbusiness:UpdatePlugin": [
+      "iam:PassRole",
+      "qbusiness:GetPlugin",
+      "qbusiness:ListTagsForResource",
+      "qbusiness:TagResource",
+      "qbusiness:UntagResource"
+    ],
+    "qbusiness:UpdateRetriever": [
+      "iam:PassRole",
+      "qbusiness:GetRetriever",
+      "qbusiness:ListTagsForResource",
+      "qbusiness:TagResource",
+      "qbusiness:UntagResource"
+    ],
+    "qbusiness:UpdateWebExperience": [
+      "iam:PassRole",
+      "qbusiness:GetWebExperience",
+      "qbusiness:ListTagsForResource",
+      "qbusiness:TagResource",
+      "qbusiness:UntagResource",
+      "sso:PutApplicationGrant",
+      "sso:UpdateApplication"
+    ],
+    "route53globalresolver:ImportFirewallDomains": [
+      "s3:GetObject",
+      "s3:ListBucket"
+    ],
+    "scheduler:UpdateSchedule": [
+      "scheduler:TagResource",
+      "scheduler:UntagResource"
+    ],
+    "security-ir:CreateMembership": [
+      "iam:CreateServiceLinkedRole",
+      "organizations:DescribeOrganization",
+      "organizations:ListAWSServiceAccessForOrganization",
+      "organizations:ListDelegatedAdministrators"
+    ],
+    "security-ir:UpdateMembership": [
+      "iam:CreateServiceLinkedRole",
+      "organizations:DescribeOrganizationalUnit"
+    ],
+    "securityagent:UpdateApplication": [
+      "iam:PassRole"
+    ],
+    "securitylake:CreateAwsLogSource": [
+      "glue:CreateDatabase",
+      "glue:CreateTable",
+      "glue:GetDatabase",
+      "glue:GetTable",
+      "iam:CreateServiceLinkedRole",
+      "kms:CreateGrant",
+      "kms:DescribeKey"
+    ],
+    "securitylake:CreateCustomLogSource": [
+      "glue:CreateCrawler",
+      "glue:CreateDatabase",
+      "glue:CreateTable",
+      "glue:StartCrawlerSchedule",
+      "iam:DeleteRolePolicy",
+      "iam:GetRole",
+      "iam:PassRole",
+      "iam:PutRolePolicy",
+      "kms:CreateGrant",
+      "kms:DescribeKey",
+      "kms:GenerateDataKey",
+      "lakeformation:GrantPermissions",
+      "lakeformation:RegisterResource",
+      "s3:ListBucket",
+      "s3:PutObject"
+    ],
+    "securitylake:CreateDataLake": [
+      "events:PutRule",
+      "events:PutTargets",
+      "iam:CreateServiceLinkedRole",
+      "iam:DeleteRolePolicy",
+      "iam:GetRole",
+      "iam:PassRole",
+      "iam:PutRolePolicy",
+      "kms:CreateGrant",
+      "kms:DescribeKey",
+      "lakeformation:GetDataLakeSettings",
+      "lakeformation:PutDataLakeSettings",
+      "lambda:CreateEventSourceMapping",
+      "lambda:CreateFunction",
+      "organizations:DescribeOrganization",
+      "organizations:ListDelegatedServicesForAccount",
+      "s3:CreateBucket",
+      "s3:ListBucket",
+      "s3:PutBucketPolicy",
+      "s3:PutBucketPublicAccessBlock",
+      "s3:PutBucketVersioning",
+      "sqs:CreateQueue",
+      "sqs:GetQueueAttributes",
+      "sqs:SetQueueAttributes"
+    ],
+    "securitylake:CreateSubscriber": [
+      "iam:CreateRole",
+      "iam:DeleteRolePolicy",
+      "iam:GetRole",
+      "iam:PutRolePolicy",
+      "lakeformation:GrantPermissions",
+      "lakeformation:ListPermissions",
+      "lakeformation:RegisterResource",
+      "lakeformation:RevokePermissions",
+      "ram:GetResourceShareAssociations",
+      "ram:GetResourceShares",
+      "ram:UpdateResourceShare",
+      "s3:PutObject"
+    ],
+    "securitylake:CreateSubscriberNotification": [
+      "events:CreateApiDestination",
+      "events:CreateConnection",
+      "events:DescribeRule",
+      "events:ListApiDestinations",
+      "events:ListConnections",
+      "events:PutRule",
+      "events:PutTargets",
+      "iam:DeleteRolePolicy",
+      "iam:GetRole",
+      "iam:PassRole",
+      "s3:GetBucketNotification",
+      "s3:PutBucketNotification",
+      "sqs:CreateQueue",
+      "sqs:DeleteQueue",
+      "sqs:GetQueueAttributes",
+      "sqs:GetQueueUrl",
+      "sqs:SetQueueAttributes"
+    ],
+    "securitylake:DeleteCustomLogSource": [
+      "glue:StopCrawlerSchedule"
+    ],
+    "securitylake:DeleteDataLake": [
+      "organizations:DescribeOrganization",
+      "organizations:ListDelegatedAdministrators",
+      "organizations:ListDelegatedServicesForAccount"
+    ],
+    "securitylake:DeleteSubscriber": [
+      "events:DeleteApiDestination",
+      "events:DeleteConnection",
+      "events:DeleteRule",
+      "events:DescribeRule",
+      "events:ListApiDestinations",
+      "events:ListTargetsByRule",
+      "events:RemoveTargets",
+      "iam:DeleteRole",
+      "iam:DeleteRolePolicy",
+      "iam:GetRole",
+      "iam:ListRolePolicies",
+      "lakeformation:ListPermissions",
+      "lakeformation:RevokePermissions",
+      "sqs:DeleteQueue",
+      "sqs:GetQueueUrl"
+    ],
+    "securitylake:DeleteSubscriberNotification": [
+      "events:DeleteApiDestination",
+      "events:DeleteConnection",
+      "events:DeleteRule",
+      "events:DescribeRule",
+      "events:ListApiDestinations",
+      "events:ListTargetsByRule",
+      "events:RemoveTargets",
+      "iam:DeleteRole",
+      "iam:DeleteRolePolicy",
+      "iam:GetRole",
+      "iam:ListRolePolicies",
+      "lakeformation:RevokePermissions",
+      "sqs:DeleteQueue",
+      "sqs:GetQueueUrl"
+    ],
+    "securitylake:DeregisterDataLakeDelegatedAdministrator": [
+      "organizations:DeregisterDelegatedAdministrator",
+      "organizations:DescribeOrganization",
+      "organizations:ListDelegatedServicesForAccount"
+    ],
+    "securitylake:GetDataLakeOrganizationConfiguration": [
+      "organizations:DescribeOrganization"
+    ],
+    "securitylake:RegisterDataLakeDelegatedAdministrator": [
+      "iam:CreateServiceLinkedRole",
+      "organizations:DescribeOrganization",
+      "organizations:EnableAWSServiceAccess",
+      "organizations:ListDelegatedAdministrators",
+      "organizations:ListDelegatedServicesForAccount",
+      "organizations:RegisterDelegatedAdministrator"
+    ],
+    "securitylake:UpdateDataLake": [
+      "events:PutRule",
+      "events:PutTargets",
+      "iam:CreateServiceLinkedRole",
+      "iam:DeleteRolePolicy",
+      "iam:GetRole",
+      "iam:PutRolePolicy",
+      "kms:CreateGrant",
+      "kms:DescribeKey",
+      "lakeformation:GetDataLakeSettings",
+      "lakeformation:PutDataLakeSettings",
+      "lambda:CreateEventSourceMapping",
+      "lambda:CreateFunction",
+      "organizations:DescribeOrganization",
+      "organizations:ListDelegatedServicesForAccount",
+      "s3:CreateBucket",
+      "s3:ListBucket",
+      "s3:PutBucketPolicy",
+      "s3:PutBucketPublicAccessBlock",
+      "s3:PutBucketVersioning",
+      "sqs:CreateQueue",
+      "sqs:GetQueueAttributes",
+      "sqs:SetQueueAttributes"
+    ],
+    "securitylake:UpdateSubscriber": [
+      "events:CreateApiDestination",
+      "events:CreateConnection",
+      "events:DescribeRule",
+      "events:ListApiDestinations",
+      "events:ListConnections",
+      "events:PutRule",
+      "events:PutTargets",
+      "iam:DeleteRolePolicy",
+      "iam:GetRole",
+      "iam:PutRolePolicy"
+    ],
+    "securitylake:UpdateSubscriberNotification": [
+      "events:CreateApiDestination",
+      "events:CreateConnection",
+      "events:DescribeRule",
+      "events:ListApiDestinations",
+      "events:ListConnections",
+      "events:PutRule",
+      "events:PutTargets",
+      "iam:CreateServiceLinkedRole",
+      "iam:DeleteRolePolicy",
+      "iam:GetRole",
+      "iam:PassRole",
+      "iam:PutRolePolicy",
+      "s3:CreateBucket",
+      "s3:GetBucketNotification",
+      "s3:ListBucket",
+      "s3:PutBucketNotification",
+      "s3:PutBucketPolicy",
+      "s3:PutBucketPublicAccessBlock",
+      "s3:PutBucketVersioning",
+      "s3:PutLifecycleConfiguration",
+      "sqs:CreateQueue",
+      "sqs:DeleteQueue",
+      "sqs:GetQueueAttributes",
+      "sqs:GetQueueUrl",
+      "sqs:SetQueueAttributes"
+    ],
+    "social-messaging:PutWhatsAppBusinessAccountEventDestinations": [
+      "iam:PassRole"
+    ],
+    "startups:GetSpendSummary": [
+      "aws-portal:ViewBilling",
+      "billing:GetCredits",
+      "ce:GetCostAndUsage",
+      "ce:GetCostForecast"
+    ],
+    "tax:BatchGetTaxExemptions": [
+      "tax:GetExemptions"
+    ],
+    "tax:GetTaxExemptionTypes": [
+      "tax:GetExemptions"
+    ],
+    "tax:ListTaxExemptions": [
+      "tax:GetExemptions"
+    ],
+    "tax:PutTaxExemption": [
+      "support:AddAttachmentsToSet",
+      "support:CreateCase",
+      "tax:UpdateExemptions"
+    ],
+    "transfer:CreateAgreement": [
+      "iam:PassRole",
+      "transfer:TagResource"
+    ],
+    "transfer:CreateConnector": [
+      "iam:PassRole",
+      "transfer:TagResource"
+    ],
+    "transfer:CreateProfile": [
+      "transfer:TagResource"
+    ],
+    "transfer:CreateServer": [
+      "apigateway:GET",
+      "ds:AuthorizeApplication",
+      "ds:DescribeDirectories",
+      "ec2:AssociateAddress",
+      "ec2:CreateVpcEndpoint",
+      "ec2:DescribeAddresses",
+      "ec2:DescribeNetworkInterfaces",
+      "ec2:DescribeVpcEndpoints",
+      "iam:PassRole",
+      "logs:CreateLogDelivery",
+      "logs:DeleteLogDelivery",
+      "logs:DescribeLogGroups",
+      "logs:DescribeResourcePolicies",
+      "logs:GetLogDelivery",
+      "logs:ListLogDeliveries",
+      "logs:PutResourcePolicy",
+      "logs:UpdateLogDelivery",
+      "transfer:CreateServer",
+      "transfer:DescribeServer",
+      "transfer:StartServer",
+      "transfer:StopServer",
+      "transfer:TagResource",
+      "transfer:UpdateServer"
+    ],
+    "transfer:CreateUser": [
+      "iam:PassRole",
+      "transfer:CreateUser",
+      "transfer:DescribeUser",
+      "transfer:ImportSshPublicKey",
+      "transfer:TagResource"
+    ],
+    "transfer:CreateWebApp": [
+      "iam:PassRole",
+      "transfer:CreateWebApp",
+      "transfer:TagResource"
+    ],
+    "transfer:CreateWorkflow": [
+      "transfer:TagResource"
+    ],
+    "transfer:DeleteServer": [
+      "ds:DescribeDirectories",
+      "ds:UnauthorizeApplication",
+      "ec2:DeleteVpcEndpoints",
+      "ec2:DescribeAddresses",
+      "ec2:DescribeNetworkInterfaces",
+      "ec2:DescribeVpcEndpoints",
+      "ec2:DisassociateAddress",
+      "logs:DeleteLogDelivery",
+      "logs:GetLogDelivery",
+      "logs:ListLogDeliveries",
+      "transfer:DeleteServer"
+    ],
+    "transfer:DeleteUser": [
+      "transfer:DeleteUser"
+    ],
+    "transfer:DeleteWebApp": [
+      "transfer:DeleteWebApp"
+    ],
+    "transfer:DeleteWebAppCustomization": [
+      "transfer:DeleteWebAppCustomization"
+    ],
+    "transfer:DescribeServer": [
+      "ec2:DescribeVpcEndpoints",
+      "transfer:DescribeServer"
+    ],
+    "transfer:DescribeUser": [
+      "transfer:DescribeUser"
+    ],
+    "transfer:DescribeWebApp": [
+      "transfer:DescribeWebApp"
+    ],
+    "transfer:DescribeWebAppCustomization": [
+      "transfer:DescribeWebAppCustomization"
+    ],
+    "transfer:ImportCertificate": [
+      "transfer:TagResource"
+    ],
+    "transfer:ListServers": [
+      "transfer:ListServers"
+    ],
+    "transfer:ListUsers": [
+      "transfer:ListUsers"
+    ],
+    "transfer:ListWebApps": [
+      "transfer:ListWebApps"
+    ],
+    "transfer:UpdateAgreement": [
+      "iam:PassRole",
+      "transfer:TagResource",
+      "transfer:UnTagResource"
+    ],
+    "transfer:UpdateCertificate": [
+      "transfer:TagResource",
+      "transfer:UnTagResource"
+    ],
+    "transfer:UpdateConnector": [
+      "iam:PassRole",
+      "transfer:TagResource",
+      "transfer:UnTagResource"
+    ],
+    "transfer:UpdateProfile": [
+      "transfer:TagResource",
+      "transfer:UnTagResource"
+    ],
+    "transfer:UpdateServer": [
+      "apigateway:GET",
+      "ec2:AssociateAddress",
+      "ec2:CreateVpcEndpoint",
+      "ec2:DeleteVpcEndpoints",
+      "ec2:DescribeAddresses",
+      "ec2:DescribeNetworkInterfaces",
+      "ec2:DescribeVpcEndpoints",
+      "ec2:DisassociateAddress",
+      "ec2:ModifyVpcEndpoint",
+      "iam:PassRole",
+      "logs:CreateLogDelivery",
+      "logs:DeleteLogDelivery",
+      "logs:DescribeLogGroups",
+      "logs:DescribeResourcePolicies",
+      "logs:GetLogDelivery",
+      "logs:ListLogDeliveries",
+      "logs:PutResourcePolicy",
+      "logs:UpdateLogDelivery",
+      "transfer:DescribeServer",
+      "transfer:StartServer",
+      "transfer:StopServer",
+      "transfer:TagResource",
+      "transfer:UnTagResource",
+      "transfer:UpdateServer"
+    ],
+    "transfer:UpdateUser": [
+      "iam:PassRole",
+      "transfer:DeleteSshPublicKey",
+      "transfer:DescribeUser",
+      "transfer:ImportSshPublicKey",
+      "transfer:TagResource",
+      "transfer:UnTagResource"
+    ],
+    "transfer:UpdateWebApp": [
+      "iam:PassRole",
+      "transfer:TagResource",
+      "transfer:UnTagResource",
+      "transfer:UpdateWebApp"
+    ],
+    "transfer:UpdateWebAppCustomization": [
+      "transfer:UpdateWebAppCustomization"
+    ]
+  }
+}

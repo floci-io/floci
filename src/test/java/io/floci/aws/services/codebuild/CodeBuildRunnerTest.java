@@ -10,6 +10,7 @@ import com.github.dockerjava.api.command.InspectExecResponse;
 import com.github.dockerjava.api.model.Frame;
 import com.github.dockerjava.api.model.StreamType;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.docker.ContainerCommands;
 import io.floci.aws.core.common.docker.ContainerLogSink;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
@@ -48,7 +49,7 @@ class CodeBuildRunnerTest {
         CodeBuildRunner runner = new CodeBuildRunner(dockerClient, streamingDockerClient, null, null, null, null, null,
                 null, null, null, null, null, null, null);
 
-        CodeBuildRunner.PhaseResult result = runner.runPhase("container-1", "/src", List.of(),
+        ContainerCommands.Result result = runner.runPhase("container-1", "/src", List.of(),
                 List.of("./build.sh"), 60, new AtomicBoolean(false), null);
 
         assertTrue(result.failed());
@@ -75,10 +76,12 @@ class CodeBuildRunnerTest {
         CodeBuildRunner runner = new CodeBuildRunner(dockerClient, streamingDockerClient, null, null, null, null, null,
                 null, null, null, null, null, null, null);
 
-        CodeBuildRunner.PhaseResult result = runner.runPhase("container-1", "/src", List.of(),
+        ContainerCommands.Result result = runner.runPhase("container-1", "/src", List.of(),
                 List.of("./build.sh"), 0, new AtomicBoolean(false), null);
 
         assertEquals("Phase timed out after 0 minutes", result.errorMessage());
+        assertTrue(result.timedOut());
+        assertTrue(result.failed());
         verify(neverCompletes).close();
     }
 
@@ -90,7 +93,7 @@ class CodeBuildRunnerTest {
         CodeBuildRunner runner = new CodeBuildRunner(dockerClient, streamingDockerClient, null, null, null, null, null,
                 null, null, null, null, null, null, null);
 
-        CodeBuildRunner.PhaseResult result = runner.runPhase("container-1", "/src", List.of(),
+        ContainerCommands.Result result = runner.runPhase("container-1", "/src", List.of(),
                 List.of("./test.sh"), 60, new AtomicBoolean(false), null);
 
         assertEquals("Exit code 1: tests failed", result.errorMessage());
@@ -111,7 +114,7 @@ class CodeBuildRunnerTest {
         CodeBuildRunner runner = new CodeBuildRunner(dockerClient, streamingDockerClient, null, null, streamer, null,
                 null, null, null, null, null, null, null, null);
 
-        CodeBuildRunner.PhaseResult result = runner.runPhase("container-1", "/src", List.of(), List.of("./build.sh"),
+        ContainerCommands.Result result = runner.runPhase("container-1", "/src", List.of(), List.of("./build.sh"),
                 60, new AtomicBoolean(false),
                 streamer.execLineCallbackForAccount("111122223333", "/aws/codebuild/p", "2026/12/05/p/1", "us-east-1",
                         "codebuild:p:1"));

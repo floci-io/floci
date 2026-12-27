@@ -456,7 +456,7 @@ class DynamoDbAccessPathIntegrationTest {
             .statusCode(400)
             .body("__type", equalTo("ValidationException"))
             .body("message", equalTo(
-                    "The provided starting key is outside query boundaries based on provided condition"));
+                    "The provided starting key is outside query boundaries based on provided conditions"));
 
         request("DynamoDB_20120810.Query", """
                 {
@@ -470,7 +470,7 @@ class DynamoDbAccessPathIntegrationTest {
             .statusCode(400)
             .body("__type", equalTo("ValidationException"))
             .body("message", equalTo(
-                    "The provided starting key is outside query boundaries based on provided condition"));
+                    "The provided starting key is outside query boundaries based on provided conditions"));
 
         request("DynamoDB_20120810.Query", """
                 {

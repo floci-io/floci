@@ -21,6 +21,7 @@ import io.floci.aws.services.configservice.ConfigFixtures;
 import io.floci.aws.services.configservice.ConfigStoredResourceArns;
 import io.floci.aws.services.dynamodb.DynamoDbStoredResourceArns;
 import io.floci.aws.services.dynamodb.DynamoDbStreamService;
+import io.floci.aws.services.dynamodb.NativeDynamoDbJsonHandler;
 import io.floci.aws.services.dynamodb.backend.DynamoDbTableAccess;
 import io.floci.aws.services.eks.EksService;
 import io.floci.aws.services.eks.EksStoredResourceArns;
@@ -184,6 +185,27 @@ class ResourceArnBuilderTest {
                 + "&DBSubnetGroupName=subnets");
         assertEquals(List.of(prefix + "cluster:db", prefix + "db:instance", prefix + "pg:parameters", prefix + "subgrp:subnets"),
                 builder.buildResources("rds", "rds:CreateDBInstance", ctx, "us-east-1", ACCOUNT, "aws"));
+    }
+
+    /**
+     * A name the service stores in lower case is authorized as that name, so a Deny on {@code subgrp:prod} binds
+     * {@code PROD}. An ARN a request gives keeps its spelling, which is how a group an older build stored as
+     * {@code PROD} is still reached.
+     */
+    @Test
+    void rdsNamesStoredInLowerCaseAreAuthorizedInLowerCaseAndAnArnKeepsItsSpelling() {
+        String prefix = "arn:aws:rds:us-east-1:" + ACCOUNT + ":";
+        setFormBody("DBSubnetGroupName=PROD");
+        assertEquals(List.of(prefix + "subgrp:prod"),
+                builder.buildResources("rds", "rds:DeleteDBSubnetGroup", ctx, "us-east-1", ACCOUNT, "aws"));
+        setFormBody("DBInstanceIdentifier=MyDb&DBSubnetGroupName=Subnets");
+        assertEquals(List.of(prefix + "db:mydb", prefix + "subgrp:subnets"),
+                builder.buildResources("rds", "rds:CreateDBInstance", ctx, "us-east-1", ACCOUNT, "aws"));
+        for (String action : List.of("AddTagsToResource", "ListTagsForResource")) {
+            setFormBody("ResourceName=" + prefix + "subgrp:PROD");
+            assertEquals(List.of(prefix + "subgrp:PROD"),
+                    builder.buildResources("rds", "rds:" + action, ctx, "us-east-1", ACCOUNT, "aws"));
+        }
     }
 
     // ── IAM ──────────────────────────────────────────────────────────────────────
@@ -997,8 +1019,8 @@ class ResourceArnBuilderTest {
 
     /**
      * A group call is checked on the group its name names, as the Service Reference formats a log group, with no
-     * trailing {@code :*}; the evaluator matches a policy naming the group with one for the group's own management
-     * actions ({@code LogGroupArnPolicyCompatibilityTest}).
+     * trailing {@code :*}; the evaluator matches a policy naming the group with one for every action on a group but
+     * the three ARN tagging ones ({@code LogGroupArnPolicyCompatibilityTest}).
      */
     @Test
     void logGroupTargetsAreTheGroupTheRequestNamesFromTheTable() {
@@ -1215,7 +1237,8 @@ class ResourceArnBuilderTest {
 
     /** The checks of a DynamoDB request checked by its parts, each statement parsed as DynamoDB parses it. */
     private List<RequestResources.Target> dynamoDbTargets(String operation) {
-        return reading(new DynamoDbStoredResourceArns(mock(DynamoDbTableAccess.class), mock(DynamoDbStreamService.class)))
+        return reading(new DynamoDbStoredResourceArns(mock(DynamoDbTableAccess.class),
+                mock(DynamoDbStreamService.class), mock(NativeDynamoDbJsonHandler.class)))
                 .targets("dynamodb", "dynamodb:" + operation, ctx, "us-east-1", ACCOUNT, "aws");
     }
 
@@ -1263,13 +1286,25 @@ class ResourceArnBuilderTest {
         assertEquals(List.of(export), dynamoDb("DescribeExport"));
     }
 
+    /**
+     * A point in time restore is checked as its own action on its source table, and as each read and write action the
+     * backup page's example policies allow beside it on its target table.
+     */
     @Test
-    void dynamoDbChecksThePointInTimeRestoreOnItsSourceTable() {
+    void dynamoDbChecksThePointInTimeRestoreOnItsSourceTableAndItsReadsAndWritesOnItsTarget() {
         setJsonBody("{\"SourceTableName\":\"Music\",\"TargetTableName\":\"MusicCopy\"}");
-        assertEquals(List.of(DDB + "Music"), dynamoDb("RestoreTableToPointInTime"));
+        assertTrue(RequestResources.checkedByParts("dynamodb:RestoreTableToPointInTime"));
+        List<RequestResources.Target> targets = dynamoDbTargets("RestoreTableToPointInTime");
+        assertEquals(List.of("dynamodb:RestoreTableToPointInTime", "dynamodb:PutItem", "dynamodb:UpdateItem",
+                        "dynamodb:DeleteItem", "dynamodb:GetItem", "dynamodb:Query", "dynamodb:Scan",
+                        "dynamodb:BatchWriteItem"),
+                targets.stream().map(RequestResources.Target::action).toList());
+        assertEquals(List.of(DDB + "Music"), targets.getFirst().resources());
+        assertEquals(List.of(List.of(DDB + "MusicCopy")), targets.stream().skip(1)
+                .map(RequestResources.Target::resources).distinct().toList());
         String source = "arn:aws:dynamodb:eu-west-2:000000000000:table/Music";
         setJsonBody("{\"SourceTableArn\":\"" + source + "\",\"TargetTableName\":\"MusicCopy\"}");
-        assertEquals(source, dynamoDb("RestoreTableToPointInTime").getFirst());
+        assertEquals(source, dynamoDbTargets("RestoreTableToPointInTime").getFirst().resources().getFirst());
     }
 
     /** A batch's tables are the keys of its RequestItems, which botocore keys by the shape a table's name has. */
@@ -1647,6 +1682,25 @@ class ResourceArnBuilderTest {
         assertEquals(List.of(KMS_ALIAS_ARN, KMS_KEY_ARN, KMS_OTHER_KEY_ARN), kms(backed, "UpdateAlias"));
         setJsonBody("{\"AliasName\":\"alias/app\"}");
         assertEquals(List.of(KMS_ALIAS_ARN, KMS_OTHER_KEY_ARN), kms(backed, "DeleteAlias"));
+    }
+
+    /**
+     * UpdatePrimaryRegion is checked on the key its {@code KeyId} names and on that key in its {@code PrimaryRegion},
+     * the replica it makes the primary; on the first alone when that is no Region name, which KMS refuses.
+     */
+    @Test
+    void updatePrimaryRegionIsCheckedOnTheKeyInBothRegions() {
+        KmsService kms = mock(KmsService.class);
+        when(kms.findKeyArnOfAccount(any(), any(), any())).thenReturn(Optional.empty());
+        ResourceArnBuilder backed = backedBy(kms);
+        String key = ":" + ACCOUNT + ":key/mrk-1234abcd12ab34cd56ef1234567890ab";
+        String primary = "arn:aws:kms:us-east-1" + key;
+        for (String keyId : List.of("mrk-1234abcd12ab34cd56ef1234567890ab", primary)) {
+            setJsonBody("{\"KeyId\":\"" + keyId + "\",\"PrimaryRegion\":\"us-west-2\"}");
+            assertEquals(List.of(primary, "arn:aws:kms:us-west-2" + key), kms(backed, "UpdatePrimaryRegion"));
+        }
+        setJsonBody("{\"KeyId\":\"" + primary + "\",\"PrimaryRegion\":\"us-*\"}");
+        assertEquals(List.of(primary), kms(backed, "UpdatePrimaryRegion"));
     }
 
     /**
@@ -2448,8 +2502,9 @@ class ResourceArnBuilderTest {
     }
 
     /**
-     * A version or alias written into the function's name is part of the name it is checked on; the Qualifier member
-     * names nothing for an action the Service Reference gives the function alone.
+     * A version or alias written into the function's name is part of the name it is checked on. The Qualifier member
+     * names the version or alias an invoke is checked on, as measured on AWS (#11687), and nothing for another action
+     * the Service Reference gives the function alone.
      */
     @Test
     void aQualifierInTheNameIsPartOfTheFunctionItNames() {
@@ -2458,10 +2513,58 @@ class ResourceArnBuilderTest {
         assertEquals(Set.of(OTHER_FUNCTION + ":live", FUNCTION + ":live"), Set.copyOf(lambda("POST",
                 "/2015-03-31/functions/" + OTHER_FUNCTION + ":live/invocations", "Invoke")));
         queryParams.putSingle("Qualifier", "1");
-        assertEquals(List.of(FUNCTION), lambda("POST", "/2015-03-31/functions/my-function/invocations", "Invoke"));
+        assertEquals(List.of(FUNCTION + ":1"), lambda("POST", "/2015-03-31/functions/my-function/invocations",
+                "Invoke"));
         assertEquals(List.of(FUNCTION), lambda("GET", "/2015-03-31/functions/my-function", "GetFunction"));
-        assertEquals(List.of(FUNCTION), lambda("POST",
+        assertEquals(List.of(FUNCTION + ":1"), lambda("POST",
                 "/2021-11-15/functions/my-function/response-streaming-invocations", "InvokeWithResponseStream"));
+    }
+
+    /**
+     * A function name that already names a version or alias is checked on it, whatever {@code Qualifier} gives. AWS
+     * checks a name and a {@code Qualifier} that agree once, on the alias (#11687, round 10). A pair that disagrees is
+     * checked on the name's, as on {@code main}, and the handler then refuses it with 400; AWS refuses it with that
+     * 400 before authorizing.
+     */
+    @Test
+    void aQualifierPastOneInTheNameIsCheckedOnTheName() {
+        for (String operation : List.of("Invoke", "InvokeWithResponseStream")) {
+            String path = operation.equals("Invoke") ? "/2015-03-31/functions/%s/invocations"
+                    : "/2021-11-15/functions/%s/response-streaming-invocations";
+            for (String name : List.of("my-function:live", FUNCTION + ":live")) {
+                for (String qualifier : List.of("live", "1")) {
+                    queryParams.putSingle("Qualifier", qualifier);
+                    assertEquals(List.of(FUNCTION + ":live"), lambda("POST", path.formatted(name), operation),
+                            operation + " " + name + " Qualifier=" + qualifier);
+                }
+            }
+        }
+    }
+
+    /**
+     * The Lambda Developer Guide's table of actions a version or alias restricts ("Supported IAM actions and function
+     * behaviors") lists these beside the invokes: each is checked on the version or alias its {@code Qualifier} names,
+     * and on the function when it gives none. Paths as botocore's Lambda model gives them.
+     */
+    @Test
+    void theOtherOperationsTheGuideRestrictsAreCheckedOnTheVersionOrAliasTheirQualifierNames() {
+        Map<String, String[]> operations = Map.of(
+                "AddPermission", new String[] {"POST", "/2015-03-31/functions/my-function/policy"},
+                "RemovePermission", new String[] {"DELETE", "/2015-03-31/functions/my-function/policy/s1"},
+                "CreateFunctionUrlConfig", new String[] {"POST", "/2021-10-31/functions/my-function/url"},
+                "GetFunctionUrlConfig", new String[] {"GET", "/2021-10-31/functions/my-function/url"},
+                "UpdateFunctionUrlConfig", new String[] {"PUT", "/2021-10-31/functions/my-function/url"},
+                "DeleteFunctionUrlConfig", new String[] {"DELETE", "/2021-10-31/functions/my-function/url"},
+                "ListDurableExecutionsByFunction",
+                new String[] {"GET", "/2025-12-01/functions/my-function/durable-executions"},
+                "StopDurableExecutionsByFunction",
+                new String[] {"POST", "/2025-12-01/functions/my-function/durable-executions/stop"});
+        operations.forEach((operation, route) -> {
+            queryParams.remove("Qualifier");
+            assertEquals(List.of(FUNCTION), lambda(route[0], route[1], operation), operation + " without Qualifier");
+            queryParams.putSingle("Qualifier", "1");
+            assertEquals(List.of(FUNCTION + ":1"), lambda(route[0], route[1], operation), operation + " Qualifier=1");
+        });
     }
 
     /** Provisioned concurrency acts on the alias or version its Qualifier names, of the function it names. */

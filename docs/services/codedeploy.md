@@ -11,7 +11,7 @@ Floci implements the CodeDeploy API — stored-state management for applications
 - `arn:aws:codedeploy:<region>:<account>:deploymentconfig:<name>`
 - `arn:aws:codedeploy:<region>:<account>:deployment:<id>`
 
-## Supported Operations (35 total)
+## Supported Operations (43 total)
 
 ### Applications
 
@@ -19,8 +19,8 @@ Floci implements the CodeDeploy API — stored-state management for applications
 |---|---|
 | `CreateApplication` | Supports `computePlatform`: `Server`, `Lambda`, `ECS` |
 | `GetApplication` | Returns application metadata |
-| `UpdateApplication` | Renames an application |
-| `DeleteApplication` | Removes application and all its deployment groups; succeeds when the application does not exist |
+| `UpdateApplication` | Renames an application, which keeps its deployment groups, revisions and tags |
+| `DeleteApplication` | Removes application and all its deployment groups and revisions; succeeds when the application does not exist |
 | `ListApplications` | Lists application names with `nextToken` continuation |
 | `BatchGetApplications` | Returns info for multiple applications |
 
@@ -34,6 +34,20 @@ the request filters;
 malformed tokens return `InvalidNextTokenException` (HTTP 400). Omitted, null,
 and empty tokens start at the first page. This change preserves the service's
 existing application storage and region visibility.
+
+### Application Revisions
+
+| Operation | Notes |
+|---|---|
+| `RegisterApplicationRevision` | Registers an S3, GitHub, `String` or `AppSpecContent` revision; registering it again replaces its description |
+| `GetApplicationRevision` | Returns the revision at a location, with the deployment groups it is the target revision of |
+| `BatchGetApplicationRevisions` | Up to 25 revisions; one that is not registered is left out |
+| `ListApplicationRevisions` | Filters by S3 bucket, key prefix and `deployed`, sorts by any of the three times, 100 per page |
+
+A deployment registers its revision when the application does not have it yet, records when it was
+used, and makes it the `targetRevision` of its deployment group. An S3 revision registered with a
+`version` or an `eTag` is found only when the request gives them too. Floci does not check that the
+S3 object or the GitHub commit exists.
 
 ### Deployment Groups
 
@@ -92,6 +106,7 @@ Stack deletion removes the owned configuration.
 | `BatchGetDeployments` | Returns info for multiple deployments |
 | `ListDeploymentTargets` | Returns target IDs for a deployment |
 | `BatchGetDeploymentTargets` | Returns target details including lifecycle event status |
+| `GetDeploymentTarget` | Returns one target of a deployment |
 | `PutLifecycleEventHookExecutionStatus` | Called by lifecycle hook Lambda to report `Succeeded` or `Failed`; failure triggers auto-rollback |
 
 ### Tagging
@@ -101,6 +116,14 @@ Stack deletion removes the owned configuration.
 | `TagResource` | Tags any resource by ARN |
 | `UntagResource` | Removes specific tag keys |
 | `ListTagsForResource` | Returns tags for a resource ARN |
+
+### GitHub Connections and External IDs
+
+| Operation | Notes |
+|---|---|
+| `ListGitHubAccountTokenNames` | Always empty: a connection is made only in the CodeDeploy console |
+| `DeleteGitHubAccountToken` | Answers `GitHubAccountTokenDoesNotExistException` for any name |
+| `DeleteResourcesByExternalId` | Succeeds and deletes nothing: Floci runs no CloudFormation blue/green deployment, the only source of an external ID |
 
 ### On-Premises Instances
 
@@ -146,13 +169,13 @@ The following 17 configurations are always available (matching real AWS):
 For `computePlatform: ECS`, `CreateDeployment` performs a full blue/green traffic shift against a real ECS service and ELB v2 listener:
 
 1. Parses the AppSpec (JSON, `revisionType: AppSpecContent`) to extract the target task definition, container name, and port
-2. Creates a **green task set** on the ECS service (via `CreateTaskSet`) pointing to the new task definition
+2. Creates a **green task set** on the ECS service (via `CreateTaskSet`) pointing to the new task definition, registered in the green target group. For a service that uses the `CODE_DEPLOY` deployment controller it also starts the task set's tasks, and the deployment fails if they do not all run. The service's own scheduler leaves them alone until the task set is primary
 3. Runs lifecycle hook Lambdas in order: `BeforeInstall` → (install) → `AfterInstall` → `BeforeAllowTraffic` → (traffic shift) → `AfterAllowTraffic`
 4. **Traffic shift** — atomically updates the ELB v2 listener's default forward rule:
    - `ECSAllAtOnce`: immediately shifts 100% of traffic to the green target group
    - `ECSCanary*`: shifts the canary percentage first, waits a short interval (capped at 5 s in emulator), then shifts to 100%
    - `ECSLinear*`: shifts traffic in equal increments (capped at 2 s per step in emulator)
-5. Promotes the green task set to **PRIMARY** on the ECS service and deletes the original blue task set
+5. Promotes the green task set to **PRIMARY** on the ECS service, which then takes the green task set's task definition and target group, and deletes the original blue task set. The service's scheduler stops the blue tasks once the green ones run. A green task set that is not promoted is deleted, and its tasks stop, after any listener that already shifted is moved back. The two target groups of the pair swap roles with every deployment: the replacement uses the one the service is not serving from
 6. Marks the deployment `Succeeded`; if any lifecycle hook reports `Failed`, the deployment is marked `Failed`
 
 **Compute platform resolution**: `computePlatform` is set on the Application at creation time. The deployment group inherits it — you do not pass `computePlatform` to `CreateDeploymentGroup`.

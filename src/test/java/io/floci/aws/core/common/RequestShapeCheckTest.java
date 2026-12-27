@@ -89,6 +89,26 @@ class RequestShapeCheckTest {
         assertAccepted("{\"When\": \"not a number\", \"Nested\": {\"When\": {}}}");
     }
 
+    /**
+     * A service whose handler answers an operation its model lacks checks only the ones it has, with the unmeasured
+     * wording; a whole-body check takes an operation the model lacks as Floci's wiring defect.
+     */
+    @Test
+    void onlyAnOperationTheModelHasIsCheckedWhereTheHandlerAnswersTheRest() throws Exception {
+        RequestShapeCheck.Operations shapes = new RequestShapeCheck.Operations("aws/codebuild-request-shapes.json",
+                "CodeBuild request shapes", RequestShapeCheck.UNMEASURED_WORDING);
+        JsonNode privileged = MAPPER.readTree("{\"environment\": {\"privilegedMode\": 1}}");
+
+        AwsException refused = assertThrows(AwsException.class, () -> shapes.checkKnown("CreateProject", privileged));
+        assertEquals("SerializationException", refused.getErrorCode());
+        assertEquals("NUMBER_VALUE can not be converted to a Boolean", refused.getMessage());
+        assertEquals("Start of list found where not expected", assertThrows(AwsException.class,
+                () -> shapes.checkKnown("CreateProject", MAPPER.readTree("{\"environment\": []}"))).getMessage());
+        assertDoesNotThrow(() -> shapes.checkKnown("NotAnOperation", privileged));
+        assertEquals("InternalFailure", assertThrows(AwsException.class,
+                () -> shapes.check("NotAnOperation", privileged)).getErrorCode());
+    }
+
     @Test
     void aMessageLeftOutAnswersWithTheCodeAlone() {
         RequestShapeCheck.Messages silent = new RequestShapeCheck.Messages("Refused", "object", null,

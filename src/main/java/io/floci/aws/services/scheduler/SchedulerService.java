@@ -2,7 +2,6 @@ package io.floci.aws.services.scheduler;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
@@ -10,6 +9,7 @@ import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.scheduler.model.KinesisParameters;
 import io.floci.aws.services.scheduler.model.Schedule;
 import io.floci.aws.services.scheduler.model.ScheduleGroup;
 import io.floci.aws.services.scheduler.model.ScheduleRequest;
@@ -17,11 +17,7 @@ import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
-import tools.jackson.core.JacksonException;
 import tools.jackson.core.type.TypeReference;
-import tools.jackson.databind.DeserializationFeature;
-import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.ObjectReader;
 
 import java.time.Clock;
 import java.time.DateTimeException;
@@ -31,6 +27,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.function.Function;
 import java.util.regex.Pattern;
 
 @ApplicationScoped
@@ -43,31 +40,29 @@ public class SchedulerService implements StoredResourceArns {
     private static final Pattern ROLE_ARN_PATTERN = Pattern.compile(
             "arn:(?:" + AwsArnUtils.PARTITION_REGEX + "):iam::\\d{12}:role/[\\w+=,.@/-]+");
     private static final String ROLE_ARN_MODEL_PATTERN = "^arn:aws(-[a-z]+)?:iam::\\d{12}:role\\/[\\w+=,.@\\/-]+$"; // partition-literal: the Scheduler model's RoleArn pattern, quoted verbatim in the error message
-    private static final String DEFAULT_GROUP = "default";
+    static final String DEFAULT_GROUP = "default";
     private static final String GROUP_RESOURCE = "schedule-group/";
     // ListScheduleGroups and ListSchedules model MaxResults as 1-100 and NextToken as 1-2048 chars.
     private static final int MAX_PAGE_SIZE = 100;
     private static final int MAX_TOKEN_LENGTH = 2048;
-    // FAIL_ON_TRAILING_TOKENS matters here: without it an Input of "{} garbage" parses as the
-    // leading object and the rest is silently dropped, so a value AWS rejects would be stored.
-    private static final ObjectReader JSON = JacksonConfig.jsonMapperBuilder()
-            .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
-            .build()
-            .readerFor(JsonNode.class);
 
     private final StorageBackend<String, ScheduleGroup> groupStore;
     private final StorageBackend<String, Schedule> scheduleStore;
     private final RegionResolver regionResolver;
     private final Clock clock;
+    private final Function<Schedule, Optional<String>> assumeRefusal;
 
     @Inject
-    public SchedulerService(StorageFactory storageFactory, RegionResolver regionResolver) {
+    public SchedulerService(StorageFactory storageFactory, RegionResolver regionResolver,
+                            SchedulerExecutionRole executionRole) {
         this(
                 storageFactory.create("scheduler", "scheduler-groups.json",
                         new TypeReference<Map<String, ScheduleGroup>>() {}),
                 storageFactory.create("scheduler", "scheduler-schedules.json",
                         new TypeReference<Map<String, Schedule>>() {}),
-                regionResolver
+                regionResolver,
+                Clock.systemUTC(),
+                executionRole::assumeRefusal
         );
     }
 
@@ -81,10 +76,19 @@ public class SchedulerService implements StoredResourceArns {
                      StorageBackend<String, Schedule> scheduleStore,
                      RegionResolver regionResolver,
                      Clock clock) {
+        this(groupStore, scheduleStore, regionResolver, clock, schedule -> Optional.empty());
+    }
+
+    SchedulerService(StorageBackend<String, ScheduleGroup> groupStore,
+                     StorageBackend<String, Schedule> scheduleStore,
+                     RegionResolver regionResolver,
+                     Clock clock,
+                     Function<Schedule, Optional<String>> assumeRefusal) {
         this.clock = clock;
         this.groupStore = groupStore;
         this.scheduleStore = scheduleStore;
         this.regionResolver = regionResolver;
+        this.assumeRefusal = assumeRefusal;
     }
 
     // ──────────────────────────── IAM lookups ────────────────────────────
@@ -155,13 +159,11 @@ public class SchedulerService implements StoredResourceArns {
     public ScheduleGroup createScheduleGroup(String name, Map<String, String> tags, String region) {
         validateName(name);
         if (DEFAULT_GROUP.equals(name)) {
-            throw new AwsException("ConflictException",
-                    "ScheduleGroup already exists: " + name, 409);
+            throw defaultGroupIsFixed();
         }
         String key = groupKey(region, name);
         if (groupStore.get(key).isPresent()) {
-            throw new AwsException("ConflictException",
-                    "ScheduleGroup already exists: " + name, 409);
+            throw new AwsException("ConflictException", "Schedule group " + name + " already exists.", 409);
         }
         Instant now = clock.instant();
         ScheduleGroup group = new ScheduleGroup(
@@ -186,21 +188,17 @@ public class SchedulerService implements StoredResourceArns {
         }
         validateName(effectiveName);
         return groupStore.get(groupKey(region, effectiveName))
-                .orElseThrow(() -> new AwsException("ResourceNotFoundException",
-                        "ScheduleGroup not found: " + effectiveName, 404));
+                .orElseThrow(() -> groupNotFound(effectiveName));
     }
 
     /** Synchronized with {@link #recordFire}, so a fire recorded during the cascade cannot restore a schedule. */
     public synchronized void deleteScheduleGroup(String name, String region) {
         validateName(name);
         if (DEFAULT_GROUP.equals(name)) {
-            throw new AwsException("ValidationException",
-                    "Cannot delete the default schedule group.", 400);
+            throw defaultGroupIsFixed();
         }
         String key = groupKey(region, name);
-        groupStore.get(key)
-                .orElseThrow(() -> new AwsException("ResourceNotFoundException",
-                        "ScheduleGroup not found: " + name, 404));
+        groupStore.get(key).orElseThrow(() -> groupNotFound(name));
 
         // Cascade-delete all schedules in this group (matches AWS behavior)
         String schedulePrefix = "schedule:" + region + ":" + name + ":";
@@ -273,19 +271,13 @@ public class SchedulerService implements StoredResourceArns {
 
     // ──────────────────────────── Schedules ────────────────────────────
 
-    public Schedule createSchedule(ScheduleRequest req, String region) {
+    public synchronized Schedule createSchedule(ScheduleRequest req, String region) {
         validateName(req.getName());
-        validateScheduleRequest(req);
         String effectiveGroup = resolveAndValidateGroup(req.getGroupName());
+        validateScheduleRequest(req, region);
         getScheduleGroup(effectiveGroup, region); // verify group exists
+        validateExpression(req);
 
-        String key = scheduleKey(region, effectiveGroup, req.getName());
-        if (scheduleStore.get(key).isPresent()) {
-            throw new AwsException("ConflictException",
-                    "Schedule already exists: " + req.getName(), 409);
-        }
-
-        Instant now = clock.instant();
         Schedule schedule = new Schedule();
         schedule.setName(req.getName());
         schedule.setArn(buildScheduleArn(region, effectiveGroup, req.getName()));
@@ -300,10 +292,17 @@ public class SchedulerService implements StoredResourceArns {
         schedule.setStartDate(req.getStartDate());
         schedule.setEndDate(req.getEndDate());
         schedule.setKmsKeyArn(req.getKmsKeyArn());
+        schedule.setAccountId(regionResolver.getAccountId());
+        requireRoleSchedulerCanAssume(schedule);
+
+        String key = scheduleKey(region, effectiveGroup, req.getName());
+        if (scheduleStore.get(key).isPresent()) {
+            throw new AwsException("ConflictException", "Schedule " + req.getName() + " already exists.", 409);
+        }
+
+        Instant now = clock.instant();
         schedule.setCreationDate(now);
         schedule.setLastModificationDate(now);
-        schedule.setAccountId(regionResolver.getAccountId());
-
         scheduleStore.put(key, schedule);
         LOG.infov("Created schedule: {0} in group {1}, region {2}", req.getName(), effectiveGroup, region);
         return schedule;
@@ -311,20 +310,15 @@ public class SchedulerService implements StoredResourceArns {
 
     public Schedule getSchedule(String name, String groupName, String region) {
         validateName(name);
-        String effectiveGroup = resolveAndValidateGroup(groupName);
-        return scheduleStore.get(scheduleKey(region, effectiveGroup, name))
-                .orElseThrow(() -> new AwsException("ResourceNotFoundException",
-                        "Schedule not found: " + name, 404));
+        return requireSchedule(name, resolveAndValidateGroup(groupName), region);
     }
 
     public synchronized Schedule updateSchedule(ScheduleRequest req, String region) {
         validateName(req.getName());
-        validateScheduleRequest(req);
         String effectiveGroup = resolveAndValidateGroup(req.getGroupName());
-        String key = scheduleKey(region, effectiveGroup, req.getName());
-        Schedule existing = scheduleStore.get(key)
-                .orElseThrow(() -> new AwsException("ResourceNotFoundException",
-                        "Schedule not found: " + req.getName(), 404));
+        validateScheduleRequest(req, region);
+        Schedule existing = requireSchedule(req.getName(), effectiveGroup, region);
+        validateExpression(req);
 
         Instant now = clock.instant();
         Schedule updated = new Schedule();
@@ -346,7 +340,12 @@ public class SchedulerService implements StoredResourceArns {
         updated.setLastModificationDate(now);
         updated.setLastFiredAt(existing.getLastFiredAt());
 
-        scheduleStore.put(key, updated);
+        // AWS checks the role of an update only when the update names another one.
+        if (existing.getTarget() == null
+                || !Objects.equals(existing.getTarget().getRoleArn(), updated.getTarget().getRoleArn())) {
+            requireRoleSchedulerCanAssume(updated);
+        }
+        scheduleStore.put(scheduleKey(region, effectiveGroup, req.getName()), updated);
         LOG.infov("Updated schedule: {0} in group {1}", req.getName(), effectiveGroup);
         return updated;
     }
@@ -354,11 +353,8 @@ public class SchedulerService implements StoredResourceArns {
     public synchronized void deleteSchedule(String name, String groupName, String region) {
         validateName(name);
         String effectiveGroup = resolveAndValidateGroup(groupName);
-        String key = scheduleKey(region, effectiveGroup, name);
-        scheduleStore.get(key)
-                .orElseThrow(() -> new AwsException("ResourceNotFoundException",
-                        "Schedule not found: " + name, 404));
-        scheduleStore.delete(key);
+        requireSchedule(name, effectiveGroup, region);
+        scheduleStore.delete(scheduleKey(region, effectiveGroup, name));
         LOG.infov("Deleted schedule: {0} in group {1}", name, effectiveGroup);
     }
 
@@ -430,10 +426,13 @@ public class SchedulerService implements StoredResourceArns {
 
     public PaginatedResult<Schedule> listSchedules(String groupName, String namePrefix, String state,
                                                    Integer maxResults, String nextToken, String region) {
-        return Pagination.paginate(listSchedules(groupName, namePrefix, state, region),
+        PaginatedResult<Schedule> page = Pagination.paginate(listSchedules(groupName, namePrefix, state, region),
                 schedule -> schedule.getGroupName() + ":" + schedule.getName(),
                 maxResults, nextToken, MAX_PAGE_SIZE, MAX_PAGE_SIZE, MAX_TOKEN_LENGTH,
                 "ValidationException", pageNamespace("ListSchedules", region), true);
+        // AWS refuses a bad token before a missing group.
+        getScheduleGroup(groupName, region);
+        return page;
     }
 
     private String pageNamespace(String operation, String region) {
@@ -456,6 +455,21 @@ public class SchedulerService implements StoredResourceArns {
         }
     }
 
+    private Schedule requireSchedule(String name, String group, String region) {
+        getScheduleGroup(group, region);
+        return scheduleStore.get(scheduleKey(region, group, name)).orElseThrow(() -> new AwsException(
+                "ResourceNotFoundException", "Schedule " + name + " does not exist.", 404));
+    }
+
+    private static AwsException groupNotFound(String name) {
+        return new AwsException("ResourceNotFoundException", "Schedule group " + name + " does not exist.", 404);
+    }
+
+    private static AwsException defaultGroupIsFixed() {
+        return new AwsException("ValidationException",
+                "This operation cannot be performed on schedule group " + DEFAULT_GROUP + ".", 400);
+    }
+
     private String resolveAndValidateGroup(String groupName) {
         if (groupName == null || groupName.isBlank()) {
             return DEFAULT_GROUP;
@@ -464,7 +478,7 @@ public class SchedulerService implements StoredResourceArns {
         return groupName;
     }
 
-    private void validateScheduleRequest(ScheduleRequest req) {
+    private void validateScheduleRequest(ScheduleRequest req, String region) {
         if (req.getScheduleExpression() == null || req.getScheduleExpression().isBlank()) {
             throw SmithyValidationErrors.validationException(
                     SmithyValidationErrors.notNull("scheduleExpression"));
@@ -473,12 +487,6 @@ public class SchedulerService implements StoredResourceArns {
             throw SmithyValidationErrors.validationException(
                     "Value '" + req.getScheduleExpression()
                             + "' at 'scheduleExpression' failed to satisfy constraint: Member must have length less than or equal to 256");
-        }
-        try {
-            SchedulerExpressionParser.validate(req.getScheduleExpression(), req.getScheduleExpressionTimezone());
-        } catch (IllegalArgumentException | DateTimeException | ArithmeticException e) {
-            throw new AwsException("ValidationException",
-                    "Invalid ScheduleExpression: " + e.getMessage(), 400);
         }
         if (req.getFlexibleTimeWindow() == null) {
             throw SmithyValidationErrors.validationException(
@@ -493,16 +501,6 @@ public class SchedulerService implements StoredResourceArns {
         if (!"OFF".equals(flexibleTimeWindowMode) && !"FLEXIBLE".equals(flexibleTimeWindowMode)) {
             throw SmithyValidationErrors.validationException(
                     "Value '" + flexibleTimeWindowMode + "' at 'flexibleTimeWindow.mode' failed to satisfy constraint: Member must satisfy enum value set: [OFF, FLEXIBLE]");
-        }
-        if ("FLEXIBLE".equals(flexibleTimeWindowMode)
-                && req.getFlexibleTimeWindow().getMaximumWindowInMinutes() == null) {
-            throw SmithyValidationErrors.validationException(
-                    SmithyValidationErrors.notNull("flexibleTimeWindow.maximumWindowInMinutes"));
-        }
-        if ("OFF".equals(flexibleTimeWindowMode)
-                && req.getFlexibleTimeWindow().getMaximumWindowInMinutes() != null) {
-            throw SmithyValidationErrors.validationException(
-                    "Value at 'flexibleTimeWindow.maximumWindowInMinutes' failed to satisfy constraint: Member must be null when flexibleTimeWindow.mode is OFF");
         }
         if (req.getTarget() == null) {
             throw SmithyValidationErrors.validationException(
@@ -533,37 +531,76 @@ public class SchedulerService implements StoredResourceArns {
             throw SmithyValidationErrors.validationException(
                     SmithyValidationErrors.notNull("target.deadLetterConfig.arn"));
         }
+        requireValidPartitionKey(req.getTarget().getKinesisParameters());
+        SchedulerRequestShapes.checkEventBridgeV2Parameters(req.getTarget());
         String input = req.getTarget().getInput();
-        if (input != null && requiresJsonInput(req.getTarget().getArn()) && !isWellFormedJson(input)) {
+        if (input != null && input.isEmpty()) {
             throw SmithyValidationErrors.validationException(
-                    "Value at 'target.input' failed to satisfy constraint: Member must be well-formed JSON for Lambda, Step Functions, and EventBridge targets");
+                    SmithyValidationErrors.lengthTooShort("target.input", input, 1));
         }
-    }
-
-    /**
-     * Templated Lambda, Step Functions and EventBridge targets require well-formed JSON
-     * {@code Input} (API reference, {@code Target.Input}); other templated targets accept any
-     * text, and universal ({@code aws-sdk}) targets are only checked when invoked.
-     */
-    private static boolean requiresJsonInput(String targetArn) {
-        return AwsArnUtils.isArnFor(targetArn, "lambda")
-                || AwsArnUtils.isArnFor(targetArn, "states")
-                || AwsArnUtils.isArnFor(targetArn, "events");
-    }
-
-    /**
-     * A blank value is rejected up front: {@code Input} has a minimum length of 1, and
-     * {@code readTree} returns a missing node for it instead of failing.
-     */
-    private static boolean isWellFormedJson(String value) {
-        if (value.isBlank()) {
-            return false;
+        if (!regionResolver.getAccountId().equals(AwsArnUtils.parse(req.getTarget().getRoleArn()).accountId())) {
+            throw new AwsException("AccessDeniedException", "Cross-account pass role is not allowed.", 403);
         }
         try {
-            JSON.readTree(value);
-            return true;
-        } catch (JacksonException e) {
-            return false;
+            SchedulerExpressionParser.resolveZone(req.getScheduleExpressionTimezone());
+        } catch (DateTimeException e) {
+            throw new AwsException("ValidationException",
+                    "Invalid timezone " + req.getScheduleExpressionTimezone() + ".", 400);
+        }
+        String targetArn = req.getTarget().getArn();
+        if (AwsArnUtils.isArnFor(targetArn, "scheduler")) {
+            UniversalTargetInput.requireValid(targetArn, input);
+        } else {
+            TemplatedTargetArn.requireValid(targetArn, region);
+            TemplatedTargetInput.requireValid(targetArn, input);
+            TemplatedTargetParameters.requireValid(req.getTarget());
+        }
+        if ("FLEXIBLE".equals(flexibleTimeWindowMode)
+                && req.getFlexibleTimeWindow().getMaximumWindowInMinutes() == null) {
+            throw new AwsException("ValidationException",
+                    "MaximumWindowInMinutes must be provided when FlexibleTimeWindowMode is set to FLEXIBLE.", 400);
+        }
+        if ("OFF".equals(flexibleTimeWindowMode)
+                && req.getFlexibleTimeWindow().getMaximumWindowInMinutes() != null) {
+            throw new AwsException("ValidationException",
+                    "MaximumWindowInMinutes must not be provided when FlexibleTimeWindowMode is set to OFF.", 400);
+        }
+    }
+
+    /** AWS looks up the group and the schedule before it reads the expression. */
+    private static void validateExpression(ScheduleRequest req) {
+        try {
+            SchedulerExpressionParser.validate(req.getScheduleExpression(), req.getScheduleExpressionTimezone());
+        } catch (IllegalArgumentException | DateTimeException | ArithmeticException e) {
+            throw new AwsException("ValidationException",
+                    "Invalid Schedule Expression " + req.getScheduleExpression() + ".", 400);
+        }
+    }
+
+    private static void requireValidPartitionKey(KinesisParameters kinesis) {
+        if (kinesis == null) {
+            return;
+        }
+        String path = "target.kinesisParameters.partitionKey";
+        String partitionKey = kinesis.getPartitionKey();
+        String violation = partitionKey == null ? SmithyValidationErrors.notNull(path)
+                : SmithyValidationErrors.lengthOutOfRange(path, partitionKey, 1, 256);
+        if (violation != null) {
+            throw SmithyValidationErrors.validationException(violation);
+        }
+    }
+
+    private void requireRoleSchedulerCanAssume(Schedule schedule) {
+        String partition = AwsArnUtils.parse(schedule.getArn()).partition();
+        if (!partition.equals(AwsArnUtils.parse(schedule.getTarget().getRoleArn()).partition())) {
+            throw new AwsException("ValidationException",
+                    "The execution role you provide must belong to \"" + partition + "\" partition.", 400);
+        }
+        Optional<String> refusal = assumeRefusal.apply(schedule);
+        if (refusal.isPresent()) {
+            LOG.debugv("Schedule {0} names a role Scheduler cannot assume: {1}", schedule.getArn(), refusal.get());
+            throw new AwsException("ValidationException",
+                    "The execution role you provide must allow AWS EventBridge Scheduler to assume the role.", 400);
         }
     }
 

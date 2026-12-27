@@ -53,6 +53,7 @@ import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.not;
+import static org.hamcrest.Matchers.startsWith;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -395,6 +396,70 @@ class IamRequestResourceEnforcementIntegrationTest {
         refusedJson(createAlias(user.accessKeyId(), version), "states:CreateStateMachineAlias");
         user.policy(allowOn("states:CreateStateMachineAlias", arn));
         createAlias(user.accessKeyId(), version).statusCode(200);
+    }
+
+    /**
+     * Publishing a version through CreateStateMachine's or UpdateStateMachine's {@code publish} also needs
+     * {@code states:PublishStateMachineVersion}, as the developer guide says; a request not publishing, or setting it
+     * to false, does not.
+     */
+    @Test
+    void publishingThroughACreateOrAnUpdateNeedsPublishStateMachineVersion() {
+        String name = "res-publish-" + suffix();
+        String role = EnforcementFixtures.createRole(cleanup, baseUri.getPort(), ACCOUNT, "/", name + "-role",
+                "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Action\":\"lambda:*\","
+                        + "\"Resource\":\"*\"}]}");
+        User user = user("res-publish");
+        String allowed = allowOn("states:CreateStateMachine", "*") + "," + allowOn("states:UpdateStateMachine", "*")
+                + "," + allowOn("iam:PassRole", role);
+        user.policy(allowed);
+        refusedJson(writeStateMachine(user, "CreateStateMachine",
+                "\"name\":\"" + name + "\",\"roleArn\":\"" + role + "\"", true), "states:PublishStateMachineVersion");
+        String arn = writeStateMachine(user, "CreateStateMachine",
+                "\"name\":\"" + name + "\",\"roleArn\":\"" + role + "\"", false).statusCode(200)
+                .extract().path("stateMachineArn");
+        cleanup.register(() -> admin("states").header("X-Amz-Target", "AWSStepFunctions.DeleteStateMachine")
+                .contentType("application/x-amz-json-1.0").body("{\"stateMachineArn\":\"" + arn + "\"}").post("/"));
+        refusedJson(writeStateMachine(user, "UpdateStateMachine", "\"stateMachineArn\":\"" + arn + "\"", true),
+                "states:PublishStateMachineVersion");
+        writeStateMachine(user, "UpdateStateMachine", "\"stateMachineArn\":\"" + arn + "\"", false).statusCode(200);
+
+        user.policy(allowed + "," + allowOn("states:PublishStateMachineVersion", arn));
+        writeStateMachine(user, "UpdateStateMachine", "\"stateMachineArn\":\"" + arn + "\"", true).statusCode(200)
+                .body("stateMachineVersionArn", startsWith(arn + ":"));
+    }
+
+    /**
+     * {@code states:StateMachineQualifier} holds the version number or alias name a state machine's ARN ends in, as
+     * the developer guide's example denies DescribeStateMachine with an alias {@code PROD} or the version {@code 1}
+     * and not with the state machine's own ARN; and, writing an alias, its name and every version it routes to, so a
+     * grant listing the name alone does not allow it.
+     */
+    @Test
+    void aQualifierConditionHoldsTheVersionOrAliasARequestNames() {
+        String arn = createStateMachine("res-qualifier-" + suffix());
+        String version = publishVersion(arn);
+        String number = version.substring(version.lastIndexOf(':') + 1);
+        User user = user("res-qualifier");
+        user.policy(allowOn("states:DescribeStateMachine", arn) + ",{\"Effect\":\"Deny\",\"Action\":"
+                + "\"states:DescribeStateMachine\",\"Resource\":\"" + arn + "\",\"Condition\":{"
+                + "\"ForAnyValue:StringEquals\":{\"states:StateMachineQualifier\":[\"PROD\",\"" + number + "\"]}}}");
+        refusedJson(describeStateMachine(user, version), "states:DescribeStateMachine");
+        describeStateMachine(user, arn).statusCode(200);
+
+        user.policy("{\"Effect\":\"Allow\",\"Action\":\"states:CreateStateMachineAlias\",\"Resource\":\"" + arn
+                + "\",\"Condition\":{\"ForAllValues:StringEquals\":{\"states:StateMachineQualifier\":[\"PROD\"]}}}");
+        refusedJson(createAlias(user.accessKeyId(), version), "states:CreateStateMachineAlias");
+        user.policy("{\"Effect\":\"Allow\",\"Action\":\"states:CreateStateMachineAlias\",\"Resource\":\"" + arn
+                + "\",\"Condition\":{\"ForAllValues:StringEquals\":{\"states:StateMachineQualifier\":[\"PROD\",\""
+                + number + "\"]}}}");
+        String alias = createAlias(user.accessKeyId(), version).statusCode(200).extract().path("stateMachineAliasArn");
+
+        user.policy(allowOn("states:DescribeStateMachine", arn) + ",{\"Effect\":\"Deny\",\"Action\":"
+                + "\"states:DescribeStateMachine\",\"Resource\":\"" + arn + "\",\"Condition\":{"
+                + "\"ForAnyValue:StringEquals\":{\"states:StateMachineQualifier\":[\"PROD\"]}}}");
+        refusedJson(describeStateMachine(user, alias), "states:DescribeStateMachine");
+        describeStateMachine(user, version).statusCode(200);
     }
 
     /** {@code SetRulePriorities} is checked on the rules its priorities name. */
@@ -3586,6 +3651,62 @@ class IamRequestResourceEnforcementIntegrationTest {
     }
 
     /**
+     * {@code sso:ApplicationAccount} holds the account of the application a request names, as IAM Identity Center
+     * holds it: an allow on the caller's account lets it describe the application, and one on another account does
+     * not.
+     */
+    @Test
+    void anApplicationsAccountIsReadFromTheApplicationIdentityCenterHolds() {
+        String instance = ssoInstance();
+        String application = adminJson("sso", "SWBExternalService.CreateApplication").body("{\"InstanceArn\":\""
+                + instance + "\",\"ApplicationProviderArn\":\"arn:aws:sso::aws:applicationProvider/custom\","
+                + "\"Name\":\"res-" + suffix() + "\"}").post("/").then().statusCode(200)
+                .extract().path("ApplicationArn");
+        cleanup.register(() -> adminJson("sso", "SWBExternalService.DeleteApplication")
+                .body("{\"ApplicationArn\":\"" + application + "\"}").post("/"));
+
+        User user = user("res-sso-application");
+        String describe = "{\"ApplicationArn\":\"" + application + "\"}";
+        user.policy(applicationAccountAllow("111111111111"));
+        refusedJson(ssoAdmin(user, "DescribeApplication", describe), "sso:DescribeApplication");
+        user.policy(applicationAccountAllow(ACCOUNT));
+        ssoAdmin(user, "DescribeApplication", describe).statusCode(200).body("ApplicationAccount", equalTo(ACCOUNT));
+    }
+
+    private static String applicationAccountAllow(String account) {
+        return "{\"Effect\":\"Allow\",\"Action\":\"sso:DescribeApplication\",\"Resource\":\"*\","
+                + "\"Condition\":{\"StringEquals\":{\"sso:ApplicationAccount\":\"" + account + "\"}}}";
+    }
+
+    /**
+     * {@code ram:ResourceShareName} holds the name of the resource share a request names, as RAM holds it: an allow on
+     * one share's name lets the caller update that share and not another.
+     */
+    @Test
+    void aResourceSharesNameIsReadFromTheShareRamHolds() {
+        String name = "res-named-" + suffix();
+        String named = resourceShare(name);
+        String other = resourceShare("res-other-" + suffix());
+
+        User user = user("res-ram-name");
+        user.policy("{\"Effect\":\"Allow\",\"Action\":\"ram:UpdateResourceShare\",\"Resource\":\"*\","
+                + "\"Condition\":{\"StringEquals\":{\"ram:ResourceShareName\":\"" + name + "\"}}}");
+        user.rest("ram").contentType("application/json").body("{\"resourceShareArn\":\"" + named
+                + "\",\"allowExternalPrincipals\":false}").post("/updateresourceshare").then().statusCode(200);
+        refused(user.rest("ram").contentType("application/json").body("{\"resourceShareArn\":\"" + other
+                + "\",\"allowExternalPrincipals\":false}").post("/updateresourceshare").then(),
+                "ram:UpdateResourceShare");
+    }
+
+    /** A resource share of the name an administrator creates, deleted after the test. */
+    private String resourceShare(String name) {
+        String arn = admin("ram").contentType("application/json").body("{\"name\":\"" + name + "\"}")
+                .post("/createresourceshare").then().statusCode(200).extract().path("resourceShare.resourceShareArn");
+        cleanup.register(() -> admin("ram").queryParam("resourceShareArn", arn).delete("/deleteresourceshare"));
+        return arn;
+    }
+
+    /**
      * An IAM Identity Center account assignment is checked on the account its {@code TargetId} names beside the
      * instance and the permission set, so a grant scoped to one account does not reach another, and a deny on an
      * account holds.
@@ -4620,6 +4741,33 @@ class IamRequestResourceEnforcementIntegrationTest {
     }
 
     /**
+     * An organization's identity store is the management account's, and takes no resource-based policy, so a member
+     * account's caller reads it on its own grant alone, on the store's ARN, whether the request names the store by its
+     * id or by that ARN; a grant on another store reads neither way.
+     */
+    @Test
+    void aMemberAccountReadsItsOrganizationsIdentityStoreOnItsOwnGrant() {
+        OrganizationsFixture organizations = new OrganizationsFixture();
+        organizations.request(ACCOUNT, "CreateOrganization", "{\"FeatureSet\":\"ALL\"}").post("/").then()
+                .statusCode(200);
+        cleanup.register(organizations::cleanup);
+        String account = organizations.createAccount(ACCOUNT, "res-store-" + suffix() + "@example.com", "Store");
+        String arn = adminJson("identitystore", "AWSIdentityStore.ListIdentityStores").body("{}").post("/").then()
+                .statusCode(200).extract().path("IdentityStores[0].IdentityStoreArn");
+        String id = arn.substring(arn.lastIndexOf('/') + 1);
+        User member = userIn(account, "res-store-member");
+        String describe = "identitystore:DescribeIdentityStore";
+        for (String store : List.of(id, arn)) {
+            String body = "{\"IdentityStoreId\":\"" + store + "\"}";
+            member.policy(allowOn(describe, arn));
+            send(member, "identitystore", "AWSIdentityStore.DescribeIdentityStore", "1.1", body).statusCode(200)
+                    .body("IdentityStoreArn", equalTo(arn));
+            member.policy(allowOn(describe, arn + "0"));
+            refusedJson(send(member, "identitystore", "AWSIdentityStore.DescribeIdentityStore", "1.1", body), describe);
+        }
+    }
+
+    /**
      * An Identity Store membership is checked on its group and its user too, which the Service Authorization Reference
      * requires its actions on and its record holds, so a deny on one group refuses reading a membership of it and not
      * one of another group.
@@ -5579,6 +5727,12 @@ class IamRequestResourceEnforcementIntegrationTest {
                 .post("/").then().statusCode(200).extract().path("stateMachineVersionArn");
     }
 
+    /** A CreateStateMachine or UpdateStateMachine with the members given, the Pass definition and {@code publish}. */
+    private static ValidatableResponse writeStateMachine(User user, String operation, String members, boolean publish) {
+        return user.json("states", "AWSStepFunctions." + operation, "1.0").body("{" + members + ",\"definition\":\""
+                + PASS + "\",\"publish\":" + publish + "}").post("/").then();
+    }
+
     /** An alias {@code PROD} routing every execution to the version. */
     private static ValidatableResponse createAlias(String accessKeyId, String version) {
         return given().header("Authorization", auth(accessKeyId, "states"))
@@ -5667,6 +5821,21 @@ class IamRequestResourceEnforcementIntegrationTest {
                 + "\"Condition\":{\"StringEquals\":{\"aws:ResourceTag/team\":\"data\"}}}");
         updateEnvironment(user, mine).statusCode(200);
         refused(updateEnvironment(user, other), "elasticbeanstalk:UpdateEnvironment");
+    }
+
+    /**
+     * RDS stores a subnet group's name in lower case, so a Deny on {@code subgrp:prod} refuses a delete naming it
+     * {@code PROD}, which the group's handler would otherwise find as {@code prod}.
+     */
+    @Test
+    void aDenyOnAnRdsSubnetGroupHoldsWhateverCaseTheRequestNamesItIn() {
+        User user = user("res-rds-case");
+        user.policy(allowOn("rds:DeleteDBSubnetGroup", "*") + "," + denyOn("rds:DeleteDBSubnetGroup",
+                "arn:aws:rds:" + REGION + ":" + ACCOUNT + ":subgrp:prod"));
+        for (String name : List.of("prod", "PROD", "Prod")) {
+            refused(user.query("rds", "DeleteDBSubnetGroup").formParam("Version", "2014-10-31")
+                    .formParam("DBSubnetGroupName", name).post("/").then(), "rds:DeleteDBSubnetGroup");
+        }
     }
 
     /**

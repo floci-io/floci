@@ -18,17 +18,17 @@ import jakarta.ws.rs.ext.Provider;
 import org.jboss.logging.Logger;
 
 import java.net.URI;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.Set;
 
 /**
  * Routes Cognito custom-domain requests by Host. On AWS a custom domain serves
  * {@code https://<domain>/oauth2/token}, {@code /oauth2/revoke}, {@code /oauth2/userInfo},
  * {@code /oauth2/authorize}, {@code /oauth2/idpresponse}, a SAML provider's {@code /saml2/idpresponse},
  * managed login's {@code /login} and
- * {@code /logout}, and the sign-up confirmation page {@code /confirmUser}; Floci maps those onto
+ * {@code /logout}, registration and password recovery pages, and {@code /confirmUser}. Floci maps those onto
  * the {@code /cognito-idp/...} handlers and pins the pool and
  * the account that own the domain, since the request itself carries no AWS credential. Any other
  * path under {@code /oauth2/} is answered here with AWS's JSON 404, and a served path called with a
@@ -50,22 +50,30 @@ public class CognitoCustomDomainFilter implements ContainerRequestFilter {
 
     private static final Logger LOG = Logger.getLogger(CognitoCustomDomainFilter.class);
     private static final String OAUTH_PREFIX = "/oauth2/";
-    private static final Set<String> MANAGED_LOGIN_PATHS = Set.of("/login", "/logout");
     private static final String CONFIRM_USER_PATH = "/confirmUser";
-    private static final String SAML_RESPONSE_PATH = "/saml2/idpresponse";
     private static final String TARGET_PREFIX = "/cognito-idp";
+    private static final List<String> FORM_METHODS = List.of(HttpMethod.GET, HttpMethod.HEAD, HttpMethod.POST);
     /** The paths the Cognito handlers serve on a custom domain, and their methods. */
-    private static final Map<String, List<String>> SERVED_ROUTES = Map.of(
-            "/oauth2/token", List.of(HttpMethod.POST),
-            "/oauth2/revoke", List.of(HttpMethod.POST),
-            "/oauth2/authorize", List.of(HttpMethod.GET, HttpMethod.HEAD),
-            "/oauth2/idpresponse", List.of(HttpMethod.GET, HttpMethod.HEAD),
-            "/oauth2/userInfo", List.of(HttpMethod.GET, HttpMethod.HEAD, HttpMethod.POST),
-            "/saml2/idpresponse", List.of(HttpMethod.POST),
-            "/login", List.of(HttpMethod.GET, HttpMethod.HEAD, HttpMethod.POST),
-            // AWS refuses a HEAD here rather than sign the browser out.
-            "/logout", List.of(HttpMethod.GET),
-            "/confirmUser", List.of(HttpMethod.GET, HttpMethod.HEAD));
+    private static final Map<String, List<String>> SERVED_ROUTES = servedRoutes();
+
+    private static Map<String, List<String>> servedRoutes() {
+        Map<String, List<String>> routes = new HashMap<>();
+        routes.put("/oauth2/token", List.of(HttpMethod.POST));
+        routes.put("/oauth2/revoke", List.of(HttpMethod.POST));
+        routes.put("/oauth2/authorize", List.of(HttpMethod.GET, HttpMethod.HEAD));
+        routes.put("/oauth2/idpresponse", List.of(HttpMethod.GET, HttpMethod.HEAD));
+        routes.put("/oauth2/userInfo", List.of(HttpMethod.GET, HttpMethod.HEAD, HttpMethod.POST));
+        routes.put("/saml2/idpresponse", List.of(HttpMethod.POST));
+        routes.put("/login", FORM_METHODS);
+        for (String page : CognitoOAuthController.ACCOUNT_PAGES.split("\\|")) {
+            routes.put("/" + page, FORM_METHODS);
+        }
+        // AWS refuses a HEAD here rather than sign the browser out.
+        routes.put("/logout", List.of(HttpMethod.GET));
+        routes.put(CONFIRM_USER_PATH, List.of(HttpMethod.GET, HttpMethod.HEAD));
+        return Map.copyOf(routes);
+    }
+
     /** AWS's answer to a path under /oauth2/ that its authorization server does not serve. */
     private static final String NOT_FOUND_BODY = "{\"error\":\"This URL doesn't exist on the authorization server.\"}";
 
@@ -129,8 +137,7 @@ public class CognitoCustomDomainFilter implements ContainerRequestFilter {
     }
 
     private static boolean mayServe(String path) {
-        return path.startsWith(OAUTH_PREFIX) || MANAGED_LOGIN_PATHS.contains(path) || isConfirmUser(path)
-                || SAML_RESPONSE_PATH.equals(path);
+        return path.startsWith(OAUTH_PREFIX) || isConfirmUser(path) || SERVED_ROUTES.containsKey(path);
     }
 
     private static boolean isConfirmUser(String path) {

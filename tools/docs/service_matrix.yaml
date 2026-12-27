@@ -158,6 +158,7 @@ action_count_sources:
   backup:
     sources:
       - { path: services/backup/BackupController.java, mode: rest }
+      - { path: services/backup/BackupRestoreTestingController.java, mode: rest }
       - { path: services/backup/BackupTagHandler.java, mode: tag_handler }
     rename_actions:
       ListTagsForResource: ListTags
@@ -337,6 +338,8 @@ action_count_sources:
   managed-prometheus:
     sources:
       - { path: services/aps/ApsController.java, mode: rest }
+      - { path: services/aps/ApsScraperController.java, mode: rest }
+      - { path: services/aps/ApsAnomalyDetectorController.java, mode: rest }
       - { path: services/aps/ApsService.java, mode: tag_handler }
   msk:
     sources:
@@ -371,6 +374,15 @@ action_count_sources:
   rum:
     sources:
       - { path: services/rum/RumController.java, mode: rest }
+      - { path: core/common/SharedTagsController.java, mode: rest }
+    rename_actions:
+      ListTags: ListTagsForResource
+      TagResourcePost: TagResource
+    exclude_actions:
+      - ListTagsByQuery
+      - TagResourceByBody
+      - TagResourcePut
+      - UntagResourceByQuery
   s3tables:
     sources:
       - { path: services/s3tables/S3TablesController.java, mode: rest }

@@ -1,0 +1,37 @@
+{
+  "_source": {
+    "pages": [
+      "https://docs.aws.amazon.com/iot/latest/developerguide/iot-policy-actions.html"
+    ],
+    "fetcher": "tools/aws/fetch_iot_broker_permissions.py",
+    "retrieved": "2026-12-27",
+    "note": "The policy actions the guide says the message broker checks, each with the MQTT request, the delivery or the flag it is checked for and its sentence."
+  },
+  "actions": [
+    {
+      "action": "iot:Connect",
+      "request": "CONNECT",
+      "sentence": "The iot:Connect permission is checked every time a CONNECT request is sent to the broker."
+    },
+    {
+      "action": "iot:Publish",
+      "request": "PUBLISH",
+      "sentence": "This permission is checked every time a PUBLISH request is sent to the broker."
+    },
+    {
+      "action": "iot:Receive",
+      "delivery": true,
+      "sentence": "The iot:Receive permission is confirmed every time a message is delivered to a client."
+    },
+    {
+      "action": "iot:RetainPublish",
+      "flag": "RETAIN",
+      "sentence": "Represents the permission to publish an MQTT message with the RETAIN flag set."
+    },
+    {
+      "action": "iot:Subscribe",
+      "request": "SUBSCRIBE",
+      "sentence": "This permission is checked every time a SUBSCRIBE request is sent to the broker."
+    }
+  ]
+}

@@ -1,6 +1,7 @@
 package io.floci.aws.services.ses.address;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.MimeMessages;
 import io.floci.aws.services.ses.mime.SesEncodedWord;
 import io.floci.aws.services.ses.model.BulkEmailEntry;
 import io.floci.aws.services.ses.model.EmailContent;
@@ -122,7 +123,7 @@ public final class SesAddressSyntax {
      * and are assumed).
      */
     static String javaMailString(String mailbox) {
-        String addrSpec = addrSpec(mailbox);
+        String addrSpec = MimeMessages.addrSpec(mailbox);
         String personal = personal(mailbox);
         if (personal != null) {
             return encodePhrase(personal) + " <" + addrSpec + ">";
@@ -131,7 +132,7 @@ public final class SesAddressSyntax {
     }
 
     private static String personal(String mailbox) {
-        Stripped stripped = stripComments(mailbox);
+        MimeMessages.Stripped stripped = MimeMessages.stripComments(mailbox);
         if (stripped.lastAngle() >= 0 && stripped.text().trim().endsWith(">")
                 && stripped.phraseStart() < stripped.lastAngle()) {
             String phrase = unquote(mailbox.substring(stripped.phraseStart(), stripped.lastAngle()).trim());
@@ -241,7 +242,7 @@ public final class SesAddressSyntax {
         if (address == null || address.isBlank()) {
             return null;
         }
-        String addrSpec = addrSpec(address);
+        String addrSpec = MimeMessages.addrSpec(address);
         boolean quoted = false;
         int i = 0;
         for (; i < addrSpec.length(); i++) {
@@ -277,60 +278,5 @@ public final class SesAddressSyntax {
 
     private static boolean isControlOrWhitespace(char c) {
         return c <= ' ' || c >= 0x7f;
-    }
-
-    /** The bare address of a mailbox, without its display name, comments and angle brackets. */
-    public static String addrSpec(String mailbox) {
-        String withoutComments = stripComments(mailbox).text().trim();
-        int open = SesSendAddresses.lastUnquotedAngle(withoutComments);
-        if (open >= 0 && withoutComments.endsWith(">")) {
-            return withoutComments.substring(open + 1, withoutComments.length() - 1).trim();
-        }
-        return withoutComments;
-    }
-
-    private record Stripped(String text, String firstComment, int phraseStart, int lastAngle) {
-    }
-
-    private static Stripped stripComments(String mailbox) {
-        StringBuilder out = new StringBuilder();
-        String firstComment = null;
-        int commentStart = -1;
-        int phraseStart = -1;
-        int lastAngle = -1;
-        boolean quoted = false;
-        int commentDepth = 0;
-        for (int i = 0; i < mailbox.length(); i++) {
-            char c = mailbox.charAt(i);
-            if ((quoted || commentDepth > 0) && c == '\\' && i + 1 < mailbox.length()) {
-                if (commentDepth == 0) {
-                    out.append(c).append(mailbox.charAt(i + 1));
-                }
-                i++;
-                continue;
-            }
-            if (commentDepth > 0) {
-                if (c == '(') {
-                    commentDepth++;
-                } else if (c == ')' && --commentDepth == 0 && firstComment == null) {
-                    firstComment = mailbox.substring(commentStart, i);
-                }
-                continue;
-            }
-            if (c == '"') {
-                quoted = !quoted;
-            } else if (!quoted && c == '(') {
-                commentDepth = 1;
-                commentStart = i + 1;
-                continue;
-            } else if (!quoted && c == '<') {
-                lastAngle = i;
-            }
-            if (phraseStart < 0 && !Character.isWhitespace(c)) {
-                phraseStart = i;
-            }
-            out.append(c);
-        }
-        return new Stripped(out.toString(), firstComment, phraseStart, lastAngle);
     }
 }

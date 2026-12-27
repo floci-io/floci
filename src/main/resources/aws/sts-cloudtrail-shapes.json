@@ -1,7 +1,7 @@
 {
   "_source": {
     "generator": "tools/aws/regen_sts_cloudtrail_shapes.py",
-    "botocore": "botocore 1.44.18 (installed package)"
+    "botocore": "botocore 1.45.5 (local/aws/botocore)"
   },
   "operations": {
     "AssumeRole": "AssumeRoleRequest",

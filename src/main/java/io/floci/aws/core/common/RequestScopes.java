@@ -76,6 +76,31 @@ public final class RequestScopes {
         });
     }
 
+    /**
+     * {@link #callAs} with the credentials of the request that set the work off, for a check of what its caller may do
+     * made after the request was answered. Whatever the scope held is restored afterwards.
+     */
+    public static <T> T callAsCaller(String accountId, String region, String accessKeyId, String sessionToken,
+                              Supplier<T> body) {
+        return callAs(accountId, region, () -> {
+            ArcContainer container = Arc.container();
+            if (container == null || !container.isRunning() || !container.requestContext().isActive()) {
+                return body.get();
+            }
+            RequestContext ctx = container.instance(RequestContext.class).get();
+            String previousAccessKeyId = ctx.getAccessKeyId();
+            String previousSessionToken = ctx.getSessionToken();
+            ctx.setAccessKeyId(accessKeyId);
+            ctx.setSessionToken(sessionToken);
+            try {
+                return body.get();
+            } finally {
+                ctx.setAccessKeyId(previousAccessKeyId);
+                ctx.setSessionToken(previousSessionToken);
+            }
+        });
+    }
+
     public static <T> T callAsChecked(String accountId, Callable<T> body) throws Exception {
         return callAsChecked(accountId, null, body);
     }

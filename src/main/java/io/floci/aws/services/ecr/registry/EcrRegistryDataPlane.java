@@ -317,7 +317,8 @@ public class EcrRegistryDataPlane {
 
     private String immutableTag(RoutingContext context, RegistryRequest request) {
         if (request.tag() == null || !"PUT".equals(context.request().method().name())
-                || !ecrService.isImageTagImmutable(request.repositoryName(), request.accountId(), request.region())) {
+                || !ecrService.isImageTagImmutable(request.repositoryName(), request.accountId(),
+                        request.region(), request.tag())) {
             return null;
         }
         return EcrService.immutableTagKey(request.accountId(), request.region(), request.repositoryName(), request.tag());
@@ -361,7 +362,8 @@ public class EcrRegistryDataPlane {
     }
 
     private void proxy(RoutingContext context, RegistryRequest request, Exchange exchange) {
-        URI backend = URI.create(registryManager.httpClient().baseUrl());
+        RegistryHttpClient registry = registryManager.httpClient();
+        URI backend = URI.create(registry.baseUrl());
         RequestOptions options = new RequestOptions()
                 .setHost(backend.getHost())
                 .setPort(backend.getPort() == -1 ? 80 : backend.getPort())
@@ -383,6 +385,8 @@ public class EcrRegistryDataPlane {
             }
             HttpClientRequest clientReq = upstreamRequest.result();
             copyRequestHeaders(context, clientReq);
+            // The client's own Authorization was checked here and never goes on; the registry takes Floci's alone.
+            registry.authorization().ifPresent(value -> clientReq.putHeader("Authorization", value));
             clientReq.response().onComplete(upstreamResponse -> {
                 if (upstreamResponse.failed()) {
                     exchange.end();
@@ -410,6 +414,19 @@ public class EcrRegistryDataPlane {
     private void handleRegistryResponse(RoutingContext context, RegistryRequest request, Exchange exchange,
                                         HttpClientResponse upstream) {
         if (exchange.ended()) {
+            return;
+        }
+        if (upstream.statusCode() == 401) {
+            // The registry refused Floci's own credential: it is not one this process can use, so it is unavailable,
+            // and nothing of its challenge reaches the client. Each Floci gives the registry it starts or adopts its
+            // own credential, so another Floci on this Docker daemon with the same resource namespace, which shares
+            // the registry's name, takes it over; a restart of this one takes it back.
+            LOG.warnv("The ECR backing registry refused this Floci's credential for {0}. Another Floci on this Docker"
+                    + " daemon with the same floci.docker.resource-namespace may have taken the registry over; give each"
+                    + " Floci its own namespace, and restart this one to take it back", request.storageRepositoryName());
+            registryUnavailable(context);
+            upstream.resume();
+            exchange.end();
             return;
         }
         Runnable update = exchange.holdingWriteLock() ? manifestMetadataUpdate(context, request, upstream) : null;
@@ -500,7 +517,8 @@ public class EcrRegistryDataPlane {
     private static void copyRequestHeaders(RoutingContext context, HttpClientRequest upstream) {
         context.request().headers().forEach(header -> {
             if (!HOP_BY_HOP_HEADERS.contains(header.getKey().toLowerCase())
-                    && !"host".equalsIgnoreCase(header.getKey())) {
+                    && !"host".equalsIgnoreCase(header.getKey())
+                    && !"authorization".equalsIgnoreCase(header.getKey())) {
                 upstream.headers().add(header.getKey(), header.getValue());
             }
         });
@@ -518,7 +536,8 @@ public class EcrRegistryDataPlane {
                                             RegistryRequest request) {
         context.response().setStatusCode(upstream.statusCode());
         upstream.headers().forEach(header -> {
-            if (!HOP_BY_HOP_HEADERS.contains(header.getKey().toLowerCase())) {
+            if (!HOP_BY_HOP_HEADERS.contains(header.getKey().toLowerCase())
+                    && !"www-authenticate".equalsIgnoreCase(header.getKey())) {
                 String value = "location".equalsIgnoreCase(header.getKey())
                         ? externalLocation(header.getValue(), request)
                         : header.getValue();

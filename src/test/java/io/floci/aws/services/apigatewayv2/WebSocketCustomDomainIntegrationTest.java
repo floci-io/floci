@@ -54,7 +54,7 @@ class WebSocketCustomDomainIntegrationTest {
     private static final String HTTP_DOMAIN = "ws-http-" + SUFFIX + ".example.test";
     private static final String CERTIFICATE = "arn:aws:acm:us-east-1:000000000000:certificate/ws-domain";
 
-    private record ForwardedMessage(String body, String apiId, String stage) {
+    private record ForwardedMessage(String body, String apiId, String stage, String domainName) {
     }
 
     /** The MESSAGE requests the WebSocket route's HTTP_PROXY integration forwards. */
@@ -77,7 +77,8 @@ class WebSocketCustomDomainIntegrationTest {
             String body = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
             String forwardedApiId = exchange.getRequestHeaders().getFirst("X-Api-Id");
             String forwardedStage = exchange.getRequestHeaders().getFirst("X-Stage");
-            EVENTS.offer(new ForwardedMessage(body, forwardedApiId, forwardedStage));
+            String forwardedDomainName = exchange.getRequestHeaders().getFirst("X-Domain-Name");
+            EVENTS.offer(new ForwardedMessage(body, forwardedApiId, forwardedStage, forwardedDomainName));
             respond(exchange, "pong");
         });
         backend.createContext("/http", exchange -> respond(exchange, "http"));
@@ -93,7 +94,8 @@ class WebSocketCustomDomainIntegrationTest {
                     .integrationUri(backendUrl + "/events")
                     .requestParameters(Map.of(
                             "integration.request.header.X-Api-Id", "context.apiId",
-                            "integration.request.header.X-Stage", "context.stage")))
+                            "integration.request.header.X-Stage", "context.stage",
+                            "integration.request.header.X-Domain-Name", "context.domainName")))
                     .integrationId();
             apigw.createRoute(b -> b.apiId(apiId).routeKey("$default").routeResponseSelectionExpression("$default")
                     .target("integrations/" + integrationId));
@@ -124,32 +126,32 @@ class WebSocketCustomDomainIntegrationTest {
     @Test
     @Order(10)
     void anUpgradeToADomainMappedAtItsRootReachesTheMappedStage() throws Exception {
-        assertReachesTheMappedStage(ROOT_DOMAIN, "/");
+        assertReachesTheMappedStage(ROOT_DOMAIN, "/", ROOT_DOMAIN);
     }
 
     @Test
     @Order(20)
     void anUpgradeToAMappingKeyReachesTheMappedStage() throws Exception {
-        assertReachesTheMappedStage(KEYED_DOMAIN, "/v1");
+        assertReachesTheMappedStage(KEYED_DOMAIN, "/v1", KEYED_DOMAIN);
     }
 
     @Test
     @Order(25)
     void aMappingKeyNamedWsIsNotReadAsThePathForm() throws Exception {
-        assertReachesTheMappedStage(KEYED_DOMAIN, "/ws");
+        assertReachesTheMappedStage(KEYED_DOMAIN, "/ws", KEYED_DOMAIN);
     }
 
     @Test
     @Order(30)
     void anUpgradeToTheDomainsRegionalHostnameReachesTheMappedStage() throws Exception {
-        assertReachesTheMappedStage(ROOT_DOMAIN + ".regional.local", "/");
+        assertReachesTheMappedStage(ROOT_DOMAIN + ".regional.local", "/", ROOT_DOMAIN);
     }
 
     @Test
     @Order(35)
     void theHostMayCarryAPortAndAnyLetterCase() throws Exception {
-        assertReachesTheMappedStage(ROOT_DOMAIN + ":" + baseUri.getPort(), "/");
-        assertReachesTheMappedStage(ROOT_DOMAIN.toUpperCase(Locale.ROOT), "/");
+        assertReachesTheMappedStage(ROOT_DOMAIN + ":" + baseUri.getPort(), "/", ROOT_DOMAIN);
+        assertReachesTheMappedStage(ROOT_DOMAIN.toUpperCase(Locale.ROOT), "/", ROOT_DOMAIN);
     }
 
     @Test
@@ -186,8 +188,11 @@ class WebSocketCustomDomainIntegrationTest {
         }
     }
 
-    /** A message sent over the connection reaches the mapped API's stage, and its answer comes back. */
-    private void assertReachesTheMappedStage(String host, String path) throws Exception {
+    /**
+     * Connects to {@code host} at {@code path} and checks the message reaches the mapped stage, with the domain's
+     * name as {@code requestContext.domainName}, as AWS gives an event of a connection made through it.
+     */
+    private void assertReachesTheMappedStage(String host, String path, String domainName) throws Exception {
         EVENTS.clear();
         WebSocketClient client = vertx.createWebSocketClient();
         try {
@@ -203,6 +208,7 @@ class WebSocketCustomDomainIntegrationTest {
             assertEquals("{\"action\":\"ping\"}", forwarded.body());
             assertEquals(apiId, forwarded.apiId());
             assertEquals("default", forwarded.stage());
+            assertEquals(domainName, forwarded.domainName());
             socket.close().toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
         } finally {
             client.close().toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);

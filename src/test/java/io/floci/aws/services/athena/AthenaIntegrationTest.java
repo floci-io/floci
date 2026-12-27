@@ -439,7 +439,7 @@ class AthenaIntegrationTest {
 
     @Test
     @Order(14)
-    void createDatabaseDdlUpdatesGlueCatalogWithoutResultOutput() {
+    void createDatabaseDdlUpdatesGlueCatalogAndReportsATextResult() {
         String query = """
                 CREATE DATABASE IF NOT EXISTS workspace_dev_test
                 COMMENT 'Created through Athena'
@@ -466,7 +466,7 @@ class AthenaIntegrationTest {
             .statusCode(200)
             .body("QueryExecution.Status.State", equalTo("SUCCEEDED"))
             .body("QueryExecution.StatementType", equalTo("DDL"))
-            .body("QueryExecution.ResultConfiguration", nullValue());
+            .body("QueryExecution.ResultConfiguration.OutputLocation", endsWith("/" + id + ".txt"));
 
         cleanup.register(() -> GlueRequests.call("DeleteDatabase", "000000000000", "us-east-1",
                 "{\"Name\":\"workspace_dev_test\"}").statusCode(200));
@@ -543,7 +543,7 @@ class AthenaIntegrationTest {
             .body("QueryExecution.Status.State", equalTo("FAILED"))
             .body("QueryExecution.Status.StateChangeReason", equalTo("Invalid database properties"))
             .body("QueryExecution.StatementType", equalTo("DDL"))
-            .body("QueryExecution.ResultConfiguration", nullValue());
+            .body("QueryExecution.ResultConfiguration.OutputLocation", endsWith("/" + id + ".txt"));
 
         given()
             .header("X-Amz-Target", "AmazonAthena.GetQueryResults")

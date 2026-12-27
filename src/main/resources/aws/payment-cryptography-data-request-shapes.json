@@ -1,7 +1,7 @@
 {
   "_source": {
     "generator": "tools/aws/regen_payment_cryptography_data_shapes.py",
-    "botocore": "botocore 1.44.22 (local/aws/botocore)"
+    "botocore": "botocore 1.45.5 (local/aws/botocore)"
   },
   "operations": {
     "DecryptData": "DecryptDataInput",
@@ -471,7 +471,9 @@
         "Symmetric": "SymmetricEncryptionAttributes",
         "Asymmetric": "AsymmetricEncryptionAttributes",
         "Dukpt": "DukptEncryptionAttributes",
-        "Emv": "EmvEncryptionAttributes"
+        "Emv": "EmvEncryptionAttributes",
+        "ZkaEncrypt": "ZkaEncryptAttributes",
+        "ZkaDecrypt": "ZkaDecryptAttributes"
       }
     },
     "EncryptionMode": {
@@ -724,6 +726,15 @@
         "DiffieHellmanTr31KeyBlock": "IncomingDiffieHellmanTr31KeyBlock"
       }
     },
+    "IncomingZkaPekDerivationAttributes": {
+      "type": "structure",
+      "required": [
+        "RandomValue"
+      ],
+      "members": {
+        "RandomValue": "ZkaRandomValue"
+      }
+    },
     "InitializationVectorType": {
       "type": "string",
       "min": 16,
@@ -842,6 +853,27 @@
         "SessionKeyDerivationValue": "SessionKeyDerivationValue"
       }
     },
+    "MacAlgorithmZkaGenerate": {
+      "type": "structure",
+      "required": [
+        "Algorithm"
+      ],
+      "members": {
+        "Algorithm": "ZkaMacAlgorithm",
+        "RandomValue": "ZkaRandomValue"
+      }
+    },
+    "MacAlgorithmZkaVerify": {
+      "type": "structure",
+      "required": [
+        "Algorithm",
+        "RandomValue"
+      ],
+      "members": {
+        "Algorithm": "ZkaMacAlgorithm",
+        "RandomValue": "ZkaRandomValue"
+      }
+    },
     "MacAttributes": {
       "type": "structure",
       "members": {
@@ -849,7 +881,9 @@
         "EmvMac": "MacAlgorithmEmv",
         "DukptIso9797Algorithm1": "MacAlgorithmDukpt",
         "DukptIso9797Algorithm3": "MacAlgorithmDukpt",
-        "DukptCmac": "MacAlgorithmDukpt"
+        "DukptCmac": "MacAlgorithmDukpt",
+        "ZkaGenerate": "MacAlgorithmZkaGenerate",
+        "ZkaVerify": "MacAlgorithmZkaVerify"
       }
     },
     "MacType": {
@@ -905,6 +939,12 @@
       ],
       "members": {
         "WrappingKeyIdentifier": "KeyArnOrKeyAliasType"
+      }
+    },
+    "OutgoingZkaPekDerivationAttributes": {
+      "type": "structure",
+      "members": {
+        "RandomValue": "ZkaRandomValue"
       }
     },
     "PaddingType": {
@@ -980,7 +1020,8 @@
       "type": "structure",
       "members": {
         "VisaPin": "VisaPinVerification",
-        "Ibm3624Pin": "Ibm3624PinVerification"
+        "Ibm3624Pin": "Ibm3624PinVerification",
+        "StoredPinBlock": "StoredPinBlockVerification"
       }
     },
     "PlainTextType": {
@@ -1166,6 +1207,17 @@
       "max": 2048,
       "pattern": "(?:[0-9a-fA-F][0-9a-fA-F])+"
     },
+    "StoredPinBlockVerification": {
+      "type": "structure",
+      "required": [
+        "EncryptedPinBlock",
+        "PinBlockFormat"
+      ],
+      "members": {
+        "EncryptedPinBlock": "EncryptedPinBlockType",
+        "PinBlockFormat": "PinBlockFormatForPinData"
+      }
+    },
     "SymmetricEncryptionAttributes": {
       "type": "structure",
       "required": [
@@ -1252,7 +1304,9 @@
         "OutgoingDukptAttributes": "DukptDerivationAttributes",
         "IncomingWrappedKey": "WrappedKey",
         "OutgoingWrappedKey": "WrappedKey",
-        "IncomingAs2805Attributes": "As2805PekDerivationAttributes"
+        "IncomingAs2805Attributes": "As2805PekDerivationAttributes",
+        "IncomingZkaAttributes": "IncomingZkaPekDerivationAttributes",
+        "OutgoingZkaAttributes": "OutgoingZkaPekDerivationAttributes"
       }
     },
     "TranslationIsoFormats": {
@@ -1434,6 +1488,47 @@
         "Tr31KeyBlock": "Tr31WrappedKeyBlock",
         "DiffieHellmanSymmetricKey": "EcdhDerivationAttributes"
       }
+    },
+    "ZkaDecryptAttributes": {
+      "type": "structure",
+      "required": [
+        "Mode",
+        "RandomValue"
+      ],
+      "members": {
+        "Mode": "ZkaEncryptionMode",
+        "RandomValue": "ZkaRandomValue",
+        "InitializationVector": "InitializationVectorType"
+      }
+    },
+    "ZkaEncryptAttributes": {
+      "type": "structure",
+      "required": [
+        "Mode"
+      ],
+      "members": {
+        "Mode": "ZkaEncryptionMode",
+        "RandomValue": "ZkaRandomValue",
+        "InitializationVector": "InitializationVectorType"
+      }
+    },
+    "ZkaEncryptionMode": {
+      "type": "string",
+      "enum": [
+        "CBC"
+      ]
+    },
+    "ZkaMacAlgorithm": {
+      "type": "string",
+      "enum": [
+        "ISO9797_ALGORITHM3"
+      ]
+    },
+    "ZkaRandomValue": {
+      "type": "string",
+      "min": 32,
+      "max": 32,
+      "pattern": "[0-9a-fA-F]{32}"
     }
   }
 }

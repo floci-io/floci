@@ -71,6 +71,18 @@ connect, as the MemoryDB guide says: "The IAM identity needs an associated polic
 guide says only that "IAM authentication doesn't support all global condition context keys", naming
 none, so Floci gives the check no `aws:SourceIp`.
 
+## Request bodies
+
+Every management request body of an operation Floci serves is checked against botocore's MemoryDB
+request shapes, vendored by `tools/aws/regen_memorydb_shapes.py`, before it is read; an operation
+Floci does not serve is answered with `UnknownOperationException` whatever its body holds. A boolean
+member given anything but a JSON boolean or the text `true` or `false` in any case, such as
+`"TLSEnabled": 1`, is refused with `SerializationException`, so it cannot create a cluster as `true`
+while its condition key, `memorydb:TLSEnabled`, carries no value. A structure, list or map of the
+wrong kind is refused the same way. MemoryDB's own wording for this error has not been measured;
+Floci answers as KMS's JSON deserializer was measured to, `NUMBER_VALUE can not be converted to a
+Boolean` for a number.
+
 ## Configuration
 
 | Variable | Default | Description |

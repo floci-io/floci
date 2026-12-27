@@ -1,0 +1,1214 @@
+{
+  "_source": {
+    "generator": "tools/aws/regen_codebuild_shapes.py",
+    "botocore": "botocore 1.45.5 (local/aws/botocore)"
+  },
+  "operations": {
+    "BatchDeleteBuilds": "BatchDeleteBuildsInput",
+    "BatchGetBuildBatches": "BatchGetBuildBatchesInput",
+    "BatchGetBuilds": "BatchGetBuildsInput",
+    "BatchGetCommandExecutions": "BatchGetCommandExecutionsInput",
+    "BatchGetFleets": "BatchGetFleetsInput",
+    "BatchGetProjects": "BatchGetProjectsInput",
+    "BatchGetReportGroups": "BatchGetReportGroupsInput",
+    "BatchGetReports": "BatchGetReportsInput",
+    "BatchGetSandboxes": "BatchGetSandboxesInput",
+    "CreateFleet": "CreateFleetInput",
+    "CreateProject": "CreateProjectInput",
+    "CreateReportGroup": "CreateReportGroupInput",
+    "CreateWebhook": "CreateWebhookInput",
+    "DeleteBuildBatch": "DeleteBuildBatchInput",
+    "DeleteFleet": "DeleteFleetInput",
+    "DeleteProject": "DeleteProjectInput",
+    "DeleteReport": "DeleteReportInput",
+    "DeleteReportGroup": "DeleteReportGroupInput",
+    "DeleteResourcePolicy": "DeleteResourcePolicyInput",
+    "DeleteSourceCredentials": "DeleteSourceCredentialsInput",
+    "DeleteWebhook": "DeleteWebhookInput",
+    "DescribeCodeCoverages": "DescribeCodeCoveragesInput",
+    "DescribeTestCases": "DescribeTestCasesInput",
+    "GetReportGroupTrend": "GetReportGroupTrendInput",
+    "GetResourcePolicy": "GetResourcePolicyInput",
+    "ImportSourceCredentials": "ImportSourceCredentialsInput",
+    "InvalidateProjectCache": "InvalidateProjectCacheInput",
+    "ListBuildBatches": "ListBuildBatchesInput",
+    "ListBuildBatchesForProject": "ListBuildBatchesForProjectInput",
+    "ListBuilds": "ListBuildsInput",
+    "ListBuildsForProject": "ListBuildsForProjectInput",
+    "ListCommandExecutionsForSandbox": "ListCommandExecutionsForSandboxInput",
+    "ListCuratedEnvironmentImages": "ListCuratedEnvironmentImagesInput",
+    "ListFleets": "ListFleetsInput",
+    "ListProjects": "ListProjectsInput",
+    "ListReportGroups": "ListReportGroupsInput",
+    "ListReports": "ListReportsInput",
+    "ListReportsForReportGroup": "ListReportsForReportGroupInput",
+    "ListSandboxes": "ListSandboxesInput",
+    "ListSandboxesForProject": "ListSandboxesForProjectInput",
+    "ListSharedProjects": "ListSharedProjectsInput",
+    "ListSharedReportGroups": "ListSharedReportGroupsInput",
+    "ListSourceCredentials": "ListSourceCredentialsInput",
+    "PutResourcePolicy": "PutResourcePolicyInput",
+    "RetryBuild": "RetryBuildInput",
+    "RetryBuildBatch": "RetryBuildBatchInput",
+    "StartBuild": "StartBuildInput",
+    "StartBuildBatch": "StartBuildBatchInput",
+    "StartCommandExecution": "StartCommandExecutionInput",
+    "StartSandbox": "StartSandboxInput",
+    "StartSandboxConnection": "StartSandboxConnectionInput",
+    "StopBuild": "StopBuildInput",
+    "StopBuildBatch": "StopBuildBatchInput",
+    "StopSandbox": "StopSandboxInput",
+    "UpdateFleet": "UpdateFleetInput",
+    "UpdateProject": "UpdateProjectInput",
+    "UpdateProjectVisibility": "UpdateProjectVisibilityInput",
+    "UpdateReportGroup": "UpdateReportGroupInput",
+    "UpdateWebhook": "UpdateWebhookInput"
+  },
+  "shapes": {
+    "ArtifactNamespace": {
+      "type": "string"
+    },
+    "ArtifactPackaging": {
+      "type": "string"
+    },
+    "ArtifactsType": {
+      "type": "string"
+    },
+    "AuthType": {
+      "type": "string"
+    },
+    "BatchDeleteBuildsInput": {
+      "type": "structure",
+      "members": {
+        "ids": "BuildIds"
+      }
+    },
+    "BatchGetBuildBatchesInput": {
+      "type": "structure",
+      "members": {
+        "ids": "BuildBatchIds"
+      }
+    },
+    "BatchGetBuildsInput": {
+      "type": "structure",
+      "members": {
+        "ids": "BuildIds"
+      }
+    },
+    "BatchGetCommandExecutionsInput": {
+      "type": "structure",
+      "members": {
+        "sandboxId": "NonEmptyString",
+        "commandExecutionIds": "CommandExecutionIds"
+      }
+    },
+    "BatchGetFleetsInput": {
+      "type": "structure",
+      "members": {
+        "names": "FleetNames"
+      }
+    },
+    "BatchGetProjectsInput": {
+      "type": "structure",
+      "members": {
+        "names": "ProjectNames"
+      }
+    },
+    "BatchGetReportGroupsInput": {
+      "type": "structure",
+      "members": {
+        "reportGroupArns": "ReportGroupArns"
+      }
+    },
+    "BatchGetReportsInput": {
+      "type": "structure",
+      "members": {
+        "reportArns": "ReportArns"
+      }
+    },
+    "BatchGetSandboxesInput": {
+      "type": "structure",
+      "members": {
+        "ids": "SandboxIds"
+      }
+    },
+    "BatchReportModeType": {
+      "type": "string"
+    },
+    "BatchRestrictions": {
+      "type": "structure",
+      "members": {
+        "maximumBuildsAllowed": "WrapperInt",
+        "computeTypesAllowed": "ComputeTypesAllowed",
+        "fleetsAllowed": "FleetsAllowed"
+      }
+    },
+    "Boolean": {
+      "type": "boolean"
+    },
+    "BucketOwnerAccess": {
+      "type": "string"
+    },
+    "BuildBatchFilter": {
+      "type": "structure",
+      "members": {
+        "status": "StatusType"
+      }
+    },
+    "BuildBatchIds": {
+      "type": "list",
+      "member": "NonEmptyString"
+    },
+    "BuildIds": {
+      "type": "list",
+      "member": "NonEmptyString"
+    },
+    "BuildStatusConfig": {
+      "type": "structure",
+      "members": {
+        "context": "String",
+        "targetUrl": "String"
+      }
+    },
+    "BuildTimeOut": {
+      "type": "integer"
+    },
+    "CacheMode": {
+      "type": "string"
+    },
+    "CacheType": {
+      "type": "string"
+    },
+    "CloudWatchLogsConfig": {
+      "type": "structure",
+      "members": {
+        "status": "LogsConfigStatusType",
+        "groupName": "String",
+        "streamName": "String"
+      }
+    },
+    "CommandExecutionIds": {
+      "type": "list",
+      "member": "NonEmptyString"
+    },
+    "CommandType": {
+      "type": "string"
+    },
+    "ComputeConfiguration": {
+      "type": "structure",
+      "members": {
+        "vCpu": "WrapperLong",
+        "memory": "WrapperLong",
+        "disk": "WrapperLong",
+        "machineType": "MachineType",
+        "instanceType": "NonEmptyString"
+      }
+    },
+    "ComputeType": {
+      "type": "string"
+    },
+    "ComputeTypesAllowed": {
+      "type": "list",
+      "member": "NonEmptyString"
+    },
+    "CreateFleetInput": {
+      "type": "structure",
+      "members": {
+        "name": "FleetName",
+        "baseCapacity": "FleetCapacity",
+        "environmentType": "EnvironmentType",
+        "computeType": "ComputeType",
+        "computeConfiguration": "ComputeConfiguration",
+        "scalingConfiguration": "ScalingConfigurationInput",
+        "overflowBehavior": "FleetOverflowBehavior",
+        "vpcConfig": "VpcConfig",
+        "proxyConfiguration": "ProxyConfiguration",
+        "imageId": "NonEmptyString",
+        "fleetServiceRole": "NonEmptyString",
+        "tags": "TagList"
+      }
+    },
+    "CreateProjectInput": {
+      "type": "structure",
+      "members": {
+        "name": "ProjectName",
+        "description": "ProjectDescription",
+        "source": "ProjectSource",
+        "secondarySources": "ProjectSources",
+        "sourceVersion": "String",
+        "secondarySourceVersions": "ProjectSecondarySourceVersions",
+        "artifacts": "ProjectArtifacts",
+        "secondaryArtifacts": "ProjectArtifactsList",
+        "cache": "ProjectCache",
+        "environment": "ProjectEnvironment",
+        "serviceRole": "NonEmptyString",
+        "timeoutInMinutes": "BuildTimeOut",
+        "queuedTimeoutInMinutes": "TimeOut",
+        "encryptionKey": "NonEmptyString",
+        "tags": "TagList",
+        "vpcConfig": "VpcConfig",
+        "badgeEnabled": "WrapperBoolean",
+        "logsConfig": "LogsConfig",
+        "fileSystemLocations": "ProjectFileSystemLocations",
+        "buildBatchConfig": "ProjectBuildBatchConfig",
+        "concurrentBuildLimit": "WrapperInt",
+        "autoRetryLimit": "WrapperInt"
+      }
+    },
+    "CreateReportGroupInput": {
+      "type": "structure",
+      "members": {
+        "name": "ReportGroupName",
+        "type": "ReportType",
+        "exportConfig": "ReportExportConfig",
+        "tags": "TagList"
+      }
+    },
+    "CreateWebhookInput": {
+      "type": "structure",
+      "members": {
+        "projectName": "ProjectName",
+        "branchFilter": "String",
+        "filterGroups": "FilterGroups",
+        "buildType": "WebhookBuildType",
+        "manualCreation": "WrapperBoolean",
+        "scopeConfiguration": "ScopeConfiguration",
+        "pullRequestBuildPolicy": "PullRequestBuildPolicy"
+      }
+    },
+    "CredentialProviderType": {
+      "type": "string"
+    },
+    "DeleteBuildBatchInput": {
+      "type": "structure",
+      "members": {
+        "id": "NonEmptyString"
+      }
+    },
+    "DeleteFleetInput": {
+      "type": "structure",
+      "members": {
+        "arn": "NonEmptyString"
+      }
+    },
+    "DeleteProjectInput": {
+      "type": "structure",
+      "members": {
+        "name": "NonEmptyString"
+      }
+    },
+    "DeleteReportGroupInput": {
+      "type": "structure",
+      "members": {
+        "arn": "NonEmptyString",
+        "deleteReports": "Boolean"
+      }
+    },
+    "DeleteReportInput": {
+      "type": "structure",
+      "members": {
+        "arn": "NonEmptyString"
+      }
+    },
+    "DeleteResourcePolicyInput": {
+      "type": "structure",
+      "members": {
+        "resourceArn": "NonEmptyString"
+      }
+    },
+    "DeleteSourceCredentialsInput": {
+      "type": "structure",
+      "members": {
+        "arn": "NonEmptyString"
+      }
+    },
+    "DeleteWebhookInput": {
+      "type": "structure",
+      "members": {
+        "projectName": "ProjectName"
+      }
+    },
+    "DescribeCodeCoveragesInput": {
+      "type": "structure",
+      "members": {
+        "reportArn": "NonEmptyString",
+        "nextToken": "String",
+        "maxResults": "PageSize",
+        "sortOrder": "SortOrderType",
+        "sortBy": "ReportCodeCoverageSortByType",
+        "minLineCoveragePercentage": "Percentage",
+        "maxLineCoveragePercentage": "Percentage"
+      }
+    },
+    "DescribeTestCasesInput": {
+      "type": "structure",
+      "members": {
+        "reportArn": "String",
+        "nextToken": "String",
+        "maxResults": "PageSize",
+        "filter": "TestCaseFilter"
+      }
+    },
+    "DockerServer": {
+      "type": "structure",
+      "members": {
+        "computeType": "ComputeType",
+        "securityGroupIds": "SecurityGroupIds",
+        "status": "DockerServerStatus"
+      }
+    },
+    "DockerServerStatus": {
+      "type": "structure",
+      "members": {
+        "status": "String",
+        "message": "String"
+      }
+    },
+    "EnvironmentType": {
+      "type": "string"
+    },
+    "EnvironmentVariable": {
+      "type": "structure",
+      "members": {
+        "name": "NonEmptyString",
+        "value": "String",
+        "type": "EnvironmentVariableType"
+      }
+    },
+    "EnvironmentVariableType": {
+      "type": "string"
+    },
+    "EnvironmentVariables": {
+      "type": "list",
+      "member": "EnvironmentVariable"
+    },
+    "FileSystemType": {
+      "type": "string"
+    },
+    "FilterGroup": {
+      "type": "list",
+      "member": "WebhookFilter"
+    },
+    "FilterGroups": {
+      "type": "list",
+      "member": "FilterGroup"
+    },
+    "FleetCapacity": {
+      "type": "integer"
+    },
+    "FleetName": {
+      "type": "string"
+    },
+    "FleetNames": {
+      "type": "list",
+      "member": "NonEmptyString"
+    },
+    "FleetOverflowBehavior": {
+      "type": "string"
+    },
+    "FleetProxyRule": {
+      "type": "structure",
+      "members": {
+        "type": "FleetProxyRuleType",
+        "effect": "FleetProxyRuleEffectType",
+        "entities": "FleetProxyRuleEntities"
+      }
+    },
+    "FleetProxyRuleBehavior": {
+      "type": "string"
+    },
+    "FleetProxyRuleEffectType": {
+      "type": "string"
+    },
+    "FleetProxyRuleEntities": {
+      "type": "list",
+      "member": "String"
+    },
+    "FleetProxyRuleType": {
+      "type": "string"
+    },
+    "FleetProxyRules": {
+      "type": "list",
+      "member": "FleetProxyRule"
+    },
+    "FleetScalingMetricType": {
+      "type": "string"
+    },
+    "FleetScalingType": {
+      "type": "string"
+    },
+    "FleetSortByType": {
+      "type": "string"
+    },
+    "FleetsAllowed": {
+      "type": "list",
+      "member": "NonEmptyString"
+    },
+    "GetReportGroupTrendInput": {
+      "type": "structure",
+      "members": {
+        "reportGroupArn": "NonEmptyString",
+        "numOfReports": "PageSize",
+        "trendField": "ReportGroupTrendFieldType"
+      }
+    },
+    "GetResourcePolicyInput": {
+      "type": "structure",
+      "members": {
+        "resourceArn": "NonEmptyString"
+      }
+    },
+    "GitCloneDepth": {
+      "type": "integer"
+    },
+    "GitSubmodulesConfig": {
+      "type": "structure",
+      "members": {
+        "fetchSubmodules": "WrapperBoolean"
+      }
+    },
+    "HostKernel": {
+      "type": "string"
+    },
+    "ImagePullCredentialsType": {
+      "type": "string"
+    },
+    "ImportSourceCredentialsInput": {
+      "type": "structure",
+      "members": {
+        "username": "NonEmptyString",
+        "token": "SensitiveNonEmptyString",
+        "serverType": "ServerType",
+        "authType": "AuthType",
+        "shouldOverwrite": "WrapperBoolean"
+      }
+    },
+    "InvalidateProjectCacheInput": {
+      "type": "structure",
+      "members": {
+        "projectName": "NonEmptyString"
+      }
+    },
+    "KeyInput": {
+      "type": "string"
+    },
+    "ListBuildBatchesForProjectInput": {
+      "type": "structure",
+      "members": {
+        "projectName": "NonEmptyString",
+        "filter": "BuildBatchFilter",
+        "maxResults": "PageSize",
+        "sortOrder": "SortOrderType",
+        "nextToken": "String"
+      }
+    },
+    "ListBuildBatchesInput": {
+      "type": "structure",
+      "members": {
+        "filter": "BuildBatchFilter",
+        "maxResults": "PageSize",
+        "sortOrder": "SortOrderType",
+        "nextToken": "String"
+      }
+    },
+    "ListBuildsForProjectInput": {
+      "type": "structure",
+      "members": {
+        "projectName": "NonEmptyString",
+        "sortOrder": "SortOrderType",
+        "nextToken": "String"
+      }
+    },
+    "ListBuildsInput": {
+      "type": "structure",
+      "members": {
+        "sortOrder": "SortOrderType",
+        "nextToken": "String"
+      }
+    },
+    "ListCommandExecutionsForSandboxInput": {
+      "type": "structure",
+      "members": {
+        "sandboxId": "NonEmptyString",
+        "maxResults": "PageSize",
+        "sortOrder": "SortOrderType",
+        "nextToken": "SensitiveString"
+      }
+    },
+    "ListCuratedEnvironmentImagesInput": {
+      "type": "structure",
+      "members": {}
+    },
+    "ListFleetsInput": {
+      "type": "structure",
+      "members": {
+        "nextToken": "SensitiveString",
+        "maxResults": "PageSize",
+        "sortOrder": "SortOrderType",
+        "sortBy": "FleetSortByType"
+      }
+    },
+    "ListProjectsInput": {
+      "type": "structure",
+      "members": {
+        "sortBy": "ProjectSortByType",
+        "sortOrder": "SortOrderType",
+        "nextToken": "NonEmptyString"
+      }
+    },
+    "ListReportGroupsInput": {
+      "type": "structure",
+      "members": {
+        "sortOrder": "SortOrderType",
+        "sortBy": "ReportGroupSortByType",
+        "nextToken": "String",
+        "maxResults": "PageSize"
+      }
+    },
+    "ListReportsForReportGroupInput": {
+      "type": "structure",
+      "members": {
+        "reportGroupArn": "String",
+        "nextToken": "String",
+        "sortOrder": "SortOrderType",
+        "maxResults": "PageSize",
+        "filter": "ReportFilter"
+      }
+    },
+    "ListReportsInput": {
+      "type": "structure",
+      "members": {
+        "sortOrder": "SortOrderType",
+        "nextToken": "String",
+        "maxResults": "PageSize",
+        "filter": "ReportFilter"
+      }
+    },
+    "ListSandboxesForProjectInput": {
+      "type": "structure",
+      "members": {
+        "projectName": "NonEmptyString",
+        "maxResults": "PageSize",
+        "sortOrder": "SortOrderType",
+        "nextToken": "SensitiveString"
+      }
+    },
+    "ListSandboxesInput": {
+      "type": "structure",
+      "members": {
+        "maxResults": "PageSize",
+        "sortOrder": "SortOrderType",
+        "nextToken": "String"
+      }
+    },
+    "ListSharedProjectsInput": {
+      "type": "structure",
+      "members": {
+        "sortBy": "SharedResourceSortByType",
+        "sortOrder": "SortOrderType",
+        "maxResults": "PageSize",
+        "nextToken": "NonEmptyString"
+      }
+    },
+    "ListSharedReportGroupsInput": {
+      "type": "structure",
+      "members": {
+        "sortOrder": "SortOrderType",
+        "sortBy": "SharedResourceSortByType",
+        "nextToken": "String",
+        "maxResults": "PageSize"
+      }
+    },
+    "ListSourceCredentialsInput": {
+      "type": "structure",
+      "members": {}
+    },
+    "LogsConfig": {
+      "type": "structure",
+      "members": {
+        "cloudWatchLogs": "CloudWatchLogsConfig",
+        "s3Logs": "S3LogsConfig"
+      }
+    },
+    "LogsConfigStatusType": {
+      "type": "string"
+    },
+    "MachineType": {
+      "type": "string"
+    },
+    "NonEmptyString": {
+      "type": "string"
+    },
+    "PageSize": {
+      "type": "integer"
+    },
+    "Percentage": {
+      "type": "double"
+    },
+    "ProjectArtifacts": {
+      "type": "structure",
+      "members": {
+        "type": "ArtifactsType",
+        "location": "String",
+        "path": "String",
+        "namespaceType": "ArtifactNamespace",
+        "name": "String",
+        "packaging": "ArtifactPackaging",
+        "overrideArtifactName": "WrapperBoolean",
+        "encryptionDisabled": "WrapperBoolean",
+        "artifactIdentifier": "String",
+        "bucketOwnerAccess": "BucketOwnerAccess"
+      }
+    },
+    "ProjectArtifactsList": {
+      "type": "list",
+      "member": "ProjectArtifacts"
+    },
+    "ProjectBuildBatchConfig": {
+      "type": "structure",
+      "members": {
+        "serviceRole": "NonEmptyString",
+        "combineArtifacts": "WrapperBoolean",
+        "restrictions": "BatchRestrictions",
+        "timeoutInMins": "WrapperInt",
+        "batchReportMode": "BatchReportModeType"
+      }
+    },
+    "ProjectCache": {
+      "type": "structure",
+      "members": {
+        "type": "CacheType",
+        "location": "String",
+        "modes": "ProjectCacheModes",
+        "cacheNamespace": "String"
+      }
+    },
+    "ProjectCacheModes": {
+      "type": "list",
+      "member": "CacheMode"
+    },
+    "ProjectDescription": {
+      "type": "string"
+    },
+    "ProjectEnvironment": {
+      "type": "structure",
+      "members": {
+        "type": "EnvironmentType",
+        "image": "NonEmptyString",
+        "computeType": "ComputeType",
+        "computeConfiguration": "ComputeConfiguration",
+        "fleet": "ProjectFleet",
+        "environmentVariables": "EnvironmentVariables",
+        "privilegedMode": "WrapperBoolean",
+        "certificate": "String",
+        "registryCredential": "RegistryCredential",
+        "imagePullCredentialsType": "ImagePullCredentialsType",
+        "dockerServer": "DockerServer",
+        "hostKernel": "HostKernel"
+      }
+    },
+    "ProjectFileSystemLocation": {
+      "type": "structure",
+      "members": {
+        "type": "FileSystemType",
+        "location": "String",
+        "mountPoint": "String",
+        "identifier": "String",
+        "mountOptions": "String"
+      }
+    },
+    "ProjectFileSystemLocations": {
+      "type": "list",
+      "member": "ProjectFileSystemLocation"
+    },
+    "ProjectFleet": {
+      "type": "structure",
+      "members": {
+        "fleetArn": "String"
+      }
+    },
+    "ProjectName": {
+      "type": "string"
+    },
+    "ProjectNames": {
+      "type": "list",
+      "member": "NonEmptyString"
+    },
+    "ProjectSecondarySourceVersions": {
+      "type": "list",
+      "member": "ProjectSourceVersion"
+    },
+    "ProjectSortByType": {
+      "type": "string"
+    },
+    "ProjectSource": {
+      "type": "structure",
+      "members": {
+        "type": "SourceType",
+        "location": "String",
+        "gitCloneDepth": "GitCloneDepth",
+        "gitSubmodulesConfig": "GitSubmodulesConfig",
+        "buildspec": "String",
+        "auth": "SourceAuth",
+        "reportBuildStatus": "WrapperBoolean",
+        "buildStatusConfig": "BuildStatusConfig",
+        "insecureSsl": "WrapperBoolean",
+        "sourceIdentifier": "String"
+      }
+    },
+    "ProjectSourceVersion": {
+      "type": "structure",
+      "members": {
+        "sourceIdentifier": "String",
+        "sourceVersion": "String"
+      }
+    },
+    "ProjectSources": {
+      "type": "list",
+      "member": "ProjectSource"
+    },
+    "ProjectVisibilityType": {
+      "type": "string"
+    },
+    "ProxyConfiguration": {
+      "type": "structure",
+      "members": {
+        "defaultBehavior": "FleetProxyRuleBehavior",
+        "orderedProxyRules": "FleetProxyRules"
+      }
+    },
+    "PullRequestBuildApproverRole": {
+      "type": "string"
+    },
+    "PullRequestBuildApproverRoles": {
+      "type": "list",
+      "member": "PullRequestBuildApproverRole"
+    },
+    "PullRequestBuildCommentApproval": {
+      "type": "string"
+    },
+    "PullRequestBuildPolicy": {
+      "type": "structure",
+      "members": {
+        "requiresCommentApproval": "PullRequestBuildCommentApproval",
+        "approverRoles": "PullRequestBuildApproverRoles"
+      }
+    },
+    "PutResourcePolicyInput": {
+      "type": "structure",
+      "members": {
+        "policy": "NonEmptyString",
+        "resourceArn": "NonEmptyString"
+      }
+    },
+    "RegistryCredential": {
+      "type": "structure",
+      "members": {
+        "credential": "NonEmptyString",
+        "credentialProvider": "CredentialProviderType"
+      }
+    },
+    "ReportArns": {
+      "type": "list",
+      "member": "NonEmptyString"
+    },
+    "ReportCodeCoverageSortByType": {
+      "type": "string"
+    },
+    "ReportExportConfig": {
+      "type": "structure",
+      "members": {
+        "exportConfigType": "ReportExportConfigType",
+        "s3Destination": "S3ReportExportConfig"
+      }
+    },
+    "ReportExportConfigType": {
+      "type": "string"
+    },
+    "ReportFilter": {
+      "type": "structure",
+      "members": {
+        "status": "ReportStatusType"
+      }
+    },
+    "ReportGroupArns": {
+      "type": "list",
+      "member": "NonEmptyString"
+    },
+    "ReportGroupName": {
+      "type": "string"
+    },
+    "ReportGroupSortByType": {
+      "type": "string"
+    },
+    "ReportGroupTrendFieldType": {
+      "type": "string"
+    },
+    "ReportPackagingType": {
+      "type": "string"
+    },
+    "ReportStatusType": {
+      "type": "string"
+    },
+    "ReportType": {
+      "type": "string"
+    },
+    "RetryBuildBatchInput": {
+      "type": "structure",
+      "members": {
+        "id": "NonEmptyString",
+        "idempotencyToken": "String",
+        "retryType": "RetryBuildBatchType"
+      }
+    },
+    "RetryBuildBatchType": {
+      "type": "string"
+    },
+    "RetryBuildInput": {
+      "type": "structure",
+      "members": {
+        "id": "NonEmptyString",
+        "idempotencyToken": "String"
+      }
+    },
+    "S3LogsConfig": {
+      "type": "structure",
+      "members": {
+        "status": "LogsConfigStatusType",
+        "location": "String",
+        "encryptionDisabled": "WrapperBoolean",
+        "bucketOwnerAccess": "BucketOwnerAccess"
+      }
+    },
+    "S3ReportExportConfig": {
+      "type": "structure",
+      "members": {
+        "bucket": "NonEmptyString",
+        "bucketOwner": "String",
+        "path": "String",
+        "packaging": "ReportPackagingType",
+        "encryptionKey": "NonEmptyString",
+        "encryptionDisabled": "WrapperBoolean"
+      }
+    },
+    "SandboxIds": {
+      "type": "list",
+      "member": "NonEmptyString"
+    },
+    "ScalingConfigurationInput": {
+      "type": "structure",
+      "members": {
+        "scalingType": "FleetScalingType",
+        "targetTrackingScalingConfigs": "TargetTrackingScalingConfigurations",
+        "maxCapacity": "FleetCapacity"
+      }
+    },
+    "ScopeConfiguration": {
+      "type": "structure",
+      "members": {
+        "name": "String",
+        "domain": "String",
+        "scope": "WebhookScopeType"
+      }
+    },
+    "SecurityGroupIds": {
+      "type": "list",
+      "member": "NonEmptyString"
+    },
+    "SensitiveNonEmptyString": {
+      "type": "string"
+    },
+    "SensitiveString": {
+      "type": "string"
+    },
+    "ServerType": {
+      "type": "string"
+    },
+    "SharedResourceSortByType": {
+      "type": "string"
+    },
+    "SortOrderType": {
+      "type": "string"
+    },
+    "SourceAuth": {
+      "type": "structure",
+      "members": {
+        "type": "SourceAuthType",
+        "resource": "String"
+      }
+    },
+    "SourceAuthType": {
+      "type": "string"
+    },
+    "SourceType": {
+      "type": "string"
+    },
+    "StartBuildBatchInput": {
+      "type": "structure",
+      "members": {
+        "projectName": "NonEmptyString",
+        "secondarySourcesOverride": "ProjectSources",
+        "secondarySourcesVersionOverride": "ProjectSecondarySourceVersions",
+        "sourceVersion": "String",
+        "artifactsOverride": "ProjectArtifacts",
+        "secondaryArtifactsOverride": "ProjectArtifactsList",
+        "environmentVariablesOverride": "EnvironmentVariables",
+        "sourceTypeOverride": "SourceType",
+        "sourceLocationOverride": "String",
+        "sourceAuthOverride": "SourceAuth",
+        "gitCloneDepthOverride": "GitCloneDepth",
+        "gitSubmodulesConfigOverride": "GitSubmodulesConfig",
+        "buildspecOverride": "String",
+        "insecureSslOverride": "WrapperBoolean",
+        "reportBuildBatchStatusOverride": "WrapperBoolean",
+        "environmentTypeOverride": "EnvironmentType",
+        "imageOverride": "NonEmptyString",
+        "computeTypeOverride": "ComputeType",
+        "certificateOverride": "String",
+        "cacheOverride": "ProjectCache",
+        "serviceRoleOverride": "NonEmptyString",
+        "privilegedModeOverride": "WrapperBoolean",
+        "buildTimeoutInMinutesOverride": "BuildTimeOut",
+        "queuedTimeoutInMinutesOverride": "TimeOut",
+        "encryptionKeyOverride": "NonEmptyString",
+        "idempotencyToken": "String",
+        "logsConfigOverride": "LogsConfig",
+        "registryCredentialOverride": "RegistryCredential",
+        "imagePullCredentialsTypeOverride": "ImagePullCredentialsType",
+        "buildBatchConfigOverride": "ProjectBuildBatchConfig",
+        "debugSessionEnabled": "WrapperBoolean"
+      }
+    },
+    "StartBuildInput": {
+      "type": "structure",
+      "members": {
+        "projectName": "NonEmptyString",
+        "secondarySourcesOverride": "ProjectSources",
+        "secondarySourcesVersionOverride": "ProjectSecondarySourceVersions",
+        "sourceVersion": "String",
+        "artifactsOverride": "ProjectArtifacts",
+        "secondaryArtifactsOverride": "ProjectArtifactsList",
+        "environmentVariablesOverride": "EnvironmentVariables",
+        "sourceTypeOverride": "SourceType",
+        "sourceLocationOverride": "String",
+        "sourceAuthOverride": "SourceAuth",
+        "gitCloneDepthOverride": "GitCloneDepth",
+        "gitSubmodulesConfigOverride": "GitSubmodulesConfig",
+        "buildspecOverride": "String",
+        "insecureSslOverride": "WrapperBoolean",
+        "reportBuildStatusOverride": "WrapperBoolean",
+        "buildStatusConfigOverride": "BuildStatusConfig",
+        "environmentTypeOverride": "EnvironmentType",
+        "imageOverride": "NonEmptyString",
+        "computeTypeOverride": "ComputeType",
+        "certificateOverride": "String",
+        "cacheOverride": "ProjectCache",
+        "serviceRoleOverride": "NonEmptyString",
+        "privilegedModeOverride": "WrapperBoolean",
+        "timeoutInMinutesOverride": "BuildTimeOut",
+        "queuedTimeoutInMinutesOverride": "TimeOut",
+        "encryptionKeyOverride": "NonEmptyString",
+        "idempotencyToken": "String",
+        "logsConfigOverride": "LogsConfig",
+        "registryCredentialOverride": "RegistryCredential",
+        "imagePullCredentialsTypeOverride": "ImagePullCredentialsType",
+        "debugSessionEnabled": "WrapperBoolean",
+        "fleetOverride": "ProjectFleet",
+        "autoRetryLimitOverride": "WrapperInt",
+        "hostKernelOverride": "HostKernel"
+      }
+    },
+    "StartCommandExecutionInput": {
+      "type": "structure",
+      "members": {
+        "sandboxId": "NonEmptyString",
+        "command": "SensitiveNonEmptyString",
+        "type": "CommandType"
+      }
+    },
+    "StartSandboxConnectionInput": {
+      "type": "structure",
+      "members": {
+        "sandboxId": "NonEmptyString"
+      }
+    },
+    "StartSandboxInput": {
+      "type": "structure",
+      "members": {
+        "projectName": "NonEmptyString",
+        "idempotencyToken": "SensitiveString"
+      }
+    },
+    "StatusType": {
+      "type": "string"
+    },
+    "StopBuildBatchInput": {
+      "type": "structure",
+      "members": {
+        "id": "NonEmptyString"
+      }
+    },
+    "StopBuildInput": {
+      "type": "structure",
+      "members": {
+        "id": "NonEmptyString"
+      }
+    },
+    "StopSandboxInput": {
+      "type": "structure",
+      "members": {
+        "id": "NonEmptyString"
+      }
+    },
+    "String": {
+      "type": "string"
+    },
+    "Subnets": {
+      "type": "list",
+      "member": "NonEmptyString"
+    },
+    "Tag": {
+      "type": "structure",
+      "members": {
+        "key": "KeyInput",
+        "value": "ValueInput"
+      }
+    },
+    "TagList": {
+      "type": "list",
+      "member": "Tag"
+    },
+    "TargetTrackingScalingConfiguration": {
+      "type": "structure",
+      "members": {
+        "metricType": "FleetScalingMetricType",
+        "targetValue": "WrapperDouble"
+      }
+    },
+    "TargetTrackingScalingConfigurations": {
+      "type": "list",
+      "member": "TargetTrackingScalingConfiguration"
+    },
+    "TestCaseFilter": {
+      "type": "structure",
+      "members": {
+        "status": "String",
+        "keyword": "String"
+      }
+    },
+    "TimeOut": {
+      "type": "integer"
+    },
+    "UpdateFleetInput": {
+      "type": "structure",
+      "members": {
+        "arn": "NonEmptyString",
+        "baseCapacity": "FleetCapacity",
+        "environmentType": "EnvironmentType",
+        "computeType": "ComputeType",
+        "computeConfiguration": "ComputeConfiguration",
+        "scalingConfiguration": "ScalingConfigurationInput",
+        "overflowBehavior": "FleetOverflowBehavior",
+        "vpcConfig": "VpcConfig",
+        "proxyConfiguration": "ProxyConfiguration",
+        "imageId": "NonEmptyString",
+        "fleetServiceRole": "NonEmptyString",
+        "tags": "TagList"
+      }
+    },
+    "UpdateProjectInput": {
+      "type": "structure",
+      "members": {
+        "name": "NonEmptyString",
+        "description": "ProjectDescription",
+        "source": "ProjectSource",
+        "secondarySources": "ProjectSources",
+        "sourceVersion": "String",
+        "secondarySourceVersions": "ProjectSecondarySourceVersions",
+        "artifacts": "ProjectArtifacts",
+        "secondaryArtifacts": "ProjectArtifactsList",
+        "cache": "ProjectCache",
+        "environment": "ProjectEnvironment",
+        "serviceRole": "NonEmptyString",
+        "timeoutInMinutes": "BuildTimeOut",
+        "queuedTimeoutInMinutes": "TimeOut",
+        "encryptionKey": "NonEmptyString",
+        "tags": "TagList",
+        "vpcConfig": "VpcConfig",
+        "badgeEnabled": "WrapperBoolean",
+        "logsConfig": "LogsConfig",
+        "fileSystemLocations": "ProjectFileSystemLocations",
+        "buildBatchConfig": "ProjectBuildBatchConfig",
+        "concurrentBuildLimit": "WrapperInt",
+        "autoRetryLimit": "WrapperInt"
+      }
+    },
+    "UpdateProjectVisibilityInput": {
+      "type": "structure",
+      "members": {
+        "projectArn": "NonEmptyString",
+        "projectVisibility": "ProjectVisibilityType",
+        "resourceAccessRole": "NonEmptyString"
+      }
+    },
+    "UpdateReportGroupInput": {
+      "type": "structure",
+      "members": {
+        "arn": "NonEmptyString",
+        "exportConfig": "ReportExportConfig",
+        "tags": "TagList"
+      }
+    },
+    "UpdateWebhookInput": {
+      "type": "structure",
+      "members": {
+        "projectName": "ProjectName",
+        "branchFilter": "String",
+        "rotateSecret": "Boolean",
+        "filterGroups": "FilterGroups",
+        "buildType": "WebhookBuildType",
+        "pullRequestBuildPolicy": "PullRequestBuildPolicy"
+      }
+    },
+    "ValueInput": {
+      "type": "string"
+    },
+    "VpcConfig": {
+      "type": "structure",
+      "members": {
+        "vpcId": "NonEmptyString",
+        "subnets": "Subnets",
+        "securityGroupIds": "SecurityGroupIds"
+      }
+    },
+    "WebhookBuildType": {
+      "type": "string"
+    },
+    "WebhookFilter": {
+      "type": "structure",
+      "members": {
+        "type": "WebhookFilterType",
+        "pattern": "String",
+        "excludeMatchedPattern": "WrapperBoolean"
+      }
+    },
+    "WebhookFilterType": {
+      "type": "string"
+    },
+    "WebhookScopeType": {
+      "type": "string"
+    },
+    "WrapperBoolean": {
+      "type": "boolean"
+    },
+    "WrapperDouble": {
+      "type": "double"
+    },
+    "WrapperInt": {
+      "type": "integer"
+    },
+    "WrapperLong": {
+      "type": "long"
+    }
+  }
+}

@@ -1,7 +1,7 @@
 {
   "_source": {
     "table": "https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_aws-services-that-work-with-iam.html",
-    "retrieved": "2026-12-12"
+    "retrieved": "2026-12-20"
   },
   "pages": {
     "https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/eice-slr.html": [
@@ -2885,128 +2885,6 @@
           {
             "policy": "AmazonPrometheusScraperServiceRolePolicy",
             "sentence": "The role permissions policy named AmazonPrometheusScraperServiceRolePolicy allows Amazon Managed Service for Prometheus to complete the following actions on the specified resources:"
-          }
-        ]
-      }
-    ],
-    "https://docs.aws.amazon.com/proton/latest/adminguide/using-service-linked-roles-codebuild.html": [
-      {
-        "sentence": "The AWSServiceRoleForProtonCodeBuildProvisioning service-linked role trusts the following services to assume the role: codebuild.proton.amazonaws.com",
-        "roles": [
-          "AWSServiceRoleForProtonCodeBuildProvisioning"
-        ],
-        "principals": [
-          "codebuild.proton.amazonaws.com"
-        ],
-        "policies": [
-          {
-            "policy": "AWSProtonCodeBuildProvisioningServiceRolePolicy",
-            "sentence": "The role permissions policy named AWSProtonCodeBuildProvisioningServiceRolePolicy allows AWS Proton to complete the following actions on the specified resources:"
-          },
-          {
-            "policy": "AWSProtonCodeBuildProvisioningServiceRolePolicy",
-            "sentence": "For more information about this policy, see AWS managed policy: AWSProtonCodeBuildProvisioningServiceRolePolicy."
-          }
-        ]
-      }
-    ],
-    "https://docs.aws.amazon.com/proton/latest/adminguide/using-service-linked-roles-sync.html": [
-      {
-        "sentence": "The AWSServiceRoleForProtonSync service-linked role trusts the following services to assume the role: sync.proton.amazonaws.com",
-        "roles": [
-          "AWSServiceRoleForProtonSync"
-        ],
-        "principals": [
-          "sync.proton.amazonaws.com"
-        ],
-        "policies": [
-          {
-            "policy": "AWSProtonSyncServiceRolePolicy",
-            "sentence": "The role permissions policy named AWSProtonSyncServiceRolePolicy allows AWS Proton to complete the following actions on the specified resources:"
-          },
-          {
-            "policy": "AWSProtonSyncServiceRolePolicy",
-            "sentence": "For more information about this policy, see AWS managed policy: AWSProtonSyncServiceRolePolicy."
-          }
-        ]
-      },
-      {
-        "sentence": "The AWSServiceRoleForProtonServiceSync service-linked role trusts the following services to assume the role: service-sync.proton.amazonaws.com",
-        "roles": [
-          "AWSServiceRoleForProtonServiceSync"
-        ],
-        "principals": [
-          "service-sync.proton.amazonaws.com"
-        ],
-        "policies": [
-          {
-            "policy": "AWSProtonServiceGitSyncServiceRolePolicy",
-            "sentence": "The role permissions policy named AWSProtonServiceGitSyncServiceRolePolicy allows AWS Proton to complete the following actions on the specified resources:"
-          },
-          {
-            "policy": "AWSProtonServiceGitSyncServiceRolePolicy",
-            "sentence": "For more information about this policy, see AWS managed policy: AWSProtonServiceGitSyncServiceRolePolicy."
-          }
-        ]
-      }
-    ],
-    "https://docs.aws.amazon.com/proton/latest/userguide/using-service-linked-roles-codebuild.html": [
-      {
-        "sentence": "The AWSServiceRoleForProtonCodeBuildProvisioning service-linked role trusts the following services to assume the role: codebuild.proton.amazonaws.com",
-        "roles": [
-          "AWSServiceRoleForProtonCodeBuildProvisioning"
-        ],
-        "principals": [
-          "codebuild.proton.amazonaws.com"
-        ],
-        "policies": [
-          {
-            "policy": "AWSProtonCodeBuildProvisioningServiceRolePolicy",
-            "sentence": "The role permissions policy named AWSProtonCodeBuildProvisioningServiceRolePolicy allows AWS Proton to complete the following actions on the specified resources:"
-          },
-          {
-            "policy": "AWSProtonCodeBuildProvisioningServiceRolePolicy",
-            "sentence": "For more information about this policy, see AWS managed policy: AWSProtonCodeBuildProvisioningServiceRolePolicy."
-          }
-        ]
-      }
-    ],
-    "https://docs.aws.amazon.com/proton/latest/userguide/using-service-linked-roles-sync.html": [
-      {
-        "sentence": "The AWSServiceRoleForProtonSync service-linked role trusts the following services to assume the role: sync.proton.amazonaws.com",
-        "roles": [
-          "AWSServiceRoleForProtonSync"
-        ],
-        "principals": [
-          "sync.proton.amazonaws.com"
-        ],
-        "policies": [
-          {
-            "policy": "AWSProtonSyncServiceRolePolicy",
-            "sentence": "The role permissions policy named AWSProtonSyncServiceRolePolicy allows AWS Proton to complete the following actions on the specified resources:"
-          },
-          {
-            "policy": "AWSProtonSyncServiceRolePolicy",
-            "sentence": "For more information about this policy, see AWS managed policy: AWSProtonSyncServiceRolePolicy."
-          }
-        ]
-      },
-      {
-        "sentence": "The AWSServiceRoleForProtonServiceSync service-linked role trusts the following services to assume the role: service-sync.proton.amazonaws.com",
-        "roles": [
-          "AWSServiceRoleForProtonServiceSync"
-        ],
-        "principals": [
-          "service-sync.proton.amazonaws.com"
-        ],
-        "policies": [
-          {
-            "policy": "AWSProtonServiceGitSyncServiceRolePolicy",
-            "sentence": "The role permissions policy named AWSProtonServiceGitSyncServiceRolePolicy allows AWS Proton to complete the following actions on the specified resources:"
-          },
-          {
-            "policy": "AWSProtonServiceGitSyncServiceRolePolicy",
-            "sentence": "For more information about this policy, see AWS managed policy: AWSProtonServiceGitSyncServiceRolePolicy."
           }
         ]
       }

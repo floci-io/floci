@@ -25,6 +25,8 @@ import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Optional;
 
+import static io.floci.aws.services.dynamodb.DynamoDbResourcePolicyFixture.policyOn;
+import static io.floci.aws.services.dynamodb.DynamoDbResourcePolicyFixture.request;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -122,28 +124,8 @@ class DynamoDbResourcePolicyTest {
         return policyOn(streamArn, "\"" + ROOT + "\"", "\"" + action + "\"", null);
     }
 
-    private static String policyOn(String resource, String principal, String action, String condition) {
-        return "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":{\"AWS\":" + principal
-                + "},\"Action\":" + action + ",\"Resource\":\"" + resource + "\""
-                + (condition == null ? "" : ",\"Condition\":" + condition) + "}]}";
-    }
-
     private String stored() throws Exception {
         return call("GetResourcePolicy", request(TABLE_ARN, null, null)).get("Policy").asString();
-    }
-
-    private ObjectNode request(String arn, String policy, String expected) {
-        ObjectNode request = mapper.createObjectNode();
-        if (arn != null) {
-            request.put("ResourceArn", arn);
-        }
-        if (policy != null) {
-            request.put("Policy", policy);
-        }
-        if (expected != null) {
-            request.put("ExpectedRevisionId", expected);
-        }
-        return request;
     }
 
     private JsonNode call(String operation, ObjectNode request) throws Exception {
@@ -468,6 +450,17 @@ class DynamoDbResourcePolicyTest {
         assertEquals(next, call("DeleteResourcePolicy", request(oldArn, null, null)).get("RevisionId").asString());
         assertFails("GetResourcePolicy", request(oldArn, null, null), "PolicyNotFoundException",
                 NOT_FOUND_PREFIX + oldArn);
+    }
+
+    @Test
+    void anotherViewTypeLeavesThePolicyToTheOldStream() throws Exception {
+        String oldArn = enableUsersStream();
+        String revision = put(oldArn, streamPolicy(oldArn, "dynamodb:GetRecords"), null);
+        String newArn = service.enableStream("Users", "NEW_IMAGE", REGION).getStreamArn();
+
+        assertEquals(revision, revisionOf(oldArn));
+        assertFails("GetResourcePolicy", request(newArn, null, null), "PolicyNotFoundException",
+                NOT_FOUND_PREFIX + newArn);
     }
 
     @Test

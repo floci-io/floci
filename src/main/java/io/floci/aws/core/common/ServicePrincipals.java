@@ -63,6 +63,16 @@ public final class ServicePrincipals {
         return labels + UNIVERSAL_SUFFIX;
     }
 
+    /**
+     * Whether {@code principal} is written as a service principal, a name ending in a DNS suffix a partition publishes
+     * ({@code aps.us-east-1.amazonaws.com}), rather than an ARN, an account or {@code *}: a KMS grant names its grantee
+     * either way, and AMP's names {@code aps.region.amazonaws.com}.
+     */
+    public static boolean isServicePrincipal(String principal) {
+        return principal != null && !AwsArnUtils.isArn(principal.trim())
+                && AwsPartitions.stripKnownDnsSuffix(principal.trim()).isPresent();
+    }
+
     /** The service part of a principal in any form: {@code es} for {@code es.amazonaws.com.cn}. */
     public static String serviceName(String principal) {
         String canonical = canonical(principal);

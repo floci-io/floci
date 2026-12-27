@@ -19,11 +19,11 @@ pnpm add -D @floci/testcontainers
 ## Basic usage — Jest
 
 ```typescript
-import { FlociContainer } from "@floci/testcontainers";
+import { FlociContainer, StartedFlociContainer } from "@floci/testcontainers";
 import { S3Client, CreateBucketCommand, ListBucketsCommand } from "@aws-sdk/client-s3";
 
 describe("S3", () => {
-    let floci: FlociContainer;
+    let floci: StartedFlociContainer;
 
     beforeAll(async () => {
         floci = await new FlociContainer().start();
@@ -55,7 +55,7 @@ describe("S3", () => {
 ## SQS example
 
 ```typescript
-import { FlociContainer } from "@floci/testcontainers";
+import { FlociContainer, StartedFlociContainer } from "@floci/testcontainers";
 import {
     SQSClient,
     CreateQueueCommand,
@@ -64,7 +64,7 @@ import {
 } from "@aws-sdk/client-sqs";
 
 describe("SQS", () => {
-    let floci: FlociContainer;
+    let floci: StartedFlociContainer;
     let sqs: SQSClient;
 
     beforeAll(async () => {
@@ -108,7 +108,7 @@ describe("SQS", () => {
 ## DynamoDB example
 
 ```typescript
-import { FlociContainer } from "@floci/testcontainers";
+import { FlociContainer, StartedFlociContainer } from "@floci/testcontainers";
 import {
     DynamoDBClient,
     CreateTableCommand,
@@ -117,7 +117,7 @@ import {
 } from "@aws-sdk/client-dynamodb";
 
 describe("DynamoDB", () => {
-    let floci: FlociContainer;
+    let floci: StartedFlociContainer;
     let dynamo: DynamoDBClient;
 
     beforeAll(async () => {
@@ -174,11 +174,11 @@ The same pattern works with Vitest — replace `describe`/`it`/`expect` with the
 
 ```typescript
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
-import { FlociContainer } from "@floci/testcontainers";
+import { FlociContainer, StartedFlociContainer } from "@floci/testcontainers";
 import { S3Client, CreateBucketCommand, ListBucketsCommand } from "@aws-sdk/client-s3";
 
 describe("S3", () => {
-    let floci: FlociContainer;
+    let floci: StartedFlociContainer;
 
     beforeAll(async () => {
         floci = await new FlociContainer().start();
@@ -215,9 +215,9 @@ Start the container once in a global setup file and expose the endpoint via an e
 
     ```typescript
     // jest.global-setup.ts
-    import { FlociContainer } from "@floci/testcontainers";
+    import { FlociContainer, StartedFlociContainer } from "@floci/testcontainers";
 
-    let floci: FlociContainer;
+    let floci: StartedFlociContainer;
 
     export async function setup() {
         floci = await new FlociContainer().start();
@@ -240,9 +240,9 @@ Start the container once in a global setup file and expose the endpoint via an e
 
     ```typescript
     // vitest.global-setup.ts
-    import { FlociContainer } from "@floci/testcontainers";
+    import { FlociContainer, StartedFlociContainer } from "@floci/testcontainers";
 
-    let floci: FlociContainer;
+    let floci: StartedFlociContainer;
 
     export async function setup() {
         floci = await new FlociContainer().start();
@@ -264,6 +264,45 @@ Start the container once in a global setup file and expose the endpoint via an e
         },
     });
     ```
+
+## Typed configuration across clouds
+
+!!! note "Upcoming module release"
+
+    The expanded service configurations below target the next module release. Check the package's release notes before using a new config class or property with an older installed package.
+
+Cloud-specific configs are exported through the `az`, `gcp` and `oci` namespaces. `disableAllServices()` disables the registered configs; enable the ones your test needs with their typed setters. Existing positional constructor arguments retain their meaning, with additional settings appended.
+
+```typescript
+import {
+    FlociAzContainer, FlociGcpContainer, FlociOciContainer,
+    az, gcp, oci,
+} from "@floci/testcontainers";
+
+const azure = new FlociAzContainer()
+    .disableAllServices()
+    .withArmConfig(new az.ArmConfig())
+    .withAuthorizationConfig(new az.AuthorizationConfig())
+    .withDeploymentsConfig(new az.DeploymentsConfig())
+    .withManagementGroupsConfig(new az.ManagementGroupsConfig(false))
+    .withResourceGraphConfig(new az.ResourceGraphConfig())
+    .withFunctionsConfig(new az.FunctionsConfig(true, true, undefined, false, 45))
+    .withEnv("FLOCI_AZ_SERVICES_FUNCTIONS_CONTAINER_IDLE_TIMEOUT_SECONDS", "60");
+
+const google = new FlociGcpContainer()
+    .disableAllServices()
+    .withCloudBillingConfig(new gcp.CloudBillingConfig());
+
+const oracle = new FlociOciContainer()
+    .disableAllServices()
+    .withPsqlConfig(new oci.PsqlConfig(true, true, undefined, 18432, 3, 90));
+```
+
+Call `start()` on the builder your test uses, then call `stop()` on the returned started container in teardown. A config's first argument controls `enabled`. For OCI PSQL the second controls `mock`; the example enables mock mode and customizes the sibling port range and startup timeout. Use `mock = false` when the test provisions a real PostgreSQL DB system, and delete that resource through the OCI SDK before stopping the emulator. Trust the CA returned in its connection details when connecting with TLS.
+
+Typed configs emit the emulator's accepted environment names. Apply `withEnv` after the final typed setter to supply the setting your test needs. Container-backed services select the Docker socket from the final configuration. Their child port ranges belong to those child containers.
+
+See the [Azure](https://github.com/floci-io/testcontainers-floci-node/tree/main/src/az/config), [GCP](https://github.com/floci-io/testcontainers-floci-node/tree/main/src/gcp/config) and [OCI](https://github.com/floci-io/testcontainers-floci-node/tree/main/src/oci/config) configs for fields and defaults, and the [module guide](https://github.com/floci-io/testcontainers-floci-node#service-configuration) for shared settings.
 
 ## Source and changelog
 

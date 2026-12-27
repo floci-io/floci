@@ -69,21 +69,45 @@ call `LeaveOrganization`. An account in no organization gets
   `Reason` member (`INVALID_PATTERN`, or `INVALID_ROLE_NAME` for the reserved
   `AWSServiceRoleFor` prefix), so SDK callers can read the cause.
 - `CloseAccount` closes a member account at once, skipping the few minutes AWS holds it in
-  `PENDING_CLOSURE`. As on AWS during the 90-day post-closure period, the account stays in the
+  `PENDING_CLOSURE`. As on AWS during the post-closure period, the account stays in the
   organization: `DescribeAccount`, `ListAccounts` and `ListAccountsForParent` report its `State` as
   `CLOSED` and its legacy `Status` as `SUSPENDED`, and Account Management's `GetAccountInformation`
   reports `CLOSED`. Closing it again fails with `AccountAlreadyClosedException`; registering it as a
   delegated administrator, `RemoveAccountFromOrganization` and `LeaveOrganization` fail with
-  `ConstraintViolationException`. The post-closure period does not end in Floci, so the account
-  stays closed and keeps its resources.
+  `ConstraintViolationException`.
 - A request whose `Authorization` header, SigV4 presigned URL or S3 presigned POST form carries a
   credential of a closed account (its 12-digit access key id, an IAM user's key, or a session in the
   account) is refused, whether or not IAM enforcement is on. AWS documents that these calls fail but
   not the error, so Floci answers as it does for a credential it does not recognize:
   `InvalidClientTokenId` or `UnrecognizedClientException`, `InvalidAccessKeyId` on S3 and
   `AuthFailure` on EC2.
+- The post-closure period lasts 90 days, as on AWS, or the number of days in
+  `FLOCI_SERVICES_ORGANIZATIONS_POST_CLOSURE_PERIOD_DAYS`. Floci checks once a minute, so `0` ends
+  the period at the next check. An account closed by a Floci version that did not record the time
+  starts its period at the first check.
+- When the period ends, the account is permanently closed and leaves its organization:
+  `DescribeAccount` answers `AccountNotFoundException`, and an organization left with only its
+  management account can be deleted. Its 12-digit access key id, the access keys its IAM users had and
+  unexpired sessions in it stay refused, and `CreateAccount` never hands its id out again. Its Amazon
+  Bedrock API keys become keys Floci does not know. `POST /_floci/state/reset` forgets permanently
+  closed accounts with everything else, and so does a restart when Organizations does not store its
+  data on disk.
+- Everything the account stored is deleted from every service's storage at the same time, and so are
+  its S3 object data and multipart uploads, the messages in its SQS queues, its SQS message move
+  tasks, and its SNS delivery retries and captured mobile pushes. EC2 gives it no default VPC again.
+  The other accounts keep what they stored, across restarts too. AWS keeps the account's CloudTrail
+  trails; Floci deletes them with the rest.
+- If a service cannot delete what it keeps outside its storage, Floci logs the failure, the account
+  stays a closed member of its organization with its stored data, and the next check tries again.
+- Not deleted yet at that point: IAM Identity Center users and groups, and what the other services keep
+  outside their storage, such as running containers and state held in memory until Floci restarts. A
+  service can still store records for the account from such state; those are deleted after the next
+  restart.
 - `DescribeEffectivePolicy` merges every policy of the requested type down the
-  root → OU → target chain, with the closest ancestor winning on conflicting keys. As on AWS,
+  root → OU → target chain. It applies `@@assign`, `@@append` and `@@remove` as far as
+  `@@operators_allowed_for_child_policies` of the policies above allows, and returns the result
+  without operators. When two policies of one target assign the same setting, the one attached
+  first counts. A member written without an operator is read as assigned. As on AWS,
   the access-control types (`SERVICE_CONTROL_POLICY`, `RESOURCE_CONTROL_POLICY`) are rejected.
 - A request member of the wrong JSON type, such as a `Tags` that is not a list or a string
   `MaxResults`, fails with `SerializationException` before the operation runs, worded as DynamoDB's
@@ -183,6 +207,7 @@ policy.
 | `FLOCI_SERVICES_ORGANIZATIONS_ENABLED` | `true` | Enables the service |
 | `FLOCI_SERVICES_ORGANIZATIONS_SCP_ENFORCEMENT_ENABLED` | `false` | When `true` (and IAM enforcement is enabled), attached service control policies participate in IAM policy evaluation |
 | `FLOCI_SERVICES_ORGANIZATIONS_MANAGEMENT_ACCOUNT_EMAIL` | unset | Email reported for the organization's management account (`DescribeOrganization` master account, `ListAccounts`). Unset falls back to the built-in default |
+| `FLOCI_SERVICES_ORGANIZATIONS_POST_CLOSURE_PERIOD_DAYS` | `90` | Days a closed account stays in its organization before it is permanently closed and its resources are deleted. `0` ends the period at the next check, which runs once a minute |
 | `FLOCI_STORAGE_SERVICES_ORGANIZATIONS_MODE` | inherits `FLOCI_STORAGE_MODE` | Storage mode override |
 | `FLOCI_STORAGE_SERVICES_ORGANIZATIONS_FLUSH_INTERVAL_MS` | `5000` | Hybrid/WAL flush interval |
 

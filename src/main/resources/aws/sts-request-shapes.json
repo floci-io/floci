@@ -1,7 +1,7 @@
 {
   "_source": {
     "generator": "tools/aws/regen_sts_shapes.py",
-    "botocore": "botocore 1.44.22 (installed package)"
+    "botocore": "botocore 1.45.5 (local/aws/botocore)"
   },
   "operations": {
     "GetAccessKeyInfo": "GetAccessKeyInfoRequest",
@@ -363,6 +363,7 @@
   },
   "sessionLimits": {
     "GetFederationToken": {
+      "longTermCaller": true,
       "iamWithMfa": false,
       "stsOperations": [
         "GetCallerIdentity",
@@ -371,6 +372,7 @@
       ]
     },
     "GetSessionToken": {
+      "longTermCaller": true,
       "iamWithMfa": true,
       "stsOperations": [
         "AssumeRole",

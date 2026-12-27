@@ -317,9 +317,10 @@ public class DocDbService {
             }
             try {
                 namedSubnetGroup = rdsService.getDbSubnetGroup(subnetGroup, region);
+                subnetGroup = namedSubnetGroup.getDbSubnetGroupName();
             } catch (AwsException e) {
                 throw new AwsException("DBSubnetGroupNotFoundFault",
-                        "DB subnet group '" + subnetGroup + "' does not exist.", 404);
+                        "DB subnet group '" + RdsService.subnetGroupName(subnetGroup) + "' does not exist.", 404);
             }
         } else if (create) {
             subnetGroup = "default";
@@ -1554,6 +1555,22 @@ public class DocDbService {
         }
         return Optional.ofNullable(resolveTagTarget(resourceArn, true))
                 .map(target -> new LinkedHashMap<>(target.tags()));
+    }
+
+    /** The DB instance {@code instanceArn} names, read by exact ARN without creating or migrating a record. */
+    public Optional<DocDbInstance> storedInstance(String instanceArn) {
+        return readTagResource(instances, instanceArn, AwsArnUtils.parse(instanceArn).resourceId(),
+                DocDbInstance::getDbInstanceArn);
+    }
+
+    /** Whether the stored cluster of {@code instance} is encrypted, as its instances are; false for one gone. */
+    public boolean storageEncrypted(DocDbInstance instance) {
+        AwsArnUtils.Arn arn = AwsArnUtils.parse(instance.getDbInstanceArn());
+        String clusterId = instance.getDbClusterIdentifier();
+        String clusterArn = new AwsArnUtils.Arn(arn.partition(), arn.service(), arn.region(), arn.accountId(),
+                "cluster:" + clusterId).toString();
+        return readTagResource(clusters, clusterArn, clusterId, DocDbCluster::getDbClusterArn)
+                .map(DocDbCluster::isStorageEncrypted).orElse(false);
     }
 
     private <T> Optional<T> readTagResource(StorageBackend<String, T> store, String resourceArn,

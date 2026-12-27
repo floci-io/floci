@@ -18,6 +18,7 @@ import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 
 /**
  * End-to-end check that CloudFormation provisions an AWS::Logs::LogGroup for real (into
@@ -598,6 +599,31 @@ class CloudFormationLogsIntegrationTest {
         assertEquals(List.of(), logGroups(oldName));
     }
 
+    @Test
+    void kmsKeyIdIsCreatedChangedAndDroppedOnUpdate() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String logGroupName = "/cfn/test/kms-" + suffix;
+        String stackName = "cfn-logs-kms-stack-" + suffix;
+        String firstKey = "arn:aws:kms:us-east-1:000000000000:key/11111111-1111-1111-1111-111111111111";
+        String secondKey = "arn:aws:kms:us-east-1:000000000000:key/22222222-2222-2222-2222-222222222222";
+
+        stackAction("CreateStack", stackName, kmsTemplate(logGroupName, firstKey));
+        CfnStackWaits.awaitStatus(stackName, "CREATE_COMPLETE", CFN_AUTH);
+        assertEquals(firstKey, logGroup(logGroupName).get("kmsKeyId"));
+
+        stackAction("UpdateStack", stackName, kmsTemplate(logGroupName, secondKey));
+        CfnStackWaits.awaitStatus(stackName, "UPDATE_COMPLETE", CFN_AUTH);
+        assertEquals(secondKey, logGroup(logGroupName).get("kmsKeyId"));
+
+        stackAction("UpdateStack", stackName, logGroupTemplate(logGroupName, 7));
+        CfnStackWaits.awaitStatus(stackName, "UPDATE_COMPLETE", CFN_AUTH);
+        assertNull(logGroup(logGroupName).get("kmsKeyId"));
+    }
+
+    private static String kmsTemplate(String logGroupName, String kmsKeyId) {
+        return logGroupTemplate(logGroupName, 7, ", \"KmsKeyId\": \"" + kmsKeyId + "\"");
+    }
+
     private static void stackAction(String action, String stackName, String template) {
         given()
             .contentType("application/x-www-form-urlencoded")
@@ -654,6 +680,10 @@ class CloudFormationLogsIntegrationTest {
     }
 
     private static String logGroupTemplate(String logGroupName, int retentionInDays) {
+        return logGroupTemplate(logGroupName, retentionInDays, "");
+    }
+
+    private static String logGroupTemplate(String logGroupName, int retentionInDays, String extraProperties) {
         return """
                 {
                   "Resources": {
@@ -661,7 +691,7 @@ class CloudFormationLogsIntegrationTest {
                       "Type": "AWS::Logs::LogGroup",
                       "Properties": {
                         "LogGroupName": "%s",
-                        "RetentionInDays": %d
+                        "RetentionInDays": %d%s
                       }
                     }
                   },
@@ -669,6 +699,6 @@ class CloudFormationLogsIntegrationTest {
                     "GroupArn": {"Value": {"Fn::GetAtt": ["LogGroup", "Arn"]}}
                   }
                 }
-                """.formatted(logGroupName, retentionInDays);
+                """.formatted(logGroupName, retentionInDays, extraProperties);
     }
 }

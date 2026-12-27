@@ -279,9 +279,10 @@ public class PreSignedUrlGenerator {
 
     private static String presignedAction(String method) {
         return switch (method) {
-            case "GET", "HEAD" -> "s3:GetObject";
-            case "PUT" -> "s3:PutObject";
-            case "DELETE" -> "s3:DeleteObject";
+            case "GET" -> S3ObjectActions.forOperation("GetObject");
+            case "HEAD" -> S3ObjectActions.forOperation("HeadObject");
+            case "PUT" -> S3ObjectActions.forOperation("PutObject");
+            case "DELETE" -> S3ObjectActions.forOperation("DeleteObject");
             default -> throw new IllegalArgumentException("Unsupported S3 presigned URL method: " + method);
         };
     }

@@ -42,8 +42,24 @@ the resources those templates give:
 
 This script copies each action whose description says so in that wording, with the thing and the action it names:
 regen_iam_request_resources.py checks the resources each launch of the action's request takes from such a thing as
-that action. A description that starts the same way in other words is refused, its wording having changed. Nothing in
-the output is written by hand.
+that action. A description that starts the same way in other words is refused, its wording having changed.
+
+The Amazon EC2 Auto Scaling User Guide's page on launch template permissions, which says the same of a group's launches
+("To specify resource-level permissions for resources specified in a launch template, you must include the resources
+in the RunInstances action statement"), lists what those resources are, in two of its example policies:
+
+    It also gives users access to the resources specified in a launch template: AMIs, instance types, volumes, key
+    pairs, network interfaces, and security groups.
+    It also gives users access to the resources specified in a launch template: network interfaces, key pairs, and
+    volumes.
+
+    https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-launch-template-permissions.html
+
+This script copies each such list, with the thing and the resources as the page names them:
+regen_iam_request_resources.py checks a launch, as the action its resources are checked under, on each resource of a
+type that action uses that a list names (the network interface a launch makes, the volumes it makes, the security group
+it takes), beside those it takes from the thing. A list in other words is refused. Nothing in the output is written by
+hand.
 
 Run from anywhere in the repo:
     python3 tools/aws/fetch_ec2_conditions.py           # rewrite the vendored file from the page
@@ -61,6 +77,7 @@ from pathlib import Path
 from fetch_eks_conditions import fetch_url, key_rows, text
 
 PAGE = "https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonec2.html"
+LISTING_PAGE = "https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-launch-template-permissions.html"
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "tools/aws/sources/ec2-condition-keys.json"
 
@@ -88,6 +105,11 @@ CHECKED_AS_RE = re.compile(rf"\bResource-level permissions for this action do no
                            rf"an? (?P<thing>{WORDS})\. To specify resource-level permissions for resources specified in "
                            rf"an? (?P=thing), you must include the resources in the (?P<checkedAs>[A-Z][A-Za-z0-9]*) "
                            rf"action statement\.?$")
+# A sentence listing the resources a thing specifies, in any wording, and the wording that lists them.
+LISTS_RE = re.compile(r"\bthe resources specified in an? [a-z ]+:")
+_ITEM = r"[A-Za-z]+(?: [a-z]+)*"
+SPECIFIED_RE = re.compile(rf"the resources specified in an? (?P<thing>{WORDS}): (?P<resources>{_ITEM}"
+                          rf"(?:, (?:and )?{_ITEM})*)\.")
 
 
 def checked_as_rows(page: str) -> list[dict]:
@@ -112,6 +134,23 @@ def checked_as_rows(page: str) -> list[dict]:
     return rows
 
 
+def specified_rows(page: str) -> list[dict]:
+    """Each sentence of the page listing the resources a thing specifies, with the thing, the resources as it names them
+    and the sentence; refused where it lists them in other words."""
+    body = text(page)
+    rows = []
+    for listing in LISTS_RE.finditer(body):
+        found = SPECIFIED_RE.match(body, listing.start())
+        if found is None:
+            raise ValueError(f"{LISTING_PAGE} lists the resources specified in a thing as "
+                             f"'{body[listing.start():listing.start() + 160]}', in no wording it used: its wording "
+                             f"changed")
+        sentence = body[body.rfind(". ", 0, listing.start()) + 2:found.end()]
+        rows.append({"thing": found.group("thing"), "resources": re.split(r", (?:and )?", found.group("resources")),
+                     "row": sentence})
+    return rows
+
+
 def build(fetch) -> dict:
     page = fetch(PAGE)
     keys = []
@@ -130,9 +169,12 @@ def build(fetch) -> dict:
     if not actions:
         raise ValueError(f"{PAGE} gives no action whose resources a thing specifies are checked under another action's "
                          f"statement: its layout changed")
+    specified = specified_rows(fetch(LISTING_PAGE))
+    if not specified:
+        raise ValueError(f"{LISTING_PAGE} lists no resources a thing specifies: its layout changed")
     return {
         "_source": {
-            "pages": [PAGE],
+            "pages": [PAGE, LISTING_PAGE],
             "fetcher": str(Path(__file__).resolve().relative_to(REPO_ROOT)),
             "retrieved": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
             "note": "Each EC2 key whose row of the page's table of condition keys filters on the ARN of a thing a "
@@ -140,22 +182,25 @@ def build(fetch) -> dict:
                     "specifies, with the thing, or on one of a few aliases or an AWS account ID, with the aliases, "
                     "each with the row; and each action whose description in the page's table of actions says the "
                     "resources a thing specifies are checked under another action's statement, with the thing and "
-                    "that action, each with the description; copied as they stand.",
+                    "that action, each with the description; and each sentence of the second page listing the "
+                    "resources a thing specifies, with the thing and the resources, each with the sentence; copied as "
+                    "they stand.",
         },
         "keys": sorted(keys, key=lambda entry: entry["key"]),
         "actions": sorted(actions, key=lambda entry: entry["action"]),
+        "specified": sorted(specified, key=lambda entry: (entry["thing"], entry["row"])),
     }
 
 
-def stale(vendored: dict, page: str) -> bool:
-    """Whether the page now gives something other than the vendored file, its date aside."""
-    built = build(lambda url: page)
-    return vendored.get("keys") != built["keys"] or vendored.get("actions") != built["actions"]
+def stale(vendored: dict, page: str, listing: str) -> bool:
+    """Whether the pages now give something other than the vendored file, its date aside."""
+    built = build(lambda url: listing if url == LISTING_PAGE else page)
+    return any(vendored.get(part) != built[part] for part in ("keys", "actions", "specified"))
 
 
-def fetch_all(fetch=None) -> tuple[str]:
-    """The page, as `stale` takes it after the vendored file."""
-    return ((fetch or fetch_url)(PAGE),)
+def fetch_all(fetch=None) -> tuple[str, str]:
+    """The two pages, as `stale` takes them after the vendored file."""
+    return (fetch or fetch_url)(PAGE), (fetch or fetch_url)(LISTING_PAGE)
 
 
 def main(argv: list[str] | None = None, fetch=fetch_url) -> int:
@@ -163,22 +208,24 @@ def main(argv: list[str] | None = None, fetch=fetch_url) -> int:
     parser.add_argument("--verify", action="store_true", help="online: the vendored file matches the page")
     args = parser.parse_args(argv)
     try:
-        page, = fetch_all(fetch)
+        page, listing = fetch_all(fetch)
     except OSError as e:
-        print(f"error: could not read the Service Authorization Reference ({e})", file=sys.stderr)
+        print(f"error: could not read the Service Authorization Reference or the Auto Scaling guide ({e})",
+              file=sys.stderr)
         return 2
     if args.verify:
         vendored = json.loads(OUTPUT.read_text(encoding="utf-8"))
-        if stale(vendored, page):
+        if stale(vendored, page, listing):
             print(f"error: {OUTPUT.relative_to(REPO_ROOT)} no longer says what the Service Authorization Reference "
-                  f"does: run tools/aws/fetch_ec2_conditions.py and then make iam-request-resources-sync",
-                  file=sys.stderr)
+                  f"and the Auto Scaling guide do: run tools/aws/fetch_ec2_conditions.py and then make "
+                  f"iam-request-resources-sync", file=sys.stderr)
             return 1
-        print(f"{OUTPUT.relative_to(REPO_ROOT)} matches the Service Authorization Reference")
+        print(f"{OUTPUT.relative_to(REPO_ROOT)} matches the Service Authorization Reference and the Auto Scaling guide")
         return 0
-    built = build(lambda url: page)
+    built = build(lambda url: listing if url == LISTING_PAGE else page)
     OUTPUT.write_text(json.dumps(built, indent=2) + "\n", encoding="utf-8")
-    print(f"wrote {OUTPUT.relative_to(REPO_ROOT)} ({len(built['keys'])} keys, {len(built['actions'])} actions)")
+    print(f"wrote {OUTPUT.relative_to(REPO_ROOT)} ({len(built['keys'])} keys, {len(built['actions'])} actions, "
+          f"{len(built['specified'])} lists)")
     return 0
 
 

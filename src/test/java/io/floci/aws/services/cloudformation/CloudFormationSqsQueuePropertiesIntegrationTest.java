@@ -2,21 +2,24 @@ package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.testing.AwsTestClients;
+import io.floci.aws.testing.CfnRequests;
 import io.floci.aws.testing.CfnStackWaits;
+import io.floci.aws.testing.SqsQueueAssertions;
 import io.quarkus.test.junit.QuarkusTest;
-import io.restassured.response.Response;
 import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
+import software.amazon.awssdk.services.cloudformation.model.Stack;
 import software.amazon.awssdk.services.sqs.SqsClient;
 import software.amazon.awssdk.services.sqs.model.Message;
 
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
-import static org.hamcrest.Matchers.equalTo;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -102,13 +105,32 @@ class CloudFormationSqsQueuePropertiesIntegrationTest {
         assertFalse(updated.containsKey("RedriveAllowPolicy"), "a dropped RedriveAllowPolicy is removed");
 
         String queueName = queueUrl.substring(queueUrl.lastIndexOf('/') + 1);
-        getQueueUrl(queueName).then().statusCode(200)
-                .body("GetQueueUrlResponse.GetQueueUrlResult.QueueUrl", equalTo(queueUrl));
+        assertEquals(queueUrl, SqsQueueAssertions.queueUrl(queueName));
 
         CfnStackWaits.deleteStack(STACK, CFN_AUTH);
 
-        getQueueUrl(queueName).then().statusCode(400)
-                .body("ErrorResponse.Error.Code", equalTo("AWS.SimpleQueueService.NonExistentQueue"));
+        SqsQueueAssertions.assertQueueAbsent(queueName);
+    }
+
+    @Test
+    void deletingAStackAfterItsQueueWasRemovedCompletes() {
+        String stackName = "cfn-sqs-removed-" + UUID.randomUUID();
+        String template = """
+                {
+                  "Resources": {"Queue": {"Type": "AWS::SQS::Queue"}},
+                  "Outputs": {"QueueUrl": {"Value": {"Ref": "Queue"}}}
+                }
+                """;
+        try (CloudFormationClient cfn = AwsTestClients.create(CloudFormationClient.builder(), "test", Region.US_EAST_1);
+             SqsClient sqs = AwsTestClients.create(SqsClient.builder(), "test", Region.US_EAST_1)) {
+            Stack stack = CfnStackWaits.createStack(cfn, stackName, template, "CREATE_COMPLETE");
+            try {
+                String queueUrl = CfnStackWaits.output(stack, "QueueUrl");
+                sqs.deleteQueue(request -> request.queueUrl(queueUrl));
+            } finally {
+                CfnStackWaits.deleteStack(cfn, stack.stackId());
+            }
+        }
     }
 
     @Test
@@ -315,7 +337,7 @@ class CloudFormationSqsQueuePropertiesIntegrationTest {
     }
 
     @Test
-    void aQueuePolicyDocumentWithAnUnresolvedRefRollsTheUpdateBackAndKeepsThePolicy() {
+    void aQueuePolicyDocumentWithAnUndeclaredRefFailsTheUpdateAndKeepsThePolicy() {
         String template = """
                 {
                   "Resources": {
@@ -337,8 +359,13 @@ class CloudFormationSqsQueuePropertiesIntegrationTest {
         String resolvedPolicy = "{\"Id\":\"" + queueUrl + "\",\"Statement\":[]}";
         assertEquals(resolvedPolicy, queueAttributes(queueUrl).get("Policy"));
 
-        cloudFormation(POLICY_REF_STACK, "UpdateStack", template.formatted("MissingResource"));
-        describeStacks(POLICY_REF_STACK, "UPDATE_ROLLBACK_COMPLETE");
+        CfnRequests.cfn("UpdateStack", POLICY_REF_STACK)
+            .header("Authorization", CFN_AUTH)
+            .formParam("TemplateBody", template.formatted("MissingResource"))
+        .when().post("/").then().statusCode(400)
+            .body(containsString("Template format error: Unresolved resource dependencies [MissingResource]"
+                    + " in the Resources block of the template"));
+        describeStacks(POLICY_REF_STACK, "CREATE_COMPLETE");
 
         assertEquals(resolvedPolicy, queueAttributes(queueUrl).get("Policy"));
         cloudFormation(POLICY_REF_STACK, "DeleteStack", null);
@@ -463,14 +490,6 @@ class CloudFormationSqsQueuePropertiesIntegrationTest {
         .when().post("/").then().statusCode(200)
             .body(containsString("<StackStatus>" + expectedStatus + "</StackStatus>"))
             .extract().asString();
-    }
-
-    private static Response getQueueUrl(String queueName) {
-        return given()
-            .contentType("application/x-www-form-urlencoded")
-            .formParam("Action", "GetQueueUrl")
-            .formParam("QueueName", queueName)
-        .when().post("/");
     }
 
     private static Map<String, String> queueAttributes(String queueUrl) {

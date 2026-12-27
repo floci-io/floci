@@ -129,8 +129,8 @@ Gateway Load Balancer listeners require omitted `Port` and `Protocol` fields on 
   associations do not create a load-balancer VPC network boundary or enforce frontend
   ingress and backend egress rules. These listeners cannot yet reproduce NAT allowlisting failures.
 - TCP listeners relay bytes bidirectionally without parsing HTTP or terminating TLS. TLS passthrough requires a TCP listener, with certificates configured at the target, not at the listener. Targets are selected per connection using round-robin among healthy targets, falling back to registered targets when none are healthy. The default TCP idle timeout is 350 seconds, configurable via the `tcp.idle_timeout.seconds` listener attribute (60 to 6000 seconds).
-- TCP listeners require a dedicated local port on Floci's address. Floci shares its address across load balancers, so a second listener on an in-use TCP port registers successfully and logs a warning, but serves no traffic there until the listener holding the port is deleted or moved, and ports reserved by Floci remain unavailable. With [addresses in a VPC](#addresses-in-a-vpc), every TCP listener is also served at its load balancer's own addresses, where neither limit applies. TLS-terminating NLB listeners are not provided by the TCP proxy.
-- Floci's address serves HTTP, HTTPS and TCP listeners only. A `TLS`, `UDP`, `TCP_UDP`, `QUIC`, `TCP_QUIC` or `GENEVE` listener is registered and described as usual but serves no traffic, on Floci's address or at its load balancer's own addresses, and takes no port, so it never conflicts with another load balancer's listener on the same port; for example, an NLB `TLS:443` listener and an ALB `HTTPS:443` listener can coexist, and the ALB serves the port. Changing a TCP listener to TLS releases its port.
+- TCP listeners require a dedicated local port on Floci's address. Floci shares its address across load balancers, so a second listener on an in-use TCP port registers successfully and logs a warning, but serves no traffic there until the listener holding the port is deleted or moved, and ports reserved by Floci remain unavailable. With [addresses in a VPC](#addresses-in-a-vpc), every TCP listener is also served at its load balancer's own addresses, where neither limit applies. For TLS termination, use an NLB TLS listener at a VPC node address.
+- Floci's address serves HTTP, HTTPS and TCP listeners only. An NLB `TLS` listener takes no port on Floci's address. A `UDP`, `TCP_UDP`, `QUIC`, `TCP_QUIC` or `GENEVE` listener is registered and described as usual but serves no traffic, on Floci's address or at its load balancer's own addresses, and takes no port. For example, an NLB `TLS:443` listener and an ALB `HTTPS:443` listener can coexist, and the ALB serves the port. Changing a TCP listener to TLS releases its port.
 - An asynchronous socket-bind failure retains the admitted listeners and retries while they
   remain configured. Retry delays grow from 100 milliseconds to five seconds; a successful
   bind resets the delay. Deleting the last listener or stopping Floci cancels its retry.
@@ -148,6 +148,7 @@ Gateway Load Balancer listeners require omitted `Port` and `Protocol` fields on 
 - `CreateLoadBalancer` is idempotent, as AWS documents it: repeating the call with the same name, type, scheme, IP address type, subnets, security groups and tags returns the existing load balancer, and changing any of them returns `DuplicateLoadBalancerName` with the message `A load balancer with the same name '<name>' exists, but with different settings`.
 - `CreateLoadBalancer` takes `Subnets` or `SubnetMappings`; specifying both is rejected with `ValidationError`. Application Load Balancers use the regional zone policy described below: by default, two distinct ordinary AZs are required in every region. Empty subnet requests remain invalid. Requests below the minimum return `ValidationError`: `At least two subnets in two different Availability Zones must be specified` (or `At least one subnet must be specified` when single-zone operation is enabled). Subnet-count checks precede lookup, and rejected requests create no load balancer. CloudFormation uses the same service validation; an update that keeps the balancer and omits subnets preserves its current subnets.
 - `SetSubnets` uses the same regional policy for `Subnets` and `SubnetMappings`. Specifying both, an empty request, or a request below the effective AZ minimum is rejected before mutation. Repeated zones return `InvalidConfigurationRequest`: `A load balancer cannot be attached to multiple subnets in the same Availability Zone`. With no subnets, NLB and GWLB return `ValidationError`: `At least one subnet must be specified`. AWS does not document the one-subnet ALB update error; Floci uses the create error and order. Each selected subnet must belong to the load balancer's VPC. Network Load Balancers may use one subnet. The AWS requirement that a Gateway Load Balancer retain every existing subnet is not currently enforced.
+- A Query list is read at every number the request gives, past a gap and in the bare `Subnets.N` spelling too, so IAM checks each subnet, security group, resource and tag a request acts on. A member numbered 0 is refused with `MalformedInput`, and a tag without a `Key`, a target without an `Id` or an action without a `Type` with `ValidationError`. With IAM enforcement on, `elasticloadbalancing:Subnet` holds each of `Subnets` or the `SubnetId` of each of `SubnetMappings` (see [IAM](iam.md)).
 - EC2 refuses deletion of subnets and VPCs still referenced by load balancers with `DependencyViolation`. These account- and region-scoped dependencies follow persisted load balancer state; changing subnets or deleting the load balancer releases its old references. A CloudFormation update that names other subnets in `Subnets` or `SubnetMappings` moves the load balancer the way `SetSubnets` does, and a rolled-back update moves it back. An independent target group does not prevent subnet or VPC deletion.
 - HTTP listener sockets are preserved when listener actions change and are restarted only when socket-level settings such as port change.
 - Gateway listeners require `Protocol` and `Port` to be omitted on create and modify. Their control-plane response reports `GENEVE` without a port. CloudFormation preserves omitted gateway listener settings on create and update; other load balancer types retain their existing `HTTP` and port 80 defaults.
@@ -174,7 +175,7 @@ Gateway Load Balancer listeners require omitted `Port` and `Protocol` fields on 
 - Mixed glob and regex values, invalid regex syntax, and excess per-rule match values return AWS's `ValidationError` messages. The syntax error does not echo the submitted pattern.
 - Rule priorities are unique per listener: `CreateRule` and `SetRulePriorities` only reject a priority held by another rule on the same listener. `SetRulePriorities` is atomic: all priority assignments are validated before any change is committed.
 - `DeleteTargetGroup` is rejected with `ResourceInUse` while the target group is referenced by any listener or rule.
-- HTTPS and TLS certificate ARNs must refer to existing IAM server certificates or ACM certificates. `CreateListener`, `ModifyListener` and `AddListenerCertificates` reject a blank or unknown ARN with `CertificateNotFound`. When `ModifyListener` changes the protocol to HTTPS or TLS, it checks any inherited certificate ARNs too. An HTTPS listener also needs a default certificate: `CreateListener` and `ModifyListener` reject an absent or empty effective certificate list with `InvalidConfigurationRequest`. A referenced IAM server certificate cannot be deleted: `DeleteServerCertificate` returns `DeleteConflict` until the certificate is removed from the listener. Writes recording a new IAM certificate reference hold IAM's certificate lock, so the certificate cannot be deleted between the check and the write. A refused change preserves the listener's previous port, protocol, policy and certificates.
+- HTTPS and TLS certificate ARNs must refer to existing IAM server certificates or ACM certificates. `CreateListener`, `ModifyListener` and `AddListenerCertificates` reject a blank or unknown ARN with `CertificateNotFound`. When `ModifyListener` changes the protocol to HTTPS or TLS, it checks any inherited certificate ARNs too. HTTPS and TLS listeners also need a default certificate: `CreateListener` and `ModifyListener` reject an absent or empty effective certificate list with `InvalidConfigurationRequest`. A referenced IAM server certificate cannot be deleted: `DeleteServerCertificate` returns `DeleteConflict` until the certificate is removed from the listener. Writes recording a new IAM certificate reference hold IAM's certificate lock, so the certificate cannot be deleted between the check and the write. A refused change preserves the listener's previous port, protocol, policy and certificates.
 - `RemoveListenerCertificates` refuses removal of an HTTPS or TLS listener's default certificate with `OperationNotPermitted` (400) and preserves the certificate list. Use `ModifyListener` to replace the default certificate. Additional certificates can still be removed. A default certificate the certificate list holds as well is refused too: the published sentence, that you cannot remove the default certificate for a listener, names no exception for that case, so the refusal is Floci's reading.
 - A listener's default certificate is one certificate. `CreateListener` and `ModifyListener` refuse a `Certificates` list naming more than one with `ValidationError` (400), the reference saying of that member on both operations that you must provide exactly one certificate. No published sentence gives the code a longer list is answered with, so the code is Floci's reading.
 - The certificate list is kept apart from the default certificate. A listener created through the API starts with an empty certificate list, and `AddListenerCertificates` adds to it, taking more than one certificate in a call: the API member reads as one certificate per call, while the Application Load Balancers guide adds three in one call of its own, and the guide's example is what Floci takes. `ModifyListener` replaces the default certificate and leaves the certificate list standing, so a default that was added to the list keeps serving SNI after it is replaced. `AddListenerCertificates` answers with the certificate list the add leaves behind rather than with the certificates the call named.
@@ -214,23 +215,22 @@ Gateway Load Balancer listeners require omitted `Port` and `Protocol` fields on 
 
 An accepted NLB, listener, or target-group declaration confirms control-plane storage.
 It does not establish that the declared transport is implemented. ELBv2 supports local
-HTTP, HTTPS, and TCP listener sockets; other declared listener protocols and target
-types remain control-plane only.
+HTTP, HTTPS, and TCP listener sockets. NLB TLS listeners require dedicated VPC addresses.
 
 | Declared listener protocol | Local forwarding behavior | Target types and transport |
 |---|---|---|
 | `HTTP` | Parses and forwards HTTP requests; supports WebSocket upgrades. | `instance` resolves an EC2 private address; `ip` uses the registered address. The target-group protocol selects HTTP or HTTPS to the backend. `lambda` invokes the registered function with an ALB event. |
 | `HTTPS` | Terminates TLS with an ACM or IAM certificate, then handles HTTP as above. | Same targets and backend protocol selection as HTTP. |
 | `TCP` | Relays bytes bidirectionally without HTTP parsing or TLS termination (enabling TLS pass-through to the target). Requires a dedicated local port on Floci's address. | `instance` resolves an EC2 private address; `ip` uses the registered address. Selected round-robin per connection. |
-| `TLS` | Stored; certificate references are checked, but only `HTTPS` enables TLS on the local socket. TLS termination for NLB `TLS` listeners is unsupported (use a `TCP` listener for TLS pass-through). | No NLB TLS backend transport is implemented. |
+| `TLS` | An NLB terminates TLS only at its [addresses in a VPC](#addresses-in-a-vpc), using the listener's ACM or IAM certificate. | Decrypted bytes go to `instance` or `ip` targets: as plain bytes in a TCP target group, over a new TLS connection in a TLS target group, whose target certificates are not validated. |
 | `UDP`, `TCP_UDP` | Stored declarations do not create UDP sockets or UDP forwarding. | Datagram targets are unsupported. |
 | Gateway `GENEVE` | Portless control-plane metadata only. | No GENEVE packet forwarding. |
 
 `alb` target-type declarations do not implement NLB-to-ALB chaining. Use the HTTP, HTTPS,
-or TCP rows for local routing. Do not use a successful registration alone as evidence of
-TLS, UDP, or NLB target-type compatibility. Unsupported transports are not consistently
-rejected by the management API: clients can instead see failed TLS handshakes or timeouts
-on the listener socket.
+TCP or TLS rows for local routing. Do not use a successful registration alone as evidence of
+UDP or NLB target-type compatibility. Unsupported transports are not consistently rejected by
+the management API: clients can instead see failed TLS handshakes or timeouts on the listener
+socket.
 
 ### Health checks
 
@@ -320,8 +320,7 @@ Differences from AWS:
 - The bucket's Region is not checked.
 - At most 100,000 entries of one load balancer wait for the next delivery: later ones are dropped,
   with a warning in Floci's log, until it runs.
-- Network Load Balancers write access logs only for TLS listeners, which Floci does not terminate,
-  so they deliver none. Their attributes are checked and get the test file as an Application Load
+- Floci does not deliver Network Load Balancer access logs, including for TLS listeners. Their attributes are checked and get the test file as an Application Load
   Balancer's do. Connection logs (`connection_logs.s3.*`) are stored but not delivered.
 
 ## ARN Format
@@ -476,11 +475,22 @@ addresses of its own in its VPC, as on AWS, instead of sharing Floci's address:
   subnet. A `SetSubnets` that leaves a subnet removes its node, and a node in a subnet the load
   balancer keeps stays at its address.
 - A relay container at each address listens on every listener port of the load balancer and
-  forwards each connection to a socket of that listener's own on Floci. The socket serves the
+  forwards each connection to a socket of that listener's own on Floci, at Floci's address on the
+  Docker network the relay shares with it. The socket listens on a port Docker doesn't publish, so
+  a `FLOCI_DOCKER_HOST_OVERRIDE` host doesn't lead to it; the override, or the host alias, is used
+  only when Floci isn't on that network. The socket serves the
   listener alone, so two load balancers can both listen on 443, or any other port, a TCP listener
   needs no port of its own, and a listener on a port Floci holds itself (its own port, or 443 with
   TLS on) is served too. An HTTPS listener terminates TLS there with its own certificates, and a
   request needs no SNI server name or Host header to reach its load balancer.
+- An NLB TLS listener with a default certificate terminates TLS at these addresses. Each listener
+  selects a certificate from its own list using SNI and forwards the decrypted stream without
+  parsing HTTP. A target in a TCP target group receives plain bytes. For a TLS target group, Floci
+  opens a TLS connection to the target and, as "The load balancer does not validate these
+  certificates" (Network Load Balancer user guide), accepts a self-signed or expired certificate.
+  When that handshake fails, the client's connection closes and nothing is sent in plain text.
+  A TCP listener still passes encrypted traffic through unchanged. Floci stores `AlpnPolicy` but
+  does not negotiate ALPN.
 - Floci's DNS server answers the load balancer's DNS name with the addresses of its nodes, and a
   node's own name, `<zone>.<name>` (the user guides' `az.name-id.elb.region.amazonaws.com`), with
   that node's address. A public hosted zone's Route 53 alias record that points at the load
@@ -496,7 +506,7 @@ addresses of its own in its VPC, as on AWS, instead of sharing Floci's address:
   removes its relays; one Docker does not confirm removed stays, holding its address, until Floci
   stops or restarts. A state reset removes the relays and closes the listeners' own sockets. A node whose subnet has no address to give is logged and left unserved until
   the next change to the load balancer, or a restart, serves it.
-- Adding, deleting or moving a listener, or changing it between TCP, HTTP and HTTPS, replaces the
+- Adding, deleting or moving a listener, or changing it between TCP, TLS, HTTP and HTTPS, replaces the
   load balancer's relays at the same addresses, which ends the connections open through them on its
   other listeners.
 - A relay is on the VPC's network and on Floci's Docker network (`FLOCI_DOCKER_NETWORK`,

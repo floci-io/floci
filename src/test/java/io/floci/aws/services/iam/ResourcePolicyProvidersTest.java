@@ -1,5 +1,6 @@
 package io.floci.aws.services.iam;
 
+import io.floci.aws.core.common.IamGlobalConditionKeys;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.iam.IamPolicyEvaluator.ResourcePolicyDecision;
 import io.floci.aws.services.iam.ResourcePolicyProvider.ResourcePolicy;
@@ -14,6 +15,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -76,10 +78,27 @@ class ResourcePolicyProvidersTest {
         when(kms.grantees(anyString(), anyString(), any(), any())).thenReturn(List.of(ROLE));
 
         assertEquals(ResourcePolicyDecision.EXPLICIT_DENY, granted(ResourcePolicyDecision.EXPLICIT_DENY, KEY));
-        assertEquals(ResourcePolicyDecision.NEUTRAL, granted(ResourcePolicyDecision.NEUTRAL, "arn:aws:s3:::b/k"));
+        assertEquals(ResourcePolicyDecision.NEUTRAL,
+                granted(ResourcePolicyDecision.NEUTRAL, "arn:aws:sqs:us-east-1:" + ACCOUNT + ":queue"));
         assertEquals(ResourcePolicyDecision.NEUTRAL,
                 granted(ResourcePolicyDecision.NEUTRAL, "arn:aws:kms:us-east-1:" + ACCOUNT + ":alias/app"));
         verify(kms, never()).grantees(anyString(), anyString(), any(), any());
+    }
+
+    @Test
+    void aSettingRefusingTheCallersAccountIsAnExplicitDenyNoGrantOrPolicyAllowOverrides() {
+        String other = "444455556666";
+        String queue = "arn:aws:sqs:us-east-1:" + ACCOUNT + ":queue";
+        when(kms.grantees(anyString(), anyString(), any(), any())).thenReturn(List.of(ROLE));
+        when(kms.refuses(KEY, "kms:Decrypt", other)).thenReturn(true);
+
+        assertEquals(ResourcePolicyDecision.EXPLICIT_DENY, ResourcePolicyProviders.withGrants(providers, evaluator,
+                ResourcePolicyDecision.ALLOW, SESSION, "kms:Decrypt", KEY, callerIn(other), null));
+        assertEquals(ResourcePolicyDecision.NEUTRAL, ResourcePolicyProviders.withGrants(providers, evaluator,
+                ResourcePolicyDecision.NEUTRAL, SESSION, "kms:Decrypt", queue, callerIn(ACCOUNT), null));
+        // A request whose context names no caller account is never asked about.
+        granted(ResourcePolicyDecision.ALLOW, KEY);
+        verify(kms, never()).refuses(anyString(), anyString(), isNull());
     }
 
     @Test
@@ -89,8 +108,8 @@ class ResourcePolicyProvidersTest {
         assertEquals(ResourcePolicyDecision.GRANT, ResourcePolicyProviders.withGrants(providers, evaluator,
                 ResourcePolicyDecision.NEUTRAL, SESSION, "kms:RetireGrant", "*", Map.of(), null));
         assertEquals(ResourcePolicyDecision.NEUTRAL, ResourcePolicyProviders.withGrants(providers, evaluator,
-                ResourcePolicyDecision.NEUTRAL, SESSION, "s3:ListAllMyBuckets", "*", Map.of(), null));
-        verify(kms, never()).grantees("*", "s3:ListAllMyBuckets", Map.of(), null);
+                ResourcePolicyDecision.NEUTRAL, SESSION, "sqs:ListQueues", "*", Map.of(), null));
+        verify(kms, never()).grantees("*", "sqs:ListQueues", Map.of(), null);
     }
 
     @Test
@@ -107,6 +126,37 @@ class ResourcePolicyProvidersTest {
         assertEquals(ACCOUNT, retiring.ownerAccountId());
         assertEquals(POLICY, ResourcePolicyProviders.policiesFor(providers, "kms", "kms:RevokeGrant", KEY).getFirst()
                 .policyDocument());
+    }
+
+    @Test
+    void aResourceIsInTheRegionItsArnNamesElseInTheOneAProviderKeepsForIt() {
+        String key = "arn:aws:kms:us-west-2:" + ACCOUNT + ":key/k";
+        when(kms.resourceRegion("s3", "arn:aws:s3:::bucket/key")).thenReturn("eu-west-1");
+
+        assertEquals("us-west-2", ResourcePolicyProviders.resourceRegion(providers, "kms", key));
+        assertEquals("eu-west-1", ResourcePolicyProviders.resourceRegion(providers, "s3", "arn:aws:s3:::bucket/key"));
+        assertNull(ResourcePolicyProviders.resourceRegion(providers, "s3", "*"));
+        verify(kms, never()).resourceRegion("kms", key);
+    }
+
+    @Test
+    void theProvidersAreToldARequestRestsOnTheGrantsOnlyWhereThePolicyAloneDidNotAllowIt() {
+        when(kms.grantees(anyString(), anyString(), any(), any())).thenReturn(List.of(ROLE));
+
+        ResourcePolicyProviders.withGrants(providers, evaluator, ResourcePolicyDecision.ALLOW, SESSION, "kms:Decrypt",
+                KEY, callerIn(ACCOUNT), null);
+        ResourcePolicyProviders.withGrants(providers, evaluator, ResourcePolicyDecision.ALLOW_ACCOUNT, SESSION,
+                "kms:Decrypt", KEY, callerIn(ACCOUNT), null);
+        verify(kms, never()).decidedByGrants(anyString(), anyString(), any());
+
+        assertEquals(ResourcePolicyDecision.GRANT, ResourcePolicyProviders.withGrants(providers, evaluator,
+                ResourcePolicyDecision.MISSING_REQUIRED_ALLOW, SESSION, "kms:Decrypt", KEY, callerIn(ACCOUNT), null));
+        verify(kms).decidedByGrants(KEY, "kms:Decrypt", ACCOUNT);
+    }
+
+    private static Map<String, List<String>> callerIn(String account) {
+        return Map.of(IamGlobalConditionKeys.key(IamGlobalConditionKeys.ValueSource.PRINCIPAL_ACCOUNT),
+                List.of(account));
     }
 
     private ResourcePolicyDecision granted(ResourcePolicyDecision decision, String resource) {

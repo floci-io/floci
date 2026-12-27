@@ -1,0 +1,320 @@
+{
+  "_source": {
+    "pages": [
+      "https://docs.aws.amazon.com/apigateway/latest/developerguide/apigateway-tagging-iam-policy.html",
+      "https://docs.aws.amazon.com/apigateway/latest/developerguide/openapi-extensions-policy.html",
+      "https://docs.aws.amazon.com/service-authorization/latest/reference/list_apigateway.html",
+      "https://docs.aws.amazon.com/service-authorization/latest/reference/list_apigatewayv2.html"
+    ],
+    "fetcher": "tools/aws/fetch_apigateway_authorization.py",
+    "retrieved": "2026-12-20",
+    "note": "Each description and sentence copied as it stands from the Service Authorization Reference and the API Gateway developer guide: every action of the namespace's two pages, the action updating a resource's tags needs, and the OpenAPI extension giving a REST API's resource policy."
+  },
+  "actions": [
+    {
+      "model": "apigateway",
+      "page": "https://docs.aws.amazon.com/service-authorization/latest/reference/list_apigateway.html",
+      "action": "AddCertificateToDomain",
+      "description": "Grants permission to add certificates for mutual TLS authentication to a domain name. This is an additional authorization control for managing the DomainName resource due to the sensitive nature of mTLS"
+    },
+    {
+      "model": "apigateway",
+      "page": "https://docs.aws.amazon.com/service-authorization/latest/reference/list_apigateway.html",
+      "action": "CreateAccessAssociation",
+      "description": "Grants permission to create an access association from an access association source to a custom domain name for private APIs"
+    },
+    {
+      "model": "apigateway",
+      "page": "https://docs.aws.amazon.com/service-authorization/latest/reference/list_apigateway.html",
+      "action": "DELETE",
+      "description": "Grants permission to delete a particular resource"
+    },
+    {
+      "model": "apigateway",
+      "page": "https://docs.aws.amazon.com/service-authorization/latest/reference/list_apigateway.html",
+      "action": "GET",
+      "description": "Grants permission to read a particular resource"
+    },
+    {
+      "model": "apigateway",
+      "page": "https://docs.aws.amazon.com/service-authorization/latest/reference/list_apigateway.html",
+      "action": "PATCH",
+      "description": "Grants permission to update a particular resource"
+    },
+    {
+      "model": "apigateway",
+      "page": "https://docs.aws.amazon.com/service-authorization/latest/reference/list_apigateway.html",
+      "action": "POST",
+      "description": "Grants permission to create a particular resource"
+    },
+    {
+      "model": "apigateway",
+      "page": "https://docs.aws.amazon.com/service-authorization/latest/reference/list_apigateway.html",
+      "action": "PUT",
+      "description": "Grants permission to update a particular resource"
+    },
+    {
+      "model": "apigateway",
+      "page": "https://docs.aws.amazon.com/service-authorization/latest/reference/list_apigateway.html",
+      "action": "RejectAccessAssociation",
+      "description": "Grants permission to reject an existing access association owned by another account to a custom domain name for private APIs"
+    },
+    {
+      "model": "apigateway",
+      "page": "https://docs.aws.amazon.com/service-authorization/latest/reference/list_apigateway.html",
+      "action": "RemoveCertificateFromDomain",
+      "description": "Grants permission to remove certificates for mutual TLS authentication from a domain name. This is an additional authorization control for managing the DomainName resource due to the sensitive nature of mTLS"
+    },
+    {
+      "model": "apigateway",
+      "page": "https://docs.aws.amazon.com/service-authorization/latest/reference/list_apigateway.html",
+      "action": "SetWebACL",
+      "description": "Grants permission to set a WAF access control list (ACL). This is an additional authorization control for managing the Stage resource due to the sensitive nature of WebAcl's"
+    },
+    {
+      "model": "apigateway",
+      "page": "https://docs.aws.amazon.com/service-authorization/latest/reference/list_apigateway.html",
+      "action": "UpdateDomainNameManagementPolicy",
+      "description": "Grants permission to update the management policy of a custom domain name for private APIs"
+    },
+    {
+      "model": "apigateway",
+      "page": "https://docs.aws.amazon.com/service-authorization/latest/reference/list_apigateway.html",
+      "action": "UpdateDomainNamePolicy",
+      "description": "Grants permission to update the invoke policy of a custom domain name for private APIs"
+    },
+    {
+      "model": "apigateway",
+      "page": "https://docs.aws.amazon.com/service-authorization/latest/reference/list_apigateway.html",
+      "action": "UpdateRestApiPolicy",
+      "description": "Grants permission to manage the IAM resource policy for an API. This is an additional authorization control for managing an API due to the sensitive nature of the resource policy"
+    },
+    {
+      "model": "apigatewayv2",
+      "page": "https://docs.aws.amazon.com/service-authorization/latest/reference/list_apigatewayv2.html",
+      "action": "CreatePortal",
+      "description": "Grants permission to create a Portal"
+    },
+    {
+      "model": "apigatewayv2",
+      "page": "https://docs.aws.amazon.com/service-authorization/latest/reference/list_apigatewayv2.html",
+      "action": "CreatePortalProduct",
+      "description": "Grants permission to create a Portal Product"
+    },
+    {
+      "model": "apigatewayv2",
+      "page": "https://docs.aws.amazon.com/service-authorization/latest/reference/list_apigatewayv2.html",
+      "action": "CreateProductPage",
+      "description": "Grants permission to create a Product Page"
+    },
+    {
+      "model": "apigatewayv2",
+      "page": "https://docs.aws.amazon.com/service-authorization/latest/reference/list_apigatewayv2.html",
+      "action": "CreateProductRestEndpointPage",
+      "description": "Grants permission to create a Product REST Endpoint Page"
+    },
+    {
+      "model": "apigatewayv2",
+      "page": "https://docs.aws.amazon.com/service-authorization/latest/reference/list_apigatewayv2.html",
+      "action": "CreateRoutingRule",
+      "description": "Grants permission to create a routing rule"
+    },
+    {
+      "model": "apigatewayv2",
+      "page": "https://docs.aws.amazon.com/service-authorization/latest/reference/list_apigatewayv2.html",
+      "action": "DELETE",
+      "description": "Grants permission to delete a particular resource"
+    },
+    {
+      "model": "apigatewayv2",
+      "page": "https://docs.aws.amazon.com/service-authorization/latest/reference/list_apigatewayv2.html",
+      "action": "DeletePortal",
+      "description": "Grants permission to delete a Portal"
+    },
+    {
+      "model": "apigatewayv2",
+      "page": "https://docs.aws.amazon.com/service-authorization/latest/reference/list_apigatewayv2.html",
+      "action": "DeletePortalProduct",
+      "description": "Grants permission to delete a Portal Product"
+    },
+    {
+      "model": "apigatewayv2",
+      "page": "https://docs.aws.amazon.com/service-authorization/latest/reference/list_apigatewayv2.html",
+      "action": "DeletePortalProductSharingPolicy",
+      "description": "Grants permission to delete a Portal Product Sharing Policy"
+    },
+    {
+      "model": "apigatewayv2",
+      "page": "https://docs.aws.amazon.com/service-authorization/latest/reference/list_apigatewayv2.html",
+      "action": "DeleteProductPage",
+      "description": "Grants permission to delete a Product Page"
+    },
+    {
+      "model": "apigatewayv2",
+      "page": "https://docs.aws.amazon.com/service-authorization/latest/reference/list_apigatewayv2.html",
+      "action": "DeleteProductRestEndpointPage",
+      "description": "Grants permission to delete a Product REST Endpoint Page"
+    },
+    {
+      "model": "apigatewayv2",
+      "page": "https://docs.aws.amazon.com/service-authorization/latest/reference/list_apigatewayv2.html",
+      "action": "DeleteRoutingRule",
+      "description": "Grants permission to delete a routing rule"
+    },
+    {
+      "model": "apigatewayv2",
+      "page": "https://docs.aws.amazon.com/service-authorization/latest/reference/list_apigatewayv2.html",
+      "action": "DisablePortal",
+      "description": "Grants permission to disable a Portal"
+    },
+    {
+      "model": "apigatewayv2",
+      "page": "https://docs.aws.amazon.com/service-authorization/latest/reference/list_apigatewayv2.html",
+      "action": "GET",
+      "description": "Grants permission to read a particular resource"
+    },
+    {
+      "model": "apigatewayv2",
+      "page": "https://docs.aws.amazon.com/service-authorization/latest/reference/list_apigatewayv2.html",
+      "action": "GetPortal",
+      "description": "Grants permission to read a Portal"
+    },
+    {
+      "model": "apigatewayv2",
+      "page": "https://docs.aws.amazon.com/service-authorization/latest/reference/list_apigatewayv2.html",
+      "action": "GetPortalProduct",
+      "description": "Grants permission to read a Portal Product"
+    },
+    {
+      "model": "apigatewayv2",
+      "page": "https://docs.aws.amazon.com/service-authorization/latest/reference/list_apigatewayv2.html",
+      "action": "GetPortalProductSharingPolicy",
+      "description": "Grants permission to read a Portal Product Sharing Policy"
+    },
+    {
+      "model": "apigatewayv2",
+      "page": "https://docs.aws.amazon.com/service-authorization/latest/reference/list_apigatewayv2.html",
+      "action": "GetProductPage",
+      "description": "Grants permission to read a Product Page"
+    },
+    {
+      "model": "apigatewayv2",
+      "page": "https://docs.aws.amazon.com/service-authorization/latest/reference/list_apigatewayv2.html",
+      "action": "GetProductRestEndpointPage",
+      "description": "Grants permission to read a Product REST Endpoint Page"
+    },
+    {
+      "model": "apigatewayv2",
+      "page": "https://docs.aws.amazon.com/service-authorization/latest/reference/list_apigatewayv2.html",
+      "action": "GetRoutingRule",
+      "description": "Grants permission to read a routing rule"
+    },
+    {
+      "model": "apigatewayv2",
+      "page": "https://docs.aws.amazon.com/service-authorization/latest/reference/list_apigatewayv2.html",
+      "action": "ListPortalProducts",
+      "description": "Grants permission to list Portal Products"
+    },
+    {
+      "model": "apigatewayv2",
+      "page": "https://docs.aws.amazon.com/service-authorization/latest/reference/list_apigatewayv2.html",
+      "action": "ListPortals",
+      "description": "Grants permission to list Portals"
+    },
+    {
+      "model": "apigatewayv2",
+      "page": "https://docs.aws.amazon.com/service-authorization/latest/reference/list_apigatewayv2.html",
+      "action": "ListProductPages",
+      "description": "Grants permission to list Product Pages"
+    },
+    {
+      "model": "apigatewayv2",
+      "page": "https://docs.aws.amazon.com/service-authorization/latest/reference/list_apigatewayv2.html",
+      "action": "ListProductRestEndpointPages",
+      "description": "Grants permission to list Product REST Endpoint Pages"
+    },
+    {
+      "model": "apigatewayv2",
+      "page": "https://docs.aws.amazon.com/service-authorization/latest/reference/list_apigatewayv2.html",
+      "action": "ListRoutingRules",
+      "description": "Grants permission to list routing rules under a domain name"
+    },
+    {
+      "model": "apigatewayv2",
+      "page": "https://docs.aws.amazon.com/service-authorization/latest/reference/list_apigatewayv2.html",
+      "action": "PATCH",
+      "description": "Grants permission to update a particular resource"
+    },
+    {
+      "model": "apigatewayv2",
+      "page": "https://docs.aws.amazon.com/service-authorization/latest/reference/list_apigatewayv2.html",
+      "action": "POST",
+      "description": "Grants permission to create a particular resource"
+    },
+    {
+      "model": "apigatewayv2",
+      "page": "https://docs.aws.amazon.com/service-authorization/latest/reference/list_apigatewayv2.html",
+      "action": "PUT",
+      "description": "Grants permission to update a particular resource"
+    },
+    {
+      "model": "apigatewayv2",
+      "page": "https://docs.aws.amazon.com/service-authorization/latest/reference/list_apigatewayv2.html",
+      "action": "PreviewPortal",
+      "description": "Grants permission to preview a Portal"
+    },
+    {
+      "model": "apigatewayv2",
+      "page": "https://docs.aws.amazon.com/service-authorization/latest/reference/list_apigatewayv2.html",
+      "action": "PublishPortal",
+      "description": "Grants permission to publish a Portal"
+    },
+    {
+      "model": "apigatewayv2",
+      "page": "https://docs.aws.amazon.com/service-authorization/latest/reference/list_apigatewayv2.html",
+      "action": "PutPortalProductSharingPolicy",
+      "description": "Grants permission to put a Portal Product Sharing Policy"
+    },
+    {
+      "model": "apigatewayv2",
+      "page": "https://docs.aws.amazon.com/service-authorization/latest/reference/list_apigatewayv2.html",
+      "action": "UpdatePortal",
+      "description": "Grants permission to update a Portal"
+    },
+    {
+      "model": "apigatewayv2",
+      "page": "https://docs.aws.amazon.com/service-authorization/latest/reference/list_apigatewayv2.html",
+      "action": "UpdatePortalProduct",
+      "description": "Grants permission to update a Portal Product"
+    },
+    {
+      "model": "apigatewayv2",
+      "page": "https://docs.aws.amazon.com/service-authorization/latest/reference/list_apigatewayv2.html",
+      "action": "UpdateProductPage",
+      "description": "Grants permission to update a Product Page"
+    },
+    {
+      "model": "apigatewayv2",
+      "page": "https://docs.aws.amazon.com/service-authorization/latest/reference/list_apigatewayv2.html",
+      "action": "UpdateProductRestEndpointPage",
+      "description": "Grants permission to update a Product REST Endpoint Page"
+    },
+    {
+      "model": "apigatewayv2",
+      "page": "https://docs.aws.amazon.com/service-authorization/latest/reference/list_apigatewayv2.html",
+      "action": "UpdateRoutingRule",
+      "description": "Grants permission to update a routing rule using the PutRoutingRule API"
+    }
+  ],
+  "tagging": {
+    "page": "https://docs.aws.amazon.com/apigateway/latest/developerguide/apigateway-tagging-iam-policy.html",
+    "action": "PATCH",
+    "sentence": "To update the tags for a resource, the user must have PATCH permissions for that resource."
+  },
+  "policy": {
+    "page": "https://docs.aws.amazon.com/apigateway/latest/developerguide/openapi-extensions-policy.html",
+    "extension": "x-amazon-apigateway-policy",
+    "description": "Specifies a resource policy for a REST API. To learn more about resource policies, see Control access to a REST API with API Gateway resource policies . For resource policy examples, see API Gateway resource policy examples .",
+    "example": "\"x-amazon-apigateway-policy\":"
+  }
+}

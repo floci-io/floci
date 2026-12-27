@@ -398,7 +398,7 @@ public class RdsQueryHandler {
         if (dbInstanceClass == null) {
             dbInstanceClass = "db.t3.micro";
         }
-        if (engineVersion == null) {
+        if (engineVersion == null && (dbClusterIdentifier == null || dbClusterIdentifier.isBlank())) {
             engineVersion = defaultEngineVersion(engine);
         }
 
@@ -950,9 +950,16 @@ public class RdsQueryHandler {
         Boolean publiclyAccessible;
         Boolean deletionProtection;
         try {
-            // These request members are accepted, but their modify behavior is not yet emulated.
+            // MultiAZ is accepted, but its modify behavior is not yet emulated; the managed-password members are validated below.
             parseOptionalBoolean(params, "MultiAZ");
-            parseOptionalBoolean(params, "ManageMasterUserPassword");
+            Boolean manage = parseOptionalBoolean(params, "ManageMasterUserPassword");
+            String secretKey = params.getFirst("MasterUserSecretKmsKeyId");
+            RdsService.validatePasswordNotManaged(manage, newPassword);
+            if (secretKey != null || Boolean.FALSE.equals(manage)) {
+                boolean currentlyManaged = service.getDbInstance(id, region).getMasterUserSecretArn() != null;
+                RdsService.validateSecretKeyNeedsManagement(manage, secretKey, currentlyManaged);
+                RdsService.validatePasswordNeededToUnmanage(manage, newPassword, currentlyManaged);
+            }
             iamEnabled = parseOptionalBoolean(params, "EnableIAMDatabaseAuthentication");
             autoMinorVersionUpgrade = parseOptionalBoolean(params, "AutoMinorVersionUpgrade");
             publiclyAccessible = parseOptionalBoolean(params, "PubliclyAccessible");
@@ -1670,6 +1677,7 @@ public class RdsQueryHandler {
         Boolean manageMasterUserPassword = manageStr != null ? Boolean.parseBoolean(manageStr) : null;
         String masterUserSecretKmsKeyId = params.getFirst("MasterUserSecretKmsKeyId");
         try {
+            RdsService.validatePasswordNotManaged(manageMasterUserPassword, newPassword);
             Boolean copyTagsToSnapshot = parseOptionalBoolean(params, "CopyTagsToSnapshot");
             LogExportChanges exportChanges = cloudwatchLogsExportChanges(params);
             Double serverlessV2Min = parseDoubleParam(params, "ServerlessV2ScalingConfiguration.MinCapacity");
@@ -3743,7 +3751,7 @@ public class RdsQueryHandler {
     }
 
     /** Iops as Describe reports it: on io1, io2 and gp3, the stored value, else the gp3 baseline. */
-    private static String iops(DbInstance i) {
+    static String iops(DbInstance i) {
         String type = i.getStorageType();
         boolean gp3 = "gp3".equals(type);
         if (!gp3 && !"io1".equals(type) && !"io2".equals(type)) {
@@ -4274,7 +4282,7 @@ public class RdsQueryHandler {
      * The engine name AWS reports for the instance: the one the request gave (an Aurora member
      * says aurora-postgresql, not postgres), or the enum for a record persisted before it was kept.
      */
-    private static String instanceEngine(DbInstance i) {
+    static String instanceEngine(DbInstance i) {
         if (i.getEngineIdentifier() != null && !i.getEngineIdentifier().isBlank()) {
             return i.getEngineIdentifier().toLowerCase();
         }

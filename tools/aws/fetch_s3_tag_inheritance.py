@@ -13,10 +13,10 @@ S3 controls access to its resources by their bucket's tags, once ABAC is enabled
 and that page's example bucket policy conditions s3:GetObject on its objects, arn:aws:s3:::aws-s3-demo/*, on
 aws:ResourceTag/project, the bucket's project tag.
 
-This script copies those sentences and the example's object resource and condition key as they stand, the parent the
-first names (the bucket) as the parent whose tags S3's resources have. A page that words any of them otherwise is
-refused, so a reworded page fails rather than giving a parent. Nothing in the output is written by hand, and the
-generator takes the parent as it stands, for S3 alone.
+This script copies those sentences and the example's object resource and condition key as they stand. It reads no
+type from the first sentence's words: the generator gives as the parent the type the Service Reference's formats say
+the example's object lies in, its bucket. A page that words any of them otherwise is refused, so a reworded page fails
+rather than giving a parent. Nothing in the output is written by hand.
 
 Run from anywhere in the repo:
     python3 tools/aws/fetch_s3_tag_inheritance.py           # rewrite the vendored file
@@ -38,9 +38,9 @@ BUCKETS_TAGGING = "https://docs.aws.amazon.com/AmazonS3/latest/userguide/buckets
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "tools/aws/sources/s3-tag-inheritance.json"
 
-# The parent whose tags S3's resources are controlled by.
-PARENT_RE = re.compile(r"^In your IAM policies, you can control access to S3 resources based on the (?P<parent>\w+)'s "
-                       r"tags by using condition keys\.$")
+# The sentence saying S3's resources are controlled by a parent's tags.
+PARENT_RE = re.compile(r"^In your IAM policies, you can control access to S3 resources based on the \w+'s tags by using "
+                       r"condition keys\.$")
 # Bucket tags count only once ABAC is enabled on the bucket.
 ABAC = "S3 evaluates this condition key only after you enable ABAC on your bucket."
 # The example policy conditioning an object operation on the bucket's tag.
@@ -59,11 +59,10 @@ def lines(page: str, url: str) -> list[str]:
 
 
 def parent_of(page: str) -> dict:
-    """The sentence of the tagging page naming the parent whose tags S3's resources are controlled by."""
+    """The sentence of the tagging page saying S3's resources are controlled by a parent's tags."""
     for line in lines(page, TAGGING):
-        found = PARENT_RE.match(line)
-        if found is not None:
-            return {"type": found.group("parent"), "sentence": line}
+        if PARENT_RE.match(line) is not None:
+            return {"sentence": line}
     raise ValueError(f"{TAGGING} no longer says S3 controls access to its resources by a parent's tags: its wording "
                      f"changed")
 
@@ -94,9 +93,9 @@ def build(tagging: str, buckets_tagging: str) -> dict:
             "pages": [TAGGING, BUCKETS_TAGGING],
             "fetcher": str(Path(__file__).resolve().relative_to(REPO_ROOT)),
             "retrieved": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
-            "note": "The User Guide's sentence naming the parent whose tags S3's resources are controlled by, its "
-                    "sentence on ABAC, and its example conditioning an object operation on aws:ResourceTag, copied "
-                    "as they stand.",
+            "note": "The User Guide's sentence saying S3's resources are controlled by a parent's tags, its sentence "
+                    "on ABAC, and its example conditioning an object operation on aws:ResourceTag, copied as they "
+                    "stand; the parent is the type the example's object lies in.",
         },
         "parents": [parent],
         "abac": abac,
@@ -140,7 +139,7 @@ def main(argv: list[str] | None = None, fetch=fetch_url) -> int:
         return 0
     built = build(tagging, buckets_tagging)
     OUTPUT.write_text(json.dumps(built, indent=2) + "\n", encoding="utf-8")
-    print(f"wrote {OUTPUT.relative_to(REPO_ROOT)} (parent {built['parents'][0]['type']})")
+    print(f"wrote {OUTPUT.relative_to(REPO_ROOT)} (example {built['objectExample']['resource']})")
     return 0
 
 

@@ -70,6 +70,7 @@ import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.ArgumentMatchers.startsWith;
 import static org.mockito.Mockito.atLeast;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
@@ -93,6 +94,7 @@ class DynamoDbStreamsEventSourcePollerTest {
 
     private static final ObjectMapper OBJECT_MAPPER = JacksonConfig.jsonMapper();
     private static final String ACCOUNT_ID = "000000000000";
+    private static final String ROLE_ARN = "arn:aws:iam::" + ACCOUNT_ID + ":role/fn-role";
     private static final String AMBIENT_ACCOUNT_ID = "222233334444";
     private static final String BUCKET_OWNER_ACCOUNT_ID = "111122223333";
     private static final String STREAM_ARN =
@@ -112,6 +114,7 @@ class DynamoDbStreamsEventSourcePollerTest {
     private SqsService sqsService;
     private SnsService snsService;
     private S3Service s3Service;
+    private FailedBatchBucketAccess bucketAccess;
     private final AtomicLong clock = new AtomicLong();
     private final AtomicLong sequence = new AtomicLong();
 
@@ -140,6 +143,7 @@ class DynamoDbStreamsEventSourcePollerTest {
         sqsService = mock(SqsService.class);
         snsService = mock(SnsService.class);
         s3Service = mock(S3Service.class);
+        bucketAccess = mock(FailedBatchBucketAccess.class);
 
         poller = pollerOver(reader, esmStore);
     }
@@ -152,7 +156,7 @@ class DynamoDbStreamsEventSourcePollerTest {
     }
 
     private StreamBatchFailures batchFailures() {
-        return new StreamBatchFailures(sqsService, snsService, s3Service, OBJECT_MAPPER, config);
+        return new StreamBatchFailures(sqsService, snsService, s3Service, bucketAccess, OBJECT_MAPPER, config);
     }
 
     /**
@@ -405,6 +409,7 @@ class DynamoDbStreamsEventSourcePollerTest {
     private LambdaFunction stubFunction() {
         LambdaFunction fn = new LambdaFunction();
         fn.setFunctionName("fn");
+        fn.setRole(ROLE_ARN);
         when(functionStore.getForAccount(ACCOUNT_ID, "us-east-1", "fn")).thenReturn(Optional.of(fn));
         return fn;
     }
@@ -968,6 +973,8 @@ class DynamoDbStreamsEventSourcePollerTest {
 
         verify(store, timeout(2000)).saveForAccount(eq(ACCOUNT_ID), any());
         assertEquals("s1", esm.getShardSequenceNumbers().get(SHARD_ID));
+        verify(bucketAccess).writeRefusal(eq(ROLE_ARN), eq("arn:aws:s3:::my-failed-events"), startsWith("aws/lambda/esm-f/"),
+                eq("us-east-1"));
 
         return new S3OnFailureDelivery(s3Service, objects);
     }

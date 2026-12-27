@@ -1,0 +1,55 @@
+{
+  "_source": {
+    "pages": [
+      "https://docs.aws.amazon.com/service-authorization/latest/reference/list_s3express.html",
+      "https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-express-UsingKMSEncryption.html",
+      "https://docs.aws.amazon.com/service-authorization/latest/reference/reference_policies_actions-resources-contextkeys.html",
+      "https://docs.aws.amazon.com/service-authorization/latest/reference/list_kms.html",
+      "https://docs.aws.amazon.com/AmazonS3/latest/userguide/example-bucket-policies.html"
+    ],
+    "fetcher": "tools/aws/fetch_s3express_conditions.py",
+    "retrieved": "2026-12-24",
+    "note": "The S3 Express key the S3 user guide's page on SSE-KMS in directory buckets gives the format of the ARN a policy names it by, with the key's row of the Service Authorization Reference's table of condition keys, the page's sentence giving the format and its sentence saying the key S3 uses is the one the policy is checked on, the service of the format's prefix as the reference's list gives it, and the resource type whose ARN the format is; the key the page's bucket policy conditions on being null, with the header and the operation its sentence names and the action it denies; and the key the example bucket policies page's note says directory buckets use in place of S3's, with the member and the operation of the page's passage on S3's key."
+  },
+  "keys": [
+    {
+      "key": "s3express:InventoryAccessibleOptionalFields",
+      "row": "Filters access by restricting which optional metadata fields a user can add when configuring S3 Inventory reports",
+      "member": "OptionalFields",
+      "operations": [
+        "PutBucketInventoryConfiguration"
+      ],
+      "instead": "s3:InventoryAccessibleOptionalFields",
+      "sentences": [
+        "For a list of the optional metadata fields available in S3 Inventory, see OptionalFields in the Amazon Simple Storage Service API Reference.",
+        "For directory buckets, use the s3express:InventoryAccessibleOptionalFields condition key instead of s3:InventoryAccessibleOptionalFields."
+      ]
+    },
+    {
+      "key": "s3express:x-amz-server-side-encryption-aws-kms-key-id",
+      "service": "AWS Key Management Service",
+      "namespace": "kms",
+      "type": "key",
+      "arn": "arn:${Partition}:kms:${Region}:${Account}:key/${KeyId}",
+      "row": "Filters access by AWS KMS customer managed key for server-side encryption",
+      "policyFormat": "arn:aws:kms:region:acct-id:key/key-id",
+      "formatSentence": "To specify the KMS key, you must use a key Amazon Resource Name (ARN) that is in the arn:aws:kms:region:acct-id:key/key-id format.",
+      "usedSentence": "The AWS KMS key ID that Amazon S3 uses for object encryption must match the AWS KMS key ID in the policy, otherwise Amazon S3 denies the request."
+    },
+    {
+      "key": "s3express:x-amz-server-side-encryption-aws-kms-key-id",
+      "row": "Filters access by AWS KMS customer managed key for server-side encryption",
+      "header": "x-amz-server-side-encryption-aws-kms-key-id",
+      "operations": [
+        "CreateSession"
+      ],
+      "action": "s3express:CreateSession",
+      "sentence": "For example, when you use the CreateSession API operation to grant permission to upload a new object (PutObject, CopyObject, and CreateMultipartUpload), the following bucket policy denies the upload object permission (s3express:CreateSession) to everyone if the CreateSession request doesn't include an x-amz-server-side-encryption-aws-kms-key-id header that requests SSE-KMS.",
+      "condition": {
+        "Null": {
+          "s3express:x-amz-server-side-encryption-aws-kms-key-id": "true"
+        }
+      }
+    }
+  ]
+}

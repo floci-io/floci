@@ -8,6 +8,7 @@ import org.junit.jupiter.api.Test;
 
 import java.util.UUID;
 
+import static io.floci.aws.testing.S3PublicAccessBlocks.configuration;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
@@ -205,17 +206,5 @@ class S3BlockPublicAccessEnforcementIntegrationTest {
         given().filter(OWNER).header("x-amz-account-id", "000000000000")
                 .when().delete("/v20180820/configuration/publicAccessBlock")
                 .then().statusCode(204);
-    }
-
-    private static String configuration(boolean blockPublicAcls, boolean ignorePublicAcls,
-                                        boolean blockPublicPolicy, boolean restrictPublicBuckets) {
-        return """
-                <PublicAccessBlockConfiguration xmlns="http://s3.amazonaws.com/doc/2006-03-01/">
-                  <BlockPublicAcls>%s</BlockPublicAcls>
-                  <IgnorePublicAcls>%s</IgnorePublicAcls>
-                  <BlockPublicPolicy>%s</BlockPublicPolicy>
-                  <RestrictPublicBuckets>%s</RestrictPublicBuckets>
-                </PublicAccessBlockConfiguration>
-                """.formatted(blockPublicAcls, ignorePublicAcls, blockPublicPolicy, restrictPublicBuckets);
     }
 }

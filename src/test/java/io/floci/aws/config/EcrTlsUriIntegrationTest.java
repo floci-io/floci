@@ -86,7 +86,7 @@ class EcrTlsUriIntegrationTest {
         // Only container startup and its HTTP endpoint are replaced. URI generation stays real.
         doNothing().when(registryManager).ensureStarted();
         doReturn(true).when(registryManager).tryEnsureStarted();
-        doReturn(new RegistryHttpClient("http://127.0.0.1:" + backend.getAddress().getPort()))
+        doReturn(RegistryHttpClient.withoutCredential("http://127.0.0.1:" + backend.getAddress().getPort()))
                 .when(registryManager).httpClient();
     }
 

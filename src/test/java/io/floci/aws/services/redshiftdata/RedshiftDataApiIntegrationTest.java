@@ -3,6 +3,7 @@ package io.floci.aws.services.redshiftdata;
 import io.floci.aws.services.redshift.RedshiftService;
 import io.floci.aws.services.redshift.model.Parameter;
 import io.floci.aws.services.s3.S3Service;
+import io.floci.aws.testing.DockerAvailability;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
@@ -58,21 +59,11 @@ class RedshiftDataApiIntegrationTest {
     private String clusterId;
 
     @BeforeAll
-    void createSharedCluster() {
-        Assumptions.assumeTrue(dockerAvailable(), "Docker is required for Redshift Data API integration tests");
+    void createSharedCluster() throws InterruptedException {
+        Assumptions.assumeTrue(DockerAvailability.isAvailable(), "Docker is required for Redshift Data API integration tests");
         RestAssuredJsonUtils.configureAwsContentTypes();
         clusterId = SHARED_CLUSTER_ID;
         redshift.createCluster(SHARED_CLUSTER_ID, "dc2.large", "admin", "Secret123");
-    }
-
-    private static boolean dockerAvailable() {
-        try {
-            Process p = new ProcessBuilder("docker", "version", "--format", "{{.Server.Version}}")
-                    .redirectErrorStream(true).start();
-            return p.waitFor() == 0;
-        } catch (Exception e) {
-            return false;
-        }
     }
 
     @AfterAll

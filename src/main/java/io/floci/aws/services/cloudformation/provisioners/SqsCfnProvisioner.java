@@ -33,6 +33,7 @@ public class SqsCfnProvisioner implements CfnResourceProvisioner {
 
     private static final Logger LOG = Logger.getLogger(SqsCfnProvisioner.class);
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final String QUEUE_POLICY = "AWS::SQS::QueuePolicy";
     private static final String POLICY_QUEUES_ATTR = "__FlociQueuePolicyQueues";
     private static final List<String> MISSING_QUEUE_CODES =
             List.of("AWS.SimpleQueueService.NonExistentQueue", "QueueDoesNotExist");
@@ -84,7 +85,8 @@ public class SqsCfnProvisioner implements CfnResourceProvisioner {
     @Override
     public void delete(String resourceType, String physicalId, String region) {
         if ("AWS::SQS::Queue".equals(resourceType)) {
-            sqsService.deleteQueue(physicalId, region);
+            CfnDeletes.safeDelete("SQS queue", physicalId, () -> sqsService.deleteQueue(physicalId, region),
+                    MISSING_QUEUE_CODES.toArray(String[]::new));
         }
         // AWS::SQS::QueuePolicy's physical id does not name its queues; see delete(StackResource, String).
     }
@@ -170,6 +172,12 @@ public class SqsCfnProvisioner implements CfnResourceProvisioner {
             }
         }
         return false;
+    }
+
+    @Override
+    public String generatedName(String resourceType, JsonNode properties, String generated) {
+        return "true".equalsIgnoreCase(JsonNodes.asText(properties.path("FifoQueue"))) ? generated + ".fifo"
+                : generated;
     }
 
     private void provisionQueue(StackResource r, JsonNode props, ProvisionContext ctx) {
@@ -319,9 +327,18 @@ public class SqsCfnProvisioner implements CfnResourceProvisioner {
 
     private void provisionQueuePolicy(StackResource r, JsonNode props, ProvisionContext ctx) {
         r.getAttributes().remove(CfnRollback.SQS_QUEUE_POLICY_UPDATE_SNAPSHOT_ATTR);
-        List<String> queues = ctx.resolveStringList(props, "Queues").stream()
-                .filter(q -> !q.isBlank())
-                .toList();
+        CfnPropertyTypes.Reader types = new CfnPropertyTypes.Reader(ctx.engine());
+        JsonNode queueList = types.readProperty(QUEUE_POLICY, props, "Queues");
+        types.finish();
+        List<String> queues = new ArrayList<>();
+        if (queueList != null) {
+            for (JsonNode queue : queueList) {
+                String queueUrl = JsonNodes.asText(queue);
+                if (!queueUrl.isBlank()) {
+                    queues.add(queueUrl);
+                }
+            }
+        }
         if (queues.isEmpty()) {
             throw new AwsException("ValidationError",
                     "AWS::SQS::QueuePolicy requires at least one queue URL in Queues.", 400);

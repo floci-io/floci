@@ -1,0 +1,65 @@
+{
+  "_source": {
+    "pages": [
+      "https://docs.aws.amazon.com/ses/latest/dg/toc-contents.json",
+      "https://servicereference.us-east-1.amazonaws.com/v1/ses/ses.json",
+      "https://docs.aws.amazon.com/ses/latest/dg/eb.html",
+      "https://docs.aws.amazon.com/sesmailmanager/latest/APIReference/API_<operation>.html"
+    ],
+    "fetcher": "tools/aws/fetch_ses_mail_manager_conditions.py",
+    "retrieved": "2026-12-23",
+    "note": "Each Mail Manager key a paragraph of the SES developer guide's section on receiving and routing email pairs with the words of what it restricts, with the paragraph, its page and the key's value in that page's example policy; the Mail Manager operations the Service Reference authorizes as an action taking the key whose request the API reference gives a member of those words, with the member and its sentence; and, for a key typed as an ARN, the resource type whose ARN, as the Service Reference gives it, ends in that member, each copied as it stands."
+  },
+  "keys": [
+    {
+      "key": "ses:MailManagerIngressPointType",
+      "words": "selected type",
+      "operations": [
+        "CreateIngressPoint"
+      ],
+      "member": "Type",
+      "paragraph": "The principal that creates the ingress endpoint needs ses:CreateIngressPoint permission for the ingress point resource. You can restrict the selected type, traffic policy, and rule set with the ses:MailManagerIngressPointType, ses:MailManagerTrafficPolicyArn, and ses:MailManagerRuleSetArn condition keys.",
+      "page": "https://docs.aws.amazon.com/ses/latest/dg/eb-ingress.html",
+      "example": "OPEN",
+      "memberSentences": {
+        "CreateIngressPoint": "The type of the ingress endpoint to create."
+      }
+    },
+    {
+      "key": "ses:MailManagerRuleSetArn",
+      "words": "rule set",
+      "operations": [
+        "CreateIngressPoint",
+        "UpdateIngressPoint"
+      ],
+      "member": "RuleSetId",
+      "paragraph": "The principal that creates the ingress endpoint needs ses:CreateIngressPoint permission for the ingress point resource. You can restrict the selected type, traffic policy, and rule set with the ses:MailManagerIngressPointType, ses:MailManagerTrafficPolicyArn, and ses:MailManagerRuleSetArn condition keys.",
+      "page": "https://docs.aws.amazon.com/ses/latest/dg/eb-ingress.html",
+      "example": "arn:aws:ses:us-east-1:123456789012:mailmanager-rule-set/rs-0123456789abcdef01234567",
+      "memberSentences": {
+        "CreateIngressPoint": "The identifier of an existing rule set that you attach to an ingress endpoint resource.",
+        "UpdateIngressPoint": "The identifier of an existing rule set that you attach to an ingress endpoint resource."
+      },
+      "type": "mailmanager-rule-set",
+      "arn": "arn:${Partition}:ses:${Region}:${Account}:mailmanager-rule-set/${RuleSetId}"
+    },
+    {
+      "key": "ses:MailManagerTrafficPolicyArn",
+      "words": "traffic policy",
+      "operations": [
+        "CreateIngressPoint",
+        "UpdateIngressPoint"
+      ],
+      "member": "TrafficPolicyId",
+      "paragraph": "The principal that creates the ingress endpoint needs ses:CreateIngressPoint permission for the ingress point resource. You can restrict the selected type, traffic policy, and rule set with the ses:MailManagerIngressPointType, ses:MailManagerTrafficPolicyArn, and ses:MailManagerRuleSetArn condition keys.",
+      "page": "https://docs.aws.amazon.com/ses/latest/dg/eb-ingress.html",
+      "example": "arn:aws:ses:us-east-1:123456789012:mailmanager-traffic-policy/tp-0123456789abcdef01234567",
+      "memberSentences": {
+        "CreateIngressPoint": "The identifier of an existing traffic policy that you attach to an ingress endpoint resource.",
+        "UpdateIngressPoint": "The identifier of an existing traffic policy that you attach to an ingress endpoint resource."
+      },
+      "type": "mailmanager-traffic-policy",
+      "arn": "arn:${Partition}:ses:${Region}:${Account}:mailmanager-traffic-policy/${TrafficPolicyId}"
+    }
+  ]
+}

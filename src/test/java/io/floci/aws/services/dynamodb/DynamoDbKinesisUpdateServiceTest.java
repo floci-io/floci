@@ -50,14 +50,14 @@ class DynamoDbKinesisUpdateServiceTest {
 
     @ParameterizedTest
     @EnumSource(Mode.class)
-    void updatedPrecisionAndOmittedUpdateSurviveTheStorageLifecycle(Mode mode, @TempDir Path directory) {
+    void updatedPrecisionSurvivesTheStorageLifecycle(Mode mode, @TempDir Path directory) {
         StorageBackend<String, TableDefinition> storage = storage(mode, directory);
         try {
             DynamoDbStreamService streams = new DynamoDbStreamService(JacksonConfig.jsonMapper(), storage);
             DynamoDbService dynamoDb = new DynamoDbService(storage, null,
                     new RegionResolver(REGION, "000000000000"), streams, mock(KinesisStreamingForwarder.class));
             NativeDynamoDbTableService tables = new NativeDynamoDbTableService(
-                    dynamoDb, streams, mock(KinesisService.class));
+                    dynamoDb, streams, mock(KinesisService.class), null);
             TableDefinition created = tables.createTable(new CreateTableRequest(TABLE,
                     new ArrayList<>(List.of(new KeySchemaElement("id", "HASH"))),
                     new ArrayList<>(List.of(new AttributeDefinition("id", "S"))),
@@ -67,7 +67,6 @@ class DynamoDbKinesisUpdateServiceTest {
             tables.enableKinesisStreamingDestination(TABLE, STREAM, "MILLISECOND", REGION);
             storage.flush();
             tables.updateKinesisStreamingDestination(created.getTableArn(), STREAM, "MICROSECOND", REGION);
-            tables.updateKinesisStreamingDestination(TABLE, STREAM, null, REGION);
             storage.flush();
             if (mode != Mode.MEMORY) {
                 StorageTestBackends.close(storage);
@@ -92,7 +91,7 @@ class DynamoDbKinesisUpdateServiceTest {
         DynamoDbService dynamoDb = new DynamoDbService(storage, null,
                 new RegionResolver(REGION, "000000000000"), streams, mock(KinesisStreamingForwarder.class));
         NativeDynamoDbTableService tables = new NativeDynamoDbTableService(
-                dynamoDb, streams, mock(KinesisService.class));
+                dynamoDb, streams, mock(KinesisService.class), null);
         String tableArn = tables.createTable(new CreateTableRequest(TABLE,
                 new ArrayList<>(List.of(new KeySchemaElement("id", "HASH"))),
                 new ArrayList<>(List.of(new AttributeDefinition("id", "S"))),

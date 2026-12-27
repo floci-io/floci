@@ -131,7 +131,7 @@ their names with `InvalidDocumentName`.
 
 | AWS-managed document | Type | Behaviour |
 |---|---|---|
-| `AWS-UpdateSSMAgent` | `Command` | The document State Manager associates to update the agent. Floci has no agent to update, so the document is available and associable but never runs. |
+| `AWS-UpdateSSMAgent` | `Command` | The document State Manager associates to update the agent. When applied to matching managed instances, Floci upgrades (or downgrades when `allowDowngrade=true`) each instance's `AgentVersion`, records execution targets and compliance status, and marks disallowed downgrades `Failed` / `NON_COMPLIANT`. |
 
 With IAM enforcement on, creating an Automation runbook whose content names its `assumeRole` as a role ARN also needs
 `iam:PassRole` on that role for `ssm.amazonaws.com`, as AWS checks it at creation. The content is read as JSON, or as
@@ -143,19 +143,30 @@ request is checked first: for a runbook AWS owns, such as `AWS-RestartEC2Instanc
 describes it. A role ARN written with `{{global:ACCOUNT_ID}}` in place of the account is checked in the account the
 request is made in.
 
-### Associations
+### Associations and Compliance
 
 | Action | Description |
 |---|---|
-| `CreateAssociation` | Associate a document with an instance or with targets. Floci does not run it, so the association reports `Success` at once |
-| `DescribeAssociation` | Get an association by ID, or by document name and instance |
-| `UpdateAssociation` | Change an association's name, document version, targets, parameters or schedule, and raise its version |
-| `DeleteAssociation` | Delete an association by ID, or by document name and instance |
+| `CreateAssociation` | Associate a document with an instance or with targets (`InstanceIds`, `tag:<key>`, `tag-key`) and evaluate matching managed instances immediately unless `ApplyOnlyAtCronInterval` is `true` |
+| `DescribeAssociation` | Get an association by ID, or by document name and instance, including `Overview` counts and execution timestamps |
+| `UpdateAssociation` | Change an association's name, document version, targets, parameters or schedule, raise its version, and re-evaluate unless `ApplyOnlyAtCronInterval` is `true` |
+| `DeleteAssociation` | Delete an association by ID, or by document name and instance, along with its execution history |
 | `ListAssociations` | List associations, filtered by `AssociationFilterList` |
+| `StartAssociationsOnce` | Run one or more existing associations immediately on demand |
+| `DescribeAssociationExecutions` | List recorded executions for an association, with `ExecutionId`, `Status` and `CreatedTime` filters |
+| `DescribeAssociationExecutionTargets` | List per-instance target results for an association execution |
+| `DescribeInstanceAssociationsStatus` | List the latest association execution status for a managed instance |
+| `ListComplianceItems` | List `Association` compliance items (`COMPLIANT` / `NON_COMPLIANT`) derived from the latest execution targets |
+| `ListResourceComplianceSummaries` | Aggregate compliance counts and severities per managed instance |
 
 `CreateAssociation` resolves `Name` against the AWS-managed documents as well as the caller's own, so an
 association to `AWS-UpdateSSMAgent` needs no document of its own. Only a managed `Command` document takes that
-path; a managed session document still answers `InvalidDocument`.
+path; a managed session document still answers `InvalidDocument`. Per-node State Manager execution, `MaxErrors`
+enforcement, and compliance reporting are simulated for `AWS-UpdateSSMAgent` associations (other documents remain
+control-plane only without fabricating per-node compliance). Both `rate(...)` and `cron(...)` schedules are
+evaluated from persisted association state (surviving restarts); `ApplyOnlyAtCronInterval` requires a `cron(...)`
+expression. Each instance's latest `AssociationStatus` and `AssociationOverview` are reflected in
+`DescribeInstanceInformation` and recomputed when an association is deleted.
 
 ### Service settings and maintenance windows
 
@@ -228,6 +239,32 @@ caller's account and request region, even when the document has yet to be create
 Session Manager actions the caller uses. For a client that signs its stream upgrade, grant
 `ssmmessages:OpenDataChannel` on the session ARN.
 
+### Limit users to their own sessions
+
+Floci tags each session it starts as AWS does. `aws:ssmmessages:target-id` holds the instance ID, and
+`aws:ssmmessages:session-id` holds the `aws:userid` of the caller that started the session. A policy can use either
+tag to choose the sessions a user can resume, join and end:
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Action": ["ssm:TerminateSession", "ssm:ResumeSession", "ssmmessages:OpenDataChannel"],
+      "Resource": "*",
+      "Condition": {
+        "StringEquals": {"ssm:resourceTag/aws:ssmmessages:session-id": "${aws:userid}"}
+      }
+    }
+  ]
+}
+```
+
+AWS applies the tags only when the ID holds Unicode letters, digits, spaces and `_ . : / = + - @ \`. A role session
+name can also hold a comma, and a session started under such a name has no tags. A session stored by an earlier
+version of Floci has none either.
+
 ### Session documents and transport
 
 When `DocumentName` is omitted, `StartSession` uses the account's `SSM-SessionManagerRunShell` document
@@ -294,7 +331,23 @@ Missing or empty `commands`, malformed shell parameter wire shapes and invalid e
 are refused before command creation
 with `InvalidParameters`/HTTP400. This is Floci's chosen mapping; exact AWS error wording and
 empty-list normalization were not observed live. Other document parameters and delivery-timeout
-coercion/upper-bound handling are not a complete document-schema implementation.
+coercion/upper-bound handling are not a complete document-schema implementation. A parameter
+value that is not a list, such as `"executionTimeout": "5"`, is refused earlier by the request
+check below, with `SerializationException`.
+
+## Request bodies
+
+Every request body of an operation Floci serves is checked against botocore's Systems Manager
+request shapes, vendored by `tools/aws/regen_ssm_shapes.py`, before it is read; an operation Floci
+does not serve is answered with `UnsupportedOperation` whatever its body holds. A boolean member
+given anything but a JSON boolean or the text `true` or `false` in any case, such as
+`"Overwrite": 1` or `"Recursive": 1`, is refused with `SerializationException`, so it cannot
+overwrite a parameter or walk a path as `true` while its condition key, such as `ssm:Overwrite` or
+`ssm:Recursive`, carries no value. `"WithDecryption": "TRUE"` decrypts, and asks for `kms:Decrypt`,
+as `true` does. A structure, list or map of the wrong kind is refused the same way, so
+`"AccountIdsToAdd": "444444444444"` gets `Expected list or null`. Systems Manager's own wording for
+this error has not been measured; Floci answers as KMS's JSON deserializer was measured to,
+`NUMBER_VALUE can not be converted to a Boolean` for a number.
 
 ## Configuration
 

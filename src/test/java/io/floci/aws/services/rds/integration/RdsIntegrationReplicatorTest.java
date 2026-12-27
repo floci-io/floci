@@ -15,6 +15,7 @@ import io.floci.aws.services.rds.model.Integration;
 import io.floci.aws.services.redshiftdata.RedshiftZeroEtlWriter;
 import io.floci.aws.services.redshiftdata.RedshiftZeroEtlWriter.ColumnValue;
 import io.floci.aws.services.redshiftdata.RedshiftZeroEtlWriter.RowChange;
+import io.floci.core.docker.ContainerExec;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;

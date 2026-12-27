@@ -83,8 +83,8 @@ class DmsEndpointResolverTest {
                             + "/" + password);
                     return mock(Connection.class);
                 });
-        resolver = new DmsEndpointResolver(new RdsEndpointLocator(rdsService), connector, redshiftTargets,
-                new RoleSecretReader(secretsManager, authorizer, JSON));
+        resolver = new DmsEndpointResolver(new RdsEndpointLocator(rdsService), gate, backendEndpoints, connector,
+                redshiftTargets, new RoleSecretReader(secretsManager, authorizer, JSON));
     }
 
     private static ObjectNode endpoint(String json) {
@@ -237,6 +237,49 @@ class DmsEndpointResolverTest {
     }
 
     @Test
+    void aMySqlSourceResolvesToAMySqlOrMariaDbInstanceAndOpensWithNoDefaultDatabase() throws Exception {
+        for (DatabaseEngine engine : List.of(DatabaseEngine.MYSQL, DatabaseEngine.MARIADB)) {
+            postgresInstance(engine);
+            Run run = new Run(endpoint("{\"EndpointArn\":\"arn:src\",\"ServerName\":\"localhost\",\"Port\":15432,"
+                    + "\"DatabaseName\":\"ignored\",\"Username\":\"admin\"}"), "s3cret", endpoint("{}"), null);
+
+            SourceDatabase source = resolver.resolveMySqlSource(run);
+
+            assertEquals(new SourceDatabase("runtime-src", engine, "", "admin", "s3cret"), source);
+            RdsBackendGate.Lease lease = mock(RdsBackendGate.Lease.class);
+            when(gate.enterRuntime("runtime-src", true)).thenReturn(lease);
+            when(backendEndpoints.resolveBackendEndpoint("runtime-src", engine))
+                    .thenReturn(new EndpointInfo("src.internal", 3306));
+            try (BackendConnection ignored = resolver.openSource(source)) {
+                assertEquals("src.internal:3306/ as admin/s3cret", openedWith.get());
+            }
+        }
+    }
+
+    @Test
+    void aMySqlSourceNeedsNoDatabaseNameAndTakesItsSecretFromMySqlSettings() {
+        postgresInstance(DatabaseEngine.MYSQL);
+        secret("{\"username\":\"dms\",\"password\":\"pw\"}");
+        Run run = new Run(endpoint("{\"EndpointArn\":\"arn:src\",\"ServerName\":\"localhost\",\"Port\":15432,"
+                + "\"MySQLSettings\":{\"SecretsManagerSecretId\":\"" + SECRET + "\","
+                + "\"SecretsManagerAccessRoleArn\":\"" + ROLE + "\"}}"), null, endpoint("{}"), null);
+
+        SourceDatabase source = resolver.resolveMySqlSource(run);
+
+        assertEquals(new SourceDatabase("runtime-src", DatabaseEngine.MYSQL, "", "dms", "pw"), source);
+    }
+
+    @Test
+    void aMySqlSourceThatIsPostgresIsRefused() {
+        postgresInstance(DatabaseEngine.POSTGRES);
+        Run run = new Run(endpoint("{\"EndpointArn\":\"arn:src\",\"ServerName\":\"localhost\",\"Port\":15432,"
+                + "\"Username\":\"admin\"}"), "pw", endpoint("{}"), null);
+
+        EndpointException error = assertThrows(EndpointException.class, () -> resolver.resolveMySqlSource(run));
+        assertTrue(error.getMessage().contains("not MySQL or MariaDB"), error.getMessage());
+    }
+
+    @Test
     void anAwsShapedTargetResolvesThroughItsClusterIdentifier() {
         RedshiftJdbcTargets.Backend backend = new RedshiftJdbcTargets.Backend("cluster dw", "127.0.0.1", 41234,
                 "dev", "admin");
@@ -361,6 +404,49 @@ class DmsEndpointResolverTest {
 
         @Override
         public void tableCancelled(TableName table) {
+        }
+
+        @Override
+        public Set<TableName> erroredTables() {
+            return Set.of();
+        }
+
+        @Override
+        public String recoveryCheckpoint() {
+            return null;
+        }
+
+        @Override
+        public boolean resumed() {
+            return false;
+        }
+
+        @Override
+        public String cdcStartPosition() {
+            return null;
+        }
+
+        @Override
+        public Double cdcStartTime() {
+            return null;
+        }
+
+        @Override
+        public String cdcStopPosition() {
+            return null;
+        }
+
+        @Override
+        public void tableChanges(TableName table, long inserts, long updates, long deletes, String through) {
+        }
+
+        @Override
+        public String changesCountedThrough(TableName table) {
+            return null;
+        }
+
+        @Override
+        public void checkpoint(String checkpoint) {
         }
     }
 }

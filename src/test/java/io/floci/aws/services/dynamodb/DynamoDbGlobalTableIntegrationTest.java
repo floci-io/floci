@@ -15,6 +15,7 @@ import static io.floci.aws.testing.DynamoDbRequests.decimalAt;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.containsInAnyOrder;
+import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.is;
 import static org.hamcrest.Matchers.not;
@@ -184,5 +185,141 @@ class DynamoDbGlobalTableIntegrationTest {
         call("ListGlobalTables", "{\"RegionName\":\"me-south-1\"}")
             .then().statusCode(200)
             .body("GlobalTables.GlobalTableName", not(hasItem(name)));
+    }
+
+    private static String provisionedGlobalTable() {
+        String name = "gt-settings-" + Long.toString(System.nanoTime(), 36);
+        call("CreateTable", "{\"TableName\":\"" + name + "\","
+                + "\"AttributeDefinitions\":[{\"AttributeName\":\"pk\",\"AttributeType\":\"S\"}],"
+                + "\"KeySchema\":[{\"AttributeName\":\"pk\",\"KeyType\":\"HASH\"}],"
+                + "\"ProvisionedThroughput\":{\"ReadCapacityUnits\":5,\"WriteCapacityUnits\":5},"
+                + "\"StreamSpecification\":{\"StreamEnabled\":true,\"StreamViewType\":\"NEW_AND_OLD_IMAGES\"}}")
+            .then().statusCode(200);
+        call("CreateGlobalTable", "{\"GlobalTableName\":\"" + name + "\","
+                + "\"ReplicationGroup\":[{\"RegionName\":\"eu-west-1\"}]}")
+            .then().statusCode(200);
+        return name;
+    }
+
+    @Test
+    void settingsShareWriteCapacityAndKeepReadCapacityPerReplica() {
+        String name = provisionedGlobalTable();
+
+        call("UpdateGlobalTableSettings", "{\"GlobalTableName\":\"" + name + "\","
+                + "\"GlobalTableProvisionedWriteCapacityUnits\":20,"
+                + "\"ReplicaSettingsUpdate\":[{\"RegionName\":\"eu-west-1\","
+                + "\"ReplicaProvisionedReadCapacityUnits\":11,\"ReplicaTableClass\":\"STANDARD_INFREQUENT_ACCESS\"}]}")
+            .then().statusCode(200);
+
+        call("DescribeGlobalTableSettings", "{\"GlobalTableName\":\"" + name + "\"}")
+            .then().statusCode(200)
+            .body("ReplicaSettings.RegionName", contains("eu-west-1", "us-east-1"))
+            .body("ReplicaSettings.ReplicaProvisionedReadCapacityUnits", contains(11, 5))
+            .body("ReplicaSettings.ReplicaProvisionedWriteCapacityUnits", contains(20, 20))
+            .body("ReplicaSettings.ReplicaTableClassSummary.TableClass",
+                    contains("STANDARD_INFREQUENT_ACCESS", "STANDARD"))
+            .body("ReplicaSettings[0].ReplicaProvisionedReadCapacityAutoScalingSettings.AutoScalingDisabled",
+                    is(true));
+    }
+
+    @Test
+    void aSettingsUpdateNamingNoReplicaChangesNothing() {
+        String name = provisionedGlobalTable();
+
+        call("UpdateGlobalTableSettings", "{\"GlobalTableName\":\"" + name + "\","
+                + "\"GlobalTableProvisionedWriteCapacityUnits\":20,"
+                + "\"ReplicaSettingsUpdate\":[{\"RegionName\":\"ap-south-1\","
+                + "\"ReplicaProvisionedReadCapacityUnits\":11}]}")
+            .then().statusCode(400)
+            .body("__type", containsString("ReplicaNotFoundException"));
+
+        call("DescribeGlobalTableSettings", "{\"GlobalTableName\":\"" + name + "\"}")
+            .then().statusCode(200)
+            .body("ReplicaSettings.ReplicaProvisionedWriteCapacityUnits", contains(5, 5));
+    }
+
+    @Test
+    void aChangeToTheHomeReplicaLeavesTheOtherReplicasAsTheyWere() {
+        String name = provisionedGlobalTable();
+
+        call("UpdateGlobalTableSettings", "{\"GlobalTableName\":\"" + name + "\","
+                + "\"ReplicaSettingsUpdate\":[{\"RegionName\":\"us-east-1\","
+                + "\"ReplicaProvisionedReadCapacityUnits\":11,\"ReplicaTableClass\":\"STANDARD_INFREQUENT_ACCESS\"}]}")
+            .then().statusCode(200);
+
+        call("DescribeGlobalTableSettings", "{\"GlobalTableName\":\"" + name + "\"}")
+            .then().statusCode(200)
+            .body("ReplicaSettings.ReplicaProvisionedReadCapacityUnits", contains(5, 11))
+            .body("ReplicaSettings.ReplicaTableClassSummary.TableClass",
+                    contains("STANDARD", "STANDARD_INFREQUENT_ACCESS"));
+    }
+
+    @Test
+    void anUnknownReplicaTableClassIsRefused() {
+        String name = provisionedGlobalTable();
+
+        call("UpdateGlobalTableSettings", "{\"GlobalTableName\":\"" + name + "\","
+                + "\"ReplicaSettingsUpdate\":[{\"RegionName\":\"eu-west-1\",\"ReplicaTableClass\":\"BOGUS\"}]}")
+            .then().statusCode(400)
+            .body("__type", containsString("ValidationException"));
+    }
+
+    @Test
+    void aBadAutoScalingSettingIsReportedUnderTheSettingsMemberName() {
+        String name = provisionedGlobalTable();
+
+        call("UpdateGlobalTableSettings", "{\"GlobalTableName\":\"" + name + "\","
+                + "\"GlobalTableProvisionedWriteCapacityAutoScalingSettingsUpdate\":{\"MinimumUnits\":0}}")
+            .then().statusCode(400)
+            .body("__type", containsString("ValidationException"))
+            .body("message", containsString(
+                    "globalTableProvisionedWriteCapacityAutoScalingSettingsUpdate.minimumUnits"));
+    }
+
+    @Test
+    void aReplicaReadCapacityAboveTheTableQuotaIsRefused() {
+        String name = provisionedGlobalTable();
+
+        call("UpdateGlobalTableSettings", "{\"GlobalTableName\":\"" + name + "\","
+                + "\"ReplicaSettingsUpdate\":[{\"RegionName\":\"eu-west-1\","
+                + "\"ReplicaProvisionedReadCapacityUnits\":40001}]}")
+            .then().statusCode(400)
+            .body("__type", containsString("LimitExceededException"));
+
+        call("DescribeGlobalTableSettings", "{\"GlobalTableName\":\"" + name + "\"}")
+            .then().statusCode(200)
+            .body("ReplicaSettings.ReplicaProvisionedReadCapacityUnits", contains(5, 5));
+    }
+
+    @Test
+    void provisioningAnOnDemandTableTakesCapacityForEveryIndex() {
+        String name = "gt-settings-" + Long.toString(System.nanoTime(), 36);
+        call("CreateTable", "{\"TableName\":\"" + name + "\",\"BillingMode\":\"PAY_PER_REQUEST\","
+                + "\"AttributeDefinitions\":[{\"AttributeName\":\"pk\",\"AttributeType\":\"S\"}],"
+                + "\"KeySchema\":[{\"AttributeName\":\"pk\",\"KeyType\":\"HASH\"}],"
+                + "\"GlobalSecondaryIndexes\":[{\"IndexName\":\"by-pk\","
+                + "\"KeySchema\":[{\"AttributeName\":\"pk\",\"KeyType\":\"HASH\"}],"
+                + "\"Projection\":{\"ProjectionType\":\"ALL\"}}],"
+                + "\"StreamSpecification\":{\"StreamEnabled\":true,\"StreamViewType\":\"NEW_AND_OLD_IMAGES\"}}")
+            .then().statusCode(200);
+        call("CreateGlobalTable", "{\"GlobalTableName\":\"" + name + "\","
+                + "\"ReplicationGroup\":[{\"RegionName\":\"eu-west-1\"}]}")
+            .then().statusCode(200);
+
+        call("UpdateGlobalTableSettings", "{\"GlobalTableName\":\"" + name + "\","
+                + "\"GlobalTableBillingMode\":\"PROVISIONED\","
+                + "\"GlobalTableProvisionedWriteCapacityUnits\":5,"
+                + "\"ReplicaSettingsUpdate\":[{\"RegionName\":\"us-east-1\","
+                + "\"ReplicaProvisionedReadCapacityUnits\":5}]}")
+            .then().statusCode(400)
+            .body("__type", containsString("ValidationException"))
+            .body("message", containsString("by-pk"));
+    }
+
+    @Test
+    void settingsOfATableThatIsNotGlobalAreNotFound() {
+        call("DescribeGlobalTableSettings", "{\"GlobalTableName\":\"gt-settings-absent\"}")
+            .then().statusCode(400)
+            .body("__type", containsString("GlobalTableNotFoundException"));
     }
 }

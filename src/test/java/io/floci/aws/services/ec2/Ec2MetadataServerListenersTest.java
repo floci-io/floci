@@ -10,6 +10,7 @@ import io.floci.aws.core.common.docker.RetryTimer;
 import io.floci.aws.testing.ManualRetryTimer;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testutil.FreePorts;
+import io.floci.aws.testutil.LoopbackAddresses;
 import io.floci.core.docker.ContainerDetector;
 import io.smallrye.config.PropertiesConfigSource;
 import io.smallrye.config.SmallRyeConfigBuilder;
@@ -54,6 +55,8 @@ import static org.mockito.Mockito.when;
 @ResourceLock(ParallelLocks.PORTS)
 class Ec2MetadataServerListenersTest {
 
+    private static final String SECONDARY_LOOPBACK = LoopbackAddresses.secondary();
+
     private final EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
     private final Vertx vertx = Vertx.vertx();
     private Ec2MetadataServer server;
@@ -93,21 +96,21 @@ class Ec2MetadataServerListenersTest {
         when(addresses.resolve()).thenReturn(List.of("127.0.0.1"));
         server(addresses).start().get(10, TimeUnit.SECONDS);
         assertTrue(accepts("127.0.0.1"));
-        assertFalse(accepts("127.0.0.2"));
+        assertFalse(accepts(SECONDARY_LOOPBACK));
 
-        when(addresses.resolve()).thenReturn(List.of("127.0.0.1", "127.0.0.2"));
+        when(addresses.resolve()).thenReturn(List.of("127.0.0.1", SECONDARY_LOOPBACK));
         membership.membershipChanged();
-        awaitListening("127.0.0.2");
-        assertEquals(Set.of("127.0.0.1", "127.0.0.2"), server.listenAddresses());
+        awaitListening(SECONDARY_LOOPBACK);
+        assertEquals(Set.of("127.0.0.1", SECONDARY_LOOPBACK), server.listenAddresses());
 
         when(addresses.resolve()).thenReturn(List.of("127.0.0.1"));
         membership.membershipChanged();
         assertEquals(Set.of("127.0.0.1"), server.listenAddresses());
-        awaitRefused("127.0.0.2");
+        awaitRefused(SECONDARY_LOOPBACK);
         assertTrue(accepts("127.0.0.1"));
 
         server.stop();
-        when(addresses.resolve()).thenReturn(List.of("127.0.0.1", "127.0.0.2"));
+        when(addresses.resolve()).thenReturn(List.of("127.0.0.1", SECONDARY_LOOPBACK));
         membership.membershipChanged();
         assertEquals(Set.of(), server.listenAddresses());
         awaitRefused("127.0.0.1");
@@ -117,35 +120,35 @@ class Ec2MetadataServerListenersTest {
     @Test
     void anAddressDroppedAndWantedAgainAtOnceListensAgain() throws Exception {
         Ec2MetadataBindAddresses addresses = mock(Ec2MetadataBindAddresses.class);
-        when(addresses.resolve()).thenReturn(List.of("127.0.0.1", "127.0.0.2"));
+        when(addresses.resolve()).thenReturn(List.of("127.0.0.1", SECONDARY_LOOPBACK));
         server(addresses).start().get(10, TimeUnit.SECONDS);
 
         for (int round = 0; round < 5; round++) {
             when(addresses.resolve()).thenReturn(List.of("127.0.0.1"));
             server.syncListeners();
-            when(addresses.resolve()).thenReturn(List.of("127.0.0.1", "127.0.0.2"));
+            when(addresses.resolve()).thenReturn(List.of("127.0.0.1", SECONDARY_LOOPBACK));
             server.syncListeners().get(10, TimeUnit.SECONDS);
 
-            assertEquals(Set.of("127.0.0.1", "127.0.0.2"), server.listenAddresses());
-            assertTrue(accepts("127.0.0.2"), "127.0.0.2 does not listen after round " + round);
+            assertEquals(Set.of("127.0.0.1", SECONDARY_LOOPBACK), server.listenAddresses());
+            assertTrue(accepts(SECONDARY_LOOPBACK), "secondary loopback does not listen after round " + round);
         }
     }
 
     @Test
     void aRebindRefusedThroughEveryRetryFailsAndDropsTheAddress() throws Exception {
         Ec2MetadataBindAddresses addresses = mock(Ec2MetadataBindAddresses.class);
-        when(addresses.resolve()).thenReturn(List.of("127.0.0.1", "127.0.0.2"));
+        when(addresses.resolve()).thenReturn(List.of("127.0.0.1", SECONDARY_LOOPBACK));
         server(addresses).start().get(10, TimeUnit.SECONDS);
         when(addresses.resolve()).thenReturn(List.of("127.0.0.1"));
         server.syncListeners().get(10, TimeUnit.SECONDS);
-        InetSocketAddress dropped = new InetSocketAddress("127.0.0.2", port);
+        InetSocketAddress dropped = new InetSocketAddress(SECONDARY_LOOPBACK, port);
         ServerSocket[] holder = new ServerSocket[1];
         await("release of " + dropped).atMost(Duration.ofSeconds(5)).pollInterval(Duration.ofMillis(10))
                 .ignoreException(BindException.class)
                 .until(() -> (holder[0] = new ServerSocket(port, 50, dropped.getAddress())) != null);
 
         try (ServerSocket held = holder[0]) {
-            when(addresses.resolve()).thenReturn(List.of("127.0.0.1", "127.0.0.2"));
+            when(addresses.resolve()).thenReturn(List.of("127.0.0.1", SECONDARY_LOOPBACK));
             ExecutionException refused = assertThrows(ExecutionException.class,
                     () -> server.syncListeners().get(10, TimeUnit.SECONDS));
 
@@ -184,18 +187,18 @@ class Ec2MetadataServerListenersTest {
                 timer.delays());
         assertEquals(Set.of("127.0.0.1"), server.listenAddresses());
 
-        doReturn(List.of("127.0.0.1", "127.0.0.2")).when(addresses).resolve();
+        doReturn(List.of("127.0.0.1", SECONDARY_LOOPBACK)).when(addresses).resolve();
         timer.fire();
 
-        assertEquals(Set.of("127.0.0.1", "127.0.0.2"), server.listenAddresses());
-        awaitListening("127.0.0.2");
+        assertEquals(Set.of("127.0.0.1", SECONDARY_LOOPBACK), server.listenAddresses());
+        awaitListening(SECONDARY_LOOPBACK);
         assertEquals(7, timer.delays().size(), "a successful read schedules no retry");
 
         // The next failure starts again from the shortest wait, and keeps the network listener.
         doThrow(unreadable("127.0.0.1")).when(addresses).resolve();
         server.syncListeners().handle((ok, failure) -> null).get(10, TimeUnit.SECONDS);
         assertEquals(NetworkListeners.FIRST_NETWORK_RETRY, timer.delays().get(7));
-        assertEquals(Set.of("127.0.0.1", "127.0.0.2"), server.listenAddresses());
+        assertEquals(Set.of("127.0.0.1", SECONDARY_LOOPBACK), server.listenAddresses());
     }
 
     @Test
@@ -224,15 +227,15 @@ class Ec2MetadataServerListenersTest {
         CurrentContainerNetworkResolver membership =
                 new CurrentContainerNetworkResolver(mock(DockerClient.class), mock(ContainerDetector.class));
         when(addresses.membershipSource()).thenReturn(membership);
-        when(addresses.resolve()).thenReturn(List.of("127.0.0.1", "127.0.0.2"));
+        when(addresses.resolve()).thenReturn(List.of("127.0.0.1", SECONDARY_LOOPBACK));
         server(addresses, new ManualRetryTimer()).start().get(10, TimeUnit.SECONDS);
 
         when(addresses.resolve()).thenThrow(unreadable("127.0.0.1"));
         assertTrue(server.syncListeners().handle((ok, failure) -> failure != null).get(10, TimeUnit.SECONDS));
         membership.membershipChanged();
 
-        assertEquals(Set.of("127.0.0.1", "127.0.0.2"), server.listenAddresses());
-        assertTrue(accepts("127.0.0.2"));
+        assertEquals(Set.of("127.0.0.1", SECONDARY_LOOPBACK), server.listenAddresses());
+        assertTrue(accepts(SECONDARY_LOOPBACK));
     }
 
     @Test

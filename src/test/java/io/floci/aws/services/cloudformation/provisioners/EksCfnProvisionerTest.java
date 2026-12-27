@@ -42,6 +42,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -77,7 +78,8 @@ class EksCfnProvisionerTest {
         ClusterIdentity identity = new ClusterIdentity();
         identity.setOidc(new OidcIdentity("https://oidc.eks.us-east-1.amazonaws.com/id/ABC"));
         created.setIdentity(identity);
-        when(eks.createCluster(any(CreateClusterRequest.class))).thenReturn(created);
+        when(eks.createClusterFor(any(CreateClusterRequest.class), any())).thenReturn(created);
+        when(eks.stackEndpoint(created)).thenReturn("https://ABC.gr7.us-east-1.eks.amazonaws.com");
 
         StackResource r = resource("AWS::EKS::Cluster", "Control");
         provisioner.provision(r, props("""
@@ -89,6 +91,8 @@ class EksCfnProvisionerTest {
                         "__FlociEksClusterTagKeys"),
                 r.getAttributes().keySet());
         assertEquals("arn:aws:eks:us-east-1:000000000000:cluster/prod", r.getAttributes().get("Arn"));
+        // The endpoint the service gives a stack: the endpoint name while every caller is given it.
+        assertEquals("https://ABC.gr7.us-east-1.eks.amazonaws.com", r.getAttributes().get("Endpoint"));
         assertEquals("LS0tLS1CRUdJTg==", r.getAttributes().get("CertificateAuthorityData"));
         assertEquals("https://oidc.eks.us-east-1.amazonaws.com/id/ABC",
                 r.getAttributes().get("OpenIdConnectIssuerUrl"));
@@ -100,7 +104,7 @@ class EksCfnProvisionerTest {
         Cluster created = new Cluster();
         created.setName("prod");
         created.setArn("arn:aws:eks:us-east-1:000000000000:cluster/prod");
-        when(eks.createCluster(any(CreateClusterRequest.class))).thenReturn(created);
+        when(eks.createClusterFor(any(CreateClusterRequest.class), any())).thenReturn(created);
         StackResource r = resource("AWS::EKS::Cluster", "Control");
         provisioner.provision(r, props("{\"Name\": \"prod\", \"RoleArn\": \"arn:aws:iam::000000000000:role/eks\"}"),
                 ctx());
@@ -118,18 +122,35 @@ class EksCfnProvisionerTest {
         verify(eks, never()).restoreClusterConfig(any(), any(), any(), any(), any());
     }
 
+    // Catches: a cluster a stack creates recorded with no creator, as the stack's work runs after its request, so its
+    // creator gets no access entry; CloudFormation acts for the caller of the stack operation.
+    @Test
+    void aClusterIsCreatedForTheCallerTheStackOperationActsFor() throws Exception {
+        Cluster created = new Cluster();
+        created.setName("prod");
+        created.setArn("arn:aws:eks:us-east-1:000000000000:cluster/prod");
+        when(eks.createClusterFor(any(CreateClusterRequest.class), any())).thenReturn(created);
+        ProvisionContext forCaller = new ProvisionContext(ctx().engine(), "us-east-1", "000000000000", "my-stack",
+                null, event -> { }, null, null, null, null, "arn:aws:iam::000000000000:role/deployer");
+
+        provisioner.provision(resource("AWS::EKS::Cluster", "Control"),
+                props("{\"Name\": \"prod\", \"RoleArn\": \"arn:aws:iam::000000000000:role/eks\"}"), forCaller);
+
+        verify(eks).createClusterFor(any(CreateClusterRequest.class), eq("arn:aws:iam::000000000000:role/deployer"));
+    }
+
     @Test
     void aDroppedUpgradePolicyReturnsTheClusterToExtendedSupportAndARollbackRestoresIt() throws Exception {
         Cluster created = new Cluster();
         created.setName("prod");
         created.setArn("arn:aws:eks:us-east-1:000000000000:cluster/prod");
-        when(eks.createCluster(any(CreateClusterRequest.class))).thenReturn(created);
+        when(eks.createClusterFor(any(CreateClusterRequest.class), any())).thenReturn(created);
         StackResource r = resource("AWS::EKS::Cluster", "Control");
         JsonNode before = props("{\"Name\": \"prod\", \"RoleArn\": \"arn:aws:iam::000000000000:role/eks\", "
                 + "\"UpgradePolicy\": {\"SupportType\": \"STANDARD\"}}");
         provisioner.provision(r, before, ctx());
         ArgumentCaptor<CreateClusterRequest> create = ArgumentCaptor.forClass(CreateClusterRequest.class);
-        verify(eks).createCluster(create.capture());
+        verify(eks).createClusterFor(create.capture(), any());
         assertEquals(new UpgradePolicy("STANDARD"), create.getValue().getUpgradePolicy());
 
         created.setUpgradePolicy(new UpgradePolicy("STANDARD"));
@@ -158,7 +179,7 @@ class EksCfnProvisionerTest {
         vpc.setPublicAccessCidrs(List.of("0.0.0.0/0"));
         created.setResourcesVpcConfig(vpc);
         created.setLogging(new Logging());
-        when(eks.createCluster(any(CreateClusterRequest.class))).thenReturn(created);
+        when(eks.createClusterFor(any(CreateClusterRequest.class), any())).thenReturn(created);
         StackResource r = resource("AWS::EKS::Cluster", "Control");
         JsonNode before = props("{\"Name\": \"prod\", \"RoleArn\": \"arn:aws:iam::000000000000:role/eks\", "
                 + "\"ResourcesVpcConfig\": {\"SubnetIds\": [\"subnet-a\", \"subnet-b\"], "
@@ -186,7 +207,7 @@ class EksCfnProvisionerTest {
         created.setArn("arn:aws:eks:us-east-1:000000000000:cluster/prod");
         created.setResourcesVpcConfig(vpc);
         created.setLogging(new Logging());
-        when(eks.createCluster(any(CreateClusterRequest.class))).thenReturn(created);
+        when(eks.createClusterFor(any(CreateClusterRequest.class), any())).thenReturn(created);
         StackResource r = resource("AWS::EKS::Cluster", "Control");
         provisioner.provision(r, before, ctx());
         when(eks.describeCluster("prod")).thenReturn(created);
@@ -231,6 +252,49 @@ class EksCfnProvisionerTest {
         assertNull(sent.getValue().resourcesVpcConfig().getPublicAccessCidrs());
     }
 
+    /**
+     * The Endpoint a stack reads follows the cluster's endpoint access: an update turning public access off publishes
+     * it again once the update applied, and the update's rollback publishes it again once public access is restored.
+     */
+    @Test
+    void theEndpointFollowsAnUpdateOfPublicAccessAndItsRollback() throws Exception {
+        String name = "https://ABC.gr7.us-east-1.eks.amazonaws.com";
+        String published = "https://floci.test:6440";
+        when(eks.stackEndpoint(any())).thenAnswer(inv -> Boolean.FALSE.equals(
+                ((Cluster) inv.getArgument(0)).getResourcesVpcConfig().getEndpointPublicAccess()) ? published : name);
+        JsonNode before = props("{\"Name\": \"prod\", \"RoleArn\": \"arn:aws:iam::000000000000:role/eks\", "
+                + "\"ResourcesVpcConfig\": {\"SubnetIds\": [\"subnet-a\"], \"SecurityGroupIds\": [\"sg-1\"], "
+                + "\"EndpointPublicAccess\": true, \"EndpointPrivateAccess\": true}}");
+        ResourcesVpcConfig vpc = openVpc();
+        vpc.setEndpointPrivateAccess(true);
+        StackResource r = clusterWithVpc(vpc, before);
+        Cluster cluster = eks.describeCluster("prod");
+        cluster.setEndpoint(published);
+        doAnswer(inv -> {
+            ResourcesVpcConfig sent = ((UpdateClusterConfigRequest) inv.getArgument(1)).resourcesVpcConfig();
+            if (sent != null && sent.getEndpointPublicAccess() != null) {
+                vpc.setEndpointPublicAccess(sent.getEndpointPublicAccess());
+            }
+            return List.of();
+        }).when(eks).updateClusterConfig(eq("prod"), any());
+        doAnswer(inv -> {
+            ResourcesVpcConfig restored = inv.getArgument(1);
+            if (restored != null && restored.getEndpointPublicAccess() != null) {
+                vpc.setEndpointPublicAccess(restored.getEndpointPublicAccess());
+            }
+            return null;
+        }).when(eks).restoreClusterConfig(eq("prod"), any(), any(), any(), any());
+        JsonNode off = props("{\"Name\": \"prod\", \"RoleArn\": \"arn:aws:iam::000000000000:role/eks\", "
+                + "\"ResourcesVpcConfig\": {\"SubnetIds\": [\"subnet-a\"], \"SecurityGroupIds\": [\"sg-1\"], "
+                + "\"EndpointPublicAccess\": false, \"EndpointPrivateAccess\": true}}");
+
+        provisioner.provision(r, off, update(before, off));
+        assertEquals(published, r.getAttributes().get("Endpoint"), "public access is off after the update");
+
+        assertTrue(provisioner.rollbackUpdate(r));
+        assertEquals(name, r.getAttributes().get("Endpoint"), "public access is restored");
+    }
+
     @Test
     void aListOnlyUpdateNamesNoEndpointMemberAndABothKindsUpdateIsTwoRequests() throws Exception {
         JsonNode before = props("{\"Name\": \"prod\", \"RoleArn\": \"arn:aws:iam::000000000000:role/eks\", "
@@ -267,12 +331,12 @@ class EksCfnProvisionerTest {
         Cluster created = new Cluster();
         created.setName("prod");
         created.setArn("arn:aws:eks:us-east-1:000000000000:cluster/prod");
-        when(eks.createCluster(any(CreateClusterRequest.class))).thenReturn(created);
+        when(eks.createClusterFor(any(CreateClusterRequest.class), any())).thenReturn(created);
 
         provisioner.provision(resource("AWS::EKS::Cluster", "Control"), props(PROD_ROLE + AUTO_MODE + "}"), ctx());
 
         ArgumentCaptor<CreateClusterRequest> create = ArgumentCaptor.forClass(CreateClusterRequest.class);
-        verify(eks).createCluster(create.capture());
+        verify(eks).createClusterFor(create.capture(), any());
         assertEquals(new ComputeConfig(true, List.of("general-purpose", "system"),
                 NODE_ROLE), create.getValue().getComputeConfig());
         assertEquals(new StorageConfig(new BlockStorage(true)), create.getValue().getStorageConfig());
@@ -286,7 +350,7 @@ class EksCfnProvisionerTest {
         created.setName("prod");
         created.setArn("arn:aws:eks:us-east-1:000000000000:cluster/prod");
         created.setKubernetesNetworkConfig(new KubernetesNetworkConfig());
-        when(eks.createCluster(any(CreateClusterRequest.class))).thenReturn(created);
+        when(eks.createClusterFor(any(CreateClusterRequest.class), any())).thenReturn(created);
         StackResource r = resource("AWS::EKS::Cluster", "Control");
         JsonNode before = props("{\"Name\": \"prod\", \"RoleArn\": \"arn:aws:iam::000000000000:role/eks\"}");
         provisioner.provision(r, before, ctx());
@@ -354,7 +418,7 @@ class EksCfnProvisionerTest {
         created.setName("prod");
         created.setArn("arn:aws:eks:us-east-1:000000000000:cluster/prod");
         created.setKubernetesNetworkConfig(new KubernetesNetworkConfig());
-        when(eks.createCluster(any(CreateClusterRequest.class))).thenReturn(created);
+        when(eks.createClusterFor(any(CreateClusterRequest.class), any())).thenReturn(created);
         StackResource r = resource("AWS::EKS::Cluster", "Control");
         JsonNode before = props("{\"Name\": \"prod\", \"RoleArn\": \"arn:aws:iam::000000000000:role/eks\"}");
         provisioner.provision(r, before, ctx());
@@ -376,7 +440,7 @@ class EksCfnProvisionerTest {
         Cluster created = new Cluster();
         created.setName("prod");
         created.setArn("arn:aws:eks:us-east-1:000000000000:cluster/prod");
-        when(eks.createCluster(any(CreateClusterRequest.class))).thenReturn(created);
+        when(eks.createClusterFor(any(CreateClusterRequest.class), any())).thenReturn(created);
         StackResource r = resource("AWS::EKS::Cluster", "Control");
         provisioner.provision(r, props(PROD_ROLE + AUTO_MODE + "}"), ctx());
         created.setComputeConfig(new ComputeConfig(true, List.of("general-purpose", "system"), NODE_ROLE));
@@ -393,7 +457,7 @@ class EksCfnProvisionerTest {
         Cluster created = new Cluster();
         created.setName("prod");
         created.setArn("arn:aws:eks:us-east-1:000000000000:cluster/prod");
-        when(eks.createCluster(any(CreateClusterRequest.class))).thenReturn(created);
+        when(eks.createClusterFor(any(CreateClusterRequest.class), any())).thenReturn(created);
         StackResource r = resource("AWS::EKS::Cluster", "Control");
         String declared = "\"Name\": \"prod\", \"RoleArn\": \"arn:aws:iam::000000000000:role/eks\", "
                 + "\"UpgradePolicy\": {\"SupportType\": \"STANDARD\"}, ";
@@ -426,13 +490,13 @@ class EksCfnProvisionerTest {
         Cluster created = new Cluster();
         created.setName("my-stack-Control-abc123");
         created.setArn("arn:aws:eks:us-east-1:000000000000:cluster/generated");
-        when(eks.createCluster(any(CreateClusterRequest.class))).thenReturn(created);
+        when(eks.createClusterFor(any(CreateClusterRequest.class), any())).thenReturn(created);
 
         StackResource r = resource("AWS::EKS::Cluster", "Control");
         provisioner.provision(r, props("{}"), ctx());
 
         ArgumentCaptor<CreateClusterRequest> request = ArgumentCaptor.forClass(CreateClusterRequest.class);
-        verify(eks).createCluster(request.capture());
+        verify(eks).createClusterFor(request.capture(), any());
         assertTrue(request.getValue().getName().matches("my-stack-Control-[0-9a-f]{12}"),
                 request.getValue().getName());
     }

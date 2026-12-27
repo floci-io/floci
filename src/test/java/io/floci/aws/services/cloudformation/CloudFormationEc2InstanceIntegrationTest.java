@@ -8,11 +8,19 @@ import io.floci.aws.testing.CfnStackWaits;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 import software.amazon.awssdk.services.cloudformation.model.Stack;
 import software.amazon.awssdk.services.ec2.Ec2Client;
+import software.amazon.awssdk.services.ec2.model.BlockDeviceMapping;
+import software.amazon.awssdk.services.ec2.model.GroupIdentifier;
 import software.amazon.awssdk.services.ec2.model.IamInstanceProfile;
+import software.amazon.awssdk.services.ec2.model.InstanceBlockDeviceMapping;
+import software.amazon.awssdk.services.ec2.model.LaunchTemplateBlockDeviceMappingRequest;
+import software.amazon.awssdk.services.ec2.model.Volume;
+import software.amazon.awssdk.services.ec2.model.VolumeType;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -48,6 +56,98 @@ class CloudFormationEc2InstanceIntegrationTest {
             "AWS4-HMAC-SHA256 Credential=test/20260205/ap-southeast-2/ec2/aws4_request";
     private static final String IAM_AUTH =
             "AWS4-HMAC-SHA256 Credential=test/20260205/us-east-1/iam/aws4_request";
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void extraEbsVolumeMatchesRunInstances(boolean viaStack) {
+        String stackName = "cfn-ec2-ebs-" + Long.toString(System.nanoTime(), 36);
+        String template = """
+                {"Resources":{"Server":{"Type":"AWS::EC2::Instance","Properties":{
+                  "ImageId":"ami-12345678","InstanceType":"t3.micro",
+                  "BlockDeviceMappings":[{"DeviceName":"/dev/sdf","Ebs":{
+                    "VolumeSize":37,"VolumeType":"gp3","DeleteOnTermination":false}}]
+                }}}, "Outputs":{"InstanceId":{"Value":{"Ref":"Server"}}}}
+                """;
+        try (CloudFormationClient cfn = AwsTestClients.create(CloudFormationClient.builder(), "test", Region.of(REGION));
+             Ec2Client client = AwsTestClients.create(Ec2Client.builder(), "test", Region.of(REGION))) {
+            String id = viaStack
+                    ? CfnStackWaits.output(CfnStackWaits.createStack(cfn, stackName, template, "CREATE_COMPLETE"),
+                            "InstanceId")
+                    : client.runInstances(r -> r.imageId("ami-12345678").instanceType("t3.micro").minCount(1).maxCount(1)
+                            .blockDeviceMappings(BlockDeviceMapping.builder().deviceName("/dev/sdf")
+                                    .ebs(e -> e.volumeSize(37).volumeType(VolumeType.GP3).deleteOnTermination(false))
+                                    .build())).instances().getFirst().instanceId();
+            List<String> retained = List.of();
+            try {
+                List<InstanceBlockDeviceMapping> devices = client.describeInstances(r -> r.instanceIds(id))
+                        .reservations().getFirst().instances().getFirst().blockDeviceMappings();
+                retained = devices.stream()
+                        .filter(d -> d.ebs() != null && Boolean.FALSE.equals(d.ebs().deleteOnTermination()))
+                        .map(d -> d.ebs().volumeId()).toList();
+                assertEquals(2, devices.size(), devices.toString());
+                InstanceBlockDeviceMapping data = devices.stream().filter(d -> "/dev/sdf".equals(d.deviceName()))
+                        .findFirst().orElseThrow();
+                assertFalse(data.ebs().deleteOnTermination());
+                Volume volume = client.describeVolumes(r -> r.volumeIds(data.ebs().volumeId())).volumes().getFirst();
+                assertEquals(37, volume.size());
+                assertEquals(VolumeType.GP3, volume.volumeType());
+                assertEquals(1, volume.attachments().size());
+                assertEquals(id, volume.attachments().getFirst().instanceId());
+                assertEquals("/dev/sdf", volume.attachments().getFirst().device());
+                assertFalse(volume.attachments().getFirst().deleteOnTermination());
+            } finally {
+                if (viaStack) {
+                    CfnStackWaits.deleteStack(cfn, stackName);
+                } else {
+                    client.terminateInstances(r -> r.instanceIds(id));
+                }
+                for (String volumeId : retained) {
+                    client.deleteVolume(r -> r.volumeId(volumeId));
+                }
+            }
+        }
+    }
+
+    @Test
+    void stackOverridesOneLaunchTemplateVolumeAndSuppressesAnother() {
+        String name = "cfn-ec2-devices-" + Long.toString(System.nanoTime(), 36);
+        String template = """
+                {"Resources":{"Server":{"Type":"AWS::EC2::Instance","Properties":{
+                  "LaunchTemplate":{"LaunchTemplateName":"%s","Version":"1"},
+                  "BlockDeviceMappings":[
+                    {"DeviceName":"/dev/sdf","Ebs":{"VolumeSize":45}},
+                    {"DeviceName":"/dev/sdg","NoDevice":{}}]
+                }}}, "Outputs":{"InstanceId":{"Value":{"Ref":"Server"}}}}
+                """.formatted(name);
+        try (CloudFormationClient cfn = AwsTestClients.create(CloudFormationClient.builder(), "test", Region.of(REGION));
+             Ec2Client client = AwsTestClients.create(Ec2Client.builder(), "test", Region.of(REGION))) {
+            client.createLaunchTemplate(r -> r.launchTemplateName(name).launchTemplateData(t -> t
+                    .imageId("ami-12345678").instanceType("t3.micro").blockDeviceMappings(
+                            LaunchTemplateBlockDeviceMappingRequest.builder().deviceName("/dev/sdf")
+                                    .ebs(e -> e.volumeSize(23).volumeType(VolumeType.GP2).deleteOnTermination(true)).build(),
+                            LaunchTemplateBlockDeviceMappingRequest.builder().deviceName("/dev/sdg")
+                                    .ebs(e -> e.volumeSize(31).deleteOnTermination(true)).build())));
+            try {
+                cfn.createStack(r -> r.stackName(name).templateBody(template));
+                try {
+                    Stack stack = CfnStackWaits.awaitStatus(cfn, name, "CREATE_COMPLETE");
+                    String id = CfnStackWaits.output(stack, "InstanceId");
+                    List<Volume> volumes = client.describeVolumes(r -> r.filters(f -> f
+                            .name("attachment.instance-id").values(id))).volumes();
+                    assertEquals(List.of("/dev/sdf", "/dev/xvda"), volumes.stream()
+                            .map(v -> v.attachments().getFirst().device()).sorted().toList());
+                    Volume data = volumes.stream().filter(v -> "/dev/sdf".equals(v.attachments().getFirst().device()))
+                            .findFirst().orElseThrow();
+                    assertEquals(45, data.size());
+                    assertEquals(VolumeType.GP2, data.volumeType());
+                } finally {
+                    CfnStackWaits.deleteStack(cfn, name);
+                }
+            } finally {
+                client.deleteLaunchTemplate(r -> r.launchTemplateName(name));
+            }
+        }
+    }
 
     @Test
     void tagUpdatesPreserveServiceOwnedInstanceAndSubnetTags() {
@@ -376,6 +476,45 @@ class CloudFormationEc2InstanceIntegrationTest {
     private void assertInstanceRunning(String instanceId) {
         Instance instance = ec2.describeInstances(REGION, List.of(instanceId), null).get(0).getInstances().get(0);
         assertEquals("running", instance.getState().getName());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void instanceInheritsLaunchTemplateSecurityGroupsUnlessOverridden(boolean override) {
+        String stackName = "cfn-ec2-lt-groups-" + Long.toString(System.nanoTime(), 36);
+        String template = """
+                {"Resources": {
+                  "Vpc": {"Type": "AWS::EC2::VPC", "Properties": {"CidrBlock": "10.42.0.0/16"}},
+                  "Subnet": {"Type": "AWS::EC2::Subnet", "Properties": {
+                    "VpcId": {"Ref": "Vpc"}, "CidrBlock": "10.42.1.0/24"}},
+                  "TemplateGroup": {"Type": "AWS::EC2::SecurityGroup", "Properties": {
+                    "VpcId": {"Ref": "Vpc"}, "GroupDescription": "Template group"}},
+                  "InstanceGroup": {"Type": "AWS::EC2::SecurityGroup", "Properties": {
+                    "VpcId": {"Ref": "Vpc"}, "GroupDescription": "Instance group"}},
+                  "Lt": {"Type": "AWS::EC2::LaunchTemplate", "Properties": {"LaunchTemplateData": {
+                    "ImageId": "ami-12345678", "InstanceType": "t3.micro",
+                    "SecurityGroupIds": [{"Fn::GetAtt": ["TemplateGroup", "GroupId"]}]}}},
+                  "Server": {"Type": "AWS::EC2::Instance", "Properties": {
+                    "SubnetId": {"Ref": "Subnet"}, %s
+                    "LaunchTemplate": {"LaunchTemplateId": {"Ref": "Lt"}, "Version": "1"}}}
+                }, "Outputs": {
+                  "InstanceId": {"Value": {"Ref": "Server"}},
+                  "GroupId": {"Value": {"Fn::GetAtt": ["%s", "GroupId"]}}
+                }}
+                """.formatted(override ? """
+                "SecurityGroupIds": [{"Fn::GetAtt": ["InstanceGroup", "GroupId"]}],
+                """ : "", override ? "InstanceGroup" : "TemplateGroup");
+        try (CloudFormationClient cfn = AwsTestClients.create(CloudFormationClient.builder(), "test", Region.of(REGION));
+             Ec2Client client = AwsTestClients.create(Ec2Client.builder(), "test", Region.of(REGION))) {
+            Stack stack = CfnStackWaits.createStack(cfn, stackName, template, "CREATE_COMPLETE");
+            String id = CfnStackWaits.output(stack, "InstanceId");
+            List<String> groups = client.describeInstances(r -> r.instanceIds(id))
+                    .reservations().getFirst().instances().getFirst().securityGroups().stream()
+                    .map(GroupIdentifier::groupId).toList();
+            assertEquals(List.of(CfnStackWaits.output(stack, "GroupId")), groups);
+        } finally {
+            CfnStackWaits.deleteStack(stackName, CFN_AUTH);
+        }
     }
 
     @Test

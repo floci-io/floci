@@ -6,11 +6,10 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 
-import java.net.InetAddress;
 import java.net.UnknownHostException;
-import java.util.Arrays;
 import java.util.Locale;
 
+import static io.floci.aws.testing.Ec2Ipv6Fixtures.subnetPrefix;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
@@ -44,10 +43,7 @@ class Ec2SubnetIpv6CidrBlockIntegrationTest {
             .extract().response();
         String vpcId = vpc.path("CreateVpcResponse.vpc.vpcId");
         String vpcCidr = vpc.path("CreateVpcResponse.vpc.ipv6CidrBlockAssociationSet.item.ipv6CidrBlock");
-        byte[] address = InetAddress.ofLiteral(vpcCidr.split("/")[0]).getAddress();
-        address[7] = 1; // Select subnet 1 within the allocated /56, with a nonzero fourth group.
-        String prefix = String.join(":", Arrays.copyOf(
-                InetAddress.getByAddress(address).getHostAddress().split(":"), 4));
+        String prefix = subnetPrefix(vpcCidr);
         String expectedCidr = prefix + "::/64";
         String requestedCidr = uppercase ? (prefix + suffix).toUpperCase(Locale.ROOT) : prefix + suffix;
 

@@ -8,7 +8,7 @@ The `testcontainers-floci-go` module integrates Floci with [Testcontainers for G
 go get github.com/floci-io/testcontainers-floci-go
 ```
 
-Requires Go 1.25+ and Testcontainers for Go v0.42+.
+Use the Go toolchain required by the module's [go.mod](https://github.com/floci-io/testcontainers-floci-go/blob/main/go.mod).
 
 ## Basic usage
 
@@ -266,7 +266,7 @@ container, err := floci.NewFlociContainer().
     Start(ctx)
 ```
 
-Available config methods: `WithAcmConfig`, `WithApiGatewayConfig`, `WithAppConfigConfig`, `WithAthenaConfig`, `WithBackupConfig`, `WithBedrockRuntimeConfig`, `WithCloudFormationConfig`, `WithCloudWatchLogsConfig`, `WithCloudWatchMetricsConfig`, `WithCodeBuildConfig`, `WithCodeDeployConfig`, `WithCognitoConfig`, `WithDynamoDbConfig`, `WithEc2Config`, `WithEcrConfig`, `WithEcsConfig`, `WithEksConfig`, `WithElastiCacheConfig`, `WithElbConfig`, `WithEventBridgeConfig`, `WithFirehoseConfig`, `WithGlueConfig`, `WithIamConfig`, `WithKinesisConfig`, `WithKmsConfig`, `WithLambdaConfig`, `WithMskConfig`, `WithOpenSearchConfig`, `WithRdsConfig`, `WithRoute53Config`, `WithS3Config`, `WithSchedulerConfig`, `WithSecretsManagerConfig`, `WithSesConfig`, `WithSnsConfig`, `WithSqsConfig`, `WithSsmConfig`, `WithStepFunctionsConfig`, `WithStsConfig`, `WithTextractConfig`, `WithTransferConfig`.
+The [AWS configuration package](https://github.com/floci-io/testcontainers-floci-go/tree/main/flociaws) lists the typed configs and their defaults. The root package retains the older AWS import aliases.
 
 ## `StartedFlociContainer` API
 
@@ -281,6 +281,79 @@ Available config methods: `WithAcmConfig`, `WithApiGatewayConfig`, `WithAppConfi
 | `GetDedicatedNetworkName()` | `string` | Docker network name, or empty string if not using a dedicated network |
 | `GetMappedPort(ctx, port int)` | `(int, error)` | Host port mapped to the given container port |
 | `Stop(ctx)` | `error` | Terminate the container and clean up |
+
+## Typed configuration across clouds
+
+!!! note "Upcoming module release"
+
+    The expanded service configurations below target the next module release. Check the module's release notes before using a new config type or field with an older installed version.
+
+Import the cloud package, start with its `Default…Config()` values, and pass configs as options to `Run`. Set `Enabled` to `false` to disable a service. Optional pointer fields use `nil` to leave the emulator's default unchanged; assigning a pointer emits that value explicitly.
+
+```go
+package example
+
+import (
+	"context"
+	"testing"
+
+	"github.com/floci-io/testcontainers-floci-go/flociaz"
+	"github.com/floci-io/testcontainers-floci-go/flocigcp"
+	"github.com/floci-io/testcontainers-floci-go/flocioci"
+	"github.com/testcontainers/testcontainers-go"
+)
+
+func TestCloudConfiguration(t *testing.T) {
+	ctx := context.Background()
+	idleTimeout := 45
+	functions := flociaz.DefaultFunctionsConfig()
+	functions.Mocked = true
+	functions.ContainerIdleTimeoutSeconds = &idleTimeout
+
+	azure, err := flociaz.Run(ctx, "floci/floci-az:latest",
+		flociaz.WithArmConfig(flociaz.DefaultArmConfig()),
+		flociaz.WithAuthorizationConfig(flociaz.DefaultAuthorizationConfig()),
+		flociaz.WithDeploymentsConfig(flociaz.DefaultDeploymentsConfig()),
+		flociaz.WithManagementGroupsConfig(flociaz.ManagementGroupsConfig{Enabled: false}),
+		flociaz.WithResourceGraphConfig(flociaz.DefaultResourceGraphConfig()),
+		flociaz.WithFunctionsConfig(functions),
+		testcontainers.WithEnv(map[string]string{
+			"FLOCI_AZ_SERVICES_FUNCTIONS_CONTAINER_IDLE_TIMEOUT_SECONDS": "60",
+		}),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = azure.Terminate(ctx) }()
+
+	google, err := flocigcp.Run(ctx, "floci/floci-gcp:latest",
+		flocigcp.WithCloudBillingConfig(flocigcp.DefaultCloudBillingConfig()),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = google.Terminate(ctx) }()
+
+	postgres := flocioci.DefaultPsqlConfig()
+	postgres.Mock = true
+	*postgres.BasePort = 18432
+	*postgres.PortsCount = 3
+	*postgres.ReadyTimeoutSeconds = 90
+	oracle, err := flocioci.Run(ctx, "floci/floci-oci:latest",
+		flocioci.WithPsqlConfig(postgres),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = oracle.Terminate(ctx) }()
+}
+```
+
+`testcontainers.WithEnv` supplies an explicit environment setting over the typed config. In the example, the effective Functions idle timeout is 60 seconds. Each cloud can be started independently in its own test.
+
+`PsqlConfig.Mock = true` selects mock mode. With `Mock = false`, creating a DB system provisions a real PostgreSQL sibling container through Docker. Delete it through the OCI SDK during teardown; use the endpoint and CA certificate returned in its connection details for a TLS connection.
+
+See the [Azure](https://github.com/floci-io/testcontainers-floci-go/tree/main/flociaz), [GCP](https://github.com/floci-io/testcontainers-floci-go/tree/main/flocigcp) and [OCI](https://github.com/floci-io/testcontainers-floci-go/tree/main/flocioci) package sources for config types and defaults, and the [module configuration guide](https://github.com/floci-io/testcontainers-floci-go#service-configuration) for shared settings.
 
 ## Source
 

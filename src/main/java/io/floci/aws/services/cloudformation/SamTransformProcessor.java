@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.ServicePrincipals;
+import io.floci.aws.services.cloudformation.provisioners.ApiGatewayRestApiCfnProvisioner;
 import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
 import tools.jackson.core.json.JsonWriteFeature;
@@ -155,13 +156,20 @@ class SamTransformProcessor {
                     }
                     copyResourceLevelAttributes(resDef, (ObjectNode) expandedResources.path(logicalId));
                 }
+                case "AWS::Serverless::WebFunction" ->
+                        expandWebFunction(logicalId, resDef, mergeGlobals(globals, "WebFunction", properties),
+                                expandedResources, template, parameterValues);
                 case "AWS::Serverless::SimpleTable" -> {
                     expandServerlessSimpleTable(logicalId, mergeGlobals(globals, "SimpleTable", properties), expandedResources);
                     copyResourceLevelAttributes(resDef, (ObjectNode) expandedResources.path(logicalId));
                 }
                 case "AWS::Serverless::Api" -> {
-                    expandServerlessApi(logicalId, mergeGlobals(globals, "Api", properties), expandedResources,
-                            apiStageDependencies);
+                    String stageId = expandServerlessApi(logicalId, mergeGlobals(globals, "Api", properties),
+                            expandedResources, apiStageDependencies);
+                    generatedReferences.put(logicalId + ".Stage", stageId);
+                    // The deployment expandServerlessApi generated, as its stage names it.
+                    generatedReferences.put(logicalId + ".Deployment", JsonNodes.asText(
+                            expandedResources.path(stageId).path("Properties").path("DeploymentId").path("Ref")));
                     copyResourceLevelAttributes(resDef, (ObjectNode) expandedResources.path(logicalId));
                 }
                 case "AWS::Serverless::HttpApi" -> {
@@ -786,7 +794,7 @@ class SamTransformProcessor {
         perm.put("Type", "AWS::Lambda::Permission");
         ObjectNode permProps = objectMapper.createObjectNode();
         permProps.set("FunctionName", ref(route.functionLogicalId()));
-        permProps.put("Action", "lambda:InvokeFunction");
+        permProps.put("Action", SamPolicies.permissionAction("PushEventSource._construct_permission"));
         permProps.put("Principal", ServicePrincipals.of("apigateway"));
         perm.set("Properties", permProps);
         resources.set(permissionLogicalId, perm);
@@ -872,7 +880,7 @@ class SamTransformProcessor {
                 permission.put("Type", "AWS::Lambda::Permission");
                 ObjectNode permissionProps = objectMapper.createObjectNode();
                 permissionProps.set("FunctionName", functionArn.deepCopy());
-                permissionProps.put("Action", "lambda:InvokeFunction");
+                permissionProps.put("Action", SamPolicies.permissionAction("ApiGenerator._get_permission"));
                 permissionProps.put("Principal", ServicePrincipals.of("apigateway"));
                 permission.set("Properties", permissionProps);
                 resources.set(uniqueId(logicalId + "Permission", resources), permission);
@@ -1004,7 +1012,7 @@ class SamTransformProcessor {
             perm.put("Type", "AWS::Lambda::Permission");
             ObjectNode pp = objectMapper.createObjectNode();
             pp.set("FunctionName", ref(fn));
-            pp.put("Action", "lambda:InvokeFunction");
+            pp.put("Action", SamPolicies.permissionAction("PushEventSource._construct_permission"));
             pp.put("Principal", ServicePrincipals.of("apigateway"));
             perm.set("Properties", pp);
             resources.set(uniqueId(fn + "ApiPermission", resources), perm);
@@ -1022,7 +1030,7 @@ class SamTransformProcessor {
         resources.set(deploymentId, dep);
 
         ObjectNode stage = objectMapper.createObjectNode();
-        stage.put("Type", "AWS::ApiGateway::Stage");
+        stage.put("Type", ApiGatewayRestApiCfnProvisioner.STAGE);
         ObjectNode sp = objectMapper.createObjectNode();
         sp.set("RestApiId", ref(apiId));
         sp.set("DeploymentId", ref(deploymentId));
@@ -1189,7 +1197,7 @@ class SamTransformProcessor {
 
         String aliasLogicalId = expandAutoPublishAlias(logicalId, properties,
                 (ObjectNode) lambdaResource.path("Properties"), passthrough, template, parameterValues, resources);
-        List<ObjectNode> eventInvokePolicies = expandEventInvokeConfig(
+        List<JsonNode> eventInvokePolicies = expandEventInvokeConfig(
                 logicalId, properties, aliasLogicalId, passthrough, template, resources, parameterValues);
 
         if (!hasExplicitRole) {
@@ -1495,6 +1503,7 @@ class SamTransformProcessor {
 
     private static final List<String> EVENT_INVOKE_DESTINATION_TYPES =
             List.of("SQS", "SNS", "EventBridge", "Lambda", "S3Bucket");
+    private static final List<String> WEB_AUTO_DEPLOYMENT_MODES = List.of("LatestRevision", "Disabled");
 
     /** The resource attributes SAM copies from a function onto every resource it generates for it. */
     private static final List<String> PASSTHROUGH_ATTRIBUTES = List.of("Condition", "DeletionPolicy", "UpdateReplacePolicy");
@@ -1511,7 +1520,7 @@ class SamTransformProcessor {
 
     /** What expanding one function's EventInvokeConfig shares between its destinations. */
     private record EventInvokeContext(String functionLogicalId, String configLogicalId, ObjectNode passthrough,
-                                      ObjectNode template, ObjectNode resources, List<ObjectNode> policies,
+                                      ObjectNode template, ObjectNode resources, List<JsonNode> policies,
                                       Map<String, String> parameterValues) {
 
         String functionCondition() {
@@ -1531,7 +1540,7 @@ class SamTransformProcessor {
      * creates the queue or topic only under that branch's condition, using the condition names
      * SAM generates, so the expanded template matches {@code sam deploy}'s.
      */
-    private List<ObjectNode> expandEventInvokeConfig(String functionLogicalId, JsonNode properties,
+    private List<JsonNode> expandEventInvokeConfig(String functionLogicalId, JsonNode properties,
                                                      String aliasLogicalId, ObjectNode passthrough,
                                                      ObjectNode template, ObjectNode resources,
                                                      Map<String, String> parameterValues) {
@@ -1545,7 +1554,7 @@ class SamTransformProcessor {
         EventInvokeContext context = new EventInvokeContext(functionLogicalId,
                 functionLogicalId + "EventInvokeConfig", passthrough, template, resources, new ArrayList<>(),
                 parameterValues);
-        requireUnused(context, context.configLogicalId(), "AWS::Lambda::EventInvokeConfig");
+        requireUnused(context.resources(), context.functionLogicalId(), context.configLogicalId(), "AWS::Lambda::EventInvokeConfig");
         ObjectNode destinations = objectMapper.createObjectNode();
 
         JsonNode destinationConfig = config.path("DestinationConfig");
@@ -1643,7 +1652,7 @@ class SamTransformProcessor {
                         + pythonRepr(List.of("SQS", "SNS")));
             }
             String createdLogicalId = destinationLogicalId + created.suffix();
-            requireUnused(context, createdLogicalId, created.resourceType());
+            requireUnused(context.resources(), context.functionLogicalId(), createdLogicalId, created.resourceType());
             ObjectNode createdDef = objectMapper.createObjectNode();
             createdDef.put("Type", created.resourceType());
             createdDef.set("Properties", objectMapper.createObjectNode());
@@ -1663,7 +1672,7 @@ class SamTransformProcessor {
                 resolved = createdArn;
             }
         }
-        context.policies().add(destinationPolicy(type, destinationLogicalId, resolved));
+        context.policies().add(SamPolicies.destinationPolicy(type, destinationLogicalId, resolved));
         return resolved;
     }
 
@@ -1680,45 +1689,10 @@ class SamTransformProcessor {
         return value != null && EVENT_INVOKE_DESTINATION_TYPES.contains(value) ? value : null;
     }
 
-    /** The inline policy SAM adds to the execution role for a destination of {@code type}. */
-    private ObjectNode destinationPolicy(String type, String destinationLogicalId, JsonNode destination) {
-        ArrayNode statements = objectMapper.createArrayNode();
-        String policySuffix = type;
-        switch (type) {
-            case "SQS" -> statements.add(allow("sqs:SendMessage", destination.deepCopy()));
-            // SAM's own policy template spells the action in lower case.
-            case "SNS" -> statements.add(allow("sns:publish", destination.deepCopy()));
-            case "EventBridge" -> statements.add(allow("events:PutEvents", destination.deepCopy()));
-            case "Lambda" -> statements.add(allow("lambda:InvokeFunction", destination.deepCopy()));
-            default -> {
-                ObjectNode objects = objectMapper.createObjectNode();
-                objects.set("Fn::Join", objectMapper.createArrayNode().add("/")
-                        .add(objectMapper.createArrayNode().add(destination.deepCopy()).add("*")));
-                statements.add(allow("s3:PutObject", objects));
-                statements.add(allow("s3:ListBucket", destination.deepCopy()));
-                policySuffix = "S3";
-            }
-        }
-        ObjectNode document = objectMapper.createObjectNode();
-        document.set("Statement", statements);
-        ObjectNode policy = objectMapper.createObjectNode();
-        policy.set("PolicyDocument", document);
-        policy.put("PolicyName", destinationLogicalId + policySuffix + "Policy");
-        return policy;
-    }
-
-    private ObjectNode allow(String action, JsonNode resource) {
-        ObjectNode statement = objectMapper.createObjectNode();
-        statement.put("Action", action);
-        statement.put("Effect", "Allow");
-        statement.set("Resource", resource);
-        return statement;
-    }
-
     /** SAM refuses to replace a resource the template already declares with one it generates. */
-    private static void requireUnused(EventInvokeContext context, String logicalId, String resourceType) {
-        if (context.resources().has(logicalId)) {
-            throw new AwsException("ValidationError", "Transforming resource with id [" + context.functionLogicalId()
+    private static void requireUnused(ObjectNode resources, String functionId, String logicalId, String resourceType) {
+        if (resources.has(logicalId)) {
+            throw new AwsException("ValidationError", "Transforming resource with id [" + functionId
                     + "] attempts to create a new resource with id [" + logicalId + "] and type \"" + resourceType
                     + "\". A resource with that id already exists within this template. Please use a different id"
                     + " for that resource.", 400);
@@ -1854,24 +1828,160 @@ class SamTransformProcessor {
         return new AwsException("ValidationError", "Resource with id [" + logicalId + "] is invalid. " + reason, 400);
     }
 
-    private ObjectNode createExecutionRole(JsonNode properties, List<ObjectNode> inlinePolicies) {
+    private void expandWebFunction(String id, JsonNode source, JsonNode properties, ObjectNode resources,
+                                   JsonNode template, Map<String, String> parameterValues) {
+        JsonNode resolved = resolveParameterRefs(properties, template, parameterValues);
+        validateWebRouting(id, properties, resolved);
+        String revisionId = id + "Revision";
+        String endpointId = id + "Endpoint";
+        String roleId = id + "Role";
+        requireUnused(resources, id, revisionId, "AWS::Lambda::WebFunctionRevision");
+        requireUnused(resources, id, endpointId, "AWS::Lambda::WebFunctionEndpoint");
+        JsonNode roleArn = properties.get("ExecutionRoleArn");
+        if (roleArn == null || roleArn.isNull()) {
+            requireUnused(resources, id, roleId, "AWS::IAM::Role");
+            ObjectNode role = createExecutionRole(objectMapper.createObjectNode(), List.of());
+            role.setAll(passthroughAttributes(source));
+            resources.set(roleId, role);
+            roleArn = getAtt(roleId, "Arn");
+        }
+
+        ObjectNode function = resources.putObject(id).put("Type", "AWS::Lambda::WebFunction");
+        copyResourceLevelAttributes(source, function);
+        ObjectNode functionProps = function.putObject("Properties");
+        functionProps.set("FunctionName", properties.hasNonNull("FunctionName")
+                ? properties.get("FunctionName") : webFunctionName(id));
+        copyIfPresent(properties, "Tags", functionProps);
+
+        ObjectNode revision = passthroughAttributes(source).put("Type", "AWS::Lambda::WebFunctionRevision");
+        if (!revision.has("UpdateReplacePolicy")) {
+            revision.put("UpdateReplacePolicy", "Retain");
+        }
+        revision.putArray("DependsOn").add(id);
+        resources.set(revisionId, revision);
+        ObjectNode revisionProps = revision.putObject("Properties");
+        revisionProps.set("FunctionName", ref(id));
+        copyRenamed(properties, "RevisionDescription", revisionProps, "Description");
+        copyIfPresent(properties, "KmsKeyArn", revisionProps);
+        configureWebRevision(id, properties, revisionProps, roleArn);
+
+        ObjectNode endpoint = passthroughAttributes(source).put("Type", "AWS::Lambda::WebFunctionEndpoint");
+        endpoint.putArray("DependsOn").add(id).add(revisionId);
+        resources.set(endpointId, endpoint);
+        ObjectNode endpointProps = endpoint.putObject("Properties");
+        endpointProps.set("FunctionName", ref(id));
+        endpointProps.put("EndpointName", "prod");
+        endpointProps.put("EndpointType", "HomeRegion");
+        for (String key : List.of("EndpointName", "EndpointType", "AuthType", "ScalingConfig", "ThrottleConfig")) {
+            copyIfPresent(properties, key, endpointProps);
+        }
+        copyRenamed(properties, "EndpointDescription", endpointProps, "Description");
+        copyRenamed(properties, "ReplicaRegions", endpointProps, "Regions");
+        ArrayNode weights = endpointProps.putArray("RevisionWeights");
+        if (isTruthy(properties.path("RevisionWeights"))) {
+            properties.path("RevisionWeights").properties().forEach(entry ->
+                    weights.addObject().put("RevisionId", entry.getKey()).set("Weight", entry.getValue()));
+        } else {
+            weights.addObject().put("Weight", 100).set("RevisionId", getAtt(revisionId, "RevisionId"));
+        }
+    }
+
+    /** AutoDeploymentMode never reaches CloudFormation, so the transform is the only place that can refuse a bad value. */
+    private static void validateWebRouting(String id, JsonNode properties, JsonNode resolved) {
+        JsonNode givenMode = resolved.path("AutoDeploymentMode");
+        String mode = isTruthy(givenMode) ? pythonRepr(givenMode) : "LatestRevision";
+        String allowedModes = pythonRepr(WEB_AUTO_DEPLOYMENT_MODES);
+        if (isIntrinsicObject(givenMode)) {
+            throw invalidResource(id, "'AutoDeploymentMode' must resolve to one of " + allowedModes + " at transform time; "
+                    + "unresolved intrinsic functions are not supported because it is not passed through to CloudFormation.");
+        }
+        if (!WEB_AUTO_DEPLOYMENT_MODES.contains(mode)) {
+            throw invalidResource(id, "'AutoDeploymentMode' must be one of " + allowedModes + ", got '" + mode + "'.");
+        }
+        JsonNode weights = properties.path("RevisionWeights");
+        String endpointType = JsonNodes.asText(resolved.path("EndpointType"), "HomeRegion");
+        boolean regional = "MultiRegion".equals(endpointType) || "PerRegion".equals(endpointType);
+        boolean latestRevision = "LatestRevision".equals(mode);
+        if (latestRevision && isTruthy(weights)) {
+            throw invalidResource(id, "'RevisionWeights' cannot be specified when 'AutoDeploymentMode' is 'LatestRevision'.");
+        }
+        if (latestRevision && regional) {
+            throw invalidResource(id, "'AutoDeploymentMode' must be 'Disabled' when 'EndpointType' is '" + endpointType + "'.");
+        }
+        if (!latestRevision && !regional && !isTruthy(weights)) {
+            throw invalidResource(id, "'RevisionWeights' must be specified when 'AutoDeploymentMode' is 'Disabled'. Set "
+                    + "'AutoDeploymentMode' to 'LatestRevision' to route all traffic to the latest revision.");
+        }
+        if (isIntrinsicObject(weights)) {
+            throw invalidResource(id, "'RevisionWeights' does not support top-level intrinsic functions; provide a map of "
+                    + "revision IDs to weights (e.g., {\"rev-id\": 100}). Intrinsic functions may be used for individual "
+                    + "weight values.");
+        }
+    }
+
+    private void configureWebRevision(String id, JsonNode properties, ObjectNode revisionProps, JsonNode roleArn) {
+        ObjectNode build = revisionProps.putObject("BuildConfig");
+        JsonNode uri = properties.path("CodeUri");
+        if (properties.hasNonNull("InlineCode")) {
+            throw invalidResource(id, isPropertyPresent(uri) ? "Only one of 'InlineCode' or 'CodeUri' can be set."
+                    : "'InlineCode' is not yet supported for 'AWS::Serverless::WebFunction'. Please use 'CodeUri' instead.");
+        }
+        ObjectNode code = samUriToS3Location(uri);
+        if (code == null) {
+            if (!isPropertyPresent(uri)) {
+                throw invalidResource(id, "Either 'InlineCode' or 'CodeUri' must be set.");
+            }
+            throw invalidResource(id, uri.isString()
+                    ? "'CodeUri' is not a valid S3 Uri of the form 's3://bucket/key' with optional versionId query parameter."
+                    : "'CodeUri' requires Bucket and Key properties to be specified.");
+        }
+        if (code.has("Version")) {
+            code.set("VersionId", code.remove("Version"));
+        }
+        build.putObject("CodeConfig").set("S3Object", code);
+        copyIfPresent(properties, "Runtime", build.putObject("RuntimeConfig"));
+        ObjectNode service = revisionProps.putObject("ServiceConfig");
+        service.set("ExecutionRoleArn", roleArn);
+        service.put("TimeoutSeconds", 30);
+        copyRenamed(properties, "Timeout", service, "TimeoutSeconds");
+        copyIfPresent(properties, "MaxConcurrencyPerEnvironment", service);
+        copyIfPresent(properties, "EgressNetworkConnectorArn", service);
+        if (properties.hasNonNull("LoggingConfig")) {
+            copyIfPresent(properties, "LoggingConfig", service.putObject("TelemetryConfig"));
+        }
+        if (isIntrinsicObject(properties.path("EnvironmentVariables"))) {
+            if (isTruthy(properties.path("EntryPoint"))) {
+                throw invalidResource(id, "'EntryPoint' cannot be used when 'EnvironmentVariables' is an intrinsic function.");
+            }
+            copyIfPresent(properties, "EnvironmentVariables", service);
+        } else if (properties.hasNonNull("EnvironmentVariables") || properties.hasNonNull("EntryPoint")) {
+            ObjectNode env = service.putObject("EnvironmentVariables");
+            properties.path("EnvironmentVariables").properties().forEach(entry -> {
+                JsonNode value = entry.getValue();
+                env.set(entry.getKey(), value.isNumber() || value.isBoolean() ? StringNode.valueOf(JsonNodes.asText(value)) : value);
+            });
+            // aws-sam-translator 1.118.0 writes the Node.js variable for every runtime.
+            copyRenamed(properties, "EntryPoint", env, "AWS_LAMBDA_NODEJS_ENTRYPOINT");
+        }
+    }
+
+    private JsonNode webFunctionName(String id) {
+        // SAM reserves nine characters for the separator and the first segment of the stack UUID.
+        JsonNode stackUuid = objectMapper.valueToTree(Map.of("Fn::Select", List.of(2,
+                Map.of("Fn::Split", List.of("/", ref("AWS::StackId"))))));
+        JsonNode suffix = objectMapper.valueToTree(Map.of("Fn::Select", List.of(0,
+                Map.of("Fn::Split", List.of("-", stackUuid)))));
+        String prefix = id.substring(0, Math.min(55, id.length()));
+        return objectMapper.valueToTree(Map.of("Fn::Join", List.of("-", List.of(prefix, suffix))));
+    }
+
+    private ObjectNode createExecutionRole(JsonNode properties, List<JsonNode> inlinePolicies) {
         ObjectNode roleDef = objectMapper.createObjectNode();
         roleDef.put("Type", "AWS::IAM::Role");
 
         ObjectNode roleProps = objectMapper.createObjectNode();
 
-        ObjectNode assumePolicy = objectMapper.createObjectNode();
-        assumePolicy.put("Version", "2012-10-17");
-        ArrayNode statements = objectMapper.createArrayNode();
-        ObjectNode stmt = objectMapper.createObjectNode();
-        stmt.put("Effect", "Allow");
-        ObjectNode principal = objectMapper.createObjectNode();
-        principal.put("Service", ServicePrincipals.of("lambda"));
-        stmt.set("Principal", principal);
-        stmt.put("Action", "sts:AssumeRole");
-        statements.add(stmt);
-        assumePolicy.set("Statement", statements);
-        roleProps.set("AssumeRolePolicyDocument", assumePolicy);
+        roleProps.set("AssumeRolePolicyDocument", SamPolicies.functionTrustPolicy());
 
         ArrayNode managedPolicies = objectMapper.createArrayNode();
         JsonNode durableConfig = properties.path("DurableConfig");
@@ -2098,8 +2208,8 @@ class SamTransformProcessor {
         resources.set(logicalId, tableDef);
     }
 
-    private void expandServerlessApi(String logicalId, JsonNode properties, ObjectNode resources,
-                                     Map<String, List<String>> stageDependencies) {
+    private String expandServerlessApi(String logicalId, JsonNode properties, ObjectNode resources,
+                                       Map<String, List<String>> stageDependencies) {
         resources.remove(logicalId);
 
         ObjectNode apiDef = objectMapper.createObjectNode();
@@ -2142,7 +2252,7 @@ class SamTransformProcessor {
 
         String stageLogicalId = logicalId + "Stage";
         ObjectNode stageDef = objectMapper.createObjectNode();
-        stageDef.put("Type", "AWS::ApiGateway::Stage");
+        stageDef.put("Type", ApiGatewayRestApiCfnProvisioner.STAGE);
         ObjectNode stageProps = objectMapper.createObjectNode();
         stageProps.set("RestApiId", restApiRef.deepCopy());
         ObjectNode deployRef = objectMapper.createObjectNode();
@@ -2162,6 +2272,7 @@ class SamTransformProcessor {
         stageDeps.add(deploymentLogicalId);
         stageDef.set("DependsOn", stageDeps);
         resources.set(stageLogicalId, stageDef);
+        return stageLogicalId;
     }
 
     /**

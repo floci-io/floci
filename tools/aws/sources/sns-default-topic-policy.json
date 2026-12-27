@@ -1,0 +1,221 @@
+{
+  "_source": {
+    "pages": [
+      "https://docs.aws.amazon.com/sns/latest/dg/toc-contents.json",
+      "https://docs.aws.amazon.com/eventbridge/latest/userguide/toc-contents.json",
+      "https://docs.aws.amazon.com/dtconsole/latest/userguide/toc-contents.json"
+    ],
+    "fetcher": "tools/aws/fetch_sns_default_topic_policy.py",
+    "retrieved": "2026-12-21",
+    "note": "Of every page the tables of contents of the Amazon SNS developer guide, the Amazon EventBridge user guide and the Developer Tools console user guide list: `outputs`, each aws sns get-topic-attributes command whose next code block prints the topic's attributes, with them, the policy among them as the JSON it is; `statements`, each statement whose Sid is __default_statement_ID in any other code block, as the JSON it is."
+  },
+  "outputs": [
+    {
+      "page": "https://docs.aws.amazon.com/sns/latest/dg/example_sns_GetTopicAttributes_section.html",
+      "command": "aws sns get-topic-attributes \\\n    --topic-arn \"arn:aws:sns:us-west-2:123456789012:my-topic\"",
+      "attributes": {
+        "SubscriptionsConfirmed": "1",
+        "DisplayName": "my-topic",
+        "SubscriptionsDeleted": "0",
+        "EffectiveDeliveryPolicy": "{\"http\":{\"defaultHealthyRetryPolicy\":{\"minDelayTarget\":20,\"maxDelayTarget\":20,\"numRetries\":3,\"numMaxDelayRetries\":0,\"numNoDelayRetries\":0,\"numMinDelayRetries\":0,\"backoffFunction\":\"linear\"},\"disableSubscriptionOverrides\":false}}",
+        "Owner": "123456789012",
+        "Policy": {
+          "Version": "2008-10-17",
+          "Id": "__default_policy_ID",
+          "Statement": [
+            {
+              "Sid": "__default_statement_ID",
+              "Effect": "Allow",
+              "Principal": {
+                "AWS": "*"
+              },
+              "Action": [
+                "SNS:Subscribe",
+                "SNS:ListSubscriptionsByTopic",
+                "SNS:DeleteTopic",
+                "SNS:GetTopicAttributes",
+                "SNS:Publish",
+                "SNS:RemovePermission",
+                "SNS:AddPermission",
+                "SNS:SetTopicAttributes"
+              ],
+              "Resource": "arn:aws:sns:us-west-2:123456789012:my-topic",
+              "Condition": {
+                "StringEquals": {
+                  "AWS:SourceOwner": "0123456789012"
+                }
+              }
+            }
+          ]
+        },
+        "TopicArn": "arn:aws:sns:us-west-2:123456789012:my-topic",
+        "SubscriptionsPending": "0"
+      }
+    },
+    {
+      "page": "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-use-resource-based.html",
+      "command": "aws sns get-topic-attributes --topic-arn \"arn:aws:sns:region:account-id:topic-name\"",
+      "attributes": {
+        "SubscriptionsConfirmed": "0",
+        "DisplayName": "",
+        "SubscriptionsDeleted": "0",
+        "EffectiveDeliveryPolicy": "{\"http\":{\"defaultHealthyRetryPolicy\":{\"minDelayTarget\":20,\"maxDelayTarget\":20,\"numRetries\":3,\"numMaxDelayRetries\":0,\"numNoDelayRetries\":0,\"numMinDelayRetries\":0,\"backoffFunction\":\"linear\"},\"disableSubscriptionOverrides\":false}}",
+        "Owner": "account-id",
+        "Policy": {
+          "Version": "2012-10-17",
+          "Id": "__default_policy_ID",
+          "Statement": [
+            {
+              "Sid": "__default_statement_ID",
+              "Effect": "Allow",
+              "Principal": {
+                "AWS": "*"
+              },
+              "Action": [
+                "SNS:GetTopicAttributes",
+                "SNS:SetTopicAttributes",
+                "SNS:AddPermission",
+                "SNS:RemovePermission",
+                "SNS:DeleteTopic",
+                "SNS:Subscribe",
+                "SNS:ListSubscriptionsByTopic",
+                "SNS:Publish"
+              ],
+              "Resource": "arn:aws:sns:region:account-id:topic-name",
+              "Condition": {
+                "StringEquals": {
+                  "AWS:SourceAccount": "account-id"
+                }
+              }
+            }
+          ]
+        },
+        "TopicArn": "arn:aws:sns:region:account-id:topic-name",
+        "SubscriptionsPending": "0"
+      }
+    }
+  ],
+  "statements": [
+    {
+      "page": "https://docs.aws.amazon.com/sns/latest/dg/sns-access-policy-use-cases.html",
+      "statement": {
+        "Sid": "__default_statement_ID",
+        "Effect": "Allow",
+        "Principal": {
+          "Service": "ses.amazonaws.com"
+        },
+        "Action": "sns:Publish",
+        "Resource": "arn:aws:sns:us-east-2:444455556666:MyTopic",
+        "Condition": {
+          "StringEquals": {
+            "aws:SourceOwner": "111122223333"
+          }
+        }
+      }
+    },
+    {
+      "page": "https://docs.aws.amazon.com/sns/latest/dg/sns-access-policy-use-cases.html",
+      "statement": {
+        "Sid": "__default_statement_ID",
+        "Effect": "Allow",
+        "Principal": {
+          "AWS": "*"
+        },
+        "Action": [
+          "SNS:GetTopicAttributes",
+          "SNS:SetTopicAttributes",
+          "SNS:AddPermission",
+          "SNS:RemovePermission",
+          "SNS:DeleteTopic",
+          "SNS:Subscribe",
+          "SNS:ListSubscriptionsByTopic",
+          "SNS:Publish"
+        ],
+        "Resource": "arn:aws:cloudwatch:us-west-1:111122223333:alarm:",
+        "Condition": {
+          "ArnLike": {
+            "aws:SourceArn": "arn:aws:cloudwatch:us-west-1:111122223333:alarm:"
+          }
+        }
+      }
+    },
+    {
+      "page": "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-troubleshooting.html",
+      "statement": {
+        "Sid": "__default_statement_ID",
+        "Effect": "Allow",
+        "Principal": {
+          "AWS": "*"
+        },
+        "Action": [
+          "SNS:Subscribe",
+          "SNS:ListSubscriptionsByTopic",
+          "SNS:DeleteTopic",
+          "SNS:GetTopicAttributes",
+          "SNS:Publish",
+          "SNS:RemovePermission",
+          "SNS:AddPermission",
+          "SNS:SetTopicAttributes"
+        ],
+        "Resource": "arn:aws:sns:us-east-1:123456789012:MyTopic",
+        "Condition": {
+          "StringEquals": {
+            "AWS:SourceOwner": "123456789012"
+          }
+        }
+      }
+    },
+    {
+      "page": "https://docs.aws.amazon.com/dtconsole/latest/userguide/set-up-sns.html",
+      "statement": {
+        "Sid": "__default_statement_ID",
+        "Effect": "Allow",
+        "Principal": {
+          "AWS": "*"
+        },
+        "Action": [
+          "SNS:GetTopicAttributes",
+          "SNS:SetTopicAttributes",
+          "SNS:AddPermission",
+          "SNS:RemovePermission",
+          "SNS:DeleteTopic",
+          "SNS:Subscribe",
+          "SNS:ListSubscriptionsByTopic",
+          "SNS:Publish"
+        ],
+        "Resource": "arn:aws:sns:us-east-2:123456789012:codestar-notifications-MyTopicForNotificationRules",
+        "Condition": {
+          "StringEquals": {
+            "AWS:SourceOwner": "123456789012"
+          }
+        }
+      }
+    },
+    {
+      "page": "https://docs.aws.amazon.com/dtconsole/latest/userguide/notification-target-create.html",
+      "statement": {
+        "Sid": "__default_statement_ID",
+        "Effect": "Allow",
+        "Principal": {
+          "AWS": "*"
+        },
+        "Action": [
+          "SNS:GetTopicAttributes",
+          "SNS:SetTopicAttributes",
+          "SNS:AddPermission",
+          "SNS:RemovePermission",
+          "SNS:DeleteTopic",
+          "SNS:Subscribe",
+          "SNS:ListSubscriptionsByTopic",
+          "SNS:Publish"
+        ],
+        "Resource": "arn:aws:sns:us-east-2:123456789012:codestar-notifications-MyTopicForNotificationRules",
+        "Condition": {
+          "StringEquals": {
+            "AWS:SourceOwner": "123456789012"
+          }
+        }
+      }
+    }
+  ]
+}

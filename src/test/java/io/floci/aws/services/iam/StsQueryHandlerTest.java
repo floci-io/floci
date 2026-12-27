@@ -15,6 +15,7 @@ import io.floci.aws.services.iam.model.IamRole;
 import io.floci.aws.services.iam.model.OutboundWebIdentityFederation;
 import io.floci.aws.testing.PartitionMatrix;
 import io.floci.aws.testing.PartitionMatrix.PartitionCase;
+import io.floci.aws.testutil.LogCapture;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
@@ -53,6 +54,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
 class StsQueryHandlerTest {
@@ -186,7 +188,9 @@ class StsQueryHandlerTest {
             assertEquals(403, response.getStatus());
             assertTrue(response.getEntity().toString().contains("<Code>AccessDenied</Code>"));
             assertTrue(response.getEntity().toString().contains("Cannot call " + action + " with session credentials"));
-            verifyNoInteractions(service);
+            // The refusal reads the caller's ARN for its log line, and nothing else.
+            verify(service).resolveCallerArn(any());
+            verifyNoMoreInteractions(service);
         }
     }
 
@@ -932,6 +936,30 @@ class StsQueryHandlerTest {
         String body = (String) response.getEntity();
         assertTrue(body.contains("ValidationError"), body);
         assertTrue(body.contains("greater than or equal to 900"), body);
+    }
+
+    @Test
+    void anUnknownRolesRefusalOfAnUnverifiedTokenIsLoggedWithTheIssuerAndSubjectItClaims() throws Exception {
+        IamService iamService = mock(IamService.class);
+        when(iamService.findRole(anyString(), anyString())).thenReturn(Optional.empty());
+        WebIdentityTokenVerifier verifier = mock(WebIdentityTokenVerifier.class);
+        when(verifier.peekIssuer("unverified")).thenReturn(Optional.of("https://issuer.example"));
+        when(verifier.peekClaims("unverified")).thenReturn(Optional.of(JacksonConfig.jsonMapper().readTree(
+                "{\"sub\":\"claimed-subject\"}")));
+        StsQueryHandler handler = newHandler(iamService, new RegionResolver(REGION, "000000000000"),
+                Clock.systemUTC(), mock(DelegationRequestService.class), mock(WebIdentityTokenIssuer.class), verifier);
+        MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
+        params.putSingle("RoleArn", "arn:aws:iam::000000000000:role/NonexistentRole");
+        params.putSingle("RoleSessionName", "test-session");
+        params.putSingle("WebIdentityToken", "unverified");
+
+        List<String> logged = LogCapture.formattedFromThisThread(StsQueryHandler.class,
+                () -> assertEquals(403, handler.handle("AssumeRoleWithWebIdentity", params).getStatus())).stream()
+                .filter(line -> line.contains("NonexistentRole")).toList();
+
+        assertEquals(List.of("STS DENY: caller=https://issuer.example subject=claimed-subject"
+                + " action=sts:AssumeRoleWithWebIdentity role=arn:aws:iam::000000000000:role/NonexistentRole,"
+                + " which does not exist"), logged);
     }
 
     @Test

@@ -125,7 +125,7 @@ class CloudFormationDescribeStackResourcesFilterIntegrationTest {
         .then()
             .statusCode(400)
             .body(containsString("ValidationError"))
-            .body(containsString("Cannot specify both StackName and PhysicalResourceId."));
+            .body(containsString("Either StackName or PhysicalResourceId must be specified."));
     }
 
     @Test

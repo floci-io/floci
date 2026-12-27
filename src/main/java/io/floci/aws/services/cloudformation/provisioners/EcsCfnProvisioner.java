@@ -62,6 +62,10 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
     private static final String CLUSTER = "AWS::ECS::Cluster";
     private static final String TASK_DEFINITION = "AWS::ECS::TaskDefinition";
     private static final String SERVICE = "AWS::ECS::Service";
+    private static final Set<String> PROPAGATE_TAGS =
+            Set.of(EcsService.PROPAGATE_TAGS_SERVICE, EcsService.PROPAGATE_TAGS_TASK_DEFINITION);
+    /** The service tag keys the last deployment wrote: the next update removes the ones its template omits. */
+    static final String SERVICE_TAG_KEYS_ATTR = "__FlociEcsServiceTagKeys";
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final TypeReference<List<ClusterSetting>> SETTINGS = new TypeReference<>() { };
     private static final ApiShapeConverter.Rules API_SHAPE = new ApiShapeConverter.Rules(
@@ -87,16 +91,12 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
 
     @Override
     public void provision(StackResource r, JsonNode props, ProvisionContext ctx) {
-        Map<String, String> attributesBefore = Map.copyOf(r.getAttributes());
         switch (r.getResourceType()) {
             case CLUSTER -> provisionCluster(r, props, ctx);
             case TASK_DEFINITION -> provisionTaskDefinition(r, props, ctx);
             case SERVICE -> provisionService(r, props, ctx);
             default -> throw new IllegalStateException("EcsCfnProvisioner cannot handle " + r.getResourceType());
         }
-        // A provision that left the resource with a new physical id replaced the entity: the
-        // displaced one is deleted once the update commits, or restored if the update rolls back.
-        ReplacementCleanup.record(r, ctx, attributesBefore);
     }
 
     @Override
@@ -324,6 +324,11 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
                 parseCapacityProviderStrategy(props != null ? props.get("CapacityProviderStrategy") : null, ctx);
         List<Map<String, Object>> serviceRegistries =
                 parseServiceRegistries(props != null ? props.get("ServiceRegistries") : null, ctx);
+        Boolean enableExecuteCommand = ctx.resolveOptionalBoolean(props, "EnableExecuteCommand");
+        Boolean enableManagedTags = ctx.resolveOptionalBoolean(props, "EnableECSManagedTags");
+        String propagateTags = parsePropagateTags(ctx.resolveOptionalWritten(props, "PropagateTags"));
+        Integer healthCheckGracePeriod = ctx.resolveOptionalInt(props, "HealthCheckGracePeriodSeconds");
+        Map<String, String> tags = EcsJsonHandler.requireTags(ctx.resolveTags(props, "Tags"));
 
         Set<String> dropped = ctx.changes(SERVICE, props).dropped();
         String priorName = r.getAttributes().get("Name");
@@ -339,6 +344,7 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
         boolean inPlace = ctx.isUpdate() && serviceName.equals(priorName)
                 && clusterName(clusterRef).equals(clusterOfServiceArn(ctx.priorPhysicalId()));
         UpdateServiceRequest restore;
+        Runnable restoreTags = () -> { };
         boolean clearDeploymentConfiguration = false;
         boolean restoreDeploymentConfiguration = false;
         Map<String, Object> priorDeploymentConfiguration = null;
@@ -354,6 +360,11 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
             // A dropped strategy or registries stay null, so the stored value stays; only a declared empty list clears it.
             update.setCapacityProviderStrategy(capacityProviderStrategy);
             update.setServiceRegistries(serviceRegistries);
+            // Null when dropped too: AWS keeps the stored value of these four (measured).
+            update.setEnableExecuteCommand(enableExecuteCommand);
+            update.setEnableECSManagedTags(enableManagedTags);
+            update.setPropagateTags(propagateTags);
+            update.setHealthCheckGracePeriodSeconds(healthCheckGracePeriod);
             clearDeploymentConfiguration = deploymentConfiguration == null
                     && dropped.contains("DeploymentConfiguration");
             // Built before updateService, which changes this same model in place.
@@ -362,7 +373,16 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
             priorDeploymentConfiguration = prior == null ? null : prior.getDeploymentConfiguration();
             restoreDeploymentConfiguration = prior != null
                     && (deploymentConfiguration != null || clearDeploymentConfiguration);
-            svc = ecsService.updateService(update, ctx.region());
+            // Before updateService, so the tasks it starts get the new tags when the service propagates them.
+            if (prior != null) {
+                restoreTags = reconcileServiceTags(r, prior, tags, ctx);
+            }
+            try {
+                svc = ecsService.updateService(update, ctx.region());
+            } catch (RuntimeException refused) {
+                restoreInPlace(r, refused, restoreTags);
+                throw refused;
+            }
         } else {
             CreateServiceRequest create = new CreateServiceRequest();
             create.setCluster(clusterRef);
@@ -376,6 +396,11 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
             create.setCapacityProviderStrategy(
                     capacityProviderStrategy != null && capacityProviderStrategy.isEmpty() ? null : capacityProviderStrategy);
             create.setServiceRegistries(serviceRegistries);
+            create.setEnableExecuteCommand(Boolean.TRUE.equals(enableExecuteCommand));
+            create.setEnableECSManagedTags(Boolean.TRUE.equals(enableManagedTags));
+            create.setPropagateTags(propagateTags);
+            create.setHealthCheckGracePeriodSeconds(healthCheckGracePeriod);
+            create.setTags(tags);
             restore = null;
             svc = ecsService.createService(create, ctx.region());
         }
@@ -383,8 +408,10 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
         r.setPhysicalId(svc.getServiceArn());
         r.getAttributes().put("Name", svc.getServiceName());
         r.getAttributes().put("ServiceArn", svc.getServiceArn());
+        Ec2Tags.recordKeys(r, SERVICE_TAG_KEYS_ATTR, tags);
         if (inPlace) {
             String service = serviceName;
+            Runnable restorePriorTags = restoreTags;
             boolean clearedDeploymentConfiguration = clearDeploymentConfiguration;
             boolean restoredDeploymentConfiguration = restoreDeploymentConfiguration;
             Map<String, Object> priorConfiguration = priorDeploymentConfiguration;
@@ -399,6 +426,7 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
                 ecsService.awaitServiceStable(svc);
             } catch (RuntimeException failure) {
                 restoreInPlace(r, failure, () -> {
+                    restorePriorTags.run();
                     EcsServiceModel restored = ecsService.updateService(restore, ctx.region());
                     // After updateService, so the exact prior value, none included, is what stays.
                     if (restoredDeploymentConfiguration) {
@@ -412,6 +440,34 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
         } else {
             awaitCreatedServiceStable(r, svc, ctx);
         }
+    }
+
+    /** The {@code PropagateTags} a template may declare: the type has no {@code NONE}, unlike the ECS API. */
+    private static String parsePropagateTags(String value) {
+        if (value != null && !PROPAGATE_TAGS.contains(value)) {
+            throw CfnPropertyTypes.modelValidation("#/PropagateTags: " + value + " is not a valid enum value)");
+        }
+        return value;
+    }
+
+    /**
+     * Drives the tags the stack owns on {@code prior} to {@code tags}, keeping the ones added outside the stack.
+     * Returns what puts the changed tags back, for an update that fails.
+     */
+    private Runnable reconcileServiceTags(StackResource r, EcsServiceModel prior, Map<String, String> tags,
+                                          ProvisionContext ctx) {
+        String arn = prior.getServiceArn();
+        Set<String> owned = Ec2Tags.ownedKeys(r, SERVICE_TAG_KEYS_ATTR, ctx);
+        Set<String> touched = Ec2Tags.touched(owned, tags);
+        Map<String, String> priorTags =
+                CfnRollback.valuesOf(Objects.requireNonNullElse(prior.getTags(), Map.of()), touched);
+        reconcileServiceTags(arn, owned, tags);
+        return () -> reconcileServiceTags(arn, touched, priorTags);
+    }
+
+    private void reconcileServiceTags(String arn, Set<String> managedKeys, Map<String, String> desired) {
+        CfnRollback.reconcileTags(managedKeys, desired, dropped -> ecsService.untagResource(arn, dropped),
+                declared -> ecsService.tagResource(arn, declared));
     }
 
     /**
@@ -440,6 +496,20 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
         }
         if (update.getServiceRegistries() != null) {
             restore.setServiceRegistries(Objects.requireNonNullElse(prior.getServiceRegistries(), List.of()));
+        }
+        if (update.getEnableExecuteCommand() != null) {
+            restore.setEnableExecuteCommand(prior.isEnableExecuteCommand());
+        }
+        if (update.getEnableECSManagedTags() != null) {
+            restore.setEnableECSManagedTags(prior.isEnableECSManagedTags());
+        }
+        if (update.getPropagateTags() != null) {
+            restore.setPropagateTags(
+                    Objects.requireNonNullElse(prior.getPropagateTags(), EcsService.PROPAGATE_TAGS_NONE));
+        }
+        if (update.getHealthCheckGracePeriodSeconds() != null) {
+            restore.setHealthCheckGracePeriodSeconds(
+                    Objects.requireNonNullElse(prior.getHealthCheckGracePeriodSeconds(), 0));
         }
         return restore;
     }

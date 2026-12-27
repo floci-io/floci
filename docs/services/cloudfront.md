@@ -484,7 +484,8 @@ These operations store what they are given and return it, so code that manages t
   `aws:PrincipalIsAWSService` true, and the OAI as its user, by its ARN. Either read carries the
   `s3:ExistingObjectTag/<key>` tags of the object it reads, as any read of the object does. OAC `always`, `never`,
   and unsigned `no-override` requests follow their documented signing behavior; signed `no-override`
-  viewer requests retain their authorization, and a forwarded key IAM does not hold is refused.
+  viewer requests retain their authorization, and a forwarded key IAM does not hold is refused. Where the bucket's
+  Block Public Access ignores public ACLs, an OAI's grant in a public ACL is ignored with the rest of that ACL.
 - CloudFront evaluates no viewer signature itself, so IAM enforcement maps no action to a viewer request.
   A signed `no-override` viewer's signature is evaluated at the S3 origin instead, as S3 evaluates it on
   AWS: under IAM enforcement its principal's identity policies must allow `s3:GetObject` on the object. The read

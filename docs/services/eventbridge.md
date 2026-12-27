@@ -358,17 +358,17 @@ of the target can do what EventBridge does with it:
   on the cluster or workgroup ARN of the target;
 - it is allowed the action that authenticates the statement: `secretsmanager:GetSecretValue` on the
   secret for `SecretManagerArn`, `redshift-serverless:GetCredentials` on the workgroup for a Serverless
-  target, or `redshift:GetClusterCredentials` on the database user and the database for `DbUser`.
+  target, `redshift:GetClusterCredentials` on the database user and the database for `DbUser`, or
+  `redshift:GetClusterCredentialsWithIAM` on the database for a cluster target with neither.
 
 The role's identity policies, permissions boundary and the account's service control policies all apply.
 A refused delivery fails with `AccessDeniedException`, which the dispatcher records as `NO_PERMISSIONS`
-and sends to the dead-letter queue without retrying. A target with no role is refused as well. The role is
+and sends to the dead-letter queue without retrying. A target with no role, or a role that does not trust
+EventBridge, is refused as in [Target Roles](#target-roles). The role is
 checked before a bad JSONPath in `Sql`, `Sqls` or `StatementName` is reported, but after the paths in
 `Database`, `DbUser` and `SecretManagerArn` are resolved, since the permissions depend on them. A
 `SecretManagerArn` that is not an ARN adds no permission to check: the Data API rejects it as an invalid
-`SecretArn`. The check
-does not cover `redshift:GetClusterCredentialsWithIAM`, which AWS also requires of a cluster target with
-neither `DbUser` nor `SecretManagerArn`. With enforcement off the role is not checked.
+`SecretArn`. With enforcement off the role is not checked.
 
 String parameters, including entries in `Sqls`, can be complete JSONPath references such as
 `$.detail.database`, `$.detail.query` or `$.detail.queries[0]`. Paths resolve against the original event, before
@@ -384,11 +384,22 @@ cross-account event-bus target with the same ID and ARN retains its previous
 role, as documented by AWS.
 
 The value must be between 1 and 1600 characters when supplied.
-With IAM enforcement on, [AppSync targets](#appsync-targets) and
-[Redshift Data API targets](#redshift-data-api-targets) check the role's existence,
-trust and permissions, including source-rule conditions. With enforcement off,
-these checks are skipped. Other target types store the role as
-configuration without assuming it or enforcing its IAM policies.
+With IAM enforcement on, a rule reaches a target through the target's resource-based
+policy only where the EventBridge user guide gives one for that kind of target: Lambda
+functions, SNS topics, SQS queues, CloudWatch Logs and API Gateway. Every other target
+(an event bus in the same or another account, a Kinesis stream, a Step Functions state
+machine, an ECS cluster, a Batch job queue, a Firehose stream, an API destination, and
+so on) is delivered to only when its `RoleArn` names a role of the rule's account that
+trusts `events.amazonaws.com`, with a trust condition on `aws:SourceArn` or
+`aws:SourceAccount` matched against the rule. A delivery without such a role fails with
+`FAILED_TO_ASSUME_ROLE`, the dead-letter `ERROR_CODE` AWS gives a role it cannot assume, and is
+sent to the dead-letter queue without retrying. [AppSync targets](#appsync-targets) and
+[Redshift Data API targets](#redshift-data-api-targets) also check the role's
+permissions; for the other targets only its existence and trust are checked. A role on a
+target reached through its resource-based policy is stored but not assumed. A rule an
+AWS service manages (its `ManagedBy`, such as the one an EventBridge V2 event source
+puts on the default bus) needs no role on its targets, since the service, not the
+account, sets them. With enforcement off, none of this is checked.
 
 ## API Destination Targets
 

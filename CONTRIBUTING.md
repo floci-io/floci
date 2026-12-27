@@ -27,6 +27,11 @@ source "$HOME/.sdkman/bin/sdkman-init.sh"
 sdk install java 25-open
 ```
 
+The EMR shell-fixture tests execute the scripts used by Linux containers and require Bash 4+
+and GNU-compatible `stat`. On macOS install them with `brew install bash coreutils`. The test
+fixture finds compatible tools on `PATH` or in the standard Homebrew locations, preserves the
+container script body, and supplies those tools only to its temporary test directory.
+
 ### Build & Run
 
 This project includes a Maven wrapper, so you don't need to install Maven separately:
@@ -260,8 +265,11 @@ service you need already has a `*CfnProvisioner`, add your type there; otherwise
     records, for each writable property it reads, what a drop does in `drop-policy.tsv` (same
     directory). A writable property the provisioner never reads goes in
     `src/main/resources/cloudformation/writable-property-gaps.tsv`, which Floci reads to name it in the
-    resource's stack event; start its reason with "rejected" only when the provisioner refuses it with
-    a ValidationError, which leaves it out of that.
+    resource's stack event. Never add or delete its row by hand: run `make cfn-property-gaps-sync`.
+    It writes a new row as `accepted and ignored` and keeps a reason changed afterwards: when the
+    provisioner refuses the property with a ValidationError, change the reason to one starting with
+    "rejected", which leaves the property out of the stack event. Check that the property of each row
+    it deletes is applied, as the scan counts any mention of the name in a read.
 
 `SqsCfnProvisioner` is the smallest reference implementation; `Ec2LaunchTemplateCfnProvisioner`
 shows update-in-place and replacement handling; `LogsCfnProvisioner` shows a full reconcile-vs-replace

@@ -52,7 +52,7 @@ class PolicyValidationServiceTest {
 
     @ParameterizedTest
     @ValueSource(strings = {"BinaryEquals", "ForAnyValue:BinaryEqualsIfExists", "ForAllValues:StringEqualsIfExists"})
-    void sharedIamNamesRemainValidSyntaxEvenWhenAnOperatorIsNotEvaluated(String operator) {
+    void sharedIamOperatorNamesWithTheirModifiersAreValidSyntax(String operator) {
         JsonNode result = validate("""
                 {"Version":"2012-10-17","Statement":{"Effect":"Allow","Action":"s3:GetObject","Resource":"*",
                   "Condition":{"%s":{"aws:PrincipalTag/team":"YQ=="}}}}
@@ -134,6 +134,27 @@ class PolicyValidationServiceTest {
         JsonNode finding = StreamSupport.stream(validate(policy).path("findings").spliterator(), false)
                 .filter(item -> "INVALID_EFFECT".equals(item.path("issueCode").asString())).findFirst().orElseThrow();
         assertEquals(3, finding.at("/locations/0/span/start/line").asInt());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"sts:AssumeRole", "STS:assumerolewithsaml", "sts:AssumeRoleWithWebIdentity",
+            "sts:TagSession", "sts:SetSourceIdentity", "sts:SetContext"})
+    void aPolicyOfAnActionOnARoleIsATrustPolicyWhichNamesNoResource(String action) {
+        assertTrue(trustFindings(action).path("findings").isEmpty(), () -> trustFindings(action).toString());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"sts:AssumeRoot", "sts:GetFederationToken", "sts:NoSuchAction", "s3:GetObject"})
+    void aPolicyOfNoActionOnARoleIsNoTrustPolicy(String action) {
+        assertTrue(StreamSupport.stream(trustFindings(action).path("findings").spliterator(), false)
+                .anyMatch(finding -> "MISSING_RESOURCE".equals(finding.path("issueCode").asString())),
+                () -> trustFindings(action).toString());
+    }
+
+    private JsonNode trustFindings(String action) {
+        return service.validate(mapper.createObjectNode().put("policyType", "RESOURCE_POLICY").put("policyDocument", """
+                {"Version":"2012-10-17","Statement":{"Effect":"Allow","Principal":{"AWS":"123456789012"},"Action":"%s"}}
+                """.formatted(action)), null, null);
     }
 
     @ParameterizedTest

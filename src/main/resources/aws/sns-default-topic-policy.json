@@ -1,0 +1,58 @@
+{
+  "_source": {
+    "source": "tools/aws/sources/sns-default-topic-policy.json",
+    "pages": [
+      "https://docs.aws.amazon.com/dtconsole/latest/userguide/notification-target-create.html",
+      "https://docs.aws.amazon.com/dtconsole/latest/userguide/set-up-sns.html",
+      "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-troubleshooting.html",
+      "https://docs.aws.amazon.com/sns/latest/dg/example_sns_GetTopicAttributes_section.html"
+    ],
+    "generator": "tools/aws/regen_sns_default_topic_policy.py",
+    "note": "The policy Amazon SNS gives a new topic, as the Amazon SNS developer guide's get-topic-attributes output prints it. `topicArn` and `owner` list the places holding the example topic's ARN and the account that owns it, each a path of member names and item indexes, for a topic's own to be written there; a condition value holding neither is the owner's where the other printings of the statement give the account of their topic under its key."
+  },
+  "policy": {
+    "Version": "2008-10-17",
+    "Id": "__default_policy_ID",
+    "Statement": [
+      {
+        "Sid": "__default_statement_ID",
+        "Effect": "Allow",
+        "Principal": {
+          "AWS": "*"
+        },
+        "Action": [
+          "SNS:Subscribe",
+          "SNS:ListSubscriptionsByTopic",
+          "SNS:DeleteTopic",
+          "SNS:GetTopicAttributes",
+          "SNS:Publish",
+          "SNS:RemovePermission",
+          "SNS:AddPermission",
+          "SNS:SetTopicAttributes"
+        ],
+        "Resource": "arn:aws:sns:us-west-2:123456789012:my-topic",
+        "Condition": {
+          "StringEquals": {
+            "AWS:SourceOwner": "0123456789012"
+          }
+        }
+      }
+    ]
+  },
+  "topicArn": [
+    [
+      "Statement",
+      0,
+      "Resource"
+    ]
+  ],
+  "owner": [
+    [
+      "Statement",
+      0,
+      "Condition",
+      "StringEquals",
+      "AWS:SourceOwner"
+    ]
+  ]
+}

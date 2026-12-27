@@ -18,6 +18,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.mockito.stubbing.Answer;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -30,8 +31,12 @@ import static io.floci.aws.testing.IamTestPolicies.EMPTY_POLICY_DOCUMENT;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.when;
 
 class IamLegacyQuotaRollbackTest {
@@ -94,6 +99,67 @@ class IamLegacyQuotaRollbackTest {
                 () -> put(kind, "first", "other", policy(200))).getErrorCode());
     }
 
+    /** A later resource fails, so the update committed the smaller document before the rollback. */
+    @ParameterizedTest
+    @CsvSource({"User, 2048, false", "Group, 5120, false", "User, 2048, true", "Group, 5120, true"})
+    void stackRollbackRestoresAHistoricalOversizedDocument(String kind, int limit, boolean roomTaken) throws Exception {
+        create(kind, "first");
+        String original = policy(limit + 1);
+        saveHistoricalDocument(kind, original);
+        StackResource resource = resource("AWS::IAM::Policy", "shared");
+        resource.getAttributes().put("Inline" + kind + "Targets", "first");
+        JsonNode props = mapper.readTree("{\"PolicyName\":\"shared\",\"PolicyDocument\":"
+                + policy(500) + ",\"" + kind + "s\":[\"first\"]}");
+        IamPolicyCfnProvisioner provisioner = new IamPolicyCfnProvisioner(iam);
+        provisioner.provision(resource, props, context("shared"));
+        if (roomTaken) {
+            put(kind, "first", "other", policy(200));
+            assertEquals("LimitExceeded", assertThrows(AwsException.class,
+                    () -> provisioner.rollbackUpdate(resource)).getErrorCode());
+            assertEquals(policy(500), get(kind, "first", "shared"));
+            delete(kind, "first", "other");
+        }
+        assertTrue(provisioner.rollbackUpdate(resource));
+        reload();
+        assertEquals(original, get(kind, "first", "shared"));
+    }
+
+    /** The update's own undo lacks the room another policy took, which is no write to the policy itself. */
+    @ParameterizedTest
+    @CsvSource({"User, 2048", "Group, 5120"})
+    void retriedRollbackRestoresAPolicyOnceThereIsRoomAgain(String kind, int limit) throws Exception {
+        create(kind, "first");
+        create(kind, "second");
+        put(kind, "first", "shared", policy(limit));
+        IamService failing = spy(iam);
+        Answer<Object> failure = call -> {
+            put(kind, "first", "other", policy(200));
+            throw new AwsException("ServiceFailure", "put failed", 500);
+        };
+        if ("User".equals(kind)) {
+            doAnswer(failure).when(failing).putUserPolicyWithRollback(eq("second"), eq("shared"), any());
+        } else {
+            doAnswer(failure).when(failing).putGroupPolicyWithRollback(eq("second"), eq("shared"), any());
+        }
+        StackResource previous = resource("AWS::IAM::Policy", "shared");
+        previous.getAttributes().put("Inline" + kind + "Targets", "first");
+        StackResource attempted = resource("AWS::IAM::Policy", "shared");
+        attempted.getAttributes().putAll(previous.getAttributes());
+        JsonNode props = mapper.readTree("{\"PolicyName\":\"shared\",\"PolicyDocument\":"
+                + policy(500) + ",\"" + kind + "s\":[\"first\",\"second\"]}");
+        IamPolicyCfnProvisioner provisioner = new IamPolicyCfnProvisioner(failing);
+        assertThrows(AwsException.class, () -> provisioner.provision(attempted, props, context("shared")));
+        provisioner.mergeFailedUpdateResourceTracking(previous, attempted);
+        assertEquals("LimitExceeded", assertThrows(AwsException.class,
+                () -> provisioner.rollbackUpdate(previous)).getErrorCode());
+        assertEquals(policy(500), get(kind, "first", "shared"));
+
+        delete(kind, "first", "other");
+
+        assertTrue(provisioner.rollbackUpdate(previous));
+        assertEquals(policy(limit), get(kind, "first", "shared"));
+    }
+
     @ParameterizedTest
     @CsvSource({"User, 2048", "Group, 5120"})
     void failedRenameRestoresSavedOversizedDocumentAndAllowsRetry(String kind, int limit) throws Exception {
@@ -115,11 +181,7 @@ class IamLegacyQuotaRollbackTest {
         assertEquals("true", resource.getAttributes().get(CfnRollback.UPDATE_ROLLBACK_RESTORED_ATTR));
         reload();
         assertEquals(original, get(kind, "first", "shared"));
-        if ("User".equals(kind)) {
-            iam.deleteUserPolicy("second", "other");
-        } else {
-            iam.deleteGroupPolicy("second", "other");
-        }
+        delete(kind, "second", "other");
         new IamPolicyCfnProvisioner(iam).provision(resource, props, context("shared"));
         reload();
         assertEquals(policy(limit), get(kind, "first", "new"));
@@ -181,6 +243,14 @@ class IamLegacyQuotaRollbackTest {
             case "User" -> iam.putUserPolicy(name, policyName, document);
             case "Group" -> iam.putGroupPolicy(name, policyName, document);
             case "Role" -> iam.putRolePolicy(name, policyName, document);
+            default -> throw new IllegalArgumentException(kind);
+        }
+    }
+
+    private void delete(String kind, String name, String policyName) {
+        switch (kind) {
+            case "User" -> iam.deleteUserPolicy(name, policyName);
+            case "Group" -> iam.deleteGroupPolicy(name, policyName);
             default -> throw new IllegalArgumentException(kind);
         }
     }

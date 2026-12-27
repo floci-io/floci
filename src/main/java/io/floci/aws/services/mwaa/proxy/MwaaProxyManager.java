@@ -2,6 +2,7 @@ package io.floci.aws.services.mwaa.proxy;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.tls.ReloadingKeyManager;
+import io.floci.aws.services.mwaa.model.InvokeRestApiRequest;
 import io.quarkus.tls.CertificateUpdatedEvent;
 import io.quarkus.tls.TlsConfiguration;
 import io.quarkus.tls.TlsConfigurationRegistry;
@@ -13,6 +14,7 @@ import jakarta.enterprise.event.Observes;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
+import java.io.IOException;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
@@ -41,11 +43,13 @@ public class MwaaProxyManager {
         this.tlsRegistry = tlsRegistry;
     }
 
+    /** {@code identityCenter} is how the environment's users sign in, {@code null} without IAM Identity Center. */
     public void startProxy(String environmentName, int proxyPort, String backendHost, int backendPort,
                            MwaaWebProxy.TokenValidator cliTokenValidator, MwaaWebProxy.CliExecutor cliExecutor,
-                           MwaaWebProxy.TokenValidator webTokenValidator, MwaaWebProxy.AirflowAccount airflowAccount) {
+                           MwaaWebProxy.WebLogins webLogins, MwaaWebProxy.AirflowAccount airflowAccount,
+                           IdentityCenterSignIn identityCenter) {
         MwaaWebProxy proxy = new MwaaWebProxy(environmentName, vertx, backendHost, backendPort,
-                cliTokenValidator, cliExecutor, webTokenValidator, airflowAccount);
+                cliTokenValidator, cliExecutor, webLogins, airflowAccount, identityCenter);
         try {
             proxy.start(proxyPort, serverKeyCertOptions());
             proxies.put(environmentName, proxy);
@@ -53,6 +57,19 @@ public class MwaaProxyManager {
             throw new RuntimeException("Failed to start MWAA web proxy for environment " + environmentName
                     + " on port " + proxyPort, e);
         }
+    }
+
+    /**
+     * Calls the REST API of an environment's Airflow, signed in as {@code user}. Any answer of Airflow's is returned,
+     * errors included; an {@link IOException} means there is none to return.
+     */
+    public AirflowRestResponse callRestApi(String environmentName, InvokeRestApiRequest request, AirflowUser user)
+            throws IOException {
+        MwaaWebProxy proxy = proxies.get(environmentName);
+        if (proxy == null) {
+            throw new IOException("The environment's Airflow webserver is not running");
+        }
+        return proxy.callRestApi(request, user);
     }
 
     /** Floci's server certificate when TLS is on, {@code null} for a plain HTTP proxy. */

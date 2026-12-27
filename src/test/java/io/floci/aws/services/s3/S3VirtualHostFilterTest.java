@@ -126,6 +126,43 @@ class S3VirtualHostFilterTest {
         assertNull(S3VirtualHostFilter.extractBucket(host, baseHostname, DEFAULT_SUFFIXES));
     }
 
+    /** The Region a bucket-style host names after its first label, which an access point alias is served in. */
+    @ParameterizedTest
+    @CsvSource({
+            "ap-abc-s3alias.s3.us-east-1.localhost:4566,         us-east-1",
+            "ap-abc-s3alias.s3.dualstack.eu-west-1.amazonaws.com, eu-west-1",
+            "ap-abc-s3alias.s3-us-west-2.amazonaws.com,           us-west-2",
+            "ap-abc-s3alias.S3.EU-WEST-1.localhost,               eu-west-1"
+    })
+    void aBucketStyleHostNamesTheRegionAfterItsFirstLabel(String host, String region) {
+        assertEquals(region, S3VirtualHostFilter.hostRegion(host));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"ap-abc-s3alias.localhost:4566", "ap-abc-s3alias.s3.amazonaws.com", "us-east-1.localhost"})
+    void aBucketStyleHostNamesNoRegionWithoutOneAfterItsFirstLabel(String host) {
+        assertNull(S3VirtualHostFilter.hostRegion(host));
+    }
+
+    /** The Region a path-style host names, which an access point named in its path is served in. */
+    @ParameterizedTest
+    @CsvSource({
+            "s3.us-east-1.localhost:4566,          us-east-1",
+            "s3.dualstack.eu-west-1.amazonaws.com, eu-west-1",
+            "s3-us-west-2.amazonaws.com,           us-west-2",
+            "S3.EU-WEST-1.localhost,               eu-west-1"
+    })
+    void aPathStyleHostNamesItsRegion(String host, String region) {
+        assertEquals(region, S3VirtualHostFilter.pathStyleHostRegion(host));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"localhost:4566", "s3.amazonaws.com", "s3.localhost.localstack.cloud",
+            "floci.default.svc.cluster.local"})
+    void aPathStyleHostNamesNoRegionWithoutOne(String host) {
+        assertNull(S3VirtualHostFilter.pathStyleHostRegion(host));
+    }
+
     @ParameterizedTest
     @CsvSource({
             "edge.localhost.floci.io, edge.localhost.floci.io",

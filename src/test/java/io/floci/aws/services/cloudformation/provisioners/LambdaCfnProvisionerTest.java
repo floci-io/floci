@@ -153,14 +153,16 @@ class LambdaCfnProvisionerTest {
     }
 
     @Test
-    void adoptedFunctionKeepsItsOwnTags() {
+    void createRejectsAnExistingFunctionWithoutTouchingItsTags() {
         when(lambda.createFunction(eq(REGION), anyMap())).thenThrow(
                 new AwsException("ResourceConflictException", "Function already exist: my-fn", 409));
-        when(lambda.getFunction(REGION, "my-fn")).thenReturn(lambdaFunction("my-fn"));
         StackResource r = function(null);
 
-        provisioner.provision(r, props("my-fn", "team", "a", "env", "dev"), ctx());
+        AwsException conflict = assertThrows(AwsException.class,
+                () -> provisioner.provision(r, props("my-fn", "team", "a", "env", "dev"), ctx()));
 
+        assertEquals("ResourceConflictException", conflict.getErrorCode());
+        verify(lambda, never()).getFunction(any(), any());
         verify(lambda, never()).tagResource(any(), any());
         assertFalse(r.getAttributes().containsKey(TEMPLATE_TAG_KEYS_ATTR));
     }

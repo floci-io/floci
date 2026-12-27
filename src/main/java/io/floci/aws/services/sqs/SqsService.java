@@ -2,6 +2,8 @@ package io.floci.aws.services.sqs;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.EmulatorConfig.SqsServiceConfig.EndpointStrategy;
+import io.floci.aws.core.common.AccountPurgeable;
+import io.floci.aws.core.common.AwsArnShapes;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsEndpoints;
 import io.floci.aws.core.common.AwsException;
@@ -49,6 +51,7 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -63,11 +66,13 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.BooleanSupplier;
 import java.util.function.Function;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 @ApplicationScoped
-public class SqsService implements Resettable, ResourceProvider {
+public class SqsService implements Resettable, ResourceProvider, AccountPurgeable {
 
     private static final Logger LOG = Logger.getLogger(SqsService.class);
     private static final int DEDUP_WINDOW_SECONDS = 300; // 5 minutes
@@ -75,6 +80,8 @@ public class SqsService implements Resettable, ResourceProvider {
     private static final int MAX_RECEIVE_WAIT_TIME_SECONDS = 20;
     private static final int MAX_DELAY_SECONDS = 900;
     private static final int MAX_VISIBILITY_TIMEOUT_SECONDS = 43_200;
+    private static final int MAX_BATCH_ENTRY_ID_LENGTH = 80;
+    private static final Pattern BATCH_ENTRY_ID = Pattern.compile("[A-Za-z0-9_-]+");
     private static final int MAX_BATCH_ENTRIES = 10;
     private static final int MAX_LIST_QUEUES_RESULTS = 1000;
     private static final String LIST_QUEUES_TOKEN_NAMESPACE = "sqs-list-queues";
@@ -149,6 +156,21 @@ public class SqsService implements Resettable, ResourceProvider {
         boolean awaitRequested(long millis) throws InterruptedException {
             return requested.await(millis, TimeUnit.MILLISECONDS);
         }
+
+        /** Moves one message, unless the task is cancelled. False when nothing was moved. */
+        synchronized boolean unlessRequested(BooleanSupplier move) {
+            return !isRequested() && move.getAsBoolean();
+        }
+
+        /** Cancels the task and returns once no move of it is under way, so that none delivers afterwards. */
+        void requestAndAwaitMove() {
+            request();
+            awaitMove();
+        }
+
+        private synchronized void awaitMove() {
+            // A move holds this monitor until its message is delivered.
+        }
     }
 
     private static final class MoveTaskStore {
@@ -186,6 +208,10 @@ public class SqsService implements Resettable, ResourceProvider {
                 cleanup();
                 evictOldestTerminalTasks();
             }
+        }
+
+        private synchronized void remove(String taskHandle) {
+            entries.remove(taskHandle);
         }
 
         private synchronized void clear() {
@@ -473,6 +499,42 @@ public class SqsService implements Resettable, ResourceProvider {
         moveTasksByHandle.clear();
     }
 
+    /** Drops the messages and deduplication state of the account's queues, and stops the move tasks out of them. */
+    @Override
+    public void purgeAccount(String accountId) {
+        for (MoveTask task : moveTasksByHandle.values()) {
+            if (accountId.equals(AwsArnUtils.accountOrDefault(task.sourceArn(), null))) {
+                MoveTaskCancellation cancellation = moveTaskCancellation.remove(task.taskHandle());
+                if (cancellation != null) {
+                    // A move under way would otherwise deliver to a queue dropped below, and bring it back.
+                    cancellation.requestAndAwaitMove();
+                }
+                moveTasksByHandle.remove(task.taskHandle());
+            }
+        }
+        messagesByQueue.forEach((storageKey, messages) -> {
+            if (isQueueOf(accountId, storageKey)) {
+                messagesByQueue.remove(storageKey);
+                messages.close();
+            }
+        });
+        for (Map<String, ?> queueState : List.of(deduplicationCache, deduplicationIdentityCache, deduplicationLocks,
+                redrivePolicyCache)) {
+            queueState.keySet().removeIf(storageKey -> isQueueOf(accountId, storageKey));
+        }
+        // Last, so that a receive parked on one of the queues wakes up to find it gone.
+        for (String storageKey : queueLocks.keySet()) {
+            if (isQueueOf(accountId, storageKey)) {
+                notifyReceivers(storageKey);
+                queueLocks.remove(storageKey);
+            }
+        }
+    }
+
+    private static boolean isQueueOf(String accountId, String storageKey) {
+        return accountId.equals(queuePathAccount(storageKey, null));
+    }
+
     /**
      * Moves entries stored under a longer queue path, as a base URL with a path of its own gave
      * them, to the {@code region::/<account>/<name>} key every lookup now uses. It runs in the
@@ -739,11 +801,8 @@ public class SqsService implements Resettable, ResourceProvider {
     public Queue createQueue(String queueName, Map<String, String> attributes, Map<String, String> tags, String region) {
 
         boolean fifoRequested = attributes != null && "true".equalsIgnoreCase(attributes.get("FifoQueue"));
-        boolean hasFifoSuffix = queueName != null && queueName.endsWith(".fifo");
-        if (fifoRequested && !hasFifoSuffix) {
-            throw new AwsException("InvalidParameterValue",
-                    "The name of a FIFO queue can only end with '.fifo'.", 400);
-        }
+        validateQueueName(queueName, fifoRequested);
+        boolean hasFifoSuffix = queueName.endsWith(".fifo");
         if (!hasFifoSuffix && attributes != null && attributes.containsKey("FifoQueue")) {
             // A standard queue has no FifoQueue attribute, so SQS refuses even an explicit false.
             throw new AwsException("InvalidAttributeName", "Unknown Attribute FifoQueue.", 400);
@@ -758,6 +817,7 @@ public class SqsService implements Resettable, ResourceProvider {
         attributes = validateMessageRetentionPeriod(attributes);
         validateTimeoutAttributes(attributes);
         validatePolicy(attributes);
+        String redrivePolicy = validateRedrivePolicy(attributes);
         attributes = compactRedrivePolicies(attributes);
 
         String accountId = regionResolver.getAccountId();
@@ -799,6 +859,7 @@ public class SqsService implements Resettable, ResourceProvider {
             return withCurrentQueueUrl(existing, region);
         }
 
+        requireDeadLetterTarget(redrivePolicy, hasFifoSuffix, region);
         Queue queue = new Queue(queueName, queueUrl);
         queue.setAccountId(regionResolver.getAccountId());
         if (attributes != null) {
@@ -828,6 +889,26 @@ public class SqsService implements Resettable, ResourceProvider {
         messagesByQueue.put(storageKey, messages);
         LOG.infov("Created {0} queue: {1} in region {2}", queue.isFifo() ? "FIFO" : "standard", queueName, region);
         return queue;
+    }
+
+    private static void validateQueueName(String queueName, boolean fifoRequested) {
+        if (queueName == null) {
+            throw new AwsException("InvalidParameterValue",
+                    "Value for parameter QueueName is invalid. Reason: Must specify a queue name.", 400);
+        }
+        if (queueName.isEmpty()) {
+            throw new AwsException("InvalidParameterValue", "Queue name cannot be empty", 400);
+        }
+        boolean allowed = AwsArnShapes.isSqsQueueName(queueName);
+        if (fifoRequested && !(allowed && queueName.endsWith(".fifo"))) {
+            throw new AwsException("InvalidParameterValue",
+                    "The name of a FIFO queue can only include alphanumeric characters, hyphens, or underscores, "
+                            + "must end with .fifo suffix and be 1 to 80 in length.", 400);
+        }
+        if (!allowed) {
+            throw new AwsException("InvalidParameterValue",
+                    "Can only include alphanumeric characters, hyphens, or underscores. 1 to 80 in length", 400);
+        }
     }
 
     public void deleteQueue(String queueUrl, String region) {
@@ -936,8 +1017,7 @@ public class SqsService implements Resettable, ResourceProvider {
      */
     public String getQueueUrl(String queueName, String region, String ownerAccountId) {
         boolean named = ownerAccountId != null && !ownerAccountId.isEmpty();
-        if (queueName == null || queueName.length() > 80
-                || !queueName.matches("[a-zA-Z0-9_-]+(?:\\.fifo)?")
+        if (!AwsArnShapes.isSqsQueueName(queueName)
                 || named && !ownerAccountId.matches("\\d{12}")) {
             throw new AwsException("AWS.SimpleQueueService.NonExistentQueue",
                     "The specified queue does not exist for this wsdl version.", 400);
@@ -1419,6 +1499,68 @@ public class SqsService implements Resettable, ResourceProvider {
         }
     }
 
+    /**
+     * Refuses a RedrivePolicy that is not a JSON object, that lacks maxReceiveCount or deadLetterTargetArn, or whose
+     * maxReceiveCount is an integer outside 1 to 1000. Returns the policy as sent, whitespace included, which is how AWS repeats it in a refusal.
+     */
+    private static String validateRedrivePolicy(Map<String, String> attributes) {
+        String value = attributes == null ? null : attributes.get("RedrivePolicy");
+        // An empty value removes the policy.
+        if (value == null || value.isEmpty()) {
+            return value;
+        }
+        JsonNode policy;
+        try {
+            policy = STRICT_JSON_MAPPER.readTree(value);
+            if (!policy.isObject()) {
+                throw redrivePolicyNotAJsonMap();
+            }
+        } catch (JacksonException ignored) {
+            throw redrivePolicyNotAJsonMap();
+        }
+        for (String name : List.of("maxReceiveCount", "deadLetterTargetArn")) {
+            if (!policy.has(name)) {
+                throw invalidRedrivePolicy(value,
+                        "Redrive policy does not contain mandatory attribute: " + name + ".");
+            }
+        }
+        String count = JsonNodes.asText(policy.get("maxReceiveCount"));
+        if (count.matches("-?\\d+") && !count.matches("0*([1-9]\\d{0,2}|1000)")) {
+            throw invalidRedrivePolicy(value, "Invalid value for maxReceiveCount: " + count
+                    + ", valid values are from 1 to 1000 both inclusive.");
+        }
+        return value;
+    }
+
+    /** Refuses a RedrivePolicy naming a queue in another Region, one that does not exist, or one of the other type. */
+    private void requireDeadLetterTarget(String redrivePolicy, boolean fifo, String region) {
+        String dlqArn = redriveDlqArn(redrivePolicy);
+        String dlqUrl = dlqArn == null ? null : queueUrlFromArn(dlqArn, region);
+        if (dlqUrl == null) {
+            return;
+        }
+        if (!region.equals(AwsArnUtils.regionOrDefault(dlqArn, region))) {
+            throw invalidRedrivePolicy(redrivePolicy, "Dead-letter target must be in same region as the source.");
+        }
+        if (!queueExists(dlqUrl, region)) {
+            throw invalidRedrivePolicy(redrivePolicy, "Dead letter target does not exist.");
+        }
+        if (fifo != dlqUrl.endsWith(".fifo")) {
+            // AWS ends this message with two periods.
+            throw invalidRedrivePolicy(redrivePolicy, "Dead-letter queue must be same type of queue as the source..");
+        }
+    }
+
+    private static AwsException redrivePolicyNotAJsonMap() {
+        return new AwsException("InvalidAttributeValue",
+                "Invalid value for the parameter RedrivePolicy. Reason: Redrive policy is not a valid JSON map.", 400);
+    }
+
+    private static AwsException invalidRedrivePolicy(String policy, String reason) {
+        return new AwsException("InvalidParameterValue",
+                "Value " + policy + " for parameter RedrivePolicy is invalid. Reason: " + reason, 400);
+    }
+
     private static AwsException invalidPolicy() {
         return new AwsException("InvalidAttributeValue",
                 "Invalid value for the parameter Policy.", 400);
@@ -1453,6 +1595,30 @@ public class SqsService implements Resettable, ResourceProvider {
             throw new AwsException("AWS.SimpleQueueService.TooManyEntriesInBatchRequest",
                     "Maximum number of entries per request are " + MAX_BATCH_ENTRIES
                             + ". You have sent " + entryCount + ".", 400);
+        }
+    }
+
+    /**
+     * Reject a batch call whose entry {@code Id}s are not distinct, or hold anything but up to
+     * {@value #MAX_BATCH_ENTRY_ID_LENGTH} alphanumeric characters, hyphens and underscores. AWS fails the whole
+     * request and processes no entry. An entry without an {@code Id} fails it as well, since {@code Id} is required.
+     */
+    public void validateBatchEntryIds(List<String> ids) {
+        Set<String> seen = new HashSet<>();
+        for (String id : ids) {
+            if (id == null) {
+                throw new AwsException("MissingParameter",
+                        "The request must contain the parameter Entries." + (seen.size() + 1) + ".Id.", 400);
+            }
+            if (id.isEmpty() || id.length() > MAX_BATCH_ENTRY_ID_LENGTH || !BATCH_ENTRY_ID.matcher(id).matches()) {
+                throw new AwsException("AWS.SimpleQueueService.InvalidBatchEntryId",
+                        "A batch entry id can only contain alphanumeric characters, hyphens and underscores. "
+                                + "It can be at most " + MAX_BATCH_ENTRY_ID_LENGTH + " letters long.", 400);
+            }
+            if (!seen.add(id)) {
+                throw new AwsException("AWS.SimpleQueueService.BatchEntryIdsNotDistinct",
+                        "Id " + id + " repeated.", 400);
+            }
         }
     }
 
@@ -1780,11 +1946,12 @@ public class SqsService implements Resettable, ResourceProvider {
         String deadLetterTargetArn = rp != null ? rp.deadLetterTargetArn() : null;
         String dlqUrl = deadLetterTargetArn != null ? queueUrlFromArn(deadLetterTargetArn, region) : null;
 
-        // The claim takes dead-letter candidates out of the source, so only name a target that resolves
+        // The claim takes dead-letter candidates out of the source, so only name a target that exists: one deleted
+        // after the policy was set would lose them.
         GuardedMessageQueue guardedQueue = unexpiredMessages(storageKey, queue);
         GuardedMessageQueue.ClaimResult claimResult = guardedQueue.claimVisibleMessages(
                 maxMessages, effectiveTimeout, queue.isFifo(), maxReceiveCount,
-                dlqUrl != null ? deadLetterTargetArn : null);
+                dlqUrl != null && queueExists(dlqUrl, region) ? deadLetterTargetArn : null);
 
         List<Message> dlqCandidates = claimResult.dlqCandidates();
         if (!dlqCandidates.isEmpty()) {
@@ -1967,7 +2134,9 @@ public class SqsService implements Resettable, ResourceProvider {
         attributes = validateMessageRetentionPeriod(attributes);
         validateTimeoutAttributes(attributes);
         validatePolicy(attributes);
+        String redrivePolicy = validateRedrivePolicy(attributes);
         attributes = compactRedrivePolicies(attributes);
+        requireDeadLetterTarget(redrivePolicy, queue.isFifo(), region);
         if (attributes != null) {
             for (Map.Entry<String, String> entry : attributes.entrySet()) {
                 if (entry.getValue() == null || entry.getValue().isEmpty()) {
@@ -2060,12 +2229,13 @@ public class SqsService implements Resettable, ResourceProvider {
         long toMove = srcCounts.visible() + srcCounts.inFlight() + srcCounts.delayed();
 
         String taskHandle = "task-" + UUID.randomUUID();
+        // Before the task itself, so that whoever finds the task can cancel it.
+        MoveTaskCancellation cancelled = new MoveTaskCancellation();
+        moveTaskCancellation.put(taskHandle, cancelled);
         moveTasksByHandle.put(taskHandle, new MoveTask(
                 taskHandle, sourceArn, destinationArn,
                 maxNumberOfMessagesPerSecond, "RUNNING",
                 0L, toMove, clock.millis(), null));
-        MoveTaskCancellation cancelled = new MoveTaskCancellation();
-        moveTaskCancellation.put(taskHandle, cancelled);
 
         // Move the first message synchronously inside the request scope so callers
         // that poll the destination immediately after StartMessageMoveTask returns
@@ -2073,14 +2243,14 @@ public class SqsService implements Resettable, ResourceProvider {
         // remainder runs on the background worker at the requested rate, draining
         // one message at a time so the source queue stays observably populated.
         long initialMoved = 0;
-        if (moveOneMessage(srcQueueInitial, srcKey, destUrl, region)) {
+        final String destUrlFinal = destUrl;
+        if (cancelled.unlessRequested(() -> moveOneMessage(srcQueueInitial, srcKey, destUrlFinal, region))) {
             initialMoved = 1;
             updateMoveTaskCounter(taskHandle, initialMoved);
         }
 
-        final String destUrlFinal = destUrl;
         final long initialMovedFinal = initialMoved;
-        moveTaskExecutor.submit(() -> runMoveTask(taskHandle, srcKey,
+        moveTaskExecutor.submit(() -> runMoveTask(taskHandle, srcQueueInitial, srcKey,
                 destUrlFinal, maxNumberOfMessagesPerSecond, region, sourceArn,
                 destinationArn, cancelled, initialMovedFinal));
 
@@ -2146,7 +2316,7 @@ public class SqsService implements Resettable, ResourceProvider {
      *  has a window to stop the work before it finishes, and the source queue
      *  stays observably populated for the duration of the move (rather than
      *  being drained into worker memory all at once). */
-    private void runMoveTask(String taskHandle, String srcKey, String destUrl,
+    private void runMoveTask(String taskHandle, GuardedMessageQueue srcQueue, String srcKey, String destUrl,
                              int maxRate, String region, String sourceArn,
                              String destinationArn,
                              MoveTaskCancellation cancelled,
@@ -2154,7 +2324,6 @@ public class SqsService implements Resettable, ResourceProvider {
         long intervalMillis = maxRate > 0 ? Math.max(1L, 1000L / maxRate) : 0L;
         long moved = initialMoved;
         try {
-            GuardedMessageQueue srcQueue = getOrCreateQueue(srcKey);
             while (!cancelled.isRequested()) {
                 if (intervalMillis > 0) {
                     try {
@@ -2167,7 +2336,7 @@ public class SqsService implements Resettable, ResourceProvider {
                     }
                 }
                 removeExpiredMessages(srcKey);
-                if (!moveOneMessage(srcQueue, srcKey, destUrl, region)) {
+                if (!cancelled.unlessRequested(() -> moveOneMessage(srcQueue, srcKey, destUrl, region))) {
                     break;
                 }
                 moved++;
@@ -2210,6 +2379,11 @@ public class SqsService implements Resettable, ResourceProvider {
         return matching;
     }
 
+    /** The message move task {@code taskHandle} names, as it stands; empty for no such task. */
+    public Optional<MoveTask> moveTask(String taskHandle) {
+        return taskHandle == null ? Optional.empty() : Optional.ofNullable(moveTasksByHandle.get(taskHandle));
+    }
+
     public long cancelMessageMoveTask(String taskHandle, String region) {
         if (taskHandle == null) {
             throw new AwsException("InvalidParameterValue", "TaskHandle is required.", 400);
@@ -2241,7 +2415,10 @@ public class SqsService implements Resettable, ResourceProvider {
     }
 
     private static String redriveDlqArn(Queue queue) {
-        String raw = queue.getAttributes().get("RedrivePolicy");
+        return redriveDlqArn(queue.getAttributes().get("RedrivePolicy"));
+    }
+
+    private static String redriveDlqArn(String raw) {
         if (raw == null) {
             return null;
         }

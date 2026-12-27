@@ -1,6 +1,5 @@
 package io.floci.aws.services.kms.keytype;
 
-import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.kms.model.KmsKey;
 import io.floci.aws.services.kms.model.KmsKeySpec;
 import io.floci.aws.services.kms.model.KmsMessageType;
@@ -24,9 +23,8 @@ final class Sm2KeyType implements KmsKeyType {
 
     @Override
     public void generateKeyMaterial(KmsKey key, String region) throws GeneralSecurityException {
-        if (!region.equals("cn-north-1") && !region.equals("cn-northwest-1")) { // partition-literal: SM2 keys exist only in the China regions
-            throw new AwsException("UnsupportedOperationException",
-                    "KeySpec SM2 is not supported in this Region", 400);
+        if (!AsymmetricKeys.isChinaRegion(region)) {
+            throw AsymmetricKeys.notInRegion(key.getKeySpec());
         }
         BcEcKeys.generateKeyPair(key, CURVE, random);
     }
@@ -49,5 +47,10 @@ final class Sm2KeyType implements KmsKeyType {
         verifier.init(false, BcEcKeys.publicKeyParameters(key, CURVE));
         verifier.update(message, 0, message.length);
         return verifier.verifySignature(signature);
+    }
+
+    @Override
+    public byte[] deriveSharedSecret(KmsKey key, byte[] peerPublicKey) throws GeneralSecurityException {
+        return BcEcKeys.deriveSharedSecret(key, peerPublicKey, CURVE);
     }
 }

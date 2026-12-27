@@ -7,6 +7,7 @@ import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.RestAssuredJsonUtils;
+import io.floci.aws.testing.TestAccounts;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
@@ -99,6 +100,29 @@ class IamPassRoleEnforcementIntegrationTest {
 
         user.policy(allow("lambda:CreateFunction", "*") + "," + passRole(role, "lambda.amazonaws.com"));
         user.lambda().body(body).post("/2015-03-31/functions").then().statusCode(201);
+        cleanup.register(() -> admin("lambda").contentType("application/json")
+                .delete("/2015-03-31/functions/{name}", name));
+    }
+
+    // Catches: a role of another account passed to a service on the caller's own grant, which the IAM user guide
+    // rules out whatever that grant says: "You can only use the PassRole permission to pass an IAM role to a service
+    // that shares the same AWS account."
+    @Test
+    void anotherAccountsRoleIsNotPassedOnAWildcardPassRoleGrant() {
+        String foreign = EnforcementFixtures.createRole(cleanup, baseUri.getPort(), TestAccounts.randomId(), "/",
+                "fn-exec-foreign-" + suffix(), "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
+                        + "\"Action\":\"s3:*\",\"Resource\":\"*\"}]}");
+        String own = role("fn-exec-own");
+        User user = user("passrole-foreign-fn");
+        String name = "passrole-fn-" + suffix();
+        String body = """
+                {"FunctionName":"%s","Runtime":"nodejs20.x","Handler":"index.handler","Role":"%s"}""";
+        user.policy(allow("lambda:CreateFunction", "*") + "," + allow("iam:PassRole", "*"));
+
+        denied(user.lambda().body(body.formatted(name, foreign)).post("/2015-03-31/functions").then());
+
+        // The same grant passes a role of the caller's own account.
+        user.lambda().body(body.formatted(name, own)).post("/2015-03-31/functions").then().statusCode(201);
         cleanup.register(() -> admin("lambda").contentType("application/json")
                 .delete("/2015-03-31/functions/{name}", name));
     }
@@ -756,8 +780,8 @@ class IamPassRoleEnforcementIntegrationTest {
 
     @Test
     void aScheduleNeedsTheSchedulerActionOnItsArnAndPassRoleOnItsTargetsRole() {
-        String role = role("scheduler");
-        String other = role("scheduler-other");
+        String role = roleTrusting(SCHEDULER, "scheduler");
+        String other = roleTrusting(SCHEDULER, "scheduler-other");
         User user = user("passrole-scheduler");
         String name = "passrole-schedule-" + suffix();
         String path = "/schedules/" + name;
@@ -1200,7 +1224,11 @@ class IamPassRoleEnforcementIntegrationTest {
      */
     @Test
     void aCloudControlRequestNamingARoleNeedsPassRoleOnItForCloudFormation() {
-        String role = role("cloudcontrol");
+        String role = EnforcementFixtures.createRole(cleanup, baseUri.getPort(), ACCOUNT, "/",
+                "cloudcontrol-" + suffix(), """
+                        {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
+                          "Principal":{"Service":"cloudformation.amazonaws.com"},"Action":"sts:AssumeRole"}]}""",
+                "{\"Version\":\"2012-10-17\",\"Statement\":[" + allow("s3:*", "*") + "]}");
         User user = user("passrole-cloudcontrol");
         String list = "{\"TypeName\":\"AWS::S3::Bucket\",\"RoleArn\":\"" + role + "\"}";
         String actions = allow("cloudformation:ListResources", "*");
@@ -1482,10 +1510,12 @@ class IamPassRoleEnforcementIntegrationTest {
                 + "{\"namespaceName\":\"%s\",\"snapshotNamePrefix\":\"nightly\"}}}")
                 .formatted(action, namespace, role, namespace);
         String updateAction = "{\"scheduledActionName\":\"%s\",\"roleArn\":\"%s\"}".formatted(action, role);
+        // A scheduled action whose target creates a snapshot needs redshift-serverless:CreateSnapshot too.
         String actions = allow("redshift-serverless:CreateNamespace", "*") + ","
                 + allow("redshift-serverless:UpdateNamespace", "*") + ","
                 + allow("redshift-serverless:CreateScheduledAction", "*") + ","
-                + allow("redshift-serverless:UpdateScheduledAction", "*");
+                + allow("redshift-serverless:UpdateScheduledAction", "*") + ","
+                + allow("redshift-serverless:CreateSnapshot", "*");
 
         // A grant to pass the role to Redshift does not cover Redshift Serverless.
         user.policy(actions + "," + passRole(role, REDSHIFT));
@@ -2289,6 +2319,11 @@ class IamPassRoleEnforcementIntegrationTest {
         return EnforcementFixtures.createRole(cleanup, baseUri.getPort(), ACCOUNT, path, name + "-" + suffix(),
                 "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Action\":\"s3:*\","
                         + "\"Resource\":\"*\"}]}");
+    }
+
+    private String roleTrusting(String service, String name) {
+        return EnforcementFixtures.createRole(cleanup, baseUri.getPort(), ACCOUNT, "/", name + "-" + suffix(),
+                EnforcementFixtures.serviceTrust(service), EnforcementFixtures.policyOf(allow("s3:*", "*")));
     }
 
     private String instanceProfile(String roleName) {

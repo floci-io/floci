@@ -1,89 +1,56 @@
 package io.floci.aws.services.scheduler;
 
-import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.services.scheduler.model.DeadLetterConfig;
 import io.floci.aws.services.scheduler.model.EcsParameters;
 import io.floci.aws.services.scheduler.model.FlexibleTimeWindow;
 import io.floci.aws.services.scheduler.model.RetryPolicy;
 import io.floci.aws.services.scheduler.model.ScheduleRequest;
 import io.floci.aws.services.scheduler.model.Target;
-import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.services.sqs.model.Message;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.IamEnforcementProfile;
-import io.floci.aws.testing.PartitionCleanup;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
-import jakarta.inject.Inject;
 import org.junit.jupiter.api.AfterAll;
-import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.extension.RegisterExtension;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.ecs.EcsClient;
 import software.amazon.awssdk.services.ecs.model.DescribeTasksResponse;
 import software.amazon.awssdk.services.ecs.model.Task;
-import software.amazon.awssdk.services.iam.IamClient;
 
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.UUID;
 
+import static io.floci.aws.services.scheduler.SchedulerTestHarness.FOR_DEFAULT_GROUP;
 import static io.floci.aws.services.scheduler.SchedulerTestHarness.REGION;
 import static io.floci.aws.services.scheduler.SchedulerTestHarness.atExpression;
+import static io.floci.aws.services.scheduler.SchedulerTestHarness.attribute;
+import static io.floci.aws.services.scheduler.SchedulerTestHarness.createRole;
+import static io.floci.aws.services.scheduler.SchedulerTestHarness.deniedPattern;
 import static io.floci.aws.services.scheduler.SchedulerTestHarness.queueArn;
+import static io.floci.aws.services.scheduler.SchedulerTestHarness.trust;
 import static io.floci.aws.services.scheduler.SchedulerTestHarness.uniqueName;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @QuarkusTest
 @TestProfile(IamEnforcementProfile.class)
-class SchedulerEcsExecutionRoleIntegrationTest {
+class SchedulerEcsExecutionRoleIntegrationTest extends SchedulerExecutionRoleTestSupport {
 
-    private static final String ACCOUNT = "000000000000";
-    private static final String SCHEDULER = "scheduler.amazonaws.com";
-    private static final String SEND_MESSAGE =
-            "{\"Effect\":\"Allow\",\"Action\":\"sqs:SendMessage\",\"Resource\":\"*\"}";
-
-    private static IamClient iam;
     private static EcsClient ecs;
 
-    @Inject
-    ScheduleInvoker scheduleInvoker;
-
-    @Inject
-    SchedulerService schedulerService;
-
-    @Inject
-    SqsService sqsService;
-
-    @Inject
-    EmulatorConfig config;
-
-    @RegisterExtension
-    final PartitionCleanup cleanup = new PartitionCleanup();
-
-    private SchedulerTestHarness harness;
-
     @BeforeEach
-    void openClients() {
-        harness = new SchedulerTestHarness(schedulerService, scheduleInvoker, sqsService, config);
-        if (iam != null) {
-            return;
+    void openEcs() {
+        if (ecs == null) {
+            ecs = AwsTestClients.create(EcsClient.builder(), ACCOUNT, Region.US_EAST_1);
         }
-        iam = AwsTestClients.create(IamClient.builder(), ACCOUNT, Region.AWS_GLOBAL);
-        ecs = AwsTestClients.create(EcsClient.builder(), ACCOUNT, Region.US_EAST_1);
-    }
-
-    @AfterEach
-    void cleanUpSchedules() {
-        harness.cleanUp();
     }
 
     @AfterAll
-    static void closeClients() {
-        iam.close();
+    static void closeEcs() {
         ecs.close();
     }
 
@@ -101,10 +68,9 @@ class SchedulerEcsExecutionRoleIntegrationTest {
 
         fire(scenario);
 
-        Message record = deadLetter(scenario);
+        Message record = harness.deadLetter(scenario.dlqUrl());
         assertEquals("AccessDeniedException", attribute(record, "ERROR_CODE"));
-        assertEquals(denied(scenario, "ecs:RunTask", resources.taskDefinitionArn()),
-                attribute(record, "ERROR_MESSAGE"));
+        assertDenied(record, scenario, "ecs:RunTask", resources.taskDefinitionArn());
         assertEquals(0, startedTasks(scenario));
     }
 
@@ -116,9 +82,9 @@ class SchedulerEcsExecutionRoleIntegrationTest {
 
         fire(scenario);
 
-        Message record = deadLetter(scenario);
+        Message record = harness.deadLetter(scenario.dlqUrl());
         assertEquals("AccessDeniedException", attribute(record, "ERROR_CODE"));
-        assertEquals(denied(scenario, "iam:PassRole", resources.taskRoleArn()), attribute(record, "ERROR_MESSAGE"));
+        assertDenied(record, scenario, "iam:PassRole", resources.taskRoleArn());
         assertEquals(0, startedTasks(scenario));
     }
 
@@ -129,9 +95,9 @@ class SchedulerEcsExecutionRoleIntegrationTest {
 
         fire(scenario);
 
-        Message record = deadLetter(scenario);
+        Message record = harness.deadLetter(scenario.dlqUrl());
         assertEquals("AccessDeniedException", attribute(record, "ERROR_CODE"));
-        assertEquals(denied(scenario, "iam:PassRole", resources.taskRoleArn()), attribute(record, "ERROR_MESSAGE"));
+        assertDenied(record, scenario, "iam:PassRole", resources.taskRoleArn());
         assertEquals(0, startedTasks(scenario));
     }
 
@@ -161,9 +127,7 @@ class SchedulerEcsExecutionRoleIntegrationTest {
     @Test
     void roleTrustingSchedulerForTheScheduleGroup_runsTheTask() {
         Resources resources = resources(false);
-        String forGroup = "{\"StringEquals\":{\"aws:SourceAccount\":\"" + ACCOUNT + "\",\"aws:SourceArn\":"
-                + "\"arn:aws:scheduler:us-east-1:" + ACCOUNT + ":schedule-group/default\"}}";
-        Scenario scenario = schedule(resources, trust(SCHEDULER, forGroup),
+        Scenario scenario = schedule(resources, trust(SCHEDULER, FOR_DEFAULT_GROUP),
                 SEND_MESSAGE + "," + runTask(null) + "," + passRole(resources), overrideInput(resources));
 
         fire(scenario);
@@ -174,8 +138,10 @@ class SchedulerEcsExecutionRoleIntegrationTest {
     @Test
     void roleNotTrustingScheduler_runsNothingAndSendsNoDeadLetter() {
         Resources resources = resources(false);
-        Scenario scenario = schedule(resources, trust("ecs-tasks.amazonaws.com", null),
+        Scenario scenario = schedule(resources, trust(SCHEDULER, null),
                 SEND_MESSAGE + "," + runTask(null) + "," + passRole(resources), overrideInput(resources));
+        iam.updateAssumeRolePolicy(r -> r.roleName(scenario.roleName())
+                .policyDocument(trust("ecs-tasks.amazonaws.com", null)));
 
         fire(scenario);
 
@@ -210,12 +176,7 @@ class SchedulerEcsExecutionRoleIntegrationTest {
 
     private Scenario schedule(Resources resources, String trustDocument, String statements, String input) {
         String roleName = "sched-role-" + UUID.randomUUID().toString().substring(0, 8);
-        String roleArn = iam.createRole(r -> r.roleName(roleName).assumeRolePolicyDocument(trustDocument))
-                .role().arn();
-        cleanup.register(() -> iam.deleteRole(r -> r.roleName(roleName)));
-        String document = "{\"Version\":\"2012-10-17\",\"Statement\":[" + statements + "]}";
-        iam.putRolePolicy(r -> r.roleName(roleName).policyName("run").policyDocument(document));
-        cleanup.register(() -> iam.deleteRolePolicy(r -> r.roleName(roleName).policyName("run")));
+        String roleArn = createRole(iam, cleanup, roleName, trustDocument, statements);
 
         String dlqName = uniqueName("sched-role-dlq");
         String dlqUrl = harness.createQueue(dlqName);
@@ -255,30 +216,13 @@ class SchedulerEcsExecutionRoleIntegrationTest {
                 + resources.taskRoleArn() + "\"}";
     }
 
-    private static String trust(String service, String condition) {
-        return "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":"
-                + "{\"Service\":\"" + service + "\"},\"Action\":\"sts:AssumeRole\""
-                + (condition == null ? "" : ",\"Condition\":" + condition) + "}]}";
-    }
-
     private void fire(Scenario scenario) {
         harness.dispatcherFor(scenario.scheduleName()).tick(scenario.fireAt());
     }
 
-    private Message deadLetter(Scenario scenario) {
-        List<Message> messages = sqsService.receiveMessage(scenario.dlqUrl(), 10, 30, 0, REGION);
-        assertEquals(1, messages.size());
-        return messages.getFirst();
-    }
-
-    private static String attribute(Message message, String name) {
-        return message.getMessageAttributes().get(name).getStringValue();
-    }
-
-    private static String denied(Scenario scenario, String action, String resource) {
-        return "User: arn:aws:sts::" + ACCOUNT + ":assumed-role/" + scenario.roleName() + " is not authorized to "
-                + "perform: " + action + " on resource: " + resource + " because no identity-based policy allows "
-                + "the " + action + " action";
+    private static void assertDenied(Message record, Scenario scenario, String action, String resource) {
+        String message = attribute(record, "ERROR_MESSAGE");
+        assertTrue(message.matches(deniedPattern(scenario.roleName(), action, resource)), message);
     }
 
     private int startedTasks(Scenario scenario) {

@@ -8,16 +8,15 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.EpochSeconds;
 import io.floci.aws.core.common.FileTrees;
-import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
 import io.floci.aws.core.common.docker.ContainerBuilder;
+import io.floci.aws.core.common.docker.ContainerCommands;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
-import io.floci.aws.core.common.docker.RetryingTarCopier;
 import io.floci.aws.core.common.docker.RunLabelledContainers;
 import io.floci.aws.core.common.docker.StreamingDocker;
 import io.floci.aws.services.codebuild.BuildspecParser.ParsedArtifacts;
@@ -36,6 +35,7 @@ import io.floci.aws.services.ssm.SsmService;
 import io.floci.aws.services.ssm.model.Parameter;
 import io.floci.core.docker.ContainerDetector;
 import io.floci.core.docker.ContainerTeardown;
+import io.floci.core.docker.RetryingTarCopier;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
@@ -49,11 +49,11 @@ import java.io.Closeable;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.nio.file.PathMatcher;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -61,8 +61,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Supplier;
 import java.util.stream.Stream;
@@ -77,7 +75,6 @@ public class CodeBuildRunner implements ContainerTeardown, VpcDependencyProvider
     static final String RUN_LABEL = "io.floci.codebuild.run";
 
     private static final Logger LOG = Logger.getLogger(CodeBuildRunner.class);
-    private static final int FAILURE_OUTPUT_CHARS = 512;
 
     private final DockerClient dockerClient;
     /** Carries a phase's output, a stream that stays open for as long as the phase runs. */
@@ -307,7 +304,7 @@ public class CodeBuildRunner implements ContainerTeardown, VpcDependencyProvider
             // working directory with an explicit, awaited exec (run from "/", which always
             // exists) so the source copy, the phase execs that chdir into it, and the final
             // artifact copy can never race against container startup.
-            PhaseResult workDirResult = runPhase(containerId, "/", envList,
+            ContainerCommands.Result workDirResult = runPhase(containerId, "/", envList,
                     List.of("mkdir -p " + containerSrcDir), timeoutMinutes, stopFlag, null);
             if (workDirResult.stopped()) { finishStopped(build); return; }
             if (workDirResult.failed()) {
@@ -328,7 +325,7 @@ public class CodeBuildRunner implements ContainerTeardown, VpcDependencyProvider
             if (stopFlag.get()) { finishStopped(build); return; }
             beginPhase(build, "INSTALL");
             build.setCurrentPhase("INSTALL");
-            PhaseResult installResult = runPhase(containerId, containerSrcDir, envList,
+            ContainerCommands.Result installResult = runPhase(containerId, containerSrcDir, envList,
                     buildspec.installCommands(), timeoutMinutes, stopFlag, phaseLog.get());
             if (installResult.stopped()) { finishStopped(build); return; }
             if (installResult.failed()) {
@@ -343,7 +340,7 @@ public class CodeBuildRunner implements ContainerTeardown, VpcDependencyProvider
                 if (stopFlag.get()) { finishStopped(build); return; }
                 beginPhase(build, "PRE_BUILD");
                 build.setCurrentPhase("PRE_BUILD");
-                PhaseResult preBuildResult = runPhase(containerId, containerSrcDir, envList,
+                ContainerCommands.Result preBuildResult = runPhase(containerId, containerSrcDir, envList,
                         buildspec.preBuildCommands(), timeoutMinutes, stopFlag, phaseLog.get());
                 if (preBuildResult.stopped()) { finishStopped(build); return; }
                 if (preBuildResult.failed()) {
@@ -361,7 +358,7 @@ public class CodeBuildRunner implements ContainerTeardown, VpcDependencyProvider
                 if (stopFlag.get()) { finishStopped(build); return; }
                 beginPhase(build, "BUILD");
                 build.setCurrentPhase("BUILD");
-                PhaseResult buildResult = runPhase(containerId, containerSrcDir, envList,
+                ContainerCommands.Result buildResult = runPhase(containerId, containerSrcDir, envList,
                         buildspec.buildCommands(), timeoutMinutes, stopFlag, phaseLog.get());
                 if (buildResult.stopped()) { finishStopped(build); return; }
                 if (buildResult.failed()) {
@@ -378,7 +375,7 @@ public class CodeBuildRunner implements ContainerTeardown, VpcDependencyProvider
             if (stopFlag.get()) { finishStopped(build); return; }
             beginPhase(build, "POST_BUILD");
             build.setCurrentPhase("POST_BUILD");
-            PhaseResult postBuildResult = runPhase(containerId, containerSrcDir, envList,
+            ContainerCommands.Result postBuildResult = runPhase(containerId, containerSrcDir, envList,
                     buildspec.postBuildCommands(), timeoutMinutes, stopFlag, phaseLog.get());
             if (postBuildResult.stopped()) { finishStopped(build); return; }
             if (postBuildResult.failed()) {
@@ -722,101 +719,15 @@ public class CodeBuildRunner implements ContainerTeardown, VpcDependencyProvider
      * the phase ends so it sends on a last line without a newline, and its tail to the failure message. A null
      * {@code phaseLog} is for Floci's own commands, whose output is no part of the build log.
      */
-    PhaseResult runPhase(String containerId, String workDir, List<String> env, List<String> commands,
+    ContainerCommands.Result runPhase(String containerId, String workDir, List<String> env, List<String> commands,
                          int timeoutMinutes, AtomicBoolean stopFlag, ResultCallback.Adapter<Frame> phaseLog) {
         try {
-            return runPhaseCommands(containerId, workDir, env, commands, timeoutMinutes, stopFlag, phaseLog);
+            return ContainerCommands.run(dockerClient, streamingDockerClient, containerId, workDir, env, commands,
+                    Duration.ofMinutes(timeoutMinutes), stopFlag, phaseLog);
         } finally {
             if (phaseLog != null) {
                 phaseLog.onComplete();
             }
-        }
-    }
-
-    private PhaseResult runPhaseCommands(String containerId, String workDir, List<String> env, List<String> commands,
-                                         int timeoutMinutes, AtomicBoolean stopFlag,
-                                         ResultCallback.Adapter<Frame> phaseLog) {
-        if (commands.isEmpty()) {
-            return PhaseResult.ofSuccess();
-        }
-        if (stopFlag.get()) {
-            return PhaseResult.ofStopped();
-        }
-
-        String script = String.join("\n", commands);
-        String[] cmd = {"sh", "-e", "-c", script};
-
-        Closeable phaseOutput = null;
-        try {
-            String execId = dockerClient.execCreateCmd(containerId)
-                    .withCmd(cmd)
-                    .withWorkingDir(workDir)
-                    .withEnv(env)
-                    .withAttachStdout(true)
-                    .withAttachStderr(true)
-                    .exec()
-                    .getId();
-
-            CountDownLatch latch = new CountDownLatch(1);
-            OutputTail outputCapture = new OutputTail();
-
-            phaseOutput = streamingDockerClient.execStartCmd(execId).exec(new ResultCallback.Adapter<Frame>() {
-                @Override
-                public void onNext(Frame frame) {
-                    if (frame.getPayload() != null) {
-                        outputCapture.write(frame.getPayload());
-                        if (phaseLog != null) {
-                            phaseLog.onNext(frame);
-                        }
-                    }
-                }
-                @Override
-                public void onComplete() { latch.countDown(); }
-                @Override
-                public void onError(Throwable t) { latch.countDown(); }
-            });
-
-            boolean completed = latch.await(timeoutMinutes, TimeUnit.MINUTES);
-            if (!completed) {
-                // Its output would otherwise hold a streaming connection for as long as the command runs on.
-                closePhaseOutput(phaseOutput);
-                return PhaseResult.ofFailure("Phase timed out after " + timeoutMinutes + " minutes");
-            }
-            if (stopFlag.get()) {
-                return PhaseResult.ofStopped();
-            }
-
-            Long exitCode = dockerClient.inspectExecCmd(execId).exec().getExitCodeLong();
-            if (exitCode != null && exitCode != 0) {
-                String output = outputCapture.asString().stripTrailing();
-                String msg = "Exit code " + exitCode;
-                if (!output.isBlank()) {
-                    msg += ": " + output.substring(Math.max(0, output.length() - FAILURE_OUTPUT_CHARS));
-                }
-                return PhaseResult.ofFailure(msg);
-            }
-            return PhaseResult.ofSuccess();
-
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            closePhaseOutput(phaseOutput);
-            return PhaseResult.ofStopped();
-        } catch (Exception e) {
-            if (stopFlag.get()) {
-                return PhaseResult.ofStopped();
-            }
-            return PhaseResult.ofFailure(e.getMessage());
-        }
-    }
-
-    private static void closePhaseOutput(Closeable phaseOutput) {
-        if (phaseOutput == null) {
-            return;
-        }
-        try {
-            phaseOutput.close();
-        } catch (IOException e) {
-            LOG.debugv(e, "Could not close a CodeBuild phase's output stream");
         }
     }
 
@@ -1134,70 +1045,5 @@ public class CodeBuildRunner implements ContainerTeardown, VpcDependencyProvider
         if (filename.endsWith(".xml")) { return "application/xml"; }
         if (filename.endsWith(".html")) { return "text/html"; }
         return "text/plain";
-    }
-
-    /**
-     * The last bytes a phase printed. Only the tail reaches the failure message, so a phase that
-     * prints gigabytes of logs does not hold them all in the heap. Trailing whitespace is held
-     * apart until more output follows it, so a long run of blank lines cannot push the last
-     * error out of the tail before the message strips it. The tail keeps eight bytes for every
-     * character of the message, so it always decodes to more than {@link #FAILURE_OUTPUT_CHARS}
-     * characters and a character cut in half at its start never reaches the message.
-     */
-    private static final class OutputTail {
-        private final ByteTail content = new ByteTail(FAILURE_OUTPUT_CHARS * 8);
-        private final ByteTail trailingWhitespace = new ByteTail(FAILURE_OUTPUT_CHARS * 8);
-
-        synchronized void write(byte[] bytes) {
-            int contentEnd = bytes.length;
-            while (contentEnd > 0 && Character.isWhitespace(bytes[contentEnd - 1])) {
-                contentEnd--;
-            }
-            if (contentEnd > 0) {
-                content.append(trailingWhitespace.buffer, 0, trailingWhitespace.length);
-                trailingWhitespace.length = 0;
-                content.append(bytes, 0, contentEnd);
-            }
-            trailingWhitespace.append(bytes, contentEnd, bytes.length - contentEnd);
-        }
-
-        synchronized String asString() {
-            return new String(content.buffer, 0, content.length, StandardCharsets.UTF_8);
-        }
-    }
-
-    private static final class ByteTail {
-        private final byte[] buffer;
-        private int length;
-
-        ByteTail(int capacity) {
-            buffer = new byte[capacity];
-        }
-
-        void append(byte[] bytes, int offset, int count) {
-            if (count >= buffer.length) {
-                System.arraycopy(bytes, offset + count - buffer.length, buffer, 0, buffer.length);
-                length = buffer.length;
-                return;
-            }
-            int overflow = length + count - buffer.length;
-            if (overflow > 0) {
-                System.arraycopy(buffer, overflow, buffer, 0, length - overflow);
-                length -= overflow;
-            }
-            System.arraycopy(bytes, offset, buffer, length, count);
-            length += count;
-        }
-    }
-
-    private enum PhaseStatus { SUCCEEDED, FAILED, STOPPED }
-
-    record PhaseResult(PhaseStatus status, String errorMessage) {
-        boolean succeeded() { return status == PhaseStatus.SUCCEEDED; }
-        boolean failed() { return status == PhaseStatus.FAILED; }
-        boolean stopped() { return status == PhaseStatus.STOPPED; }
-        static PhaseResult ofSuccess() { return new PhaseResult(PhaseStatus.SUCCEEDED, null); }
-        static PhaseResult ofFailure(String msg) { return new PhaseResult(PhaseStatus.FAILED, msg); }
-        static PhaseResult ofStopped() { return new PhaseResult(PhaseStatus.STOPPED, null); }
     }
 }

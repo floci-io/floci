@@ -46,10 +46,14 @@ class ResourceGroupsTest {
                         .description("compat tag group")
                         .resourceQuery(ResourceQuery.builder().type(QueryType.TAG_FILTERS_1_0).query(query).build()));
                 String arn = created.group().groupArn();
+                // Group accepts a name as well as an ARN. The modeled ARN regex excludes EUSC Region names.
+                // Keep this lifecycle portable; capacityPoolLifecycle separately exercises ARN requests.
                 try {
+                    assertThat(arn).startsWith("arn:" + TestFixtures.partition() + ":resource-groups:"
+                            + TestFixtures.region().id() + ":").endsWith(":group/" + name);
                     assertThat(created.resourceQuery().type()).isEqualTo(QueryType.TAG_FILTERS_1_0);
                     assertThat(created.resourceQuery().query()).isEqualTo(query);
-                    assertThat(groups.getGroupQuery(request -> request.group(arn)).groupQuery().resourceQuery().query())
+                    assertThat(groups.getGroupQuery(request -> request.group(name)).groupQuery().resourceQuery().query())
                             .isEqualTo(query);
                     assertThat(groups.listGroupsPaginator(request -> request.maxResults(1)).stream()
                             .flatMap(page -> page.groupIdentifiers().stream()))
@@ -60,12 +64,12 @@ class ResourceGroupsTest {
                             .name(GroupFilterName.CONFIGURATION_TYPE).values("AWS::EC2::CapacityReservationPool")
                             .build())).groupIdentifiers()).extracting(GroupIdentifier::groupName)
                             .doesNotContain(name);
-                    assertThat(groups.listGroupResources(request -> request.group(arn)).resourceIdentifiers())
+                    assertThat(groups.listGroupResources(request -> request.group(name)).resourceIdentifiers())
                             .extracting(ResourceIdentifier::resourceArn).containsExactly(queueArn);
-                    assertThatThrownBy(() -> groups.groupResources(request -> request.group(arn)
+                    assertThatThrownBy(() -> groups.groupResources(request -> request.group(name)
                             .resourceArns(queueArn))).isInstanceOf(BadRequestException.class);
                 } finally {
-                    groups.deleteGroup(request -> request.group(arn));
+                    groups.deleteGroup(request -> request.group(name));
                 }
                 assertThat(groups.listGroupsPaginator(request -> request.maxResults(50)).stream()
                         .flatMap(page -> page.groupIdentifiers().stream()))

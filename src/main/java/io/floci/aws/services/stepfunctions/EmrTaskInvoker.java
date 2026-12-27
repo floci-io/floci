@@ -124,14 +124,17 @@ public class EmrTaskInvoker {
      * Best effort, for a {@code .sync} Task that ends before its job does: Step Functions "will make a
      * best-effort attempt to cancel the task", and addStep's IAM policy grants it CancelSteps. A cluster
      * is left running, since "Step Functions does not terminate an Amazon EMR cluster automatically if
-     * execution is stopped."
+     * execution is stopped." A CancelSteps {@code cancels} refuses is not made, and the step runs on.
      */
-    void abandon(Job job, String region) {
+    void abandon(Job job, String region, AslExecutor.CancelGuard cancels) {
         if (!"addStep".equals(job.api())) {
             return;
         }
         ObjectNode request = clusterRequest(job.clusterId());
         request.putArray("StepIds").add(job.stepId());
+        if (!cancels.allows("CancelSteps", request)) {
+            return;
+        }
         try {
             call("CancelSteps", request, region);
         } catch (AslExecutor.FailStateException e) {

@@ -1,7 +1,6 @@
 package io.floci.aws.services.ec2;
 
 import io.floci.aws.core.common.AwsArnUtils;
-import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.StoredResourceArns;
@@ -136,7 +135,8 @@ public class Ec2StoredResourceArns implements StoredResourceArns {
     /**
      * The launches of a CreateFleet request ({@link Ec2LaunchTemplateInputs#fleetConfigs}), one for each override of
      * each config, or for a config giving none, each from the version of the launch template its config names, with
-     * what it takes from that version's data ({@link Ec2LaunchTemplateInputs#fleetTaken}), as the fleet applies them.
+     * what it takes from that version's data ({@link Ec2LaunchTemplateInputs#fleetTaken}), as the fleet applies them,
+     * and, for each its target capacity reaches ({@link #fleetLaunches}), what it uses beside them ({@link #using}).
      * A config naming no template the caller holds is left out.
      */
     @Override
@@ -147,6 +147,8 @@ public class Ec2StoredResourceArns implements StoredResourceArns {
         }
         MultivaluedMap<String, String> sent = new MultivaluedHashMap<>();
         request.forEach(sent::putSingle);
+        // Launched only where every config's template is held, so the launches line up with these.
+        List<FleetLaunch> reached = fleetLaunches(request, region);
         List<StoredResourceArns.Launch> launches = new ArrayList<>();
         for (Ec2LaunchTemplateInputs.FleetConfig config : Ec2LaunchTemplateInputs.fleetConfigs(sent)) {
             Optional<LaunchTemplateData> data = ec2.heldLaunchTemplateData(region, config.launchTemplateId(),
@@ -159,11 +161,48 @@ public class Ec2StoredResourceArns implements StoredResourceArns {
             putIfSent(names, "LaunchTemplateName", config.launchTemplateName());
             putIfSent(names, "Version", config.version());
             for (Ec2LaunchTemplateInputs.FleetOverride override : config.launches()) {
-                launches.add(new StoredResourceArns.Launch(Map.copyOf(names),
-                        MAPPER.valueToTree(Ec2LaunchTemplateInputs.fleetTaken(data.get(), override))));
+                JsonNode parameters = MAPPER.valueToTree(Ec2LaunchTemplateInputs.fleetTaken(data.get(), override));
+                launches.add(launches.size() < reached.size()
+                        ? using(Map.copyOf(names), parameters, reached.get(launches.size()), region)
+                        : new StoredResourceArns.Launch(Map.copyOf(names), parameters));
             }
         }
         return List.copyOf(launches);
+    }
+
+    /**
+     * A launch of a CreateFleet request with what it uses beside what it takes from its template, as a RunInstances
+     * request naming that template would ({@link #used}, {@link #made}), as its handler launches it
+     * ({@link Ec2Service#runInstances}): the network interface it makes, a fleet's launch being placed on none its
+     * template names, in the subnet, VPC and zone it is placed in ({@link Ec2LaunchTemplateInputs#fleetPlacement}); the
+     * {@code default} security group of that VPC where its template gives it no group; and the volumes its image and
+     * its template give it in that zone, those of the devices its override maps aside, which are the request's own
+     * ({@link #fleetVolumes}).
+     */
+    private StoredResourceArns.Launch using(Map<String, String> names, JsonNode parameters, FleetLaunch launch,
+                                            String region) {
+        Ec2LaunchTemplateInputs.FleetPlacement placed = Ec2LaunchTemplateInputs.fleetPlacement(launch.template(),
+                launch.override());
+        Optional<Ec2Service.LaunchPlacement> placement = ec2.launchPlacement(region, placed.subnetId(),
+                placed.availabilityZone(), null);
+        Map<String, List<Used>> used = new LinkedHashMap<>();
+        Map<String, List<Object>> made = new LinkedHashMap<>();
+        used.put("network-interface", List.of(Used.made()));
+        made.put("network-interface", placement.<List<Object>>map(found -> List.of(Ec2Service.launchInterface(found)))
+                .orElse(List.of()));
+        if (Ec2LaunchTemplateInputs.fleetTaken(launch.template(), launch.override()).getSecurityGroupIds().isEmpty()) {
+            used.put("security-group", ec2.launchDefaultSecurityGroupId(region, placed.subnetId(),
+                    placed.availabilityZone(), null).map(Used::new).stream().toList());
+        }
+        List<Object> volumes = fleetMappings(launch).<List<Object>>map(mappings -> List.copyOf(ec2.launchVolumesBeside(
+                region, fleetImageId(launch), mappings,
+                placement.map(Ec2Service.LaunchPlacement::availabilityZone).orElse(null),
+                launch.override().blockDeviceMappings()))).orElse(List.of());
+        if (!volumes.isEmpty()) {
+            used.put("volume", List.of(Used.made()));
+            made.put("volume", volumes);
+        }
+        return new StoredResourceArns.Launch(names, parameters, Map.copyOf(used), Map.copyOf(made));
     }
 
     private static void putIfSent(Map<String, String> names, String member, String value) {
@@ -252,17 +291,14 @@ public class Ec2StoredResourceArns implements StoredResourceArns {
         if ("network-interface".equals(type)) {
             return placement.<List<Object>>map(found -> List.of(Ec2Service.launchInterface(found))).orElse(List.of());
         }
-        List<LaunchTemplateData.BlockDeviceMapping> mappings;
-        try {
-            mappings = Ec2LaunchTemplateInputs.launchMappings(launch.template(),
-                    Ec2LaunchTemplateInputs.blockDeviceMappings(launch.sent(), ""));
-        } catch (AwsException expected) {
-            // The launch refuses the same mappings itself, so it makes no volume to check.
+        Optional<List<LaunchTemplateData.BlockDeviceMapping>> mappings = Ec2LaunchTemplateInputs.appliedMappings(
+                launch.template(), Ec2LaunchTemplateInputs.blockDeviceMappings(launch.sent(), ""));
+        if (mappings.isEmpty()) {
             return List.of();
         }
         String imageId = isSet(request.get("ImageId")) ? request.get("ImageId")
                 : launch.taken() == null ? null : launch.taken().getImageId();
-        return List.copyOf(ec2.launchVolumes(region, imageId, mappings,
+        return List.copyOf(ec2.launchVolumes(region, imageId, mappings.get(),
                 placement.map(Ec2Service.LaunchPlacement::availabilityZone).orElse(null)));
     }
 
@@ -294,18 +330,29 @@ public class Ec2StoredResourceArns implements StoredResourceArns {
             if (override.blockDeviceMappings().isEmpty()) {
                 continue;
             }
-            List<LaunchTemplateData.BlockDeviceMapping> mappings;
-            try {
-                mappings = Ec2LaunchTemplateInputs.launchMappings(launch.template(), override.blockDeviceMappings());
-            } catch (AwsException expected) {
-                // The fleet refuses the same mappings itself, so it makes no volume to check.
+            Optional<List<LaunchTemplateData.BlockDeviceMapping>> mappings = fleetMappings(launch);
+            if (mappings.isEmpty()) {
                 return List.of();
             }
-            String imageId = isSet(override.imageId()) ? override.imageId() : launch.template().getImageId();
-            volumes.addAll(ec2.launchVolumes(region, imageId, mappings, fleetZone(launch, region),
+            volumes.addAll(ec2.launchVolumes(region, fleetImageId(launch), mappings.get(), fleetZone(launch, region),
                     override.blockDeviceMappings()));
         }
         return List.copyOf(volumes);
+    }
+
+    /**
+     * The block device mappings a fleet's launch applies: its override's merged over its template's
+     * ({@link Ec2LaunchTemplateInputs#appliedMappings}); empty where the fleet refuses them, making no volume.
+     */
+    private static Optional<List<LaunchTemplateData.BlockDeviceMapping>> fleetMappings(FleetLaunch launch) {
+        return Ec2LaunchTemplateInputs.appliedMappings(launch.template(), launch.override().blockDeviceMappings());
+    }
+
+    /**
+     * The image a fleet's launch launches: its override's where it gives one that is not blank, else its template's.
+     */
+    private static String fleetImageId(FleetLaunch launch) {
+        return isSet(launch.override().imageId()) ? launch.override().imageId() : launch.template().getImageId();
     }
 
     /** A launch of a CreateFleet request: one of a config's overrides, with the launch template data it names. */

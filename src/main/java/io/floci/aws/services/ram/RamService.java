@@ -376,6 +376,30 @@ public class RamService implements StoredResourceArns {
     }
 
     /**
+     * The resource share or invitation {@code arn} names, as the handler acting on it for the caller finds it, read in
+     * place: a share in the account that owns it, which the ARN names, when the caller may see it as GetResourceShares
+     * shows it, and an invitation the caller received, which is kept in its own account, of a share in the ARN's
+     * Region. Empty for any other ARN, so a decision never turns on a resource RAM hides from the caller.
+     */
+    @Override
+    public Optional<Object> heldRecord(String arn) {
+        if (!isValidArn(arn) || !(shares instanceof AccountAwareStorageBackend<ResourceShare> aware)) {
+            return Optional.empty();
+        }
+        String caller = aware.accountId();
+        if (isResourceShareArn(arn)) {
+            return AccountAwareStorageBackend.readInAccount(shares, AwsArnUtils.parse(arn).accountId(), arn)
+                    .filter(share -> isVisible(share, caller, "SELF") || isVisible(share, caller, "OTHER-ACCOUNTS"))
+                    .<Object>map(share -> share);
+        }
+        String region = AwsArnUtils.parse(arn).region();
+        return AccountAwareStorageBackend.readInAccount(invitations, caller, arn)
+                .filter(invitation -> caller.equals(invitation.receiverAccountId()))
+                .filter(invitation -> region.equals(extractRegion(invitation.resourceShareArn())))
+                .<Object>map(invitation -> invitation);
+    }
+
+    /**
      * The tags held on the resource share stored under {@code arn}, in the account that owns it, which the ARN names,
      * read in place, when the caller may see that share as GetResourceShares shows it: one it owns, or one another
      * account made visible to it. Shares are kept by their whole ARN, so the ARN is matched whole. Empty for an ARN

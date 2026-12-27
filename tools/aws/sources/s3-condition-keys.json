@@ -4,13 +4,49 @@
       "https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazons3.html",
       "https://docs.aws.amazon.com/AmazonS3/latest/userguide/UsingKMSEncryption.html",
       "https://docs.aws.amazon.com/service-authorization/latest/reference/reference_policies_actions-resources-contextkeys.html",
-      "https://docs.aws.amazon.com/service-authorization/latest/reference/list_kms.html"
+      "https://docs.aws.amazon.com/service-authorization/latest/reference/list_kms.html",
+      "https://docs.aws.amazon.com/AmazonS3/latest/userguide/security_iam_service-with-iam.html",
+      "https://docs.aws.amazon.com/AmazonS3/latest/userguide/conditional-writes-enforce.html",
+      "https://docs.aws.amazon.com/AmazonS3/latest/userguide/example-bucket-policies.html"
     ],
     "fetcher": "tools/aws/fetch_s3_conditions.py",
-    "retrieved": "2026-12-14",
-    "note": "Each S3 key the S3 user guide gives the format of the ARN a policy names it by, with the key's row of the Service Authorization Reference's table of condition keys, the guide's sentence giving the format and its sentence saying the key S3 uses is the one the policy is checked on, the service of the format's prefix as the reference's list gives it, and the resource type whose ARN the format is, its page's table of resource types naming it with its ARN, each copied as it stands."
+    "retrieved": "2026-12-22",
+    "note": "Each S3 key the S3 user guide gives the format of the ARN a policy names it by, with the key's row of the Service Authorization Reference's table of condition keys, the guide's sentence giving the format and its sentence saying the key S3 uses is the one the policy is checked on, the service of the format's prefix as the reference's list gives it, and the resource type whose ARN the format is, its page's table of resource types naming it with its ARN, each copied as it stands; and the S3 and IAM page's sentences saying each key of the service is what the request member of its name at a location gives, with that service, its prefix and the location, and their example's key, action, query parameter and request; and the conditional writes page's sentences naming the operations its key exempts, which its policies' Allow statements on the key allow, and the requests that must carry a conditional header, which its Deny statement on the key refuses without one, with the value those statements give the key for each operation."
   },
   "keys": [
+    {
+      "key": "s3:InventoryAccessibleOptionalFields",
+      "row": "Filters access by restricting which optional metadata fields a user can add when configuring S3 Inventory reports",
+      "member": "OptionalFields",
+      "operations": [
+        "PutBucketInventoryConfiguration"
+      ],
+      "action": "s3:PutInventoryConfiguration",
+      "sentences": [
+        "Some object metadata fields in S3 Inventory report configurations are optional, meaning that they're available by default but they can be restricted when you grant a user the s3:PutInventoryConfiguration permission.",
+        "You can control whether users can include these optional metadata fields in their reports by using the s3:InventoryAccessibleOptionalFields condition key.",
+        "For a list of the optional metadata fields available in S3 Inventory, see OptionalFields in the Amazon Simple Storage Service API Reference."
+      ]
+    },
+    {
+      "key": "s3:ObjectCreationOperation",
+      "row": "Filters access by whether or not the operation creates an object",
+      "operationValues": {
+        "CompleteMultipartUpload": "true",
+        "CopyObject": "true",
+        "CreateMultipartUpload": "false",
+        "PutObject": "true",
+        "UploadPart": "false",
+        "UploadPartCopy": "false"
+      },
+      "exemptSentence": "For multipart uploads you must specify the s3:ObjectCreationOperation condition key to exempt the CreateMultipartUpload, UploadPart, and UploadPartCopy operations, as these APIs don't accept conditional headers.",
+      "allowsSentence": "This policy also sets the s3:ObjectCreationOperation condition key which allows for multipart uploads using the CreateMultipartUpload, UploadPart, and UploadPartCopy APIs.",
+      "boundSentences": [
+        "All PutObject and CompleteMultipartUpload requests to the specified bucket must include the if-match header to succeed.",
+        "All PutObject and CompleteMultipartUpload requests to the specified bucket must include the if-none-match header to succeed.",
+        "CopyObject requests without an If-None-Match or If-Match HTTP header fail with a 403 Access Denied error."
+      ]
+    },
     {
       "key": "s3:x-amz-server-side-encryption-aws-kms-key-id",
       "service": "AWS Key Management Service",
@@ -22,5 +58,19 @@
       "formatSentence": "To specify the KMS key, you must use a key Amazon Resource Name (ARN) that is in the arn:aws:kms:region:acct-id:key/key-id format.",
       "usedSentence": "Regardless, the AWS KMS key ID that Amazon S3 uses for object encryption must match the AWS KMS key ID in the policy, otherwise Amazon S3 denies the request."
     }
-  ]
+  ],
+  "sameName": {
+    "service": "Amazon S3",
+    "namespace": "s3",
+    "location": "header",
+    "sentence": "Each Amazon S3 condition key maps to the same name request header allowed by the API on which the condition can be set.",
+    "behaviourSentence": "Amazon S3\u2010specific condition keys dictate the behavior of the same name request headers.",
+    "example": {
+      "key": "s3:versionid",
+      "action": "s3:GetObjectVersion",
+      "parameter": "versionId",
+      "request": "GET Object",
+      "sentence": "For example, the condition key s3:VersionId used to grant conditional permission for the s3:GetObjectVersion permission defines behavior of the versionId query parameter that you set in a GET Object request."
+    }
+  }
 }

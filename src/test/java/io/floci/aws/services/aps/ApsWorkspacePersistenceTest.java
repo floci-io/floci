@@ -20,17 +20,23 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class ApsWorkspacePersistenceTest {
@@ -40,6 +46,9 @@ class ApsWorkspacePersistenceTest {
     private static final ApsEndpointFormatter ENDPOINTS = new ApsEndpointFormatter(false, null, null);
     private static final TlsCertificateManager CERTIFICATES = mock(TlsCertificateManager.class);
     private static final CortexAdminClient CORTEX = mock(CortexAdminClient.class);
+    private static final String CORTEX_URL = "http://cortex.test:9009";
+    private static final String WORKSPACES = "aps-workspaces.json";
+    private static final String TENANTS_TO_DELETE = "aps-cortex-tenants-to-delete.json";
 
     @TempDir
     Path directory;
@@ -135,6 +144,124 @@ class ApsWorkspacePersistenceTest {
             shutdown(originalStores);
             shutdown(restoredStores);
         }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"hybrid", "persistent"})
+    void aTenantKeptToDeleteOverARestartIsDeletedByTheNextCortexAndForgotten(String mode) {
+        Map<String, StorageBackend<String, ?>> originalStores = new HashMap<>();
+        Map<String, StorageBackend<String, ?>> restoredStores = new HashMap<>();
+        Map<String, StorageBackend<String, ?>> laterStores = new HashMap<>();
+        CortexAdminClient cortex = keepingData();
+        try {
+            // Deleted while no Cortex ran: its samples, which Cortex lists nowhere, are kept to delete.
+            ApsService first = service(directory, mode, originalStores, cortex, null);
+            String workspaceId = first.createWorkspace(REGION, "deleted", Map.of(), null, null).getWorkspaceId();
+            first.deleteWorkspace(REGION, workspaceId);
+            originalStores.values().forEach(StorageBackend::flush);
+
+            started(cortex);
+            service(directory, mode, restoredStores, cortex, null).syncedCortex();
+            verify(cortex).deleteTenant(CORTEX_URL, ACCOUNT + "_" + workspaceId);
+            restoredStores.values().forEach(StorageBackend::flush);
+            service(directory, mode, laterStores, cortex, null).syncedCortex();
+            verify(cortex, times(1)).deleteTenant(anyString(), anyString());
+        } finally {
+            shutdown(originalStores);
+            shutdown(restoredStores);
+            shutdown(laterStores);
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"hybrid", "persistent"})
+    void aStopRightAfterTheWorkspaceWentStillHasItsTenantDeleted(String mode) {
+        Map<String, StorageBackend<String, ?>> originalStores = new HashMap<>();
+        Map<String, StorageBackend<String, ?>> restoredStores = new HashMap<>();
+        CortexAdminClient cortex = keepingData();
+        try {
+            ApsService first = service(directory, mode, originalStores, cortex, call -> {
+                call.callRealMethod();
+                throw new IllegalStateException("Floci stopped");
+            });
+            String workspaceId = first.createWorkspace(REGION, "deleted", Map.of(), null, null).getWorkspaceId();
+            assertThrows(IllegalStateException.class, () -> first.deleteWorkspace(REGION, workspaceId));
+            originalStores.values().forEach(StorageBackend::flush);
+
+            started(cortex);
+            service(directory, mode, restoredStores, cortex, null).syncedCortex();
+            verify(cortex).deleteTenant(CORTEX_URL, ACCOUNT + "_" + workspaceId);
+        } finally {
+            shutdown(originalStores);
+            shutdown(restoredStores);
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"hybrid", "persistent"})
+    void aStopBeforeTheWorkspaceWentKeepsItWholeAndForgetsItsTenant(String mode) throws Exception {
+        Map<String, StorageBackend<String, ?>> originalStores = new HashMap<>();
+        Map<String, StorageBackend<String, ?>> restoredStores = new HashMap<>();
+        CortexAdminClient cortex = keepingData();
+        try {
+            ApsService first = service(directory, mode, originalStores, cortex, call -> {
+                throw new IllegalStateException("Floci stopped");
+            });
+            String workspaceId = first.createWorkspace(REGION, "kept", Map.of(), null, null).getWorkspaceId();
+            assertThrows(IllegalStateException.class, () -> first.deleteWorkspace(REGION, workspaceId));
+            originalStores.values().forEach(StorageBackend::flush);
+
+            started(cortex);
+            ApsService restarted = service(directory, mode, restoredStores, cortex, null);
+            restarted.syncedCortex();
+            restoredStores.values().forEach(StorageBackend::flush);
+
+            verify(cortex, never()).deleteTenant(anyString(), anyString());
+            assertDoesNotThrow(() -> restarted.describeWorkspace(REGION, workspaceId));
+            assertFalse(Files.readString(directory.resolve(TENANTS_TO_DELETE)).contains(workspaceId));
+        } finally {
+            shutdown(originalStores);
+            shutdown(restoredStores);
+        }
+    }
+
+    /** A Cortex that keeps what it holds, not started. */
+    private static CortexAdminClient keepingData() {
+        CortexAdminClient cortex = mock(CortexAdminClient.class);
+        when(cortex.keepsData()).thenReturn(true);
+        return cortex;
+    }
+
+    private static void started(CortexAdminClient cortex) {
+        CortexSidecarManager.Ready ready = new CortexSidecarManager.Ready(CORTEX_URL, 1);
+        when(cortex.isStarted()).thenReturn(true);
+        when(cortex.ready()).thenReturn(Optional.of(ready));
+        when(cortex.require()).thenReturn(ready);
+        when(cortex.writeRuntimeConfig(anyString())).thenReturn(true);
+        when(cortex.ruleNamespaces(CORTEX_URL)).thenReturn(Map.of());
+        when(cortex.alertManagerTenants(CORTEX_URL)).thenReturn(Set.of());
+        when(cortex.deleteTenant(anyString(), anyString())).thenReturn(true);
+    }
+
+    /**
+     * The service on {@code path}'s stores, with {@code cortex}; {@code workspaceDelete}, when given, answers the
+     * workspace store's deletes, to stop Floci at one.
+     */
+    private ApsService service(Path path, String mode, Map<String, StorageBackend<String, ?>> stores,
+                               CortexAdminClient cortex, Answer<Object> workspaceDelete) {
+        StorageFactory factory = mock(StorageFactory.class);
+        when(factory.create(anyString(), anyString(), any())).thenAnswer(call -> {
+            AccountAwareStorageBackend<Object> store = store(path, mode, call.getArgument(1), call.getArgument(2),
+                    stores);
+            if (workspaceDelete == null || !WORKSPACES.equals(call.getArgument(1))) {
+                return store;
+            }
+            AccountAwareStorageBackend<Object> stopping = spy(store);
+            doAnswer(workspaceDelete).when(stopping).delete(anyString());
+            return stopping;
+        });
+        return new ApsService(factory, new RegionResolver(REGION, ACCOUNT), ENDPOINTS, CERTIFICATES, cortex,
+                () -> "http://floci.test:4566");
     }
 
     private ApsService service(Path path, String mode, Map<String, StorageBackend<String, ?>> stores) {

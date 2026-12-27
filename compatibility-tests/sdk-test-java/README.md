@@ -51,6 +51,13 @@ mvn test -Dtest=S3Test
 just test-java
 ```
 
+Mount a host directory at `/results` when running the Java SDK test image to keep
+JUnit XML, Surefire text reports and Surefire dump files after the container exits.
+The runner copies available reports even if Maven fails. A copy error fails the
+container, and a Maven failure retains its original exit code. Arguments after
+the image name replace the default `-q` and are passed to `mvn test`, for
+example `-B -Dtest=S3Test`.
+
 ## Configuration
 
 | Variable         | Default                 | Description                                        |

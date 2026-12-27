@@ -42,6 +42,7 @@ import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 
+import static io.floci.aws.services.ses.SesV2Json.fromIdentityArn;
 import static io.floci.aws.services.ses.SesV2Json.namesRawContent;
 import static io.floci.aws.services.ses.SesV2Json.readOptionBody;
 import static io.floci.aws.services.ses.SesV2Json.remapCvetException;
@@ -111,7 +112,7 @@ public class SesSendController {
                     JsonNodes.asText(request.path("FeedbackForwardingEmailAddress"), null);
             // "For Raw emails, the FromEmailAddressIdentityArn value overrides the X-SES-SOURCE-ARN
             // and X-SES-FROM-ARN headers", so it stands for both ARNs of a raw send.
-            String fromIdentityArn = JsonNodes.asText(request.path("FromEmailAddressIdentityArn"), null);
+            String fromIdentityArn = fromIdentityArn(request);
             String configurationSetName = JsonNodes.asText(request.path("ConfigurationSetName"), null);
             String tenantName = JsonNodes.asText(request.path("TenantName"), null);
             JsonNode content = request.path("Content");
@@ -142,7 +143,7 @@ public class SesSendController {
             String messageId;
 
             if (content.has("Raw")) {
-                String rawData = JsonNodes.asText(content.path("Raw").path("Data"), null);
+                String rawData = SesV2Json.rawMessageData(request);
                 if (rawData == null || rawData.isBlank()) {
                     throw new AwsException("BadRequestException",
                             "Content.Raw.Data is required.", 400);
@@ -338,7 +339,7 @@ public class SesSendController {
 
             List<BulkEmailEntryResult> results = sesService.sendBulkEmail(SendBulkEmailRequest.builder()
                     .source(fromEmailAddress)
-                    .sourceArn(JsonNodes.asText(request.path("FromEmailAddressIdentityArn"), null))
+                    .sourceArn(fromIdentityArn(request))
                     .replyToAddresses(replyToAddresses)
                     .returnPath(feedbackForwardingAddress)
                     .returnPathArn(JsonNodes.asText(request.path("FeedbackForwardingEmailAddressIdentityArn"), null))

@@ -1,0 +1,222 @@
+{
+  "_source": {
+    "repository": "https://github.com/aws/serverless-application-model",
+    "archive": "https://files.pythonhosted.org/packages/2d/2b/b47c5c8e7f5f7df694348cc679e03904beb5425b75ff2dd55c96eb51fe9f/aws_sam_translator-1.118.0.tar.gz",
+    "license": "Apache-2.0",
+    "fetcher": "tools/aws/fetch_sam_policies.py",
+    "retrieved": "2026-12-27",
+    "note": "The policies the SAM translator writes, copied from its source: each method of IAMRolePolicies, a value it is given written as its parameter's name; the method it takes for each destination type; and the action and principal of each function permission, by the method that makes it."
+  },
+  "rolePolicies": {
+    "cloud_watch_log_assume_role_policy": {
+      "Version": "2012-10-17",
+      "Statement": [
+        {
+          "Action": [
+            "sts:AssumeRole"
+          ],
+          "Effect": "Allow",
+          "Principal": {
+            "Service": [
+              "apigateway.amazonaws.com"
+            ]
+          }
+        }
+      ]
+    },
+    "construct_assume_role_policy_for_service_principal": {
+      "Version": "2012-10-17",
+      "Statement": [
+        {
+          "Action": [
+            "sts:AssumeRole"
+          ],
+          "Effect": "Allow",
+          "Principal": {
+            "Service": [
+              "${service_principal}"
+            ]
+          }
+        }
+      ]
+    },
+    "dead_letter_queue_policy": {
+      "PolicyName": "DeadLetterQueuePolicy",
+      "PolicyDocument": {
+        "Version": "2012-10-17",
+        "Statement": [
+          {
+            "Action": "${action}",
+            "Resource": "${resource}",
+            "Effect": "Allow"
+          }
+        ]
+      }
+    },
+    "event_bus_put_events_role_policy": {
+      "PolicyName": "${logical_id}EventBridgePolicy",
+      "PolicyDocument": {
+        "Statement": [
+          {
+            "Action": "events:PutEvents",
+            "Effect": "Allow",
+            "Resource": "${event_bus_arn}"
+          }
+        ]
+      }
+    },
+    "lambda_assume_role_policy": {
+      "Version": "2012-10-17",
+      "Statement": [
+        {
+          "Action": [
+            "sts:AssumeRole"
+          ],
+          "Effect": "Allow",
+          "Principal": {
+            "Service": [
+              "lambda.amazonaws.com"
+            ]
+          }
+        }
+      ]
+    },
+    "lambda_invoke_function_role_policy": {
+      "PolicyName": "${logical_id}LambdaPolicy",
+      "PolicyDocument": {
+        "Statement": [
+          {
+            "Action": "lambda:InvokeFunction",
+            "Effect": "Allow",
+            "Resource": "${function_arn}"
+          }
+        ]
+      }
+    },
+    "s3_send_event_payload_role_policy": {
+      "PolicyName": "${logical_id}S3Policy",
+      "PolicyDocument": {
+        "Statement": [
+          {
+            "Action": "s3:PutObject",
+            "Effect": "Allow",
+            "Resource": {
+              "Fn::Join": [
+                "/",
+                [
+                  "${s3_arn}",
+                  "*"
+                ]
+              ]
+            }
+          },
+          {
+            "Action": "s3:ListBucket",
+            "Effect": "Allow",
+            "Resource": "${s3_arn}"
+          }
+        ]
+      }
+    },
+    "scheduler_assume_role_policy": {
+      "Version": "2012-10-17",
+      "Statement": [
+        {
+          "Action": [
+            "sts:AssumeRole"
+          ],
+          "Effect": "Allow",
+          "Principal": {
+            "Service": [
+              "scheduler.amazonaws.com"
+            ]
+          }
+        }
+      ]
+    },
+    "sns_publish_role_policy": {
+      "PolicyName": "${logical_id}SNSPolicy",
+      "PolicyDocument": {
+        "Statement": [
+          {
+            "Action": "sns:publish",
+            "Effect": "Allow",
+            "Resource": "${topic_arn}"
+          }
+        ]
+      }
+    },
+    "sqs_send_message_role_policy": {
+      "PolicyName": "${logical_id}SQSPolicy",
+      "PolicyDocument": {
+        "Statement": [
+          {
+            "Action": "sqs:SendMessage",
+            "Effect": "Allow",
+            "Resource": "${queue_arn}"
+          }
+        ]
+      }
+    },
+    "step_functions_start_execution_role_policy": {
+      "PolicyName": "${logical_id}StartExecutionPolicy",
+      "PolicyDocument": {
+        "Statement": [
+          {
+            "Action": "states:StartExecution",
+            "Effect": "Allow",
+            "Resource": "${state_machine_arn}"
+          }
+        ]
+      }
+    },
+    "stepfunctions_assume_role_policy": {
+      "Version": "2012-10-17",
+      "Statement": [
+        {
+          "Action": [
+            "sts:AssumeRole"
+          ],
+          "Effect": "Allow",
+          "Principal": {
+            "Service": [
+              "states.amazonaws.com"
+            ]
+          }
+        }
+      ]
+    }
+  },
+  "destinationPolicies": {
+    "EventBridge": "event_bus_put_events_role_policy",
+    "Lambda": "lambda_invoke_function_role_policy",
+    "S3Bucket": "s3_send_event_payload_role_policy",
+    "SNS": "sns_publish_role_policy",
+    "SQS": "sqs_send_message_role_policy"
+  },
+  "functionPermissions": {
+    "ApiGenerator._get_permission": {
+      "Action": "lambda:InvokeFunction",
+      "Principal": "apigateway.amazonaws.com"
+    },
+    "ApiV2Generator._get_authorizer_permission": {
+      "Action": "lambda:InvokeFunction",
+      "Principal": "apigateway.amazonaws.com"
+    },
+    "PushEventSource._construct_permission": {
+      "Action": "lambda:InvokeFunction"
+    },
+    "SamFunction._construct_invoke_permission": {
+      "Action": "lambda:InvokeFunction",
+      "Principal": "*"
+    },
+    "SamFunction._construct_url_permission": {
+      "Action": "lambda:InvokeFunctionUrl",
+      "Principal": "*"
+    },
+    "WebSocketApiGenerator._construct_permission": {
+      "Action": "lambda:InvokeFunction",
+      "Principal": "apigateway.amazonaws.com"
+    }
+  }
+}

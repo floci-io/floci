@@ -94,6 +94,7 @@ public class ServiceCatalogJsonHandler {
                 case "DescribeProvisionedProductPlan" -> describeProvisionedProductPlan(request);
                 case "DescribeProvisioningParameters" -> describeProvisioningParameters(request);
                 case "DescribeRecord" -> describeRecord(request);
+                case "DescribeServiceAction" -> serviceActionResponse(service.describeServiceAction(text(request, "Id")));
                 case "DescribeServiceActionExecutionParameters" -> describeServiceActionExecutionParameters(request);
                 case "DisableAWSOrganizationsAccess" -> empty(() -> {});
                 case "DisassociateBudgetFromResource" -> empty(() -> service.disassociateBudgetFromResource(
@@ -855,7 +856,10 @@ public class ServiceCatalogJsonHandler {
     }
 
     private Response updateServiceAction(JsonNode request) {
-        ObjectNode action = service.updateServiceAction(text(request, "Id"), request);
+        return serviceActionResponse(service.updateServiceAction(text(request, "Id"), request));
+    }
+
+    private Response serviceActionResponse(ObjectNode action) {
         ObjectNode summary = objectMapper.createObjectNode();
         summary.put("Id", JsonNodes.asText(action.path("Id")));
         if (action.has("Name")) {

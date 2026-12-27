@@ -2492,9 +2492,9 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
 
     // ── Invalidations ─────────────────────────────────────────────────────────
 
-    public synchronized Invalidation createInvalidation(String distributionId, Invalidation inv) {
+    public synchronized Invalidation createInvalidation(String distributionId, Supplier<Invalidation> readBatch) {
         getDistribution(distributionId);
-        return appendInvalidation(invalidationStore, distributionId, inv);
+        return appendInvalidation(invalidationStore, distributionId, readBatch.get());
     }
 
     /**
@@ -3253,6 +3253,14 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
 
     public CloudFrontOriginAccessIdentity getCloudFrontOriginAccessIdentity(String id) {
         return oaiStore.get(id).orElseThrow(CloudFrontErrors::noSuchCloudFrontOriginAccessIdentity);
+    }
+
+    /**
+     * Whether an origin access identity of {@code id} exists in any account: the principal a bucket policy names one
+     * by carries no account, and S3 resolves it against CloudFront.
+     */
+    public boolean holdsCloudFrontOriginAccessIdentity(String id) {
+        return AccountAwareStorageBackend.entryInAnyAccount(oaiStore, accountId, id, identity -> true).isPresent();
     }
 
     public synchronized CloudFrontOriginAccessIdentity updateCloudFrontOriginAccessIdentity(

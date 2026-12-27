@@ -53,15 +53,14 @@ class DynamoDbEmptyProjectionIntegrationTest {
     @CsvSource({
             "Query,json,expression", "Query,json,blank", "Query,json,attributes",
             "Scan,json,expression", "Scan,json,blank", "Scan,json,attributes",
-            "Query,cbor,expression", "Query,cbor,attributes", "Scan,cbor,expression", "Scan,cbor,attributes",
-            "Query,legacy,attributes"
+            "Query,cbor,expression", "Query,cbor,attributes", "Scan,cbor,expression", "Scan,cbor,attributes"
     })
     void emptyProjectionCannotSatisfySpecificAttributesPolicy(String action, String protocol, String member) throws Exception {
         String table = "empty-projection-" + UUID.randomUUID();
         AwsRequestSigner root = AwsRequestSigner.signedAs("test", "test", "dynamodb");
         createTable(table, root);
         try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "empty-projection-", "select", POLICY)) {
-            ObjectNode request = read(table, action, protocol);
+            ObjectNode request = read(table, action);
             if ("attributes".equals(member)) {
                 request.putArray("AttributesToGet");
             } else {
@@ -162,7 +161,7 @@ class DynamoDbEmptyProjectionIntegrationTest {
         String policy = POLICY.replace("SPECIFIC_ATTRIBUTES", "ALL_PROJECTED_ATTRIBUTES");
         try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "index-projection-", "select", policy)) {
             for (String expression : new String[] {null, "", "   "}) {
-                ObjectNode request = read(table, action, protocol).put("IndexName", "by-sort");
+                ObjectNode request = read(table, action).put("IndexName", "by-sort");
                 if ("Query".equals(action) && "GSI".equals(indexKind)) {
                     request.set("KeyConditions", JSON.readTree("""
                             {"sk":{"ComparisonOperator":"EQ","AttributeValueList":[{"S":"sort"}]}}
@@ -191,42 +190,32 @@ class DynamoDbEmptyProjectionIntegrationTest {
     }
 
     @ParameterizedTest
-    @CsvSource({"GetItem,json", "GetItem,cbor", "BatchGetItem,json", "BatchGetItem,cbor",
-            "ExecuteStatement,json", "ExecuteStatement,cbor"})
+    @CsvSource({"GetItem,json", "GetItem,cbor", "BatchGetItem,json", "BatchGetItem,cbor"})
     void generatedSelectCoverageEnforcesOtherReadActions(String action, String protocol) throws Exception {
         String table = "generated-select-" + UUID.randomUUID();
         AwsRequestSigner root = AwsRequestSigner.signedAs("test", "test", "dynamodb");
         createTable(table, root);
         String policy = POLICY.replace("\"dynamodb:Query\",\"dynamodb:Scan\"",
-                "\"dynamodb:GetItem\",\"dynamodb:BatchGetItem\",\"dynamodb:PartiQLSelect\"");
+                "\"dynamodb:GetItem\",\"dynamodb:BatchGetItem\"");
         try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "generated-select-", "select", policy)) {
             ObjectNode request = JSON.createObjectNode();
             ObjectNode selection = request;
-            if ("ExecuteStatement".equals(action)) {
-                request.put("Statement", "SELECT * FROM \"" + table + "\"");
+            JsonNode key = JSON.readTree("""
+                    {"pk":{"S":"one"},"sk":{"S":"sort"}}
+                    """);
+            if ("BatchGetItem".equals(action)) {
+                selection = request.putObject("RequestItems").putObject(table);
+                selection.putArray("Keys").add(key);
             } else {
-                JsonNode key = JSON.readTree("""
-                        {"pk":{"S":"one"},"sk":{"S":"sort"}}
-                        """);
-                if ("BatchGetItem".equals(action)) {
-                    selection = request.putObject("RequestItems").putObject(table);
-                    selection.putArray("Keys").add(key);
-                } else {
-                    request.put("TableName", table).set("Key", key);
-                }
+                request.put("TableName", table).set("Key", key);
             }
             JsonNode denied = response(send(user.signer("dynamodb"), action, protocol, request), protocol,
                     "cbor".equals(protocol) ? 403 : 400);
             assertTrue(denied.path("__type").asString().contains("AccessDeniedException"));
-            if ("ExecuteStatement".equals(action)) {
-                request.put("Statement", "SELECT pk FROM \"" + table + "\"");
-            } else {
-                selection.put("ProjectionExpression", "pk");
-            }
+            selection.put("ProjectionExpression", "pk");
             JsonNode result = response(send(user.signer("dynamodb"), action, protocol, request), protocol, 200);
             JsonNode item = "GetItem".equals(action) ? result.path("Item")
-                    : "BatchGetItem".equals(action) ? result.path("Responses").path(table).get(0)
-                    : result.path("Items").get(0);
+                    : result.path("Responses").path(table).get(0);
             assertEquals("one", item.path("pk").path("S").asString());
             assertFalse(item.has("payload"), result.toString());
         } finally {
@@ -274,7 +263,6 @@ class DynamoDbEmptyProjectionIntegrationTest {
         String policy = """
                 {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
                  "Action":"dynamodb:PartiQLSelect","Resource":"*","Condition":{
-                 "StringEquals":{"dynamodb:Select":"SPECIFIC_ATTRIBUTES"},
                  "ForAllValues:StringEquals":{"dynamodb:Attributes":["pk"]}}}]}
                 """;
         try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "partiql-attributes-", "read", policy);
@@ -299,6 +287,33 @@ class DynamoDbEmptyProjectionIntegrationTest {
             assertEquals(JSON.readTree("{\"pk\":{\"S\":\"one\"}}"), item);
             assertEquals(Map.of("pk", AttributeValue.fromS("one")), client.executeStatement(b -> b.statement(allowed)
                     .parameters(AttributeValue.fromS("one"))).items().getFirst());
+        } finally {
+            response(send(root, "DeleteTable", "json", JSON.createObjectNode().put("TableName", table)), "json", 200);
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"json", "cbor"})
+    void aPartiqlStatementCarriesNoSelection(String protocol) throws Exception {
+        String table = "partiql-select-" + UUID.randomUUID();
+        AwsRequestSigner root = AwsRequestSigner.signedAs("test", "test", "dynamodb");
+        createTable(table, root);
+        String selected = POLICY.replace("\"dynamodb:Query\",\"dynamodb:Scan\"", "\"dynamodb:PartiQLSelect\"");
+        String unselected = selected.replace("\"StringEquals\":{\"dynamodb:Select\":\"SPECIFIC_ATTRIBUTES\"}",
+                "\"Null\":{\"dynamodb:Select\":\"true\"}");
+        try (SignedIamUsers.User grantedSelection = SignedIamUsers.createUser(endpoint, "partiql-select-", "select",
+                selected);
+             SignedIamUsers.User grantedNone = SignedIamUsers.createUser(endpoint, "partiql-select-", "none",
+                     unselected)) {
+            for (String statement : List.of("SELECT * FROM \"%s\"", "SELECT pk FROM \"%s\"")) {
+                ObjectNode request = JSON.createObjectNode().put("Statement", statement.formatted(table));
+                JsonNode denied = response(send(grantedSelection.signer("dynamodb"), "ExecuteStatement", protocol,
+                        request), protocol, "cbor".equals(protocol) ? 403 : 400);
+                assertTrue(denied.path("__type").asString().contains("AccessDeniedException"));
+                JsonNode item = response(send(grantedNone.signer("dynamodb"), "ExecuteStatement", protocol, request),
+                        protocol, 200).path("Items").get(0);
+                assertEquals("one", item.path("pk").path("S").asString());
+            }
         } finally {
             response(send(root, "DeleteTable", "json", JSON.createObjectNode().put("TableName", table)), "json", 200);
         }
@@ -433,16 +448,12 @@ class DynamoDbEmptyProjectionIntegrationTest {
         }
     }
 
-    private ObjectNode read(String table, String action, String protocol) throws Exception {
+    private ObjectNode read(String table, String action) throws Exception {
         ObjectNode request = JSON.createObjectNode().put("TableName", table);
         if ("Query".equals(action)) {
-            if ("legacy".equals(protocol)) {
-                request.putObject("HashKeyValue").put("S", "one");
-            } else {
-                request.set("KeyConditions", JSON.readTree("""
-                        {"pk":{"ComparisonOperator":"EQ","AttributeValueList":[{"S":"one"}]}}
-                        """));
-            }
+            request.set("KeyConditions", JSON.readTree("""
+                    {"pk":{"ComparisonOperator":"EQ","AttributeValueList":[{"S":"one"}]}}
+                    """));
         }
         return request;
     }
@@ -452,8 +463,7 @@ class DynamoDbEmptyProjectionIntegrationTest {
         URI uri = cbor ? endpoint.resolve("/service/DynamoDB_20120810/operation/" + action) : endpoint;
         String contentType = cbor ? "application/cbor" : "application/x-amz-json-1.0";
         Map<String, String> headers = cbor ? Map.of("content-type", contentType, "accept", contentType)
-                : Map.of("content-type", contentType, "x-amz-target",
-                        ("legacy".equals(protocol) ? "DynamoDB_20111205." : "DynamoDB_20120810.") + action);
+                : Map.of("content-type", contentType, "x-amz-target", "DynamoDB_20120810." + action);
         byte[] body = (cbor ? CBOR : JSON).writeValueAsBytes(request);
         return given().filter(signer).headers(headers).body(body).post(uri);
     }

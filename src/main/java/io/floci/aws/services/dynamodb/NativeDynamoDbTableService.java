@@ -12,10 +12,12 @@ import io.floci.aws.services.dynamodb.model.GlobalSecondaryIndex;
 import io.floci.aws.services.dynamodb.model.KeySchemaElement;
 import io.floci.aws.services.dynamodb.model.KinesisStreamingDestination;
 import io.floci.aws.services.dynamodb.model.LocalSecondaryIndex;
+import io.floci.aws.services.dynamodb.model.RestoreSummary;
 import io.floci.aws.services.dynamodb.model.StreamDescription;
 import io.floci.aws.services.dynamodb.model.TableDefinition;
 import io.floci.aws.services.dynamodb.model.VectorIndex;
 import io.floci.aws.services.kinesis.KinesisService;
+import io.floci.aws.services.kms.KmsService;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.databind.JsonNode;
@@ -43,6 +45,8 @@ public class NativeDynamoDbTableService {
 
     private static final String DEFAULT_ACCOUNT_ID = "000000000000";
     private static final String SSE_TYPE_KMS = "KMS";
+    // AWS says "enable" on Disable and Update too.
+    private static final String DESTINATION_STATE = "Table is not in a valid state to enable Kinesis Streaming Destination: ";
     // The order AWS prints the enum constraint in.
     static final List<String> SSE_TYPES = List.of("AES256", "KMS");
     private static final String CURRENT_WARM_REASON =
@@ -108,13 +112,15 @@ public class NativeDynamoDbTableService {
     private final DynamoDbService dynamoDbService;
     private final DynamoDbStreamService streamService;
     private final KinesisService kinesisService;
+    private final KmsService kmsService;
 
     @Inject
     public NativeDynamoDbTableService(DynamoDbService dynamoDbService, DynamoDbStreamService streamService,
-                                      KinesisService kinesisService) {
+                                      KinesisService kinesisService, KmsService kmsService) {
         this.dynamoDbService = dynamoDbService;
         this.streamService = streamService;
         this.kinesisService = kinesisService;
+        this.kmsService = kmsService;
     }
 
     /**
@@ -138,11 +144,7 @@ public class NativeDynamoDbTableService {
         }
 
         Throughput throughput = request.provisionedThroughput();
-        if ("PAY_PER_REQUEST".equals(billingMode) && throughput != null) {
-            throw new AwsException("ValidationException",
-                    "One or more parameter values were invalid: Neither ReadCapacityUnits nor WriteCapacityUnits "
-                    + "can be specified when BillingMode is PAY_PER_REQUEST", 400);
-        }
+        requireNoThroughputOnDemand(billingMode, throughput != null);
 
         if (Boolean.FALSE.equals(settings.streamEnabled()) && settings.streamViewType() != null) {
             throw new AwsException("ValidationException",
@@ -208,7 +210,7 @@ public class NativeDynamoDbTableService {
      * TTL, point-in-time recovery, tags, deletion protection or table class.
      */
     TableDefinition restoreTable(TableDefinition source, String targetTableName, RestoreOverrides overrides,
-                                 String region) {
+                                 RestoreSummary restore, String region) {
         String billingMode = overrides.billingMode() != null
                 ? overrides.billingMode()
                 : "PAY_PER_REQUEST".equals(source.getBillingMode()) ? "PAY_PER_REQUEST" : "PROVISIONED";
@@ -243,10 +245,19 @@ public class NativeDynamoDbTableService {
                 source.getOnDemandMaxReadRequestUnits(), source.getOnDemandMaxWriteRequestUnits());
         TableSettings settings = new TableSettings(billingMode, false, null, onDemand, null, null,
                 sseEnabled, sseType, kmsMasterKeyId);
-        dynamoDbService.requireRestoreTarget(targetTableName, region);
-        return createTable(new CreateTableRequest(targetTableName, new ArrayList<>(source.getKeySchema()),
+        CreateTableRequest request = new CreateTableRequest(targetTableName, new ArrayList<>(source.getKeySchema()),
                 new ArrayList<>(attributeDefinitions), throughput, gsis, lsis, vectorIndexes, Map.of(), settings, null,
-                null), "CREATING", region);
+                null);
+        String backupArn = restore.sourceBackupArn();
+        if (backupArn == null) {
+            dynamoDbService.requireRestoreTarget(targetTableName, region);
+            return dynamoDbService.startRestore(createTable(request, "CREATING", region), restore, region);
+        }
+        synchronized (dynamoDbService.backupLock(backupArn)) {
+            dynamoDbService.requireRestoreTarget(targetTableName, region);
+            dynamoDbService.requireRestorableBackup(backupArn);
+            return dynamoDbService.startRestore(createTable(request, "CREATING", region), restore, region);
+        }
     }
 
     private static List<GlobalSecondaryIndex> restoredGlobalSecondaryIndexes(TableDefinition source,
@@ -593,7 +604,7 @@ public class NativeDynamoDbTableService {
         }
 
         // Same flush as CreateTable: the stream and SSE mutations above land after updateTable's
-        // write, so without this a retargeted view type or SSE change is rebuilt from the stale
+        // write, so without this a new stream or SSE change is rebuilt from the stale
         // persisted value on restart. Must run before applyReplicaUpdates below, which re-fetches
         // the table from storage for its own persist. A persistent backend serializes on write
         // rather than holding the live object, so without this flush first, that re-fetch would
@@ -625,6 +636,15 @@ public class NativeDynamoDbTableService {
         TableDefinition table = dynamoDbService.describeTable(tableName, region);
         String resolvedTableName = table.getTableName();
 
+        // A table streams to one Kinesis stream at a time, so any destination still in use blocks the Enable.
+        for (KinesisStreamingDestination other : table.getKinesisStreamingDestinations()) {
+            if (!"DISABLED".equals(other.getDestinationStatus()) && !"ENABLE_FAILED".equals(other.getDestinationStatus())) {
+                throw new AwsException("ValidationException", DESTINATION_STATE
+                        + "EnableKinesisStreamingDestination must be DISABLED or ENABLE_FAILED to perform ENABLE operation.",
+                        400);
+            }
+        }
+
         try {
             kinesisService.describeStreamByArn(streamArn, region);
         } catch (AwsException e) {
@@ -633,11 +653,6 @@ public class NativeDynamoDbTableService {
         }
 
         Optional<KinesisStreamingDestination> existing = table.findKinesisStreamingDestination(streamArn);
-        if (existing.isPresent() && "ACTIVE".equals(existing.get().getDestinationStatus())) {
-            throw new AwsException("ValidationException",
-                    "Table already has an active Kinesis streaming destination with this stream ARN", 400);
-        }
-
         KinesisStreamingDestination destination;
         if (existing.isPresent()) {
             destination = existing.get();
@@ -672,14 +687,9 @@ public class NativeDynamoDbTableService {
         String resolvedTableName = table.getTableName();
 
         Optional<KinesisStreamingDestination> existing = table.findKinesisStreamingDestination(streamArn);
-        if (existing.isEmpty()) {
-            throw new AwsException("ResourceNotFoundException",
-                    "Kinesis streaming destination not found for stream: " + streamArn, 400);
-        }
-
-        if ("DISABLED".equals(existing.get().getDestinationStatus())) {
-            throw new AwsException("ValidationException",
-                    "Kinesis streaming destination is already disabled for stream: " + streamArn, 400);
+        if (existing.isEmpty() || !"ACTIVE".equals(existing.get().getDestinationStatus())) {
+            throw new AwsException("ValidationException", DESTINATION_STATE
+                    + "KinesisStreamingDestination must be ACTIVE to perform DISABLE operation.", 400);
         }
 
         KinesisStreamingDestination destination = existing.get();
@@ -699,7 +709,7 @@ public class NativeDynamoDbTableService {
      * does. Forwarding never stops: records already captured are still delivered, and the forwarder
      * stamps each later write with the new precision.
      *
-     * @param precision an already validated ApproximateCreationDateTimePrecision, or null to retain it
+     * @param precision an already validated ApproximateCreationDateTimePrecision, or null when the request has none
      * @return a snapshot of what this call left on the destination, with the canonical table name
      */
     public KinesisDestination updateKinesisStreamingDestination(String tableName, String streamArn, String precision,
@@ -715,22 +725,32 @@ public class NativeDynamoDbTableService {
         if (AwsArnUtils.looksLikeArn(tableName) && !tableName.equals(table.getTableArn())) {
             throw DynamoDbService.resourceNotFoundException(table.getTableName());
         }
+        if (precision == null) {
+            throw new AwsException("ValidationException",
+                    "Streaming destination cannot be updated with given parameters: "
+                            + "UpdateKinesisStreamingConfiguration cannot be null or contain only null values", 400);
+        }
         String resolvedTableName = table.getTableName();
 
         Optional<KinesisStreamingDestination> existing = table.findKinesisStreamingDestination(streamArn);
         if (existing.isEmpty()) {
-            throw new AwsException("ResourceNotFoundException",
-                    "Kinesis streaming destination not found for stream: " + streamArn, 400);
+            throw new AwsException("ValidationException", DESTINATION_STATE
+                    + "No streaming destination with streamArn: " + streamArn
+                    + " found for table with tableName: " + resolvedTableName, 400);
         }
         if (!"ACTIVE".equals(existing.get().getDestinationStatus())) {
-            throw new AwsException("ValidationException",
-                    "Kinesis streaming destination is not active for stream: " + streamArn, 400);
+            throw new AwsException("ValidationException", DESTINATION_STATE
+                    + "Kinesis streaming is not in ACTIVE state. Updates are only allowed in ACTIVE state. TableName: "
+                    + resolvedTableName + ", kdsArn: " + streamArn, 400);
+        }
+        KinesisStreamingDestination destination = existing.get();
+        if (precision.equals(destination.getApproximateCreationDateTimePrecision())) {
+            throw new AwsException("ValidationException", "Invalid Request: Precision is already set to the desired value of "
+                    + precision + " for tableId: " + table.getTableId() + ", kdsArn: " + streamArn, 400);
         }
 
-        KinesisStreamingDestination destination = existing.get();
-        String effectivePrecision = precision != null ? precision : destination.getApproximateCreationDateTimePrecision();
-        destination.setApproximateCreationDateTimePrecision(effectivePrecision);
-        KinesisDestination updated = new KinesisDestination(resolvedTableName, streamArn, "ACTIVE", effectivePrecision);
+        destination.setApproximateCreationDateTimePrecision(precision);
+        KinesisDestination updated = new KinesisDestination(resolvedTableName, streamArn, "ACTIVE", precision);
         dynamoDbService.persistTable(resolvedTableName, table, region);
         return updated;
     }
@@ -885,8 +905,20 @@ public class NativeDynamoDbTableService {
         }
     }
 
-    private static String kmsMasterKeyArn(String kmsMasterKeyId, String tableArn) {
-        return kmsMasterKeyId != null ? kmsMasterKeyId : defaultKmsMasterKeyArn(tableArn);
+    /**
+     * The key a table's {@code KMSMasterKeyId} names, by the key's ARN in the table's account and Region, which
+     * DynamoDB records as {@code SSEDescription.KMSMasterKeyArn} whichever way the request names the key: an alias
+     * pointed at another key later leaves the table on the key it named. AWS's managed key for none; the identifier as
+     * given for a key KMS holds nothing under, or with no KMS beside the table (a unit test's).
+     */
+    private String kmsMasterKeyArn(String kmsMasterKeyId, String tableArn) {
+        if (kmsMasterKeyId == null) {
+            return defaultKmsMasterKeyArn(tableArn);
+        }
+        AwsArnUtils.Arn table = AwsArnUtils.parse(tableArn);
+        return Optional.ofNullable(kmsService)
+                .flatMap(kms -> kms.findKeyArnOfAccount(kmsMasterKeyId, table.accountId(), table.region()))
+                .orElse(kmsMasterKeyId);
     }
 
     /** CreateTable's checks on the members of {@code SSESpecification}, in the order DynamoDB reports them. */
@@ -910,6 +942,22 @@ public class NativeDynamoDbTableService {
         List<String> violations = sseSpecificationViolations(sseType, kmsMasterKeyId);
         if (!violations.isEmpty()) {
             throw SmithyValidationErrors.validationException(violations);
+        }
+    }
+
+    static void requireNoThroughputOnDemand(String billingMode, boolean throughputGiven) {
+        if ("PAY_PER_REQUEST".equals(billingMode) && throughputGiven) {
+            throw new AwsException("ValidationException",
+                    "One or more parameter values were invalid: Neither ReadCapacityUnits nor WriteCapacityUnits "
+                    + "can be specified when BillingMode is PAY_PER_REQUEST", 400);
+        }
+    }
+
+    static void requireThroughputWhenProvisioned(String billingMode, boolean throughputGiven) {
+        if (!"PAY_PER_REQUEST".equals(billingMode) && !throughputGiven) {
+            throw new AwsException("ValidationException",
+                    "One or more parameter values were invalid: ReadCapacityUnits and WriteCapacityUnits "
+                    + "must both be specified when BillingMode is PROVISIONED", 400);
         }
     }
 

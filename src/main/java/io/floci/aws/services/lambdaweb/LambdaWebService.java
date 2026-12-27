@@ -5,7 +5,6 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.Base64Url;
-import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
@@ -18,6 +17,7 @@ import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.iam.AccessDeniedMessages;
 import io.floci.aws.services.iam.AccessDeniedMessages.PolicyType;
+import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
 import io.floci.aws.services.iam.PublicAccessConditions;
 import io.floci.aws.services.iam.PublicAccessTrustedKeys;
@@ -27,6 +27,7 @@ import io.floci.aws.services.lambdamicrovms.LambdaMicrovmsService;
 import io.floci.aws.services.lambdaweb.model.WebFunction;
 import io.floci.aws.services.lambdaweb.model.WebFunctionEndpoint;
 import io.floci.aws.services.lambdaweb.model.WebFunctionRevision;
+import io.floci.aws.services.s3.S3ObjectActions;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.core.lifecycle.Resettable;
 import io.floci.core.storage.StorageBackend;
@@ -104,9 +105,8 @@ public class LambdaWebService implements Resettable {
     /** The operators whose match pins the caller. Negated and IfExists forms do not. */
     private static final Set<String> PINNING_OPERATORS = Set.of(
             "StringEquals", "StringEqualsIgnoreCase", "StringLike", "ArnEquals", "ArnLike", "Bool");
-    private static final Set<String> PRINCIPAL_KEYS = Set.of("AWS", "Service", "Federated", "CanonicalUser");
     private static final String POLICY_SYNTAX = "Policy has syntax errors.";
-    static final String INVALID_PRINCIPAL = "The provided principal was invalid. Please check the principal and try again.";
+    public static final String INVALID_PRINCIPAL = "The provided principal was invalid. Please check the principal and try again.";
     private static final String NOT_A_ZIP = "Failed to read zip file: zip: not a valid zip file";
     private static final String INVALID_TAGS = "One or more of your tags are invalid. Please ensure none of your tag keys"
             + " start with \"aws:\", none are empty, and there are no duplicate tag keys.";
@@ -843,9 +843,10 @@ public class LambdaWebService implements Resettable {
         AwsArnUtils.Arn function = AwsArnUtils.parse(fn.functionArn);
         String objectArn = AwsArnUtils.Arn.global(function.partition(), "s3", "", build.bucket + "/" + build.key)
                 .toString();
-        return serviceCalls.authorize("lambda", "s3:GetObjectVersion", objectArn, revision.revisionArn,
-                function.accountId(), Map.of(IamConditionContextResolver.VERSION_ID, List.of(versionId)))
-                != Decision.DENY;
+        // The code is read by its version, which the caller always has: the version action of GetObject's.
+        String action = S3ObjectActions.forVersion(IamAuthorizedActions.actionFor("s3", "GetObject"), versionId);
+        return serviceCalls.authorize("lambda", action, objectArn, revision.revisionArn, function.accountId(),
+                S3ObjectActions.versionConditions(action, versionId)) != Decision.DENY;
     }
 
     private static String lambdaCannotRead(WebFunctionRevision.BuildConfig build) {
@@ -1567,7 +1568,7 @@ public class LambdaWebService implements Resettable {
         }
         Iterator<String> principalKeys = principal.propertyNames().iterator();
         while (principalKeys.hasNext()) {
-            if (!PRINCIPAL_KEYS.contains(principalKeys.next())) {
+            if (!StoredPolicyForm.principalTypes().contains(principalKeys.next())) {
                 throw syntaxPosition();
             }
         }

@@ -21,7 +21,8 @@ import java.util.Map;
 /**
  * Shared by every integration test that runs a real sidecar container, started by its manager
  * exactly as in production: the AppSync GraphQL sidecar, the CodeArtifact Reposilite, Verdaccio,
- * BaGetter and pypiserver sidecars, the Managed Service for Prometheus Cortex backend, the Verified
+ * BaGetter and pypiserver sidecars, the Managed Service for Prometheus Cortex backend and Random Cut
+ * Forest sidecar, the Verified
  * Permissions Cedar sidecar, the floci-duck sidecar behind the CUR Parquet emitter and Redshift
  * Spectrum, ECS task containers and ElastiCache serverless caches. Quarkus builds the application
  * once per distinct profile class, so these classes share one application rather than each paying
@@ -43,10 +44,11 @@ import java.util.Map;
  * production is the port Floci listens on. Under {@code @QuarkusTest} the application listens on
  * the test port instead, so without this the
  * sidecar would call back to 4566 and every resolver-backed field would fail with a connection
- * error, and floci-duck would reach for Floci's S3 on the wrong port. The port is a free one
- * chosen once when the class loads, rather than a fixed number, so two runs on the same machine do
- * not collide on it. It is released before Quarkus binds it, so another process can still take it
- * in between; the application then fails to start rather than sharing anything with that process.
+ * error, and floci-duck would reach for Floci's S3 on the wrong port. A free port below the default
+ * ephemeral ranges is chosen once when the class loads, so automatic port allocations cannot
+ * take it while Quarkus starts. The exclusive probe is released before Quarkus binds; another
+ * process explicitly binding the same port can still race with startup, and on BSD a more-specific
+ * reusable listener can receive its loopback traffic even when the application starts successfully.
  *
  * <p>Names both billing emitters as off, so a CUR or BCM report is only written when a test drives
  * the emitter itself. {@code CurEmissionScheduler} acts only on {@code daily} and
@@ -83,6 +85,9 @@ import java.util.Map;
  *   disk, in {@code rekognition-collections.json} under the test default
  *   {@code floci.storage.persistent-path}. {@code RekognitionCollectionIntegrationTest} relies on
  *   it.</li>
+ *   <li>{@code floci.storage.services.aps.mode=persistent} keeps AMP's records on disk, and so
+ *   Cortex's data on a volume in this run's namespace, which the next run removes with the others.
+ *   {@code ApsCortexDockerNightlyIntegrationTest} relies on it.</li>
  * </ul>
  *
  * <p>Each of these is inert for the other classes: each is read by a single service, Bedrock
@@ -138,7 +143,8 @@ public class SidecarContainersProfile implements QuarkusTestProfile {
                 Map.entry("floci.services.iot.rule-sql-strict", "true"),
                 Map.entry("floci.partitions.allow-unknown-regions", "true"),
                 Map.entry("floci.services.ec2instanceconnect.enabled", "false"),
-                Map.entry("floci.storage.services.rekognition.mode", "persistent")));
+                Map.entry("floci.storage.services.rekognition.mode", "persistent"),
+                Map.entry("floci.storage.services.aps.mode", "persistent")));
         return overrides;
     }
 
@@ -192,7 +198,7 @@ public class SidecarContainersProfile implements QuarkusTestProfile {
 
     private static int freePort() {
         try {
-            return FreePorts.anyInterfacePort();
+            return FreePorts.applicationPort();
         } catch (IOException e) {
             throw new UncheckedIOException("No free port for the sidecar test application", e);
         }
@@ -212,6 +218,8 @@ public class SidecarContainersProfile implements QuarkusTestProfile {
     /**
      * Skips the calling class or test without Docker, for one whose manager pulls the image it
      * needs itself, and removes what killed runs left behind, as {@link #requireDockerAndImage} does.
+     * The daemon version check has a 30-second deadline. Cleanup and image inspection wait for
+     * their separate Docker commands to finish.
      */
     public static void requireDocker() {
         Assumptions.assumeTrue(isDockerAvailable(), "Docker daemon must be available for sidecar integration tests");
@@ -264,7 +272,12 @@ public class SidecarContainersProfile implements QuarkusTestProfile {
     }
 
     private static boolean isDockerAvailable() {
-        return run("docker", "version", "--format", "{{.Server.Version}}");
+        try {
+            return DockerAvailability.isAvailable();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("Interrupted while probing Docker", e);
+        }
     }
 
     private static boolean imageUsable(String image) {

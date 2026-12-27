@@ -44,6 +44,11 @@ public class Instance {
     private String rootDeviceName = "/dev/xvda";
     private String rootDeviceType = "ebs";
     private Instant launchTime;
+    /**
+     * The devices of the EBS volumes other than the root attached when the instance last launched or started, as the
+     * instance metadata's {@code block-device-mapping/} lists them until the next start.
+     */
+    private List<String> startBlockDevices = new ArrayList<>();
     private int amiLaunchIndex;
     private String clientToken;
     private List<String> runInstancesRequest;
@@ -230,6 +235,11 @@ public class Instance {
 
     public Instant getLaunchTime() { return launchTime; }
     public void setLaunchTime(Instant launchTime) { this.launchTime = launchTime; }
+
+    public List<String> getStartBlockDevices() { return startBlockDevices; }
+    public void setStartBlockDevices(List<String> startBlockDevices) {
+        this.startBlockDevices = startBlockDevices == null ? new ArrayList<>() : startBlockDevices;
+    }
 
     public int getAmiLaunchIndex() { return amiLaunchIndex; }
     public void setAmiLaunchIndex(int amiLaunchIndex) { this.amiLaunchIndex = amiLaunchIndex; }

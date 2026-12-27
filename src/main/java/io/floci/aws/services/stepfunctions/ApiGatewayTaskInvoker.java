@@ -27,7 +27,6 @@ import tools.jackson.databind.node.ObjectNode;
 import java.io.IOException;
 import java.net.URI;
 import java.net.http.HttpClient;
-import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -113,10 +112,7 @@ public class ApiGatewayTaskInvoker {
             throw unsupported("a named stage and non-empty resource path are required");
         }
         String roleArn = credentialsRoleArn == null ? machine.getRoleArn() : credentialsRoleArn;
-        authorize(machine, owner, apiId, stage, path, roleArn, credentialsRoleArn);
-        AwsArnUtils.Arn roleId = AwsArnUtils.parse(roleArn);
-        String roleName = roleId.resource().substring(roleId.resource().lastIndexOf('/') + 1);
-        String principalId = iam.findRole(roleId.accountId(), roleName).map(IamRole::getRoleId).orElse(roleName);
+        authorize(machine, owner, credentialsRoleArn);
         Map<String, List<String>> headers = requestHeaders(input.path("Headers"));
         headers.putIfAbsent("content-type", List.of("application/json"));
         JsonNode body = input.path("RequestBody");
@@ -135,18 +131,9 @@ public class ApiGatewayTaskInvoker {
         String encodedPath = List.of(path.split("/", -1)).stream()
                 .map(SigV4Canonicalization::uriEncode).collect(Collectors.joining("/"));
         URI uri = listener.resolve("/restapis/" + apiId + "/" + stage + "/_user_request_/" + encodedPath);
-        String sessionName = "StepFunctions-" + UUID.randomUUID();
-        try (LocalAwsSigningSession session = LocalAwsSigningSession.assumedRole(iam, roleId.accountId(), roleArn,
-                sessionName, principalId + ":" + sessionName)) {
-            Map<String, List<String>> signed = session.sign("POST", uri, payload, owner.region(), "execute-api", headers);
-            HttpRequest.Builder request = HttpRequest.newBuilder(uri).timeout(Duration.ofSeconds(60))
-                    .POST(HttpRequest.BodyPublishers.ofByteArray(payload));
-            signed.forEach((name, value) -> {
-                if (!"host".equals(name)) {
-                    value.forEach(item -> request.header(name, item));
-                }
-            });
-            HttpResponse<byte[]> response = http.send(request.build(), HttpResponse.BodyHandlers.ofByteArray());
+        try {
+            HttpResponse<byte[]> response = LocalAwsSigningSession.postAsRole(http, iam, roleArn,
+                    "StepFunctions-" + UUID.randomUUID(), uri, payload, owner.region(), "execute-api", headers);
             String text = new String(response.body(), StandardCharsets.UTF_8);
             if (response.statusCode() < 200 || response.statusCode() >= 300) {
                 throw failure(response.statusCode(), text);
@@ -168,8 +155,14 @@ public class ApiGatewayTaskInvoker {
         }
     }
 
-    private void authorize(StateMachine machine, AwsArnUtils.Arn owner,
-                           String apiId, String stage, String path, String roleArn, String credentialsRoleArn) {
+    /**
+     * The checks Step Functions makes before it calls the API: the execution role has to be the state machine
+     * account's, exist and trust Step Functions, and may have to assume the role the task's {@code Credentials} name.
+     * Whether that role may invoke the API is API Gateway's to decide, on the request the task signs as it: "Step
+     * Functions assumes the role of the state machine, signs the request with Signature Version 4 (SigV4), then calls
+     * the API", which an {@code AWS_IAM} method authorizes as any signed request.
+     */
+    private void authorize(StateMachine machine, AwsArnUtils.Arn owner, String credentialsRoleArn) {
         if (!config.services().iam().enforcementEnabled()) {
             return;
         }
@@ -192,10 +185,6 @@ public class ApiGatewayTaskInvoker {
             authorizer.assumeRefusal(machine.getRoleArn(), credentialsRoleArn, machine.getStateMachineArn())
                     .ifPresent(reason -> { throw new AslExecutor.FailStateException("States.Permissions", reason); });
         }
-        String resource = new AwsArnUtils.Arn(owner.partition(), "execute-api", owner.region(), owner.accountId(),
-                apiId + "/" + stage + "/POST/" + path).toString();
-        authorizer.refusal(roleArn, "execute-api:Invoke", resource)
-                .ifPresent(reason -> { throw failure(403, reason); });
     }
 
     private static boolean containsNull(JsonNode value) {

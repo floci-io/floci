@@ -206,7 +206,8 @@ class EmrStudioCfnProvisionerTest {
     void anotherIdentityReplacesTheMapping() {
         StackResource r = resource("AWS::EMR::StudioSessionMapping", MAPPING_ID);
 
-        provisioner.provision(r, mappingProps("bea", POLICY), ctx(MAPPING_ID, mappingProps("ana", POLICY)));
+        r = ProvisionContexts.provisionUpdate(provisioner, r, mappingProps("bea", POLICY),
+                ctx(MAPPING_ID, mappingProps("ana", POLICY)));
 
         verify(studios).createSessionMapping(STUDIO_ID, new Identity("USER", null, "bea"), POLICY);
         assertEquals(STUDIO_ID + "|USER|bea", r.getPhysicalId());

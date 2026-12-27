@@ -1,7 +1,5 @@
 package io.floci.aws.services.emr;
 
-import io.floci.aws.core.common.AppUiRoute;
-import io.floci.aws.core.common.AppUiRoutes;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 
@@ -13,9 +11,7 @@ import java.time.Clock;
  * routes it. PrestoDB takes no password over it, as it takes one only over its own HTTPS ({@link EmrPresto}).
  */
 @ApplicationScoped
-public class EmrPrestoRoutes implements AppUiRoutes {
-
-    private final EmrClusterHostRoutes routes;
+public class EmrPrestoRoutes extends EmrClusterHostRoutes {
 
     @Inject
     public EmrPrestoRoutes(EmrService clusters) {
@@ -23,21 +19,6 @@ public class EmrPrestoRoutes implements AppUiRoutes {
     }
 
     EmrPrestoRoutes(EmrService clusters, Clock clock) {
-        this.routes = EmrClusterHostRoutes.of(EmrPresto.ENGINE, clusters, clock);
-    }
-
-    @Override
-    public String hostLabel() {
-        return routes.hostLabel();
-    }
-
-    @Override
-    public String service() {
-        return routes.service();
-    }
-
-    @Override
-    public AppUiRoute route(String hostHeader, String scheme) {
-        return routes.route(hostHeader, scheme);
+        super(EmrPresto.ENGINE, clusters, clock);
     }
 }

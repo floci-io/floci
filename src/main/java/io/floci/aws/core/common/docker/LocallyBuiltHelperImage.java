@@ -14,6 +14,7 @@ import java.time.Duration;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -30,10 +31,13 @@ public final class LocallyBuiltHelperImage {
 
     /**
      * How long a build may take before it fails. A helper is a small base image and a few packages, built in well
-     * under a minute; the deadline is for a build stream that stalls, which would otherwise hold this class's lock,
-     * and every caller waiting on it, for good.
+     * under a minute; one that compiles passes a longer deadline of its own. The deadline is for a build stream that
+     * stalls, which would otherwise hold that image's lock, and every caller waiting on it, for good.
      */
     static final Duration BUILD_TIMEOUT = Duration.ofMinutes(10);
+
+    /** One lock per image, so a long build of one helper doesn't hold up callers of another. */
+    private static final Map<String, Object> BUILD_LOCKS = new ConcurrentHashMap<>();
 
     private LocallyBuiltHelperImage() {
     }
@@ -46,13 +50,27 @@ public final class LocallyBuiltHelperImage {
      *        {@code "/docker/network-helper.Dockerfile"}. An optional sibling {@code .files}
      *        manifest lists additional files from the same directory.
      */
-    public static synchronized void ensureBuilt(DockerClient dockerClient, ContainerBuilder containerBuilder,
-                                                String configuredImage, String defaultImage,
-                                                String dockerfileResourcePath) {
+    public static void ensureBuilt(DockerClient dockerClient, ContainerBuilder containerBuilder,
+                                   String configuredImage, String defaultImage, String dockerfileResourcePath) {
+        ensureBuilt(dockerClient, containerBuilder, configuredImage, defaultImage, dockerfileResourcePath,
+                BUILD_TIMEOUT);
+    }
+
+    /** As above; with the {@code buildTimeout} of a helper that compiles, which takes longer than {@link #BUILD_TIMEOUT}. */
+    public static void ensureBuilt(DockerClient dockerClient, ContainerBuilder containerBuilder,
+                                   String configuredImage, String defaultImage, String dockerfileResourcePath,
+                                   Duration buildTimeout) {
         if (!defaultImage.equals(configuredImage)) {
             return;
         }
         String image = containerBuilder.resolveImage(configuredImage);
+        synchronized (BUILD_LOCKS.computeIfAbsent(image, ignored -> new Object())) {
+            build(dockerClient, image, dockerfileResourcePath, buildTimeout);
+        }
+    }
+
+    private static void build(DockerClient dockerClient, String image, String dockerfileResourcePath,
+                              Duration buildTimeout) {
         String platform = DockerPlatform.daemon(dockerClient);
         try (InputStream dockerfile = LocallyBuiltHelperImage.class.getResourceAsStream(dockerfileResourcePath)) {
             if (dockerfile == null) {
@@ -76,7 +94,7 @@ public final class LocallyBuiltHelperImage {
                                 new ByteArrayInputStream(DockerBuildContext.ofFiles(context)))
                         .withTags(Set.of(image)).withPlatform(platform).withPull(true)
                         .withLabels(Map.of(RECIPE_LABEL, recipe)).exec(callback)
-                        .awaitImageId(BUILD_TIMEOUT.toSeconds(), TimeUnit.SECONDS);
+                        .awaitImageId(buildTimeout.toSeconds(), TimeUnit.SECONDS);
                 if (built == null || built.isBlank()) {
                     throw new IllegalStateException("Docker did not build the Floci helper image: " + image);
                 }

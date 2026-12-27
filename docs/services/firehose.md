@@ -3,7 +3,7 @@
 **Protocol:** JSON 1.1
 **Endpoint:** `http://localhost:4566/`
 
-Floci emulates Amazon Data Firehose for streaming data ingestion and delivery to S3.
+Floci emulates Amazon Data Firehose for streaming data ingestion and delivery to S3, Redshift and HTTP endpoints.
 
 ## Supported Actions
 
@@ -27,14 +27,14 @@ Floci emulates Amazon Data Firehose for streaming data ingestion and delivery to
 ## How it works
 
 1. **Buffering**: Incoming records are buffered in memory.
-2. **Automatic Flush**: A buffer is delivered to S3 when either trigger of the stream's `BufferingHints` fires first, mirroring AWS's buffered delivery:
+2. **Automatic Flush**: Floci sends a buffer to its destination when either trigger of the stream's `BufferingHints` fires first, mirroring AWS's buffered delivery:
     - the buffered records reach `SizeInMBs` (default 5 MiB), or
     - `IntervalInSeconds` (default 300 s) has elapsed since the first buffered record. A background flusher checks this every `floci.services.firehose.tick-interval-seconds` (default 1 s).
 
     An emulator-only record-count trigger is also available for local dev: set `floci.services.firehose.flush-record-count` (env: `FLOCI_SERVICES_FIREHOSE_FLUSH_RECORD_COUNT`) to flush after that many buffered records — `1` gives LocalStack-style record-at-a-time delivery. Disabled by default (`0`) so delivery timing matches real AWS.
 
-    Buffers are also flushed on shutdown, so pending records are not lost. Deleting a delivery stream discards its pending records without flushing, matching real AWS.
-3. **Format**: Buffered records are concatenated as bytes and delivered to the bucket configured in the S3 destination (`floci-firehose-results` if the stream has no destination configuration). The object is then compressed according to the destination's `CompressionFormat` and always stored with `Content-Type: application/octet-stream`, as AWS does.
+    Floci also attempts a final flush on shutdown. Deleting a delivery stream discards its pending records without flushing, matching real AWS.
+3. **S3 format**: Buffered records are concatenated as bytes and delivered to the bucket configured in the S3 destination (`floci-firehose-results` if the stream has no destination configuration). The object is then compressed according to the destination's `CompressionFormat` and always stored with `Content-Type: application/octet-stream`, as AWS does.
 
     Known deviations from AWS in the delivery path:
 
@@ -138,6 +138,31 @@ Delivered objects are named `<evaluated prefix><streamName>-<versionId>-<yyyy-MM
 - `<file extension>` comes from the `CompressionFormat` table above, unless the destination sets `FileExtension`, which **replaces** it rather than being appended to it (`GZIP` plus `FileExtension: .custom.log` yields a key ending in `.custom.log`, with a gzip body and `Content-Encoding: gzip` regardless). The empty string means "not specified" and brings the compression extension back. `FileExtension` must match `^(|\.[0-9a-z!\-_.*'()]+)$` and be at most 128 characters, or the request is rejected with `ValidationException`.
 
 Known deviations from AWS: timestamps are evaluated at flush time instead of the oldest buffered record's arrival time; expressions AWS would reject at create time (unknown namespaces, `!{partitionKeyFromQuery:...}` and unresolved `!{partitionKeyFromLambda:...}` dynamic partitioning keys, invalid patterns) are kept literally in the key; `FileExtension` is accepted on the legacy `S3DestinationConfiguration` shape too, where AWS only defines it on the extended one.
+
+## HTTP endpoint destination
+
+`CreateDeliveryStream` accepts `HttpEndpointDestinationConfiguration` and `UpdateDestination` accepts
+`HttpEndpointDestinationUpdate`. `DescribeDeliveryStream` returns `HttpEndpointDestinationDescription`, which
+never includes `AccessKey`. An update replaces the members it names and keeps the rest.
+
+Each flush sends one HTTPS POST to the configured path and query. Automatic delivery runs
+separately for each HTTP stream so a slow receiver does not delay other streams. The
+[AWS request format](https://docs.aws.amazon.com/firehose/latest/dev/httpdeliveryrequestresponse.html)
+keeps each record separate and encodes its bytes in Base64. Floci sends the stream ARN, request ID,
+protocol version, and any configured access key and common attributes in headers. Set
+`RequestConfiguration.ContentEncoding` to `GZIP` to compress the JSON body.
+
+The receiver must return HTTP 200 with an uncompressed `application/json` body, a content length
+of at most 1 MiB, the same `requestId` and an integer `timestamp` in milliseconds. Floci does not
+follow redirects. HTTP 413 permanently rejects the batch. Other failures leave the records in memory
+for the next flush. The request ID stays the same until new records join the batch.
+
+For a local receiver, use a certificate for its host and set `FLOCI_TLS_EXTRA_CA_PATH` to the PEM file
+of its issuing CA if needed. Floci accepts custom HTTPS ports. AWS requires port 443.
+
+Floci does not implement the AWS retry schedule or S3 backup for HTTP destinations. It keeps records
+buffered if Lambda processing or Secrets Manager credentials are enabled. You cannot change the
+destination type with `UpdateDestination`.
 
 ## Redshift destination
 

@@ -11,6 +11,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.codedeploy.model.Application;
+import io.floci.aws.services.codedeploy.model.ApplicationRevision;
 import io.floci.aws.services.codedeploy.model.Deployment;
 import io.floci.aws.services.codedeploy.model.DeploymentConfig;
 import io.floci.aws.services.codedeploy.model.DeploymentGroup;
@@ -19,6 +20,7 @@ import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.Tag;
 import io.floci.aws.services.ecs.EcsService;
 import io.floci.aws.services.ecs.model.CreateTaskSetRequest;
+import io.floci.aws.services.ecs.model.EcsLoadBalancer;
 import io.floci.aws.services.ecs.model.TaskSet;
 import io.floci.aws.services.elbv2.ElbV2Service;
 import io.floci.aws.services.elbv2.model.TargetGroup;
@@ -39,9 +41,13 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
@@ -104,6 +110,7 @@ public class CodeDeployService {
     // ---- Durable (persisted) ----
     /** CreateApplication's constraints from the CodeDeploy API reference. */
     private static final Pattern APPLICATION_NAME = Pattern.compile("[A-Za-z0-9+=,.@_-]{1,100}");
+    private static final int MAX_BATCH_REVISIONS = 25;
     private static final Set<String> COMPUTE_PLATFORMS = Set.of("Server", "Lambda", "ECS", "Kubernetes");
 
     // key: region -> name -> application
@@ -116,6 +123,9 @@ public class CodeDeployService {
     private Map<String, Map<String, String>> tags = new ConcurrentHashMap<>();
     // key: region -> instanceName -> OnPremisesInstance
     private Map<String, Map<String, OnPremisesInstance>> onPremisesInstances = new ConcurrentHashMap<>();
+
+    // key: region -> appName -> revision key -> revision; a write replaces the maps it changes
+    private Map<String, Map<String, Map<String, ApplicationRevision>>> revisions = new ConcurrentHashMap<>();
 
     // ---- Transient runtime state (in memory only) ----
     // key: account:region -> deploymentId -> Deployment
@@ -142,6 +152,8 @@ public class CodeDeployService {
                 new TypeReference<Map<String, Map<String, String>>>() {});
         this.onPremisesInstances = storageBacked("codedeploy-on-premises-instances.json",
                 new TypeReference<Map<String, Map<String, OnPremisesInstance>>>() {});
+        this.revisions = storageBacked("codedeploy-revisions.json",
+                new TypeReference<Map<String, Map<String, Map<String, ApplicationRevision>>>>() {});
         normalizeRegionMaps(applications);
         normalizeDeploymentGroups();
         normalizeRegionMaps(deploymentConfigs);
@@ -401,7 +413,7 @@ public class CodeDeployService {
         return app;
     }
 
-    public void updateApplication(String region, String currentName, String newName) {
+    public synchronized void updateApplication(String region, String currentName, String newName) {
         Map<String, Application> store = applicationsFor(region);
         Application app = store.get(currentName);
         if (app == null) {
@@ -416,14 +428,45 @@ public class CodeDeployService {
             app.setApplicationName(newName);
             store.put(newName, app);
             persistRegion(applications, region);
+            moveApplicationResources(region, currentName, newName);
         }
     }
 
-    public void deleteApplication(String region, String name) {
+    /** What an application holds stays with it under its new name. */
+    private void moveApplicationResources(String region, String currentName, String newName) {
+        moveTags(applicationArn(region, currentName), applicationArn(region, newName));
+        Map<String, Map<String, DeploymentGroup>> appGroups = deploymentGroupsFor(region);
+        Map<String, DeploymentGroup> groups = appGroups.remove(currentName);
+        if (groups != null) {
+            groups.forEach((name, group) -> {
+                group.setApplicationName(newName);
+                moveTags(deploymentGroupArn(region, currentName, name), deploymentGroupArn(region, newName, name));
+            });
+            appGroups.put(newName, groups);
+            persistRegion(deploymentGroups, region);
+        }
+        Map<String, ApplicationRevision> registered = revisionsOf(region, currentName);
+        if (!registered.isEmpty()) {
+            putRevisions(region, currentName, Map.of());
+            putRevisions(region, newName, registered);
+        }
+    }
+
+    private void moveTags(String fromArn, String toArn) {
+        Map<String, String> moved = tags.remove(fromArn);
+        if (moved != null) {
+            tags.put(toArn, moved);
+        }
+    }
+
+    public synchronized void deleteApplication(String region, String name) {
         // AWS: DeleteApplication on an unknown name succeeds (no not-found error in its model).
         applicationsFor(region).remove(name);
         persistRegion(applications, region);
         tags.remove(applicationArn(region, name));
+        if (!revisionsOf(region, name).isEmpty()) {
+            putRevisions(region, name, Map.of());
+        }
         // As on AWS, the application's deployment groups go with it.
         Map<String, DeploymentGroup> groups = deploymentGroupsFor(region).remove(name);
         if (groups != null) {
@@ -463,9 +506,10 @@ public class CodeDeployService {
 
     // ---- Deployment Groups ----
 
-    public DeploymentGroup createDeploymentGroup(String region, String appName, String groupName,
-                                                  String deploymentConfigName, String serviceRoleArn,
-                                                  Map<String, Object> fields, List<Map<String, String>> tags) {
+    public synchronized DeploymentGroup createDeploymentGroup(String region, String appName, String groupName,
+                                                              String deploymentConfigName, String serviceRoleArn,
+                                                              Map<String, Object> fields,
+                                                              List<Map<String, String>> tags) {
         getApplication(region, appName);
         Map<String, Map<String, DeploymentGroup>> appGroups = deploymentGroupsFor(region);
         Map<String, DeploymentGroup> groupStore = appGroups.computeIfAbsent(appName, a -> new ConcurrentHashMap<>());
@@ -503,10 +547,10 @@ public class CodeDeployService {
         return group;
     }
 
-    public DeploymentGroup updateDeploymentGroup(String region, String appName,
-                                                  String currentGroupName, String newGroupName,
-                                                  String deploymentConfigName, String serviceRoleArn,
-                                                  Map<String, Object> fields) {
+    public synchronized DeploymentGroup updateDeploymentGroup(String region, String appName,
+                                                              String currentGroupName, String newGroupName,
+                                                              String deploymentConfigName, String serviceRoleArn,
+                                                              Map<String, Object> fields) {
         DeploymentGroup group = getDeploymentGroup(region, appName, currentGroupName);
         Map<String, DeploymentGroup> groupStore = deploymentGroupsFor(region)
                 .computeIfAbsent(appName, a -> new ConcurrentHashMap<>());
@@ -543,15 +587,17 @@ public class CodeDeployService {
      * configuration goes back to the default. The group keeps its id, name and compute platform. The
      * new configuration is built apart and swapped in, so a concurrent read never sees it half written.
      */
-    public DeploymentGroup replaceDeploymentGroupSettings(String region, String appName, String groupName,
-                                                          String deploymentConfigName, String serviceRoleArn,
-                                                          Map<String, Object> fields) {
+    public synchronized DeploymentGroup replaceDeploymentGroupSettings(String region, String appName,
+                                                                       String groupName, String deploymentConfigName,
+                                                                       String serviceRoleArn,
+                                                                       Map<String, Object> fields) {
         DeploymentGroup existing = getDeploymentGroup(region, appName, groupName);
         DeploymentGroup group = new DeploymentGroup();
         group.setApplicationName(existing.getApplicationName());
         group.setDeploymentGroupId(existing.getDeploymentGroupId());
         group.setDeploymentGroupName(existing.getDeploymentGroupName());
         group.setComputePlatform(existing.getComputePlatform());
+        group.setTargetRevision(existing.getTargetRevision());
         group.setDeploymentConfigName(deploymentConfigName != null ? deploymentConfigName : "CodeDeployDefault.OneAtATime");
         group.setServiceRoleArn(serviceRoleArn);
         applyGroupFields(group, fields);
@@ -563,7 +609,7 @@ public class CodeDeployService {
         return group;
     }
 
-    public void deleteDeploymentGroup(String region, String appName, String groupName) {
+    public synchronized void deleteDeploymentGroup(String region, String appName, String groupName) {
         // AWS: succeeds when the application is already gone too (delete is idempotent end to end).
         if (appName != null && !appName.isBlank() && !applicationsFor(region).containsKey(appName)) {
             return;
@@ -701,6 +747,202 @@ public class CodeDeployService {
         return new ArrayList<>(deploymentConfigsFor(region).keySet());
     }
 
+    // ---- Application revisions ----
+
+    private Map<String, ApplicationRevision> revisionsOf(String region, String appName) {
+        return appName == null ? Map.of() : revisions.getOrDefault(region, Map.of()).getOrDefault(appName, Map.of());
+    }
+
+    private void putRevisions(String region, String appName, Map<String, ApplicationRevision> registered) {
+        Map<String, Map<String, ApplicationRevision>> updated = new HashMap<>(revisions.getOrDefault(region, Map.of()));
+        if (registered.isEmpty()) {
+            updated.remove(appName);
+        } else {
+            updated.put(appName, registered);
+        }
+        revisions.put(region, updated);
+    }
+
+    private void putRevision(String region, String appName, String key, ApplicationRevision revision) {
+        Map<String, ApplicationRevision> updated = new LinkedHashMap<>(revisionsOf(region, appName));
+        updated.put(key, revision);
+        putRevisions(region, appName, updated);
+    }
+
+    private static AwsException revisionRequired() {
+        return new AwsException("RevisionRequiredException", "The revision ID was not specified.", 400);
+    }
+
+    private static String requireRevisionKey(Map<String, Object> location) {
+        if (location == null) {
+            throw revisionRequired();
+        }
+        return RevisionLocations.key(location).orElseThrow(() -> new AwsException("InvalidRevisionException",
+                "The revision was specified in an invalid format.", 400));
+    }
+
+    /** Registering a revision again replaces its description and keeps the times it was registered and used at. */
+    public synchronized void registerApplicationRevision(String region, String appName, String description,
+                                                         Map<String, Object> location) {
+        getApplication(region, appName);
+        String key = requireRevisionKey(location);
+        ApplicationRevision known = revisionsOf(region, appName).get(key);
+        putRevision(region, appName, key, known == null
+                ? new ApplicationRevision(RevisionLocations.withHash(location), description,
+                        EpochSeconds.fromInstant(clock.instant()), null, null)
+                : new ApplicationRevision(known.location(), description, known.registerTime(),
+                        known.firstUsedTime(), known.lastUsedTime()));
+    }
+
+    /**
+     * A deployment registers the revision it uses, and makes it the target revision of its deployment group. Both go
+     * by the application and the group themselves, which can have been renamed or deleted since the deployment started.
+     */
+    private synchronized void recordDeployedRevision(String region, Application app, String groupId,
+                                                     Map<String, Object> location, String deploymentId) {
+        Optional<String> key = RevisionLocations.key(location);
+        String appName = app.getApplicationName();
+        if (key.isEmpty() || applicationsFor(region).get(appName) != app) {
+            return;
+        }
+        double now = EpochSeconds.fromInstant(clock.instant());
+        ApplicationRevision known = revisionsOf(region, appName).get(key.get());
+        ApplicationRevision used = (known != null ? known : new ApplicationRevision(
+                RevisionLocations.withHash(location),
+                "Application revision registered by Deployment ID: " + deploymentId, now, null, null)).usedAt(now);
+        putRevision(region, appName, key.get(), used);
+        deploymentGroupsFor(region).getOrDefault(appName, Map.of()).values().stream()
+                .filter(group -> groupId.equals(group.getDeploymentGroupId()))
+                .findFirst()
+                .ifPresent(group -> {
+                    group.setTargetRevision(used.location());
+                    persistRegion(deploymentGroups, region);
+                });
+    }
+
+    public ApplicationRevision getApplicationRevision(String region, String appName, Map<String, Object> location) {
+        getApplication(region, appName);
+        ApplicationRevision revision = revisionsOf(region, appName).get(requireRevisionKey(location));
+        if (revision == null) {
+            throw new AwsException("RevisionDoesNotExistException",
+                    "The named revision does not exist with the user or AWS account.", 400);
+        }
+        return revision;
+    }
+
+    /** The registered revisions among the locations; one that is not registered is left out. */
+    public List<ApplicationRevision> batchGetApplicationRevisions(String region, String appName,
+                                                                  List<Map<String, Object>> locations) {
+        getApplication(region, appName);
+        if (locations.isEmpty()) {
+            throw revisionRequired();
+        }
+        if (locations.size() > MAX_BATCH_REVISIONS) {
+            throw new AwsException("BatchLimitExceededException",
+                    "The maximum number of revisions allowed for this request (" + MAX_BATCH_REVISIONS
+                            + ") was exceeded.", 400);
+        }
+        Map<String, ApplicationRevision> registered = revisionsOf(region, appName);
+        List<ApplicationRevision> found = new ArrayList<>();
+        for (Map<String, Object> location : locations) {
+            ApplicationRevision revision = registered.get(requireRevisionKey(location));
+            if (revision != null) {
+                found.add(revision);
+            }
+        }
+        return found;
+    }
+
+    /** The deployment groups of the application whose target revision is the revision. */
+    public List<String> groupsTargeting(String region, String appName, ApplicationRevision revision) {
+        String key = RevisionLocations.key(revision.location()).orElseThrow();
+        return deploymentGroupsFor(region).getOrDefault(appName, Map.of()).values().stream()
+                .filter(group -> RevisionLocations.key(group.getTargetRevision()).filter(key::equals).isPresent())
+                .map(DeploymentGroup::getDeploymentGroupName)
+                .sorted()
+                .toList();
+    }
+
+    /** Which revisions a listing returns, and in which order; a null member is one the request leaves out. */
+    public record RevisionQuery(String sortBy, String sortOrder, String s3Bucket, String s3KeyPrefix,
+                                String deployed) {
+    }
+
+    public PaginatedResult<ApplicationRevision> listApplicationRevisions(String region, String appName,
+                                                                         RevisionQuery query, String nextToken) {
+        getApplication(region, appName);
+        requireOneOf(query.sortBy(), Set.of("registerTime", "firstUsedTime", "lastUsedTime"),
+                "InvalidSortByException", "The column name to sort by is either not present or was specified in an "
+                        + "invalid format.");
+        requireOneOf(query.sortOrder(), Set.of("ascending", "descending"), "InvalidSortOrderException",
+                "The sort order was specified in an invalid format.");
+        requireOneOf(query.deployed(), Set.of("include", "exclude", "ignore"), "InvalidDeployedStateFilterException",
+                "The deployed state filter was specified in an invalid format.");
+        if (query.s3KeyPrefix() != null && query.s3Bucket() == null) {
+            throw new AwsException("BucketNameFilterRequiredException",
+                    "A bucket name is required, but was not provided.", 400);
+        }
+        List<ApplicationRevision> selected = revisionsOf(region, appName).values().stream()
+                .filter(revision -> inBucket(revision, query))
+                .filter(revision -> hasDeployedState(region, appName, revision, query.deployed()))
+                .toList();
+        Comparator<String> order = Comparator.naturalOrder();
+        return Pagination.paginate(selected, revision -> sortKey(revision, query.sortBy()), 100, nextToken,
+                "codedeploy:ListApplicationRevisions:" + regionResolver.getAccountId() + ":" + region + ":" + appName
+                        + ":" + query,
+                token -> new AwsException("InvalidNextTokenException", "Invalid nextToken.", 400),
+                "descending".equals(query.sortOrder()) ? order.reversed() : order);
+    }
+
+    private static void requireOneOf(String value, Set<String> allowed, String errorCode, String message) {
+        if (value != null && !allowed.contains(value)) {
+            throw new AwsException(errorCode, message, 400);
+        }
+    }
+
+    private static boolean inBucket(ApplicationRevision revision, RevisionQuery query) {
+        if (query.s3Bucket() == null) {
+            return true;
+        }
+        Map<String, Object> s3 = RevisionLocations.s3Location(revision.location());
+        return query.s3Bucket().equals(s3.get("bucket"))
+                && (query.s3KeyPrefix() == null || String.valueOf(s3.get("key")).startsWith(query.s3KeyPrefix()));
+    }
+
+    private boolean hasDeployedState(String region, String appName, ApplicationRevision revision, String deployed) {
+        if (deployed == null || "ignore".equals(deployed)) {
+            return true;
+        }
+        return "include".equals(deployed) != groupsTargeting(region, appName, revision).isEmpty();
+    }
+
+    /** A revision never used sorts before every used one. */
+    private static String sortKey(ApplicationRevision revision, String sortBy) {
+        Double time = switch (sortBy == null ? "registerTime" : sortBy) {
+            case "firstUsedTime" -> revision.firstUsedTime();
+            case "lastUsedTime" -> revision.lastUsedTime();
+            default -> revision.registerTime();
+        };
+        return String.format(Locale.ROOT, "%017.3f:%s", time == null ? 0 : time,
+                RevisionLocations.key(revision.location()).orElseThrow());
+    }
+
+    // ---- GitHub connections ----
+
+    /** Connections to GitHub accounts are made in the CodeDeploy console only, so an account never holds one here. */
+    public PaginatedResult<String> listGitHubAccountTokenNames(String region, String nextToken) {
+        return page("ListGitHubAccountTokenNames", region, "", List.of(), nextToken);
+    }
+
+    public void deleteGitHubAccountToken(String tokenName) {
+        if (tokenName == null || tokenName.isEmpty()) {
+            throw new AwsException("GitHubAccountTokenNameRequiredException",
+                    "The call is missing a required GitHub account connection name.", 400);
+        }
+        throw new AwsException("GitHubAccountTokenDoesNotExistException",
+                "No GitHub account connection exists with the named specified in the call.", 400);
+    }
+
     // ---- Deployments ----
 
     private Map<String, Deployment> deploymentsFor(String region) {
@@ -730,6 +972,15 @@ public class CodeDeployService {
     }
 
     public String createDeployment(String region, String appName, String groupName,
+                                   String configName, Map<String, Object> revision, String description) {
+        Application app = getApplication(region, appName);
+        String groupId = getDeploymentGroup(region, appName, groupName).getDeploymentGroupId();
+        String deploymentId = startDeployment(region, appName, groupName, configName, revision, description);
+        recordDeployedRevision(region, app, groupId, revision, deploymentId);
+        return deploymentId;
+    }
+
+    private String startDeployment(String region, String appName, String groupName,
                                    String configName, Map<String, Object> revision, String description) {
         Application app = getApplication(region, appName);
         DeploymentGroup group = getDeploymentGroup(region, appName, groupName);
@@ -778,7 +1029,7 @@ public class CodeDeployService {
         lambdaTargetMap.put("lifecycleEvents", new CopyOnWriteArrayList<>());
 
         Map<String, Object> targetMap = new ConcurrentHashMap<>();
-        targetMap.put("deploymentTargetType", "LambdaFunction");
+        targetMap.put("deploymentTargetType", "LambdaTarget");
         targetMap.put("lambdaTarget", lambdaTargetMap);
         ConcurrentHashMap<String, Map<String, Object>> targets = new ConcurrentHashMap<>();
         targets.put(targetId, targetMap);
@@ -874,6 +1125,23 @@ public class CodeDeployService {
                 .map(targets::get)
                 .filter(t -> t != null)
                 .collect(Collectors.toList());
+    }
+
+    public Map<String, Object> getDeploymentTarget(String region, String deploymentId, String targetId) {
+        if (deploymentId == null || deploymentId.isEmpty()) {
+            throw new AwsException("DeploymentIdRequiredException", "At least one deployment ID must be specified.", 400);
+        }
+        getDeployment(region, deploymentId);
+        if (targetId == null || targetId.isEmpty()) {
+            throw new AwsException("DeploymentTargetIdRequiredException", "A deployment target ID was not provided.", 400);
+        }
+        Map<String, Map<String, Object>> targets = deploymentTargetsFor(region).get(deploymentId);
+        Map<String, Object> target = targets == null ? null : targets.get(targetId);
+        if (target == null) {
+            throw new AwsException("DeploymentTargetDoesNotExistException",
+                    "The provided target ID does not belong to the attempted deployment.", 400);
+        }
+        return target;
     }
 
     public String putLifecycleEventHookExecutionStatus(String deploymentId, String executionId, String status) {
@@ -1578,12 +1846,22 @@ public class CodeDeployService {
         String deploymentId = deployment.getDeploymentId();
         TaskSet greenTaskSet = null;
         TaskSet blueTaskSet = null;
+        boolean promoted = false;
+        boolean trafficShifted = false;
+        String productionTgArn = blueTgArn;
+        String replacementTgArn = greenTgArn;
         try {
             deployment.setStatus("InProgress");
             deployment.setStartTime(EpochSeconds.fromInstant(clock.instant()));
             updateEcsTargetStatus(ecsTargetMap, "InProgress");
 
             if (stopFlag.get()) { finishEcsStopped(deployment, ecsTargetMap); return; }
+
+            EcsLoadBalancer serving = servingLoadBalancer(clusterName, serviceName, blueTgArn, greenTgArn, region);
+            if (serving != null && serving.getTargetGroupArn().equals(greenTgArn)) {
+                productionTgArn = greenTgArn;
+                replacementTgArn = blueTgArn;
+            }
 
             // Find existing primary (blue) task set
             List<TaskSet> existing = ecsService.describeTaskSets(clusterName, serviceName, null, region);
@@ -1617,8 +1895,20 @@ public class CodeDeployService {
                 // its startedBy, which is how a client tells a CodeDeploy set from an external one.
                 createTaskSet.setExternalId(deploymentId);
                 createTaskSet.setStartedBy("CODE_DEPLOY");
+                String containerName = appSpec.containerName != null || serving == null
+                        ? appSpec.containerName : serving.getContainerName();
+                Integer containerPort = appSpec.containerName != null || serving == null
+                        ? Integer.valueOf(appSpec.containerPort) : serving.getContainerPort();
+                if (replacementTgArn != null && containerName != null) {
+                    EcsLoadBalancer greenTarget = new EcsLoadBalancer();
+                    greenTarget.setTargetGroupArn(replacementTgArn);
+                    greenTarget.setContainerName(containerName);
+                    greenTarget.setContainerPort(containerPort);
+                    createTaskSet.setLoadBalancers(List.of(greenTarget));
+                }
                 greenTaskSet = ecsService.createTaskSet(createTaskSet, region);
-                appendTaskSetInfo(ecsTargetMap, greenTaskSet, greenTgArn, 0.0);
+                ecsService.startTaskSetTasks(clusterName, serviceName, greenTaskSet.getTaskSetArn(), region);
+                appendTaskSetInfo(ecsTargetMap, greenTaskSet, replacementTgArn, 0.0);
                 finishLifecycleEvent(installEvent, "Succeeded");
             } catch (Exception e) {
                 finishLifecycleEvent(installEvent, "Failed");
@@ -1654,10 +1944,18 @@ public class CodeDeployService {
 
             if (stopFlag.get()) { finishEcsStopped(deployment, ecsTargetMap); return; }
 
+            if (greenTaskSet != null && !ecsService.taskSetRunsItsTasks(clusterName, serviceName,
+                    greenTaskSet.getTaskSetArn(), region)) {
+                finishEcsFailed(deployment, ecsTargetMap, "DeploymentFailed",
+                        "Replacement task set " + greenTaskSet.getId() + " no longer runs all of its tasks");
+                return;
+            }
+
             // AllowTraffic: shift ELB traffic blue → green
-            if (!listenerArns.isEmpty() && blueTgArn != null && greenTgArn != null) {
+            if (!listenerArns.isEmpty() && productionTgArn != null && replacementTgArn != null) {
+                trafficShifted = true;
                 executeEcsAllowTraffic(region, deployment, configName, ecsTargetMap,
-                        listenerArns, blueTgArn, greenTgArn, stopFlag);
+                        listenerArns, productionTgArn, replacementTgArn, stopFlag);
             } else {
                 Map<String, Object> allowEvent = addLifecycleEvent(ecsTargetMap, "AllowTraffic");
                 finishLifecycleEvent(allowEvent, "Succeeded");
@@ -1680,6 +1978,7 @@ public class CodeDeployService {
             if (greenTaskSet != null) {
                 ecsService.updateServicePrimaryTaskSet(clusterName, serviceName,
                         greenTaskSet.getTaskSetArn(), region);
+                promoted = true;
             }
 
             // Terminate blue task set
@@ -1706,8 +2005,51 @@ public class CodeDeployService {
             LOG.warnv("ECS deployment {0} failed: {1}", deploymentId, e.getMessage());
             finishEcsFailed(deployment, ecsTargetMap, "DeploymentFailed", e.getMessage());
         } finally {
+            if (trafficShifted && !promoted) {
+                restoreTraffic(region, listenerArns, replacementTgArn, productionTgArn);
+            }
+            if (greenTaskSet != null && !promoted) {
+                discardTaskSet(clusterName, serviceName, greenTaskSet, region);
+            }
             stopFlags.remove(deploymentId);
         }
+    }
+
+    private void discardTaskSet(String clusterName, String serviceName, TaskSet taskSet, String region) {
+        try {
+            ecsService.deleteTaskSet(clusterName, serviceName, taskSet.getTaskSetArn(), true, region);
+        } catch (Exception e) {
+            LOG.warnv(e, "Could not delete the replacement task set {0}, its tasks keep running", taskSet.getId());
+        }
+    }
+
+    /** Moves each listener back to the production target group, before the replacement tasks are stopped. */
+    private void restoreTraffic(String region, List<String> listenerArns, String replacementTgArn,
+                                String productionTgArn) {
+        for (String listenerArn : listenerArns) {
+            try {
+                elbV2Service.shiftListenerForward(region, listenerArn, replacementTgArn, productionTgArn, 100);
+            } catch (Exception e) {
+                LOG.warnv(e, "Could not move listener {0} back to target group {1}", listenerArn, productionTgArn);
+            }
+        }
+    }
+
+    /**
+     * The service's load balancer entry for one of the deployment group's target group pair, which names the
+     * group in production: the two swap roles with every deployment, so the pair's order says only which one
+     * served before the first.
+     */
+    private EcsLoadBalancer servingLoadBalancer(String clusterName, String serviceName, String firstTgArn,
+                                                String secondTgArn, String region) {
+        return ecsService.describeServices(clusterName, List.of(serviceName), region).stream()
+                .filter(service -> service.getLoadBalancers() != null)
+                .flatMap(service -> service.getLoadBalancers().stream())
+                .filter(loadBalancer -> loadBalancer.getTargetGroupArn() != null
+                        && (loadBalancer.getTargetGroupArn().equals(firstTgArn)
+                        || loadBalancer.getTargetGroupArn().equals(secondTgArn)))
+                .findFirst()
+                .orElse(null);
     }
 
     private void executeEcsAllowTraffic(String region, Deployment deployment, String configName,

@@ -347,6 +347,9 @@ public class Ec2MetadataServer implements DnsClientVpcSource {
         // The primary interface's IPv6 address; per-interface fields share the live network metadata view below.
         router.get("/latest/meta-data/ipv6")
                 .handler(ctx -> handleText(ctx, Ec2MetadataServer::primaryIpv6));
+        router.get("/latest/meta-data/block-device-mapping").blockingHandler(this::handleBlockDeviceMapping);
+        router.get("/latest/meta-data/block-device-mapping/").blockingHandler(this::handleBlockDeviceMapping);
+        router.get("/latest/meta-data/block-device-mapping/:entry").blockingHandler(this::handleBlockDeviceMapping);
         router.get("/latest/meta-data/network/interfaces/macs").blockingHandler(this::handleNetworkMetadata);
         router.get("/latest/meta-data/network/interfaces/macs/").blockingHandler(this::handleNetworkMetadata);
         router.get("/latest/meta-data/network/interfaces/macs/*").blockingHandler(this::handleNetworkMetadata);
@@ -536,6 +539,22 @@ public class Ec2MetadataServer implements DnsClientVpcSource {
             }
         }
         return null;
+    }
+
+    /** {@code block-device-mapping/}: its entries' names, or one entry's device ({@link Ec2Service#blockDeviceMetadata}). */
+    private void handleBlockDeviceMapping(RoutingContext ctx) {
+        Instance instance = resolveInstance(ctx);
+        if (instance == null) {
+            return;
+        }
+        Map<String, String> entries = ec2Service == null ? Map.of() : ec2Service.get().blockDeviceMetadata(instance);
+        String entry = ctx.pathParam("entry");
+        String value = entry == null ? String.join("\n", entries.keySet()) : entries.get(entry);
+        if (value == null || value.isBlank()) {
+            ctx.response().setStatusCode(404).end("not-available");
+        } else {
+            ctx.response().putHeader("content-type", "text/plain").end(value);
+        }
     }
 
     private void handleNetworkMetadata(RoutingContext ctx) {

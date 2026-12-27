@@ -26,6 +26,12 @@ its page on S3 Bucket Keys says which requests choose one, and how a bucket's se
 
     https://docs.aws.amazon.com/AmazonS3/latest/userguide/bucket-key.html
 
+the same page says which key a write naming none is encrypted under, and in which account:
+
+    If an AWS KMS key Amazon Resource Name (ARN) or alias is not provided at request time or through the bucket's
+    default encryption configuration, the AWS managed key (aws/s3) from the uploading account is used for encryption
+    and required for decryption.
+
 and the PutObject API reference says how the additional pairs are written in their header:
 
     The value of this header is a Base64 encoded string of a UTF-8 encoded JSON, which contains the encryption context
@@ -35,7 +41,8 @@ and the PutObject API reference says how the additional pairs are written in the
 
 This script copies each of those sentences as it stands, with what it names: the context's key, the ARN each Bucket Key
 choice puts in it, the header of the additional pairs and the operation the guide names it for, how that header is
-encoded, the header choosing a Bucket Key, and the bucket rule's element. A page saying none of them, or saying one
+encoded, the header choosing a Bucket Key, the bucket rule's element, and the AWS managed key a write naming no key
+is encrypted under with the account it is in. A page saying none of them, or saying one
 twice in different words, fails rather than being read wrong. Nothing in the output is written by hand; the generator
 reads the headers against botocore's members.
 
@@ -78,6 +85,11 @@ ENCODING_RE = re.compile(r"The value of this header is a (?P<encoding>Base64) en
 BUCKET_KEY_HEADER_RE = re.compile(rf"Regardless of your S3 Bucket Key setting, you can include the "
                                   rf"(?P<header>{HEADER}) header with a true or false value in your request, to "
                                   rf"override the bucket setting\.")
+# The AWS managed key a write naming no key, nor a bucket default naming one, is encrypted under, and whose account.
+DEFAULT_KEY_RE = re.compile(r"If an AWS KMS key Amazon Resource Name \(ARN\) or alias is not provided at request "
+                            r"time or through the bucket's default encryption configuration, the AWS managed key \( ?"
+                            r"(?P<alias>aws/[a-z0-9]+) ?\) from the (?P<account>uploading) account is used for "
+                            r"encryption and required for decryption\.")
 # The bucket encryption rule's element giving the bucket's setting.
 RULE_RE = re.compile(r"PutBucketEncryption ServerSideEncryptionRule accepts the (?P<element>[A-Z][A-Za-z]+) "
                      r"parameter for enabling and disabling an S3 Bucket Key\.")
@@ -117,6 +129,7 @@ def build(pages: dict[str, str]) -> dict:
     encoding = one(ENCODING_RE, put_object, PUT_OBJECT_PAGE)
     chosen = one(BUCKET_KEY_HEADER_RE, bucket_key, BUCKET_KEY_PAGE)
     rule = one(RULE_RE, bucket_key, BUCKET_KEY_PAGE)
+    default_key = one(DEFAULT_KEY_RE, context, CONTEXT_PAGE)
     return {
         "_source": {
             "pages": list(PAGES),
@@ -125,7 +138,8 @@ def build(pages: dict[str, str]) -> dict:
             "note": "Each sentence of the pages saying what S3 sends AWS KMS as an object's encryption context, "
                     "copied as it stands, with what it names: the ARN each S3 Bucket Key choice puts in it, the key of "
                     "that pair, the header of the pairs a caller adds and the operation the guide names it for, how "
-                    "that header is encoded, the header choosing an S3 Bucket Key, and the bucket rule's element.",
+                    "that header is encoded, the header choosing an S3 Bucket Key, the bucket rule's element, and the "
+                    "AWS managed key a write naming no key is encrypted under, with whose account it is in.",
         },
         "values": [values[False], values[True]],
         "key": {"key": key.group("key"), "sentence": key.group(0)},
@@ -135,6 +149,8 @@ def build(pages: dict[str, str]) -> dict:
                      "sentence": encoding.group(0)},
         "bucketKeyHeader": {"header": chosen.group("header"), "sentence": chosen.group(0)},
         "bucketKeyRule": {"element": rule.group("element"), "sentence": rule.group(0)},
+        "defaultKey": {"alias": default_key.group("alias"), "account": default_key.group("account"),
+                       "sentence": default_key.group(0)},
     }
 
 

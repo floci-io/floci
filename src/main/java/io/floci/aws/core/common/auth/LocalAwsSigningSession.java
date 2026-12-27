@@ -1,9 +1,16 @@
 package io.floci.aws.core.common.auth;
 
+import io.floci.aws.core.common.AwsArnShapes;
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.iam.model.IamRole;
 
 import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.security.SecureRandom;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.Base64;
 import java.util.List;
@@ -36,6 +43,29 @@ public final class LocalAwsSigningSession implements AutoCloseable {
                                                       String sessionName, String assumedRoleId) {
         return open(iam, accountId, session -> iam.registerSession(session.accessKey, session.secret, session.token,
                 roleArn, session.expiration, null, accountId, sessionName, assumedRoleId));
+    }
+
+    /**
+     * Posts {@code payload} to {@code uri} on Floci's own listener, signed for {@code service} by a session
+     * {@code sessionName} of the role. The caller's request scope must be the role's account.
+     */
+    public static HttpResponse<byte[]> postAsRole(HttpClient http, IamService iam, String roleArn, String sessionName,
+                                                  URI uri, byte[] payload, String region, String service,
+                                                  Map<String, List<String>> headers) throws Exception {
+        AwsArnUtils.Arn role = AwsArnUtils.parse(roleArn);
+        String roleName = AwsArnShapes.roleName(role).orElse(role.resourceId());
+        String roleId = iam.findRole(role.accountId(), roleName).map(IamRole::getRoleId).orElse(roleName);
+        try (LocalAwsSigningSession session = assumedRole(iam, role.accountId(), roleArn, sessionName,
+                roleId + ":" + sessionName)) {
+            HttpRequest.Builder request = HttpRequest.newBuilder(uri).timeout(Duration.ofSeconds(60))
+                    .POST(HttpRequest.BodyPublishers.ofByteArray(payload));
+            session.sign("POST", uri, payload, region, service, headers).forEach((name, values) -> {
+                if (!"host".equals(name)) {
+                    values.forEach(value -> request.header(name, value));
+                }
+            });
+            return http.send(request.build(), HttpResponse.BodyHandlers.ofByteArray());
+        }
     }
 
     private static LocalAwsSigningSession open(IamService iam, String accountId, Consumer<LocalAwsSigningSession> register) {

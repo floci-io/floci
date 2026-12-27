@@ -1,7 +1,7 @@
 {
   "_source": {
     "generator": "tools/aws/regen_ecr_shapes.py",
-    "botocore": "botocore 1.44.22 (local/aws/botocore)"
+    "botocore": "botocore 1.45.5 (local/aws/botocore)"
   },
   "operations": {
     "GetAccountSetting": "GetAccountSettingRequest",
@@ -17,12 +17,16 @@
     "PutRegistryScanningConfiguration": "PutRegistryScanningConfigurationRequest",
     "GetRegistryScanningConfiguration": "GetRegistryScanningConfigurationRequest",
     "BatchGetRepositoryScanningConfiguration": "BatchGetRepositoryScanningConfigurationRequest",
+    "CreateRepository": "CreateRepositoryRequest",
+    "PutImageTagMutability": "PutImageTagMutabilityRequest",
     "CreateRepositoryCreationTemplate": "CreateRepositoryCreationTemplateRequest",
     "UpdateRepositoryCreationTemplate": "UpdateRepositoryCreationTemplateRequest",
     "DescribeRepositoryCreationTemplates": "DescribeRepositoryCreationTemplatesRequest",
     "DeleteRepositoryCreationTemplate": "DeleteRepositoryCreationTemplateRequest",
     "ListImages": "ListImagesRequest",
-    "DescribeImages": "DescribeImagesRequest"
+    "DescribeImages": "DescribeImagesRequest",
+    "StartLifecyclePolicyPreview": "StartLifecyclePolicyPreviewRequest",
+    "GetLifecyclePolicyPreview": "GetLifecyclePolicyPreviewRequest"
   },
   "shapes": {
     "AccountSettingName": {
@@ -59,6 +63,21 @@
         "lifecyclePolicy": "LifecyclePolicyTextForRepositoryCreationTemplate",
         "appliedFor": "RCTAppliedForList",
         "customRoleArn": "CustomRoleArn"
+      }
+    },
+    "CreateRepositoryRequest": {
+      "type": "structure",
+      "required": [
+        "repositoryName"
+      ],
+      "members": {
+        "registryId": "RegistryId",
+        "repositoryName": "RepositoryName",
+        "tags": "TagList",
+        "imageTagMutability": "ImageTagMutability",
+        "imageTagMutabilityExclusionFilters": "ImageTagMutabilityExclusionFilters",
+        "imageScanningConfiguration": "ImageScanningConfiguration",
+        "encryptionConfiguration": "EncryptionConfiguration"
       }
     },
     "CustomRoleArn": {
@@ -132,6 +151,16 @@
         "maxResults": "MaxResults"
       }
     },
+    "EncryptionConfiguration": {
+      "type": "structure",
+      "required": [
+        "encryptionType"
+      ],
+      "members": {
+        "encryptionType": "EncryptionType",
+        "kmsKey": "KmsKey"
+      }
+    },
     "EncryptionConfigurationForRepositoryCreationTemplate": {
       "type": "structure",
       "required": [
@@ -159,6 +188,20 @@
         "name": "AccountSettingName"
       }
     },
+    "GetLifecyclePolicyPreviewRequest": {
+      "type": "structure",
+      "required": [
+        "repositoryName"
+      ],
+      "members": {
+        "registryId": "RegistryId",
+        "repositoryName": "RepositoryName",
+        "imageIds": "ImageIdentifierList",
+        "nextToken": "NextToken",
+        "maxResults": "LifecyclePreviewMaxResults",
+        "filter": "LifecyclePolicyPreviewFilter"
+      }
+    },
     "GetRegistryPolicyRequest": {
       "type": "structure",
       "members": {}
@@ -182,6 +225,12 @@
       "min": 1,
       "max": 100,
       "member": "ImageIdentifier"
+    },
+    "ImageScanningConfiguration": {
+      "type": "structure",
+      "members": {
+        "scanOnPush": "ScanOnPushFlag"
+      }
     },
     "ImageStatusFilter": {
       "type": "string",
@@ -235,16 +284,37 @@
       "max": 5,
       "member": "ImageTagMutabilityExclusionFilter"
     },
+    "KmsKey": {
+      "type": "string",
+      "min": 1,
+      "max": 2048
+    },
     "KmsKeyForRepositoryCreationTemplate": {
       "type": "string",
       "min": 0,
       "max": 2048,
       "pattern": "^$|arn:aws[a-z0-9-]*:kms:[a-z0-9-]+:[0-9]{12}:key\\/[a-z0-9-]+"
     },
+    "LifecyclePolicyPreviewFilter": {
+      "type": "structure",
+      "members": {
+        "tagStatus": "TagStatus"
+      }
+    },
+    "LifecyclePolicyText": {
+      "type": "string",
+      "min": 100,
+      "max": 30720
+    },
     "LifecyclePolicyTextForRepositoryCreationTemplate": {
       "type": "string",
       "min": 0,
       "max": 30720
+    },
+    "LifecyclePreviewMaxResults": {
+      "type": "integer",
+      "min": 1,
+      "max": 100
     },
     "ListImagesFilter": {
       "type": "structure",
@@ -305,6 +375,19 @@
       "members": {
         "name": "AccountSettingName",
         "value": "AccountSettingValue"
+      }
+    },
+    "PutImageTagMutabilityRequest": {
+      "type": "structure",
+      "required": [
+        "repositoryName",
+        "imageTagMutability"
+      ],
+      "members": {
+        "registryId": "RegistryId",
+        "repositoryName": "RepositoryName",
+        "imageTagMutability": "ImageTagMutability",
+        "imageTagMutabilityExclusionFilters": "ImageTagMutabilityExclusionFilters"
       }
     },
     "PutRegistryPolicyRequest": {
@@ -480,6 +563,9 @@
         "MANUAL"
       ]
     },
+    "ScanOnPushFlag": {
+      "type": "boolean"
+    },
     "ScanType": {
       "type": "string",
       "enum": [
@@ -521,6 +607,17 @@
       "min": 1,
       "max": 255,
       "pattern": "^[a-z0-9*](?:[._\\-/a-z0-9*]?[a-z0-9*]+)*$"
+    },
+    "StartLifecyclePolicyPreviewRequest": {
+      "type": "structure",
+      "required": [
+        "repositoryName"
+      ],
+      "members": {
+        "registryId": "RegistryId",
+        "repositoryName": "RepositoryName",
+        "lifecyclePolicyText": "LifecyclePolicyText"
+      }
     },
     "Tag": {
       "type": "structure",

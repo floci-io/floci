@@ -3,6 +3,7 @@ package io.floci.aws.services.dynamodb;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -250,6 +251,18 @@ class DynamoDbRequestShapesTest {
     }
 
     @Test
+    void streamsMembersOfTheWrongTypeAreRefused() {
+        assertStreamsRejected("GetShardIterator", "{\"Timestamp\":\"2026-12-18\"}",
+                "STRING_VALUE cannot be converted to Date");
+        assertStreamsRejected("GetShardIterator", "{\"Timestamp\":true}", "TRUE_VALUE cannot be converted to Date");
+        assertStreamsRejected("DescribeStream", "{\"Limit\":\"5\"}", "STRING_VALUE cannot be converted to Integer");
+        assertStreamsRejected("GetRecords", "{\"ShardIterator\":5}", "NUMBER_VALUE cannot be converted to String");
+        assertStreamsRejected("DescribeStream", "{\"StreamArn\":5}", "NUMBER_VALUE cannot be converted to String");
+        assertDoesNotThrow(() -> DynamoDbRequestShapes.checkStreams("GetShardIterator",
+                json("{\"Timestamp\":1.7e9,\"ShardId\":null}")));
+    }
+
+    @Test
     void nullAndUnknownMembersAreLeftToTheOperation() {
         assertAccepted("Scan", "{\"TableName\":\"t\",\"IndexName\":null,\"Limit\":null,\"Unknown\":5}");
         assertAccepted("Scan", "{\"TableName\":\"t\",\"AttributesToGet\":[null]}");
@@ -301,7 +314,15 @@ class DynamoDbRequestShapesTest {
     }
 
     private static void assertRejected(String action, String body, String message) {
-        AwsException error = assertThrows(AwsException.class, () -> DynamoDbRequestShapes.check(action, json(body)));
+        assertSerializationRefused(() -> DynamoDbRequestShapes.check(action, json(body)), message);
+    }
+
+    private static void assertStreamsRejected(String action, String body, String message) {
+        assertSerializationRefused(() -> DynamoDbRequestShapes.checkStreams(action, json(body)), message);
+    }
+
+    private static void assertSerializationRefused(Executable check, String message) {
+        AwsException error = assertThrows(AwsException.class, check);
         assertEquals("SerializationException", error.getErrorCode());
         assertEquals(400, error.getHttpStatus());
         assertEquals(message, error.getMessage());
@@ -309,6 +330,61 @@ class DynamoDbRequestShapesTest {
 
     private static void assertAccepted(String action, String body) {
         assertDoesNotThrow(() -> DynamoDbRequestShapes.check(action, json(body)));
+    }
+
+    @Test
+    void shardIteratorConstraintsReportEveryViolationInOrder() throws Exception {
+        AwsException refused = assertThrows(AwsException.class,
+                () -> DynamoDbRequestShapes.checkShardIteratorConstraints(json(
+                        "{\"ShardId\":\"short\",\"ShardIteratorType\":\"SOON\",\"SequenceNumber\":\"1\"}")));
+
+        assertEquals("ValidationException", refused.getErrorCode());
+        assertEquals("3 validation errors detected: "
+                + "Value at 'sequenceNumber' failed to satisfy constraint: Member must have length greater than or "
+                + "equal to 21; "
+                + "Value at 'shardIteratorType' failed to satisfy constraint: Member must satisfy enum value set: "
+                + "[AFTER_SEQUENCE_NUMBER, LATEST, AT_TIMESTAMP, AT_SEQUENCE_NUMBER, TRIM_HORIZON]; "
+                + "Value at 'shardId' failed to satisfy constraint: Member must have length greater than or equal "
+                + "to 28", refused.getMessage());
+    }
+
+    @Test
+    void shardIteratorConstraintsRefuseANullTypeAndANullShard() throws Exception {
+        AwsException refused = assertThrows(AwsException.class,
+                () -> DynamoDbRequestShapes.checkShardIteratorConstraints(json("{}")));
+
+        assertEquals("2 validation errors detected: "
+                + "Value at 'shardIteratorType' failed to satisfy constraint: Member must not be null; "
+                + "Value at 'shardId' failed to satisfy constraint: Member must not be null", refused.getMessage());
+    }
+
+    @Test
+    void shardIteratorConstraintsRefuseAShardIdLongerThanSixtyFiveCharacters() throws Exception {
+        AwsException refused = assertThrows(AwsException.class,
+                () -> DynamoDbRequestShapes.checkShardIteratorConstraints(json(
+                        "{\"ShardId\":\"" + "s".repeat(66) + "\",\"ShardIteratorType\":\"LATEST\"}")));
+
+        assertEquals("1 validation error detected: Value at 'shardId' failed to satisfy constraint: "
+                + "Member must have length less than or equal to 65", refused.getMessage());
+    }
+
+    @Test
+    void shardIteratorConstraintsRefuseAShortSequenceNumber() throws Exception {
+        AwsException refused = assertThrows(AwsException.class,
+                () -> DynamoDbRequestShapes.checkShardIteratorConstraints(json(
+                        "{\"ShardId\":\"" + DynamoDbStreamService.SHARD_ID + "\","
+                                + "\"ShardIteratorType\":\"AFTER_SEQUENCE_NUMBER\",\"SequenceNumber\":\"  \"}")));
+
+        assertEquals("1 validation error detected: Value at 'sequenceNumber' failed to satisfy "
+                + "constraint: Member must have length greater than or equal to 21", refused.getMessage());
+    }
+
+    @Test
+    void shardIteratorConstraintsPassAValidRequest() {
+        assertDoesNotThrow(() -> DynamoDbRequestShapes.checkShardIteratorConstraints(json(
+                "{\"StreamArn\":\"arn:aws:dynamodb:us-east-1:000000000000:table/t/stream/2026-01-01T00:00:00.000\","
+                        + "\"ShardId\":\"shardId-00000000000000000000-00000000\","
+                        + "\"ShardIteratorType\":\"AT_TIMESTAMP\",\"Timestamp\":1.5}")));
     }
 
     private static JsonNode json(String body) throws Exception {

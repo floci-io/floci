@@ -3,6 +3,7 @@ package io.floci.aws.services.dsql.dataplane;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.BackendAuthenticator;
 import io.floci.aws.core.common.PostgresWire;
+import io.floci.aws.core.common.jdbc.JdbcConnections;
 import io.floci.aws.services.dsql.model.DsqlCluster;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -597,7 +598,7 @@ public class ExternalDsqlBackend implements DsqlBackend {
      * does, would otherwise hold a start, a deletion or Floci's shutdown forever.
      */
     private Connection connect(String database) throws SQLException {
-        String url = "jdbc:postgresql://" + host() + ":" + external().port() + "/" + database;
+        String url = JdbcConnections.postgresUrl(host(), external().port(), database, null);
         Properties properties = new Properties();
         properties.setProperty("user", external().username());
         properties.setProperty("password", external().password().orElse(""));

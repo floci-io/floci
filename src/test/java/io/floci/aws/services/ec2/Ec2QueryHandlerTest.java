@@ -99,6 +99,8 @@ class Ec2QueryHandlerTest {
             params.putSingle("GroupDescription", "test");
             params.putSingle("MinCount", "1");
             params.putSingle("MaxCount", "1");
+            // CreateVolume refuses a request with neither a size nor a snapshot before its tags (measured).
+            params.putSingle("Size", "1");
             params.putSingle("KeyName", "test");
             params.putSingle("PublicKeyMaterial",
                     Base64.getEncoder().encodeToString(ED25519_KEY.getBytes(StandardCharsets.UTF_8)));

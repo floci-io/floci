@@ -196,6 +196,13 @@ public final class EmvCrypto {
                 Ciphers.tdes2Encrypt(zr, imk16)));
     }
 
+    /** The ICC master key by the option the request names, A or B. */
+    public static byte[] deriveIccMasterKey(byte[] imk16, String pan, String psn, boolean optionB) {
+        return optionB
+                ? deriveIccMasterKeyOptionB(imk16, pan, psn)
+                : deriveIccMasterKey(imk16, pan, psn);
+    }
+
     /**
      * The EMV common session key (EMV 4.2 Book 2 Annex A1.3.1).
      *
@@ -238,7 +245,55 @@ public final class EmvCrypto {
         return sessionKeyFromDiversifier(mk16, r);
     }
 
-    /** The shared tail of both derivations: the 0xF0/0x0F halves, enciphered, parity adjusted. */
+    /**
+     * The common session key of EMV secure messaging, which the application cryptogram
+     * diversifies rather than the transaction counter.
+     */
+    public static byte[] deriveSecureMessagingKey(byte[] mk16, byte[] applicationCryptogram) {
+        return sessionKeyFromDiversifier(mk16, applicationCryptogram);
+    }
+
+    /**
+     * The secure messaging session key of the Visa Integrated Circuit Card Specification: the
+     * left key XOR the counter, and the right key XOR the counter's complement, each in the
+     * last two bytes.
+     */
+    public static byte[] deriveVisaSecureMessagingKey(byte[] mk16, byte[] atc) {
+        byte[] key = mk16.clone();
+        for (int i = 0; i < 2; i++) {
+            key[6 + i] ^= atc[i];
+            key[14 + i] ^= (byte) ~atc[i];
+        }
+        return adjustDesParity(key);
+    }
+
+    /**
+     * The tree session key of EMV2000 (EMV 4.0 Book 2 Annex A1.3), with the branch factor 4
+     * and the height 8 the annex recommends, and a zero initial value.
+     */
+    public static byte[] deriveEmv2000SessionKey(byte[] mk16, byte[] atc) {
+        int counter = (atc[0] & 0xff) << 8 | atc[1] & 0xff;
+        byte[] grandparent = new byte[16];
+        byte[] parent = mk16;
+        for (int level = 0; level < 7; level++) {
+            byte[] child = treeKey(parent, grandparent, counter >> 2 * (7 - level) & 3);
+            grandparent = parent;
+            parent = child;
+        }
+        return adjustDesParity(Ciphers.xor(
+                treeKey(parent, grandparent, counter & 3), grandparent));
+    }
+
+    /** A key of the EMV2000 tree, from its parent, its grandparent and its branch. */
+    private static byte[] treeKey(byte[] parent, byte[] grandparent, int branch) {
+        byte[] left = slice(grandparent, 0, 8);
+        byte[] right = slice(grandparent, 8, 16);
+        left[7] ^= (byte) branch;
+        right[7] ^= (byte) (branch ^ 0xf0);
+        return Bytes.concat(Ciphers.tdes2Encrypt(left, parent), Ciphers.tdes2Encrypt(right, parent));
+    }
+
+    /** The shared tail of the common derivations: the 0xF0/0x0F halves, enciphered, parity adjusted. */
     private static byte[] sessionKeyFromDiversifier(byte[] mk16, byte[] r) {
         byte[] f1 = r.clone();
         f1[2] = (byte) 0xf0;

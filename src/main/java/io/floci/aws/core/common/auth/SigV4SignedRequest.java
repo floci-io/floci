@@ -92,6 +92,14 @@ public record SigV4SignedRequest(String credential, String signedHeaders, String
 
     /** The signing time, or null when {@code amzDate} is not in the SigV4 form. */
     public Instant signedAt() {
+        return signedAt(amzDate);
+    }
+
+    /** The time {@code amzDate} gives in the SigV4 form ({@code 20130524T000000Z}), or null for another form. */
+    public static Instant signedAt(String amzDate) {
+        if (amzDate == null) {
+            return null;
+        }
         try {
             return Instant.from(AMZ_DATE.parse(amzDate));
         } catch (DateTimeException expected) {

@@ -68,6 +68,14 @@ WAF v2 resources are partitioned by `Scope`: `REGIONAL` (ALB, API Gateway, AppSy
 
 `CreateIPSet` and `UpdateIPSet` require every entry in `Addresses` to be in CIDR notation matching the set's `IPAddressVersion`: an IPv4 address with a `/1`-`/32` prefix, or an IPv6 address with a `/1`-`/128` prefix (a `/0` prefix is rejected, matching AWS). A bare address with no prefix, a prefix outside that range, or an address that does not match the declared `IPAddressVersion` is rejected with `WAFInvalidParameterException`.
 
+## Deleting a referenced resource
+
+`DeleteIPSet`, `DeleteRegexPatternSet` and `DeleteRuleGroup` answer `WAFAssociatedItemException` while a rule of a web ACL or rule group in the account references the resource. Remove the rule, or delete the web ACL or rule group that holds it, and delete again.
+
+## Resource names
+
+Creating, reading, updating or deleting a web ACL, IP set, regex pattern set or rule group requires a `Name` of 1-128 letters, digits, underscores or hyphens. Any other name is rejected with `WAFInvalidParameterException`, its `Field` naming the resource type (`WEB_ACL`, `IP_SET`, `REGEX_PATTERN_SET` or `RULE_GROUP`). The constraint is read from the AWS model, vendored by `tools/aws/regen_wafv2_shapes.py`.
+
 ## Tags
 
 Every WAF v2 resource accepts at most 50 tags. `TagResource`, `CreateWebACL`, `CreateIPSet`, `CreateRegexPatternSet` and `CreateRuleGroup` reject a request that would leave the resource with more than 50 tags with `WAFLimitsExceededException`; overwriting an existing key does not count toward the limit. Tag keys must be 1-128 characters and values 0-256 characters, both limited to letters, numbers, spaces and `_ . : / = + - @`. An invalid key or value is rejected with `WAFInvalidParameterException` (`Field: TAGS`, or `TAG_KEYS` for `UntagResource`).

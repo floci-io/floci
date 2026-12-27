@@ -9,6 +9,8 @@ import io.floci.aws.testing.PartitionCleanup;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import io.restassured.RestAssured;
+import io.restassured.response.ValidatableResponse;
+import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -16,13 +18,17 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.rds.RdsClient;
+import software.amazon.awssdk.services.rds.model.CreateDbInstanceRequest;
 import software.amazon.awssdk.services.rds.model.RdsException;
 import software.amazon.awssdk.services.rds.model.Tag;
 
 import java.util.List;
 import java.util.UUID;
+import java.util.function.Consumer;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
+import static io.restassured.RestAssured.given;
+import static org.hamcrest.Matchers.containsString;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
@@ -112,6 +118,59 @@ class RdsResourceIamIntegrationTest {
         }
     }
 
+    /** The user guide's policy to "Limit the set of tag keys and values that can be used to tag a resource". */
+    @Test
+    void theRequestTagKeyLimitsTheTagsAResourceCanBeGiven() {
+        String name = "iam-req-tag-" + UUID.randomUUID().toString().substring(0, 12);
+        String user = "rds-req-tag-" + UUID.randomUUID();
+        EnforcementFixtures.UserCredentials credentials = EnforcementFixtures.createUser(cleanup,
+                RestAssured.port, auth(ACCOUNT, "iam"), user);
+        policy(user, """
+                [{"Effect":"Allow","Action":["rds:CreateDBParameterGroup","rds:AddTagsToResource"],"Resource":"*",
+                  "Condition":{"StringEquals":{"rds:req-tag/Owner":["team-a","team-c"]}}}]
+                """);
+        try (RdsClient root = AwsTestClients.create(RdsClient.builder(), ACCOUNT, Region.US_EAST_1);
+                RdsClient limited = AwsTestClients.create(RdsClient.builder(), credentials.accessKeyId(),
+                        credentials.secretAccessKey(), Region.US_EAST_1)) {
+            denied(() -> create(limited, "pg", name, "us-east-1", "team-b"));
+            String arn = create(limited, "pg", name, "us-east-1", "team-a");
+            try {
+                limited.addTagsToResource(r -> r.resourceName(arn).tags(tag("Owner", "team-c")));
+                denied(() -> limited.addTagsToResource(r -> r.resourceName(arn).tags(tag("Owner", "team-b"))));
+                denied(() -> limited.addTagsToResource(r -> r.resourceName(arn).tags(tag("Review", "ok"))));
+                assertEquals(List.of(tag("Owner", "team-c")),
+                        root.listTagsForResource(r -> r.resourceName(arn)).tagList());
+            } finally {
+                delete(root, "pg", name);
+            }
+        }
+    }
+
+    /**
+     * A tag specification of a CreateDBInstance tags the instance's automated backup, the one type the API reference
+     * takes there, so its tags do not stand in for the instance's own.
+     */
+    @Test
+    void theTagsOfTheAutomatedBackupAreNotTheInstances() {
+        String name = "iam-spec-" + UUID.randomUUID().toString().substring(0, 12);
+        String user = "rds-spec-" + UUID.randomUUID();
+        EnforcementFixtures.UserCredentials credentials = EnforcementFixtures.createUser(cleanup,
+                RestAssured.port, auth(ACCOUNT, "iam"), user);
+        for (String key : List.of("rds:req-tag/Owner", "aws:RequestTag/Owner")) {
+            policy(user, """
+                    [{"Effect":"Allow","Action":["rds:CreateDBInstance","rds:AddTagsToResource"],"Resource":"*",
+                      "Condition":{"StringEquals":{"%s":"team-a"}}}]
+                    """.formatted(key));
+            try (RdsClient limited = AwsTestClients.create(RdsClient.builder(), credentials.accessKeyId(),
+                    credentials.secretAccessKey(), Region.US_EAST_1)) {
+                denied(() -> limited.createDBInstance(r -> r.dbInstanceIdentifier(name).engine("postgres")
+                        .dbInstanceClass("db.t3.micro").allocatedStorage(20).masterUsername("admin")
+                        .masterUserPassword("Password12345").tagSpecifications(specification ->
+                                specification.resourceType("auto-backup").tags(tag("Owner", "team-a")))));
+            }
+        }
+    }
+
     @ParameterizedTest
     @CsvSource({"cluster,cluster-pg,CreateDBCluster", "db,pg,CreateDBInstance"})
     void aCreateNeedsItsExplicitParameterGroupButTagsOnlyTheNewDatabase(String type, String groupType, String action) {
@@ -154,6 +213,85 @@ class RdsResourceIamIntegrationTest {
                     delete(root, type, name);
                 }
                 delete(root, groupType, group);
+            }
+        }
+    }
+
+    /** The user guide's policy to create an instance, conditioned on what the request asks for, on every resource. */
+    @Test
+    void aCreateIsCheckedWithTheInstanceItAsksFor() {
+        String name = "iam-asked-" + UUID.randomUUID().toString().substring(0, 12);
+        String user = "rds-asked-" + UUID.randomUUID();
+        EnforcementFixtures.UserCredentials credentials = EnforcementFixtures.createUser(cleanup,
+                RestAssured.port, auth(ACCOUNT, "iam"), user);
+        policy(user, """
+                [{"Effect":"Allow","Action":"rds:CreateDBInstance","Resource":[
+                   "arn:aws:rds:*:%1$s:og:default*","arn:aws:rds:*:%1$s:pg:default*",
+                   "arn:aws:rds:*:%1$s:subgrp:default"],
+                  "Condition":{"StringEquals":{"rds:DatabaseEngine":"postgres","rds:DatabaseClass":"db.t3.micro"},
+                   "Bool":{"rds:MultiAz":false}}},
+                 {"Effect":"Allow","Action":"rds:CreateDBInstance","Resource":"arn:aws:rds:*:%1$s:db:%2$s",
+                  "Condition":{"StringEquals":{"rds:DatabaseEngine":"postgres","rds:DatabaseClass":"db.t3.micro",
+                    "rds:DatabaseName":"orders"},
+                   "Bool":{"rds:MultiAz":false,"rds:StorageEncrypted":true,"rds:Vpc":true},
+                   "NumericLessThanEquals":{"rds:StorageSize":"100"}}},
+                 {"Effect":"Deny","Action":"rds:CreateDBInstance","Resource":"*",
+                  "Condition":{"NumericNotEquals":{"rds:Piops":"0"}}}]
+                """.formatted(ACCOUNT, name));
+        CreateDbInstanceRequest allowed = CreateDbInstanceRequest.builder().dbInstanceIdentifier(name)
+                .engine("postgres").dbInstanceClass("db.t3.micro").dbName("orders").storageEncrypted(true)
+                .allocatedStorage(20).masterUsername("admin").masterUserPassword("Password12345").build();
+        try (RdsClient root = AwsTestClients.create(RdsClient.builder(), ACCOUNT, Region.US_EAST_1);
+             RdsClient limited = AwsTestClients.create(RdsClient.builder(), credentials.accessKeyId(),
+                     credentials.secretAccessKey(), Region.US_EAST_1)) {
+            List<Consumer<CreateDbInstanceRequest.Builder>> refused = List.of(r -> r.engine("mysql"),
+                    r -> r.dbInstanceClass("db.r5.large"), r -> r.dbName("billing"), r -> r.multiAZ(true),
+                    r -> r.storageEncrypted(false), r -> r.storageEncrypted(null), r -> r.allocatedStorage(200),
+                    r -> r.storageType("io1").iops(1000));
+            for (Consumer<CreateDbInstanceRequest.Builder> change : refused) {
+                denied(() -> limited.createDBInstance(allowed.toBuilder().applyMutation(change).build()));
+            }
+            limited.createDBInstance(allowed);
+            delete(root, "db", name);
+        }
+    }
+
+    /** An operation naming an instance is checked with the one stored, and with what a change asks for it to be. */
+    @Test
+    void aStoredInstanceGivesTheKeysARequestDoesNot() {
+        String name = "iam-stored-" + UUID.randomUUID().toString().substring(0, 12);
+        String user = "rds-stored-" + UUID.randomUUID();
+        EnforcementFixtures.UserCredentials credentials = EnforcementFixtures.createUser(cleanup,
+                RestAssured.port, auth(ACCOUNT, "iam"), user);
+        String statements = """
+                [{"Effect":"Allow","Action":["rds:AddTagsToResource","rds:ModifyDBInstance"],"Resource":"*",
+                  "Condition":{"StringEquals":{"rds:DatabaseEngine":"%s","rds:DatabaseClass":"%s"},
+                   "NumericEquals":{"rds:Piops":"0"},"Bool":{"rds:MultiAz":false,"rds:Vpc":true}}}]
+                """;
+        try (RdsClient root = AwsTestClients.create(RdsClient.builder(), ACCOUNT, Region.US_EAST_1);
+             RdsClient limited = AwsTestClients.create(RdsClient.builder(), credentials.accessKeyId(),
+                     credentials.secretAccessKey(), Region.US_EAST_1)) {
+            String arn = root.createDBInstance(r -> r.dbInstanceIdentifier(name).engine("postgres")
+                    .dbInstanceClass("db.t3.micro").allocatedStorage(20).masterUsername("admin")
+                    .masterUserPassword("Password12345")).dbInstance().dbInstanceArn();
+            try {
+                policy(user, statements.formatted("neptune", "db.t3.micro"));
+                denied(() -> limited.addTagsToResource(r -> r.resourceName(arn).tags(tag("Owner", "a"))));
+                policy(user, statements.formatted("postgres", "db.t3.micro"));
+                limited.addTagsToResource(r -> r.resourceName(arn).tags(tag("Owner", "a")));
+                limited.modifyDBInstance(r -> r.dbInstanceIdentifier(name).backupRetentionPeriod(2));
+                denied(() -> limited.modifyDBInstance(r -> r.dbInstanceIdentifier(name)
+                        .dbInstanceClass("db.r5.large")));
+                // The engine a modify gives is one to convert to, so naming another does not change the one stored.
+                policy(user, statements.formatted("mysql", "db.t3.micro"));
+                denied(() -> limited.modifyDBInstance(r -> r.dbInstanceIdentifier(name).engine("mysql")
+                        .backupRetentionPeriod(3)));
+                policy(user, statements.formatted("postgres", "db.t3.small"));
+                denied(() -> limited.modifyDBInstance(r -> r.dbInstanceIdentifier(name).backupRetentionPeriod(3)));
+                limited.modifyDBInstance(r -> r.dbInstanceIdentifier(name).dbInstanceClass("db.t3.small")
+                        .applyImmediately(true));
+            } finally {
+                delete(root, "db", name);
             }
         }
     }
@@ -385,6 +523,126 @@ class RdsResourceIamIntegrationTest {
                 delete(root, "cluster", name);
             }
         }
+    }
+
+    /**
+     * A DeleteDBCluster setting {@code DeleteDBInstances} needs rds:DeleteDBInstance on each DB instance in the
+     * cluster, as the RDS user guide says ("In addition to rds:DeleteDBCluster on the DB cluster, you must have permission for
+     * rds:DeleteDBInstance on every DB instance in the DB cluster"); one leaving it unset needs only its own action. A
+     * caller the checks allow reaches the cluster, which still holds its instance.
+     */
+    @Test
+    void deletingAClusterWithItsInstancesNeedsDeleteDBInstanceOnEachOfThem() {
+        String name = "iam-members-" + UUID.randomUUID().toString().substring(0, 8);
+        String member = name + "-1";
+        String clusterArn = "arn:aws:rds:us-east-1:" + ACCOUNT + ":cluster:" + name;
+        String user = "rds-members-" + UUID.randomUUID();
+        EnforcementFixtures.UserCredentials credentials = EnforcementFixtures.createUser(cleanup,
+                RestAssured.port, auth(ACCOUNT, "iam"), user);
+        try (RdsClient root = AwsTestClients.create(RdsClient.builder(), ACCOUNT, Region.US_EAST_1)) {
+            create(root, "cluster", name, "us-east-1", "team-a");
+            root.createDBInstance(r -> r.dbInstanceIdentifier(member).dbClusterIdentifier(name)
+                    .engine("aurora-postgresql").dbInstanceClass("db.serverless"));
+            try {
+                policy(user, """
+                        [{"Effect":"Allow","Action":"rds:DeleteDBCluster","Resource":"%s"},
+                         {"Effect":"Allow","Action":"rds:DeleteDBInstance","Resource":"%s-other"}]
+                        """.formatted(clusterArn, clusterArn.replace(":cluster:", ":db:")));
+                deleteCluster(credentials, name, "true").statusCode(403).body(containsString("AccessDenied"));
+                deleteCluster(credentials, name, null).statusCode(400)
+                        .body(containsString("InvalidDBClusterStateFault"));
+                policy(user, """
+                        [{"Effect":"Allow","Action":"rds:DeleteDBCluster","Resource":"%s"},
+                         {"Effect":"Allow","Action":"rds:DeleteDBInstance","Resource":"%s"}]
+                        """.formatted(clusterArn, "arn:aws:rds:us-east-1:" + ACCOUNT + ":db:" + member));
+                deleteCluster(credentials, name, "true").statusCode(400)
+                        .body(containsString("InvalidDBClusterStateFault"));
+            } finally {
+                delete(root, "db", member);
+                delete(root, "cluster", name);
+            }
+        }
+    }
+
+    /**
+     * Stopping an instance with a snapshot taken first is checked as {@code rds:CreateDBSnapshot} too, on the instance
+     * and on the snapshot its {@code DBSnapshotIdentifier} names: the Instance Scheduler on AWS guide reports
+     * StopDBInstance refused "due to not having rds:CreateDBSnapshot permission" when it asks for snapshots. A stop
+     * without one is not checked as it.
+     */
+    @Test
+    void stoppingAnInstanceWithASnapshotNeedsCreateDBSnapshotOnBoth() {
+        String name = "iam-stop-" + UUID.randomUUID().toString().substring(0, 8);
+        String plain = name + "-plain";
+        String snapshot = name + "-before-stop";
+        String instances = "arn:aws:rds:us-east-1:" + ACCOUNT + ":db:";
+        // The Service Reference gives rds:StopDBInstance on the snapshot too, so the stop is allowed on both.
+        String stops = "[\"" + instances + "*\",\"arn:aws:rds:us-east-1:" + ACCOUNT + ":snapshot:*\"]";
+        String user = "rds-stop-" + UUID.randomUUID();
+        EnforcementFixtures.UserCredentials credentials = EnforcementFixtures.createUser(cleanup,
+                RestAssured.port, auth(ACCOUNT, "iam"), user);
+        try (RdsClient root = AwsTestClients.create(RdsClient.builder(), ACCOUNT, Region.US_EAST_1)) {
+            // Each removal is registered as soon as there is something to remove, and runs after the test, the
+            // snapshots first, whichever of them fails.
+            create(root, "db", name, "us-east-1", "team-a");
+            deleteAfterwards(client -> delete(client, "db", name));
+            create(root, "db", plain, "us-east-1", "team-a");
+            deleteAfterwards(client -> delete(client, "db", plain));
+            deleteAfterwards(client -> client.describeDBSnapshots(r -> r.dbInstanceIdentifier(name)).dbSnapshots()
+                    .forEach(taken -> client.deleteDBSnapshot(r -> r.dbSnapshotIdentifier(
+                            taken.dbSnapshotIdentifier()))));
+            policy(user, """
+                    [{"Effect":"Allow","Action":"rds:StopDBInstance","Resource":%s},
+                     {"Effect":"Allow","Action":"rds:CreateDBSnapshot","Resource":"%s%s"}]
+                    """.formatted(stops, instances, name));
+            stop(credentials, name, snapshot).statusCode(403).body(containsString("rds:CreateDBSnapshot"));
+            stop(credentials, plain, null).statusCode(200);
+            policy(user, """
+                    [{"Effect":"Allow","Action":"rds:StopDBInstance","Resource":%s},
+                     {"Effect":"Allow","Action":"rds:CreateDBSnapshot","Resource":["%s%s","%s"]}]
+                    """.formatted(stops, instances, name,
+                    "arn:aws:rds:us-east-1:" + ACCOUNT + ":snapshot:" + snapshot));
+            stop(credentials, name, snapshot).statusCode(200);
+            assertEquals(1, root.describeDBSnapshots(r -> r.dbSnapshotIdentifier(snapshot)).dbSnapshots().size());
+        }
+    }
+
+    /** Runs {@code removal} after the test, with a client of its own, the test's being closed by then. */
+    private void deleteAfterwards(Consumer<RdsClient> removal) {
+        cleanup.register(() -> {
+            try (RdsClient client = AwsTestClients.create(RdsClient.builder(), ACCOUNT, Region.US_EAST_1)) {
+                removal.accept(client);
+            }
+        });
+    }
+
+    private static ValidatableResponse stop(EnforcementFixtures.UserCredentials credentials, String name,
+                                            String snapshot) {
+        RequestSpecification request = given()
+                .header("Authorization", auth(credentials.accessKeyId(), "rds"))
+                .contentType("application/x-www-form-urlencoded")
+                .formParam("Action", "StopDBInstance")
+                .formParam("Version", "2014-10-31")
+                .formParam("DBInstanceIdentifier", name);
+        if (snapshot != null) {
+            request.formParam("DBSnapshotIdentifier", snapshot);
+        }
+        return request.when().post("/").then();
+    }
+
+    private static ValidatableResponse deleteCluster(EnforcementFixtures.UserCredentials credentials, String name,
+                                                     String deleteInstances) {
+        RequestSpecification request = given()
+                .header("Authorization", auth(credentials.accessKeyId(), "rds"))
+                .contentType("application/x-www-form-urlencoded")
+                .formParam("Action", "DeleteDBCluster")
+                .formParam("Version", "2014-10-31")
+                .formParam("DBClusterIdentifier", name)
+                .formParam("SkipFinalSnapshot", "true");
+        if (deleteInstances != null) {
+            request.formParam("DeleteDBInstances", deleteInstances);
+        }
+        return request.when().post("/").then();
     }
 
     private static String create(RdsClient client, String type, String name, String region, String owner) {

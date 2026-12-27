@@ -10,6 +10,12 @@ final class MappingRules {
         return "{\"rules\":[" + String.join(",", rules) + "]}";
     }
 
+    static String transformation(String id, String target, String action, String locator, String extra) {
+        return "{\"rule-type\":\"transformation\",\"rule-id\":\"" + id + "\",\"rule-name\":\"" + id + "\","
+                + "\"rule-target\":\"" + target + "\",\"object-locator\":{" + locator + "},"
+                + "\"rule-action\":\"" + action + "\"" + extra + "}";
+    }
+
     static TableMappings mappings(String... rules) {
         return TableMappings.parse(rules(rules));
     }

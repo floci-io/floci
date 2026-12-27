@@ -2,7 +2,7 @@
   "_source": {
     "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/CloudWatch-OTelEnrichment-SupportedMetrics.html",
     "generator": "tools/aws/regen_cloudwatch_otel_enrichment.py",
-    "retrieved": "2026-12-04",
+    "retrieved": "2026-12-20",
     "note": "Each namespace CloudWatch's OTel enrichment republishes, with its instrumentation scope and, per resource, whether its ARN (resourceId) and tags are added and each metric's instrument type and dimension sets, copied as the page gives them. otelName is a metric's OpenTelemetry name where the page gives another than its own."
   },
   "namespaces": {
@@ -483,6 +483,8 @@
             {"metric": "Duration", "otelName": "DurationForGatewayByTool", "instrument": "Histogram", "dimensionSets": [["Method", "Name", "Operation", "Protocol", "Resource"]]},
             {"metric": "EarliestCertificateDaysToExpiry", "instrument": "Histogram", "dimensionSets": [["Operation", "Protocol", "Resource"]]},
             {"metric": "GuardrailLatency", "otelName": "GuardrailLatencyForGatewayPolicy", "instrument": "Histogram", "dimensionSets": [["OperationName", "TargetResource"]]},
+            {"metric": "InboundAuthorizationFailure", "otelName": "InboundAuthorizationFailureForGateway", "instrument": "Sum", "dimensionSets": [["ExceptionType", "ResourceId"]]},
+            {"metric": "InboundAuthorizationSuccess", "otelName": "InboundAuthorizationSuccessForGateway", "instrument": "Sum", "dimensionSets": [["ResourceId"]]},
             {"metric": "Invocations", "otelName": "InvocationsForGateway", "instrument": "Sum", "dimensionSets": [["Operation", "Protocol", "Resource"]]},
             {"metric": "Invocations", "otelName": "InvocationsForGatewayByMethod", "instrument": "Sum", "dimensionSets": [["Method", "Operation", "Protocol", "Resource"]]},
             {"metric": "Invocations", "otelName": "InvocationsForGatewayByTool", "instrument": "Sum", "dimensionSets": [["Method", "Name", "Operation", "Protocol", "Resource"]]},
@@ -605,6 +607,8 @@
             {"metric": "Errors", "otelName": "ErrorsForRuntime", "instrument": "Sum", "dimensionSets": [["Operation", "Resource"]]},
             {"metric": "Errors", "otelName": "ErrorsForRuntimeByComputeType", "instrument": "Sum", "dimensionSets": [["ComputeType", "Name", "Operation", "Resource"]]},
             {"metric": "Errors", "otelName": "ErrorsForRuntimeByEndpoint", "instrument": "Sum", "dimensionSets": [["Name", "Operation", "Resource"]]},
+            {"metric": "InboundAuthorizationFailure", "otelName": "InboundAuthorizationFailureForRuntime", "instrument": "Sum", "dimensionSets": [["ExceptionType", "ResourceId"]]},
+            {"metric": "InboundAuthorizationSuccess", "otelName": "InboundAuthorizationSuccessForRuntime", "instrument": "Sum", "dimensionSets": [["ResourceId"]]},
             {"metric": "InboundStreamingBytesProcessed", "otelName": "InboundStreamingBytesProcessedForRuntime", "instrument": "Sum", "dimensionSets": [["Operation", "Resource"]]},
             {"metric": "Invocations", "otelName": "InvocationsForRuntime", "instrument": "Sum", "dimensionSets": [["Operation", "Resource"]]},
             {"metric": "Invocations", "otelName": "InvocationsForRuntimeByComputeType", "instrument": "Sum", "dimensionSets": [["ComputeType", "Name", "Operation", "Resource"]]},
@@ -698,6 +702,22 @@
         }
       ]
     },
+    "AWS/Bedrock/KnowledgeBases": {
+      "scope": "cloudwatch.aws/bedrock",
+      "resources": [
+        {
+          "resource": "AWS::Bedrock::KnowledgeBase",
+          "resourceId": true,
+          "tags": true,
+          "metrics": [
+            {"metric": "ClientErrors", "otelName": "ClientErrorsForKnowledgeBase", "instrument": "Sum", "dimensionSets": [["KnowledgeBaseId", "Operation"]]},
+            {"metric": "Invocations", "otelName": "InvocationsForKnowledgeBase", "instrument": "Sum", "dimensionSets": [["KnowledgeBaseId", "Operation"]]},
+            {"metric": "ServerErrors", "otelName": "ServerErrorsForKnowledgeBase", "instrument": "Sum", "dimensionSets": [["KnowledgeBaseId", "Operation"]]},
+            {"metric": "Throttles", "otelName": "ThrottlesForKnowledgeBase", "instrument": "Sum", "dimensionSets": [["KnowledgeBaseId", "Operation"]]}
+          ]
+        }
+      ]
+    },
     "AWS/BedrockMantle": {
       "scope": "cloudwatch.aws/bedrock-mantle",
       "resources": [
@@ -755,10 +775,16 @@
             {"metric": "403ErrorRate", "instrument": "Histogram", "dimensionSets": [["DistributionId", "Region"]]},
             {"metric": "404ErrorRate", "instrument": "Histogram", "dimensionSets": [["DistributionId", "Region"]]},
             {"metric": "4xxErrorRate", "instrument": "Histogram", "dimensionSets": [["DistributionId", "Region"]]},
+            {"metric": "502ErrorRate", "instrument": "Histogram", "dimensionSets": [["DistributionId", "Region"]]},
+            {"metric": "503ErrorRate", "instrument": "Histogram", "dimensionSets": [["DistributionId", "Region"]]},
+            {"metric": "504ErrorRate", "instrument": "Histogram", "dimensionSets": [["DistributionId", "Region"]]},
             {"metric": "5xxErrorRate", "instrument": "Histogram", "dimensionSets": [["DistributionId", "Region"]]},
             {"metric": "BytesDownloaded", "instrument": "Sum", "dimensionSets": [["DistributionId", "Region"]]},
             {"metric": "BytesUploaded", "instrument": "Sum", "dimensionSets": [["DistributionId", "Region"]]},
             {"metric": "CacheHitRate", "instrument": "Histogram", "dimensionSets": [["DistributionId", "Region"]]},
+            {"metric": "LambdaExecutionError", "instrument": "Sum", "dimensionSets": [["DistributionId", "Region"]]},
+            {"metric": "LambdaLimitExceededError", "instrument": "Sum", "dimensionSets": [["DistributionId", "Region"]]},
+            {"metric": "LambdaValidationError", "instrument": "Sum", "dimensionSets": [["DistributionId", "Region"]]},
             {"metric": "OriginLatency", "instrument": "Histogram", "dimensionSets": [["DistributionId", "Region"]]},
             {"metric": "Requests", "instrument": "Sum", "dimensionSets": [["DistributionId", "Region"]]},
             {"metric": "TotalErrorRate", "instrument": "Histogram", "dimensionSets": [["DistributionId", "Region"]]}
@@ -776,6 +802,28 @@
             {"metric": "FunctionValidationErrors", "instrument": "Sum", "dimensionSets": [["DistributionId", "FunctionName", "Region"]]},
             {"metric": "KvsReadErrors", "instrument": "Sum", "dimensionSets": [["DistributionId", "FunctionName", "Region"]]},
             {"metric": "KvsReadRequests", "instrument": "Sum", "dimensionSets": [["DistributionId", "FunctionName", "Region"]]}
+          ]
+        }
+      ]
+    },
+    "AWS/CloudHSM": {
+      "scope": "cloudwatch.aws/cloudhsm",
+      "resources": [
+        {
+          "resource": "AWS::CloudHSM::Cluster",
+          "resourceId": true,
+          "tags": false,
+          "metrics": [
+            {"metric": "HsmKeysSessionOccupied", "instrument": "Histogram", "dimensionSets": [["ClusterId", "HsmId"]]},
+            {"metric": "HsmKeysTokenOccupied", "instrument": "Histogram", "dimensionSets": [["ClusterId", "HsmId"]]},
+            {"metric": "HsmSessionCount", "instrument": "Histogram", "dimensionSets": [["ClusterId", "HsmId"]]},
+            {"metric": "HsmSslCtxsOccupied", "instrument": "Histogram", "dimensionSets": [["ClusterId", "HsmId"]]},
+            {"metric": "HsmTemperature", "instrument": "Histogram", "dimensionSets": [["ClusterId", "HsmId"]]},
+            {"metric": "HsmUnhealthy", "instrument": "Histogram", "dimensionSets": [["ClusterId", "HsmId"]]},
+            {"metric": "HsmUsersAvailable", "instrument": "Histogram", "dimensionSets": [["ClusterId", "HsmId"]]},
+            {"metric": "HsmUsersMax", "instrument": "Histogram", "dimensionSets": [["ClusterId", "HsmId"]]},
+            {"metric": "InterfaceEth2OctetsInput", "instrument": "Histogram", "dimensionSets": [["ClusterId", "HsmId"]]},
+            {"metric": "InterfaceEth2OctetsOutput", "instrument": "Histogram", "dimensionSets": [["ClusterId", "HsmId"]]}
           ]
         }
       ]
@@ -821,6 +869,7 @@
             {"metric": "FederationSuccesses", "instrument": "Sum", "dimensionSets": [["IdentityProvider", "UserPool", "UserPoolClient"]]},
             {"metric": "FederationThrottles", "instrument": "Sum", "dimensionSets": [["IdentityProvider", "UserPool", "UserPoolClient"]]},
             {"metric": "NoRisk", "instrument": "Sum", "dimensionSets": [["Operation", "UserPoolId"]]},
+            {"metric": "OverrideBlock", "instrument": "Sum", "dimensionSets": [["Operation", "RiskLevel", "UserPoolId"]]},
             {"metric": "Risk", "instrument": "Sum", "dimensionSets": [["Operation", "UserPoolId"]]},
             {"metric": "SignInSuccesses", "instrument": "Sum", "dimensionSets": [["UserPool", "UserPoolClient"]]},
             {"metric": "SignInThrottles", "instrument": "Sum", "dimensionSets": [["UserPool", "UserPoolClient"]]},
@@ -859,7 +908,8 @@
             {"metric": "QueueSize", "instrument": "Histogram", "dimensionSets": [["InstanceId", "MetricGroup", "QueueName"]]},
             {"metric": "SuccessfulChatsPerInterval", "instrument": "Sum", "dimensionSets": [["InstanceId", "MetricGroup"]]},
             {"metric": "TasksBreachingConcurrencyQuota", "instrument": "Sum", "dimensionSets": [["InstanceId", "MetricGroup"]]},
-            {"metric": "ToInstancePacketLossRate", "instrument": "Histogram", "dimensionSets": [["InstanceId", "Participant", "Stream Type", "Type of Connection"]]}
+            {"metric": "ThrottledCalls", "instrument": "Sum", "dimensionSets": [["InstanceId", "MetricGroup"]]},
+            {"metric": "ToInstancePacketLossRate", "instrument": "Histogram", "dimensionSets": [["Instance ID", "Participant", "Stream Type", "Type of Connection"]]}
           ]
         },
         {
@@ -2806,6 +2856,29 @@
         }
       ]
     },
+    "AWS/GlobalAccelerator": {
+      "scope": "cloudwatch.aws/globalaccelerator",
+      "resources": [
+        {
+          "resource": "AWS::GlobalAccelerator::Accelerator",
+          "resourceId": true,
+          "tags": true,
+          "metrics": [
+            {"metric": "ActiveFlowCount", "instrument": "Histogram", "dimensionSets": [["Accelerator", "EndpointGroup", "Listener"]]},
+            {"metric": "Flows_Dropped_No_Endpoint_Found", "instrument": "Sum", "dimensionSets": [["Accelerator", "Listener"]]},
+            {"metric": "HealthyEndpointCount", "instrument": "Histogram", "dimensionSets": [["Accelerator", "EndpointGroup", "Listener"]]},
+            {"metric": "NewFlowCount", "instrument": "Sum", "dimensionSets": [["Accelerator", "EndpointGroup", "Listener"]]},
+            {"metric": "PacketsProcessed", "instrument": "Sum", "dimensionSets": [["Accelerator", "EndpointGroup", "Listener"]]},
+            {"metric": "ProcessedBytesIn", "instrument": "Sum", "dimensionSets": [["Accelerator", "EndpointGroup", "Listener"]]},
+            {"metric": "ProcessedBytesOut", "instrument": "Sum", "dimensionSets": [["Accelerator", "EndpointGroup", "Listener"]]},
+            {"metric": "TCP_AGA_Reset_Count", "instrument": "Sum", "dimensionSets": [["Accelerator", "EndpointGroup", "Listener"]]},
+            {"metric": "TCP_Client_Reset_Count", "instrument": "Sum", "dimensionSets": [["Accelerator", "EndpointGroup", "Listener"]]},
+            {"metric": "TCP_Endpoint_Reset_Count", "instrument": "Sum", "dimensionSets": [["Accelerator", "EndpointGroup", "Listener"]]},
+            {"metric": "UnhealthyEndpointCount", "instrument": "Histogram", "dimensionSets": [["Accelerator", "EndpointGroup", "Listener"]]}
+          ]
+        }
+      ]
+    },
     "AWS/IVSChat": {
       "scope": "cloudwatch.aws/ivschat",
       "resources": [
@@ -3546,6 +3619,193 @@
         }
       ]
     },
+    "AWS/Neptune": {
+      "scope": "cloudwatch.aws/rds",
+      "resources": [
+        {
+          "resource": "cluster",
+          "resourceId": true,
+          "tags": false,
+          "metrics": [
+            {"metric": "BackupRetentionPeriodStorageUsed", "instrument": "Histogram", "dimensionSets": [["DBClusterIdentifier"]]},
+            {"metric": "BufferCacheHitRatio", "instrument": "Histogram", "dimensionSets": [["DBClusterIdentifier"]]},
+            {"metric": "BufferCacheHitRatio", "otelName": "BufferCacheHitRatioByRole", "instrument": "Histogram", "dimensionSets": [["DBClusterIdentifier", "Role"]]},
+            {"metric": "CPUCreditBalance", "instrument": "Histogram", "dimensionSets": [["DBClusterIdentifier"]]},
+            {"metric": "CPUCreditBalance", "otelName": "CPUCreditBalanceByRole", "instrument": "Histogram", "dimensionSets": [["DBClusterIdentifier", "Role"]]},
+            {"metric": "CPUCreditUsage", "instrument": "Histogram", "dimensionSets": [["DBClusterIdentifier"]]},
+            {"metric": "CPUCreditUsage", "otelName": "CPUCreditUsageByRole", "instrument": "Histogram", "dimensionSets": [["DBClusterIdentifier", "Role"]]},
+            {"metric": "CPUSurplusCreditBalance", "instrument": "Histogram", "dimensionSets": [["DBClusterIdentifier"]]},
+            {"metric": "CPUSurplusCreditBalance", "otelName": "CPUSurplusCreditBalanceByRole", "instrument": "Histogram", "dimensionSets": [["DBClusterIdentifier", "Role"]]},
+            {"metric": "CPUSurplusCreditsCharged", "instrument": "Sum", "dimensionSets": [["DBClusterIdentifier"]]},
+            {"metric": "CPUSurplusCreditsCharged", "otelName": "CPUSurplusCreditsChargedByRole", "instrument": "Sum", "dimensionSets": [["DBClusterIdentifier", "Role"]]},
+            {"metric": "CPUUtilization", "instrument": "Histogram", "dimensionSets": [["DBClusterIdentifier"]]},
+            {"metric": "CPUUtilization", "otelName": "CPUUtilizationByRole", "instrument": "Histogram", "dimensionSets": [["DBClusterIdentifier", "Role"]]},
+            {"metric": "ClusterReplicaLag", "instrument": "Histogram", "dimensionSets": [["DBClusterIdentifier"]]},
+            {"metric": "ClusterReplicaLag", "otelName": "ClusterReplicaLagByRole", "instrument": "Histogram", "dimensionSets": [["DBClusterIdentifier", "Role"]]},
+            {"metric": "ClusterReplicaLagMaximum", "instrument": "Histogram", "dimensionSets": [["DBClusterIdentifier"]]},
+            {"metric": "ClusterReplicaLagMinimum", "instrument": "Histogram", "dimensionSets": [["DBClusterIdentifier"]]},
+            {"metric": "EngineUptime", "instrument": "Histogram", "dimensionSets": [["DBClusterIdentifier"]]},
+            {"metric": "EngineUptime", "otelName": "EngineUptimeByRole", "instrument": "Histogram", "dimensionSets": [["DBClusterIdentifier", "Role"]]},
+            {"metric": "FreeableMemory", "instrument": "Histogram", "dimensionSets": [["DBClusterIdentifier"]]},
+            {"metric": "FreeableMemory", "otelName": "FreeableMemoryByRole", "instrument": "Histogram", "dimensionSets": [["DBClusterIdentifier", "Role"]]},
+            {"metric": "GlobalDbDataTransferBytes", "instrument": "Histogram", "dimensionSets": [["DBClusterIdentifier", "SourceRegion"]]},
+            {"metric": "GlobalDbProgressLag", "instrument": "Histogram", "dimensionSets": [["DBClusterIdentifier", "SourceRegion"]]},
+            {"metric": "GlobalDbReplicatedWriteIO", "instrument": "Histogram", "dimensionSets": [["DBClusterIdentifier", "SourceRegion"]]},
+            {"metric": "GremlinClientErrorsPerSec", "instrument": "Histogram", "dimensionSets": [["DBClusterIdentifier"]]},
+            {"metric": "GremlinClientErrorsPerSec", "otelName": "GremlinClientErrorsPerSecByRole", "instrument": "Histogram", "dimensionSets": [["DBClusterIdentifier", "Role"]]},
+            {"metric": "GremlinRequestsPerSec", "instrument": "Histogram", "dimensionSets": [["DBClusterIdentifier"]]},
+            {"metric": "GremlinRequestsPerSec", "otelName": "GremlinRequestsPerSecByRole", "instrument": "Histogram", "dimensionSets": [["DBClusterIdentifier", "Role"]]},
+            {"metric": "GremlinServerErrorsPerSec", "instrument": "Histogram", "dimensionSets": [["DBClusterIdentifier"]]},
+            {"metric": "GremlinServerErrorsPerSec", "otelName": "GremlinServerErrorsPerSecByRole", "instrument": "Histogram", "dimensionSets": [["DBClusterIdentifier", "Role"]]},
+            {"metric": "GremlinWebSocketOpenConnections", "instrument": "Histogram", "dimensionSets": [["DBClusterIdentifier"]]},
+            {"metric": "GremlinWebSocketOpenConnections", "otelName": "GremlinWebSocketOpenConnectionsByRole", "instrument": "Histogram", "dimensionSets": [["DBClusterIdentifier", "Role"]]},
+            {"metric": "LoaderClientErrorsPerSec", "instrument": "Histogram", "dimensionSets": [["DBClusterIdentifier"]]},
+            {"metric": "LoaderClientErrorsPerSec", "otelName": "LoaderClientErrorsPerSecByRole", "instrument": "Histogram", "dimensionSets": [["DBClusterIdentifier", "Role"]]},
+            {"metric": "LoaderRequestsPerSec", "instrument": "Histogram", "dimensionSets": [["DBClusterIdentifier"]]},
+            {"metric": "LoaderRequestsPerSec", "otelName": "LoaderRequestsPerSecByRole", "instrument": "Histogram", "dimensionSets": [["DBClusterIdentifier", "Role"]]},
+            {"metric": "LoaderServerErrorsPerSec", "instrument": "Histogram", "dimensionSets": [["DBClusterIdentifier"]]},
+            {"metric": "LoaderServerErrorsPerSec", "otelName": "LoaderServerErrorsPerSecByRole", "instrument": "Histogram", "dimensionSets": [["DBClusterIdentifier", "Role"]]},
+            {"metric": "MainRequestQueuePendingRequests", "instrument": "Histogram", "dimensionSets": [["DBClusterIdentifier"]]},
+            {"metric": "MainRequestQueuePendingRequests", "otelName": "MainRequestQueuePendingRequestsByRole", "instrument": "Histogram", "dimensionSets": [["DBClusterIdentifier", "Role"]]},
+            {"metric": "NCUUtilization", "instrument": "Histogram", "dimensionSets": [["DBClusterIdentifier"]]},
+            {"metric": "NCUUtilization", "otelName": "NCUUtilizationByRole", "instrument": "Histogram", "dimensionSets": [["DBClusterIdentifier", "Role"]]},
+            {"metric": "NetworkReceiveThroughput", "instrument": "Histogram", "dimensionSets": [["DBClusterIdentifier"]]},
+            {"metric": "NetworkReceiveThroughput", "otelName": "NetworkReceiveThroughputByRole", "instrument": "Histogram", "dimensionSets": [["DBClusterIdentifier", "Role"]]},
+            {"metric": "NetworkThroughput", "instrument": "Histogram", "dimensionSets": [["DBClusterIdentifier"]]},
+            {"metric": "NetworkThroughput", "otelName": "NetworkThroughputByRole", "instrument": "Histogram", "dimensionSets": [["DBClusterIdentifier", "Role"]]},
+            {"metric": "NetworkTransmitThroughput", "instrument": "Histogram", "dimensionSets": [["DBClusterIdentifier"]]},
+            {"metric": "NetworkTransmitThroughput", "otelName": "NetworkTransmitThroughputByRole", "instrument": "Histogram", "dimensionSets": [["DBClusterIdentifier", "Role"]]},
+            {"metric": "NumIndexDeletesPerSec", "instrument": "Histogram", "dimensionSets": [["DBClusterIdentifier"]]},
+            {"metric": "NumIndexDeletesPerSec", "otelName": "NumIndexDeletesPerSecByRole", "instrument": "Histogram", "dimensionSets": [["DBClusterIdentifier", "Role"]]},
+            {"metric": "NumIndexInsertsPerSec", "instrument": "Histogram", "dimensionSets": [["DBClusterIdentifier"]]},
+            {"metric": "NumIndexInsertsPerSec", "otelName": "NumIndexInsertsPerSecByRole", "instrument": "Histogram", "dimensionSets": [["DBClusterIdentifier", "Role"]]},
+            {"metric": "NumIndexReadsPerSec", "instrument": "Histogram", "dimensionSets": [["DBClusterIdentifier"]]},
+            {"metric": "NumIndexReadsPerSec", "otelName": "NumIndexReadsPerSecByRole", "instrument": "Histogram", "dimensionSets": [["DBClusterIdentifier", "Role"]]},
+            {"metric": "NumQueuedRequestsPerSec", "instrument": "Histogram", "dimensionSets": [["DBClusterIdentifier"]]},
+            {"metric": "NumQueuedRequestsPerSec", "otelName": "NumQueuedRequestsPerSecByRole", "instrument": "Histogram", "dimensionSets": [["DBClusterIdentifier", "Role"]]},
+            {"metric": "NumResultCacheHit", "instrument": "Histogram", "dimensionSets": [["DBClusterIdentifier"]]},
+            {"metric": "NumResultCacheHit", "otelName": "NumResultCacheHitByRole", "instrument": "Histogram", "dimensionSets": [["DBClusterIdentifier", "Role"]]},
+            {"metric": "NumResultCacheMiss", "instrument": "Histogram", "dimensionSets": [["DBClusterIdentifier"]]},
+            {"metric": "NumResultCacheMiss", "otelName": "NumResultCacheMissByRole", "instrument": "Histogram", "dimensionSets": [["DBClusterIdentifier", "Role"]]},
+            {"metric": "NumTxCommitted", "instrument": "Histogram", "dimensionSets": [["DBClusterIdentifier"]]},
+            {"metric": "NumTxCommitted", "otelName": "NumTxCommittedByRole", "instrument": "Histogram", "dimensionSets": [["DBClusterIdentifier", "Role"]]},
+            {"metric": "NumTxOpened", "instrument": "Histogram", "dimensionSets": [["DBClusterIdentifier"]]},
+            {"metric": "NumTxOpened", "otelName": "NumTxOpenedByRole", "instrument": "Histogram", "dimensionSets": [["DBClusterIdentifier", "Role"]]},
+            {"metric": "NumTxRolledBack", "instrument": "Histogram", "dimensionSets": [["DBClusterIdentifier"]]},
+            {"metric": "NumTxRolledBack", "otelName": "NumTxRolledBackByRole", "instrument": "Histogram", "dimensionSets": [["DBClusterIdentifier", "Role"]]},
+            {"metric": "NumUndoPagesPurged", "instrument": "Sum", "dimensionSets": [["DBClusterIdentifier"]]},
+            {"metric": "NumUndoPagesPurged", "otelName": "NumUndoPagesPurgedByRole", "instrument": "Sum", "dimensionSets": [["DBClusterIdentifier", "Role"]]},
+            {"metric": "OpenCypherBoltOpenConnections", "instrument": "Histogram", "dimensionSets": [["DBClusterIdentifier"]]},
+            {"metric": "OpenCypherBoltOpenConnections", "otelName": "OpenCypherBoltOpenConnectionsByRole", "instrument": "Histogram", "dimensionSets": [["DBClusterIdentifier", "Role"]]},
+            {"metric": "OpenCypherRequestsPerSec", "instrument": "Histogram", "dimensionSets": [["DBClusterIdentifier"]]},
+            {"metric": "OpenCypherRequestsPerSec", "otelName": "OpenCypherRequestsPerSecByRole", "instrument": "Histogram", "dimensionSets": [["DBClusterIdentifier", "Role"]]},
+            {"metric": "ResultCacheItemCount", "instrument": "Histogram", "dimensionSets": [["DBClusterIdentifier"]]},
+            {"metric": "ResultCacheItemCount", "otelName": "ResultCacheItemCountByRole", "instrument": "Histogram", "dimensionSets": [["DBClusterIdentifier", "Role"]]},
+            {"metric": "ResultCacheNewestItemTimestamp", "instrument": "Histogram", "dimensionSets": [["DBClusterIdentifier"]]},
+            {"metric": "ResultCacheNewestItemTimestamp", "otelName": "ResultCacheNewestItemTimestampByRole", "instrument": "Histogram", "dimensionSets": [["DBClusterIdentifier", "Role"]]},
+            {"metric": "ResultCacheOldestItemTimestamp", "instrument": "Histogram", "dimensionSets": [["DBClusterIdentifier"]]},
+            {"metric": "ResultCacheOldestItemTimestamp", "otelName": "ResultCacheOldestItemTimestampByRole", "instrument": "Histogram", "dimensionSets": [["DBClusterIdentifier", "Role"]]},
+            {"metric": "ResultCacheSizeInBytes", "instrument": "Histogram", "dimensionSets": [["DBClusterIdentifier"]]},
+            {"metric": "ResultCacheSizeInBytes", "otelName": "ResultCacheSizeInBytesByRole", "instrument": "Histogram", "dimensionSets": [["DBClusterIdentifier", "Role"]]},
+            {"metric": "ServerlessDatabaseCapacity", "instrument": "Histogram", "dimensionSets": [["DBClusterIdentifier"]]},
+            {"metric": "ServerlessDatabaseCapacity", "otelName": "ServerlessDatabaseCapacityByRole", "instrument": "Histogram", "dimensionSets": [["DBClusterIdentifier", "Role"]]},
+            {"metric": "SnapshotStorageUsed", "instrument": "Histogram", "dimensionSets": [["DBClusterIdentifier"]]},
+            {"metric": "SparqlClientErrorsPerSec", "instrument": "Histogram", "dimensionSets": [["DBClusterIdentifier"]]},
+            {"metric": "SparqlClientErrorsPerSec", "otelName": "SparqlClientErrorsPerSecByRole", "instrument": "Histogram", "dimensionSets": [["DBClusterIdentifier", "Role"]]},
+            {"metric": "SparqlRequestsPerSec", "instrument": "Histogram", "dimensionSets": [["DBClusterIdentifier"]]},
+            {"metric": "SparqlRequestsPerSec", "otelName": "SparqlRequestsPerSecByRole", "instrument": "Histogram", "dimensionSets": [["DBClusterIdentifier", "Role"]]},
+            {"metric": "SparqlServerErrorsPerSec", "instrument": "Histogram", "dimensionSets": [["DBClusterIdentifier"]]},
+            {"metric": "SparqlServerErrorsPerSec", "otelName": "SparqlServerErrorsPerSecByRole", "instrument": "Histogram", "dimensionSets": [["DBClusterIdentifier", "Role"]]},
+            {"metric": "StatsNumStatementsScanned", "instrument": "Histogram", "dimensionSets": [["DBClusterIdentifier"]]},
+            {"metric": "StatsNumStatementsScanned", "otelName": "StatsNumStatementsScannedByRole", "instrument": "Histogram", "dimensionSets": [["DBClusterIdentifier", "Role"]]},
+            {"metric": "StorageNetworkReceiveThroughput", "instrument": "Histogram", "dimensionSets": [["DBClusterIdentifier"]]},
+            {"metric": "StorageNetworkReceiveThroughput", "otelName": "StorageNetworkReceiveThroughputByRole", "instrument": "Histogram", "dimensionSets": [["DBClusterIdentifier", "Role"]]},
+            {"metric": "StorageNetworkThroughput", "instrument": "Histogram", "dimensionSets": [["DBClusterIdentifier"]]},
+            {"metric": "StorageNetworkThroughput", "otelName": "StorageNetworkThroughputByRole", "instrument": "Histogram", "dimensionSets": [["DBClusterIdentifier", "Role"]]},
+            {"metric": "StorageNetworkTransmitThroughput", "instrument": "Histogram", "dimensionSets": [["DBClusterIdentifier"]]},
+            {"metric": "StorageNetworkTransmitThroughput", "otelName": "StorageNetworkTransmitThroughputByRole", "instrument": "Histogram", "dimensionSets": [["DBClusterIdentifier", "Role"]]},
+            {"metric": "SwapUsage", "instrument": "Histogram", "dimensionSets": [["DBClusterIdentifier"]]},
+            {"metric": "SwapUsage", "otelName": "SwapUsageByRole", "instrument": "Histogram", "dimensionSets": [["DBClusterIdentifier", "Role"]]},
+            {"metric": "TempStorageIOPS", "instrument": "Histogram", "dimensionSets": [["DBClusterIdentifier"]]},
+            {"metric": "TempStorageIOPS", "otelName": "TempStorageIOPSByRole", "instrument": "Histogram", "dimensionSets": [["DBClusterIdentifier", "Role"]]},
+            {"metric": "TempStorageThroughput", "instrument": "Histogram", "dimensionSets": [["DBClusterIdentifier"]]},
+            {"metric": "TempStorageThroughput", "otelName": "TempStorageThroughputByRole", "instrument": "Histogram", "dimensionSets": [["DBClusterIdentifier", "Role"]]},
+            {"metric": "TotalBackupStorageBilled", "instrument": "Histogram", "dimensionSets": [["DBClusterIdentifier"]]},
+            {"metric": "TotalClientErrorsPerSec", "instrument": "Histogram", "dimensionSets": [["DBClusterIdentifier"]]},
+            {"metric": "TotalClientErrorsPerSec", "otelName": "TotalClientErrorsPerSecByRole", "instrument": "Histogram", "dimensionSets": [["DBClusterIdentifier", "Role"]]},
+            {"metric": "TotalRequestsPerSec", "instrument": "Histogram", "dimensionSets": [["DBClusterIdentifier"]]},
+            {"metric": "TotalRequestsPerSec", "otelName": "TotalRequestsPerSecByRole", "instrument": "Histogram", "dimensionSets": [["DBClusterIdentifier", "Role"]]},
+            {"metric": "TotalServerErrorsPerSec", "instrument": "Histogram", "dimensionSets": [["DBClusterIdentifier"]]},
+            {"metric": "TotalServerErrorsPerSec", "otelName": "TotalServerErrorsPerSecByRole", "instrument": "Histogram", "dimensionSets": [["DBClusterIdentifier", "Role"]]},
+            {"metric": "UndoLogListSize", "instrument": "Histogram", "dimensionSets": [["DBClusterIdentifier"]]},
+            {"metric": "UndoLogListSize", "otelName": "UndoLogListSizeByRole", "instrument": "Histogram", "dimensionSets": [["DBClusterIdentifier", "Role"]]},
+            {"metric": "VolumeBytesLeftTotal", "instrument": "Histogram", "dimensionSets": [["DBClusterIdentifier"]]},
+            {"metric": "VolumeBytesUsed", "instrument": "Histogram", "dimensionSets": [["DBClusterIdentifier"]]},
+            {"metric": "VolumeReadIOPs", "instrument": "Histogram", "dimensionSets": [["DBClusterIdentifier"]]},
+            {"metric": "VolumeWriteIOPs", "instrument": "Histogram", "dimensionSets": [["DBClusterIdentifier"]]}
+          ]
+        },
+        {
+          "resource": "db",
+          "resourceId": true,
+          "tags": false,
+          "metrics": [
+            {"metric": "BufferCacheHitRatio", "otelName": "BufferCacheHitRatioByInstance", "instrument": "Histogram", "dimensionSets": [["DBInstanceIdentifier"]]},
+            {"metric": "CPUCreditBalance", "otelName": "CPUCreditBalanceByInstance", "instrument": "Histogram", "dimensionSets": [["DBInstanceIdentifier"]]},
+            {"metric": "CPUCreditUsage", "otelName": "CPUCreditUsageByInstance", "instrument": "Histogram", "dimensionSets": [["DBInstanceIdentifier"]]},
+            {"metric": "CPUSurplusCreditBalance", "otelName": "CPUSurplusCreditBalanceByInstance", "instrument": "Histogram", "dimensionSets": [["DBInstanceIdentifier"]]},
+            {"metric": "CPUSurplusCreditsCharged", "otelName": "CPUSurplusCreditsChargedByInstance", "instrument": "Sum", "dimensionSets": [["DBInstanceIdentifier"]]},
+            {"metric": "CPUUtilization", "otelName": "CPUUtilizationByInstance", "instrument": "Histogram", "dimensionSets": [["DBInstanceIdentifier"]]},
+            {"metric": "ClusterReplicaLag", "otelName": "ClusterReplicaLagByInstance", "instrument": "Histogram", "dimensionSets": [["DBInstanceIdentifier"]]},
+            {"metric": "EngineUptime", "otelName": "EngineUptimeByInstance", "instrument": "Histogram", "dimensionSets": [["DBInstanceIdentifier"]]},
+            {"metric": "FreeableMemory", "otelName": "FreeableMemoryByInstance", "instrument": "Histogram", "dimensionSets": [["DBInstanceIdentifier"]]},
+            {"metric": "GremlinClientErrorsPerSec", "otelName": "GremlinClientErrorsPerSecByInstance", "instrument": "Histogram", "dimensionSets": [["DBInstanceIdentifier"]]},
+            {"metric": "GremlinRequestsPerSec", "otelName": "GremlinRequestsPerSecByInstance", "instrument": "Histogram", "dimensionSets": [["DBInstanceIdentifier"]]},
+            {"metric": "GremlinServerErrorsPerSec", "otelName": "GremlinServerErrorsPerSecByInstance", "instrument": "Histogram", "dimensionSets": [["DBInstanceIdentifier"]]},
+            {"metric": "GremlinWebSocketOpenConnections", "otelName": "GremlinWebSocketOpenConnectionsByInstance", "instrument": "Histogram", "dimensionSets": [["DBInstanceIdentifier"]]},
+            {"metric": "LoaderClientErrorsPerSec", "otelName": "LoaderClientErrorsPerSecByInstance", "instrument": "Histogram", "dimensionSets": [["DBInstanceIdentifier"]]},
+            {"metric": "LoaderRequestsPerSec", "otelName": "LoaderRequestsPerSecByInstance", "instrument": "Histogram", "dimensionSets": [["DBInstanceIdentifier"]]},
+            {"metric": "LoaderServerErrorsPerSec", "otelName": "LoaderServerErrorsPerSecByInstance", "instrument": "Histogram", "dimensionSets": [["DBInstanceIdentifier"]]},
+            {"metric": "MainRequestQueuePendingRequests", "otelName": "MainRequestQueuePendingRequestsByInstance", "instrument": "Histogram", "dimensionSets": [["DBInstanceIdentifier"]]},
+            {"metric": "NCUUtilization", "otelName": "NCUUtilizationByInstance", "instrument": "Histogram", "dimensionSets": [["DBInstanceIdentifier"]]},
+            {"metric": "NetworkReceiveThroughput", "otelName": "NetworkReceiveThroughputByInstance", "instrument": "Histogram", "dimensionSets": [["DBInstanceIdentifier"]]},
+            {"metric": "NetworkThroughput", "otelName": "NetworkThroughputByInstance", "instrument": "Histogram", "dimensionSets": [["DBInstanceIdentifier"]]},
+            {"metric": "NetworkTransmitThroughput", "otelName": "NetworkTransmitThroughputByInstance", "instrument": "Histogram", "dimensionSets": [["DBInstanceIdentifier"]]},
+            {"metric": "NumIndexDeletesPerSec", "otelName": "NumIndexDeletesPerSecByInstance", "instrument": "Histogram", "dimensionSets": [["DBInstanceIdentifier"]]},
+            {"metric": "NumIndexInsertsPerSec", "otelName": "NumIndexInsertsPerSecByInstance", "instrument": "Histogram", "dimensionSets": [["DBInstanceIdentifier"]]},
+            {"metric": "NumIndexReadsPerSec", "otelName": "NumIndexReadsPerSecByInstance", "instrument": "Histogram", "dimensionSets": [["DBInstanceIdentifier"]]},
+            {"metric": "NumQueuedRequestsPerSec", "otelName": "NumQueuedRequestsPerSecByInstance", "instrument": "Histogram", "dimensionSets": [["DBInstanceIdentifier"]]},
+            {"metric": "NumResultCacheHit", "otelName": "NumResultCacheHitByInstance", "instrument": "Histogram", "dimensionSets": [["DBInstanceIdentifier"]]},
+            {"metric": "NumResultCacheMiss", "otelName": "NumResultCacheMissByInstance", "instrument": "Histogram", "dimensionSets": [["DBInstanceIdentifier"]]},
+            {"metric": "NumTxCommitted", "otelName": "NumTxCommittedByInstance", "instrument": "Histogram", "dimensionSets": [["DBInstanceIdentifier"]]},
+            {"metric": "NumTxOpened", "otelName": "NumTxOpenedByInstance", "instrument": "Histogram", "dimensionSets": [["DBInstanceIdentifier"]]},
+            {"metric": "NumTxRolledBack", "otelName": "NumTxRolledBackByInstance", "instrument": "Histogram", "dimensionSets": [["DBInstanceIdentifier"]]},
+            {"metric": "NumUndoPagesPurged", "otelName": "NumUndoPagesPurgedByInstance", "instrument": "Sum", "dimensionSets": [["DBInstanceIdentifier"]]},
+            {"metric": "OpenCypherBoltOpenConnections", "otelName": "OpenCypherBoltOpenConnectionsByInstance", "instrument": "Histogram", "dimensionSets": [["DBInstanceIdentifier"]]},
+            {"metric": "OpenCypherRequestsPerSec", "otelName": "OpenCypherRequestsPerSecByInstance", "instrument": "Histogram", "dimensionSets": [["DBInstanceIdentifier"]]},
+            {"metric": "ResultCacheItemCount", "otelName": "ResultCacheItemCountByInstance", "instrument": "Histogram", "dimensionSets": [["DBInstanceIdentifier"]]},
+            {"metric": "ResultCacheNewestItemTimestamp", "otelName": "ResultCacheNewestItemTimestampByInstance", "instrument": "Histogram", "dimensionSets": [["DBInstanceIdentifier"]]},
+            {"metric": "ResultCacheOldestItemTimestamp", "otelName": "ResultCacheOldestItemTimestampByInstance", "instrument": "Histogram", "dimensionSets": [["DBInstanceIdentifier"]]},
+            {"metric": "ResultCacheSizeInBytes", "otelName": "ResultCacheSizeInBytesByInstance", "instrument": "Histogram", "dimensionSets": [["DBInstanceIdentifier"]]},
+            {"metric": "ServerlessDatabaseCapacity", "otelName": "ServerlessDatabaseCapacityByInstance", "instrument": "Histogram", "dimensionSets": [["DBInstanceIdentifier"]]},
+            {"metric": "SparqlClientErrorsPerSec", "otelName": "SparqlClientErrorsPerSecByInstance", "instrument": "Histogram", "dimensionSets": [["DBInstanceIdentifier"]]},
+            {"metric": "SparqlRequestsPerSec", "otelName": "SparqlRequestsPerSecByInstance", "instrument": "Histogram", "dimensionSets": [["DBInstanceIdentifier"]]},
+            {"metric": "SparqlServerErrorsPerSec", "otelName": "SparqlServerErrorsPerSecByInstance", "instrument": "Histogram", "dimensionSets": [["DBInstanceIdentifier"]]},
+            {"metric": "StatsNumStatementsScanned", "otelName": "StatsNumStatementsScannedByInstance", "instrument": "Histogram", "dimensionSets": [["DBInstanceIdentifier"]]},
+            {"metric": "StorageNetworkReceiveThroughput", "otelName": "StorageNetworkReceiveThroughputByInstance", "instrument": "Histogram", "dimensionSets": [["DBInstanceIdentifier"]]},
+            {"metric": "StorageNetworkThroughput", "otelName": "StorageNetworkThroughputByInstance", "instrument": "Histogram", "dimensionSets": [["DBInstanceIdentifier"]]},
+            {"metric": "StorageNetworkTransmitThroughput", "otelName": "StorageNetworkTransmitThroughputByInstance", "instrument": "Histogram", "dimensionSets": [["DBInstanceIdentifier"]]},
+            {"metric": "SwapUsage", "otelName": "SwapUsageByInstance", "instrument": "Histogram", "dimensionSets": [["DBInstanceIdentifier"]]},
+            {"metric": "TempStorageIOPS", "otelName": "TempStorageIOPSByInstance", "instrument": "Histogram", "dimensionSets": [["DBInstanceIdentifier"]]},
+            {"metric": "TempStorageThroughput", "otelName": "TempStorageThroughputByInstance", "instrument": "Histogram", "dimensionSets": [["DBInstanceIdentifier"]]},
+            {"metric": "TotalClientErrorsPerSec", "otelName": "TotalClientErrorsPerSecByInstance", "instrument": "Histogram", "dimensionSets": [["DBInstanceIdentifier"]]},
+            {"metric": "TotalRequestsPerSec", "otelName": "TotalRequestsPerSecByInstance", "instrument": "Histogram", "dimensionSets": [["DBInstanceIdentifier"]]},
+            {"metric": "TotalServerErrorsPerSec", "otelName": "TotalServerErrorsPerSecByInstance", "instrument": "Histogram", "dimensionSets": [["DBInstanceIdentifier"]]},
+            {"metric": "UndoLogListSize", "otelName": "UndoLogListSizeByInstance", "instrument": "Histogram", "dimensionSets": [["DBInstanceIdentifier"]]}
+          ]
+        }
+      ]
+    },
     "AWS/NetworkELB": {
       "scope": "cloudwatch.aws/elasticloadbalancing",
       "resources": [
@@ -3627,6 +3887,23 @@
         }
       ]
     },
+    "AWS/NetworkFlowMonitor": {
+      "scope": "cloudwatch.aws/networkflowmonitor",
+      "resources": [
+        {
+          "resource": "AWS::NetworkFlowMonitor::Monitor",
+          "resourceId": true,
+          "tags": false,
+          "metrics": [
+            {"metric": "DataTransferred", "instrument": "Sum", "dimensionSets": [["MonitorId"]]},
+            {"metric": "HealthIndicator", "instrument": "Histogram", "dimensionSets": [["MonitorId"]]},
+            {"metric": "Retransmissions", "instrument": "Sum", "dimensionSets": [["MonitorId"]]},
+            {"metric": "RoundTripTime", "instrument": "Histogram", "dimensionSets": [["MonitorId"]]},
+            {"metric": "Timeouts", "instrument": "Sum", "dimensionSets": [["MonitorId"]]}
+          ]
+        }
+      ]
+    },
     "AWS/Observability Admin": {
       "scope": "cloudwatch.aws/observabilityadmin",
       "resources": [
@@ -3702,6 +3979,41 @@
         }
       ]
     },
+    "AWS/PrivateLinkEndpoints": {
+      "scope": "cloudwatch.aws/ec2",
+      "resources": [
+        {
+          "resource": "AWS::EC2::VPCEndpoint",
+          "resourceId": true,
+          "tags": true,
+          "metrics": [
+            {"metric": "ActiveConnections", "instrument": "Histogram", "dimensionSets": [["Endpoint Type", "Service Name", "Subnet Id", "VPC Endpoint Id", "VPC Id"]]},
+            {"metric": "BytesProcessed", "instrument": "Sum", "dimensionSets": [["Endpoint Type", "Service Name", "Subnet Id", "VPC Endpoint Id", "VPC Id"]]},
+            {"metric": "NewConnections", "instrument": "Sum", "dimensionSets": [["Endpoint Type", "Service Name", "Subnet Id", "VPC Endpoint Id", "VPC Id"]]},
+            {"metric": "PacketsDropped", "instrument": "Sum", "dimensionSets": [["Endpoint Type", "Service Name", "Subnet Id", "VPC Endpoint Id", "VPC Id"]]},
+            {"metric": "RstPacketsReceived", "instrument": "Sum", "dimensionSets": [["Endpoint Type", "Service Name", "Subnet Id", "VPC Endpoint Id", "VPC Id"]]}
+          ]
+        }
+      ]
+    },
+    "AWS/PrivateLinkServices": {
+      "scope": "cloudwatch.aws/ec2",
+      "resources": [
+        {
+          "resource": "AWS::EC2::VPCEndpointService",
+          "resourceId": true,
+          "tags": false,
+          "metrics": [
+            {"metric": "ActiveConnections", "instrument": "Histogram", "dimensionSets": [["Az", "Load Balancer Arn", "Service Id"]]},
+            {"metric": "BytesProcessed", "instrument": "Sum", "dimensionSets": [["Az", "Load Balancer Arn", "Service Id"]]},
+            {"metric": "EndpointsCount", "instrument": "Histogram", "dimensionSets": [["Service Id"]]},
+            {"metric": "NewConnections", "instrument": "Sum", "dimensionSets": [["Az", "Load Balancer Arn", "Service Id"]]},
+            {"metric": "RstPacketsGenerated", "instrument": "Sum", "dimensionSets": [["Az", "Load Balancer Arn", "Service Id"]]},
+            {"metric": "RstPacketsSent", "instrument": "Sum", "dimensionSets": [["Az", "Load Balancer Arn", "Service Id"]]}
+          ]
+        }
+      ]
+    },
     "AWS/Prometheus": {
       "scope": "cloudwatch.aws/aps",
       "resources": [
@@ -3761,6 +4073,11 @@
             {"metric": "ActiveTransactions", "instrument": "Histogram", "dimensionSets": [["DBClusterIdentifier", "Role"]]},
             {"metric": "AuroraBinlogReplicaLag", "instrument": "Histogram", "dimensionSets": [["DBClusterIdentifier", "Role"]]},
             {"metric": "AuroraDMLRejectedMasterFull", "instrument": "Sum", "dimensionSets": [["DBClusterIdentifier", "Role"]]},
+            {"metric": "AuroraGlobalDBDataTransferBytes", "instrument": "Histogram", "dimensionSets": [["DBClusterIdentifier"]]},
+            {"metric": "AuroraGlobalDBProgressLag", "instrument": "Histogram", "dimensionSets": [["DBClusterIdentifier"]]},
+            {"metric": "AuroraGlobalDBRPOLag", "instrument": "Histogram", "dimensionSets": [["DBClusterIdentifier"]]},
+            {"metric": "AuroraGlobalDBReplicatedWriteIO", "instrument": "Histogram", "dimensionSets": [["DBClusterIdentifier"]]},
+            {"metric": "AuroraGlobalDBReplicationLag", "instrument": "Histogram", "dimensionSets": [["DBClusterIdentifier"]]},
             {"metric": "AuroraReplicaLagMaximum", "instrument": "Histogram", "dimensionSets": [["DBClusterIdentifier", "Role"]]},
             {"metric": "AuroraReplicaLagMinimum", "instrument": "Histogram", "dimensionSets": [["DBClusterIdentifier", "Role"]]},
             {"metric": "AuroraVolumeBytesLeftTotal", "instrument": "Histogram", "dimensionSets": [["DBClusterIdentifier", "Role"]]},
@@ -4085,6 +4402,42 @@
         }
       ]
     },
+    "AWS/S3/Tables": {
+      "scope": "cloudwatch.aws/s3tables",
+      "resources": [
+        {
+          "resource": "AWS::S3Tables::TableBucket",
+          "resourceId": true,
+          "tags": false,
+          "metrics": [
+            {"metric": "4xxErrors", "instrument": "Sum", "dimensionSets": [["FilterId", "Namespace", "TableBucketName", "TableName"]]},
+            {"metric": "5xxErrors", "instrument": "Sum", "dimensionSets": [["FilterId", "Namespace", "TableBucketName", "TableName"]]},
+            {"metric": "AllRequests", "instrument": "Sum", "dimensionSets": [["FilterId", "Namespace", "TableBucketName", "TableName"]]},
+            {"metric": "BytesDownloaded", "instrument": "Sum", "dimensionSets": [["FilterId", "Namespace", "TableBucketName", "TableName"]]},
+            {"metric": "BytesUploaded", "instrument": "Sum", "dimensionSets": [["FilterId", "Namespace", "TableBucketName", "TableName"]]},
+            {"metric": "CompactionBytesProcessed_binpack", "instrument": "Sum", "dimensionSets": [["MaintenanceActivityType", "Namespace", "TableBucketName", "TableName"]]},
+            {"metric": "CompactionBytesProcessed_sort", "instrument": "Sum", "dimensionSets": [["MaintenanceActivityType", "Namespace", "TableBucketName", "TableName"]]},
+            {"metric": "CompactionBytesProcessed_z-order", "instrument": "Sum", "dimensionSets": [["MaintenanceActivityType", "Namespace", "TableBucketName", "TableName"]]},
+            {"metric": "CompactionObjectsCount_binpack", "instrument": "Sum", "dimensionSets": [["MaintenanceActivityType", "Namespace", "TableBucketName", "TableName"]]},
+            {"metric": "CompactionObjectsCount_sort", "instrument": "Sum", "dimensionSets": [["MaintenanceActivityType", "Namespace", "TableBucketName", "TableName"]]},
+            {"metric": "CompactionObjectsCount_z-order", "instrument": "Sum", "dimensionSets": [["MaintenanceActivityType", "Namespace", "TableBucketName", "TableName"]]},
+            {"metric": "DeleteRequests", "instrument": "Sum", "dimensionSets": [["FilterId", "Namespace", "TableBucketName", "TableName"]]},
+            {"metric": "FirstByteLatency", "instrument": "Histogram", "dimensionSets": [["FilterId", "Namespace", "TableBucketName", "TableName"]]},
+            {"metric": "GetRequests", "instrument": "Sum", "dimensionSets": [["FilterId", "Namespace", "TableBucketName", "TableName"]]},
+            {"metric": "GetTableMetadataLocation", "instrument": "Sum", "dimensionSets": [["FilterId", "Namespace", "TableBucketName", "TableName"]]},
+            {"metric": "HeadRequests", "instrument": "Sum", "dimensionSets": [["FilterId", "Namespace", "TableBucketName", "TableName"]]},
+            {"metric": "PostRequests", "instrument": "Sum", "dimensionSets": [["FilterId", "Namespace", "TableBucketName", "TableName"]]},
+            {"metric": "PutRequests", "instrument": "Sum", "dimensionSets": [["FilterId", "Namespace", "TableBucketName", "TableName"]]},
+            {"metric": "TableBucketNumberOfObjects", "instrument": "Histogram", "dimensionSets": [["Namespace", "StorageType", "TableBucketName", "TableName"]]},
+            {"metric": "TableBucketSizeBytes", "instrument": "Histogram", "dimensionSets": [["Namespace", "StorageType", "TableBucketName", "TableName"]]},
+            {"metric": "TableNumberOfObjects", "instrument": "Histogram", "dimensionSets": [["Namespace", "StorageType", "TableBucketName", "TableName"]]},
+            {"metric": "TableSizeBytes", "instrument": "Histogram", "dimensionSets": [["Namespace", "StorageType", "TableBucketName", "TableName"]]},
+            {"metric": "TotalRequestLatency", "instrument": "Histogram", "dimensionSets": [["FilterId", "Namespace", "TableBucketName", "TableName"]]},
+            {"metric": "UpdateTableMetadataLocation", "instrument": "Sum", "dimensionSets": [["FilterId", "Namespace", "TableBucketName", "TableName"]]}
+          ]
+        }
+      ]
+    },
     "AWS/SNS": {
       "scope": "cloudwatch.aws/sns",
       "resources": [
@@ -4256,6 +4609,47 @@
         }
       ]
     },
+    "AWS/StorageGateway": {
+      "scope": "cloudwatch.aws/storagegateway",
+      "resources": [
+        {
+          "resource": "AWS::StorageGateway::Gateway",
+          "resourceId": true,
+          "tags": true,
+          "metrics": [
+            {"metric": "AuditNotifications", "instrument": "Sum", "dimensionSets": [["GatewayId", "GatewayName"]]},
+            {"metric": "AvailabilityNotifications", "instrument": "Sum", "dimensionSets": [["GatewayId", "GatewayName"]]},
+            {"metric": "CacheFree", "instrument": "Histogram", "dimensionSets": [["GatewayId", "GatewayName"]]},
+            {"metric": "CachePercentUsed", "instrument": "Histogram", "dimensionSets": [["GatewayId", "GatewayName"]]},
+            {"metric": "CacheUsed", "instrument": "Histogram", "dimensionSets": [["GatewayId", "GatewayName"]]},
+            {"metric": "FileSharesUnavailable", "instrument": "Histogram", "dimensionSets": [["GatewayId", "GatewayName"]]},
+            {"metric": "FilesRenamed", "instrument": "Sum", "dimensionSets": [["GatewayId", "GatewayName"]]},
+            {"metric": "IndexEvictions", "instrument": "Sum", "dimensionSets": [["GatewayId", "GatewayName"]]},
+            {"metric": "S3GetObjectRequestTime", "instrument": "Histogram", "dimensionSets": [["GatewayId", "GatewayName"]]},
+            {"metric": "S3PutObjectRequestTime", "instrument": "Histogram", "dimensionSets": [["GatewayId", "GatewayName"]]},
+            {"metric": "S3UploadPartRequestTime", "instrument": "Histogram", "dimensionSets": [["GatewayId", "GatewayName"]]},
+            {"metric": "TotalCacheSize", "instrument": "Histogram", "dimensionSets": [["GatewayId", "GatewayName"]]}
+          ]
+        },
+        {
+          "resource": "share",
+          "resourceId": true,
+          "tags": false,
+          "metrics": [
+            {"metric": "CacheDirectorySize", "instrument": "Histogram", "dimensionSets": [["ShareId"]]},
+            {"metric": "CacheFileSize", "instrument": "Histogram", "dimensionSets": [["ShareId"]]},
+            {"metric": "CacheHitPercent", "instrument": "Histogram", "dimensionSets": [["ShareId"]]},
+            {"metric": "CachePercentDirty", "instrument": "Histogram", "dimensionSets": [["ShareId"]]},
+            {"metric": "CloudBytesDownloaded", "instrument": "Sum", "dimensionSets": [["ShareId"]]},
+            {"metric": "CloudBytesUploaded", "instrument": "Sum", "dimensionSets": [["ShareId"]]},
+            {"metric": "FilesFailingUpload", "instrument": "Histogram", "dimensionSets": [["ShareId"]]},
+            {"metric": "IndexFetches", "instrument": "Sum", "dimensionSets": [["ShareId"]]},
+            {"metric": "ReadBytes", "instrument": "Sum", "dimensionSets": [["ShareId"]]},
+            {"metric": "WriteBytes", "instrument": "Sum", "dimensionSets": [["ShareId"]]}
+          ]
+        }
+      ]
+    },
     "AWS/Transfer": {
       "scope": "cloudwatch.aws/transfer",
       "resources": [
@@ -4387,6 +4781,146 @@
             {"metric": "InsufficientCapacityError", "instrument": "Sum", "dimensionSets": [["WorkSpaces pool ID"]]},
             {"metric": "PendingUserSessionCapacity", "instrument": "Histogram", "dimensionSets": [["WorkSpaces pool ID"]]},
             {"metric": "UserSessionsCapacityUtilization", "instrument": "Histogram", "dimensionSets": [["WorkSpaces pool ID"]]}
+          ]
+        }
+      ]
+    },
+    "CloudWatchSynthetics": {
+      "scope": "cloudwatch.aws/synthetics",
+      "resources": [
+        {
+          "resource": "AWS::Synthetics::Canary",
+          "resourceId": true,
+          "tags": true,
+          "metrics": [
+            {"metric": "2xx", "instrument": "Sum", "dimensionSets": [["CanaryName"]]},
+            {"metric": "4xx", "instrument": "Sum", "dimensionSets": [["CanaryName"]]},
+            {"metric": "5xx", "instrument": "Sum", "dimensionSets": [["CanaryName"]]},
+            {"metric": "Duration", "instrument": "Histogram", "dimensionSets": [["CanaryName"]]},
+            {"metric": "DurationDryRun", "instrument": "Histogram", "dimensionSets": [["CanaryName"]]},
+            {"metric": "EphemeralStorageUsagePercent", "instrument": "Histogram", "dimensionSets": [["CanaryName"]]},
+            {"metric": "Failed", "instrument": "Sum", "dimensionSets": [["CanaryName"]]},
+            {"metric": "Failed requests", "instrument": "Sum", "dimensionSets": [["CanaryName"]]},
+            {"metric": "RetryCount", "instrument": "Sum", "dimensionSets": [["CanaryName"]]},
+            {"metric": "SuccessPercent", "instrument": "Histogram", "dimensionSets": [["CanaryName"]]},
+            {"metric": "SuccessPercentDryRun", "instrument": "Histogram", "dimensionSets": [["CanaryName"]]},
+            {"metric": "SuccessPercentWithRetries", "instrument": "Histogram", "dimensionSets": [["CanaryName"]]},
+            {"metric": "VisualMonitoringSuccessPercent", "instrument": "Histogram", "dimensionSets": [["CanaryName"]]},
+            {"metric": "VisualMonitoringTotalComparisons", "instrument": "Sum", "dimensionSets": [["CanaryName"]]}
+          ]
+        }
+      ]
+    },
+    "Glue": {
+      "scope": "cloudwatch.aws/glue",
+      "resources": [
+        {
+          "resource": "AWS::Glue::Job",
+          "resourceId": true,
+          "tags": true,
+          "metrics": [
+            {"metric": "glue.ALL.disk.available_GB", "instrument": "Histogram", "dimensionSets": [["JobName", "JobRunId", "ObservabilityGroup", "Type"]]},
+            {"metric": "glue.ALL.disk.used.percentage", "instrument": "Histogram", "dimensionSets": [["JobName", "JobRunId", "ObservabilityGroup", "Type"]]},
+            {"metric": "glue.ALL.disk.used_GB", "instrument": "Histogram", "dimensionSets": [["JobName", "JobRunId", "ObservabilityGroup", "Type"]]},
+            {"metric": "glue.ALL.jvm.heap.usage", "instrument": "Histogram", "dimensionSets": [["JobName", "JobRunId", "Type"]]},
+            {"metric": "glue.ALL.jvm.heap.used", "instrument": "Histogram", "dimensionSets": [["JobName", "JobRunId", "Type"]]},
+            {"metric": "glue.ALL.memory.heap.available", "instrument": "Histogram", "dimensionSets": [["JobName", "JobRunId", "ObservabilityGroup", "Type"]]},
+            {"metric": "glue.ALL.memory.heap.used", "instrument": "Histogram", "dimensionSets": [["JobName", "JobRunId", "ObservabilityGroup", "Type"]]},
+            {"metric": "glue.ALL.memory.heap.used.percentage", "instrument": "Histogram", "dimensionSets": [["JobName", "JobRunId", "ObservabilityGroup", "Type"]]},
+            {"metric": "glue.ALL.memory.non-heap.available", "instrument": "Histogram", "dimensionSets": [["JobName", "JobRunId", "ObservabilityGroup", "Type"]]},
+            {"metric": "glue.ALL.memory.non-heap.used", "instrument": "Histogram", "dimensionSets": [["JobName", "JobRunId", "ObservabilityGroup", "Type"]]},
+            {"metric": "glue.ALL.memory.non-heap.used.percentage", "instrument": "Histogram", "dimensionSets": [["JobName", "JobRunId", "ObservabilityGroup", "Type"]]},
+            {"metric": "glue.ALL.memory.total.available", "instrument": "Histogram", "dimensionSets": [["JobName", "JobRunId", "ObservabilityGroup", "Type"]]},
+            {"metric": "glue.ALL.memory.total.used", "instrument": "Histogram", "dimensionSets": [["JobName", "JobRunId", "ObservabilityGroup", "Type"]]},
+            {"metric": "glue.ALL.memory.total.used.percentage", "instrument": "Histogram", "dimensionSets": [["JobName", "JobRunId", "ObservabilityGroup", "Type"]]},
+            {"metric": "glue.ALL.s3.filesystem.read_bytes", "instrument": "Sum", "dimensionSets": [["JobName", "JobRunId", "Type"]]},
+            {"metric": "glue.ALL.s3.filesystem.write_bytes", "instrument": "Sum", "dimensionSets": [["JobName", "JobRunId", "Type"]]},
+            {"metric": "glue.ALL.system.cpuSystemLoad", "instrument": "Histogram", "dimensionSets": [["JobName", "JobRunId", "Type"]]},
+            {"metric": "glue.driver.BlockManager.disk.diskSpaceUsed_MB", "instrument": "Histogram", "dimensionSets": [["JobName", "JobRunId", "Type"]]},
+            {"metric": "glue.driver.ExecutorAllocationManager.executors.numberAllExecutors", "instrument": "Histogram", "dimensionSets": [["JobName", "JobRunId", "Type"]]},
+            {"metric": "glue.driver.ExecutorAllocationManager.executors.numberMaxNeededExecutors", "instrument": "Histogram", "dimensionSets": [["JobName", "JobRunId", "Type"]]},
+            {"metric": "glue.driver.aggregate.bytesRead", "instrument": "Sum", "dimensionSets": [["JobName", "JobRunId", "Type"]]},
+            {"metric": "glue.driver.aggregate.elapsedTime", "instrument": "Sum", "dimensionSets": [["JobName", "JobRunId", "Type"]]},
+            {"metric": "glue.driver.aggregate.numCompletedStages", "instrument": "Sum", "dimensionSets": [["JobName", "JobRunId", "Type"]]},
+            {"metric": "glue.driver.aggregate.numCompletedTasks", "instrument": "Sum", "dimensionSets": [["JobName", "JobRunId", "Type"]]},
+            {"metric": "glue.driver.aggregate.numFailedTasks", "instrument": "Sum", "dimensionSets": [["JobName", "JobRunId", "Type"]]},
+            {"metric": "glue.driver.aggregate.numKilledTasks", "instrument": "Sum", "dimensionSets": [["JobName", "JobRunId", "Type"]]},
+            {"metric": "glue.driver.aggregate.recordsRead", "instrument": "Sum", "dimensionSets": [["JobName", "JobRunId", "Type"]]},
+            {"metric": "glue.driver.aggregate.shuffleBytesWritten", "instrument": "Sum", "dimensionSets": [["JobName", "JobRunId", "Type"]]},
+            {"metric": "glue.driver.aggregate.shuffleLocalBytesRead", "instrument": "Sum", "dimensionSets": [["JobName", "JobRunId", "Type"]]},
+            {"metric": "glue.driver.bytesRead", "instrument": "Histogram", "dimensionSets": [["JobName", "JobRunId", "ObservabilityGroup", "Source", "Type"]]},
+            {"metric": "glue.driver.bytesWritten", "instrument": "Histogram", "dimensionSets": [["JobName", "JobRunId", "ObservabilityGroup", "Sink", "Type"]]},
+            {"metric": "glue.driver.disk.available_GB", "instrument": "Histogram", "dimensionSets": [["JobName", "JobRunId", "ObservabilityGroup", "Type"]]},
+            {"metric": "glue.driver.disk.used.percentage", "instrument": "Histogram", "dimensionSets": [["JobName", "JobRunId", "ObservabilityGroup", "Type"]]},
+            {"metric": "glue.driver.disk.used_GB", "instrument": "Histogram", "dimensionSets": [["JobName", "JobRunId", "ObservabilityGroup", "Type"]]},
+            {"metric": "glue.driver.filesRead", "instrument": "Histogram", "dimensionSets": [["JobName", "JobRunId", "ObservabilityGroup", "Source", "Type"]]},
+            {"metric": "glue.driver.filesWritten", "instrument": "Histogram", "dimensionSets": [["JobName", "JobRunId", "ObservabilityGroup", "Sink", "Type"]]},
+            {"metric": "glue.driver.jvm.heap.usage", "instrument": "Histogram", "dimensionSets": [["JobName", "JobRunId", "Type"]]},
+            {"metric": "glue.driver.jvm.heap.used", "instrument": "Histogram", "dimensionSets": [["JobName", "JobRunId", "Type"]]},
+            {"metric": "glue.driver.memory.heap.available", "instrument": "Histogram", "dimensionSets": [["JobName", "JobRunId", "ObservabilityGroup", "Type"]]},
+            {"metric": "glue.driver.memory.heap.used", "instrument": "Histogram", "dimensionSets": [["JobName", "JobRunId", "ObservabilityGroup", "Type"]]},
+            {"metric": "glue.driver.memory.heap.used.percentage", "instrument": "Histogram", "dimensionSets": [["JobName", "JobRunId", "ObservabilityGroup", "Type"]]},
+            {"metric": "glue.driver.memory.non-heap.available", "instrument": "Histogram", "dimensionSets": [["JobName", "JobRunId", "ObservabilityGroup", "Type"]]},
+            {"metric": "glue.driver.memory.non-heap.used", "instrument": "Histogram", "dimensionSets": [["JobName", "JobRunId", "ObservabilityGroup", "Type"]]},
+            {"metric": "glue.driver.memory.non-heap.used.percentage", "instrument": "Histogram", "dimensionSets": [["JobName", "JobRunId", "ObservabilityGroup", "Type"]]},
+            {"metric": "glue.driver.memory.total.available", "instrument": "Histogram", "dimensionSets": [["JobName", "JobRunId", "ObservabilityGroup", "Type"]]},
+            {"metric": "glue.driver.memory.total.used", "instrument": "Histogram", "dimensionSets": [["JobName", "JobRunId", "ObservabilityGroup", "Type"]]},
+            {"metric": "glue.driver.memory.total.used.percentage", "instrument": "Histogram", "dimensionSets": [["JobName", "JobRunId", "ObservabilityGroup", "Type"]]},
+            {"metric": "glue.driver.partitionsRead", "instrument": "Histogram", "dimensionSets": [["JobName", "JobRunId", "ObservabilityGroup", "Source", "Type"]]},
+            {"metric": "glue.driver.recordsRead", "instrument": "Histogram", "dimensionSets": [["JobName", "JobRunId", "ObservabilityGroup", "Source", "Type"]]},
+            {"metric": "glue.driver.recordsWritten", "instrument": "Histogram", "dimensionSets": [["JobName", "JobRunId", "ObservabilityGroup", "Sink", "Type"]]},
+            {"metric": "glue.driver.s3.filesystem.read_bytes", "instrument": "Sum", "dimensionSets": [["JobName", "JobRunId", "Type"]]},
+            {"metric": "glue.driver.s3.filesystem.write_bytes", "instrument": "Sum", "dimensionSets": [["JobName", "JobRunId", "Type"]]},
+            {"metric": "glue.driver.skewness.job", "instrument": "Histogram", "dimensionSets": [["JobName", "JobRunId", "ObservabilityGroup", "Type"]]},
+            {"metric": "glue.driver.skewness.stage", "instrument": "Histogram", "dimensionSets": [["JobName", "JobRunId", "ObservabilityGroup", "Type"]]},
+            {"metric": "glue.driver.streaming.batchProcessingTimeInMs", "instrument": "Sum", "dimensionSets": [["JobName", "JobRunId", "Type"]]},
+            {"metric": "glue.driver.streaming.numRecords", "instrument": "Sum", "dimensionSets": [["JobName", "JobRunId", "Type"]]},
+            {"metric": "glue.driver.system.cpuSystemLoad", "instrument": "Histogram", "dimensionSets": [["JobName", "JobRunId", "Type"]]},
+            {"metric": "glue.driver.workerUtilization", "instrument": "Histogram", "dimensionSets": [["JobName", "JobRunId", "ObservabilityGroup", "Type"]]},
+            {"metric": "glue.error.ALL", "instrument": "Sum", "dimensionSets": [["JobName", "JobRunId", "ObservabilityGroup", "Type"]]},
+            {"metric": "glue.error.COMPILATION_ERROR", "instrument": "Sum", "dimensionSets": [["JobName", "JobRunId", "ObservabilityGroup", "Type"]]},
+            {"metric": "glue.error.CONNECTION_ERROR", "instrument": "Sum", "dimensionSets": [["JobName", "JobRunId", "ObservabilityGroup", "Type"]]},
+            {"metric": "glue.error.DATA_LAKE_FRAMEWORK_ERROR", "instrument": "Sum", "dimensionSets": [["JobName", "JobRunId", "ObservabilityGroup", "Type"]]},
+            {"metric": "glue.error.DISK_NO_SPACE_ERROR", "instrument": "Sum", "dimensionSets": [["JobName", "JobRunId", "ObservabilityGroup", "Type"]]},
+            {"metric": "glue.error.DYNAMODB_ERROR", "instrument": "Sum", "dimensionSets": [["JobName", "JobRunId", "ObservabilityGroup", "Type"]]},
+            {"metric": "glue.error.GLUE_ERROR", "instrument": "Sum", "dimensionSets": [["JobName", "JobRunId", "ObservabilityGroup", "Type"]]},
+            {"metric": "glue.error.GLUE_INTERNAL_SERVICE_ERROR", "instrument": "Sum", "dimensionSets": [["JobName", "JobRunId", "ObservabilityGroup", "Type"]]},
+            {"metric": "glue.error.GLUE_JOB_BOOKMARK_VERSION_MISMATCH_ERROR", "instrument": "Sum", "dimensionSets": [["JobName", "JobRunId", "ObservabilityGroup", "Type"]]},
+            {"metric": "glue.error.GLUE_OPERATION_TIMEOUT_ERROR", "instrument": "Sum", "dimensionSets": [["JobName", "JobRunId", "ObservabilityGroup", "Type"]]},
+            {"metric": "glue.error.GLUE_VALIDATION_ERROR", "instrument": "Sum", "dimensionSets": [["JobName", "JobRunId", "ObservabilityGroup", "Type"]]},
+            {"metric": "glue.error.IMPORT_ERROR", "instrument": "Sum", "dimensionSets": [["JobName", "JobRunId", "ObservabilityGroup", "Type"]]},
+            {"metric": "glue.error.INVALID_ARGUMENT_ERROR", "instrument": "Sum", "dimensionSets": [["JobName", "JobRunId", "ObservabilityGroup", "Type"]]},
+            {"metric": "glue.error.LAKEFORMATION_ERROR", "instrument": "Sum", "dimensionSets": [["JobName", "JobRunId", "ObservabilityGroup", "Type"]]},
+            {"metric": "glue.error.LAUNCH_ERROR", "instrument": "Sum", "dimensionSets": [["JobName", "JobRunId", "ObservabilityGroup", "Type"]]},
+            {"metric": "glue.error.OUT_OF_MEMORY_ERROR", "instrument": "Sum", "dimensionSets": [["JobName", "JobRunId", "ObservabilityGroup", "Type"]]},
+            {"metric": "glue.error.PERMISSION_ERROR", "instrument": "Sum", "dimensionSets": [["JobName", "JobRunId", "ObservabilityGroup", "Type"]]},
+            {"metric": "glue.error.QUERY_ERROR", "instrument": "Sum", "dimensionSets": [["JobName", "JobRunId", "ObservabilityGroup", "Type"]]},
+            {"metric": "glue.error.REDSHIFT_ERROR", "instrument": "Sum", "dimensionSets": [["JobName", "JobRunId", "ObservabilityGroup", "Type"]]},
+            {"metric": "glue.error.RESOURCES_ALREADY_EXISTS_ERROR", "instrument": "Sum", "dimensionSets": [["JobName", "JobRunId", "ObservabilityGroup", "Type"]]},
+            {"metric": "glue.error.RESOURCE_NOT_FOUND_ERROR", "instrument": "Sum", "dimensionSets": [["JobName", "JobRunId", "ObservabilityGroup", "Type"]]},
+            {"metric": "glue.error.S3_ERROR", "instrument": "Sum", "dimensionSets": [["JobName", "JobRunId", "ObservabilityGroup", "Type"]]},
+            {"metric": "glue.error.SYNTAX_ERROR", "instrument": "Sum", "dimensionSets": [["JobName", "JobRunId", "ObservabilityGroup", "Type"]]},
+            {"metric": "glue.error.SYSTEM_EXIT_ERROR", "instrument": "Sum", "dimensionSets": [["JobName", "JobRunId", "ObservabilityGroup", "Type"]]},
+            {"metric": "glue.error.THROTTLING_ERROR", "instrument": "Sum", "dimensionSets": [["JobName", "JobRunId", "ObservabilityGroup", "Type"]]},
+            {"metric": "glue.error.TIMEOUT_ERROR", "instrument": "Sum", "dimensionSets": [["JobName", "JobRunId", "ObservabilityGroup", "Type"]]},
+            {"metric": "glue.error.UNCLASSIFIED_ERROR", "instrument": "Sum", "dimensionSets": [["JobName", "JobRunId", "ObservabilityGroup", "Type"]]},
+            {"metric": "glue.error.UNCLASSIFIED_SPARK_ERROR", "instrument": "Sum", "dimensionSets": [["JobName", "JobRunId", "ObservabilityGroup", "Type"]]},
+            {"metric": "glue.error.UNSUPPORTED_OPERATION_ERROR", "instrument": "Sum", "dimensionSets": [["JobName", "JobRunId", "ObservabilityGroup", "Type"]]},
+            {"metric": "glue.succeed.ALL", "instrument": "Sum", "dimensionSets": [["JobName", "JobRunId", "ObservabilityGroup", "Type"]]}
+          ]
+        }
+      ]
+    },
+    "Glue Data Quality": {
+      "scope": "cloudwatch.aws/glue",
+      "resources": [
+        {
+          "resource": "AWS::Glue::Job",
+          "resourceId": true,
+          "tags": true,
+          "metrics": [
+            {"metric": "glue.data.quality.rules.failed", "instrument": "Sum", "dimensionSets": [["EvaluationContext", "JobName"]]},
+            {"metric": "glue.data.quality.rules.passed", "instrument": "Sum", "dimensionSets": [["EvaluationContext", "JobName"]]}
           ]
         }
       ]

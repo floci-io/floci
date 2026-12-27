@@ -32,6 +32,7 @@ public final class StorageFactories {
     public static EmulatorConfig config(Path directory, String account) {
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.defaultAccountId()).thenReturn(account);
+        when(config.defaultRegion()).thenReturn("us-east-1");
         when(config.storage().persistentPath()).thenReturn(directory.toString());
         when(config.storage().wal().compactionIntervalMs()).thenReturn(AN_HOUR_MS);
         return config;

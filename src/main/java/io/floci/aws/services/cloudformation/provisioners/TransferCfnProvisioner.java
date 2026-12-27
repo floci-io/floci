@@ -13,7 +13,6 @@ import io.floci.aws.services.transfer.model.User;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
-import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
@@ -32,7 +31,6 @@ import java.util.Set;
 @ApplicationScoped
 public class TransferCfnProvisioner implements CfnResourceProvisioner {
 
-    private static final Logger LOG = Logger.getLogger(TransferCfnProvisioner.class);
     private static final String TYPE = "AWS::Transfer::Server";
     private static final String USER_TYPE = "AWS::Transfer::User";
     private static final Set<String> USER_SUPPORTED_PROPERTIES = Set.of("ServerId", "UserName", "Role",
@@ -284,25 +282,10 @@ public class TransferCfnProvisioner implements CfnResourceProvisioner {
                                     String homeDirectory, String homeDirectoryType,
                                     List<HomeDirectoryMapping> mappings, List<String> sshKeys,
                                     Map<String, String> tags) {
-        User user = transferService.createUser(serverId, region, userName, role,
+        return transferService.createUser(serverId, region, userName, role,
                 homeDirectory != null && !homeDirectory.isBlank() ? homeDirectory : null,
                 homeDirectoryType != null && !homeDirectoryType.isBlank() ? homeDirectoryType : null,
-                mappings, tags);
-        try {
-            for (String key : sshKeys) {
-                transferService.importSshPublicKey(serverId, userName, key);
-            }
-        } catch (RuntimeException failure) {
-            try {
-                transferService.deleteUser(serverId, userName);
-            } catch (RuntimeException cleanupFailure) {
-                LOG.warnv(cleanupFailure, "Could not remove Transfer user {0} on {1} after a failed key import",
-                        userName, serverId);
-                failure.addSuppressed(cleanupFailure);
-            }
-            throw failure;
-        }
-        return user;
+                mappings, tags, sshKeys);
     }
 
     private User updateUserInPlace(StackResource resource, String serverId, String userName, String role,

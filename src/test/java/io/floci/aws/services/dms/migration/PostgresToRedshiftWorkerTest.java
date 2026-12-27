@@ -1,12 +1,9 @@
 package io.floci.aws.services.dms.migration;
 
-import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.dms.migration.DmsDataType.Name;
 import io.floci.aws.services.dms.migration.DmsEndpointResolver.RedshiftTarget;
 import io.floci.aws.services.dms.migration.DmsEndpointResolver.SourceDatabase;
 import io.floci.aws.services.dms.migration.DmsMigrationRun.TableName;
-import io.floci.aws.services.dms.migration.PostgresSourceCatalog.SourceColumn;
-import io.floci.aws.services.dms.migration.PostgresSourceCatalog.SourceTable;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.floci.aws.services.rds.container.RdsBackendConnector.BackendConnection;
@@ -17,13 +14,14 @@ import io.floci.aws.services.s3.model.PutObjectOptions;
 import io.floci.aws.services.s3.model.S3Object;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.node.ObjectNode;
 
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
+import java.sql.DatabaseMetaData;
+import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
@@ -34,7 +32,10 @@ import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.Collectors;
+import java.util.zip.GZIPInputStream;
 
+import static io.floci.aws.services.dms.migration.MappingRules.transformation;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -51,7 +52,6 @@ import static org.mockito.Mockito.when;
 
 class PostgresToRedshiftWorkerTest {
 
-    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final TableName ORDERS = new TableName("public", "orders");
     private static final TableName CUSTOMERS = new TableName("public", "customers");
 
@@ -98,7 +98,7 @@ class PostgresToRedshiftWorkerTest {
         for (String prepMode : List.of(TaskSettings.DROP_AND_CREATE, TaskSettings.TRUNCATE_BEFORE_LOAD,
                 TaskSettings.DO_NOTHING)) {
             executedSql.clear();
-            FakeRun run = new FakeRun(
+            FakeMigrationRun run = new FakeMigrationRun(
                     TaskSettings.parse("{\"FullLoadSettings\":{\"TargetTablePrepMode\":\"" + prepMode
                             + "\",\"MaxFullLoadSubTasks\":1},\"TargetMetadata\":{\"TargetSchema\":\"analytics\"}}"),
                     Set.of(CUSTOMERS));
@@ -131,7 +131,7 @@ class PostgresToRedshiftWorkerTest {
 
     @Test
     void isolatesPerTableFailureAndCancelsOnStopRequest() throws Exception {
-        FakeRun failureRun = new FakeRun(TaskSettings.defaults(), Set.of());
+        FakeMigrationRun failureRun = new FakeMigrationRun(TaskSettings.defaults(), Set.of());
         PostgresToRedshiftWorker failingWorker = worker((table, out) -> {
             if (table.name().equals(ORDERS)) {
                 throw new SQLException("source read error");
@@ -144,7 +144,7 @@ class PostgresToRedshiftWorkerTest {
         assertEquals(List.of(ORDERS), failureRun.failed);
         assertEquals(List.of(CUSTOMERS), failureRun.completed);
 
-        FakeRun stopRun = new FakeRun(
+        FakeMigrationRun stopRun = new FakeMigrationRun(
                 TaskSettings.parse("{\"FullLoadSettings\":{\"MaxFullLoadSubTasks\":1}}"), Set.of());
         PostgresToRedshiftWorker stoppingWorker = worker((table, out) -> {
             out.write("1,row1\n".getBytes(StandardCharsets.UTF_8));
@@ -157,7 +157,7 @@ class PostgresToRedshiftWorkerTest {
         assertEquals(List.of(ORDERS, CUSTOMERS), stopRun.cancelled);
         assertTrue(stopRun.completed.isEmpty());
 
-        FakeRun stopDuringCopyRun = new FakeRun(
+        FakeMigrationRun stopDuringCopyRun = new FakeMigrationRun(
                 TaskSettings.parse("{\"FullLoadSettings\":{\"MaxFullLoadSubTasks\":1}}"), Set.of());
         PostgresToRedshiftWorker stopDuringCopyWorker = worker((table, out) -> {
             out.write("1,row1\n".getBytes(StandardCharsets.UTF_8));
@@ -175,7 +175,7 @@ class PostgresToRedshiftWorkerTest {
 
     @Test
     void keepsTableCompletedOnceCopyCommitsEvenIfStopOrCloseFailureFollows() throws Exception {
-        FakeRun stopAtCommitRun = new FakeRun(
+        FakeMigrationRun stopAtCommitRun = new FakeMigrationRun(
                 TaskSettings.parse("{\"FullLoadSettings\":{\"MaxFullLoadSubTasks\":1}}"), Set.of());
         PostgresToRedshiftWorker stopAtCommitWorker = worker((table, out) -> {
             out.write("1,row1\n".getBytes(StandardCharsets.UTF_8));
@@ -191,7 +191,7 @@ class PostgresToRedshiftWorkerTest {
         assertEquals(List.of(CUSTOMERS), stopAtCommitRun.cancelled);
         assertTrue(stopAtCommitRun.failed.isEmpty());
 
-        FakeRun closeFailureRun = new FakeRun(TaskSettings.defaults(), Set.of());
+        FakeMigrationRun closeFailureRun = new FakeMigrationRun(TaskSettings.defaults(), Set.of());
         PostgresToRedshiftWorker closeFailureWorker = worker((table, out) -> {
             out.write("1,row1\n".getBytes(StandardCharsets.UTF_8));
             return 1L;
@@ -205,7 +205,7 @@ class PostgresToRedshiftWorkerTest {
 
     @Test
     void runsUpToMaxFullLoadSubTasksConcurrentlyAndFailsTableOnIamGetObjectRefusal() throws Exception {
-        FakeRun parallelRun = new FakeRun(
+        FakeMigrationRun parallelRun = new FakeMigrationRun(
                 TaskSettings.parse("{\"FullLoadSettings\":{\"MaxFullLoadSubTasks\":2}}"), Set.of());
         CountDownLatch bothStarted = new CountDownLatch(2);
         AtomicInteger concurrent = new AtomicInteger();
@@ -235,7 +235,7 @@ class PostgresToRedshiftWorkerTest {
                     String action = permissions.isEmpty() ? "" : permissions.get(0).toString();
                     return action.contains("s3:GetObject") ? Optional.of("AccessDenied") : Optional.empty();
                 });
-        FakeRun iamFailRun = new FakeRun(TaskSettings.defaults(), Set.of());
+        FakeMigrationRun iamFailRun = new FakeMigrationRun(TaskSettings.defaults(), Set.of());
         executedSql.clear();
         PostgresToRedshiftWorker iamFailWorker = worker((table, out) -> {
             out.write("1,ok\n".getBytes(StandardCharsets.UTF_8));
@@ -256,10 +256,160 @@ class PostgresToRedshiftWorkerTest {
                         new SourceTable(new TableName("archive", "orders"), false, 0, List.of(
                                 new SourceColumn("id", "int4", DmsDataType.of(Name.INT4), false, 1)))),
                 (conn, table) -> out -> 0L);
-        FakeRun duplicateRun = new FakeRun(
+        FakeMigrationRun duplicateRun = new FakeMigrationRun(
                 TaskSettings.parse("{\"TargetMetadata\":{\"TargetSchema\":\"analytics\"}}"), Set.of());
         assertThrows(IllegalArgumentException.class,
                 () -> duplicateWorker.fullLoad(duplicateRun));
+    }
+
+    @Test
+    void appliesTransformationRulesToTargetTableColumnsAndCopy() throws Exception {
+        TableMappings mappings = MappingRules.mappings(
+                MappingRules.selection("1", "include", "%", "%"),
+                transformation("10", "table", "rename", "\"schema-name\":\"public\",\"table-name\":\"orders\"",
+                        ",\"value\":\"purchases\""),
+                transformation("11", "column", "remove-column",
+                        "\"schema-name\":\"public\",\"table-name\":\"orders\",\"column-name\":\"note\"", ""),
+                transformation("12", "column", "rename",
+                        "\"schema-name\":\"public\",\"table-name\":\"customers\",\"column-name\":\"name\"",
+                        ",\"value\":\"full_name\""),
+                transformation("13", "column", "add-column",
+                        "\"schema-name\":\"public\",\"table-name\":\"customers\"",
+                        ",\"value\":\"source_system\",\"data-type\":{\"type\":\"string\",\"length\":20}"));
+        FakeMigrationRun run = new FakeMigrationRun(
+                TaskSettings.parse("{\"FullLoadSettings\":{\"MaxFullLoadSubTasks\":1}}"), Set.of(), mappings);
+        List<List<String>> readColumns = Collections.synchronizedList(new ArrayList<>());
+        List<String> stagedCsv = Collections.synchronizedList(new ArrayList<>());
+        when(s3Service.putObject(anyString(), anyString(), any(byte[].class), anyString(), anyMap(),
+                any(PutObjectOptions.class))).thenAnswer(invocation -> {
+            stagedCsv.add(gunzip(invocation.getArgument(2)));
+            return new S3Object();
+        });
+
+        worker((table, out) -> {
+            readColumns.add(table.columns().stream().map(SourceColumn::name).toList());
+            String row = table.columns().stream()
+                    .map(column -> "id".equals(column.name()) ? "1" : "x")
+                    .collect(Collectors.joining(","));
+            out.write((row + "\n").getBytes(StandardCharsets.UTF_8));
+            return 1L;
+        }, sql -> { }).fullLoad(run);
+
+        assertEquals(List.of(ORDERS, CUSTOMERS), run.completed);
+        assertEquals(List.of(List.of("id"), List.of("id", "name")), readColumns);
+        assertEquals(List.of("1\n", "1,x\n"), stagedCsv.stream().sorted().toList());
+        assertTrue(executedSql.contains("DROP TABLE IF EXISTS \"public\".\"purchases\""));
+        assertTrue(executedSql.stream().anyMatch(sql -> sql.startsWith("CREATE TABLE \"public\".\"purchases\" (")
+                && !sql.contains("note")));
+        assertTrue(executedSql.stream().anyMatch(sql -> sql.startsWith("CREATE TABLE \"public\".\"customers\" (")
+                && sql.contains("\"full_name\" ") && sql.contains("\"source_system\" VARCHAR(20)")));
+        assertTrue(executedSql.stream().anyMatch(sql -> sql.startsWith("COPY \"public\".\"purchases\" (\"id\")")));
+        assertTrue(executedSql.stream().anyMatch(
+                sql -> sql.startsWith("COPY \"public\".\"customers\" (\"id\", \"full_name\")")));
+    }
+
+    @Test
+    void aSchemaRenameRuleTakesPrecedenceOverTargetSchema() throws Exception {
+        TableMappings mappings = MappingRules.mappings(
+                MappingRules.selection("1", "include", "%", "%"),
+                transformation("10", "schema", "rename", "\"schema-name\":\"public\"", ",\"value\":\"sales\""));
+        FakeMigrationRun run = new FakeMigrationRun(
+                TaskSettings.parse("{\"TargetMetadata\":{\"TargetSchema\":\"analytics\"}}"), Set.of(), mappings);
+
+        worker((table, out) -> {
+            out.write("1,x\n".getBytes(StandardCharsets.UTF_8));
+            return 1L;
+        }, sql -> { }).fullLoad(run);
+
+        assertEquals(Set.of(ORDERS, CUSTOMERS), Set.copyOf(run.completed));
+        assertTrue(executedSql.contains("CREATE SCHEMA IF NOT EXISTS \"sales\""));
+        assertTrue(executedSql.stream().anyMatch(sql -> sql.startsWith("COPY \"sales\".\"orders\" ")));
+        assertTrue(executedSql.stream().noneMatch(sql -> sql.contains("analytics")));
+    }
+
+    @Test
+    void definePrimaryKeyRuleSetsTheKeyOfTheCreatedTable() throws Exception {
+        TableMappings mappings = MappingRules.mappings(
+                MappingRules.selection("1", "include", "%", "%"),
+                transformation("10", "column", "remove-column",
+                        "\"schema-name\":\"public\",\"table-name\":\"customers\",\"column-name\":\"id\"", ""),
+                transformation("11", "table", "define-primary-key",
+                        "\"schema-name\":\"public\",\"table-name\":\"customers\"",
+                        ",\"primary-key-def\":{\"name\":\"pk\",\"columns\":[\"name\"]}"));
+        FakeMigrationRun run = new FakeMigrationRun(TaskSettings.defaults(), Set.of(), mappings);
+
+        worker((table, out) -> {
+            out.write("x\n".getBytes(StandardCharsets.UTF_8));
+            return 1L;
+        }, sql -> { }).fullLoad(run);
+
+        assertEquals(Set.of(ORDERS, CUSTOMERS), Set.copyOf(run.completed));
+        assertTrue(executedSql.stream().anyMatch(sql -> sql.startsWith("CREATE TABLE \"public\".\"customers\" (")
+                && !sql.contains("PRIMARY KEY") && !sql.contains("\"id\"")));
+        assertTrue(executedSql.stream().anyMatch(sql -> sql.startsWith("COMMENT ON TABLE \"public\".\"customers\" IS ")
+                && sql.contains("primary key pk (name)")));
+        assertTrue(executedSql.stream().anyMatch(sql -> sql.startsWith("CREATE TABLE \"public\".\"orders\" (")
+                && sql.endsWith(", PRIMARY KEY (\"id\"))")));
+    }
+
+    @Test
+    void refusesATableWhoseTransformationsLeaveNoColumnToRead() throws Exception {
+        String removeAll = transformation("10", "column", "remove-column",
+                "\"schema-name\":\"public\",\"table-name\":\"orders\",\"column-name\":\"%\"", "");
+        String addOne = transformation("11", "column", "add-column",
+                "\"schema-name\":\"public\",\"table-name\":\"orders\"",
+                ",\"value\":\"added\",\"data-type\":{\"type\":\"string\",\"length\":5}");
+        for (TableMappings mappings : List.of(
+                MappingRules.mappings(MappingRules.selection("1", "include", "%", "%"), removeAll),
+                MappingRules.mappings(MappingRules.selection("1", "include", "%", "%"), removeAll, addOne))) {
+            executedSql.clear();
+            FakeMigrationRun run = new FakeMigrationRun(TaskSettings.defaults(), Set.of(), mappings);
+
+            IllegalArgumentException refused = assertThrows(IllegalArgumentException.class,
+                    () -> worker((table, out) -> 0L, sql -> { }).fullLoad(run));
+
+            assertTrue(refused.getMessage().contains("public.orders"));
+            assertTrue(run.queued.isEmpty());
+            assertTrue(executedSql.isEmpty());
+        }
+    }
+
+    @Test
+    void refusesTwoSourceTablesTransformedIntoOneTargetTable() throws Exception {
+        TableMappings mappings = MappingRules.mappings(
+                MappingRules.selection("1", "include", "%", "%"),
+                transformation("10", "table", "rename", "\"schema-name\":\"public\",\"table-name\":\"orders\"",
+                        ",\"value\":\"customers\""));
+        FakeMigrationRun run = new FakeMigrationRun(TaskSettings.defaults(), Set.of(), mappings);
+
+        IllegalArgumentException refused = assertThrows(IllegalArgumentException.class,
+                () -> worker((table, out) -> 0L, sql -> { }).fullLoad(run));
+
+        assertTrue(refused.getMessage().contains("public.customers"));
+        assertTrue(run.queued.isEmpty());
+        assertTrue(executedSql.isEmpty());
+    }
+
+    @Test
+    void refusesAnAddedColumnWhoseExpressionItCannotEvaluate() throws Exception {
+        TableMappings mappings = MappingRules.mappings(
+                MappingRules.selection("1", "include", "%", "%"),
+                transformation("10", "column", "add-column",
+                        "\"schema-name\":\"public\",\"table-name\":\"orders\"",
+                        ",\"value\":\"total\",\"expression\":\"$id * 2\",\"data-type\":{\"type\":\"int4\"}"));
+        FakeMigrationRun run = new FakeMigrationRun(TaskSettings.defaults(), Set.of(), mappings);
+
+        IllegalArgumentException refused = assertThrows(IllegalArgumentException.class,
+                () -> worker((table, out) -> 0L, sql -> { }).fullLoad(run));
+
+        assertTrue(refused.getMessage().contains("total"));
+        assertTrue(executedSql.isEmpty());
+    }
+
+    private static String gunzip(byte[] bytes) throws IOException {
+        try (GZIPInputStream in = new GZIPInputStream(new ByteArrayInputStream(bytes))) {
+            return new String(in.readAllBytes(), StandardCharsets.UTF_8);
+        }
     }
 
     private PostgresToRedshiftWorker worker(TableRows rows, SqlHook sqlHook) throws SQLException {
@@ -273,6 +423,12 @@ class PostgresToRedshiftWorkerTest {
             Connection conn = mock(Connection.class);
             Statement stmt = mock(Statement.class);
             when(conn.createStatement()).thenReturn(stmt);
+            DatabaseMetaData metaData = mock(DatabaseMetaData.class);
+            ResultSet noTables = mock(ResultSet.class);
+            when(conn.getMetaData()).thenReturn(metaData);
+            when(metaData.getSearchStringEscape()).thenReturn("\\");
+            when(metaData.getTables(any(), any(), any(), any())).thenReturn(noTables);
+            when(noTables.next()).thenReturn(false);
             when(stmt.execute(anyString())).thenAnswer(invocation -> {
                 String sql = invocation.getArgument(0);
                 sqlHook.onExecute(sql);
@@ -309,112 +465,5 @@ class PostgresToRedshiftWorkerTest {
     @FunctionalInterface
     private interface ConnectionSetup {
         void apply(Connection conn) throws SQLException;
-    }
-
-    private static final class FakeRun implements DmsMigrationRun {
-        private final TaskSettings settings;
-        private final Set<TableName> completedBefore;
-        private final List<TableName> queued = Collections.synchronizedList(new ArrayList<>());
-        private final List<TableName> completed = Collections.synchronizedList(new ArrayList<>());
-        private final List<Long> completedRows = Collections.synchronizedList(new ArrayList<>());
-        private final List<TableName> failed = Collections.synchronizedList(new ArrayList<>());
-        private final List<TableName> cancelled = Collections.synchronizedList(new ArrayList<>());
-        private volatile boolean stop;
-
-        private FakeRun(TaskSettings settings, Set<TableName> completedBefore) {
-            this.settings = settings;
-            this.completedBefore = completedBefore;
-        }
-
-        @Override
-        public String accountId() {
-            return "000000000000";
-        }
-
-        @Override
-        public String region() {
-            return "us-east-1";
-        }
-
-        @Override
-        public String taskArn() {
-            return "arn:aws:dms:us-east-1:000000000000:task:t1";
-        }
-
-        @Override
-        public String migrationType() {
-            return "full-load";
-        }
-
-        @Override
-        public ObjectNode sourceEndpoint() {
-            return MAPPER.createObjectNode();
-        }
-
-        @Override
-        public ObjectNode targetEndpoint() {
-            ObjectNode endpoint = MAPPER.createObjectNode();
-            endpoint.putObject("RedshiftSettings")
-                    .put("BucketName", "stage-bucket")
-                    .put("ServiceAccessRoleArn", "arn:aws:iam::000000000000:role/dms-redshift");
-            return endpoint;
-        }
-
-        @Override
-        public String sourcePassword() {
-            return "secret";
-        }
-
-        @Override
-        public String targetPassword() {
-            return "secret";
-        }
-
-        @Override
-        public TableMappings tableMappings() {
-            return TableMappings.parse("{\"rules\":[{\"rule-type\":\"selection\",\"rule-id\":\"1\","
-                    + "\"rule-name\":\"all\",\"object-locator\":{\"schema-name\":\"%\",\"table-name\":\"%\"},"
-                    + "\"rule-action\":\"include\"}]}");
-        }
-
-        @Override
-        public TaskSettings settings() {
-            return settings;
-        }
-
-        @Override
-        public Set<TableName> completedTables() {
-            return completedBefore;
-        }
-
-        @Override
-        public boolean stopRequested() {
-            return stop;
-        }
-
-        @Override
-        public void tableQueued(TableName table) {
-            queued.add(table);
-        }
-
-        @Override
-        public void tableLoading(TableName table) {
-        }
-
-        @Override
-        public void tableCompleted(TableName table, long rows) {
-            completed.add(table);
-            completedRows.add(rows);
-        }
-
-        @Override
-        public void tableFailed(TableName table, String message) {
-            failed.add(table);
-        }
-
-        @Override
-        public void tableCancelled(TableName table) {
-            cancelled.add(table);
-        }
     }
 }

@@ -1,0 +1,115 @@
+{
+  "_source": {
+    "generator": "tools/aws/regen_dynamodbstreams_shapes.py",
+    "botocore": "botocore 1.45.5 (local/aws/botocore)"
+  },
+  "operations": {
+    "DescribeStream": "DescribeStreamInput",
+    "GetRecords": "GetRecordsInput",
+    "GetShardIterator": "GetShardIteratorInput",
+    "ListStreams": "ListStreamsInput"
+  },
+  "shapes": {
+    "DescribeStreamInput": {
+      "type": "structure",
+      "required": [
+        "StreamArn"
+      ],
+      "members": {
+        "StreamArn": "StreamArn",
+        "Limit": "PositiveIntegerObject",
+        "ExclusiveStartShardId": "ShardId",
+        "ShardFilter": "ShardFilter"
+      }
+    },
+    "GetRecordsInput": {
+      "type": "structure",
+      "required": [
+        "ShardIterator"
+      ],
+      "members": {
+        "ShardIterator": "ShardIterator",
+        "Limit": "PositiveIntegerObject"
+      }
+    },
+    "GetShardIteratorInput": {
+      "type": "structure",
+      "required": [
+        "StreamArn",
+        "ShardId",
+        "ShardIteratorType"
+      ],
+      "members": {
+        "StreamArn": "StreamArn",
+        "ShardId": "ShardId",
+        "ShardIteratorType": "ShardIteratorType",
+        "SequenceNumber": "SequenceNumber",
+        "Timestamp": "Timestamp"
+      }
+    },
+    "ListStreamsInput": {
+      "type": "structure",
+      "members": {
+        "TableName": "TableName",
+        "Limit": "PositiveIntegerObject",
+        "ExclusiveStartStreamArn": "StreamArn"
+      }
+    },
+    "PositiveIntegerObject": {
+      "type": "integer",
+      "min": 1
+    },
+    "SequenceNumber": {
+      "type": "string",
+      "min": 21,
+      "max": 40
+    },
+    "ShardFilter": {
+      "type": "structure",
+      "members": {
+        "Type": "ShardFilterType",
+        "ShardId": "ShardId"
+      }
+    },
+    "ShardFilterType": {
+      "type": "string",
+      "enum": [
+        "CHILD_SHARDS"
+      ]
+    },
+    "ShardId": {
+      "type": "string",
+      "min": 28,
+      "max": 65
+    },
+    "ShardIterator": {
+      "type": "string",
+      "min": 1,
+      "max": 2048
+    },
+    "ShardIteratorType": {
+      "type": "string",
+      "enum": [
+        "AFTER_SEQUENCE_NUMBER",
+        "LATEST",
+        "AT_TIMESTAMP",
+        "AT_SEQUENCE_NUMBER",
+        "TRIM_HORIZON"
+      ]
+    },
+    "StreamArn": {
+      "type": "string",
+      "min": 37,
+      "max": 1024
+    },
+    "TableName": {
+      "type": "string",
+      "min": 3,
+      "max": 255,
+      "pattern": "[a-zA-Z0-9_.-]+"
+    },
+    "Timestamp": {
+      "type": "timestamp"
+    }
+  }
+}

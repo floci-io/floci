@@ -44,8 +44,6 @@ services:
       - { path: services/paymentcryptography/PaymentCryptographyPinController.java, mode: rest }
       - { path: services/paymentcryptography/PaymentCryptographyCardController.java, mode: rest }
       - { path: services/paymentcryptography/PaymentCryptographyKekValidationController.java, mode: rest }
-    exclude_actions:
-      - GenerateMacEmvPinChange
   - service: applicationautoscaling
     doc: docs/services/applicationautoscaling.md
     sources:
@@ -178,6 +176,7 @@ services:
     doc: docs/services/appintegrations.md
     sources:
       - { path: services/appintegrations/AppIntegrationsController.java, mode: rest }
+      - { path: services/appintegrations/AppIntegrationsApplicationsController.java, mode: rest }
       - { path: core/common/SharedTagsController.java, mode: rest }
     rename_actions:
       ListTags: ListTagsForResource
@@ -217,6 +216,36 @@ services:
     doc: docs/services/xray.md
     sources:
       - { path: services/xray/XrayController.java, mode: rest }
+  - service: amplify
+    doc: docs/services/amplify.md
+    sources:
+      - { path: services/amplify/AmplifyController.java, mode: rest }
+      - { path: core/common/SharedTagsController.java, mode: rest }
+    rename_actions:
+      ListTags: ListTagsForResource
+      TagResourcePost: TagResource
+    exclude_actions:
+      - ListTagsByQuery
+      - TagResourceByBody
+      - TagResourcePut
+      - UntagResourceByQuery
+  - service: amplifyuibuilder
+    doc: docs/services/amplifyuibuilder.md
+    sources:
+      - { path: services/amplifyuibuilder/AmplifyUiBuilderController.java, mode: rest }
+      - { path: core/common/SharedTagsController.java, mode: rest }
+    rename_actions:
+      ListTags: ListTagsForResource
+      TagResourcePost: TagResource
+    exclude_actions:
+      - ListTagsByQuery
+      - TagResourceByBody
+      - TagResourcePut
+      - UntagResourceByQuery
+  - service: rolesanywhere
+    doc: docs/services/rolesanywhere.md
+    sources:
+      - { path: services/rolesanywhere/RolesAnywhereController.java, mode: rest }
   - service: connect
     doc: docs/services/connect.md
     sources:
@@ -371,6 +400,10 @@ services:
     doc: docs/services/network-firewall.md
     sources:
       - { path: services/networkfirewall/NetworkFirewallJsonHandler.java, mode: switch }
+  - service: pi
+    doc: docs/services/pi.md
+    sources:
+      - { path: services/pi/PiJsonHandler.java, mode: switch }
   - service: ram
     doc: docs/services/ram.md
     sources:

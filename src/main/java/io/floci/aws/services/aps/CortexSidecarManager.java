@@ -8,16 +8,20 @@ import io.floci.aws.core.common.docker.ContainerLifecycleManager.EndpointInfo;
 import io.floci.aws.core.common.docker.ContainerLiveness;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
-import io.floci.aws.core.common.docker.RetryingTarCopier;
 import io.floci.aws.core.common.docker.SidecarHealthHelper;
+import io.floci.core.docker.ContainerDetector;
 import io.floci.core.docker.ContainerTeardown;
+import io.floci.core.docker.RetryingTarCopier;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
+import java.io.Closeable;
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -35,10 +39,13 @@ import java.util.Optional;
  *
  * <p>The configuration is Cortex's single-process example for blocks storage on the local file
  * system, given as flags since the image has no shell to write a file with: one in-memory ring,
- * replication factor one, and every store under {@code /data}. The container keeps no volume, so
- * its samples, like a managed Reposilite's packages, last as long as the container does. That is why
- * a container that stops answering its readiness check is waited for, and replaced only once Docker
- * reports it is no longer running: a slow Cortex keeps every workspace's samples.
+ * replication factor one, and every store under {@code /data}: samples, rule groups, Alertmanager
+ * configurations and Alertmanager state. In the persistent storage modes AMP's are kept in, {@code /data}
+ * is a volume, so all of it survives a restart as the workspaces do; a reset removes it with them. In
+ * memory mode the container keeps no volume, so they last as long as the container does. Either way, a
+ * container that stops answering its readiness check is waited for, and replaced only once Docker
+ * reports it is no longer running: a slow Cortex keeps every workspace's samples, which in memory mode
+ * its replacement would start without, and on a volume would open while it still has them open.
  *
  * <p>Each tenant's own limits are Cortex's runtime configuration, a file Cortex rereads every second: it is copied
  * into the container before Cortex starts, since Cortex will not start without it, and again whenever a workspace's
@@ -66,27 +73,62 @@ public class CortexSidecarManager implements ContainerTeardown {
     static final Duration HTTP_WRITE_TIMEOUT = Duration.ofSeconds(30);
 
     private static final Logger LOG = Logger.getLogger(CortexSidecarManager.class);
-    private static final String CONTAINER_NAME = "floci-cortex";
+    static final String CONTAINER_NAME = "floci-cortex";
     private static final String COMPONENT = "cortex";
     private static final String DATA_DIR = "/data";
+    /** The volume {@value #DATA_DIR} is in the persistent storage modes, as the ECR registry names its own. */
+    static final String DATA_VOLUME = "aps-cortex-data";
     /** The runtime configuration file, as a path below the container's root, where it is copied. */
     private static final String RUNTIME_CONFIG = DATA_DIR.substring(1) + "/runtime-config.yaml";
 
     private final ContainerBuilder containerBuilder;
     private final ContainerLifecycleManager lifecycleManager;
+    private final ContainerDetector containerDetector;
     private final EmulatorConfig config;
+    private final CortexLogShipper logShipper;
 
     private volatile String resolvedUrl;
     private volatile String containerId;
+    /**
+     * The follow of the managed container's log by {@link #logShipper}, handed to the container's teardown, which reads
+     * its last lines and closes it. Guarded by this manager.
+     */
+    private Closeable logFollow;
+    /**
+     * Whether Docker failed to remove the volume with the last reset, which is then removed before the next Cortex is
+     * started on it, and only then. Guarded by this manager.
+     */
+    private boolean resetVolumeLeft;
     private volatile boolean shuttingDown;
     private volatile long generation;
 
     @Inject
     public CortexSidecarManager(ContainerBuilder containerBuilder, ContainerLifecycleManager lifecycleManager,
-                                EmulatorConfig config) {
+                                ContainerDetector containerDetector, EmulatorConfig config,
+                                CortexLogShipper logShipper) {
         this.containerBuilder = containerBuilder;
         this.lifecycleManager = lifecycleManager;
+        this.containerDetector = containerDetector;
         this.config = config;
+        this.logShipper = logShipper;
+    }
+
+    /** The storage mode AMP's records are kept under: its own, or the global one when it names none. */
+    static String storageMode(EmulatorConfig config) {
+        return config.storage().services().aps().mode().orElse(config.storage().mode());
+    }
+
+    /**
+     * Whether the Cortex this manager gives is the managed container with {@value #DATA_DIR} on a volume, which a
+     * replacement, after a restart above all, starts with: it then holds only what Floci handed it, and holds it until
+     * Floci deletes it, whatever was deleted while no Cortex ran.
+     */
+    public boolean keepsData() {
+        return configuredUrl().isEmpty() && !"memory".equals(storageMode(config));
+    }
+
+    private Optional<String> configuredUrl() {
+        return config.services().aps().cortexUrl().filter(url -> !url.isBlank());
     }
 
     /**
@@ -96,7 +138,9 @@ public class CortexSidecarManager implements ContainerTeardown {
      * URL it is reached at, whose path is the one Cortex serves it under. The ruler sends its alerts
      * to that Alertmanager, both APIs that configure them are on, and both reread what they were
      * given every second, as the runtime configuration is, so a change applies at once. Every tenant
-     * has AMP's limits, from {@link CortexLimits}.
+     * has AMP's limits, from {@link CortexLimits}. Cortex logs in JSON, at the info level its query
+     * statistics are logged at, with the query frontend's and the ruler's statistics on and the
+     * dashboard and panel headers a query came with: {@link CortexLogShipper} reads them.
      */
     static List<String> command() {
         List<String> command = new ArrayList<>(List.of(
@@ -105,7 +149,12 @@ public class CortexSidecarManager implements ContainerTeardown {
                 "-server.http-listen-port=" + CORTEX_PORT,
                 "-server.http-read-timeout=" + HTTP_READ_TIMEOUT.toSeconds() + "s",
                 "-server.http-write-timeout=" + HTTP_WRITE_TIMEOUT.toSeconds() + "s",
-                "-log.level=warn",
+                "-log.level=info",
+                "-log.format=json",
+                "-frontend.query-stats-enabled=true",
+                "-ruler.query-stats-enabled=true",
+                "-api.http-request-headers-to-log=" + CortexSidecarClient.DASHBOARD_UID_HEADER,
+                "-api.http-request-headers-to-log=" + CortexSidecarClient.PANEL_ID_HEADER,
                 "-distributor.shard-by-all-labels=true",
                 "-distributor.health-check-ingesters=true",
                 "-distributor.replication-factor=1",
@@ -152,10 +201,11 @@ public class CortexSidecarManager implements ContainerTeardown {
             }
             discardStaleManagedEndpoint();
         }
-        Optional<String> configuredUrl = config.services().aps().cortexUrl();
-        if (configuredUrl.isPresent() && !configuredUrl.get().isBlank()) {
-            resolvedUrl = trimTrailingSlash(configuredUrl.get().strip());
+        Optional<String> configuredUrl = configuredUrl();
+        if (configuredUrl.isPresent()) {
+            // The generation moves before the URL is given, as inUse reads them without this manager's lock.
             generation++;
+            resolvedUrl = trimTrailingSlash(configuredUrl.get().strip());
             LOG.infov("Using the Cortex at {0}, from {1}", resolvedUrl, URL_ENV);
             return resolvedUrl;
         }
@@ -190,8 +240,37 @@ public class CortexSidecarManager implements ContainerTeardown {
      * retries one that could not be removed. Callers clear the URL first, so no request reaches it meanwhile.
      */
     private void removeManagedContainer() {
-        lifecycleManager.stopAndRemoveStrict(containerId, null);
+        // The teardown reads the container's last lines between its stop and its removal, then closes the follow; one
+        // that fails keeps it open, for the retry.
+        lifecycleManager.stopAndRemoveStrict(containerId, logFollow);
+        logFollow = null;
         containerId = null;
+    }
+
+    /**
+     * Has {@link #logShipper} read the started container's log from its first line. Cortex serves without it, so a
+     * follow Docker refuses is logged, and the workspaces' events of this container are not sent.
+     */
+    private void followLog(String id) {
+        stopFollowingLog();
+        try {
+            logFollow = logShipper.follow(id);
+        } catch (RuntimeException e) {
+            LOG.warnv(e, "Could not follow the log of the Cortex container {0}; AMP sends no workspace logs from it",
+                    id);
+        }
+    }
+
+    private void stopFollowingLog() {
+        if (logFollow == null) {
+            return;
+        }
+        try {
+            logFollow.close();
+        } catch (IOException e) {
+            LOG.debugv(e, "Could not close the follow of the Cortex container's log");
+        }
+        logFollow = null;
     }
 
     private void startContainer() {
@@ -201,7 +280,7 @@ public class CortexSidecarManager implements ContainerTeardown {
         // The name is reused, so a container left under it must be gone before another is created.
         lifecycleManager.removeIfExistsStrict(containerName);
 
-        ContainerSpec spec = containerBuilder.newContainer(image)
+        ContainerBuilder.Builder builder = containerBuilder.newContainer(image)
                 .withName(containerName)
                 // One container serves every workspace, in any account or Region, so the identity names the
                 // service only, as the EventBridge Pipes Kafka bridge's does.
@@ -211,11 +290,19 @@ public class CortexSidecarManager implements ContainerTeardown {
                 .withLoopbackPortBinding(CORTEX_PORT, 0)
                 .withDockerNetwork(config.docker().network())
                 .withEmbeddedDns()
-                .withLogRotation()
-                .build();
+                .withLogRotation();
+        if (!containerDetector.isRunningInContainer()) {
+            // Without embedded DNS, Alertmanager publishes to SNS through the Docker host.
+            builder.withHostDockerInternalOnLinux();
+        }
+        if (keepsData()) {
+            mountData(builder);
+        }
+        ContainerSpec spec = builder.build();
         ContainerInfo info = lifecycleManager.createAndStart(spec,
                 id -> copyRuntimeConfig(id, CortexRuntimeConfig.EMPTY));
         containerId = info.containerId();
+        followLog(containerId);
         EndpointInfo endpoint = info.getEndpoint(CORTEX_PORT);
         String url = "http://" + endpoint;
         try {
@@ -228,9 +315,48 @@ public class CortexSidecarManager implements ContainerTeardown {
             }
             throw e;
         }
-        resolvedUrl = url;
         generation++;
+        resolvedUrl = url;
         LOG.infov("Cortex for AMP is ready at {0}", resolvedUrl);
+    }
+
+    /** The volume's labels: the container's, so what finds one by them finds the other. */
+    private static Map<String, String> volumeLabels() {
+        Map<String, String> labels = new HashMap<>(ContainerStorageHelper.resourceIdentityLabels("aps", null, null,
+                null));
+        labels.put(ContainerStorageHelper.COMPONENT_LABEL, COMPONENT);
+        return labels;
+    }
+
+    /**
+     * Puts {@value #DATA_DIR} on the Floci-named volume, or in host-path mode on a directory under the host persistent
+     * path, the runtime configuration copied there included.
+     */
+    private void mountData(ContainerBuilder.Builder builder) {
+        if (ContainerStorageHelper.isNamedVolumeMode(config)) {
+            String volume = dataVolume();
+            if (resetVolumeLeft) {
+                // Tried this once: the Cortex started on it writes samples there that a later try would delete.
+                // Should Docker fail again, nothing stored since names what it holds: samples no workspace reaches,
+                // and rules the handover deletes.
+                resetVolumeLeft = false;
+                try {
+                    lifecycleManager.removeVolumeStrict(volume);
+                } catch (RuntimeException e) {
+                    LOG.warnv("Docker did not remove the Cortex volume a reset left: {0}", e.getMessage());
+                }
+            }
+            lifecycleManager.ensureVolume(volume, volumeLabels());
+            builder.withNamedVolume(volume, DATA_DIR);
+            return;
+        }
+        String hostPath = ContainerStorageHelper.hostResourcePath(config, "aps", COMPONENT).toString();
+        ContainerStorageHelper.ensureHostDir(containerDetector, hostPath);
+        builder.withBind(hostPath, DATA_DIR);
+    }
+
+    private String dataVolume() {
+        return ContainerStorageHelper.dockerName(config, DATA_VOLUME);
     }
 
     /** Whether a Cortex is in use: started by this manager, or given by {@value #URL_ENV}. */
@@ -254,6 +380,31 @@ public class CortexSidecarManager implements ContainerTeardown {
      * @param generation which of the instances this manager made ready it is
      */
     public record Ready(String url, long generation) {
+    }
+
+    /**
+     * The Cortex in use, without starting one, waiting for it to answer or for a start under way: empty while none is,
+     * or while another is being made ready. Read without this manager's lock, which a start holds until Cortex is
+     * ready: a URL is given only after its generation moved, and taken away before the next one does, so a generation
+     * read unchanged on both sides of the URL is that URL's.
+     */
+    public Optional<InUse> inUse() {
+        long before = generation;
+        String url = resolvedUrl;
+        boolean startedHere = containerId != null;
+        return url == null || generation != before ? Optional.empty()
+                : Optional.of(new InUse(url, before, startedHere));
+    }
+
+    /**
+     * A Cortex in use.
+     *
+     * @param url         its base URL
+     * @param generation  which of the instances this manager made ready it is
+     * @param startedHere whether this manager started it, so everything it has counted since was counted from its
+     *                    start; a Cortex given by {@value #URL_ENV} may have counted before Floci used it
+     */
+    public record InUse(String url, long generation, boolean startedHere) {
     }
 
     /**
@@ -281,15 +432,37 @@ public class CortexSidecarManager implements ContainerTeardown {
 
     @Override
     public synchronized void stopManagedContainers() {
-        if (containerId == null) {
-            resolvedUrl = null;
+        // Forgotten first: a container that fails to stop still holds the samples written before the reset, so the
+        // next use starts another, which removes it by name, rather than serving them.
+        resolvedUrl = null;
+        boolean reset = !shuttingDown && keepsData();
+        if (reset) {
+            // Marked first: should the container or the volume fail to go, the next Cortex is started on neither.
+            resetVolumeLeft = true;
+        }
+        if (containerId != null) {
+            LOG.info("Stopping the Cortex container for AMP");
+            removeManagedContainer();
+        }
+        if (reset) {
+            removeData();
+            resetVolumeLeft = false;
+        }
+    }
+
+    /**
+     * Removes the volume with a reset, which removes every workspace, after the container a crash may have left on it;
+     * one Docker fails to remove is removed before the next Cortex is started. A directory under the host persistent
+     * path is left in place, as RDS and DocumentDB leave theirs: the next Cortex finds no workspace stored, so it is
+     * made to delete every tenant it holds rule groups or an Alertmanager configuration of.
+     */
+    private void removeData() {
+        if (!ContainerStorageHelper.isNamedVolumeMode(config)) {
             return;
         }
-        LOG.info("Stopping the Cortex container for AMP");
-        // Forgotten first: a container that fails to stop still holds the samples written before the reset, so
-        // the next use starts another, which removes it by name, rather than serving them.
-        resolvedUrl = null;
-        removeManagedContainer();
+        lifecycleManager.removeIfExistsStrict(ContainerStorageHelper.dockerName(config, CONTAINER_NAME));
+        lifecycleManager.removeVolumeStrict(dataVolume());
+        LOG.info("Removed the Cortex volume for AMP with the reset");
     }
 
     private static String trimTrailingSlash(String url) {

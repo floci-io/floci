@@ -132,8 +132,37 @@ class SnsCfnProvisionerTest {
         assertEquals(TOPIC_ARN, r.getPhysicalId());
         // TopicArn is the attribute aws-sns-topic.json declares; Arn is kept for templates written
         // against earlier releases.
-        assertEquals(Map.of("TopicArn", TOPIC_ARN, "Arn", TOPIC_ARN, "TopicName", "events"),
-                r.getAttributes());
+        assertEquals(Map.of("TopicArn", TOPIC_ARN, "Arn", TOPIC_ARN, "TopicName", "events",
+                SnsCfnProvisioner.TAG_KEYS_ATTR, "[]"), r.getAttributes());
+    }
+
+    @Test
+    void anUpdateWritesOnlyTheTagKeysTheStackOwns() {
+        when(engine.resolveNode(any())).thenAnswer(i -> i.getArgument(0));
+        Topic live = topic(TOPIC_ARN);
+        live.setTags(Map.of("team", "core", "env", "dev", "owner", "ops"));
+        when(sns.createTopicWithStatus(eq("events"), anyMap(), anyMap(), eq(REGION)))
+                .thenReturn(new SnsService.TopicCreation(live, false));
+        when(sns.topicExists(TOPIC_ARN, REGION)).thenReturn(true);
+        StackResource r = new StackResource();
+        r.setLogicalId("Topic");
+        r.setResourceType("AWS::SNS::Topic");
+        r.setPhysicalId(TOPIC_ARN);
+        r.setAttributes(new HashMap<>(Map.of("TopicName", "events",
+                SnsCfnProvisioner.TAG_KEYS_ATTR, "[\"team\",\"env\"]")));
+
+        provisioner.provision(r, props("""
+                {"TopicName": "events", "Tags": [{"Key": "team", "Value": "platform"}]}
+                """), new ProvisionContext(engine, REGION, "000000000000", "my-stack", TOPIC_ARN));
+
+        verify(sns).untagResource(TOPIC_ARN, List.of("env"), REGION);
+        verify(sns).tagResource(TOPIC_ARN, Map.of("team", "platform"), REGION);
+        assertEquals("[\"team\"]", r.getAttributes().get(SnsCfnProvisioner.TAG_KEYS_ATTR));
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        verify(sns).tagResource(TOPIC_ARN, Map.of("team", "core", "env", "dev"), REGION);
+        assertEquals("[\"team\",\"env\"]", r.getAttributes().get(SnsCfnProvisioner.TAG_KEYS_ATTR));
     }
 
     @Test
@@ -552,6 +581,36 @@ class SnsCfnProvisionerTest {
     }
 
     @Test
+    void signatureVersionAndTracingConfigAreForwardedOnlyWhenSet() {
+        ArgumentCaptor<Map<String, String>> attrs = ArgumentCaptor.forClass(Map.class);
+        when(sns.createTopic(anyString(), attrs.capture(), anyMap(), anyString())).thenReturn(topic(TOPIC_ARN));
+
+        provision("AWS::SNS::Topic", """
+                {"TopicName": "events", "SignatureVersion": "2", "TracingConfig": "Active"}
+                """);
+        assertEquals(Map.of("SignatureVersion", "2", "TracingConfig", "Active"), attrs.getValue());
+
+        provision("AWS::SNS::Topic", """
+                {"TopicName": "events", "SignatureVersion": {"Ref": "AWS::NoValue"}}
+                """);
+        assertEquals(Map.of(), attrs.getValue());
+    }
+
+    @Test
+    void anUpdateThatDropsSignatureVersionAndTracingConfigWritesTheirDefaults() {
+        when(sns.createTopic(eq("events"), anyMap(), anyMap(), eq(REGION))).thenReturn(topic(TOPIC_ARN));
+
+        provisionUpdate("""
+                {"TopicName": "events", "SignatureVersion": "2", "TracingConfig": "Active"}
+                """, """
+                {"TopicName": "events"}
+                """);
+
+        verify(sns).setTopicAttributes(TOPIC_ARN, "SignatureVersion", "1", REGION);
+        verify(sns).setTopicAttributes(TOPIC_ARN, "TracingConfig", "PassThrough", REGION);
+    }
+
+    @Test
     void displayNameOverOneHundredCharactersIsRejectedBeforeAnythingIsCreated() {
         String atLimit = "x".repeat(100);
         when(sns.createTopic(anyString(), anyMap(), anyMap(), anyString())).thenReturn(topic(TOPIC_ARN));
@@ -580,7 +639,7 @@ class SnsCfnProvisionerTest {
         provisionUpdate(null, json);
     }
 
-    private void provisionUpdate(String priorJson, String json) {
+    private StackResource provisionUpdate(String priorJson, String json) {
         StackResource r = new StackResource();
         r.setLogicalId("Topic");
         r.setResourceType("AWS::SNS::Topic");
@@ -591,6 +650,41 @@ class SnsCfnProvisionerTest {
         JsonNode prior = priorJson == null ? null : props(priorJson);
         provisioner.provision(r, resolved,
                 new ProvisionContext(ctx.engine(), REGION, "000000000000", "my-stack", TOPIC_ARN, null, prior));
+        return r;
+    }
+
+    @Test
+    void keyRollbackFailsWhenTheStackTopicIsGone() {
+        Topic original = topic(TOPIC_ARN);
+        original.getAttributes().put("KmsMasterKeyId", "alias/original");
+        when(sns.createTopic(eq("events"), anyMap(), anyMap(), eq(REGION))).thenReturn(original);
+        StackResource resource = provisionUpdate(null, """
+                {"TopicName":"events","KmsMasterKeyId":"alias/orders"}
+                """);
+        when(sns.topicExists(TOPIC_ARN, REGION)).thenReturn(false);
+
+        assertFalse(provisioner.rollbackUpdate(resource));
+
+        when(sns.topicExists(TOPIC_ARN, REGION)).thenReturn(true);
+        assertTrue(provisioner.rollbackUpdate(resource));
+        verify(sns).setTopicAttributes(TOPIC_ARN, "KmsMasterKeyId", "alias/original", REGION);
+    }
+
+    @Test
+    void rollingBackAnAddedSubscriptionDoesNotBlockTheNextKeyRollback() {
+        when(sns.createTopic(eq("events"), anyMap(), anyMap(), eq(REGION))).thenReturn(topic(TOPIC_ARN));
+        when(sns.topicExists(TOPIC_ARN, REGION)).thenReturn(true);
+        StackResource resource = provisionUpdate(null, """
+                {"TopicName":"events","KmsMasterKeyId":"alias/orders",
+                 "Subscription":[{"Protocol":"sqs","Endpoint":"arn:orders"}]}
+                """);
+        assertTrue(provisioner.rollbackUpdate(resource));
+        verify(sns).unsubscribe("arn:prior", REGION);
+
+        provisioner.provision(resource, props("""
+                {"TopicName":"events","KmsMasterKeyId":"alias/alerts"}
+                """), new ProvisionContext(engine, REGION, "000000000000", "my-stack", TOPIC_ARN));
+        assertTrue(provisioner.rollbackUpdate(resource));
     }
 
     @Test

@@ -1,6 +1,7 @@
 package io.floci.aws.services.scheduler;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.EpochSeconds;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.PaginatedResult;
@@ -10,7 +11,10 @@ import io.floci.aws.services.scheduler.model.AwsVpcConfiguration;
 import io.floci.aws.services.scheduler.model.DeadLetterConfig;
 import io.floci.aws.services.scheduler.model.EcsParameters;
 import io.floci.aws.services.scheduler.model.EventBridgeParameters;
+import io.floci.aws.services.scheduler.model.EventBridgePutEventsV2Parameters;
+import io.floci.aws.services.scheduler.model.EventBridgePutRawEventsParameters;
 import io.floci.aws.services.scheduler.model.FlexibleTimeWindow;
+import io.floci.aws.services.scheduler.model.KinesisParameters;
 import io.floci.aws.services.scheduler.model.NetworkConfiguration;
 import io.floci.aws.services.scheduler.model.RetryPolicy;
 import io.floci.aws.services.scheduler.model.Schedule;
@@ -43,6 +47,7 @@ import java.time.Instant;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 
 /**
  * AWS EventBridge Scheduler REST endpoints.
@@ -95,7 +100,12 @@ public class SchedulerController {
                                      @PathParam("name") String name) {
         String region = regionResolver.resolveRegion(headers);
         ScheduleGroup group = schedulerService.getScheduleGroup(name, region);
-        return Response.ok(buildGroupResponse(group)).build();
+        Map<String, Object> response = buildGroupResponse(group);
+        if (SchedulerService.DEFAULT_GROUP.equals(group.getName())) {
+            // AWS lists the default group with its Arn and reads it with none.
+            response.remove("Arn");
+        }
+        return Response.ok(response).build();
     }
 
     // ──────────────────────────── DeleteScheduleGroup ────────────────────────────
@@ -106,7 +116,7 @@ public class SchedulerController {
                                         @PathParam("name") String name) {
         String region = regionResolver.resolveRegion(headers);
         schedulerService.deleteScheduleGroup(name, region);
-        return Response.ok().build();
+        return Response.ok(objectMapper.createObjectNode()).build();
     }
 
     // ──────────────────────────── ListScheduleGroups ────────────────────────────
@@ -198,7 +208,7 @@ public class SchedulerController {
                                    @QueryParam("groupName") String groupName) {
         String region = regionResolver.resolveRegion(headers);
         schedulerService.deleteSchedule(name, groupName, region);
-        return Response.ok().build();
+        return Response.ok(objectMapper.createObjectNode()).build();
     }
 
     // ──────────────────────────── ListSchedules ────────────────────────────
@@ -232,11 +242,13 @@ public class SchedulerController {
         response.put("Name", group.getName());
         response.put("Arn", group.getArn());
         response.put("State", group.getState());
-        if (group.getCreationDate() != null) {
-            response.put("CreationDate", toEpochDouble(group.getCreationDate()));
+        // AWS gives the default group no dates.
+        boolean dated = !SchedulerService.DEFAULT_GROUP.equals(group.getName());
+        if (dated && group.getCreationDate() != null) {
+            response.put("CreationDate", EpochSeconds.fromInstant(group.getCreationDate()));
         }
-        if (group.getLastModificationDate() != null) {
-            response.put("LastModificationDate", toEpochDouble(group.getLastModificationDate()));
+        if (dated && group.getLastModificationDate() != null) {
+            response.put("LastModificationDate", EpochSeconds.fromInstant(group.getLastModificationDate()));
         }
         return response;
     }
@@ -248,9 +260,7 @@ public class SchedulerController {
         r.put("GroupName", s.getGroupName());
         r.put("State", s.getState());
         r.put("ScheduleExpression", s.getScheduleExpression());
-        if (s.getScheduleExpressionTimezone() != null) {
-            r.put("ScheduleExpressionTimezone", s.getScheduleExpressionTimezone());
-        }
+        r.put("ScheduleExpressionTimezone", Objects.requireNonNullElse(s.getScheduleExpressionTimezone(), "UTC"));
         if (s.getFlexibleTimeWindow() != null) {
             Map<String, Object> ftw = new HashMap<>();
             ftw.put("Mode", s.getFlexibleTimeWindow().getMode());
@@ -266,18 +276,10 @@ public class SchedulerController {
             if (s.getTarget().getInput() != null) {
                 t.put("Input", s.getTarget().getInput());
             }
-            if (s.getTarget().getRetryPolicy() != null) {
-                Map<String, Object> rp = new HashMap<>();
-                if (s.getTarget().getRetryPolicy().getMaximumEventAgeInSeconds() != null) {
-                    rp.put("MaximumEventAgeInSeconds", s.getTarget().getRetryPolicy().getMaximumEventAgeInSeconds());
-                }
-                if (s.getTarget().getRetryPolicy().getMaximumRetryAttempts() != null) {
-                    rp.put("MaximumRetryAttempts", s.getTarget().getRetryPolicy().getMaximumRetryAttempts());
-                }
-                if (!rp.isEmpty()) {
-                    t.put("RetryPolicy", rp);
-                }
-            }
+            Map<String, Object> rp = new HashMap<>();
+            rp.put("MaximumEventAgeInSeconds", ScheduleDispatcher.maximumEventAgeSeconds(s));
+            rp.put("MaximumRetryAttempts", ScheduleDispatcher.maximumRetryAttempts(s));
+            t.put("RetryPolicy", rp);
             if (s.getTarget().getDeadLetterConfig() != null) {
                 Map<String, Object> dlc = new HashMap<>();
                 dlc.put("Arn", s.getTarget().getDeadLetterConfig().getArn());
@@ -295,6 +297,10 @@ public class SchedulerController {
                     t.put("EcsParameters", ep);
                 }
             }
+            if (s.getTarget().getKinesisParameters() != null) {
+                t.put("KinesisParameters",
+                        Map.of("PartitionKey", s.getTarget().getKinesisParameters().getPartitionKey()));
+            }
             if (s.getTarget().getEventBridgeParameters() != null) {
                 EventBridgeParameters ebp = s.getTarget().getEventBridgeParameters();
                 Map<String, Object> eb = new HashMap<>();
@@ -308,28 +314,36 @@ public class SchedulerController {
                     t.put("EventBridgeParameters", eb);
                 }
             }
+            if (s.getTarget().getEventBridgePutEventsV2Parameters() != null) {
+                Map<String, Object> parameters = new HashMap<>();
+                parameters.put("DetailType", s.getTarget().getEventBridgePutEventsV2Parameters().detailType());
+                parameters.put("Source", s.getTarget().getEventBridgePutEventsV2Parameters().source());
+                t.put("EventBridgePutEventsV2Parameters", parameters);
+            }
+            if (s.getTarget().getEventBridgePutRawEventsParameters() != null) {
+                t.put("EventBridgePutRawEventsParameters",
+                        Map.of("Metadata", s.getTarget().getEventBridgePutRawEventsParameters().metadata()));
+            }
             r.put("Target", t);
         }
         if (s.getDescription() != null) {
             r.put("Description", s.getDescription());
         }
-        if (s.getActionAfterCompletion() != null) {
-            r.put("ActionAfterCompletion", s.getActionAfterCompletion());
-        }
+        r.put("ActionAfterCompletion", Objects.requireNonNullElse(s.getActionAfterCompletion(), "NONE"));
         if (s.getStartDate() != null) {
-            r.put("StartDate", toEpochDouble(s.getStartDate()));
+            r.put("StartDate", EpochSeconds.fromInstant(s.getStartDate()));
         }
         if (s.getEndDate() != null) {
-            r.put("EndDate", toEpochDouble(s.getEndDate()));
+            r.put("EndDate", EpochSeconds.fromInstant(s.getEndDate()));
         }
         if (s.getKmsKeyArn() != null) {
             r.put("KmsKeyArn", s.getKmsKeyArn());
         }
         if (s.getCreationDate() != null) {
-            r.put("CreationDate", toEpochDouble(s.getCreationDate()));
+            r.put("CreationDate", EpochSeconds.fromInstant(s.getCreationDate()));
         }
         if (s.getLastModificationDate() != null) {
-            r.put("LastModificationDate", toEpochDouble(s.getLastModificationDate()));
+            r.put("LastModificationDate", EpochSeconds.fromInstant(s.getLastModificationDate()));
         }
         return r;
     }
@@ -341,10 +355,10 @@ public class SchedulerController {
         r.put("GroupName", s.getGroupName());
         r.put("State", s.getState());
         if (s.getCreationDate() != null) {
-            r.put("CreationDate", toEpochDouble(s.getCreationDate()));
+            r.put("CreationDate", EpochSeconds.fromInstant(s.getCreationDate()));
         }
         if (s.getLastModificationDate() != null) {
-            r.put("LastModificationDate", toEpochDouble(s.getLastModificationDate()));
+            r.put("LastModificationDate", EpochSeconds.fromInstant(s.getLastModificationDate()));
         }
         if (s.getTarget() != null) {
             Map<String, Object> t = new HashMap<>();
@@ -352,10 +366,6 @@ public class SchedulerController {
             r.put("Target", t);
         }
         return r;
-    }
-
-    private double toEpochDouble(Instant instant) {
-        return instant.getEpochSecond() + instant.getNano() / 1_000_000_000.0;
     }
 
     private String textField(JsonNode node, String field) {
@@ -450,6 +460,24 @@ public class SchedulerController {
         }
         if (node.has("EcsParameters") && !node.get("EcsParameters").isNull()) {
             target.setEcsParameters(parseEcsParameters(node.get("EcsParameters")));
+        }
+        if (node.has("KinesisParameters") && !node.get("KinesisParameters").isNull()) {
+            target.setKinesisParameters(
+                    new KinesisParameters(JsonNodes.asText(node.get("KinesisParameters").path("PartitionKey"), null)));
+        }
+        if (node.path("EventBridgePutEventsV2Parameters").isObject()) {
+            JsonNode parameters = node.get("EventBridgePutEventsV2Parameters");
+            target.setEventBridgePutEventsV2Parameters(new EventBridgePutEventsV2Parameters(
+                    JsonNodes.asText(parameters.path("DetailType"), null),
+                    JsonNodes.asText(parameters.path("Source"), null)));
+        }
+        if (node.path("EventBridgePutRawEventsParameters").isObject()) {
+            Map<String, String> metadata = new HashMap<>();
+            for (Map.Entry<String, JsonNode> entry
+                    : node.get("EventBridgePutRawEventsParameters").path("Metadata").properties()) {
+                metadata.put(entry.getKey(), JsonNodes.asText(entry.getValue(), null));
+            }
+            target.setEventBridgePutRawEventsParameters(new EventBridgePutRawEventsParameters(metadata));
         }
         if (node.has("EventBridgeParameters") && !node.get("EventBridgeParameters").isNull()) {
             JsonNode ebNode = node.get("EventBridgeParameters");

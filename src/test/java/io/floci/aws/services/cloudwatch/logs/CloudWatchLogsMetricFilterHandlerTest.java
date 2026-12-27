@@ -1,10 +1,6 @@
 package io.floci.aws.services.cloudwatch.logs;
 
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.common.JacksonConfig;
-import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsService;
-import io.floci.core.storage.InMemoryStorage;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -16,7 +12,6 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.mockito.Mockito.mock;
 
 /**
  * The metric filter operations through the Logs handler: request members in the JSON 1.1 form the
@@ -25,23 +20,17 @@ import static org.mockito.Mockito.mock;
  */
 class CloudWatchLogsMetricFilterHandlerTest {
 
-    private static final String REGION = "us-east-1";
+    private static final String REGION = CloudWatchLogsHandlerTestSupport.REGION;
     private static final String GROUP = "/app/api";
-    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final ObjectMapper MAPPER = CloudWatchLogsHandlerTestSupport.MAPPER;
 
     private CloudWatchLogsHandler handler;
 
     @BeforeEach
     void setUp() {
-        CloudWatchLogsService service = new CloudWatchLogsService(new InMemoryStorage<>(), new InMemoryStorage<>(),
-                new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
-                10_000, new RegionResolver(REGION, "000000000000"));
-        handler = new CloudWatchLogsHandler(service,
-                new CloudWatchLogsCrossAccountService(new InMemoryStorage<>(), new InMemoryStorage<>(),
-                        new RegionResolver(REGION, "000000000000"), MAPPER),
-                new CloudWatchLogsMetricFilterService(service,
-                        mock(CloudWatchMetricsService.class), new RegionResolver(REGION, "000000000000")),
-                MAPPER);
+        CloudWatchLogsHandlerTestSupport.Fixture fixture = CloudWatchLogsHandlerTestSupport.create();
+        CloudWatchLogsService service = fixture.service();
+        handler = fixture.handler();
         service.createLogGroup(GROUP, null, null, REGION);
     }
 

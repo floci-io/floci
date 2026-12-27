@@ -42,7 +42,8 @@ class IamDataVerifyTest(unittest.TestCase):
         self.assertGreater(len(paths), 131072)
         result, calls = self.run_gate(self.changed_file(paths))
         self.assertEqual(0, result.returncode, result.stderr)
-        self.assertEqual(["iam-namespaces-verify"], calls)
+        # The global condition keys generator reads the namespace table for the gateway endpoint services.
+        self.assertEqual(["iam-namespaces-verify", "iam-global-condition-keys-verify"], calls)
 
     def test_unrelated_diff_runs_no_checks(self):
         result, calls = self.run_gate(self.changed_file("docs/index.md\n"))
@@ -52,17 +53,26 @@ class IamDataVerifyTest(unittest.TestCase):
     def test_empty_diff_keeps_full_verification(self):
         result, calls = self.run_gate(self.changed_file(""))
         self.assertEqual(0, result.returncode, result.stderr)
-        self.assertEqual(28, len(calls))
+        self.assertEqual(47, len(calls))
 
     def test_weekly_run_checks_every_file(self):
         result, calls = self.run_gate()
         self.assertEqual(0, result.returncode, result.stderr)
-        self.assertEqual(28, len(calls))
+        self.assertEqual(47, len(calls))
 
     def test_the_cloudtrail_s3_data_events_check_covers_its_fetcher(self):
         result, calls = self.run_gate(self.changed_file("tools/aws/fetch_cloudtrail_s3_data_events.py\n"))
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertEqual(["cloudtrail-s3-data-events-verify"], calls)
+
+    def test_the_cloudtrail_read_only_operations_check_covers_its_generator_and_the_one_it_reads_with(self):
+        result, calls = self.run_gate(self.changed_file("tools/aws/regen_cloudtrail_read_only_operations.py\n"))
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual(["cloudtrail-read-only-operations-verify"], calls)
+        self.calls.unlink()
+        result, calls = self.run_gate(self.changed_file("tools/aws/regen_cloudtrail_s3_data_events.py\n"))
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual(["cloudtrail-s3-data-events-verify", "cloudtrail-read-only-operations-verify"], calls)
 
     def test_the_cloudwatch_otel_enrichment_check_covers_its_generator(self):
         result, calls = self.run_gate(self.changed_file("tools/aws/regen_cloudwatch_otel_enrichment.py\n"))
@@ -74,16 +84,90 @@ class IamDataVerifyTest(unittest.TestCase):
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertEqual(["elasticache-otel-metrics-verify"], calls)
 
+    def test_the_bcm_data_exports_tables_check_covers_its_generator(self):
+        result, calls = self.run_gate(self.changed_file("tools/aws/regen_bcm_data_exports_tables.py\n"))
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual(["bcm-data-exports-tables-verify"], calls)
+
     def test_the_aps_prometheus_apis_check_covers_its_generator(self):
-        # The quota generator reads pages with this generator's helpers, so it is verified with it.
+        # The quota, default scraper configuration, scraper access entry and EKS access policy generators read
+        # pages with this generator's helpers, so they are verified with it; so are the documented routes, whose APS fetcher joins this generator's table,
+        # and every table reading them, the resource policy requirements among them.
         result, calls = self.run_gate(self.changed_file("tools/aws/regen_aps_prometheus_apis.py\n"))
         self.assertEqual(0, result.returncode, result.stderr)
-        self.assertEqual(["aps-prometheus-apis-verify", "aps-quotas-verify"], calls)
+        self.assertEqual(["iam-authorized-actions-verify", "iam-passed-roles-verify",
+                          "iam-passed-network-connectors-verify", "iam-tag-on-create-verify",
+                          "iam-request-resources-verify", "s3control-tag-condition-keys-verify",
+                          "request-condition-keys-verify", "documented-routes-verify", "aps-prometheus-apis-verify",
+                          "aps-quotas-verify", "aps-default-scraper-configuration-verify",
+                          "aps-eks-access-entry-verify", "eks-access-policy-permissions-verify",
+                          "aps-scraper-limitations-verify", "aps-cloudwatch-metrics-verify",
+                          "sts-session-limits-verify",
+                          "resource-policy-requirements-verify"], calls)
+
+    def test_the_documented_routes_check_covers_the_aps_routes_fetcher(self):
+        for path in ("tools/aws/fetch_aps_prometheus_routes.py", "tools/aws/sources/aps-prometheus-routes.json"):
+            self.calls.unlink(missing_ok=True)
+            result, calls = self.run_gate(self.changed_file(path + "\n"))
+            self.assertEqual(0, result.returncode, result.stderr)
+            self.assertIn("documented-routes-verify", calls, path)
+            self.assertIn("iam-request-resources-verify", calls, path)
+            self.assertIn("resource-policy-requirements-verify", calls, path)
 
     def test_the_aps_quotas_check_covers_its_generator(self):
         result, calls = self.run_gate(self.changed_file("tools/aws/regen_aps_quotas.py\n"))
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertEqual(["aps-quotas-verify"], calls)
+
+    def test_the_aps_default_scraper_configuration_check_covers_its_generator(self):
+        result, calls = self.run_gate(self.changed_file("tools/aws/regen_aps_default_scraper_configuration.py\n"))
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual(["aps-default-scraper-configuration-verify"], calls)
+
+    def test_the_aps_eks_access_entry_check_covers_its_generator_and_the_botocore_it_reads(self):
+        result, calls = self.run_gate(self.changed_file("tools/aws/regen_aps_eks_access_entry.py\n"))
+        self.assertEqual(0, result.returncode, result.stderr)
+        # The access policy permissions generator imports its page and botocore helpers, so it is verified too.
+        self.assertEqual(["aps-eks-access-entry-verify", "eks-access-policy-permissions-verify"], calls)
+        # The modes are checked against botocore's EKS model at the pinned version, read through these modules.
+        for path in ("tools/aws/requirements.txt", "tools/aws/request_shapes.py", "tools/aws/regen_partitions.py"):
+            self.calls.unlink(missing_ok=True)
+            result, calls = self.run_gate(self.changed_file(path + "\n"))
+            self.assertEqual(0, result.returncode, result.stderr)
+            self.assertIn("aps-eks-access-entry-verify", calls, path)
+
+    def test_the_eks_access_policy_permissions_check_covers_its_generator_and_the_rules_it_keys_by(self):
+        result, calls = self.run_gate(self.changed_file("tools/aws/regen_eks_access_policy_permissions.py\n"))
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual(["eks-access-policy-permissions-verify"], calls)
+        # Its rules are keyed as the AMP guide prints an access entry policy's, so a change there verifies it too.
+        self.calls.unlink(missing_ok=True)
+        result, calls = self.run_gate(self.changed_file("src/main/resources/aws/aps-eks-access-entry.json\n"))
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertIn("eks-access-policy-permissions-verify", calls)
+        # Its access scopes are named as botocore's EKS model names them, so a botocore bump verifies it too.
+        self.calls.unlink(missing_ok=True)
+        result, calls = self.run_gate(self.changed_file("tools/aws/requirements.txt\n"))
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertIn("eks-access-policy-permissions-verify", calls)
+        # Its page and botocore helpers are the access entry generator's, so a change there verifies it too.
+        self.calls.unlink(missing_ok=True)
+        result, calls = self.run_gate(self.changed_file("tools/aws/regen_aps_eks_access_entry.py\n"))
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertIn("eks-access-policy-permissions-verify", calls)
+
+    def test_the_aps_scraper_limitations_check_covers_its_generator(self):
+        result, calls = self.run_gate(self.changed_file("tools/aws/regen_aps_scraper_limitations.py\n"))
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual(["aps-scraper-limitations-verify"], calls)
+
+    def test_the_aps_cloudwatch_metrics_check_covers_its_generator_and_the_enrichment_table(self):
+        result, calls = self.run_gate(self.changed_file("tools/aws/regen_aps_cloudwatch_metrics.py\n"))
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual(["aps-cloudwatch-metrics-verify"], calls)
+        result, calls = self.run_gate(self.changed_file("src/main/resources/aws/cloudwatch-otel-enrichment.json\n"))
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertIn("aps-cloudwatch-metrics-verify", calls)
 
     def test_the_public_access_trusted_keys_check_covers_its_fetcher_and_generator(self):
         for path in ("tools/aws/fetch_public_access_trusted_keys.py", "tools/aws/regen_public_access_trusted_keys.py",
@@ -108,6 +192,76 @@ class IamDataVerifyTest(unittest.TestCase):
             result, calls = self.run_gate(self.changed_file(path + "\n"))
             self.assertEqual(0, result.returncode, result.stderr)
             self.assertEqual(["iam-global-condition-keys-verify"], calls, path)
+
+    def test_the_sns_source_owner_check_covers_its_files_and_each_starts_the_workflow(self):
+        root = Path(__file__).resolve().parents[2]
+        workflow = (root / ".github/workflows/iam-data-drift.yml").read_text(encoding="utf-8")
+        for path in ("src/main/resources/aws/sns-publisher-keys.json", "tools/aws/sources/sns-source-keys.json",
+                     "tools/aws/fetch_sns_source_keys.py", "tools/aws/test_fetch_sns_source_keys.py",
+                     "tools/aws/regen_sns_publisher_keys.py", "tools/aws/test_regen_sns_publisher_keys.py"):
+            self.calls.unlink(missing_ok=True)
+            result, calls = self.run_gate(self.changed_file(path + "\n"))
+            self.assertEqual(0, result.returncode, result.stderr)
+            # The Lambda permission outputs, SNS default topic policy and service principal grants fetchers walk their
+            # guides with the SNS source keys fetcher's helpers, so a change to that fetcher is a change to theirs too.
+            if path == "tools/aws/fetch_sns_source_keys.py":
+                for check in ("sns-source-owner-verify", "lambda-permission-conditions-verify",
+                              "sns-default-topic-policy-verify", "iam-authorized-actions-verify"):
+                    self.assertIn(check, calls, path)
+            else:
+                self.assertEqual(["sns-source-owner-verify"], calls, path)
+            self.assertIn(f"      - '{path}'\n", workflow, path)
+
+    def test_the_lambda_permission_conditions_check_covers_its_files_and_each_starts_the_workflow(self):
+        root = Path(__file__).resolve().parents[2]
+        workflow = (root / ".github/workflows/iam-data-drift.yml").read_text(encoding="utf-8")
+        for path in ("src/main/resources/aws/lambda-permission-conditions.json",
+                     "tools/aws/sources/lambda-permission-outputs.json", "tools/aws/fetch_lambda_permission_outputs.py",
+                     "tools/aws/test_fetch_lambda_permission_outputs.py",
+                     "tools/aws/regen_lambda_permission_conditions.py",
+                     "tools/aws/test_regen_lambda_permission_conditions.py"):
+            self.calls.unlink(missing_ok=True)
+            result, calls = self.run_gate(self.changed_file(path + "\n"))
+            self.assertEqual(0, result.returncode, result.stderr)
+            self.assertEqual(["lambda-permission-conditions-verify"], calls, path)
+            self.assertIn(f"      - '{path}'\n", workflow, path)
+
+    def test_the_sns_default_topic_policy_check_covers_its_files_and_each_starts_the_workflow(self):
+        root = Path(__file__).resolve().parents[2]
+        workflow = (root / ".github/workflows/iam-data-drift.yml").read_text(encoding="utf-8")
+        for path in ("src/main/resources/aws/sns-default-topic-policy.json",
+                     "tools/aws/sources/sns-default-topic-policy.json", "tools/aws/fetch_sns_default_topic_policy.py",
+                     "tools/aws/test_fetch_sns_default_topic_policy.py", "tools/aws/regen_sns_default_topic_policy.py",
+                     "tools/aws/test_regen_sns_default_topic_policy.py"):
+            self.calls.unlink(missing_ok=True)
+            result, calls = self.run_gate(self.changed_file(path + "\n"))
+            self.assertEqual(0, result.returncode, result.stderr)
+            self.assertEqual(["sns-default-topic-policy-verify"], calls, path)
+            self.assertIn(f"      - '{path}'\n", workflow, path)
+
+    def test_a_module_a_listed_script_imports_at_any_depth_selects_its_checks(self):
+        # No list names the API Gateway ARN formats fetcher; the authorized-actions generator imports it through
+        # another module, and the generators that import that generator read it too.
+        result, calls = self.run_gate(self.changed_file("tools/aws/fetch_apigateway_arn_formats.py\n"))
+        self.assertEqual(0, result.returncode, result.stderr)
+        for check in ("iam-authorized-actions-verify", "iam-passed-roles-verify", "iam-tag-on-create-verify",
+                      "iam-request-resources-verify", "request-condition-keys-verify", "sts-session-limits-verify"):
+            self.assertIn(check, calls)
+        self.assertNotIn("iam-namespaces-verify", calls)
+        self.assertNotIn("iam-global-condition-keys-verify", calls)
+
+    def test_a_shared_helper_selects_the_checks_of_every_script_importing_it(self):
+        self.calls.unlink(missing_ok=True)
+        result, calls = self.run_gate(self.changed_file("tools/aws/request_shapes.py\n"))
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertIn("iam-global-condition-keys-verify", calls)
+        self.assertIn("public-access-trusted-keys-verify", calls)
+        self.assertNotIn("iam-namespaces-verify", calls)
+
+    def test_a_module_no_listed_script_imports_selects_no_check(self):
+        result, calls = self.run_gate(self.changed_file("tools/aws/regen_eks_addon_versions.py\n"))
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual([], calls)
 
     def assert_covers_every_source_vendored(self, generator_name, check, fetcher_expected):
         """Each module the generator imports to vendor an AWS source, at its top or where it reads the source, with its
@@ -138,6 +292,16 @@ class IamDataVerifyTest(unittest.TestCase):
     def test_the_authorized_actions_check_covers_every_page_its_generator_vendors(self):
         self.assert_covers_every_source_vendored("regen_iam_authorized_actions", "iam-authorized-actions",
                                                  "fetch_s3_conditional_requests")
+
+    def test_the_authorized_actions_check_covers_the_managed_policy_documents_its_generator_reads(self):
+        """The generator reads the actions of the managed policy a guide names from the catalog's documents."""
+        root = Path(__file__).resolve().parents[2]
+        workflow = (root / ".github/workflows/iam-data-drift.yml").read_text(encoding="utf-8")
+        path = "src/main/resources/iam/managed-policy-documents.json"
+        result, calls = self.run_gate(self.changed_file(path + "\n"))
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertIn("iam-authorized-actions-verify", calls)
+        self.assertIn(f"      - '{path}'\n", workflow)
 
     def test_the_authorized_actions_check_covers_the_botocore_its_generator_reads(self):
         """Each module the generator reads botocore's models through, and the pin naming that botocore, selects its
@@ -170,6 +334,10 @@ class IamDataVerifyTest(unittest.TestCase):
         result, calls = self.run_gate(self.changed_file("tools/aws/fetch_dynamodb_permissions.py\n"))
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertIn("iam-authorized-actions-verify", calls)
+
+    def test_the_dynamodb_condition_keys_check_covers_the_emulator_source_its_generator_vendors(self):
+        self.assert_covers_every_source_vendored("regen_dynamodb_condition_keys", "dynamodb-condition-keys",
+                                                 "fetch_dynamodb_request_keys")
 
     def test_the_kms_request_shapes_check_covers_the_page_its_generator_vendors(self):
         self.assert_covers_every_source_vendored("regen_kms_shapes", "kms-request-shapes",
@@ -222,7 +390,12 @@ class IamDataVerifyTest(unittest.TestCase):
             "tools/aws/regen_service_namespaces.py\ntools/aws/regen_iam_action_resources.py\n"
         ), fail_target="iam-namespaces-verify")
         self.assertNotEqual(0, result.returncode)
-        self.assertEqual(["iam-namespaces-verify", "iam-action-resources-verify"], calls)
+        # The S3 data event generator reads its read-only flags through the action resource generator it imports, and
+        # the CloudTrail one through the S3 one.
+        self.assertEqual(["iam-namespaces-verify", "iam-action-resources-verify", "cloudtrail-s3-data-events-verify",
+                          "cloudtrail-read-only-operations-verify"], calls)
+        self.assertIn("verification failed", result.stdout)
+        self.assertNotIn("does not match upstream", result.stdout)
         self.assertIn("the service namespace list", result.stdout)
 
     def test_the_service_linked_role_recordings_check_covers_its_fetcher(self):
@@ -252,7 +425,12 @@ class IamDataVerifyTest(unittest.TestCase):
             self.calls.unlink(missing_ok=True)
             result, calls = self.run_gate(self.changed_file(path + "\n"))
             self.assertEqual(0, result.returncode, result.stderr)
-            self.assertEqual(["slr-refusals-verify"], calls, path)
+            # The S3 policy refusals fetcher reads its checks with this fetcher's helpers, so a change to it is a
+            # change to that one too.
+            if path == "tools/aws/fetch_iam_slr_refusals.py":
+                self.assertEqual(["slr-refusals-verify", "s3-policy-refusals-verify"], calls, path)
+            else:
+                self.assertEqual(["slr-refusals-verify"], calls, path)
             self.assertIn(f"      - '{path}'\n", workflow, path)
         # The pin names the botocore whose IAM model gives each code its status, and is the source of the other
         # generators reading a model of it too.
@@ -279,6 +457,94 @@ class IamDataVerifyTest(unittest.TestCase):
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertIn("resource-policy-requirements-verify", calls)
 
+    def test_the_access_denied_messages_check_covers_its_fetcher(self):
+        root = Path(__file__).resolve().parents[2]
+        workflow = (root / ".github/workflows/iam-data-drift.yml").read_text(encoding="utf-8")
+        for path in ("src/main/resources/aws/iam-access-denied-messages.json",
+                     "tools/aws/fetch_iam_access_denied_messages.py",
+                     "tools/aws/test_fetch_iam_access_denied_messages.py"):
+            self.calls.unlink(missing_ok=True)
+            result, calls = self.run_gate(self.changed_file(path + "\n"))
+            self.assertEqual(0, result.returncode, result.stderr)
+            self.assertEqual(["iam-access-denied-messages-verify"], calls, path)
+            self.assertIn(f"      - '{path}'\n", workflow, path)
+
+    def assert_covers(self, target, *paths):
+        """A change to each of `paths` runs the workflow, and of the checks `target` alone."""
+        workflow = (Path(__file__).resolve().parents[2] / ".github/workflows/iam-data-drift.yml").read_text(
+            encoding="utf-8")
+        for path in paths:
+            self.calls.unlink(missing_ok=True)
+            result, calls = self.run_gate(self.changed_file(path + "\n"))
+            self.assertEqual(0, result.returncode, result.stderr)
+            self.assertEqual([target], calls, path)
+            self.assertIn(f"      - '{path}'\n", workflow, path)
+
+    def test_the_iam_quotas_check_covers_its_fetcher(self):
+        self.assert_covers("iam-quotas-verify",
+                           "src/main/resources/aws/iam-quotas.json",
+                           "tools/aws/fetch_iam_quotas.py",
+                           "tools/aws/test_fetch_iam_quotas.py")
+
+    def test_the_sam_policies_check_covers_its_fetcher(self):
+        self.assert_covers("sam-policies-verify",
+                           "src/main/resources/aws/sam-policies.json",
+                           "tools/aws/fetch_sam_policies.py",
+                           "tools/aws/test_fetch_sam_policies.py")
+
+    def test_the_s3_policy_refusals_check_covers_its_fetcher(self):
+        self.assert_covers("s3-policy-refusals-verify",
+                           "src/main/resources/aws/s3-policy-refusals.json",
+                           "tools/aws/fetch_s3_policy_refusals.py",
+                           "tools/aws/test_fetch_s3_policy_refusals.py")
+
+    def test_the_dynamodb_stream_view_type_check_covers_its_fetcher(self):
+        root = Path(__file__).resolve().parents[2]
+        workflow = (root / ".github/workflows/iam-data-drift.yml").read_text(encoding="utf-8")
+        for path in ("tools/aws/sources/dynamodb-stream-view-type.json",
+                     "tools/aws/fetch_dynamodb_stream_view_type.py",
+                     "tools/aws/test_fetch_dynamodb_stream_view_type.py"):
+            self.calls.unlink(missing_ok=True)
+            result, calls = self.run_gate(self.changed_file(path + "\n"))
+            self.assertEqual(0, result.returncode, result.stderr)
+            self.assertEqual(["dynamodb-stream-view-type-verify"], calls, path)
+            self.assertIn(f"      - '{path}'\n", workflow, path)
+
+    def test_the_iam_principal_types_check_covers_its_fetcher(self):
+        root = Path(__file__).resolve().parents[2]
+        workflow = (root / ".github/workflows/iam-data-drift.yml").read_text(encoding="utf-8")
+        for path in ("src/main/resources/aws/iam-principal-types.json",
+                     "tools/aws/sources/iam-principal-types.json",
+                     "tools/aws/fetch_iam_principal_types.py",
+                     "tools/aws/test_fetch_iam_principal_types.py",
+                     "tools/aws/regen_iam_principal_types.py",
+                     "tools/aws/test_regen_iam_principal_types.py"):
+            self.calls.unlink(missing_ok=True)
+            result, calls = self.run_gate(self.changed_file(path + "\n"))
+            self.assertEqual(0, result.returncode, result.stderr)
+            self.assertEqual(["iam-principal-types-verify"], calls, path)
+            self.assertIn(f"      - '{path}'\n", workflow, path)
+
+    def test_the_iam_access_denied_forms_check_covers_its_fetcher(self):
+        root = Path(__file__).resolve().parents[2]
+        workflow = (root / ".github/workflows/iam-data-drift.yml").read_text(encoding="utf-8")
+        for path in ("src/main/resources/aws/iam-access-denied-forms.json",
+                     "tools/aws/sources/access-denied-forms.json",
+                     "tools/aws/fetch_access_denied_forms.py",
+                     "tools/aws/test_fetch_access_denied_forms.py",
+                     "tools/aws/regen_iam_access_denied_forms.py",
+                     "tools/aws/test_regen_iam_access_denied_forms.py"):
+            self.calls.unlink(missing_ok=True)
+            result, calls = self.run_gate(self.changed_file(path + "\n"))
+            self.assertEqual(0, result.returncode, result.stderr)
+            if path == "tools/aws/fetch_access_denied_forms.py":
+                # The EventBridge dead-letter codes fetcher reads the suite through it.
+                self.assertIn("iam-access-denied-forms-verify", calls, path)
+                self.assertIn("iam-authorized-actions-verify", calls, path)
+            else:
+                self.assertEqual(["iam-access-denied-forms-verify"], calls, path)
+            self.assertIn(f"      - '{path}'\n", workflow, path)
+
     def test_the_stepfunctions_sdk_integrations_check_covers_its_fetcher(self):
         root = Path(__file__).resolve().parents[2]
         workflow = (root / ".github/workflows/iam-data-drift.yml").read_text(encoding="utf-8")
@@ -291,6 +557,29 @@ class IamDataVerifyTest(unittest.TestCase):
             self.assertEqual(["stepfunctions-sdk-integrations-verify"], calls, path)
             self.assertIn(f"      - '{path}'\n", workflow, path)
 
+    def test_the_scheduler_templated_targets_check_covers_its_fetcher(self):
+        root = Path(__file__).resolve().parents[2]
+        workflow = (root / ".github/workflows/iam-data-drift.yml").read_text(encoding="utf-8")
+        for path in ("tools/aws/sources/scheduler-templated-targets.json",
+                     "tools/aws/fetch_scheduler_templated_targets.py",
+                     "tools/aws/test_fetch_scheduler_templated_targets.py"):
+            self.calls.unlink(missing_ok=True)
+            result, calls = self.run_gate(self.changed_file(path + "\n"))
+            self.assertEqual(0, result.returncode, result.stderr)
+            self.assertEqual(["scheduler-templated-targets-verify"], calls, path)
+            self.assertIn(f"      - '{path}'\n", workflow, path)
+
+    def test_the_scheduler_unsupported_actions_check_covers_its_fetcher(self):
+        root = Path(__file__).resolve().parents[2]
+        workflow = (root / ".github/workflows/iam-data-drift.yml").read_text(encoding="utf-8")
+        for path in ("tools/aws/sources/scheduler-unsupported-actions.json",
+                     "tools/aws/fetch_scheduler_unsupported_actions.py",
+                     "tools/aws/test_fetch_scheduler_unsupported_actions.py"):
+            self.calls.unlink(missing_ok=True)
+            result, calls = self.run_gate(self.changed_file(path + "\n"))
+            self.assertEqual(0, result.returncode, result.stderr)
+            self.assertEqual(["scheduler-unsupported-actions-verify"], calls, path)
+            self.assertIn(f"      - '{path}'\n", workflow, path)
 
 if __name__ == "__main__":
     unittest.main()

@@ -136,7 +136,7 @@ public class EmrHandler {
                 case "CreateSecurityConfiguration" -> handleCreateSecurityConfiguration(request, region);
                 case "DescribeSecurityConfiguration" -> handleDescribeSecurityConfiguration(request, region);
                 case "DeleteSecurityConfiguration" -> handleDeleteSecurityConfiguration(request, region);
-                case "ListSecurityConfigurations" -> handleListSecurityConfigurations(region);
+                case "ListSecurityConfigurations" -> handleListSecurityConfigurations(request, region);
                 case "AddTags" -> handleAddTags(request);
                 case "RemoveTags" -> handleRemoveTags(request);
                 case "ModifyInstanceGroups" -> handleModifyInstanceGroups(request, region);
@@ -261,6 +261,8 @@ public class EmrHandler {
         cluster.setRepoUpgradeOnBoot(repoUpgrade == null && cluster.getCustomAmiId() != null
                 ? "SECURITY" : repoUpgrade);
         cluster.setKerberosRealm(kerberosRealm(request.path("KerberosAttributes"), violations));
+        cluster.setKerberosCrossRealmTrust(string(request.path("KerberosAttributes"),
+                "CrossRealmTrustPrincipalPassword") != null);
         cluster.setPlacementGroups(placementGroups(request.path("PlacementGroupConfigs"), violations));
         JsonNode monitoring = request.path("MonitoringConfiguration");
         cluster.setMonitoringConfiguration(monitoringConfiguration(monitoring, CLUSTER_LOGGING));
@@ -1477,14 +1479,19 @@ public class EmrHandler {
         return JsonNodes.asInt(node, 0);
     }
 
-    private Response handleListSecurityConfigurations(String region) {
+    private Response handleListSecurityConfigurations(JsonNode request, String region) {
+        PaginatedResult<SecurityConfiguration> page = service.listSecurityConfigurations(region,
+                string(request, "Marker"));
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode arr = response.putArray("SecurityConfigurations");
-        for (SecurityConfiguration sc : service.listSecurityConfigurations(region)) {
+        for (SecurityConfiguration sc : page.items()) {
             ObjectNode node = objectMapper.createObjectNode();
             node.put("Name", sc.getName());
             node.put("CreationDateTime", epoch(sc.getCreationDateTime()));
             arr.add(node);
+        }
+        if (page.nextToken() != null) {
+            response.put("Marker", page.nextToken());
         }
         return Response.ok(response).build();
     }

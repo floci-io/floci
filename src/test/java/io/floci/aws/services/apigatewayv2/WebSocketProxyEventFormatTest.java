@@ -330,24 +330,23 @@ class WebSocketProxyEventFormatTest {
         assertEquals("IN", messageDirection, "messageDirection should always be 'IN'");
     }
 
-    // ──────────────────────────── Test 8: extendedRequestId distinct from requestId ────────────────────────────
+    // ──────────────────────────── Test 8: messageId and requestId ────────────────────────────
 
     @Test
     @Order(80)
-    void extendedRequestIdDistinctFromRequestId() throws Exception {
-        // extendedRequestId is different from requestId
-        JsonNode event = sendMessageAndGetEvent("{\"action\":\"requestid-test\"}");
-        JsonNode requestContext = event.get("requestContext");
+    void eachMessageHasItsOwnMessageIdAndOneRequestId() throws Exception {
+        // AWS gives each MESSAGE event a messageId, and one id as both requestId and extendedRequestId (measured)
+        JsonNode first = sendMessageAndGetEvent("{\"action\":\"requestid-test\"}").get("requestContext");
+        JsonNode second = sendMessageAndGetEvent("{\"action\":\"requestid-test\"}").get("requestContext");
 
-        String requestId = requestContext.get("requestId").asString();
-        String extendedRequestId = requestContext.get("extendedRequestId").asString();
-
-        assertNotNull(requestId, "requestId should not be null");
-        assertNotNull(extendedRequestId, "extendedRequestId should not be null");
-        assertFalse(requestId.isEmpty(), "requestId should not be empty");
-        assertFalse(extendedRequestId.isEmpty(), "extendedRequestId should not be empty");
-        assertNotEquals(requestId, extendedRequestId,
-                "extendedRequestId should be distinct from requestId");
+        for (JsonNode requestContext : new JsonNode[] {first, second}) {
+            assertFalse(requestContext.path("messageId").asString().isEmpty(), "messageId should be set");
+            assertFalse(requestContext.path("requestId").asString().isEmpty(), "requestId should be set");
+            assertEquals(requestContext.path("requestId").asString(),
+                    requestContext.path("extendedRequestId").asString());
+        }
+        assertNotEquals(first.path("messageId").asString(), second.path("messageId").asString());
+        assertNotEquals(first.path("requestId").asString(), second.path("requestId").asString());
     }
 
     // ──────────────────────────── Test 9: stageVariables included in event ────────────────────────────

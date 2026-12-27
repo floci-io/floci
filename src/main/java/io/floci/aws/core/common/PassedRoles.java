@@ -823,6 +823,27 @@ final class PassedRoles {
         }
     }
 
+    /**
+     * Whether an OpenAPI definition the request for {@code operation} imports, JSON or YAML, read as its service reads
+     * it ({@link Lookups#openApiDefinitions}), gives a value under {@code key} of its own: an ImportRestApi's
+     * {@code x-amazon-apigateway-policy}, the REST API's resource policy. False for a request importing none.
+     */
+    static boolean importedDefinitionHolds(String operation, String key, ContainerRequestContext ctx,
+                                           Lookups lookups) {
+        String raw = IamConditionContextResolver.formParameters(ctx).isEmpty()
+                ? IamConditionContextResolver.bodyText(ctx) : null;
+        if (raw == null) {
+            return false;
+        }
+        for (String text : lookups.openApiDefinitions(operation, raw)) {
+            JsonNode definition = document(text, "OpenAPI definition");
+            if (definition != null && definition.isObject() && definition.hasNonNull(key)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /** The YAML reader, made when a definition first needs it rather than when the class is. */
     private static final class YamlHolder {
         static final ObjectMapper MAPPER = JacksonConfig.yamlMapper();
@@ -1056,6 +1077,9 @@ final class PassedRoles {
         if (ctx.getProperty(IamConditionContextResolver.BUFFERED_JSON_BODY) instanceof JsonNode cached) {
             return cached;
         }
+        if (IamConditionContextResolver.sendsNoJsonBody(ctx)) {
+            return null;
+        }
         JsonNode node = parsed(ctx, IamConditionContextResolver.bufferEntity(ctx));
         if (node != null) {
             ctx.setProperty(IamConditionContextResolver.BUFFERED_JSON_BODY, node);
@@ -1071,6 +1095,9 @@ final class PassedRoles {
     static JsonNode sentJsonBody(ContainerRequestContext ctx) {
         if (ctx.getProperty(SENT_JSON_BODY) instanceof JsonNode cached) {
             return cached;
+        }
+        if (IamConditionContextResolver.sendsNoJsonBody(ctx)) {
+            return null;
         }
         JsonNode node = parsed(ctx, IamConditionContextResolver.sentEntity(ctx));
         if (node != null) {

@@ -30,6 +30,7 @@ public class DeploymentGroup {
     private List<Map<String, Object>> ecsServices;
     private String computePlatform;
     private String outdatedInstancesStrategy;
+    private Map<String, Object> targetRevision;
     private Boolean terminationHookEnabled;
 
     public String getApplicationName() { return applicationName; }
@@ -85,6 +86,9 @@ public class DeploymentGroup {
 
     public String getComputePlatform() { return computePlatform; }
     public void setComputePlatform(String computePlatform) { this.computePlatform = computePlatform; }
+
+    public Map<String, Object> getTargetRevision() { return targetRevision; }
+    public void setTargetRevision(Map<String, Object> targetRevision) { this.targetRevision = targetRevision; }
 
     public String getOutdatedInstancesStrategy() { return outdatedInstancesStrategy; }
     public void setOutdatedInstancesStrategy(String outdatedInstancesStrategy) { this.outdatedInstancesStrategy = outdatedInstancesStrategy; }

@@ -130,8 +130,7 @@ final class OpenAiChatCompletionsStream extends InvokeModelStreamSink {
             last.putArray("choices");
             last.set("usage", OpenAiChatCompletions.usage(mapper, metadata));
         }
-        last.set("amazon-bedrock-invocationMetrics", invocationMetrics(metadata));
-        chunk(last);
+        lastChunk(last, metadata);
     }
 
     private void closeReasoning() {
@@ -179,7 +178,7 @@ final class OpenAiChatCompletionsStream extends InvokeModelStreamSink {
 
     private ObjectNode baseChunk() {
         ObjectNode chunk = mapper.createObjectNode();
-        chunk.put("id", id);
+        chunk.put("id", responseId(id));
         chunk.put("object", "chat.completion.chunk");
         chunk.put("created", created);
         chunk.put("model", modelId);

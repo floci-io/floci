@@ -4,19 +4,26 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.restassured.response.Response;
 import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
+import org.w3c.dom.Element;
+import org.w3c.dom.NodeList;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.net.URI;
+import java.time.Instant;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 import static io.restassured.RestAssured.given;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
-final class CloudWatchTestRequests {
+public final class CloudWatchTestRequests {
 
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
@@ -44,6 +51,38 @@ final class CloudWatchTestRequests {
                 .formParams(queryParameters(operation, body)).post("/");
     }
 
+    /** As above, for a body with nested members, which Query flattens. */
+    static Response call(URI endpoint, String scope, boolean json, String operation, ObjectNode body) {
+        Map<String, Object> members = new LinkedHashMap<>();
+        if (json) {
+            body.properties().forEach(member -> members.put(member.getKey(), member.getValue()));
+        } else {
+            toQuery(body).forEach((name, values) -> members.put(name, values.getFirst()));
+        }
+        return call(endpoint, scope, json, operation, members);
+    }
+
+    /**
+     * A GetMetricData request for each of {@code stats} of one metric over 60-second periods, each query's Id its stat
+     * in lower case. {@code ScanBy} is left out when it is null.
+     */
+    public static ObjectNode getMetricData(String namespace, String metricName, Instant start, Instant end,
+                                           String scanBy, String... stats) {
+        ObjectNode request = MAPPER.createObjectNode();
+        request.put("StartTime", start.getEpochSecond());
+        request.put("EndTime", end.getEpochSecond());
+        if (scanBy != null) {
+            request.put("ScanBy", scanBy);
+        }
+        ArrayNode queries = request.putArray("MetricDataQueries");
+        for (String stat : stats) {
+            ObjectNode metricStat = queries.addObject().put("Id", stat.toLowerCase(Locale.ROOT))
+                    .putObject("MetricStat").put("Period", 60).put("Stat", stat);
+            metricStat.putObject("Metric").put("Namespace", namespace).put("MetricName", metricName);
+        }
+        return request;
+    }
+
     /** A ValidationError with {@code message} as either protocol carries it: the code in a header for JSON. */
     static void assertValidationError(Response refused, boolean json, String message) {
         refused.then().statusCode(400);
@@ -51,6 +90,17 @@ final class CloudWatchTestRequests {
                 : refused.xmlPath().getString("ErrorResponse.Error.Code"));
         assertEquals(message, json ? refused.jsonPath().getString("message")
                 : refused.xmlPath().getString("ErrorResponse.Error.Message"));
+    }
+
+    /** The texts of the members of the {@code list} inside {@code result}, an element of a Query response. */
+    static List<String> members(Element result, String list) {
+        NodeList members = ((Element) result.getElementsByTagNameNS("*", list).item(0))
+                .getElementsByTagNameNS("*", "member");
+        List<String> texts = new ArrayList<>();
+        for (int index = 0; index < members.getLength(); index++) {
+            texts.add(members.item(index).getTextContent());
+        }
+        return texts;
     }
 
     static MultivaluedMap<String, String> toQuery(JsonNode value) {

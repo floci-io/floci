@@ -12,6 +12,7 @@ import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import io.restassured.RestAssured;
+import io.restassured.response.ValidatableResponse;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -258,6 +259,64 @@ class AppSyncAuthIntegrationTest {
             .header("x-amzn-errortype", equalTo("UnrecognizedClientException"))
             .body("errors[0].errorType", equalTo("UnrecognizedClientException"))
             .body("errors[0].message", equalTo("The security token included in the request is invalid"));
+    }
+
+    /**
+     * The developer guide's policy "to restrict access to just certain GraphQL operations" names root fields. A field
+     * it does not name is null with an error beside the others' data, and a query of none it names is refused.
+     */
+    @Test
+    void aPolicyNamingARootFieldAllowsThatFieldAndNoOther() throws Exception {
+        String admin = EnforcementFixtures.auth("test", "iam");
+        String apiArn = given()
+            .header("Authorization", MGMT_AUTH)
+            .contentType("application/json")
+            .body("""
+                {"name": "%s", "authenticationType": "AWS_IAM"}
+                """.formatted(EnforcementFixtures.uniqueName("fields")))
+        .when()
+            .post("/v1/apis")
+        .then()
+            .statusCode(200)
+            .extract().path("graphqlApi.arn");
+        String apiId = apiArn.substring(apiArn.lastIndexOf('/') + 1);
+        startSchema(apiId, "type Query { posts: String secret: String }");
+        awaitSchemaSuccess(apiId);
+        String userName = EnforcementFixtures.uniqueName("appsync-fields");
+        UserCredentials user = EnforcementFixtures.createUser(cleanup, baseUri.getPort(), admin, userName);
+        String allowed = EnforcementFixtures.statement("Allow", "appsync:GraphQL", apiArn + "/types/Query/fields/posts");
+        EnforcementFixtures.putUserPolicy(baseUri.getPort(), admin, userName, "fields",
+                EnforcementFixtures.policyOf(allowed));
+
+        query(apiId, user, "{ posts secret }")
+            .statusCode(200)
+            .body("data.posts", nullValue())
+            .body("data.secret", nullValue())
+            .body("errors.size()", equalTo(1))
+            .body("errors[0].errorType", equalTo("Unauthorized"))
+            .body("errors[0].message", equalTo("Not Authorized to access secret on type Query"));
+        query(apiId, user, "{ secret }")
+            .statusCode(401)
+            .header("x-amzn-errortype", containsString("UnauthorizedException"))
+            .body("errors[0].message", equalTo("Permission denied"));
+
+        EnforcementFixtures.putUserPolicy(baseUri.getPort(), admin, userName, "fields",
+                EnforcementFixtures.policyOf(allowed + ","
+                        + "{\"Effect\":\"Deny\",\"Action\":\"appsync:GraphQL\",\"Resource\":\"*\",\"Condition\":"
+                        + "{\"IpAddress\":{\"aws:SourceIp\":[\"127.0.0.1/32\",\"::1/128\"]}}}"));
+        query(apiId, user, "{ posts }").statusCode(401);
+    }
+
+    private static ValidatableResponse query(String apiId, UserCredentials user, String query) throws Exception {
+        String body = "{\"query\":\"" + query + "\"}";
+        return given()
+            .contentType("application/json")
+            .headers(AppSyncRequestSigner.signedHeaders(apiId, "localhost:" + RestAssured.port, body,
+                    user.accessKeyId(), user.secretAccessKey(), "us-east-1", Instant.now()))
+            .body(body)
+        .when()
+            .post("/v1/apis/" + apiId + "/graphql")
+        .then();
     }
 
     @Test

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Vendor CloudWatch Logs delivery and saved-query constraints from botocore's Apache-2.0 service model."""
+"""Vendor CloudWatch Logs delivery, saved-query and event/query limit constraints from botocore's Apache-2.0 model."""
 from __future__ import annotations
 
 import sys
@@ -14,7 +14,8 @@ OPERATIONS = ("PutDeliverySource", "GetDeliverySource", "DeleteDeliverySource", 
               "PutDeliveryDestination", "GetDeliveryDestination", "DeleteDeliveryDestination",
               "DescribeDeliveryDestinations", "CreateDelivery", "GetDelivery", "UpdateDeliveryConfiguration",
               "DeleteDelivery", "DescribeDeliveries", "PutQueryDefinition", "DescribeQueryDefinitions",
-              "DeleteQueryDefinition")
+              "DeleteQueryDefinition", "StartQuery", "GetLogEvents", "FilterLogEvents", "DescribeLogGroups",
+              "DescribeLogStreams", "DescribeDestinations", "DescribeMetricFilters")
 
 
 def main(argv: list[str] | None = None) -> int:

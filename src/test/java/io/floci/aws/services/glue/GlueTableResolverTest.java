@@ -42,7 +42,7 @@ class GlueTableResolverTest {
         GlueTableResolver.ReadPlan plan = GlueTableResolver.readPlan(table(
                 "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat", "s3://bucket/events/",
                 List.of(column("id", "int"))));
-        assertThat(plan.fromClause(), equalTo("read_parquet('s3://bucket/events/**', union_by_name = true)"));
+        assertThat(plan.fromClause(), equalTo("read_parquet('s3://bucket/events/**/[!_.]*', union_by_name = true)"));
         assertThat(plan.iceberg(), is(false));
     }
 
@@ -102,13 +102,13 @@ class GlueTableResolverTest {
     @Test
     void readExpressionEscapesSingleQuotesInLocation() {
         String expr = GlueTableResolver.readExpression("read_csv_auto", "s3://bucket/o'brien");
-        assertThat(expr, equalTo("read_csv_auto('s3://bucket/o''brien/**')"));
+        assertThat(expr, equalTo("read_csv_auto('s3://bucket/o''brien/**/[!_.]*')"));
     }
 
     @Test
     void readExpressionForParquetAddsUnionByName() {
         String expr = GlueTableResolver.readExpression("read_parquet", "s3://bucket/data");
-        assertThat(expr, equalTo("read_parquet('s3://bucket/data/**', union_by_name = true)"));
+        assertThat(expr, equalTo("read_parquet('s3://bucket/data/**/[!_.]*', union_by_name = true)"));
     }
 
     @Test
@@ -180,7 +180,7 @@ class GlueTableResolverTest {
         Table table = templatedTable("s3://bucket/events/${region}/", column("region", "string"));
 
         assertThat(GlueTableResolver.readExpression(table, "read_json_auto", "s3://bucket/events/*"),
-                equalTo("read_json_auto('s3://bucket/events/*/**', hive_partitioning = false, filename = '$path')"));
+                equalTo("read_json_auto('s3://bucket/events/*/**/[!_.]*', hive_partitioning = false, filename = '$path')"));
     }
 
     @Test
@@ -201,7 +201,7 @@ class GlueTableResolverTest {
 
         for (Table table : List.of(plain, iceberg)) {
             assertThat(GlueTableResolver.readExpression(table, "read_parquet", "s3://bucket/events"),
-                    equalTo("read_parquet('s3://bucket/events/**', union_by_name = true)"));
+                    equalTo("read_parquet('s3://bucket/events/**/[!_.]*', union_by_name = true)"));
             assertThat(GlueTableResolver.pathFilter(table), is(nullValue()));
         }
         assertThat(GlueTableResolver.buildProjection(iceberg), equalTo("\"id\" AS \"id\", \"region\" AS \"region\""));
@@ -309,7 +309,7 @@ class GlueTableResolverTest {
 
         String from = GlueTableResolver.readPlan(table).fromClause();
 
-        assertThat(from, equalTo("read_csv('s3://bucket/events/**', header = false, delim = '|', quote = '''', "
+        assertThat(from, equalTo("read_csv('s3://bucket/events/**/[!_.]*', header = false, delim = '|', quote = '''', "
                 + "escape = '\\', nullstr = 'NA', auto_detect = false, null_padding = true, strict_mode = false, "
                 + "columns = {'id': 'VARCHAR', 'name': 'VARCHAR'})"));
     }
@@ -323,7 +323,7 @@ class GlueTableResolverTest {
         String from = GlueTableResolver.readPlan(table).fromClause();
 
         // A table naming no SerDe is read as LazySimpleSerDe reads it: a quote is text and \\N is NULL.
-        assertThat(from, equalTo("read_csv('s3://bucket/events/**', header = false, delim = ',', quote = '', "
+        assertThat(from, equalTo("read_csv('s3://bucket/events/**/[!_.]*', header = false, delim = ',', quote = '', escape = '', "
                 + "nullstr = '\\N', auto_detect = false, null_padding = true, strict_mode = false, "
                 + "columns = {'id': 'VARCHAR'})"));
     }
@@ -346,7 +346,7 @@ class GlueTableResolverTest {
         Table table = table("org.apache.hadoop.mapred.TextInputFormat", "s3://bucket/events/",
                 List.of(column("id", "int")));
 
-        assertThat(GlueTableResolver.readPlan(table).fromClause(), equalTo("read_csv_auto('s3://bucket/events/**')"));
+        assertThat(GlueTableResolver.readPlan(table).fromClause(), equalTo("read_csv_auto('s3://bucket/events/**/[!_.]*')"));
     }
 
     @Test
@@ -360,5 +360,29 @@ class GlueTableResolverTest {
         assertThat(GlueTableResolver.strptimeFormat("yyyy'unclosed"), nullValue());
         assertThat(GlueTableResolver.strptimeFormat("EEE, dd MMM yyyy"), nullValue());
         assertThat(GlueTableResolver.strptimeFormat(" "), nullValue());
+    }
+
+    @Test
+    void readPlanReadsLazySimpleSerDesEscapeDelimiter() {
+        Table table = table("org.apache.hadoop.mapred.TextInputFormat", "s3://bucket/events/",
+                List.of(column("id", "int")));
+        StorageDescriptor.SerDeInfo serde = new StorageDescriptor.SerDeInfo();
+        serde.setSerializationLibrary("org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe");
+        serde.setParameters(Map.of("field.delim", "|", "escape.delim", "\\"));
+        table.getStorageDescriptor().setSerdeInfo(serde);
+
+        assertThat(GlueTableResolver.readPlan(table).fromClause(), containsString("quote = '', escape = '\\', "));
+
+        serde.setSerializationLibrary("org.apache.hadoop.hive.serde2.OpenCSVSerde");
+        assertThat(GlueTableResolver.readPlan(table).fromClause(), not(containsString("escape = ")));
+    }
+
+    @Test
+    void hiddenFilesAndFolderMarkersAreNotVisible() {
+        assertThat(GlueTableResolver.isVisibleFile("events/part-0.parquet"), is(true));
+        assertThat(GlueTableResolver.isVisibleFile("_temporary/part_0.parquet"), is(true));
+        assertThat(GlueTableResolver.isVisibleFile("events/_SUCCESS"), is(false));
+        assertThat(GlueTableResolver.isVisibleFile(".part-0.crc"), is(false));
+        assertThat(GlueTableResolver.isVisibleFile("events/"), is(false));
     }
 }

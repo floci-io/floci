@@ -30,6 +30,23 @@ class RequestChecksTest {
                 checks("emr-serverless:CreateApplication", "{}"));
     }
 
+    /**
+     * A Data API request also needs reading the secret it names, as the Aurora user guide says the Data API reads it as
+     * its caller ("Data API transparently calls Secrets Manager, which allows (or denies) the user's request for the
+     * secret"); a secret named by no ARN of a secret needs nothing more.
+     */
+    @Test
+    void aDataApiRequestAlsoNeedsReadingTheSecretItNames() throws Exception {
+        String cluster = "arn:aws:rds:us-east-1:000000000000:cluster:orders";
+        String secret = "arn:aws:secretsmanager:us-east-1:000000000000:secret:db-AbCdEf";
+        assertEquals(List.of(new RequestChecks.Check("rds-data:ExecuteStatement", cluster, Map.of()),
+                        new RequestChecks.Check("secretsmanager:GetSecretValue", secret, Map.of())),
+                checks("rds-data:ExecuteStatement",
+                        "{\"resourceArn\":\"" + cluster + "\",\"secretArn\":\"" + secret + "\",\"sql\":\"select 1\"}"));
+        assertEquals(List.of(new RequestChecks.Check("rds-data:BeginTransaction", cluster, Map.of())),
+                checks("rds-data:BeginTransaction", "{\"resourceArn\":\"" + cluster + "\",\"secretArn\":\"db\"}"));
+    }
+
     /** A request naming none of the resources its operation acts on is checked on {@code *}, as the filter does. */
     @Test
     void aRequestNamingNoneOfItsResourcesIsCheckedOnAnyResource() throws Exception {
@@ -52,7 +69,8 @@ class RequestChecksTest {
     /**
      * A create whose tags need several tagging actions is checked for each with the tags, on the resource the page
      * granting them names, as the Aurora User Guide has for a data group: "To add tags when you create a data group,
-     * grant rds:AddTagsToResource and rds:AddTagsToDataGroup on *". The create itself is checked on its cluster.
+     * grant rds:AddTagsToResource and rds:AddTagsToDataGroup on *". The create itself is checked on its cluster. The
+     * Service Reference lists {@code rds:req-tag/<key>} on the create and on rds:AddTagsToResource alone.
      */
     @Test
     void aCreateWhoseTagsNeedSeveralTaggingActionsIsCheckedForEach() throws Exception {
@@ -61,7 +79,9 @@ class RequestChecksTest {
                 + "\"DataGroupIdentifier\":\"g\",\"Tags\":[{\"Key\":\"team\",\"Value\":\"data\"}]}");
         assertEquals(List.of("rds:CreateDataGroup", "rds:AddTagsToDataGroup", "rds:AddTagsToResource"),
                 checks.stream().map(RequestChecks.Check::action).distinct().toList());
-        assertEquals(List.of(tagged), checks.stream().map(RequestChecks.Check::context).distinct().toList());
+        Map<String, List<String>> keyed = Map.of("aws:RequestTag/team", List.of("data"),
+                "rds:req-tag/team", List.of("data"), "aws:TagKeys", List.of("team"));
+        assertEquals(List.of(keyed, tagged, keyed), checks.stream().map(RequestChecks.Check::context).toList());
         assertEquals(List.of("arn:aws:rds:us-east-1:000000000000:cluster:c"), checks.stream()
                 .filter(check -> check.action().equals("rds:CreateDataGroup")).map(RequestChecks.Check::resource)
                 .toList());
@@ -211,12 +231,67 @@ class RequestChecksTest {
                         .filter(check -> check.action().equals("sts:GetServiceBearerToken")).toList());
     }
 
+    /**
+     * One the table checks in the Region a value names is checked on the operation's resource there, with the keys it
+     * gives it: an SES CreateEmailIdentity replicating a parent identity's signing key from us-west-2 needs
+     * {@code ses:ReplicateEmailIdentityDkimSigningKey} on the identity in us-west-2, with {@code ses:ReplicaRegion} the
+     * Region the call is made in. One naming no Region needs nothing more.
+     */
+    @Test
+    void anActionCheckedInTheRegionAValueNamesIsCheckedOnTheResourceThere() throws Exception {
+        assertEquals(List.of(new RequestChecks.Check("ses:ReplicateEmailIdentityDkimSigningKey",
+                        "arn:aws:ses:us-west-2:000000000000:identity/example.com",
+                        Map.of("ses:ReplicaRegion", List.of("us-east-1")))),
+                checks("ses:CreateEmailIdentity", "{\"EmailIdentity\":\"example.com\",\"DkimSigningAttributes\":"
+                        + "{\"DomainSigningAttributesOrigin\":\"AWS_SES_US_WEST_2\"}}").stream()
+                        .filter(check -> check.action().equals("ses:ReplicateEmailIdentityDkimSigningKey")).toList());
+        assertEquals(List.of("ses:CreateEmailIdentity"), checks("ses:CreateEmailIdentity",
+                "{\"EmailIdentity\":\"example.com\",\"DkimSigningAttributes\":{\"DomainSigningAttributesOrigin\":"
+                        + "\"EXTERNAL\"}}").stream().map(RequestChecks.Check::action).distinct().toList());
+    }
+
+    /**
+     * One a flag of the body calls for is checked where the body sets it, letter case aside as a handler reads it: a
+     * FilterLogEvents setting {@code unmask} needs {@code logs:Unmask} on its log group. One leaving it unset or false
+     * needs nothing more.
+     */
+    @Test
+    void anActionAFlagCallsForIsCheckedWhereTheBodySetsIt() throws Exception {
+        String group = "arn:aws:logs:us-east-1:000000000000:log-group:g";
+        for (String unmask : List.of("true", "\"TRUE\"")) {
+            assertEquals(List.of(new RequestChecks.Check("logs:Unmask", group, Map.of())),
+                    checks("logs:FilterLogEvents", "{\"logGroupName\":\"g\",\"unmask\":" + unmask + "}").stream()
+                            .filter(check -> check.action().equals("logs:Unmask")).toList(), unmask);
+        }
+        for (String body : List.of("{\"logGroupName\":\"g\",\"unmask\":false}", "{\"logGroupName\":\"g\"}")) {
+            assertEquals(List.of("logs:FilterLogEvents"), checks("logs:FilterLogEvents", body).stream()
+                    .map(RequestChecks.Check::action).distinct().toList(), body);
+        }
+    }
+
     /** A member only a label of a URI sets is none a body sets: a Converse's {@code /modelId} names no prompt here. */
     @Test
     void aMemberOnlyAUriSetsCallsForNothingInABody() throws Exception {
         assertEquals(List.of(), checks("bedrock:Converse", "{\"modelId\":\"arn:aws:bedrock:us-east-1:000000000000:"
                 + "prompt/P1\",\"messages\":[]}").stream()
                 .filter(check -> check.action().equals("bedrock:RenderPrompt")).toList());
+    }
+
+    /**
+     * A Converse applying a guardrail needs {@code bedrock:ApplyGuardrail} on it, named by its ID or its ARN, as the
+     * filter checks the same request; one applying none needs nothing of it.
+     */
+    @Test
+    void aGuardrailAConverseAppliesIsCheckedForApplyingIt() throws Exception {
+        String guardrail = "arn:aws:bedrock:us-east-1:000000000000:guardrail/gr1";
+        for (String named : List.of("gr1", guardrail)) {
+            assertEquals(List.of(guardrail), checks("bedrock:Converse", "{\"modelId\":\"m\",\"messages\":[],"
+                    + "\"guardrailConfig\":{\"guardrailIdentifier\":\"" + named + "\",\"guardrailVersion\":\"1\"}}")
+                    .stream().filter(check -> check.action().equals("bedrock:ApplyGuardrail"))
+                    .map(RequestChecks.Check::resource).toList());
+        }
+        assertEquals(List.of(), checks("bedrock:Converse", "{\"modelId\":\"m\",\"messages\":[]}").stream()
+                .filter(check -> check.action().equals("bedrock:ApplyGuardrail")).toList());
     }
 
     /**

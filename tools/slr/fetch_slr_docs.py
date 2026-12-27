@@ -41,7 +41,8 @@ role the policy its section names.
 --verify reads the vendored pages again and fails when one no longer says what the file does. A page
 the table of contents gains is found only by fetching again. Fetching again reads the pages the file already
 holds too, and refuses to drop one, or a role one states, that AWS no longer serves or states, unless
---allow-dropped says to. Only pages of AWS's documentation are read, redirects included.
+--allow-dropped says to. Only pages of AWS's documentation are read, redirects included: a page that redirects
+off it, as a retired service's do, is one AWS no longer serves.
 
 Run from anywhere in the repo:
     python3 tools/slr/fetch_slr_docs.py           # rewrite the vendored file, reading the guides again
@@ -353,11 +354,25 @@ def documentation(url: str) -> str:
     return url
 
 
+class LeftDocumentation(ValueError):
+    """A page that redirects off AWS's documentation, as a retired service's pages do to its product page: AWS's
+    documentation no longer serves it."""
+
+
 class DocumentationRedirects(urllib.request.HTTPRedirectHandler):
-    """Follows a redirect only to another page of AWS's documentation."""
+    """Follows a redirect only to another page of AWS's documentation. A redirect to it over http is followed over
+    https, as AWS's own next hop would be: a moved guide's root answers `https://.../userguide` with
+    `http://.../userguide/`, which in turn answers with its https form."""
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
-        return super().redirect_request(req, fp, code, msg, headers, documentation(newurl))
+        parts = urllib.parse.urlsplit(newurl)
+        if parts.scheme == "http" and parts.netloc == urllib.parse.urlsplit(DOCS).netloc:
+            newurl = urllib.parse.urlunsplit(parts._replace(scheme="https"))
+        try:
+            target = documentation(newurl)
+        except ValueError as e:
+            raise LeftDocumentation(f"{req.full_url} redirects off AWS's documentation: {e}") from None
+        return super().redirect_request(req, fp, code, msg, headers, target)
 
 
 OPENER = urllib.request.build_opener(DocumentationRedirects)
@@ -370,10 +385,13 @@ def fetch_url(url: str) -> str:
 
 
 def fetch_many(urls: list[str], fetch) -> dict[str, str | None]:
-    """Each page, read once by a few workers; None for one AWS does not serve."""
+    """Each page, read once by a few workers; None for one AWS does not serve, or that redirects off its
+    documentation."""
     def read(url: str) -> tuple[str, str | None]:
         try:
             return url, fetch(url)
+        except LeftDocumentation:
+            return url, None
         except urllib.error.HTTPError as e:
             if e.code in (403, 404):
                 return url, None

@@ -9,6 +9,7 @@ import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.dynamodb.backend.DynamoDbStreamReader;
 import io.floci.aws.services.kinesis.KinesisService;
 import io.floci.aws.services.kinesis.KinesisService.PutRecordResult;
+import io.floci.aws.services.kinesis.model.KinesisRecord;
 import io.floci.aws.services.pipes.model.Pipe;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.testing.ParallelLocks;
@@ -23,6 +24,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -213,6 +215,112 @@ class PipesKinesisShardsTest {
         poller.pollKinesis(pipe, REGION);
 
         assertEquals(List.of(onSecond), deliveredEventIds);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aLatestPipeDeliversOnlyRecordsWrittenAfterItsFirstPoll(boolean accountScoped) {
+        kinesis.createStream(STREAM, 2, REGION);
+        Pipe pipe = startingAt(pipe(accountScoped), "{\"StartingPosition\":\"LATEST\"}");
+        put(LOWEST_HASH_KEY, FIRST_SHARD);
+        put(HIGHEST_HASH_KEY, SECOND_SHARD);
+
+        poller.pollKinesis(pipe, REGION);
+        assertEquals(List.of(), deliveredEventIds);
+
+        String laterOnFirst = put(LOWEST_HASH_KEY, FIRST_SHARD);
+        String laterOnSecond = put(HIGHEST_HASH_KEY, SECOND_SHARD);
+        poller.pollKinesis(pipe, REGION);
+        assertEquals(List.of(laterOnFirst, laterOnSecond), deliveredEventIds);
+    }
+
+    @Test
+    void aLatestPipePinsAShardBeforeItsParentIsReadToItsEnd() {
+        kinesis.createStream(STREAM, 1, REGION);
+        Pipe pipe = startingAt(pipe(true), "{\"StartingPosition\":\"LATEST\"}");
+        put(LOWEST_HASH_KEY, FIRST_SHARD);
+        kinesis.splitShard(STREAM, FIRST_SHARD, MIDDLE_HASH_KEY, REGION);
+        put(LOWEST_HASH_KEY, SECOND_SHARD);
+        String parent = kinesis.getShardIteratorForAccount(ACCOUNT, STREAM, FIRST_SHARD, "LATEST", null, REGION);
+        doThrow(new AwsException("InternalFailure", "unreadable", 500)).doCallRealMethod().when(kinesis)
+                .getRecordsForAccount(anyString(), eq(parent), any(), anyString());
+
+        poller.pollKinesis(pipe, REGION);
+        String afterTheFirstPoll = put(LOWEST_HASH_KEY, SECOND_SHARD);
+        poller.pollKinesis(pipe, REGION);
+
+        assertEquals(List.of(afterTheFirstPoll), deliveredEventIds);
+    }
+
+    @Test
+    void aShardCreatedAfterALatestPipeStartedIsReadFromItsFirstRecord() {
+        kinesis.createStream(STREAM, 1, REGION);
+        Pipe pipe = startingAt(pipe(true), "{\"StartingPosition\":\"LATEST\"}");
+        put(LOWEST_HASH_KEY, FIRST_SHARD);
+        poller.pollKinesis(pipe, REGION);
+
+        kinesis.splitShard(STREAM, FIRST_SHARD, MIDDLE_HASH_KEY, REGION);
+        String onLeftChild = put(LOWEST_HASH_KEY, SECOND_SHARD);
+        String onRightChild = put(HIGHEST_HASH_KEY, THIRD_SHARD);
+        poller.pollKinesis(pipe, REGION);
+
+        assertEquals(List.of(onLeftChild, onRightChild), deliveredEventIds);
+    }
+
+    @Test
+    void aLatestPipeReadsAStreamRecreatedUnderTheSameNameFromItsFirstRecord() {
+        kinesis.createStream(STREAM, 1, REGION);
+        Pipe pipe = startingAt(pipe(true), "{\"StartingPosition\":\"LATEST\"}");
+        poller.pollKinesis(pipe, REGION);
+        kinesis.deleteStream(STREAM, REGION);
+        kinesis.createStream(STREAM, 1, REGION);
+        String onNewStream = put(LOWEST_HASH_KEY, FIRST_SHARD);
+
+        poller.pollKinesis(pipe, REGION);
+
+        assertEquals(List.of(onNewStream), deliveredEventIds);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void anAtTimestampPipeDeliversRecordsFromItsTimestampOn(boolean accountScoped) {
+        kinesis.createStream(STREAM, 1, REGION);
+        // Recent, so the stream still retains the records around it.
+        Instant start = Instant.ofEpochSecond(Instant.now().getEpochSecond() - 60);
+        Pipe pipe = startingAt(pipe(accountScoped), "{\"StartingPosition\":\"AT_TIMESTAMP\","
+                + "\"StartingPositionTimestamp\":" + start.getEpochSecond() + "}");
+        put(LOWEST_HASH_KEY, FIRST_SHARD);
+        String atTheTimestamp = put(LOWEST_HASH_KEY, FIRST_SHARD);
+        String afterIt = put(LOWEST_HASH_KEY, FIRST_SHARD);
+        List<KinesisRecord> records = kinesis.describeStreamForAccount(ACCOUNT, STREAM, REGION)
+                .getShards().get(0).getRecords();
+        records.get(0).setApproximateArrivalTimestamp(start.minusSeconds(1));
+        records.get(1).setApproximateArrivalTimestamp(start);
+        records.get(2).setApproximateArrivalTimestamp(start.plusSeconds(1));
+
+        poller.pollKinesis(pipe, REGION);
+
+        assertEquals(List.of(atTheTimestamp, afterIt), deliveredEventIds);
+    }
+
+    @Test
+    void anAtTimestampPipeWithATimestampAheadDeliversNothingWrittenBeforeIt() {
+        kinesis.createStream(STREAM, 1, REGION);
+        Pipe pipe = startingAt(pipe(true), "{\"StartingPosition\":\"AT_TIMESTAMP\","
+                + "\"StartingPositionTimestamp\":" + (Instant.now().getEpochSecond() + 3600) + "}");
+        put(LOWEST_HASH_KEY, FIRST_SHARD);
+        poller.pollKinesis(pipe, REGION);
+        // Written after the pipe's first poll, and still before its timestamp.
+        put(LOWEST_HASH_KEY, FIRST_SHARD);
+
+        poller.pollKinesis(pipe, REGION);
+
+        assertEquals(List.of(), deliveredEventIds);
+    }
+
+    private Pipe startingAt(Pipe pipe, String kinesisStreamParameters) {
+        pipe.setSourceParameters(mapper.readTree("{\"KinesisStreamParameters\":" + kinesisStreamParameters + "}"));
+        return pipe;
     }
 
     /** Writes one record by explicit hash key and returns the event ID AWS gives it. */

@@ -69,6 +69,14 @@ class ApiGatewayErrorMessagesIntegrationTest {
     }
 
     @Test
+    void flushStageCacheNamesTheMissingApiOrStage() {
+        refused("DELETE", "", 404, "NotFoundException", "Invalid API identifier specified " + ACCOUNT + ":nosuchapi",
+                "/restapis/nosuchapi/stages/test/cache/data");
+        refused("DELETE", "", 404, "NotFoundException", "Invalid stage identifier specified",
+                "/restapis/{a}/stages/nosuchstage/cache/data", apiId);
+    }
+
+    @Test
     void missingRecordsNameTheirResourceKind() {
         get404("Invalid Resource identifier specified", "/restapis/{a}/resources/nosuchres", apiId);
         get404("Invalid Method identifier specified",

@@ -1,7 +1,7 @@
 {
   "_source": {
     "generator": "tools/aws/regen_query_services.py",
-    "botocore": "botocore 1.44.22 (local/aws/botocore)"
+    "botocore": "botocore 1.45.5 (local/aws/botocore)"
   },
   "services": {
     "autoscaling": {
@@ -936,6 +936,7 @@
         "ModifyPublicIpDnsNameOptions",
         "ModifyReservedInstances",
         "ModifyRouteServer",
+        "ModifySecurityGroupAttribute",
         "ModifySecurityGroupRules",
         "ModifySnapshotAttribute",
         "ModifySnapshotTier",
@@ -1024,6 +1025,7 @@
         "ResetImageAttribute",
         "ResetInstanceAttribute",
         "ResetNetworkInterfaceAttribute",
+        "ResetSecurityGroupAttribute",
         "ResetSnapshotAttribute",
         "RestoreAddressToClassic",
         "RestoreImageFromRecycleBin",

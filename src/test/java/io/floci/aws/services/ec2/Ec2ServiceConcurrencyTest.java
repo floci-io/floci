@@ -7,6 +7,8 @@ import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.ec2.model.IpPermission;
 import io.floci.aws.services.ec2.model.IpRange;
 import io.floci.aws.services.ec2.model.NetworkAcl;
+import io.floci.aws.services.ec2.model.NetworkInterface;
+import io.floci.aws.services.ec2.model.NetworkInterfaceAttachment;
 import io.floci.aws.services.ec2.model.RouteTable;
 import io.floci.aws.services.ec2.model.SecurityGroup;
 import io.floci.aws.services.ec2.model.Tag;
@@ -20,6 +22,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -31,6 +34,7 @@ import java.util.function.IntFunction;
 import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -233,6 +237,146 @@ class Ec2ServiceConcurrencyTest {
     }
 
     @Test
+    void concurrentServiceHoldAndLaunchNeverBothClaimTheSameInterface() throws Exception {
+        for (int trial = 0; trial < TRIALS; trial++) {
+            String region = "race-eni-hold-" + trial;
+            Ec2Service service = newService();
+            String subnetId = service.describeSubnets(region, List.of(), Map.of()).getFirst().getSubnetId();
+            String eniId = service.createNetworkInterface(region, subnetId, null,
+                    null, List.of(), List.of(), List.of()).getNetworkInterfaceId();
+
+            AtomicInteger holdsWon = new AtomicInteger();
+            AtomicInteger launchesWon = new AtomicInteger();
+            raceTwo(() -> {
+                try {
+                    service.holdNetworkInterfaceForService(region, eniId);
+                    holdsWon.incrementAndGet();
+                } catch (AwsException e) {
+                    assertEquals("InvalidNetworkInterface.InUse", e.getErrorCode());
+                }
+                return null;
+            }, () -> {
+                try {
+                    service.runInstances(region, "ami-1234567890abcdef0", "t3.micro", 1, 1, null,
+                            List.of(), null, null, List.of(), null, null, null, eniId, 0);
+                    launchesWon.incrementAndGet();
+                } catch (AwsException e) {
+                    assertEquals("InvalidNetworkInterface.InUse", e.getErrorCode());
+                }
+                return null;
+            });
+
+            assertEquals(1, holdsWon.get() + launchesWon.get(),
+                    "trial " + trial + ": exactly one of the service hold and the launch may claim the interface");
+        }
+    }
+
+    /**
+     * takeNetworkInterfaceForLaunch's lookup self-heals a stale attachment whose instance it
+     * can't find (releaseIfHostIsGone), so an unlocked call let a second concurrent launch for
+     * the same supplied interface see the first launch's just-written attachment as released,
+     * before the first launch had stored its instance.
+     */
+    @Test
+    void concurrentLaunchesNeverBothClaimTheSameSuppliedInterface() throws Exception {
+        for (int trial = 0; trial < TRIALS; trial++) {
+            String region = "race-eni-launch-" + trial;
+            Ec2Service service = newService();
+            String subnetId = service.describeSubnets(region, List.of(), Map.of()).getFirst().getSubnetId();
+            String eniId = service.createNetworkInterface(region, subnetId, null,
+                    null, List.of(), List.of(), List.of()).getNetworkInterfaceId();
+
+            AtomicInteger launchesWon = new AtomicInteger();
+            runRaceAllowing(i -> {
+                try {
+                    service.runInstances(region, "ami-1234567890abcdef0", "t3.micro", 1, 1, null,
+                            List.of(), null, null, List.of(), null, null, null, eniId, 0);
+                    launchesWon.incrementAndGet();
+                } catch (AwsException e) {
+                    assertEquals("InvalidNetworkInterface.InUse", e.getErrorCode());
+                }
+            });
+
+            assertEquals(1, launchesWon.get(),
+                    "trial " + trial + ": exactly one concurrent launch may claim the supplied interface");
+            NetworkInterface after = service.describeNetworkInterfaces(region, List.of(eniId), Map.of(), 0, null)
+                    .networkInterfaces().getFirst();
+            assertEquals("in-use", after.getStatus(),
+                    "trial " + trial + ": the winning launch's attachment must not be cleared");
+            assertNotNull(after.getAttachment(), "trial " + trial + ": the winner's attachment must survive");
+        }
+    }
+
+    /**
+     * DescribeNetworkInterfaces reconciles an attachment whose instance it can't find
+     * (releaseIfHostIsGone). Unlocked, it cleared a launch's attachment written before the
+     * instance was stored, freeing the interface for a second claim while the launch succeeded.
+     */
+    @Test
+    void describeNeverClearsAnInterfaceAnInFlightLaunchHolds() throws Exception {
+        for (int trial = 0; trial < TRIALS; trial++) {
+            String region = "race-eni-describe-" + trial;
+            Ec2Service service = newService();
+            String subnetId = service.describeSubnets(region, List.of(), Map.of()).getFirst().getSubnetId();
+            String eniId = service.createNetworkInterface(region, subnetId, null,
+                    null, List.of(), List.of(), List.of()).getNetworkInterfaceId();
+
+            AtomicInteger launched = new AtomicInteger();
+            raceTwo(() -> {
+                service.runInstances(region, "ami-1234567890abcdef0", "t3.micro", 1, 1, null,
+                        List.of(), null, null, List.of(), null, null, null, eniId, 0);
+                launched.incrementAndGet();
+                return null;
+            }, () -> {
+                for (int i = 0; i < 200 && launched.get() == 0; i++) {
+                    service.describeNetworkInterfaces(region, List.of(eniId), Map.of(), 0, null);
+                }
+                return null;
+            });
+
+            NetworkInterface after = service.describeNetworkInterfaces(region, List.of(eniId), Map.of(), 0, null)
+                    .networkInterfaces().getFirst();
+            assertNotNull(after.getAttachment(),
+                    "trial " + trial + ": a describe during the launch must not clear its attachment");
+            assertEquals("in-use", after.getStatus());
+        }
+    }
+
+    /**
+     * DeleteNetworkInterface holds the private-IP lock when it reconciles an interface whose instance is gone, and
+     * the reconciliation takes the topology lock; a launch takes them the other way round. Each call waits for the
+     * other's lock unless every caller takes the topology lock first.
+     */
+    @Test
+    void deletingAnInterfaceWhoseHostIsGoneNeverDeadlocksWithALaunch() throws Exception {
+        String region = "race-eni-delete-gone";
+        Ec2Service service = newService();
+        String subnetId = service.describeSubnets(region, List.of(), Map.of()).getFirst().getSubnetId();
+        AtomicInteger deleting = new AtomicInteger(1);
+        raceTwo(() -> {
+            for (int i = 0; i < 300; i++) {
+                NetworkInterface eni = service.createNetworkInterface(region, subnetId, null,
+                        null, List.of(), List.of(), List.of());
+                NetworkInterfaceAttachment gone = new NetworkInterfaceAttachment();
+                gone.setAttachmentId("eni-attach-gone" + i);
+                gone.setInstanceId("i-0000000000000gone");
+                gone.setStatus("attached");
+                eni.setAttachment(gone);
+                eni.setStatus("in-use");
+                service.deleteNetworkInterface(region, eni.getNetworkInterfaceId());
+            }
+            deleting.set(0);
+            return null;
+        }, () -> {
+            while (deleting.get() == 1) {
+                service.runInstances(region, "ami-1234567890abcdef0", "t3.micro", 1, 1, null,
+                        List.of(), null, null, List.of(), null, null, null, null, 0);
+            }
+            return null;
+        });
+    }
+
+    @Test
     void concurrentCreateTagsNeverPassTheFiftyTagLimit() throws Exception {
         for (int trial = 0; trial < TRIALS; trial++) {
             String region = "race-tag-limit-" + trial;
@@ -259,6 +403,28 @@ class Ec2ServiceConcurrencyTest {
         }
     }
 
+    /** Runs two different ops at once from a common start gate; either one failing fails the test. */
+    private static void raceTwo(Callable<?> first, Callable<?> second) throws Exception {
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        CountDownLatch start = new CountDownLatch(1);
+        try {
+            Future<?> a = pool.submit(() -> {
+                start.await();
+                return first.call();
+            });
+            Future<?> b = pool.submit(() -> {
+                start.await();
+                return second.call();
+            });
+            start.countDown();
+            a.get(30, TimeUnit.SECONDS);
+            b.get(30, TimeUnit.SECONDS);
+        } finally {
+            pool.shutdownNow();
+            assertTrue(pool.awaitTermination(10, TimeUnit.SECONDS));
+        }
+    }
+
     /** Runs N concurrent invocations of the same op; the op absorbs its own expected failures. */
     private static void runRaceAllowing(IntConsumer op) throws Exception {
         ExecutorService pool = Executors.newFixedThreadPool(THREADS);
@@ -272,12 +438,15 @@ class Ec2ServiceConcurrencyTest {
                 return null;
             }));
         }
-        start.countDown();
-        for (Future<?> f : futures) {
-            f.get(30, TimeUnit.SECONDS);
+        try {
+            start.countDown();
+            for (Future<?> f : futures) {
+                f.get(30, TimeUnit.SECONDS);
+            }
+        } finally {
+            pool.shutdownNow();
+            assertTrue(pool.awaitTermination(10, TimeUnit.SECONDS));
         }
-        pool.shutdownNow();
-        assertTrue(pool.awaitTermination(10, TimeUnit.SECONDS));
     }
 
     /** Runs N indexed mutations across THREADS with a common start gate; returns their results. */

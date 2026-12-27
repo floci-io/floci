@@ -253,6 +253,17 @@ class XrayServiceTest {
     }
 
     @Test
+    void onlyTheDefaultGroupExistsAndItsArnNamesTheAccountAndRegion() {
+        List<XrayService.Group> groups = service.groups(REGION);
+
+        assertEquals(1, groups.size());
+        assertEquals("Default", groups.get(0).name());
+        assertEquals("arn:aws:xray:us-east-1:000000000000:group/Default", groups.get(0).arn());
+        assertEquals("arn:aws:xray:eu-west-1:000000000000:group/Default",
+                service.groups("eu-west-1").get(0).arn());
+    }
+
+    @Test
     void theDefaultRuleIsAlwaysServedFirstAndCannotBeDeleted() throws Exception {
         List<SamplingRule> rules = service.samplingRules(REGION);
 

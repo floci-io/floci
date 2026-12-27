@@ -167,8 +167,7 @@ public class S3CloudTrailFilter implements ContainerRequestFilter, ContainerResp
         String authorization = IamEnforcementFilter.requestAuthorization(request.getHeaderString("Authorization"),
                 request.getUriInfo().getQueryParameters());
         String accessKeyId = accounts.extractS3AccessKeyId(authorization);
-        String region = requestContext.getRegion() != null ? requestContext.getRegion()
-                : regionResolver.getDefaultRegion();
+        String region = RegionResolver.regionOrDefault(requestContext.getRegion(), regionResolver.getDefaultRegion());
         String sourceIp = http == null ? null : RequestSourceAddress.of(http);
         String userAgent = request.getHeaderString("User-Agent");
         String entity = entityText(response.getEntity());

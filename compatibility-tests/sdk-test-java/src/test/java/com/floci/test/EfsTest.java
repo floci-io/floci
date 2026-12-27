@@ -81,4 +81,32 @@ class EfsTest {
         assertThat(ex).isNotNull();
         assertThat(ex.accessPointId()).isEqualTo(apId);
     }
+
+    @Test
+    @Order(4)
+    void replicationConfigurationCreateDescribeDelete() {
+        String sourceId = efs.createFileSystem(r -> r.creationToken(TestFixtures.uniqueName("efs-rep-src-"))).fileSystemId();
+        String destinationId = efs.createFileSystem(r -> r.creationToken(TestFixtures.uniqueName("efs-rep-dst-"))).fileSystemId();
+        efs.updateFileSystemProtection(r -> r
+                .fileSystemId(destinationId)
+                .replicationOverwriteProtection(ReplicationOverwriteProtection.DISABLED));
+
+        CreateReplicationConfigurationResponse created = efs.createReplicationConfiguration(r -> r
+                .sourceFileSystemId(sourceId)
+                .destinations(DestinationToCreate.builder().fileSystemId(destinationId).build()));
+
+        assertThat(created.sourceFileSystemId()).isEqualTo(sourceId);
+        assertThat(created.destinations()).hasSize(1);
+        assertThat(created.destinations().get(0).fileSystemId()).isEqualTo(destinationId);
+
+        DescribeReplicationConfigurationsResponse described = efs.describeReplicationConfigurations(r -> r
+                .fileSystemId(sourceId));
+        assertThat(described.replications()).hasSize(1);
+        assertThat(described.replications().get(0).sourceFileSystemId()).isEqualTo(sourceId);
+
+        efs.deleteReplicationConfiguration(r -> r.sourceFileSystemId(sourceId));
+
+        assertThatThrownBy(() -> efs.describeReplicationConfigurations(r -> r.fileSystemId(sourceId)))
+                .isInstanceOf(ReplicationNotFoundException.class);
+    }
 }

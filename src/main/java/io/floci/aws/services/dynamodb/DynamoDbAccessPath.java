@@ -57,11 +57,6 @@ record DynamoDbAccessPath(String indexName, Kind kind, List<KeySchemaElement> ke
         throw new AwsException("ValidationException", missingIndexMessage, 400);
     }
 
-    DynamoDbAccessPath(String indexName, Kind kind, List<KeySchemaElement> keySchema,
-                       String projectionType, List<String> nonKeyAttributes) {
-        this(indexName, kind, keySchema, projectionType, nonKeyAttributes, Map.of());
-    }
-
     /** The membership of an item in a secondary index keyed by this schema. */
     static DynamoDbAccessPath ofKeySchema(TableDefinition table, List<KeySchemaElement> keySchema) {
         return new DynamoDbAccessPath(null, Kind.GLOBAL_SECONDARY_INDEX, keySchema, "ALL", List.of(),

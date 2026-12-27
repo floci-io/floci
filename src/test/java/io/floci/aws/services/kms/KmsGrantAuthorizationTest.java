@@ -119,10 +119,10 @@ class KmsGrantAuthorizationTest {
     void aGrantIsRetiredByItsRetiringPrincipalAndByItsGranteeWhenItIncludesRetireGrant() {
         KmsGrant grant = grant(List.of("Decrypt"), null);
         grant.setRetiringPrincipal(RETIRING);
-        assertEquals(List.of(RETIRING), KmsGrantAuthorization.retirers(grant));
+        assertEquals(List.of(RETIRING), KmsGrantAuthorization.retirers(grant, "kms:RetireGrant"));
 
         grant.setOperations(List.of("Decrypt", "RetireGrant"));
-        assertEquals(List.of(RETIRING, GRANTEE), KmsGrantAuthorization.retirers(grant));
+        assertEquals(List.of(RETIRING, GRANTEE), KmsGrantAuthorization.retirers(grant, "kms:RetireGrant"));
     }
 
     private static KmsGrant grant(List<String> operations, Map<String, Object> constraints) {

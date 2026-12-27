@@ -15,6 +15,8 @@ import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.net.URI;
 import java.util.Map;
@@ -94,19 +96,21 @@ class SnsTopicPolicyEnforcementIntegrationTest {
         assertEquals(Decision.DENY, sesPublish(topicArn, configurationSet(OWNER, "my-set"), OWNER));
     }
 
-    @Test
-    void aPublishToAnotherAccountsTopicNeedsItsTopicPolicy() {
+    @ParameterizedTest
+    @ValueSource(strings = {"json", "query"})
+    void aPublishToAnotherAccountsTopicNeedsItsTopicPolicy(String protocol) {
         String topicArn = createTopic(OWNER, "foreign-" + suffix());
         String publisher = createUser(OTHER, "publisher-" + suffix(), """
                 {"Version":"2012-10-17","Statement":[
                   {"Effect":"Allow","Action":"sns:Publish","Resource":"*"}]}""");
 
-        publish(publisher, topicArn)
+        publish(protocol, publisher, topicArn)
                 .statusCode(allOf(greaterThanOrEqualTo(400), lessThan(500)));
     }
 
-    @Test
-    void aSameAccountTopicPolicyGrantsOnItsOwn() {
+    @ParameterizedTest
+    @ValueSource(strings = {"json", "query"})
+    void aSameAccountTopicPolicyGrantsOnItsOwn(String protocol) {
         String topicArn = createTopic(OWNER, "own-grant-" + suffix());
         String userName = "granted-" + suffix();
         String publisher = createUser(OWNER, userName, """
@@ -117,7 +121,7 @@ class SnsTopicPolicyEnforcementIntegrationTest {
                   "Effect":"Allow","Principal":{"AWS":"arn:aws:iam::%s:user/%s"},"Action":"sns:Publish",
                   "Resource":"%s"}]}""".formatted(OWNER, userName, topicArn));
 
-        publish(publisher, topicArn).statusCode(200);
+        publish(protocol, publisher, topicArn).statusCode(200);
     }
 
     /**
@@ -125,8 +129,9 @@ class SnsTopicPolicyEnforcementIntegrationTest {
      * without its account "might deny access to the entire account", and it "will always deny any IAM
      * principal that has a permissions boundary policy attached".
      */
-    @Test
-    void aDenysNotPrincipalSparesAUserNamedWithItsAccountAndNoBoundary() {
+    @ParameterizedTest
+    @ValueSource(strings = {"json", "query"})
+    void aDenysNotPrincipalSparesAUserNamedWithItsAccountAndNoBoundary(String protocol) {
         String topicArn = createTopic(OWNER, "not-principal-" + suffix());
         String userName = "spared-" + suffix();
         String publisher = createUser(OWNER, userName, """
@@ -135,10 +140,10 @@ class SnsTopicPolicyEnforcementIntegrationTest {
         String userArn = "arn:aws:iam::" + OWNER + ":user/" + userName;
 
         setTopicPolicy(OWNER, topicArn, denyAllBut(topicArn, userArn));
-        publish(publisher, topicArn).statusCode(allOf(greaterThanOrEqualTo(400), lessThan(500)));
+        publish(protocol, publisher, topicArn).statusCode(allOf(greaterThanOrEqualTo(400), lessThan(500)));
 
         setTopicPolicy(OWNER, topicArn, denyAllBut(topicArn, userArn, "arn:aws:iam::" + OWNER + ":root"));
-        publish(publisher, topicArn).statusCode(200);
+        publish(protocol, publisher, topicArn).statusCode(200);
 
         String boundaryArn = "arn:aws:iam::" + OWNER + ":policy/boundary-" + suffix();
         cleanup.register(() -> EnforcementFixtures.removePolicy(baseUri.getPort(),
@@ -148,7 +153,7 @@ class SnsTopicPolicyEnforcementIntegrationTest {
                         {"Version":"2012-10-17","Statement":[
                           {"Effect":"Allow","Action":"sns:*","Resource":"*"}]}"""));
         iam(OWNER, "PutUserPermissionsBoundary", Map.of("UserName", userName, "PermissionsBoundary", boundaryArn));
-        publish(publisher, topicArn).statusCode(allOf(greaterThanOrEqualTo(400), lessThan(500)));
+        publish(protocol, publisher, topicArn).statusCode(allOf(greaterThanOrEqualTo(400), lessThan(500)));
     }
 
     private static String denyAllBut(String topicArn, String... spared) {
@@ -179,19 +184,19 @@ class SnsTopicPolicyEnforcementIntegrationTest {
         return UUID.randomUUID().toString().substring(0, 8);
     }
 
-    /**
-     * Publishes through SNS's JSON protocol, whose body the request filter reads the topic from. A
-     * Query-protocol request carries the topic in its form body, which the filter does not read yet.
-     */
-    private static ValidatableResponse publish(String accessKeyId, String topicArn) {
-        return given()
-                .header("Authorization", EnforcementFixtures.auth(accessKeyId, "sns"))
-                .header("X-Amz-Target", "SNS_20100331.Publish")
-                .contentType("application/x-amz-json-1.0")
-                .body("{\"TopicArn\":\"" + topicArn + "\",\"Message\":\"hello\"}")
-        .when()
-                .post("/")
-        .then();
+    /** Publishes through SNS's JSON protocol, or its Query protocol, which carries the topic in a form body. */
+    private static ValidatableResponse publish(String protocol, String accessKeyId, String topicArn) {
+        RequestSpecification request = given().header("Authorization", EnforcementFixtures.auth(accessKeyId, "sns"));
+        if ("query".equals(protocol)) {
+            request = request.contentType("application/x-www-form-urlencoded")
+                    .formParam("Action", "Publish").formParam("Version", "2010-03-31")
+                    .formParam("TopicArn", topicArn).formParam("Message", "hello");
+        } else {
+            request = request.header("X-Amz-Target", "SNS_20100331.Publish")
+                    .contentType("application/x-amz-json-1.0")
+                    .body("{\"TopicArn\":\"" + topicArn + "\",\"Message\":\"hello\"}");
+        }
+        return request.when().post("/").then();
     }
 
     /** An IAM user of {@code account} holding {@code policyDocument} inline; returns its access key ID. */

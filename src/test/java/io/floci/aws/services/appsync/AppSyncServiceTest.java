@@ -695,7 +695,7 @@ class AppSyncServiceTest {
 
         assertEquals("BadRequestException", refused.getErrorCode());
         assertEquals("type Item { id: ID }", service.getType(api.getApiId(), "Item").getDefinition());
-        assertEquals("SDL", service.getType(api.getApiId(), "Item").getFormat().name());
+        assertEquals("SDL", service.getType(api.getApiId(), "Item").getFormat());
     }
 
     @ParameterizedTest
@@ -719,7 +719,7 @@ class AppSyncServiceTest {
         assertTrue(refused.getMessage().contains("format"));
         assertEquals("type Item { id: ID }", service.getType(api.getApiId(), "Item").getDefinition());
         assertEquals("original", service.getType(api.getApiId(), "Item").getDescription());
-        assertEquals("SDL", service.getType(api.getApiId(), "Item").getFormat().name());
+        assertEquals("SDL", service.getType(api.getApiId(), "Item").getFormat());
     }
 
     @ParameterizedTest
@@ -772,7 +772,7 @@ class AppSyncServiceTest {
 
         request.put("format", "SDL");
         service.createType(api.getApiId(), request);
-        assertEquals("SDL", service.getType(api.getApiId(), "Item").getFormat().name());
+        assertEquals("SDL", service.getType(api.getApiId(), "Item").getFormat());
     }
 
     @Test

@@ -58,7 +58,7 @@ public class TagDispatcher {
         TagHandler handler = resolveHandler(arn);
         String region = regionResolver.resolveRegion(headers);
         Map<String, String> tags = handler.listTags(region, arn);
-        return Response.ok(buildListResponse(handler, tags)).build();
+        return Response.ok(buildListResponse(handler, arn, tags)).build();
     }
 
     public Response tagResourcePost(HttpHeaders headers, String arn, String body, Response successResponse) {
@@ -87,6 +87,7 @@ public class TagDispatcher {
             JsonNode node = handler.strictTagValidation()
                     ? objectMapper.reader().with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).readTree(effectiveBody)
                     : objectMapper.readTree(effectiveBody);
+            handler.checkTagRequest(arn, node);
             Map<String, String> tags = parseTags(handler, node);
             handler.tagResource(region, arn, tags);
             return successResponse;
@@ -112,8 +113,11 @@ public class TagDispatcher {
         return successResponse;
     }
 
-    private ObjectNode buildListResponse(TagHandler handler, Map<String, String> tags) {
+    private ObjectNode buildListResponse(TagHandler handler, String arn, Map<String, String> tags) {
         ObjectNode root = objectMapper.createObjectNode();
+        if (handler.listsResourceArn()) {
+            root.put("ResourceArn", arn);
+        }
         String key = handler.tagsBodyKey();
         if (handler.tagsBodyIsList()) {
             ArrayNode arr = root.putArray(key);

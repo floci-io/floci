@@ -293,7 +293,7 @@ class AslExecutorLambdaArnTargetTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"worker", "111111111111:function:worker",
+    @ValueSource(strings = {"worker", "function:worker", "111111111111:function:worker",
             "arn:aws:lambda:us-east-2:111111111111:function:worker"})
     void anExplicitQualifierIsAuthorizedBeforeResolvingOrInvoking(String reference) {
         LambdaTaskAuthorizer authorizer = enforcing();
@@ -307,7 +307,7 @@ class AslExecutorLambdaArnTargetTest {
 
         assertEquals("FAILED", execution.getStatus());
         assertEquals("Lambda.AccessDeniedException", execution.getError());
-        String account = reference.equals(FUNCTION_NAME) ? ACCOUNT : OTHER_ACCOUNT;
+        String account = reference.contains(OTHER_ACCOUNT) ? OTHER_ACCOUNT : ACCOUNT;
         verify(authorizer).refusal(ROLE_ARN, functionArn(account, REGION) + ":live");
         verifyNoInteractions(functionStore, lambdaExecutor);
     }

@@ -12,6 +12,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
+import software.amazon.awssdk.services.firehose.FirehoseClient;
 import software.amazon.awssdk.services.sns.SnsClient;
 import software.amazon.awssdk.services.ssm.SsmClient;
 import tools.jackson.databind.ObjectMapper;
@@ -188,9 +189,13 @@ class CloudFormationSesEventDestinationIntegrationTest {
     void cloudFormationArnPropertiesMapToSesDestinationsAndEnabledDefaultsToFalse() {
         String setName = stackName + "-set";
         String roleArn = "arn:aws:iam::000000000000:role/ses-firehose";
-        String streamArn = "arn:aws:firehose:us-east-1:000000000000:deliverystream/ses-events";
-        try (SnsClient sns = AwsTestClients.create(SnsClient.builder(), "test", Region.US_EAST_1)) {
+        String streamName = stackName + "-stream";
+        try (SnsClient sns = AwsTestClients.create(SnsClient.builder(), "test", Region.US_EAST_1);
+             FirehoseClient firehose = AwsTestClients.create(FirehoseClient.builder(), "test", Region.US_EAST_1)) {
             String topicArn = sns.createTopic(request -> request.name(stackName + "-topic")).topicArn();
+            // SES refuses a Firehose destination whose stream does not exist.
+            String streamArn = firehose.createDeliveryStream(request -> request.deliveryStreamName(streamName))
+                    .deliveryStreamARN();
             try {
                 String template = """
                         {
@@ -241,6 +246,7 @@ class CloudFormationSesEventDestinationIntegrationTest {
                 assertEquals(streamArn, firehoseDestination.getKinesisFirehoseDestination().getDeliveryStreamArn());
             } finally {
                 sns.deleteTopic(request -> request.topicArn(topicArn));
+                firehose.deleteDeliveryStream(request -> request.deliveryStreamName(streamName));
             }
         }
     }

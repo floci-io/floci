@@ -1,7 +1,9 @@
 package io.floci.aws.services.codebuild;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonBooleanCoercion;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.RequestShapeCheck;
 import io.floci.aws.services.codebuild.CodeBuildService.BuildPage;
 import io.floci.aws.services.codebuild.CodeBuildService.ProjectPage;
 import io.floci.aws.services.codebuild.CodeBuildService.ReportGroupPage;
@@ -15,8 +17,13 @@ import io.floci.aws.services.codebuild.model.SourceCredential;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
+import tools.jackson.core.JsonParser;
+import tools.jackson.core.JsonToken;
+import tools.jackson.databind.DeserializationContext;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ValueDeserializer;
+import tools.jackson.databind.module.SimpleModule;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -27,39 +34,79 @@ import java.util.stream.Stream;
 @ApplicationScoped
 public class CodeBuildJsonHandler {
 
+    /**
+     * CodeBuild's request bodies, from the vendored {@code aws/codebuild-request-shapes.json}, generated from
+     * botocore's CodeBuild model by {@code tools/aws/regen_codebuild_shapes.py}. CodeBuild's own wording has not been
+     * measured, so a body is answered with {@link RequestShapeCheck#UNMEASURED_WORDING}: only a boolean member's scalar
+     * is checked, and a structure, list or map of the wrong kind is refused too.
+     */
+    private static final RequestShapeCheck.Operations SHAPES = new RequestShapeCheck.Operations(
+            "aws/codebuild-request-shapes.json", "CodeBuild request shapes", RequestShapeCheck.UNMEASURED_WORDING);
+
     private final CodeBuildService service;
     private final ObjectMapper mapper;
 
     @Inject
     public CodeBuildJsonHandler(CodeBuildService service, ObjectMapper mapper) {
         this.service = service;
-        this.mapper = mapper;
+        this.mapper = mapper.rebuild()
+                .addModule(new SimpleModule().addDeserializer(Boolean.class, new CheckedBooleanDeserializer()))
+                .build();
     }
 
+    /**
+     * Answers {@code action}, from the API or from a CloudFormation stack. An action this handler does not serve is
+     * answered with {@code InvalidAction} before its body is read, whatever it holds. The body of one it serves is
+     * checked against CodeBuild's model first ({@link #SHAPES}), so a boolean member the IAM condition keys read no
+     * value from, such as a number for {@code environment.privilegedMode}, is never read as one here.
+     */
     public Response handle(String action, JsonNode request, String region, String account) throws Exception {
-        return switch (action) {
-            case "CreateProject" -> createProject(request, region, account);
-            case "UpdateProject" -> updateProject(request, region);
-            case "DeleteProject" -> deleteProject(request, region);
-            case "BatchGetProjects" -> batchGetProjects(request, region);
-            case "ListProjects" -> listProjects(request, region);
-            case "CreateReportGroup" -> createReportGroup(request, region, account);
-            case "UpdateReportGroup" -> updateReportGroup(request, region);
-            case "DeleteReportGroup" -> deleteReportGroup(request, region);
-            case "BatchGetReportGroups" -> batchGetReportGroups(request, region);
-            case "ListReportGroups" -> listReportGroups(request, region);
-            case "ImportSourceCredentials" -> importSourceCredentials(request, region, account);
-            case "ListSourceCredentials" -> listSourceCredentials(region);
-            case "DeleteSourceCredentials" -> deleteSourceCredentials(request, region);
-            case "ListCuratedEnvironmentImages" -> listCuratedEnvironmentImages();
-            case "StartBuild" -> startBuild(request, region, account);
-            case "BatchGetBuilds" -> batchGetBuilds(request, region, account);
-            case "ListBuilds" -> listBuilds(request, region, account);
-            case "ListBuildsForProject" -> listBuildsForProject(request, region, account);
-            case "StopBuild" -> stopBuild(request, region, account);
-            case "RetryBuild" -> retryBuild(request, region, account);
+        Served served = switch (action) {
+            case "CreateProject" -> () -> createProject(request, region, account);
+            case "UpdateProject" -> () -> updateProject(request, region);
+            case "DeleteProject" -> () -> deleteProject(request, region);
+            case "BatchGetProjects" -> () -> batchGetProjects(request, region);
+            case "ListProjects" -> () -> listProjects(request, region);
+            case "CreateReportGroup" -> () -> createReportGroup(request, region, account);
+            case "UpdateReportGroup" -> () -> updateReportGroup(request, region);
+            case "DeleteReportGroup" -> () -> deleteReportGroup(request, region);
+            case "BatchGetReportGroups" -> () -> batchGetReportGroups(request, region);
+            case "ListReportGroups" -> () -> listReportGroups(request, region);
+            case "ImportSourceCredentials" -> () -> importSourceCredentials(request, region, account);
+            case "ListSourceCredentials" -> () -> listSourceCredentials(region);
+            case "DeleteSourceCredentials" -> () -> deleteSourceCredentials(request, region);
+            case "ListCuratedEnvironmentImages" -> () -> listCuratedEnvironmentImages();
+            case "StartBuild" -> () -> startBuild(request, region, account);
+            case "BatchGetBuilds" -> () -> batchGetBuilds(request, region, account);
+            case "ListBuilds" -> () -> listBuilds(request, region, account);
+            case "ListBuildsForProject" -> () -> listBuildsForProject(request, region, account);
+            case "StopBuild" -> () -> stopBuild(request, region, account);
+            case "RetryBuild" -> () -> retryBuild(request, region, account);
             default -> throw new AwsException("InvalidAction", "Action " + action + " is not supported", 400);
         };
+        SHAPES.checkKnown(action, request);
+        return served.answer();
+    }
+
+    /** An operation this handler serves, answered once its request has been checked. */
+    @FunctionalInterface
+    private interface Served {
+        Response answer() throws Exception;
+    }
+
+    /**
+     * Reads a boolean member as {@link #SHAPES} lets it through: a JSON boolean, or the text {@code true} or
+     * {@code false} in any case, read as {@link JsonBooleanCoercion#deserialized} reads it. Jackson's own binding
+     * takes three spellings of each word only, so {@code "fAlse"} would fail after the check had passed it.
+     */
+    private static final class CheckedBooleanDeserializer extends ValueDeserializer<Boolean> {
+
+        @Override
+        public Boolean deserialize(JsonParser parser, DeserializationContext context) {
+            return parser.currentToken() == JsonToken.VALUE_STRING
+                    ? JsonBooleanCoercion.named(parser.getString())
+                    : parser.getBooleanValue();
+        }
     }
 
     private Response createProject(JsonNode req, String region, String account) throws Exception {
@@ -263,7 +310,9 @@ public class CodeBuildJsonHandler {
             env.setComputeType(JsonNodes.asText(req.path("computeTypeOverride"), null));
         }
         if (req.has("privilegedModeOverride")) {
-            env.setPrivilegedMode(JsonNodes.asBoolean(req.path("privilegedModeOverride"), false));
+            // The body check left a JSON boolean or "true" or "false" in any case, read as IAM reads it.
+            Boolean privileged = JsonBooleanCoercion.deserialized(req.path("privilegedModeOverride"));
+            env.setPrivilegedMode(Boolean.TRUE.equals(privileged));
         }
         if (req.has("environmentTypeOverride")) {
             env.setType(JsonNodes.asText(req.path("environmentTypeOverride"), null));

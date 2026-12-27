@@ -62,6 +62,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Function;
+import java.util.function.Supplier;
 
 @Path("/2020-05-31")
 public class CloudFrontController {
@@ -618,7 +619,8 @@ public class CloudFrontController {
     @Path("/distribution-tenant/{Id}/invalidation")
     public Response createInvalidationForDistributionTenant(@PathParam("Id") String id, String body) {
         try {
-            Invalidation inv = service.createInvalidationForDistributionTenant(id, () -> parseInvalidation(body));
+            Invalidation inv = service.createInvalidationForDistributionTenant(id,
+                    () -> readInvalidation(body).get());
             return Response.created(
                             URI.create("/2020-05-31/distribution-tenant/" + id + "/invalidation/" + inv.getId()))
                     .type(XML)
@@ -677,8 +679,7 @@ public class CloudFrontController {
     @Path("/distribution/{Id}/invalidation")
     public Response createInvalidation(@PathParam("Id") String id, String body) {
         try {
-            Invalidation inv = parseInvalidation(body);
-            inv = service.createInvalidation(id, inv);
+            Invalidation inv = service.createInvalidation(id, readInvalidation(body));
             return Response.created(
                             URI.create("/2020-05-31/distribution/" + id + "/invalidation/" + inv.getId()))
                     .type(XML)
@@ -4308,10 +4309,10 @@ public class CloudFrontController {
 
     /**
      * The batch a CreateInvalidation or CreateInvalidationForDistributionTenant request carries, checked as AWS
-     * answers it: a missing batch, CallerReference, Paths or Paths.Quantity is MalformedXML, and a Quantity that
-     * is not the number of paths given is InconsistentQuantities.
+     * answers it: a missing batch, CallerReference, Paths or Paths.Quantity is MalformedXML at once, and a Quantity
+     * that is not the number of paths given is InconsistentQuantities when the batch is taken from the supplier.
      */
-    public static Invalidation parseInvalidation(String body) {
+    public static Supplier<Invalidation> readInvalidation(String body) {
         XmlParser.XmlElement batch = XmlParser.extractElementTree(body, "InvalidationBatch");
         if (batch == null) {
             throw missingInvalidationMember("invalidationBatch");
@@ -4333,20 +4334,25 @@ public class CloudFrontController {
                 .filter(child -> "Path".equals(child.name()))
                 .map(XmlParser.XmlElement::rawText)
                 .toList();
-        int declared;
+        int declared = declaredPaths(quantity);
+        return () -> {
+            if (declared != pathItems.size()) {
+                throw new AwsException("InconsistentQuantities", "The specified quantity of Paths (" + declared
+                        + ") does not match the actual quantity supplied (" + pathItems.size() + ").", 400);
+            }
+            Invalidation inv = new Invalidation();
+            inv.setCallerReference(callerReference);
+            inv.setPaths(pathItems);
+            return inv;
+        };
+    }
+
+    private static int declaredPaths(String quantity) {
         try {
-            declared = Integer.parseInt(quantity.trim());
+            return Integer.parseInt(quantity.trim());
         } catch (NumberFormatException e) {
             throw inconsistentQuantities();
         }
-        if (declared != pathItems.size()) {
-            throw new AwsException("InconsistentQuantities", "The specified quantity of Paths (" + declared
-                    + ") does not match the actual quantity supplied (" + pathItems.size() + ").", 400);
-        }
-        Invalidation inv = new Invalidation();
-        inv.setCallerReference(callerReference);
-        inv.setPaths(pathItems);
-        return inv;
     }
 
     private static AwsException missingInvalidationMember(String member) {

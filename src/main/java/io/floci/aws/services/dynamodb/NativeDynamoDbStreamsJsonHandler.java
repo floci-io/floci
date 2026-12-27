@@ -18,6 +18,7 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.time.Instant;
 import java.util.List;
 import java.util.function.Supplier;
 
@@ -59,7 +60,11 @@ public class NativeDynamoDbStreamsJsonHandler {
     }
 
     private Response handleListStreams(JsonNode request, String region) {
-        String tableNameFilter = request.has("TableName") ? JsonNodes.asText(request.get("TableName")) : null;
+        String tableNameFilter = request.hasNonNull("TableName") ? JsonNodes.asText(request.get("TableName")) : null;
+        if (tableNameFilter != null && !DynamoDbTableNames.isValidName(tableNameFilter)) {
+            throw new AwsException("ValidationException",
+                    "TableName must be at least 3 characters long and at most 255 characters long", 400);
+        }
 
         List<StreamDescription> streams =
                 streamService.listStreams(tableNameFilter, regionResolver.getAccountId(), region);
@@ -85,7 +90,7 @@ public class NativeDynamoDbStreamsJsonHandler {
         boolean tableCreating = false;
         try {
             TableDefinition table = dynamoDbService.describeTable(sd.getTableName(), region);
-            tableCreating = "CREATING".equals(table.getTableStatus()) && streamArn.equals(table.getStreamArn());
+            tableCreating = DynamoDbService.streamEnabling(table, streamArn);
         } catch (AwsException e) {
             if (!"ResourceNotFoundException".equals(e.getErrorCode())) {
                 throw e;
@@ -156,14 +161,18 @@ public class NativeDynamoDbStreamsJsonHandler {
 
     private Response handleGetShardIterator(JsonNode request, String region) {
         String streamArn = JsonNodes.asText(request.path("StreamArn"));
-        String shardId = JsonNodes.asText(request.path("ShardId"));
-        String iteratorType = JsonNodes.asText(request.path("ShardIteratorType"));
-        String sequenceNumber = request.has("SequenceNumber")
-                ? JsonNodes.asText(request.get("SequenceNumber")) : null;
+        String shardId = JsonNodes.asText(request.path("ShardId"), null);
+        String iteratorType = JsonNodes.asText(request.path("ShardIteratorType"), null);
+        String sequenceNumber = JsonNodes.asText(request.path("SequenceNumber"), null);
+        Instant timestamp = request.hasNonNull("Timestamp")
+                ? Instant.ofEpochMilli(Math.round(JsonNodes.doubleValue(request.get("Timestamp")) * 1000)) : null;
 
-        String iterator = streamService.getShardIterator(
-                requireInScope(streamArn, region, DynamoDbStreamService::streamDoesNotExist), shardId, iteratorType,
-                sequenceNumber);
+        DynamoDbRequestShapes.checkShardIteratorConstraints(request);
+        streamService.requireIteratorRequest(iteratorType, sequenceNumber, timestamp);
+        String scopedArn = requireInScope(streamArn, region, DynamoDbStreamService::streamDoesNotExist);
+        String iterator = "AT_TIMESTAMP".equals(iteratorType)
+                ? streamService.getShardIteratorAt(scopedArn, shardId, timestamp)
+                : streamService.getShardIterator(scopedArn, shardId, iteratorType, sequenceNumber);
 
         ObjectNode response = objectMapper.createObjectNode();
         response.put("ShardIterator", iterator);

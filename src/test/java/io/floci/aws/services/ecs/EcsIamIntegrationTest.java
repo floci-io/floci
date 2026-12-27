@@ -1,5 +1,6 @@
 package io.floci.aws.services.ecs;
 
+import io.floci.aws.testing.EcsRequests;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.floci.aws.testing.PartitionCleanup;
@@ -18,7 +19,6 @@ import java.util.Map;
 import java.util.UUID;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
-import static io.restassured.RestAssured.given;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
@@ -36,8 +36,6 @@ class EcsIamIntegrationTest {
 
     private static final String ACCOUNT = "000000000472";
     private static final String REGION = "us-east-1";
-    private static final String CONTENT_TYPE = "application/x-amz-json-1.1";
-    private static final String TARGET_PREFIX = "AmazonEC2ContainerServiceV20141113.";
 
     @TestHTTPResource
     URI endpoint;
@@ -143,6 +141,37 @@ class EcsIamIntegrationTest {
         call(user, "RegisterTaskDefinition", privileged(family, false)).statusCode(200);
     }
 
+    /**
+     * {@code ecs:privileged} is a key AWS types as one value, so each container definition is checked with its own
+     * {@code privileged}: a deny on privileged containers refuses a task definition whose privileged container is not
+     * the first, and an allow limited to unprivileged containers does not let one through after another.
+     */
+    @Test
+    void eachContainerIsCheckedWithItsOwnPrivileged() {
+        String denying = user("{\"Version\":\"2012-10-17\",\"Statement\":["
+                + "{\"Effect\":\"Allow\",\"Action\":\"ecs:RegisterTaskDefinition\",\"Resource\":\"*\"},"
+                + "{\"Effect\":\"Deny\",\"Action\":\"ecs:RegisterTaskDefinition\",\"Resource\":\"*\","
+                + "\"Condition\":{\"Bool\":{\"ecs:privileged\":\"true\"}}}]}");
+        denied(call(denying, "RegisterTaskDefinition", containers(family(), false, true)),
+                "ecs:RegisterTaskDefinition");
+        denied(call(denying, "RegisterTaskDefinition", containers(family(), true, false)),
+                "ecs:RegisterTaskDefinition");
+        call(denying, "RegisterTaskDefinition", containers(family(), false, false)).statusCode(200);
+
+        String allowing = user("{\"Version\":\"2012-10-17\",\"Statement\":["
+                + "{\"Effect\":\"Allow\",\"Action\":\"ecs:RegisterTaskDefinition\",\"Resource\":\"*\","
+                + "\"Condition\":{\"Bool\":{\"ecs:privileged\":\"false\"}}}]}");
+        denied(call(allowing, "RegisterTaskDefinition", containers(family(), false, true)),
+                "ecs:RegisterTaskDefinition");
+        call(allowing, "RegisterTaskDefinition", containers(family(), false, false)).statusCode(200);
+    }
+
+    private static Map<String, Object> containers(String family, boolean first, boolean second) {
+        return Map.of("family", family, "containerDefinitions", List.of(
+                Map.of("name", "first", "image", "floci-test/runner:latest", "memory", 128, "privileged", first),
+                Map.of("name", "second", "image", "floci-test/runner:latest", "memory", 128, "privileged", second)));
+    }
+
     private static Map<String, Object> privileged(String family, Object privileged) {
         return Map.of("family", family, "containerDefinitions", List.of(Map.of("name", "runner",
                 "image", "floci-test/runner:latest", "memory", 128, "privileged", privileged)));
@@ -224,10 +253,7 @@ class EcsIamIntegrationTest {
     }
 
     private String cluster() {
-        String name = "iam-" + UUID.randomUUID().toString().substring(0, 8);
-        call(ACCOUNT, "CreateCluster", Map.of("clusterName", name)).statusCode(200);
-        cleanup.register(() -> call(ACCOUNT, "DeleteCluster", Map.of("cluster", name)));
-        return name;
+        return EcsRequests.cluster(cleanup, auth(ACCOUNT, "ecs"));
     }
 
     private String family() {
@@ -237,9 +263,7 @@ class EcsIamIntegrationTest {
     }
 
     private void register(String family) {
-        call(ACCOUNT, "RegisterTaskDefinition", Map.of("family", family, "containerDefinitions",
-                List.of(Map.of("name", "runner", "image", "floci-test/runner:latest", "memory", 128))))
-                .statusCode(200);
+        EcsRequests.taskDefinition(cleanup, auth(ACCOUNT, "ecs"), family);
     }
 
     /** A service of no tasks in the cluster, or in the default one for none; its ARN as ECS mints it. */
@@ -298,12 +322,6 @@ class EcsIamIntegrationTest {
     }
 
     private ValidatableResponse call(String accessKeyId, String action, Map<String, ?> body) {
-        return given().port(endpoint.getPort())
-                .header("X-Amz-Target", TARGET_PREFIX + action)
-                .header("Authorization", auth(accessKeyId, "ecs"))
-                .contentType(CONTENT_TYPE)
-                .body(body)
-                .when().post("/")
-                .then();
+        return EcsRequests.ecs(auth(accessKeyId, "ecs"), action, body);
     }
 }

@@ -1,6 +1,8 @@
 package io.floci.aws.services.apigatewayv2;
 
 import com.sun.net.httpserver.HttpServer;
+import io.floci.aws.services.cloudmap.CloudMapService;
+import io.floci.aws.services.cloudmap.model.Service;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.http.ContentType;
@@ -15,6 +17,7 @@ import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 
@@ -43,6 +46,9 @@ class ApiGatewayV2CloudMapIntegrationTest {
 
     @Inject
     ApiGatewayV2Service apiGatewayV2Service;
+
+    @Inject
+    CloudMapService cloudMapService;
 
     private final List<Stub> stubs = new ArrayList<>();
     private final List<String> apiIds = new ArrayList<>();
@@ -415,4 +421,23 @@ class ApiGatewayV2CloudMapIntegrationTest {
                 .when().post("/v2/apis/" + apiId + "/routes").then().statusCode(201);
         return apiId;
     }
+    @Test
+    void foreignRegionServiceCannotSupplyThePrivateIntegrationBackend() throws IOException {
+        String region = "eu-west-1";
+        Stub stub = startStub("foreign");
+        Service service = cloudMapService.createService("regional-" + shortId(), null, null,
+                null, null, null, null, null, Map.of(), region);
+        cloudMapService.registerInstance(service.getId(), "foreign", null,
+                Map.of("AWS_INSTANCE_IPV4", "127.0.0.1", "AWS_INSTANCE_PORT", Integer.toString(stub.port())), region);
+        try {
+            String apiId = createApi(service.getArn(), "VPC_LINK", createVpcLink());
+            given().when().get("/execute-api/" + apiId + "/$default/anything").then().statusCode(502);
+            assertThat(stub.received, hasSize(0));
+            assertThat(cloudMapService.listInstances(service.getId(), region), hasSize(1));
+        } finally {
+            cloudMapService.deregisterInstance(service.getId(), "foreign", region);
+            cloudMapService.deleteService(service.getId(), region);
+        }
+    }
+
 }

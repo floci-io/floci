@@ -20,6 +20,8 @@ import java.util.List;
 import java.util.UUID;
 
 import static io.floci.aws.services.bedrock.BedrockEnforcedGuardrailFixtures.MINIMAL_WORD_POLICY;
+import static io.floci.aws.services.bedrock.BedrockEnforcedGuardrailFixtures.applyGuardrailPolicy;
+import static io.floci.aws.services.bedrock.BedrockEnforcedGuardrailFixtures.createGuardrail;
 import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -41,19 +43,19 @@ class BedrockResourcePolicyIamEnforcementIntegrationTest {
     @Test
     void aDenyOnOneGuardrailRefusesThePolicyActionsOnItAndNotOnAnother() {
         try (BedrockClient root = AwsTestClients.create(BedrockClient.builder(), ACCOUNT, Region.US_EAST_1)) {
-            CreateGuardrailResponse denied = create(root);
-            CreateGuardrailResponse allowed = create(root);
+            CreateGuardrailResponse denied = createGuardrail(root);
+            CreateGuardrailResponse allowed = createGuardrail(root);
             try (BedrockClient user = userWith(denyOn(denied.guardrailArn(), "bedrock:PutResourcePolicy",
                     "bedrock:GetResourcePolicy", "bedrock:DeleteResourcePolicy"))) {
                 String allowedArn = allowed.guardrailArn();
-                String allowedPolicy = policy(allowedArn);
+                String allowedPolicy = applyGuardrailPolicy(ACCOUNT, allowedArn);
                 assertDoesNotThrow(() -> user.putResourcePolicy(r -> r.resourceArn(allowedArn)
                         .resourcePolicy(allowedPolicy)));
                 assertEquals(allowedPolicy, user.getResourcePolicy(r -> r.resourceArn(allowedArn)).resourcePolicy());
                 assertDoesNotThrow(() -> user.deleteResourcePolicy(r -> r.resourceArn(allowedArn)));
 
                 String deniedArn = denied.guardrailArn();
-                String deniedPolicy = policy(deniedArn);
+                String deniedPolicy = applyGuardrailPolicy(ACCOUNT, deniedArn);
                 root.putResourcePolicy(r -> r.resourceArn(deniedArn).resourcePolicy(deniedPolicy));
                 assertRefused(List.of(
                         () -> user.putResourcePolicy(r -> r.resourceArn(deniedArn).resourcePolicy(deniedPolicy)),
@@ -71,8 +73,8 @@ class BedrockResourcePolicyIamEnforcementIntegrationTest {
     void aDenyOnOneGuardrailRefusesTheTagActionsOnItAndNotOnAnother() {
         Tag tag = Tag.builder().key("team").value("search").build();
         try (BedrockClient root = AwsTestClients.create(BedrockClient.builder(), ACCOUNT, Region.US_EAST_1)) {
-            CreateGuardrailResponse denied = create(root);
-            CreateGuardrailResponse allowed = create(root);
+            CreateGuardrailResponse denied = createGuardrail(root);
+            CreateGuardrailResponse allowed = createGuardrail(root);
             try (BedrockClient user = userWith(denyOn(denied.guardrailArn(), "bedrock:TagResource",
                     "bedrock:UntagResource", "bedrock:ListTagsForResource"))) {
                 String allowedArn = allowed.guardrailArn();
@@ -98,7 +100,7 @@ class BedrockResourcePolicyIamEnforcementIntegrationTest {
     void aGuardrailCreatedWithTagsNeedsTheTaggingAction() {
         try (BedrockClient root = AwsTestClients.create(BedrockClient.builder(), ACCOUNT, Region.US_EAST_1);
              BedrockClient user = userWith(denyOn("*", "bedrock:TagResource"))) {
-            CreateGuardrailResponse untagged = create(user);
+            CreateGuardrailResponse untagged = createGuardrail(user);
             try {
                 String name = "iam-tagged-" + UUID.randomUUID();
                 assertRefused(List.of(() -> user.createGuardrail(r -> r.name(name)
@@ -136,17 +138,5 @@ class BedrockResourcePolicyIamEnforcementIntegrationTest {
             BedrockException error = assertThrows(BedrockException.class, call);
             assertEquals("AccessDeniedException", error.awsErrorDetails().errorCode());
         }
-    }
-
-    private static CreateGuardrailResponse create(BedrockClient client) {
-        return client.createGuardrail(r -> r.name("iam-rp-" + UUID.randomUUID())
-                .blockedInputMessaging("blocked").blockedOutputsMessaging("blocked")
-                .wordPolicyConfig(MINIMAL_WORD_POLICY));
-    }
-
-    private static String policy(String guardrailArn) {
-        return """
-                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":"arn:aws:iam::%s:root"},\
-                "Action":"bedrock:ApplyGuardrail","Resource":"%s"}]}""".formatted(ACCOUNT, guardrailArn);
     }
 }

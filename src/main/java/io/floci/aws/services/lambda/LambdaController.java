@@ -8,6 +8,7 @@ import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.lambda.model.EventSourceMapping;
 import io.floci.aws.services.lambda.model.InvocationType;
@@ -194,15 +195,24 @@ public class LambdaController {
     @GET
     @Path("/functions")
     public Response listFunctions(@Context HttpHeaders headers,
+                                  @Context UriInfo uriInfo,
                                   @QueryParam("MaxItems") String maxItems,
                                   @QueryParam("Marker") String marker) {
+        // Read from the query itself: @QueryParam reports a present but empty FunctionVersion as null, and Lambda
+        // validates an empty one.
+        String functionVersion = uriInfo.getQueryParameters().getFirst("FunctionVersion");
         String region = regionResolver.resolveRegion(headers);
-        PaginatedResult<LambdaFunction> page = lambdaService.listFunctions(region, maxItems, marker);
+        PaginatedResult<LambdaFunction> page = lambdaService.listFunctions(region, functionVersion, maxItems, marker);
 
         ObjectNode root = objectMapper.createObjectNode();
         ArrayNode items = root.putArray("Functions");
         for (LambdaFunction fn : page.items()) {
-            items.add(objectMapper.valueToTree(buildFunctionConfiguration(fn)));
+            Map<String, Object> configuration = buildFunctionConfiguration(fn);
+            // Listed beside its versions, $LATEST carries the qualified ARN; alone it carries the unqualified one.
+            if (functionVersion != null && "$LATEST".equals(fn.getVersion())) {
+                configuration.put("FunctionArn", configuration.get("FunctionArn") + ":$LATEST");
+            }
+            items.add(objectMapper.valueToTree(configuration));
         }
         if (page.nextToken() != null) {
             root.put("NextMarker", page.nextToken());
@@ -313,6 +323,11 @@ public class LambdaController {
                     .entity("{\"__type\":\"RequestTooLargeException\",\"message\":\"The request payload exceeded the Invoke request body JSON input quota.\"}")
                     .build();
         }
+        List<String> qualifierViolations = LambdaService.invokeQualifierViolations(qualifier);
+        if (!qualifierViolations.isEmpty()) {
+            throw SmithyValidationErrors.validationException(qualifierViolations);
+        }
+        LambdaPayloads.requireJson(payload);
 
         String clientContext = type == InvocationType.RequestResponse
                 ? decodeClientContext(objectMapper, headers.getHeaderString("X-Amz-Client-Context")) : null;
