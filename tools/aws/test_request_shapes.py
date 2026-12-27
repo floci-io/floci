@@ -50,6 +50,7 @@ import regen_emr_serverless_shapes
 import regen_iam_shapes
 import regen_identitystore_shapes
 import regen_cloudfront_keyvaluestore_shapes
+import regen_cloudmap_shapes
 import regen_config_shapes
 import regen_kinesis_shapes
 import regen_kinesisvideo_shapes
@@ -533,6 +534,7 @@ def test_build_constraints_output_is_stable():
      "marketplace-reporting-request-shapes.json", {}),
     (regen_marketplace_discovery_shapes, "marketplace-discovery/2026-02-05",
      "marketplace-discovery-request-shapes.json", {}),
+    (regen_cloudmap_shapes, "servicediscovery/2017-03-14", "cloudmap-request-shapes.json", {}),
     (regen_mwaa_shapes, "mwaa/2020-07-01", "mwaa-request-shapes.json",
      {"prepare": r.widen_partition_and_region}),
     (regen_kinesisvideo_shapes, "kinesisvideo/2017-09-30", "kinesisvideo-request-shapes.json", {}),
@@ -643,6 +645,7 @@ def test_the_amplify_enums_take_the_recorded_order_and_refuse_a_stale_one():
     regen_identitystore_shapes,
     regen_marketplace_reporting_shapes,
     regen_marketplace_discovery_shapes,
+    regen_cloudmap_shapes,
     regen_mwaa_shapes,
     regen_kinesisvideo_shapes,
     regen_eventbridgev2_shapes,

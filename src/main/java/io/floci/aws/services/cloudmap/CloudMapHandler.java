@@ -1,5 +1,6 @@
 package io.floci.aws.services.cloudmap;
 
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsErrorResponse;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsJson11Controller;
@@ -33,6 +34,7 @@ import java.util.Map;
 public class CloudMapHandler {
 
     private static final Logger LOG = Logger.getLogger(CloudMapHandler.class);
+    private static final long DEFAULT_SOA_TTL = 15;
 
     private final CloudMapService service;
     private final ObjectMapper objectMapper;
@@ -59,12 +61,20 @@ public class CloudMapHandler {
                 case "GetNamespace" -> handleGetNamespace(request, region);
                 case "ListNamespaces" -> handleListNamespaces(request, region);
                 case "DeleteNamespace" -> opResponse(service.deleteNamespace(text(request, "Id"), region));
+                case "UpdateHttpNamespace" -> handleUpdateNamespace(action, "HTTP", request, region);
+                case "UpdatePublicDnsNamespace" -> handleUpdateNamespace(action, "DNS_PUBLIC", request, region);
+                case "UpdatePrivateDnsNamespace" -> handleUpdateNamespace(action, "DNS_PRIVATE", request, region);
                 case "GetOperation" -> handleGetOperation(request, region);
                 case "ListOperations" -> handleListOperations(request, region);
                 case "CreateService" -> handleCreateService(request, region);
                 case "GetService" -> handleGetService(request, region);
                 case "ListServices" -> handleListServices(request, region);
                 case "DeleteService" -> handleDeleteService(request, region);
+                case "UpdateService" -> handleUpdateService(request, region);
+                case "GetServiceAttributes" -> handleGetServiceAttributes(request, region);
+                case "UpdateServiceAttributes" -> handleUpdateServiceAttributes(request, region);
+                case "DeleteServiceAttributes" -> handleDeleteServiceAttributes(request, region);
+                case "UpdateInstanceCustomHealthStatus" -> handleUpdateInstanceCustomHealthStatus(request, region);
                 case "RegisterInstance" -> opResponse(service.registerInstance(
                         text(request, "ServiceId"), text(request, "InstanceId"),
                         text(request, "CreatorRequestId"), parseAttributes(request.path("Attributes")), region));
@@ -117,6 +127,14 @@ public class CloudMapHandler {
             response.put("NextToken", page.nextToken());
         }
         return Response.ok(response).build();
+    }
+
+    private Response handleUpdateNamespace(String action, String type, JsonNode request, String region) {
+        CloudMapRequestShapes.check(action, request);
+        JsonNode change = request.path("Namespace");
+        JsonNode soaTtl = change.path("Properties").path("DnsProperties").path("SOA").path("TTL");
+        return opResponse(service.updateNamespace(text(request, "Id"), type, text(change, "Description"),
+                soaTtl.isNumber() ? soaTtl.asLong() : null, region));
     }
 
     // ──────────────────────────── Operations ────────────────────────────
@@ -190,7 +208,45 @@ public class CloudMapHandler {
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
+    private Response handleUpdateService(JsonNode request, String region) {
+        CloudMapRequestShapes.check("UpdateService", request);
+        return opResponse(service.updateServiceSettings(text(request, "Id"), request.path("Service"), region));
+    }
+
+    private Response handleGetServiceAttributes(JsonNode request, String region) {
+        CloudMapRequestShapes.check("GetServiceAttributes", request);
+        Service s = service.getService(text(request, "ServiceId"), region);
+        ObjectNode response = objectMapper.createObjectNode();
+        ObjectNode node = response.putObject("ServiceAttributes");
+        node.put("ServiceArn", s.getArn());
+        node.put("ResourceOwner", AwsArnUtils.parse(s.getArn()).accountId());
+        node.set("Attributes", attributesNode(s.getAttributes()));
+        return Response.ok(response).build();
+    }
+
+    private Response handleUpdateServiceAttributes(JsonNode request, String region) {
+        CloudMapRequestShapes.check("UpdateServiceAttributes", request);
+        service.updateServiceAttributes(text(request, "ServiceId"), parseAttributes(request.path("Attributes")),
+                region);
+        return Response.ok(objectMapper.createObjectNode()).build();
+    }
+
+    private Response handleDeleteServiceAttributes(JsonNode request, String region) {
+        CloudMapRequestShapes.check("DeleteServiceAttributes", request);
+        List<String> keys = new ArrayList<>();
+        request.path("Attributes").forEach(key -> keys.add(JsonNodes.asText(key)));
+        service.deleteServiceAttributes(text(request, "ServiceId"), keys, region);
+        return Response.ok(objectMapper.createObjectNode()).build();
+    }
+
     // ──────────────────────────── Instances ────────────────────────────
+
+    private Response handleUpdateInstanceCustomHealthStatus(JsonNode request, String region) {
+        CloudMapRequestShapes.check("UpdateInstanceCustomHealthStatus", request);
+        service.updateInstanceCustomHealthStatus(text(request, "ServiceId"), text(request, "InstanceId"),
+                text(request, "Status"), region);
+        return Response.ok(objectMapper.createObjectNode()).build();
+    }
 
     private Response handleGetInstance(JsonNode request, String region) {
         Instance instance = service.getInstance(text(request, "ServiceId"), text(request, "InstanceId"), region);
@@ -325,7 +381,7 @@ public class CloudMapHandler {
             if (ns.getHostedZoneId() != null) {
                 dns.put("HostedZoneId", ns.getHostedZoneId());
             }
-            dns.putObject("SOA").put("TTL", 15);
+            dns.putObject("SOA").put("TTL", ns.getSoaTtl() == null ? DEFAULT_SOA_TTL : ns.getSoaTtl());
         }
         props.putObject("HttpProperties").put("HttpName", ns.getName());
         return props;

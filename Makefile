@@ -96,6 +96,8 @@
 # tools/aws/regen_payment_cryptography_data_shapes.py.
 # src/main/resources/aws/identitystore-request-shapes.json, the Identity Store request constraints of the
 # operations it lists, is generated from botocore's model by tools/aws/regen_identitystore_shapes.py.
+# src/main/resources/aws/cloudmap-request-shapes.json, the Cloud Map request constraints of the operations it lists,
+# is generated from botocore's servicediscovery model by tools/aws/regen_cloudmap_shapes.py.
 # src/main/resources/aws/cloudfront-keyvaluestore-request-shapes.json, the CloudFront KeyValueStore data plane
 # request constraints, is generated from botocore's model by tools/aws/regen_cloudfront_keyvaluestore_shapes.py.
 # src/main/resources/aws/rds-ca-certificates.json, each Region's RDS certificate authorities, is
@@ -566,6 +568,7 @@ aws-data-sync-botocore: ## Regenerate only the AWS data derived from botocore, s
 	$(PYTHON) tools/aws/regen_payment_cryptography_data_shapes.py
 	$(PYTHON) tools/aws/regen_identitystore_shapes.py
 	$(PYTHON) tools/aws/regen_cloudfront_keyvaluestore_shapes.py
+	$(PYTHON) tools/aws/regen_cloudmap_shapes.py
 	$(PYTHON) tools/aws/regen_securityhub_shapes.py
 	$(PYTHON) tools/aws/regen_rekognition_shapes.py
 	$(PYTHON) tools/aws/regen_kinesis_shapes.py
@@ -788,6 +791,10 @@ aws-data-check-botocore: ## The AWS data derived from botocore must match a fres
 	}
 	@$(PYTHON) tools/aws/regen_identitystore_shapes.py --check || { \
 		echo "error: Identity Store request shapes are out of date; run 'make aws-data-sync'."; \
+		exit 1; \
+	}
+	@$(PYTHON) tools/aws/regen_cloudmap_shapes.py --check || { \
+		echo "error: Cloud Map request shapes are out of date; run 'make aws-data-sync'."; \
 		exit 1; \
 	}
 	@$(PYTHON) tools/aws/regen_cloudfront_keyvaluestore_shapes.py --check || { \
