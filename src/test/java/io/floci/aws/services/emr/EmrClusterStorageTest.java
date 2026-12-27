@@ -22,6 +22,7 @@ import com.github.dockerjava.api.exception.ConflictException;
 import com.github.dockerjava.api.exception.DockerException;
 import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.Container;
+import com.github.dockerjava.api.model.ContainerConfig;
 import com.github.dockerjava.api.model.ContainerHostConfig;
 import com.github.dockerjava.api.model.ContainerNetwork;
 import com.github.dockerjava.api.model.ContainerNetworkSettings;
@@ -64,11 +65,13 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
+import org.mockito.invocation.Invocation;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.lang.reflect.RecordComponent;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -76,6 +79,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -101,6 +105,7 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -120,6 +125,7 @@ import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockingDetails;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -1580,17 +1586,118 @@ class EmrClusterStorageTest {
     void aCoreNodeFoundRunningForHbaseOnS3WithoutASessionOfThisProcessStartsAgainAndATaskNodeStays() {
         nodesStart(coreName, taskName);
         when(awsEnv.flociEndpoint(false)).thenReturn("http://host.docker.internal:4566");
-        runningNodes(node(coreName, "running", IMAGE, CORE_HOST, true),
-                node(taskName, "running", IMAGE, TASK_HOST, false));
         ClusterStorage.Hbase hbase = new ClusterStorage.Hbase(Map.of("hbase.rootdir", "s3://tables/hbase/"), Map.of(),
                 Map.of(), Map.of(), true, null);
+        ClusterStorage.Yarn withHbase = TWO_NODES.withHbase(hbase);
+        runningNodes(node(coreName, "running", IMAGE, CORE_HOST, true, EmrClusterStorage.nodeSpec(withHbase, true)),
+                node(taskName, "running", IMAGE, TASK_HOST, false, EmrClusterStorage.nodeSpec(withHbase, false)));
 
-        storage.hdfs("j-1", "123456789012", "us-east-1", HOST, IMAGE, "floci-network", null,
-                () -> TWO_NODES.withHbase(hbase), NOT_STOPPED);
+        storage.hdfs("j-1", "123456789012", "us-east-1", HOST, IMAGE, "floci-network", null, () -> withHbase,
+                NOT_STOPPED);
 
         // The core node's region server reached S3 with a session an earlier process held; the task node runs none.
         verify(spec).withName(coreName);
         verify(spec, never()).withName(taskName);
+    }
+
+    @Test
+    void aCoreNodeFoundRunningWithoutTheHbaseItsClusterNowRunsStartsAgainAndATaskNodeStays() {
+        nodesStart(coreName, taskName);
+        // Both from before the cluster ran HBase.
+        runningNodes(node(coreName, "running", IMAGE, CORE_HOST, true),
+                node(taskName, "running", IMAGE, TASK_HOST, false));
+        ClusterStorage.Hbase hbase = new ClusterStorage.Hbase(Map.of(), Map.of(), Map.of(), Map.of(), false, null);
+
+        storage.hdfs("j-1", "123456789012", "us-east-1", HOST, IMAGE, "floci-network", null,
+                () -> TWO_NODES.withHbase(hbase), NOT_STOPPED);
+
+        // The core node starts again with a region server, on its data; the task node runs no HBase daemon.
+        verify(lifecycle).removeIfExistsStrict(coreName);
+        verify(spec).withName(coreName);
+        verify(spec, never()).withName(taskName);
+    }
+
+    @Test
+    void aNodesSpecIsTheSameForEqualSettingsInAnotherOrderAndThroughAResize() {
+        Map<String, String> site = new LinkedHashMap<>();
+        site.put("hbase.a", "1");
+        site.put("hbase.b", "2");
+        Map<String, String> reversed = new LinkedHashMap<>();
+        reversed.put("hbase.b", "2");
+        reversed.put("hbase.a", "1");
+        ClusterStorage.Yarn one = TWO_NODES.withCoreSite(site)
+                .withHbase(new ClusterStorage.Hbase(site, Map.of(), Map.of(), Map.of(), false, null));
+        ClusterStorage.Yarn other = CORE_ONLY.withCoreSite(reversed)
+                .withHbase(new ClusterStorage.Hbase(reversed, Map.of(), Map.of(), Map.of(), false, null))
+                .onNodes(List.of(CORE_NODE), 3, null).withPrimaryWorking(true);
+
+        assertEquals(EmrClusterStorage.primarySpec(false, METASTORE, one),
+                EmrClusterStorage.primarySpec(false, METASTORE, other));
+        assertEquals(EmrClusterStorage.nodeSpec(one, true), EmrClusterStorage.nodeSpec(other, true));
+        assertEquals(EmrClusterStorage.nodeSpec(one, false), EmrClusterStorage.nodeSpec(other, false));
+    }
+
+    @Test
+    void aNodesSpecTellsTwoSettingsFromOneWhoseValueReadsAsBoth() {
+        Map<String, String> two = new LinkedHashMap<>();
+        two.put("a", "1");
+        two.put("b", "2");
+        ClusterStorage.Yarn yarn = new ClusterStorage.Yarn(4096, 4);
+
+        assertNotEquals(EmrClusterStorage.nodeSpec(yarn.withCoreSite(two), true),
+                EmrClusterStorage.nodeSpec(yarn.withCoreSite(Map.of("a", "1, b=2")), true));
+        assertNotEquals(EmrClusterStorage.primarySpec(false, null, yarn.withHadoopFolder("null")),
+                EmrClusterStorage.primarySpec(false, null, yarn));
+    }
+
+    @Test
+    void aNodesSpecChangesWithEachDaemonAndSettingItsClusterAsksFor() {
+        ClusterStorage.Yarn yarn = new ClusterStorage.Yarn(4096, 4);
+        ClusterStorage.Hbase hbase = new ClusterStorage.Hbase(Map.of(), Map.of(), Map.of(), Map.of(), false, null);
+        String primary = EmrClusterStorage.primarySpec(false, null, yarn);
+        for (ClusterStorage.Yarn changed : List.of(yarn.withSparkHistory(true), yarn.withHistories(true, false),
+                yarn.withHistories(false, true), yarn.withHbase(hbase),
+                yarn.withFlinkHistory(new ClusterStorage.FlinkHistory(8082, Map.of())),
+                yarn.withServerPorts(List.of(8998)), yarn.withCoreSite(Map.of("hadoop.proxyuser.hue.hosts", "*")),
+                yarn.withHadoopFolder("/opt/hadoop"), new ClusterStorage.Yarn(8192, 4))) {
+            assertNotEquals(primary, EmrClusterStorage.primarySpec(false, null, changed), changed::toString);
+        }
+        assertNotEquals(primary, EmrClusterStorage.primarySpec(false, METASTORE, yarn));
+        assertNotEquals(primary, EmrClusterStorage.primarySpec(false, null, null));
+        // A core node runs HBase's region server, a task node none.
+        assertNotEquals(EmrClusterStorage.nodeSpec(yarn, true),
+                EmrClusterStorage.nodeSpec(yarn.withHbase(hbase), true));
+        assertEquals(EmrClusterStorage.nodeSpec(yarn, false), EmrClusterStorage.nodeSpec(yarn.withHbase(hbase), false));
+        assertNotEquals(EmrClusterStorage.nodeSpec(yarn, true), EmrClusterStorage.nodeSpec(yarn, false));
+        // In a namespace the steps share, no daemon of the cluster's settings runs.
+        assertEquals(EmrClusterStorage.primarySpec(true, null, null),
+                EmrClusterStorage.primarySpec(true, METASTORE, yarn.withSparkHistory(true)));
+    }
+
+    @Test
+    void eachSettingOfAClustersYarnIsInItsNodesSpecsOrIsOneAResizeChangesOrNoneOfTheirsReads() {
+        // A new setting goes in EmrClusterStorage.primarySpec or nodeSpec, or here, saying why it is no part of them.
+        Set<String> resized = Set.of("nodes", "replication", "primaryWorks");
+        Set<String> readByNoNode = Set.of("logFolder");
+        Set<String> inSpec = Set.of("memoryMb", "vcores", "hadoopFolder", "sparkHistory", "timelineServer", "tezUi",
+                "hbase", "flinkHistory", "sidecars", "coreSite", "serverPorts");
+        Set<String> all = new HashSet<>(resized);
+        all.addAll(readByNoNode);
+        all.addAll(inSpec);
+        assertEquals(all, components(ClusterStorage.Yarn.class));
+        assertEquals(Set.of("site", "log4j2", "environment", "zookeeperConfig", "s3", "role", "phoenix"),
+                components(ClusterStorage.Hbase.class));
+        assertEquals(Set.of("site", "log4j2"), components(ClusterStorage.Phoenix.class));
+        assertEquals(Set.of("webPort", "environment"), components(ClusterStorage.FlinkHistory.class));
+        assertEquals(Set.of("role", "settings", "queryEngine", "hdfs"), components(ClusterStorage.HiveMetastore.class));
+    }
+
+    private static Set<String> components(Class<? extends Record> type) {
+        Set<String> names = new HashSet<>();
+        for (RecordComponent component : type.getRecordComponents()) {
+            names.add(component.getName());
+        }
+        return names;
     }
 
     @Test
@@ -1710,7 +1817,7 @@ class EmrClusterStorageTest {
     void anHdfsInTheHostsNamespaceFoundRunningServesEachStepAsNoRelayServesItsCluster() {
         when(containerBuilder.resolveDockerNetwork(Optional.of("host"))).thenReturn(Optional.of("host"));
         when(lifecycle.probeContainer(hdfsName)).thenReturn(ContainerLiveness.RUNNING);
-        runningOn(hdfsName, "host");
+        runningOn(hdfsName, "host", EmrClusterStorage.primarySpec(true, null, null));
         ContainerExecStubs.completeEveryExec(docker, hdfsName, 0L, "", "");
         EmrMetadataRelays relays = mock(EmrMetadataRelays.class);
         EmrClusterStorage storage = withRelays(relays);
@@ -1909,7 +2016,7 @@ class EmrClusterStorageTest {
     void onTheHostsNetworkAStepReachesItsClustersHdfsAtTheHostsLoopback() {
         when(containerBuilder.resolveDockerNetwork(Optional.of("host"))).thenReturn(Optional.of("host"));
         when(lifecycle.probeContainer(hdfsName)).thenReturn(ContainerLiveness.RUNNING);
-        runningOn(hdfsName, "host");
+        runningOn(hdfsName, "host", EmrClusterStorage.primarySpec(true, null, null));
         ContainerExecStubs.completeEveryExec(docker, hdfsName, 0L, "", "");
 
         SparkJobRunner.Storage started = storage.hdfs("j-1", "123456789012", "us-east-1", HOST, IMAGE,
@@ -2512,6 +2619,42 @@ class EmrClusterStorageTest {
 
         verify(lifecycle).removeIfExistsStrict(hdfsName);
         verify(spec).withJoinedNetwork("floci-network");
+    }
+
+    @Test
+    void aPrimaryNodeFoundRunningWithOtherDaemonsThanItsClusterNowAsksForStartsAgainOnItsData() {
+        // An earlier Floci's, from before the cluster's Spark History Server was turned on.
+        when(lifecycle.probeContainer(hdfsName)).thenReturn(ContainerLiveness.RUNNING);
+        ClusterStorage.Yarn before = new ClusterStorage.Yarn(4096, 4);
+        runningOn(hdfsName, hdfsName, EmrClusterStorage.primarySpec(false, null, before));
+        when(lifecycle.createAndStart(any())).thenReturn(new ContainerLifecycleManager.ContainerInfo("c-9", Map.of()));
+        when(lifecycle.probeContainer("c-9")).thenReturn(ContainerLiveness.RUNNING);
+        when(lifecycle.resolveContainerNetworkIp("c-9", hdfsName)).thenReturn("172.18.0.10");
+        ContainerExecStubs.completeEveryExec(docker, "c-9", 0L, "", "");
+        ClusterStorage.Yarn now = before.withSparkHistory(true);
+
+        storage.hdfs("j-1", "123456789012", "us-east-1", HOST, IMAGE, "floci-network", null, () -> now, NOT_STOPPED);
+
+        verify(lifecycle).removeIfExistsStrict(hdfsName);
+        verify(lifecycle).createAndStart(any());
+        verify(spec).withNamedVolume(hdfsName, "/mnt");
+        verify(spec).withLabel(EmrClusterStorage.NODE_SPEC_LABEL, EmrClusterStorage.primarySpec(false, null, now));
+    }
+
+    @Test
+    void aPrimaryNodeAnEarlierFlociLeftWithNoSpecStartsAgainOnItsData() {
+        // From a Floci before node specs, whose daemons may be any.
+        when(lifecycle.probeContainer(hdfsName)).thenReturn(ContainerLiveness.RUNNING);
+        runningOn(hdfsName, hdfsName, Map::of);
+        when(lifecycle.createAndStart(any())).thenReturn(new ContainerLifecycleManager.ContainerInfo("c-9", Map.of()));
+        when(lifecycle.probeContainer("c-9")).thenReturn(ContainerLiveness.RUNNING);
+        when(lifecycle.resolveContainerNetworkIp("c-9", hdfsName)).thenReturn("172.18.0.10");
+        ContainerExecStubs.completeEveryExec(docker, "c-9", 0L, "", "");
+
+        storage.hdfs("j-1", "123456789012", "us-east-1", HOST, IMAGE, "floci-network", null, null, NOT_STOPPED);
+
+        verify(lifecycle).removeIfExistsStrict(hdfsName);
+        verify(lifecycle).createAndStart(any());
     }
 
     @Test
@@ -4100,7 +4243,7 @@ class EmrClusterStorageTest {
         when(currentContainer.resolveContainerId()).thenReturn(Optional.of("floci-container"));
         when(lifecycle.probeContainer(hdfsName)).thenReturn(ContainerLiveness.RUNNING);
         when(lifecycle.resolveContainerNetworkIp(hdfsName, hdfsName)).thenReturn("172.18.0.9");
-        runningOn(hdfsName, hdfsName);
+        runningOn(hdfsName, hdfsName, EmrClusterStorage.primarySpec(false, null, null));
         ContainerExecStubs.completeEveryExec(docker, hdfsName, 0L, "", "");
         storage.hdfs("j-1", "123456789012", "us-east-1", HOST, IMAGE, "floci-network", null, null, NOT_STOPPED);
         when(lifecycle.disconnectFromNetwork("floci-container", hdfsName)).thenReturn(false, true);
@@ -4292,7 +4435,7 @@ class EmrClusterStorageTest {
     void aClustersHdfsThatRunsIsUsedAsItIs() {
         when(lifecycle.probeContainer(hdfsName)).thenReturn(ContainerLiveness.RUNNING);
         when(lifecycle.resolveContainerNetworkIp(hdfsName, hdfsName)).thenReturn("172.18.0.6");
-        runningOn(hdfsName, hdfsName);
+        runningOn(hdfsName, hdfsName, EmrClusterStorage.primarySpec(false, null, null));
         ContainerExecStubs.completeEveryExec(docker, hdfsName, 0L, "", "");
 
         assertEquals("172.18.0.6", storage.hdfs("j-1", "123456789012", "us-east-1", HOST, IMAGE,
@@ -4552,7 +4695,7 @@ class EmrClusterStorageTest {
     @Test
     void aClustersHdfsWhoseReadinessDockerCannotLookAtWhileItRunsFailsTheStepAndIsLeftAsItIs() {
         when(lifecycle.probeContainer(hdfsName)).thenReturn(ContainerLiveness.RUNNING);
-        runningOn(hdfsName, hdfsName);
+        runningOn(hdfsName, hdfsName, EmrClusterStorage.primarySpec(false, null, null));
         when(docker.execCreateCmd(hdfsName)).thenThrow(new DockerException("The daemon is busy", 500));
 
         assertThrows(DockerException.class,
@@ -4611,7 +4754,7 @@ class EmrClusterStorageTest {
         // Known from a step's start.
         when(lifecycle.probeContainer(hdfsName)).thenReturn(ContainerLiveness.RUNNING);
         when(lifecycle.resolveContainerNetworkIp(hdfsName, hdfsName)).thenReturn("172.18.0.9");
-        runningOn(hdfsName, hdfsName);
+        runningOn(hdfsName, hdfsName, EmrClusterStorage.primarySpec(false, null, null));
         ContainerExecStubs.completeEveryExec(docker, hdfsName, 0L, "", "");
         storage.hdfs("j-1", "123456789012", "us-east-1", HOST, IMAGE, "floci-network", null, null, NOT_STOPPED);
 
@@ -4660,7 +4803,7 @@ class EmrClusterStorageTest {
         when(containerBuilder.resolveDockerNetwork(Optional.of("container:floci")))
                 .thenReturn(Optional.of("container:floci"));
         when(lifecycle.probeContainer(hdfsName)).thenReturn(ContainerLiveness.RUNNING);
-        runningOn(hdfsName, "container:3333");
+        runningOn(hdfsName, "container:3333", EmrClusterStorage.primarySpec(true, null, null));
         containerIdOf("floci", "3333");
         containerIdOf("3333", "3333");
         ContainerExecStubs.completeEveryExec(docker, hdfsName, 0L, "", "");
@@ -4697,7 +4840,7 @@ class EmrClusterStorageTest {
     void aResetOrAShutdownRemovesTheHdfsItFoundRunningAndKeepsTheVolumeOfItsData() {
         when(lifecycle.probeContainer(hdfsName)).thenReturn(ContainerLiveness.RUNNING);
         when(lifecycle.resolveContainerNetworkIp(hdfsName, hdfsName)).thenReturn("172.18.0.9");
-        runningOn(hdfsName, hdfsName);
+        runningOn(hdfsName, hdfsName, EmrClusterStorage.primarySpec(false, null, null));
         ContainerExecStubs.completeEveryExec(docker, hdfsName, 0L, "", "");
         storage.hdfs("j-1", "123456789012", "us-east-1", HOST, IMAGE, "floci-network", null, null, NOT_STOPPED);
 
@@ -4713,7 +4856,7 @@ class EmrClusterStorageTest {
     void anHdfsDockerKeptThroughATeardownIsRemovedByTheNext() {
         when(lifecycle.probeContainer(hdfsName)).thenReturn(ContainerLiveness.RUNNING);
         when(lifecycle.resolveContainerNetworkIp(hdfsName, hdfsName)).thenReturn("172.18.0.9");
-        runningOn(hdfsName, hdfsName);
+        runningOn(hdfsName, hdfsName, EmrClusterStorage.primarySpec(false, null, null));
         ContainerExecStubs.completeEveryExec(docker, hdfsName, 0L, "", "");
         storage.hdfs("j-1", "123456789012", "us-east-1", HOST, IMAGE, "floci-network", null, null, NOT_STOPPED);
         doThrow(new IllegalStateException("Failed to remove container " + hdfsName)).doNothing()
@@ -4851,13 +4994,19 @@ class EmrClusterStorageTest {
         when(list.exec()).thenReturn(List.of(nodes));
     }
 
+    // A node of a cluster whose YARN is TWO_NODES's but for its nodes, as Docker lists it.
     private static Container node(String name, String state, String image, String host, boolean core) {
+        return node(name, state, image, host, core, EmrClusterStorage.nodeSpec(TWO_NODES, core));
+    }
+
+    // A node that runs what spec says (EmrClusterStorage.NODE_SPEC_LABEL).
+    private static Container node(String name, String state, String image, String host, boolean core, String spec) {
         Container container = mock(Container.class);
         when(container.getNames()).thenReturn(new String[]{"/" + name});
         when(container.getState()).thenReturn(state);
         when(container.getImageId()).thenReturn(image);
         when(container.getLabels()).thenReturn(Map.of("io.floci.emr.node-host", host, "io.floci.emr.node-core",
-                String.valueOf(core)));
+                String.valueOf(core), EmrClusterStorage.NODE_SPEC_LABEL, spec));
         // On its cluster's network and on the one its steps run on.
         ContainerNetworkSettings networks = mock(ContainerNetworkSettings.class);
         when(networks.getNetworks()).thenReturn(Map.of("floci-network", new ContainerNetwork()));
@@ -5036,8 +5185,18 @@ class EmrClusterStorageTest {
     }
 
     // The container name runs with networkMode as its network mode, of the image the steps run in, as Docker inspects
-    // it.
+    // it, with the labels this test last created a container of that name with: none where it created none, as for
+    // one an earlier Floci left.
     private void runningOn(String name, String networkMode) {
+        runningOn(name, networkMode, () -> createdLabels(name));
+    }
+
+    // The same, an earlier Floci's container that runs what spec says (EmrClusterStorage.NODE_SPEC_LABEL).
+    private void runningOn(String name, String networkMode, String spec) {
+        runningOn(name, networkMode, () -> Map.of(EmrClusterStorage.NODE_SPEC_LABEL, spec));
+    }
+
+    private void runningOn(String name, String networkMode, Supplier<Map<String, String>> labels) {
         InspectContainerCmd inspect = mock(InspectContainerCmd.class);
         InspectContainerResponse response = mock(InspectContainerResponse.class);
         when(docker.inspectContainerCmd(name)).thenReturn(inspect);
@@ -5048,6 +5207,38 @@ class EmrClusterStorageTest {
         when(networks.getNetworks()).thenReturn(Map.of(networkMode, new ContainerNetwork(), "floci-network",
                 new ContainerNetwork()));
         when(response.getNetworkSettings()).thenReturn(networks);
+        ContainerConfig created = mock(ContainerConfig.class);
+        when(created.getLabels()).thenAnswer(asked -> labels.get());
+        when(response.getConfig()).thenReturn(created);
+    }
+
+    // The labels this test last gave a container named so, through spec, null where it gave it none.
+    private Map<String, String> createdLabels(String name) {
+        Map<String, String> labels = null;
+        String named = null;
+        for (Invocation invocation : mockingDetails(spec).getInvocations()) {
+            switch (invocation.getMethod().getName()) {
+                case "withName" -> {
+                    named = invocation.getArgument(0);
+                    if (name.equals(named)) {
+                        labels = new LinkedHashMap<>();
+                    }
+                }
+                case "withLabel" -> {
+                    if (name.equals(named)) {
+                        labels.put(invocation.getArgument(0), invocation.getArgument(1));
+                    }
+                }
+                case "withLabels" -> {
+                    if (name.equals(named)) {
+                        labels.putAll(invocation.getArgument(0));
+                    }
+                }
+                default -> {
+                }
+            }
+        }
+        return labels;
     }
 
     // Docker inspects the container nameOrId as the one of id.
