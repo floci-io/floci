@@ -147,9 +147,9 @@ class SchedulerStreamTargetsIntegrationTest {
         firehoseService.flush(stream);
 
         List<S3Object> objects = s3.listObjectsV2(r -> r.bucket(bucket)).contents();
+        objects.forEach(object -> cleanup.register(() -> s3.deleteObject(r -> r.bucket(bucket).key(object.key()))));
         assertEquals(1, objects.size());
         String key = objects.getFirst().key();
-        cleanup.register(() -> s3.deleteObject(r -> r.bucket(bucket).key(key)));
         assertTrue(s3.getObjectAsBytes(r -> r.bucket(bucket).key(key)).asUtf8String().startsWith("plain text"));
     }
 

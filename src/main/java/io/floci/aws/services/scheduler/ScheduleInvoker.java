@@ -243,6 +243,7 @@ public class ScheduleInvoker {
                 LOG.debugv("Scheduler delivered to EventBridge: {0}", arn);
             }
             case KINESIS -> {
+                requireEnabled("kinesis");
                 String partitionKey = partitionKey(schedule, attempt);
                 String violation = SmithyValidationErrors.lengthOutOfRange("partitionKey", partitionKey, 1, 256);
                 if (violation != null) {
@@ -254,6 +255,7 @@ public class ScheduleInvoker {
                 LOG.debugv("Scheduler delivered to Kinesis: {0}", arn);
             }
             case FIREHOSE -> {
+                requireEnabled("firehose");
                 firehoseService.putRecord(schedule.getAccountId(), targetRegion, deliveryStreamName(arn),
                         new Record(payload.getBytes(StandardCharsets.UTF_8)));
                 LOG.debugv("Scheduler delivered to Firehose: {0}", arn);

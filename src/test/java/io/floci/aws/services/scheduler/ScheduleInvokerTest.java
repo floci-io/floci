@@ -1600,6 +1600,17 @@ class ScheduleInvokerTest {
         verifyNoInteractions(kinesisService);
     }
 
+    @ParameterizedTest
+    @CsvSource({"kinesis," + STREAM_ARN, "firehose," + DELIVERY_STREAM_ARN})
+    void streamTargetOfADisabledServiceIsNotCalled(String service, String arn) {
+        invoker = invoker(new RegionResolver("us-east-1", "000000000000"), Set.of(service));
+
+        AwsException refused = assertThrows(AwsException.class, () -> invoke(roleTarget(arn, "{}"), "us-east-1"));
+
+        assertEquals("ServiceNotAvailableException", refused.getErrorCode());
+        verifyNoInteractions(kinesisService, firehoseService);
+    }
+
     @Test
     void firehoseTargetPutsTheInputInTheSchedulesAccount() {
         Target target = new Target();
