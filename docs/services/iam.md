@@ -2909,7 +2909,10 @@ on instead, in the ARN's account or the caller's and in the ARN's Region or the 
 tag handlers keep the ARN's account in the request's Region), and the request is refused if any is
 denied; one of a type AWS owns, whose ARN's account is `aws` (an IAM Identity Center application
 provider), is checked in that account alone, and so is one its service acts on in the account the ARN names
-(the sink an OAM `CreateLink` links to, a RAM invitation sent to the caller or a share another account owns). A
+(the sink an OAM `CreateLink` links to, a RAM invitation sent to the caller or a share another account owns), and
+one of an action the owner's resource policy grants another account, which a vendored source of its service lists
+(`RESOURCE_POLICY_SOURCES`; SNS's topic actions, from its developer guide): the generated request resources mark
+those resources as read in their own account (`inItsAccount`), in each Region, never also the caller's. A
 request leaving out an optional member holding the ARN of a resource its service then uses one of its own for
 is checked on the one the service finds: Resource Explorer's `Search` and `ListResources` with no `ViewArn`
 on the Region's default view. An action whose row the Service Authorization Reference splits into scenarios, one

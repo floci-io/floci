@@ -81,6 +81,7 @@ class RequestResourceMembersTest {
         RequestResourceMembers.Table parsed = parse(table);
         assertEquals(Map.of("getthing", List.of("thing"), "listthings", List.of()),
                 parsed.policyActions().get("svc"));
+        assertEquals(Set.of("GetThing", "ListThings"), parsed.policyActionNames().get("svc"));
         RequestResourceMembers.PolicyConditionKeys keys = parsed.policyConditionKeys().get("svc");
         assertTrue(keys.lists("svc:Mode"));
         assertTrue(keys.lists("SVC:mode"));
@@ -388,6 +389,38 @@ class RequestResourceMembersTest {
             }
             IllegalStateException failure = assertThrows(IllegalStateException.class, () -> parse(changed.toString()));
             assertTrue(failure.getMessage().contains("accountOnly"), failure.getMessage());
+        }
+    }
+
+    /**
+     * A resource read in the account its ARN names ({@code inItsAccount}) is one named by an ARN member or by members
+     * filling its format, the key true; anything else is refused.
+     */
+    @Test
+    void aResourceReadInItsAccountIsOneAnArnOrItsMembersName() throws Exception {
+        ObjectNode document = (ObjectNode) MAPPER.readTree("""
+                {
+                  "namespaces": {"example": ["example"]},
+                  "arnFormats": {"example": {"thing": "arn:${Partition}:example:${Region}:${Account}:thing/${Name}"}},
+                  "operations": {"example:Read": {"resources": [
+                    {"types": ["thing"], "arn": "ThingArn", "apis": ["json/2012-11-05"], "inItsAccount": true},
+                    {"type": "thing", "fill": {"Name": "Name"}, "apis": ["json/2012-11-05"], "inItsAccount": true},
+                    {"type": "thing", "fill": {"Name": "Other"}, "apis": ["json/2012-11-05"]}
+                  ]}}
+                }
+                """);
+        assertEquals(List.of(true, true, false), parse(document.toString()).operations().get("example:Read").stream()
+                .map(RequestResourceMembers.Resource::inItsAccount).toList());
+        for (int variant = 0; variant < 3; variant++) {
+            ObjectNode changed = document.deepCopy();
+            ArrayNode resources = (ArrayNode) changed.path("operations").path("example:Read").path("resources");
+            switch (variant) {
+                case 0 -> ((ObjectNode) resources.get(0)).put("inItsAccount", false);
+                case 1 -> ((ObjectNode) resources.get(1)).put("inItsAccount", "true");
+                default -> ((ObjectNode) resources.get(1)).putObject("fill");
+            }
+            IllegalStateException failure = assertThrows(IllegalStateException.class, () -> parse(changed.toString()));
+            assertTrue(failure.getMessage().contains("in its account"), failure.getMessage());
         }
     }
 

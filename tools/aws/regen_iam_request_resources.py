@@ -503,6 +503,7 @@ import fetch_ses_address_conditions
 import fetch_ses_override_permissions
 import fetch_ses_sending_conditions
 import fetch_smithy_required_actions
+import fetch_sns_topic_policy_actions
 import fetch_sqs_owner_accounts
 import fetch_sqs_redrive_permissions
 import fetch_ssm_conditions
@@ -686,6 +687,30 @@ UNPARTITIONED_RE = re.compile(r"does not have partitions, do not include partiti
 # ---------------------------------------------------------------------------------------------------------------------
 PATH_SOURCES: dict[str, Path] = {
     "apigateway": REPO_ROOT / "tools/aws/sources/apigateway-arn-formats.json",
+}
+
+# ---------------------------------------------------------------------------------------------------------------------
+# RESOURCE_POLICY_SOURCES: the namespaces whose documentation says what a resource policy of theirs grants, and the
+# vendored sources that say so. Each gives the actions a policy grants another account on the resource it is attached
+# to (`actions`), with the sentence saying such a grant lets that account act on the resource (`grants`), and the
+# actions a policy may name that the Service Reference does not list (`policyOnly`), each with what was recorded of it.
+#
+# Granted for SNS. Its developer guide lists the actions a topic policy grants ("Amazon SNS supports the actions shown
+# in the following table") and says what a grant to another account gives it ("After this statement is added, the AWS
+# account 1111-2222-3333 will have permission to publish messages to the topic" of 444455556666), so a request of one
+# of those actions naming another account's topic acts on that topic, which `with_in_its_account` reads in the account
+# its ARN names. AWS's emulator of SNS gives the actions a policy statement of SNS may name as the operations of its
+# model and one action beyond them, which no operation has ("Recorded evidence: a topic access policy whose statement
+# allows `SNS:Subscribe`, `SNS:Receive` and `SNS:GetTopicAttributes` is accepted and takes effect on the topic's
+# authorization decisions"), which `policy_actions` adds to the namespace's actions, acting on no type, as the source
+# names none. tools/aws/fetch_sns_topic_policy_actions.py vendors both. Each file is written by its own script from its
+# sources, unchanged, and the generator only reads it: nothing about an action is stated here.
+# ---------------------------------------------------------------------------------------------------------------------
+RESOURCE_POLICY_SOURCES: dict[str, Path] = {
+    "sns": fetch_sns_topic_policy_actions.OUTPUT,
+}
+RESOURCE_POLICY_FETCHERS = {
+    "sns": fetch_sns_topic_policy_actions,
 }
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -2101,7 +2126,9 @@ def policy_actions(documents: list[dict], namespaces: set[str]) -> dict[str, dic
     naming an action it does not define ("Policy has invalid action") and one whose action acts on no resource of its
     statement ("Action does not apply to any resource(s) in statement"), as PutBucketPolicy answered on AWS. A type the
     reference gives no ARN format (`ivs`'s Stage-Logging-Configuration) is one no policy can name a resource of, so it
-    is not listed."""
+    is not listed. A namespace's vendored source of the actions its policies alone name (`RESOURCE_POLICY_SOURCES`)
+    adds each of them, acting on no type; one the Service Reference lists, or a source of another namespace's actions,
+    fails the generation, the source no longer saying what the Service Reference does not."""
     found = {}
     for document in sorted(documents, key=lambda document: document["Name"]):
         if document["Name"] in namespaces:
@@ -2109,7 +2136,50 @@ def policy_actions(documents: list[dict], namespaces: set[str]) -> dict[str, dic
             found[document["Name"]] = {
                 action["Name"]: sorted({resource["Name"] for resource in action.get("Resources") or []} & named)
                 for action in sorted(document.get("Actions", []), key=lambda action: action["Name"])}
+    for namespace, path in sorted(RESOURCE_POLICY_SOURCES.items()):
+        if namespace not in found:
+            continue
+        source = resource_policy_source(namespace, path)
+        for each in source.get("policyOnly", []):
+            if each["action"] in found[namespace]:
+                raise ValueError(f"{path.name} gives {namespace}:{each['action']} as an action no operation has, "
+                                 "which the Service Reference lists: run its fetcher")
+            found[namespace][each["action"]] = []
+        found[namespace] = dict(sorted(found[namespace].items()))
     return found
+
+
+def resource_policy_source(namespace: str, path: Path) -> dict:
+    """The namespace's vendored source of what its resource policies grant (`RESOURCE_POLICY_SOURCES`); one giving the
+    actions of another namespace fails the generation."""
+    source = json.loads(path.read_text(encoding="utf-8"))
+    if source.get("namespace") != namespace:
+        raise ValueError(f"{path.name} gives the actions of {source.get('namespace')}, not of {namespace}")
+    return source
+
+
+def granted_in_its_account() -> frozenset[str]:
+    """The actions a resource policy of a namespace grants another account on the resource it is attached to, as its
+    vendored source (`RESOURCE_POLICY_SOURCES`) lists them: a request of one naming another account's resource acts on
+    that resource, in its account."""
+    return frozenset(f"{namespace}:{action}" for namespace, path in sorted(RESOURCE_POLICY_SOURCES.items())
+                     for action in resource_policy_source(namespace, path).get("actions", []))
+
+
+def with_in_its_account(entry: dict | None, granted: frozenset[str]) -> dict | None:
+    """The operation's entry, each resource its request names by an ARN or by members filling the format, of a type
+    its action acts on, read in the account its ARN names (`inItsAccount`), where the action is one a resource policy
+    grants another account (`granted_in_its_account`): the request acts on that resource, and the caller's own of that
+    name is no resource it names. Every other resource, and every operation of another action, is as it was."""
+    if not entry or entry.get("action") not in granted:
+        return entry
+    acted = set(entry.get("types") or [])
+    found = []
+    for resource in entry.get("resources") or []:
+        named = ("arn" in resource and set(resource.get("types") or []) <= acted) \
+            or (resource.get("type") in acted and bool(resource.get("fill")))
+        found.append({**resource, "inItsAccount": True} if named else resource)
+    return {**entry, "resources": found}
 
 
 def policy_condition_keys(documents: list[dict], namespaces: set[str]) -> dict[str, dict[str, list]]:
@@ -10474,6 +10544,8 @@ def build(documents: list[dict], provenance: str, data: Path, botocore: str) -> 
     dataset = dataset_rows(namespaces, formats, acted, data)
     operations = dict(sorted({**operations, **{operation: with_routed(operations.get(operation), entry)
                                                for operation, entry in dataset.items()}}.items()))
+    granted = granted_in_its_account()
+    operations = {operation: with_in_its_account(entry, granted) for operation, entry in operations.items()}
     unqualified = unqualified_types(formats, operations, namespaces, data)
     alternates = alternate_formats(formats)
     listed_actions = policy_actions(documents, read_namespaces)
@@ -11778,7 +11850,8 @@ def _resource_problems(operation: str, resource: object, types: set[str], format
                 or len(kinds) != 1 or not all(kind in types and kind in formats for kind in kinds):
             return [f"{operation} names {resource!r}, which is no type its action acts on signed for"]
         return _conditions_problems(operation, kinds, resource)
-    if not isinstance(resource, dict) or not ({"types", "arn"} <= set(resource) <= {"types", "arn", "made", "endpoint"}
+    if not isinstance(resource, dict) or not ({"types", "arn"} <= set(resource) <= {"types", "arn", "made", "endpoint",
+                                                                                    "inItsAccount"}
                                               or {"types", "through"} <= set(resource) <= {"types", "through", "when",
                                                                                             "endpoint", "described"}
                                               or {"type", "fill"} <= set(resource) <= {"type", "fill", "when", "unless", "arnOf", "account", "accountOnly",
@@ -11786,8 +11859,12 @@ def _resource_problems(operation: str, resource: object, types: set[str], format
                                                                                        "default", "whenDefault", "unlessDefault",
                                                                                        "defaults", "partialArn", "path",
                                                                                        "renames", "catalog", "used",
-                                                                                       "route", "oneOf", "region"}):
+                                                                                       "route", "oneOf", "region",
+                                                                                       "inItsAccount"}):
         return [f"{operation} names {resource!r}, which is neither an ARN member nor a type's variables"]
+    if "inItsAccount" in resource and (resource["inItsAccount"] is not True
+                                       or not (resource.get("arn") or resource.get("fill"))):
+        return [f"{operation} names {resource!r} in its account, not true beside an ARN member or filled variables"]
     if "route" in resource and (not isinstance(resource["route"], str)
                                 or not re.fullmatch(r"(/[a-z0-9_]+)+", resource["route"])
                                 or resource.get("fill") != {} or not resource.get("fixed")):
@@ -12105,6 +12182,7 @@ def derive(document: dict, data: Path) -> list[str]:
                                         set(document["namespaces"]))
         dataset = dataset_rows(document["namespaces"], document["arnFormats"],
                                {entry["action"]: entry["types"] for entry in document["operations"].values()}, data)
+        granted = granted_in_its_account()
     except ValueError as e:
         return problems + [str(e)]
     for operation, entry in document["operations"].items():
@@ -12112,9 +12190,10 @@ def derive(document: dict, data: Path) -> list[str]:
         models = told_apart(load_models(data, set(document["namespaces"][namespace])), operation.split(":", 1)[1])
         if operation in routes_read and not any(operation.split(":", 1)[1] in model.get("operations", {})
                                                 for model in models.values()):
-            if routes_read[operation] != entry:
+            routed_entry = with_in_its_account(routes_read[operation], granted)
+            if routed_entry != entry:
                 problems.append(f"{operation}: the file gives {json.dumps(entry)}, the vendored routes of its "
-                                f"endpoint give {json.dumps(routes_read[operation])}")
+                                f"endpoint give {json.dumps(routed_entry)}")
             continue
         expected = with_read_apis(entry_for(
             operation, {"action": entry["action"], "types": entry["types"],
@@ -12127,6 +12206,7 @@ def derive(document: dict, data: Path) -> list[str]:
         except ValueError as e:
             problems.append(str(e))
             continue
+        expected = with_in_its_account(expected, granted)
         if expected != entry:
             problems.append(f"{operation}: the file has {json.dumps(entry)}, botocore gives {json.dumps(expected)}")
     try:
@@ -12432,6 +12512,7 @@ def main(argv: list[str] | None = None) -> int:
             untrue += verify_sources(CONTAINER_KEY_SOURCES, CONTAINER_KEY_FETCHERS)
             untrue += verify_sources(MEMBER_SOURCES, MEMBER_FETCHERS)
             untrue += verify_sources(DIMENSION_SOURCES, DIMENSION_FETCHERS)
+            untrue += verify_sources(RESOURCE_POLICY_SOURCES, RESOURCE_POLICY_FETCHERS)
             # EC2 has sample and ARN format sources too, so verified apart.
             untrue += verify_sources(INHERITED_PARAMETER_SOURCES, INHERITED_PARAMETER_FETCHERS)
             # Under the namespace of the action the source says sending to its endpoint needs.
