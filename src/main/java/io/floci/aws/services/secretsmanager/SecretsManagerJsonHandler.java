@@ -48,6 +48,11 @@ public class SecretsManagerJsonHandler {
     private static final int MAX_BATCH_SECRET_IDS = 20;
     private static final int MAX_RESOURCE_POLICY_LENGTH = 20480;
     private static final String DEFAULT_POLICY = "default";
+    /** What a request creating a cross-account replica can't include, its primary giving it. */
+    private static final List<String> NOT_ON_REPLICA =
+            List.of("SecretString", "SecretBinary", "Description", "AddReplicaRegions", "Type");
+    private static final List<String> REPLICA_RESTRICTIONS =
+            List.of("SameOrg", CrossAccountReplicator.NO_RESTRICTION);
     private static final String SORT_BY_CREATED_DATE = "created-date";
     private static final List<String> SORT_BY_VALUES =
             List.of(SORT_BY_CREATED_DATE, "last-accessed-date", "last-changed-date", "name");
@@ -116,6 +121,8 @@ public class SecretsManagerJsonHandler {
             case "ReplicateSecretToRegions" -> () -> handleReplicateSecretToRegions(request, region);
             case "RemoveRegionsFromReplication" -> () -> handleRemoveRegionsFromReplication(request, region);
             case "StopReplicationToReplica" -> () -> handleStopReplicationToReplica(request, region);
+            case "AssociateCrossAccountReplica" -> () -> handleAssociateCrossAccountReplica(request, region);
+            case "DisassociateCrossAccountReplica" -> () -> handleDisassociateCrossAccountReplica(request, region);
             default -> null;
         };
         if (served == null) {
@@ -125,7 +132,7 @@ public class SecretsManagerJsonHandler {
         }
         // A number for a boolean, which IAM gives no condition key, is refused before anything reads it.
         SHAPES.checkKnown(action, request);
-        Response response = served.get();
+        Response response = CrossAccountReplicator.servedFor(authorization, served);
         if (response.getStatus() == 200 && ("PutSecretValue".equals(action) || "UpdateSecret".equals(action))) {
             eventPublisher.secretWritten(action, request, (JsonNode) response.getEntity(), region, authorization);
         }
@@ -272,6 +279,17 @@ public class SecretsManagerJsonHandler {
         String clientRequestToken = request.hasNonNull("ClientRequestToken")
                 ? JsonNodes.asText(request.path("ClientRequestToken")) : null;
         List<Secret.Tag> tags = parseTags(request);
+        if (request.hasNonNull("CrossAccountPrimaryARN")) {
+            NOT_ON_REPLICA.stream().filter(request::hasNonNull).findFirst().ifPresent(member -> {
+                throw new AwsException("InvalidParameterException",
+                        "You can't specify " + member + " when you specify CrossAccountPrimaryARN.", 400);
+            });
+            Secret replica = service.createCrossAccountReplica(name,
+                    JsonNodes.asText(request.path("CrossAccountPrimaryARN")), kmsKeyId, tags, clientRequestToken,
+                    region);
+            return Response.ok(objectMapper.createObjectNode().put("ARN", replica.getArn())
+                    .put("Name", replica.getName())).build();
+        }
 
         Secret secret = service.createSecret(name, secretString, secretBinary, description, kmsKeyId,
                 tags, null, clientRequestToken, region);
@@ -451,9 +469,22 @@ public class SecretsManagerJsonHandler {
             response.put("PrimaryRegion", region);
             response.set("ReplicationStatus", replicationStatusNode(secret));
         }
+        if (secret.getCrossAccountReplica() != null) {
+            response.putArray("CrossAccountReplicas").add(withValues(secret.getCrossAccountReplica()));
+        }
+        if (secret.getCrossAccountPrimary() != null) {
+            response.set("CrossAccountPrimary", withValues(secret.getCrossAccountPrimary()));
+        }
         response.set("Tags", tagsNode(secret));
         putVersionStages(response, "VersionIdsToStages", secret);
         return Response.ok(response).build();
+    }
+
+    /** A side of a cross-account link as DescribeSecret answers it, a member with no value left out. */
+    private ObjectNode withValues(Object link) {
+        ObjectNode node = objectMapper.valueToTree(link);
+        node.removeNulls();
+        return node;
     }
 
     private static Comparator<Secret> sortComparator(String sortBy) {
@@ -932,7 +963,10 @@ public class SecretsManagerJsonHandler {
         return new AwsException("InvalidNextTokenException", "Invalid NextToken", 400);
     }
 
-    /** A secret has the default policy or none, so the list is one page and no request has a token to give back. */
+    /**
+     * A secret has the default policy at most, and a cross-account replica the managed one, so the list is one page and
+     * no request has a token to give back.
+     */
     private Response handleListResourcePolicies(JsonNode request, String region) {
         maxResults(request, 100, 100);
         if (request.hasNonNull("NextToken")) {
@@ -943,6 +977,9 @@ public class SecretsManagerJsonHandler {
         ArrayNode policies = response.putArray("ResourcePolicies");
         if (secret.getResourcePolicy() != null) {
             policies.addObject().put("PolicyName", DEFAULT_POLICY);
+        }
+        if (secret.getCrossAccountPrimary() != null) {
+            policies.addObject().put("PolicyName", ReplicationAccess.replication().policy().name());
         }
         return Response.ok(response).build();
     }
@@ -963,11 +1000,16 @@ public class SecretsManagerJsonHandler {
     private Response handleGetResourcePolicy(JsonNode request, String region) {
         String secretId = JsonNodes.asText(request.path("SecretId"));
         Secret secret = service.getResourcePolicy(secretId, region);
-        if (!namesDefaultPolicy(request)) {
-            throw new AwsException("ResourceNotFoundException",
-                    "Secrets Manager can't find the specified resource policy.", 400);
-        }
         ObjectNode response = objectMapper.createObjectNode();
+        if (!namesDefaultPolicy(request)) {
+            String managed = ReplicationAccess.replication().policy().name();
+            String policy = SecretsManagerService.managedPolicy(secret)
+                    .filter(held -> managed.equals(JsonNodes.asText(request.path("PolicyName"))))
+                    .orElseThrow(() -> new AwsException("ResourceNotFoundException",
+                            "Secrets Manager can't find the specified resource policy.", 400));
+            return Response.ok(response.put("ARN", secret.getArn()).put("Name", secret.getName())
+                    .put("PolicyName", managed).put("ResourcePolicy", policy)).build();
+        }
         response.put("ARN", secret.getArn());
         response.put("Name", secret.getName());
         response.put("PolicyName", DEFAULT_POLICY);
@@ -1109,6 +1151,37 @@ public class SecretsManagerJsonHandler {
         response.put("ARN", primary.getArn());
         response.set("ReplicationStatus", replicationStatusNode(primary));
         return Response.ok(response).build();
+    }
+
+    /** The association answers before AWS has copied the secret, so it reports the copy under way. */
+    private Response handleAssociateCrossAccountReplica(JsonNode request, String region) {
+        String restriction = JsonNodes.asText(request.path("ReplicaRestriction"), null);
+        if (restriction != null && !REPLICA_RESTRICTIONS.contains(restriction)) {
+            throw SmithyValidationErrors.validationException(SmithyValidationErrors.notInEnum(restriction,
+                    "replicaRestriction", REPLICA_RESTRICTIONS));
+        }
+        String replicaArn = replicaArn(request);
+        Secret primary = service.associateCrossAccountReplica(new CrossAccountReplicator.Association(
+                JsonNodes.asText(request.path("SecretId")), replicaArn, restriction,
+                JsonNodes.asText(request.path("ReplicationRoleARN"), null)), region);
+        return Response.ok(objectMapper.createObjectNode().put("ARN", primary.getArn())
+                .put("CrossAccountReplicaARN", replicaArn)
+                .put("ReplicationStatus", CrossAccountReplicator.IN_PROGRESS)).build();
+    }
+
+    private Response handleDisassociateCrossAccountReplica(JsonNode request, String region) {
+        String replicaArn = replicaArn(request);
+        Secret primary = service.disassociateCrossAccountReplica(JsonNodes.asText(request.path("SecretId")),
+                replicaArn, region);
+        return Response.ok(objectMapper.createObjectNode().put("ARN", primary.getArn())
+                .put("CrossAccountReplicaARN", replicaArn)).build();
+    }
+
+    private static String replicaArn(JsonNode request) {
+        if (!request.hasNonNull("CrossAccountReplicaARN")) {
+            throw new AwsException("InvalidParameterException", "You must provide CrossAccountReplicaARN.", 400);
+        }
+        return JsonNodes.asText(request.path("CrossAccountReplicaARN"));
     }
 
     private Response handleStopReplicationToReplica(JsonNode request, String region) {

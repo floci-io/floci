@@ -429,6 +429,9 @@ VENDED_LOG_DELIVERY_PERMISSIONS = REPO_ROOT / "tools/aws/sources/vended-log-deli
 # The Secrets Manager user guide's sentences on the request to AWS KMS a read of a secret makes as its caller, as
 # tools/aws/fetch_secretsmanager_kms_permissions.py copies them.
 SECRETSMANAGER_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/secretsmanager-kms-permissions.json"
+# What the Secrets Manager user guide says cross-account replication needs and on which secret, and the resource policy
+# Secrets Manager attaches to the replica, as tools/aws/fetch_secretsmanager_cross_account_replication.py copies them.
+SECRETSMANAGER_CROSS_ACCOUNT = REPO_ROOT / "tools/aws/sources/secretsmanager-cross-account-replication.json"
 # The AWS KMS developer guide's AWS KMS permissions a Parameter Store caller needs for a SecureString value, with its
 # sentences on the parameter a read decrypts with and on the encryption context Parameter Store sends, as
 # tools/aws/fetch_ssm_kms_permissions.py copies them.
@@ -2143,6 +2146,13 @@ def load_vended_log_delivery_permissions(source: Path = VENDED_LOG_DELIVERY_PERM
 def load_secretsmanager_kms_permissions(source: Path = SECRETSMANAGER_KMS_PERMISSIONS) -> dict:
     """The vendored Secrets Manager user guide's sentences on the request to AWS KMS a read of a secret makes. The file
     is required: without it a request naming a secret would not be checked for the key it is encrypted with."""
+    return json.loads(source.read_text(encoding="utf-8"))
+
+
+def load_secretsmanager_cross_account(source: Path = SECRETSMANAGER_CROSS_ACCOUNT) -> dict:
+    """The vendored Secrets Manager user guide's steps of cross-account replication, with what each needs, and the
+    resource policy of a replica. The file is required: without it a secret would be replicated to another account with
+    nothing beside the operation's own action."""
     return json.loads(source.read_text(encoding="utf-8"))
 
 
@@ -4092,6 +4102,181 @@ def secret_and_key_companions(documents: list[dict], source: dict | None, models
         raise ValueError(f"botocore documents no request as needing the read of a secret of {sorted(named)} and the "
                          f"use of its key: its wording changed")
     return found
+
+
+# botocore's documentation of a request member naming the secret a step of cross-account replication is on ("The ARN or
+# name of the primary secret in your account to replicate.", "The ARN of a primary secret in another Amazon Web Services
+# account."), and of the one member a request makes a cross-account replica by.
+NAMED_SECRET_RE = re.compile(r"^The ARN(?: or name)? of (?:the|a) (?P<secret>[a-z]+ secret)\b")
+MAKES_REPLICA_RE = re.compile(r"\bInclude this field to create a cross-account replica secret\b")
+# botocore's documentation of the member of a secret's record a cross-account replica alone has.
+IS_REPLICA_RE = re.compile(r"\bthis cross-account replica secret\b.*\bomitted if the secret is not a cross-account "
+                           r"replica\b")
+
+
+def cross_account_replication(documents: list[dict], source: dict | None, model: dict | None = None,
+                              kms_model: dict | None = None) -> tuple[dict, dict]:
+    """What the operations of Secrets Manager's cross-account replication need beside their own action, from the user
+    guide's steps (`source`, `load_secretsmanager_cross_account`), as the companions of each operation and as what the
+    association makes on the caller's behalf (`crossAccountReplication`). A step's first action is its operation's.
+
+    A companion is an action the reference lists the operation as authorized by: on every request where the step gives
+    it the secret the operation's own action is on (AssociateCrossAccountReplica's secretsmanager:GetSecretValue, both
+    "on the primary secret"); where the request makes a replica, by the one member botocore documents so ("Include this
+    field to create a cross-account replica secret": `CrossAccountPrimaryARN`); and where neither, by the member of the
+    secret's record that a replica alone has ("This field is omitted if the secret is not a cross-account replica":
+    `CrossAccountPrimary`), as StopReplicationToReplica also promotes a replica in another Region. One the guide says a
+    condition key names the policy for (`policyName`) carries that key with the name of the policy, as does one the
+    reference gives the key.
+
+    The other actions are requests Secrets Manager makes as the caller: `accept`, on the replica, and `keyUses`, on the
+    key of each secret, by the member of the request naming the secret (`on`, `of`), found by botocore's documentation
+    of it ("The ARN of the replica secret in the other account": `NAMED_SECRET_RE`). The accept carries each condition
+    key the reference gives it that a member of the request is named as, and each its policy compares: the ARN of the
+    primary as the member naming that secret, any other value as it stands. No page says which secret a key named as
+    that member (`SecretId`) holds for a request on the replica, so it is not carried. A use of a key carries the encryption
+    context the guide scopes it by. `policy` is the resource policy, by the operation and the member making the
+    replica, with the primary's ARN, account and partition written `${PrimaryArn}`, `${PrimaryAccount}` and
+    `${Partition}`.
+
+    A step whose actions the reference does not list, a secret no one member names, a use of a key in no context, or a
+    policy comparing another resource fails rather than dropping a check."""
+    by_name = {document.get("Name"): document for document in documents}
+    namespace = source["managedPolicy"]["document"]["Statement"][0]["Action"].split(":", 1)[0] if source else None
+    if namespace not in by_name:
+        return {}, {}
+    data = resolve_botocore_data(None)[0] if model is None or kms_model is None else None
+    if model is None:
+        model = load_model(latest_model_dir(data, "secretsmanager"))
+    if kms_model is None:
+        kms_model = load_model(latest_model_dir(data, "kms"))
+    endpoint, policy = model["metadata"]["endpointPrefix"], source["managedPolicy"]
+    listed = {operation["Name"]: {f"{service}:{each}" for service, each in _authorized_actions(namespace, operation)}
+              for operation in by_name[namespace].get("Operations") or []}
+    if not any(step["needs"][0]["action"].split(":", 1)[1] in listed for step in source["steps"]):
+        # The document describes other operations of the service only.
+        return {}, {}
+
+    def one(found: list, what: str):
+        if len(found) != 1:
+            raise ValueError(f"cross-account replication: {what} is {found}, not one")
+        return found[0]
+
+    def documented(members: dict, pattern: re.Pattern) -> list[str]:
+        return [name for name, member in sorted(members.items())
+                if pattern.search(_documentation_text(member.get("documentation") or ""))]
+
+    def reference(action: str) -> tuple[dict, str]:
+        entry, kinds = _action_and_types(by_name, action)
+        return entry or {}, one(kinds, f"the resource type the Service Reference gives {action}")
+
+    companions_found: dict[str, list[dict]] = {}
+    association, making = None, None
+    for step in source["steps"]:
+        own, *others = step["needs"]
+        operation = own["action"].split(":", 1)[1]
+        members = _shape_members(model, (model["operations"].get(operation) or {}).get("input"))
+        if not members or own["action"] not in listed.get(operation, set()):
+            raise ValueError(f"cross-account replication: \"{step['sentence']}\" names no operation of {namespace}")
+        named = {each["secret"]: name for name in members
+                 if (each := NAMED_SECRET_RE.match(_documentation_text(members[name].get("documentation") or "")))}
+        makes = documented(members, MAKES_REPLICA_RE)
+        if makes:
+            making = {"operation": operation, "member": one(makes, f"the member making {operation}'s replica")}
+        elsewhere = []
+        for need in others:
+            if need["action"] not in listed[operation]:
+                elsewhere.append(need)
+                continue
+            keys = reference(need["action"])[0].get("ActionConditionKeys") or []
+            named_policy = {"keys": {source["policyName"]["key"]: {"value": policy["name"]}}} \
+                if source["policyName"]["key"] in keys else {}
+            if "on" in need:
+                if need["on"] != own.get("on"):
+                    raise ValueError(f"cross-account replication: {operation} needs {need['action']} on the "
+                                     f"{need['on']}, not on the secret it is itself checked on")
+                where = {"always": True}
+            elif makes:
+                where = {"member": making["member"]}
+            else:
+                record = _shape_members(model, model["operations"]["DescribeSecret"].get("output"))
+                where = {"held": one(documented(record, IS_REPLICA_RE), "the member a replica alone has")}
+            companions_found.setdefault(operation, []).append(
+                {"action": need["action"], **where, **named_policy, "callerPolicyWhenChained": False})
+        if elsewhere:
+            if association is not None:
+                raise ValueError("cross-account replication: two steps need actions of another secret or its key")
+            association = operation, members, named, elsewhere
+    if association is None or making is None:
+        raise ValueError("cross-account replication: no step associates a replica, or none makes one")
+    operation, members, named, elsewhere = association
+
+    accepted = one([need for need in elsewhere if "on" in need], "the action on the replica")
+    entry, kind = reference(accepted["action"])
+    statement = one(policy["document"]["Statement"], "the statement of the replica's policy")
+    if statement["Action"] != accepted["action"] or policy["on"] != accepted["on"]:
+        raise ValueError(f"cross-account replication: the replica's policy allows {statement['Action']}, not "
+                         f"{accepted['action']}")
+    others = {member for secret, member in named.items() if secret != accepted["on"]}
+    keys = {key: {"member": key.split(":", 1)[1]} for key in entry.get("ActionConditionKeys") or []
+            if key.startswith(namespace + ":") and key.split(":", 1)[1] in set(members) - others}
+    primary_member = one(sorted(others), "the member naming the primary secret")
+    primary_arn = None
+    for compared in statement["Condition"].values():
+        for key, value in compared.items():
+            if str(value).startswith("arn:"):
+                primary_arn = value
+                keys[key] = {"member": primary_member}
+            else:
+                keys[key] = {"value": value}
+    root = re.fullmatch(r"arn:(?P<partition>[^:]+):iam::(?P<account>\d{12}):root", str(statement["Principal"].get("AWS")))
+    if root is None or primary_arn is None or primary_arn.split(":")[1:5:3] != [root["partition"], root["account"]]:
+        raise ValueError("cross-account replication: the replica's policy does not name the primary secret and the "
+                         "root of its account")
+    document = json.loads(json.dumps(policy["document"]).replace(primary_arn, "${PrimaryArn}").replace(
+        root.group(0), "arn:${Partition}:iam::${PrimaryAccount}:root"))
+
+    context = source["context"]
+    context_member = "".join(word.capitalize() for word in context["named"].split())
+    uses = []
+    for need in (need for need in elsewhere if "keyOf" in need):
+        entry_of_key, key_kind = reference(need["action"])
+        sent = _shape_members(kms_model, kms_model["operations"][need["action"].split(":", 1)[1]].get("input"))
+        if context["uses"].get(need["action"]) != need["keyOf"] or context_member not in sent \
+                or need["keyOf"] not in named:
+            raise ValueError(f"cross-account replication: {need['action']} is on the key of the {need['keyOf']}, which "
+                             f"the guide's encryption context or no member of {operation} names")
+        uses.append({**_forwarded_use(need["action"], entry_of_key, key_kind, endpoint), "of": named[need["keyOf"]],
+                     "context": {"member": context_member, "key": context["key"], "arn": "resource"}})
+    if not uses:
+        raise ValueError("cross-account replication: the association uses no key")
+    accept = {"action": accepted["action"], "type": kind, "endpoint": endpoint, "on": named[accepted["on"]],
+              "keys": dict(sorted(keys.items()))}
+    return {namespace: companions_found}, {namespace: {
+        "operation": operation, "accept": accept, "keyUses": uses,
+        "policy": {**making, "name": policy["name"], "document": document}}}
+
+
+def _cross_account_replication_holds(section: object) -> bool:
+    """Whether what each service's cross-account replication makes on its caller's behalf is an action on the replica
+    with its condition keys, the uses of the secrets' keys, each in an encryption context, and the replica's policy."""
+    def held(namespace: str, entry) -> bool:
+        if not isinstance(entry, dict) or set(entry) != {"operation", "accept", "keyUses", "policy"} \
+                or not NAME_RE.match(str(entry["operation"])):
+            return False
+        accept, uses, policy = entry["accept"], entry["keyUses"], entry["policy"]
+        return isinstance(accept, dict) and set(accept) == {"action", "type", "endpoint", "on", "keys"} \
+            and str(accept["action"]).startswith(namespace + ":") and bool(NAME_RE.match(str(accept["on"]))) \
+            and bool(accept["keys"]) and _companion_keys_hold(accept["keys"]) \
+            and isinstance(uses, list) and bool(uses) and all(
+                isinstance(use, dict) and set(use) == {"action", "type", "viaService", "endpoint", "of", "context"}
+                and str(use["action"]).startswith("kms:") and use["viaService"] == "kms:ViaService"
+                and bool(NAME_RE.match(str(use["of"]))) and _forwarded_context_holds(use["context"]) for use in uses) \
+            and isinstance(policy, dict) and set(policy) == {"operation", "member", "name", "document"} \
+            and isinstance(policy["document"], dict) \
+            and set(re.findall(r"\$\{(\w+)}", json.dumps(policy["document"]))) \
+            == {"Partition", "PrimaryAccount", "PrimaryArn"}
+    return isinstance(section, dict) and all(held(namespace, entry) for namespace, entry in section.items())
 
 
 def _secret_and_key(by_name: dict[str, dict], source: dict, sentence: re.Match,
@@ -7513,7 +7698,8 @@ def companions(documents: list[dict], page: dict | None,
                refusals: dict | None = None, data_api: dict | None = None,
                overrides: dict | None = None, deed: dict | None = None,
                vended: dict | None = None, secret_keys: dict | None = None,
-               global_tables: dict | None = None, broker: dict | None = None) -> dict[str, dict[str, list[dict]]]:
+               global_tables: dict | None = None, broker: dict | None = None,
+               cross_account: dict | None = None) -> dict[str, dict[str, list[dict]]]:
     """The actions an operation needs beside its own only when it sets a value, from the IAM user guide's page on source
     identity (`page`, `load_source_identity`): for each operation the page names the request member passing the value
     in, the action the page says setting one needs, where the reference lists it among the operation's actions, with
@@ -7545,6 +7731,8 @@ def companions(documents: list[dict], page: dict | None,
     the one a request creating a replica identity with DEED needs (`deed`, `SES_DEED_PERMISSIONS`,
     `ses_deed_companions`). And the read of a secret botocore says a structure of the request needs, with the request to
     AWS KMS that read makes (`secret_keys`, `SECRETSMANAGER_KMS_PERMISSIONS`, `secret_and_key_companions`).
+    And what the operations of Secrets Manager's cross-account replication need (`cross_account`,
+    `SECRETSMANAGER_CROSS_ACCOUNT`, `cross_account_replication`).
     And the actions a request needs in a Region a member of it names, from botocore's documentation of the action it
     invokes there and the DynamoDB developer guide's global tables security pages (`global_tables`,
     `DYNAMODB_GLOBAL_TABLES_PERMISSIONS`, `destination_region_companions`).
@@ -7575,6 +7763,9 @@ def companions(documents: list[dict], page: dict | None,
                                   *rds_data_companions(documents, data_api, models).items(),
                                   *vended_log_companions(documents, vended, models).items(),
                                   *secret_and_key_companions(documents, secret_keys, models).items(),
+                                  *cross_account_replication(documents, cross_account,
+                                                             (models or {}).get("secretsmanager"),
+                                                             (models or {}).get("kms"))[0].items(),
                                   *ses_override_companions(documents, overrides, models).items(),
                                   *ses_deed_companions(documents, deed, None, models).items(),
                                   *destination_region_companions(documents, global_tables, models).items(),
@@ -8119,7 +8310,8 @@ def vendored_companions(documents: list[dict], source_identity: dict | None, req
         data_api=load_rds_data_secret_permissions(), overrides=load_ses_override_permissions(),
         deed=load_ses_deed_permissions(), vended=load_vended_log_delivery_permissions(),
         secret_keys=load_secretsmanager_kms_permissions(),
-        global_tables=load_dynamodb_global_tables_permissions(), broker=load_iot_broker_permissions())
+        global_tables=load_dynamodb_global_tables_permissions(), broker=load_iot_broker_permissions(),
+        cross_account=load_secretsmanager_cross_account())
 
 
 def _required_permission_companions(documents: list[dict], source: dict | None,
@@ -8524,6 +8716,7 @@ def build(documents: list[dict], provenance: str, routed: list[str],
         "optInServicePrincipals": opt_in_service_principals(load_service_principal_grants(), load_partitions()),
         "guideRoleGrants": guide_role_grants(documents, load_service_principal_grants()),
         "serviceKeyUses": aps_service_key_uses(documents, load_aps_kms_permissions()),
+        "crossAccountReplication": cross_account_replication(documents, load_secretsmanager_cross_account())[1],
         "resourceRequests": resource_requests(documents, load_service_principal_grants()),
         "roleChains": role_chains(documents, load_service_principal_grants()),
         "loadBalancerLogDelivery": load_balancer_log_delivery(documents, load_elbv2_access_log_delivery(),
@@ -9203,6 +9396,10 @@ def _section_problems(document: dict, types: dict[str, frozenset[str]]) -> list[
         problems.append("serviceKeyUses is not a map from each service to the requests it makes to AWS KMS as itself, "
                         "each an action on a resource type with the resource type whose ARN its request carries as "
                         "${Arn}")
+    if not _cross_account_replication_holds(document.get("crossAccountReplication", {})):
+        problems.append("crossAccountReplication is not a map from each service to the operation associating a replica, "
+                        "the action accepting it with its condition keys, the uses of the secrets' keys, and the "
+                        "policy of the replica")
     if not _exporter_grants_hold(document.get("exporterGrants")):
         problems.append("exporterGrants is not a map from each exporter's request member to the actions it needs, each "
                         "once on a resource type with its ARN format and the member it is decided for, one on the "
@@ -9767,15 +9964,21 @@ def _companion_source_holds(namespace: str, companion: dict) -> bool:
     # A flag of the request may call for it on what the record holds there (an RDS DeleteDBCluster setting
     # DeleteDBInstances needs rds:DeleteDBInstance on each instance its cluster's DBClusterMembers name), the held
     # member one of each of a list's entries.
-    if fields in ({"held"}, {"held", "types"}, {"held", "types", "member", "values"}):
+    # One attaching or removing a policy of a fixed name carries the key naming it (`keys`), as stopping a cross-account
+    # replica's replication does.
+    if fields in ({"held"}, {"held", "keys"}, {"held", "types"}, {"held", "types", "member", "values"}):
         types = companion.get("types", ["Held"])
         values = companion.get("values", ["true"])
         held = str(companion["held"]).split(".")
         return len(held) <= 2 and all(NAME_RE.match(part) for part in held) \
+            and _companion_keys_hold(companion.get("keys", {})) \
             and ("member" not in fields or bool(NAME_RE.match(str(companion["member"])))) \
             and isinstance(values, list) and values == ["true"] \
             and isinstance(types, list) and bool(types) and types == sorted(set(types)) \
             and all(isinstance(kind, str) and RESOURCE_TYPE_RE.fullmatch(kind) for kind in types)
+    if fields == {"member", "keys"}:
+        return bool(NAME_RE.match(str(companion["member"]))) and bool(companion["keys"]) \
+            and _companion_keys_hold(companion["keys"])
     if "member" in fields and fields <= {"member", "header", "values", "default", "source", "copied", "types"}:
         if "types" in fields:
             types = companion["types"]
@@ -10097,6 +10300,7 @@ def main(argv: list[str] | None = None) -> int:
                 import fetch_dynamodb_kms_permissions
                 import fetch_mwaa_kms_permissions
                 import fetch_rds_data_secret_permissions
+                import fetch_secretsmanager_cross_account_replication
                 import fetch_secretsmanager_kms_permissions
                 import fetch_stepfunctions_task_permissions
                 import fetch_vended_log_delivery_permissions
@@ -10110,6 +10314,8 @@ def main(argv: list[str] | None = None) -> int:
                          VENDED_LOG_DELIVERY_PERMISSIONS, "CloudWatch Logs, Amazon S3 and AWS Context user guides"),
                         (load_secretsmanager_kms_permissions(), fetch_secretsmanager_kms_permissions,
                          SECRETSMANAGER_KMS_PERMISSIONS, "Secrets Manager user guide"),
+                        (load_secretsmanager_cross_account(), fetch_secretsmanager_cross_account_replication,
+                         SECRETSMANAGER_CROSS_ACCOUNT, "Secrets Manager user guide"),
                         (load_mwaa_kms_permissions(), fetch_mwaa_kms_permissions, MWAA_KMS_PERMISSIONS,
                          "MWAA user guide and the AWS KMS developer guide"),
                         (load_dynamodb_kms_permissions(), fetch_dynamodb_kms_permissions, DYNAMODB_KMS_PERMISSIONS,
@@ -10429,6 +10635,8 @@ def main(argv: list[str] | None = None) -> int:
                                                                        load_partitions()),
                     "guideRoleGrants": guide_role_grants(documents, load_service_principal_grants()),
                     "serviceKeyUses": aps_service_key_uses(documents, aps_permissions),
+                    "crossAccountReplication": cross_account_replication(
+                        documents, load_secretsmanager_cross_account())[1],
                     "resourceRequests": resource_requests(documents, load_service_principal_grants()),
                     "roleChains": role_chains(documents, load_service_principal_grants()),
                     "loadBalancerLogDelivery": load_balancer_log_delivery(

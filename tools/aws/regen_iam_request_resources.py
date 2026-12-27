@@ -489,6 +489,7 @@ import fetch_s3_multi_region_access_points
 import fetch_s3_object_lambda
 import fetch_s3_tag_inheritance
 import fetch_s3_typed_tag_keys
+import fetch_secretsmanager_cross_account_replication
 import fetch_secretsmanager_required_permissions
 import fetch_ses_address_conditions
 import fetch_ses_override_permissions
@@ -760,6 +761,19 @@ PERMISSION_SOURCES: dict[str, Path] = {
     "rds": REPO_ROOT / "tools/aws/sources/rds-cluster-group-permissions.json",
     "verifiedpermissions": REPO_ROOT / "tools/aws/sources/verifiedpermissions-alias-permissions.json",
     "resource-explorer-2": REPO_ROOT / "tools/aws/sources/resource-explorer-permissions.json",
+}
+# STEP_SOURCES: the namespaces whose vendored guide gives, for an operation whose request names two resources of one type,
+# the one its own action is needed on, or the one it makes ("To associate a replica, the primary-account owner needs
+# secretsmanager:AssociateCrossAccountReplica ... on the primary secret"; "To create the replica secret, the
+# replica-account owner needs secretsmanager:CreateSecret"), so a member botocore documents as the ARN of the other
+# ("The ARN of the replica secret in the other account") names nothing the action is checked on (`other_step_members`).
+# Granted for Secrets Manager, whose cross-account replication names a primary secret and its replica in two accounts
+# (tools/aws/fetch_secretsmanager_cross_account_replication.py). Every other namespace's rows are unchanged.
+STEP_SOURCES: dict[str, Path] = {
+    "secretsmanager": fetch_secretsmanager_cross_account_replication.OUTPUT,
+}
+STEP_FETCHERS = {
+    "secretsmanager": fetch_secretsmanager_cross_account_replication,
 }
 # The script that writes each namespace's permission source, whose pages `verify_sources` reads it against.
 PERMISSION_FETCHERS = {
@@ -8829,6 +8843,39 @@ def foreign_arn_members(models: dict[str, dict], operation: str, formats: dict[s
                    for pattern in patterns)}
 
 
+# A step's words for the one resource its operation makes: "create the replica secret".
+MADE_BY_STEP_RE = re.compile(r"^create the (?P<made>[a-z]+(?: [a-z]+)*)$")
+# botocore's documentation of a member naming one of the resources a step tells apart.
+STEP_MEMBER_RE = re.compile(r"^the arn(?: or name)? of (?:the|a) (?:[a-z]+-[a-z]+ )?(?P<named>[a-z]+ [a-z]+)\b")
+
+
+def other_step_members(models: dict[str, dict], operation: str) -> set[str]:
+    """The top-level members of the operation's request botocore documents as the ARN of another resource than the one
+    the namespace's vendored guide needs the operation's own action on, or says it makes (`STEP_SOURCES`): the
+    `CrossAccountReplicaARN` of a request on the primary secret, the `CrossAccountPrimaryARN` of one creating the
+    replica. None for an operation no step of the guide begins with."""
+    namespace, name = operation.split(":", 1)
+    source = STEP_SOURCES.get(namespace)
+    steps = _step_source(source)["steps"] if source is not None else []
+    found = set()
+    for step in (step for step in steps if step["needs"][0]["action"] == operation):
+        made = MADE_BY_STEP_RE.match(step["does"])
+        acted_on = step["needs"][0].get("on") or (made.group("made") if made else None)
+        for model in models.values():
+            request = (model["operations"].get(name) or {}).get("input")
+            members = model["shapes"][request["shape"]].get("members", {}) if request and acted_on else {}
+            found |= {member for member, spec in members.items()
+                      if (named := STEP_MEMBER_RE.match(_lead_text(spec.get("documentation"))))
+                      and named.group("named") != acted_on}
+    return found
+
+
+@functools.lru_cache(maxsize=None)
+def _step_source(path: Path) -> dict:
+    """The vendored guide's steps, read once."""
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
 def read_resources(operation: str, types: list[str], formats: dict[str, str], models: dict[str, dict]) -> list[dict]:
     """The resources the rules read from the request of the clients given."""
     name = operation.split(":", 1)[1]
@@ -8842,7 +8889,8 @@ def read_resources(operation: str, types: list[str], formats: dict[str, str], mo
                                                                           arn_members, labels,
                                                                           member_shapes(models, name),
                                                                           alias_members(models, name),
-                                                                          foreign_arn_members(models, name, formats),
+                                                                          foreign_arn_members(models, name, formats)
+                                                                          | other_step_members(models, operation),
                                                                           route_segments(models, name),
                                                                           member_shapes(models, name, elements=True),
                                                                           {**spelled_variables(models, name, formats),
@@ -12187,6 +12235,8 @@ def main(argv: list[str] | None = None) -> int:
                                       **TAG_INHERITANCE_SOURCES, **CATALOG_SOURCES},
                                      {**PERMISSION_FETCHERS, **ID_EXAMPLE_FETCHERS, **ARN_FORMAT_FETCHERS,
                                       **TAG_INHERITANCE_FETCHERS, **CATALOG_FETCHERS})
+            # A call of its own: Secrets Manager has a permission source too.
+            untrue += verify_sources(STEP_SOURCES, STEP_FETCHERS)
             # Keyed by namespace like the sources above, and EC2 has both, so verified apart.
             untrue += verify_sources(SAMPLE_SOURCES, SAMPLE_FETCHERS)
             # A call of its own: DMS has an ARN format source too, which one dict of both would lose.

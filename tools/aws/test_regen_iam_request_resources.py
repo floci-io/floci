@@ -9306,3 +9306,27 @@ def test_the_vendored_table_reads_what_a_bucket_policy_may_name():
     assert table["policyActions"]["s3"]["ListAllMyBuckets"] == []
     assert "s3:prefix" in table["policyConditionKeys"]["s3"]["keys"]
     assert ["s3:ExistingObjectTag/", ""] in table["policyConditionKeys"]["s3"]["variable"]
+
+
+def test_a_member_naming_the_other_secret_of_a_step_names_no_resource_of_the_operation():
+    def request(**documented: str) -> dict:
+        return {"type": "structure", "members": {member: {"shape": "S", "documentation": f"<p>{said}</p>"}
+                                                 for member, said in documented.items()}}
+
+    models = {"m": {"operations": {name: {"input": {"shape": name}} for name in (
+        "AssociateCrossAccountReplica", "DisassociateCrossAccountReplica", "CreateSecret", "GetSecretValue")},
+        "shapes": {"S": {"type": "string"}, "GetSecretValue": request(SecretId="The ARN or name of the secret."),
+                   "AssociateCrossAccountReplica": request(
+                       SecretId="The ARN or name of the primary secret in your account to replicate.",
+                       CrossAccountReplicaARN="The ARN of the replica secret in the other account."),
+                   "DisassociateCrossAccountReplica": request(
+                       SecretId="The ARN or name of the primary secret in your account.",
+                       CrossAccountReplicaARN="The ARN of the cross-account replica secret to unlink."),
+                   "CreateSecret": request(Name="The name of the new secret.",
+                                           CrossAccountPrimaryARN="The ARN of a primary secret in another account.")}}}
+    assert r.other_step_members(models, "secretsmanager:AssociateCrossAccountReplica") == {"CrossAccountReplicaARN"}
+    assert r.other_step_members(models, "secretsmanager:DisassociateCrossAccountReplica") == {"CrossAccountReplicaARN"}
+    assert r.other_step_members(models, "secretsmanager:CreateSecret") == {"CrossAccountPrimaryARN"}
+    # No step of the guide, and no guide.
+    assert r.other_step_members(models, "secretsmanager:GetSecretValue") == set()
+    assert r.other_step_members(models, "svc:CreateSecret") == set()
