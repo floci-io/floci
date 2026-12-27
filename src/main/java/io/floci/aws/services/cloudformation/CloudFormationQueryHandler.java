@@ -615,8 +615,8 @@ public class CloudFormationQueryHandler {
             StackResource res = view.resources().stream()
                     .filter(r -> logicalId.equals(r.getLogicalId()))
                     .findFirst()
-                    .orElseThrow(() -> new AwsException("ResourceNotFoundException",
-                            "Resource " + logicalId + " does not exist in stack " + stackName, 400));
+                    .orElseThrow(() -> new AwsException("ValidationError",
+                            "Resource " + logicalId + " does not exist for stack " + stackName, 400));
             String xml = new XmlBuilder()
                     .start("DescribeStackResourceResponse", CF_NS)
                     .start("DescribeStackResourceResult")
