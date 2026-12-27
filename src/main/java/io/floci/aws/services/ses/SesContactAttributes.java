@@ -28,6 +28,8 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.regex.Pattern;
 
+import static io.floci.aws.services.ses.SesErrors.badRequest;
+
 /**
  * The rules of a contact list's {@code AttributesSchema} and of the {@code AttributesData} its contacts
  * carry. The messages, the order of the checks and the accepted values were probed against real SES in
@@ -214,10 +216,6 @@ final class SesContactAttributes {
             // Text that is not a date is the answer here, not a failure.
             return false;
         }
-    }
-
-    private static AwsException badRequest(String message) {
-        return new AwsException("BadRequestException", message, 400);
     }
 
     /** What keeps attribute data from fitting a schema, by kind, as SES groups it in one message. */

@@ -1,6 +1,5 @@
 package io.floci.aws.services.ses;
 
-import io.floci.aws.core.common.AwsException;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
@@ -14,9 +13,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.stream.Stream;
 
+import static io.floci.aws.services.ses.SesAssertions.assertBadRequest;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /** The expected answers were probed against real SES in us-west-2 on 2026-12-25 unless a test says otherwise. */
 class SesContactAttributesTest {
@@ -84,12 +83,12 @@ class SesContactAttributesTest {
     @ParameterizedTest
     @MethodSource("refusedNames")
     void validateSchema_refusesName(String name, String message) {
-        assertRefused(message, () -> SesContactAttributes.validateSchema(Map.of(name, "STRING")));
+        assertBadRequest(message, () -> SesContactAttributes.validateSchema(Map.of(name, "STRING")));
     }
 
     @Test
     void validateSchema_refusesAnAttributeUnderAnother() {
-        assertRefused("Attribute address.city is nested under another attribute, and an attribute can't also hold "
+        assertBadRequest("Attribute address.city is nested under another attribute, and an attribute can't also hold "
                         + "nested attributes",
                 () -> SesContactAttributes.validateSchema(Map.of("address", "STRING", "address.city", "STRING")));
     }
@@ -111,8 +110,8 @@ class SesContactAttributesTest {
     @ParameterizedTest
     @MethodSource("unreadableData")
     void validateData_refusesUnreadableAndLongDataWithAndWithoutSchema(String data) {
-        assertRefused(NOT_JSON, () -> SesContactAttributes.validateData(data, LIST, Map.of()));
-        assertRefused(NOT_JSON, () -> SesContactAttributes.validateData(data, LIST, SCHEMA));
+        assertBadRequest(NOT_JSON, () -> SesContactAttributes.validateData(data, LIST, Map.of()));
+        assertBadRequest(NOT_JSON, () -> SesContactAttributes.validateData(data, LIST, SCHEMA));
     }
 
     static Stream<String> unreadableData() {
@@ -171,17 +170,10 @@ class SesContactAttributesTest {
     @ParameterizedTest
     @MethodSource("mismatches")
     void validateData_refusesWhatDoesNotFitTheSchema(String data, String message) {
-        assertRefused(message, () -> SesContactAttributes.validateData(data, LIST, SCHEMA));
+        assertBadRequest(message, () -> SesContactAttributes.validateData(data, LIST, SCHEMA));
     }
 
     private static String stringOfLength(int length) {
         return "{\"s\":\"" + "a".repeat(length - 8) + "\"}";
-    }
-
-    private static void assertRefused(String message, Runnable call) {
-        AwsException e = assertThrows(AwsException.class, call::run);
-        assertEquals("BadRequestException", e.getErrorCode());
-        assertEquals(400, e.getHttpStatus());
-        assertEquals(message, e.getMessage());
     }
 }
