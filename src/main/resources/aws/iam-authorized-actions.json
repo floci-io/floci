@@ -8830,6 +8830,330 @@
       ]
     }
   },
+  "clientActions": {
+    "acm": {
+      "certificate": "acm:UpdateCertificate"
+    },
+    "airflow": {
+      "environment": "airflow:AccessAirflowResource"
+    },
+    "amplifygen3": {
+      "Branch": "amplifygen3:Connect",
+      "Environment": "amplifygen3:AllowVendedLogDeliveryForResource"
+    },
+    "aoss": {
+      "Collection": "aoss:APIAccessAll",
+      "Dashboards": "aoss:DashboardsAccessAll"
+    },
+    "app-integrations": {
+      "application": "app-integrations:CreateApplicationAssociation",
+      "application-association": "app-integrations:DeleteApplicationAssociation",
+      "data-integration-association": "app-integrations:DeleteDataIntegrationAssociation",
+      "event-integration": "app-integrations:CreateEventIntegrationAssociation",
+      "event-integration-association": "app-integrations:DeleteEventIntegrationAssociation"
+    },
+    "appmesh": {
+      "virtualGateway": "appmesh:StreamAggregatedResources",
+      "virtualNode": "appmesh:StreamAggregatedResources"
+    },
+    "appmonetization": {
+      "apps": "appmonetization:AllowVendedLogDeliveryForResource"
+    },
+    "appstream": {
+      "stack": "appstream:Stream"
+    },
+    "appsync": {
+      "api": "appsync:EventConnect"
+    },
+    "arc-region-switch": {
+      "plan": "arc-region-switch:GetResourcePolicy"
+    },
+    "aws-marketplace": {
+      "IssuedTaxInvoice": "aws-marketplace:GetIssuedTaxInvoice",
+      "SellerDashboard": "aws-marketplace:GetSellerDashboard",
+      "TaxComplianceProfile": "aws-marketplace:GetTaxComplianceProfile",
+      "TaxComplianceProfileChangeTask": "aws-marketplace:StartTaxComplianceProfileChangeTask"
+    },
+    "backup-external": {
+      "ResourceTarget": "backup-external:StartBackupJob"
+    },
+    "backup-gateway": {
+      "hypervisor": "backup-gateway:Restore",
+      "virtualmachine": "backup-gateway:Backup"
+    },
+    "bedrock": {
+      "agentcore-runtime": "bedrock:CreateAnthropicSession",
+      "anthropic-self-hosted": "bedrock:CreateAnthropicSession",
+      "custom-model": "bedrock:CreateModelEvaluationJob",
+      "data-automation-profile": "bedrock:InvokeBlueprintRecommendationAsync",
+      "model-evaluation-job": "bedrock:GetModelEvaluationJob",
+      "prompt": "bedrock:RenderPrompt",
+      "prompt-version": "bedrock:RenderPrompt"
+    },
+    "bedrock-agentcore": {
+      "capacity-provider": "bedrock-agentcore:PutSystemLogEvents",
+      "dataset": "bedrock-agentcore:StartDatasetGeneration",
+      "harness": "bedrock-agentcore:InvokeAgentRuntimeCommandShell",
+      "harness-endpoint": "bedrock-agentcore:InvokeAgentRuntimeCommandShell",
+      "memory": "bedrock-agentcore:AllowVendedLogDeliveryForResource",
+      "payment-manager": "bedrock-agentcore:AllowVendedLogDeliveryForResource",
+      "registry": "bedrock-agentcore:InvokeRegistryMcp",
+      "web-answer": "bedrock-agentcore:InvokeWebAnswer",
+      "web-search": "bedrock-agentcore:InvokeWebSearch"
+    },
+    "cassandra": {
+      "table": "cassandra:UpdatePartitioner"
+    },
+    "chime": {
+      "app-instance-user": "chime:Connect"
+    },
+    "cleanrooms": {
+      "collaboration": "cleanrooms:PassCollaboration",
+      "membership": "cleanrooms:PassMembership"
+    },
+    "cloudextensions": {
+      "profile": "cloudextensions:SyncState"
+    },
+    "cloudfront": {
+      "streaming-distribution": "cloudfront:UpdateStreamingDistribution"
+    },
+    "cloudwatch": {
+      "integration": "cloudwatch:ListIntegrationTargets"
+    },
+    "cognito-sync": {
+      "dataset": "cognito-sync:SetDatasetConfiguration"
+    },
+    "config": {
+      "ConfigurationRecorder": "config:AllowVendedLogDeliveryForResource"
+    },
+    "connect": {
+      "authentication-profile": "connect:CreateAuthenticationProfile",
+      "phone-number": "connect:SendOutboundChatMessage"
+    },
+    "context": {
+      "ontology": "context:UpdateOntology"
+    },
+    "datasync": {
+      "agent": "datasync:AddStorageSystem"
+    },
+    "deadline": {
+      "monitor": "deadline:GetApplicationVersion"
+    },
+    "dsql": {
+      "Stream": "dsql:UpdateStream"
+    },
+    "dynamodb": {
+      "global-table": "dynamodb:UpdateGlobalTableVersion",
+      "index": "dynamodb:SearchVectors"
+    },
+    "ecr-public": {
+      "entitled-repository": "ecr-public:GetPremiumImage",
+      "premium-repository": "ecr-public:GetPremiumImage"
+    },
+    "elasticache": {
+      "serverlesscache": "elasticache:Connect",
+      "user": "elasticache:Connect"
+    },
+    "elasticmapreduce": {
+      "studio": "elasticmapreduce:CreateStudioPresignedUrl"
+    },
+    "events": {
+      "api-destination": "events:InvokeApiDestination",
+      "connection": "events:RetrieveConnectionCredentials",
+      "event-bus": "events:AllowVendedLogDeliveryForResource",
+      "event-busv2": "events:PutWebhookEvents",
+      "subscriber": "events:AllowVendedLogDeliveryForResource"
+    },
+    "execute-api": {
+      "execute-api-domain": "execute-api:Invoke"
+    },
+    "forecast": {
+      "predictor": "forecast:CreateForecastEndpoint",
+      "whatIfAnalysis": "forecast:CreateWhatIfForecast",
+      "whatIfForecastExport": "forecast:DeleteWhatIfForecastExport"
+    },
+    "frauddetector": {
+      "batch-import": "frauddetector:GetBatchImportJobValidationReport",
+      "model": "frauddetector:UpdateModelVersion"
+    },
+    "fsx": {
+      "backup": "fsx:ManageBackupPrincipalAssociations"
+    },
+    "gamelift": {
+      "gameSessionQueue": "gamelift:AllowVendedLogDeliveryForResource"
+    },
+    "glue": {
+      "completion": "glue:GetCompletion",
+      "connection": "glue:RefreshOAuth2Tokens",
+      "connectionType": "glue:RefreshOAuth2Tokens",
+      "integration": "glue:AuthorizeInboundIntegration",
+      "mlTransform": "glue:UseMLTransforms",
+      "workflow": "glue:NotifyEvent"
+    },
+    "greengrass": {
+      "componentVersion": "greengrass:ResolveComponentCandidates",
+      "thing": "greengrass:Discover"
+    },
+    "healthlake": {
+      "dataTransformationProfile": "healthlake:TransformData"
+    },
+    "iot": {
+      "destination": "iot:ConfirmTopicRuleDestination",
+      "topicfilter": "iot:Subscribe"
+    },
+    "iotfleetwise": {
+      "statetemplate": "iotfleetwise:GenerateCommandPayload",
+      "vehicle": "iotfleetwise:GenerateCommandPayload"
+    },
+    "iotmanagedintegrations": {
+      "managed-thing": "iotmanagedintegrations:GetManagedThingCertificate"
+    },
+    "iotsitewise": {
+      "asset-model": "iotsitewise:UpdateAssetModelPropertyRouting"
+    },
+    "iotwireless": {
+      "NetworkAnalyzerConfiguration": "iotwireless:StartNetworkAnalyzerStream"
+    },
+    "kafka": {
+      "cluster": "kafka:ListTopics"
+    },
+    "kinesisanalytics": {
+      "snapshot": "kinesisanalytics:RestoreFromSnapshot"
+    },
+    "kinesisvideo": {
+      "stream": "kinesisvideo:PutMedia"
+    },
+    "kms": {
+      "key": "kms:SynchronizeMultiRegionKey"
+    },
+    "lambda": {
+      "code signing config": "lambda:UpdateFunctionCodeSigningConfig",
+      "webFunctionEndpoint": "lambda:InvokeWebFunctionEndpoint"
+    },
+    "lex": {
+      "bot version": "lex:StartMigration",
+      "intent version": "lex:CreateIntentVersion"
+    },
+    "mediaconnect": {
+      "Gateway": "mediaconnect:DiscoverGatewayPollEndpoint"
+    },
+    "mediapackage": {
+      "channels": "mediapackage:ConfigureLogs"
+    },
+    "mediapackagev2": {
+      "Channel": "mediapackagev2:PutObject"
+    },
+    "memorydb": {
+      "cluster": "memorydb:Connect",
+      "multiregioncluster": "memorydb:PauseMultiRegionClusterReplication",
+      "user": "memorydb:Connect"
+    },
+    "migrationhub-orchestrator": {
+      "template": "migrationhub-orchestrator:UpdateTemplate"
+    },
+    "mobiletargeting": {
+      "reports": "mobiletargeting:GetReports"
+    },
+    "mpa": {
+      "session": "mpa:StartSession"
+    },
+    "mq": {
+      "brokers": "mq:CreateReplicaBroker"
+    },
+    "networkmanager": {
+      "core-network": "networkmanager:CreateSseConnectAttachment",
+      "sse-connect": "networkmanager:CreateSseConnectAttachment"
+    },
+    "observabilityadmin": {
+      "telemetry-enrichment": "observabilityadmin:StartThirdPartyTelemetryEnrichment"
+    },
+    "omics": {
+      "configuration": "omics:UseConfiguration",
+      "run": "omics:AuthorizeRunProcessing"
+    },
+    "osis": {
+      "pipeline": "osis:Ingest"
+    },
+    "partnercentral": {
+      "Benefit": "partnercentral:GetBenefitQualification",
+      "Dashboard": "partnercentral:GetPartnerDashboard",
+      "Dataset": "partnercentral:GetPartnerReportingData"
+    },
+    "pcs": {
+      "cluster": "pcs:AllowVendedLogDeliveryForResource"
+    },
+    "profile": {
+      "domain-object-types": "profile:ListDomainObjects"
+    },
+    "quicksight": {
+      "flow": "quicksight:UnpublishFlow"
+    },
+    "rds": {
+      "cluster-group": "rds:RestoreDBClusterGroupFromSnapshot",
+      "cluster-group-snapshot": "rds:RestoreDBClusterGroupFromSnapshot",
+      "cluster-snapshot": "rds:CrossRegionCommunication",
+      "snapshot": "rds:CrossRegionCommunication"
+    },
+    "redshift-data": {
+      "managed-workgroup": "redshift-data:GetStagingBucketLocation"
+    },
+    "redshift-serverless": {
+      "expressConfiguration": "redshift-serverless:DbConnect",
+      "managed-workgroup": "redshift-serverless:GetManagedWorkgroup"
+    },
+    "route53globalresolver": {
+      "global-resolver": "route53globalresolver:AllowVendedLogDeliveryForResource"
+    },
+    "s3": {
+      "storagelensconfiguration": "s3:GetStorageLensDashboard"
+    },
+    "s3tables": {
+      "StorageLens": "s3tables:GetStorageLensDashboard"
+    },
+    "sagemaker": {
+      "endpoint": "sagemaker:InvokeEndpointWithResponseStream",
+      "inference-component": "sagemaker:InvokeEndpointWithResponseStream",
+      "mlflow-app": "sagemaker:CallMlflowAppApi",
+      "model-package": "sagemaker:AccessModelPackage",
+      "partner-app": "sagemaker:CallPartnerAppApi",
+      "shared-model-event": "sagemaker:SendSharedModelEvent"
+    },
+    "secretsmanager": {
+      "Secret": "secretsmanager:AcceptCrossAccountReplication"
+    },
+    "securityagent": {
+      "Integration": "securityagent:ListResourcesFromIntegration"
+    },
+    "ses": {
+      "mailmanager-ingress-point": "ses:AllowVendedLogDeliveryForResource",
+      "mailmanager-rule-set": "ses:AllowVendedLogDeliveryForResource"
+    },
+    "shield": {
+      "protection": "shield:AllowVendedLogDeliveryForResource",
+      "protection-group": "shield:DescribeAttackContributors"
+    },
+    "signin": {
+      "oauth2-public-client-localhost": "signin:AuthorizeOAuth2Access",
+      "oauth2-public-client-registration": "signin:CreateOAuth2PublicClient",
+      "oauth2-public-client-remote": "signin:AuthorizeOAuth2Access"
+    },
+    "ssm": {
+      "association": "ssm:UpdateInstanceAssociationStatus"
+    },
+    "waf-regional": {
+      "loadbalancer/app/": "waf-regional:DisassociateWebACL"
+    },
+    "wisdom": {
+      "Assistant": "wisdom:AllowVendedLogDeliveryForResource"
+    },
+    "workdocs": {
+      "organization": "workdocs:StartInstanceExport"
+    },
+    "workspaces": {
+      "account": "workspaces:AllowVendedLogDeliveryForResource",
+      "workspaceimage": "workspaces:AllowVendedLogDeliveryForResource"
+    }
+  },
   "authTokens": {
     "dsql": {
       "action": "dsql:DbConnect",

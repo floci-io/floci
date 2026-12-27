@@ -65,9 +65,18 @@ class PassedNetworkConnectorsTest {
 
     @Test
     void aMalformedTableFailsToLoad() {
-        assertThrows(IllegalStateException.class, () -> PassedNetworkConnectors.parse(stream("{\"operations\":{}}")));
         assertThrows(IllegalStateException.class, () -> PassedNetworkConnectors.parse(stream(
-                "{\"operations\":{\"lambda:RunMicrovm\":{\"connectors\":[{\"member\":\"a..b\"}]}}}")));
+                "{\"action\":\"lambda:PassNetworkConnector\",\"operations\":{}}")));
+        assertThrows(IllegalStateException.class, () -> PassedNetworkConnectors.parse(stream(
+                "{\"action\":\"lambda:PassNetworkConnector\","
+                        + "\"operations\":{\"lambda:RunMicrovm\":{\"connectors\":[{\"member\":\"a..b\"}]}}}")));
+        assertThrows(IllegalStateException.class, () -> PassedNetworkConnectors.parse(stream(
+                "{\"operations\":{\"lambda:RunMicrovm\":{\"connectors\":[{\"member\":\"a\"}]}}}")));
+    }
+
+    @Test
+    void theTableNamesTheActionTheCallerNeedsOnEachConnector() {
+        assertEquals("lambda:PassNetworkConnector", PassedNetworkConnectors.action());
     }
 
     private static ByteArrayInputStream stream(String text) {

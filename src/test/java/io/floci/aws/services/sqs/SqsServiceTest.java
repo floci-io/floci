@@ -100,9 +100,9 @@ class SqsServiceTest {
             Queue queue = sqsService.createQueue(name, null, "us-east-1");
             assertEquals(queue.getQueueUrl(), sqsService.getQueueUrl(name, "us-east-1"));
         }
-        String tooLong = "q".repeat(81);
-        sqsService.createQueue(tooLong, null, "us-east-1");
-        assertThrows(AwsException.class, () -> sqsService.getQueueUrl(tooLong, "us-east-1"));
+        AwsException missing = assertThrows(AwsException.class,
+                () -> sqsService.getQueueUrl("q".repeat(81), "us-east-1"));
+        assertEquals("AWS.SimpleQueueService.NonExistentQueue", missing.getErrorCode());
     }
 
     @Test
@@ -1438,10 +1438,51 @@ class SqsServiceTest {
         assertEquals("false", queue.getAttributes().get("ContentBasedDeduplication"));
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"test-queue", "bad!name.fifo", "dotted.name.fifo", ".fifo"})
+    void createFifoQueueRefusesANameWithoutTheSuffixOrWithOtherCharacters(String queueName) {
+        assertQueueNameRefused(queueName, Map.of("FifoQueue", "true"), SqsQueueNameRefusals.FIFO);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"bad!name", "dotted.name", "with space", "a/b", "bad!name.fifo"})
+    void createQueueRefusesANameWithOtherCharacters(String queueName) {
+        assertQueueNameRefused(queueName, null, SqsQueueNameRefusals.STANDARD);
+    }
+
     @Test
-    void createFifoQueueWithoutSuffixFails() {
-        assertThrows(AwsException.class, () ->
-                sqsService.createQueue("test-queue", Map.of("FifoQueue", "true"), "eu-west-1"));
+    void createQueueTakesANameOf80CharactersAndRefuses81() {
+        String standard = "s".repeat(80);
+        String fifo = "f".repeat(75) + ".fifo";
+        Map<String, String> fifoQueue = Map.of("FifoQueue", "true");
+
+        assertEquals(standard, sqsService.createQueue(standard, null, "eu-west-1").getQueueName());
+        assertEquals(fifo, sqsService.createQueue(fifo, fifoQueue, "eu-west-1").getQueueName());
+
+        assertQueueNameRefused(standard + "s", null, SqsQueueNameRefusals.STANDARD);
+        assertQueueNameRefused("f" + fifo, fifoQueue, SqsQueueNameRefusals.FIFO);
+    }
+
+    @Test
+    void createQueueRefusesAMissingAndAnEmptyName() {
+        assertQueueNameRefused(null, null, SqsQueueNameRefusals.MISSING);
+        assertQueueNameRefused("", null, SqsQueueNameRefusals.EMPTY);
+    }
+
+    @Test
+    void createQueueChecksTheNameBeforeTheAttributes() {
+        assertQueueNameRefused("bad!name", Map.of("VisibilityTimeout", "-1"), SqsQueueNameRefusals.STANDARD);
+        assertQueueNameRefused("bad!name", Map.of("FifoQueue", "false"), SqsQueueNameRefusals.STANDARD);
+    }
+
+    private void assertQueueNameRefused(String queueName, Map<String, String> attributes, String message) {
+        int before = sqsService.listQueues(null, "eu-west-1").size();
+        AwsException refused = assertThrows(AwsException.class,
+                () -> sqsService.createQueue(queueName, attributes, "eu-west-1"));
+        assertEquals("InvalidParameterValue", refused.getErrorCode());
+        assertEquals(message, refused.getMessage());
+        assertEquals(400, refused.getHttpStatus());
+        assertEquals(before, sqsService.listQueues(null, "eu-west-1").size());
     }
 
     @Test

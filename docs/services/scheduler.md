@@ -67,7 +67,8 @@ fires again at that time. Past dates, post-dispatch updates and re-enable timing
 have not been verified against live AWS. Fixed-anchor recurrence is not implemented.
 
 Supported target types: SQS, Lambda, SNS, ECS `RunTask`, EventBridge
-`PutEvents`, Kinesis streams, Firehose streams, and unqualified Step Functions state machine ARNs. Templated
+`PutEvents`, EventBridge V2 custom event buses, Kinesis streams, Firehose streams, and unqualified Step Functions
+state machine ARNs. Templated
 targets receive the schedule target's `Input`. When `Input` is absent, Floci
 delivers the default notification AWS sends: an EventBridge-style event with
 `detail-type` `Scheduled Event`, `source` `aws.scheduler`, the schedule's
@@ -79,17 +80,20 @@ overrides. An ECS target's `Input` is the RunTask `overrides`, in the ECS API's
 camelCase form. Its tasks are started by `chronos-schedule/<schedule name>`, cut
 to its first 36 characters, in the configured `Group`. A Kinesis target puts `Input` as one record under
 `KinesisParameters.PartitionKey`, or under the execution id when the target has no `KinesisParameters`. A Firehose
-target puts `Input` as one record without a newline. With IAM enforcement on, every templated target is called
+target puts `Input` as one record without a newline. An EventBridge V2 bus (`event-busv2/<name>/<id>`) gets `Input` as
+the `Detail` of a `PutEvents` entry with `EventBridgePutEventsV2Parameters`, or as the JSON `Data` of a `PutRawEvents`
+entry with `EventBridgePutRawEventsParameters`. The entry's `DeduplicationId` is the execution id, and its
+`EventGroupId` stays the same for one schedule. With IAM enforcement on, every templated target is called
 as the schedule's `RoleArn`, which must be allowed the operation the
 [Scheduler guide](https://docs.aws.amazon.com/scheduler/latest/UserGuide/managing-targets-templated.html) says the
 target calls, as the same request made directly would be: `sqs:SendMessage`, `lambda:InvokeFunction` (on the
 function its ARN names, qualified by the version or alias it names), `sns:Publish`,
-`states:StartExecution`, `kinesis:PutRecord`, `firehose:PutRecord` or `events:PutEvents` (each entry with its own
-`events:source` and `events:detail-type`) on the target. A `kinesis:PutRecord` to a stream encrypted under a
-customer managed key also needs the role's `kms:GenerateDataKey` on that key, as the direct request does.
-`tools/aws/fetch_scheduler_templated_targets.py` vendors
+`states:StartExecution`, `kinesis:PutRecord`, `firehose:PutRecord`, `events:PutEvents` (each entry with its own
+`events:source` and `events:detail-type`) or `events:PutRawEvents` on the target. A `kinesis:PutRecord` to a stream
+encrypted under a customer managed key also needs the role's `kms:GenerateDataKey` on that key, as the direct request
+does. `tools/aws/fetch_scheduler_templated_targets.py` vendors
 those operations from the guide, with the `Target` parameters member the guide lists under each, which picks an EventBridge bus's `PutEvents` (`EventBridgeParameters`)
-among the templated targets of the `events` namespace. An ECS target
+and a V2 bus's `PutEvents` or `PutRawEvents` among the templated targets of the `events` namespace. An ECS target
 needs `ecs:RunTask` and `iam:PassRole` on the roles the task runs with. A refusal carries the target service's access
 denied code, as a universal target's does, and is not retried. A role that does not trust
 `scheduler.amazonaws.com`, with the schedule group's ARN as `aws:SourceArn`,
@@ -228,7 +232,7 @@ Floci recovery limitation; AWS requires `ContinueUpdateRollback` to complete a f
 rollback before accepting another stack update.
 
 Target parameters are limited to those the Scheduler API currently models:
-retry/dead-letter configuration, SQS, ECS, EventBridge and Kinesis parameters. SageMaker
+retry/dead-letter configuration, SQS, ECS, EventBridge (classic and V2) and Kinesis parameters. SageMaker
 pipeline parameters are rejected instead of silently discarded.
 Invocation support and time-window limitations are the same as the Scheduler API.
 

@@ -105,6 +105,21 @@ The `2015-01-01` API used by `aws es` and Terraform's `aws_elasticsearch_domain`
 | `DeleteElasticsearchDomain` | `DELETE /2015-01-01/es/domain/{name}` |
 | `ListDomainNames` | `GET /2015-01-01/domain` |
 | `AddTags` / `ListTags` / `RemoveTags` | `POST /2015-01-01/tags`, `GET /2015-01-01/tags/?arn=`, `POST /2015-01-01/tags-removal` |
+| `CreateVpcEndpoint` / `ListVpcEndpoints` | `POST /2015-01-01/es/vpcEndpoints`, `GET /2015-01-01/es/vpcEndpoints` |
+| `DescribeVpcEndpoints` / `UpdateVpcEndpoint` | `POST /2015-01-01/es/vpcEndpoints/describe`, `POST /2015-01-01/es/vpcEndpoints/update` |
+| `DeleteVpcEndpoint` | `DELETE /2015-01-01/es/vpcEndpoints/{id}` |
+| `ListVpcEndpointsForDomain` | `GET /2015-01-01/es/domain/{name}/vpcEndpoints` |
+| `ListElasticsearchVersions` | `GET /2015-01-01/es/versions` |
+| `GetCompatibleElasticsearchVersions` | `GET /2015-01-01/es/compatibleVersions` |
+| `ListElasticsearchInstanceTypes` | `GET /2015-01-01/es/instanceTypes/{version}` |
+| `DescribeElasticsearchInstanceTypeLimits` | `GET /2015-01-01/es/instanceTypeLimits/{version}/{type}` |
+| `UpgradeElasticsearchDomain` | `POST /2015-01-01/es/upgradeDomain` |
+| `GetUpgradeHistory` / `GetUpgradeStatus` | `GET /2015-01-01/es/upgradeDomain/{name}/history`, `GET /2015-01-01/es/upgradeDomain/{name}/status` |
+| `DescribeDomainChangeProgress` / `DescribeDomainAutoTunes` | `GET /2015-01-01/es/domain/{name}/progress`, `GET /2015-01-01/es/domain/{name}/autoTunes` |
+| `CancelDomainConfigChange` | `POST /2015-01-01/es/domain/{name}/config/cancel` |
+| `StartElasticsearchServiceSoftwareUpdate` / `CancelElasticsearchServiceSoftwareUpdate` | `POST /2015-01-01/es/serviceSoftwareUpdate/start`, `POST /2015-01-01/es/serviceSoftwareUpdate/cancel` |
+
+The change progress, auto-tune, upgrade history and status, cancel and software update operations answer as their [2021 stubs](#stubs-sdk-compatible-no-op-responses) do. VPC endpoints have no `EgressEnabled` here.
 
 ### Versions & Instance Types
 
@@ -125,7 +140,7 @@ The `2015-01-01` API used by `aws es` and Terraform's `aws_elasticsearch_domain`
 | `DescribeDomainHealth` | Returns `ClusterHealth: Green` |
 | `GetUpgradeHistory` | Returns empty list |
 | `GetUpgradeStatus` | Returns `StepStatus: SUCCEEDED` |
-| `UpgradeDomain` | Stores new engine version, returns immediately with a generated `UpgradeId` |
+| `UpgradeDomain` | Stores new engine version, returns immediately with a generated `UpgradeId`; with `PerformCheckOnly`, only checks that the domain can be upgraded to it |
 | `CancelDomainConfigChange` | Returns empty `CancelledChangeIds` |
 | `StartServiceSoftwareUpdate` | Returns no-op `ServiceSoftwareOptions` |
 | `CancelServiceSoftwareUpdate` | Returns no-op `ServiceSoftwareOptions` |
@@ -186,7 +201,7 @@ services:
 - **Cluster defaults:** `m5.large.search`, 1 instance, EBS enabled with 10 GiB `gp2` volume.
 - **Stored settings:** `CreateDomain` and `UpdateDomainConfig` keep, and `DescribeDomain` and `DescribeDomainConfig` report, `ClusterConfig.ZoneAwarenessConfig`, `DedicatedMasterType` and `DedicatedMasterCount`, EBS `Iops` and `Throughput`, `AdvancedOptions`, `IPAddressType`, `OffPeakWindowOptions` and `SoftwareUpdateOptions`. An update changes only the members it gives; `AdvancedOptions` replaces the whole map. None of them changes how the domain's container runs.
 - **Defaults for those settings:** a domain created without them reports `IPAddressType` `ipv4`, an empty `AdvancedOptions`, automatic software updates off, and an enabled off-peak window starting at 22:00, as AWS does for a new domain. AWS reads 10:00 P.M. in the Region's local time; Floci keeps no time zone per Region and reports 22:00 UTC. A window enabled without a start time gets the same default.
-- **Instance type families:** `t3.*` / `m5/m6g/m7g.*` / `r5/r6g/r7g.*` / `c5/c6g/c7g.*` are EBS-backed (3584 GiB max). `i3.*` are local-NVMe instance-store. `or1.*` are S3-backed and surface a much larger volume ceiling on `DescribeInstanceTypeLimits` (8–36 TiB depending on size). Floci still boots one Docker container per domain regardless of family — the metadata fidelity matters for SDK clients that introspect, not for runtime data placement.
+- **Instance type families:** `t3.*` / `m5/m6g/m7g.*` / `r5/r6g/r7g.*` / `c5/c6g/c7g.*` are EBS-backed (3584 GiB max). `i3.*` are local-NVMe instance-store. `or1.*` are S3-backed and surface a much larger volume ceiling on `DescribeInstanceTypeLimits` (8–36 TiB depending on size). `or1.*` need OpenSearch 2.11 or later: the instance type listings leave them out for an older version or an Elasticsearch one, and their limits are refused with `InvalidTypeException` there. Floci still boots one Docker container per domain regardless of family — the metadata fidelity matters for SDK clients that introspect, not for runtime data placement.
 - **Container identity:** containers are named `floci-aws-opensearch-<account-id>-<region>-<domain-name>`, or `floci-aws-<namespace>-opensearch-<account-id>-<region>-<domain-name>` when `FLOCI_DOCKER_RESOURCE_NAMESPACE` is set. Account and Region come from the domain's stored ARN and are also recorded in its container labels. Restarts remove older containers by their persisted container ID and preserve the stored volume name. Legacy names that omit account and Region are never removed solely by name, because another domain may own them.
 - **First create:** when the engine's image is not on the Docker host yet, `CreateDomain` answers at once with `Processing` `true`, and Floci downloads the image in the background. If the image cannot be downloaded or its container does not start, Floci logs why and removes the domain, so `DescribeDomain` answers `ResourceNotFoundException` and the name can be used again. A create whose container was coming up when Floci shut down is refused, and its record goes with it so the name is free again, while its storage follows the same rules as after `DeleteDomain`; when Docker keeps the container, the record stays `Deleted` `true`, naming it and its volume for the next Floci start to finish off. A create whose image was still downloading had already answered, so its record is kept and its container comes up when Floci starts again. A record kept for a later start only says something when OpenSearch's records outlive the process, which needs persistent storage: `FLOCI_STORAGE_MODE`, or its `FLOCI_STORAGE_SERVICES_OPENSEARCH_MODE` override, set to `persistent`, `hybrid` or `wal`, since the default `memory` keeps nothing, and a container and volume left behind then are named by no record, so no start finishes them off.
 - **Restarts:** with persistent storage, each domain's container comes back when Floci starts again. Shutdown removes the containers unless `FLOCI_SERVICES_OPENSEARCH_KEEP_RUNNING_ON_SHUTDOWN` keeps them, so each domain goes back to `Processing` at once and its container comes back in the background, without Floci waiting for it to report itself ready. A container that outlived Floci, kept running or left behind when Floci was killed, is kept: it is found by the container ID the domain's record names, started again if it stopped, and its host port is reserved again. Otherwise the domain gets a new container on the data it kept, its Docker volume or data directory, so its indices are back. A domain keeps the storage it was created with: the volume or directory `FLOCI_SERVICES_OPENSEARCH_DATA_VOLUME` named then, even once that setting changes or is gone, or its own Floci-managed volume, even once one is configured. A domain recorded by an older Floci on a bind-mounted directory, whose path its record does not keep, is not started while that setting is gone, rather than started on empty storage. `Processing` turns `false` once the container answers `/_cluster/health`, as after `CreateDomain`. With no Docker daemon reachable, a domain reports `Processing` `false` and an AWS-shaped endpoint, as one created then does. A domain deleted while its container comes back reads `Deleted` `true`, as AWS reports a domain being deleted, and keeps its name until its container is up and removed with its data; one still `Deleted` when Floci stops is removed at the next start.
@@ -309,8 +324,7 @@ os_client.delete_domain(DomainName="my-search")
 ## Limitations
 
 - In mock mode, no data-plane endpoints (`/_search`, `/_index`, etc.) are served — only the management API is emulated.
-- No Elasticsearch-compatible management endpoints (`/2015-01-01/es/domain/...`).
 - `AccessPolicies`, `VPCOptions`, `AdvancedSecurityOptions`, `EncryptionAtRestOptions`, `NodeToNodeEncryptionOptions`, and `DomainEndpointOptions` round-trip on `CreateDomain` / `UpdateDomainConfig` / `DescribeDomain` / `DescribeDomainConfig`, but are not enforced by the running container. Floci serves the domain over plain HTTP with the security plugin disabled, unless [fine-grained access control](#fine-grained-access-control-opt-in) is opted in, and `AccessPolicies` is stored verbatim without being evaluated. Round-tripping is enough for SDK clients (Terraform, CDK, Pulumi) to detect drift correctly.
 - Master passwords for `AdvancedSecurityOptions.MasterUserOptions` are accepted but never echoed back, matching AWS behavior.
 - Cross-cluster connections, packages, applications, and data sources are not supported and return `UnsupportedOperationException`.
-- The legacy `2015-01-01` API serves no VPC endpoint operations.
+- The legacy `2015-01-01` API serves no packages, cross-cluster connections, VPC endpoint access, reserved instances, `UpdateClone` or `DeleteElasticsearchServiceRole`.

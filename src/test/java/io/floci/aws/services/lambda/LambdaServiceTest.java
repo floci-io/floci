@@ -3529,18 +3529,20 @@ class LambdaServiceTest {
     }
 
     @Test
-    void addPermission_refusesASourceConditionThatIsNoString() {
-        // Catches: a SourceAccount or SourceArn of another JSON type is dropped, saving a broader statement
+    void addPermission_refusesAConditionMemberOfAnotherType() {
+        // Catches: a member that becomes a condition is dropped for its JSON type, saving a broader statement
         service.createFunction(REGION, baseRequest("perm-typed-fn"));
 
         for (Map.Entry<String, Object> member : List.<Map.Entry<String, Object>>of(
-                Map.entry("SourceAccount", 111111111111L), Map.entry("SourceArn", Map.of("arn", "x")))) {
+                Map.entry("SourceAccount", 111111111111L), Map.entry("SourceArn", Map.of("arn", "x")),
+                Map.entry("InvokedViaFunctionUrl", "true"))) {
             AwsException error = assertThrows(AwsException.class,
                     () -> service.addPermission(REGION, "perm-typed-fn", null, Map.of(
                             "StatementId", "typed", "Action", "lambda:InvokeFunction",
                             "Principal", "s3.amazonaws.com", member.getKey(), member.getValue())));
             assertEquals("InvalidParameterValueException", error.getErrorCode());
-            assertEquals(member.getKey() + " must be a string", error.getMessage());
+            String type = "InvokedViaFunctionUrl".equals(member.getKey()) ? "boolean" : "string";
+            assertEquals(member.getKey() + " must be a " + type, error.getMessage());
         }
         assertTrue(service.getFunction(REGION, "perm-typed-fn").getPolicies().isEmpty());
     }
@@ -3611,6 +3613,19 @@ class LambdaServiceTest {
                 "InvokedViaFunctionUrl", true));
 
         assertEquals(Map.of("Bool", Map.of("lambda:InvokedViaFunctionUrl", "true")), statement.get("Condition"));
+    }
+
+    @Test
+    void addPermission_invokedViaFunctionUrlFalse_writesNoCondition() {
+        service.createFunction(REGION, baseRequest("perm-url-any-fn"));
+
+        Map<String, Object> statement = service.addPermission(REGION, "perm-url-any-fn", null, Map.of(
+                "StatementId", "any",
+                "Action", "lambda:InvokeFunction",
+                "Principal", "123456789012",
+                "InvokedViaFunctionUrl", false));
+
+        assertNull(statement.get("Condition"));
     }
 
     @Test

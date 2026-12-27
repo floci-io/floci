@@ -22,6 +22,7 @@ import tools.jackson.databind.node.ObjectNode;
 import java.time.Clock;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
@@ -46,7 +47,7 @@ public class AmplifyUiBuilderService implements Resettable, TagHandler {
     static final String SERVICE = "amplifyuibuilder";
 
     /** The three kinds of entity: the segment of their paths, and their name in the operations and requests. */
-    enum Kind {
+    public enum Kind {
         COMPONENT("components", "Component"),
         FORM("forms", "Form"),
         THEME("themes", "Theme");
@@ -59,7 +60,7 @@ public class AmplifyUiBuilderService implements Resettable, TagHandler {
             this.title = title;
         }
 
-        static Kind of(String segment) {
+        public static Kind of(String segment) {
             for (Kind kind : values()) {
                 if (kind.segment.equals(segment)) {
                     return kind;
@@ -114,7 +115,7 @@ public class AmplifyUiBuilderService implements Resettable, TagHandler {
 
     /** The entity as its create answers it, which knows no {@code modifiedAt} yet. */
     public ObjectNode create(Kind kind, String appId, String environment, JsonNode body, String region) {
-        checkTagKeys(body.path("tags"));
+        checkTagKeys(body.path("tags").propertyNames());
         String member = kind.member() + "ToCreate";
         ObjectNode content = checked("Create" + kind.title, member, scope(appId, environment), body);
         checkName(kind, content);
@@ -201,6 +202,25 @@ public class AmplifyUiBuilderService implements Resettable, TagHandler {
         return answer;
     }
 
+    /** The entity as it is stored, for {@link #restore}. */
+    public UiEntity stored(Kind kind, String appId, String environment, String id, String region) {
+        return require(kind, appId, environment, id, region, ITEM_NOT_FOUND);
+    }
+
+    /** Puts an entity that is still there back to what it was. */
+    public void restore(UiEntity prior) {
+        synchronized (lock) {
+            require(Kind.of(prior.kind()), prior.appId(), prior.environmentName(), prior.id(), prior.region(),
+                    ITEM_NOT_FOUND);
+            entities.put(key(prior), prior);
+        }
+    }
+
+    public String arnOf(UiEntity entity) {
+        return regionResolver.buildArn(SERVICE, entity.region(), "app/" + entity.appId() + "/environment/"
+                + entity.environmentName() + "/" + entity.kind() + "/" + entity.id());
+    }
+
     // -------------------------------------------------------------- metadata
 
     public ObjectNode metadata(String appId, String environment, String region) {
@@ -235,7 +255,7 @@ public class AmplifyUiBuilderService implements Resettable, TagHandler {
 
     @Override
     public void checkTagRequest(String arn, JsonNode request) {
-        checkTagKeys(request.path("tags"));
+        checkTagKeys(request.path("tags").propertyNames());
         ObjectNode sent = MAPPER.createObjectNode().put("resourceArn", arn);
         if (request.has("tags")) {
             sent.set("tags", request.path("tags"));
@@ -243,9 +263,9 @@ public class AmplifyUiBuilderService implements Resettable, TagHandler {
         AmplifyUiBuilderRequestShapes.check("TagResource", sent);
     }
 
-    private static void checkTagKeys(JsonNode tags) {
-        for (Map.Entry<String, JsonNode> tag : tags.properties()) {
-            if (tag.getKey().toLowerCase(Locale.ROOT).startsWith("aws:")) {
+    private static void checkTagKeys(Collection<String> keys) {
+        for (String key : keys) {
+            if (key.toLowerCase(Locale.ROOT).startsWith("aws:")) {
                 throw new AwsException(AmplifyUiBuilderRequestShapes.INVALID, "Invalid tag key. Customers cannot set"
                         + " tag keys starting with aws: (case insensitive)", 400);
             }
@@ -259,6 +279,7 @@ public class AmplifyUiBuilderService implements Resettable, TagHandler {
 
     @Override
     public void tagResource(String region, String arn, Map<String, String> tags) {
+        checkTagKeys(tags.keySet());
         retag(region, arn, current -> {
             current.putAll(tags);
             return current;

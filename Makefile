@@ -58,6 +58,8 @@
 # for every operation, is generated from botocore's CUR model by tools/aws/regen_cur_shapes.py.
 # src/main/resources/aws/stepfunctions-request-shapes.json, the Step Functions request constraints for every
 # operation, is generated from botocore's Step Functions model by tools/aws/regen_stepfunctions_shapes.py.
+# src/main/resources/aws/scheduler-request-shapes.json, the EventBridge Scheduler request constraints for every
+# operation, is generated from botocore's Scheduler model by tools/aws/regen_scheduler_shapes.py.
 # src/main/resources/aws/firehose-request-shapes.json, the Firehose request constraints of the HTTP endpoint
 # destination operations, is generated from botocore's Firehose model by tools/aws/regen_firehose_shapes.py.
 # src/main/resources/aws/pricing-request-shapes.json, the Price List Service request constraints for
@@ -190,8 +192,9 @@
 # tools/aws/regen_sns_publisher_keys.py (make sns-source-owner-sync).
 # src/main/resources/aws/lambda-permission-conditions.json, the condition each AddPermission member
 # becomes in the statement Lambda adds, as Lambda spells it, is generated from the AWS Lambda developer
-# guide's add-permission examples that print the statement, which
-# tools/aws/fetch_lambda_permission_outputs.py vendors, and botocore's Lambda model, by
+# guide's add-permission examples that show the statement and the condition keys the Service Reference
+# gives the actions they grant, which tools/aws/fetch_lambda_permission_outputs.py vendors, the global
+# condition keys table and botocore's Lambda model, by
 # tools/aws/regen_lambda_permission_conditions.py (make lambda-permission-conditions-sync).
 # src/main/resources/aws/sns-default-topic-policy.json, the policy Amazon SNS gives a new topic with the
 # places holding the topic's ARN and its owner, is generated from the Amazon SNS developer guide's
@@ -571,6 +574,7 @@ aws-data-sync-botocore: ## Regenerate only the AWS data derived from botocore, s
 	$(PYTHON) tools/aws/regen_amp_shapes.py
 	$(PYTHON) tools/aws/regen_cur_shapes.py
 	$(PYTHON) tools/aws/regen_stepfunctions_shapes.py
+	$(PYTHON) tools/aws/regen_scheduler_shapes.py
 	$(PYTHON) tools/aws/regen_firehose_shapes.py
 	$(PYTHON) tools/aws/regen_pricing_shapes.py
 	$(PYTHON) tools/aws/regen_emr_containers_shapes.py
@@ -747,6 +751,10 @@ aws-data-check-botocore: ## The AWS data derived from botocore must match a fres
 	}
 	@$(PYTHON) tools/aws/regen_stepfunctions_shapes.py --check || { \
 		echo "error: Step Functions request shapes are out of date; run 'make aws-data-sync'."; \
+		exit 1; \
+	}
+	@$(PYTHON) tools/aws/regen_scheduler_shapes.py --check || { \
+		echo "error: Scheduler request shapes are out of date; run 'make aws-data-sync'."; \
 		exit 1; \
 	}
 	@$(PYTHON) tools/aws/regen_firehose_shapes.py --check || { \
@@ -1535,7 +1543,7 @@ PUBLIC_ACCESS_TRUSTED_KEYS_PATHS := src/main/resources/aws/public-access-trusted
 LAMBDA_PERMISSION_CONDITIONS_PATHS := src/main/resources/aws/lambda-permission-conditions.json \
 	tools/aws/sources/lambda-permission-outputs.json tools/aws/fetch_lambda_permission_outputs.py \
 	tools/aws/test_fetch_lambda_permission_outputs.py tools/aws/regen_lambda_permission_conditions.py \
-	tools/aws/test_regen_lambda_permission_conditions.py
+	tools/aws/test_regen_lambda_permission_conditions.py src/main/resources/aws/iam-global-condition-keys.json
 SNS_DEFAULT_TOPIC_POLICY_PATHS := src/main/resources/aws/sns-default-topic-policy.json \
 	tools/aws/sources/sns-default-topic-policy.json tools/aws/fetch_sns_default_topic_policy.py \
 	tools/aws/test_fetch_sns_default_topic_policy.py tools/aws/regen_sns_default_topic_policy.py \

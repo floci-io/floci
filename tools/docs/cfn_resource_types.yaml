@@ -48,6 +48,7 @@ order:
   - AWS::AppSync
   - AWS::AppConfig
   - AWS::Amplify
+  - AWS::AmplifyUIBuilder
   - AWS::StepFunctions
   - AWS::CodePipeline
   - AWS::CodeBuild
@@ -131,6 +132,7 @@ type_order:
   AWS::AppSync: [GraphQLApi, GraphQLSchema, DataSource, FunctionConfiguration, Resolver, ApiKey]
   AWS::AppConfig: [Application, Environment, ConfigurationProfile, DeploymentStrategy]
   AWS::Amplify: [App, Branch, Domain, Webhook]
+  AWS::AmplifyUIBuilder: [Component, Form, Theme]
   AWS::CodePipeline: [Pipeline, CustomActionType, Webhook]
   AWS::Batch: [ComputeEnvironment, JobQueue, JobDefinition]
   AWS::Cognito: [UserPool, UserPoolClient]
@@ -142,6 +144,7 @@ type_order:
 # Namespace -> the service name shown in the Service column.
 service_labels:
   AWS::Amplify: Amplify Hosting
+  AWS::AmplifyUIBuilder: Amplify UI Builder
   AWS::ApiGateway: API Gateway (v1)
   AWS::ApiGatewayV2: API Gateway v2
   AWS::AppConfig: AppConfig
@@ -215,6 +218,7 @@ service_labels:
 notes:
   AWS::S3::BucketPolicy: document stored on the bucket; S3 does not evaluate it
   AWS::SQS::QueuePolicy: accepted; policy not enforced
+  AWS::CloudWatch::Alarm: '`Tags` are applied on create and updated in place, keeping tags added outside the stack'
   AWS::CloudWatch::OTelEnrichment: one per account and Region; Ref returns the account ID; a create while enrichment runs fails with `AlreadyExists`, and a failed update puts the previous filters back
   AWS::CloudWatch::ResourceMetricsConfiguration: Ref returns the monitored resource's ARN; a create for an ARN that has a configuration fails with `AlreadyExists`, and a failed update puts the previous metric selections back
   AWS::ObservabilityAdmin::TelemetryEnrichment: Ref returns the scope, `ACCOUNT`; starts and stops resource tags for telemetry in the stack's Region
@@ -314,6 +318,8 @@ row_notes:
     and replacement.
   AWS::Amplify: >-
     `Ref` returns the ARN of each. See [Amplify](amplify.md#cloudformation) for updates.
+  AWS::AmplifyUIBuilder: >-
+    `Ref` returns `<AppId>|<EnvironmentName>|<Id>`. See [Amplify UI Builder](amplifyuibuilder.md#cloudformation).
   AWS::AppSync: >-
     `Ref` on `GraphQLApi` and `ApiKey` returns the ARN, as on AWS. See
     [AppSync](appsync.md#cloudformation) for `Ref` and `Fn::GetAtt` compared with AWS.

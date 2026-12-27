@@ -58,6 +58,16 @@ aws amplifyuibuilder list-themes --app-id "$APP_ID" --environment-name staging
 - The feature flags are `true` until `PutMetadataFlag` changes them, and only the five that `GetMetadata` lists exist.
 - Lists are in the order of creation, with at most 100 entities a page.
 
+## CloudFormation
+
+`AWS::AmplifyUIBuilder::Component`, `Form` and `Theme` take every property of their resource schemas. `Ref` returns
+`<AppId>|<EnvironmentName>|<Id>`.
+
+- `Fn::GetAtt` has `Id`, and for a component or a theme also `CreatedAt` and `ModifiedAt`.
+- An update replaces the entity with what the template has, its tags included, as AWS's resource handlers do.
+- A new `AppId` or `EnvironmentName` replaces the resource.
+- CloudFormation does not add its `aws:cloudformation:` tags.
+
 ## Not Implemented
 
 - `StartCodegenJob`, `GetCodegenJob` and `ListCodegenJobs`.

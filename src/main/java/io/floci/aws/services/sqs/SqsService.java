@@ -3,6 +3,7 @@ package io.floci.aws.services.sqs;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.EmulatorConfig.SqsServiceConfig.EndpointStrategy;
 import io.floci.aws.core.common.AccountPurgeable;
+import io.floci.aws.core.common.AwsArnShapes;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsEndpoints;
 import io.floci.aws.core.common.AwsException;
@@ -800,11 +801,8 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
     public Queue createQueue(String queueName, Map<String, String> attributes, Map<String, String> tags, String region) {
 
         boolean fifoRequested = attributes != null && "true".equalsIgnoreCase(attributes.get("FifoQueue"));
-        boolean hasFifoSuffix = queueName != null && queueName.endsWith(".fifo");
-        if (fifoRequested && !hasFifoSuffix) {
-            throw new AwsException("InvalidParameterValue",
-                    "The name of a FIFO queue can only end with '.fifo'.", 400);
-        }
+        validateQueueName(queueName, fifoRequested);
+        boolean hasFifoSuffix = queueName.endsWith(".fifo");
         if (!hasFifoSuffix && attributes != null && attributes.containsKey("FifoQueue")) {
             // A standard queue has no FifoQueue attribute, so SQS refuses even an explicit false.
             throw new AwsException("InvalidAttributeName", "Unknown Attribute FifoQueue.", 400);
@@ -891,6 +889,26 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
         messagesByQueue.put(storageKey, messages);
         LOG.infov("Created {0} queue: {1} in region {2}", queue.isFifo() ? "FIFO" : "standard", queueName, region);
         return queue;
+    }
+
+    private static void validateQueueName(String queueName, boolean fifoRequested) {
+        if (queueName == null) {
+            throw new AwsException("InvalidParameterValue",
+                    "Value for parameter QueueName is invalid. Reason: Must specify a queue name.", 400);
+        }
+        if (queueName.isEmpty()) {
+            throw new AwsException("InvalidParameterValue", "Queue name cannot be empty", 400);
+        }
+        boolean allowed = AwsArnShapes.isSqsQueueName(queueName);
+        if (fifoRequested && !(allowed && queueName.endsWith(".fifo"))) {
+            throw new AwsException("InvalidParameterValue",
+                    "The name of a FIFO queue can only include alphanumeric characters, hyphens, or underscores, "
+                            + "must end with .fifo suffix and be 1 to 80 in length.", 400);
+        }
+        if (!allowed) {
+            throw new AwsException("InvalidParameterValue",
+                    "Can only include alphanumeric characters, hyphens, or underscores. 1 to 80 in length", 400);
+        }
     }
 
     public void deleteQueue(String queueUrl, String region) {
@@ -999,8 +1017,7 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
      */
     public String getQueueUrl(String queueName, String region, String ownerAccountId) {
         boolean named = ownerAccountId != null && !ownerAccountId.isEmpty();
-        if (queueName == null || queueName.length() > 80
-                || !queueName.matches("[a-zA-Z0-9_-]+(?:\\.fifo)?")
+        if (!AwsArnShapes.isSqsQueueName(queueName)
                 || named && !ownerAccountId.matches("\\d{12}")) {
             throw new AwsException("AWS.SimpleQueueService.NonExistentQueue",
                     "The specified queue does not exist for this wsdl version.", 400);

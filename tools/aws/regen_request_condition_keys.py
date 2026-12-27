@@ -560,7 +560,7 @@ def vendored_service(namespace: str) -> dict:
     request, operations, stored, omitted, models, caller, keys_of = {}, {}, [], {}, {}, [], {}
     names, prefixes, defaults, same, since, values, resources, paths = {}, {}, {}, {}, {}, {}, {}, set()
     qualifiers, operation_values, forms, headers, api_values = {}, {}, {}, {}, {}
-    forwarded, forwarded_only = {}, set()
+    forwarded, forwarded_only, stored_members = {}, set(), {}
     clients: dict[str, set[str]] = {}
     by_client: dict[str, dict[str, dict]] = {}
     given_by: dict[str, list[str]] = {}
@@ -577,7 +577,7 @@ def vendored_service(namespace: str) -> dict:
                            "since": since, "values": values, "resources": resources, "paths": paths,
                            "qualifiers": qualifiers, "operationValues": operation_values, "forms": forms,
                            "headers": headers, "apiValues": api_values, "clients": clients,
-                           "byClient": by_client}, granted["model"])
+                           "byClient": by_client, "storedMembers": stored_members}, granted["model"])
         for entry in document.get("forwarded", []):
             # A key the page says holds a value only on a call a service makes for a principal.
             if "value" in entry:
@@ -593,7 +593,7 @@ def vendored_service(namespace: str) -> dict:
             "names": names, "prefixes": prefixes, "defaults": defaults, "same": same, "since": since,
             "values": values, "resources": resources, "paths": frozenset(paths), "qualifiers": qualifiers,
             "operationValues": operation_values, "forms": forms, "headers": headers, "apiValues": api_values,
-            "forwarded": forwarded, "forwardedOnly": frozenset(forwarded_only),
+            "forwarded": forwarded, "forwardedOnly": frozenset(forwarded_only), "storedMembers": stored_members,
             "clients": {key: tuple(sorted(named)) for key, named in clients.items()}, "byClient": by_client}
 
 
@@ -680,6 +680,7 @@ def _vendored_entries(document: dict, request: dict, operations: dict, stored: l
                 continue
         if "stored" in entry:
             stored.append(entry["key"])
+            readings["storedMembers"][entry["key"]] = {"resource": entry["stored"], "member": entry["member"]}
             continue
         if "version" in entry:
             member = f"{{{entry['member']}}}{entry['separator']}{{{entry['version']}}}"
@@ -714,7 +715,7 @@ SERVICES = {namespace: vendored_service(namespace) for namespace in CONDITION_SO
 NO_SERVICE = {"request": {}, "stored": (), "caller": (), "keysOf": {}, "names": {}, "prefixes": {}, "defaults": {},
               "same": {}, "since": {}, "values": {}, "resources": {}, "paths": frozenset(), "qualifiers": {},
               "operationValues": {}, "forms": {}, "headers": {}, "apiValues": {}, "forwarded": {},
-              "forwardedOnly": frozenset(), "clients": {}, "byClient": {}}
+              "forwardedOnly": frozenset(), "clients": {}, "byClient": {}, "storedMembers": {}}
 
 
 def page_reads(namespace: str, key: str, operation: str) -> bool:
@@ -2666,8 +2667,8 @@ def _members(actions: dict[str, list[str]], botocore_data: Path | None,
              key_types: dict[str, list[str]] | None = None) -> tuple[dict, str]:
     """The `members`, `memberShapes`, `memberTypes`, `omittedPlaces`, `memberApis`, `protocols`, `callerAccountKeys`,
     `memberDefaults`, `memberValues`, `apiValues`, `forwardedValues`, `memberNames`, `namePrefixes`, `qualifiers`,
-    `sameResourceKeys`, `elapsedKeys` and `uploadKeys` sections botocore and the vendored pages give, and
-    botocore's provenance. `memberApis` gives the APIs a member is read for where another API serves the operation
+    `sameResourceKeys`, `storedMembers`, `elapsedKeys` and `uploadKeys` sections botocore and the vendored pages give,
+    and botocore's provenance. `memberApis` gives the APIs a member is read for where another API serves the operation
     too (`available_keys`) or has a member another has not (`apis_carrying`), each its protocol and API version.
     `protocols` gives the protocol each action's request is read in: the one of the client whose model gives its
     members. `memberDefaults` gives the value an action's key takes where its request has none for it, `memberValues`
@@ -2677,7 +2678,8 @@ def _members(actions: dict[str, list[str]], botocore_data: Path | None,
     `memberNames` the names a key takes of the members of its structure, `namePrefixes` the start of the name a key
     takes, `qualifiers` the type each key holds the qualifier of an ARN of, with the members of each action giving a
     name rather than an ARN (`qualifier_members`), `sameResourceKeys` the keys each part of an operation takes whether
-    the operation's parts are checked on the same resource, `elapsedKeys` the keys holding the time since a date of the
+    the operation's parts are checked on the same resource, `storedMembers` the resource whose stored member each key
+    holds, with that member, `elapsedKeys` the keys holding the time since a date of the
     resource's record (`elapsed_keys`), and `uploadKeys` the keys a part or a completion takes from what its upload
     recorded (`upload_keys`)."""
     data, provenance = resolve_botocore_data(botocore_data)
@@ -2880,6 +2882,9 @@ def _members(actions: dict[str, list[str]], botocore_data: Path | None,
             "sameResourceKeys": {action: same for action, keys in sorted(actions.items())
                                  if (same := sorted(set(keys) & set(SERVICES.get(action.split(":", 1)[0],
                                                                                  NO_SERVICE)["same"])))},
+            "storedMembers": {key: dict(entry) for namespace in sorted(SERVICES)
+                              for key, entry in sorted(SERVICES[namespace]["storedMembers"].items())
+                              if any(key in keys for keys in actions.values())},
             "elapsedKeys": elapsed_keys(actions, data),
             "uploadKeys": upload_keys(members, actions, data),
             "entryLists": entry_lists(members, data, key_types),

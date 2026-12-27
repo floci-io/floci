@@ -8,6 +8,7 @@ import io.floci.aws.services.dynamodb.DynamoDbJsonHandler;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 import org.mockito.Mockito;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -23,7 +24,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
@@ -33,8 +36,9 @@ import static org.mockito.Mockito.when;
 class DynamoDbDataSourceInvokerTest {
 
     private final DynamoDbJsonHandler handler = mock(DynamoDbJsonHandler.class);
+    private final AppSyncDataSourceAuthorizer authorizer = mock(AppSyncDataSourceAuthorizer.class);
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
-    private final DynamoDbDataSourceInvoker invoker = new DynamoDbDataSourceInvoker(handler, mapper);
+    private final DynamoDbDataSourceInvoker invoker = new DynamoDbDataSourceInvoker(handler, authorizer, mapper);
 
     private DataSource dataSource() {
         DataSource ds = new DataSource();
@@ -60,6 +64,42 @@ class DynamoDbDataSourceInvokerTest {
         } catch (Exception e) {
             throw new IllegalArgumentException(e);
         }
+    }
+
+    /**
+     * The role is decided on the native request the invoker sends, as the same request made directly is: a query of an
+     * index names the index, which the generated tables check the request on.
+     */
+    @Test
+    void theRoleIsAskedForTheNativeRequestBeforeDynamoDbServesIt() throws Exception {
+        answers("""
+            {"Items": [], "Count": 0, "ScannedCount": 0}
+            """);
+        DataSource source = dataSource();
+        invoker.invoke(source, request("""
+            {"operation": "Query", "index": "byOwner",
+             "query": {"expression": "owner = :o", "expressionValues": {":o": {"S": "ana"}}}}
+            """), "eu-west-1");
+
+        JsonNode sent = captureRequest("Query");
+        InOrder order = Mockito.inOrder(authorizer, handler);
+        order.verify(authorizer).authorizeRequest(source, "dynamodb:Query", sent, "eu-west-1");
+        order.verify(handler).handle("Query", sent, "eu-west-1");
+        assertEquals("byOwner", sent.path("IndexName").asString());
+    }
+
+    @Test
+    void aRefusedRoleSendsDynamoDbNothing() throws Exception {
+        DataSource source = dataSource();
+        doThrow(new AwsException("AccessDeniedException", "Denied", 400))
+                .when(authorizer).authorizeRequest(eq(source), eq("dynamodb:DeleteItem"), any(), eq("eu-west-1"));
+
+        AwsException error = assertThrows(AwsException.class, () -> invoker.invoke(source, request("""
+            {"operation": "DeleteItem", "key": {"regNo": {"S": "556677"}}}
+            """), "eu-west-1"));
+
+        assertEquals("AccessDeniedException", error.getErrorCode());
+        verifyNoInteractions(handler);
     }
 
     @Test

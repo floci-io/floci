@@ -5031,7 +5031,7 @@ public class DynamoDbService implements AccountPurgeable {
 
     static int findNextClauseKeyword(String s) {
         // Find the start of the next clause keyword (SET, REMOVE, ADD, DELETE)
-        String upper = s.toUpperCase();
+        String upper = s.toUpperCase(Locale.ROOT);
         int[] positions = {
             indexOfKeyword(upper, "SET "),
             indexOfKeyword(upper, "REMOVE "),

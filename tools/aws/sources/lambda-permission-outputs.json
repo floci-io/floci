@@ -1,11 +1,12 @@
 {
   "_source": {
     "pages": [
-      "https://docs.aws.amazon.com/lambda/latest/dg/toc-contents.json"
+      "https://docs.aws.amazon.com/lambda/latest/dg/toc-contents.json",
+      "https://servicereference.us-east-1.amazonaws.com/v1/lambda/lambda.json"
     ],
     "fetcher": "tools/aws/fetch_lambda_permission_outputs.py",
-    "retrieved": "2026-12-21",
-    "note": "Each add-permission command of a page the AWS Lambda developer guide's table of contents lists whose next code block prints the statement Lambda added to the function's resource-based policy, as it stands: the command as its text reads, and the statement as the JSON it is."
+    "retrieved": "2026-12-27",
+    "note": "Each add-permission command of a page the AWS Lambda developer guide's table of contents lists whose next code block prints the statement Lambda added to the function's resource-based policy (`examples`), and each other one with each statement of a policy the page prints that it creates (`policies`), as they stand: the command as its text reads, and the statement as the JSON it is; and each condition key the Service Reference gives an action they grant (`keys`)."
   },
   "examples": [
     {
@@ -79,6 +80,196 @@
         },
         "Sid": "function-with-sns"
       }
+    }
+  ],
+  "policies": [
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/urls-auth.html",
+      "command": "aws lambda add-permission --function-name my-function \\\n  --statement-id UrlPolicyInvokeURL \\\n  --action lambda:InvokeFunctionUrl \\\n  --principal 444455556666 \\\n  --function-url-auth-type AWS_IAM",
+      "statement": {
+        "Effect": "Allow",
+        "Principal": {
+          "AWS": "arn:aws:iam::444455556666:role/example"
+        },
+        "Action": "lambda:InvokeFunctionUrl",
+        "Resource": "arn:aws:lambda:us-east-1:123456789012:function:my-function",
+        "Condition": {
+          "StringEquals": {
+            "lambda:FunctionUrlAuthType": "AWS_IAM"
+          }
+        }
+      }
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/urls-auth.html",
+      "command": "aws lambda add-permission --function-name my-function \\\n  --statement-id UrlPolicyInvokeFunction \\\n  --action lambda:InvokeFunction \\\n  --principal 444455556666 \\\n  --invoked-via-function-url",
+      "statement": {
+        "Effect": "Allow",
+        "Principal": {
+          "AWS": "arn:aws:iam::444455556666:role/example"
+        },
+        "Action": "lambda:InvokeFunction",
+        "Resource": "arn:aws:lambda:us-east-1:123456789012:function:my-function",
+        "Condition": {
+          "Bool": {
+            "lambda:InvokedViaFunctionUrl": "true"
+          }
+        }
+      }
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/urls-auth.html",
+      "command": "aws lambda add-permission --function-name my-function \\\n  --statement-id UrlPolicyInvokeFunction \\\n  --action lambda:InvokeFunction \\\n  --principal 444455556666 \\\n  --invoked-via-function-url",
+      "statement": {
+        "Sid": "FunctionURLInvokeAllowPublicAccess",
+        "Effect": "Allow",
+        "Principal": "*",
+        "Action": "lambda:InvokeFunction",
+        "Resource": "arn:aws:lambda:us-east-2:123456789012:function:my-function",
+        "Condition": {
+          "Bool": {
+            "lambda:InvokedViaFunctionUrl": "true"
+          }
+        }
+      }
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/urls-auth.html",
+      "command": "aws lambda add-permission \\\n  --function-name UrlTestFunction \\\n  --statement-id UrlPolicyInvokeURL \\\n  --action lambda:InvokeFunctionUrl \\\n  --principal '*' \\\n  --function-url-auth-type NONE",
+      "statement": {
+        "Sid": "FunctionURLAllowPublicAccess",
+        "Effect": "Allow",
+        "Principal": "*",
+        "Action": "lambda:InvokeFunctionUrl",
+        "Resource": "arn:aws:lambda:us-east-2:123456789012:function:my-function",
+        "Condition": {
+          "StringEquals": {
+            "lambda:FunctionUrlAuthType": "NONE"
+          }
+        }
+      }
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/urls-auth.html",
+      "command": "aws lambda add-permission \\\n  --function-name UrlTestFunction \\\n  --statement-id UrlPolicyInvokeFunction \\\n  --action lambda:InvokeFunction \\\n  --principal '*' \\\n  --invoked-via-function-url",
+      "statement": {
+        "Effect": "Allow",
+        "Principal": {
+          "AWS": "arn:aws:iam::444455556666:role/example"
+        },
+        "Action": "lambda:InvokeFunction",
+        "Resource": "arn:aws:lambda:us-east-1:123456789012:function:my-function",
+        "Condition": {
+          "Bool": {
+            "lambda:InvokedViaFunctionUrl": "true"
+          }
+        }
+      }
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/urls-auth.html",
+      "command": "aws lambda add-permission \\\n  --function-name UrlTestFunction \\\n  --statement-id UrlPolicyInvokeFunction \\\n  --action lambda:InvokeFunction \\\n  --principal '*' \\\n  --invoked-via-function-url",
+      "statement": {
+        "Sid": "FunctionURLInvokeAllowPublicAccess",
+        "Effect": "Allow",
+        "Principal": "*",
+        "Action": "lambda:InvokeFunction",
+        "Resource": "arn:aws:lambda:us-east-2:123456789012:function:my-function",
+        "Condition": {
+          "Bool": {
+            "lambda:InvokedViaFunctionUrl": "true"
+          }
+        }
+      }
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/permissions-function-services.html",
+      "command": "aws lambda add-permission \\\n  --function-name my-function \\\n  --action lambda:InvokeFunction \\\n  --statement-id sns-my-topic \\\n  --principal sns.amazonaws.com \\\n  --source-arn arn:aws:sns:us-east-2:123456789012:my-topic",
+      "statement": {
+        "Sid": "allow-sns-my-topic",
+        "Effect": "Allow",
+        "Principal": {
+          "Service": "sns.amazonaws.com"
+        },
+        "Action": "lambda:InvokeFunction",
+        "Resource": "arn:aws:lambda:us-east-2:123456789012:function:my-function",
+        "Condition": {
+          "ArnLike": {
+            "aws:SourceArn": "arn:aws:sns:us-east-2:123456789012:my-topic"
+          }
+        }
+      }
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/permissions-function-organization.html",
+      "command": "aws lambda add-permission \\\n  --function-name my-function \\\n  --statement-id org-access \\\n  --action lambda:InvokeFunction \\\n  --principal '*' \\\n  --principal-org-id o-a1b2c3d4e5f",
+      "statement": {
+        "Sid": "org-access",
+        "Effect": "Allow",
+        "Principal": "*",
+        "Action": "lambda:InvokeFunction",
+        "Resource": "arn:aws:lambda:us-east-2:123456789012:function:my-function",
+        "Condition": {
+          "StringEquals": {
+            "aws:PrincipalOrgID": "o-a1b2c3d4e5f"
+          }
+        }
+      }
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/permissions-function-organization.html",
+      "command": "aws lambda add-permission \\\n  --function-name my-function \\\n  --statement-id org-access \\\n  --action lambda:InvokeFunction \\\n  --principal '*' \\\n  --principal-org-id o-a1b2c3d4e5f",
+      "statement": {
+        "Sid": "allow-org",
+        "Effect": "Allow",
+        "Principal": "*",
+        "Action": "lambda:InvokeFunction",
+        "Resource": "arn:aws:lambda:us-east-2:123456789012:function:my-function",
+        "Condition": {
+          "StringEquals": {
+            "aws:PrincipalOrgID": "o-a1b2c3d4e5f"
+          }
+        }
+      }
+    }
+  ],
+  "keys": [
+    {
+      "key": "lambda:EventSourceToken",
+      "types": [
+        "String"
+      ],
+      "actions": [
+        "lambda:InvokeFunction",
+        "lambda:InvokeFunctionUrl"
+      ]
+    },
+    {
+      "key": "lambda:FunctionArn",
+      "types": [
+        "ARN"
+      ],
+      "actions": [
+        "lambda:InvokeFunctionUrl"
+      ]
+    },
+    {
+      "key": "lambda:FunctionUrlAuthType",
+      "types": [
+        "String"
+      ],
+      "actions": [
+        "lambda:InvokeFunctionUrl"
+      ]
+    },
+    {
+      "key": "lambda:InvokedViaFunctionUrl",
+      "types": [
+        "Bool"
+      ],
+      "actions": [
+        "lambda:InvokeFunction"
+      ]
     }
   ]
 }

@@ -532,6 +532,7 @@ public class SchedulerService implements StoredResourceArns {
                     SmithyValidationErrors.notNull("target.deadLetterConfig.arn"));
         }
         requireValidPartitionKey(req.getTarget().getKinesisParameters());
+        SchedulerRequestShapes.checkEventBridgeV2Parameters(req.getTarget());
         String input = req.getTarget().getInput();
         if (input != null && input.isEmpty()) {
             throw SmithyValidationErrors.validationException(
@@ -552,6 +553,7 @@ public class SchedulerService implements StoredResourceArns {
         } else {
             TemplatedTargetArn.requireValid(targetArn, region);
             TemplatedTargetInput.requireValid(targetArn, input);
+            TemplatedTargetParameters.requireValid(req.getTarget());
         }
         if ("FLEXIBLE".equals(flexibleTimeWindowMode)
                 && req.getFlexibleTimeWindow().getMaximumWindowInMinutes() == null) {
