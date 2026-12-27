@@ -660,6 +660,12 @@ rejected with `InvalidParameterValueException`. A version referenced by an alias
 version or in `AdditionalVersionWeights`, returns `ResourceConflictException`. Deleting a version that
 does not exist succeeds silently.
 
+Lambda [never reuses a version number](https://docs.aws.amazon.com/lambda/latest/dg/configuration-versions.html),
+and neither does Floci. A function deleted and created again under the same name goes on with the
+number after the last one published, also after a restart with persistent storage. A stack that is
+deleted and deployed again therefore publishes the next version, not version 1. For this Floci keeps
+one counter per account, Region and function name that has published a version.
+
 **Layers:** `PublishLayerVersion`, `GetLayerVersion`, `GetLayerVersionByArn`, `ListLayerVersions`,
 `ListLayers`, and `DeleteLayerVersion` are implemented, with real local storage under
 `{lambda.codePath}/layers/{name}/{version}`. `ListLayers` and `ListLayerVersions` honour
