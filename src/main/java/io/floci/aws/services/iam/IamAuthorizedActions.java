@@ -89,6 +89,8 @@ public final class IamAuthorizedActions {
     private static final Pattern ACTION = Pattern.compile("[a-z0-9-]+:[A-Za-z]+");
     /** A code a failed operation reports, as the guide's table of them sets it: one word, S3AccessDenied. */
     private static final Pattern FAILURE_CODE = Pattern.compile("[A-Z][A-Za-z0-9]+");
+    /** A namespace as the generator writes one, the part of an action before its colon. */
+    private static final Pattern NAMESPACE = Pattern.compile("[a-z0-9-]+");
     /**
      * An ARN format in the Service Reference's form, its partition, Region and account placed as the reference places
      * them and the rest words and variables: the namespace is group 1.
@@ -249,9 +251,13 @@ public final class IamAuthorizedActions {
      * What an operation's service checks again of the caller that started it while the operation runs, and the code
      * the operation fails with once the caller has lost it: an {@code action} of its own, on the resources the
      * reference puts it on ({@code arnFormats}), or the requests to the namespace {@code held} the operation makes on
-     * what its resource holds ({@link #heldUses}); each null where the other is given.
+     * what its resource holds ({@link #heldUses}); each null where the other is given. The requests to {@code held}
+     * that the operation's requests to a namespace of {@code through} have that namespace make as the caller fail the
+     * operation with the same code, as the guide's table of failure codes gives "an AWS KMS key for the table or the
+     * Amazon S3 objects" one row; empty for an action.
      */
-    public record RunCheck(String action, List<String> arnFormats, String held, String failureCode) {
+    public record RunCheck(String action, List<String> arnFormats, String held, String failureCode,
+                           List<String> through) {
 
         /** Whether {@code arn} is a resource this check's action is on ({@link RequestResources#describesOwn}). */
         public boolean describes(String arn) {
@@ -262,6 +268,16 @@ public final class IamAuthorizedActions {
         /** Whether {@code use} is one of the requests this check asks again ({@code held}). */
         public boolean asksAgain(HeldUse use) {
             return held != null && use.use().action().startsWith(held + ":");
+        }
+
+        /**
+         * Whether {@code use}, a request the operation's request {@code action} has the action's service make as the
+         * caller, fails the operation with this check's code when refused: one to {@code held}, for a request to a
+         * namespace of {@code through}.
+         */
+        public boolean failsThrough(String action, Forwarded use) {
+            return held != null && through.contains(action.substring(0, action.indexOf(':')))
+                    && use.action().startsWith(held + ":");
         }
     }
 
@@ -2370,13 +2386,18 @@ public final class IamAuthorizedActions {
                 && action.length() > namespace.length() + 1 && !formats.isEmpty();
         boolean otherHeld = held != null && action == null && !held.isEmpty() && !held.equals(namespace)
                 && formats.isEmpty();
-        if (!(ownAction || otherHeld) || !FAILURE_CODE.matcher(failureCode).matches()
+        List<String> through = texts(entry.path("through"));
+        boolean throughHolds = !entry.has("through") || otherHeld && entry.path("through").isArray()
+                && !through.isEmpty() && through.stream().distinct().count() == through.size()
+                && through.stream().allMatch(each -> NAMESPACE.matcher(each).matches() && !each.equals(namespace)
+                        && !each.equals(held));
+        if (!(ownAction || otherHeld) || !throughHolds || !FAILURE_CODE.matcher(failureCode).matches()
                 || earlier.stream().anyMatch(check -> check.failureCode().equals(failureCode))) {
             throw new IllegalStateException(RESOURCE_NAME + " gives " + where + " " + entry
                     + ", which is neither an action of its own with ARN formats nor another namespace's held requests,"
-                    + " with a failure code of its own");
+                    + " with the other namespaces it fails through, with a failure code of its own");
         }
-        return new RunCheck(action, ownAction ? formats : List.of(), held, failureCode);
+        return new RunCheck(action, ownAction ? formats : List.of(), held, failureCode, through);
     }
 
     /**

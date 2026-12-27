@@ -26,6 +26,7 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
@@ -118,6 +119,58 @@ class DynamoDbBulkOperationServiceTest {
     }
 
     /**
+     * The running page's table of failure codes gives "an AWS KMS key for the table or the Amazon S3 objects" one row:
+     * a caller S3 may not ask AWS KMS for kms:Decrypt on an input object's key as has the operation fail with the code
+     * of a lost table key, where the object is not reported and skipped, and nothing is written.
+     */
+    @Test
+    void aKeyRequestRefusedForAnInputObjectFailsTheOperationWithTheCodeOfALostTableKey() {
+        LoadingTable loading = new LoadingTable(refusingKey("kms:Decrypt"));
+        when(loading.s3.objectKmsKey(any(S3Object.class))).thenReturn(OBJECT_KEY);
+        String arn = loading.service.start(startRequest("Loading"), REGION, record -> { }).getBulkOperationArn();
+        loading.runWorkers();
+
+        BulkOperationDescription done = describe(loading.service, arn);
+        assertEquals("FAILED", done.getBulkOperationStatus());
+        assertEquals("KmsAccessDeniedException", done.getFailureCode());
+        assertEquals("no kms:Decrypt", done.getFailureMessage());
+        assertEquals(0, done.getProcessedItemCount());
+        verify(loading.tables, never()).putItem(any(), any(), any(), any(), any(), any(), any());
+    }
+
+    /**
+     * A caller S3 may not ask for kms:GenerateDataKey on the key a report is written under has the operation fail with
+     * the code of a lost table key once its items are written, its message starting "Manifest is not available."
+     */
+    @Test
+    void aKeyRequestRefusedForAReportFailsTheOperationWithTheCodeOfALostTableKeyOnceItsItemsAreWritten() {
+        LoadingTable loading = new LoadingTable(refusingKey("kms:GenerateDataKey"));
+        when(loading.s3.creationKmsKey(any(), any(), any(), any(), anyBoolean(), any(), any())).thenReturn(OBJECT_KEY);
+        String arn = loading.service.start(startRequest("Loading"), REGION, record -> { }).getBulkOperationArn();
+        loading.runWorkers();
+
+        BulkOperationDescription done = describe(loading.service, arn);
+        assertEquals("FAILED", done.getBulkOperationStatus());
+        assertEquals("KmsAccessDeniedException", done.getFailureCode());
+        assertEquals("Manifest is not available. no kms:GenerateDataKey", done.getFailureMessage());
+        assertEquals(2, done.getProcessedItemCount());
+        verify(loading.s3, never()).putObject(any(), any(), any(byte[].class), any(), any(), any());
+    }
+
+    /** A KMS key an object is read or written under, as S3 names it. */
+    private static final S3Service.NamedKmsKey OBJECT_KEY = new S3Service.NamedKmsKey(
+            "arn:aws:kms:" + REGION + ":" + ACCOUNT + ":key/object-key", ACCOUNT, REGION, "in", "part-a.json", false,
+            null);
+
+    /** A caller allowed everything but the requests S3 makes to AWS KMS for {@code action}. */
+    private static DynamoDbBulkCallerAccess.Caller refusingKey(String action) {
+        return new DynamoDbBulkCallerAccess.Caller((requested, resource) -> Optional.empty(),
+                (use, name, account, region, request) -> use.action().equals(action)
+                        ? Optional.of("no " + action) : Optional.empty(),
+                (context, key) -> null, IamEnforcementFilter.OperationRecheck.UNCHECKED);
+    }
+
+    /**
      * A re-check that allows the caller until the {@code call}-th time it is asked for dynamodb:BulkPutItems, which
      * runs {@code meanwhile} and refuses it; the key the table holds is allowed each time.
      */
@@ -146,8 +199,8 @@ class DynamoDbBulkOperationServiceTest {
 
     /**
      * A bulk operation service whose workers wait until {@link #runWorkers}, writing to a table and reading its input
-     * from a bucket holding two objects of one record each, its caller allowed everything but what {@code recheck}
-     * refuses.
+     * from a bucket holding two objects of one record each, as {@code caller}, or as a caller allowed everything but
+     * what {@code recheck} refuses.
      */
     private final class LoadingTable {
 
@@ -157,6 +210,11 @@ class DynamoDbBulkOperationServiceTest {
         private final DynamoDbBulkOperationService service;
 
         LoadingTable(IamEnforcementFilter.OperationRecheck recheck) {
+            this(new DynamoDbBulkCallerAccess.Caller((action, resource) -> Optional.empty(),
+                    IamEnforcementFilter.ForwardedRequestCheck.UNCHECKED, (context, key) -> null, recheck));
+        }
+
+        LoadingTable(DynamoDbBulkCallerAccess.Caller caller) {
             TableDefinition table = new TableDefinition();
             table.setTableName("Loading");
             table.setTableId("id-Loading");
@@ -179,9 +237,7 @@ class DynamoDbBulkOperationServiceTest {
             }
             when(s3.listObjects("in", "", null, Integer.MAX_VALUE)).thenReturn(List.copyOf(objects));
             DynamoDbBulkCallerAccess callerAccess = mock(DynamoDbBulkCallerAccess.class);
-            when(callerAccess.currentCaller()).thenReturn(new DynamoDbBulkCallerAccess.Caller(
-                    (action, resource) -> Optional.empty(), IamEnforcementFilter.ForwardedRequestCheck.UNCHECKED,
-                    (context, key) -> null, recheck));
+            when(callerAccess.currentCaller()).thenReturn(caller);
             service = new DynamoDbBulkOperationService(tables, s3, callerAccess, new RegionResolver(REGION, ACCOUNT),
                     MAPPER, AccountAwareStorageBackend.inMemory(ACCOUNT), clock);
             service.useWorkers(held::add);

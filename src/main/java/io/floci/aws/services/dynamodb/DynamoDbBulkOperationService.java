@@ -620,6 +620,9 @@ public class DynamoDbBulkOperationService implements Resettable {
             }
         } catch (TableGoneException e) {
             fail(desc, "DynamoDBResourceNotFoundException", e.getMessage());
+        } catch (DynamoDbBulkCallerAccess.OperationFailure e) {
+            LOG.infov("Bulk operation {0} failed: S3 may not make a request as its caller: {1}", arn, e.getMessage());
+            fail(desc, e.getErrorCode(), e.getMessage());
         } catch (AwsException e) {
             Optional<DynamoDbS3InputReader.Failure> failure = DynamoDbS3InputReader.bucketFailure(e, bucket);
             if (failure.isPresent()) {
@@ -762,7 +765,8 @@ public class DynamoDbBulkOperationService implements Resettable {
             }
             return new ObjectResult("FULLY_PROCESSED", index, lines.object().getSize(), etag);
         } catch (AwsException e) {
-            if (DynamoDbS3InputReader.bucketFailure(e, bucket).isPresent()) {
+            if (e instanceof DynamoDbBulkCallerAccess.OperationFailure
+                    || DynamoDbS3InputReader.bucketFailure(e, bucket).isPresent()) {
                 throw e;
             }
             // The object went away after it was listed, or S3 would not serve it: it is reported and left unread.
@@ -780,8 +784,8 @@ public class DynamoDbBulkOperationService implements Resettable {
 
     /**
      * Opens an input object once the caller may read it, and use the KMS key the snapshot read is encrypted under, in
-     * the order S3's GetObject decides them; a refusal throws S3's {@code AccessDenied}, which fails the operation as a
-     * bucket's does.
+     * the order S3's GetObject decides them; a refusal fails the operation, the read's with S3's {@code AccessDenied}
+     * as a bucket's does, the key's with the code the table gives it.
      */
     private DynamoDbS3InputReader.ObjectLines open(Job job, String bucket, String key, boolean gzip)
             throws IOException {
@@ -928,6 +932,9 @@ public class DynamoDbBulkOperationService implements Resettable {
                         String.join("\n", report.manifest).concat("\n").getBytes(StandardCharsets.UTF_8),
                         "application/json", options);
             }
+        } catch (DynamoDbBulkCallerAccess.OperationFailure e) {
+            LOG.warnv("Bulk operation {0} could not write its output: {1}", desc.getBulkOperationArn(), e.getMessage());
+            fail(desc, e.getErrorCode(), "Manifest is not available. " + e.getMessage());
         } catch (AwsException e) {
             String code = "NoSuchBucket".equals(e.getErrorCode()) ? "S3NoSuchBucket" : "S3" + e.getErrorCode();
             LOG.warnv("Bulk operation {0} could not write its output: {1}", desc.getBulkOperationArn(), e.getMessage());
@@ -942,7 +949,8 @@ public class DynamoDbBulkOperationService implements Resettable {
     /**
      * Writes one output object once the caller may write it, and use the KMS key it is encrypted under, its own
      * ({@code options}) or the bucket's default, with the S3 Bucket Key the write uses, in the order S3's PutObject
-     * decides them; a refusal throws S3's {@code AccessDenied}.
+     * decides them; a refusal throws, the write's S3's {@code AccessDenied}, the key's the failure with the code the
+     * table gives it.
      */
     private void put(Job job, String bucket, String key, byte[] body, String contentType, PutObjectOptions options) {
         String arn = S3ResourceArns.object(partition(job), bucket, key);
