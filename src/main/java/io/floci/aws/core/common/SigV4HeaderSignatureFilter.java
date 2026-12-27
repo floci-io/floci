@@ -351,10 +351,12 @@ public class SigV4HeaderSignatureFilter implements ContainerRequestFilter {
     }
 
     /**
-     * The service the request goes to, read from the request as its dispatcher reads it: a Query request's from
-     * {@link AwsQueryServiceResolver}, a JSON or CBOR request's from its claim, a REST request's from the matched
-     * resource. Null where the request names no single one: a Query action no service defines, a target Floci does
-     * not know, or a resource that belongs to no service or to several, as the shared tag routes do.
+     * The service the request goes to: a JSON or CBOR request's from its claim, a REST request's from the matched
+     * resource. A Query request names its service by host on AWS, which Floci's one endpoint cannot tell, so
+     * {@link AwsQueryServiceResolver} sends a header-signed one to the Query service it is signed for, and that
+     * service answers an action it lacks. A presigned one's is read from its action and version alone. Null where
+     * the request names no single one: a Query action no service defines, a target Floci does not know, or a
+     * resource that belongs to no service or to several, as the shared tag routes do.
      */
     private ServiceDescriptor receivingService(ContainerRequestContext ctx, Class<?> resource, String authorization) {
         if (resource == AwsQueryController.class) {

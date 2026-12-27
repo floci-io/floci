@@ -678,8 +678,8 @@ class SigV4HeaderSignatureIntegrationTest {
         byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
         String endpoint = "http://localhost:" + RestAssured.port;
         RequestSpecification request = given().urlEncodingEnabled(false).headers(headers);
-        if (bytes.length > 0) {
-            request.body(bytes);
+        if (!body.isEmpty()) {
+            request.body(body);
         }
         if (!presigned) {
             URI uri = URI.create(endpoint + pathAndQuery);
@@ -731,5 +731,20 @@ class SigV4HeaderSignatureIntegrationTest {
             .post("/")
         .then()
             .body("ErrorResponse.Error.Code", not(equalTo("SignatureDoesNotMatch")));
+    }
+
+    @Test
+    @Order(28)
+    void queryRequestSignedForAnotherQueryServiceIsAnsweredByThatService() {
+        // Floci has no host to read the service from, so the signature names it, and SQS has no ListUsers.
+        given()
+            .filter(AwsRequestSigner.signedAs("test", "test", "sqs"))
+            .contentType(FORM)
+            .body("Action=ListUsers&Version=2010-05-08")
+        .when()
+            .post("/")
+        .then()
+            .statusCode(400)
+            .body("ErrorResponse.Error.Code", equalTo("UnsupportedOperation"));
     }
 }

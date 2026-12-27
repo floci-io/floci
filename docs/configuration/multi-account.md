@@ -186,14 +186,15 @@ after server time.
 A header-signed or presigned request whose credential scope names another service than the one it goes
 to is refused, even when its secret is right. When the receiving service has one signing name, the
 message is `Credential should be scoped to correct service: '<service>'`. Where Floci accepts several
-names, it is `Credential should be scoped to the service receiving the request.`, because some of
-them are aliases. Services that share a signing name are each accepted under it: `apigateway` for API
-Gateway V2, `bedrock` for Bedrock and Bedrock Runtime, `events` for both EventBridge APIs. A request
-with no single receiver, such as one on the shared `/tags` routes, is not compared. Neither is a
-CloudFront viewer's `Authorization` header, which is signed for the origin. A header-signed request
-for an operation Floci does not serve can match the path of another service. It is refused the same way,
-except on the paths Floci already answers with 404 `UnknownOperationException`, such as AppSync's
-`GET /v2/apis`.
+names, it is `Credential should be scoped to the service receiving the request.`, because some of them
+are aliases. Floci has one endpoint for every service, so a header-signed Query request goes to the
+Query service it is signed for, which answers an action it does not have with its own error. Services
+that share a signing name are each accepted under it: `apigateway` for API Gateway V2, `bedrock` for
+Bedrock and Bedrock Runtime, `events` for both EventBridge APIs. A request with no single receiver,
+such as one on the shared `/tags` routes, is not compared. Neither is a CloudFront viewer's
+`Authorization` header, which is signed for the origin. A header-signed request for an operation Floci
+does not serve can match the path of another service. It is refused the same way, except on the paths
+Floci already answers with 404 `UnknownOperationException`, such as AppSync's `GET /v2/apis`.
 
 To verify signatures:
 
