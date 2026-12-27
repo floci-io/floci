@@ -73,8 +73,10 @@ public final class RedshiftDateSqlRewriter {
             "greatest", "least", "coalesce", "nullif", "check"
     );
 
+    private static final int MAX_ROUTINE_NESTING_DEPTH = 16;
+
     private static final Set<String> PLPGSQL_EXPRESSION_LEADING_KEYWORDS = Set.of(
-            "if", "elsif", "elseif", "while", "perform"
+            "if", "elsif", "elseif", "while", "perform", "assert"
     );
 
     private static final Set<String> FROM_EXPRESSION_FUNCTIONS = Set.of(
@@ -106,10 +108,10 @@ public final class RedshiftDateSqlRewriter {
     }
 
     static String rewrite(String sql) {
-        return rewrite(sql, false);
+        return rewrite(sql, false, 0);
     }
 
-    private static String rewrite(String sql, boolean inPlpgsqlBody) {
+    private static String rewrite(String sql, boolean inPlpgsqlBody, int bodyDepth) {
         if (sql == null || sql.isEmpty() || !mightContainDateSyntax(sql)) {
             return sql;
         }
@@ -129,6 +131,8 @@ public final class RedshiftDateSqlRewriter {
         boolean inUpdateSet = false;
         boolean sawRename = false;
         boolean inDeclare = false;
+        boolean pendingLocalSysdate = false;
+        boolean hasLocalSysdate = false;
         int stmtEnd = findStatementEnd(tokens, 0);
         boolean pgCatalogTableAlias = hasPgCatalogTableAlias(tokens, 0, stmtEnd);
         RoutineContext routineContext = detectRoutineContext(tokens, 0, stmtEnd);
@@ -154,6 +158,10 @@ public final class RedshiftDateSqlRewriter {
                 inUpdate = false;
                 inUpdateSet = false;
                 sawRename = false;
+                if (pendingLocalSysdate) {
+                    hasLocalSysdate = true;
+                    pendingLocalSysdate = false;
+                }
                 stmtEnd = findStatementEnd(tokens, i + 1);
                 pgCatalogTableAlias = hasPgCatalogTableAlias(tokens, i + 1, stmtEnd);
                 routineContext = detectRoutineContext(tokens, i + 1, stmtEnd);
@@ -246,12 +254,13 @@ public final class RedshiftDateSqlRewriter {
                     sawRename = true;
                 }
             } else if (depth == 0 && tok.kind() == Kind.STRING) {
-                if (routineContext.kind() == RoutineKind.DO_BLOCK
-                        || (routineContext.kind() == RoutineKind.CREATE_ROUTINE && isWord(prev, "as"))) {
+                if (bodyDepth < MAX_ROUTINE_NESTING_DEPTH
+                        && (routineContext.kind() == RoutineKind.DO_BLOCK
+                                || (routineContext.kind() == RoutineKind.CREATE_ROUTINE && isWord(prev, "as")))) {
                     String delimiter = extractDollarDelimiter(tok.text());
                     if (delimiter != null) {
                         String inner = tok.text().substring(delimiter.length(), tok.text().length() - delimiter.length());
-                        String rewrittenInner = rewrite(inner, routineContext.isPlpgsql());
+                        String rewrittenInner = rewrite(inner, routineContext.isPlpgsql(), bodyDepth + 1);
                         if (!rewrittenInner.equals(inner)) {
                             replacements.add(new Replacement(
                                     tok.start() + delimiter.length(),
@@ -274,11 +283,15 @@ public final class RedshiftDateSqlRewriter {
             if (word.equals("dateadd") || word.equals("datediff")) {
                 maybeRewriteDateFunction(tokens, i, replacements);
             } else if (word.equals("sysdate")) {
+                if (inDeclare && depth == 0 && (prev == null || isWord(prev, "declare") || isSymbol(prev, ";"))) {
+                    pendingLocalSysdate = true;
+                }
                 boolean skipRenameTarget = sawRename && isWord(prev, "to");
                 if (!skipRenameTarget) {
                     boolean inFromExpr = Boolean.TRUE.equals(fromExprParenStack.peek());
                     maybeRewriteSysdate(tokens, i, depth, !colNameListDepths.isEmpty(), inFromExpr,
-                            inCreateTable, inUpdateSet, pgCatalogTableAlias, inPlpgsqlBody, inDeclare, replacements);
+                            inCreateTable, inUpdateSet, pgCatalogTableAlias, inPlpgsqlBody, inDeclare,
+                            hasLocalSysdate, replacements);
                 }
             }
         }
@@ -326,13 +339,14 @@ public final class RedshiftDateSqlRewriter {
             boolean pgCatalogTableAlias,
             boolean inPlpgsqlBody,
             boolean inDeclare,
+            boolean hasLocalSysdate,
             List<Replacement> replacements) {
         Token tok = tokens.get(i);
         Token prev = i > 0 ? tokens.get(i - 1) : null;
         Token prev2 = i > 1 ? tokens.get(i - 2) : null;
         Token next = i + 1 < tokens.size() ? tokens.get(i + 1) : null;
 
-        if (isSymbol(next, "(") || isSymbol(next, ".")) {
+        if (isSymbol(next, "(") || isSymbol(next, ".") || isSymbol(next, "[")) {
             return;
         }
         if (inColNameList) {
@@ -352,6 +366,9 @@ public final class RedshiftDateSqlRewriter {
 
         boolean pgCatalogQualified = !pgCatalogTableAlias
                 && isSymbol(prev, ".") && isPgCatalogQualified(tokens, i);
+        if (hasLocalSysdate && !pgCatalogQualified) {
+            return;
+        }
         if (prev != null) {
             if (isSymbol(prev, ":")) {
                 return;

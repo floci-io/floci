@@ -246,11 +246,33 @@ class RedshiftDateSqlRewriterTest {
         assertEquals(
                 "CREATE PROCEDURE p() AS $$ DECLARE sysdate TIMESTAMP := pg_catalog.sysdate(); "
                         + "BEGIN sysdate := pg_catalog.sysdate(); "
-                        + "UPDATE t SET sysdate = pg_catalog.sysdate(); END; $$ LANGUAGE plpgsql",
+                        + "RETURN NEXT sysdate; END; $$ LANGUAGE plpgsql",
                 RedshiftDateSqlRewriter.rewrite(
                         "CREATE PROCEDURE p() AS $$ DECLARE sysdate TIMESTAMP := sysdate; "
-                                + "BEGIN sysdate := sysdate; "
-                                + "UPDATE t SET sysdate = sysdate; END; $$ LANGUAGE plpgsql"));
+                                + "BEGIN sysdate := pg_catalog.sysdate; "
+                                + "RETURN NEXT sysdate; END; $$ LANGUAGE plpgsql"));
+        assertSame(
+                "DO $$ DECLARE sysdate timestamp[]; BEGIN PERFORM sysdate[1]; RETURN NEXT sysdate; END; $$",
+                RedshiftDateSqlRewriter.rewrite(
+                        "DO $$ DECLARE sysdate timestamp[]; BEGIN PERFORM sysdate[1]; RETURN NEXT sysdate; END; $$"));
+        assertEquals(
+                "DO $$ BEGIN UPDATE t SET sysdate = pg_catalog.sysdate(); END; $$",
+                RedshiftDateSqlRewriter.rewrite(
+                        "DO $$ BEGIN UPDATE t SET sysdate = sysdate; END; $$"));
+        assertEquals(
+                "DO $$ BEGIN ASSERT pg_catalog.sysdate() IS NOT NULL; END; $$",
+                RedshiftDateSqlRewriter.rewrite(
+                        "DO $$ BEGIN ASSERT sysdate IS NOT NULL; END; $$"));
+    }
+
+    @Test
+    void stopsRewritingDeeplyNestedRoutineBodiesAtDepthLimit() {
+        StringBuilder nested = new StringBuilder("DO $d20$ BEGIN PERFORM sysdate; END; $d20$");
+        for (int i = 19; i >= 0; i--) {
+            nested = new StringBuilder("DO $d" + i + "$ " + nested + " $d" + i + "$");
+        }
+        String input = nested.toString();
+        assertSame(input, RedshiftDateSqlRewriter.rewrite(input));
     }
 
     @Test
