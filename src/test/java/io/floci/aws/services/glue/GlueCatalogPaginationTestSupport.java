@@ -7,12 +7,12 @@ import software.amazon.awssdk.services.glue.GlueClient;
 import java.util.UUID;
 import java.util.function.BiConsumer;
 
-final class GlueCatalogPaginationTestSupport {
+public final class GlueCatalogPaginationTestSupport {
 
     private GlueCatalogPaginationTestSupport() {
     }
 
-    static void withCatalog(String account, String prefix, BiConsumer<GlueClient, String> action) {
+    public static void withCatalog(String account, String prefix, BiConsumer<GlueClient, String> action) {
         String database = prefix + UUID.randomUUID().toString().replace("-", "");
         try (GlueClient client = AwsTestClients.create(GlueClient.builder(), account, Region.US_EAST_1)) {
             client.createDatabase(request -> request.databaseInput(input -> input.name(database)));
@@ -27,7 +27,7 @@ final class GlueCatalogPaginationTestSupport {
         }
     }
 
-    static void createTables(GlueClient client, String database, String... names) {
+    public static void createTables(GlueClient client, String database, String... names) {
         for (String name : names) {
             client.createTable(request -> request.databaseName(database).tableInput(input -> input.name(name)));
         }
