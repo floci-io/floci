@@ -14,6 +14,7 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -36,8 +37,14 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
     private static final String INLINE_SUBSCRIPTION_PREFIX = "__FlociInlineSubscription:";
     private static final String PRIOR_INLINE_ATTR = CfnRollback.SNS_PRIOR_INLINE_SUBSCRIPTIONS_ATTR;
 
+    /** Attributes with the default that a drop, or the rollback of an update that added them, writes. */
+    private static final Map<String, String> DELIVERY_DEFAULTS =
+            Map.of("SignatureVersion", "1", "TracingConfig", "PassThrough");
     private static final String TOPIC_SNAPSHOT_ATTR = CfnRollback.SNS_ADOPTED_TOPIC_UPDATE_SNAPSHOT_ATTR;
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    /** The tag keys the last deployment wrote: the next update removes the ones its template omits. */
+    static final String TAG_KEYS_ATTR = "__FlociSnsTopicTagKeys";
+    private static final String TAG_SNAPSHOT = "topicTags";
 
     private final SnsService snsService;
 
@@ -94,7 +101,7 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
             List<String> added = new ArrayList<>();
             snapshot.path("subscriptions").forEach(arn -> added.add(JsonNodes.asText(arn)));
             restored = restoreTopic(resource, CfnRollback.snapshotText(snapshot, "topicArn"),
-                    CfnRollback.snapshotText(snapshot, "region"), prior, added);
+                    CfnRollback.snapshotText(snapshot, "region"), prior, added, snapshot.get(TAG_SNAPSHOT));
         }
         boolean revertedReplacement = ReplacementCleanup.rollback(resource, this::delete);
         if (restored || revertedReplacement) {
@@ -174,6 +181,12 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
         if (maximumMessageSize != null && !maximumMessageSize.isBlank()) {
             attributes.put("MaximumMessageSize", maximumMessageSize);
         }
+        for (String name : DELIVERY_DEFAULTS.keySet()) {
+            String value = ctx.resolveOptionalWritten(props, name);
+            if (value != null) {
+                attributes.put(name, value);
+            }
+        }
         String kmsMasterKeyId = ctx.resolveOptionalWritten(props, "KmsMasterKeyId");
         if (kmsMasterKeyId != null) {
             attributes.put("KmsMasterKeyId", kmsMasterKeyId);
@@ -200,10 +213,21 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
             }
         }
 
+        Map<String, String> tags = ctx.resolveTags(props, "Tags");
         SnsService.TopicCreation creation = snsService.createTopicWithStatus(
-                topicName, attributes, Map.of(), ctx.region());
+                topicName, attributes, tags, ctx.region());
         Topic topic = creation.topic();
         boolean created = creation.created();
+        // The recorded keys are those of the topic the update started from, not of one it adopts.
+        Set<String> ownedTagKeys = ctx.isUpdate() && topic.getTopicArn().equals(ctx.priorPhysicalId())
+                ? Ec2Tags.ownedKeys(r, TAG_KEYS_ATTR, ctx) : Set.of();
+        boolean changesTags = ctx.isUpdate() && !created
+                && Ec2Tags.changesOwned(ownedTagKeys, tags, topic.getTags());
+        ObjectNode tagSnapshot = changesTags ? MAPPER.createObjectNode() : null;
+        if (changesTags) {
+            Ec2Tags.snapshotOwned(tagSnapshot, ownedTagKeys, tags, topic.getTags(),
+                    r.getAttributes().get(TAG_KEYS_ATTR));
+        }
         // createTopic leaves an existing topic untouched, so an update writes the mutable
         // attributes itself. A property the template dropped is reset, not left standing.
         Map<String, String> desired = new HashMap<>();
@@ -227,16 +251,27 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
             if (dropped.contains("KmsMasterKeyId") && !replaces) {
                 desired.put("KmsMasterKeyId", null);
             }
+            DELIVERY_DEFAULTS.forEach((name, value) -> {
+                if (dropped.contains(name) && !replaces) {
+                    desired.put(name, value);
+                }
+            });
             if (dropped.contains("DisplayName")) {
                 desired.put("DisplayName", "");
             }
         }
-        // Keep the live values, including an absent key, for both adoption and in-place key updates.
+        // Keep the live values, including an absent one, for both adoption and in-place updates.
         boolean snapshotTopic = ctx.isUpdate() && !created
-                && (!ctx.priorPhysicalId().equals(topic.getTopicArn()) || desired.containsKey("KmsMasterKeyId"));
+                && (!ctx.priorPhysicalId().equals(topic.getTopicArn())
+                        || desired.containsKey("KmsMasterKeyId")
+                        || changesTags
+                        || !Collections.disjoint(desired.keySet(), DELIVERY_DEFAULTS.keySet()));
         Map<String, String> priorAttributes = new HashMap<>();
         if (snapshotTopic) {
-            desired.keySet().forEach(name -> priorAttributes.put(name, topic.getAttributes().get(name)));
+            desired.keySet().forEach(name -> {
+                String live = topic.getAttributes().get(name);
+                priorAttributes.put(name, live == null ? DELIVERY_DEFAULTS.get(name) : live);
+            });
         }
         // Ref returns the topic ARN, which is why the physical id is the ARN and not the name.
         r.setPhysicalId(topic.getTopicArn());
@@ -252,16 +287,21 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
                 () -> snsService.deleteTopic(topic.getTopicArn(), ctx.region()),
                 () -> {
                     if (snapshotTopic) {
-                        restoreTopic(r, topic.getTopicArn(), ctx.region(), priorAttributes, added);
+                        restoreTopic(r, topic.getTopicArn(), ctx.region(), priorAttributes, added, tagSnapshot);
                     } else {
                         added.forEach(arn -> snsService.unsubscribe(arn, ctx.region()));
                     }
                 },
                 () -> {
                     applyTopicAttributes(topic.getTopicArn(), ctx.region(), desired);
+                    if (changesTags) {
+                        reconcileTags(topic.getTopicArn(), ctx.region(), ownedTagKeys, tags);
+                    }
                     reconcileInlineSubscriptions(r, topic.getTopicArn(), ctx.region(),
                             desiredSubscriptions, existing, added);
                 });
+        // A create that found the topic already there leaves its tags as they are, so it owns none.
+        Ec2Tags.recordKeys(r, TAG_KEYS_ATTR, created || ctx.isUpdate() ? tags : Map.of());
         boolean replaced = ctx.isUpdate() && !ctx.priorPhysicalId().equals(r.getPhysicalId());
         if (replaced) {
             r.getAttributes().put(PRIOR_INLINE_ATTR, attributesBefore.keySet().stream()
@@ -289,6 +329,9 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
                 }
             });
             added.forEach(arn -> snapshot.withArray("subscriptions").add(arn));
+            if (changesTags) {
+                snapshot.set(TAG_SNAPSHOT, tagSnapshot);
+            }
             r.getAttributes().put(TOPIC_SNAPSHOT_ATTR, snapshot.toString());
         } else {
             r.getAttributes().remove(TOPIC_SNAPSHOT_ATTR);
@@ -298,7 +341,8 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
     }
 
     private boolean restoreTopic(StackResource resource, String topicArn, String region,
-                                 Map<String, String> prior, Collection<String> addedSubscriptions) {
+                                 Map<String, String> prior, Collection<String> addedSubscriptions,
+                                 JsonNode tagSnapshot) {
         for (String arn : addedSubscriptions) {
             CfnDeletes.safeDelete("subscription", arn, () -> snsService.unsubscribe(arn, region), "NotFound");
             resource.getAttributes().remove(INLINE_SUBSCRIPTION_PREFIX + arn);
@@ -307,7 +351,18 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
             return false;
         }
         applyTopicAttributes(topicArn, region, prior);
+        if (tagSnapshot != null) {
+            reconcileTags(topicArn, region, Ec2Tags.touchedKeys(tagSnapshot), CfnRollback.snapshotTags(tagSnapshot));
+            Ec2Tags.restoreRecord(resource, TAG_KEYS_ATTR, tagSnapshot);
+        }
         return true;
+    }
+
+    private void reconcileTags(String topicArn, String region, Collection<String> managedKeys,
+                               Map<String, String> desired) {
+        CfnRollback.reconcileTags(managedKeys, desired,
+                dropped -> snsService.untagResource(topicArn, dropped, region),
+                tags -> snsService.tagResource(topicArn, tags, region));
     }
 
     private void applyTopicAttributes(String topicArn, String region, Map<String, String> attributes) {

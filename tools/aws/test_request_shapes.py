@@ -21,10 +21,14 @@ import pytest
 
 import regen_account_shapes
 import regen_amp_shapes
+import regen_amplify_shapes
+import regen_amplifyuibuilder_shapes
 import regen_apigateway_documentation_shapes
 import regen_apigateway_shapes
 import regen_apigateway_stage_shapes
+import regen_appintegrations_shapes
 import regen_athena_shapes
+import regen_bcm_data_exports_shapes
 import regen_bedrock_runtime_shapes
 import regen_bedrock_shapes
 import regen_codeartifact_shapes
@@ -36,20 +40,26 @@ import regen_ecs_shapes
 import regen_eks_shapes
 import regen_backup_shapes
 import regen_codebuild_shapes
+import regen_marketplace_discovery_shapes
 import regen_memorydb_shapes
 import regen_mwaa_shapes
+import regen_rum_shapes
 import regen_secretsmanager_shapes
+import regen_servicequotas_shapes
 import regen_ssm_shapes
 import regen_sqs_shapes
 import regen_emr_containers_shapes
 import regen_eventbridgev2_shapes
 import regen_emr_serverless_shapes
 import regen_iam_shapes
+import regen_identitystore_shapes
 import regen_cloudfront_keyvaluestore_shapes
+import regen_cloudmap_shapes
 import regen_config_shapes
 import regen_kinesis_shapes
 import regen_kinesisvideo_shapes
 import regen_kms_shapes
+import regen_lambda_event_source_mapping_shapes
 import regen_lambda_microvm_shapes
 import regen_organizations_shapes
 import regen_payment_cryptography_data_shapes
@@ -63,6 +73,8 @@ import regen_securityhub_shapes
 import regen_sesv2_shapes
 import regen_stepfunctions_shapes
 import regen_sts_shapes
+import regen_wafv2_shapes
+import regen_marketplace_reporting_shapes
 import request_shapes as r
 
 
@@ -520,6 +532,18 @@ def test_build_constraints_output_is_stable():
      {"prepare": regen_iam_shapes.prepare}),
     (regen_sts_shapes, "sts/2011-06-15", "sts-request-shapes.json", {"extend": regen_sts_shapes.readings}),
     (regen_account_shapes, "account/2021-02-01", "account-request-shapes.json", {}),
+    (regen_bcm_data_exports_shapes, "bcm-data-exports/2023-11-26", "bcm-data-exports-request-shapes.json", {}),
+    (regen_identitystore_shapes, "identitystore/2020-06-15", "identitystore-request-shapes.json", {}),
+    (regen_marketplace_reporting_shapes, "marketplace-reporting/2018-05-10",
+     "marketplace-reporting-request-shapes.json", {}),
+    (regen_marketplace_discovery_shapes, "marketplace-discovery/2026-02-05",
+     "marketplace-discovery-request-shapes.json", {}),
+    (regen_cloudmap_shapes, "servicediscovery/2017-03-14", "cloudmap-request-shapes.json", {}),
+    (regen_appintegrations_shapes, "appintegrations/2020-07-29", "appintegrations-request-shapes.json",
+     {"prepare": r.widen_partition_and_region}),
+    (regen_rum_shapes, "rum/2018-05-10", "rum-request-shapes.json",
+     {"prepare": r.drop_blob_and_timestamp_members}),
+    (regen_servicequotas_shapes, "service-quotas/2019-06-24", "servicequotas-request-shapes.json", {}),
     (regen_mwaa_shapes, "mwaa/2020-07-01", "mwaa-request-shapes.json",
      {"prepare": r.widen_partition_and_region}),
     (regen_kinesisvideo_shapes, "kinesisvideo/2017-09-30", "kinesisvideo-request-shapes.json", {}),
@@ -529,6 +553,7 @@ def test_build_constraints_output_is_stable():
     (regen_ecr_shapes, "ecr/2015-09-21", "ecr-request-shapes.json", {}),
     (regen_resource_groups_shapes, "resource-groups/2017-11-27", "resource-groups-request-shapes.json", {}),
     (regen_logs_delivery_shapes, "logs/2014-03-28", "logs-delivery-request-shapes.json", {}),
+    (regen_wafv2_shapes, "wafv2/2019-07-29", "wafv2-request-shapes.json", {"prepare": regen_wafv2_shapes.prepare}),
     (regen_codeartifact_shapes, "codeartifact/2018-09-22", "codeartifact-request-shapes.json",
      {"extend": regen_codeartifact_shapes.readings}),
 ])
@@ -579,6 +604,48 @@ def vendored(script) -> tuple[str, ...]:
     return getattr(script, "VENDORED", None) or script.OPERATIONS
 
 
+def test_the_amplify_script_runs_the_shared_main_with_every_operation(monkeypatch):
+    calls = []
+    monkeypatch.setattr(r, "main", lambda argv, **kwargs: calls.append((argv, kwargs)) or 0)
+
+    assert regen_amplify_shapes.main(["--check"]) == 0
+    assert calls == [(["--check"], {
+        "script": regen_amplify_shapes.__file__,
+        "model": Path("amplify/2017-07-25"),
+        "output": r.REPO_ROOT / "src/main/resources/aws/amplify-request-shapes.json",
+        "description": regen_amplify_shapes.__doc__,
+        "constraints": True,
+        "sensitive": True,
+        "prepare": regen_amplify_shapes.prepare,
+    })]
+
+
+def test_the_amplify_ui_builder_script_runs_the_shared_main_with_every_operation(monkeypatch):
+    calls = []
+    monkeypatch.setattr(r, "main", lambda argv, **kwargs: calls.append((argv, kwargs)) or 0)
+
+    assert regen_amplifyuibuilder_shapes.main(["--check"]) == 0
+    assert calls == [(["--check"], {
+        "script": regen_amplifyuibuilder_shapes.__file__,
+        "model": Path("amplifyuibuilder/2021-08-11"),
+        "output": r.REPO_ROOT / "src/main/resources/aws/amplifyuibuilder-request-shapes.json",
+        "description": regen_amplifyuibuilder_shapes.__doc__,
+        "constraints": True,
+        "prepare": r.widen_partition_and_region,
+    })]
+
+
+def test_the_amplify_enums_take_the_recorded_order_and_refuse_a_stale_one():
+    shapes = {name: {"type": "string", "enum": sorted(order)}
+              for name, order in regen_amplify_shapes.ENUM_ORDERS.items()}
+    prepared = regen_amplify_shapes.prepare({"shapes": shapes})
+    assert {name: shape["enum"] for name, shape in prepared["shapes"].items()} == regen_amplify_shapes.ENUM_ORDERS
+
+    shapes["Stage"] = {"type": "string", "enum": ["PRODUCTION", "NEW"]}
+    with pytest.raises(SystemExit, match="Stage"):
+        regen_amplify_shapes.prepare({"shapes": shapes})
+
+
 @pytest.mark.parametrize("script", [
     regen_apigateway_documentation_shapes, regen_ecr_shapes, regen_iam_shapes, regen_logs_delivery_shapes,
     regen_resource_groups_shapes, regen_sts_shapes,
@@ -596,12 +663,22 @@ def vendored(script) -> tuple[str, ...]:
     regen_bedrock_shapes,
     regen_bedrock_runtime_shapes,
     regen_lambda_microvm_shapes,
+    regen_lambda_event_source_mapping_shapes,
     regen_account_shapes,
+    regen_bcm_data_exports_shapes,
+    regen_identitystore_shapes,
+    regen_marketplace_reporting_shapes,
+    regen_marketplace_discovery_shapes,
+    regen_cloudmap_shapes,
+    regen_appintegrations_shapes,
+    regen_rum_shapes,
+    regen_servicequotas_shapes,
     regen_mwaa_shapes,
     regen_kinesisvideo_shapes,
     regen_eventbridgev2_shapes,
     regen_s3vectors_shapes,
     regen_dynamodbstreams_shapes,
+    regen_wafv2_shapes,
 ])
 def test_each_vendored_constraints_file_carries_its_operations_and_resolves_its_shapes(script):
     doc = json.loads(script.OUTPUT.read_text(encoding="utf-8"))
@@ -951,3 +1028,39 @@ def test_payment_cryptography_shapes_take_the_key_an_arn_only_member_names():
     assert doc["shapes"]["KeyArn"]["pattern"].endswith("key/[0-9a-zA-Z]{16,64}")
     assert "alias/" not in doc["shapes"]["KeyArn"]["pattern"]
     assert "alias/" in doc["shapes"]["KeyArnOrKeyAliasType"]["pattern"]
+
+
+WALKED = {
+    "Root": {"type": "structure", "members": {"Items": {"shape": "Items"}, "Tags": {"shape": "Tags"}}},
+    "Items": {"type": "list", "member": {"shape": "Root"}},
+    "Tags": {"type": "map", "key": {"shape": "Key"}, "value": {"shape": "Value"}},
+    "Key": {"type": "string"},
+    "Value": {"type": "string"},
+    "Unused": {"type": "string"},
+}
+
+
+def test_referred_names_a_maps_keys_only_when_asked():
+    assert r.referred(WALKED["Root"]) == ["Items", "Tags"]
+    assert r.referred(WALKED["Items"]) == ["Root"]
+    assert r.referred(WALKED["Tags"]) == ["Value"]
+    assert r.referred(WALKED["Tags"], keys=True) == ["Key", "Value"]
+    assert r.referred(WALKED["Key"]) == []
+
+
+def test_reached_names_each_shape_once_through_a_cycle():
+    names = r.reached(["Root", "Root"], lambda name: r.referred(WALKED[name]))
+
+    assert sorted(names) == ["Items", "Root", "Tags", "Value"]
+
+
+def test_build_refuses_an_input_with_located_members_inside_another_shape():
+    shapes = {
+        "Outer": {"type": "structure", "members": {"Inner": {"shape": "Inner"}}},
+        "Inner": {"type": "structure", "members": {"Id": {"shape": "Text", "location": "uri"}}},
+        "Text": {"type": "string"},
+    }
+    operations = {"A": {"input": {"shape": "Outer"}}, "B": {"input": {"shape": "Inner"}}}
+
+    with pytest.raises(ValueError, match="Outer holds Inner"):
+        r.build({"operations": operations, "shapes": shapes}, "botocore", "generator")

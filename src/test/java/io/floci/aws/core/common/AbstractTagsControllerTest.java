@@ -5,15 +5,21 @@ import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.core.UriInfo;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
+import tools.jackson.databind.node.ObjectNode;
+
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -113,5 +119,32 @@ class AbstractTagsControllerTest {
 
         assertEquals(expected, actual);
         verify(dispatcher).untagResourceForArn(eq(headers), eq(uriInfo), eq(arn), any(Response.class), eq(handler));
+    }
+
+    @Test
+    void aSuccessCarriesAnEmptyObjectOnlyForAHandlerThatAsksForOne() {
+        HttpHeaders headers = mock(HttpHeaders.class);
+        UriInfo uriInfo = mock(UriInfo.class);
+        String arn = "arn:aws:scheduler:us-east-1:000000000000:schedule-group/reports";
+        ObjectNode emptyObject = JacksonConfig.jsonMapper().createObjectNode();
+        when(dispatcher.emptyObject()).thenReturn(emptyObject);
+        when(dispatcher.resolveHandler(arn, uriInfo, "POST")).thenReturn(handler);
+        when(dispatcher.resolveHandler(arn, uriInfo, "DELETE")).thenReturn(handler);
+        when(handler.tagResourceSuccessStatus()).thenReturn(200);
+        when(handler.untagResourceSuccessStatus()).thenReturn(200);
+        ArgumentCaptor<Response> success = ArgumentCaptor.forClass(Response.class);
+
+        controller.tagResourcePost(headers, uriInfo, arn, "{}");
+        when(handler.emptyObjectOnSuccess()).thenReturn(true);
+        controller.tagResourcePost(headers, uriInfo, arn, "{}");
+        controller.untagResource(headers, uriInfo, arn);
+
+        verify(dispatcher, times(2)).tagResourcePost(eq(headers), eq(arn), eq("{}"), success.capture());
+        verify(dispatcher).untagResourceForArn(eq(headers), eq(uriInfo), eq(arn), success.capture(), eq(handler));
+        List<Response> sent = success.getAllValues();
+        assertNull(sent.get(0).getEntity());
+        assertSame(emptyObject, sent.get(1).getEntity());
+        assertSame(emptyObject, sent.get(2).getEntity());
+        assertEquals(List.of(200, 200, 200), sent.stream().map(Response::getStatus).toList());
     }
 }

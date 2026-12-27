@@ -9,6 +9,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.CertificateReferenceResolver;
 import io.floci.aws.core.common.CertificateReferenceResolver.CertificateMaterial;
+import io.floci.aws.core.common.DomainNames;
 import io.floci.aws.core.common.Pem;
 import io.floci.aws.core.common.RequestHost;
 import io.floci.aws.core.common.RequestScopes;
@@ -1530,20 +1531,13 @@ public class ElbV2DataPlane implements Resettable {
         }
         List<RoutedListener> certificates = routing.listeners().values().stream()
                 .filter(listener -> listener.certificateHosts().stream()
-                        .anyMatch(candidate -> candidate.equals(host) || wildcardMatches(candidate, host)))
+                        .anyMatch(candidate -> DomainNames.isCertifiedBy(host, candidate)))
                 .toList();
         if (!certificates.isEmpty()) {
             return certificates.size() == 1 ? certificates.getFirst() : null;
         }
         return soleListenerFallback && routing.hosts().size() == 1
                 ? routing.listeners().get(routing.hosts().values().iterator().next()) : null;
-    }
-
-    private static boolean wildcardMatches(String candidate, String host) {
-        return candidate.startsWith("*.")
-                && host.length() > candidate.length() - 1
-                && host.endsWith(candidate.substring(1))
-                && host.indexOf('.') == host.length() - candidate.length() + 1;
     }
 
     private static String normalizeHost(String host) {

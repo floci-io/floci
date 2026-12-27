@@ -58,6 +58,7 @@ public class SsoOidcController {
 
     private final SsoOidcService service;
     private final SsoAdminService ssoAdminService;
+    private final ApplicationPolicyAuthorizer applicationPolicies;
     private final RequestContext requestContext;
     private final ObjectMapper objectMapper;
     private final JwtSignatureVerifier jwtSignatureVerifier;
@@ -65,10 +66,11 @@ public class SsoOidcController {
 
     @Inject
     public SsoOidcController(SsoOidcService service, SsoAdminService ssoAdminService,
-                             RequestContext requestContext, ObjectMapper objectMapper,
+                             ApplicationPolicyAuthorizer applicationPolicies, RequestContext requestContext, ObjectMapper objectMapper,
                              JwtSignatureVerifier jwtSignatureVerifier, EmulatorConfig config) {
         this.service = service;
         this.ssoAdminService = ssoAdminService;
+        this.applicationPolicies = applicationPolicies;
         this.requestContext = requestContext;
         this.objectMapper = objectMapper;
         this.jwtSignatureVerifier = jwtSignatureVerifier;
@@ -152,7 +154,7 @@ public class SsoOidcController {
         } catch (RuntimeException e) {
             throw new SsoOidcException("invalid_client", "Application is invalid", 401);
         }
-        if (!ssoAdminService.iamActorPolicyAllows(applicationArn, requestContext.getAccountId())) {
+        if (!applicationPolicies.allows(applicationArn, "CreateTokenWithIAM")) {
             throw new SsoOidcException("access_denied", "The IAM principal is not authorized by the application policy", 400);
         }
 

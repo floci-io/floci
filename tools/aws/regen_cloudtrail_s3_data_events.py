@@ -96,19 +96,19 @@ def data_events(source: dict, operations: list[str]) -> dict[str, str]:
     return events
 
 
-def read_only(reference: dict, operations: list[str]) -> dict[str, bool]:
-    """Whether CloudTrail records each operation read-only: none of the S3 actions the reference authorizes it with,
-    or else the action of its own name, has a mutating access level."""
+def read_only(reference: dict, operations: list[str], service: str = "s3") -> dict[str, bool]:
+    """Whether CloudTrail records each operation read-only: none of the actions of `service` the reference authorizes
+    it with, or else the action of its own name, has a mutating access level."""
     readable = set(read_only_actions_from(reference))
     actions = {action["Name"] for action in reference.get("Actions", [])}
     authorized = {operation["Name"]: [action["Name"] for action in operation.get("AuthorizedActions", [])
-                                      if action.get("Service") == "s3"]
+                                      if action.get("Service") == service]
                   for operation in reference.get("Operations", [])}
     found = {}
     for operation in operations:
         checked = authorized.get(operation) or ([operation] if operation in actions else [])
         if not checked:
-            raise ValueError(f"the S3 service reference authorizes {operation} with no action")
+            raise ValueError(f"the {service} service reference authorizes {operation} with no action")
         found[operation] = all(action in readable for action in checked)
     return found
 
@@ -145,11 +145,11 @@ def build(model: dict, source: dict, reference: dict, provenance: str, generator
     }
 
 
-def fetch_reference(source: Path | None) -> dict:
-    """AWS's S3 service reference, from `source` when given."""
+def fetch_reference(source: Path | None, url: str = REFERENCE_URL) -> dict:
+    """The service reference AWS publishes at `url`, S3's by default, from `source` when given."""
     if source is not None:
         return json.loads(source.read_text(encoding="utf-8"))
-    request = urllib.request.Request(REFERENCE_URL, headers={"Accept": "application/json"})
+    request = urllib.request.Request(url, headers={"Accept": "application/json"})
     with urllib.request.urlopen(request, timeout=FETCH_TIMEOUT_SECONDS) as response:
         return json.loads(response.read().decode("utf-8"))
 

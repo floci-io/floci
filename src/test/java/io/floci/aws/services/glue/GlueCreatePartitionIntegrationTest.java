@@ -1,5 +1,6 @@
 package io.floci.aws.services.glue;
 
+import io.floci.aws.testing.GlueCatalogFixtures;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -23,7 +24,7 @@ class GlueCreatePartitionIntegrationTest {
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     void duplicateCreatePreservesTheStoredPartition(boolean createdInBatch) {
-        GlueCatalogPaginationTestSupport.withCatalog("741648700013", "create_partition_", (client, database) -> {
+        GlueCatalogFixtures.withCatalog("741648700013", "create_partition_", (client, database) -> {
             client.createTable(request -> request.databaseName(database).tableInput(input -> input.name("events")
                     .partitionKeys(key -> key.name("year").type("string"), key -> key.name("month").type("string"))
                     .storageDescriptor(sd -> sd.columns(column -> column.name("id").type("string")))));

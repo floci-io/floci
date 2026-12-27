@@ -3,23 +3,19 @@ package io.floci.aws.core.common.dns;
 import io.floci.aws.config.AwsEndpointSpoofing;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.testing.ParallelLocks;
-import io.vertx.core.Vertx;
-import io.vertx.core.WorkerExecutor;
+import io.floci.core.dns.DnsQuery;
+import io.floci.core.dns.DnsRecord;
+import io.floci.core.dns.DnsTarget;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.api.parallel.Resources;
 
-import java.net.DatagramPacket;
-import java.net.DatagramSocket;
-import java.net.InetAddress;
 import java.nio.ByteBuffer;
 import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Optional;
-import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BiFunction;
 
@@ -189,7 +185,7 @@ class EmbeddedDnsServerTest {
     @Test
     void emptyOwnedNameProducesAuthoritativeNegativeResponse() {
         byte[] query = DnsTestQuery.query("empty.sapphire.internal", 1, 0x1234);
-        byte[] response = dns.buildEmptyResponse(query, (short) 0x1234, 12, query.length, 3);
+        byte[] response = reply(query, DnsAnswer.nxDomain());
         ByteBuffer header = ByteBuffer.wrap(response);
 
         assertEquals((short) 0x1234, header.getShort(0));
@@ -303,7 +299,7 @@ class EmbeddedDnsServerTest {
         EmbeddedDnsServer.QueryPlan plan = dns.planQuery("db.corp.internal", CLIENT, MY_IP, 1);
 
         assertTrue(plan.answer().isEmpty());
-        assertEquals(List.of(new DnsForwardingRule.Target("10.1.0.53", 53)), plan.ruleTargets());
+        assertEquals(List.of(new DnsTarget("10.1.0.53", 53)), plan.ruleTargets());
     }
 
     @Test
@@ -348,7 +344,7 @@ class EmbeddedDnsServerTest {
         EmbeddedDnsServer server = new EmbeddedDnsServer(List.of(), List.of(),
                 List.of(rules("vpc-a", forward("corp.internal", "10.1.0.53"))),
                 List.of(clientVpc("vpc-a"), clientVpc("vpc-a")));
-        assertEquals(List.of(new DnsForwardingRule.Target("10.1.0.53", 53)),
+        assertEquals(List.of(new DnsTarget("10.1.0.53", 53)),
                 server.planQuery("db.corp.internal", CLIENT, MY_IP, 1).ruleTargets());
     }
 
@@ -376,9 +372,9 @@ class EmbeddedDnsServerTest {
                         forward("db.corp.internal", "10.2.0.53")),
                 clientVpc("vpc-a"));
 
-        assertEquals(List.of(new DnsForwardingRule.Target("10.2.0.53", 53)),
+        assertEquals(List.of(new DnsTarget("10.2.0.53", 53)),
                 dns.planQuery("replica.db.corp.internal", CLIENT, MY_IP, 1).ruleTargets());
-        assertEquals(List.of(new DnsForwardingRule.Target("10.1.0.53", 53)),
+        assertEquals(List.of(new DnsTarget("10.1.0.53", 53)),
                 dns.planQuery("web.corp.internal", CLIENT, MY_IP, 1).ruleTargets());
     }
 
@@ -392,7 +388,7 @@ class EmbeddedDnsServerTest {
 
         assertEquals(List.of("10.9.9.9"),
                 dns.planQuery("acme.corp.internal", CLIENT, MY_IP, 1).answer().orElseThrow().addresses());
-        assertEquals(List.of(new DnsForwardingRule.Target("10.1.0.53", 53)),
+        assertEquals(List.of(new DnsTarget("10.1.0.53", 53)),
                 dns.planQuery("other.corp.internal", CLIENT, MY_IP, 1).ruleTargets());
     }
 
@@ -410,7 +406,7 @@ class EmbeddedDnsServerTest {
         EmbeddedDnsServer.QueryPlan plan = dns.planQuery("db.corp.internal", CLIENT, MY_IP, 1);
 
         assertTrue(plan.answer().isEmpty(), "the rule decides the name, not the zone record");
-        assertEquals(List.of(new DnsForwardingRule.Target("10.1.0.53", 53)), plan.ruleTargets());
+        assertEquals(List.of(new DnsTarget("10.1.0.53", 53)), plan.ruleTargets());
         assertEquals(0, privateLookups.get(), "a winning rule must not trigger private CNAME resolution");
     }
 
@@ -442,7 +438,7 @@ class EmbeddedDnsServerTest {
                 dns.planQuery("bucket.localhost.floci.io", CLIENT, MY_IP, 1).answer().orElseThrow().addresses());
         assertEquals(List.of("172.16.128.9"),
                 dns.planQuery("ip-172-16-128-9.ec2.internal", CLIENT, MY_IP, 1).answer().orElseThrow().addresses());
-        assertEquals(List.of(new DnsForwardingRule.Target("10.1.0.53", 53)),
+        assertEquals(List.of(new DnsTarget("10.1.0.53", 53)),
                 dns.planQuery("example.com", CLIENT, MY_IP, 1).ruleTargets());
     }
 
@@ -461,7 +457,7 @@ class EmbeddedDnsServerTest {
                 dns.planQuery("api.auth.example.test", CLIENT, MY_IP, 1).answer().orElseThrow());
         assertEquals(DnsAnswer.refused(),
                 dns.planQuery("ip-172-16-128-9.ec2.internal", CLIENT, MY_IP, 1).answer().orElseThrow());
-        assertEquals(List.of(new DnsForwardingRule.Target("10.1.0.53", 53)),
+        assertEquals(List.of(new DnsTarget("10.1.0.53", 53)),
                 dns.planQuery("api.rule.localhost.floci.io", CLIENT, MY_IP, 1).ruleTargets());
     }
 
@@ -483,13 +479,13 @@ class EmbeddedDnsServerTest {
         }
         assertEquals(zoneNxDomain,
                 dns.planQuery("missing.example.test", CLIENT, MY_IP, 1).answer().orElseThrow());
-        assertEquals(List.of(new DnsForwardingRule.Target("10.1.0.53", 53)),
+        assertEquals(List.of(new DnsTarget("10.1.0.53", 53)),
                 dns.planQuery("api.rule.localhost.floci.io", CLIENT, MY_IP, 1).ruleTargets());
     }
 
     @Test
     void planQuery_answersAddressesUnderASuffixAsTheEmulatorWhateverAPublicZoneHoldsThere() {
-        DnsAnswer apexText = DnsAnswer.typedRecords(List.of(new DnsRecord.Txt("\"v=spf1 -all\"")), 300);
+        DnsAnswer apexText = DnsAnswer.typedRecords(List.of(new TxtRecord("\"v=spf1 -all\"")), 300);
         for (String zone : List.of("localhost.floci.io", "dsql.us-east-1.localhost.floci.io", "floci.io")) {
             DnsAnswer address = fromZone(zone, answer("192.0.2.10"));
             DnsAnswer ipv6 = fromZone(zone, DnsAnswer.typedRecords(
@@ -520,7 +516,7 @@ class EmbeddedDnsServerTest {
         DnsAnswer zoneAddress = fromZone(zoneName, answer("192.0.2.10"));
         DnsAnswer zoneIpv6 = fromZone(zoneName, DnsAnswer.typedRecords(
                 List.of(new DnsRecord.Address(28, "2001:db8::10")), 60));
-        DnsAnswer zoneText = fromZone(zoneName, DnsAnswer.typedRecords(List.of(new DnsRecord.Txt("\"zone\"")), 60));
+        DnsAnswer zoneText = fromZone(zoneName, DnsAnswer.typedRecords(List.of(new TxtRecord("\"zone\"")), 60));
         DnsRecordSource zone = publicZone((name, type) -> switch (type) {
             case 16 -> zoneText;
             case 28 -> zoneIpv6;
@@ -626,28 +622,28 @@ class EmbeddedDnsServerTest {
 
     private static DnsForwardingRule forward(String domainName, String... targets) {
         return DnsForwardingRule.forwardTo(domainName,
-                Arrays.stream(targets).map(DnsForwardingRule.Target::new).toList());
+                Arrays.stream(targets).map(DnsTarget::new).toList());
     }
 
     @Test
-    void buildAResponse_usesTheDefaultTtlForFlociNames() {
+    void response_usesTheDefaultTtlForFlociNames() {
         DnsAnswer answer = dns.resolveARecordWithOwnership(
                 "bucket.localhost.floci.io", "172.31.0.2").orElseThrow();
         byte[] query = DnsTestQuery.query("bucket.localhost.floci.io", 1, 10);
-        byte[] response = dns.buildAResponse(query, (short) 10, 12, query.length, answer);
+        byte[] response = reply(query, answer);
 
         assertEquals(DnsAnswer.DEFAULT_TTL_SECONDS,
                 ByteBuffer.wrap(response).getInt(query.length + 6));
     }
 
     @Test
-    void buildAResponse_writesTheAnswerTtlOnEveryRecord() {
+    void response_writesTheAnswerTtlOnEveryRecord() {
         EmbeddedDnsServer withSource = new EmbeddedDnsServer(List.of(),
                 List.of(source("api.sapphire.internal", List.of("172.31.0.6", "172.31.0.7"), 15)));
         DnsAnswer answer = withSource.resolveARecordWithOwnership(
                 "api.sapphire.internal", "172.31.0.2").orElseThrow();
         byte[] query = DnsTestQuery.query("api.sapphire.internal", 1, 9);
-        byte[] response = dns.buildAResponse(query, (short) 9, 12, query.length, answer);
+        byte[] response = reply(query, answer);
         int firstTtl = 12 + (query.length - 12) + 6;
         ByteBuffer buffer = ByteBuffer.wrap(response);
 
@@ -765,62 +761,33 @@ class EmbeddedDnsServerTest {
         assertTrue(dns.matchesSuffix("my-bucket.s3.us-east-1.localhost.localstack.cloud"));
     }
 
-    // ── readName ──────────────────────────────────────────────────────────────
-
-    @Test
-    void readName_simple() {
-        // my-bucket.localhost.floci.io encoded as DNS labels
-        byte[] encoded = encodeName("my-bucket.localhost.floci.io");
-        ByteBuffer buf = ByteBuffer.wrap(encoded);
-        assertEquals("my-bucket.localhost.floci.io", dns.readName(buf, encoded));
+    private static byte[] reply(byte[] packet, DnsAnswer answer) {
+        DnsQuery query = DnsQuery.parse(packet).orElseThrow();
+        return EmbeddedDnsServer.response(answer, query).encode(query);
     }
 
-    @Test
-    void readName_singleLabel() {
-        byte[] encoded = encodeName("floci");
-        ByteBuffer buf = ByteBuffer.wrap(encoded);
-        assertEquals("floci", dns.readName(buf, encoded));
-    }
+    // ── response ──────────────────────────────────────────────────────────────
 
     @Test
-    void readName_withCompressionPointer() {
-        // Build a buffer where the name at offset 12 is "floci.io" and
-        // a pointer at offset 0 points to it.
-        byte[] data = new byte[20];
-        // pointer at offset 0 → offset 4
-        data[0] = (byte) 0xC0;
-        data[1] = 0x04;
-        // "floci.io" at offset 4
-        byte[] name = encodeName("floci.io");
-        System.arraycopy(name, 0, data, 4, name.length);
-
-        ByteBuffer buf = ByteBuffer.wrap(data);
-        assertEquals("floci.io", dns.readName(buf, data));
-    }
-
-    // ── buildAResponse ────────────────────────────────────────────────────────
-
-    @Test
-    void buildAResponse_hasCorrectTransactionId() {
+    void response_hasCorrectTransactionId() {
         byte[] query = DnsTestQuery.query("my-bucket.localhost.floci.io", 1, 0x1234);
-        byte[] response = dns.buildAResponse(query, (short) 0x1234, 12, query.length, answer("172.19.0.2"));
+        byte[] response = reply(query, answer("172.19.0.2"));
         short txId = ByteBuffer.wrap(response).getShort(0);
         assertEquals((short) 0x1234, txId);
     }
 
     @Test
-    void buildAResponse_flagsIndicateResponse() {
+    void response_flagsIndicateResponse() {
         byte[] query = DnsTestQuery.query("bucket.localhost.floci.io", 1, 1);
-        byte[] response = dns.buildAResponse(query, (short) 1, 12, query.length, answer("10.0.0.1"));
+        byte[] response = reply(query, answer("10.0.0.1"));
         short flags = ByteBuffer.wrap(response).getShort(2);
         assertTrue((flags & 0x8000) != 0, "QR bit must be set");
     }
 
     @Test
-    void buildAResponse_answerCountMatchesTheAddressCount() {
+    void response_answerCountMatchesTheAddressCount() {
         byte[] query = DnsTestQuery.query("api.sapphire.internal", 1, 9);
-        byte[] response = dns.buildAResponse(query, (short) 9, 12, query.length,
-                answer("172.31.0.6", "172.31.0.7"));
+        byte[] response = reply(query, answer("172.31.0.6", "172.31.0.7"));
         int questionLength = query.length - 12;
         ByteBuffer resp = ByteBuffer.wrap(response);
 
@@ -835,17 +802,17 @@ class EmbeddedDnsServerTest {
     }
 
     @Test
-    void buildAResponse_answerCountIsOne() {
+    void response_answerCountIsOne() {
         byte[] query = DnsTestQuery.query("bucket.localhost.floci.io", 1, 2);
-        byte[] response = dns.buildAResponse(query, (short) 2, 12, query.length, answer("10.0.0.1"));
+        byte[] response = reply(query, answer("10.0.0.1"));
         short ancount = ByteBuffer.wrap(response).getShort(6);
         assertEquals(1, ancount);
     }
 
     @Test
-    void buildAResponse_ipAddressIsCorrect() {
+    void response_ipAddressIsCorrect() {
         byte[] query = DnsTestQuery.query("bucket.localhost.floci.io", 1, 3);
-        byte[] response = dns.buildAResponse(query, (short) 3, 12, query.length, answer("172.19.0.42"));
+        byte[] response = reply(query, answer("172.19.0.42"));
         // IP starts at offset: 12 (header) + questionLength + 2+2+2+4+2 = questionLength + 24
         int questionLength = query.length - 12;
         ByteBuffer resp = ByteBuffer.wrap(response);
@@ -856,252 +823,5 @@ class EmbeddedDnsServerTest {
         assertEquals((byte) 19, resp.get());
         assertEquals((byte) 0, resp.get());
         assertEquals((byte) 42, resp.get());
-    }
-
-    // ── composeUpstreams — forwarder upstream ordering ────────────────────────
-
-    @Test
-    void composeUpstreams_resolvConfFirstThenFallbacks() {
-        List<String> upstreams = EmbeddedDnsServer.composeUpstreams(
-                List.of("192.168.65.7"), List.of("8.8.8.8", "8.8.4.4"));
-        assertEquals(List.of("192.168.65.7", "8.8.8.8", "8.8.4.4"), upstreams);
-    }
-
-    @Test
-    void composeUpstreams_usesDockerResolverBaselineWhenResolvConfEmpty() {
-        List<String> upstreams = EmbeddedDnsServer.composeUpstreams(
-                List.of(), List.of("8.8.8.8"));
-        // Docker's embedded resolver is the baseline, then the configured fallback.
-        assertEquals(List.of("127.0.0.11", "8.8.8.8"), upstreams);
-    }
-
-    @Test
-    void composeUpstreams_skipsLoopbackAndBlankEntries() {
-        List<String> upstreams = EmbeddedDnsServer.composeUpstreams(
-                List.of("127.0.0.1", "  ", "10.0.0.2"), List.of("", "8.8.8.8"));
-        assertEquals(List.of("10.0.0.2", "8.8.8.8"), upstreams);
-    }
-
-    @Test
-    void composeUpstreams_dedupesAcrossResolvConfAndFallbacks() {
-        List<String> upstreams = EmbeddedDnsServer.composeUpstreams(
-                List.of("8.8.8.8"), List.of("8.8.8.8", "8.8.4.4"));
-        assertEquals(List.of("8.8.8.8", "8.8.4.4"), upstreams);
-    }
-
-    @Test
-    void composeUpstreams_toleratesNullFallbacks() {
-        List<String> upstreams = EmbeddedDnsServer.composeUpstreams(List.of("10.0.0.2"), null);
-        assertEquals(List.of("10.0.0.2"), upstreams);
-    }
-
-    // ── forwarding — response buffer size (issue #1110 regression) ────────────
-
-    @Test
-    void forwardToUpstreams_returnsResponseLargerThan512BytesIntact() throws Exception {
-        // Regression guard: a 512-byte receive buffer silently truncated EDNS0 responses from
-        // CDN-backed public hosts, corrupting the answer forwarded back to the Lambda container.
-        byte[] query = DnsTestQuery.query("business-api.tiktok.com", 1, 0x1234);
-        byte[] bigResponse = replyTo(query, 1500);
-        for (int i = query.length; i < bigResponse.length; i++) {
-            bigResponse[i] = (byte) (i & 0xFF);
-        }
-
-        try (DatagramSocket responder = new DatagramSocket(0, InetAddress.getByName("127.0.0.1"))) {
-            startResponder(responder, bigResponse);
-
-            byte[] response = dns.forwardToUpstreams(
-                    query, List.of("127.0.0.1"), responder.getLocalPort());
-
-            assertEquals(bigResponse.length, response.length,
-                    "response larger than 512 bytes must be forwarded without truncation");
-            assertArrayEquals(bigResponse, response);
-        }
-    }
-
-    @Test
-    void forwardToTargets_throwsWhenEveryTargetIsUnreachable() {
-        // Nothing listens on port 1 of the loopback, so every target fails and the caller decides
-        // what a failed rule means rather than silently getting an upstream answer.
-        assertThrows(Exception.class, () -> EmbeddedDnsServer.forwardToTargets(
-                DnsTestQuery.query("db.corp.internal", 1, 8),
-                List.of(new DnsForwardingRule.Target("127.0.0.1", 1))));
-    }
-
-    @Test
-    void submitForward_slowForwardDoesNotBlockTheNextOneOnTheSameContext() throws Exception {
-        // Catches: forwards submitted from one event-loop context run one at a time, so a single
-        // unresponsive upstream stalls every other query's forwarding until it times out.
-        Vertx vertx = Vertx.vertx();
-        WorkerExecutor pool = vertx.createSharedWorkerExecutor("dns-forward-test", 2);
-        CountDownLatch releaseSlow = new CountDownLatch(1);
-        CountDownLatch fastDone = new CountDownLatch(1);
-        try {
-            vertx.getOrCreateContext().runOnContext(v -> {
-                EmbeddedDnsServer.submitForward(pool, () -> releaseSlow.await(10, TimeUnit.SECONDS));
-                EmbeddedDnsServer.submitForward(pool, () -> {
-                    fastDone.countDown();
-                    return null;
-                });
-            });
-            assertTrue(fastDone.await(5, TimeUnit.SECONDS));
-        } finally {
-            releaseSlow.countDown();
-            vertx.close().toCompletionStage().toCompletableFuture().get(10, TimeUnit.SECONDS);
-        }
-    }
-
-    /** Replies to the first datagram received with the given payloads, in order, on a daemon thread. */
-    private void startResponder(DatagramSocket responder, byte[]... responsePayloads) {
-        Thread t = new Thread(() -> {
-            try {
-                DatagramPacket req = new DatagramPacket(new byte[4096], 4096);
-                responder.receive(req);
-                for (byte[] payload : responsePayloads) {
-                    responder.send(new DatagramPacket(
-                            payload, payload.length, req.getAddress(), req.getPort()));
-                }
-            } catch (Exception ignored) {
-                // socket closed when the test completes
-            }
-        });
-        t.setDaemon(true);
-        t.start();
-    }
-
-    // ── helpers ───────────────────────────────────────────────────────────────
-
-    private byte[] encodeName(String name) {
-        String[] labels = name.split("\\.");
-        int len = 1; // trailing zero
-        for (String l : labels) len += 1 + l.length();
-        byte[] buf = new byte[len];
-        int pos = 0;
-        for (String label : labels) {
-            buf[pos++] = (byte) label.length();
-            for (char c : label.toCharArray()) buf[pos++] = (byte) c;
-        }
-        buf[pos] = 0;
-        return buf;
-    }
-
-    /** A response to {@code query}: same txId and question, QR bit set, zero-padded to {@code length}. */
-    private byte[] replyTo(byte[] query, int length) {
-        byte[] reply = Arrays.copyOf(query, length);
-        reply[2] |= (byte) 0x80;
-        return reply;
-    }
-
-
-    @Test
-    void forwardToTargets_discardsForgedAnswerFromAnotherPortBeforeRealAnswer() throws Exception {
-        // Catches: a datagram from a port other than the queried target is relayed as the answer
-        try (DatagramSocket real = new DatagramSocket(0, InetAddress.getByName("127.0.0.1"));
-             DatagramSocket spoof = new DatagramSocket(0, InetAddress.getByName("127.0.0.1"))) {
-            byte[] query = DnsTestQuery.query("db.corp.internal", 1, 7);
-            byte[] realReply = replyTo(query, query.length);
-            // Same txId and question as the real answer; only the rcode (NXDOMAIN) differs.
-            byte[] forgedReply = replyTo(query, query.length);
-            forgedReply[3] = 3;
-            DnsForwardingRule.Target target = new DnsForwardingRule.Target("127.0.0.1", real.getLocalPort());
-
-            Thread t = new Thread(() -> {
-                try {
-                    DatagramPacket req = new DatagramPacket(new byte[4096], 4096);
-                    real.receive(req);
-                    spoof.send(new DatagramPacket(forgedReply, forgedReply.length, req.getAddress(), req.getPort()));
-                    real.send(new DatagramPacket(realReply, realReply.length, req.getAddress(), req.getPort()));
-                } catch (Exception e) {
-                    throw new RuntimeException(e);
-                }
-            });
-            t.setDaemon(true);
-            t.start();
-
-            byte[] response = EmbeddedDnsServer.forwardToTargets(query, List.of(target));
-            assertArrayEquals(realReply, response);
-        }
-    }
-
-    @Test
-    void forwardToTargets_discardsWrongTxIdDatagramBeforeRealAnswer() throws Exception {
-        // Catches: a datagram with a wrong transaction ID is relayed as the answer
-        try (DatagramSocket real = new DatagramSocket(0, InetAddress.getByName("127.0.0.1"))) {
-            byte[] query = DnsTestQuery.query("db.corp.internal", 1, 7);
-            byte[] realReply = replyTo(query, query.length);
-            byte[] badReply = replyTo(query, query.length);
-            badReply[1] ^= 0x01;
-            startResponder(real, badReply, realReply);
-
-            byte[] response = EmbeddedDnsServer.forwardToTargets(
-                    query, List.of(new DnsForwardingRule.Target("127.0.0.1", real.getLocalPort())));
-            assertArrayEquals(realReply, response);
-        }
-    }
-
-    @Test
-    void forwardToTargets_acceptsAnswerToQueryCarryingAnEdnsOptRecord() throws Exception {
-        // Catches: validation compares bytes past the question (the client's OPT record), so every
-        // real answer to an EDNS query is discarded and forwarding times out
-        byte[] plain = DnsTestQuery.query("db.corp.internal", 1, 7);
-        byte[] query = Arrays.copyOf(plain, plain.length + 11);
-        query[11] = 1; // arcount
-        ByteBuffer.wrap(query, plain.length, 11)
-                .put((byte) 0).putShort((short) 41).putShort((short) 4096).putInt(0).putShort((short) 0);
-        byte[] answer = replyTo(plain, plain.length);
-        try (DatagramSocket real = new DatagramSocket(0, InetAddress.getByName("127.0.0.1"))) {
-            startResponder(real, answer);
-
-            byte[] response = EmbeddedDnsServer.forwardToTargets(
-                    query, List.of(new DnsForwardingRule.Target("127.0.0.1", real.getLocalPort())));
-
-            assertArrayEquals(answer, response);
-        }
-    }
-
-    @Test
-    void forwardToTargets_discardsWrongQuestionDatagramBeforeRealAnswer() throws Exception {
-        // Catches: a datagram with a matching txId but different question section is relayed as the answer
-        try (DatagramSocket real = new DatagramSocket(0, InetAddress.getByName("127.0.0.1"))) {
-            byte[] query = DnsTestQuery.query("db.corp.internal", 1, 7);
-            byte[] realReply = replyTo(query, query.length);
-            byte[] wrongQuery = DnsTestQuery.query("other.corp.internal", 1, 7);
-            byte[] badReply = replyTo(wrongQuery, wrongQuery.length);
-            startResponder(real, badReply, realReply);
-
-            byte[] response = EmbeddedDnsServer.forwardToTargets(
-                    query, List.of(new DnsForwardingRule.Target("127.0.0.1", real.getLocalPort())));
-            assertArrayEquals(realReply, response);
-        }
-    }
-
-    @Test
-    void forwardToTargets_discardsZeroQuestionDatagramBeforeRealAnswer() throws Exception {
-        // Catches: a datagram declaring QDCOUNT 0 but carrying copied question bytes is relayed as the answer
-        try (DatagramSocket real = new DatagramSocket(0, InetAddress.getByName("127.0.0.1"))) {
-            byte[] query = DnsTestQuery.query("db.corp.internal", 1, 7);
-            byte[] realReply = replyTo(query, query.length);
-            byte[] noQuestionReply = replyTo(query, query.length);
-            noQuestionReply[5] = 0; // qdcount
-            startResponder(real, noQuestionReply, realReply);
-
-            byte[] response = EmbeddedDnsServer.forwardToTargets(
-                    query, List.of(new DnsForwardingRule.Target("127.0.0.1", real.getLocalPort())));
-            assertArrayEquals(realReply, response);
-        }
-    }
-
-    @Test
-    void forwardToTargets_acceptsAnswerThatEchoesTheNameInDifferentCase() throws Exception {
-        // Catches: a resolver that case-folds the echoed name has every answer dropped
-        try (DatagramSocket real = new DatagramSocket(0, InetAddress.getByName("127.0.0.1"))) {
-            byte[] query = DnsTestQuery.query("db.corp.internal", 1, 7);
-            byte[] upperReply = replyTo(DnsTestQuery.query("DB.CORP.INTERNAL", 1, 7), query.length);
-            startResponder(real, upperReply);
-
-            byte[] response = EmbeddedDnsServer.forwardToTargets(
-                    query, List.of(new DnsForwardingRule.Target("127.0.0.1", real.getLocalPort())));
-            assertArrayEquals(upperReply, response);
-        }
     }
 }

@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.ServicePrincipals;
+import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.model.IamRole;
 import io.floci.aws.services.ssoadmin.model.CustomerManagedPolicyReference;
@@ -62,7 +63,7 @@ public class SsoPermissionSetRoleProvisioner {
                 // The local portal issues sessions after checking assignments. SAML federation is separate.
                 String trust = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
                         + "\"Principal\":{\"Service\":\"" + ServicePrincipals.of("sso")
-                        + "\"},\"Action\":\"sts:AssumeRole\"}]}";
+                        + "\"},\"Action\":\"" + IamAuthorizedActions.actionFor("sts", "AssumeRole") + "\"}]}";
                 role = iam.createRole(roleName, path, trust, null, 0, null);
             }
             Map<String, String> inline = permissionSet.inlinePolicy() == null

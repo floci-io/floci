@@ -117,6 +117,7 @@ final class CloudWatchCollector {
         if (exporter != null) {
             exporter.pointJob(scrapeConfiguration, kept, tls);
         }
+        ScraperLimits.limitResponses(scrapeConfiguration);
         escapeValues(scrapeConfiguration, Collections.newSetFromMap(new IdentityHashMap<>()));
 
         MappingNode collector = (MappingNode) CortexYaml.compose("""

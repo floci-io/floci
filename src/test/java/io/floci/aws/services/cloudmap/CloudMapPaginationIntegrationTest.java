@@ -6,6 +6,7 @@ import io.floci.aws.services.cloudmap.model.Instance;
 import io.floci.aws.services.cloudmap.model.Namespace;
 import io.floci.aws.services.cloudmap.model.Operation;
 import io.floci.aws.services.cloudmap.model.Service;
+import io.floci.aws.testing.CloudMapRequests;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
@@ -39,7 +40,6 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
-import static io.restassured.RestAssured.given;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -353,10 +353,8 @@ class CloudMapPaginationIntegrationTest {
     }
 
     private Map<String, Object> raw(String action, String body, int status) {
-        Map<String, Object> response = given().contentType("application/x-amz-json-1.1")
-                .header("X-Amz-Target", "Route53AutoNaming_v20170314." + action)
-                .header("Authorization", "AWS4-HMAC-SHA256 Credential=" + ACCOUNT + "/20260101/us-east-1/servicediscovery/aws4_request")
-                .body(body).when().post("/").then().statusCode(status).extract().jsonPath().getMap("");
+        Map<String, Object> response = CloudMapRequests.callAs(ACCOUNT, action, body)
+                .then().statusCode(status).extract().jsonPath().getMap("");
         if (status == 400) {
             assertEquals("InvalidInput", response.get("__type"));
         }

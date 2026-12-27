@@ -130,6 +130,7 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
     private static final Pattern ACCOUNT_ID = Pattern.compile("[0-9]{12}");
     /** The page size of the SNS list operations: {@code ListSMSSandboxPhoneNumbers} caps {@code MaxItems} at it. */
     private static final int PAGE_SIZE = 100;
+    private static final int MAX_ORIGINATION_NUMBERS = 30;
     /**
      * The actions a topic policy statement can grant, which are SNS's actions in AWS's service
      * reference (https://servicereference.us-east-1.amazonaws.com/v1/sns/sns.json), plus
@@ -163,6 +164,7 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
     public static final int DEFAULT_MAX_MESSAGE_SIZE = 262_144;
     private static final int MIN_MAX_MESSAGE_SIZE = 1_024;
     private static final int MAX_MAX_MESSAGE_SIZE = 1_048_576;
+    private static final int MAX_TAGS_PER_TOPIC = 50;
     /** The only protocols allowed on a topic above {@link #DEFAULT_MAX_MESSAGE_SIZE}. */
     private static final Set<String> LARGE_PAYLOAD_PROTOCOLS = Set.of("sqs", "firehose", "lambda");
     private static final String SUBSCRIPTION_ROLE_ARN = "SubscriptionRoleArn";
@@ -171,6 +173,10 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
     /** How many subscriptions a topic above {@link #DEFAULT_MAX_MESSAGE_SIZE} may carry. */
     private static final int LARGE_PAYLOAD_SUBSCRIPTION_LIMIT = 100;
     private static final String MAXIMUM_MESSAGE_SIZE = "MaximumMessageSize";
+    /** The topic attributes that take one of a fixed set of values. */
+    private static final Map<String, List<String>> TOPIC_ATTRIBUTE_VALUES = Map.of(
+            "SignatureVersion", List.of("1", "2"),
+            "TracingConfig", List.of("PassThrough", "Active"));
     private static final int PUSH_CAPTURE_LIMIT = 1000;
     private static final String CONTROL_TOWER_AGGREGATE_SECURITY_TOPIC =
             "aws-controltower-AggregateSecurityNotifications";
@@ -649,6 +655,15 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
     }
 
     /**
+     * A page of the account's origination numbers, of which there are none: they are bought or registered through
+     * services Floci does not have.
+     */
+    public PaginatedResult<String> listOriginationNumbers(Integer maxResults, String nextToken) {
+        return Pagination.paginate(List.of(), Function.identity(), maxResults, nextToken, MAX_ORIGINATION_NUMBERS,
+                "InvalidParameter");
+    }
+
+    /**
      * Whether a number has opted out of SMS from this account. AWS opts a number out when its
      * owner replies STOP, and nothing reaches Floci that way, so no number is ever opted out.
      */
@@ -728,6 +743,7 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
             validateMaximumMessageSize(attributes.get(MAXIMUM_MESSAGE_SIZE), true);
         }
         if (attributes != null) {
+            attributes.forEach((attribute, value) -> requireSupportedValue(attribute, value, true));
             requireSnsPolicyActions(attributes.get("Policy"));
         }
         String topicArn = regionResolver.buildArn("sns", region, name);
@@ -736,6 +752,7 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
         Topic existing = topicStore.get(key).orElse(null);
         if (existing != null) return new TopicCreation(existing, false);
 
+        requireTagLimit(tags);
         Topic topic = new Topic(name, topicArn);
         if (attributes != null) topic.getAttributes().putAll(attributes);
         if (tags != null) topic.getTags().putAll(tags);
@@ -876,6 +893,7 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
                 && validateMaximumMessageSize(attributeValue, false) > DEFAULT_MAX_MESSAGE_SIZE) {
             requireLargePayloadSubscriptions(topicArn, region);
         }
+        requireSupportedValue(attributeName, attributeValue, false);
         if ("Policy".equals(attributeName)) {
             requireSnsPolicyActions(attributeValue);
         }
@@ -1041,6 +1059,18 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
     /** What AWS answers {@code AddPermission} and {@code RemovePermission} for a missing topic. */
     private static AwsException permissionTopicNotFound() {
         return new AwsException("NotFound", "Topic does not exist", 404);
+    }
+
+    /** Refuses a value outside {@link #TOPIC_ATTRIBUTE_VALUES}; AWS reports an empty one as {@code null}. */
+    private static void requireSupportedValue(String attribute, String value, boolean onCreate) {
+        List<String> supported = attribute == null ? null : TOPIC_ATTRIBUTE_VALUES.get(attribute);
+        String given = value == null || value.isEmpty() ? "null" : value;
+        if (supported != null && !supported.contains(given)) {
+            throw new AwsException("InvalidParameter",
+                    "Invalid parameter: " + (onCreate ? "Attributes Reason: " : "") + attribute
+                            + ": Invalid value '[" + given + "]'. Must be " + String.join(" or ", supported) + ".",
+                    400);
+        }
     }
 
     /**
@@ -1995,9 +2025,17 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
         if (tags != null) {
             Map<String, String> merged = new LinkedHashMap<>(topic.getTags());
             merged.putAll(tags);
+            requireTagLimit(merged);
             topic.setTags(merged);
         }
         topicStore.put(key, topic);
+    }
+
+    /** The TagLimitExceeded error of the SNS API reference: "Can't add more than 50 tags to a topic." */
+    private static void requireTagLimit(Map<String, String> tags) {
+        if (tags != null && tags.size() > MAX_TAGS_PER_TOPIC) {
+            throw new AwsException("TagLimitExceeded", "Can't add more than 50 tags to a topic.", 400);
+        }
     }
 
     /** Gives the topic a new map without {@code tagKeys}, one tag call at a time, as {@link #tagResource}. */

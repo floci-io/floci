@@ -4,6 +4,7 @@ import io.floci.aws.core.common.ServiceRegistry;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.ValidatableResponse;
+import io.restassured.specification.RequestSpecification;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -212,5 +213,58 @@ class ResourceGroupsIntegrationTest {
                 .post("/get-group").then().statusCode(404).body("__type", equalTo("NotFoundException"));
         given().contentType("application/json").body("{}").post("/_rg/groups").then().statusCode(400)
                 .body(containsString("<Code>InvalidBucketName</Code>"));
+    }
+
+    @Test
+    void groupIsUpdatedTaggedSearchedAndUngroupedOverItsPublicRoutes() {
+        String name = "updated-" + UUID.randomUUID();
+        String query = "{\"ResourceTypeFilters\":[\"AWS::AllSupported\"],"
+                + "\"TagFilters\":[{\"Key\":\"" + name + "\"}]}";
+        Map<String, String> resourceQuery = Map.of("Type", "TAG_FILTERS_1_0", "Query", query);
+        String arn = call("/groups", "{\"Name\":\"" + name + "\",\"Configuration\":"
+                + ResourceGroupsServiceTest.CONFIGURATION + "}").statusCode(200).extract().path("Group.GroupArn");
+        try {
+            call("/update-group", Map.of("Group", name, "Description", "new text")).statusCode(200)
+                    .body("Group.Description", equalTo("new text")).body("Group.GroupArn", equalTo(arn));
+            call("/put-group-configuration", "{\"Group\":\"" + name + "\",\"Configuration\":"
+                    + ResourceGroupsServiceTest.CONFIGURATION + "}").statusCode(202).body(emptyString());
+            call("/get-group-configuration", Map.of("Group", name)).statusCode(200)
+                    .body("GroupConfiguration.Status", equalTo("UPDATE_COMPLETE"))
+                    .body("GroupConfiguration.Configuration.Type", hasItem("AWS::EC2::CapacityReservationPool"));
+            call("/update-group-query", Map.of("Group", name, "ResourceQuery", resourceQuery)).statusCode(400)
+                    .body("__type", equalTo("BadRequestException"));
+            String resource = "arn:aws:ec2:" + REGION + ":" + ACCOUNT + ":capacity-reservation/cr-00000000000000001";
+            call("/ungroup-resources", Map.of("Group", name, "ResourceArns", new String[]{resource})).statusCode(200)
+                    .body("Succeeded", empty()).body("Failed[0].ResourceArn", equalTo(resource))
+                    .body("Pending", empty());
+            call("/resources/search", Map.of("ResourceQuery", resourceQuery)).statusCode(200)
+                    .body("ResourceIdentifiers", empty()).body("QueryErrors", empty());
+
+            json().body(Map.of("Tags", Map.of("env", "dev", "team", "one"))).put("/resources/{arn}/tags", arn)
+                    .then().statusCode(200).body("Arn", equalTo(arn)).body("Tags.env", equalTo("dev"));
+            json().body(Map.of("Keys", new String[]{"team"})).patch("/resources/{arn}/tags", arn)
+                    .then().statusCode(200).body("Arn", equalTo(arn)).body("Keys", contains("team"));
+            json().get("/resources/{arn}/tags", arn).then().statusCode(200)
+                    .body("Arn", equalTo(arn)).body("Tags", equalTo(Map.of("env", "dev")));
+        } finally {
+            call("/delete-group", Map.of("Group", name)).statusCode(200);
+        }
+        json().get("/resources/{arn}/tags", arn).then().statusCode(404)
+                .body("__type", equalTo("NotFoundException"));
+    }
+
+    @Test
+    void accountSettingsReportLifecycleEventsOff() {
+        json().post("/get-account-settings").then()
+                .statusCode(200).body("AccountSettings.GroupLifecycleEventsStatus", equalTo("INACTIVE"))
+                .body("AccountSettings.GroupLifecycleEventsDesiredStatus", equalTo("INACTIVE"));
+        call("/update-account-settings", Map.of("GroupLifecycleEventsDesiredStatus", "INACTIVE")).statusCode(200)
+                .body("AccountSettings.GroupLifecycleEventsDesiredStatus", equalTo("INACTIVE"));
+        call("/update-account-settings", Map.of("GroupLifecycleEventsDesiredStatus", "ACTIVE")).statusCode(400)
+                .body("__type", equalTo("BadRequestException"));
+    }
+
+    private static RequestSpecification json() {
+        return given().header("Authorization", auth("resource-groups", ACCOUNT)).contentType("application/json");
     }
 }

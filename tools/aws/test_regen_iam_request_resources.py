@@ -888,11 +888,14 @@ def isolated(monkeypatch):
     monkeypatch.setattr(r, "STATEMENT_SOURCES", {})
     monkeypatch.setattr(r, "PATH_SOURCES", {})
     monkeypatch.setattr(r, "PERMISSION_SOURCES", {})
+    monkeypatch.setattr(r, "ACCESS_POINT_SOURCES", {})
+    monkeypatch.setattr(r, "RECORD_FORWARDED_SOURCES", {})
     monkeypatch.setattr(r, "verify_sources", lambda sources, fetchers: [])
     monkeypatch.setattr(r, "verify_required_type_source", list)
     monkeypatch.setattr(r, "verify_smithy_source", list)
     monkeypatch.setattr(r, "KEY_RESOURCE_SOURCES", ())
     monkeypatch.setattr(r, "DEFAULT_SOURCES", ())
+    monkeypatch.setattr(r, "ALIKE_SOURCES", ())
     rest_models(monkeypatch, {})
     return monkeypatch
 
@@ -1006,6 +1009,52 @@ def test_a_member_documented_as_stored_as_a_lowercase_string_fills_its_variable_
     assert any("lowercasedVariables differs from botocore" in problem for problem in r.derive(document, tmp_path))
     document["lowercasedVariables"] = {"svc": {"group": ["Account"]}}
     assert r.validate(document) == ["lowercasedVariables names no ARN variables for svc:group"]
+
+
+def suffixed_model(documentation: str) -> dict:
+    api = model({"DeleteLogGroup": {"name": "String"}})
+    api["shapes"]["LogGroup"] = {"type": "structure", "members": {"arn": {"shape": "String",
+                                                                         "documentation": documentation}}}
+    api["shapes"]["LogGroupName"] = {"type": "string", "pattern": "[a-z]+"}
+    return api
+
+
+SUFFIXED = ("<p>The Amazon Resource Name (ARN) of the log group. This version of the ARN includes a trailing "
+            "<code>:*</code> after the log group name. </p> <p>Use this version to refer to the ARN in IAM policies when "
+            "specifying permissions for most API actions. The exception is when specifying permissions for "
+            '<a href="https://docs/API_TagResource.html">TagResource</a>, <a>UntagResource</a>, and '
+            "<a>ListTags</a>. The permissions for those three actions require the ARN version that doesn't include a "
+            "trailing <code>:*</code>.</p>")
+
+
+def test_an_arn_documented_with_a_suffix_is_named_by_it_for_every_action_but_the_excepted(isolated, tmp_path):
+    formats = {"log-group": "arn:${Partition}:svc:${Region}:${Account}:log-group:${LogGroupName}",
+               "stream": "arn:${Partition}:svc:${Region}:${Account}:log-group:${LogGroupName}:log-stream:${Name}"}
+    actions = {"DeleteLogGroup": ["log-group"], "TagResource": ["log-group"], "UntagResource": ["log-group"],
+               "ListTags": ["log-group"], "PutEvents": ["stream"], "DescribeStreams": ["log-group"]}
+    write_models(tmp_path, {"svc": suffixed_model(SUFFIXED)})
+    document = r.build([reference("svc", actions, formats)], "test", tmp_path, "botocore test")
+    assert document["suffixedFormats"] == {
+        "svc": {"log-group": {"suffix": ":*", "name": "[a-z]+", "actions": ["DeleteLogGroup", "DescribeStreams"]}}}
+    assert r.derive(document, tmp_path) == []
+    document["suffixedFormats"] = {}
+    assert any("suffixedFormats differ from botocore" in problem for problem in r.derive(document, tmp_path))
+    for entry in ({"suffix": "", "name": "a", "actions": ["DeleteLogGroup"]},
+                  {"suffix": ":*", "name": "", "actions": ["DeleteLogGroup"]},
+                  {"suffix": ":*", "name": "a", "actions": []}, {"suffix": ":*", "name": "a", "actions": ["PutEvents"]},
+                  {"suffix": ":*", "actions": ["DeleteLogGroup"]}):
+        document["suffixedFormats"] = {"svc": {"log-group": entry}}
+        assert any(problem.startswith("suffixedFormats is not") for problem in r.validate(document)), entry
+
+
+@pytest.mark.parametrize("said, instead", [
+    ("for most API actions", "for some API actions"), ("of the log group. This", "of the thing. This"),
+    ("<a>ListTags</a>", "<a>ListEverything</a>")])
+def test_an_arn_suffix_documented_in_other_words_is_refused(isolated, tmp_path, said, instead):
+    write_models(tmp_path, {"svc": suffixed_model(SUFFIXED.replace(said, instead))})
+    listed = {"svc": {action: ["log-group"] for action in ("TagResource", "UntagResource", "ListTags")}}
+    with pytest.raises(ValueError, match="an ARN with a suffix, but its type or the actions"):
+        r.suffixed_formats({"svc": ["svc"]}, tmp_path, {"svc": {"log-group": "arn:${LogGroupName}"}}, listed)
 
 
 def test_an_arn_member_a_raw_message_header_stands_in_for_names_the_header_and_the_member_holding_it(isolated,
@@ -1123,6 +1172,68 @@ def test_a_source_names_a_resource_by_a_key_it_reads_in_its_own_client_s_model_a
          "request": {"SendThing": {"paths": ["Source"]}}}]}))
     with pytest.raises(ValueError, match="names a resource by svc:FromAddress, which it reads from no request"):
         r.build([reference("svc", {"SendThing": ["thing"]}, formats)], "test", tmp_path, "botocore test")
+
+
+ALIKE = {"sentence": "Permission to send, such as svc:SendThing or svc:SendMany on the thing that the request uses.",
+         "category": "Tracking", "items": [], "own": ["svc:SendThing", "svc:SendMany"], "on": ["thing"],
+         "action": "svc:ApplyOverrides"}
+COVERS = ("<p>It is the ARN of the identity that is associated with the sending authorization policy that permits you "
+          "to use the email address specified in the <code>FromAddress</code> parameter.</p>")
+
+
+def alike_build(isolated, tmp_path, requirements: list[dict], many: dict[str, str] | None = None,
+                described: str = "<p>The \"From\" address.</p>") -> tuple[dict, Path]:
+    """SendThing checked on the thing its FromAddress names unless its FromArn names one, as a source reads the key,
+    and a source naming sends checked alike on what their request uses (`requirements`), with SendMany's request
+    (`many`, SendThing's where not given), its FromAddress documented as `described`."""
+    api = model({"SendThing": {"FromAddress": "String", "FromArn": "String"},
+                 "SendMany": many or {"FromAddress": "String", "FromArn": "String"}}, protocol="rest-json")
+    for name in ("SendThing", "SendMany"):
+        members = api["shapes"][name + "In"]["members"]
+        if "FromArn" in members:
+            members["FromArn"]["documentation"] = COVERS
+        if "FromAddress" in members:
+            members["FromAddress"]["documentation"] = described if name == "SendMany" else "<p>The \"From\" address. </p>"
+    root = tmp_path / f"alike-{len(list(tmp_path.iterdir()))}"
+    write_models(root, {"svc": api})
+    keys = root / "keys.json"
+    keys.write_text(json.dumps({"identity": {"type": "thing", "key": "svc:FromAddress"}, "keys": [
+        {"key": "svc:FromAddress", "form": "addrSpec", "request": {"SendThing": {"paths": ["FromAddress"]}}}]}))
+    overrides = root / "overrides.json"
+    overrides.write_text(json.dumps({"requirements": requirements}))
+    isolated.setattr(r, "KEY_RESOURCE_SOURCES", (SimpleNamespace(__name__="fetch_svc", OUTPUT=keys,
+                                                                 MODEL=Path("svc/2020-01-01")),))
+    isolated.setattr(r, "ALIKE_SOURCES", (SimpleNamespace(__name__="fetch_overrides", OUTPUT=overrides),))
+    return r.build([reference("svc", {"SendThing": ["thing"], "SendMany": ["thing"]}, {"thing": FORMATS["thing"]})],
+                   "test", root, "botocore test"), root
+
+
+def test_a_send_a_source_says_is_checked_alike_with_another_reads_its_key_as_that_one_does(isolated, tmp_path):
+    # SES's configuration overrides page: "Permission to send the email, such as ses:SendEmail or ses:SendBulkEmail
+    # on the identity and configuration set that the request uses", so v2's SendBulkEmail is checked on the identity
+    # of its FromEmailAddress as v2's SendEmail is, its own FromEmailAddressIdentityArn covering the address. A
+    # documentation differing in markup and spacing alone is the same.
+    document, root = alike_build(isolated, tmp_path, [ALIKE])
+    spec = {"type": "thing", "variable": "ThingName", "key": "svc:FromAddress",
+            "unless": [{"member": "FromArn", "covers": "FromAddress"}], "apis": ["rest-json/2020-01-01"]}
+    assert document["keyResources"] == {"svc:SendMany": [{**spec, "readAs": "svc:SendThing"}],
+                                        "svc:SendThing": [spec]}
+    assert r.validate(document) == []
+    assert r.derive(document, root) == []
+    for read_as in ("svc:SendMany", "svc:SendNone"):
+        document["keyResources"]["svc:SendMany"][0]["readAs"] = read_as
+        assert any(problem.startswith("keyResources is not") for problem in r.validate(document)), read_as
+    # A type the source names not, or a send it names not, is read alike with none.
+    for requirement in ({**ALIKE, "on": ["set"]}, {**ALIKE, "own": ["svc:SendThing"]}):
+        assert "svc:SendMany" not in alike_build(isolated, tmp_path, [requirement])[0]["keyResources"]
+
+
+@pytest.mark.parametrize("many,described", [({"FromArn": "String"}, "<p>The \"From\" address.</p>"),
+                                            ({"FromAddress": "String", "FromArn": "String"}, "<p>The reply-to.</p>")])
+def test_a_send_named_alike_whose_request_carries_not_the_member_the_key_is_read_from_is_refused(isolated, tmp_path,
+                                                                                                 many, described):
+    with pytest.raises(ValueError, match="its rest-json/2020-01-01 request carries no FromAddress as svc:SendThing's does"):
+        alike_build(isolated, tmp_path, [ALIKE], many, described)
 
 
 def defaulting(tmp_path, defaults: list[dict], applied: list[dict] | None = None) -> SimpleNamespace:
@@ -1815,6 +1926,80 @@ def test_a_structure_named_after_the_type_inside_a_request_structure_selects_it_
     assert r.ARN_PATH_RE.match("Content.Template.TemplateArn")
 
 
+def test_each_list_element_holding_a_structure_named_after_the_type_names_it_by_its_identifier(tmp_path):
+    # Marketplace's StartChangeSet names the entity each change acts on in ChangeSet[].Entity.Identifier.
+    service = model({"StartThing": {"Catalog": "String", "Changes": "Changes"}})
+    service["shapes"]["Changes"] = {"type": "list", "member": {"shape": "Change"}}
+    service["shapes"]["Change"] = {"type": "structure", "members": {"ChangeType": {"shape": "String"},
+                                                                    "Entity": {"shape": "Entity"}}}
+    service["shapes"]["Entity"] = {"type": "structure", "members": {"Type": {"shape": "String"},
+                                                                    "Identifier": {"shape": "String"}}}
+    service["shapes"]["StartThingIn"]["required"] = ["Catalog", "Changes"]
+    write_models(tmp_path, {"svc": service})
+    models = r.load_models(tmp_path, {"svc"})
+    identifiers = r.entry_identifiers(models, "StartThing", ["entity"])
+    assert identifiers == {"entity": "Changes[].Entity.Identifier"}
+    formats = {"entity": "arn:${Partition}:svc:${Region}:${Account}:${Catalog}/${EntityType}/${ResourceId}"}
+    assert r.read_resources("svc:StartThing", ["entity"], formats, models) == [
+        {"type": "entity", "fill": {"Catalog": "Catalog", "ResourceId": "Changes[].Entity.Identifier"}}]
+    # A type no row names yet is named by it alone, one whose id a member fills already keeps it, and a format of
+    # other than one id variable says nothing about which one it fills.
+    assert r.with_entry_identifiers([], formats, identifiers) == [
+        {"type": "entity", "fill": {"ResourceId": "Changes[].Entity.Identifier"}}]
+    given = [{"type": "entity", "fill": {"ResourceId": "EntityId"}}]
+    assert r.with_entry_identifiers(given, formats, identifiers) == given
+    two = {"entity": "arn:${Partition}:svc:${Region}:${Account}:${Catalog}/${GroupId}/${ResourceId}"}
+    assert r.with_entry_identifiers([], two, identifiers) == []
+    # Two lists holding such a structure say nothing about which one names it.
+    service["shapes"]["StartThingIn"]["members"]["Undo"] = {"shape": "Changes"}
+    write_models(tmp_path / "two", {"svc": service})
+    assert r.entry_identifiers(r.load_models(tmp_path / "two", {"svc"}), "StartThing", ["entity"]) == {}
+
+
+def test_a_batch_checked_as_another_operations_action_names_in_each_entry_what_its_request_names(tmp_path):
+    # Marketplace's BatchDescribeEntities is checked as DescribeEntity, each EntityRequestList entry giving a Catalog
+    # and an EntityId as DescribeEntity's request does.
+    def service(protocol: str = "rest-json", both: bool = False) -> dict:
+        built = model({"DescribeThing": {"Catalog": "String", "ThingId": "String"},
+                       "BatchDescribeThings": {"Requests": "Requests", "Others": "Others"}}, protocol)
+        built["shapes"]["Requests"] = {"type": "list", "member": {"shape": "Request"}}
+        built["shapes"]["Request"] = {"type": "structure", "members": {"Catalog": {"shape": "String"},
+                                                                       "ThingId": {"shape": "String"}}}
+        built["shapes"]["Others"] = {"type": "list", "member": {"shape": "Other"}}
+        built["shapes"]["Other"] = {"type": "structure", "members": {"Catalog": {"shape": "String"}}}
+        if both:
+            built["shapes"]["Other"]["members"]["ThingId"] = {"shape": "String"}
+        return built
+    formats = {"thing": "arn:${Partition}:svc:${Region}:${Account}:${Catalog}/thing/${ThingId}"}
+    write_models(tmp_path, {"svc": service()})
+    models = r.load_models(tmp_path, {"svc"})
+    batch = "svc:BatchDescribeThings"
+    assert r.with_batch_entries([], batch, "svc:DescribeThing", ["thing"], formats, models) == [
+        {"type": "thing", "fill": {"Catalog": "Requests[].Catalog", "ThingId": "Requests[].ThingId"}}]
+    # A request the rules read already, one checked as its own action or one of another namespace stays as it is.
+    given = [{"type": "thing", "fill": {"ThingId": "Id"}}]
+    assert r.with_batch_entries(given, batch, "svc:DescribeThing", ["thing"], formats, models) == given
+    assert r.with_batch_entries([], batch, batch, ["thing"], formats, models) == []
+    assert r.with_batch_entries([], batch, "other:DescribeThing", ["thing"], formats, models) == []
+    # Two lists whose elements hold every member say nothing about which one names the entries.
+    write_models(tmp_path / "both", {"svc": service(both=True)})
+    assert r.with_batch_entries([], batch, "svc:DescribeThing", ["thing"], formats,
+                                r.load_models(tmp_path / "both", {"svc"})) == []
+    # A request of another protocol than JSON, whose elements the reader does not read one at a time, is refused.
+    write_models(tmp_path / "query", {"svc": service("query")})
+    with pytest.raises(ValueError, match="one element at a time"):
+        r.with_batch_entries([], batch, "svc:DescribeThing", ["thing"], formats,
+                             r.load_models(tmp_path / "query", {"svc"}))
+
+
+def test_fields_of_each_of_one_lists_structures_may_fill_several_variables():
+    document = good_document()
+    document["operations"]["svc:B"]["resources"][0]["fill"] = {"GroupName": "Groups[].Name", "GroupId": "Groups[].Id"}
+    assert r.validate(document) == []
+    document["operations"]["svc:B"]["resources"][0]["fill"]["GroupId"] = "Others[].Id"
+    assert any("more than one list" in problem for problem in r.validate(document))
+
+
 def test_an_account_member_of_a_types_own_structure_gives_that_types_account_alone(tmp_path):
     service = model({"RestoreThing": {"ThingName": "String", "PoolId": "String", "OwnerAccount": "String"}})
     service["shapes"]["Thing"] = {"type": "structure", "members": {"OwnerAccount": {"shape": "String"}}}
@@ -2165,6 +2350,8 @@ def good_document() -> dict:
             "notCovered": {"later": "a later batch"},
             "otherNamespaces": ["other"], "arnFormats": {"svc": {"thing": FORMATS["thing"], "group": FORMATS["group"]}},
             "pathFormats": {},
+            "policyActions": {"svc": {"A": ["thing"], "B": ["group"], "C": []}},
+            "policyConditionKeys": {"svc": {"keys": ["svc:Mode"], "variable": [["svc:Tag/", ""]]}},
             "unqualified": {"svc": ["thing"]}, "mintedIds": {"svc": ["thing"]}, "mintedSuffixes": {},
             "forwardedActions": {},
             "operations": {
@@ -4941,12 +5128,25 @@ def test_a_creates_subject_can_be_its_sole_arn_variable_for_an_abbreviated_type(
     assert r.with_made([database, group], "svc:ModifyDBInstance", formats) == [database, group]
 
 
-def test_resource_type_tag_prefixes_require_the_documented_namespace_and_type():
-    formats = {"rds": {"pg": "arn:${Partition}:rds:${Region}:${Account}:pg:${PgName}"}}
+def test_a_key_whose_row_gives_it_the_tags_attached_to_a_resource_is_the_tag_of_the_one_type_listing_it():
+    """RDS's rows say `rds:pg-tag/${TagKey}` holds "the tag attached to a DB parameter group", and `rds:req-tag/` the
+    tags "that can be used to tag a resource", which no resource holds."""
+    formats = {"rds": {"pg": "arn:${Partition}:rds:${Region}:${Account}:pg:${PgName}",
+                       "db": "arn:${Partition}:rds:${Region}:${Account}:db:${DbInstanceName}"}}
     documents = [{"Name": "rds", "Resources": [{"Name": "pg", "ConditionKeys": [
         "aws:ResourceTag/${TagKey}", "rds:pg-tag/${TagKey}", "rds:pg-tag/tag-key",
-        "rds:req-tag/${TagKey}", "rds:db-tag/${TagKey}", "other:pg-tag/${TagKey}", "rds:pg-tag/Owner"]}]}]
+        "rds:req-tag/${TagKey}", "rds:new-tag/${TagKey}", "other:pg-tag/${TagKey}", "rds:pg-tag/Owner"]}]}]
     assert r.resource_tag_keys(documents, formats) == {"rds": {"pg": ["aws:ResourceTag/", "rds:pg-tag/"]}}
+    documents[0]["Resources"].append({"Name": "db", "ConditionKeys": ["rds:pg-tag/${TagKey}"]})
+    with pytest.raises(ValueError, match="rds:pg-tag/.*on several types"):
+        r.resource_tag_keys(documents, formats)
+
+
+def test_the_vendored_table_reads_a_db_instances_keys_from_its_record():
+    keys = json.loads(r.OUTPUT.read_text(encoding="utf-8"))["resourceKeys"]["rds"]
+    assert list(keys) == ["db"]
+    assert keys["db"]["rds:DatabaseClass"] == {"member": "DBInstanceClass", "requestFirst": True}
+    assert keys["db"]["rds:Piops"] == {"member": "Iops", "unset": "0", "requestFirst": True}
 
 
 def test_a_key_in_the_format_a_vendored_page_gives_is_the_tag_of_the_one_type_listing_it(tmp_path, monkeypatch):
@@ -5371,6 +5571,41 @@ def test_a_name_documented_as_an_identifier_finds_a_generated_id():
         {"type": "proxy", "fill": {}, "find": ["ProxyName"]}]
 
 
+
+POINT_FORMATS = {"point": "arn:${Partition}:svc::${Account}:point/${PointAlias}"}
+
+
+def test_a_member_holding_another_part_of_a_thing_fills_none_and_finds_it_by_that_part():
+    # S3 Control's GetMultiRegionAccessPoint takes a `Name` holding a `MultiRegionAccessPointName`, and the model
+    # declares the `MultiRegionAccessPointAlias` the ARN's `${AccessPointAlias}` is apart from it.
+    assert r.another_part("PointName", "PointAlias", {"PointName", "PointAlias"}) == "Name"
+    assert r.another_part("PointId", "PointAlias", {"PointId", "PointAlias"}) == "Id"
+    # Lambda's `Name` holds the one `Alias` shape, its `${Alias}`; a variable saying its kind is read by its kind.
+    assert r.another_part("Alias", "Alias", {"Alias"}) is None
+    assert r.another_part("PointId", "PointName", {"PointId", "PointName"}) is None
+    modeled = model({"GetPoint": {"Name": "PointName"}})
+    modeled["shapes"]["PointName"] = {"type": "string", "pattern": "^[a-z0-9][-a-z0-9]{1,48}[a-z0-9]$"}
+    assert r.read_resources("svc:GetPoint", ["point"], POINT_FORMATS, {"svc": modeled}) == [
+        {"type": "point", "fill": {"PointAlias": "Name"}}]
+    modeled["shapes"]["PointAlias"] = {"type": "string", "pattern": "^[a-z][a-z0-9]*[.]mrap$"}
+    assert r.read_resources("svc:GetPoint", ["point"], POINT_FORMATS, {"svc": modeled}) == [
+        {"type": "point", "fill": {}, "find": ["Name"]}]
+
+
+def test_a_member_documented_whole_as_a_types_arn_holds_its_arn():
+    # S3 Control's GetMultiRegionAccessPointRoutes' `Mrap`, "The Multi-Region Access Point ARN.", whose pattern takes
+    # more than an ARN and whose name says none.
+    modeled = model({"GetPointRoutes": {"Mrap": "PointId"}})
+    modeled["shapes"]["PointId"] = {"type": "string", "pattern": "^[a-zA-Z0-9\\:.-]{3,200}$"}
+    modeled["shapes"]["GetPointRoutesIn"]["members"]["Mrap"]["documentation"] = "<p>The point ARN.</p>"
+    assert r.documented_arn_members({"svc": modeled}, "GetPointRoutes", ["point"], POINT_FORMATS) == {"Mrap"}
+    assert r.read_resources("svc:GetPointRoutes", ["point"], POINT_FORMATS, {"svc": modeled}) == [
+        {"types": ["point"], "arn": "Mrap"}]
+    modeled["shapes"]["GetPointRoutesIn"]["members"]["Mrap"]["documentation"] = "<p>The point ARN or name.</p>"
+    assert r.documented_arn_members({"svc": modeled}, "GetPointRoutes", ["point"], POINT_FORMATS) == set()
+    modeled["shapes"]["GetPointRoutesIn"]["members"]["Mrap"]["documentation"] = "<p>The role ARN.</p>"
+    assert r.documented_arn_members({"svc": modeled}, "GetPointRoutes", ["point"], POINT_FORMATS) == set()
+
 def test_an_arn_identifying_a_type_replaces_the_identifier_name_mapping():
     modeled = model({"RemoveFromPool": {"ThingIdentifier": "String"}}, protocol="query")
     modeled["shapes"]["RemoveFromPoolIn"]["members"]["ThingIdentifier"]["documentation"] = (
@@ -5764,6 +5999,22 @@ def test_a_listed_action_on_no_resource_is_one_the_operation_is_checked_as():
         {"kms:ReplicateKey": ["key"], "kms:CreateKey": []})
 
 
+def test_an_action_needed_on_both_keys_is_checked_on_the_named_one_in_the_requests_region_too():
+    models = {"kms": keys_model()}
+    key = {"type": "key", "fill": {"KeyId": "KeyId"}}
+    both = ("To use this operation, the caller needs kms:ReplicateKey permission on both the multi-Region primary key "
+            "that will become a replica key and the multi-Region replica key that will become the primary key.")
+    row = dict(keys_row("ReplicateKey", ["kms:ReplicateKey"], []), description=[both])
+    read = [key], "kms:ReplicateKey", "kms:ReplicateKey", row, ["key"], models
+    assert r.with_both_regions(*read) == [key, dict(key, region="ReplicaRegion")]
+    assert r.with_both_regions([key], "kms:ReplicateKey", "kms:ReplicateKey", dict(row, description=["Any."]),
+                               ["key"], models) == [key]
+    with pytest.raises(ValueError, match="names 0 of them"):
+        r.with_both_regions([], *read[1:])
+    with pytest.raises(ValueError, match="and 0 Regions"):
+        r.with_both_regions([key], "kms:DeleteAlias", "kms:ReplicateKey", row, ["key"], models)
+
+
 def test_vendored_permissions_the_metadata_does_not_bear_out_are_refused():
     models = {"kms": keys_model()}
     unknown = keys_row("ReEncrypt", [], ["kms:ReEncryptAll on the KMS key used to decrypt"])
@@ -6067,6 +6318,136 @@ def test_a_statement_resource_names_its_member_verb_and_every_variable_of_its_ty
     for bad in (dict(good, verb="select"), dict(good, names={"TableName": "table"}),
                 dict(good, statement="a.b.c.d"), dict(good, types=["stream"])):
         assert r._resource_problems("dynamodb:BatchExecuteStatement", bad, {"index", "table"}, TABLES_FORMATS)
+
+
+BULK_FORMATS = {**TABLES_FORMATS,
+                "bulk-operation": "arn:${Partition}:dynamodb:${Region}:${Account}:bulk-operation/${BulkOperationId}"}
+BULK_ACTIONS = {"dynamodb:StartBulkPutItems": [], "dynamodb:StartBulkOperation": ["bulk-operation"],
+                "dynamodb:BulkPutItems": ["table"], "dynamodb:DescribeBulkOperation": ["bulk-operation"],
+                "dynamodb:RestoreTableToPointInTime": ["table"], "dynamodb:PutItem": ["table"],
+                "dynamodb:GetItem": ["table"], "dynamodb:CreateTableReplica": ["table"]}
+BULK_SOURCE = {"actionTable": {"lead": "Bulk put items requires the following IAM actions.", "rows": [
+    {"action": "dynamodb:StartBulkOperation", "scope": "bulk-operation/*",
+     "description": "Required to start a bulk put items operation."},
+    {"action": "dynamodb:BulkPutItems", "scope": "The target table",
+     "description": "Required to write items to the target table during a bulk put items operation."},
+    {"action": "dynamodb:DescribeBulkOperation", "scope": "The operation ARN",
+     "description": "Required to monitor an operation."}]}}
+RESTORE_NOTES = [{"text": "DynamoDB RestoreTableToPointInTime permissions are necessary on the source table, and "
+                          "DynamoDB read and write permissions on the target table are necessary for restore "
+                          "functionality.", "code": []},
+                 {"text": "You can't grant permissions for the ListBackups action on a specific table.", "code": []}]
+RESTORE_SOURCE = {"policyNotes": {"examples": [
+    {"heading": "Example 1", "lead": {"text": "Allows the CreateBackup action:", "code": ["CreateBackup"]},
+     "statements": [{"effect": "Allow", "actions": ["dynamodb:CreateBackup", "dynamodb:PutItem", "dynamodb:GetItem"],
+                     "resources": ["*"]}], "notes": RESTORE_NOTES},
+    {"heading": "Example 5", "lead": {"text": "Allows DescribeBackup and denies DeleteBackup:",
+                                      "code": ["DescribeBackup", "DeleteBackup"]},
+     "statements": [{"effect": "Allow", "actions": ["dynamodb:DescribeBackup"], "resources": ["*"]},
+                    {"effect": "Allow", "actions": ["dynamodb:PutItem", "dynamodb:GetItem"], "resources": ["*"]},
+                    {"effect": "Deny", "actions": ["dynamodb:DeleteBackup"], "resources": ["*"]}],
+     "notes": RESTORE_NOTES[:1]}]}}
+
+
+def bulk_model() -> dict:
+    """A model shaped as DynamoDB's bulk put items and restores: a table named by its name or ARN, a source and a target
+    table, and a request naming no table."""
+    shapes = {"TableArn": {"type": "string"}, "TableName": {"type": "string"}, "ClientToken": {"type": "string"},
+              "StartBulkPutItemsInput": {"type": "structure", "members": {"TableName": {"shape": "TableArn"},
+                                                                          "ClientToken": {"shape": "ClientToken"}}},
+              "RestoreTableToPointInTimeInput": {"type": "structure", "members": {
+                  "SourceTableName": {"shape": "TableName"}, "TargetTableName": {"shape": "TableName"}}},
+              "ListTablesInput": {"type": "structure", "members": {"ClientToken": {"shape": "ClientToken"}}}}
+    operations = {name: {"name": name, "input": {"shape": f"{name}Input"}}
+                  for name in ("StartBulkPutItems", "RestoreTableToPointInTime", "ListTables")}
+    return {"metadata": {"apiVersion": "2012-08-10", "protocol": "json", "endpointPrefix": "dynamodb"},
+            "operations": operations, "shapes": shapes}
+
+
+def test_an_operation_authorized_by_a_vendored_tables_actions_is_checked_as_each_on_its_scope():
+    models = {"dynamodb": bulk_model()}
+    expected = ([{"type": "bulk-operation", "fill": {}, "action": "dynamodb:StartBulkOperation"},
+                 {"type": "table", "fill": {"TableName": "TableName"}, "action": "dynamodb:BulkPutItems"}],
+                {"dynamodb:StartBulkOperation": ["bulk-operation"], "dynamodb:BulkPutItems": ["table"]})
+    listed = {"dynamodb:BulkPutItems", "dynamodb:StartBulkOperation"}
+    assert r.action_table_resources("dynamodb:StartBulkPutItems", "dynamodb:StartBulkPutItems", [], BULK_SOURCE,
+                                    BULK_ACTIONS, listed, BULK_FORMATS, models) == expected
+    # --check gives the actions the file records, the operation's own among them.
+    assert r.action_table_resources("dynamodb:StartBulkPutItems", "dynamodb:StartBulkPutItems", [], BULK_SOURCE,
+                                    BULK_ACTIONS, listed | {"dynamodb:StartBulkPutItems"}, BULK_FORMATS,
+                                    models) == expected
+    # An operation checked as an action of the table, or authorized by one outside it too, is left as it is.
+    named = [{"types": ["bulk-operation"], "arn": "BulkOperationArn"}]
+    assert r.action_table_resources("dynamodb:DescribeBulkOperation", "dynamodb:DescribeBulkOperation", named,
+                                    BULK_SOURCE, BULK_ACTIONS, {"dynamodb:DescribeBulkOperation"}, BULK_FORMATS,
+                                    models) == (named, None)
+    assert r.action_table_resources("dynamodb:StartBulkPutItems", "dynamodb:StartBulkPutItems", [], BULK_SOURCE,
+                                    BULK_ACTIONS, listed | {"dynamodb:PutItem"}, BULK_FORMATS, models) == ([], None)
+
+
+@pytest.mark.parametrize("operation, resources, lead", [
+    ("dynamodb:StartImport", [], "Bulk put items requires the following IAM actions."),
+    ("dynamodb:StartBulkPutItems", [{"type": "table", "fill": {"TableName": "TableName"}}],
+     "Bulk put items requires the following IAM actions."),
+    ("dynamodb:StartBulkPutItems", [], "Bulk put items needs the following IAM actions."),
+])
+def test_a_vendored_tables_actions_authorizing_an_operation_it_does_not_name_fail_the_generation(operation, resources,
+                                                                                                 lead):
+    source = {"actionTable": dict(BULK_SOURCE["actionTable"], lead=lead)}
+    with pytest.raises(ValueError, match="names no such operation"):
+        r.action_table_resources(operation, operation, resources, source, BULK_ACTIONS,
+                                 {"dynamodb:BulkPutItems", "dynamodb:StartBulkOperation"}, BULK_FORMATS,
+                                 {"dynamodb": bulk_model()})
+
+
+def test_an_operation_a_note_under_vendored_example_policies_names_is_checked_as_their_actions_on_its_scope():
+    models = {"dynamodb": bulk_model()}
+    own = [{"type": "table", "fill": {"TableName": "SourceTableName"}}]
+    listed = {"dynamodb:PutItem", "dynamodb:GetItem", "dynamodb:CreateTableReplica"}
+    assert r.policy_note_resources("dynamodb:RestoreTableToPointInTime", "dynamodb:RestoreTableToPointInTime", own,
+                                   RESTORE_SOURCE, BULK_ACTIONS, listed, BULK_FORMATS, models) == (
+        [{"type": "table", "fill": {"TableName": "SourceTableName"}, "action": "dynamodb:RestoreTableToPointInTime"},
+         {"type": "table", "fill": {"TableName": "TargetTableName"}, "action": "dynamodb:PutItem"},
+         {"type": "table", "fill": {"TableName": "TargetTableName"}, "action": "dynamodb:GetItem"}],
+        {"dynamodb:RestoreTableToPointInTime": ["table"], "dynamodb:PutItem": ["table"],
+         "dynamodb:GetItem": ["table"]})
+    assert r.policy_note_resources("dynamodb:StartBulkPutItems", "dynamodb:StartBulkPutItems", [], RESTORE_SOURCE,
+                                   BULK_ACTIONS, listed, BULK_FORMATS, models) == ([], None)
+    # Examples allowing the same actions in another order agree, in the first one's order.
+    examples = RESTORE_SOURCE["policyNotes"]["examples"]
+    reordered = {"policyNotes": {"examples": [examples[0], dict(examples[1], statements=[
+        {"effect": "Allow", "actions": ["dynamodb:GetItem", "dynamodb:PutItem"], "resources": ["*"]}])]}}
+    assert [row["action"] for row in r.policy_note_resources(
+        "dynamodb:RestoreTableToPointInTime", "dynamodb:RestoreTableToPointInTime", own, reordered, BULK_ACTIONS,
+        listed, BULK_FORMATS, models)[0]] == ["dynamodb:RestoreTableToPointInTime", "dynamodb:PutItem",
+                                              "dynamodb:GetItem"]
+
+
+def test_vendored_notes_disagreeing_or_naming_an_action_the_reference_does_not_list_fail_the_generation():
+    models = {"dynamodb": bulk_model()}
+    own = [{"type": "table", "fill": {"TableName": "SourceTableName"}}]
+    with pytest.raises(ValueError, match="not all of which"):
+        r.policy_note_resources("dynamodb:RestoreTableToPointInTime", "dynamodb:RestoreTableToPointInTime", own,
+                                RESTORE_SOURCE, BULK_ACTIONS, {"dynamodb:PutItem"}, BULK_FORMATS, models)
+    examples = RESTORE_SOURCE["policyNotes"]["examples"]
+    disagreeing = {"policyNotes": {"examples": [examples[0], dict(examples[1], statements=examples[1]["statements"][1:2]
+                                                                  + [{"effect": "Allow", "resources": ["*"],
+                                                                      "actions": ["dynamodb:Scan"]}])]}}
+    with pytest.raises(ValueError, match="not one set of actions"):
+        r.policy_note_resources("dynamodb:RestoreTableToPointInTime", "dynamodb:RestoreTableToPointInTime", own,
+                                disagreeing, BULK_ACTIONS, {"dynamodb:PutItem", "dynamodb:GetItem", "dynamodb:Scan"},
+                                BULK_FORMATS, models)
+
+
+@pytest.mark.parametrize("operation, action, scope, refusal", [
+    ("dynamodb:StartBulkPutItems", "dynamodb:BulkPutItems", "The operation ARN", "names none of the types"),
+    ("dynamodb:StartBulkPutItems", "dynamodb:BulkPutItems", "index/*", "names none of the types"),
+    ("dynamodb:ListTables", "dynamodb:PutItem", "The target table", "in 0 ways, not one"),
+])
+def test_a_vendored_scope_naming_no_type_of_its_action_or_none_of_the_request_fails_the_generation(operation, action,
+                                                                                                    scope, refusal):
+    with pytest.raises(ValueError, match=refusal):
+        r._scoped_resource(operation, action, scope, BULK_ACTIONS, BULK_FORMATS, {"dynamodb": bulk_model()})
 
 
 # --------------------------------------------------------------------------- #
@@ -6462,6 +6843,14 @@ def test_an_iterator_another_operation_answers_names_the_types_of_its_action_thr
     read = [{"type": "stream", "arn": "StreamARN"}]
     assert r.with_answered_iterator(read, "svc:GetRecords", ["stream"], {"svc": streams}) == read
     assert r.with_answered_iterator([], "svc:GetRecords", [], {"svc": streams}) == []
+    # A type an ARN left out would name is the iterator's too, and is beside one it gives: Kinesis's GetRecords reads
+    # its iterator's stream whatever its `StreamARN` names.
+    named = {"types": ["stream"], "arn": "StreamARN"}
+    absent = {"type": "stream", "fill": {}, "when": {"StreamARN": [None]}, "default": True}
+    assert r.with_answered_iterator([named, absent], "svc:GetRecords", ["stream"], {"svc": streams}) == [
+        named, {"types": ["stream"], "through": "ShardIterator"}]
+    assert r.with_answered_iterator([named, absent], "svc:GetShardIterator", ["stream"], {"svc": streams}) == [
+        named, absent]
     # The operation's own answer under another name does not count, nor does an optional member.
     del streams["operations"]["GetShardIterator"]
     assert r.with_answered_iterator([], "svc:GetRecords", ["stream"], {"svc": streams}) == []
@@ -7428,6 +7817,7 @@ def test_an_s3_object_is_under_the_bucket_its_example_s_object_lies_in(tmp_path,
                "objectExample": {"resource": "arn:aws:s3:::aws-s3-demo/*"}}
     source.write_text(json.dumps(written), encoding="utf-8")
     monkeypatch.setattr(r, "TAG_INHERITANCE_SOURCES", {"s3": source})
+    monkeypatch.setattr(r, "ACCESS_POINT_SOURCES", {})
     formats = {"s3": {"bucket": "arn:${Partition}:s3:::${BucketName}",
                       "object": "arn:${Partition}:s3:::${BucketName}/${ObjectName}",
                       "accesspoint": "arn:${Partition}:s3:${Region}:${Account}:accesspoint/${AccessPointName}"}}
@@ -8407,3 +8797,478 @@ def test_a_variable_no_member_names_takes_each_value_the_guide_gives_beside_a_po
     for wrong in ({"RoleName": []}, {"RoleName": ["Admin", "Admin"]}, {"EnvironmentName": ["a"]}, {}):
         assert any("takes one of" in problem for problem in
                    r._resource_problems("svc:Login", {**row, "oneOf": wrong}, {"rbac-role"}, formats)), wrong
+
+
+ACCESS_POINT_FORMATS = {"bucket": "arn:${Partition}:s3:::${BucketName}",
+                        "object": "arn:${Partition}:s3:::${BucketName}/${ObjectName}",
+                        "accesspoint": "arn:${Partition}:s3:${Region}:${Account}:accesspoint/${AccessPointName}",
+                        "accesspointobject": "arn:${Partition}:s3:${Region}:${Account}:accesspoint/${AccessPointName}"
+                                             "/object/${ObjectName}"}
+ACCESS_POINT_OPERATIONS = {"s3:GetObject": {"types": ["accesspointobject", "object"]},
+                           "s3:ListObjects": {"types": ["accesspoint", "bucket"]},
+                           "s3:PutBucketPolicy": {"types": ["bucket"]},
+                           "s3:GetBucketObjectLockConfiguration": {"types": ["bucket"]},
+                           "s3:CreateAccessPoint": {"types": ["accesspoint"]}}
+TAKES_AN_ACCESS_POINT = ("<p>When you use this action with an access point for general purpose buckets, you must provide "
+                         "the alias of the access point in place of the bucket name or specify the access point ARN.</p>")
+
+
+def access_point_vendored(**changed) -> dict:
+    """What the S3 user guide's pages on access points say, as tools/aws/fetch_s3_access_points.py vendors them."""
+    return {"_source": {"fetcher": "tools/aws/fetch_s3_access_points.py"},
+            "permit": [{"through": "access point", "underlying": ["bucket", "Amazon FSx file system"]}],
+            "formats": [{"things": "Access point ARNs", "format": "arn:aws:s3:{region}:{account-id}:accesspoint/{resource}"},
+                        {"things": "ARNs for objects accessed through an access point",
+                         "format": "arn:aws:s3:{region}:{account-id}:accesspoint/{access-point-name}/object/{resource}"}],
+            "encodes": [{"encoded": ["the access point's AWS Region", "the AWS account ID of the access point's owner"]}],
+            "keys": [{"key": "s3:DataAccessPointArn", "matches": "an access point ARN"},
+                     {"key": "s3:DataAccessPointAccount", "matches": "the account ID of the owner of an access point"},
+                     {"key": "s3:AccessPointNetworkOrigin", "matches": "the network origin, either Internet or VPC"}],
+            "operations": [{"operation": "ListObjects", "column": "Access point attached to an S3 bucket",
+                            "said": "Supported"},
+                           {"operation": "ListObjects", "column": "Access point attached to an FSx for ONTAP or FSx "
+                            "for OpenZFS volume", "said": "Supported"},
+                           {"operation": "PutBucketPolicy", "column": "Access point attached to an S3 bucket",
+                            "said": "Not supported"},
+                           {"operation": "PutBucketPolicy", "column": "Access point attached to an FSx for ONTAP or "
+                            "FSx for OpenZFS volume", "said": "Supported. For supported combinations, see its guide."},
+                           {"operation": "Presign", "column": "Access point attached to an S3 bucket",
+                            "said": "Supported"}],
+            "resourceTags": [{"key": "aws:ResourceTag", "via": "access point ARN", "covers": "access point"}],
+            **changed}
+
+
+def access_point_model() -> dict:
+    """An S3 model whose GetObject documents its Bucket as taking an access point, whose GetAccessPoint answers the
+    network origin botocore documents by whether a VPC configuration is specified, and whose VPC configuration's VpcId
+    confines the connections the access point allows."""
+    shapes = {"String": {"type": "string"},
+              "NetworkOrigin": {"type": "string", "enum": ["Internet", "VPC"]},
+              "VpcConfiguration": {"type": "structure", "members": {"VpcId": {
+                  "shape": "String", "documentation": "<p>If this field is specified, this access point will only "
+                                                      "allow connections from the specified VPC ID.</p>"}}},
+              "GetObjectIn": {"type": "structure", "members": {"Bucket": {"shape": "String",
+                                                                         "documentation": TAKES_AN_ACCESS_POINT},
+                                                              "Key": {"shape": "String"}}},
+              "BucketIn": {"type": "structure", "members": {"Bucket": {"shape": "String"}}},
+              "CreateAccessPointIn": {"type": "structure", "members": {
+                  "Name": {"shape": "String"}, "VpcConfiguration": {"shape": "VpcConfiguration"}}},
+              "GetAccessPointOut": {"type": "structure", "members": {
+                  "NetworkOrigin": {"shape": "NetworkOrigin", "documentation":
+                                    "<p>If <code>VpcConfiguration</code> is specified for this access point, then "
+                                    "<code>NetworkOrigin</code> is <code>VPC</code>, and the access point doesn't "
+                                    "allow access from the public internet. Otherwise, <code>NetworkOrigin</code> is "
+                                    "<code>Internet</code>, and the access point allows access from the public "
+                                    "internet.</p>"},
+                  "VpcConfiguration": {"shape": "VpcConfiguration"}}}}
+    operations = {"GetObject": {"input": {"shape": "GetObjectIn"}},
+                  "ListObjects": {"input": {"shape": "BucketIn"}},
+                  "PutBucketPolicy": {"input": {"shape": "BucketIn"}},
+                  "CreateAccessPoint": {"input": {"shape": "CreateAccessPointIn"}},
+                  "GetAccessPoint": {"input": {"shape": "BucketIn"}, "output": {"shape": "GetAccessPointOut"}}}
+    return {"metadata": {"apiVersion": "2020-01-01", "protocol": "rest-xml"}, "operations": operations,
+            "shapes": shapes}
+
+
+def test_a_vendored_access_point_format_is_the_one_reference_type_it_fills():
+    # The guide's {placeholder}s stand where the reference has a variable, its `aws` where it has ${Partition}.
+    assert r.vendored_format_type("arn:aws:s3:{region}:{account-id}:accesspoint/{resource}",
+                                  ACCESS_POINT_FORMATS) == ("accesspoint", {"region": "Region",
+                                                                            "account-id": "Account",
+                                                                            "resource": "AccessPointName"})
+    with pytest.raises(ValueError, match="is the format of 0 types"):
+        r.vendored_format_type("arn:aws:s3:{region}:{account-id}:job/{resource}", ACCESS_POINT_FORMATS)
+
+
+
+def test_a_vendored_format_with_no_region_is_each_reference_type_it_fills():
+    # A Multi-Region Access Point's ARN has no Region, which the reader matches empty where the reference has one.
+    formats = {**ACCESS_POINT_FORMATS,
+               "multiregionaccesspoint": "arn:${Partition}:s3::${Account}:accesspoint/${AccessPointAlias}"}
+    assert r.vendored_format_types("arn:aws:s3::{account-id}:accesspoint/{MultiRegionAccessPoint_alias}",
+                                   formats) == [
+        ("accesspoint", {"account-id": "Account", "MultiRegionAccessPoint_alias": "AccessPointName"}),
+        ("multiregionaccesspoint", {"account-id": "Account", "MultiRegionAccessPoint_alias": "AccessPointAlias"})]
+
+
+MRAP_FORMATS = {**ACCESS_POINT_FORMATS,
+                "multiregionaccesspoint": "arn:${Partition}:s3::${Account}:accesspoint/${AccessPointAlias}"}
+MRAP_OPERATIONS = {"s3:GetObject": {"types": ["accesspointobject", "object"]},
+                   "s3:ListObjectsV2": {"types": ["accesspoint", "bucket"]},
+                   "s3:ListMultipartUploads": {"types": ["bucket"]},
+                   "s3:CopyObject": {"types": ["accesspointobject", "object"]},
+                   "s3:UploadPartCopy": {"types": ["accesspointobject", "object"]},
+                   "s3:GetMultiRegionAccessPoint": {"types": ["multiregionaccesspoint"]}}
+COPY_NOTE = ("supports copy operations using Multi-Region Access Points only as a destination when using the "
+             "Multi-Region Access Point ARN.")
+# What a request through an access point holds for each key (`access_points`).
+POINT_KEYS = {"s3": {"keys": {"s3:AccessPointNetworkOrigin": {"member": "NetworkOrigin"},
+                              "s3:DataAccessPointAccount": {"variable": "Account"},
+                              "s3:DataAccessPointArn": {"arn": "accesspoint"}}}}
+
+
+def multi_region_vendored(**changed) -> dict:
+    """What the S3 user guide's pages on Multi-Region Access Points say, as
+    tools/aws/fetch_s3_multi_region_access_points.py vendors them."""
+    return {"_source": {"fetcher": "tools/aws/fetch_s3_multi_region_access_points.py"},
+            "permit": [{"policies": ["The Multi-Region Access Point policy",
+                                     "The underlying AWS Identity and Access Management (IAM) policy",
+                                     "The underlying bucket policy (where the request is routed to)"]}],
+            "routed": [{"sentence": "Amazon S3 evaluates only the bucket policy of the bucket that the Multi-Region "
+                                    "Access Point routes the request to."}],
+            "formats": [{"format": "arn:aws:s3::{account-id}:accesspoint/{MultiRegionAccessPoint_alias}"},
+                        {"format": "arn:aws:s3::{account_id}:accesspoint/{MultiRegionAccessPoint_alias}/object/{key}"}],
+            "conditions": [{"key": "s3:DataAccessPointArn",
+                            "value": "arn:aws:s3::{111122223333}:accesspoint/{example-multi-region-access-point}"},
+                           {"key": "s3:DataAccessPointAccount", "value": "{444455556666}"}],
+            "operations": [{"operation": "GetObject"}, {"operation": "ListObjectsV2"},
+                           {"operation": "ListMultipartUploads"}],
+            "copy": [{"sentence": "Multi-Region Access Points " + COPY_NOTE}],
+            "control": [{"operation": "GetMultiRegionAccessPoint"}],
+            **changed}
+
+
+def multi_region_access_points(tmp_path, monkeypatch, vendored=None, operations=None, points=None):
+    """`multi_region_access_points` on the vendored pages and an S3 model whose CopyObject is documented to take one
+    only as a destination, as botocore's is, and whose UploadPartCopy is not."""
+    source = tmp_path / "s3-multi-region-access-points.json"
+    source.write_text(json.dumps(multi_region_vendored() if vendored is None else vendored), encoding="utf-8")
+    monkeypatch.setattr(r, "MULTI_REGION_ACCESS_POINT_SOURCES", {"s3": source})
+    write_models(tmp_path, {"s3": {"metadata": {"protocol": "rest-xml"}, "shapes": {}, "operations": {
+        "CopyObject": {"documentation": f"<p>Creates a copy. Amazon S3 {COPY_NOTE}</p>"},
+        "UploadPartCopy": {"documentation": "<p>Uploads a part by copying data.</p>"}}}})
+    return r.multi_region_access_points({"s3": MRAP_FORMATS}, MRAP_OPERATIONS if operations is None else operations,
+                                        tmp_path, {"s3": ["s3"]}, POINT_KEYS if points is None else points)
+
+
+def test_a_request_through_a_multi_region_access_point_is_checked_as_one_through_an_access_point(tmp_path,
+                                                                                                monkeypatch):
+    # Its ARN is an access point's with no Region, the type of the two it fills that the listed operations act on;
+    # CopyObject is read from botocore's documentation of it, UploadPartCopy, documented otherwise, is not; the
+    # bucket's is the underlying policy, the one whose bucket the request is routed to; and each key the examples
+    # compare holds what it does through an access point.
+    assert multi_region_access_points(tmp_path, monkeypatch) == {"s3": {
+        "type": "accesspoint",
+        "operations": {"s3:CopyObject": {"object": "accesspointobject"},
+                       "s3:GetObject": {"object": "accesspointobject"},
+                       "s3:ListMultipartUploads": {}, "s3:ListObjectsV2": {"bucket": "accesspoint"}},
+        "copies": ["s3:CopyObject"],
+        "underlying": "bucket",
+        "keys": {"s3:DataAccessPointAccount": {"variable": "Account"},
+                 "s3:DataAccessPointArn": {"arn": "accesspoint"}}}}
+
+
+@pytest.mark.parametrize("changed, refusal", [
+    ({"vendored": multi_region_vendored(operations=[{"operation": "SelectObjectContent"}])},
+     "which the request resources table does not read"),
+    ({"vendored": multi_region_vendored(control=[{"operation": "PutMultiRegionAccessPointPolicy"}])},
+     "which the request resources table does not read"),
+    ({"vendored": multi_region_vendored(formats=[{"format": "arn:aws:s3::{account-id}:job/{id}"}])},
+     "is the format of"),
+    ({"vendored": multi_region_vendored(routed=[{"sentence": "Amazon S3 evaluates only the object policy of the "
+                                                             "object that the point routes the request to."}])},
+     "not one"),
+    ({"vendored": multi_region_vendored(conditions=[{"key": "s3:DataAccessPointArn", "value": "{111122223333}"}])},
+     "no ARN of accesspoint the example fits"),
+    ({"vendored": multi_region_vendored(conditions=[{"key": "s3:AccessPointNetworkOrigin", "value": "VPC"}])},
+     "no ARN of accesspoint the example fits"),
+    ({"points": {}}, "no ARN of accesspoint the example fits"),
+])
+def test_a_multi_region_access_point_page_read_no_way_or_several_is_refused(tmp_path, monkeypatch, changed, refusal):
+    with pytest.raises(ValueError, match=refusal):
+        multi_region_access_points(tmp_path, monkeypatch, **changed)
+
+def test_a_request_through_an_access_point_is_checked_on_each_resource_and_its_access_point_form(tmp_path,
+                                                                                                monkeypatch):
+    source = tmp_path / "s3-access-points.json"
+    source.write_text(json.dumps(access_point_vendored()), encoding="utf-8")
+    monkeypatch.setattr(r, "ACCESS_POINT_SOURCES", {"s3": source})
+    write_models(tmp_path, {"s3": access_point_model()})
+    found = r.access_points({"s3": ACCESS_POINT_FORMATS}, ACCESS_POINT_OPERATIONS, tmp_path, {"s3": ["s3"]})
+    # GetObject by its botocore member, ListObjects by its supported row; PutBucketPolicy's row says not supported
+    # for a bucket, and an operation neither names is not served through one. Each thing that may underlie one, and
+    # each column with the operations its cells say are supported (a note after "Supported" too), are kept, served or
+    # not; Presign is no operation.
+    assert found == {"s3": {
+        "type": "accesspoint",
+        "operations": {"s3:GetObject": {"object": "accesspointobject"}, "s3:ListObjects": {"bucket": "accesspoint"}},
+        "underlying": ["Amazon FSx file system", "bucket"],
+        "attached": {"FSx for ONTAP or FSx for OpenZFS volume": ["s3:ListObjects", "s3:PutBucketPolicy"],
+                     "S3 bucket": ["s3:ListObjects"]},
+        "keys": {"s3:AccessPointNetworkOrigin": {"member": "NetworkOrigin"},
+                 "s3:DataAccessPointAccount": {"variable": "Account"},
+                 "s3:DataAccessPointArn": {"arn": "accesspoint"}},
+        "made": {"s3:CreateAccessPoint": {"s3:AccessPointNetworkOrigin": {
+            "specified": "VpcConfiguration", "then": "VPC", "otherwise": "Internet"}}},
+        "confined": ["VpcConfiguration.VpcId"]}}
+
+
+DIRECTORY_ACCESS_POINT_FORMATS = {
+    "bucket": "arn:${Partition}:s3express:${Region}:${Account}:bucket/${BucketName}",
+    "accesspoint": "arn:${Partition}:s3express:${Region}:${Account}:accesspoint/${AccessPointName}"}
+
+
+def directory_access_point_vendored(**changed) -> dict:
+    """What the S3 user guide's pages on access points for directory buckets and the IAM user guide's page on ARNs
+    say, as tools/aws/fetch_s3express_access_points.py vendors them."""
+    return {"_source": {"fetcher": "tools/aws/fetch_s3express_access_points.py"},
+            "permit": [{"through": "access point", "underlying": ["bucket"]}],
+            "formats": [{"thing": "access point", "format": "arn:aws:s3express:{region}:{account-id}:accesspoint/"
+                                                            "{myaccesspoint}--{zoneID}--xa-s3"}],
+            "defined": [{"placeholder": "region"}, {"placeholder": "account-id"}],
+            "keys": [{"key": "s3express:DataAccessPointArn",
+                      "matches": "the Amazon resource name (ARN) of an access point"},
+                     {"key": "s3express:DataAccessPointAccount",
+                      "matches": "the account ID of the owner of an access point"},
+                     {"key": "s3express:AccessPointNetworkOrigin",
+                      "matches": "the network origin, either Internet or VPC"}],
+            "scoped": [{"key": "s3express:Permissions", "permissions": ["PutObject"]}],
+            "operations": [{"operation": "PutObject"}, {"operation": "CreateSession"}, {"operation": "Presign"}],
+            **changed}
+
+
+def test_a_request_through_a_directory_bucket_access_point_reads_the_pages_listing_its_operations(tmp_path,
+                                                                                                  monkeypatch):
+    # The example ARN's name, `{myaccesspoint}--{zoneID}--xa-s3`, stands where the reference has one variable; the
+    # account a key holds is the ARN's `{account-id}`, which the IAM user guide defines as "The ID of the AWS account
+    # that owns the resource"; and the page lists the operations an access point takes, under no column, so they are
+    # those of one attached to the one type the pages say underlies it.
+    assert r.vendored_format_type(directory_access_point_vendored()["formats"][0]["format"],
+                                  DIRECTORY_ACCESS_POINT_FORMATS) == ("accesspoint",
+                                                                      {"region": "Region", "account-id": "Account"})
+    source = tmp_path / "s3express-access-points.json"
+    source.write_text(json.dumps(directory_access_point_vendored()), encoding="utf-8")
+    monkeypatch.setattr(r, "ACCESS_POINT_SOURCES", {"s3express": source})
+    model = access_point_model()
+    model["operations"]["PutObject"] = model["operations"].pop("ListObjects")
+    model["operations"]["CreateSession"] = {"input": {"shape": "BucketIn"}}
+    write_models(tmp_path, {"s3": model})
+    operations = {"s3express:PutObject": {"types": ["accesspoint", "bucket"]},
+                  "s3express:CreateSession": {"types": ["accesspoint", "bucket"]},
+                  "s3express:GetObject": {"types": ["accesspoint", "bucket"]},
+                  "s3express:CreateAccessPoint": {"types": ["accesspoint"]}}
+    found = r.access_points({"s3express": DIRECTORY_ACCESS_POINT_FORMATS}, operations, tmp_path, {"s3express": ["s3"]})
+    assert found == {"s3express": {
+        "type": "accesspoint",
+        "operations": {"s3express:CreateSession": {"bucket": "accesspoint"},
+                       "s3express:GetObject": {"bucket": "accesspoint"},
+                       "s3express:PutObject": {"bucket": "accesspoint"}},
+        "underlying": ["bucket"],
+        "attached": {"bucket": ["s3express:CreateSession", "s3express:PutObject"]},
+        "keys": {"s3express:AccessPointNetworkOrigin": {"member": "NetworkOrigin"},
+                 "s3express:DataAccessPointAccount": {"variable": "Account"},
+                 "s3express:DataAccessPointArn": {"arn": "accesspoint"}},
+        "made": {"s3express:CreateAccessPoint": {"s3express:AccessPointNetworkOrigin": {
+            "specified": "VpcConfiguration", "then": "VPC", "otherwise": "Internet"}}},
+        "confined": ["VpcConfiguration.VpcId"]}}
+    # Without the IAM user guide's definition, nothing says the ARN's account is the owner's: the key is refused.
+    source.write_text(json.dumps(directory_access_point_vendored(defined=[{"placeholder": "region"}])),
+                      encoding="utf-8")
+    with pytest.raises(ValueError, match="s3express:DataAccessPointAccount matches on"):
+        r.access_points({"s3express": DIRECTORY_ACCESS_POINT_FORMATS}, operations, tmp_path, {"s3express": ["s3"]})
+
+
+def test_an_access_point_page_read_two_ways_or_none_is_refused(tmp_path):
+    write_models(tmp_path, {"s3": access_point_model()})
+    models = r.load_models(tmp_path, {"s3"})
+    typed = {"Access point": "accesspoint"}
+    variables = {"region": "Region", "account-id": "Account", "resource": "AccessPointName"}
+    keys = access_point_vendored()["keys"] + [{"key": "s3:Other", "matches": "the bucket's owner"}]
+    with pytest.raises(ValueError, match="s3:Other matches on \"the bucket's owner\""):
+        r.access_point_keys(access_point_vendored(keys=keys), typed, "accesspoint", variables, models, "s3")
+    operations = [{"operation": "ListObjects", "column": "Access point attached to an Amazon FSx file system",
+                   "said": "Supported"}]
+    with pytest.raises(ValueError, match="not one column of an access point attached to a bucket"):
+        r.access_point_operations(models, access_point_vendored(operations=operations), ACCESS_POINT_OPERATIONS, "s3",
+                                  ACCESS_POINT_FORMATS)
+    operations = [{"operation": "ListObjects", "column": "Compatible with a bucket", "said": "Supported"}]
+    with pytest.raises(ValueError, match="not one of an access point attached to a thing"):
+        r.access_point_attached(access_point_vendored(operations=operations), ACCESS_POINT_OPERATIONS, "s3",
+                                ACCESS_POINT_FORMATS)
+    permit = [{"through": "access point", "underlying": ["Amazon FSx file system"]}]
+    with pytest.raises(ValueError, match=r"of which \[\] are types of the namespace, not one"):
+        r.access_point_underlying(access_point_vendored(permit=permit), ACCESS_POINT_FORMATS, "s3")
+
+
+def test_a_resource_through_an_access_point_has_the_access_points_tags(monkeypatch, tmp_path):
+    # "covers the underlying access point tags only": an object through an access point continues its path.
+    source = tmp_path / "s3-access-points.json"
+    source.write_text(json.dumps(access_point_vendored()), encoding="utf-8")
+    monkeypatch.setattr(r, "ACCESS_POINT_SOURCES", {"s3": source})
+    assert r.access_point_tag_parents("s3", ACCESS_POINT_FORMATS) == ["accesspoint"]
+    assert r.access_point_tag_parents("s3tables", ACCESS_POINT_FORMATS) == []
+    source.write_text(json.dumps(access_point_vendored(resourceTags=[
+        {"key": "aws:ResourceTag", "via": "access point ARN", "covers": "bucket"}])), encoding="utf-8")
+    with pytest.raises(ValueError, match="covers the tags of 'bucket'"):
+        r.access_point_tag_parents("s3", ACCESS_POINT_FORMATS)
+
+
+def test_the_generated_table_pairs_s3s_object_and_bucket_reads_with_their_access_point_forms():
+    document = json.loads(r.OUTPUT.read_text(encoding="utf-8"))
+    points = document["accessPoints"]["s3"]
+    assert points["operations"]["s3:GetObject"] == {"object": "accesspointobject"}
+    assert points["operations"]["s3:ListObjectsV2"] == {"bucket": "accesspoint"}
+    assert points["confined"] == ["VpcConfiguration.VpcId"]
+    assert points["underlying"] == ["Amazon FSx file system", "bucket"]
+    # Every column of the compatibility table, those Floci serves no access point attached to as well.
+    assert set(points["attached"]) == {"S3 bucket", "FSx for ONTAP or FSx for OpenZFS volume",
+                                       "Amazon S3 recovery point in AWS Backup"}
+    assert "s3:CopyObject" in points["attached"]["FSx for ONTAP or FSx for OpenZFS volume"]
+    assert "s3:ListObjectVersions" not in points["attached"]["FSx for ONTAP or FSx for OpenZFS volume"]
+    assert "s3:GetObject" in points["attached"]["Amazon S3 recovery point in AWS Backup"]
+    assert "s3:PutObject" not in points["attached"]["Amazon S3 recovery point in AWS Backup"]
+    assert document["tagParents"]["s3"]["accesspointobject"]["type"] == "accesspoint"
+
+
+
+def test_a_vendored_source_is_verified_with_its_pages_in_order_or_by_url(tmp_path):
+    # An access point source's fetcher gives its pages in order; the Object Lambda one, written with vendored_sources,
+    # by URL, and its source names a `page` and those it `also` reads.
+    ordered = tmp_path / "ordered.json"
+    ordered.write_text(json.dumps({"_source": {"pages": ["https://a", "https://b"], "fetcher": "fetch_a.py"}}))
+    by_url = tmp_path / "by-url.json"
+    by_url.write_text(json.dumps({"_source": {"page": "https://c", "also": ["https://d"], "fetcher": "fetch_c.py"}}))
+    seen = []
+    fetchers = {
+        "a": SimpleNamespace(fetch_all=lambda: ["A", "B"], stale=lambda source, *pages: seen.append(pages) or True),
+        "c": SimpleNamespace(fetch_all=lambda: {"https://c": "C", "https://d": "D"},
+                             stale=lambda source, pages: seen.append(pages) or False)}
+    assert r.verify_sources({"a": ordered, "c": by_url}, fetchers) == [
+        "https://a and https://b and the pages they link to no longer give what ordered.json holds for a: run "
+        "fetch_a.py"]
+    assert seen == [("A", "B"), {"https://c": "C", "https://d": "D"}]
+
+RECORD_STATEMENTS = [
+    {"page": "p", "actions": ["fn:Invoke"], "resource": "arn:aws:fn:us-east-1:111122223333:function:Shape:1",
+     "calledVia": ["view.amazonaws.com"]},
+    {"page": "p", "actions": ["store:Get*"], "resource": "arn:aws:store:us-east-1:111122223333:point/p/*",
+     "calledVia": ["view.amazonaws.com"]},
+]
+
+
+def record_models(operations: tuple[str, ...] = ("Get",), function: str = r"arn:aws:fn:[^:]+:\d{12}:function:.*"):
+    return {
+        "store": {"metadata": {"endpointPrefix": "store"}, "operations": {}, "shapes": {}},
+        "control": {"metadata": {"endpointPrefix": "control"},
+                    "operations": {"GetViewConfiguration": {"output": {"shape": "Out"}}},
+                    "shapes": {"Out": {"type": "structure", "members": {"Configuration": {"shape": "Config"}}},
+                               "Config": {"type": "structure", "members": {"Point": {"shape": "PointArn"},
+                                                                           "Steps": {"shape": "Steps"}}},
+                               "PointArn": {"type": "string", "pattern": r"arn:[^:]+:store:[^:]*:\d{12}:point/.*"},
+                               "Steps": {"type": "list", "member": {"shape": "Step"}},
+                               "Step": {"type": "structure", "members": {"Operations": {"shape": "Operations"},
+                                                                         "Function": {"shape": "FunctionArn"}}},
+                               "Operations": {"type": "list", "member": {"shape": "Operation"}},
+                               "Operation": {"type": "string", "enum": list(operations)},
+                               "FunctionArn": {"type": "string", "pattern": function}}},
+    }
+
+
+def record_documents(invoke: str = "Invoke"):
+    return [
+        {"Name": "view", "Actions": [{"Name": "Get", "Resources": [{"Name": "viewpoint"}]},
+                                     {"Name": "Put", "Resources": [{"Name": "viewpoint"}]}]},
+        {"Name": "store", "Actions": [{"Name": "GetViewConfiguration", "Resources": [{"Name": "viewpoint"}]}],
+         "Operations": [{"Name": "GetViewConfiguration", "SDK": [{"Name": "control"}],
+                         "AuthorizedActions": [{"Name": "GetViewConfiguration", "Service": "store"}]}]},
+        {"Name": "fn", "Actions": [{"Name": invoke, "Resources": [{"Name": "function"}]}]},
+    ]
+
+
+# The store's requests a request may make through one of its access points: its `Answer`, which a function makes to
+# the view, is none (S3's WriteGetObjectResponse).
+RECORD_POINTS = {"store": {"operations": {"store:Get": {}, "store:Put": {}}}}
+
+
+def record_forwarded(monkeypatch, tmp_path, statements=None, models=None, documents=None, points=None):
+    source = tmp_path / "view.json"
+    source.write_text(json.dumps({"delegation": [{"page": "p", "sentence": "s"}],
+                                  "calledVia": RECORD_STATEMENTS if statements is None else statements}))
+    monkeypatch.setattr(r, "RECORD_FORWARDED_SOURCES", {"view": source})
+    found = record_models() if models is None else models
+    monkeypatch.setattr(r, "load_models", lambda data, clients: {c: found[c] for c in clients if c in found})
+    return r.record_forwarded(record_documents() if documents is None else documents,
+                              {"view:Get": {}, "view:Put": {}, "view:Answer": {}}, {"view": ["store"]}, tmp_path,
+                              RECORD_POINTS if points is None else points)
+
+
+def test_a_request_asks_what_the_record_of_its_resource_holds_for_it_and_is_delegated_otherwise(monkeypatch, tmp_path):
+    asked = {"of": "viewpoint", "record": "control:GetViewConfiguration", "calledVia": "view.amazonaws.com"}
+    assert record_forwarded(monkeypatch, tmp_path) == {
+        "view:Get": {**asked, "forwarded": [{"action": "fn:Invoke", "type": "function",
+                                             "member": "Configuration.Steps[].Function",
+                                             "for": "Configuration.Steps[].Operations"}],
+                     "delegated": "Configuration.Point"},
+        # The steps name Get alone, so a Put is always delegated.
+        "view:Put": {**asked, "delegated": "Configuration.Point"},
+    }
+    # A request the store takes through none of its access points is made to no view.
+    assert set(record_forwarded(monkeypatch, tmp_path, points={"store": {"operations": {"store:Get": {}}}})) == {
+        "view:Get"}
+
+
+@pytest.mark.parametrize("changed, refusal", [
+    ({"statements": [RECORD_STATEMENTS[0], dict(RECORD_STATEMENTS[1], calledVia=["other.amazonaws.com"])]},
+     "not one service"),
+    ({"models": record_models(function=r"arn:aws:lambda:.*")}, "not one"),
+    ({"statements": [RECORD_STATEMENTS[0], dict(RECORD_STATEMENTS[1], actions=["fn:Get"])]},
+     "not one statement of its own service's actions"),
+    ({"models": record_models(operations=("Get", "Delete"))}, "is in no one list"),
+    ({"documents": record_documents(invoke="Run")}, "no action the Service Reference lists"),
+    ({"models": {**record_models(), "store": {"metadata": {"endpointPrefix": "elsewhere"}, "operations": {},
+                                               "shapes": {}}}}, r"to \[\], not one service"),
+])
+def test_a_record_forwarded_request_no_page_or_model_gives_whole_is_refused(monkeypatch, tmp_path, changed, refusal):
+    with pytest.raises(ValueError, match=refusal):
+        record_forwarded(monkeypatch, tmp_path, **changed)
+
+
+
+def test_the_policy_actions_are_each_action_of_a_namespace_read_with_the_types_it_acts_on():
+    documents = [{"Name": "svc", "Actions": [
+        {"Name": "Put", "Resources": [{"Name": "thing"}, {"Name": "group"}, {"Name": "thing"}]},
+        {"Name": "List"}, {"Name": "Get", "Resources": []}]},
+        {"Name": "other", "Actions": [{"Name": "Skipped"}]}]
+    assert r.policy_actions(documents, {"svc"}) == {"svc": {"Get": [], "List": [], "Put": ["group", "thing"]}}
+
+
+def test_the_policy_condition_keys_hold_a_placeholder_as_the_parts_of_the_name_around_it():
+    documents = [{"Name": "svc", "ConditionKeys": [
+        {"Name": "svc:Mode"}, {"Name": "aws:ResourceTag/${TagKey}"}, {"Name": "svc:ExistingTag/<key>"},
+        {"Name": "svc:env.vars/${name}.value"}, {"Name": "agent.${Domain}.example:sub"}]},
+        {"Name": "other", "ConditionKeys": [{"Name": "other:Skipped"}]}]
+    assert r.policy_condition_keys(documents, {"svc"}) == {"svc": {
+        "keys": ["svc:Mode"],
+        "variable": [["agent.", ".example:sub"], ["aws:ResourceTag/", ""], ["svc:ExistingTag/", ""],
+                     ["svc:env.vars/", ".value"]]}}
+    for spelled in ("svc:Tag/{key}", "svc:Tag/$key", "svc:Tag/<key"):
+        with pytest.raises(ValueError, match="another spelling"):
+            r.policy_condition_keys([{"Name": "svc", "ConditionKeys": [{"Name": spelled}]}], {"svc"})
+
+
+def test_the_policy_tables_are_refused_unless_each_namespace_has_its_sorted_actions_and_keys():
+    document = good_document()
+    assert r._policy_tables_problems(document, document["arnFormats"]) == []
+    for broken in (
+            {"policyActions": {}},
+            {"policyActions": {"svc": {"B": ["group"], "A": ["thing"]}}},
+            {"policyActions": {"svc": {"A": ["unknown"]}}},
+            {"policyActions": {"svc": {"A": ["thing", "group"]}}},
+            {"policyActions": {"svc": {"svc:A": []}}},
+            {"policyConditionKeys": {"svc": {"keys": ["svc:Tag/${TagKey}"], "variable": []}}},
+            {"policyConditionKeys": {"svc": {"keys": ["Mode"], "variable": []}}},
+            {"policyConditionKeys": {"svc": {"keys": ["svc:b", "svc:a"], "variable": []}}},
+            {"policyConditionKeys": {"svc": {"keys": [], "variable": [["svc:Tag/"]]}}},
+            {"policyConditionKeys": {"svc": {"keys": [], "variable": [["svc:Tag/<key>", ""]]}}},
+            {"policyConditionKeys": {"svc": {"keys": []}}},
+            {"policyConditionKeys": {}}):
+        assert r._policy_tables_problems({**document, **broken}, document["arnFormats"]), broken
+
+
+def test_the_vendored_table_reads_what_a_bucket_policy_may_name():
+    table = json.loads(r.OUTPUT.read_text(encoding="utf-8"))
+    assert table["policyActions"]["s3"]["GetObject"] == ["accesspointobject", "object"]
+    assert table["policyActions"]["s3"]["ListBucket"] == ["accesspoint", "bucket"]
+    assert table["policyActions"]["s3"]["ListAllMyBuckets"] == []
+    assert "s3:prefix" in table["policyConditionKeys"]["s3"]["keys"]
+    assert ["s3:ExistingObjectTag/", ""] in table["policyConditionKeys"]["s3"]["variable"]

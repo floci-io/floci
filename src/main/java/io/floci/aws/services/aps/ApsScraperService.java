@@ -6,7 +6,6 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PaginatedResult;
-import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.ServicePrincipals;
@@ -27,9 +26,7 @@ import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.SerializationFeature;
 import tools.jackson.databind.node.ArrayNode;
-import tools.jackson.databind.node.ObjectNode;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -90,6 +87,8 @@ public class ApsScraperService {
     private static final int DEFAULT_PAGE = 100;
     private static final int MAX_PAGE = 1000;
     private static final int MAX_STATUS_REASON = 256;
+    /** The member a scraper's configuration is, as the model's paths name it. */
+    private static final String CONFIGURATION_BLOB = "scrapeConfiguration.configurationBlob";
     private static final Set<String> FILTER_KEYS = Set.of("status", "sourceArn", "destinationArn", "alias");
     private static final String DEFAULT_CONFIGURATION = "aws/aps-default-scraper-configuration.json";
     private static final long TICK_SECONDS = 60;
@@ -168,12 +167,14 @@ public class ApsScraperService {
     /**
      * Creates a scraper from {@code request}, the members of a CreateScraper request that meet the model's constraints,
      * and starts its collector. A retry of a create, by its {@code clientToken}, answers the scraper that create made;
-     * the token with another request is a ConflictException.
+     * the token with another request is a ConflictException. An account with the user guide's most scrapers in the
+     * Region ("Collectors") gets a ServiceQuotaExceededException, as the guide says the limit can be raised: it names
+     * no quota code, nor a resource, which the guide and the quotas page give none of.
      */
     public Scraper createScraper(String region, JsonNode request) {
         String configuration = configurationBlob(request.path("scrapeConfiguration"));
         String clientToken = text(request, "clientToken");
-        String fingerprint = fingerprint(request);
+        String fingerprint = ApsRequestShapes.fingerprint(request);
         Scraper created;
         synchronized (store.lock()) {
             if (clientToken != null) {
@@ -184,6 +185,7 @@ public class ApsScraperService {
                 }
             }
             requireRunnableExporter(region, jsonOrNull(request.get("exporters")), configuration);
+            requireScraperQuota(region);
             String scraperId = SCRAPER_PREFIX + UUID.randomUUID();
             Instant now = Instant.now();
             Scraper scraper = new Scraper();
@@ -240,8 +242,7 @@ public class ApsScraperService {
                             return value != null && filter.getValue().contains(value);
                         }))
                 .toList();
-        return Pagination.paginate(kept, Scraper::getScraperId, maxResults, nextToken, DEFAULT_PAGE, MAX_PAGE,
-                "ValidationException");
+        return ApsRequestShapes.page(kept, Scraper::getScraperId, maxResults, nextToken, DEFAULT_PAGE, MAX_PAGE);
     }
 
     /**
@@ -255,7 +256,7 @@ public class ApsScraperService {
         String configuration = request.has("scrapeConfiguration")
                 ? configurationBlob(request.path("scrapeConfiguration")) : null;
         String clientToken = text(request, "clientToken");
-        String fingerprint = fingerprint(request);
+        String fingerprint = ApsRequestShapes.fingerprint(request);
         Scraper updated;
         synchronized (store.lock()) {
             Scraper scraper = describeScraper(region, scraperId);
@@ -574,6 +575,23 @@ public class ApsScraperService {
     }
 
     private void restart(String accountId, String region, Scraper scraper) {
+        synchronized (store.lock()) {
+            Scraper current = store.scraperIn(accountId, region, scraper.getScraperId()).orElse(null);
+            if (current == null || !ACTIVE.equals(current.getStatus())) {
+                return;
+            }
+            // As settle gives it, under the lock a delete takes, so the delete's revoke comes after the entry is made:
+            // an entry stored before its rules were kept with it gets them as the collector comes back. Given before
+            // the collector starts, so a grant that fails leaves none running, and the next tick, which restarts an
+            // ACTIVE scraper that runs none, tries again.
+            try {
+                accessEntries.grant(accountId, region, scraper);
+            } catch (RuntimeException e) {
+                LOG.warnv(e, "Could not give AMP scraper {0} its access entry on its EKS cluster again; the next tick "
+                        + "tries again", scraper.getScraperId());
+                return;
+            }
+        }
         Optional<String> failure;
         try {
             failure = collectors.start(accountId, region, scraper);
@@ -639,9 +657,9 @@ public class ApsScraperService {
             requireRunnableKafkaExporter(region, exporter.configuration());
         }
         if (!ManagedExporter.hasJob(configurationBlob, exporter.kind().job())) {
-            throw ApsRequestShapes.validation("The scrape configuration must have a scrape_configs job named "
-                    + exporter.kind().job() + " for the managed " + exporter.kind().title() + " exporter.",
-                    "FIELD_VALIDATION_FAILED");
+            throw ApsRequestShapes.invalidField(CONFIGURATION_BLOB, "The scrape configuration must have a"
+                    + " scrape_configs job named " + exporter.kind().job() + " for the managed "
+                    + exporter.kind().title() + " exporter.");
         }
     }
 
@@ -650,7 +668,7 @@ public class ApsScraperService {
         for (String filter : List.of("topicFilter", "consumerGroupFilter")) {
             Optional<String> invalid = KafkaExporter.invalidFilter("kafkaConfiguration." + filter, text(kafka, filter));
             if (invalid.isPresent()) {
-                throw ApsRequestShapes.validation(invalid.get(), "FIELD_VALIDATION_FAILED");
+                throw ApsRequestShapes.invalidField("exporters.kafkaConfiguration." + filter, invalid.get());
             }
         }
         String accountId = regionResolver.getAccountId();
@@ -658,22 +676,36 @@ public class ApsScraperService {
         Optional<String> unmet = KafkaExporter.unmetPrerequisite(clusterArn,
                 mskClusters.apply(accountId, clusterArn).orElse(null), accountId, region);
         if (unmet.isPresent()) {
-            throw ApsRequestShapes.validation(unmet.get(), "FIELD_VALIDATION_FAILED");
+            throw ApsRequestShapes.invalidField("exporters.kafkaConfiguration.clusterArn", unmet.get());
         }
     }
 
-    /** The configuration blob, base64 as the request gives it, once it decodes. */
+    /** Refuses a create past the user guide's most scrapers per Region per account. */
+    private void requireScraperQuota(String region) {
+        String prefix = region + "::";
+        if (store.scrapers().scan(key -> key.startsWith(prefix)).size() >= ScraperLimits.maxScrapers()) {
+            throw new AwsException("ServiceQuotaExceededException", ScraperLimits.scrapersLimitation(),
+                    402, Map.of("serviceCode", "aps"));
+        }
+    }
+
+    /**
+     * The configuration blob, base64 as the request gives it, once it decodes and breaks none of the limitations the
+     * user guide gives a scraper's configuration ({@link ScraperLimits}).
+     */
     private static String configurationBlob(JsonNode scrapeConfiguration) {
         String blob = text(scrapeConfiguration, "configurationBlob");
         if (blob == null || blob.isEmpty()) {
-            throw ApsRequestShapes.validation("scrapeConfiguration.configurationBlob must not be empty.",
-                    "FIELD_VALIDATION_FAILED");
+            throw ApsRequestShapes.invalidField(CONFIGURATION_BLOB, CONFIGURATION_BLOB + " must not be empty.");
         }
         try {
             Base64.getDecoder().decode(blob);
         } catch (IllegalArgumentException e) {
-            throw ApsRequestShapes.validation("scrapeConfiguration.configurationBlob must be base64-encoded.",
-                    "FIELD_VALIDATION_FAILED");
+            throw ApsRequestShapes.invalidField(CONFIGURATION_BLOB, CONFIGURATION_BLOB + " must be base64-encoded.");
+        }
+        Optional<String> violation = ScraperLimits.violation(blob);
+        if (violation.isPresent()) {
+            throw ApsRequestShapes.invalidField(CONFIGURATION_BLOB, violation.get());
         }
         return blob;
     }
@@ -726,14 +758,6 @@ public class ApsScraperService {
             }
             default -> null;
         };
-    }
-
-    /** The request's members other than its client token, in one canonical text, to tell two requests apart. */
-    private static String fingerprint(JsonNode request) {
-        ObjectNode members = request.deepCopy() instanceof ObjectNode object ? object : JSON.createObjectNode();
-        members.remove("clientToken");
-        return JSON.writer().with(SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS)
-                .writeValueAsString(JSON.convertValue(members, Map.class));
     }
 
     private static ArrayNode allComponents() {

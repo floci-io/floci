@@ -1,6 +1,7 @@
 package io.floci.aws.services.redshiftserverless;
 
 import io.floci.aws.core.common.ServicePrincipals;
+import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer.Permission;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -19,7 +20,7 @@ import java.util.Optional;
 @ApplicationScoped
 public class RedshiftServerlessScheduledActionAuthorizer {
 
-    static final String CREATE_SNAPSHOT = "redshift-serverless:CreateSnapshot";
+    static final String CREATE_SNAPSHOT = IamAuthorizedActions.actionFor("redshift-serverless", "CreateSnapshot");
     private static final String SCHEDULER_PRINCIPAL = ServicePrincipals.of("scheduler.redshift");
 
     private final ServiceRoleAuthorizer authorizer;

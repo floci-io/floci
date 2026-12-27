@@ -243,7 +243,7 @@ class IamPolicyEvaluatorTest {
                 + "\"Resource\":\"*\"}]}";
         RequestPrincipal alice = RequestPrincipal.iam("arn:aws:iam::123456789012:user/alice");
         ResourcePolicyDecision encrypt = IamPolicyEvaluator.withRequirement(evaluator.evaluateResourcePolicyFor(
-                List.of(delegatingOther), alice, "kms:Encrypt", key, null), true, key);
+                List.of(delegatingOther), alice, "kms:Encrypt", key, null), true, "kms:Encrypt", key);
 
         assertEquals(ResourcePolicyDecision.MISSING_REQUIRED_ALLOW, encrypt);
         DecisionRecord refused = evaluator.explain(CallerContext.of(List.of(ALLOW_ALL)), encrypt,
@@ -253,7 +253,7 @@ class IamPolicyEvaluatorTest {
         // The action the key policy does delegate is the identity policies' to decide.
         assertEquals(Decision.ALLOW, evaluator.evaluateResolvedResourcePolicy(CallerContext.of(List.of(ALLOW_ALL)),
                 IamPolicyEvaluator.withRequirement(evaluator.evaluateResourcePolicyFor(List.of(delegatingOther),
-                        alice, "kms:DescribeKey", key, null), true, key),
+                        alice, "kms:DescribeKey", key, null), true, "kms:DescribeKey", key),
                 ResourceAccountRelationship.SAME_ACCOUNT, "kms:DescribeKey", key, null));
     }
 
@@ -313,16 +313,21 @@ class IamPolicyEvaluatorTest {
         String key = "arn:aws:kms:us-east-1:123456789012:key/1234abcd-12ab-34cd-56ef-1234567890ab";
         // A key that does not exist has no policy, and its service answers for it.
         assertEquals(ResourcePolicyDecision.NEUTRAL,
-                IamPolicyEvaluator.withRequirement(ResourcePolicyDecision.NEUTRAL, false, key));
+                IamPolicyEvaluator.withRequirement(ResourcePolicyDecision.NEUTRAL, false, "kms:Encrypt", key));
         // An alias has no policy of its own, and a bucket's policy is one of either family's to allow.
         assertEquals(ResourcePolicyDecision.NEUTRAL, IamPolicyEvaluator.withRequirement(
-                ResourcePolicyDecision.NEUTRAL, true, "arn:aws:kms:us-east-1:123456789012:alias/app"));
+                ResourcePolicyDecision.NEUTRAL, true, "kms:DescribeKey",
+                "arn:aws:kms:us-east-1:123456789012:alias/app"));
+        // Another service's action checked on the key is none of those its policy gives.
+        assertEquals(ResourcePolicyDecision.NEUTRAL, IamPolicyEvaluator.withRequirement(
+                ResourcePolicyDecision.NEUTRAL, true, "kinesis:StartStreamEncryption", key));
         assertEquals(ResourcePolicyDecision.NEUTRAL,
-                IamPolicyEvaluator.withRequirement(ResourcePolicyDecision.NEUTRAL, true, "arn:aws:s3:::b/k"));
+                IamPolicyEvaluator.withRequirement(ResourcePolicyDecision.NEUTRAL, true, "s3:GetObject",
+                        "arn:aws:s3:::b/k"));
         for (ResourcePolicyDecision decided : List.of(ResourcePolicyDecision.ALLOW,
                 ResourcePolicyDecision.ALLOW_DIRECT, ResourcePolicyDecision.ALLOW_ACCOUNT,
                 ResourcePolicyDecision.EXPLICIT_DENY)) {
-            assertEquals(decided, IamPolicyEvaluator.withRequirement(decided, true, key));
+            assertEquals(decided, IamPolicyEvaluator.withRequirement(decided, true, "kms:Encrypt", key));
         }
         // A caller its identity policies do not allow is refused for that first, as without the requirement.
         assertEquals(IamPolicyEvaluator.PolicyLayer.IDENTITY, evaluator.explain(CallerContext.of(List.of()),

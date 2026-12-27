@@ -162,11 +162,13 @@ public class EcsCapacityCfnProvisioner implements CfnResourceProvisioner {
                 if (provider != null) {
                     item.put("capacityProvider", provider);
                 }
-                if (entry.hasNonNull("Weight")) {
-                    item.put("weight", JsonNodes.asInt(entry.get("Weight"), 0));
+                Integer weight = ctx.resolveOptionalInt(entry, "Weight");
+                if (weight != null) {
+                    item.put("weight", weight);
                 }
-                if (entry.hasNonNull("Base")) {
-                    item.put("base", JsonNodes.asInt(entry.get("Base"), 0));
+                Integer base = ctx.resolveOptionalInt(entry, "Base");
+                if (base != null) {
+                    item.put("base", base);
                 }
                 strategy.add(item);
             }

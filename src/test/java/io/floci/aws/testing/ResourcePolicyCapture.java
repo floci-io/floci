@@ -5,14 +5,10 @@ import org.junit.jupiter.api.function.Executable;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
-import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.InputStreamReader;
 import java.io.UncheckedIOException;
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -55,7 +51,7 @@ public final class ResourcePolicyCapture {
     public static List<Case> load(String fixture) {
         JsonNode root = readJson(fixture);
         assertEquals("Verified on Live AWS", root.path("provenance").path("verification").stringValue(null), fixture);
-        Map<String, String> gaps = readGaps(fixture.replaceFirst("\\.json$", "-gaps.tsv"));
+        Map<String, String> gaps = GapsFile.read(fixture.replaceFirst("\\.json$", "-gaps.tsv"));
         List<Case> cases = new ArrayList<>();
         for (JsonNode recorded : root.path("cases")) {
             String id = recorded.path("id").stringValue(null);
@@ -106,28 +102,6 @@ public final class ResourcePolicyCapture {
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
-    }
-
-    private static Map<String, String> readGaps(String resource) {
-        Map<String, String> gaps = new LinkedHashMap<>();
-        try (InputStream input = open(resource)) {
-            if (input == null) {
-                return gaps;
-            }
-            BufferedReader reader = new BufferedReader(new InputStreamReader(input, StandardCharsets.UTF_8));
-            for (String line = reader.readLine(); line != null; line = reader.readLine()) {
-                if (line.isBlank() || line.startsWith("#")) {
-                    continue;
-                }
-                String[] fields = line.split("\t", 2);
-                assertEquals(2, fields.length, resource + ": " + line);
-                assertFalse(fields[1].isBlank(), resource + ": a gap needs a reason: " + line);
-                assertNull(gaps.put(fields[0], fields[1]), resource + ": listed twice: " + fields[0]);
-            }
-        } catch (IOException e) {
-            throw new UncheckedIOException(e);
-        }
-        return gaps;
     }
 
     private static InputStream open(String resource) {

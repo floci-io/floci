@@ -509,13 +509,29 @@ public class GlueService {
     }
 
     public List<Table> getTables(String databaseName) {
-        String prefix = normalizeName(databaseName) + ":";
-        List<Table> tables = tableStore.scan(k -> k.startsWith(prefix));
+        return getTables(databaseName, null);
+    }
+
+    /** Every table of the database whose name the GetTables {@code expression} finds, all of them without one. */
+    public List<Table> getTables(String databaseName, String expression) {
+        List<Table> tables = scanTables(tablePrefix(databaseName), GlueTableExpression.compile(expression));
         List<Table> resolved = new ArrayList<>(tables.size());
         for (Table table : tables) {
             resolved.add(withResolvedSchemaReference(table));
         }
         return resolved;
+    }
+
+    private static String tablePrefix(String databaseName) {
+        return normalizeName(databaseName) + ":";
+    }
+
+    private List<Table> scanTables(String prefix, GlueTableExpression filter) {
+        List<Table> tables = tableStore.scan(key -> key.startsWith(prefix));
+        if (filter == null) {
+            return tables;
+        }
+        return tables.stream().filter(table -> filter.matches(table.getName())).toList();
     }
 
     public Page<Table> getTables(String databaseName, Integer maxResults, String nextToken) {
@@ -525,17 +541,12 @@ public class GlueService {
     public Page<Table> getTables(String databaseName, String expression, Integer maxResults, String nextToken) {
         getDatabase(databaseName);
         GlueTableExpression filter = GlueTableExpression.compile(expression);
-        String prefix = normalizeName(databaseName) + ":";
+        String prefix = tablePrefix(databaseName);
         String namespace = filter == null
                 ? "glue-tables:" + prefix
                 : "glue-tables-expr:" + prefix + filter.tokenScope();
-        Page<Table> page = paginate(() -> {
-            List<Table> tables = tableStore.scan(key -> key.startsWith(prefix));
-            if (filter == null) {
-                return tables;
-            }
-            return tables.stream().filter(table -> filter.matches(table.getName())).toList();
-        }, maxResults, nextToken, 100, Table::getName, namespace);
+        Page<Table> page = paginate(() -> scanTables(prefix, filter), maxResults, nextToken, 100, Table::getName,
+                namespace);
         return new Page<>(page.items().stream().map(this::withResolvedSchemaReference).toList(), page.nextToken());
     }
 

@@ -55,7 +55,7 @@ class EmrPrestoTest {
         assertEquals(List.of("coordinator=false", "http-server.http.port=8890",
                         "discovery.uri=http://" + PRIMARY + ":8890"),
                 List.of(EmrQueryEngine.properties(PRESTO.workerConfig(Map.of("http-server.http.port", "8890"),
-                        PRIMARY, "s3cret")).split("\n")));
+                        PRIMARY, 8890, "s3cret")).split("\n")));
         // A node.id the cluster gives is the coordinator's alone.
         assertEquals(Map.of("node.internal-address", "ip-10-1-0-1.ec2.internal", "node.environment", "production"),
                 PRESTO.workerNode(Map.of("node.environment", "production", "node.id", "coordinator"),

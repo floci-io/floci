@@ -192,6 +192,8 @@ The attributes follow the [CloudFormation resource schema](https://docs.aws.amaz
 
 CloudWatch audit events use the AWS log groups `/aws/redshift/cluster/<clusterIdentifier>/<logType>` and CSV log records. S3 audit events are compressed with gzip and delivered to `s3://<bucketName>/[<s3KeyPrefix>/]AWSLogs/<accountId>/redshift/<region>/<YYYY>/<MM>/<DD>/<accountId>_redshift_<region>_<clusterIdentifier>_<logType>_<timestamp>.gz` using pipe-delimited records for `connectionlog` and `userlog`, and standard formatted text for `useractivitylog`. `connectionlog` and `userlog` follow the logging export selection. `useractivitylog` additionally requires `enable_user_activity_logging=true` in the cluster parameter group, which is false by default.
 
+With IAM enforcement on, `EnableLogging` with a bucket needs the bucket's policy to allow Amazon Redshift the actions the [management guide](https://docs.aws.amazon.com/redshift/latest/mgmt/db-auditing.html#db-auditing-enable-logging) gives, `s3:GetBucketAcl` on the bucket and `s3:PutObject` on its objects, and is refused with `InsufficientS3BucketPolicyFault` otherwise. The principal is `redshift.amazonaws.com`, or `redshift.<region>.amazonaws.com` for a cluster in an opt-in Region, wherever the bucket is.
+
 Audit delivery covers PostgreSQL wire connections and Data API connections, including batch statements and retained sessions. Records identify the requested database user and database, even when temporary credentials use a master connection internally. User changes are published after commit and discarded on rollback, including rollback to a savepoint on the wire path. SQL password literals are redacted, including literals separated from `PASSWORD` by SQL comments.
 
 ### Final snapshots on cluster deletion
@@ -408,6 +410,46 @@ See AWS's [SUPER type](https://docs.aws.amazon.com/redshift/latest/dg/r_SUPER_ty
 [VARBYTE type](https://docs.aws.amazon.com/redshift/latest/dg/r_VARBYTE_type.html) and
 [JSON_PARSE](https://docs.aws.amazon.com/redshift/latest/dg/JSON_PARSE.html).
 
+## Date and time functions
+
+A cluster's database has the Amazon Redshift date and time functions that PostgreSQL does not have, beside the ones the
+two share, such as `DATE_TRUNC` and `EXTRACT`.
+
+| Function | Result |
+|---|---|
+| `GETDATE()` | The `TIMESTAMP` the current statement started at, in the session time zone and in whole seconds. Inside a transaction it moves on from one statement to the next, which `now()` does not. |
+| `SYSDATE` | The `TIMESTAMP` the current transaction started at, in the session time zone. Rewritten to `pg_catalog.sysdate()` so it can be used without parentheses. |
+| `DATEADD(datepart, interval, date or time or timestamp)` | Adds `interval` units of `datepart` (name or abbreviation, bare keyword or quoted string) to a `DATE`, `TIMESTAMP`, `TIMESTAMPTZ`, `TIME`, or `TIMETZ`. Adding years (or decades, centuries, millennia) to February 29 in a non-leap year lands on March 1; adding months clamps to the last day of the month. |
+| `DATEDIFF(datepart, start, end)` | Signed `BIGINT` count of `datepart` boundaries crossed from `start` to `end` (Sunday week boundaries, 1-based Gregorian century and millennium boundaries). |
+| `CONVERT_TIMEZONE([source,] target, timestamp)` | The `TIMESTAMP` in the target time zone of a value in the source one, UTC when left out. A zone is a name (`US/Pacific`), which follows daylight saving time, an abbreviation (`PST`), which is a fixed offset, or a POSIX-style specification (`GMT+2`). A `TIMESTAMPTZ` converts to a `TIMESTAMP` in the session time zone first, as Amazon Redshift converts it implicitly, and that `TIMESTAMP` is the value in the source zone. |
+| `LAST_DAY(date or timestamp)` | The `DATE` of the last day of the value's month. |
+| `ADD_MONTHS(date or timestamp, integer)` | The `TIMESTAMP` that many months later, or earlier for a negative number. The last day of a month gives the last day of the result month (April 30 plus one month is May 31), and so does a day the result month does not have. |
+| `MONTHS_BETWEEN(date1, date2)` | The `FLOAT8` number of months from `date2` to `date1`, negative when `date1` is the earlier: whole months from the years and months, plus the days and the time of day over a 31-day month. The same day of the month, or the last day of both months, gives a whole number. |
+| `NEXT_DAY(date or timestamp, day)` | The `DATE` of the first such day of the week after the value. A day is `Sunday`, `Sun` or `Su`, and so on for the others as Amazon Redshift lists them, in any case. |
+| `DATE_PART_YEAR(date)` | The year, an `INTEGER`. |
+| `TRUNC(timestamp)` | The `DATE` of a timestamp. `TRUNC` of a number is unchanged. |
+
+```sql
+CREATE TABLE orders (id INT, created TIMESTAMP DEFAULT GETDATE());
+SELECT CONVERT_TIMEZONE('UTC', 'America/New_York', created), LAST_DAY(created), TRUNC(ADD_MONTHS(created, 1)) FROM orders;
+```
+
+Each is NULL for a NULL argument. They are PostgreSQL functions with a form for a `TIMESTAMP` and one for a `DATE`,
+both read as written, and one for a `TIMESTAMPTZ`, read in the session time zone, so some things differ from Amazon
+Redshift:
+
+- An untyped string literal is read as a `TIMESTAMPTZ` in the session time zone, so an offset written in it is applied
+  (`LAST_DAY('2024-01-31 23:00:00-05')` is `2024-02-29` in a UTC session). `CONVERT_TIMEZONE`, `DATEADD`, and
+  `DATEDIFF` read it as a `TIMESTAMP` instead, and ignore such an offset, except when `DATEDIFF` pairs a string
+  with a `TIMESTAMPTZ`, which converts the string through `TIMESTAMPTZ` first and applies the offset in the session
+  time zone.
+- `TRUNC` of an untyped string literal is ambiguous with the numeric `TRUNC`: write `TRUNC('2011-07-21 10:32:38'::timestamp)`.
+- A `VARCHAR` column or expression converts to a timestamp by itself only in `CONVERT_TIMEZONE`, `DATEADD`, and `DATEDIFF`: cast it in the others.
+- A time zone PostgreSQL does not know is an error (`time zone "..." not recognized`), and a day `NEXT_DAY` does not
+  know is one with SQLSTATE `22023`.
+
+See AWS's [date and time functions](https://docs.aws.amazon.com/redshift/latest/dg/Date_functions_header.html).
+
 ## Cross-region snapshot copy
 
 `EnableSnapshotCopy` makes a background sweep (`FLOCI_SERVICES_REDSHIFT_SNAPSHOT_COPY_SWEEP_INTERVAL_SECONDS`, 60 by default) copy the cluster's snapshots to the destination Region.
@@ -423,6 +465,8 @@ See AWS's [SUPER type](https://docs.aws.amazon.com/redshift/latest/dg/r_SUPER_ty
 ## Scheduled actions
 
 A scheduled action pauses or resumes a provisioned cluster on a schedule. A background sweep runs the latest invocation that came due since it last looked, once, so a long downtime does not replay missed invocations and nothing before an action was created, rescheduled or enabled again runs. With IAM enforcement on, the action's role has to trust `scheduler.redshift.amazonaws.com` and allow `redshift:PauseCluster` or `redshift:ResumeCluster` on the cluster. A failing invocation, such as pausing a cluster that is already paused, is logged and the sweep goes on. Actions are removed with their cluster. Only `PauseCluster` and `ResumeCluster` targets are supported. A cron schedule whose invocations are less than one hour apart is refused with `InvalidSchedule`, as in AWS. Memory storage forgets actions on restart.
+
+In a CloudFormation stack, `AWS::Redshift::ScheduledAction` creates a real scheduled action. `Ref` returns its name; `Fn::GetAtt` supports `State` and `NextInvocations`, a list, both read when the stack provisions the resource. Changing `ScheduledActionName` replaces the action. Every other property updates it in place through `ModifyScheduledAction`, so a property removed from the template keeps its last value, which is what the resource handler AWS publishes does. A failed stack update puts the action back as it was, and stack deletion removes it. A `ResizeCluster` target fails the resource with `ScheduledActionTypeUnsupported`. The attributes follow the [CloudFormation resource schema](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-redshift-scheduledaction.html).
 
 ## Automated snapshots
 
@@ -1005,8 +1049,9 @@ external table is not followed, so a query on such a view is not checked until t
 
 Writes to external relations are rejected. AWS prohibits external UPDATE/DELETE but supports
 some external INSERT operations; external INSERT is an intentional Floci limitation here. Use
-schema-qualified external table names. Full Glue IAM enforcement, Lake Formation column and tag permissions, role chaining
-and `IAM_ROLE SESSION` are outside this implementation. Metadata is exposed through
+schema-qualified external table names. Full Glue IAM enforcement, Lake Formation column and tag permissions
+and `IAM_ROLE SESSION` are outside this implementation. Role chaining is supported for Spectrum external
+schemas, though AWS does not allow chaining with a Lake Formation enabled catalog. Metadata is exposed through
 `svv_external_schemas`, `svv_external_tables`, `svv_external_columns` and `svv_external_partitions`.
 
 Schemas created without a matching Glue database retain the legacy Phase 1 path described above.
@@ -1096,7 +1141,7 @@ CLUSTER_ARN 'arn:aws:kafka:us-east-1:123456789012:cluster/my-cluster/00000000-00
 
 `CREATE EXTERNAL SCHEMA` creates a local PostgreSQL schema, remembers the role, authentication mode and cluster ARN, and lists the schema in `svv_external_schemas` with `eskind` 10 and those options in `esoptions`. `DROP SCHEMA [IF EXISTS] msk [CASCADE | RESTRICT]` removes the local schema, its metadata row and its registration; `RESTRICT` is the default, as in Redshift.
 
-- `AUTHENTICATION` accepts `iam` or `none`. `AUTHENTICATION mtls`, `AUTHENTICATION_ARN`, `SECRET_ARN`, `URI`, `IAM_ROLE DEFAULT` and `FROM KAFKA` schemas are refused with SQLSTATE `0A000`.
+- `AUTHENTICATION` accepts `iam` or `none`. `IAM_ROLE` is required with `iam` and may be left out with `none`. `AUTHENTICATION mtls`, `AUTHENTICATION_ARN`, `SECRET_ARN`, `URI`, `IAM_ROLE DEFAULT` and `FROM KAFKA` schemas are refused with SQLSTATE `0A000`.
 - The role and cluster ARN are not checked when the schema is created.
 - A statement that names a relation of the schema (`SELECT * FROM msk.my_topic`, `INSERT INTO msk.t`, `UPDATE msk.t`, `CREATE TABLE msk.t (...)`) is refused with SQLSTATE `0A000`. A topic is read through a streaming materialized view; see
   [Streaming materialized views over Amazon MSK](#streaming-materialized-views-over-amazon-msk).
@@ -1241,7 +1286,8 @@ service, never through Firehose or S3.
 - **IAM:** each refresh checks the schema's role against `kinesis:DescribeStreamSummary`,
   `GetShardIterator`, `GetRecords`, `ListShards` and `DescribeStream` on the stream and `kinesis:ListStreams`,
   with trust for `redshift.amazonaws.com`, when IAM enforcement is on. `CREATE MATERIALIZED VIEW` fails with
-  `42P01` when the stream does not exist.
+  `42P01` when the stream does not exist. A stream encrypted with a customer managed KMS key also
+  needs `kms:Decrypt` on the key, asked through Kinesis with the stream's ARN as the encryption context.
 - **Not supported:** `AUTO REFRESH YES` is refused with `0A000`; refresh the view yourself. Shard splits and
   merges, `ALTER MATERIALIZED VIEW`, and PartiQL navigation into `SUPER` values are not implemented.
   A `JOIN` in the view is refused with `0A000`, as on Redshift; a comma join (`FROM a, b`) is not detected.
@@ -1301,10 +1347,10 @@ Redpanda container through the Kafka REST Proxy sidecar that EventBridge Pipes u
   its last value. Bytes that are not UTF-8 text, and a NUL, which `jsonb` refuses, become U+FFFD, so one binary
   header cannot fail every refresh. `kafka_key` and `kafka_headers` values of a record that has none are null and `{}`.
 - **IAM:** `CREATE MATERIALIZED VIEW`, before it looks at the broker, and each refresh check the schema's role
-  against `kafka:GetBootstrapBrokers` on the cluster, with trust
-  for `redshift.amazonaws.com`, when IAM enforcement is on. With `AUTHENTICATION iam` it also checks
+  with `AUTHENTICATION iam`, when IAM enforcement is on: trust for `redshift.amazonaws.com`, and
   `kafka-cluster:Connect` on the cluster, `kafka-cluster:DescribeTopic` and `kafka-cluster:ReadData` on the topic,
-  and `kafka-cluster:AlterGroup` and `kafka-cluster:DescribeGroup` on the view's consumer group.
+  and `kafka-cluster:AlterGroup` and `kafka-cluster:DescribeGroup` on the view's consumer group, as the Redshift
+  guide's policy for the role gives them. `AUTHENTICATION none` needs no role, so nothing is checked.
 - **Not supported:** `AUTO REFRESH YES` is refused with `0A000`; refresh the view yourself. `JOIN`, grouping and
   aggregation in the view are refused with `0A000` as for Kinesis, as is a view that reads more than one topic.
   `ALTER MATERIALIZED VIEW`, a view that reads both Kinesis and MSK, and PartiQL navigation into `SUPER` values are
@@ -1360,6 +1406,10 @@ registration; a `DROP FUNCTION` of any function Floci does not track is left to 
   The defaults are the documented 20000 ms, 2147483647 rows and 5 MB.
 - When IAM enforcement is enabled, the function's `IAM_ROLE` must trust `redshift.amazonaws.com` and be allowed to call
   `lambda:InvokeFunction` on the target Lambda function; refusals fail with SQLSTATE `42501`.
+- `IAM_ROLE` also takes a chain of roles, `'<RoleA>,<RoleB>'` with no spaces. A bare function name resolves in the last
+  role's account in the cluster's Region. Under IAM enforcement the first role must trust `redshift.amazonaws.com` and
+  the last role must be allowed to call `lambda:InvokeFunction`; intermediate hops and cluster role association are not
+  checked.
 - An unqualified name is created in the session's current schema (`search_path`), failing with `3F000` if no schema is
   selected, and unqualified `DROP FUNCTION` resolves through `search_path`. The role and the Lambda function are not
   checked at creation.
@@ -1368,6 +1418,50 @@ registration; a `DROP FUNCTION` of any function Floci does not track is left to 
 - Privileges on `LANGUAGE exfunc` are not modeled: any user the backend lets create a function can create one.
 - `DROP SCHEMA ... CASCADE` of a schema holding such a function removes the stub. The registration is cleared by the
   next `DROP FUNCTION` of it, or replaced by a new `CREATE`.
+
+### Redshift ML remote inference models
+
+`CREATE MODEL` registers a BYOM remote inference model backed by a SageMaker endpoint, `SHOW MODEL` inspects
+registered models, and `DROP MODEL` removes a model together with its prediction function stub and catalog row.
+
+```sql
+CREATE MODEL [schema.]churn_model
+FUNCTION predict_churn (varchar, int)
+RETURNS INT
+SAGEMAKER 'churn-endpoint' [: 'model.tar.gz']
+IAM_ROLE { default | 'arn:aws:iam::000000000000:role/MlRole' }
+[SETTINGS (MAX_BATCH_ROWS 100)];
+
+SHOW MODEL ALL;
+SHOW MODEL [schema.]churn_model;
+DROP MODEL [IF EXISTS] [schema.]churn_model;
+```
+
+- Multi-model endpoints accept `SAGEMAKER 'endpoint_name' : 'model_name'` (with optional whitespace around `:`), and
+  `SHOW MODEL` displays the combined `endpoint_name:model_name` under `SageMaker Endpoint`.
+- When any input argument is `SUPER`, the function must take exactly one argument, return `SUPER`, and specify
+  `MAX_BATCH_ROWS` in `SETTINGS`. Violating these rules fails with SQLSTATE `42601`.
+- `IAM_ROLE default` resolves to the cluster's default IAM role; if no default role is configured, creation fails with
+  SQLSTATE `22023`.
+- Registered models are listed in `svv_ml_model_info` with columns `database_name`, `schema_name`, `user_name`,
+  `model_name`, `life_cycle`, `is_refreshable`, and `model_state`, which is `Model is Ready` for a registered model.
+  `SHOW MODEL <name>` returns Redshift metadata rows including `Schema Name`, `Model State`, `SageMaker Endpoint`,
+  `IAM Role`, and `Max Batch Rows`.
+- `CREATE MODEL`, `DROP MODEL`, and `DROP SCHEMA` for a schema containing models fail with SQLSTATE `25001` inside an
+  explicit transaction block.
+- `DROP FUNCTION` refuses to drop a function owned by a model with SQLSTATE `0A000`; use `DROP MODEL` instead.
+  `DROP SCHEMA ... CASCADE` cleans up model metadata and bindings after the schema drop succeeds.
+- Calling the prediction function invokes the model's SageMaker endpoint, over the PostgreSQL wire protocol (Simple and
+  Extended Query) and the Redshift Data API. It is evaluated like a [scalar Lambda UDF](#scalar-lambda-udfs), with the
+  same supported statements and limits, and one statement can nest and mix prediction functions and Lambda UDFs.
+- Rows are sent in batches of at most `MAX_BATCH_ROWS` rows and 6 MB, as `text/csv` for scalar types. `SUPER` is sent
+  as `application/json` when `MAX_BATCH_ROWS` is 1 and as `application/jsonlines` otherwise.
+- The endpoint must be `InService` in the cluster's account and Region. Endpoint errors fail the statement with
+  SQLSTATE `XX000`.
+- The model's `IAM_ROLE` is not checked yet: predictions run whatever the role's account, trust policy or
+  permissions, even when IAM enforcement is enabled.
+- AutoML or local inference clauses (`FROM`, `AUTO`, `MODEL_TYPE`, `PROBLEM_TYPE`,
+  `OBJECTIVE`, `S3_BUCKET`, `PREPROCESSORS`, `HYPERPARAMETERS`, `KMS_KEY_ID`, `TARGET`) are refused with SQLSTATE `0A000`.
 
 ### COPY from S3
 
@@ -1634,7 +1728,11 @@ These views expose the documented Redshift column names, types, and ordering map
 - Parameter groups apply no real engine settings; values are stored and echoed back only.
 - Subnet groups, VPC routing, and security groups are metadata only. A subnet group still records its tags, and takes its VPC and each subnet's availability zone from EC2 when the subnets exist there; subnets EC2 does not know are kept as given.
 - Resize, pause/resume, and IAM authentication.
-- Cross-account role ARNs are not supported for COPY or UNLOAD.
+- A role of another account is supported for COPY, UNLOAD, Spectrum external schemas and Lambda UDFs only as a later
+  role of a chain, `IAM_ROLE '<cluster-account-role>,<other-account-role>'`. The first role must be associated with
+  the cluster, which Floci does not check for [Lambda UDFs](#scalar-lambda-udfs). AWS does not allow role chaining with
+  a Lake Formation enabled catalog. Reaching a bucket another account owns also needs
+  `FLOCI_SERVICES_S3_GLOBAL_BUCKET_NAMESPACE=true`, since Floci keeps buckets isolated per account by default.
 - The auth proxy validates the master user's password and any live `GetClusterCredentials` credential. Other non-master users pass straight through to PostgreSQL, which remains the authority for their credentials.
 - A cluster using `ManageMasterPassword` keeps its generated password in sync with the
   Redshift-owned Secrets Manager secret. Updating `MasterUserPassword` through `ModifyCluster`

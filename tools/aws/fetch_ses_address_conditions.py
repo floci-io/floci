@@ -72,6 +72,16 @@ v2 SendEmail naming no identity ARN refused on the identity of its FromEmailAddr
     User '...' is not authorized to perform 'ses:SendEmail' on resource
     'arn:aws:ses:us-east-1:<account>:identity/<FromEmailAddress>'
 
+A capture on AWS in AWS's evaluation suite, whose captures were each made against real AWS, has a v2 SendEmail with
+raw content take what its request leaves out from its message's header lines:
+
+    SendEmail Raw content takes its sender and recipients from the MIME headers when the request omits them: no From
+    header and no FromEmailAddress, no To header and no Destination, and two From headers are refused with
+    BadRequestException, while a From header alone reaches the sender gate naming that address and an explicit
+    FromEmailAddress overrides the header in that refusal.
+
+    https://github.com/aws/aws-emulator-evaluation-suite/blob/main/wire/sesv2/send-email-raw-message-header-resolution.json
+
 This script copies the table and, for each row whose key AWS's emulator reads, each API the row names, in each version
 whose SDK client has it, where the emulator does not read the key: the member of the API's request the reference gives
 as that address, a member only sending authorization uses aside. For a row naming a quoted address ("From") that is
@@ -84,8 +94,14 @@ have to be ones read for that key; the identity a v2 send naming no identity ARN
 the measurement refuses it on, named by the member its `ses:FromAddress` is read from. The default the transactional
 page's send uses (`defaults`) is the one the configuration sets page says applies to every message sent from the
 identity, and Mail Manager's sentence the actions whose policy has to include it (`applied`): each has to give the
-words of a default the transactional page names. A row, member or page worded otherwise, or a row naming an address no
-request carries, is refused. Nothing in the output is written by hand.
+words of a default the transactional page names. Where the capture refuses a v2 raw send leaving out a member a key is
+read from for a header line its message lacks ("Missing required header 'From'."), a line a row names the address of
+(the "From" address, the To: recipients), and lets one carrying the line past that refusal, the key is read from the
+message's header lines where the request gives none of its members (`headers`): the lines AWS's emulator reads it from
+in a raw message, and how, which have to name the capture's line; a line the capture refuses two of is read once, and
+a refusal naming the sender names the line's address where the request leaves the member out, the member's where it
+gives it. A row, member, page or capture saying otherwise, or a row naming an address no request carries, is refused.
+Nothing in the output is written by hand.
 
 Run from anywhere in the repo:
     python3 tools/aws/fetch_ses_address_conditions.py           # rewrite the vendored file from the pages
@@ -94,6 +110,7 @@ Run from anywhere in the repo:
 from __future__ import annotations
 
 import ast
+import base64
 import html
 import json
 import re
@@ -125,13 +142,18 @@ REFERENCES = {"ses": ("https://docs.aws.amazon.com/ses/latest/APIReference/", No
 MODELS = {"ses": Path("ses/2010-12-01"), "sesv2": Path("sesv2/2019-09-27")}
 # The model the request resources table reads the identity a send is checked on in (`identity`).
 MODEL = MODELS["sesv2"]
-PAGES = (ACCESS, TRANSACTIONAL, SAMPLES, MEASURED, MANAGING, MAIL_MANAGER)
+# A capture on AWS of v2 SendEmail requests with raw content leaving members out, in AWS's evaluation suite.
+CAPTURE = ("https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/sesv2/"
+           "send-email-raw-message-header-resolution.json")
+CAPTURE_PAGE = ("https://github.com/aws/aws-emulator-evaluation-suite/blob/main/wire/sesv2/"
+                "send-email-raw-message-header-resolution.json")
+PAGES = (ACCESS, TRANSACTIONAL, SAMPLES, MEASURED, MANAGING, MAIL_MANAGER, CAPTURE)
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "tools/aws/sources/ses-address-condition-keys.json"
 # The keys AWS's emulator of SES reads from a v1 send, with the operations it reads each on and how.
 EMULATOR_SOURCE = REPO_ROOT / "tools/aws/sources/ses-sending-conditions.json"
 # What --verify compares, the file's date aside.
-FIELDS = ("rows", "keys", "stated", "identity", "measured", "defaults", "applied")
+FIELDS = ("rows", "keys", "stated", "identity", "measured", "defaults", "applied", "raw")
 
 QUOTED_RE = re.compile(r'"(?P<name>[A-Za-z-]+)" address\b')
 RECIPIENTS_RE = re.compile(r"^Restricts the recipient addresses, which include the (?P<names>.+) addresses\.$")
@@ -171,6 +193,12 @@ SAMPLE_RE = re.compile(r"\[(?P<operation>[A-Za-z]+)\]\((?P<url>https://docs\.aws
                        r"APIReference-V2/API_(?P=operation)\.html)\) allows you to specify an email address as the "
                        r"value for the `(?P<member>[A-Za-z]+)` request parameter\.")
 SAMPLE_KEY_RE = re.compile(r"Consider implementing `(?P<key>ses:[A-Za-z]+)` in an SCP")
+# The capture's answers to a raw send: a header line the message lacks where the request leaves its member out, a line
+# given twice, and the sender gate naming the address it checks.
+MISSING_RE = re.compile(r"^Missing required header '(?P<line>[A-Za-z-]+)'\.$")
+ONE_RE = re.compile(r"^There can be only one (?P<line>[A-Za-z-]+) address\.$")
+UNVERIFIED_RE = re.compile(r"^Email address is not verified\. The following identities failed the check in region "
+                           r"[A-Z0-9-]+: (?P<address>\S+)$")
 
 
 def said(fragment: str) -> tuple[str, str | None]:
@@ -436,6 +464,149 @@ def unread(table: list[dict], models: dict[str, dict]):
                     yield row, operation, client, emulated[row["key"]]["form"]
 
 
+def _blob_path(model: dict, shape: str, given: dict, prefix: str = "") -> str | None:
+    """The path, from the top of the request, of the one blob member `given` carries in the model's `shape`: the raw
+    message of a v2 SendEmail (`Content.Raw.Data`); None where it carries none."""
+    found = []
+    for name, value in given.items():
+        member = model["shapes"].get(shape, {}).get("members", {}).get(name)
+        kind = model["shapes"].get(member["shape"], {}) if member else {}
+        if kind.get("type") == "blob" and isinstance(value, str):
+            found.append(prefix + name)
+        elif kind.get("type") == "structure" and isinstance(value, dict):
+            inner = _blob_path(model, member["shape"], value, prefix + name + ".")
+            if inner is not None:
+                found.append(inner)
+    return found[0] if len(found) == 1 else None
+
+
+def _header_lines(message: str) -> list[tuple[str, str]]:
+    """The header lines of a raw message, each its name and value, a folded line unfolded."""
+    lines: list[tuple[str, str]] = []
+    for line in re.split(r"\r?\n", message):
+        if not line:
+            break
+        if line[0] in " \t" and lines:
+            lines[-1] = (lines[-1][0], lines[-1][1] + line)
+        elif ":" in line:
+            name, value = line.split(":", 1)
+            lines.append((name, value.strip()))
+    return lines
+
+
+def _bare(address: str) -> str:
+    """An address as its bare address: what its last angle brackets hold, else itself."""
+    angled = re.search(r"<([^<>]*)>\s*$", address)
+    return angled.group(1) if angled else address.strip()
+
+
+def _named_lines(row: dict) -> list[str]:
+    """The header lines a row of the table names the address of: its quoted address ("From"), or each recipient it
+    names (To:, "CC", "BCC")."""
+    recipients = RECIPIENTS_RE.match(row["description"])
+    if recipients is not None:
+        return [name.strip().strip('"').rstrip(":") for name in re.split(r", and |, | and ", recipients.group("names"))]
+    quoted = QUOTED_RE.search(row["description"])
+    return [quoted.group("name")] if quoted is not None else []
+
+
+def raw_lines(capture: str, table: list[dict], keys: dict[tuple[str, str], dict], models: dict[str, dict],
+              identity: str) -> dict:
+    """What the capture says the one operation it sends (v2's SendEmail) takes from its raw message's header lines
+    where it leaves out a member a key is read from, with the reading of each such key from those lines (`headers` of
+    its request): the line a refusal of a send leaving the member out says the message lacks ("Missing required header
+    'From'."), which a row of the table names the address of, where a send leaving the member out whose message
+    carries the line gets past that refusal, read as AWS's emulator reads the key in a raw message, the lines it reads
+    naming the capture's. A line the capture refuses two of has to be one the emulator reads once; a refusal naming the
+    sender has to name the line's address where the send leaves its member out and the member's where it gives it, for
+    the line of the key naming the sending identity (`identity`)."""
+    document = json.loads(capture)
+    emulated = {entry["key"]: entry for entry in json.loads(EMULATOR_SOURCE.read_text(encoding="utf-8"))["keys"]}
+    sent = {(step.get("service"), step.get("operation")) for step in document.get("steps", [])}
+    client, operation = next(iter(sent)) if len(sent) == 1 else (None, None)
+    model = models.get(client, {})
+    if operation not in model.get("operations", {}):
+        raise ValueError(f"{CAPTURE_PAGE} sends {len(sent)} operations, not one botocore models: its capture changed")
+    shape = model["operations"][operation]["input"]["shape"]
+    read = {key: {path.split(".", 1)[0] for path in entry["request"][operation]["paths"]}
+            for (key, each), entry in keys.items() if each == client and operation in entry["request"]}
+    steps, blobs = [], set()
+    for step in document.get("steps", []):
+        given = step.get("input", {}).get("body", {})
+        if not isinstance(given, dict):
+            continue
+        blob = _blob_path(model, shape, given)
+        if blob is None:
+            continue
+        blobs.add(blob)
+        value = given
+        for part in blob.split("."):
+            value = value[part]
+        lines = _header_lines(base64.b64decode(value).decode("utf-8", "replace"))
+        steps.append({"index": step.get("index"),
+                      "leaves": sorted({member for members in read.values() for member in members} - set(given)),
+                      "lines": [name for name, _ in lines],
+                      "answer": (step.get("output", {}).get("body") or {}).get("message", ""),
+                      "values": [(name, each) for name, each in lines], "given": given})
+    if len(blobs) != 1:
+        raise ValueError(f"{CAPTURE_PAGE} sends {len(blobs)} kinds of raw message, not one: its capture changed")
+    blob = blobs.pop()
+    stood: list[dict] = []
+    for step in steps:
+        missing = MISSING_RE.match(step["answer"])
+        if missing is None:
+            continue
+        line = missing.group("line")
+        named = sorted(row["key"] for row in table if row["key"] in read
+                       and line.lower() in (name.lower() for name in _named_lines(row)))
+        members = sorted({member for key in named for member in read[key]})
+        passed = [other["index"] for other in steps if set(members) <= set(other["leaves"])
+                  and line in other["lines"] and MISSING_RE.match(other["answer"]) is None]
+        if not named or not set(members) <= set(step["leaves"]) or line in step["lines"] or not passed:
+            raise ValueError(f"{CAPTURE_PAGE} refuses step {step['index']} for no '{line}' line, which no row names, "
+                             f"whose member the send gives, or which no send leaving the member out gets past: its "
+                             f"capture changed")
+        read_as = {}
+        for key in named:
+            readings = {(tuple(given["headers"]["names"]), given["headers"]["instances"])
+                        for given in emulated.get(key, {}).get("request", {}).values() if "headers" in given}
+            names, instances = readings.pop() if len(readings) == 1 else ((), None)
+            if line.lower() not in (name.lower() for name in names):
+                raise ValueError(f"AWS's emulator reads {key} in a raw message from no '{line}' line, or in two ways, "
+                                 f"which {CAPTURE_PAGE} says stands in for its member: the sources disagree")
+            read_as[key] = {"in": blob, "names": list(names), "instances": instances}
+        stood.append({"line": line, "members": members, "keys": named, "refused": step["index"], "passed": passed,
+                      "read": read_as})
+    if not stood:
+        raise ValueError(f"{CAPTURE_PAGE} refuses no raw send for a header line its message lacks: its capture changed")
+    for step in steps:
+        once = ONE_RE.match(step["answer"])
+        if once is not None and not all(reading["instances"] == "first" for entry in stood
+                                        if entry["line"].lower() == once.group("line").lower()
+                                        for reading in entry["read"].values()):
+            raise ValueError(f"{CAPTURE_PAGE} refuses two '{once.group('line')}' lines, which AWS's emulator reads "
+                             f"every one of: the sources disagree")
+        sender = UNVERIFIED_RE.match(step["answer"])
+        if sender is None:
+            continue
+        for entry in stood:
+            if identity not in entry["keys"]:
+                continue
+            member = entry["members"][0]
+            carried = [_bare(each) for name, each in step["values"] if name.lower() == entry["line"].lower()]
+            expected = step["given"].get(member) if member not in step["leaves"] else (carried or [None])[0]
+            if sender.group("address") != expected:
+                raise ValueError(f"{CAPTURE_PAGE} refuses step {step['index']} naming {sender.group('address')}, "
+                                 f"not the address its {member if member not in step['leaves'] else entry['line']} "
+                                 f"gives: its capture changed")
+    return {"page": CAPTURE_PAGE, "operation": operation, "client": client, "in": blob, "task": document.get("task"),
+            "lines": [{key: entry[key] for key in ("line", "members", "keys", "refused", "passed")}
+                      for entry in stood],
+            "steps": [{"index": step["index"], "leaves": step["leaves"], "lines": step["lines"],
+                       "answer": step["answer"]} for step in steps],
+            "read": {key: reading for entry in stood for key, reading in entry["read"].items()}}
+
+
 def botocore_models() -> tuple[dict[str, dict], str]:
     """The botocore model of each SDK client, and the botocore they are of."""
     data, provenance = resolve_botocore_data(None)
@@ -443,8 +614,8 @@ def botocore_models() -> tuple[dict[str, dict], str]:
 
 
 def read_all(fetch) -> dict[str, str]:
-    """Every page the build reads, by URL: the guide's pages, the examples, the measurement, and the API reference page
-    of each API read here (`unread`) and of each type its request links."""
+    """Every page the build reads, by URL: the guide's pages, the examples, the measurement, the capture, and the API
+    reference page of each API read here (`unread`) and of each type its request links."""
     read = {url: fetch(url) for url in PAGES}
     models, _ = botocore_models()
     for _, operation, client, _ in unread(rows(body(read[ACCESS], ACCESS)), models):
@@ -506,9 +677,13 @@ def build(fetch, models: dict[str, dict] | None = None, provenance: str | None =
             raise ValueError(f"botocore's {default['client']} model gives {default['operation']} no "
                              f"{default['member']}, or answers it on no operation: the page or the model changed")
     applies = applied(fetch(MANAGING), fetch(MAIL_MANAGER), defaults)
+    identity = {"type": measured["type"], "key": "ses:FromAddress"}
+    raw = raw_lines(fetch(CAPTURE), table, keys, models, identity["key"])
+    for key, reading in raw.pop("read").items():
+        keys[(key, raw["client"])]["request"][raw["operation"]]["headers"] = reading
     return {
         "_source": {
-            "pages": [ACCESS, TRANSACTIONAL, SAMPLES_PAGE, MEASURED_PAGE, MANAGING, MAIL_MANAGER,
+            "pages": [ACCESS, TRANSACTIONAL, SAMPLES_PAGE, MEASURED_PAGE, MANAGING, MAIL_MANAGER, CAPTURE_PAGE,
                       "https://docs.aws.amazon.com/ses/latest/APIReference/API_<operation>.html",
                       "https://docs.aws.amazon.com/ses/latest/APIReference-V2/API_<operation>.html"],
             "fetcher": str(Path(__file__).resolve().relative_to(REPO_ROOT)),
@@ -525,25 +700,29 @@ def build(fetch, models: dict[str, dict] | None = None, provenance: str | None =
                     "uses the sending identity's default, which it checks permission for, with the type its policy "
                     "lists that by; and the configuration sets page's and Mail Manager's sentences saying that default "
                     "applies to every message sent from the identity, the latter with the actions whose policy has to "
-                    "include it.",
+                    "include it; and, from a capture on AWS in AWS's evaluation suite, each header line of a v2 "
+                    "SendEmail's raw message standing in for a member a key is read from that the request leaves out, "
+                    "with the steps saying so, each key read from the lines AWS's emulator reads it from in a raw "
+                    "message.",
         },
         "rows": table,
         "keys": sorted(keys.values(), key=lambda entry: (entry["key"], entry["client"])),
         "stated": statements,
-        "identity": {"type": measured["type"], "key": "ses:FromAddress"},
+        "identity": identity,
         "measured": measured,
         "defaults": defaults,
         "applied": applies,
+        "raw": raw,
     }
 
 
 def stale(vendored: dict, access: str, transactional: str, samples: str, measured: str, managing: str,
-          mail_manager: str, fetch=fetch_url) -> bool:
+          mail_manager: str, capture: str, fetch=fetch_url) -> bool:
     """Whether the pages now give something other than the vendored file, its date aside: what
     regen_request_condition_keys.py --verify asks of every condition source, which reads `PAGES`; the API reference's
     pages are read here."""
     given = {ACCESS: access, TRANSACTIONAL: transactional, SAMPLES: samples, MEASURED: measured, MANAGING: managing,
-             MAIL_MANAGER: mail_manager}
+             MAIL_MANAGER: mail_manager, CAPTURE: capture}
     read = read_all(lambda url: given.get(url) or fetch(url))
     return vendored_sources.stale(vendored, build(read.__getitem__), FIELDS)
 

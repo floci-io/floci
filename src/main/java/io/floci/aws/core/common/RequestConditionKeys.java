@@ -380,12 +380,6 @@ final class RequestConditionKeys {
         return list.isString() ? JsonNodes.asText(list) : null;
     }
 
-    /**
-     * The APIs a request of {@code entry} gives the member at {@code member} in, each its protocol and API version
-     * ({@code rest-json/2018-11-29}), where another API serves the operation too and its request carries no such
-     * member, or its page names the operation for no key of it: v2's {@code authorizerType}, on a CreateAuthorizer v1
-     * serves too. Empty for a member of every API serving it.
-     */
     /** Every API the table reads some member of {@code entry} for alone ({@link #memberApis}). */
     static Set<String> entryApis(String entry) {
         Set<String> apis = new HashSet<>();
@@ -393,6 +387,13 @@ final class RequestConditionKeys {
         return apis;
     }
 
+    /**
+     * The APIs a request of {@code entry} gives the member at {@code member} in, each its protocol and API version
+     * ({@code rest-json/2018-11-29}), where another API serves the operation too and its request carries no such
+     * member, or its page names the operation for no key of it: v2's {@code authorizerType}, on a CreateAuthorizer v1
+     * serves too. Where one member of an entry is so limited, each other gives the APIs whose request has it. Empty for
+     * an entry whose every member every API serving it has.
+     */
     static List<String> memberApis(String entry, String member) {
         List<String> apis = new ArrayList<>();
         TABLE.path("memberApis").path(entry).path(member).forEach(api -> apis.add(JsonNodes.asText(api)));

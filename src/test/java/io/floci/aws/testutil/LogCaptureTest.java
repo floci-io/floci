@@ -20,6 +20,7 @@ import java.util.logging.Logger;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -98,6 +99,55 @@ class LogCaptureTest {
         });
 
         assertEquals(List.of("from this thread", "from another thread"), logged);
+    }
+
+    @Test
+    void formattedCallingReadsWhatACallThatMayThrowLogs() {
+        Logger logger = Logger.getLogger(LogCaptureTest.class.getName());
+
+        List<String> logged = LogCapture.formattedCalling(LogCaptureTest.class, () -> {
+            logger.log(Level.INFO, "called {0}", "once");
+            return null;
+        });
+
+        assertEquals(List.of("called once"), logged);
+    }
+
+    @Test
+    void formattedContainingKeepsOnlyTheLinesNamingTheNeedle() {
+        Logger logger = Logger.getLogger(LogCaptureTest.class.getName());
+
+        List<String> logged = LogCapture.formattedContaining(LogCaptureTest.class, "role/a", () -> {
+            logger.log(Level.INFO, "refused {0}", "role/a");
+            logger.log(Level.INFO, "refused {0}", "role/b");
+            return null;
+        });
+
+        assertEquals(List.of("refused role/a"), logged);
+    }
+
+    @Test
+    void formattedCallingRethrowsACheckedExceptionWrapped() {
+        Exception checked = new Exception("checked");
+
+        IllegalStateException thrown = assertThrows(IllegalStateException.class,
+                () -> LogCapture.formattedCalling(LogCaptureTest.class, () -> {
+                    throw checked;
+                }));
+
+        assertEquals(checked, thrown.getCause());
+    }
+
+    @Test
+    void formattedCallingRethrowsAnUncheckedExceptionAsItIs() {
+        IllegalArgumentException unchecked = new IllegalArgumentException("unchecked");
+
+        IllegalArgumentException thrown = assertThrows(IllegalArgumentException.class,
+                () -> LogCapture.formattedCalling(LogCaptureTest.class, () -> {
+                    throw unchecked;
+                }));
+
+        assertSame(unchecked, thrown);
     }
 
     @Test

@@ -1,11 +1,11 @@
 package io.floci.aws.services.mwaa.proxy;
 
-import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.services.mwaa.proxy.IdentityCenterSignIn.DeviceCode;
 import io.floci.aws.services.mwaa.proxy.IdentityCenterSignIn.Role;
 import io.floci.aws.services.mwaa.proxy.IdentityCenterSignIn.SignInException;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testutil.FreePorts;
+import io.floci.core.docker.ContainerExec;
 import io.vertx.core.Vertx;
 import io.vertx.core.http.HttpServer;
 import org.junit.jupiter.api.AfterEach;

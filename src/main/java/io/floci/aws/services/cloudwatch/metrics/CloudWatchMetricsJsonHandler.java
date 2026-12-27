@@ -83,6 +83,7 @@ public class CloudWatchMetricsJsonHandler {
     private final ObjectMapper objectMapper;
     private final OTelEnrichmentService otelEnrichment;
     private final ResourceMetricsConfigurationService resourceMetrics;
+    private final InsightRuleReportService insightRuleReports;
 
     @Inject
     public CloudWatchMetricsJsonHandler(CloudWatchMetricsService metricsService,
@@ -90,13 +91,15 @@ public class CloudWatchMetricsJsonHandler {
                                         CloudWatchMetricStreamsService metricStreamsService,
                                         ObjectMapper objectMapper,
                                         OTelEnrichmentService otelEnrichment,
-                                        ResourceMetricsConfigurationService resourceMetrics) {
+                                        ResourceMetricsConfigurationService resourceMetrics,
+                                        InsightRuleReportService insightRuleReports) {
         this.metricsService = metricsService;
         this.dashboardsService = dashboardsService;
         this.metricStreamsService = metricStreamsService;
         this.objectMapper = objectMapper;
         this.otelEnrichment = otelEnrichment;
         this.resourceMetrics = resourceMetrics;
+        this.insightRuleReports = insightRuleReports;
     }
 
     public Response handle(String action, JsonNode request, String region) {
@@ -105,6 +108,7 @@ public class CloudWatchMetricsJsonHandler {
             case "PutMetricData" -> handlePutMetricData(request, region);
             case "ListMetrics" -> handleListMetrics(request, region);
             case "GetMetricStatistics" -> handleGetMetricStatistics(request, region);
+            case "GetInsightRuleReport" -> handleGetInsightRuleReport(request, region);
             case "PutMetricAlarm" -> handlePutMetricAlarm(request, region);
             case "PutCompositeAlarm" -> handlePutCompositeAlarm(request, region);
             case "DescribeAlarms" -> handleDescribeAlarms(request, region);
@@ -382,6 +386,39 @@ public class CloudWatchMetricsJsonHandler {
         return Response.ok(response).build();
     }
 
+    private Response handleGetInsightRuleReport(JsonNode request, String region) {
+        List<String> metrics = nameListMember(request, "Metrics");
+        InsightRuleReportService.Report report = insightRuleReports.report(new InsightRuleReportService.ReportRequest(
+                JsonNodes.asText(request.path("RuleName"), null), parseInstantNode(request.path("StartTime")),
+                parseInstantNode(request.path("EndTime")), integer(request, "Period"),
+                integer(request, "MaxContributorCount"), metrics == null ? List.of() : metrics,
+                JsonNodes.asText(request.path("OrderBy"), null)), region);
+        ObjectNode response = objectMapper.createObjectNode();
+        ArrayNode keyLabels = response.putArray("KeyLabels");
+        report.keyLabels().forEach(keyLabels::add);
+        response.put("AggregationStatistic", report.aggregationStatistic());
+        response.put("AggregateValue", report.aggregateValue());
+        response.put("ApproximateUniqueCount", report.uniqueCount());
+        ArrayNode contributors = response.putArray("Contributors");
+        for (InsightRuleReportService.Contributor contributor : report.contributors()) {
+            ObjectNode node = contributors.addObject();
+            ArrayNode keys = node.putArray("Keys");
+            contributor.keys().forEach(keys::add);
+            node.put("ApproximateAggregateValue", contributor.value());
+            ArrayNode datapoints = node.putArray("Datapoints");
+            contributor.datapoints().forEach((timestamp, value) -> datapoints.addObject()
+                    .put("Timestamp", timestamp.getEpochSecond()).put("ApproximateValue", value));
+        }
+        if (report.metricDatapoints() != null) {
+            ArrayNode datapoints = response.putArray("MetricDatapoints");
+            for (InsightRuleReportService.MetricDatapoint datapoint : report.metricDatapoints()) {
+                ObjectNode node = datapoints.addObject().put("Timestamp", datapoint.timestamp().getEpochSecond());
+                datapoint.statistics().forEach(node::put);
+            }
+        }
+        return Response.ok(response).build();
+    }
+
     private Response handlePutMetricAlarm(JsonNode request, String region) {
         MetricAlarm alarm = new MetricAlarm();
         parseAlarmFields(request, alarm);
@@ -419,7 +456,7 @@ public class CloudWatchMetricsJsonHandler {
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
-    /** An integer member of a PutMetricAlarm request: null when absent or null, an integer otherwise. */
+    /** An integer member of a request: null when absent or null, an integer otherwise. */
     private static BigInteger integer(JsonNode request, String member) {
         JsonNode node = request.get(member);
         if (node == null || node.isNull()) {
@@ -818,12 +855,15 @@ public class CloudWatchMetricsJsonHandler {
             }
         }
 
-        List<CloudWatchMetricsService.MetricDataResult> results =
-                metricsService.getMetricData(queries, startTime, endTime, region);
+        PaginatedResult<CloudWatchMetricsService.MetricDataResult> page =
+                metricsService.getMetricData(queries, startTime, endTime,
+                        JsonNodes.asText(request.path("ScanBy"), null),
+                        Pagination.parseMaxResults(request, "MaxDatapoints", "MalformedInput"),
+                        Pagination.parseNextToken(request, "NextToken", "MalformedInput"), region);
 
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode resultsArray = response.putArray("MetricDataResults");
-        for (CloudWatchMetricsService.MetricDataResult r : results) {
+        for (CloudWatchMetricsService.MetricDataResult r : page.items()) {
             ObjectNode rNode = resultsArray.addObject();
             rNode.put("Id", r.id());
             rNode.put("Label", r.label());
@@ -838,6 +878,9 @@ public class CloudWatchMetricsJsonHandler {
             for (Double v : r.values()) {
                 valArray.add(v);
             }
+        }
+        if (page.nextToken() != null) {
+            response.put("NextToken", page.nextToken());
         }
         return Response.ok(response).build();
     }

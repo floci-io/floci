@@ -299,11 +299,11 @@ Floci supports local emulation for application services, data services, eventing
 | Core app services | S3, SQS, SNS, DynamoDB, Lambda, Lambda MicroVMs, Lambda Web Functions, IAM, STS, KMS, Payment Cryptography, Payment Cryptography data plane, Secrets Manager, SSM |
 | Events and workflows | EventBridge, EventBridge V2, EventBridge Pipes, EventBridge Scheduler, Step Functions, SWF, CloudWatch Logs, CloudWatch Metrics, CloudWatch OAM, CloudWatch Observability Admin, CloudWatch RUM, X-Ray, Managed Prometheus (AMP) |
 | API and identity | API Gateway REST, API Gateway v2, AppSync, Cognito, Cognito Identity, ACM, Route53, Route 53 Resolver, Cloud Map, Global Accelerator |
-| Containers and compute | ECS, EC2, EC2 Instance Connect, Lightsail, EKS, MWAA, ECR, EFS, CodeBuild, CodeDeploy, CodePipeline, CodeGuru Reviewer, CodeArtifact, AWS Batch, Auto Scaling, Application Auto Scaling, Elastic Beanstalk, ELB v2, ELB Classic |
+| Containers and compute | ECS, EC2, EC2 Instance Connect, Lightsail, AWS Amplify, AWS Amplify UI Builder, EKS, MWAA, ECR, EFS, CodeBuild, CodeDeploy, CodePipeline, CodeGuru Reviewer, CodeArtifact, AWS Batch, Auto Scaling, Application Auto Scaling, Elastic Beanstalk, ELB v2, ELB Classic |
 | Data, analytics, and AI | Athena, Glue, Lake Formation, EMR, EMR on EKS, EMR Serverless, Redshift, Redshift Data API, Redshift Serverless, Firehose, Managed Service for Apache Flink, OpenSearch, S3 Tables, S3 Vectors, Textract, Transcribe, Comprehend, Rekognition, Translate, Bedrock, Bedrock Runtime, Bedrock AgentCore, Bedrock AgentCore Control, Amazon SageMaker, QuickSight |
 | Databases and caching | Aurora DSQL, RDS, RDS Data API, Neptune, DocumentDB, DMS, MemoryDB, ElastiCache, Timestream for InfluxDB |
 | Messaging and transfer | SES, Kinesis, Kinesis Video Streams, MSK, Amazon MQ, Transfer Family, DataSync, IoT Core, Amazon Connect, Amazon AppIntegrations |
-| Security and governance | AWS Signer, AWS Network Firewall, AWS RAM, Service Quotas, WAF v2, GuardDuty, Amazon Inspector, CloudTrail, CloudFront, AWS Resource Groups, Resource Groups Tagging API, Resource Explorer 2, CloudHSM v2, Organizations, AWS Account Management, IAM Access Analyzer, IAM Identity Center (SSO Admin, OIDC, Access Portal, SCIM), Identity Store, Amazon Macie, Amazon Detective, Security Hub, Amazon Verified Permissions, Control Catalog, Control Tower, Service Catalog, AWS Marketplace |
+| Security and governance | AWS Signer, IAM Roles Anywhere, AWS Network Firewall, AWS RAM, Service Quotas, WAF v2, GuardDuty, Amazon Inspector, CloudTrail, CloudFront, AWS Resource Groups, Resource Groups Tagging API, Resource Explorer 2, CloudHSM v2, Organizations, AWS Account Management, IAM Access Analyzer, IAM Identity Center (SSO Admin, OIDC, Access Portal, SCIM), Identity Store, Amazon Macie, Amazon Detective, Security Hub, Amazon Verified Permissions, Control Catalog, Control Tower, Service Catalog, AWS Marketplace |
 | Cost and billing | AWS Budgets, Pricing, Cost Explorer, Cost and Usage Reports, BCM Pricing Calculator, BCM Data Exports |
 | Resilience, backup, and config | AWS FIS, AWS Backup, Amazon Data Lifecycle Manager, AWS Config, AppConfig, AppConfigData, CloudFormation, Cloud Control API |
 
@@ -342,6 +342,7 @@ For operation-level compatibility, see the [Services Overview](https://floci.io/
 | CloudWatch Metrics | In-process | Custom metrics, statistics, alarms |
 | CloudWatch OAM | In-process | Full 15-operation sink, policy, cross-account link, and tagging API |
 | CloudWatch Observability Admin | In-process | Resource tags for telemetry: start, stop and status, with the Resource Explorer managed view it reads |
+| Managed Prometheus (AMP) | In-process with real Docker | Workspaces, rule groups, alert managers, scrapers and anomaly detectors; remote write, PromQL, rules and alerts on a real Cortex, scrapers as real collectors, detectors scored by a Random Cut Forest sidecar |
 | ElastiCache | Real Docker | Redis / Valkey protocol, IAM auth, SigV4 validation |
 | MemoryDB | Real Docker | Redis / Valkey protocol via real containers; JSON 1.1 control plane; reuses ElastiCache RESP proxy |
 | Aurora DSQL | Real Docker, mock mode available | PostgreSQL 16 per cluster behind a TLS endpoint with IAM token auth, `AWS IAM GRANT` role mappings; not yet DSQL's limits and async indexes |
@@ -388,6 +389,9 @@ For operation-level compatibility, see the [Services Overview](https://floci.io/
 | AWS Backup | In-process | Vaults, backup plans, selections, simulated job lifecycle, recovery points |
 | Amazon Data Lifecycle Manager | In-process | Lifecycle policy and tag management; schedules are stored but do not create snapshots or AMIs |
 | AWS Signer | In-process | Signing profiles with versioning, cross-account permissions, the three AWS signing platforms, and signing job records; a job completes as `Succeeded` without producing a signature or writing to S3 |
+| AWS Amplify | In-process, Docker for builds | Hosting apps, branches, builds of a repository, manual deployments, webhooks, backend environments and tags; deployed sites are served by host name, with access logs |
+| AWS Amplify UI Builder | In-process | Components, forms and themes with their exports, feature flags and tags |
+| IAM Roles Anywhere | In-process | Control plane for trust anchors, profiles, attribute mappings, CRLs, subjects, notification settings, and tags; `CreateSession` data plane is out of scope |
 | AWS FIS | In-process | All 26 management APIs for templates, experiments, target accounts, action and target discovery, safety lever, tagging, and pagination; experiment execution is a safe control-plane simulation and does not inject faults into other services |
 | AWS Config | In-process | Config rules, evaluation-driven compliance (PutEvaluations, compliance details and summaries), configuration recorders, delivery channels, retention configuration, conformance packs, organization config rules, tagging |
 | Organizations | In-process | Organizations, roots, nested OUs, member accounts, all policy types with `FullAWSAccess` and effective-policy inheritance, trusted service access, delegated administrators, resource policy, and the full invitation/handshake flow; created accounts are usable Floci accounts and member accounts can read the organization they belong to |
@@ -424,6 +428,7 @@ Floci runs real Docker containers when in-process emulation would provide insuff
 | Neptune (openCypher) | `neo4j:5-community` | Neo4j backend when `FLOCI_SERVICES_NEPTUNE_DB_TYPE=neo4j`; openCypher over Bolt |
 | DocumentDB | `mongo:7.0` | MongoDB engine; MongoDB wire protocol on port 27017 |
 | MSK | `redpandadata/redpanda:v26.3.1` | Kafka-compatible broker via Redpanda |
+| AWS Amplify | `node:22` | Builds of a connected app; set another image with `FLOCI_SERVICES_AMPLIFY_DEFAULT_BUILD_IMAGE` |
 | Amazon MQ | `rabbitmq:3-management` | RabbitMQ broker; AMQP on port 5672, management console on 15672 |
 | Managed Service for Apache Flink | `apache/flink:<version>` | Apache Flink JobManager; image chosen per RuntimeEnvironment (FLINK-1_15 … FLINK-1_20, FLINK-2_0 … FLINK-2_3) |
 | EC2 | AMI-mapped Linux images | Linux containers, SSH key injection, UserData, IMDS, IAM credentials |
@@ -432,6 +437,7 @@ Floci runs real Docker containers when in-process emulation would provide insuff
 | MWAA | `apache/airflow:<version>-python3.12` (`-python3.11` through 2.10.x) + `postgres:16-alpine` | Real Apache Airflow 2 (LocalExecutor: scheduler + webserver) or 3 (scheduler + DAG processor + API server) with its own Postgres metadata DB; webserver/CLI reachable via Floci's proxy |
 | CodeBuild | User-specified environment image | Buildspec execution, log streaming, S3 artifact upload |
 | OpenSearch | `opensearchproject/opensearch:2` | Full OpenSearch engine with REST API |
+| Managed Prometheus (AMP) | `quay.io/cortexproject/cortex:v1.22.0`, `prom/prometheus:v3.17.0`, `public.ecr.aws/aws-observability/aws-otel-collector:v0.51.0`, `danielqsj/kafka-exporter:v1.12.0`, `prometheuscommunity/elasticsearch-exporter:v1.11.0`, `floci/floci-sidecar-rcf:0.2.0` | Cortex serves every workspace's remote write, PromQL, rules and Alertmanager; each scraper runs a Prometheus agent, or an OpenTelemetry collector for a CloudWatch destination, with kafka_exporter or elasticsearch_exporter beside it for an MSK or OpenSearch source; anomaly detectors are scored with Random Cut Forest via a [Floci sidecar](https://github.com/floci-io/floci-sidecars) |
 | ECR | `registry:2` | OCI-compatible registry for docker push and docker pull |
 | Verified Permissions | `floci/floci-sidecar-cedar:1.1.0` | Cedar 4 policy parsing, schema validation and authorization decisions, via a [Floci sidecar](https://github.com/floci-io/floci-sidecars) |
 | AppSync | `floci/floci-sidecar-graphql:0.2.1` | graphql-java schema validation, query planning and execution, via a [Floci sidecar](https://github.com/floci-io/floci-sidecars) |

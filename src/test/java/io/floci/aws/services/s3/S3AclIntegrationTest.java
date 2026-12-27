@@ -15,7 +15,7 @@ import static org.hamcrest.Matchers.not;
 class S3AclIntegrationTest {
 
     private static final String BUCKET = "acl-test-bucket";
-    private static final String ALL_USERS_GROUP_URI = "http://acs.amazonaws.com/groups/global/AllUsers";
+    private static final String ALL_USERS_GROUP_URI = S3AclPolicyTest.ALL_USERS_GROUP_URI;
     private static final String AUTHENTICATED_USERS_GROUP_URI = "http://acs.amazonaws.com/groups/global/AuthenticatedUsers";
     private static final String LOG_DELIVERY_GROUP_URI = "http://acs.amazonaws.com/groups/s3/LogDelivery";
     private static String multipartUploadId;
@@ -286,7 +286,7 @@ class S3AclIntegrationTest {
             .statusCode(200)
             .body(containsString(ALL_USERS_GROUP_URI))
             .body(containsString("<Permission>READ</Permission>"))
-            .body(containsString("<Permission>FULL_CONTROL</Permission>"));
+            .body(not(containsString("<Permission>FULL_CONTROL</Permission>")));
     }
 
     @Test

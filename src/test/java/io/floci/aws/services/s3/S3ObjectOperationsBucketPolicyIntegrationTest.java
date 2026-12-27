@@ -218,14 +218,10 @@ class S3ObjectOperationsBucketPolicyIntegrationTest {
     }
 
     @Test
-    void anObjectCreationOffersItsTagAndObjectLockKeys() {
+    void anObjectCreationOffersItsTagKeys() {
         String bucket = lockedBucket();
         policy(bucket, denyWhen("{\"StringEquals\":{\"s3:RequestObjectTag/env\":\"secret\"}}",
                 "s3:PutObjectTagging")
-                + "," + denyWhen("{\"StringEquals\":{\"s3:object-lock-mode\":\"COMPLIANCE\"}}",
-                "s3:PutObjectRetention")
-                + "," + denyWhen("{\"StringEquals\":{\"s3:object-lock-legal-hold\":\"ON\"}}",
-                "s3:PutObjectLegalHold")
                 + "," + denyWhen("{\"ForAnyValue:StringEquals\":{\"s3:RequestObjectTagKeys\":\"blocked\"}}",
                 "s3:PutObject"));
 
@@ -237,56 +233,44 @@ class S3ObjectOperationsBucketPolicyIntegrationTest {
                 .then().statusCode(200);
         owner().header("x-amz-tagging", "blocked=yes").body("x").when().put(bucket + "/blocked")
                 .then().statusCode(403);
-        owner().header("x-amz-object-lock-mode", "COMPLIANCE")
-                .header("x-amz-object-lock-retain-until-date", "2031-01-01T00:00:00Z")
-                .body("x").when().put(bucket + "/compliance").then().statusCode(403);
+    }
+
+    @Test
+    void theTaggingBodyOffersItsKeys() {
+        String bucket = lockedBucket();
+        owner().body("x").when().put(bucket + "/doc").then().statusCode(200);
+        policy(bucket, denyWhen("{\"StringEquals\":{\"s3:RequestObjectTag/env\":\"secret\"}}",
+                "s3:PutObjectTagging"));
+
+        owner().queryParam("tagging", "").body(tagging("secret")).when().put(bucket + "/doc").then().statusCode(403);
+        owner().queryParam("tagging", "").body(tagging("open")).when().put(bucket + "/doc").then().statusCode(200);
+    }
+
+    /**
+     * No AWS source says which header or body member of a request each Object Lock key holds, so S3's own check offers
+     * none of them: a bucket policy denying on one refuses neither an object creation setting Object Lock nor a
+     * retention or legal hold change.
+     */
+    @Test
+    void theObjectLockKeysAreOfferedToNoBucketPolicy() {
+        String bucket = lockedBucket();
+        owner().body("x").when().put(bucket + "/doc").then().statusCode(200);
+        policy(bucket, denyWhen("{\"StringEquals\":{\"s3:object-lock-mode\":\"GOVERNANCE\"}}",
+                "s3:PutObject", "s3:PutObjectRetention")
+                + "," + denyWhen("{\"NumericGreaterThan\":{\"s3:object-lock-remaining-retention-days\":\"1\"}}",
+                "s3:PutObjectRetention")
+                + "," + denyWhen("{\"StringEquals\":{\"s3:object-lock-legal-hold\":\"ON\"}}",
+                "s3:PutObject", "s3:PutObjectLegalHold"));
+
         owner().header("x-amz-object-lock-mode", "GOVERNANCE")
                 .header("x-amz-object-lock-retain-until-date", "2031-01-01T00:00:00Z")
                 .body("x").when().put(bucket + "/governance").then().statusCode(200);
         owner().header("x-amz-object-lock-legal-hold", "ON").body("x").when().put(bucket + "/held")
-                .then().statusCode(403);
-        owner().header("x-amz-object-lock-legal-hold", "OFF").body("x").when().put(bucket + "/released")
                 .then().statusCode(200);
-    }
-
-    /**
-     * The s3:PutObjectTagging a tagged creation needs is offered the keys the Service Reference gives that action,
-     * the request's tags, and not the creation's Object Lock keys, which s3:PutObject and their own actions take.
-     */
-    @Test
-    void theTaggingActionACreationNeedsIsOfferedOnlyItsTagKeys() {
-        String bucket = lockedBucket();
-        policy(bucket, denyWhen("{\"StringEquals\":{\"s3:object-lock-legal-hold\":\"ON\"}}", "s3:PutObjectTagging")
-                + "," + denyWhen("{\"StringEquals\":{\"s3:RequestObjectTag/env\":\"secret\"}}", "s3:PutObjectTagging"));
-        owner().header("x-amz-tagging", "env=a").header("x-amz-object-lock-legal-hold", "ON").body("x")
-                .when().put(bucket + "/held").then().statusCode(200);
-        owner().header("x-amz-tagging", "env=secret").header("x-amz-object-lock-legal-hold", "ON").body("x")
-                .when().put(bucket + "/secret").then().statusCode(403);
-    }
-
-    @Test
-    void theTaggingRetentionAndLegalHoldBodiesOfferTheirKeys() {
-        String bucket = lockedBucket();
-        owner().body("x").when().put(bucket + "/doc").then().statusCode(200);
-        policy(bucket, denyWhen("{\"StringEquals\":{\"s3:RequestObjectTag/env\":\"secret\"}}",
-                "s3:PutObjectTagging")
-                + "," + denyWhen("{\"StringEquals\":{\"s3:object-lock-mode\":\"COMPLIANCE\"}}",
-                "s3:PutObjectRetention")
-                + "," + denyWhen("{\"NumericGreaterThan\":{\"s3:object-lock-remaining-retention-days\":\"3650\"}}",
-                "s3:PutObjectRetention")
-                + "," + denyWhen("{\"StringEquals\":{\"s3:object-lock-legal-hold\":\"ON\"}}",
-                "s3:PutObjectLegalHold"));
-
-        owner().queryParam("tagging", "").body(tagging("secret")).when().put(bucket + "/doc").then().statusCode(403);
-        owner().queryParam("tagging", "").body(tagging("open")).when().put(bucket + "/doc").then().statusCode(200);
-        owner().queryParam("retention", "").body(retention("COMPLIANCE", "2031-01-01T00:00:00Z"))
-                .when().put(bucket + "/doc").then().statusCode(403);
-        owner().queryParam("retention", "").body(retention("GOVERNANCE", "2045-01-01T00:00:00Z"))
-                .when().put(bucket + "/doc").then().statusCode(403);
         owner().queryParam("retention", "").body(retention("GOVERNANCE", "2031-01-01T00:00:00Z"))
                 .when().put(bucket + "/doc").then().statusCode(200);
-        owner().queryParam("legal-hold", "").body(legalHold("ON")).when().put(bucket + "/doc").then().statusCode(403);
-        owner().queryParam("legal-hold", "").body(legalHold("OFF")).when().put(bucket + "/doc").then().statusCode(200);
+        owner().queryParam("legal-hold", "").body("<LegalHold><Status>ON</Status></LegalHold>")
+                .when().put(bucket + "/doc").then().statusCode(200);
     }
 
     @Test
@@ -394,10 +378,6 @@ class S3ObjectOperationsBucketPolicyIntegrationTest {
 
     private static String retention(String mode, String until) {
         return "<Retention><Mode>" + mode + "</Mode><RetainUntilDate>" + until + "</RetainUntilDate></Retention>";
-    }
-
-    private static String legalHold(String status) {
-        return "<LegalHold><Status>" + status + "</Status></LegalHold>";
     }
 
     private static String denyWhen(String condition, String... actions) {

@@ -20,7 +20,6 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
-import java.time.Instant;
 import java.util.List;
 
 /**
@@ -152,10 +151,10 @@ public class ControlTowerController {
     public Response getLandingZoneOperation(@Context HttpHeaders headers, String body) {
         JsonNode request = parse(body);
         String opId = requireText(request, "operationIdentifier");
-        String operationType = service.getOperationType(
+        ControlTowerService.Operation operation = service.landingZoneOperation(
                 requestContext.getAccountId(), regionResolver.resolveRegion(headers), opId);
         ObjectNode response = objectMapper.createObjectNode();
-        response.set("operationDetails", operationDetailsNode(opId, operationType));
+        response.set("operationDetails", operationDetailsNode(operation));
         return Response.ok(response).build();
     }
 
@@ -188,6 +187,13 @@ public class ControlTowerController {
         ArrayNode array = response.putArray("baselines");
         array.addAll(baselines);
         return Response.ok(response).build();
+    }
+
+    @POST
+    @Path("/get-baseline")
+    public Response getBaseline(@Context HttpHeaders headers, String body) {
+        String identifier = requireText(parse(body), "baselineIdentifier");
+        return Response.ok(service.getBaseline(regionResolver.resolveRegion(headers), identifier)).build();
     }
 
     @POST
@@ -232,6 +238,16 @@ public class ControlTowerController {
     }
 
     @POST
+    @Path("/disable-baseline")
+    public Response disableBaseline(@Context HttpHeaders headers, String body) {
+        String opId = service.disableBaseline(
+                requestContext.getAccountId(), regionResolver.resolveRegion(headers), parse(body));
+        ObjectNode response = objectMapper.createObjectNode();
+        response.put("operationIdentifier", opId);
+        return Response.ok(response).build();
+    }
+
+    @POST
     @Path("/reset-enabled-baseline")
     public Response resetEnabledBaseline(@Context HttpHeaders headers, String body) {
         JsonNode request = parse(body);
@@ -258,10 +274,10 @@ public class ControlTowerController {
     public Response getBaselineOperation(@Context HttpHeaders headers, String body) {
         JsonNode request = parse(body);
         String opId = requireText(request, "operationIdentifier");
-        String operationType = service.getBaselineOperationType(
+        ControlTowerService.Operation operation = service.baselineOperation(
                 requestContext.getAccountId(), regionResolver.resolveRegion(headers), opId);
         ObjectNode response = objectMapper.createObjectNode();
-        response.set("baselineOperation", operationDetailsNode(opId, operationType));
+        response.set("baselineOperation", operationDetailsNode(operation));
         return Response.ok(response).build();
     }
 
@@ -321,14 +337,16 @@ public class ControlTowerController {
         return summary;
     }
 
-    private ObjectNode operationDetailsNode(String operationIdentifier, String operationType) {
+    private ObjectNode operationDetailsNode(ControlTowerService.Operation operation) {
         ObjectNode node = objectMapper.createObjectNode();
-        node.put("operationIdentifier", operationIdentifier);
-        node.put("operationType", operationType);
-        node.put("status", ControlTowerService.OP_SUCCEEDED);
-        String now = Instant.now().toString();
-        node.put("startTime", now);
-        node.put("endTime", now);
+        node.put("operationIdentifier", operation.identifier());
+        node.put("operationType", operation.type());
+        node.put("status", operation.status());
+        if (operation.statusMessage() != null) {
+            node.put("statusMessage", operation.statusMessage());
+        }
+        node.put("startTime", operation.time().toString());
+        node.put("endTime", operation.time().toString());
         return node;
     }
 

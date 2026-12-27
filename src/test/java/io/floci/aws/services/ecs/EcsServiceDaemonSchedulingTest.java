@@ -149,8 +149,7 @@ class EcsServiceDaemonSchedulingTest {
         service.reconcileServices();
         // Both attempts died on launch, so they are the STOPPED tasks: ListTasks only returns the
         // running ones unless a desired status is asked for, as on AWS.
-        long attempts = service.describeTasks(null,
-                service.listTasks(null, null, "STOPPED", null, REGION), REGION).size();
+        long attempts = EcsServiceFixtures.tasksOfEveryCluster(service, "STOPPED", REGION).size();
         assertEquals(2, attempts, "the uncovered instance is retried on the next tick");
     }
 
@@ -169,7 +168,7 @@ class EcsServiceDaemonSchedulingTest {
         // Teardown in flight (or stranded there): the slot is still taken, no duplicate.
         task.setLastStatus("STOPPING");
         service.reconcileServices();
-        List<EcsTask> all = service.describeTasks(null, service.listTasks(null, null, null, null, REGION), REGION);
+        List<EcsTask> all = EcsServiceFixtures.tasksOfEveryCluster(service, "RUNNING", REGION);
         assertEquals(1, all.size(), "no replacement next to a STOPPING daemon task");
         assertEquals(0, service.describeServices("daemon-stopping", List.of("daemon-svc"), REGION)
                 .getFirst().getRunningCount());
@@ -201,7 +200,7 @@ class EcsServiceDaemonSchedulingTest {
         assertConvergedOn(service, "daemon-roll", revision2, Set.of(a, b));
         List<EcsTask> running = runningTasks(service);
         assertTrue(Collections.disjoint(oldTasks, taskArns(running)), "every old-revision task is replaced");
-        for (EcsTask old : service.describeTasks(null, List.copyOf(oldTasks), REGION)) {
+        for (EcsTask old : service.describeTasks("daemon-roll", List.copyOf(oldTasks), REGION)) {
             assertEquals("STOPPED", old.getLastStatus());
             assertEquals("ServiceSchedulerInitiated", old.getStopCode());
         }
@@ -301,7 +300,7 @@ class EcsServiceDaemonSchedulingTest {
             stale.setDesiredStatus("RUNNING");
             current.setContainerInstanceArn(a.getContainerInstanceArn());
             service.updateContainerInstancesState("daemon-pair", List.of(b.getContainerInstanceArn()), "DRAINING", REGION);
-            if (!service.listTasks(null, null, null, null, REGION).getFirst().equals(stale.getTaskArn())) {
+            if (!service.listTasks("daemon-pair", null, null, null, REGION).getFirst().equals(stale.getTaskArn())) {
                 continue;
             }
 
@@ -509,9 +508,9 @@ class EcsServiceDaemonSchedulingTest {
     }
 
     private static List<EcsTask> allTasks(EcsService service) {
-        List<String> arns = new ArrayList<>(service.listTasks(null, null, null, null, REGION));
-        arns.addAll(service.listTasks(null, null, "STOPPED", null, REGION));
-        return service.describeTasks(null, arns, REGION);
+        List<EcsTask> tasks = new ArrayList<>(EcsServiceFixtures.tasksOfEveryCluster(service, "RUNNING", REGION));
+        tasks.addAll(EcsServiceFixtures.tasksOfEveryCluster(service, "STOPPED", REGION));
+        return tasks;
     }
 
     private static Set<String> taskArns(List<EcsTask> tasks) {
@@ -519,7 +518,7 @@ class EcsServiceDaemonSchedulingTest {
     }
 
     private static List<EcsTask> runningTasks(EcsService service) {
-        return service.describeTasks(null, service.listTasks(null, null, null, null, REGION), REGION).stream()
+        return EcsServiceFixtures.tasksOfEveryCluster(service, "RUNNING", REGION).stream()
                 .filter(t -> "RUNNING".equals(t.getLastStatus()))
                 .toList();
     }

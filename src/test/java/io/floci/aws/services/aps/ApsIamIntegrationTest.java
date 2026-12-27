@@ -27,7 +27,6 @@ import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import io.restassured.response.Response;
-import io.restassured.specification.RequestSpecification;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
@@ -52,7 +51,6 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import static io.floci.aws.testing.IamTestPolicies.allow;
 import static io.floci.aws.testing.SignedRestRequests.denied;
-import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.nullValue;
@@ -277,7 +275,7 @@ class ApsIamIntegrationTest {
              SignedIamUsers.User granter = SignedIamUsers.createUser(endpoint, "aps-cmk-", "access",
                      statements(create, describe, grant))) {
             refusedByKms(send(none, "POST", "/workspaces", body), "kms:DescribeKey");
-            refusedByKms(querySigned(none, "/workspaces", body), "kms:DescribeKey");
+            refusedByKms(sendPresigned(none.signer("aps"), "POST", "/workspaces", body), "kms:DescribeKey");
             refusedByKms(send(describer, "POST", "/workspaces", body), "kms:CreateGrant");
             send(admin, "GET", "/workspaces?alias=" + alias, null).then().statusCode(200)
                     .body("workspaces.size()", equalTo(0));
@@ -328,12 +326,12 @@ class ApsIamIntegrationTest {
             // A create signed in the query string is served in the Region its credential names, as are AMP's requests
             // to AWS KMS for it.
             AwsRequestSigner westAdmin = admin.inRegion("us-west-2");
-            Response westCreated = querySigned(westAdmin, "/workspaces", "{\"alias\":\"" + alias
+            Response westCreated = sendPresigned(westAdmin, "POST", "/workspaces", "{\"alias\":\"" + alias
                     + "-west\",\"kmsKeyArn\":\"" + elsewhere + "\"}");
             String westId = westCreated.path("workspaceId");
             try {
                 westCreated.then().statusCode(202).body("arn", containsString(":us-west-2:"));
-                querySigned(westAdmin, "GET", "/workspaces/" + westId, null).then().statusCode(200)
+                sendPresigned(westAdmin, "GET", "/workspaces/" + westId, null).then().statusCode(200)
                         .body("workspace.kmsKeyArn", equalTo(elsewhere));
                 List<GrantListEntry> grants = west.listGrants(request -> request.keyId(elsewhere)).grants();
                 assertEquals(1, grants.size(), String.valueOf(grants));
@@ -355,24 +353,8 @@ class ApsIamIntegrationTest {
         }
     }
 
-    /** {@code body} sent to {@code path} by {@code user}, signed in the query string. */
-    private Response querySigned(SignedIamUsers.User user, String path, String body) throws Exception {
-        return querySigned(user.signer("aps"), "POST", path, body);
-    }
-
-    private Response querySigned(AwsRequestSigner signer, String path, String body) throws Exception {
-        return querySigned(signer, "POST", path, body);
-    }
-
-    /** A {@code method} request to {@code path} with {@code body}, if any, signed by {@code signer} in its query. */
-    private Response querySigned(AwsRequestSigner signer, String method, String path, String body) throws Exception {
-        byte[] payload = body == null ? new byte[0] : body.getBytes(StandardCharsets.UTF_8);
-        URI signed = signer.presignedUri(method, endpoint.resolve(path), Map.of(), payload);
-        RequestSpecification request = given().urlEncodingEnabled(false);
-        if (body != null) {
-            request = request.contentType("application/json").body(body);
-        }
-        return request.request(method, signed);
+    private Response sendPresigned(AwsRequestSigner signer, String method, String path, String body) throws Exception {
+        return SignedRestRequests.sendPresigned(endpoint, signer, method, path, body, "application/json");
     }
 
     /** Refused because AWS KMS refuses AMP's request on the caller's behalf, as AMP answers it. */
@@ -641,10 +623,45 @@ class ApsIamIntegrationTest {
         }
     }
 
+    @Test
+    void aWorkspaceInAnOptInRegionPublishesToATopicInAnotherRegionAsTheRegionalPrincipalAmpsGuideLists()
+            throws Exception {
+        AwsRequestSigner capeTown = admin.inRegion("af-south-1");
+        Response created = send(capeTown, "POST", "/workspaces", "{}").then().statusCode(202).extract().response();
+        String workspaceId = created.path("workspaceId");
+        try {
+            String arn = created.path("arn");
+            String topicArn = sns(snsAdmin, "CreateTopic", Map.of("Name", "alerts-" + workspaceId.substring(3, 11)))
+                    .then().statusCode(200)
+                    .extract().xmlPath().getString("CreateTopicResponse.CreateTopicResult.TopicArn");
+            try {
+                Map<String, String> publish = Map.of("TopicArn", topicArn, "Message", "firing");
+                ServicePrincipalKeys.Key key = keys.issue("aps", arn, AwsArnUtils.parse(arn).accountId());
+                AwsRequestSigner amp = AwsRequestSigner.signedAs(key.accessKeyId(), key.secretAccessKey(), "sns");
+                // "To use an SNS topic from a non-opt-in Region (such as us-east-1) with an opt-in Region (such as
+                // af-south-1), you need to use the Regional service principal format."
+                setTopicPolicy(topicArn, ampMayPublish(topicArn, "\"sns:Publish\"", arn));
+                sns(amp, "Publish", publish).then().statusCode(403);
+                setTopicPolicy(topicArn,
+                        ampMayPublish("af-south-1.aps.amazonaws.com", topicArn, "\"sns:Publish\"", arn));
+                sns(amp, "Publish", publish).then().statusCode(200);
+            } finally {
+                sns(snsAdmin, "DeleteTopic", Map.of("TopicArn", topicArn)).then().statusCode(200);
+            }
+        } finally {
+            send(capeTown, "DELETE", "/workspaces/" + workspaceId, null).then().statusCode(202);
+        }
+    }
+
     /** The statement AMP's guide has a topic's owner add, allowing {@code actions} to AMP acting for a workspace. */
     private static String ampMayPublish(String topicArn, String actions, String workspaceArn) {
+        return ampMayPublish("aps.amazonaws.com", topicArn, actions, workspaceArn);
+    }
+
+    /** As {@link #ampMayPublish(String, String, String)}, allowing them to {@code principal}. */
+    private static String ampMayPublish(String principal, String topicArn, String actions, String workspaceArn) {
         return "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Sid\":\"Allow_Publish_Alarms\",\"Effect\":\"Allow\","
-                + "\"Principal\":{\"Service\":\"aps.amazonaws.com\"},\"Action\":" + actions + ","
+                + "\"Principal\":{\"Service\":\"" + principal + "\"},\"Action\":" + actions + ","
                 + "\"Condition\":{\"ArnEquals\":{\"aws:SourceArn\":\"" + workspaceArn + "\"},"
                 + "\"StringEquals\":{\"AWS:SourceAccount\":\"" + workspaceArn.split(":")[4] + "\"}},"
                 + "\"Resource\":\"" + topicArn + "\"}]}";
@@ -785,7 +802,7 @@ class ApsIamIntegrationTest {
         ScraperCollectorManager.Role writer = ScraperCollectorManager.role(scraper,
                 ScraperCollectorManager.configuredRole(scraper, "targetRoleArn"), "writer");
         cleanup.register(() -> writer.revoke(sessions));
-        SessionCredential session = writer.current(sessions, Instant.now()).orElseThrow();
+        SessionCredential session = writer.current(sessions, () -> true, Instant.now()).orElseThrow();
         AwsRequestSigner signer = AwsRequestSigner.signedAs(session.getAccessKeyId(), session.getSecretAccessKey(),
                 "aps").withSessionToken(session.getSessionToken());
 
@@ -793,6 +810,78 @@ class ApsIamIntegrationTest {
                 "/workspaces/" + workspace.getWorkspaceId() + "/api/v1/remote_write", "samples",
                 "application/x-protobuf").then().statusCode(200);
         assertEquals(other + "_" + workspace.getWorkspaceId(), tenant.get());
+    }
+
+    // Catches: a Prometheus-compatible request of another account, which names the workspace by its id alone,
+    // answered as not found or decided on a workspace of the caller's account, so the owner's policy never grants it;
+    // one the owner's policy allows forwarded as the caller's tenant; the owner's policy granting a caller whose own
+    // policies do not, or the caller's own without the owner's; or the control plane, which the policy cannot give,
+    // reaching another account's workspace.
+    @Test
+    void anotherAccountsWorkspaceIsReachedByItsPrometheusCompatibleApisWhenBothAccountsAllowIt() throws Exception {
+        String other = TestAccounts.randomId();
+        PrometheusWorkspace workspace = RequestScopes.callAs(other,
+                () -> aps.createWorkspace("us-east-1", null, Map.of(), null));
+        cleanup.register(() -> RequestScopes.runAs(other,
+                () -> aps.deleteWorkspace("us-east-1", workspace.getWorkspaceId())));
+        AtomicReference<String> tenant = new AtomicReference<>();
+        when(prometheus.forward(any(), anyString(), eq("GET"), eq("api/v1/query"), any(), any(), any()))
+                .thenAnswer(invocation -> {
+                    tenant.set(invocation.getArgument(1));
+                    return reply("{\"status\":\"success\",\"data\":[]}");
+                });
+        String query = "/workspaces/" + workspace.getWorkspaceId() + "/api/v1/query?query=up";
+        try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "aps-iam-", "access",
+                allow("[\"aps:QueryMetrics\",\"aps:DescribeWorkspace\"]", "*"));
+             SignedIamUsers.User policyless = SignedIamUsers.createUser(endpoint, "aps-iam-")) {
+            denied(send(user, "GET", query, null), "aps:QueryMetrics");
+
+            String policy = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":{\"AWS\":["
+                    + quoted("arn:aws:iam::000000000000:user/" + user.name()) + ","
+                    + quoted("arn:aws:iam::000000000000:user/" + policyless.name()) + "]},"
+                    + "\"Action\":[\"aps:QueryMetrics\",\"aps:DescribeWorkspace\"],\"Resource\":"
+                    + quoted(workspace.getArn()) + "}]}";
+            RequestScopes.runAs(other, () -> aps.putResourcePolicy("us-east-1", workspace.getWorkspaceId(), policy,
+                    null, null));
+
+            send(user, "GET", query, null).then().statusCode(200).body("status", equalTo("success"));
+            assertEquals(other + "_" + workspace.getWorkspaceId(), tenant.get());
+            denied(send(policyless, "GET", query, null), "aps:QueryMetrics");
+            // DescribeWorkspace names the workspace in the caller's account, which holds none of that id.
+            send(user, "GET", "/workspaces/" + workspace.getWorkspaceId(), null).then().statusCode(404);
+        }
+    }
+
+    // Catches: another account's workspace decided on none of its tags, so an Allow on its owner's tag fails for the
+    // caller and a Deny on that tag is skipped.
+    @Test
+    void anotherAccountsWorkspaceIsDecidedOnItsOwnTags() throws Exception {
+        String other = TestAccounts.randomId();
+        PrometheusWorkspace workspace = RequestScopes.callAs(other,
+                () -> aps.createWorkspace("us-east-1", null, Map.of("team", "metrics"), null));
+        cleanup.register(() -> RequestScopes.runAs(other,
+                () -> aps.deleteWorkspace("us-east-1", workspace.getWorkspaceId())));
+        when(prometheus.forward(any(), anyString(), eq("GET"), eq("api/v1/query"), any(), any(), any()))
+                .thenAnswer(invocation -> reply("{\"status\":\"success\",\"data\":[]}"));
+        String query = "/workspaces/" + workspace.getWorkspaceId() + "/api/v1/query?query=up";
+        String refusedOnTeamMetrics = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
+                + "\"Action\":\"aps:QueryMetrics\",\"Resource\":\"*\"},{\"Effect\":\"Deny\","
+                + "\"Action\":\"aps:QueryMetrics\",\"Resource\":\"*\",\"Condition\":{\"StringEquals\":"
+                + "{\"aws:ResourceTag/team\":\"metrics\"}}}]}";
+        try (SignedIamUsers.User tagged = SignedIamUsers.createUser(endpoint, "aps-iam-", "access",
+                onTeamMetrics("aps:QueryMetrics"));
+             SignedIamUsers.User refused = SignedIamUsers.createUser(endpoint, "aps-iam-", "access",
+                     refusedOnTeamMetrics)) {
+            String policy = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":{\"AWS\":["
+                    + quoted("arn:aws:iam::000000000000:user/" + tagged.name()) + ","
+                    + quoted("arn:aws:iam::000000000000:user/" + refused.name()) + "]},"
+                    + "\"Action\":\"aps:QueryMetrics\",\"Resource\":" + quoted(workspace.getArn()) + "}]}";
+            RequestScopes.runAs(other, () -> aps.putResourcePolicy("us-east-1", workspace.getWorkspaceId(), policy,
+                    null, null));
+
+            send(tagged, "GET", query, null).then().statusCode(200).body("status", equalTo("success"));
+            denied(send(refused, "GET", query, null), "aps:QueryMetrics");
+        }
     }
 
     // Catches: the AMP user guide's every-scraper cluster policy not letting a scraper's service-linked role read the

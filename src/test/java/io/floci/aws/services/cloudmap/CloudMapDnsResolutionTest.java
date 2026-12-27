@@ -2,9 +2,9 @@ package io.floci.aws.services.cloudmap;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.dns.DnsAnswer;
-import io.floci.aws.core.common.dns.DnsRecord;
 import io.floci.aws.services.cloudmap.model.Operation;
 import io.floci.aws.services.cloudmap.model.Service;
+import io.floci.core.dns.DnsRecord;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;

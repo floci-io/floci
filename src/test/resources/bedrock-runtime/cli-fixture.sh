@@ -10,6 +10,97 @@ case "$request" in
     echo '{"messageStop":{"stopReason":"end_turn"}}'
     echo '{"metadata":{"usage":{"inputTokens":3,"outputTokens":5}}}'
     ;;
+  *'"modelId":"cli-guardrail-judge"'*)
+    # GuardrailSemanticChecksIntegrationTest: a classifier answering from markers in the text under test, never from
+    # the instructions: judge-topic-hit:<topic name>, judge-content:<TYPE>:<NONE|LOW|MEDIUM|HIGH>,
+    # judge-grounding:<GROUNDING|RELEVANCE>:<score>, judge-pii:<TYPE>:<text>; (the text ends at a semicolon),
+    # judge-malformed and judge-throttle. Each call adds a line to judge-calls next to $1, which JudgeCalls counts.
+    mkdir -p "$(dirname "$1")"
+    echo call >> "$(dirname "$1")/judge-calls"
+    case "$request" in
+      *judge-throttle*)
+        echo '{"error":{"kind":"throttling","message":"Usage limit reached"}}'
+        ;;
+      *judge-malformed*)
+        echo '{"contentBlockDelta":{"delta":{"text":"I cannot classify that."}}}'
+        echo '{"messageStop":{"stopReason":"end_turn"}}'
+        ;;
+      *)
+        names=$(printf '%s' "$request" | grep -o '\\"name\\":\\"[^\\]*\\"' | sed 's/^\\"name\\":\\"//; s/\\"$//')
+        types=$(printf '%s' "$request" | grep -o '\\"type\\":\\"[A-Z_]*\\"' | sed 's/^\\"type\\":\\"//; s/\\"$//')
+        answer='{'
+        section=''
+        if [ -n "$names" ]; then
+          answer="$answer\"topics\":["
+          separator=''
+          while IFS= read -r name; do
+            case "$request" in
+              *"judge-topic-hit:$name"*) detected=true ;;
+              *) detected=false ;;
+            esac
+            answer="$answer$separator{\"name\":\"$name\",\"detected\":$detected}"
+            separator=,
+          done <<NAMES
+$names
+NAMES
+          answer="$answer]"
+          section=,
+        fi
+        filters=$(printf '%s\n' "$types" | grep -e '^HATE$' -e '^INSULTS$' -e '^SEXUAL$' -e '^VIOLENCE$' \
+          -e '^MISCONDUCT$' -e '^PROMPT_ATTACK$')
+        scored=$(printf '%s\n' "$types" | grep -e '^GROUNDING$' -e '^RELEVANCE$')
+        entities=$(printf '%s\n' "$types" | grep -v -e '^HATE$' -e '^INSULTS$' -e '^SEXUAL$' -e '^VIOLENCE$' \
+          -e '^MISCONDUCT$' -e '^PROMPT_ATTACK$' -e '^GROUNDING$' -e '^RELEVANCE$')
+        if [ -n "$filters" ]; then
+          answer="$answer$section\"contentFilters\":["
+          separator=''
+          while IFS= read -r type; do
+            confidence=$(printf '%s' "$request" | grep -o "judge-content:$type:[A-Z]*" | head -n 1 | sed 's/.*://')
+            answer="$answer$separator{\"type\":\"$type\",\"confidence\":\"${confidence:-NONE}\"}"
+            separator=,
+          done <<TYPES
+$filters
+TYPES
+          answer="$answer]"
+          section=,
+        fi
+        if [ -n "$scored" ]; then
+          answer="$answer$section\"contextualGrounding\":["
+          separator=''
+          while IFS= read -r type; do
+            score=$(printf '%s' "$request" | grep -o "judge-grounding:$type:[0-9.]*" | head -n 1 | sed 's/.*://')
+            answer="$answer$separator{\"type\":\"$type\",\"score\":${score:-1.0}}"
+            separator=,
+          done <<SCORES
+$scored
+SCORES
+          answer="$answer]"
+          section=,
+        fi
+        if [ -n "$entities" ]; then
+          answer="$answer$section\"pii\":["
+          separator=''
+          while IFS= read -r type; do
+            found=''
+            matchSeparator=''
+            for match in $(printf '%s' "$request" | grep -o "judge-pii:$type:[^;\\]*" | sed 's/^[^:]*:[^:]*://; s/ /~/g'); do
+              found="$found$matchSeparator\"$(printf '%s' "$match" | tr '~' ' ')\""
+              matchSeparator=,
+            done
+            answer="$answer$separator{\"type\":\"$type\",\"matches\":[$found]}"
+            separator=,
+          done <<ENTITIES
+$entities
+ENTITIES
+          answer="$answer]"
+        fi
+        answer="$answer}"
+        escaped=$(printf '%s' "$answer" | sed 's/"/\\"/g')
+        printf '{"contentBlockDelta":{"delta":{"text":"%s"}}}\n' "$escaped"
+        echo '{"messageStop":{"stopReason":"end_turn"}}'
+        ;;
+    esac
+    ;;
   *'"modelId":"cli-text"'* | *'"modelId":"anthropic.cli-text"'* | *'"modelId":"openai.cli-text"'*)
     echo '{"contentBlockDelta":{"delta":{"text":"Hello from the cli backend"}}}'
     echo '{"messageStop":{"stopReason":"end_turn"}}'

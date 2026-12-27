@@ -3253,6 +3253,9 @@ class RedshiftServiceTest {
 
         ArgumentCaptor<String> objectArnCaptor = ArgumentCaptor.forClass(String.class);
         ArgumentCaptor<Map<String, List<String>>> keysCaptor = ArgumentCaptor.forClass(Map.class);
+        verify(authorizer).authorize(eq("redshift"), eq("s3:GetBucketAcl"),
+                eq("arn:aws:s3:::audit-bucket"), // partition-literal: mock test partition
+                anyString(), anyString(), anyMap());
         verify(authorizer).authorize(eq("redshift"), eq("s3:PutObject"), objectArnCaptor.capture(),
                 anyString(), anyString(), keysCaptor.capture());
 

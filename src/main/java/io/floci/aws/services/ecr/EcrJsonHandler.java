@@ -58,7 +58,7 @@ public class EcrJsonHandler {
             "BatchGetRepositoryScanningConfiguration", "PutImageTagMutability",
             "CreateRepositoryCreationTemplate", "UpdateRepositoryCreationTemplate",
             "DescribeRepositoryCreationTemplates", "DeleteRepositoryCreationTemplate",
-            "ListImages", "DescribeImages");
+            "ListImages", "DescribeImages", "StartLifecyclePolicyPreview", "GetLifecyclePolicyPreview");
 
     public Response handle(String action, JsonNode request, String region) {
         if (MODEL_CHECKED.contains(action)) {
@@ -100,6 +100,8 @@ public class EcrJsonHandler {
             case "PutLifecyclePolicy" -> handlePutLifecyclePolicy(request, region);
             case "GetLifecyclePolicy" -> handleGetLifecyclePolicy(request, region);
             case "DeleteLifecyclePolicy" -> handleDeleteLifecyclePolicy(request, region);
+            case "StartLifecyclePolicyPreview" -> handleStartLifecyclePolicyPreview(request, region);
+            case "GetLifecyclePolicyPreview" -> handleGetLifecyclePolicyPreview(request, region);
             case "SetRepositoryPolicy" -> handleSetRepositoryPolicy(request, region);
             case "GetRepositoryPolicy" -> handleGetRepositoryPolicy(request, region);
             case "DeleteRepositoryPolicy" -> handleDeleteRepositoryPolicy(request, region);
@@ -669,6 +671,46 @@ public class EcrJsonHandler {
         ObjectNode response = lifecycleBody(deleted.registryId(), deleted.repositoryName(),
                 deleted.lifecyclePolicyText());
         putLastEvaluatedAt(response, deleted.lastEvaluatedAt());
+        return Response.ok(response).build();
+    }
+
+    private Response handleStartLifecyclePolicyPreview(JsonNode request, String region) {
+        EcrService.LifecyclePolicyPreview preview = service.startLifecyclePolicyPreview(
+                JsonNodes.asText(request.path("repositoryName"), null),
+                JsonNodes.asText(request.path("registryId"), null),
+                JsonNodes.asText(request.path("lifecyclePolicyText"), null), region);
+        ObjectNode response = lifecycleBody(preview.registryId(), preview.repositoryName(),
+                preview.lifecyclePolicyText());
+        // Answered as the API reference's example answers; the preview is already complete when Get reads it.
+        response.put("status", "IN_PROGRESS");
+        return Response.ok(response).build();
+    }
+
+    private Response handleGetLifecyclePolicyPreview(JsonNode request, String region) {
+        EcrService.LifecyclePolicyPreviewPage page = service.getLifecyclePolicyPreview(
+                JsonNodes.asText(request.path("repositoryName"), null),
+                JsonNodes.asText(request.path("registryId"), null), region,
+                parseImageIds(request.path("imageIds")), tagStatus(request), parseImageMaxResults(request),
+                parseImageNextToken(request));
+        EcrService.LifecyclePolicyPreview preview = page.preview();
+        ObjectNode response = lifecycleBody(preview.registryId(), preview.repositoryName(),
+                preview.lifecyclePolicyText());
+        response.put("status", "COMPLETE");
+        if (page.nextToken() != null) {
+            response.put("nextToken", page.nextToken());
+        }
+        ArrayNode results = response.putArray("previewResults");
+        for (EcrService.LifecyclePolicyPreviewResult result : page.results()) {
+            ObjectNode n = results.addObject();
+            ArrayNode tags = n.putArray("imageTags");
+            result.imageTags().forEach(tags::add);
+            n.put("imageDigest", result.imageDigest());
+            n.put("imagePushedAt", result.imagePushedAt().getEpochSecond());
+            n.putObject("action").put("type", "EXPIRE");
+            n.put("appliedRulePriority", result.appliedRulePriority());
+            n.put("storageClass", "STANDARD");
+        }
+        response.putObject("summary").put("expiringImageTotalCount", preview.results().size());
         return Response.ok(response).build();
     }
 

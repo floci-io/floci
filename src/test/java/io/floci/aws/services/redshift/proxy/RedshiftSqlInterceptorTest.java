@@ -495,4 +495,20 @@ class RedshiftSqlInterceptorTest {
 
         assertSame(sql, RedshiftSqlInterceptor.rewrite(sql));
     }
+
+    @Test
+    void shouldRewriteDateaddDatediffAndSysdate() {
+        assertEquals(
+                "SELECT dateadd('day', 1, ts), datediff('month', ts, pg_catalog.sysdate()) FROM events",
+                RedshiftSqlInterceptor.rewrite(
+                        "SELECT dateadd(day, 1, ts), datediff(month, ts, sysdate) FROM events"));
+    }
+
+    @Test
+    void shouldRewriteSysdateTogetherWithRedshiftTableDdl() {
+        String sql = "CREATE TABLE events (id INT ENCODE az64, created_at TIMESTAMP DEFAULT sysdate) DISTSTYLE ALL";
+        String rewritten = RedshiftSqlInterceptor.rewrite(sql);
+        assertTrue(!rewritten.contains("ENCODE") && !rewritten.contains("DISTSTYLE"), rewritten);
+        assertTrue(rewritten.contains("DEFAULT pg_catalog.sysdate()"), rewritten);
+    }
 }

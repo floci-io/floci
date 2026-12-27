@@ -8,7 +8,10 @@
 config.TlsCertificateManager	no account state: the hostnames of Floci's own server certificate
 core.common.kafka.KarapaceManager	to do: REST proxy containers for the Kafka clusters of its pipes
 services.accessanalyzer.AccessAnalyzerService	storage only
+services.account.AccountRegions	storage only
 services.account.AccountService	storage only
+services.amplify.AmplifyDeploymentService	storage only
+services.amplifyuibuilder.AmplifyUiBuilderService	storage only
 services.apigateway.ApiGatewayService	to do: throttle buckets and cached stage responses
 services.apigatewayv2.websocket.WebSocketConnectionManager	to do: open WebSocket connections
 services.applicationautoscaling.ApplicationAutoScalingScheduledActionScheduler	no account state: a sweep over stored records
@@ -96,9 +99,11 @@ services.lambdaweb.LambdaWebEnvironmentManager	to do: web function containers
 services.lambdaweb.LambdaWebService	to do: web function code and endpoint hosts
 services.macie2.MacieService	storage only
 services.marketplace.MarketplaceAgreementService	storage only
+services.marketplace.MarketplaceDataSubscriptionService	storage only
 services.marketplace.MarketplaceDeploymentService	storage only
 services.marketplace.MarketplaceDiscoveryService	storage only
 services.marketplace.MarketplaceEntitlementService	storage only
+services.marketplace.MarketplaceIntegrationCalls	storage only
 services.marketplace.MarketplaceMeteringService	storage only
 services.marketplace.MarketplaceService	storage only
 services.msk.MskBrokerAddresses	to do: broker relays
@@ -133,6 +138,7 @@ services.redshift.spectrum.ExternalFunctionRegistry	storage only
 services.redshift.spectrum.FederatedSchemaRegistry	storage only
 services.redshift.spectrum.KinesisSchemaRegistry	storage only
 services.redshift.spectrum.KinesisViewRegistry	storage only
+services.redshift.spectrum.ModelRegistry	storage only
 services.redshift.spectrum.MskSchemaRegistry	storage only
 services.redshift.spectrum.MskViewRegistry	storage only
 services.redshift.spectrum.SpectrumCatalog	storage only
@@ -151,6 +157,7 @@ services.redshiftserverless.RedshiftServerlessUsageLimitService	storage only
 services.rekognition.RekognitionCollectionService	storage only
 services.resourcegroups.ResourceGroupsService	to do: list page tokens
 services.resourcegroupstagging.ResourceGroupsTaggingService	storage only
+services.rolesanywhere.RolesAnywhereService	storage only
 services.route53.Route53Service	to do: zone name counts
 services.s3.S3AccessLogs	to do: access log records waiting for delivery
 services.sagemaker.SageMakerEndpointManager	to do: endpoint containers
@@ -159,6 +166,8 @@ services.scheduler.ScheduleDispatcher	to do: schedule deliveries waiting for a r
 services.secretsmanager.SecretsManagerEventPublisher	to do: events waiting for delivery
 services.securityhub.SecurityHubFindingsService	storage only
 services.securityhub.SecurityHubService	storage only
+services.servicequotas.QuotaMonitoringService	storage only
+services.servicequotas.ServiceQuotaTemplates	storage only
 services.ses.SesExportJobService	to do: running export jobs
 services.ses.SesImportJobService	to do: running import jobs
 services.signer.SignerService	storage only

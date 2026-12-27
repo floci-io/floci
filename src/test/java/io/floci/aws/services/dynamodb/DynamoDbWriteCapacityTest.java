@@ -171,7 +171,7 @@ class DynamoDbWriteCapacityTest {
         DynamoDbWriteCapacity.Cost sparse = DynamoDbWriteCapacity.forWrite(table, null, item("""
                 {"pk": {"S": "p2"}, "sk": {"S": "1"}, "other": {"S": "o"}}
                 """));
-        DynamoDbWriteCapacity.Cost sum = DynamoDbWriteCapacity.Cost.zero().plus(indexed).plus(sparse);
+        DynamoDbWriteCapacity.Cost sum = indexed.plus(sparse);
         assertEquals(2.0, sum.table());
         assertEquals(Map.of("gsi-inc", 1.0), sum.gsi());
         assertEquals(Map.of("lsi1", 1.0), sum.lsi());

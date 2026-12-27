@@ -32,7 +32,7 @@ class ServiceQuotasServiceTest {
     private final ServiceQuotasService service =
             new ServiceQuotasService(new InMemoryStorageFactory(ACCOUNT_ID), JacksonConfig.jsonMapper(), defaultConfig());
 
-    private static EmulatorConfig defaultConfig() {
+    static EmulatorConfig defaultConfig() {
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.services().servicequotas().standardOnDemandVcpus()).thenReturn(5);
         when(config.services().servicequotas().rulesPerSecurityGroup()).thenReturn(60);
@@ -212,7 +212,7 @@ class ServiceQuotasServiceTest {
                 .withObject("RequestedQuota");
         String id = created.path("Id").asString();
 
-        ObjectNode read = service.getRequestedServiceQuotaChange(id, "us-east-1").withObject("RequestedQuota");
+        ObjectNode read = service.getRequestedServiceQuotaChange(id, "us-east-1", ACCOUNT_ID).withObject("RequestedQuota");
         assertEquals(id, read.path("Id").asString());
         assertEquals("codebuild", read.path("ServiceCode").asString());
         assertEquals("L-2DC20C30", read.path("QuotaCode").asString());
@@ -238,7 +238,7 @@ class ServiceQuotasServiceTest {
                 .path("RequestedQuota").path("Id").asString();
 
         AwsException e = assertThrows(AwsException.class,
-                () -> service.getRequestedServiceQuotaChange(id, "eu-west-1"));
+                () -> service.getRequestedServiceQuotaChange(id, "eu-west-1", ACCOUNT_ID));
         assertEquals("NoSuchResourceException", e.getErrorCode());
     }
 
@@ -250,12 +250,12 @@ class ServiceQuotasServiceTest {
                 "lambda", "L-B99A9384", 8000.0, null, "us-east-1", ACCOUNT_ID);
 
         JsonNode codebuild = service.listRequestedServiceQuotaChangeHistoryByQuota(
-                "codebuild", "L-2DC20C30", null, null, "us-east-1");
+                "codebuild", "L-2DC20C30", null, null, "us-east-1", ACCOUNT_ID);
         assertEquals(1, codebuild.path("RequestedQuotas").size());
         assertEquals("codebuild", codebuild.path("RequestedQuotas").get(0).path("ServiceCode").asString());
 
         JsonNode lambda = service.listRequestedServiceQuotaChangeHistoryByQuota(
-                "lambda", "L-B99A9384", null, null, "us-east-1");
+                "lambda", "L-B99A9384", null, null, "us-east-1", ACCOUNT_ID);
         assertEquals(1, lambda.path("RequestedQuotas").size());
         assertEquals("lambda", lambda.path("RequestedQuotas").get(0).path("ServiceCode").asString());
     }
@@ -263,19 +263,108 @@ class ServiceQuotasServiceTest {
     @Test
     void missingRequestIdThrowsIllegalArgument() {
         AwsException empty = assertThrows(AwsException.class,
-                () -> service.getRequestedServiceQuotaChange("", "us-east-1"));
+                () -> service.getRequestedServiceQuotaChange("", "us-east-1", ACCOUNT_ID));
         assertEquals("IllegalArgumentException", empty.getErrorCode());
         assertEquals(400, empty.getHttpStatus());
         AwsException nullId = assertThrows(AwsException.class,
-                () -> service.getRequestedServiceQuotaChange(null, "us-east-1"));
+                () -> service.getRequestedServiceQuotaChange(null, "us-east-1", ACCOUNT_ID));
         assertEquals("IllegalArgumentException", nullId.getErrorCode());
     }
 
     @Test
     void unknownRequestIdThrowsNoSuchResource() {
         AwsException e = assertThrows(AwsException.class,
-                () -> service.getRequestedServiceQuotaChange("DEADBEEF", "us-east-1"));
+                () -> service.getRequestedServiceQuotaChange("DEADBEEF", "us-east-1", ACCOUNT_ID));
         assertEquals("NoSuchResourceException", e.getErrorCode());
         assertEquals(400, e.getHttpStatus());
+    }
+
+    private static ObjectNode json() {
+        return JacksonConfig.jsonMapper().createObjectNode();
+    }
+
+    @Test
+    void aSupportCaseIsOpenedOnceAndKeepsTheRequestOpen() {
+        String id = service.requestServiceQuotaIncrease("codebuild", "L-2DC20C30", 6000.0, null,
+                "us-east-1", ACCOUNT_ID).path("RequestedQuota").path("Id").asString();
+        service.createSupportCase(json().put("RequestId", id), "us-east-1", ACCOUNT_ID);
+        JsonNode requested = service.getRequestedServiceQuotaChange(id, "us-east-1", ACCOUNT_ID).path("RequestedQuota");
+        assertEquals("CASE_OPENED", requested.path("Status").asString());
+        assertTrue(requested.path("CaseId").asString().startsWith("case-" + ACCOUNT_ID + "-"));
+        assertEquals("ResourceAlreadyExistsException", assertThrows(AwsException.class,
+                () -> service.createSupportCase(json().put("RequestId", id), "us-east-1", ACCOUNT_ID)).getErrorCode());
+        assertEquals("ResourceAlreadyExistsException", assertThrows(AwsException.class,
+                () -> service.requestServiceQuotaIncrease("codebuild", "L-2DC20C30", 7000.0, null,
+                        "us-east-1", ACCOUNT_ID)).getErrorCode());
+        assertEquals("NoSuchResourceException", assertThrows(AwsException.class,
+                () -> service.createSupportCase(json().put("RequestId", "absent"), "us-east-1", ACCOUNT_ID))
+                .getErrorCode());
+    }
+
+    @Test
+    void historyOfEveryQuotaIsFiltered() {
+        service.requestServiceQuotaIncrease("codebuild", "L-2DC20C30", 6000.0, null, "us-east-1", ACCOUNT_ID);
+        service.requestServiceQuotaIncrease("vpc", "L-FE5A380F", 10.0, null, "us-east-1", ACCOUNT_ID);
+        service.requestServiceQuotaIncrease("vpc", "L-FE5A380F", 10.0, null, "eu-west-1", ACCOUNT_ID);
+        assertEquals(2, historySize(json()));
+        assertEquals(1, historySize(json().put("ServiceCode", "vpc")));
+        assertEquals(2, historySize(json().put("Status", "PENDING").put("QuotaRequestedAtLevel", "ALL")));
+        assertEquals(0, historySize(json().put("Status", "APPROVED")));
+        assertEquals(0, historySize(json().put("QuotaRequestedAtLevel", "RESOURCE")));
+        assertEquals(1, historySize(json().put("MaxResults", 1)));
+        String token = service.listRequestedServiceQuotaChangeHistory(json().put("MaxResults", 1), "us-east-1",
+                ACCOUNT_ID).path("NextToken").asString();
+        assertEquals(1, historySize(json().put("NextToken", token)));
+        assertEquals("InvalidPaginationTokenException", assertThrows(AwsException.class,
+                () -> historySize(json().put("NextToken", token).put("ServiceCode", "vpc"))).getErrorCode());
+        assertEquals("InvalidPaginationTokenException", assertThrows(AwsException.class,
+                () -> service.listServices(token, null)).getErrorCode());
+        assertEquals("IllegalArgumentException", assertThrows(AwsException.class,
+                () -> historySize(json().put("Status", "OTHER"))).getErrorCode());
+    }
+
+    @Test
+    void aRequestForAResourceIsInTheHistoryOfItsLevel() {
+        service.requestServiceQuotaIncrease("codebuild", "L-2DC20C30", 6000.0, "*", "us-east-1", ACCOUNT_ID);
+        assertEquals(1, historySize(json().put("QuotaRequestedAtLevel", "RESOURCE")));
+        assertEquals(1, historySize(json().put("QuotaRequestedAtLevel", "ALL")));
+        assertEquals(0, historySize(json()));
+    }
+
+    private int historySize(JsonNode request) {
+        return service.listRequestedServiceQuotaChangeHistory(request, "us-east-1", ACCOUNT_ID)
+                .path("RequestedQuotas").size();
+    }
+
+    @Test
+    void quotasAreTaggedByTheirArn() {
+        String arn = service.getServiceQuota("codebuild", "L-2DC20C30", "us-east-1", ACCOUNT_ID)
+                .path("Quota").path("QuotaArn").asString();
+        ObjectNode tag = json().put("ResourceARN", arn);
+        tag.putArray("Tags").addObject().put("Key", "env").put("Value", "dev");
+        tag.withArray("Tags").addObject().put("Key", "team").put("Value", "");
+        service.tagResource(tag, "us-east-1", ACCOUNT_ID);
+        ObjectNode untag = json().put("ResourceARN", arn);
+        untag.putArray("TagKeys").add("team");
+        service.untagResource(untag, "us-east-1", ACCOUNT_ID);
+        assertEquals("[{\"Key\":\"env\",\"Value\":\"dev\"}]", service.listTagsForResource(
+                json().put("ResourceARN", arn), "us-east-1", ACCOUNT_ID).path("Tags").toString());
+
+        ObjectNode fifty = json().put("ResourceARN", arn);
+        fifty.putArray("Tags");
+        for (int i = 0; i < 50; i++) {
+            fifty.withArray("Tags").addObject().put("Key", "key" + i).put("Value", "");
+        }
+        assertEquals("TooManyTagsException", assertThrows(AwsException.class,
+                () -> service.tagResource(fifty, "us-east-1", ACCOUNT_ID)).getErrorCode());
+        ObjectNode reserved = json().put("ResourceARN", arn);
+        reserved.putArray("Tags").addObject().put("Key", "aws:env").put("Value", "dev");
+        assertEquals("IllegalArgumentException", assertThrows(AwsException.class,
+                () -> service.tagResource(reserved, "us-east-1", ACCOUNT_ID)).getErrorCode());
+        for (String other : List.of(arn.replace("L-2DC20C30", "L-00000000"), arn.replace("us-east-1", "eu-west-1"),
+                arn.replace(ACCOUNT_ID, "111122223333"))) {
+            assertEquals("NoSuchResourceException", assertThrows(AwsException.class, () -> service.listTagsForResource(
+                    json().put("ResourceARN", other), "us-east-1", ACCOUNT_ID)).getErrorCode());
+        }
     }
 }

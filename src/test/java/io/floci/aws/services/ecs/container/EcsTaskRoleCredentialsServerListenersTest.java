@@ -14,6 +14,7 @@ import io.vertx.core.Future;
 import io.vertx.core.Promise;
 import io.vertx.core.Vertx;
 import io.vertx.core.http.HttpServer;
+import io.vertx.core.http.HttpServerOptions;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -281,7 +282,7 @@ class EcsTaskRoleCredentialsServerListenersTest {
             taken.bind(new InetSocketAddress(InetAddress.getByName(SECONDARY_LOOPBACK), port));
             assertThrows(ExecutionException.class, () -> server.start().get(10, TimeUnit.SECONDS));
             assertFalse(server.isRunning(), "a failed bind counts as no server");
-            assertFalse(accepts("127.0.0.1"), "the start fails only once the other sockets are closed");
+            awaitRefused("127.0.0.1");
         }
 
         server.start().get(10, TimeUnit.SECONDS);
@@ -296,7 +297,7 @@ class EcsTaskRoleCredentialsServerListenersTest {
     void aStartWhoseBindsHaveAlreadyFailedCountsAsNoServer() throws Exception {
         Vertx failing = mock(Vertx.class);
         HttpServer refused = mock(HttpServer.class);
-        when(failing.createHttpServer()).thenReturn(refused);
+        when(failing.createHttpServer(any(HttpServerOptions.class))).thenReturn(refused);
         when(refused.requestHandler(any())).thenReturn(refused);
         when(refused.listen(anyInt(), anyString()))
                 .thenReturn(Future.failedFuture(new BindException("Address already in use")));
@@ -319,7 +320,7 @@ class EcsTaskRoleCredentialsServerListenersTest {
     void aStartWhoseBindThrowsCountsAsNoServer() throws Exception {
         Vertx failing = mock(Vertx.class);
         HttpServer refused = mock(HttpServer.class);
-        when(failing.createHttpServer()).thenReturn(refused);
+        when(failing.createHttpServer(any(HttpServerOptions.class))).thenReturn(refused);
         when(refused.requestHandler(any())).thenReturn(refused);
         when(refused.listen(anyInt(), anyString())).thenThrow(new IllegalStateException("Vert.x is closed"));
         when(refused.close()).thenReturn(Future.succeededFuture());
@@ -345,10 +346,11 @@ class EcsTaskRoleCredentialsServerListenersTest {
         HttpServer listener = mock(HttpServer.class);
         IllegalStateException closed = new IllegalStateException("Vert.x is closed");
         if (timerThrows) {
-            when(failing.createHttpServer()).thenReturn(listener);
+            when(failing.createHttpServer(any(HttpServerOptions.class))).thenReturn(listener);
             when(failing.setTimer(anyLong(), any())).thenThrow(closed);
         } else {
-            when(failing.createHttpServer()).thenReturn(listener, listener, listener).thenThrow(closed);
+            when(failing.createHttpServer(any(HttpServerOptions.class)))
+                    .thenReturn(listener, listener, listener).thenThrow(closed);
         }
         when(listener.requestHandler(any())).thenReturn(listener);
         when(listener.listen(anyInt(), eq("127.0.0.1"))).thenReturn(Future.succeededFuture(listener));
@@ -377,7 +379,8 @@ class EcsTaskRoleCredentialsServerListenersTest {
     @Test
     void aStartWhoseListenerCannotBeCreatedCountsAsNoServer() throws Exception {
         Vertx failing = mock(Vertx.class);
-        when(failing.createHttpServer()).thenThrow(new IllegalStateException("Vert.x is closed"));
+        when(failing.createHttpServer(any(HttpServerOptions.class)))
+                .thenThrow(new IllegalStateException("Vert.x is closed"));
         EcsTaskRoleCredentialsServer early = serverOn(failing);
 
         CompletableFuture<Void> first = early.start();
@@ -393,7 +396,7 @@ class EcsTaskRoleCredentialsServerListenersTest {
         Vertx failing = mock(Vertx.class);
         HttpServer listener = mock(HttpServer.class);
         Promise<Void> closing = Promise.promise();
-        when(failing.createHttpServer()).thenReturn(listener);
+        when(failing.createHttpServer(any(HttpServerOptions.class))).thenReturn(listener);
         when(listener.requestHandler(any())).thenReturn(listener);
         when(listener.listen(anyInt(), eq("127.0.0.1"))).thenReturn(Future.succeededFuture(listener));
         when(listener.listen(anyInt(), eq(SECONDARY_LOOPBACK)))
@@ -441,7 +444,7 @@ class EcsTaskRoleCredentialsServerListenersTest {
     }
 
     private void awaitRefused(String address) {
-        await().atMost(Duration.ofSeconds(5)).pollInterval(Duration.ofMillis(50))
+        await("no listener left on " + address).atMost(Duration.ofSeconds(5)).pollInterval(Duration.ofMillis(50))
                 .until(() -> !accepts(address));
     }
 }

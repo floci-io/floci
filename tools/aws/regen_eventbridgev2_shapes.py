@@ -68,22 +68,8 @@ def hash_order(members: list[str]) -> list[str]:
 
 def reachable(model: dict, operations: tuple[str, ...]) -> set[str]:
     """The names of the shapes the input of `operations` reaches."""
-    seen: set[str] = set()
-    pending = [model["operations"][name]["input"]["shape"] for name in operations]
-    while pending:
-        name = pending.pop()
-        if name in seen:
-            continue
-        seen.add(name)
-        shape = model["shapes"][name]
-        if shape["type"] == "structure":
-            pending.extend(spec["shape"] for spec in shape.get("members", {}).values())
-        elif shape["type"] == "list":
-            pending.append(shape["member"]["shape"])
-        elif shape["type"] == "map":
-            pending.append(shape["key"]["shape"])
-            pending.append(shape["value"]["shape"])
-    return seen
+    return set(request_shapes.reached((model["operations"][name]["input"]["shape"] for name in operations),
+                                      lambda name: request_shapes.referred(model["shapes"][name], keys=True)))
 
 
 def prepare(model: dict) -> dict:

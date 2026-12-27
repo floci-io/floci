@@ -8,6 +8,7 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 import software.amazon.awssdk.services.cloudformation.model.Stack;
 import software.amazon.awssdk.services.iam.IamClient;
 import software.amazon.awssdk.services.iam.model.AttachedPolicy;
@@ -19,6 +20,14 @@ import java.util.function.Function;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
+import static io.floci.aws.services.cloudformation.IamRollbackTemplates.ADMIN;
+import static io.floci.aws.services.cloudformation.IamRollbackTemplates.OUTSIDE;
+import static io.floci.aws.services.cloudformation.IamRollbackTemplates.POWER_USER;
+import static io.floci.aws.services.cloudformation.IamRollbackTemplates.READ_ONLY;
+import static io.floci.aws.services.cloudformation.IamRollbackTemplates.boundary;
+import static io.floci.aws.services.cloudformation.IamRollbackTemplates.inline;
+import static io.floci.aws.services.cloudformation.IamRollbackTemplates.managed;
+import static io.floci.aws.services.cloudformation.IamRollbackTemplates.policy;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -29,12 +38,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @QuarkusTest
 class CloudFormationIamRoleRollbackIntegrationTest {
 
-    private static final String READ_ONLY = "arn:aws:iam::aws:policy/ReadOnlyAccess";
-    private static final String POWER_USER = "arn:aws:iam::aws:policy/PowerUserAccess";
-    private static final String ADMIN = "arn:aws:iam::aws:policy/AdministratorAccess";
-    private static final String OUTSIDE = "arn:aws:iam::aws:policy/SecurityAudit";
     private static final String MANAGED = managed(READ_ONLY, POWER_USER);
-    private static final String INLINE = inline("kept", "s3:GetObject") + ", " + inline("dropped", "s3:ListBucket");
+    private static final String INLINE = inline(policy("kept", "s3:GetObject"), policy("dropped", "s3:ListBucket"));
     private static final String BASE = properties(MANAGED, INLINE, "lambda", READ_ONLY);
 
     @RegisterExtension
@@ -83,7 +88,7 @@ class CloudFormationIamRoleRollbackIntegrationTest {
                         properties(managed(OUTSIDE, ADMIN), INLINE, "lambda", READ_ONLY),
                         Set.of(OUTSIDE, ADMIN), inlineNames, "lambda", READ_ONLY),
                 Arguments.of("inline policy added, changed and removed",
-                        properties(MANAGED, inline("kept", "s3:*") + ", " + inline("added", "iam:*"),
+                        properties(MANAGED, inline(policy("kept", "s3:*"), policy("added", "iam:*")),
                                 "lambda", READ_ONLY),
                         attached, Set.of("kept", "added"), "lambda", READ_ONLY),
                 Arguments.of("trust policy changed",
@@ -102,14 +107,35 @@ class CloudFormationIamRoleRollbackIntegrationTest {
     void updateAfterTheRollbackRemovesOnlyWhatTheStackAttached() {
         String roleName = roleName(stack.create(template(BASE, "")));
         iam().attachRolePolicy(r -> r.roleName(roleName).policyArn(OUTSIDE));
-        stack.update(template(properties(managed(OUTSIDE, ADMIN), inline("added", "iam:*"), "lambda", null),
+        stack.update(template(properties(managed(OUTSIDE, ADMIN), inline(policy("added", "iam:*")), "lambda", null),
                 CfnStackWaits.failingResourceAfter("Role")), "UPDATE_ROLLBACK_COMPLETE");
 
-        stack.update(template(properties("", "", "lambda", null), ""), "UPDATE_COMPLETE");
+        stack.update(template(properties("", inline(), "lambda", null), ""), "UPDATE_COMPLETE");
 
         RoleState updated = state(roleName);
         assertEquals(Set.of(OUTSIDE), updated.managedPolicies());
         assertEquals(Map.of(), updated.inlinePolicies());
+    }
+
+    @Test
+    void stackDeleteLeavesARoleRecreatedUnderTheSameNameAlone() {
+        String roleName = roleName(stack.create(template(properties("", "", "lambda", null), "")));
+        String trustPolicy = """
+                {"Version": "2012-10-17", "Statement": [{"Effect": "Allow",
+                  "Principal": {"Service": "ec2.amazonaws.com"}, "Action": "sts:AssumeRole"}]}""";
+        iam().deleteRole(r -> r.roleName(roleName));
+        iam().createRole(r -> r.roleName(roleName).assumeRolePolicyDocument(trustPolicy));
+        try {
+            iam().attachRolePolicy(r -> r.roleName(roleName).policyArn(OUTSIDE));
+            RoleState recreated = state(roleName);
+
+            CfnStackWaits.deleteStack(stack.client(CloudFormationClient.builder()), stack.name());
+
+            assertEquals(recreated, state(roleName));
+        } finally {
+            iam().detachRolePolicy(r -> r.roleName(roleName).policyArn(OUTSIDE));
+            iam().deleteRole(r -> r.roleName(roleName));
+        }
     }
 
     private record RoleState(String roleId, String trustPolicy, String boundary, Set<String> managedPolicies,
@@ -135,24 +161,14 @@ class CloudFormationIamRoleRollbackIntegrationTest {
         return CfnStackWaits.output(current, "RoleName");
     }
 
-    private static String managed(String... arns) {
-        return "\"ManagedPolicyArns\": [\"" + String.join("\", \"", arns) + "\"],";
-    }
-
-    private static String inline(String name, String action) {
-        return """
-                {"PolicyName": "%s", "PolicyDocument": {"Version": "2012-10-17", "Statement": [
-                  {"Effect": "Allow", "Action": "%s", "Resource": "*"}]}}""".formatted(name, action);
-    }
-
     private static String properties(String managedPolicies, String inlinePolicies, String trustedService,
                                      String boundary) {
-        return """
-                %s "Policies": [%s], %s
+        String trustPolicy = """
                 "AssumeRolePolicyDocument": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow",
                   "Principal": {"Service": "%s.amazonaws.com"}, "Action": "sts:AssumeRole"}]}"""
-                .formatted(managedPolicies, inlinePolicies,
-                        boundary == null ? "" : "\"PermissionsBoundary\": \"" + boundary + "\",", trustedService);
+                .formatted(trustedService);
+        return Stream.of(managedPolicies, inlinePolicies, boundary == null ? "" : boundary(boundary), trustPolicy)
+                .filter(property -> !property.isEmpty()).collect(Collectors.joining(", "));
     }
 
     private static String template(String roleProperties, String laterResource) {

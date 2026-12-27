@@ -9,6 +9,7 @@ import software.amazon.awssdk.services.sns.SnsClient;
 
 import java.util.Map;
 
+import static io.floci.aws.testing.SnsTopicTemplates.topic;
 import static org.junit.jupiter.api.Assertions.*;
 
 @QuarkusTest
@@ -27,13 +28,13 @@ class SnsTopicKmsKeyCfnIntegrationTest {
         String direct = sns.createTopic(r -> r.name(stack.name()).attributes(Map.of(KEY, key))).topicArn();
         try {
             assertEquals(key, sns.getTopicAttributes(r -> r.topicArn(direct)).attributes().get(KEY));
-            String arn = CfnStackWaits.output(stack.create(template("\"KmsMasterKeyId\": \"alias/aws/sns\"", false)), "Arn");
+            String arn = CfnStackWaits.output(stack.create(topic("\"KmsMasterKeyId\": \"alias/aws/sns\"", false)), "Arn");
             assertEquals(key, sns.getTopicAttributes(r -> r.topicArn(arn)).attributes().get(KEY));
 
-            assertEquals(arn, CfnStackWaits.output(stack.update(template(ORDERS_KEY, false), "UPDATE_COMPLETE"), "Arn"));
+            assertEquals(arn, CfnStackWaits.output(stack.update(topic(ORDERS_KEY, false), "UPDATE_COMPLETE"), "Arn"));
             assertEquals("alias/orders", sns.getTopicAttributes(r -> r.topicArn(arn)).attributes().get(KEY));
 
-            stack.update(template("", false), "UPDATE_COMPLETE");
+            stack.update(topic("", false), "UPDATE_COMPLETE");
             assertFalse(sns.getTopicAttributes(r -> r.topicArn(arn)).attributes().containsKey(KEY));
         } finally {
             sns.deleteTopic(r -> r.topicArn(direct));
@@ -43,34 +44,23 @@ class SnsTopicKmsKeyCfnIntegrationTest {
     @Test
     void rollbackRestoresThePreviousKeyOrItsAbsence() {
         SnsClient sns = stack.client(SnsClient.builder());
-        String arn = CfnStackWaits.output(stack.create(template("", false)), "Arn");
-        stack.update(template(ORDERS_KEY, true), "UPDATE_ROLLBACK_COMPLETE");
+        String arn = CfnStackWaits.output(stack.create(topic("", false)), "Arn");
+        stack.update(topic(ORDERS_KEY, true), "UPDATE_ROLLBACK_COMPLETE");
         assertFalse(sns.getTopicAttributes(r -> r.topicArn(arn)).attributes().containsKey(KEY));
 
-        stack.update(template(ORDERS_KEY, false), "UPDATE_COMPLETE");
-        stack.update(template("", true), "UPDATE_ROLLBACK_COMPLETE");
+        stack.update(topic(ORDERS_KEY, false), "UPDATE_COMPLETE");
+        stack.update(topic("", true), "UPDATE_ROLLBACK_COMPLETE");
         assertEquals("alias/orders", sns.getTopicAttributes(r -> r.topicArn(arn)).attributes().get(KEY));
     }
 
     @Test
     void updatingTheDisplayNameLeavesAnExternalKeyAlone() {
         SnsClient sns = stack.client(SnsClient.builder());
-        String arn = CfnStackWaits.output(stack.create(template("", false)), "Arn");
+        String arn = CfnStackWaits.output(stack.create(topic("", false)), "Arn");
         sns.setTopicAttributes(r -> r.topicArn(arn).attributeName(KEY).attributeValue("alias/external"));
-        stack.update(template("\"DisplayName\": \"Alerts\"", false), "UPDATE_COMPLETE");
+        stack.update(topic("\"DisplayName\": \"Alerts\"", false), "UPDATE_COMPLETE");
         Map<String, String> attributes = sns.getTopicAttributes(r -> r.topicArn(arn)).attributes();
         assertEquals("Alerts", attributes.get("DisplayName"));
         assertEquals("alias/external", attributes.get(KEY));
-    }
-
-    private static String template(String properties, boolean fail) {
-        return """
-                {
-                  "Resources": {
-                    "Alerts": {"Type": "AWS::SNS::Topic", "Properties": {%s}}%s
-                  },
-                  "Outputs": {"Arn": {"Value": {"Ref": "Alerts"}}}
-                }
-                """.formatted(properties, fail ? CfnStackWaits.failingResourceAfter("Alerts") : "");
     }
 }

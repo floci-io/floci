@@ -813,31 +813,22 @@ class SsoAdminServiceTest {
     }
 
     @Test
-    void iamActorPolicyAllowsWildcardAndAccountRootWithExplicitDenyPrecedence() {
+    void theActorPolicyIsTheApplicationsOwnAndOnlyOfTheVersionAwsTakes() {
         SsoApplication application = createApplication("Actor Policy App", "actor-policy-app-token");
-        String key = SsoAdminService.applicationAuthenticationMethodKey(application.applicationArn(), "IAM");
-        ObjectNode method = mapper.createObjectNode();
-        ObjectNode policy = method.putObject("Iam").putObject("ActorPolicy");
-        policy.put("Version", "2012-10-17");
-        ObjectNode allow = policy.putArray("Statement").addObject();
-        allow.put("Effect", "Allow");
-        allow.put("Principal", "*");
-        allow.put("Action", "sso-oauth:CreateTokenWithIAM");
-        allow.put("Resource", "*");
-        applicationAuthenticationMethods.put(key,
-                new ApplicationAuthenticationMethod(application.applicationArn(), "IAM", method));
-        assertTrue(service.iamActorPolicyAllows(application.applicationArn(), ACCOUNT_ID));
+        String arn = application.applicationArn();
+        assertTrue(service.iamActorPolicy(arn).isEmpty());
 
-        ObjectNode deny = policy.withArray("Statement").addObject();
-        deny.put("Effect", "Deny");
-        deny.putObject("Principal").put("AWS", "arn:aws:iam::" + ACCOUNT_ID + ":root");
-        deny.put("Action", "sso-oauth:CreateTokenWithIAM");
-        deny.put("Resource", "*");
-        applicationAuthenticationMethods.put(key,
-                new ApplicationAuthenticationMethod(application.applicationArn(), "IAM", method.deepCopy()));
-        assertFalse(service.iamActorPolicyAllows(application.applicationArn(), ACCOUNT_ID));
-        assertTrue(service.iamActorPolicyAllows(application.applicationArn(), "999999999999"));
+        String key = SsoAdminService.applicationAuthenticationMethodKey(arn, "IAM");
+        ObjectNode method = mapper.createObjectNode();
+        ObjectNode policy = method.putObject("Iam").putObject("ActorPolicy").put("Version", "2012-10-17");
+        applicationAuthenticationMethods.put(key, new ApplicationAuthenticationMethod(arn, "IAM", method));
+        assertEquals("{\"Version\":\"2012-10-17\"}", service.iamActorPolicy(arn).orElseThrow());
+
+        policy.put("Version", "2008-10-17");
+        applicationAuthenticationMethods.put(key, new ApplicationAuthenticationMethod(arn, "IAM", method));
+        assertTrue(service.iamActorPolicy(arn).isEmpty());
     }
+
     @Test
     void deleteApplicationAuthenticationMethodDeletesIamMethodAndValidatesType() {
         SsoApplication application = createApplication("Authentication App", "authentication-app-token");
@@ -2090,6 +2081,15 @@ class SsoAdminServiceTest {
         assertEquals(IdentityStoreAccess.FULL, service.identityStoreAccess("d-1234567890", "410987654321"));
         assertEquals(Optional.of(ACCOUNT_ID), service.identityStoreOwner(store));
         assertEquals(Optional.empty(), service.identityStoreOwner("d-1234567890"));
+        for (String reader : List.of(ACCOUNT_ID, member, delegated)) {
+            assertEquals(List.of(store), service.instancesWithReadableIdentityStore(reader).stream()
+                    .map(SsoInstance::identityStoreId).toList());
+        }
+        assertEquals(List.of(), service.instancesWithReadableIdentityStore("410987654321"));
+        assertEquals("arn:aws:identitystore::" + ACCOUNT_ID + ":identitystore/" + store,
+                service.identityStoreArn(store, member, "us-east-1"));
+        assertEquals("arn:aws-cn:identitystore::" + member + ":identitystore/d-1234567890",
+                service.identityStoreArn("d-1234567890", member, "cn-north-1"));
     }
 
     @Test

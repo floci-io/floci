@@ -2,6 +2,7 @@ package io.floci.aws.services.athena;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.AwsErrorMessages;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.CsvParser;
 import io.floci.aws.core.common.IamEnforcementFilter;
@@ -34,6 +35,7 @@ import io.floci.aws.services.glue.PartitionProjection;
 import io.floci.aws.services.glue.model.Column;
 import io.floci.aws.services.glue.model.Database;
 import io.floci.aws.services.glue.model.Table;
+import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.S3Object;
 import io.floci.core.storage.StorageBackend;
@@ -85,6 +87,7 @@ public class AthenaService {
     private static final String DEFAULT_OUTPUT_BUCKET = "floci-athena-results";
     private static final String DEFAULT_WORKGROUP = "primary";
     private static final String START_QUERY_EXECUTION = "athena:StartQueryExecution";
+    private static final String PUT_OBJECT = IamAuthorizedActions.actionFor("s3", "PutObject");
     private static final String DEFAULT_ENGINE_VERSION = "Athena engine version 3";
     /** The engine version a workgroup selects when its request names none: AWS picks the version. */
     private static final String AUTO_ENGINE_VERSION = "AUTO";
@@ -328,7 +331,7 @@ public class AthenaService {
                 requireResultWrite(configuredLocation, reportedLocation);
                 if (createTableAs.properties().location() != null) {
                     // What the location holds decides whether the statement runs, so the caller needs to list it.
-                    requireS3Permission("s3:ListBucket",
+                    requireS3Permission(IamAuthorizedActions.actionFor("s3", "ListObjectsV2"),
                             TableLocation.of(createTableAs.properties().location()).bucket());
                 }
             }
@@ -798,8 +801,19 @@ public class AthenaService {
                 .toList();
     }
 
-    public List<Map<String, Object>> listTableMetadata(String catalog, String database) {
-        return glueService.getTables(database).stream()
+    /**
+     * The tables whose name {@code expression} finds, all of them without one. AWS relays Glue's refusals on this
+     * call, from which Floci infers that the pattern is read as Glue's GetTables reads its own.
+     */
+    public List<Map<String, Object>> listTableMetadata(String catalog, String database, String expression) {
+        List<Table> tables;
+        try {
+            tables = glueService.getTables(database, expression);
+        } catch (AwsException e) {
+            throw new AwsException("MetadataException", AwsErrorMessages.relayedBySdkV1(
+                    e.getMessage(), "AmazonDataCatalog", e.getHttpStatus(), e.getErrorCode()), 400);
+        }
+        return tables.stream()
                 .sorted(Comparator.comparing(Table::getName))
                 .map(table -> tableMetadata(catalog, database, table))
                 .toList();
@@ -1023,7 +1037,7 @@ public class AthenaService {
         if (configuredLocation == null) {
             return;
         }
-        requireS3Permission("s3:PutObject", extractBucket(location) + "/" + extractKey(location));
+        requireS3Permission(PUT_OBJECT, extractBucket(location) + "/" + extractKey(location));
     }
 
     /**
@@ -1036,7 +1050,7 @@ public class AthenaService {
             return null;
         }
         BiFunction<String, String, Optional<String>> check = iamEnforcementFilter.serviceRequestCheck();
-        return (bucket, key) -> check.apply("s3:PutObject", regionResolver.buildGlobalArn("s3", "", bucket + "/" + key))
+        return (bucket, key) -> check.apply(PUT_OBJECT, regionResolver.buildGlobalArn("s3", "", bucket + "/" + key))
                 .ifPresent(refusal -> {
                     throw insufficientPermissions(refusal);
                 });

@@ -1,14 +1,13 @@
 package io.floci.aws.services.ec2;
 
 import io.floci.aws.core.common.XmlParser;
-import io.floci.aws.testing.StartGate;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Set;
 
+import static io.floci.aws.testing.Ec2QueryHandlerFixtures.assertConcurrentCreatesMakeOne;
 import static io.floci.aws.testing.Ec2QueryHandlerFixtures.assertError;
 import static io.floci.aws.testing.Ec2QueryHandlerFixtures.ok;
 import static io.floci.aws.testing.Ec2QueryHandlerFixtures.queryHandler;
@@ -118,15 +117,9 @@ class Ec2RunInstancesClientTokenTest {
     /** Launches that race with one token are held apart by the token's lock, so one reservation is made. */
     @Test
     void concurrentLaunchesWithOneTokenLaunchOnce() throws Exception {
-        for (int round = 0; round < 30; round++) {
-            Ec2QueryHandler racing = queryHandler(mockModeService());
-            StartGate.Results<String> launches = StartGate.runConcurrently(8,
-                    i -> reservationId(ok(racing, "RunInstances", launch(TOKEN, AMI, "t3.micro", "1"))));
-
-            assertEquals(List.of(), launches.errors(), "round " + round);
-            assertEquals(1, Set.copyOf(launches.values()).size(), "round " + round + ": " + launches.values());
-            assertEquals(1, instanceIds(ok(racing, "DescribeInstances")).size(), "round " + round);
-        }
+        assertConcurrentCreatesMakeOne(30,
+                racing -> () -> instanceIds(ok(racing, "RunInstances", launch(TOKEN, AMI, "t3.micro", "1"))).get(0),
+                racing -> instanceIds(ok(racing, "DescribeInstances")));
     }
 
     /** With a subnet the token is zonal: it launches once in each Availability Zone. */

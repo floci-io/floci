@@ -19,7 +19,6 @@ import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.docker.ContainerBuilder;
-import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.core.common.docker.ContainerExitWatcher;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLiveness;
@@ -29,7 +28,6 @@ import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.ImagePullPolicy;
 import io.floci.aws.core.common.docker.PortAllocator;
-import io.floci.aws.core.common.docker.RetryingTarCopier;
 import io.floci.aws.core.common.docker.SharedMounts;
 import io.floci.aws.core.common.docker.UserDataPipeline;
 import io.floci.aws.services.ec2.Ec2InstanceTypeCatalog.CatalogInstanceType;
@@ -42,8 +40,10 @@ import io.floci.aws.services.ec2.model.SecurityGroup;
 import io.floci.aws.services.ec2.net.VpcNetworkManager;
 import io.floci.aws.services.ec2.portforward.Ec2PortForwardManager;
 import io.floci.core.docker.ContainerDetector;
+import io.floci.core.docker.ContainerExec;
 import io.floci.core.docker.DockerHostResolver;
 import io.floci.core.docker.LabelAliases;
+import io.floci.core.docker.RetryingTarCopier;
 import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -60,6 +60,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -84,6 +85,7 @@ import java.util.function.Consumer;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 import java.util.zip.GZIPInputStream;
 
 /**
@@ -544,6 +546,14 @@ public class Ec2ContainerManager {
     }
 
     /**
+     * Whether the work {@link #stop()} interrupted has ended. Until then a worker can still write an instance back
+     * to the store, as {@link #stop()} interrupts the work without waiting for it.
+     */
+    boolean workersStopped() {
+        return executor.isTerminated() && serviceNetworkRetryExecutor.isTerminated();
+    }
+
+    /**
      * Launches a Docker container for the given EC2 instance.
      * The instance starts in pending state; an async thread transitions it to running
      * and handles SSH key injection and UserData execution. With no Docker daemon
@@ -717,6 +727,8 @@ public class Ec2ContainerManager {
 
                 LOG.infov("EC2 instance {0} running in container {1} (SSH host port {2})",
                         instanceId, containerId, String.valueOf(sshHostPort));
+
+                leadOwnNameToPrivateAddress(instance, containerId);
 
                 // IMDS proxy setup is best effort and has its own bounded commands. The instance
                 // is already running once Docker has assigned its reachable network address.
@@ -1675,9 +1687,9 @@ public class Ec2ContainerManager {
     }
 
     /**
-     * Brings up what a restarted container lost, as its boot would on EC2: the link-local IMDS endpoint when
-     * {@code setUpMetadataEndpoint}, and sshd, which a minimal guest has no init to start (a systemd guest starts it
-     * from the image's own unit, as at launch).
+     * Brings up what a restarted container lost, as its boot would on EC2: its own host name's private address, the
+     * link-local IMDS endpoint when {@code setUpMetadataEndpoint}, and sshd, which a minimal guest has no init to
+     * start (a systemd guest starts it from the image's own unit, as at launch).
      *
      * <p>Best effort with its own bounded commands, as at launch, and off the container's lifecycle
      * queue: a slow setup holds neither the instance pending nor a stop queued behind this start.
@@ -1706,6 +1718,7 @@ public class Ec2ContainerManager {
                     if (!stillRunning.getAsBoolean()) {
                         return;
                     }
+                    leadOwnNameToPrivateAddress(instance, containerId);
                     if (setUpMetadataEndpoint) {
                         // A container keeps the privilege it was created with, which an earlier Floci decided.
                         configureGuestMetadataEndpoint(containerId, instanceId,
@@ -2774,6 +2787,74 @@ public class Ec2ContainerManager {
         BoundedOutput(int capacity) {
             super(capacity);
         }
+    }
+
+    /**
+     * Has the instance's own host name lead to its private address alone, as the private DNS name does on EC2. Docker
+     * names the container once in its hosts file for each network it is on, in no fixed order, so a program that looks
+     * its own name up to tell its peers where it is could give them its bridge address, which they cannot reach.
+     *
+     * <p>Docker writes the file again whenever the container starts, so this follows each start. A container that is
+     * not on its VPC's network, as one that shares a firewall helper's namespace is not, keeps the file as it is: it
+     * doesn't hold the private address. Best effort: an instance runs without it.
+     */
+    private void leadOwnNameToPrivateAddress(Instance instance, String containerId) {
+        if (firewallManager == null || instance.getVpcId() == null) {
+            return;
+        }
+        String instanceId = instance.getInstanceId();
+        try {
+            Optional<String> vpcNetwork = vpcNetworkManager.networkNameFor(instance.getOwnerId(),
+                    instance.getRegion(), instance.getVpcId());
+            if (vpcNetwork.isEmpty()) {
+                return;
+            }
+            Map<String, ContainerNetwork> others = new HashMap<>(attachments(containerId));
+            ContainerNetwork vpc = others.remove(vpcNetwork.get());
+            if (vpc == null || vpc.getIpAddress() == null || vpc.getIpAddress().isBlank()) {
+                return;
+            }
+            List<String> otherAddresses = others.values().stream()
+                    .flatMap(network -> Stream.of(network.getIpAddress(), network.getGlobalIPv6Address()))
+                    .filter(address -> address != null && !address.isBlank())
+                    .toList();
+            if (otherAddresses.isEmpty()) {
+                return;
+            }
+            ContainerExec.Result result = firewallManager.runInNamespace(containerId,
+                    ownNameScript("/etc/hosts", vpc.getIpAddress(), otherAddresses), 60);
+            if (result.exitCode() != 0) {
+                LOG.warnv("The host name of EC2 instance {0} may lead to an address outside its VPC: {1}",
+                        instanceId, result.summary());
+            }
+        } catch (RuntimeException e) {
+            LOG.warnv("The host name of EC2 instance {0} may lead to an address outside its VPC: {1}",
+                    instanceId, e.getMessage());
+        }
+    }
+
+    /**
+     * Drops from {@code hostsFile} the lines that give the container's host name one of {@code otherAddresses}, and
+     * leaves every other line, one that gives that name a loopback address included. Changes nothing, and fails, when
+     * no line gives the name {@code privateAddress}, which would leave the name without an address. Run from a
+     * container that joins the instance's network namespace, which has its hosts file and host name too. Docker mounts
+     * the file, so it is written in place.
+     */
+    static String ownNameScript(String hostsFile, String privateAddress, List<String> otherAddresses) {
+        return String.join("\n",
+                "set -eu",
+                "hosts=$(awk -v name=\"$(uname -n)\" -v own='" + privateAddress + "' -v others=' "
+                        + String.join(" ", otherAddresses) + " ' '",
+                // As text: awk reads a container id such as 41e981025755 as a number otherwise.
+                "  { named = 0; for (i = 2; i <= NF && $i !~ /^#/; i++) if ($i \"\" == name \"\") named = 1 }",
+                "  named && index(others, \" \" $1 \" \") { next }",
+                "  named && $1 == own { found = 1 }",
+                "  { print }",
+                "  END { exit !found }' '" + hostsFile + "') || {",
+                "  echo 'the hosts file does not name " + privateAddress + "' >&2",
+                "  exit 1",
+                "}",
+                "[ \"$hosts\" = \"$(cat '" + hostsFile + "')\" ] || printf '%s\\n' \"$hosts\" > '" + hostsFile + "'");
     }
 
     /** The link-local IMDS endpoint of a protected instance, all of it in its firewall helper, which holds the namespace. */

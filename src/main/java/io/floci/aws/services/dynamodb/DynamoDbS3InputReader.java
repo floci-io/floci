@@ -16,6 +16,7 @@ import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Optional;
+import java.util.function.Consumer;
 import java.util.zip.GZIPInputStream;
 
 /**
@@ -52,10 +53,12 @@ final class DynamoDbS3InputReader {
     }
 
     /**
-     * Whether the bucket belongs to the caller, and to {@code expectedOwner} when the request names one. AWS reads or
-     * writes another account's bucket only when its bucket policy grants it, and Floci keeps no bucket policies; a
-     * bucket name can resolve to another account's bucket with {@code global-bucket-namespace} on. A missing bucket
-     * throws {@code NoSuchBucket}.
+     * Whether the bucket belongs to the caller, and to {@code expectedOwner} when the request names one. Neither a bulk
+     * put items operation nor ImportTable reads or writes another account's bucket, which a bucket name resolves to
+     * with {@code global-bucket-namespace} on: IAM decides a request on an S3 ARN, which names no account, within the
+     * caller's account unless the bucket's policy names its owner, so one on a bucket without a policy would be
+     * allowed by the caller's own policies alone, where AWS needs the owner's grant too. A missing bucket throws
+     * {@code NoSuchBucket}.
      */
     boolean ownedByCaller(String bucket, String expectedOwner, String accountId) {
         // A named owner other than the caller fails before S3 is asked, as on AWS.
@@ -68,9 +71,19 @@ final class DynamoDbS3InputReader {
      * archived or SSE-C object.
      */
     ObjectLines open(String bucket, String key, boolean gzip) throws IOException {
+        return open(bucket, key, gzip, object -> { });
+    }
+
+    /**
+     * {@link #open(String, String, boolean)}, {@code readable} deciding the snapshot before anything else is read of
+     * it, as S3's GetObject decides the KMS key of the version it serves: one a concurrent overwrite cannot swap for
+     * another's. What it throws closes the snapshot and is thrown.
+     */
+    ObjectLines open(String bucket, String key, boolean gzip, Consumer<S3Object> readable) throws IOException {
         S3Service.ObjectRead read = s3Service.openObject(bucket, key, null);
         try {
             S3Object object = read.object();
+            readable.accept(object);
             s3Service.requireArchivedObjectReadable(object);
             if (object.getSseCustomerAlgorithm() != null) {
                 throw new AwsException("InvalidRequest",

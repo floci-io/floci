@@ -1,4 +1,16 @@
 {
+  "AWS::Amplify::App": [],
+  "AWS::Amplify::Branch": [
+    "AppId",
+    "BranchName"
+  ],
+  "AWS::Amplify::Domain": [
+    "AppId",
+    "DomainName"
+  ],
+  "AWS::Amplify::Webhook": [
+    "AppId"
+  ],
   "AWS::ApiGateway::Account": [],
   "AWS::ApiGateway::ApiKey": [
     "GenerateDistinctId",
@@ -1012,6 +1024,9 @@
   "AWS::Redshift::ClusterSubnetGroup": [],
   "AWS::Redshift::EventSubscription": [
     "SubscriptionName"
+  ],
+  "AWS::Redshift::ScheduledAction": [
+    "ScheduledActionName"
   ],
   "AWS::RedshiftServerless::Namespace": [
     "NamespaceName"

@@ -2665,7 +2665,22 @@ says of each that "The request context key also returns false when the principal
 generated `iam-global-condition-keys.json` gives each key the value its entry states for a direct call and for one a
 service makes with forward access sessions. This makes Boolean conditions distinguish direct access from forward
 access sessions.
-Forward access session propagation is not implemented by this context default.
+A request a service makes for its caller from the IAM tables' `forwarded` entries (S3's calls to KMS among them)
+also holds the principal of the service making it under `aws:CalledVia`, `aws:CalledViaFirst` and
+`aws:CalledViaLast`: the IAM User Guide's forward access sessions page says "When FAS requests are made,
+aws:CalledVia, aws:CalledViaFirst, and aws:CalledViaLast condition keys are populated with the service principal of
+the service that initiated the FAS call", and the generated table marks those three keys `forwardedCallService`,
+each with the services of the chain it holds, from the global condition keys page: `aws:CalledVia` "contains an
+ordered list of each service in the chain that made requests on the principal's behalf", `aws:CalledViaFirst` the
+first service and `aws:CalledViaLast` the last. A call S3 makes for a request of the caller's own holds
+`s3.amazonaws.com` under each. DynamoDB's requests made as the caller name the service making them by the endpoint
+botocore gives it (`endpoint` in the IAM tables' `callerRequests`, `callerRunRequests` and `createdRoles`):
+an import's, an export's and a bulk put items operation's Amazon S3 requests, and the `iam:CreateServiceLinkedRole`
+an operation has DynamoDB make, hold `dynamodb.amazonaws.com`; the AWS KMS request S3 makes for one of them holds
+`dynamodb.amazonaws.com` and `s3.amazonaws.com`, in that order, under `aws:CalledVia`, the first under
+`aws:CalledViaFirst` and the last under `aws:CalledViaLast`. A direct call holds none of them. The requests other
+services make for their caller outside those entries (Athena's, Cloud Control API's and API Gateway's caller
+passthrough) carry `aws:ViaAWSService` alone.
 
 ### Enable enforcement
 
@@ -2712,7 +2727,10 @@ across accounts last, as S3 names them, and the policy of the [VPC endpoint](#vp
 made through after the others. The policy evaluator's decision record says which, so the message comes from the same
 evaluation that refused the request. Each policy type's name and both reasons are those the guide's examples give,
 vendored by `tools/aws/fetch_iam_access_denied_messages.py` into
-`src/main/resources/aws/iam-access-denied-messages.json` with the heading of the example each is read from. The guide notes that some services word their denials otherwise.
+`src/main/resources/aws/iam-access-denied-messages.json` with the heading of the example each is read from. The same
+fetcher reads the reason the S3 user guide's 403 page gives a call an S3 Block Public Access setting refuses itself
+("because public ACLs are prevented by the BlockPublicAcls setting in S3 Block Public Access."), which S3 ends such a
+refusal with ([S3 Block Public Access](s3.md#block-public-access)). The guide notes that some services word their denials otherwise.
 AWS's evaluation suite records the message each API answered a refused call with, and where every one it records an
 API answering on `*`, or on another resource, is worded alike, Floci answers that API's refusals on it in that form:
 SES's v1 API names the caller, the action and the resource quoted, with no reason, and S3 the resource in double
@@ -2754,7 +2772,15 @@ table asks it to (the resource a name finds, the one an id reaches, its default 
 operation acts on. A member holding
 an ARN may be one inside a structure or inside each of a list's structures: `SetRulePriorities` is
 checked on the rules its `RulePriorities` name, and `CreateStateMachineAlias` on the state machine
-its routing configuration's versions are of. A variable the
+its routing configuration's versions are of. A batch checked as the action of another operation, whose list's
+entries each hold the members that operation is read by, names in each entry what that operation's request names,
+fields of one entry filling one resource together: Marketplace's `BatchDescribeEntities` is checked as
+`DescribeEntity` on each entry's `Catalog` and `EntityId`. Each element of a list holding a structure named after a
+type names that type's resource by the structure's `Identifier`: a `StartChangeSet` change by its
+`Entity.Identifier`. Each structure of a list filling one of a resource's variables, when the request fills another,
+is read as a request of that structure alone, so one naming none names the resource that variable is open in beside
+those the others name: a `StartChangeSet` change creating an entity is checked on `<Catalog>/*/*`, and an ECS
+`PutAttributes` attribute naming no container instance on `container-instance/<cluster>/*`. A variable the
 request does not fill is `*`, as the service mints a new resource's id, so `CreateTargetGroup` is
 checked on `targetgroup/<Name>/*`; a v2 `CreateLoadBalancer` is checked on the load balancer of its
 `Type`, `loadbalancer/app/<Name>/*` when it gives none, and one of a `Type` outside `application`,
@@ -3236,9 +3262,9 @@ their actions in, and the Jobs Data plane's `StartCommandExecution` as `iot:Star
 the thing it names. AWS Marketplace's Catalog, Deployment,
 Discovery and Reporting routes are checked the same way, each resource by the ids its path or query string gives, and
 an `aws:ResourceTag` condition reads the tags Marketplace holds on a catalog entity, a change set or a deployment
-parameter, and an entity named by its id alone is checked under the ARN Marketplace minted it with; the entities a
-`BatchDescribeEntities` lists or a `StartChangeSet` acts on are not checked yet, a `StartChangeSet` is checked once for
-each change with that change's `catalog:ChangeType`, while the role an AMI change's details name is passed to Marketplace, as the passed roles below say. IAM Identity
+parameter, and an entity named by its id alone is checked under the ARN Marketplace minted it with, as is each entity
+a `BatchDescribeEntities` lists, by its entry's catalog and id, and each a `StartChangeSet`'s changes name by their
+`Entity.Identifier`; a `StartChangeSet` is checked once for each change with that change's `catalog:ChangeType`, while the role an AMI change's details name is passed to Marketplace, as the passed roles below say. IAM Identity
 Center OIDC's and AWS
 Sign-In's routes are checked the same way, each as the action AWS checks for its operation; the ones AWS serves
 without credentials stay unsigned and unchecked. SageMaker Runtime's `InvokeEndpoint` is checked the same way, as
@@ -3509,8 +3535,9 @@ An S3 object operation is checked as the action the S3 documentation gives it:
   credential), `CopyObject`'s destination, `CreateMultipartUpload`,
   `UploadPart` and `UploadPartCopy`'s destination, and `kms:Decrypt` for `GetObject`, `GetObjectAttributes`,
   `SelectObjectContent`, `ListParts`, `CompleteMultipartUpload` and a copy's source. They are the table's
-  `forwarded` entries: S3 asks KMS as the caller, so each is checked with `aws:ViaAWSService` true and
-  `kms:ViaService` naming S3's endpoint in the bucket's Region, against the key's policy and the caller's. Each also
+  `forwarded` entries: S3 asks KMS as the caller, so each is checked with `aws:ViaAWSService` true,
+  `aws:CalledVia`, `aws:CalledViaFirst` and `aws:CalledViaLast` naming `s3.amazonaws.com`, and `kms:ViaService`
+  naming S3's endpoint in the bucket's Region, against the key's policy and the caller's. Each also
   carries the encryption context S3 sends, which the user guide gives as the object's ARN under `aws:s3:arn` ("If you
   use SSE-KMS without enabling an S3 Bucket Key, the object ARN is used as the encryption context"), or its bucket's
   for an object under an S3 Bucket Key ("If you use SSE-KMS and enable an S3 Bucket Key, the bucket ARN is used as
@@ -3543,6 +3570,8 @@ An S3 object operation is checked as the action the S3 documentation gives it:
   tables of its developer guide, and `executionRole` gives what an execution's role needs on the key, from the
   guide's sentences on it:
   see [Customer managed keys under IAM enforcement](step-functions.md#customer-managed-keys-under-iam-enforcement).
+  A read or write of an encrypted Kinesis stream needs its key too, from the table's `heldForwarded`: see
+  [Encrypted streams under IAM enforcement](kinesis.md#encrypted-streams-under-iam-enforcement).
 - **Object lock:**
   - Object retention and legal hold use their own actions: `s3:GetObjectRetention`,
     `s3:PutObjectRetention`, `s3:GetObjectLegalHold` and `s3:PutObjectLegalHold`.
@@ -4268,10 +4297,9 @@ As with passed roles, an operation Floci does not serve is in the table too.
   tags are in a structure nested below its top-level members, as EC2's `RequestSpotFleet` holds them in its
   `SpotFleetRequestConfig` and Bedrock AgentCore's `CreateRegistry` deep in its authorizer configuration, and
   Batch's `computeResources.tags`, which go to the instances and take `batch:ComputeResourcesTag/<key>` rather
-  than `aws:RequestTag/<key>`. Service-specific request tag keys not named after a type, such as
-  `rds:req-tag/<key>`, are not set. S3's `CreateBucket` and S3 Control's
-  requests are read as any REST service's are. A REST service is read once Floci routes its requests by
-  operation, as Inspector2 is; one it does not route yet is not read.
+  than `aws:RequestTag/<key>`. DMS's own key for a request's tags, `dms:req-tag/<key>`, is not set.
+  S3's `CreateBucket` and S3 Control's requests are read as any REST service's are. A REST service is read once
+  Floci routes its requests by operation, as Inspector2 is; one it does not route yet is not read.
 - An S3 object's tags are its `x-amz-tagging` header, which botocore models as a string member in a header
   documented "The tag-set must be encoded as URL Query parameters." IoT's `CreateTopicRule` sends a rule's `tags`
   in the same header, documented "For URI Request parameters use format: ...key1=value1&key2=value2...". The
@@ -4285,6 +4313,13 @@ As with passed roles, an operation Floci does not serve is in the table too.
   with the x-amz-tagging-directive if you choose REPLACE for the x-amz-tagging-directive", so its tags are read
   only under `x-amz-tagging-directive: REPLACE`, case aside (the table's `when`). The object's content is not
   read for them.
+- RDS's own key for a request's tags, `rds:req-tag/<key>`, holds each of them beside `aws:RequestTag/<key>`. Its row in
+  the Service Authorization Reference says it "Filters access by the set of tag keys and values that can be used to tag
+  a resource", vendored by `tools/aws/fetch_rds_conditions.py`, and the table's `requestTagActions` lists the actions
+  the Service Reference gives it: `rds:AddTagsToResource` and most creates, but not `rds:CreateDBProxy` nor
+  `rds:ModifyDBInstance`, whose tags are checked under it on `rds:AddTagsToResource` alone. `RemoveTagsFromResource`
+  takes the key too, but its request carries tag keys without values, so the key is not set there: a policy allowing a
+  removal only under `rds:req-tag/<key>` refuses it. AWS does not say what the key holds on a removal.
 - Request tag keys of a namespace's own: where an action takes no `aws:RequestTag` nor `aws:TagKeys`, the request's
   tags are checked under the keys a vendored page of the service names for them (the table's `requestTagNames`). S3
   alone has one: its user guide's page on tagging and access control policies names `s3:RequestObjectTag/<tag-key>`
@@ -4324,7 +4359,55 @@ the same file's `scopeNamespaces` gives it from the Service Reference and botoco
 `cloudwatch`, the Resource Groups Tagging API's `tagging` is `tag`, Cloud Control's `cloudcontrolapi` is
 `cloudformation`, the IoT Data plane's `iotdata` is `iot` and the IoT Jobs Data plane's `iot-jobs-data` is
 `iotjobsdata`. A name that is a namespace of its own is not moved: S3 Express One Zone's `s3express` stays `s3express`,
-and Floci, which serves no directory bucket, checks a request signed with it on S3's routes as an `s3` action. An
+and Floci, which serves no directory bucket, checks a request signed with it on S3's routes as an `s3` action. The
+tables still give each directory bucket operation the `s3express` action AWS authorizes it as, for when Floci serves
+them: the Service Reference lists no operation for `s3express`, so the generators read those the S3 user guide's
+[table of directory bucket operations](https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-express-authenticating-authorizing.html)
+and each operation's API reference page pair its actions with (`PutObject` with `s3express:CreateSession`,
+`DeleteBucketEncryption` with `s3express:PutEncryptionConfiguration`, a copy's source bucket with
+`s3express:CreateSession` too), and an access point operation, whose page names no action, with the action of its
+name, as the guide's page on authorizing them says "you usually allow or deny access to the API operation with the
+same name". Creating a directory bucket or one of its access points with tags also needs `s3express:TagResource`, as
+the guide's pages on tagging them say "To allow tagging during the CreateBucket API operation, you must create a policy
+that includes both the s3express:TagResource and s3express:CreateBucket actions". A vendored source,
+`tools/aws/sources/s3express-permissions.json`, written by `tools/aws/fetch_s3express_permissions.py`, copies those
+pages, and refuses a sentence naming an action in words it does not read. S3 Object Lambda's `s3-object-lambda` lists
+no operation either, while the Service Reference's `s3` document lists most S3 object operations as authorized by an
+`s3-object-lambda` action beside their `s3` ones (HeadObject by `s3-object-lambda:GetObject`). The S3 user guide says
+those are the operations a request through an Object Lambda access point makes: "Making requests through Amazon S3
+Object Lambda Access Points works the same as making requests through other access points". So the generators read
+them as `s3-object-lambda` operations, with the operation of each S3 API reference page the Service Authorization
+Reference links one of its actions to that the `s3` document pairs with none (`ListObjectVersions` with
+`s3-object-lambda:ListBucketVersions`, `WriteGetObjectResponse` with `s3-object-lambda:WriteGetObjectResponse`);
+`tools/aws/fetch_s3_object_lambda.py` copies that sentence and those links into
+`tools/aws/sources/s3-object-lambda.json`. A namespace a served client signs one of its operations for is read as
+served too (botocore signs S3's `WriteGetObjectResponse` for `s3-object-lambda`), so the request resources,
+tag-on-create and passed-roles tables read `s3-object-lambda` as well. The action an Object Lambda access point's
+request is checked as when it names a version (`s3-object-lambda:GetObjectVersion`) is not read: no page says a
+`versionId` chooses it, as the S3 required permissions page does for S3's own. What such a request has S3 ask as the
+caller is read too: the user guide says "S3 either invokes Lambda on your behalf, or it delegates the request to the
+supporting access point, depending upon the S3 Object Lambda configuration", and its example policy grants both under
+`aws:CalledVia` `s3-object-lambda.amazonaws.com`, so the request resources table's `recordForwarded` gives each
+operation whose S3 request may be made through an access point (all but WriteGetObjectResponse, the function's answer)
+`lambda:InvokeFunction` on the function the access point's configuration (S3 Control's
+GetAccessPointConfigurationForObjectLambda) names for it, where a transformation names the operation (GetObject,
+HeadObject, ListObjects, ListObjectsV2), and otherwise the operation's own request through the supporting access point
+it names. Floci stores no Object Lambda access point, so nothing checks them yet. A request through a Multi-Region
+Access Point is read as one through an access point is, from the S3 user guide's pages on their
+[permissions](https://docs.aws.amazon.com/AmazonS3/latest/userguide/MultiRegionAccessPointPermissions.html),
+[requests](https://docs.aws.amazon.com/AmazonS3/latest/userguide/MultiRegionAccessPointRequests.html) and
+[operations](https://docs.aws.amazon.com/AmazonS3/latest/userguide/MrapOperations.html), vendored by
+`tools/aws/fetch_s3_multi_region_access_points.py` (`multiRegionAccessPoints.s3` of the request resource table): its
+ARN, `arn:aws:s3::{account-id}:accesspoint/{MultiRegionAccessPoint_alias}`, is an access point's with no Region; each
+operation the operations page says "can accept Multi-Region Access Point ARNs", and CopyObject, which botocore and
+that page say takes one "only as a destination", is checked on the resource its request names and on that resource's
+access point form; the underlying policy is that of the bucket the request is routed to; and `s3:DataAccessPointArn`
+and `s3:DataAccessPointAccount` hold what they do through an access point. Its control plane operations are read as
+any others: GetMultiRegionAccessPoint and its policy reads find the point by its `Name`, the routes operations by the
+ARN their `Mrap` holds. The Block Public Access settings the permissions page lists are not read, and
+`s3:ListAllMyBuckets`, which the operations page says a request managing one needs, is not put: the Service
+Reference, botocore and the S3 required permissions table give each control plane operation its own action alone.
+Floci serves no Multi-Region Access Point, so nothing checks them yet. An
 operation the Service Reference authorizes as its own name under another namespace is checked as that namespace's
 operation: the IoT Jobs Data plane's `StartCommandExecution` is `iot:StartCommandExecution`, on the command and the
 thing its request names, and Glue's `GetCatalogDiscovery` and `PutCatalogDiscovery` are `aws-catalog:` actions.
@@ -4351,6 +4434,7 @@ When `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED` is active, Floci also queries regi
 - A call an AWS service makes to another service's resource on its own behalf, such as SES publishing an event or a notification to an SNS topic, has no IAM principal, so the target's resource policy decides it alone and has to allow the calling service, through `{"Service": "<service>.amazonaws.com"}` or `{"AWS": "*"}`. A target with no policy refuses it. Its request context holds `aws:PrincipalIsAWSService` (`true`), `aws:PrincipalServiceName` and `aws:PrincipalServiceNamesList`, `aws:SourceArn` and `aws:SourceAccount` for the resource whose configuration triggered the call, `aws:ResourceAccount` and `aws:RequestedRegion`, and none of the keys that describe an IAM principal. A publish to an SNS topic also carries each key the [Amazon SNS Developer Guide](https://docs.aws.amazon.com/sns/latest/dg/sns-access-policy-use-cases.html) says a publishing service sets beside `aws:SourceAccount` and grants that service under in its policy examples, with the source account as its value: `aws:SourceOwner` for SES, which is what the default topic policy checks, so that policy admits SES acting for the topic owner's account and no other. These keys and the services granted under them come from the generated table `src/main/resources/aws/sns-publisher-keys.json` (`make sns-source-owner-sync` regenerates it from the guide), not from a list in code. SES, [S3 event notifications](s3.md#event-notifications), Lambda when it reads the code of a Web Function revision from S3, API Gateway REST API Lambda integrations when they invoke a function, API Gateway REST and WebSocket `AWS` service integrations without credentials, SNS when it delivers a topic's notification to an SQS queue, a Lambda function or a subscription's dead-letter queue, and Amazon Managed Service for Prometheus when a workspace's alert manager publishes to SNS, are the services checked this way so far; see [SES IAM enforcement](ses.md#iam-enforcement), [SNS to SQS fan-out](sns.md#sns-sqs-fan-out), [Lambda Web Functions](lambda-web-functions.md#emulation-behavior), [Function policies under IAM enforcement](lambda.md#function-policies-under-iam-enforcement), [API Gateway integration settings](api-gateway.md#integration-settings) and [AMP's IAM](managed-prometheus.md#iam).
 - A process outside Floci that makes such calls for a service, as a workspace's Alertmanager in AMP's Cortex container publishes alerts, signs them with an access key Floci issues for that service acting for one resource. A request signed with it runs in the resource's account and is decided as above, by each target's resource policy alone, for the service principal with `aws:SourceArn` and `aws:SourceAccount` the resource's; it reaches only the actions the service's guides have resource owners grant it, the `serviceGrants` of `src/main/resources/aws/iam-authorized-actions.json`, which `tools/aws/fetch_service_principal_grants.py` vendors from those guides, and any other action is denied. The issuing service stores the key beside its resources, in the resource's account and under its own storage mode, so the key lasts across restarts as the resource does; it is revoked with the resource or by a reset.
 - A role a service assumes with a session of another role, for one of its resources, is assumed with the request the service makes for that resource: the action, and each condition key the service sets with the resource's ARN as its value, as the trust policies its guide gives such a role condition them. These are the `resourceRequests` of `src/main/resources/aws/iam-authorized-actions.json`, read from the guides' statements allowing an AWS principal, which `tools/aws/fetch_service_principal_grants.py` vendors; two pages giving one resource type's request differently fail the generation. The role's trust and the assuming role's own policies decide it as for any `sts:AssumeRole`. An Amazon Managed Service for Prometheus scraper assumes the role it writes as this way, with `sts:ExternalId` the scraper's ARN; see [AMP's IAM](managed-prometheus.md#iam).
+- Each role of a chain a service takes, as Amazon Redshift's `IAM_ROLE 'RoleA,RoleB'`, assumes the next with the action the policies its guide gives the two roles allow. These are the `roleChains` of the same file, by service, read from the same vendored source. The next role's trust and the assuming role's own policies decide each hop as above.
 
 ### VPC gateway endpoints
 
@@ -4405,17 +4489,25 @@ SCP semantics match AWS: SCPs never grant permissions — they cap what identity
 may allow; the organization's **management account is exempt**; and an account outside
 any organization is unaffected. The `test` credential is never SCP-denied.
 
-**The account-root principal is subject to SCPs.** floci's account root is a bare
-12-digit account-id access key (the LocalStack multi-account convention). It carries no
-registered IAM identity, so it normally takes the unknown-key bypass. But when the access
-key equals its own account ID **and** that account has an effective SCP ceiling
+**The account-root principal is subject to SCPs and resource policies.** floci's account root
+is a bare 12-digit account-id access key (the LocalStack multi-account convention). It carries
+no registered IAM identity, so floci synthesizes an allow-everything root identity for it: no
+identity policies, permission boundary, or session policy attach to the bare account key. Every
+other policy still limits it, as the IAM user guide says of the root user: "you can specify the
+root user as the principal in a resource-based policy or an ACL. [...] the root user is affected
+by SCPs and RCPs for the account". When the account has an effective SCP ceiling
 (`effectiveScpLevels != null` — i.e. it is a non-management member under a root with the
-SCP policy type enabled and at least one attached SCP), floci synthesizes an
-allow-everything root identity and evaluates the request against the SCP chain. In that
-case **SCPs apply and nothing else does** — no identity policies, permission boundary, or
-session policy attaches to the bare account key. If the account has no effective SCP
-ceiling (the management account, an account outside any organization, or the SCP type
-disabled), the bare key still bypasses enforcement on its own account's resources. On a
+SCP policy type enabled and at least one attached SCP), the request is evaluated against the
+SCP chain. Every request of the root key is decided in full, the resources of each part, companion
+and forwarded call included, so a resource policy refuses it what the policy denies, such as a
+bucket policy denying the root `s3:GetObject` (on a copy's source as well), or a KMS key whose key
+policy does not allow the account ("No AWS principal, including the account root user or key
+creator, has any permissions to a KMS key unless they are explicitly allowed, and never denied, in
+a key policy, IAM policy, or grant"). The three operations botocore's S3 model says the bucket
+owner's root calls past its bucket policy (`GetBucketPolicy`, `PutBucketPolicy`,
+`DeleteBucketPolicy`) stay allowed. Aurora DSQL's cluster policies do not restrict the owner's
+root at all, as its user guide says ("Resource-based policies don't restrict access for the root
+user"). On a
 resource of another account, a bucket the global bucket namespace resolves in its owner's
 account, a KMS key whose ARN names another account, or any other resource that can carry a
 resource policy, such as a secret, it is decided as any principal of another account is: its
@@ -4474,6 +4566,11 @@ whose stored group identity belongs to another historical group. These four oper
 or `*` in a group name. Historical names remain taggable through the ARN tagging APIs below;
 they cannot be newly created or deleted through the group lifecycle APIs. Stored names are not migrated.
 
+**CloudWatch Logs group ARNs.** A policy may name a log group with or without a trailing `:*` for every action the
+Service Reference gives the log group type but `logs:TagResource`, `logs:UntagResource` and `logs:ListTagsForResource`,
+which take the ARN without it. The rule and its exceptions are read from botocore's documentation of `LogGroup.arn`
+("Use this version to refer to the ARN in IAM policies when specifying permissions for most API actions").
+
 **CloudWatch Logs ARN tagging.** `logs:TagResource`, `logs:UntagResource` and
 `logs:ListTagsForResource` are checked on the ARN their `resourceArn` carries, from the generated table, for each
 type the Service Reference gives them: a log group, a destination, a delivery source, a delivery destination or a
@@ -4494,7 +4591,10 @@ is accepted on a canonical local group ARN. These compatibility forms are not a 
 them for these APIs, and authorization reads `resourceArn` as AWS does: a plain name names nothing the
 table reads, so the call is checked on `*`, and a group ARN with a trailing `:*` is checked as written.
 
-**CloudWatch Logs account policies.** `PutAccountPolicy` also needs the action for the type of
+**CloudWatch Logs account policies.** The action each type of policy needs is read from botocore's documentation
+of the three operations ("To create a data protection policy, you must have the logs:PutDataProtectionPolicy and
+logs:PutAccountPolicy permissions.") into the authorized-actions table's companions, each naming the `policyType` it
+is needed for. `PutAccountPolicy` also needs the action for the type of
 policy it creates, checked against `*` like `logs:PutAccountPolicy` itself: `logs:PutDataProtectionPolicy`
 for `DATA_PROTECTION_POLICY`, `logs:PutSubscriptionFilter` for `SUBSCRIPTION_FILTER_POLICY`,
 `logs:PutTransformer` for `TRANSFORMER_POLICY`, `logs:PutIndexPolicy` for `FIELD_INDEX_POLICY` and
@@ -4507,6 +4607,9 @@ iam:PassRole permission."
 `logs:GetDataProtectionPolicy`, `logs:DescribeSubscriptionFilters`, `logs:GetTransformer` or
 `logs:DescribeIndexPolicies`. Its reference names none for `METRIC_EXTRACTION_POLICY`, which needs only
 `logs:DescribeAccountPolicies`.
+`DeleteAccountPolicy` needs the delete action for the type it deletes: `logs:DeleteDataProtectionPolicy`,
+`logs:DeleteSubscriptionFilter`, `logs:DeleteTransformer` or `logs:DeleteIndexPolicy`, and none beside its own for
+`METRIC_EXTRACTION_POLICY`.
 
 **Secrets Manager secrets.** Secrets Manager is read from the generated request resources. A request
 that names a secret by its name, or by a partial ARN without the random suffix, is evaluated against
@@ -4780,6 +4883,9 @@ trust policy and the value it sits in matches nothing.
 - `NumericEquals`, `NumericNotEquals`, `NumericLessThan`, `NumericGreaterThan` (and Equals variants)
 - `DateEquals`, `DateNotEquals`, `DateLessThan`, `DateGreaterThan` (and Equals variants)
 - `Bool`, `IpAddress`, `NotIpAddress`, `Null`
+- `BinaryEquals` compares the bytes each side encodes, so a request value matches only a policy value that is
+  the standard base64 of the same bytes, padding included; a value that is no such encoding matches nothing. It
+  takes no policy variables and no wildcards.
 - `IpAddress` and `NotIpAddress` take a CIDR block or a single address. A single address matches
   only that address, however either side spells it (`2001:db8::42` is `2001:0db8:0:0:0:0:0:0042`),
   as IAM's policy simulator answers. Written in IPv6 it is a different address from IPv4, so
@@ -4808,7 +4914,8 @@ trust policy and the value it sits in matches nothing.
   wherever it is listed. The same holds for `RegisterDaemonTaskDefinition`'s containers, a SageMaker
   `CreateTrainingJob`'s input channels (`sagemaker:FileSystemId`, `sagemaker:FileSystemType` and
   `sagemaker:FileSystemAccessMode`, read from one channel together), Bedrock AgentCore
-  `BatchDeleteMemoryRecords`'s records (`bedrock-agentcore:namespace`) and Marketplace `StartChangeSet`'s changes
+  `BatchCreateMemoryRecords`, `BatchUpdateMemoryRecords` and `BatchDeleteMemoryRecords`'s records
+  (`bedrock-agentcore:namespace`, `bedrock-agentcore:sourceNamespace`) and Marketplace `StartChangeSet`'s changes
   (`catalog:ChangeType`). `entryLists` in `request-condition-keys.json` names those lists, generated from the key
   types the Service Authorization Reference gives.
 - Condition key names match without regard to letter case, but a request can carry one key in
@@ -4959,11 +5066,11 @@ floci populates:
   once per resource and denied when any of them fails the condition, as on AWS.
   Any other ARN a request is checked on
   takes the resource-tag keys the generated `resourceTagKeys` table in `iam-request-resources.json` gives
-  its type (`aws:ResourceTag/`, `secretsmanager:ResourceTag/`, a key named after the type itself, RDS's
-  `rds:pg-tag/`, S3's `s3:BucketTag/` on a bucket, which the S3 User Guide's page on tagging buckets gives the
-  bucket's tags, and a key in the format the DMS User Guide gives,
-  `dms:{resource type}-tag/{tag key}`, which "matches a resource with the given tag": `dms:rep-tag/` on a
-  replication instance, `dms:endpoint-tag/` on an endpoint), which `regen_iam_request_resources.py`
+  its type (`aws:ResourceTag/`, `secretsmanager:ResourceTag/`, RDS's `rds:pg-tag/`, whose row of
+  the Service Authorization Reference reads "the tag attached to a DB parameter group", S3's
+  `s3:BucketTag/` on a bucket, which the S3 User Guide's page on tagging buckets gives the bucket's tags,
+  and a key in the format the DMS User Guide gives, `dms:{resource type}-tag/{tag key}`, which "matches a
+  resource with the given tag": `dms:rep-tag/` on a replication instance, `dms:endpoint-tag/` on an endpoint), which `regen_iam_request_resources.py`
   reads from the Service Reference for every namespace it reads, valued from the tags the type's service
   holds on that resource (`StoredResourceArns.storedTags`); a service that holds none leaves them absent.
   Secrets Manager answers for its secrets, S3 Tables for its table buckets and tables, EventBridge Scheduler for
@@ -5011,8 +5118,9 @@ floci populates:
   sets, regex pattern sets and rule groups, Lightsail for its instances, disks, static IPs and key pairs, API Gateway
   for its REST APIs, stages, custom domain names, API keys, usage plans and VPC links and its HTTP and WebSocket APIs
   and their stages,
-  S3 for its general purpose buckets once ABAC is enabled on them (`PutBucketAbac`), S3 evaluating the key "only
-  after you enable ABAC on your bucket", and Amazon Managed Service for Prometheus for its workspaces and rule
+  S3 for its access points and for its general purpose buckets once ABAC is enabled on them (`PutBucketAbac`), S3
+  evaluating a bucket's key "only after you enable ABAC on your bucket", and Amazon Managed Service for Prometheus
+  for its workspaces and rule
   groups namespaces. Tag keys
   differing only in case are one condition key holding every value. A V1 API Gateway resource has its REST API's,
   custom domain name's or usage plan's tags too, under its own, as the API Gateway Developer Guide says child
@@ -5020,12 +5128,16 @@ floci populates:
   one of those parents' its parent, from the guide's page vendored by `tools/aws/fetch_apigateway_tag_inheritance.py`.
   An S3 object likewise has its bucket's tags, the S3 User Guide controlling access to S3 resources "based on the
   bucket's tags", vendored by `tools/aws/fetch_s3_tag_inheritance.py`, the parent being the type the Service
-  Reference's formats say the object of the guide's example policy, `arn:aws:s3:::aws-s3-demo/*`, lies in. A key a
+  Reference's formats say the object of the guide's example policy, `arn:aws:s3:::aws-s3-demo/*`, lies in. An object
+  read through an access point has the access point's tags instead, the S3 User Guide saying `aws:ResourceTag`
+  "can only be used for S3 actions performed via an access point ARN for general purpose buckets and covers the
+  underlying access point tags only", vendored by `tools/aws/fetch_s3_access_points.py`. A key a
   page of the S3 User Guide on tagging says grants "permissions to specific data in buckets using tags" (or in table
   buckets, in vector buckets, or via access points), vendored by `tools/aws/fetch_s3_typed_tag_keys.py`, holds the
   tags of the type the Service Reference lists it on that the other types it lists it on lie in, and on those it reads
   the resource of that type whose resource path the resource's continues (`containerTagKeys`): an S3 object's
-  `s3:BucketTag/<key>` holds its bucket's tags, an S3 Tables table's `s3tables:TableBucketTag/<key>` its table
+  `s3:BucketTag/<key>` holds its bucket's tags, an object through an access point's `s3:AccessPointTag/<key>` its
+  access point's, an S3 Tables table's `s3tables:TableBucketTag/<key>` its table
   bucket's and an S3 Vectors index's `s3vectors:VectorBucketTag/<key>` its vector bucket's, while their
   `aws:ResourceTag/<key>` holds the table's and the index's own, as the S3 User Guide says of each.
   `s3:BucketTag/<key>` on an access point's object, whose ARN names no bucket, is not read. A table bucket's create,
@@ -5225,18 +5337,25 @@ floci populates:
   do not contribute to this requested set. See the [AWS object-tag policy guidance](https://docs.aws.amazon.com/AmazonS3/latest/userguide/tagging-and-policies.html).
 - `s3:versionid`: the `versionId` of the request, for the version actions it selects.
 - `s3:object-lock-mode`, `s3:object-lock-retain-until-date`,
-  `s3:object-lock-remaining-retention-days` and `s3:object-lock-legal-hold`: the Object Lock
-  settings a request applies, for `s3:PutObject` (from its `x-amz-object-lock-*` headers),
-  `s3:PutObjectRetention` (the `<Retention>` body) and `s3:PutObjectLegalHold` (the `<LegalHold>`
-  body). AWS does not document how it counts the remaining retention days; floci counts a part
-  day as a whole one, so a Deny on retention longer than N days refuses a date a few hours past
-  N days.
+  `s3:object-lock-remaining-retention-days`, `s3:object-lock-legal-hold`,
+  `s3:object-lock-event-hold` and `s3:object-lock-event-hold-duration-days` are not read. No AWS
+  source says which header or body member of a request each holds: the S3 user guide's rule, "Each
+  Amazon S3 condition key maps to the same name request header", does not reach them, since their
+  headers are named `x-amz-object-lock-*`, and AWS does not document how it counts the remaining
+  retention days. A request offers none of them, so a condition on one matches as on an absent key.
 - `s3:x-amz-server-side-encryption` and `s3:x-amz-server-side-encryption-aws-kms-key-id`: the
-  encryption a request asks for, for `s3:PutObject`, from the `x-amz-server-side-encryption` and
+  encryption a request asks for, from the `x-amz-server-side-encryption` and
   `x-amz-server-side-encryption-aws-kms-key-id` headers of a `PutObject`, `CopyObject` or
-  `CreateMultipartUpload`, and from the form fields of those names of a browser POST, whose caller is
-  the form's credential. `s3:x-amz-server-side-encryption` holds the header's or field's text, and
-  `s3:x-amz-server-side-encryption-aws-kms-key-id` the ARN of the KMS key it names: a key's ARN
+  `CreateMultipartUpload`, the requests whose members the request condition key table reads them from, on
+  every action the request is checked as (a copy's check of its source as `s3:GetObject` as well as its
+  `s3:PutObject`), and from the form fields of those names of a browser POST, whose caller is the form's
+  credential. A browser POST's fields give every key the table reads from `PutObject`'s headers, not these two
+  alone, each from the field of the header's name (`s3:x-amz-website-redirect-location` from
+  `x-amz-website-redirect-location`), as the S3 POST Object page says "Parameters that are passed to PUT through
+  HTTP headers are instead passed as form fields to POST", where its Form Fields section names a field of that
+  name: it names no `If-None-Match` or `x-amz-acl` field (its ACL field is `acl`), so a form sending one offers
+  neither `s3:if-none-match` nor `s3:x-amz-acl`. Each field is read trimmed, as a header is, and the upload applies
+  the value its key was checked with. `s3:x-amz-server-side-encryption` holds the header's or field's text, and `s3:x-amz-server-side-encryption-aws-kms-key-id` the ARN of the KMS key it names: a key's ARN
   as it is, and a key ID, an alias name or an alias's ARN as the ARN of the key KMS finds by it in the
   caller's account and the bucket's Region, where S3 reads the key,
   `arn:aws:kms:us-east-1:123456789012:key/` followed by its ID, even for a presigned write signed for
@@ -5287,6 +5406,33 @@ floci populates:
   name the key for `s3:PutInventoryConfiguration` and link that member of the operation's request.
   `DeleteBucketInventoryConfiguration`, also checked as `s3:PutInventoryConfiguration`, lists no
   fields, so a `ForAllValues` Deny on the key refuses it, as the page warns.
+- The S3 Express One Zone keys, in the request condition key table for when Floci serves directory
+  buckets: `s3express:SessionMode` is a `CreateSession`'s `x-amz-create-session-mode` header, the
+  member named as the key; `s3express:x-amz-server-side-encryption-aws-kms-key-id` the ARN of the KMS
+  key its `x-amz-server-side-encryption-aws-kms-key-id` header names, as the user guide's
+  [page on SSE-KMS in directory buckets](https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-express-UsingKMSEncryption.html)
+  says a policy denying s3express:CreateSession with a Null condition on the key refuses "if the
+  CreateSession request doesn't include an x-amz-server-side-encryption-aws-kms-key-id header", and
+  gives the key a KMS key's ARN; and `s3express:InventoryAccessibleOptionalFields` the same fields of
+  a `PutBucketInventoryConfiguration` as `s3:InventoryAccessibleOptionalFields`, since the example
+  bucket policies say "For directory buckets, use the s3express:InventoryAccessibleOptionalFields
+  condition key instead of s3:InventoryAccessibleOptionalFields". A vendored source,
+  `tools/aws/sources/s3express-condition-keys.json`, written by
+  `tools/aws/fetch_s3express_conditions.py`, copies those pages. A request through an access point for
+  directory buckets is read as one through an S3 access point is, from the user guide's
+  [page on their policies](https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-directory-buckets-policies.html)
+  ("both the access point and the underlying bucket policy must permit the request") and its list of "the
+  following S3 data operations" an access point takes, vendored by
+  `tools/aws/fetch_s3express_access_points.py`: each of them is checked on the bucket and on the access point
+  (`accessPoints.s3express` of the request resource table); `s3express:DataAccessPointArn` holds the access
+  point's ARN, `s3express:DataAccessPointAccount` its account, the ARN's `account-id`, which the IAM User Guide's
+  [page on ARNs](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference-arns.html) defines as "The ID of
+  the AWS account that owns the resource", and `s3express:AccessPointNetworkOrigin` its network origin.
+  `s3express:Permissions`, which the page says restricts "access to specific API operations in access point
+  scope", is not put: no page says what it holds on a `CreateSession`.
+  `s3express:AllAccessRestrictedToLocalZoneGroup` holds the Local Zone network border group a request comes
+  from, which no Floci request has; and no page says what `s3express:LocationName`,
+  `s3express:x-amz-server-side-encryption` or the signing keys hold. None of them is put.
 - `s3:authType`, `s3:signatureversion`, `s3:signatureAge`, `s3:x-amz-content-sha256` and
   `s3:TlsVersion`, which no request member holds: how the request was signed and sent, as AWS's
   pages say, for each S3 action the Service Reference gives the key. The S3 developer guide's table
@@ -5444,9 +5590,19 @@ floci populates:
   requester's IP address", and whether the request came over TLS to each whose entry says "Use this key to check
   whether the request was sent using TLS". It is on every request
   the enforcement filter checks and in the context S3 builds when it evaluates a bucket policy
-  itself. A check whose `aws:ViaAWSService` is true has none, since the guide says of the key that on
-  a call a service makes on a caller's behalf "certain network-specific authorization context is
-  redacted"; the generated `iam-global-condition-keys.json` marks each key whose entry says so. Nor
+  itself. A check whose `aws:ViaAWSService` is true, a call a service makes with forward access sessions,
+  takes none from its own connection. It carries the address the caller's request was decided on, as the IAM User
+  Guide's forward access sessions page says: "A FAS request can occur after an initial request reaches a public AWS
+  service endpoint. In this case, subsequent FAS requests use the same aws:SourceIP condition key value". One after a
+  request made through a VPC endpoint carries none, and is decided through no endpoint, as the page says the values
+  of `aws:SourceVpce`, `aws:SourceVpc` and `aws:VpcSourceIp` "from the initial request are not used in FAS requests":
+  neither the endpoint's keys nor its policy apply to it. The generated `iam-global-condition-keys.json` marks each
+  key the page names `forwardedCallConnection` (`same` or `notUsed`), reading its `aws:SourceIP` as `aws:SourceIp`
+  as the Condition element page says "Context key names are not case-sensitive". A request decided on its address for
+  some of its own resources and not others gives its forwarded calls none, and the checks of what else it needs (a
+  routed resource in another Region, a companion action, the tagging action) leave what its own resources gave. Any
+  other key the guide says a call a service makes on a caller's behalf has "redacted" (`redactedOnServiceCalls`) is
+  left out of such a call. Nor
   does a request Floci makes for a service, such as a Redshift `COPY` or a CloudFront origin read,
   or a check made off a request. A local client usually connects from a loopback or private address,
   which AWS never offers, since "aws:SourceIp works only for public IP address ranges", so a public
@@ -5521,10 +5677,12 @@ floci populates:
   plural, its name followed by `s`: `lambda:Layer`, "the ARN of a version of an AWS Lambda layer", from each of a
   `CreateFunction`'s `Layers`, `ecs:subnet` from each of a `CreateService`'s
   `networkConfiguration.awsvpcConfiguration.subnets`, and `elasticloadbalancing:Subnet` and
-  `elasticloadbalancing:SecurityGroup` from each of a load balancer's `Subnets` and `SecurityGroups`. An ELBv2
-  `CreateLoadBalancer` or `SetSubnets` naming its subnets in `SubnetMappings` gives `elasticloadbalancing:Subnet` none
-  of them. These keys read every numbered value of the list, where Elastic Load Balancing applies the values up to the
-  first missing number, in the `.member.N` form alone. An
+  `elasticloadbalancing:SecurityGroup` from each of a load balancer's `Subnets` and `SecurityGroups`. A
+  list botocore documents as one of two members of which the request gives one is read too, by the field of each of its
+  structures that is of the shape of the other's values: an ELBv2 `CreateLoadBalancer` or `SetSubnets`, whose API
+  reference says "You must specify either subnets or subnet mappings", gives `elasticloadbalancing:Subnet` the `SubnetId`
+  of each of its `SubnetMappings`, and a Classic `CreateLoadBalancer`, which has no such member, none by it. These keys
+  read every numbered value of the list, past a gap, as both Elastic Load Balancing APIs' handlers do. An
   operation AWS
   authorizes under another action's name is read from its own request, for the keys of that action its request
   names: `Converse`, authorized as `bedrock:InvokeModel`, carries its tier in its body, and `StartAsyncInvoke`,
@@ -5759,8 +5917,8 @@ floci populates:
   username". It is read where the Service Reference lists the key on the action itself. `eks:accessScope` is not
   read: the page names the `accessScope` structure, not which of its values the key holds.
   `DisassociateAccessPolicy` carries its `policyArn` in its path, and `eks:policyArn` is read from that label: the
-  generator reads a member of a request's path for the namespaces it grants (`PATH_MEMBER_NAMESPACES`, EKS and S3
-  Tables).
+  generator reads a member of a request's path for the namespaces it grants (`PATH_MEMBER_NAMESPACES`: Bedrock
+  AgentCore, EKS, the IoT Jobs data plane and S3 Tables).
 - `kms:KeySpec`, `kms:KeyUsage`, `kms:KeyOrigin`, `kms:MultiRegion` and `kms:MultiRegionKeyType` on every action
   acting on a key: the key's `KeySpec`, `KeyUsage`, `Origin`, `MultiRegion` and its `MultiRegionConfiguration`'s
   `MultiRegionKeyType`, read from the key KMS holds, as `DescribeKey` gives them. The Service Reference lists the keys
@@ -5887,6 +6045,28 @@ floci populates:
   `principalArn` ("The ARN of the IAM principal for the access entry.") are vendored in
   `tools/aws/sources/eks-access-entry-principals.json` by `tools/aws/fetch_eks_access_entry_principals.py`; the
   request-resource table gives the access entry these keys as its `resourceKeys`.
+- `rds:DatabaseClass`, `rds:DatabaseEngine`, `rds:DatabaseName`, `rds:MultiAz`, `rds:Piops`, `rds:StorageEncrypted`
+  and `rds:StorageSize`: the class, engine, database name, Multi-AZ setting, provisioned IOPS, encryption and storage
+  of a DB instance. A request that gives one is checked with the value it asks for (`CreateDBInstance`, a
+  `ModifyDBInstance` naming a new class, a cluster's `DBClusterInstanceClass`, a blue/green deployment's
+  `TargetDBInstanceClass`). An operation on an instance that gives none is checked with what RDS or DocumentDB holds
+  for it, so a policy allowing `rds:AddTagsToResource` where `rds:DatabaseEngine` is `neptune`, as AWS's
+  `AWSApplicationAutoscalingNeptuneClusterPolicy` does, refuses a PostgreSQL instance. A `CreateDBInstance` leaving
+  them out has `rds:MultiAz` and `rds:StorageEncrypted` `false` and `rds:Piops` `0`. That the request goes before the
+  stored instance is read from the reference, which lists on `ModifyDBCluster` only the keys its request can change;
+  AWS states it nowhere. `rds:Vpc` is always `true`: the [RDS user
+  guide](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_VPC.WorkingWithRDSInstanceinaVPC.html) says "Your
+  DB instance is in a virtual private cloud (VPC)". `rds:DatabaseClass`, `rds:DatabaseEngine`, `rds:MultiAz` and
+  `rds:Piops` are on every resource a `CreateDBInstance` is checked on, as the guide's policies need: one [allows
+  it](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/security_iam_id-based-policy-examples-create-and-modify-examples.html)
+  on an instance, an option group, a parameter group and a subnet group in one statement, and
+  [another](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/UsingWithRDS.IAM.Conditions.Examples.html) denies
+  it on `"*"` where `rds:Piops` is not 0. Every other key is on the resources whose row in the reference lists it.
+  `ModifyDBInstance`'s `Engine`, "The target Oracle DB engine when you convert a non-CDB to a CDB", is not the
+  instance's engine and is not read. A restore or a read replica leaving a member out carries no key for it, though
+  AWS takes it from the source. `tools/aws/fetch_rds_conditions.py` vendors the rows of the [Service Authorization
+  Reference](https://docs.aws.amazon.com/service-authorization/latest/reference/list_rds.html) with the members of
+  botocore's `DBInstance` they name into `tools/aws/sources/rds-condition-keys.json`.
 - `ssm:DocumentType` on every operation acting on a Systems Manager document: the `DocumentType` of the document
   Systems Manager holds, or of the AWS-owned one the request names, so the user guide's policies for approval policies
   and Session Manager preferences cover `GetDocument`, `DescribeDocument`, `UpdateDocument` and `DeleteDocument` as
@@ -5915,6 +6095,20 @@ floci populates:
   it: "the job template arn present in the request", the resource type `jobTemplate` whose ARN ends in
   `${JobTemplateId}`, and `jobTemplateId` ("The job template ID to be used to start the job run."). The resource is
   in the `arnKeyResources` section of `request-condition-keys.json`, as for the keys above whose member takes a name.
+- `bedrock-agentcore:actorId` and `bedrock-agentcore:sessionId`: the actor and the session an AgentCore memory request
+  names, in its body (`CreateEvent`, `IngestData`) or in the labels of its path (`GetEvent`, `DeleteEvent`,
+  `ListEvents`, and `ListSessions`' actor). `bedrock-agentcore:namespace` on a `BatchCreateMemoryRecords` or
+  `BatchUpdateMemoryRecords` is each record's `namespaces`, `bedrock-agentcore:sourceNamespace` its
+  `sourceNamespaces`, lists AWS bounds at one value, `bedrock-agentcore:strategyId` the `memoryStrategyId` a `ListMemoryRecords` or
+  `RetrieveMemoryRecords` names, and `bedrock-agentcore:namespaceVariable/orgname` the value of `orgname` in the
+  `extractionConfig.namespaceVariables` of a `CreateEvent` or `IngestData`. No member is named as these four are, so a
+  vendored source, `tools/aws/sources/bedrock-agentcore-condition-keys.json`, written by
+  `tools/aws/fetch_bedrock_agentcore_conditions.py` from the [Service Authorization
+  Reference](https://docs.aws.amazon.com/service-authorization/latest/reference/list_bedrock-agentcore.html) and the
+  [AgentCore developer
+  guide](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/specify-long-term-memory-organization.html),
+  gives them. As the guide says, a key is there only when the request gives its value: `StartMemoryExtractionJob`,
+  which names its job by ID alone, carries none of the actor, session and strategy the Service Reference lists on it.
 - `s3tables:namespace` and `s3tables:tableName`: the namespace and the table's name an S3 Tables request names, in
   the labels of its path (`DeleteTable`, `GetTableMetadataLocation`, `RenameTable` and the other table operations) or
   its query (`GetTable`, `ListTables`, `ListTableMigrations`), and on S3 Tables' Iceberg REST endpoint where its
@@ -6326,8 +6520,7 @@ the emulator cannot reason about:
 | Expired session credentials | **Rejected** with `403 ExpiredTokenException`, or `400 ExpiredToken` for S3. Once Floci has removed an expired session it no longer knows the key, and answers as for one that exists nowhere. |
 | `Authorization` header with no readable credential | **Rejected** with `400`, in each protocol's own vocabulary: `AuthorizationHeaderMalformed` for S3 (`AuthorizationQueryParametersError` when the credential is a presigned URL's `X-Amz-Credential`), `IncompleteSignature` for Query services, `IncompleteSignatureException` for JSON services. Without a key or a scope there is nothing to check, so allowing it would skip enforcement altogether. As with no header, an operation AWS serves without credentials is left alone. A REST request is rejected when the header claims SigV4, and otherwise where an unsigned one is, a `Bearer` token on an operation that takes one left alone. |
 | Known credential with no mappable caller context | Allowed. A stored session carrying no role ARN is a real credential, so it is not treated as unauthenticated. |
-| Bare account-id key with no SCP ceiling | Allowed. With no organization or SCP enforcement off, the account root keeps the historical bypass. |
-| Bare account-id key **with** an SCP ceiling | Enforced as the account root, bounded by the SCP chain. |
+| Bare account-id key | Enforced as the account root: its own side allows everything, and the SCP chain, where the account has one, and each resource's policy limit it as they limit any other principal. An Aurora DSQL cluster's policy does not restrict the owner's root. |
 
 ## Service-linked roles
 

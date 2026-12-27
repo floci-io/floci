@@ -356,8 +356,30 @@ class EmrIntegrationTest {
                     .put("SecurityConfiguration", notAnObject).toString())
                     .then().statusCode(400)
                     .body("__type", equalTo("InvalidRequestException"))
-                    .body("message", equalTo("SecurityConfiguration must be a JSON object."));
+                    .body("message", equalTo("Invalid security configuration; Malformed Json string."))
+                    .body("ErrorCode", equalTo("INVALID_SECURITY_CONFIGURATION"));
         }
+        // Its instance metadata settings within the bounds the Management Guide gives them.
+        for (String imds : List.of("{\"MinimumInstanceMetadataServiceVersion\": 3}",
+                "{\"MinimumInstanceMetadataServiceVersion\": 2, \"HttpPutResponseHopLimit\": 65}",
+                "{\"HttpPutResponseHopLimit\": 0}")) {
+            emr("CreateSecurityConfiguration", objectMapper.createObjectNode().put("Name", "floci-emr-sec-imds")
+                    .put("SecurityConfiguration", "{\"InstanceMetadataServiceConfiguration\": " + imds + "}")
+                    .toString())
+                    .then().statusCode(400)
+                    .body("__type", equalTo("InvalidRequestException"))
+                    .body("ErrorCode", equalTo("INVALID_SECURITY_CONFIGURATION"));
+            emr("DescribeSecurityConfiguration", "{\"Name\":\"floci-emr-sec-imds\"}")
+                    .then().statusCode(400)
+                    .body("message", equalTo("Security configuration with name \"floci-emr-sec-imds\" does not exist."))
+                    .body("ErrorCode", equalTo("ResourceNotFound"));
+        }
+        // A Marker no call gave.
+        emr("ListSecurityConfigurations", "{\"Marker\":\"unissued\"}")
+                .then().statusCode(400)
+                .body("__type", equalTo("InvalidRequestException"))
+                .body("message", equalTo("Marker 'unissued' is not valid."))
+                .body("ErrorCode", equalTo("MalformedMarker"));
     }
 
     @Test
@@ -367,7 +389,7 @@ class EmrIntegrationTest {
         emr("RunJobFlow", "{\"Name\":\"secured\",\"SecurityConfiguration\":\"floci-emr-missing\"," + instances + "}")
                 .then().statusCode(400)
                 .body("__type", equalTo("ValidationException"))
-                .body("message", equalTo("Security configuration does not exist: floci-emr-missing"));
+                .body("message", equalTo("Security configuration with name \"floci-emr-missing\" does not exist."));
         emr("ListClusters", "{}")
                 .then().statusCode(200)
                 .body("Clusters.findAll { it.Name == 'secured' }", hasSize(0));

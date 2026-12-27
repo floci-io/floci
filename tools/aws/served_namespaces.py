@@ -6,6 +6,11 @@ read as the namespace the vendored `scopeNamespaces` of iam-authorized-actions.j
 `ResolvedServiceCatalog.canonicalCredentialScope` reads it at run time (`IamAuthorizedActions.namespaceOf`):
 CloudWatch's `monitoring` as `cloudwatch`, the IoT data plane's `iotdata` as `iot`.
 
+A client of a served scope may sign an operation of its own for another service, whose endpoint serves it
+(rest-routes.json's `signedElsewhere`, from botocore's endpoint rules: S3's WriteGetObjectResponse, signed for
+`s3-object-lambda`). Each such name is read as well, as its scope is, so the operations a served client makes through
+that service are read too, served or not.
+
 The IAM tables that read the namespaces Floci serves (tag-on-create, passed roles, request resources) read these, so a
 service Floci adds is read as soon as the tables are regenerated, and their `--check` fails until they are.
 """
@@ -18,6 +23,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[2]
 CATALOG = REPO_ROOT / "src/main/java/io/floci/aws/core/common/ResolvedServiceCatalog.java"
 AUTHORIZED_ACTIONS = REPO_ROOT / "src/main/resources/aws/iam-authorized-actions.json"
+REST_ROUTES = REPO_ROOT / "src/main/resources/aws/rest-routes.json"
 
 # A `descriptor(` call: not the method's own declaration, `ServiceDescriptor descriptor(`.
 DESCRIPTOR_CALL_RE = re.compile(r"(?<!ServiceDescriptor )\bdescriptor\(")
@@ -48,9 +54,14 @@ def credential_scopes(java_source: str) -> list[set[str]]:
     return found
 
 
-def served_namespaces(catalog: Path = CATALOG, authorized: Path = AUTHORIZED_ACTIONS) -> tuple[str, ...]:
-    """The namespaces Floci serves, sorted: every descriptor's credential scopes, each as the namespace the vendored
-    `scopeNamespaces` authorizes it under, or as itself."""
+def served_namespaces(catalog: Path = CATALOG, authorized: Path = AUTHORIZED_ACTIONS,
+                      routes: Path = REST_ROUTES) -> tuple[str, ...]:
+    """The namespaces Floci serves, sorted: every descriptor's credential scopes, and each name a client of one signs
+    an operation of its own for (`signedElsewhere`), each as the namespace the vendored `scopeNamespaces` authorizes it
+    under, or as itself."""
     scopes = json.loads(authorized.read_text(encoding="utf-8")).get("scopeNamespaces") or {}
-    return tuple(sorted({scopes.get(scope, scope)
-                         for named in credential_scopes(catalog.read_text(encoding="utf-8")) for scope in named}))
+    served = {scope for named in credential_scopes(catalog.read_text(encoding="utf-8")) for scope in named}
+    models = json.loads(routes.read_text(encoding="utf-8"))["models"].values()
+    served |= {name for model in models if model.get("credentialScope") in served
+               for name in (model.get("signedElsewhere") or {}).values()}
+    return tuple(sorted({scopes.get(scope, scope) for scope in served}))

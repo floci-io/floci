@@ -120,7 +120,6 @@ import html
 import json
 import re
 import sys
-import time
 import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
@@ -130,6 +129,7 @@ from pathlib import Path
 from urllib.parse import urljoin, urlsplit
 
 from fetch_batch_roles import SERVICE_RE, body, code, statements, text, trusted_by
+import vendored_sources
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SOURCES = REPO_ROOT / "tools/aws/sources"
@@ -1639,12 +1639,11 @@ def _shown(path: Path) -> Path:
 def fetch_url(url: str, attempts: int = 3) -> str:
     """The page, asked for again after a failure, as the documentation site now and then fails one request of the
     several hundred the runbook reference takes."""
-    for attempt in range(1, attempts):
-        try:
-            return _fetch_once(url)
-        except OSError:
-            time.sleep(2 ** attempt)
-    return _fetch_once(url)
+    return vendored_sources.fetch_bytes(url, attempts=attempts, retry=_any_failure, opener=_OPENER.open).decode("utf-8")
+
+
+def _any_failure(error: OSError) -> bool:
+    return True
 
 
 class _SameSiteRedirects(urllib.request.HTTPRedirectHandler):
@@ -1658,12 +1657,6 @@ class _SameSiteRedirects(urllib.request.HTTPRedirectHandler):
 
 
 _OPENER = urllib.request.build_opener(_SameSiteRedirects)
-
-
-def _fetch_once(url: str) -> str:
-    request = urllib.request.Request(url, headers={"User-Agent": "floci-tools"})
-    with _OPENER.open(request, timeout=60) as response:
-        return response.read().decode("utf-8")
 
 
 def fetch_all(fetch=fetch_url) -> tuple:

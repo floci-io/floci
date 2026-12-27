@@ -28,9 +28,7 @@ import io.floci.aws.core.common.dns.ClientVpcs;
 import io.floci.aws.core.common.dns.DnsAnswer;
 import io.floci.aws.core.common.dns.DnsClientVpcSource.ClientVpc;
 import io.floci.aws.core.common.dns.DnsForwardingRule;
-import io.floci.aws.core.common.dns.DnsRecord;
 import io.floci.aws.core.common.docker.ContainerBuilder;
-import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.ContainerInfo;
 import io.floci.aws.core.common.docker.ContainerLiveness;
@@ -74,7 +72,9 @@ import io.floci.aws.testing.HelperShellFixture;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testing.ThreadStates;
 import io.floci.aws.testutil.LogCapture;
+import io.floci.core.dns.DnsRecord;
 import io.floci.core.docker.ContainerDetector;
+import io.floci.core.docker.ContainerExec;
 import io.floci.core.docker.DockerHostResolver;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.StorageBackend;
@@ -187,6 +187,22 @@ class EksClusterManagerTest {
         cluster.setAccountId("123456789012");
         assertEquals("/_floci/eks/clusters/demo/token-webhook/scope/123456789012"
                 + "/cn-north-1/1970-01-01T00:00:00Z", EksClusterManager.webhookPath(cluster, "cn-north-1"));
+    }
+
+    // Catches: a new container's token webhook left on the route whose callers keep the compatibility identity, or the
+    // authorization webhook scoped otherwise than the token webhook, so it decides on another cluster's entries.
+    @Test
+    void accessEntryWebhooksShareTheTokenWebhooksScope() {
+        Cluster cluster = new Cluster();
+        cluster.setName("demo");
+        cluster.setAccountId("123456789012");
+        cluster.setArn("arn:aws:eks:us-west-2:123456789012:cluster/demo");
+        cluster.setCreatedAt(Instant.parse("2026-09-17T00:00:00Z"));
+        String scope = "/scope/123456789012/us-west-2/2026-09-17T00:00:00Z";
+        assertEquals("/_floci/eks/clusters/demo/token-webhook" + scope + "/access-entries",
+                EksClusterManager.accessEntriesWebhookPath(cluster, "cn-north-1"));
+        assertEquals("/_floci/eks/clusters/demo/authorization-webhook" + scope,
+                EksClusterManager.authorizationWebhookPath(cluster, "cn-north-1"));
     }
 
     @Test

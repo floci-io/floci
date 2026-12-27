@@ -231,7 +231,8 @@ class EventBridgeReplayIntegrationTest {
                 .body("{\"QueueUrl\":\"" + queueUrl + "\",\"MaxNumberOfMessages\":10}")
                 .when().post("/0000000000/replay-sink-queue")
                 .then().statusCode(200)
-                .body("Messages", hasSize(2));
+                .body("Messages", hasSize(2))
+                .body("Messages.Body", everyItem(containsString("\"replay-name\":\"test-replay-1\"")));
     }
 
     @Test

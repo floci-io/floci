@@ -52,6 +52,7 @@ import io.floci.aws.services.eks.model.EncryptionConfig;
 import io.floci.aws.services.eks.model.FargateProfile;
 import io.floci.aws.services.eks.model.FargateProfileStatus;
 import io.floci.aws.services.eks.model.KubernetesNetworkConfig;
+import io.floci.aws.services.eks.model.KubernetesPolicyRule;
 import io.floci.aws.services.eks.model.LogSetup;
 import io.floci.aws.services.eks.model.Logging;
 import io.floci.aws.services.eks.model.Nodegroup;
@@ -842,6 +843,19 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
     }
 
     Cluster createCluster(CreateClusterRequest request, JsonNode rawRequest) {
+        return createCluster(request, rawRequest, accessEntries == null ? null : accessEntries.requestPrincipal());
+    }
+
+    /**
+     * As {@link #createCluster(CreateClusterRequest)}, for work that runs after the request that set it off, such as a
+     * CloudFormation stack's: {@code creatorPrincipalArn} is the IAM user or role it acts for, the cluster's creator,
+     * or null for another caller.
+     */
+    public Cluster createClusterFor(CreateClusterRequest request, String creatorPrincipalArn) {
+        return createCluster(request, null, creatorPrincipalArn);
+    }
+
+    private Cluster createCluster(CreateClusterRequest request, JsonNode rawRequest, String creatorPrincipalArn) {
         String name = request.getName();
         if (name == null || name.isBlank()) {
             throw new AwsException("InvalidParameterException", "Cluster name is required", 400);
@@ -858,7 +872,7 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
         }
         String token = request.getClientRequestToken();
         if (token == null) {
-            return createClusterWithNameReservation(request, name, null);
+            return createClusterWithNameReservation(request, name, null, creatorPrincipalArn);
         }
         JsonNode requestSnapshot = MAPPER.valueToTree(request);
         if (rawRequest != null) {
@@ -889,7 +903,7 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
                 cluster = existing.get();
                 requireMatchingClusterRequest(cluster.getCreateRequest(), requestSnapshot);
             } else {
-                cluster = createClusterWithNameReservation(request, name, requestSnapshot);
+                cluster = createClusterWithNameReservation(request, name, requestSnapshot, creatorPrincipalArn);
             }
             claim.result().complete(cluster);
             return cluster;
@@ -922,7 +936,8 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
         }
     }
 
-    private Cluster createClusterWithNameReservation(CreateClusterRequest request, String name, JsonNode requestSnapshot) {
+    private Cluster createClusterWithNameReservation(CreateClusterRequest request, String name,
+                                                     JsonNode requestSnapshot, String creatorPrincipalArn) {
         // Cluster names are unique only within a Region of an account (#7966). The key stays reserved
         // until the cluster is stored, so a concurrent create of the same name is refused, not let
         // through to overwrite this one.
@@ -935,7 +950,7 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
                 throw new AwsException("ResourceInUseException",
                         "Cluster already exists: " + name, 409);
             }
-            return createReservedCluster(request, name, requestSnapshot);
+            return createReservedCluster(request, name, requestSnapshot, creatorPrincipalArn);
         } finally {
             clustersBeingCreated.remove(reservation);
         }
@@ -985,7 +1000,8 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
         }
     }
 
-    private Cluster createReservedCluster(CreateClusterRequest request, String name, JsonNode requestSnapshot) {
+    private Cluster createReservedCluster(CreateClusterRequest request, String name, JsonNode requestSnapshot,
+                                          String creatorPrincipalArn) {
         AccessConfig requestedAccess = request.getAccessConfig();
         String authenticationMode = requestedAccess == null || requestedAccess.authenticationMode() == null
                 ? "CONFIG_MAP" : requestedAccess.authenticationMode();
@@ -1009,6 +1025,11 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
         cluster.setClientRequestToken(request.getClientRequestToken());
         cluster.setCreateRequest(requestSnapshot);
         cluster.setAccessConfig(accessConfig);
+        cluster.setCreatorPrincipalArn(creatorPrincipalArn);
+        // The ID EKS stores with the creator's entry, read now: the principal IAM has under the ARN later may be
+        // another one, created again under the same name.
+        cluster.setCreatorPrincipalId(accessEntries == null ? null
+                : accessEntries.principalId(creatorPrincipalArn).orElse(null));
         cluster.setComputeConfig(request.getComputeConfig());
         cluster.setCreatedWithAutoModeCompute(EksClusterManager.computeOn(cluster));
         cluster.setStorageConfig(request.getStorageConfig());
@@ -1109,11 +1130,12 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
                 }
             }
 
-            // The entry and the cluster appear together, under the lock a delete removes entries under, so no
-            // reader sees an Auto Mode cluster without its node's entry.
+            // The entries and the cluster appear together, under the lock a delete removes entries under, so no
+            // reader sees an Auto Mode cluster without its node's entry, nor a cluster without its creator's.
             synchronized (clustersBeingDeleted) {
                 madeNodeEntry = true;
                 makeAutoModeNodeEntry(cluster);
+                makeCreatorEntry(cluster);
                 storage.put(clusterKey(region, name), cluster);
             }
         } catch (RuntimeException e) {
@@ -1374,6 +1396,17 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
         boolean loadBalancingWasOn = ElasticLoadBalancing.loadBalancingOn(
                 elasticLoadBalancing(cluster.getKubernetesNetworkConfig()));
 
+        if (requestedMode != null && "CONFIG_MAP".equals(mode)) {
+            // Moving off CONFIG_MAP turns access entries on, which gives the cluster's creator its entry, as the user
+            // guide says ("only the access entry for the original cluster creator is automatically created upon
+            // enabling access entries"). A later move, from API_AND_CONFIG_MAP to API, makes none: an entry removed
+            // then stays removed. Made before the mode is saved, so a failed write leaves the cluster on CONFIG_MAP
+            // for the same request to make it again; once saved, nothing makes it twice.
+            Cluster enabling = cluster.copy();
+            enabling.setAccessConfig(new AccessConfig(requestedMode, cluster.getAccessConfig() == null
+                    ? null : cluster.getAccessConfig().bootstrapClusterCreatorAdminPermissions()));
+            ensureCreatorEntry(enabling);
+        }
         Boolean finalPublicAccess = publicAccess;
         Boolean finalPrivateAccess = privateAccess;
         List<String> finalCidrs = cidrs;
@@ -1561,17 +1594,38 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
 
     /**
      * Makes the STANDARD access entry an AWS service makes for its own service-linked role {@code roleArn} on
-     * {@code accountId}'s {@code cluster}, read again under the lock a delete removes entries under, as the node role's
-     * is: a cluster being deleted, or gone, gets none, so no entry outlives its cluster.
+     * {@code accountId}'s {@code cluster}, with the Kubernetes {@code rules} the service gives it, read again under the
+     * lock a delete removes entries under, as the node role's is: a cluster being deleted, or gone, gets none, so no
+     * entry outlives its cluster.
      */
-    public void ensureServiceLinkedRoleEntry(String accountId, Cluster cluster, String roleArn) {
+    public void ensureServiceLinkedRoleEntry(String accountId, Cluster cluster, String roleArn,
+                                             List<KubernetesPolicyRule> rules) {
         if (accessEntries == null) {
             return;
         }
         synchronized (clustersBeingDeleted) {
             findClusterForAccount(accountId, clusterKey(cluster))
                     .filter(current -> !isClusterDeleting(accountId, current))
-                    .ifPresent(current -> accessEntries.ensureServiceLinkedRoleEntry(current, roleArn));
+                    .ifPresent(current -> accessEntries.ensureServiceLinkedRoleEntry(current, roleArn, rules));
+        }
+    }
+
+    /** As {@link #ensureAutoModeNodeEntry}, for the entry of the cluster's creator. */
+    private void ensureCreatorEntry(Cluster cluster) {
+        if (accessEntries == null) {
+            return;
+        }
+        synchronized (clustersBeingDeleted) {
+            if (!isClusterDeleting(cluster.getAccountId(), cluster)
+                    && findClusterForAccount(cluster.getAccountId(), clusterKey(cluster)).isPresent()) {
+                makeCreatorEntry(cluster);
+            }
+        }
+    }
+
+    private void makeCreatorEntry(Cluster cluster) {
+        if (accessEntries != null) {
+            accessEntries.ensureCreatorEntry(cluster);
         }
     }
 

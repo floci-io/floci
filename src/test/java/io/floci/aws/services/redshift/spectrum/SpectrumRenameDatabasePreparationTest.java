@@ -67,10 +67,11 @@ class SpectrumRenameDatabasePreparationTest {
 
         ExternalMetadataWriter metadata = new ExternalMetadataWriter(mock(GlueService.class),
                 JacksonConfig.jsonMapper());
-        KinesisStreamingViews kViews = new KinesisStreamingViews(kinesisViews, null, null, null, Clock.systemUTC());
+        KinesisStreamingViews kViews = new KinesisStreamingViews(kinesisViews, null, null, null, null,
+                Clock.systemUTC());
         MskStreamingViews mViews = new MskStreamingViews(mskViews, null, null, null, null, Clock.systemUTC());
         preparation = new SpectrumQueryPreparation(catalogSchemas, kinesisSchemas, mskSchemas, federatedSchemas,
-                functions, new LambdaUdfEvaluator(functions, new LambdaUdfInvoker(null, null, null, null, null, null)),
+                functions, LambdaUdfEvaluatorFixtures.evaluator(functions),
                 materializer, new ExternalStatementParser(), mock(GlueService.class), metadata,
                 new ExternalCatalogLocks(), kViews, mViews, (accountId, clusterIdentifier) -> null,
                 (statement, session, sql) -> { });

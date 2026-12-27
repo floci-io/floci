@@ -36,6 +36,8 @@ import java.util.Map;
 import java.util.Set;
 import java.util.regex.Pattern;
 
+import static io.floci.aws.services.ses.SesErrors.badRequest;
+
 /**
  * S/MIME certificate associations of email identities (Associate/Disassociate/ListEmailIdentityCertificates).
  * Floci stores them and never signs mail. Messages and precedence follow real SES (probed 2026-10-04):
@@ -351,10 +353,6 @@ public class SesIdentityCertificateService {
             return;
         }
         throw SmithyValidationErrors.badRequest(violations);
-    }
-
-    private static AwsException badRequest(String message) {
-        return new AwsException("BadRequestException", message, 400);
     }
 
     private static String identityPrefix(String region, String emailIdentity) {

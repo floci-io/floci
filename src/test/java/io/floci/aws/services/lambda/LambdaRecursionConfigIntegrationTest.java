@@ -1,12 +1,11 @@
 package io.floci.aws.services.lambda;
 
 import io.floci.aws.testing.AwsTestClients;
-import io.floci.aws.testing.LambdaCodeFixtures;
+import io.floci.aws.testing.LambdaFunctionFixtures;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import software.amazon.awssdk.core.SdkBytes;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.lambda.LambdaClient;
 import software.amazon.awssdk.services.lambda.model.LambdaException;
@@ -181,9 +180,6 @@ class LambdaRecursionConfigIntegrationTest {
     }
 
     private static void createFunction(LambdaClient owner, String account, String name) {
-        owner.createFunction(request -> request.functionName(name).runtime("nodejs20.x")
-                .role("arn:aws:iam::" + account + ":role/lambda-role").handler("index.handler")
-                .code(code -> code.zipFile(SdkBytes.fromByteArray(
-                        LambdaCodeFixtures.nodeJsZip("exports.handler = async () => ({});")))));
+        LambdaFunctionFixtures.createNodeJsFunction(owner, name, "arn:aws:iam::" + account + ":role/lambda-role");
     }
 }

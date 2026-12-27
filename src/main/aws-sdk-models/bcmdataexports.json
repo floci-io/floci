@@ -1,0 +1,42 @@
+{
+ "metadata": {"jsonVersion": "1.1", "targetPrefix": "AWSBillingAndCostManagementDataExports", "endpointPrefix": "bcm-data-exports", "signingName": "bcm-data-exports"},
+ "operations": {
+  "createExport": {"input": "CreateExportRequest"},
+  "deleteExport": {"input": "DeleteExportRequest"},
+  "getExecution": {"input": "GetExecutionRequest"},
+  "getExport": {"input": "GetExportRequest"},
+  "getTable": {"input": "GetTableRequest"},
+  "listExecutions": {"input": "ListExecutionsRequest"},
+  "listExports": {"input": "ListExportsRequest"},
+  "listTables": {"input": "ListTablesRequest"},
+  "listTagsForResource": {"input": "ListTagsForResourceRequest"},
+  "tagResource": {"input": "TagResourceRequest"},
+  "untagResource": {"input": "UntagResourceRequest"},
+  "updateExport": {"input": "UpdateExportRequest"}
+ },
+ "shapes": {
+  "CreateExportRequest": {"type": "structure", "members": {"Export": {"shape": "Export"}, "ResourceTags": {"shape": "ResourceTagList"}}},
+  "DataQuery": {"type": "structure", "members": {"QueryStatement": {"shape": "string"}, "TableConfigurations": {"shape": "TableConfigurations"}}},
+  "DeleteExportRequest": {"type": "structure", "members": {"ExportArn": {"shape": "string"}}},
+  "DestinationConfigurations": {"type": "structure", "members": {"S3Destination": {"shape": "S3Destination"}}},
+  "Export": {"type": "structure", "members": {"ExportArn": {"shape": "string"}, "Name": {"shape": "string"}, "Description": {"shape": "string"}, "DataQuery": {"shape": "DataQuery"}, "DestinationConfigurations": {"shape": "DestinationConfigurations"}, "RefreshCadence": {"shape": "RefreshCadence"}}},
+  "GetExecutionRequest": {"type": "structure", "members": {"ExportArn": {"shape": "string"}, "ExecutionId": {"shape": "string"}}},
+  "GetExportRequest": {"type": "structure", "members": {"ExportArn": {"shape": "string"}}},
+  "GetTableRequest": {"type": "structure", "members": {"TableName": {"shape": "string"}, "TableProperties": {"shape": "TableProperties"}}},
+  "ListExecutionsRequest": {"type": "structure", "members": {"ExportArn": {"shape": "string"}, "MaxResults": {"shape": "integer"}, "NextToken": {"shape": "string"}}},
+  "ListExportsRequest": {"type": "structure", "members": {"MaxResults": {"shape": "integer"}, "NextToken": {"shape": "string"}}},
+  "ListTablesRequest": {"type": "structure", "members": {"NextToken": {"shape": "string"}, "MaxResults": {"shape": "integer"}}},
+  "ListTagsForResourceRequest": {"type": "structure", "members": {"ResourceArn": {"shape": "string"}, "MaxResults": {"shape": "integer"}, "NextToken": {"shape": "string"}}},
+  "RefreshCadence": {"type": "structure", "members": {"Frequency": {"shape": "string"}}},
+  "ResourceTag": {"type": "structure", "members": {"Key": {"shape": "string"}, "Value": {"shape": "string"}}},
+  "ResourceTagKeyList": {"type": "list", "member": "string"},
+  "ResourceTagList": {"type": "list", "member": "ResourceTag"},
+  "S3Destination": {"type": "structure", "members": {"S3Bucket": {"shape": "string"}, "S3BucketOwner": {"shape": "string"}, "S3Prefix": {"shape": "string"}, "S3Region": {"shape": "string"}, "S3OutputConfigurations": {"shape": "S3OutputConfigurations"}}},
+  "S3OutputConfigurations": {"type": "structure", "members": {"OutputType": {"shape": "string"}, "Format": {"shape": "string"}, "Compression": {"shape": "string"}, "Overwrite": {"shape": "string"}}},
+  "TableConfigurations": {"type": "map", "value": "TableProperties"},
+  "TableProperties": {"type": "map", "value": "string"},
+  "TagResourceRequest": {"type": "structure", "members": {"ResourceArn": {"shape": "string"}, "ResourceTags": {"shape": "ResourceTagList"}}},
+  "UntagResourceRequest": {"type": "structure", "members": {"ResourceArn": {"shape": "string"}, "ResourceTagKeys": {"shape": "ResourceTagKeyList"}}},
+  "UpdateExportRequest": {"type": "structure", "members": {"ExportArn": {"shape": "string"}, "Export": {"shape": "Export"}}}
+ }
+}

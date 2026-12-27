@@ -40,6 +40,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
 
+from regen_aps_prometheus_apis import inline_text
+
 PAGE = "https://docs.aws.amazon.com/prometheus/latest/userguide/encryption-at-rest-Amazon-Service-Prometheus.html"
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "tools/aws/sources/aps-kms-permissions.json"
@@ -72,11 +74,6 @@ ARN_RE = re.compile(r"arn:[\w-]+:(?P<service>[\w-]+):[\w-]*:\d*:(?P<type>[A-Za-z
 SENTENCE_RE = re.compile(r"(?<=\.)\s+(?=[A-Z])")
 
 
-def text(fragment: str) -> str:
-    """A fragment of the page as text, its tags dropped and its spaces, non-breaking ones too, collapsed."""
-    return re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", "", fragment))).strip()
-
-
 def code(fragment: str) -> str:
     """A code block of the page as it reads, its tags dropped and its lines kept."""
     return html.unescape(re.sub(r"<[^>]+>", "", fragment))
@@ -103,7 +100,7 @@ def section(page: str, anchor: str, url: str = PAGE) -> str:
 def sentences(fragment: str) -> list[str]:
     """Each sentence of a fragment's paragraphs."""
     return [sentence for paragraph in re.findall(r"<p\b[^>]*>(.*?)</p>", fragment, re.S)
-            for sentence in SENTENCE_RE.split(text(paragraph))]
+            for sentence in SENTENCE_RE.split(inline_text(paragraph))]
 
 
 def blocks(fragment: str) -> list[str]:

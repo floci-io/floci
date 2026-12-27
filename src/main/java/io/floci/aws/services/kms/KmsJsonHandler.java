@@ -100,6 +100,7 @@ public class KmsJsonHandler {
             case "DescribeKey" -> handleDescribeKey(request, region);
             case "GetKeyLastUsage" -> handleGetKeyLastUsage(request, region);
             case "ReplicateKey" -> handleReplicateKey(request, region);
+            case "UpdatePrimaryRegion" -> handleUpdatePrimaryRegion(request, region);
             case "ListKeys" -> handleListKeys(request, region);
             case "CreateGrant" -> handleCreateGrant(request, region, dryRun);
             case "ListGrants" -> handleListGrants(request, region);
@@ -223,6 +224,13 @@ public class KmsJsonHandler {
         return Response.ok(response).build();
     }
 
+    private Response handleUpdatePrimaryRegion(JsonNode request, String region) {
+        String keyId = stringMember("UpdatePrimaryRegion", "KeyId", request);
+        String primaryRegion = stringMember("UpdatePrimaryRegion", "PrimaryRegion", request);
+        service.updatePrimaryRegion(keyId, primaryRegion, region);
+        return Response.ok().build();
+    }
+
     private Response handleGetPublicKey(JsonNode request, String region) {
         String keyId = JsonNodes.asText(request.path("KeyId"));
         KmsKey key = service.getPublicKey(keyId, region);
@@ -287,7 +295,7 @@ public class KmsJsonHandler {
         Integer limit = integer(request, "Limit");
         if (limit != null) {
             KmsRequestShapes.Range range = KmsRequestShapes.range(operation, "Limit");
-            validateRange("limit", limit, range.min(), range.max());
+            range.require("limit", limit);
         }
         return limit;
     }
@@ -936,7 +944,7 @@ public class KmsJsonHandler {
             return Math.toIntExact(window.defaultValue());
         }
         KmsRequestShapes.Range range = KmsRequestShapes.range("ScheduleKeyDeletion", "PendingWindowInDays");
-        validateRange("pendingWindowInDays", days, range.min(), range.max());
+        range.require("pendingWindowInDays", days);
         if (days < window.min() || window.max() < days) {
             throw new AwsException("ValidationException",
                     "PendingWindowInDays must be between " + window.min() + " and " + window.max(), 400);
@@ -1085,10 +1093,7 @@ public class KmsJsonHandler {
 
     private Response handleEnableKeyRotation(JsonNode request, String region) {
         Integer rotationPeriodInDays = integer(request, "RotationPeriodInDays");
-        if (rotationPeriodInDays != null) {
-            KmsRequestShapes.Range range = KmsRequestShapes.range("EnableKeyRotation", "RotationPeriodInDays");
-            validateRange("rotationPeriodInDays", rotationPeriodInDays, range.min(), range.max());
-        }
+        KmsService.requireRotationPeriodInRange(rotationPeriodInDays);
         service.enableKeyRotation(JsonNodes.asText(request.path("KeyId")), rotationPeriodInDays, region);
         return Response.ok().build();
     }
@@ -1209,7 +1214,7 @@ public class KmsJsonHandler {
             return null;
         }
         KmsRequestShapes.Range range = KmsRequestShapes.range(operation, "NumberOfBytes");
-        validateRange("numberOfBytes", JsonNodes.asInt(numberOfBytes, 0), range.min(), range.max());
+        range.require("numberOfBytes", JsonNodes.asInt(numberOfBytes, 0));
         return JsonNodes.asInt(numberOfBytes, 0);
     }
 
@@ -1223,17 +1228,6 @@ public class KmsJsonHandler {
             throw SmithyValidationErrors.validationException("Value '" + value + "' at '"
                     + Character.toLowerCase(member.charAt(0)) + member.substring(1)
                     + "' failed to satisfy constraint: Member must satisfy regular expression pattern: " + pattern);
-        }
-    }
-
-    private static void validateRange(String member, long value, long min, long max) {
-        if (value < min) {
-            throw SmithyValidationErrors.validationException("Value '" + value + "' at '"
-                    + member + "' failed to satisfy constraint: Member must have value greater than or equal to " + min);
-        }
-        if (max < value) {
-            throw SmithyValidationErrors.validationException("Value '" + value + "' at '"
-                    + member + "' failed to satisfy constraint: Member must have value less than or equal to " + max);
         }
     }
 

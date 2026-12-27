@@ -23,7 +23,7 @@ import java.util.Set;
  * stay out, and its {@code pig-env.sh} puts the image's Tez on Pig's class path ({@link #ENVIRONMENT}).
  */
 @ApplicationScoped
-public class PigDistribution {
+public class PigDistribution extends ApacheDistribution {
 
     /** The folder Pig goes in, under its own name. */
     static final String FOLDER = "/usr/lib";
@@ -46,39 +46,21 @@ public class PigDistribution {
     // the jars of Pig on Spark, which EMR does not run, the Hadoop it bundles for a machine without one, and its Tez
     // and the protobuf that Tez needs stay out, as does a pig-env.sh, Floci writing its own (ENVIRONMENT).
     private static final ApacheDistribution.Layout LAYOUT = new ApacheDistribution.Layout(FOLDER, NAME,
-            Set.of("bin", "conf", "lib"), Set.of("LICENSE.txt", "NOTICE.txt"), true,
+            Set.of("bin", "conf", "lib"), Set.of("LICENSE.txt", "NOTICE.txt"), Set.of(".jar"),
             List.of("lib/spark/", "lib/hadoop2-runtime/", "lib/hadoop3-runtime/", "lib/h3/tez-", "lib/protobuf-java-",
                     "conf/pig-env.sh"),
             Map.of("conf/pig-env.sh", ENVIRONMENT));
-    private static final Duration CONNECT_TIMEOUT = Duration.ofSeconds(30);
-    // A download that sends nothing for this long has stalled, and the next URL is tried.
-    private static final Duration READ_TIMEOUT = Duration.ofSeconds(60);
-
-    private final ApacheDistribution distribution;
 
     @Inject
     public PigDistribution(EmulatorConfig config) {
         this(config.services().emr().pig().urls(), config.services().emr().pig().sha256(), CONNECT_TIMEOUT,
-                READ_TIMEOUT, Path.of(System.getProperty("java.io.tmpdir")));
+                READ_TIMEOUT, downloads());
     }
 
     PigDistribution(List<String> urls, String sha256, Duration connectTimeout, Duration readTimeout,
                     Path downloads) {
-        this.distribution = new ApacheDistribution("Apache Pig", LAYOUT, urls, "SHA-256", sha256,
-                "floci.services.emr.pig.sha256", connectTimeout, readTimeout, downloads);
-    }
-
-    /** What the image's name says it holds: the distribution, by its checksum. */
-    String identity() {
-        return distribution.identity();
-    }
-
-    /**
-     * Downloads the distribution to a temporary file, which the caller deletes, from the first URL that gives it whole
-     * with its SHA-256 ({@link ApacheDistribution#download}).
-     */
-    Path download() throws IOException {
-        return distribution.download();
+        super("Apache Pig", LAYOUT, urls, "SHA-256", sha256, "floci.services.emr.pig.sha256", connectTimeout,
+                readTimeout, downloads);
     }
 
     /**

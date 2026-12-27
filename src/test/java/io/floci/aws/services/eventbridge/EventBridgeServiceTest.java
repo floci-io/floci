@@ -2373,6 +2373,33 @@ class EventBridgeServiceTest {
         assertEquals(expected, service.matchesPattern(event, pattern));
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "{\"source\":[\"my.app\"],\"detailType\":[\"OrderCreated\"]}",
+            "{\"Source\":[\"my.app\"]}",
+            "{\"metadata\":{\"id\":[\"1\"]}}",
+            "{\"$or\":[{\"source\":[\"other.app\"]},{\"status\":[\"new\"]}]}"
+    })
+    void matchesPatternByFieldTheEventDoesNotHave_noMatch(String pattern) {
+        Map<String, Object> event = Map.of("Source", "my.app", "DetailType", "OrderCreated");
+        assertFalse(service.matchesPattern(event, pattern));
+    }
+
+    @Test
+    void matchesPatternByExistsFalseOnFieldTheEventDoesNotHave_matches() {
+        Map<String, Object> event = Map.of("Source", "my.app", "DetailType", "OrderCreated");
+        assertTrue(service.matchesPattern(event,
+                "{\"source\":[\"my.app\"],\"replay-name\":[{\"exists\":false}]}"));
+    }
+
+    @Test
+    void testEventPatternMatchesAnyTopLevelFieldOfTheEvent() {
+        String event = "{\"source\":\"my.app\",\"tenant\":\"a\",\"meta\":{\"id\":7}}";
+        assertTrue(service.testEventPattern("{\"tenant\":[\"a\"],\"meta\":{\"id\":[7]}}", event));
+        assertFalse(service.testEventPattern("{\"tenant\":[\"b\"]}", event));
+        assertFalse(service.testEventPattern("{\"tenant\":[{\"exists\":false}]}", event));
+    }
+
     @Test
     void matchesPatternTopLevelOr_firstBranchMatches() {
         Map<String, Object> event = Map.of("Source", "aws.ec2", "DetailType", "Other");

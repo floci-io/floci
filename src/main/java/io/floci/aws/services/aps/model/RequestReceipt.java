@@ -20,6 +20,8 @@ public class RequestReceipt {
     private String revisionId;
     private String resourceId;
     private Map<String, String> tags;
+    private boolean pending;
+    private String mark;
 
     public RequestReceipt() {
     }
@@ -50,4 +52,15 @@ public class RequestReceipt {
     /** The tags the request answered, for an operation whose answer has them. */
     public Map<String, String> getTags() { return tags; }
     public void setTags(Map<String, String> tags) { this.tags = tags; }
+
+    /**
+     * Whether the request has yet to answer: kept so before it runs, so a stop before it is answered leaves a receipt
+     * its retry runs again, rather than none.
+     */
+    public boolean isPending() { return pending; }
+    public void setPending(boolean pending) { this.pending = pending; }
+
+    /** What a pending request's resource was like before it ran, for its retry to tell what it did; null for none. */
+    public String getMark() { return mark; }
+    public void setMark(String mark) { this.mark = mark; }
 }

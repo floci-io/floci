@@ -73,7 +73,23 @@ public class S3VectorsController {
             String vectorBucketName,
             String vectorBucketArn,
             double creationTime,
-            Object encryptionConfiguration
+            Object encryptionConfiguration,
+            String defaultIndexMode
+    ) {}
+
+    @RegisterForReflection
+    public record PutVectorBucketDefaultIndexModeRequest(
+            String vectorBucketName,
+            String vectorBucketArn,
+            String defaultIndexMode
+    ) {}
+
+    @RegisterForReflection
+    public record UpdateIndexModeRequest(
+            String vectorBucketName,
+            String indexName,
+            String indexArn,
+            String indexMode
     ) {}
 
     @RegisterForReflection
@@ -171,7 +187,8 @@ public class S3VectorsController {
             int dimension,
             String distanceMetric,
             Object metadataConfiguration,
-            Object encryptionConfiguration
+            Object encryptionConfiguration,
+            String indexMode
     ) {}
 
     @RegisterForReflection
@@ -284,6 +301,7 @@ public class S3VectorsController {
             int topK,
             VectorDataRepresentation queryVector,
             Object filter,
+            String queryMode,
             Boolean returnMetadata,
             Boolean returnDistance
     ) {}
@@ -319,7 +337,8 @@ public class S3VectorsController {
                 request.vectorBucketArn());
         VectorBucket bucket = service.getVectorBucket(target.bucketName(), target.region());
         VectorBucketRepresentation rep = new VectorBucketRepresentation(bucket.getVectorBucketName(),
-                bucket.getVectorBucketArn(), EpochSeconds.fromInstant(bucket.getCreationTime()), bucket.getEncryptionConfiguration());
+                bucket.getVectorBucketArn(), EpochSeconds.fromInstant(bucket.getCreationTime()),
+                bucket.getEncryptionConfiguration(), bucket.getDefaultIndexMode());
         return Response.ok(new GetVectorBucketResponse(rep)).build();
     }
 
@@ -333,6 +352,28 @@ public class S3VectorsController {
                         EpochSeconds.fromInstant(b.getCreationTime())))
                 .toList();
         return Response.ok(new ListVectorBucketsResponse(reps, null)).build();
+    }
+
+    @POST
+    @Path("/PutVectorBucketDefaultIndexMode")
+    public Response putVectorBucketDefaultIndexMode(@Context HttpHeaders headers,
+                                                    PutVectorBucketDefaultIndexModeRequest request) {
+        S3VectorsRequestShapes.checkIndexMode("PutVectorBucketDefaultIndexMode", "defaultIndexMode",
+                request.defaultIndexMode(), true);
+        S3VectorsService.ResolvedBucket target = bucketOf(headers, request.vectorBucketName(),
+                request.vectorBucketArn());
+        service.putDefaultIndexMode(target.bucketName(), request.defaultIndexMode(), target.region());
+        return Response.ok(objectMapper.createObjectNode()).build();
+    }
+
+    @POST
+    @Path("/UpdateIndexMode")
+    public Response updateIndexMode(@Context HttpHeaders headers, UpdateIndexModeRequest request) {
+        S3VectorsRequestShapes.checkIndexMode("UpdateIndexMode", "indexMode", request.indexMode(), true);
+        S3VectorsService.ResolvedIndex target = indexOf(headers, request.vectorBucketName(), request.indexName(),
+                request.indexArn());
+        service.updateIndexMode(target.bucketName(), target.indexName(), request.indexMode(), target.region());
+        return Response.ok(objectMapper.createObjectNode()).build();
     }
 
     @POST
@@ -418,7 +459,8 @@ public class S3VectorsController {
                 index.getDistanceMetric(),
                 index.getNonFilterableMetadataKeys().isEmpty()
                         ? null : new MetadataConfiguration(index.getNonFilterableMetadataKeys()),
-                index.getEncryptionConfiguration()
+                index.getEncryptionConfiguration(),
+                index.getIndexMode()
         );
         return Response.ok(new GetIndexResponse(rep)).build();
     }
@@ -524,6 +566,7 @@ public class S3VectorsController {
     @POST
     @Path("/QueryVectors")
     public Response queryVectors(@Context HttpHeaders headers, QueryVectorsRequest request) {
+        S3VectorsRequestShapes.checkIndexMode("QueryVectors", "queryMode", request.queryMode(), false);
         List<Float> queryVector = (request.queryVector() != null && request.queryVector().float32() != null)
                 ? request.queryVector().float32()
                 : List.of();
@@ -535,6 +578,7 @@ public class S3VectorsController {
                 queryVector,
                 request.filter(),
                 request.topK() > 0 ? request.topK() : 10,
+                request.queryMode(),
                 target.region()
         );
 

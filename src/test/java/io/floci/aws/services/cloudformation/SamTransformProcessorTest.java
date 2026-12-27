@@ -38,6 +38,28 @@ class SamTransformProcessorTest {
         processor = new SamTransformProcessor(objectMapper);
     }
 
+    /** What aws-sam-translator writes: the trust policy of the role it creates, and the permission of an API event. */
+    @Test
+    void theRoleAndThePermissionOfAFunctionAreTheOnesSamWrites() {
+        JsonNode resources = processor.expandSamTemplate(objectMapper.readTree("""
+                {"Transform":"AWS::Serverless-2016-10-31","Resources":{
+                  "Fn":{"Type":"AWS::Serverless::Function","Properties":{
+                    "Runtime":"python3.13","Handler":"index.handler","InlineCode":"pass",
+                    "Events":{"Get":{"Type":"Api","Properties":{"Path":"/","Method":"get"}}}
+                  }}
+                }}
+                """)).path("Resources");
+
+        assertEquals(objectMapper.readTree("""
+                {"Version":"2012-10-17","Statement":[
+                  {"Action":["sts:AssumeRole"],"Effect":"Allow","Principal":{"Service":["lambda.amazonaws.com"]}}]}
+                """), resources.at("/FnRole/Properties/AssumeRolePolicyDocument"));
+        List<String> actions = resources.valueStream()
+                .filter(resource -> "AWS::Lambda::Permission".equals(resource.path("Type").asString()))
+                .map(resource -> resource.at("/Properties/Action").asString()).toList();
+        assertEquals(List.of("lambda:InvokeFunction"), actions);
+    }
+
     @Test
     void webFunctionUsesSuppliedRoleAndDefaultEndpoint() {
         JsonNode template = objectMapper.readTree("""

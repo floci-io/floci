@@ -1350,6 +1350,29 @@ class SqsJsonProtocolTest {
     }
 
     @Test
+    void redrivePolicyNamingAMissingQueueIsRejected() {
+        String policy = "{\"deadLetterTargetArn\":\"arn:aws:sqs:us-east-1:" + ACCOUNT_ID
+                + ":json-no-such-dlq\",\"maxReceiveCount\":1}";
+        given()
+            .contentType(CONTENT_TYPE)
+            .header("X-Amz-Target", "AmazonSQS.CreateQueue")
+            .body("{\"QueueName\":\"json-missing-dlq-source\",\"Attributes\":{\"RedrivePolicy\":\""
+                    + policy.replace("\"", "\\\"") + "\"}}")
+        .when().post("/")
+        .then().statusCode(400)
+            .body("__type", containsString("InvalidParameterValue"))
+            .body("message", equalTo("Value " + policy + " for parameter RedrivePolicy is invalid. "
+                    + "Reason: Dead letter target does not exist."));
+
+        given()
+            .contentType(CONTENT_TYPE)
+            .header("X-Amz-Target", "AmazonSQS.GetQueueUrl")
+            .body("{\"QueueName\":\"json-missing-dlq-source\"}")
+        .when().post("/")
+        .then().statusCode(400);
+    }
+
+    @Test
     void queueUrlsUseTheFlociFormByDefault() {
         SqsQueueUrlRoundTrip.json(AUTH_SQS_EU_WEST_2, "eu-west-2", "json-floci-url-queue",
                 "http://localhost:4566/" + ACCOUNT_ID + "/json-floci-url-queue",

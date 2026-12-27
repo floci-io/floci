@@ -626,8 +626,8 @@ public class XrayService implements Resettable {
     }
 
     /**
-     * The stored rule a tag call's ResourceARN names. Groups are not served and the Default rule is
-     * synthesised, never stored, so neither is found.
+     * The stored rule a tag call's ResourceARN names. The Default group and the Default rule are
+     * served but synthesised, never stored, so neither is found.
      */
     private SamplingRule taggedRule(JsonNode request, String region) {
         String arn = requiredText(request, "ResourceARN");
@@ -684,6 +684,32 @@ public class XrayService implements Resettable {
         rule.setCreatedAt(now);
         rule.setModifiedAt(now);
         return rule;
+    }
+
+    // ------------------------------------------------------------------ groups
+
+    /** The group AWS serves in every Region, the one every trace belongs to. */
+    static final String DEFAULT_GROUP_NAME = "Default";
+
+    /** One group as {@code GetGroups} reports it. Insights and their notifications are not emulated. */
+    public record Group(String name, String arn) {
+    }
+
+    /**
+     * The groups of a Region. Only the {@code Default} group exists: it is synthesised, never
+     * stored, like the {@code Default} sampling rule, and groups cannot be created.
+     */
+    public List<Group> groups(String region) {
+        return List.of(new Group(DEFAULT_GROUP_NAME, defaultGroupArn(region)));
+    }
+
+    /**
+     * The Default group's ARN is {@code group/Default}, with no generated id. A group created
+     * through the API carries one, but Floci cannot create groups.
+     */
+    private String defaultGroupArn(String region) {
+        return AwsArnUtils.Arn.of(SERVICE, region, rules.accountId(),
+                "group/" + DEFAULT_GROUP_NAME).toString();
     }
 
     private String samplingRuleArn(String ruleName, String region) {

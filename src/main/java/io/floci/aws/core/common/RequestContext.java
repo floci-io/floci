@@ -2,6 +2,9 @@ package io.floci.aws.core.common;
 
 import jakarta.enterprise.context.RequestScoped;
 
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.function.Supplier;
 
 /**
@@ -19,6 +22,11 @@ public class RequestContext {
     private String sessionToken;
     private Boolean iamGovernanceBypass;
     private String s3VirtualHostBucket;
+    private String s3AccessPointArn;
+    private String s3AccessPointBucket;
+    private String s3AccessPointBucketAccountId;
+    private String s3AccessPointOperation;
+    private String s3AccessPointRequestedName;
     /**
      * What this request's MFA members amounted to, or null until something asks. Held here because
      * the enforcement filter and the STS operation both read it and a code is spent when it
@@ -27,6 +35,10 @@ public class RequestContext {
     private RequestMfaClaim mfaClaim;
     private AuthorizedValues authorizedValues;
     private boolean apiRequest;
+    /** The keys a call made for this request with forward access sessions carries, null until set. */
+    private Map<String, List<String>> forwardedConnectionKeys;
+    /** Whether the request's own resources were decided, so its other checks leave those keys as they are. */
+    private boolean forwardedConnectionKeysSettled;
 
     public String getAccountId() {
         return accountId;
@@ -120,6 +132,59 @@ public class RequestContext {
     }
 
     /**
+     * The keys of this request's connection that a call a service makes for it with forward access sessions carries
+     * the same value of ({@link IamConditionContextResolver#forwardedConnectionKeys}), as IAM decided the request on
+     * them; none until it did.
+     */
+    public Map<String, List<String>> getForwardedConnectionKeys() {
+        return forwardedConnectionKeys == null ? Map.of() : forwardedConnectionKeys;
+    }
+
+    /**
+     * Takes {@code keys} as the ones IAM decided the request on for one of its resources: a key keeps its value only
+     * while each resource was decided with that same value, so one the request carried for some resources and not
+     * others is carried by none of its forwarded calls. Nothing once they are settled
+     * ({@link #settleForwardedConnectionKeys}).
+     */
+    public void decidedOnForwardedConnectionKeys(Map<String, List<String>> keys) {
+        if (forwardedConnectionKeysSettled) {
+            return;
+        }
+        if (forwardedConnectionKeys == null) {
+            forwardedConnectionKeys = Map.copyOf(keys);
+            return;
+        }
+        Map<String, List<String>> agreed = new HashMap<>(forwardedConnectionKeys);
+        agreed.entrySet().removeIf(kept -> !kept.getValue().equals(keys.get(kept.getKey())));
+        forwardedConnectionKeys = Map.copyOf(agreed);
+    }
+
+    /**
+     * Keeps the keys as the request's own resources were decided on them, those of the initial request a forwarded
+     * call follows ("subsequent FAS requests use the same aws:SourceIP condition key value"): the checks made after
+     * them, of what else the request needs (a routed resource in another Region, a companion, the tagging action),
+     * leave them as they are, so a forwarded call the filter decides and one asked after the request was answered
+     * carry the same values.
+     */
+    public void settleForwardedConnectionKeys() {
+        forwardedConnectionKeysSettled = true;
+    }
+
+    /**
+     * Runs {@code body} with {@code keys} as the ones a forwarded call carries ({@link #getForwardedConnectionKeys}),
+     * restoring what this scope held afterwards: a check asked after its request was answered, in another scope.
+     */
+    public <T> T callWithForwardedConnectionKeys(Map<String, List<String>> keys, Supplier<T> body) {
+        Map<String, List<String>> previous = forwardedConnectionKeys;
+        forwardedConnectionKeys = keys;
+        try {
+            return body.get();
+        } finally {
+            forwardedConnectionKeys = previous;
+        }
+    }
+
+    /**
      * The values IAM allows the caller of the ones the request's operation takes one or more of, or null when it has
      * none or IAM did not decide.
      */
@@ -158,5 +223,64 @@ public class RequestContext {
 
     public void setS3VirtualHostBucket(String s3VirtualHostBucket) {
         this.s3VirtualHostBucket = s3VirtualHostBucket;
+    }
+
+    /**
+     * The S3 access point ARN that {@code S3VirtualHostFilter} routed this data-plane request
+     * through, or null when the request targeted a bucket directly.
+     */
+    public String getS3AccessPointArn() {
+        return s3AccessPointArn;
+    }
+
+    public void setS3AccessPointArn(String s3AccessPointArn) {
+        this.s3AccessPointArn = s3AccessPointArn;
+    }
+
+    /**
+     * The backing bucket name for the S3 access point route, or null when the request did not
+     * arrive through an access point.
+     */
+    public String getS3AccessPointBucket() {
+        return s3AccessPointBucket;
+    }
+
+    /**
+     * The AWS account ID that owns the backing bucket for the S3 access point route, or null when
+     * the request did not arrive through an access point.
+     */
+    public String getS3AccessPointBucketAccountId() {
+        return s3AccessPointBucketAccountId;
+    }
+
+    /**
+     * The operation a request routed through an S3 access point was matched to, as {@code <namespace>:<Operation>},
+     * which says what it is checked on through the access point; null before it is matched, or for a request through
+     * none.
+     */
+    public String getS3AccessPointOperation() {
+        return s3AccessPointOperation;
+    }
+
+    public void setS3AccessPointOperation(String s3AccessPointOperation) {
+        this.s3AccessPointOperation = s3AccessPointOperation;
+    }
+
+    /**
+     * The name a request routed through an S3 access point gave it in place of a bucket's: its alias, or its ARN for a
+     * request naming it by ARN or by name on its own host; null for a request through none.
+     */
+    public String getS3AccessPointRequestedName() {
+        return s3AccessPointRequestedName;
+    }
+
+    public void setS3AccessPointRequestedName(String s3AccessPointRequestedName) {
+        this.s3AccessPointRequestedName = s3AccessPointRequestedName;
+    }
+
+    public void setS3AccessPointRoute(String accessPointArn, String bucket, String bucketAccountId) {
+        this.s3AccessPointArn = accessPointArn;
+        this.s3AccessPointBucket = bucket;
+        this.s3AccessPointBucketAccountId = bucketAccountId;
     }
 }

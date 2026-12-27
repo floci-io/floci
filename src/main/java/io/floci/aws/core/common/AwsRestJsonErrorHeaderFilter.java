@@ -15,7 +15,7 @@ import java.util.Optional;
 @Provider
 public class AwsRestJsonErrorHeaderFilter implements ContainerResponseFilter {
 
-    private static final String ERROR_TYPE_HEADER = "X-Amzn-Errortype";
+    public static final String ERROR_TYPE_HEADER = "X-Amzn-Errortype";
 
     @Context
     ResourceInfo resourceInfo;

@@ -28,17 +28,32 @@ import java.util.function.UnaryOperator;
  * then. A dynamic reference, an export or another stack's output still reads its current value. A
  * context built without one uses {@code engine} there, which reads such a value as this update
  * resolves it.
+ *
+ * <p>{@code callerPrincipalArn} is the IAM user or role whose request started the stack's operation, null for another
+ * caller: CloudFormation acts for it, as the user guide says ("By default, CloudFormation uses a temporary session
+ * that it generates from your user credentials for stack operations"), so a resource that records who created it, an
+ * EKS cluster, names it.
  */
 public record ProvisionContext(CloudFormationTemplateEngine engine, String region,
                                String accountId, String stackName, String priorPhysicalId,
                                Consumer<StackEvent> progress, JsonNode priorProperties,
                                PropertyChanges changes, String delegatedRoleBoundaryArn,
-                               CloudFormationTemplateEngine priorEngine) {
+                               CloudFormationTemplateEngine priorEngine, String callerPrincipalArn) {
 
     public ProvisionContext {
         if (priorEngine == null) {
             priorEngine = engine;
         }
+    }
+
+    /** The context for no caller CloudFormation acts for; see the record's description. */
+    public ProvisionContext(CloudFormationTemplateEngine engine, String region,
+                            String accountId, String stackName, String priorPhysicalId,
+                            Consumer<StackEvent> progress, JsonNode priorProperties,
+                            PropertyChanges changes, String delegatedRoleBoundaryArn,
+                            CloudFormationTemplateEngine priorEngine) {
+        this(engine, region, accountId, stackName, priorPhysicalId, progress, priorProperties, changes,
+                delegatedRoleBoundaryArn, priorEngine, null);
     }
 
     /** The context without the previous deployment's engine; see the record's description. */
@@ -80,7 +95,7 @@ public record ProvisionContext(CloudFormationTemplateEngine engine, String regio
      */
     public ProvisionContext withPriorPhysicalId(String priorPhysicalId) {
         return new ProvisionContext(engine, region, accountId, stackName, priorPhysicalId, progress,
-                priorProperties, changes, delegatedRoleBoundaryArn, priorEngine);
+                priorProperties, changes, delegatedRoleBoundaryArn, priorEngine, callerPrincipalArn);
     }
 
     /** Intermediate resource events retain the stack pipeline's event IDs and metadata. */

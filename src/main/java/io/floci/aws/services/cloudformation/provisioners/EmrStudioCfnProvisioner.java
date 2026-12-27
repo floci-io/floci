@@ -246,9 +246,7 @@ public class EmrStudioCfnProvisioner implements CfnResourceProvisioner {
             }
         }
         if (tagsTouched) {
-            List<String> touched = new ArrayList<>();
-            snapshot.path("touched").forEach(key -> touched.add(JsonNodes.asText(key)));
-            reconcileTags(id, touched, CfnRollback.snapshotTags(snapshot));
+            reconcileTags(id, Ec2Tags.touchedKeys(snapshot), CfnRollback.snapshotTags(snapshot));
         }
     }
 

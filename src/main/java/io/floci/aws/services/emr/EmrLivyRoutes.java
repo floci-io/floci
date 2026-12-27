@@ -1,7 +1,5 @@
 package io.floci.aws.services.emr;
 
-import io.floci.aws.core.common.AppUiRoute;
-import io.floci.aws.core.common.AppUiRoutes;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 
@@ -15,9 +13,7 @@ import java.time.Clock;
  * where none has run ({@link EmrService#startLivyServer}).
  */
 @ApplicationScoped
-public class EmrLivyRoutes implements AppUiRoutes {
-
-    private final EmrClusterHostRoutes routes;
+public class EmrLivyRoutes extends EmrClusterHostRoutes {
 
     @Inject
     public EmrLivyRoutes(EmrService clusters) {
@@ -25,22 +21,7 @@ public class EmrLivyRoutes implements AppUiRoutes {
     }
 
     EmrLivyRoutes(EmrService clusters, Clock clock) {
-        this.routes = new EmrClusterHostRoutes(EmrLivy.HOST_LABEL, EmrLivy.APPLICATION, clusters::livyCluster,
+        super(EmrLivy.HOST_LABEL, EmrLivy.APPLICATION, clusters::livyCluster,
                 (clusterId, port) -> clusters.livyInterface(clusterId), clusters::startLivyServer, clock);
-    }
-
-    @Override
-    public String hostLabel() {
-        return routes.hostLabel();
-    }
-
-    @Override
-    public String service() {
-        return routes.service();
-    }
-
-    @Override
-    public AppUiRoute route(String hostHeader, String scheme) {
-        return routes.route(hostHeader, scheme);
     }
 }

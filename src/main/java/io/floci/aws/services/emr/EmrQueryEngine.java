@@ -104,9 +104,11 @@ interface EmrQueryEngine {
 
     /**
      * A worker's {@code config.properties}: no coordinator, finding it on the primary node named {@code primaryHost} at
-     * the cluster's {@link #port}, the cluster's {@code secret}, and the cluster's {@code <engine>-config} after these.
+     * {@code coordinatorPort}, the port the coordinator's {@code <engine>-config} gives it ({@link #port}), the
+     * cluster's {@code secret}, and its node's {@code <engine>-config} after these.
      */
-    Map<String, String> workerConfig(Map<String, String> classification, String primaryHost, String secret);
+    Map<String, String> workerConfig(Map<String, String> classification, String primaryHost, int coordinatorPort,
+                                     String secret);
 
     /**
      * A worker's {@code node.properties} additions: the address the other nodes reach it at, its node's {@code host},
@@ -148,10 +150,8 @@ interface EmrQueryEngine {
         if (!template.contains("%s")) {
             return template;
         }
-        return EmrReleaseCatalog.release(releaseLabel)
-                .flatMap(release -> release.applications().stream()
-                        .filter(application -> application().equals(application.name())).findFirst())
-                .map(application -> template.formatted(application.version()))
+        return EmrReleaseCatalog.applicationVersion(releaseLabel, application())
+                .map(version -> template.formatted(version))
                 .orElse(null);
     }
 
@@ -170,18 +170,10 @@ interface EmrQueryEngine {
 
     /**
      * The port the engine listens on: the {@code http-server.http.port} of the cluster's {@code <engine>-config}, or
-     * EMR's.
+     * EMR's, as for one that names no port, which the engine refuses as it starts, saying so in its log.
      */
     static int port(Map<String, String> config) {
-        String port = config.get("http-server.http.port");
-        if (port != null) {
-            try {
-                return Integer.parseInt(port.trim());
-            } catch (NumberFormatException ignored) {
-                // The engine refuses it as it starts, and says so in its log.
-            }
-        }
-        return PORT;
+        return EmrSparkSteps.port(config.get("http-server.http.port"), PORT);
     }
 
     /** The address a step's CLI reaches the coordinator at, on the primary node named {@code host}. */

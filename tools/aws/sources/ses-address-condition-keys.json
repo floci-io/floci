@@ -7,13 +7,14 @@
       "https://github.com/radkawar/stackd/blob/9dc356f5e5cc49d2d334178a09c1398dd1c62617/testdata/aws/ses/classic-iam-version-values.json",
       "https://docs.aws.amazon.com/ses/latest/dg/managing-configuration-sets.html",
       "https://docs.aws.amazon.com/ses/latest/dg/eb-rules-actions.html",
+      "https://github.com/aws/aws-emulator-evaluation-suite/blob/main/wire/sesv2/send-email-raw-message-header-resolution.json",
       "https://docs.aws.amazon.com/ses/latest/APIReference/API_<operation>.html",
       "https://docs.aws.amazon.com/ses/latest/APIReference-V2/API_<operation>.html"
     ],
     "fetcher": "tools/aws/fetch_ses_address_conditions.py",
     "botocore": "botocore 1.45.5 (installed package)",
     "retrieved": "2026-12-24",
-    "note": "Every row of the SES developer guide's table of the condition keys restricting a send; for each row of an address AWS's emulator reads, each API it names, in each SDK client having it, where the emulator does not read it: the members of the request the API reference gives as that address, with what it says of each, read in the form the emulator reads the key in; the transactional email page's sentence naming a key a condition of its policy, with the member its send gives the value in, and the data perimeter examples' naming the member a key restricts, each copied as it stands; the identity a published measurement on AWS refuses a v2 SendEmail naming no identity ARN on; and each member the transactional page's send leaves out, so SES uses the sending identity's default, which it checks permission for, with the type its policy lists that by; and the configuration sets page's and Mail Manager's sentences saying that default applies to every message sent from the identity, the latter with the actions whose policy has to include it."
+    "note": "Every row of the SES developer guide's table of the condition keys restricting a send; for each row of an address AWS's emulator reads, each API it names, in each SDK client having it, where the emulator does not read it: the members of the request the API reference gives as that address, with what it says of each, read in the form the emulator reads the key in; the transactional email page's sentence naming a key a condition of its policy, with the member its send gives the value in, and the data perimeter examples' naming the member a key restricts, each copied as it stands; the identity a published measurement on AWS refuses a v2 SendEmail naming no identity ARN on; and each member the transactional page's send leaves out, so SES uses the sending identity's default, which it checks permission for, with the type its policy lists that by; and the configuration sets page's and Mail Manager's sentences saying that default applies to every message sent from the identity, the latter with the actions whose policy has to include it; and, from a capture on AWS in AWS's evaluation suite, each header line of a v2 SendEmail's raw message standing in for a member a key is read from that the request leaves out, with the steps saying so, each key read from the lines AWS's emulator reads it from in a raw message."
   },
   "rows": [
     {
@@ -101,7 +102,14 @@
         "SendEmail": {
           "paths": [
             "FromEmailAddress"
-          ]
+          ],
+          "headers": {
+            "in": "Content.Raw.Data",
+            "names": [
+              "From"
+            ],
+            "instances": "first"
+          }
         }
       },
       "sentences": {
@@ -118,7 +126,14 @@
         "SendEmail": {
           "paths": [
             "FromEmailAddress"
-          ]
+          ],
+          "headers": {
+            "in": "Content.Raw.Data",
+            "names": [
+              "From"
+            ],
+            "instances": "first"
+          }
         }
       },
       "sentences": {
@@ -137,7 +152,16 @@
             "Destination.ToAddresses",
             "Destination.CcAddresses",
             "Destination.BccAddresses"
-          ]
+          ],
+          "headers": {
+            "in": "Content.Raw.Data",
+            "names": [
+              "To",
+              "Cc",
+              "Bcc"
+            ],
+            "instances": "every"
+          }
         }
       },
       "sentences": {
@@ -231,5 +255,120 @@
         "ses:SendRawEmail"
       ]
     }
-  ]
+  ],
+  "raw": {
+    "page": "https://github.com/aws/aws-emulator-evaluation-suite/blob/main/wire/sesv2/send-email-raw-message-header-resolution.json",
+    "operation": "SendEmail",
+    "client": "sesv2",
+    "in": "Content.Raw.Data",
+    "task": "SendEmail Raw content takes its sender and recipients from the MIME headers when the request omits them: no From header and no FromEmailAddress, no To header and no Destination, and two From headers are refused with BadRequestException, while a From header alone reaches the sender gate naming that address and an explicit FromEmailAddress overrides the header in that refusal.",
+    "lines": [
+      {
+        "line": "From",
+        "members": [
+          "FromEmailAddress"
+        ],
+        "keys": [
+          "ses:FromAddress",
+          "ses:FromDisplayName"
+        ],
+        "refused": 1,
+        "passed": [
+          3,
+          4,
+          5
+        ]
+      },
+      {
+        "line": "To",
+        "members": [
+          "Destination"
+        ],
+        "keys": [
+          "ses:Recipients"
+        ],
+        "refused": 2,
+        "passed": [
+          5
+        ]
+      }
+    ],
+    "steps": [
+      {
+        "index": 1,
+        "leaves": [
+          "FeedbackForwardingEmailAddress",
+          "FromEmailAddress"
+        ],
+        "lines": [
+          "To",
+          "Subject"
+        ],
+        "answer": "Missing required header 'From'."
+      },
+      {
+        "index": 2,
+        "leaves": [
+          "Destination",
+          "FeedbackForwardingEmailAddress",
+          "FromEmailAddress"
+        ],
+        "lines": [
+          "From",
+          "Subject"
+        ],
+        "answer": "Missing required header 'To'."
+      },
+      {
+        "index": 3,
+        "leaves": [
+          "FeedbackForwardingEmailAddress",
+          "FromEmailAddress"
+        ],
+        "lines": [
+          "From",
+          "From",
+          "Subject"
+        ],
+        "answer": "There can be only one From address."
+      },
+      {
+        "index": 4,
+        "leaves": [
+          "FeedbackForwardingEmailAddress",
+          "FromEmailAddress"
+        ],
+        "lines": [
+          "From",
+          "Subject"
+        ],
+        "answer": "Email address is not verified. The following identities failed the check in region US-WEST-2: sim2real-probe-sesv2-rawhdr@example.com"
+      },
+      {
+        "index": 5,
+        "leaves": [
+          "Destination",
+          "FeedbackForwardingEmailAddress",
+          "FromEmailAddress"
+        ],
+        "lines": [
+          "From",
+          "To",
+          "Subject"
+        ],
+        "answer": "Email address is not verified. The following identities failed the check in region US-WEST-2: sim2real-probe-sesv2-rawhdr@example.com"
+      },
+      {
+        "index": 6,
+        "leaves": [
+          "FeedbackForwardingEmailAddress"
+        ],
+        "lines": [
+          "From",
+          "Subject"
+        ],
+        "answer": "Email address is not verified. The following identities failed the check in region US-WEST-2: {{sender}}@example.com"
+      }
+    ]
+  }
 }

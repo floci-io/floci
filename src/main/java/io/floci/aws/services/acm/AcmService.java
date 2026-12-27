@@ -1119,22 +1119,25 @@ public class AcmService implements ResourceProvider, StoredResourceArns {
                 httpRedirect(domain, region));
         }
 
-        String validationToken = generateValidationToken(domain);
-        String recordBase = baseDomain(domain);
-        ResourceRecord resourceRecord = new ResourceRecord(
-            "_" + validationToken.substring(0, 32) + "." + recordBase + ".",
-            "CNAME",
-            "_" + validationToken.substring(32) + "." + Digests.sha256Hex(validationToken).substring(0, 10)
-                + ".acm-validations.aws."
-        );
         return new DomainValidation(
             domain,
             requestedValidationDomain != null ? requestedValidationDomain : domain,
             validationStatus,
             method.name(),
-            resourceRecord,
+            dnsValidationRecord(domain),
             null,
             null
+        );
+    }
+
+    /** The CNAME that proves the caller's account controls {@code domain}, the same for every certificate of it. */
+    public ResourceRecord dnsValidationRecord(String domain) {
+        String validationToken = generateValidationToken(domain);
+        return new ResourceRecord(
+            "_" + validationToken.substring(0, 32) + "." + baseDomain(domain) + ".",
+            "CNAME",
+            "_" + validationToken.substring(32) + "." + Digests.sha256Hex(validationToken).substring(0, 10)
+                + ".acm-validations.aws."
         );
     }
 

@@ -1,10 +1,12 @@
 package io.floci.aws.services.apigateway;
 
+import io.floci.aws.testing.DynamoDbEnforcementFixtures;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.EnforcementFixtures.SignedSession;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.RestAssuredJsonUtils;
+import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import io.restassured.RestAssured;
@@ -14,8 +16,13 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import software.amazon.awssdk.services.dynamodb.DynamoDbClient;
+import software.amazon.awssdk.services.dynamodb.model.BillingMode;
+import software.amazon.awssdk.services.dynamodb.model.KeyType;
+import software.amazon.awssdk.services.dynamodb.model.SSEType;
+import software.amazon.awssdk.services.dynamodb.model.ScalarAttributeType;
 
-import java.nio.charset.StandardCharsets;
+import java.net.URI;
 import java.util.ArrayDeque;
 import java.util.Deque;
 import java.util.LinkedHashMap;
@@ -24,11 +31,20 @@ import java.util.UUID;
 
 import static io.floci.aws.services.apigateway.ApiGatewayLambdaFixtures.ACCOUNT;
 import static io.floci.aws.services.apigateway.ApiGatewayLambdaFixtures.REGION;
+import static io.floci.aws.services.apigateway.ApiGatewayLambdaFixtures.allow;
 import static io.floci.aws.services.apigateway.ApiGatewayLambdaFixtures.apiGateway;
+import static io.floci.aws.services.apigateway.ApiGatewayLambdaFixtures.caller;
+import static io.floci.aws.services.apigateway.ApiGatewayLambdaFixtures.executeAs;
 import static io.floci.aws.services.apigateway.ApiGatewayLambdaFixtures.signed;
+import static io.floci.aws.testing.DynamoDbEnforcementFixtures.CONTRIBUTOR_INSIGHTS;
+import static io.floci.aws.testing.DynamoDbEnforcementFixtures.CONTRIBUTOR_INSIGHTS_ROLE;
+import static io.floci.aws.testing.DynamoDbEnforcementFixtures.serviceLinkedRoleArn;
+import static io.floci.aws.testing.DynamoDbEnforcementFixtures.tableArn;
 import static io.restassured.RestAssured.given;
+import static org.hamcrest.Matchers.allOf;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
  * With IAM enforcement on, a REST API {@code AWS} integration with a service other than Lambda is checked as the
@@ -50,6 +66,9 @@ class ApiGatewayAwsServicePermissionIntegrationTest {
 
     @RegisterExtension
     final PartitionCleanup roleCleanup = new PartitionCleanup();
+
+    @TestHTTPResource("/")
+    URI baseUri;
 
     private String name;
     private String topicArn;
@@ -80,14 +99,14 @@ class ApiGatewayAwsServicePermissionIntegrationTest {
 
     @Test
     void roleAllowedToPublishToTheTopicPublishes() {
-        String apiId = publishApi(role(statement("sns:Publish", topicArn)));
+        String apiId = publishApi(role(allow("sns:Publish", topicArn)));
 
         execute(apiId).statusCode(200).body(containsString("MessageId"));
     }
 
     @Test
     void roleAllowedToPublishToAnotherTopicGetsTheServicesAccessDenied() {
-        String apiId = publishApi(role(statement("sns:Publish", topicArn + "-other")));
+        String apiId = publishApi(role(allow("sns:Publish", topicArn + "-other")));
 
         execute(apiId).statusCode(403)
                 .body("__type", equalTo("AccessDeniedException"))
@@ -96,7 +115,7 @@ class ApiGatewayAwsServicePermissionIntegrationTest {
 
     @Test
     void roleThatDoesNotTrustApiGatewayAnswersInternalServerError() {
-        String apiId = publishApi(createRole("lambda.amazonaws.com", policy(statement("sns:Publish", topicArn))));
+        String apiId = publishApi(createRole("lambda.amazonaws.com", policy(allow("sns:Publish", topicArn))));
 
         execute(apiId).statusCode(500).body("message", equalTo("Internal server error"));
     }
@@ -130,7 +149,7 @@ class ApiGatewayAwsServicePermissionIntegrationTest {
     void callerPassthroughOnASignedMethodPublishesWhenTheCallersPoliciesAllowIt() throws Exception {
         String apiId = publishApi(PASSTHROUGH, topicArn, "AWS_IAM");
 
-        executeAs(apiId, caller(statement("execute-api:Invoke", "*"), statement("sns:Publish", topicArn)))
+        executeAs(apiId, "/send", caller(roleCleanup, allow("sns:Publish", topicArn)))
                 .statusCode(200).body(containsString("MessageId"));
     }
 
@@ -138,7 +157,8 @@ class ApiGatewayAwsServicePermissionIntegrationTest {
     void callerPassthroughOnASignedMethodIsRefusedWhenTheCallersPoliciesDoNotAllowThePublish() throws Exception {
         String apiId = publishApi(PASSTHROUGH, topicArn, "AWS_IAM");
 
-        executeAs(apiId, caller(statement("execute-api:Invoke", "*"), statement("sns:Publish", topicArn + "-other")))
+        executeAs(apiId, "/send",
+                caller(roleCleanup, allow("sns:Publish", topicArn + "-other")))
                 .statusCode(403)
                 .body("__type", equalTo("AccessDeniedException"))
                 .body("message", containsString("is not authorized to perform: sns:Publish"));
@@ -154,7 +174,7 @@ class ApiGatewayAwsServicePermissionIntegrationTest {
         String overPlainHttp = "{\"Effect\":\"Allow\",\"Action\":\"sns:Publish\",\"Resource\":\"" + topicArn
                 + "\",\"Condition\":" + EnforcementFixtures.condition("Bool", "aws:SecureTransport", "false") + "}";
 
-        executeAs(apiId, caller(statement("execute-api:Invoke", "*"), overPlainHttp)).statusCode(403)
+        executeAs(apiId, "/send", caller(roleCleanup, overPlainHttp)).statusCode(403)
                 .body("message", containsString("is not authorized to perform: sns:Publish"));
     }
 
@@ -165,7 +185,8 @@ class ApiGatewayAwsServicePermissionIntegrationTest {
         String direct = "{\"Effect\":\"Deny\",\"Action\":\"sns:Publish\",\"Resource\":\"*\",\"Condition\":"
                 + EnforcementFixtures.condition("Bool", "aws:ViaAWSService", "false") + "}";
 
-        executeAs(apiId, caller(statement("execute-api:Invoke", "*"), statement("sns:Publish", topicArn), direct))
+        executeAs(apiId, "/send",
+                caller(roleCleanup, allow("sns:Publish", topicArn), direct))
                 .statusCode(200).body(containsString("MessageId"));
     }
 
@@ -175,22 +196,22 @@ class ApiGatewayAwsServicePermissionIntegrationTest {
         // The topic is checked as the ARN names it and as the API's account's topic of that name, so the caller's
         // policy covers the name in any account.
         String topicInAnyAccount = "arn:aws:sns:" + REGION + ":*:" + otherTopic.substring(otherTopic.lastIndexOf(':') + 1);
-        SignedSession caller = caller(statement("execute-api:Invoke", "*"), statement("sns:Publish", topicInAnyAccount));
+        SignedSession caller = caller(roleCleanup, allow("sns:Publish", topicInAnyAccount));
         allowPublishTo(otherTopic);
         String apiId = publishApi(PASSTHROUGH, otherTopic, "AWS_IAM");
 
-        executeAs(apiId, caller).statusCode(200).body(containsString("MessageId"));
+        executeAs(apiId, "/send", caller).statusCode(200).body(containsString("MessageId"));
     }
 
     @Test
     void callerPassthroughOnASignedMethodIsRefusedAnotherAccountsTopicWhenOnlyTheTopicPolicyAllowsIt()
             throws Exception {
         String otherTopic = otherAccountTopic();
-        SignedSession caller = caller(statement("execute-api:Invoke", "*"));
+        SignedSession caller = caller(roleCleanup);
         allowPublishTo(otherTopic);
         String apiId = publishApi(PASSTHROUGH, otherTopic, "AWS_IAM");
 
-        executeAs(apiId, caller).statusCode(403)
+        executeAs(apiId, "/send", caller).statusCode(403)
                 .body("message", containsString("is not authorized to perform: sns:Publish"));
     }
 
@@ -198,17 +219,17 @@ class ApiGatewayAwsServicePermissionIntegrationTest {
     void callerPassthroughOnASignedMethodIsRefusedAnotherAccountsTopicWhenOnlyTheCallersPoliciesAllowIt()
             throws Exception {
         String otherTopic = otherAccountTopic();
-        SignedSession caller = caller(statement("execute-api:Invoke", "*"), statement("sns:Publish", otherTopic));
+        SignedSession caller = caller(roleCleanup, allow("sns:Publish", otherTopic));
         String apiId = publishApi(PASSTHROUGH, otherTopic, "AWS_IAM");
 
-        executeAs(apiId, caller).statusCode(403)
+        executeAs(apiId, "/send", caller).statusCode(403)
                 .body("message", containsString("is not authorized to perform: sns:Publish"));
     }
 
     @Test
     void queryIntegrationRoleAllowedToSendToTheQueueSends() {
         String queue = createQueue();
-        String apiId = sendMessageApi(queue, role(statement("sqs:SendMessage", queueArn(queue))));
+        String apiId = sendMessageApi(queue, role(allow("sqs:SendMessage", queueArn(queue))));
 
         execute(apiId).statusCode(200).body(containsString("<SendMessageResponse"));
     }
@@ -216,7 +237,7 @@ class ApiGatewayAwsServicePermissionIntegrationTest {
     @Test
     void queryIntegrationRoleAllowedToSendToAnotherQueueGetsTheServicesAccessDenied() {
         String queue = createQueue();
-        String apiId = sendMessageApi(queue, role(statement("sqs:SendMessage", queueArn(queue) + "-other")));
+        String apiId = sendMessageApi(queue, role(allow("sqs:SendMessage", queueArn(queue) + "-other")));
 
         execute(apiId).statusCode(403).body(containsString("<Code>AccessDenied</Code>"));
     }
@@ -227,7 +248,7 @@ class ApiGatewayAwsServicePermissionIntegrationTest {
      */
     @Test
     void queryIntegrationCreatingATaggedTopicNeedsTheTaggingAction() {
-        String apiId = createTaggedTopicApi(role(statement("sns:CreateTopic", "*")));
+        String apiId = createTaggedTopicApi(role(allow("sns:CreateTopic", "*")));
 
         execute(apiId).statusCode(403).body(containsString("<Code>AuthorizationError</Code>"))
                 .body(containsString("sns:TagResource"));
@@ -235,13 +256,117 @@ class ApiGatewayAwsServicePermissionIntegrationTest {
 
     @Test
     void queryIntegrationCreatingATaggedTopicWithTheTaggingActionCreatesIt() {
-        String apiId = createTaggedTopicApi(role(statement("sns:CreateTopic", "*"),
-                statement("sns:TagResource", "*")));
+        String apiId = createTaggedTopicApi(role(allow("sns:CreateTopic", "*"),
+                allow("sns:TagResource", "*")));
 
         execute(apiId).statusCode(200).body(containsString("<CreateTopicResponse"));
     }
 
     /** An API whose {@code POST /send} creates a tagged topic through a {@code path/} URI's query request. */
+    /**
+     * A role's call to DynamoDB also needs what the same request made directly has DynamoDB ask of KMS as the role: a
+     * read of a table under a customer managed key needs {@code kms:Decrypt} on the key, asked through DynamoDB.
+     */
+    @Test
+    void roleReadingATableUnderACustomerManagedKeyNeedsDecryptOnTheKey() {
+        String key = DynamoDbEnforcementFixtures.customerManagedKey(baseUri);
+        String table = table(key);
+        String read = allow("dynamodb:GetItem", tableArn(table));
+        String getItem = "{\"TableName\":\"" + table + "\",\"Key\":{\"pk\":{\"S\":\"a\"}}}";
+
+        execute(dynamoDbApi("GetItem", getItem, role(read))).statusCode(403)
+                .body(containsString("is not authorized to perform: kms:Decrypt on resource: " + key));
+        execute(dynamoDbApi("GetItem", getItem,
+                role(read, DynamoDbEnforcementFixtures.throughDynamoDb(key, "kms:Decrypt")))).statusCode(200);
+    }
+
+    /**
+     * A role's call that has DynamoDB create a service-linked role the account has none of yet needs the role's
+     * {@code iam:CreateServiceLinkedRole} on it, as the same request made directly does, and has DynamoDB create it
+     * once the call succeeds.
+     */
+    @Test
+    void roleEnablingContributorInsightsNeedsTheServiceLinkedRoleDynamoDbCreates() {
+        withoutContributorInsightsRole();
+        String table = table(null);
+        String update = allow("dynamodb:UpdateContributorInsights", tableArn(table));
+        String enable = "{\"TableName\":\"" + table + "\",\"ContributorInsightsAction\":\"ENABLE\"}";
+
+        execute(dynamoDbApi("UpdateContributorInsights", enable, role(update))).statusCode(403)
+                .body(containsString("is not authorized to perform: iam:CreateServiceLinkedRole on resource: "
+                        + serviceLinkedRoleArn(CONTRIBUTOR_INSIGHTS, CONTRIBUTOR_INSIGHTS_ROLE)));
+        assertEquals(404, DynamoDbEnforcementFixtures.roleStatus(baseUri, CONTRIBUTOR_INSIGHTS_ROLE));
+
+        execute(dynamoDbApi("UpdateContributorInsights", enable, role(update,
+                DynamoDbEnforcementFixtures.createsServiceLinkedRole(CONTRIBUTOR_INSIGHTS, CONTRIBUTOR_INSIGHTS_ROLE))))
+                .statusCode(200);
+        assertEquals(200, DynamoDbEnforcementFixtures.roleStatus(baseUri, CONTRIBUTOR_INSIGHTS_ROLE));
+    }
+
+    /**
+     * On a caller-passthrough integration the call is the signer's, so the service-linked role DynamoDB creates needs
+     * the signer's {@code iam:CreateServiceLinkedRole}, as the same request made directly does, and a refused call
+     * leaves the account without it.
+     */
+    @Test
+    void callerPassthroughEnablingContributorInsightsNeedsTheCallersCreateServiceLinkedRole() throws Exception {
+        withoutContributorInsightsRole();
+        String table = table(null);
+        String update = allow("dynamodb:UpdateContributorInsights", tableArn(table));
+        String apiId = dynamoDbApi("UpdateContributorInsights",
+                "{\"TableName\":\"" + table + "\",\"ContributorInsightsAction\":\"ENABLE\"}", PASSTHROUGH, "AWS_IAM");
+
+        executeAs(apiId, "/send", caller(roleCleanup, update)).statusCode(403)
+                .body(allOf(containsString("is not authorized to perform: iam:CreateServiceLinkedRole on resource: "),
+                        containsString(serviceLinkedRoleArn(CONTRIBUTOR_INSIGHTS, CONTRIBUTOR_INSIGHTS_ROLE))));
+        assertEquals(404, DynamoDbEnforcementFixtures.roleStatus(baseUri, CONTRIBUTOR_INSIGHTS_ROLE));
+
+        executeAs(apiId, "/send", caller(roleCleanup, update,
+                DynamoDbEnforcementFixtures.createsServiceLinkedRole(CONTRIBUTOR_INSIGHTS, CONTRIBUTOR_INSIGHTS_ROLE)))
+                .statusCode(200);
+        assertEquals(200, DynamoDbEnforcementFixtures.roleStatus(baseUri, CONTRIBUTOR_INSIGHTS_ROLE));
+    }
+
+    /** Removes the Contributor Insights service-linked role, now and once the test ends, so no test finds it made. */
+    private void withoutContributorInsightsRole() {
+        DynamoDbEnforcementFixtures.removeServiceLinkedRole(baseUri, CONTRIBUTOR_INSIGHTS_ROLE);
+        cleanup.push(() -> DynamoDbEnforcementFixtures.removeServiceLinkedRole(baseUri, CONTRIBUTOR_INSIGHTS_ROLE));
+    }
+
+    /** A table keyed on {@code pk}, under the customer managed key {@code key}, or DynamoDB's own where it is null. */
+    private String table(String key) {
+        String table = EnforcementFixtures.uniqueName("rest-table");
+        try (DynamoDbClient admin = DynamoDbEnforcementFixtures.admin(baseUri)) {
+            admin.createTable(r -> {
+                r.tableName(table).billingMode(BillingMode.PAY_PER_REQUEST)
+                        .attributeDefinitions(a -> a.attributeName("pk").attributeType(ScalarAttributeType.S))
+                        .keySchema(k -> k.attributeName("pk").keyType(KeyType.HASH));
+                if (key != null) {
+                    r.sseSpecification(sse -> sse.enabled(true).sseType(SSEType.KMS).kmsMasterKeyId(key));
+                }
+            });
+        }
+        cleanup.push(() -> {
+            try (DynamoDbClient admin = DynamoDbEnforcementFixtures.admin(baseUri)) {
+                admin.deleteTable(r -> r.tableName(table));
+            }
+        });
+        return table;
+    }
+
+    /** An API whose {@code POST /send} makes DynamoDB's {@code operation} with {@code request}. */
+    private String dynamoDbApi(String operation, String request, String credentials) {
+        return dynamoDbApi(operation, request, credentials, "NONE");
+    }
+
+    /** As above, on a method of {@code authorizationType}. */
+    private String dynamoDbApi(String operation, String request, String credentials, String authorizationType) {
+        Map<String, Object> integration = new LinkedHashMap<>();
+        integration.put("uri", "arn:aws:apigateway:" + REGION + ":dynamodb:action/" + operation);
+        integration.put("requestTemplates", Map.of("application/json", request));
+        return awsApi(integration, credentials, authorizationType);
+    }
+
     private String createTaggedTopicApi(String credentials) {
         cleanup.push(() -> signed("sns").contentType("application/x-www-form-urlencoded")
                 .formParams(Map.of("Action", "DeleteTopic", "TopicArn", topicArn + "-tagged")).post("/"));
@@ -328,11 +453,6 @@ class ApiGatewayAwsServicePermissionIntegrationTest {
     }
 
     /** A POST of {@code /send} signed for real by {@code caller}'s role session, which is what its token carries. */
-    private static ValidatableResponse executeAs(String apiId, SignedSession caller) throws Exception {
-        return EnforcementFixtures.executeApiPost(RestAssured.port, "/restapis/" + apiId + "/test/_user_request_/send",
-                "{}".getBytes(StandardCharsets.UTF_8), caller, REGION);
-    }
-
     private String createQueue() {
         String queue = name + "-queue";
         String queueUrl = signed("sqs").contentType("application/x-www-form-urlencoded")
@@ -376,13 +496,6 @@ class ApiGatewayAwsServicePermissionIntegrationTest {
                         "Resource":"%s"}""".formatted(ACCOUNT, topic)));
     }
 
-    /** A role session of the caller's account, signing as the role allowed {@code statements}. */
-    private SignedSession caller(String... statements) {
-        String roleArn = EnforcementFixtures.createRole(roleCleanup, RestAssured.port, ACCOUNT, "/",
-                EnforcementFixtures.uniqueName("caller"), policy(statements));
-        return EnforcementFixtures.assumeRoleForSigning(RestAssured.port, roleArn, "session");
-    }
-
     /** A role API Gateway may assume, allowed {@code statements}. */
     private String role(String... statements) {
         return createRole(API_GATEWAY, policy(statements));
@@ -394,10 +507,6 @@ class ApiGatewayAwsServicePermissionIntegrationTest {
                 "integration-" + UUID.randomUUID().toString().substring(0, 8),
                 "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":{\"Service\":\""
                         + service + "\"},\"Action\":\"sts:AssumeRole\"}]}", policy);
-    }
-
-    private static String statement(String action, String resource) {
-        return EnforcementFixtures.statement("Allow", action, resource);
     }
 
     private static String policy(String... statements) {

@@ -238,10 +238,14 @@ class S3VectorsServiceTest {
 
     /** A service over a store holding {@code bucket}, as an older Floci stored it. */
     private static S3VectorsService storing(VectorBucket bucket) {
+        return storing(bucket, CREATION_TIME);
+    }
+
+    private static S3VectorsService storing(VectorBucket bucket, Instant now) {
         AccountAwareStorageBackend<VectorBucket> stored = AccountAwareStorageBackend.inMemory("000000000000");
         stored.put(REGION + "::" + bucket.getVectorBucketName(), bucket);
         return new S3VectorsService(new InMemoryStorageFactory("000000000000").withStore("s3vectors.json", stored),
-                new RegionResolver(REGION, "000000000000"), Clock.fixed(CREATION_TIME, ZoneOffset.UTC));
+                new RegionResolver(REGION, "000000000000"), Clock.fixed(now, ZoneOffset.UTC));
     }
 
     @Test
@@ -304,11 +308,11 @@ class S3VectorsServiceTest {
         service.createIndex("bucket", "index", 3, "float32", "cosine", List.of("text"), REGION);
         for (Object filter : List.of(Map.of("text", "hello"), Map.of("$and", List.of(Map.of("text", "hello"))))) {
             AwsException error = assertThrows(AwsException.class,
-                    () -> service.queryVectors("bucket", "index", List.of(1.0f, 0.0f, 0.0f), filter, 1, REGION));
+                    () -> service.queryVectors("bucket", "index", List.of(1.0f, 0.0f, 0.0f), filter, 1, null, REGION));
             assertEquals("ValidationException", error.getErrorCode());
         }
         assertEquals(List.of(), service.queryVectors("bucket", "index", List.of(1.0f, 0.0f, 0.0f),
-                Map.of("category", "hello"), 1, REGION));
+                Map.of("category", "hello"), 1, null, REGION));
     }
 
     @Test
@@ -471,6 +475,85 @@ class S3VectorsServiceTest {
             assertRejected("ValidationException", 400, validPolicy,
                     () -> service.putVectorBucketPolicy("bucket", null, invalidPolicy, REGION));
         }
+    }
+
+    @Test
+    void anOlderBucketIsClassicUntilItsModesAreChanged() {
+        service.createVectorBucket("bucket", null, REGION);
+        service.createIndex("bucket", "old", 1, "float32", "cosine", List.of(), REGION);
+        assertEquals("CLASSIC", service.getVectorBucket("bucket", REGION).getDefaultIndexMode());
+
+        service.putDefaultIndexMode("bucket", "ENHANCED", REGION);
+        service.createIndex("bucket", "new", 1, "float32", "cosine", List.of(), REGION);
+        assertEquals("CLASSIC", service.getIndex("bucket", "old", REGION).getIndexMode());
+        assertEquals("ENHANCED", service.getIndex("bucket", "new", REGION).getIndexMode());
+
+        service.putVectors("bucket", "old", List.of(new VectorData("a", List.of(1f), Map.of("path", "/a/b"))), REGION);
+        Map<String, Object> prefix = Map.of("path", Map.of("$startsWith", "/a"));
+        assertInvalid(() -> service.queryVectors("bucket", "old", List.of(1f), prefix, 1, null, REGION));
+        assertEquals(1, service.queryVectors("bucket", "old", List.of(1f), prefix, 1, "ENHANCED", REGION).size());
+        service.updateIndexMode("bucket", "old", "ENHANCED", REGION);
+        assertEquals(1, service.queryVectors("bucket", "old", List.of(1f), prefix, 1, null, REGION).size());
+        assertInvalid(() -> service.queryVectors("bucket", "old", List.of(1f), null, 1, "CLASSIC", REGION));
+    }
+
+    @Test
+    void anIndexThatTookLargeFilterableMetadataCannotGoBackToClassic() {
+        service.createVectorBucket("bucket", null, REGION);
+        service.createIndex("bucket", "index", 1, "float32", "cosine", List.of("text"), REGION);
+        List<VectorData> large = List.of(new VectorData("a", List.of(1f),
+                Map.of("tags", List.of("x".repeat(1500), "y".repeat(1500)))));
+
+        assertInvalid(() -> service.putVectors("bucket", "index", large, REGION));
+        assertTrue(service.getIndex("bucket", "index", REGION).getVectors().isEmpty());
+        service.putVectors("bucket", "index",
+                List.of(new VectorData("a", List.of(1f), Map.of("text", "x".repeat(5000)))), REGION);
+
+        service.updateIndexMode("bucket", "index", "ENHANCED", REGION);
+        service.updateIndexMode("bucket", "index", "CLASSIC", REGION);
+        service.updateIndexMode("bucket", "index", "ENHANCED", REGION);
+        service.putVectors("bucket", "index", large, REGION);
+        assertInvalid(() -> service.updateIndexMode("bucket", "index", "CLASSIC", REGION));
+        assertInvalid(() -> service.putVectors("bucket", "index",
+                List.of(new VectorData("b", List.of(1f), Map.of("tag", "x".repeat(2049)))), REGION));
+    }
+
+    @Test
+    void aBucketCreatedSinceSeptember30Of2026HasNoClassicIndexes() {
+        S3VectorsService recent = new S3VectorsService(inMemoryFactory(), new RegionResolver(REGION, "000000000000"),
+                Clock.fixed(Instant.parse("2026-09-30T00:00:00Z"), ZoneOffset.UTC));
+        recent.createVectorBucket("bucket", null, REGION);
+        recent.createIndex("bucket", "index", 1, "float32", "cosine", List.of(), REGION);
+
+        assertEquals("ENHANCED", recent.getIndex("bucket", "index", REGION).getIndexMode());
+        assertInvalid(() -> recent.updateIndexMode("bucket", "index", "CLASSIC", REGION));
+        assertInvalid(() -> recent.putDefaultIndexMode("bucket", "CLASSIC", REGION));
+    }
+
+    @Test
+    void aBucketStoredWithoutACreationTimeStaysClassicAndKnowsItsLargeMetadata() {
+        VectorBucket stored = new VectorBucket("bucket", "arn:aws:s3vectors:us-east-1:000000000000:bucket/bucket", null);
+        for (String name : List.of("small", "large")) {
+            VectorIndex index = new VectorIndex(name, stored.getVectorBucketArn() + "/index/" + name, "bucket", 1,
+                    "float32", "cosine");
+            index.getVectors().put("plain", new VectorData("plain", List.of(1f), null));
+            index.getVectors().put("a", new VectorData("a", List.of(1f),
+                    Map.of("tag", "x".repeat("large".equals(name) ? 3000 : 10))));
+            stored.getIndexes().put(name, index);
+        }
+        S3VectorsService upgraded = storing(stored, Instant.parse("2026-12-27T00:00:00Z"));
+
+        assertEquals("CLASSIC", upgraded.getVectorBucket("bucket", REGION).getDefaultIndexMode());
+        for (String name : List.of("small", "large")) {
+            assertEquals("CLASSIC", upgraded.getIndex("bucket", name, REGION).getIndexMode());
+            upgraded.updateIndexMode("bucket", name, "ENHANCED", REGION);
+        }
+        upgraded.updateIndexMode("bucket", "small", "CLASSIC", REGION);
+        assertInvalid(() -> upgraded.updateIndexMode("bucket", "large", "CLASSIC", REGION));
+    }
+
+    private static void assertInvalid(Runnable action) {
+        assertEquals("ValidationException", assertThrows(AwsException.class, action::run).getErrorCode());
     }
 
     private void assertRejected(String errorCode, int status, String expectedPolicy, Runnable action) {

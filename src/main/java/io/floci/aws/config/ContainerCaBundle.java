@@ -317,11 +317,19 @@ public final class ContainerCaBundle {
      * and a bundle that cannot be read leaves the JVM's roots in its place.
      */
     public static Optional<SSLContext> sslContext(EmulatorConfig config) {
+        return trustManagers(config).map(ContainerCaBundle::sslContext);
+    }
+
+    /**
+     * The trust managers of {@link #sslContext(EmulatorConfig)}, for a client that takes those instead of an SSL
+     * context, as a Vert.x one does. Empty when that context is.
+     */
+    public static Optional<TrustManager[]> trustManagers(EmulatorConfig config) {
         Optional<Path> bundle = hostPath(config);
         Optional<Path> extraCas = extraCaFile(config);
         if (extraCas.isPresent()) {
             try {
-                return Optional.of(sslContext(trustStore(outboundTrustAnchors(bundle.orElse(null), extraCas.get()))));
+                return Optional.of(trustManagers(trustStore(outboundTrustAnchors(bundle.orElse(null), extraCas.get()))));
             } catch (IOException | GeneralSecurityException e) {
                 LOG.warnv(e, "Cannot read the extra CAs in {0}; outbound HTTPS from Floci does not trust them",
                         extraCas.get());
@@ -331,7 +339,7 @@ public final class ContainerCaBundle {
             return Optional.empty();
         }
         try {
-            return Optional.of(sslContext(bundle.get()));
+            return Optional.of(trustManagers(bundle.get()));
         } catch (IOException | GeneralSecurityException e) {
             LOG.warnv(e, "Cannot read {0}; Floci''s own HTTPS clients trust the JVM''s roots only", bundle.get());
             return Optional.empty();
@@ -394,7 +402,7 @@ public final class ContainerCaBundle {
      *                              trust nothing, public endpoints included
      */
     public static SSLContext sslContext(Path bundle) throws IOException, GeneralSecurityException {
-        return sslContext(trustStore(bundle));
+        return sslContext(trustManagers(bundle));
     }
 
     /** The trust managers of {@link #sslContext(Path)}, over exactly the certificates in {@code bundle}. */
@@ -402,11 +410,15 @@ public final class ContainerCaBundle {
         return trustManagers(trustStore(bundle));
     }
 
-    /** An SSL context that trusts exactly the entries of {@code trustStore}. */
-    private static SSLContext sslContext(KeyStore trustStore) throws GeneralSecurityException {
-        SSLContext context = SSLContext.getInstance("TLS");
-        context.init(null, trustManagers(trustStore), null);
-        return context;
+    /** An SSL context over {@code trustManagers}. */
+    private static SSLContext sslContext(TrustManager[] trustManagers) {
+        try {
+            SSLContext context = SSLContext.getInstance("TLS");
+            context.init(null, trustManagers, null);
+            return context;
+        } catch (GeneralSecurityException e) {
+            throw new IllegalStateException("Cannot create a TLS context", e);
+        }
     }
 
     /** The trust managers over exactly the entries of {@code trustStore}. */

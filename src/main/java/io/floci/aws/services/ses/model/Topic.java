@@ -1,5 +1,6 @@
 package io.floci.aws.services.ses.model;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
@@ -8,7 +9,8 @@ import io.quarkus.runtime.annotations.RegisterForReflection;
 /**
  * A subscription topic within a SES V2 contact list. Mirrors the AWS {@code Topic}
  * shape: a topic name, its display name, the default subscription status
- * ({@code OPT_IN} or {@code OPT_OUT}), and an optional description.
+ * ({@code OPT_IN} or {@code OPT_OUT}), an optional description, and whether SES manages the
+ * subscriptions to it ({@code ENABLED} or {@code DISABLED}).
  */
 @RegisterForReflection
 @JsonIgnoreProperties(ignoreUnknown = true)
@@ -26,6 +28,9 @@ public class Topic {
 
     @JsonProperty("Description")
     private String description;
+
+    @JsonProperty("SubscriptionManagement")
+    private String subscriptionManagement;
 
     public Topic() {}
 
@@ -50,4 +55,19 @@ public class Topic {
 
     public String getDescription() { return description; }
     public void setDescription(String description) { this.description = description; }
+
+    /** {@code null} when no value was given; {@link #effectiveSubscriptionManagement} applies the default. */
+    public String getSubscriptionManagement() { return subscriptionManagement; }
+    public void setSubscriptionManagement(String subscriptionManagement) {
+        this.subscriptionManagement = subscriptionManagement;
+    }
+
+    public String effectiveSubscriptionManagement() {
+        return subscriptionManagement == null ? "ENABLED" : subscriptionManagement;
+    }
+
+    @JsonIgnore
+    public boolean isSubscriptionManaged() {
+        return "ENABLED".equals(effectiveSubscriptionManagement());
+    }
 }

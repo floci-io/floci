@@ -884,13 +884,21 @@ The `aws-sdk:dynamodb` form is checked as a direct DynamoDB request under enforc
 Every permission is evaluated before the call, so one refused table in a batch or a transaction writes
 nothing.
 
+A call on the items of a table encrypted under a customer managed key, or of its index, also needs what DynamoDB asks
+AWS KMS for as the role, as a [direct request](dynamodb.md#iam-enforcement) does: `kms:Decrypt` on that key through
+DynamoDB, with the table's encryption context. It is the role the task's `Credentials` name that needs it, or else the
+execution role. A table under the AWS managed key needs nothing of the role's own. A key KMS no longer uses refuses the
+task whatever its role may do. Either refusal fails the task with the integration's `AccessDeniedException`, after its
+own permissions are allowed.
+
 The `aws-sdk:redshiftdata` form's statement operations (`describeStatement`, `cancelStatement`,
 `getStatementResult`, `getStatementResultV2`, `listStatements`, `listSessions`) act on no resource in
 the service reference, so they are checked on `*`. The others are checked on the cluster
 `ClusterIdentifier` names, the workgroup `WorkgroupName` names, or the target of the session
 `SessionId` names, with what an [EventBridge target](eventbridge.md) needs to authenticate:
 `secretsmanager:GetSecretValue` on `SecretArn`, `redshift-serverless:GetCredentials` on the workgroup,
-or `redshift:GetClusterCredentials` on the `dbuser` and `dbname` of a `DbUser`. A workgroup Floci does
+`redshift:GetClusterCredentials` on the `dbuser` and `dbname` of a `DbUser`, or
+`redshift:GetClusterCredentialsWithIAM` on the `dbname` for a cluster named with neither. A workgroup Floci does
 not hold is evaluated on `workgroup/*`.
 
 `secretsmanager:GetSecretValue` on an RDS Data `SecretArn` is what the Aurora user guide says the Data API needs of its
@@ -1466,6 +1474,10 @@ Floci keeps it from reaching addresses that only make sense on the machine Floci
   cannot lead the request elsewhere. The `Host` header and, over HTTPS, the server name and
   certificate check still use the endpoint's name. The lookup counts against the task's
   `TimeoutSeconds`; one that outlasts it fails the task with `States.Http.Socket`.
+
+An endpoint whose certificate is issued by a private or corporate CA fails the task with
+`States.TaskFailed` until that CA is in the `FLOCI_TLS_EXTRA_CA_PATH` file. See
+[Trusting Your Own CAs for Outbound Calls](../configuration/tls.md#trusting-your-own-cas-for-outbound-calls).
 
 ## Executions abandoned by a restart
 

@@ -19,14 +19,23 @@ OUTPUT = request_shapes.REPO_ROOT / "src/main/resources/aws/account-request-shap
 MODEL = Path("account/2021-02-01")
 
 OPERATIONS = (
+    "AcceptPrimaryEmailUpdate",
     "DeleteAlternateContact",
+    "DisableRegion",
+    "EnableRegion",
     "GetAccountInformation",
     "GetAlternateContact",
     "GetContactInformation",
+    "GetGovCloudAccountInformation",
+    "GetPrimaryEmail",
+    "GetPrimaryEmailUpdateStatus",
+    "GetRegionOptStatus",
+    "ListRegions",
     "PutAccountName",
     "PutAlternateContact",
     "PutContactInformation",
     "SendPhoneNumberVerification",
+    "StartPrimaryEmailUpdate",
     "VerifyPhoneNumber",
 )
 

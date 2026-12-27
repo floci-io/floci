@@ -256,6 +256,12 @@ public class NativeDynamoDbBackend implements DynamoDbBackend {
     }
 
     @Override
+    public TableDefinition restoreStream(Scope scope, String tableName, String streamArn, String viewType) {
+        return RequestScopes.callAs(scope.accountId(),
+                () -> dynamoDbService.restoreStream(tableName, streamArn, viewType, scope.region()));
+    }
+
+    @Override
     public TableDefinition disableStream(Scope scope, String tableName) {
         return RequestScopes.callAs(scope.accountId(), () -> dynamoDbService.disableStream(tableName, scope.region()));
     }
@@ -284,6 +290,14 @@ public class NativeDynamoDbBackend implements DynamoDbBackend {
             tableService.updateKinesisStreamingDestination(tableName, streamArn, precision, scope.region());
             return dynamoDbService.describeTable(tableName, scope.region());
         });
+    }
+
+    @Override
+    public TableDefinition updatePointInTimeRecovery(Scope scope, String tableName, boolean enabled,
+                                                     Integer recoveryPeriodInDays) {
+        RequestScopes.runAs(scope.accountId(), () -> dynamoDbService.updateContinuousBackups(
+                tableName, enabled, recoveryPeriodInDays, scope.region()));
+        return describeTable(scope, tableName);
     }
 
     // Mirrors the native DescribeTimeToLive: no attribute name is reported while TTL is off.
@@ -338,6 +352,11 @@ public class NativeDynamoDbBackend implements DynamoDbBackend {
     @Override
     public Map<String, String> storedTags(String arn) {
         return dynamoDbService.storedTags(arn);
+    }
+
+    @Override
+    public Optional<TableDefinition> storedTable(String arn) {
+        return dynamoDbService.storedTable(arn);
     }
 
     @Override

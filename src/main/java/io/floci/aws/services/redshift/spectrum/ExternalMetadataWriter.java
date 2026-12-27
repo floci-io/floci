@@ -72,6 +72,19 @@ public class ExternalMetadataWriter {
         run(backend, purgeSql(schemaName), true);
     }
 
+    String upsertMlModelSql(ModelBinding binding) {
+        return "SELECT floci_internal.upsert_ml_model(" + literal(binding.schemaName()) + ", "
+                + literal(binding.modelName()) + ", " + literal(binding.owner()) + ", 'Model is Ready', 'READY', 0)";
+    }
+
+    String deleteMlModelSql(String schemaName, String modelName) {
+        return "SELECT floci_internal.delete_ml_model(" + literal(schemaName) + ", " + literal(modelName) + ")";
+    }
+
+    String deleteMlModelsInSchemaSql(String schemaName) {
+        return "SELECT floci_internal.delete_ml_models_in_schema(" + literal(schemaName) + ")";
+    }
+
     private void run(BackendSql backend, String sql, boolean tolerateMissingBootstrapTables) {
         try {
             backend.execute(sql);
@@ -100,10 +113,12 @@ public class ExternalMetadataWriter {
      * A schema over an Amazon MSK cluster lists as kind 10 with no tables.
      */
     String refreshMskSql(MskSchemaBinding binding) {
-        Map<String, Object> options = row(
-                "IAM_ROLE", binding.iamRoleArn(),
-                "AUTHENTICATION", binding.authentication(),
-                "CLUSTER_ARN", binding.clusterArn());
+        Map<String, Object> options = new LinkedHashMap<>();
+        if (binding.iamRoleArn() != null) {
+            options.put("IAM_ROLE", binding.iamRoleArn());
+        }
+        options.put("AUTHENTICATION", binding.authentication());
+        options.put("CLUSTER_ARN", binding.clusterArn());
         return refreshTablelessSql(binding.schemaName(), MSK_SCHEMA_KIND, "", options);
     }
 

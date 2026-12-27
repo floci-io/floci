@@ -9,6 +9,7 @@ import io.floci.aws.services.ec2.model.CapacityReservation;
 import io.floci.aws.services.resourcegroups.model.ResourceGroup;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -526,5 +527,131 @@ class ResourceGroupsServiceTest {
         create("pool");
         assertThrows(AwsException.class, () -> service.list(REGION, ACCOUNT,
                 json(Map.of("Group", "pool", "NextToken", token))));
+    }
+
+    private void assertBadRequest(Executable call) {
+        assertEquals("BadRequestException", assertThrows(AwsException.class, call).getErrorCode());
+    }
+
+    @Test
+    void updateGroupReplacesTheDescriptionAndKeepsTheRest() throws Exception {
+        ResourceGroup group = create("pool");
+        ResourceGroup updated = service.update(REGION, ACCOUNT,
+                json(Map.of("Group", group.arn(), "Description", "new text")));
+        assertEquals(group.withDescription("new text"), updated);
+        assertEquals(updated, service.get(REGION, ACCOUNT, json(Map.of("Group", "pool"))));
+        assertEquals(updated, service.update(REGION, ACCOUNT, json(Map.of("GroupName", "pool"))));
+        assertBadRequest(() -> service.update(REGION, ACCOUNT, json(Map.of("Group", "pool", "Criticality", 1))));
+        assertBadRequest(() -> service.update(REGION, ACCOUNT, json(Map.of("Group", "pool", "Owner", "team"))));
+        assertBadRequest(() -> service.update(REGION, ACCOUNT, json(Map.of("Group", "pool", "Description", "a,b"))));
+        assertEquals("NotFoundException", assertThrows(AwsException.class, () -> service.update(REGION, ACCOUNT,
+                json(Map.of("Group", "absent", "Description", "text")))).getErrorCode());
+    }
+
+    @Test
+    void updateGroupQueryChangesTheMembers() throws Exception {
+        tagged.put("arn:aws:s3:::one", Map.of("env", "dev"));
+        tagged.put("arn:aws:s3:::two", Map.of("env", "prod"));
+        tagged.put("arn:aws:s3:::three", Map.of("env", "dev"));
+        createQueried("queried", tagQuery("[{\"Key\":\"env\",\"Values\":[\"dev\"]}]"));
+        Object oldToken = service.list(REGION, ACCOUNT, json(Map.of("Group", "queried", "MaxResults", 1)))
+                .get("NextToken");
+        String query = tagQuery("[{\"Key\":\"env\",\"Values\":[\"prod\"]}]");
+        Map<String, String> resourceQuery = Map.of("Type", "TAG_FILTERS_1_0", "Query", query);
+        assertEquals(resourceQuery, service.updateQuery(REGION, ACCOUNT,
+                json(Map.of("Group", "queried", "ResourceQuery", resourceQuery))).resourceQuery());
+        assertEquals(List.of(Map.of("ResourceArn", "arn:aws:s3:::two")), list("queried").get("ResourceIdentifiers"));
+        assertBadRequest(() -> service.list(REGION, ACCOUNT, json(Map.of("Group", "queried", "NextToken", oldToken))));
+        assertBadRequest(() -> service.updateQuery(REGION, ACCOUNT, json(Map.of("Group", "queried",
+                "ResourceQuery", Map.of("Type", "CLOUDFORMATION_STACK_1_0", "Query", "{}")))));
+        create("pool");
+        assertBadRequest(() -> service.updateQuery(REGION, ACCOUNT,
+                json(Map.of("Group", "pool", "ResourceQuery", resourceQuery))));
+    }
+
+    @Test
+    void configurationIsReadAndPutOnAConfiguredGroupOnly() throws Exception {
+        ResourceGroup group = create("pool");
+        String reservation = reservation(1);
+        add("pool", reservation);
+        service.putConfiguration(REGION, ACCOUNT,
+                json(Map.of("Group", group.arn(), "Configuration", mapper.readTree(CONFIGURATION))));
+        ResourceGroup configured = service.configured(REGION, ACCOUNT, json(Map.of("Group", "pool")));
+        assertEquals(group.configuration(), configured.configuration());
+        assertEquals(List.of(reservation), configured.members());
+        assertBadRequest(() -> service.putConfiguration(REGION, ACCOUNT, json(Map.of("Group", "pool",
+                "Configuration", List.of(Map.of("Type", "AWS::EC2::HostManagement"))))));
+        createQueried("queried", tagQuery("[]"));
+        assertBadRequest(() -> service.configured(REGION, ACCOUNT, json(Map.of("Group", "queried"))));
+        assertBadRequest(() -> service.putConfiguration(REGION, ACCOUNT,
+                json(Map.of("Group", "queried", "Configuration", mapper.readTree(CONFIGURATION)))));
+    }
+
+    @Test
+    void ungroupResourcesRemovesMembersAndReportsTheOthers() throws Exception {
+        create("pool");
+        String first = reservation(1);
+        String second = reservation(2);
+        add("pool", first, second);
+        Map<String, Object> result = service.remove(REGION, ACCOUNT,
+                json(Map.of("Group", "pool", "ResourceArns", List.of(first, first))));
+        assertEquals(List.of(first), result.get("Succeeded"));
+        assertEquals(List.of(), result.get("Failed"));
+        assertEquals(List.of(second), service.get(REGION, ACCOUNT, json(Map.of("Group", "pool"))).members());
+        result = service.remove(REGION, ACCOUNT, json(Map.of("Group", "pool", "ResourceArns", List.of(first))));
+        assertEquals(List.of(), result.get("Succeeded"));
+        assertEquals(first, ((Map<?, ?>) ((List<?>) result.get("Failed")).getFirst()).get("ResourceArn"));
+        createQueried("queried", tagQuery("[]"));
+        assertBadRequest(() -> service.remove(REGION, ACCOUNT,
+                json(Map.of("Group", "queried", "ResourceArns", List.of(first)))));
+    }
+
+    @Test
+    void searchPagesThroughTheResourcesTheQueryMatches() {
+        for (int i = 0; i < 3; i++) {
+            tagged.put("arn:aws:s3:::bucket-" + i, Map.of("env", "dev"));
+        }
+        tagged.put("arn:aws:s3:::other", Map.of("env", "prod"));
+        Map<String, Object> request = new HashMap<>(Map.of("MaxResults", 2, "ResourceQuery", Map.of(
+                "Type", "TAG_FILTERS_1_0", "Query", tagQuery("[{\"Key\":\"env\",\"Values\":[\"dev\"]}]"))));
+        Map<String, Object> page = service.search(REGION, ACCOUNT, json(request));
+        assertEquals(List.of(Map.of("ResourceArn", "arn:aws:s3:::bucket-0"),
+                Map.of("ResourceArn", "arn:aws:s3:::bucket-1")), page.get("ResourceIdentifiers"));
+        assertEquals(List.of(), page.get("QueryErrors"));
+        request.put("NextToken", page.get("NextToken"));
+        assertBadRequest(() -> service.search(REGION, "444455556666", json(request)));
+        assertBadRequest(() -> service.search("us-east-1", ACCOUNT, json(request)));
+        Map<String, Object> last = service.search(REGION, ACCOUNT, json(request));
+        assertEquals(List.of(Map.of("ResourceArn", "arn:aws:s3:::bucket-2")), last.get("ResourceIdentifiers"));
+        assertFalse(last.containsKey("NextToken"));
+        request.put("ResourceQuery", Map.of("Type", "TAG_FILTERS_1_0", "Query", tagQuery("[]")));
+        assertBadRequest(() -> service.search(REGION, ACCOUNT, json(request)));
+    }
+
+    @Test
+    void tagsAreMergedRemovedAndLimited() throws Exception {
+        String arn = create("pool").arn();
+        assertEquals(Map.of("purpose", "changed", "env", "dev"), service.tag(REGION, ACCOUNT,
+                json(Map.of("Arn", arn, "Tags", Map.of("purpose", "changed", "env", "dev")))));
+        assertEquals(List.of("purpose", "absent"), service.untag(REGION, ACCOUNT,
+                json(Map.of("Arn", arn, "Keys", List.of("purpose", "absent")))));
+        assertEquals(Map.of("env", "dev"), service.groupTags(REGION, ACCOUNT, json(Map.of("Arn", arn))));
+        Map<String, String> fifty = new HashMap<>();
+        for (int i = 0; i < 50; i++) {
+            fifty.put("key" + i, "");
+        }
+        assertBadRequest(() -> service.tag(REGION, ACCOUNT, json(Map.of("Arn", arn, "Tags", fifty))));
+        assertEquals(Map.of("env", "dev"), service.groupTags(REGION, ACCOUNT, json(Map.of("Arn", arn))));
+        assertBadRequest(() -> service.groupTags(REGION, ACCOUNT, json(Map.of("Arn", "pool"))));
+        assertEquals("NotFoundException", assertThrows(AwsException.class, () -> service.groupTags(REGION, ACCOUNT,
+                json(Map.of("Arn", arn + "-absent")))).getErrorCode());
+    }
+
+    @Test
+    void lifecycleEventsStayOff() {
+        assertDoesNotThrow(() -> service.updateAccountSettings(
+                json(Map.of("GroupLifecycleEventsDesiredStatus", "INACTIVE"))));
+        assertBadRequest(() -> service.updateAccountSettings(
+                json(Map.of("GroupLifecycleEventsDesiredStatus", "ACTIVE"))));
     }
 }

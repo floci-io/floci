@@ -1,6 +1,7 @@
 package io.floci.aws.core.common.docker;
 
 import com.github.dockerjava.transport.NamedPipeSocket;
+import io.floci.core.docker.DockerRetry;
 
 import java.io.IOException;
 import java.net.SocketAddress;

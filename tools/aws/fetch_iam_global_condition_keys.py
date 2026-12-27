@@ -49,6 +49,36 @@ a request S3 serves was called in is its bucket's:
     for the Region where the bucket resides, you receive an HTTP response code 301 Permanent Redirect error ...
     https://docs.aws.amazon.com/AmazonS3/latest/userguide/VirtualHosting.html
 
+The IAM user guide's page on forward access sessions names the keys a call a service makes with them holds the
+principal of that service in:
+
+    When FAS requests are made, aws:CalledVia, aws:CalledViaFirst, and aws:CalledViaLast condition keys are populated
+        with the service principal of the service that initiated the FAS call.
+    https://docs.aws.amazon.com/IAM/latest/UserGuide/access_forward_access_sessions.html
+
+and which keys of the initial request such a call carries, whose names the Condition element page says match whatever
+their case:
+
+    When a FAS request is made after an initial request is made through a VPC endpoint, the condition key values for
+        aws:SourceVpce, aws:SourceVpc, and aws:VpcSourceIp from the initial request are not used in FAS requests.
+    A FAS request can occur after an initial request reaches a public AWS service endpoint. In this case, subsequent
+        FAS requests use the same aws:SourceIP condition key value.
+    https://docs.aws.amazon.com/IAM/latest/UserGuide/access_forward_access_sessions.html
+    Context key names are not case-sensitive. For example, including the aws:SourceIP context key is equivalent to
+        testing for AWS:SourceIp.
+    https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_elements_condition.html
+
+and the global condition keys page's entry of each says which of the services in the chain that made requests on the
+principal's behalf it holds:
+
+    The aws:CalledVia key contains an ordered list of each service in the chain that made requests on the principal's
+        behalf.
+    Use this key to compare the services in the policy with the first service that made a request on behalf of the
+        IAM principal (user or role).
+    Use this key to compare the services in the policy with the last service that made a request on behalf of the IAM
+        principal (user or role).
+    https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_condition-keys.html
+
 The IAM user guide's policy simulator page lists the principal and organization context keys the simulator fills in
 itself, among them a key the global condition keys page has no entry for:
 
@@ -85,7 +115,9 @@ it, every value source listed under `valueSources` with the words it is read by;
 it, with the actions of them it says do not. Of the second page it copies every row of the principal key values table as
 it stands, and the row of the anonymous caller. Of the release notes it copies each sentence naming the header a key is
 matched against, with the sentence calling that a header, and of each service page granted below the sentence saying it
-serves a resource only in its own Region. Of the simulator page it copies the sentence saying which context keys the
+serves a resource only in its own Region. Of the forward access sessions page it copies the sentence saying which keys a
+call made with them holds the service principal of the service that made it in, with every key it names, each of which
+the first page must describe. Of the simulator page it copies the sentence saying which context keys the
 simulator fills in, and every list of keys after it, by the name it gives the context ("Organization"). Of the PrivateLink pages it copies each sentence naming a gateway endpoint's
 service, every one each page names, with the sentences saying a gateway endpoint serves its own Region, routes the
 instances of its route tables' subnets, and has S3 see their addresses in the VPC; and the sentence saying an endpoint
@@ -112,6 +144,8 @@ GLOBAL_KEYS_PAGE = "https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_p
 VARIABLES_PAGE = "https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_variables.html"
 HEADER_KEYS_PAGE = "https://docs.aws.amazon.com/athena/latest/ug/odbc-v2-driver-release-notes.html"
 SIMULATOR_PAGE = "https://docs.aws.amazon.com/IAM/latest/UserGuide/access_policies_testing-policies.html"
+FAS_PAGE = "https://docs.aws.amazon.com/IAM/latest/UserGuide/access_forward_access_sessions.html"
+CONDITION_PAGE = "https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_elements_condition.html"
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "tools/aws/sources/iam-global-condition-keys.json"
 
@@ -252,6 +286,30 @@ FIELDS = {"Availability": "availability", "Data type": "dataType", "Value type":
           "Example value": "example", "Example values": "example"}
 TABLE_RE = re.compile(r"<table.*?</table>", re.S)
 ROW_RE = re.compile(r"<tr>(.*?)</tr>", re.S)
+# The words the forward access sessions page names the keys a call made with them holds the principal of the service
+# that made it in, and a key's name among them.
+FORWARDED_CALL_SERVICE_RE = re.compile(r"\bWhen FAS requests are made, (.+?) condition keys are populated with the "
+                                       r"service principal of the service that initiated the FAS call\.$")
+KEY_NAME_RE = re.compile(r"\baws:\w+")
+# The words the forward access sessions page says which keys of the initial request a call made with them carries:
+# none of the VPC keys of one made through a VPC endpoint, and the same values of the keys of one that reached a public
+# endpoint, said in a sentence after the one saying that it did.
+FORWARDED_NOT_USED_RE = re.compile(r"^When a FAS request is made after an initial request is made through a VPC "
+                                   r"endpoint, the condition key values for (.+?) from the initial request are not "
+                                   r"used in FAS requests\.$")
+FORWARDED_PUBLIC = "A FAS request can occur after an initial request reaches a public AWS service endpoint."
+FORWARDED_SAME_RE = re.compile(r"^In this case, subsequent FAS requests use the same (.+?) condition key values?\.$")
+# The sentence of the Condition element page saying a key's name matches whatever its case, which the forward access
+# sessions page's aws:SourceIP is read through.
+KEY_NAME_CASE = "Context key names are not case-sensitive."
+# The words a key's entry says which of the services in the chain that made requests on the principal's behalf it
+# holds in: all of them in order, the first or the last. Each must still be said of some key.
+CHAIN_POSITIONS = (
+    ("chain", re.compile(r"\bcontains an ordered list of each service in the chain that made requests on the "
+                         r"principal's behalf\b")),
+    ("first", re.compile(r"\bwith the first service that made a request on behalf of the IAM principal\b")),
+    ("last", re.compile(r"\bwith the last service that made a request on behalf of the IAM principal\b")),
+)
 CELL_RE = re.compile(r"<t[hd][^>]*>(.*?)</t[hd]>", re.S)
 SENTENCE_RE = re.compile(r"(?<=[.:])\s+(?=[A-Z])")
 LABEL_RE = re.compile(r"^(?:Availability|Data type|Value type) (?:–|-) ")
@@ -305,6 +363,13 @@ def read_entry(key: str, section: str, body: str) -> dict:
             entry["throughEndpoint"] = {"included": False, "sentence": sentence}
         if sentence == SUPPORTED_SERVICES:
             entry["supportedServices"] = {"sentence": sentence, "services": read_supported_services(key, body)}
+        for position, pattern in CHAIN_POSITIONS:
+            if pattern.search(sentence):
+                if entry.get("chainPosition", {}).get("position") not in (None, position):
+                    raise ValueError(f"{GLOBAL_KEYS_PAGE} says {key} holds both the "
+                                     f"{entry['chainPosition']['position']} and the {position} of the services in "
+                                     "the chain that made requests: it was reworded")
+                entry["chainPosition"] = {"position": position, "sentence": sentence}
     if "fromHeader" in entry:
         for sentence in said:
             named = HEADER_RE.match(sentence)
@@ -366,6 +431,9 @@ def read_keys(page: str) -> dict[str, dict]:
             raise ValueError(f"{GLOBAL_KEYS_PAGE} says of no key '{pattern.pattern}': it was reworded")
     if not any("supportedServices" in entry for entry in keys.values()):
         raise ValueError(f"{GLOBAL_KEYS_PAGE} says of no key '{SUPPORTED_SERVICES}': it was reworded")
+    for position, pattern in CHAIN_POSITIONS:
+        if not any(entry.get("chainPosition", {}).get("position") == position for entry in keys.values()):
+            raise ValueError(f"{GLOBAL_KEYS_PAGE} says of no key '{pattern.pattern}': it was reworded")
     return keys
 
 
@@ -465,6 +533,74 @@ def read_principal_values(page: str) -> dict:
     return {"page": f"{VARIABLES_PAGE}#{PRINCIPAL_TABLE}", "rows": values, "anonymousCaller": anonymous[0]}
 
 
+def read_forwarded_call_service(page: str, keys: dict[str, dict]) -> dict:
+    """The sentence of the forward access sessions page naming the keys a call made with them holds the service
+    principal of the service that made it in, with every key it names; a key the global condition keys page does not
+    describe is refused."""
+    for sentence in sentences(page):
+        found = FORWARDED_CALL_SERVICE_RE.search(sentence)
+        if found is None:
+            continue
+        named = KEY_NAME_RE.findall(found.group(1))
+        if not named:
+            raise ValueError(f"{FAS_PAGE} names no key a forward access session's call holds the service principal "
+                             "of the service that made it in: it was reworded")
+        unknown = [key for key in named if key not in keys]
+        if unknown:
+            raise ValueError(f"{FAS_PAGE} says a forward access session's call holds the service principal of the "
+                             f"service that made it in {unknown}, which {GLOBAL_KEYS_PAGE} does not describe")
+        return {"page": FAS_PAGE, "sentence": sentence[found.start():], "keys": named}
+    raise ValueError(f"{FAS_PAGE} no longer says which keys a forward access session's call holds the service "
+                     "principal of the service that made it in: it was reworded")
+
+
+def read_key_name_case(page: str) -> dict:
+    """The Condition element page's sentence saying a key's name matches whatever its case: "Context key names are not
+    case-sensitive. For example, including the aws:SourceIP context key is equivalent to testing for AWS:SourceIp"."""
+    if KEY_NAME_CASE not in sentences(page):
+        raise ValueError(f"{CONDITION_PAGE} no longer says '{KEY_NAME_CASE}': it was reworded")
+    return {"page": CONDITION_PAGE, "sentence": KEY_NAME_CASE}
+
+
+def read_forwarded_connection(page: str, keys: dict[str, dict]) -> dict:
+    """The forward access sessions page's sentences saying which keys of the initial request a call made with them
+    carries, each with the keys it names, spelled as the global condition keys page spells them, whose names match
+    whatever their case (`read_key_name_case`): "the condition key values for aws:SourceVpce, aws:SourceVpc, and
+    aws:VpcSourceIp from the initial request are not used in FAS requests" of an initial request made through a VPC
+    endpoint (`notUsed`), and "A FAS request can occur after an initial request reaches a public AWS service endpoint.
+    In this case, subsequent FAS requests use the same aws:SourceIP condition key value." (`same`). A page saying
+    either no longer, or naming a key the global condition keys page does not describe, or one key in both, is
+    refused."""
+    by_case = {key.casefold(): key for key in keys}
+    said = sentences(page)
+
+    def named(where: str, names: str) -> list[str]:
+        found = KEY_NAME_RE.findall(names)
+        unknown = [name for name in found if name.casefold() not in by_case]
+        if not found or unknown:
+            raise ValueError(f"{FAS_PAGE} says {where} of {found}, of which {GLOBAL_KEYS_PAGE} does not describe "
+                             f"{unknown}")
+        return [by_case[name.casefold()] for name in found]
+
+    not_used = [(sentence, match) for sentence in said for match in [FORWARDED_NOT_USED_RE.match(sentence)] if match]
+    same = [(said[index + 1], match) for index, sentence in enumerate(said[:-1]) if sentence == FORWARDED_PUBLIC
+            for match in [FORWARDED_SAME_RE.match(said[index + 1])] if match]
+    if len(not_used) != 1 or len(same) != 1:
+        raise ValueError(f"{FAS_PAGE} no longer says once which keys of the initial request a forward access "
+                         "session's call carries: it was reworded")
+    out = {"page": FAS_PAGE,
+           "notUsed": {"sentence": not_used[0][0],
+                       "keys": named("the keys a call after a request through a VPC endpoint does not use",
+                                     not_used[0][1].group(1))},
+           "same": {"sentence": f"{FORWARDED_PUBLIC} {same[0][0]}",
+                    "keys": named("the keys a call after a request to a public endpoint uses the same values of",
+                                  same[0][1].group(1))}}
+    both = set(out["notUsed"]["keys"]) & set(out["same"]["keys"])
+    if both:
+        raise ValueError(f"{FAS_PAGE} says a forward access session's call both uses and does not use {sorted(both)}")
+    return out
+
+
 def read_simulator_context(page: str) -> dict:
     """The sentence of the policy simulator page saying which context keys it fills in itself, and every list of keys
     the list after it gives, by the name each gives its context ("Organization context:", Organization), as they
@@ -487,9 +623,11 @@ def read_simulator_context(page: str) -> dict:
 
 
 def build(fetch) -> dict:
+    keys = read_keys(fetch(GLOBAL_KEYS_PAGE))
     return {
         "_source": {
-            "pages": [GLOBAL_KEYS_PAGE, f"{VARIABLES_PAGE}#{PRINCIPAL_TABLE}", HEADER_KEYS_PAGE, SIMULATOR_PAGE,
+            "pages": [GLOBAL_KEYS_PAGE, f"{VARIABLES_PAGE}#{PRINCIPAL_TABLE}", HEADER_KEYS_PAGE, FAS_PAGE,
+                      CONDITION_PAGE, SIMULATOR_PAGE,
                       *(url for url, _words in RESOURCE_REGION_PAGES.values()), *GATEWAY_ENDPOINT_PAGES,
                       GATEWAY_ROUTING_PAGE, ENDPOINT_POLICY_PAGE],
             "fetcher": str(Path(__file__).resolve().relative_to(REPO_ROOT)),
@@ -504,16 +642,24 @@ def build(fetch) -> dict:
                     "principal key values table, and the row of the anonymous caller; each header the Athena ODBC "
                     "driver's release notes say a key is matched against; and the sentence of each granted service's "
                     "page saying it serves a resource only at the endpoint of the Region the resource is in. Then the "
-                    "policy simulator page's sentence saying which context keys it fills in itself, with every list "
+                    "forward access sessions page's sentence naming the keys a call made with them holds the service "
+                    "principal of the service that made it in, with each key it names, and its sentences saying "
+                    "which keys of the initial request such a call carries, with each key they name, read through the "
+                    "Condition element page's sentence saying a key's name matches whatever its case. Then the policy "
+                    "simulator "
+                    "page's sentence saying which context keys it fills in itself, with every list "
                     "of them by its context. Then, of "
                     "the AWS PrivateLink guide, the endpoint service each gateway endpoint page names, with the "
                     "sentences saying a gateway endpoint serves its own Region, sends the requests of the instances in "
                     "the subnets of its route tables and has S3 see their addresses in the VPC; and the sentence "
                     "saying an endpoint policy is checked beside the caller's policies, with the default one.",
         },
-        "keys": read_keys(fetch(GLOBAL_KEYS_PAGE)),
+        "keys": keys,
         "principalValues": read_principal_values(fetch(VARIABLES_PAGE)),
         "headerKeys": read_header_keys(fetch(HEADER_KEYS_PAGE)),
+        "forwardedCallService": read_forwarded_call_service(fetch(FAS_PAGE), keys),
+        "keyNameCase": read_key_name_case(fetch(CONDITION_PAGE)),
+        "forwardedConnection": read_forwarded_connection(fetch(FAS_PAGE), keys),
         "simulatorContext": read_simulator_context(fetch(SIMULATOR_PAGE)),
         "calledInResourceRegion": read_resource_regions(fetch),
         "gatewayEndpoints": read_gateway_endpoints(fetch),

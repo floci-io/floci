@@ -21,11 +21,17 @@ final class ConverseStreamEvents {
     static List<ConverseStreamOutput> collect(String accessKey, Consumer<ConverseStreamRequest.Builder> request)
             throws Exception {
         List<ConverseStreamOutput> events = new CopyOnWriteArrayList<>();
+        collect(accessKey, request, events);
+        return events;
+    }
+
+    /** Adds each event to {@code events} as it arrives, so the events before a failure stay readable. */
+    static void collect(String accessKey, Consumer<ConverseStreamRequest.Builder> request,
+            List<ConverseStreamOutput> events) throws Exception {
         ConverseStreamResponseHandler handler = ConverseStreamResponseHandler.builder().subscriber(events::add).build();
         try (BedrockRuntimeAsyncClient client = AwsTestClients.createAsync(BedrockRuntimeAsyncClient.builder(),
                 accessKey, Region.US_EAST_1)) {
             client.converseStream(request, handler).get(30, TimeUnit.SECONDS);
         }
-        return events;
     }
 }

@@ -38,7 +38,6 @@ import io.floci.aws.services.ecs.model.MountPoint;
 import io.floci.aws.services.ecs.model.NetworkConfiguration;
 import io.floci.aws.services.ecs.model.NetworkMode;
 import io.floci.aws.services.ecs.model.PortMapping;
-import io.floci.aws.services.ecs.model.ProtectedTask;
 import io.floci.aws.services.ecs.model.RegisterContainerInstanceRequest;
 import io.floci.aws.services.ecs.model.RegisterTaskDefinitionRequest;
 import io.floci.aws.services.ecs.model.RunTaskRequest;
@@ -511,28 +510,23 @@ public class EcsJsonHandler {
         boolean protectionEnabled = JsonNodes.asBoolean(req.path("protectionEnabled"), false);
         Integer expiresInMinutes = req.has("expiresInMinutes") ? JsonNodes.asInt(req.path("expiresInMinutes"), 0) : null;
 
-        List<ProtectedTask> result = service.updateTaskProtection(cluster, taskRefs, protectionEnabled,
-                expiresInMinutes, region);
-
-        ObjectNode resp = objectMapper.createObjectNode();
-        ArrayNode arr = objectMapper.createArrayNode();
-        result.forEach(pt -> arr.add(writer.protectedTaskNode(pt)));
-        resp.set("protectedTasks", arr);
-        resp.set("failures", objectMapper.createArrayNode());
-        return Response.ok(resp).build();
+        return taskProtection(service.updateTaskProtection(cluster, taskRefs, protectionEnabled, expiresInMinutes,
+                region));
     }
 
     private Response handleGetTaskProtection(JsonNode req, String region) {
         String cluster = req.has("cluster") ? JsonNodes.asText(req.path("cluster")) : null;
         List<String> taskRefs = jsonArrayToList(req.path("tasks"));
 
-        List<ProtectedTask> result = service.getTaskProtection(cluster, taskRefs, region);
+        return taskProtection(service.getTaskProtection(cluster, taskRefs, region));
+    }
 
+    private Response taskProtection(EcsService.TaskProtectionResult result) {
         ObjectNode resp = objectMapper.createObjectNode();
-        ArrayNode arr = objectMapper.createArrayNode();
-        result.forEach(pt -> arr.add(writer.protectedTaskNode(pt)));
-        resp.set("protectedTasks", arr);
-        resp.set("failures", objectMapper.createArrayNode());
+        ArrayNode arr = resp.putArray("protectedTasks");
+        result.protectedTasks().forEach(task -> arr.add(writer.protectedTaskNode(task)));
+        ArrayNode failures = resp.putArray("failures");
+        result.failures().forEach(failure -> failures.add(writer.failureNode(failure)));
         return Response.ok(resp).build();
     }
 
@@ -1726,27 +1720,42 @@ public class EcsJsonHandler {
         if (!node.isArray()) {
             return result;
         }
-        if (node.size() > MAX_TAGS_PER_RESOURCE) {
+        requireTagCount(node.size());
+        for (JsonNode item : node) {
+            String key = JsonNodes.asText(item.path("key"));
+            String value = JsonNodes.asText(item.path("value"));
+            requireTag(key, value);
+            result.put(key, value);
+        }
+        return result;
+    }
+
+    /** The tags a CloudFormation stack declares, refused as the ECS API refuses a request's own. */
+    public static Map<String, String> requireTags(Map<String, String> tags) {
+        requireTagCount(tags.size());
+        tags.forEach(EcsJsonHandler::requireTag);
+        return tags;
+    }
+
+    private static void requireTagCount(int count) {
+        if (count > MAX_TAGS_PER_RESOURCE) {
             throw new AwsException("InvalidParameterException",
                     "Too many tags specified. A resource takes at most "
                             + MAX_TAGS_PER_RESOURCE + " tags.", 400);
         }
-        for (JsonNode item : node) {
-            String key = JsonNodes.asText(item.path("key"));
-            String value = JsonNodes.asText(item.path("value"));
-            if (key.isEmpty() || key.length() > MAX_TAG_KEY_LENGTH) {
-                throw new AwsException("InvalidParameterException",
-                        "Tag keys must be between 1 and " + MAX_TAG_KEY_LENGTH
-                                + " characters long.", 400);
-            }
-            if (value.length() > MAX_TAG_VALUE_LENGTH) {
-                throw new AwsException("InvalidParameterException",
-                        "Tag values can be up to " + MAX_TAG_VALUE_LENGTH
-                                + " characters long.", 400);
-            }
-            result.put(key, value);
+    }
+
+    private static void requireTag(String key, String value) {
+        if (key.isEmpty() || key.length() > MAX_TAG_KEY_LENGTH) {
+            throw new AwsException("InvalidParameterException",
+                    "Tag keys must be between 1 and " + MAX_TAG_KEY_LENGTH
+                            + " characters long.", 400);
         }
-        return result;
+        if (value.length() > MAX_TAG_VALUE_LENGTH) {
+            throw new AwsException("InvalidParameterException",
+                    "Tag values can be up to " + MAX_TAG_VALUE_LENGTH
+                            + " characters long.", 400);
+        }
     }
 
     private static final int MAX_TAGS_PER_RESOURCE = EcsService.MAX_TAGS_PER_RESOURCE;

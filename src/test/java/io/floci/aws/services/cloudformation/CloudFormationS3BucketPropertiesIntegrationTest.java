@@ -78,7 +78,7 @@ class CloudFormationS3BucketPropertiesIntegrationTest {
         String stackId = stack("CreateStack", stackName, ownershipTemplate(bucket, "BucketOwnerEnforced", "create"));
         awaitStatus(stackId, "CREATE_COMPLETE");
         bucketGet(bucket, "ownershipControls").body(containsString("<ObjectOwnership>BucketOwnerEnforced</ObjectOwnership>"));
-        given().header("x-amz-acl", "public-read")
+        given().header("x-amz-acl", "private")
             .when().put("/" + bucket + "?acl")
             .then().statusCode(400).body(containsString("AccessControlListNotSupported"));
         bucketGet(bucket, "acl");

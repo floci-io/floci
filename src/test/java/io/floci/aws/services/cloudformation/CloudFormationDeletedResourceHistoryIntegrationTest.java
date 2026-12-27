@@ -19,6 +19,8 @@ import java.time.Duration;
 import java.util.List;
 import java.util.UUID;
 
+import static io.floci.aws.services.cloudformation.CloudFormationServiceFixture.missingStackResourceMessage;
+import static io.floci.aws.testing.AwsSdkErrors.assertAwsError;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -138,6 +140,9 @@ class CloudFormationDeletedResourceHistoryIntegrationTest {
                 .stackResourceDetail();
         assertEquals(id, detail.stackId());
         assertEquals(status, detail.resourceStatusAsString());
+        assertEquals(missingStackResourceMessage("Absent", id), assertAwsError("ValidationError", 400,
+                () -> cfn.describeStackResource(b -> b.stackName(id).logicalResourceId("Absent")))
+                .awsErrorDetails().errorMessage());
     }
 
     private static void assertMissing(CloudFormationClient cfn, String id) {

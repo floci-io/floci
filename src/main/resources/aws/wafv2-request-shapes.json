@@ -1,0 +1,128 @@
+{
+  "_source": {
+    "generator": "tools/aws/regen_wafv2_shapes.py",
+    "botocore": "botocore 1.45.5 (installed package)"
+  },
+  "operations": {
+    "CreateWebACL": "CreateWebACLRequest",
+    "GetWebACL": "GetWebACLRequest",
+    "UpdateWebACL": "UpdateWebACLRequest",
+    "DeleteWebACL": "DeleteWebACLRequest",
+    "CreateIPSet": "CreateIPSetRequest",
+    "GetIPSet": "GetIPSetRequest",
+    "UpdateIPSet": "UpdateIPSetRequest",
+    "DeleteIPSet": "DeleteIPSetRequest",
+    "CreateRegexPatternSet": "CreateRegexPatternSetRequest",
+    "GetRegexPatternSet": "GetRegexPatternSetRequest",
+    "UpdateRegexPatternSet": "UpdateRegexPatternSetRequest",
+    "DeleteRegexPatternSet": "DeleteRegexPatternSetRequest",
+    "CreateRuleGroup": "CreateRuleGroupRequest",
+    "GetRuleGroup": "GetRuleGroupRequest",
+    "UpdateRuleGroup": "UpdateRuleGroupRequest",
+    "DeleteRuleGroup": "DeleteRuleGroupRequest"
+  },
+  "shapes": {
+    "CreateIPSetRequest": {
+      "type": "structure",
+      "members": {
+        "Name": "EntityName"
+      }
+    },
+    "CreateRegexPatternSetRequest": {
+      "type": "structure",
+      "members": {
+        "Name": "EntityName"
+      }
+    },
+    "CreateRuleGroupRequest": {
+      "type": "structure",
+      "members": {
+        "Name": "EntityName"
+      }
+    },
+    "CreateWebACLRequest": {
+      "type": "structure",
+      "members": {
+        "Name": "EntityName"
+      }
+    },
+    "DeleteIPSetRequest": {
+      "type": "structure",
+      "members": {
+        "Name": "EntityName"
+      }
+    },
+    "DeleteRegexPatternSetRequest": {
+      "type": "structure",
+      "members": {
+        "Name": "EntityName"
+      }
+    },
+    "DeleteRuleGroupRequest": {
+      "type": "structure",
+      "members": {
+        "Name": "EntityName"
+      }
+    },
+    "DeleteWebACLRequest": {
+      "type": "structure",
+      "members": {
+        "Name": "EntityName"
+      }
+    },
+    "EntityName": {
+      "type": "string",
+      "min": 1,
+      "max": 128,
+      "pattern": "^[\\w\\-]+$"
+    },
+    "GetIPSetRequest": {
+      "type": "structure",
+      "members": {
+        "Name": "EntityName"
+      }
+    },
+    "GetRegexPatternSetRequest": {
+      "type": "structure",
+      "members": {
+        "Name": "EntityName"
+      }
+    },
+    "GetRuleGroupRequest": {
+      "type": "structure",
+      "members": {
+        "Name": "EntityName"
+      }
+    },
+    "GetWebACLRequest": {
+      "type": "structure",
+      "members": {
+        "Name": "EntityName"
+      }
+    },
+    "UpdateIPSetRequest": {
+      "type": "structure",
+      "members": {
+        "Name": "EntityName"
+      }
+    },
+    "UpdateRegexPatternSetRequest": {
+      "type": "structure",
+      "members": {
+        "Name": "EntityName"
+      }
+    },
+    "UpdateRuleGroupRequest": {
+      "type": "structure",
+      "members": {
+        "Name": "EntityName"
+      }
+    },
+    "UpdateWebACLRequest": {
+      "type": "structure",
+      "members": {
+        "Name": "EntityName"
+      }
+    }
+  }
+}

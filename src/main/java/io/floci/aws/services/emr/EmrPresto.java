@@ -197,11 +197,12 @@ final class EmrPresto implements EmrQueryEngine {
      * {@code presto-config} after these.
      */
     @Override
-    public Map<String, String> workerConfig(Map<String, String> classification, String primaryHost, String secret) {
+    public Map<String, String> workerConfig(Map<String, String> classification, String primaryHost, int coordinatorPort,
+                                            String secret) {
         Map<String, String> config = new LinkedHashMap<>();
         config.put("coordinator", "false");
         config.put("http-server.http.port", String.valueOf(PORT));
-        config.put("discovery.uri", EmrQueryEngine.server(primaryHost, EmrQueryEngine.port(classification)));
+        config.put("discovery.uri", EmrQueryEngine.server(primaryHost, coordinatorPort));
         config.putAll(classification);
         return config;
     }

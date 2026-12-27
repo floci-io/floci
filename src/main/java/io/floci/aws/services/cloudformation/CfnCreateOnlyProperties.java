@@ -23,20 +23,21 @@ public final class CfnCreateOnlyProperties {
     private static final String RESOURCE_NAME = "cloudformation/create-only-properties.json";
     private static final String CONDITIONAL_RESOURCE_NAME =
             "cloudformation/conditional-create-only-properties.json";
-    private static final Map<String, Set<String>> PROPERTIES = load(RESOURCE_NAME);
-    private static final Map<String, Set<String>> CONDITIONAL_PROPERTIES = load(CONDITIONAL_RESOURCE_NAME);
+    private static final TypeReference<Map<String, Set<String>>> PROPERTY_SETS = new TypeReference<>() {};
+    private static final Map<String, Set<String>> PROPERTIES = load(RESOURCE_NAME, PROPERTY_SETS);
+    private static final Map<String, Set<String>> CONDITIONAL_PROPERTIES = load(CONDITIONAL_RESOURCE_NAME, PROPERTY_SETS);
 
     private CfnCreateOnlyProperties() {
     }
 
-    private static Map<String, Set<String>> load(String resourceName) {
+    static <T> Map<String, T> load(String resourceName, TypeReference<Map<String, T>> type) {
         try (InputStream in = CfnCreateOnlyProperties.class.getClassLoader().getResourceAsStream(resourceName)) {
             if (in == null) {
                 LOG.warnv("Resource {0} not found on classpath", resourceName);
                 return Collections.emptyMap();
             }
             ObjectMapper mapper = JacksonConfig.jsonMapper();
-            return mapper.readValue(in, new TypeReference<Map<String, Set<String>>>() {});
+            return mapper.readValue(in, type);
         } catch (Exception e) {
             LOG.warnv(e, "Failed to load {0}", resourceName);
             return Collections.emptyMap();

@@ -3,6 +3,7 @@ package io.floci.aws.services.controltower;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.common.UuidShapes;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.controltower.model.EnabledControl;
@@ -12,10 +13,10 @@ import jakarta.inject.Inject;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashSet;
-import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -25,15 +26,18 @@ import java.util.UUID;
 
 @ApplicationScoped
 public class ControlTowerControlService {
-    private static final String SUCCEEDED = "SUCCEEDED";
+    private static final String SUCCEEDED = ControlTowerService.OP_SUCCEEDED;
     private static final String IN_SYNC = "IN_SYNC";
-    private static final int MAX_OPERATIONS_PER_SCOPE = 250;
+    private static final List<String> OPERATION_STATUSES =
+            List.of(SUCCEEDED, ControlTowerService.OP_FAILED, "IN_PROGRESS");
+    private static final List<String> OPERATION_TYPES = List.of("ENABLE_CONTROL", "DISABLE_CONTROL",
+            "UPDATE_ENABLED_CONTROL", "RESET_ENABLED_CONTROL");
     private static final Set<String> SCP_CONTROLS = Set.of(
             "AWS-GR_RESTRICT_ROOT_USER_ACCESS_KEYS",
             "AWS-GR_RESTRICT_ROOT_USER");
 
     private final StorageBackend<String, EnabledControl> controls;
-    private final LinkedHashMap<String, ControlOperation> operations = new LinkedHashMap<>();
+    private final OperationLedgers<ControlOperation> operations = new OperationLedgers<>();
 
     @Inject
     public ControlTowerControlService(StorageFactory storageFactory) {
@@ -167,37 +171,85 @@ public class ControlTowerControlService {
         return operationId;
     }
 
+    /** Disables the enabled control a request names by its ARN, or by its control and target. */
+    public synchronized String disable(String accountId, String region, JsonNode request) {
+        requireObject(request);
+        String enabledControl = optionalArn(request, "enabledControlIdentifier");
+        String controlIdentifier = optionalArn(request, "controlIdentifier");
+        String targetIdentifier = optionalArn(request, "targetIdentifier");
+        EnabledControl control;
+        if (enabledControl != null) {
+            control = get(region, enabledControl);
+        } else if (controlIdentifier != null && targetIdentifier != null) {
+            control = controls.get(key(region, targetIdentifier, controlIdentifier))
+                    .orElseThrow(() -> notFound("The control is not enabled on the specified target."));
+        } else {
+            throw validation("Specify enabledControlIdentifier, or both controlIdentifier and targetIdentifier.");
+        }
+        controls.delete(key(region, control.getTargetIdentifier(), control.getControlIdentifier()));
+        String operationId = UUID.randomUUID().toString();
+        record(accountId, region, operationId, "DISABLE_CONTROL", control);
+        return operationId;
+    }
+
+    /** Removes every control enabled on a target, as deregistering an organizational unit does. */
+    synchronized void removeFromTarget(String region, String targetIdentifier) {
+        String prefix = key(region, targetIdentifier, "");
+        for (EnabledControl control : controls.scan(key -> key.startsWith(prefix))) {
+            controls.delete(key(region, targetIdentifier, control.getControlIdentifier()));
+        }
+    }
+
+    /** The recorded operations that match the request's filter, newest first. */
+    public synchronized OperationsResult listOperations(String accountId, String region, JsonNode request) {
+        requireObject(request);
+        int maxResults = maxResults(request);
+        int offset = nextToken(request);
+        JsonNode filter = request.path("filter");
+        if (!filter.isMissingNode() && !filter.isNull() && !filter.isObject()) {
+            throw validation("filter must be a JSON object.");
+        }
+        String control = singleFilter(filter, "controlIdentifiers", null);
+        String target = singleFilter(filter, "targetIdentifiers", null);
+        String enabledControl = singleFilter(filter, "enabledControlIdentifiers", null);
+        String status = singleFilter(filter, "statuses", OPERATION_STATUSES);
+        String type = singleFilter(filter, "controlOperationTypes", OPERATION_TYPES);
+
+        List<ControlOperation> matching = new ArrayList<>();
+        for (ControlOperation operation : operations.newestFirst(accountId, region)) {
+            if ((control == null || control.equals(operation.controlIdentifier()))
+                    && (target == null || target.equals(operation.targetIdentifier()))
+                    && (enabledControl == null || enabledControl.equals(operation.enabledControlIdentifier()))
+                    && (status == null || status.equals(operation.status()))
+                    && (type == null || type.equals(operation.operationType()))) {
+                matching.add(operation);
+            }
+        }
+        if (offset > matching.size()) {
+            throw validation("nextToken is invalid.");
+        }
+        int end = Math.min(matching.size(), offset + maxResults);
+        return new OperationsResult(List.copyOf(matching.subList(offset, end)),
+                end < matching.size() ? String.valueOf(end) : null);
+    }
+
     public synchronized ControlOperation operation(String accountId, String region, String operationIdentifier) {
         if (!UuidShapes.matchesLowerCase(operationIdentifier)) {
             throw validation("operationIdentifier must be a UUID.");
         }
-        ControlOperation operation = operations.get(operationKey(accountId, region, operationIdentifier));
+        ControlOperation operation = operations.find(accountId, region, operationIdentifier);
         if (operation == null) throw notFound("The control operation does not exist or is no longer available.");
         return operation;
     }
 
     private void record(String accountId, String region, String operationId, String type, EnabledControl control) {
-        String scopePrefix = accountId + "::" + region + "::";
-        operations.put(operationKey(accountId, region, operationId), new ControlOperation(
-                operationId, type, SUCCEEDED, control.getControlIdentifier(), control.getArn(), control.getTargetIdentifier()));
-        long inScope = operations.keySet().stream().filter(key -> key.startsWith(scopePrefix)).count();
-        if (inScope > MAX_OPERATIONS_PER_SCOPE) {
-            Iterator<String> iterator = operations.keySet().iterator();
-            while (iterator.hasNext()) {
-                if (iterator.next().startsWith(scopePrefix)) {
-                    iterator.remove();
-                    break;
-                }
-            }
-        }
+        operations.record(accountId, region, operationId, new ControlOperation(
+                operationId, type, SUCCEEDED, control.getControlIdentifier(), control.getArn(),
+                control.getTargetIdentifier(), Instant.now()));
     }
 
     private static String key(String region, String target, String control) {
         return region + "::" + target + "::" + control;
-    }
-
-    private static String operationKey(String accountId, String region, String operationId) {
-        return accountId + "::" + region + "::" + operationId;
     }
 
     private static String shortId() {
@@ -259,6 +311,25 @@ public class ControlTowerControlService {
         return result;
     }
 
+    /** The one value a filter of ListControlOperations may give a member, null when it gives none. */
+    private static String singleFilter(JsonNode filter, String field, List<String> allowed) {
+        Set<String> values = stringSet(filter.get(field));
+        if (values.isEmpty()) {
+            return null;
+        }
+        String path = "filter." + field;
+        String violation = SmithyValidationErrors.sizeOutOfRange(path, filter.get(field).size(), 1, 1);
+        if (violation != null) {
+            throw SmithyValidationErrors.validationException(violation);
+        }
+        String value = values.iterator().next();
+        if (allowed != null && !allowed.contains(value)) {
+            throw SmithyValidationErrors.validationException(
+                    SmithyValidationErrors.notInEnum(value, path, allowed));
+        }
+        return allowed == null ? requireArnValue(value, field) : value;
+    }
+
     private static int maxResults(JsonNode request) {
         JsonNode value = request.get("maxResults");
         if (value == null || value.isNull()) return 100;
@@ -291,7 +362,8 @@ public class ControlTowerControlService {
 
     public record EnableResult(String arn, String operationIdentifier) {}
     public record ListResult(List<EnabledControl> controls, String nextToken) {}
+    public record OperationsResult(List<ControlOperation> operations, String nextToken) {}
     public record ControlOperation(String operationIdentifier, String operationType, String status,
                                    String controlIdentifier, String enabledControlIdentifier,
-                                   String targetIdentifier) {}
+                                   String targetIdentifier, Instant time) {}
 }

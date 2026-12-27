@@ -8,7 +8,6 @@ arn-contains	src/main/java/io/floci/aws/services/backup/BackupService.java	4
 arn-contains	src/main/java/io/floci/aws/services/cloudformation/CloudFormationStoredResourceArns.java	1
 arn-contains	src/main/java/io/floci/aws/services/cloudformation/provisioners/IamPolicyCfnProvisioner.java	1
 arn-contains	src/main/java/io/floci/aws/services/cloudwatch/logs/CloudWatchLogsHandler.java	5
-arn-contains	src/main/java/io/floci/aws/services/controltower/ControlTowerService.java	1
 arn-contains	src/main/java/io/floci/aws/services/elbv2/ElbV2AccessLogs.java	1
 arn-contains	src/main/java/io/floci/aws/services/eventbridgev2/EventBridgeV2EventSources.java	1
 arn-contains	src/main/java/io/floci/aws/services/glue/GlueService.java	6
