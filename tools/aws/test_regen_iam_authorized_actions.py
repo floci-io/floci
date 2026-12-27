@@ -3786,6 +3786,27 @@ def test_a_browser_post_is_served_as_the_operation_its_form_fields_are_the_heade
         r.post_object_fields(documents, POST_OBJECT_SOURCE)
 
 
+def test_a_browser_post_reads_a_header_from_its_form_only_where_the_page_names_a_form_field_of_its_name():
+    source = {**POST_OBJECT_SOURCE, "postObject": {**POST_OBJECT_SOURCE["postObject"],
+                                                   "formFields": ["x-amz-storage-class", "acl", "x-amz-meta-*"]}}
+    found = r.post_object_form_fields(source)
+    assert found == ["acl", "x-amz-meta-*", "x-amz-storage-class"]
+    assert r.post_object_form_fields(POST_OBJECT_SOURCE) is None
+    assert r.post_object_form_fields(None) is None
+    document = anchored()
+    document["postObjectFormFields"] = found
+    assert r.validate(document, []) == []
+    for wrong in ([], "acl", ["not a field"]):
+        document["postObjectFormFields"] = wrong
+        assert any("postObjectFormFields" in problem for problem in r.validate(document, []))
+
+
+def test_the_vendored_post_object_source_names_no_form_field_for_a_conditional_or_acl_header():
+    fields = r.post_object_form_fields(r.load_s3_post_object_permissions())
+    assert {"x-amz-server-side-encryption", "x-amz-website-redirect-location", "x-amz-storage-class"} <= set(fields)
+    assert not {"If-None-Match", "If-Match", "x-amz-acl"} & set(fields)
+
+
 def test_a_browser_post_gives_the_objects_tags_in_the_form_field_the_source_names():
     source = {**POST_OBJECT_SOURCE, "postObject": {**POST_OBJECT_SOURCE["postObject"],
                                                    "tagging": {"field": "tagging", "document": "Tagging"}}}

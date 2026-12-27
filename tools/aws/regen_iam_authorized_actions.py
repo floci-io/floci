@@ -1377,6 +1377,15 @@ def post_object_fields(documents: list[dict], source: dict | None) -> str | None
     return f"s3:{operation}"
 
 
+def post_object_form_fields(source: dict | None) -> list[str] | None:
+    """Every form field the POST Object page's Form Fields section says a browser POST upload can use, as the page
+    writes it, so a header of the operation its fields are (`postObjectFields`) is read from the form only where a field
+    of its name is one: `If-None-Match` and `x-amz-acl` are none, the page's ACL field being `acl`. None where the
+    vendored file gives none."""
+    fields = (source or {}).get("postObject", {}).get("formFields")
+    return sorted(fields) if fields else None
+
+
 def post_object_tagging_field(source: dict | None) -> str | None:
     """The form field a browser POST upload gives the object's tags in, which the POST Object page describes as a field
     of its own holding a `Tagging` document ("To add tags, use the following encoding scheme"), not as a header
@@ -7831,6 +7840,7 @@ def build(documents: list[dict], provenance: str, routed: list[str],
     post_object_permissions = load_s3_post_object_permissions()
     post = post_object(documents, post_object_permissions)
     post_fields = post_object_fields(documents, post_object_permissions)
+    post_form_fields = post_object_form_fields(post_object_permissions)
     post_tagging_field = post_object_tagging_field(post_object_permissions)
     post_tagging_header = post_object_tagging_header(post_object_permissions)
     grants = acl_grants(documents, post_object_permissions)
@@ -7871,6 +7881,7 @@ def build(documents: list[dict], provenance: str, routed: list[str],
         "neededOn": needed_on(documents),
         **({"postObject": post} if post else {}),
         **({"postObjectFields": post_fields} if post_fields else {}),
+        **({"postObjectFormFields": post_form_fields} if post_form_fields else {}),
         **({"postObjectTaggingField": post_tagging_field} if post_tagging_field else {}),
         **({"postObjectTaggingHeader": post_tagging_header} if post_tagging_header else {}),
         **({"aclGrants": grants} if grants else {}),
@@ -8317,6 +8328,12 @@ def _section_problems(document: dict, types: dict[str, frozenset[str]]) -> list[
     if post_fields is not None and not (isinstance(post_fields, str) and ACTION_RE.match(post_fields)
                                         and post_fields.startswith("s3:")):
         problems.append("postObjectFields is not the S3 operation a browser POST upload is served as")
+    form_fields = document.get("postObjectFormFields")
+    if form_fields is not None and not (isinstance(form_fields, list) and form_fields
+                                        and all(isinstance(field, str) and re.fullmatch(r"[A-Za-z][A-Za-z0-9_*-]*",
+                                                                                        field)
+                                                for field in form_fields)):
+        problems.append("postObjectFormFields is not the form fields a browser POST upload can use")
     post_tagging = document.get("postObjectTaggingField")
     if post_tagging is not None and not (isinstance(post_tagging, str) and re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]*",
                                                                                          post_tagging)):
@@ -9555,6 +9572,7 @@ def main(argv: list[str] | None = None) -> int:
         post = post_object(documents, post_object_permissions)
         try:
             post_fields = post_object_fields(documents, post_object_permissions)
+            post_form_fields = post_object_form_fields(post_object_permissions)
             post_tagging_field = post_object_tagging_field(post_object_permissions)
             post_tagging_header = post_object_tagging_header(post_object_permissions)
         except ValueError as e:
@@ -9589,6 +9607,7 @@ def main(argv: list[str] | None = None) -> int:
                     "neededOn": needed_on(documents),
                     **({"postObject": post} if post else {}),
                     **({"postObjectFields": post_fields} if post_fields else {}),
+                    **({"postObjectFormFields": post_form_fields} if post_form_fields else {}),
                     **({"postObjectTaggingField": post_tagging_field} if post_tagging_field else {}),
                     **({"postObjectTaggingHeader": post_tagging_header} if post_tagging_header else {}),
                     **({"aclGrants": grants} if grants else {}),

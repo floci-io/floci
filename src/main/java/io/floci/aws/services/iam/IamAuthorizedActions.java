@@ -149,7 +149,8 @@ public final class IamAuthorizedActions {
                  LoadBalancerLogDelivery loadBalancerLogDelivery, CognitoSesSenders cognitoSesSenders,
                  SubscriberDelivery subscriberDelivery, RuleTargets ruleTargets, Set<String> withoutPermissions,
                  Map<String, Map<String, List<String>>> neededOn,
-                 List<String> postObject, String postObjectFields, String postObjectTaggingField,
+                 List<String> postObject, String postObjectFields, Set<String> postObjectFormFields,
+                 String postObjectTaggingField,
                  String postObjectTaggingHeader, AclGrants aclGrants,
                  Map<String, Map<String, List<String>>> serviceGrants,
                  Map<String, Map<String, Map<String, List<String>>>> serviceShapeGrants,
@@ -1463,6 +1464,15 @@ public final class IamAuthorizedActions {
     }
 
     /**
+     * Whether a browser POST upload can use a form field named {@code name}, case aside, as a form's field names are
+     * read: one the POST Object page's Form Fields section names. A header of {@link #postObjectFields} whose name is no
+     * such field, {@code If-None-Match} or {@code x-amz-acl}, is not read from the form.
+     */
+    public static boolean postObjectFormField(String name) {
+        return name != null && Holder.TABLE.postObjectFormFields().contains(name.toLowerCase(Locale.ROOT));
+    }
+
+    /**
      * The form field a browser POST upload gives the object's tags in, which the POST Object page describes as a field
      * of its own holding a {@code Tagging} document ("To add tags, use the following encoding scheme"), not as a
      * header parameter of PutObject.
@@ -2377,6 +2387,7 @@ public final class IamAuthorizedActions {
                 subscriberDelivery(document.path("subscriberDelivery")), ruleTargets(document.path("ruleTargets")),
                 withoutPermissions(document.path("withoutPermissions")), neededOn(document.path("neededOn")),
                 postObject(document.path("postObject")), postObjectFields(document.path("postObjectFields")),
+                postObjectFormFields(document.path("postObjectFormFields")),
                 postObjectTaggingField(document.path("postObjectTaggingField")),
                 postObjectTaggingHeader(document.path("postObjectTaggingHeader")),
                 aclGrants(document.path("aclGrants")), serviceGrants(document.path("serviceGrants")),
@@ -2852,6 +2863,12 @@ public final class IamAuthorizedActions {
                     + "gives the object's tags in");
         }
         return found;
+    }
+
+    private static Set<String> postObjectFormFields(JsonNode fields) {
+        Set<String> found = new HashSet<>();
+        texts(fields).forEach(field -> found.add(field.toLowerCase(Locale.ROOT)));
+        return Set.copyOf(found);
     }
 
     private static String postObjectFields(JsonNode operation) {

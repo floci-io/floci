@@ -926,15 +926,35 @@ public class IamConditionContextResolver {
     }
 
     /**
-     * {@code context} with each key the request condition key table reads for {@code action} from the header
-     * {@code header} taking {@code value} ({@link #withCarriedMember}), for a caller that already holds the header's
-     * value, wherever it came from: for example the encryption a part's upload recorded, as
-     * {@code s3:x-amz-server-side-encryption}, or the target model Redshift ML invokes a multi-model endpoint with,
-     * as {@code sagemaker:TargetModel}.
+     * The keys the request condition key table reads for {@code entry}, an action or an operation it gives apart as
+     * {@code <namespace>:<Operation>} ({@link RequestConditionKeys#entry}), from the headers of its request (its
+     * {@code ^<header>} members), each header's value read through {@code header}, null or blank for one not sent;
+     * empty when none is. {@code foundOnly} keeps those alone whose value names a resource the table finds by it
+     * ({@link RequestConditionKeys#foundResource}): the KMS key an S3 object creation names, which S3 finds in the
+     * bucket's Region rather than the request's. For a caller holding the values of the headers wherever they came
+     * from: a browser POST's form fields, which the S3 POST Object page says are the headers of the operation its
+     * fields are ({@link IamAuthorizedActions#postObjectFields}), and the encryption an upload recorded when it was
+     * created.
      */
-    public static Map<String, List<String>> withHeader(Map<String, List<String>> context, String action,
-                                                       String header, String value) {
-        return withCarriedMember(context, action, "^" + header, value);
+    public static Map<String, List<String>> headerConditions(String entry, boolean foundOnly,
+                                                             Function<String, String> header) {
+        Map<String, List<String>> conditions = new HashMap<>();
+        for (String key : RequestConditionKeys.requestKeys(entry)) {
+            if (foundOnly && RequestConditionKeys.foundResource(entry, key) == null) {
+                continue;
+            }
+            for (String member : RequestConditionKeys.members(entry, key)) {
+                String value = member.startsWith("^") ? header.apply(member.substring(1)) : null;
+                if (value != null && !value.isBlank()) {
+                    conditions = withCarriedMember(conditions, entry, member, value);
+                }
+            }
+        }
+        if (foundOnly) {
+            // A member another key reads too gives that key its value as well; it is the request's reading's to give.
+            conditions.keySet().removeIf(key -> RequestConditionKeys.foundResource(entry, key) == null);
+        }
+        return conditions;
     }
 
     /**
@@ -2291,55 +2311,47 @@ public class IamConditionContextResolver {
         // the operation that created the upload is.
         List<String> uploaded = RequestConditionKeys.uploadKeys(operation, action);
         if (!uploaded.isEmpty()) {
-            return s3UploadConditionContext(uploaded, ctx, uploadKeysReading(operation));
+            return s3UploadConditionContext(operation, uploaded, ctx, uploadKeysReading(operation));
         }
-        return switch (action) {
-            // An object creation's encryption keys come from its headers. The Object Lock keys are not read: no AWS
-            // source says which header or body member of a request each holds. The tags a creation or a
-            // PutObjectTagging sets are the tag-on-create table's (TagOnCreate), which the filter adds.
-            case "s3:PutObject" -> s3CreationConditionContext(action, operation, ctx);
-            // Object tags: an action the Service Reference gives s3:ExistingObjectTag/<key>
-            // (S3ControlTagConditionKeys) carries the tags of the version the request targets, the
-            // versionId picking it. That is what real AWS was measured to do as well: s3:DeleteObject
-            // is given neither key, and s3:PutObject the tags of the REQUEST only, never those of an
-            // object it is about to overwrite. See S3ObjectTagConditionEnforcementIntegrationTest.
-            default -> S3ControlTagConditionKeys.takes(action, S3ControlTagConditionKeys.EXISTING_OBJECT_TAG)
-                    ? s3ExistingObjectTagConditionContext(ctx)
-                    : null;
-        };
+        // The KMS key an object creation's encryption names comes from the header the request condition key table
+        // reads it from for the request's entry, whatever action the request is checked as, found in the bucket's
+        // Region; a request whose entry reads no such header offers none. The Object Lock keys are not read: no AWS
+        // source says which header or body member of a request each holds. The tags a creation or a PutObjectTagging
+        // sets are the tag-on-create table's (TagOnCreate), which the filter adds.
+        Map<String, List<String>> created = s3CreationConditionContext(action, operation, ctx);
+        // Object tags: an action the Service Reference gives s3:ExistingObjectTag/<key>
+        // (S3ControlTagConditionKeys) carries the tags of the version the request targets, the
+        // versionId picking it. That is what real AWS was measured to do as well: s3:DeleteObject
+        // is given neither key, and s3:PutObject the tags of the REQUEST only, never those of an
+        // object it is about to overwrite. See S3ObjectTagConditionEnforcementIntegrationTest.
+        Map<String, List<String>> existing = S3ControlTagConditionKeys.takes(action,
+                S3ControlTagConditionKeys.EXISTING_OBJECT_TAG) ? s3ExistingObjectTagConditionContext(ctx) : null;
+        if (created == null || existing == null) {
+            return created == null ? existing : created;
+        }
+        Map<String, List<String>> both = new LinkedHashMap<>(existing);
+        both.putAll(created);
+        return both;
     }
 
     /**
-     * The keys an object's creation sets from its headers ({@link S3ObjectActions#objectCreationConditions}), a KMS
-     * key its encryption header names found in its bucket's Region, where S3 reads it. Each header is read only where
-     * the request of {@code operation} sends it ({@link #sendsHeader}): an UploadPartCopy, checked as
-     * {@code s3:PutObject}, sends no encryption header, and applies none to the part it copies, so none of its keys is
-     * read from them.
+     * The keys an object's creation names a resource by in its headers ({@link S3ObjectActions#objectCreationConditions}),
+     * the KMS key its encryption names, found in its bucket's Region, where S3 reads it, as the table's entry for the
+     * request finds it. A request whose entry reads no such header offers none: an UploadPartCopy, checked as
+     * {@code s3:PutObject}, sends no encryption header, and applies none to the part it copies. The keys of its other
+     * headers are the table's reading of the request ({@link #requestMemberConditions}).
      */
     private Map<String, List<String>> s3CreationConditionContext(String action, String operation,
                                                                  ContainerRequestContext ctx) {
-        String routed = operation == null ? action : operation;
         String entry = RequestConditionKeys.entry(action, operation);
-        Map<String, List<String>> conditions = S3ObjectActions.objectCreationConditions(
-                name -> sendsHeader(entry, routed, name) ? ctx.getHeaderString(name) : null);
+        Map<String, List<String>> conditions = S3ObjectActions.objectCreationConditions(entry, ctx::getHeaderString);
+        if (conditions == null) {
+            return null;
+        }
         String bucket = s3BucketName(ctx.getUriInfo().getPath());
         String region = bucket == null || !s3Service.isResolvable() ? null
                 : s3Service.get().findBucketRegion(bucket).orElse(null);
-        return withFoundResourceArns(action, conditions, null, region);
-    }
-
-    /**
-     * Whether the request of {@code operation}, as {@code <namespace>:<Operation>}, whose request condition key table
-     * entry is {@code entry} ({@link RequestConditionKeys#entry}), sends {@code header}: as a member the table reads
-     * one of its keys from, or as a header setting what one of its conditionally required actions governs
-     * ({@link IamAuthorizedActions#settingHeaders}).
-     */
-    private static boolean sendsHeader(String entry, String operation, String header) {
-        String member = "^" + header;
-        return RequestConditionKeys.requestKeys(entry).stream()
-                .anyMatch(key -> RequestConditionKeys.members(entry, key).contains(member))
-                || IamAuthorizedActions.settingHeaders(operation).stream()
-                        .anyMatch(setting -> setting.headers().contains(header));
+        return withFoundResourceArns(entry, conditions, null, region);
     }
 
     /**
@@ -2349,7 +2361,8 @@ public class IamConditionContextResolver {
      * its initiator and its bucket's Region. An upload not held offers none, and so does a request naming no upload,
      * which has no record to read and which its handler runs as no part or completion.
      */
-    private Map<String, List<String>> s3UploadConditionContext(List<String> keys, ContainerRequestContext ctx,
+    private Map<String, List<String>> s3UploadConditionContext(String operation, List<String> keys,
+                                                               ContainerRequestContext ctx,
                                                                S3Service.KmsKeyConditionsReading reading) {
         String uploadId = namedUploadId(ctx);
         if (!s3Service.isResolvable() || uploadId == null) {
@@ -2357,7 +2370,8 @@ public class IamConditionContextResolver {
         }
         String bucket = s3BucketName(ctx.getUriInfo().getPath());
         try {
-            return s3Service.get().uploadConditions(keys, bucket, s3RequestObjectKey(ctx, bucket), uploadId, reading);
+            return s3Service.get().uploadConditions(operation, keys, bucket, s3RequestObjectKey(ctx, bucket), uploadId,
+                    reading);
         } catch (AwsException expected) {
             // The handler answers an upload not held as NoSuchUpload; here it offers no keys.
             return null;
@@ -2371,6 +2385,15 @@ public class IamConditionContextResolver {
      */
     public static List<String> uploadKeys(String operation, String action) {
         return RequestConditionKeys.uploadKeys(operation, action);
+    }
+
+    /**
+     * The operation entry, as {@code <namespace>:<Operation>}, that created the upload whose recorded keys a request
+     * for {@code operation} takes ({@link RequestConditionKeys#upload}): {@code s3:CreateMultipartUpload} for a part
+     * and a completion. Null for an operation taking none.
+     */
+    public static String uploadEntry(String operation) {
+        return RequestConditionKeys.upload(operation);
     }
 
     /**
@@ -2404,7 +2427,8 @@ public class IamConditionContextResolver {
                 ? routed : null;
         return RequestConditionKeys.uploadNotHeld(operation) != null && s3Service.isResolvable()
                 && namedUploadId(ctx) != null
-                && s3UploadConditionContext(List.of(), ctx, (conditions, account, region) -> conditions) == null;
+                && s3UploadConditionContext(operation, List.of(), ctx, (conditions, account, region) -> conditions)
+                == null;
     }
 
     /** The upload an S3 request names in its {@code uploadId} query parameter, as its handler reads it, or null. */

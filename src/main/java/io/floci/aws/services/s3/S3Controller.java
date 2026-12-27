@@ -2173,12 +2173,12 @@ public class S3Controller {
      * Checks a PutObject, CopyObject or CreateMultipartUpload, as {@code operation}, against the bucket
      * policy as the enforcement filter checks it against identity policies: s3:PutObject, and the action
      * each setting it applies to the new object needs besides it (see
-     * {@link S3ObjectActions#settingActions}), offered the condition keys the request sets, its
-     * tags and encryption (no Object Lock key, see {@link S3ObjectActions#objectCreationConditions}), and those it
-     * carries, as the request condition key table reads them for
-     * {@code operation} ({@link IamConditionContextResolver#withFoundResourceArns}): the ARN of the KMS key its
-     * encryption header names by its ID or an alias, found in the bucket's Region, where S3 reads it
-     * ({@link S3Service#creationKmsKey}); and the tagging action its tags need, offered the keys
+     * {@link S3ObjectActions#settingActions}), offered the condition keys the request carries, as the request
+     * condition key table reads them for {@code operation} (no Object Lock key, see
+     * {@link S3ObjectActions#objectCreationConditions}), its tags, and the ARN of the KMS key its encryption header names
+     * by its ID or an alias, found in the bucket's Region, where S3 reads it
+     * ({@link IamConditionContextResolver#withFoundResourceArns}, {@link S3Service#creationKmsKey}); and the tagging
+     * action its tags need, offered the keys
      * the tag-on-create table gives that action ({@link RequestTagChecks}). An anonymous creation that a
      * public bucket ACL admits may apply its settings (see {@link S3Service#authorizeObjectCreationSetting}).
      */
@@ -2191,7 +2191,7 @@ public class S3Controller {
                 ResteasyRequests.queryParameters(uriInfo), null);
         List<String> actions = S3ObjectActions.settingActions(operation, httpHeaders::getHeaderString);
         Map<String, List<String>> carried = conditionContextResolver.withFoundResourceArns(operation,
-                S3ObjectActions.objectCreationConditions(httpHeaders::getHeaderString), null,
+                S3ObjectActions.objectCreationConditions(operation, httpHeaders::getHeaderString), null,
                 s3Service.findBucketRegion(bucket).orElse(null));
         for (Map<String, List<String>> conditions : withRequestTags(carried,
                 tags.map(RequestTagChecks::own).orElse(List.of()))) {
@@ -3723,12 +3723,7 @@ public class S3Controller {
     }
 
     private static void appendServerSideEncryptionHeaders(Response.ResponseBuilder response, MultipartUpload upload) {
-        if (upload.effectiveServerSideEncryption() != null) {
-            response.header("x-amz-server-side-encryption", upload.effectiveServerSideEncryption());
-        }
-        if (upload.effectiveSseKmsKeyId() != null) {
-            response.header("x-amz-server-side-encryption-aws-kms-key-id", upload.effectiveSseKmsKeyId());
-        }
+        S3Service.uploadEncryptionHeaders(upload).forEach(response::header);
         appendBucketKeyHeader(response, upload.isBucketKeyEnabled());
     }
 
@@ -4692,9 +4687,18 @@ public class S3Controller {
         for (Map.Entry<String, String> e : fields.entrySet()) {
             lcFields.put(e.getKey().toLowerCase(Locale.ROOT), e.getValue());
         }
+        // A form field standing for a header of the operation the form's fields are (postObjectFields: PutObject), as
+        // the POST Object page says they are, read as that header is, trimmed, both for the keys the request condition
+        // key table reads from the header and for what the upload applies, so the two never differ. A header no form
+        // field the page names stands for, If-None-Match or x-amz-acl, is not read from the form.
+        Function<String, String> headerField = name -> {
+            String value = IamAuthorizedActions.postObjectFormField(name)
+                    ? lcFields.get(name.toLowerCase(Locale.ROOT)) : null;
+            return value == null ? null : value.trim();
+        };
         String encryption = S3Service.normalizeServerSideEncryption(
             lcFields.get("x-amz-server-side-encryption"));
-        String kmsKeyId = lcFields.get("x-amz-server-side-encryption-aws-kms-key-id");
+        String kmsKeyId = headerField.apply("x-amz-server-side-encryption-aws-kms-key-id");
         if (S3Service.kmsKeyIdWithoutKmsEncryption(encryption, kmsKeyId)) {
             throw new AwsException("InvalidArgument",
                 "KMS key ID requires aws:kms or aws:kms:dsse server-side encryption.", 400);
@@ -4714,8 +4718,8 @@ public class S3Controller {
         rejectUnknownPostRegion(credential);
         rejectClosedPostAccount(credential);
         String formCredential = credential == null || credential.isEmpty() ? null : AccountResolver.SIGV4_SCHEME + " Credential=" + credential;
-        // The form's KMS key is read as the header of the operation its fields are is (postObjectFields: PutObject),
-        // where S3 reads it: in the bucket's Region and the account of the form's credential, the caller's, read as a
+        // The form's fields give the keys the request condition key table reads from the headers they stand for
+        // (headerField). Its KMS key is found where S3 reads it: in the bucket's Region and the account of the form's credential, the caller's, read as a
         // request of that account, as KMS reads a caller's own keys, the AWS managed key under alias/aws/s3 included.
         // A form naming none is read in the request's.
         String formAccount = credential == null || credential.isEmpty() ? requestContext.getAccountId()
@@ -4723,7 +4727,8 @@ public class S3Controller {
         String bucketRegion = s3Service.findBucketRegion(bucket).orElse(null);
         Map<String, List<String>> requestConditions = requestContext.asAccount(formAccount,
                 () -> conditionContextResolver.withFoundResourceArns(IamAuthorizedActions.postObjectFields(),
-                        S3ObjectActions.encryptionConditions(encryption, kmsKeyId), null, bucketRegion));
+                        IamConditionContextResolver.headerConditions(IamAuthorizedActions.postObjectFields(), false,
+                                headerField), null, bucketRegion));
         RequestSigning formSigning = null;
         if (credential != null && !credential.isEmpty()) {
             // A form naming a credential is a presigned POST, signed in the form: "presigned POSTs use POST
@@ -4838,12 +4843,13 @@ public class S3Controller {
                 .withBucketKeyEnabled(bucketKeyChoice(lcFields.get(BUCKET_KEY_HEADER)))
                 .withSseKmsEncryptionContext(S3Service.providedEncryptionContext(
                         lcFields.get(S3Service.ENCRYPTION_CONTEXT_HEADER)))
-                .withSseCustomerAlgorithm(lcFields.get("x-amz-server-side-encryption-customer-algorithm"))
+                .withSseCustomerAlgorithm(headerField.apply("x-amz-server-side-encryption-customer-algorithm"))
                 .withSseCustomerKey(lcFields.get("x-amz-server-side-encryption-customer-key"))
                 .withSseCustomerKeyMd5(lcFields.get("x-amz-server-side-encryption-customer-key-md5"))
                 .withTagging(formTags)
+                .withStorageClass(headerField.apply("x-amz-storage-class"))
                 .withWebsiteRedirectLocation(S3Service.validatedWebsiteRedirectLocation(
-                        lcFields.get("x-amz-website-redirect-location"))));
+                        headerField.apply("x-amz-website-redirect-location"))));
         LOG.infov("Presigned POST upload: {0}/{1} ({2} bytes)", bucket, key, fileData.length);
 
         String redirectLocation = successRedirectLocation(lcFields, bucket, key, obj.getETag());
