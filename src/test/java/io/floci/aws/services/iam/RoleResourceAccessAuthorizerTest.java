@@ -567,8 +567,8 @@ class RoleResourceAccessAuthorizerTest {
         RoleResourceAccessAuthorizer held = authorizerWith(TableKeyFixtures.builder(streams, keys));
         String write = allowing("kinesis:PutRecord", stream);
         when(iamService.resolvePrincipalContext(anyString())).thenReturn(CallerContext.of(List.of(write)));
-        ObjectNode putRecord = JacksonConfig.jsonMapper().createObjectNode().put("StreamARN", stream)
-                .put("PartitionKey", "p").put("Data", "aGk=");
+        SentRequest putRecord = SentRequest.json(JacksonConfig.jsonMapper().createObjectNode().put("StreamARN", stream)
+                .put("PartitionKey", "p").put("Data", "aGk="));
 
         assertThat(held.requestRefusal(ROLE, "kinesis:PutRecord", putRecord, "aws", "us-east-1", ACCOUNT, null)
                 .orElseThrow(), containsString("kms:GenerateDataKey on resource: " + key));
