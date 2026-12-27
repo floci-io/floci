@@ -8,6 +8,7 @@ import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.eventbridge.EventBridgeService;
 import io.floci.aws.services.eventbridgev2.model.SubscriberV2;
 import io.floci.aws.services.kms.KmsService;
+import io.floci.aws.services.pipes.FilterPatternCheck;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -375,7 +376,7 @@ class EventBridgeV2UniversalTargetServiceTest {
         assertRefused(UNKNOWN_API, unknownApi);
         assertRefused(BATCH_REFUSAL, noBatch);
         assertRefused(TIMEOUT_REFUSAL, badTimeout);
-        assertEquals(SubscriberFilters.WILDCARD_MESSAGE, message(filterAlone));
+        assertEquals(FilterPatternCheck.WILDCARD_MESSAGE, message(filterAlone));
     }
 
     private ObjectNode queueTarget() {
@@ -407,8 +408,8 @@ class EventBridgeV2UniversalTargetServiceTest {
         assertRefused("SqsParameters.DelaySeconds is not a valid JSONata expression. It must be wrapped in {% %} "
                 + "delimiters with no surrounding whitespace and parse as JSONata.", delay);
         assertRefused("JsonataConfiguration is required when Transformer.Type is JSONATA", transformer);
-        assertFalse(message(deadLetter).equals(SubscriberFilters.WILDCARD_MESSAGE), message(deadLetter));
-        assertEquals(SubscriberFilters.WILDCARD_MESSAGE, message(pointInTime));
+        assertFalse(message(deadLetter).equals(FilterPatternCheck.WILDCARD_MESSAGE), message(deadLetter));
+        assertEquals(FilterPatternCheck.WILDCARD_MESSAGE, message(pointInTime));
     }
 
     @Test

@@ -89,6 +89,8 @@
 # src/main/resources/aws/servicequotas-request-shapes.json, the Service Quotas request constraints of the template,
 # tag, history, automatic management and utilization report operations, is generated from botocore's Service Quotas
 # model by tools/aws/regen_servicequotas_shapes.py.
+# src/main/resources/aws/rum-request-shapes.json, the CloudWatch RUM request constraints of the event, resource
+# policy and metric operations, is generated from botocore's RUM model by tools/aws/regen_rum_shapes.py.
 # src/main/resources/aws/mwaa-request-shapes.json, the Amazon MWAA request constraints of the environment
 # create, update and list operations, is generated from botocore's MWAA model by tools/aws/regen_mwaa_shapes.py.
 # src/main/resources/aws/amplify-request-shapes.json, the AWS Amplify request constraints for every operation, is
