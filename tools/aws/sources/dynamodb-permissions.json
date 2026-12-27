@@ -6,11 +6,12 @@
       "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/BulkPutItems.Considerations.html",
       "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/backuprestore_IAM.html",
       "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Contributor_Insights_IAM.html",
-      "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/BulkPutItems.Requesting.html"
+      "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/BulkPutItems.Requesting.html",
+      "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/kds_iam.html"
     ],
     "fetcher": "tools/aws/fetch_dynamodb_permissions.py",
-    "retrieved": "2026-12-26",
-    "note": "The PartiQL page's list of required permissions, the transactions page's paragraph on the permissions of each kind of item, sentence by sentence, each with the names the page sets as code, the bulk put items page's table of IAM actions and its sections on access with their lists and example policies, the backup page's example policies with an important note under them, the PartiQL and transactions pages' example policies with each statement's condition, the Contributor Insights page's example policies with the sentence leading each, and the bulk put items running page's table of failure codes, copied as they stand."
+    "retrieved": "2026-12-27",
+    "note": "The PartiQL page's list of required permissions, the transactions page's paragraph on the permissions of each kind of item, sentence by sentence, each with the names the page sets as code, the bulk put items page's table of IAM actions and its sections on access with their lists and example policies, the backup page's example policies with an important note under them, the PartiQL and transactions pages' example policies with each statement's condition, the Contributor Insights and Kinesis Data Streams pages' example policies with the sentence leading each and their sections on creating a service-linked role, and the bulk put items running page's table of failure codes, copied as they stand."
   },
   "partiql": {
     "page": "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/ql-iam.html",
@@ -885,152 +886,339 @@
       ]
     }
   ],
-  "ledPolicies": {
-    "page": "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Contributor_Insights_IAM.html",
-    "examples": [
-      {
-        "heading": "Example: Enable or disable CloudWatch contributor insights for DynamoDB",
-        "lead": [
-          {
-            "text": "The following IAM policy grants permissions to enable or disable CloudWatch Contributor Insights for DynamoDB.",
-            "code": []
-          }
-        ],
-        "statements": [
-          {
-            "effect": "Allow",
-            "actions": [
-              "iam:CreateServiceLinkedRole"
-            ],
-            "resources": [
-              "arn:aws:iam::*:role/aws-service-role/contributorinsights.dynamodb.amazonaws.com/AWSServiceRoleForDynamoDBCloudWatchContributorInsights"
-            ],
-            "condition": {
-              "StringLike": {
-                "iam:AWSServiceName": [
-                  "contributorinsights.dynamodb.amazonaws.com"
-                ]
-              }
+  "ledPolicies": [
+    {
+      "page": "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Contributor_Insights_IAM.html",
+      "examples": [
+        {
+          "heading": "Example: Enable or disable CloudWatch contributor insights for DynamoDB",
+          "lead": [
+            {
+              "text": "The following IAM policy grants permissions to enable or disable CloudWatch Contributor Insights for DynamoDB.",
+              "code": []
             }
-          },
-          {
-            "effect": "Allow",
-            "actions": [
-              "dynamodb:UpdateContributorInsights"
-            ],
-            "resources": [
-              "arn:aws:dynamodb:*:*:table/*"
-            ],
-            "condition": {}
-          }
-        ]
-      },
-      {
-        "heading": "Example: Enable or disable CloudWatch contributor insights for DynamoDB",
-        "lead": [
-          {
-            "text": "For tables encryped by KMS key, the user needs to have kms:Decrypt permissions in order to update Contributor Insights.",
-            "code": []
-          }
-        ],
-        "statements": [
-          {
-            "effect": "Allow",
-            "actions": [
-              "iam:CreateServiceLinkedRole"
-            ],
-            "resources": [
-              "arn:aws:iam::*:role/aws-service-role/contributorinsights.dynamodb.amazonaws.com/AWSServiceRoleForDynamoDBCloudWatchContributorInsights"
-            ],
-            "condition": {
-              "StringLike": {
-                "iam:AWSServiceName": [
-                  "contributorinsights.dynamodb.amazonaws.com"
-                ]
+          ],
+          "statements": [
+            {
+              "effect": "Allow",
+              "actions": [
+                "iam:CreateServiceLinkedRole"
+              ],
+              "resources": [
+                "arn:aws:iam::*:role/aws-service-role/contributorinsights.dynamodb.amazonaws.com/AWSServiceRoleForDynamoDBCloudWatchContributorInsights"
+              ],
+              "condition": {
+                "StringLike": {
+                  "iam:AWSServiceName": [
+                    "contributorinsights.dynamodb.amazonaws.com"
+                  ]
+                }
               }
+            },
+            {
+              "effect": "Allow",
+              "actions": [
+                "dynamodb:UpdateContributorInsights"
+              ],
+              "resources": [
+                "arn:aws:dynamodb:*:*:table/*"
+              ],
+              "condition": {}
             }
-          },
+          ]
+        },
+        {
+          "heading": "Example: Enable or disable CloudWatch contributor insights for DynamoDB",
+          "lead": [
+            {
+              "text": "For tables encryped by KMS key, the user needs to have kms:Decrypt permissions in order to update Contributor Insights.",
+              "code": []
+            }
+          ],
+          "statements": [
+            {
+              "effect": "Allow",
+              "actions": [
+                "iam:CreateServiceLinkedRole"
+              ],
+              "resources": [
+                "arn:aws:iam::*:role/aws-service-role/contributorinsights.dynamodb.amazonaws.com/AWSServiceRoleForDynamoDBCloudWatchContributorInsights"
+              ],
+              "condition": {
+                "StringLike": {
+                  "iam:AWSServiceName": [
+                    "contributorinsights.dynamodb.amazonaws.com"
+                  ]
+                }
+              }
+            },
+            {
+              "effect": "Allow",
+              "actions": [
+                "dynamodb:UpdateContributorInsights"
+              ],
+              "resources": [
+                "arn:aws:dynamodb:*:*:table/*"
+              ],
+              "condition": {}
+            },
+            {
+              "effect": "Allow",
+              "actions": [
+                "kms:Decrypt"
+              ],
+              "resources": [
+                "arn:aws:kms:*:*:key/*"
+              ],
+              "condition": {}
+            }
+          ]
+        },
+        {
+          "heading": "Example: Retrieve CloudWatch contributor insights rule report",
+          "lead": [
+            {
+              "text": "The following IAM policy grants permissions to retrieve CloudWatch Contributor Insights rule report.",
+              "code": []
+            }
+          ],
+          "statements": [
+            {
+              "effect": "Allow",
+              "actions": [
+                "cloudwatch:GetInsightRuleReport"
+              ],
+              "resources": [
+                "arn:aws:cloudwatch:*:*:insight-rule/DynamoDBContributorInsights*"
+              ],
+              "condition": {}
+            }
+          ]
+        },
+        {
+          "heading": "Example: Selectively apply CloudWatch contributor insights for DynamoDB permissions based on resource",
+          "lead": [
+            {
+              "text": "The following IAM policy grants permissions to allow the ListContributorInsights and DescribeContributorInsights actions and denies the UpdateContributorInsights action for a specific global secondary index.",
+              "code": [
+                "ListContributorInsights",
+                "DescribeContributorInsights",
+                "UpdateContributorInsights"
+              ]
+            }
+          ],
+          "statements": [
+            {
+              "effect": "Allow",
+              "actions": [
+                "dynamodb:ListContributorInsights",
+                "dynamodb:DescribeContributorInsights"
+              ],
+              "resources": [
+                "*"
+              ],
+              "condition": {}
+            },
+            {
+              "effect": "Deny",
+              "actions": [
+                "dynamodb:UpdateContributorInsights"
+              ],
+              "resources": [
+                "arn:aws:dynamodb:us-west-2:123456789012:table/Books/index/Author-index"
+              ],
+              "condition": {}
+            }
+          ]
+        }
+      ],
+      "roleCreation": {
+        "heading": "Creating a service-linked role for CloudWatch Contributor Insights for DynamoDB",
+        "sentences": [
           {
-            "effect": "Allow",
-            "actions": [
-              "dynamodb:UpdateContributorInsights"
-            ],
-            "resources": [
-              "arn:aws:dynamodb:*:*:table/*"
-            ],
-            "condition": {}
-          },
-          {
-            "effect": "Allow",
-            "actions": [
-              "kms:Decrypt"
-            ],
-            "resources": [
-              "arn:aws:kms:*:*:key/*"
-            ],
-            "condition": {}
-          }
-        ]
-      },
-      {
-        "heading": "Example: Retrieve CloudWatch contributor insights rule report",
-        "lead": [
-          {
-            "text": "The following IAM policy grants permissions to retrieve CloudWatch Contributor Insights rule report.",
+            "text": "You don't need to manually create a service-linked role.",
             "code": []
-          }
-        ],
-        "statements": [
-          {
-            "effect": "Allow",
-            "actions": [
-              "cloudwatch:GetInsightRuleReport"
-            ],
-            "resources": [
-              "arn:aws:cloudwatch:*:*:insight-rule/DynamoDBContributorInsights*"
-            ],
-            "condition": {}
-          }
-        ]
-      },
-      {
-        "heading": "Example: Selectively apply CloudWatch contributor insights for DynamoDB permissions based on resource",
-        "lead": [
-          {
-            "text": "The following IAM policy grants permissions to allow the ListContributorInsights and DescribeContributorInsights actions and denies the UpdateContributorInsights action for a specific global secondary index.",
-            "code": [
-              "ListContributorInsights",
-              "DescribeContributorInsights",
-              "UpdateContributorInsights"
-            ]
-          }
-        ],
-        "statements": [
-          {
-            "effect": "Allow",
-            "actions": [
-              "dynamodb:ListContributorInsights",
-              "dynamodb:DescribeContributorInsights"
-            ],
-            "resources": [
-              "*"
-            ],
-            "condition": {}
           },
           {
-            "effect": "Deny",
-            "actions": [
-              "dynamodb:UpdateContributorInsights"
-            ],
-            "resources": [
-              "arn:aws:dynamodb:us-west-2:123456789012:table/Books/index/Author-index"
-            ],
-            "condition": {}
+            "text": "When you enable Contributor Insights in the AWS Management Console, the AWS CLI, or the AWS API, CloudWatch Contributor Insights for DynamoDB creates the service-linked role for you.",
+            "code": []
+          },
+          {
+            "text": "If you delete this service-linked role, and then need to create it again, you can use the same process to recreate the role in your account.",
+            "code": []
+          },
+          {
+            "text": "When you enable Contributor Insights, CloudWatch Contributor Insights for DynamoDB creates the service-linked role for you again.",
+            "code": []
           }
         ]
       }
-    ]
-  },
+    },
+    {
+      "page": "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/kds_iam.html",
+      "examples": [
+        {
+          "heading": "Example: Enable Amazon Kinesis Data Streams for Amazon DynamoDB",
+          "lead": [
+            {
+              "text": "The following IAM policy grants permissions to enable Amazon Kinesis Data Streams for Amazon DynamoDB for the Music table.",
+              "code": [
+                "Music"
+              ]
+            },
+            {
+              "text": "It does not grant permissions to disable, update or describe Kinesis Data Streams for DynamoDB for the Music table.",
+              "code": [
+                "Music"
+              ]
+            }
+          ],
+          "statements": [
+            {
+              "effect": "Allow",
+              "actions": [
+                "iam:CreateServiceLinkedRole"
+              ],
+              "resources": [
+                "arn:aws:iam::*:role/aws-service-role/kinesisreplication.dynamodb.amazonaws.com/AWSServiceRoleForDynamoDBKinesisDataStreamsReplication"
+              ],
+              "condition": {
+                "StringLike": {
+                  "iam:AWSServiceName": [
+                    "kinesisreplication.dynamodb.amazonaws.com"
+                  ]
+                }
+              }
+            },
+            {
+              "effect": "Allow",
+              "actions": [
+                "dynamodb:EnableKinesisStreamingDestination"
+              ],
+              "resources": [
+                "arn:aws:dynamodb:us-west-2:111122223333:table/Music"
+              ],
+              "condition": {}
+            }
+          ]
+        },
+        {
+          "heading": "Example: Update Amazon Kinesis Data Streams for Amazon DynamoDB",
+          "lead": [
+            {
+              "text": "The following IAM policy grants permissions to update Amazon Kinesis Data Streams for Amazon DynamoDB for the Music table.",
+              "code": [
+                "Music"
+              ]
+            },
+            {
+              "text": "It does not grant permissions to enable, disable or describe Amazon Kinesis Data Streams for Amazon DynamoDB for the Music table.",
+              "code": [
+                "Music"
+              ]
+            }
+          ],
+          "statements": [
+            {
+              "effect": "Allow",
+              "actions": [
+                "dynamodb:UpdateKinesisStreamingDestination"
+              ],
+              "resources": [
+                "arn:aws:dynamodb:us-west-2:111122223333:table/Music"
+              ],
+              "condition": {}
+            }
+          ]
+        },
+        {
+          "heading": "Example: Disable Amazon Kinesis Data Streams for Amazon DynamoDB",
+          "lead": [
+            {
+              "text": "The following IAM policy grants permissions to disable Amazon Kinesis Data Streams for Amazon DynamoDB for the Music table.",
+              "code": [
+                "Music"
+              ]
+            },
+            {
+              "text": "It does not grant permissions to enable, update or describe Amazon Kinesis Data Streams for Amazon DynamoDB for the Music table.",
+              "code": [
+                "Music"
+              ]
+            }
+          ],
+          "statements": [
+            {
+              "effect": "Allow",
+              "actions": [
+                "dynamodb:DisableKinesisStreamingDestination"
+              ],
+              "resources": [
+                "arn:aws:dynamodb:us-west-2:111122223333:table/Music"
+              ],
+              "condition": {}
+            }
+          ]
+        },
+        {
+          "heading": "Example: Selectively apply permissions for Amazon Kinesis Data Streams for Amazon DynamoDB based on resource",
+          "lead": [
+            {
+              "text": "The following IAM policy grants permissions to enable and describe Amazon Kinesis Data Streams for Amazon DynamoDB for the Music table, and denies permissions to disable Amazon Kinesis Data Streams for Amazon DynamoDB for the Orders table.",
+              "code": [
+                "Music",
+                "Orders"
+              ]
+            }
+          ],
+          "statements": [
+            {
+              "effect": "Allow",
+              "actions": [
+                "dynamodb:EnableKinesisStreamingDestination",
+                "dynamodb:DescribeKinesisStreamingDestination"
+              ],
+              "resources": [
+                "arn:aws:dynamodb:us-west-2:111122223333:table/Music"
+              ],
+              "condition": {}
+            },
+            {
+              "effect": "Deny",
+              "actions": [
+                "dynamodb:DisableKinesisStreamingDestination"
+              ],
+              "resources": [
+                "arn:aws:dynamodb:us-west-2:111122223333:table/Orders"
+              ],
+              "condition": {}
+            }
+          ]
+        }
+      ],
+      "roleCreation": {
+        "heading": "Creating a service-linked role for Kinesis Data Streams for DynamoDB",
+        "sentences": [
+          {
+            "text": "You don't need to manually create a service-linked role.",
+            "code": []
+          },
+          {
+            "text": "When you enable Kinesis Data Streams for DynamoDB in the AWS Management Console, the AWS CLI, or the AWS API, Kinesis Data Streams for DynamoDB creates the service-linked role for you.",
+            "code": []
+          },
+          {
+            "text": "If you delete this service-linked role, and then need to create it again, you can use the same process to recreate the role in your account.",
+            "code": []
+          },
+          {
+            "text": "When you enable Kinesis Data Streams for DynamoDB, Kinesis Data Streams for DynamoDB creates the service-linked role for you again.",
+            "code": []
+          }
+        ]
+      }
+    }
+  ],
   "bulkFailureCodes": {
     "page": "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/BulkPutItems.Requesting.html",
     "lead": "The following table lists the failure codes that a FAILED operation can report.",

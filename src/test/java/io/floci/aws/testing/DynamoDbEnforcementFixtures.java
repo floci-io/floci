@@ -28,6 +28,12 @@ public final class DynamoDbEnforcementFixtures {
     /** DynamoDB's endpoint in {@code us-east-1}, which {@code kms:ViaService} names in a request DynamoDB makes. */
     public static final String THROUGH_DYNAMODB = "dynamodb.us-east-1.amazonaws.com";
 
+    /** The service principal of the role DynamoDB creates the first time Contributor Insights is enabled. */
+    public static final String CONTRIBUTOR_INSIGHTS = "contributorinsights.dynamodb.amazonaws.com";
+
+    /** The name of the role DynamoDB creates the first time Contributor Insights is enabled. */
+    public static final String CONTRIBUTOR_INSIGHTS_ROLE = "AWSServiceRoleForDynamoDBCloudWatchContributorInsights";
+
     /** A user, and a DynamoDB client signing as it. */
     public record User(String name, DynamoDbClient client) {
     }
@@ -84,6 +90,21 @@ public final class DynamoDbEnforcementFixtures {
                 + Stream.of(actions).map(action -> "\"" + action + "\"").collect(Collectors.joining(","))
                 + "],\"Resource\":\"" + key + "\",\"Condition\":{\"StringEquals\":{\"kms:ViaService\":\""
                 + endpoint + "\"}}}";
+    }
+
+    /**
+     * The developer guide's statement allowing DynamoDB to create, as the caller, the service-linked role
+     * {@code roleName} of {@code principal}, on any account's role of that path and name, for that principal alone.
+     */
+    public static String createsServiceLinkedRole(String principal, String roleName) {
+        return "{\"Effect\":\"Allow\",\"Action\":\"iam:CreateServiceLinkedRole\",\"Resource\":\""
+                + "arn:aws:iam::*:role/aws-service-role/" + principal + "/" + roleName + "\",\"Condition\":"
+                + "{\"StringLike\":{\"iam:AWSServiceName\":\"" + principal + "\"}}}";
+    }
+
+    /** The ARN of the service-linked role {@code roleName} of {@code principal} in the account. */
+    public static String serviceLinkedRoleArn(String principal, String roleName) {
+        return "arn:aws:iam::" + ACCOUNT_ID + ":role/aws-service-role/" + principal + "/" + roleName;
     }
 
     /** A StartBulkPutItems into {@code table}, reading and reporting under buckets named from {@code buckets}. */

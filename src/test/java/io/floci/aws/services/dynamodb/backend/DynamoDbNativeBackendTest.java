@@ -24,6 +24,7 @@ import io.floci.aws.services.dynamodb.backend.DynamoDbOperations.Scope;
 import io.floci.aws.services.dynamodb.backend.DynamoDbTableAccess.TimeToLive;
 import io.floci.aws.services.dynamodb.model.AttributeDefinition;
 import io.floci.aws.services.dynamodb.model.KeySchemaElement;
+import io.floci.aws.services.iam.CreatedServiceLinkedRoles;
 import io.floci.aws.services.kinesis.KinesisService;
 import io.floci.core.storage.StorageBackend;
 import jakarta.ws.rs.core.Response;
@@ -446,8 +447,10 @@ class DynamoDbNativeBackendTest {
         RegionResolver resolver = new RegionResolver("eu-west-1", "111122223333");
         JsonNode request = mapper.createObjectNode();
 
-        Response response = new DynamoDbJsonHandler(recording, resolver).handle("GetItem", request, "ap-south-1");
-        new DynamoDbJsonHandler(recording, resolver).handle("GetItem", request, null);
+        CreatedServiceLinkedRoles roles = mock(CreatedServiceLinkedRoles.class);
+        Response response = new DynamoDbJsonHandler(recording, resolver, roles).handle("GetItem", request,
+                "ap-south-1");
+        new DynamoDbJsonHandler(recording, resolver, roles).handle("GetItem", request, null);
         new DynamoDbStreamsJsonHandler(recording, resolver).handle("ListStreams", request, "ap-south-1");
 
         assertEquals(new Call(new Scope("111122223333", "ap-south-1"), Api.DYNAMODB, "GetItem", request),

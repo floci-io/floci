@@ -477,7 +477,7 @@ public class AwsJsonCborController {
                         yield dynamoDbStreamsJsonHandler.handle(action, request, region);
                     }
                     DynamoDbRequestShapes.check(action, request);
-                    yield dynamoDbJsonHandler.handle(action, request, region);
+                    yield dynamoDbJsonHandler.handleCallerRequest(action, request, region);
                 }
                 case "sqs" -> sqsJsonHandler.handle(action, request, region);
                 case "sns" -> snsJsonHandler.handle(action, request, region);
@@ -552,7 +552,7 @@ public class AwsJsonCborController {
                     yield dynamoDbStreamsJsonHandler.handle(operation, request, region);
                 }
                 DynamoDbRequestShapes.check(operation, request);
-                yield dynamoDbJsonHandler.handle(operation, request, region);
+                yield dynamoDbJsonHandler.handleCallerRequest(operation, request, region);
             }
             case "sqs" -> sqsJsonHandler.handle(operation, request, region);
             case "sns" -> snsJsonHandler.handle(operation, request, region);

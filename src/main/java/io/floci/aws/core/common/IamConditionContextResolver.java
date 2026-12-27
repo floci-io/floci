@@ -672,6 +672,22 @@ public class IamConditionContextResolver {
         return conditions.isEmpty() ? null : conditions;
     }
 
+    /**
+     * The condition keys an IAM request for {@code action} carries in its members, each read from the member of
+     * {@code request} holding it, as from the form of a request IAM receives: {@code iam:AWSServiceName} from the
+     * {@code AWSServiceName} of a request a service makes to create its service-linked role.
+     */
+    public Map<String, List<String>> iamRequestConditions(String action, Map<String, String> request) {
+        Map<String, List<String>> conditions = new LinkedHashMap<>();
+        IamConditionKeys.members(action).forEach((key, member) -> {
+            String value = request.get(member);
+            if (value != null) {
+                conditions.put(key, List.of(value));
+            }
+        });
+        return conditions;
+    }
+
     private Map<String, List<String>> iamConditionContext(String action, ContainerRequestContext ctx) {
         Map<String, String> members = IamConditionKeys.members(action);
         Map<String, String> targets = IamConditionKeys.targets(action);
@@ -680,13 +696,7 @@ public class IamConditionContextResolver {
             return null;
         }
         Map<String, String> form = formParameters(ctx);
-        Map<String, List<String>> conditions = new LinkedHashMap<>();
-        members.forEach((key, member) -> {
-            String value = form.get(member);
-            if (value != null) {
-                conditions.put(key, List.of(value));
-            }
-        });
+        Map<String, List<String>> conditions = iamRequestConditions(action, form);
         targets.forEach((key, target) -> {
             if (key.contains("${TagKey}")) {
                 Map<String, String> tags = storedTargetValue(target, form.get(target), IamRole::getTags, IamUser::getTags);
