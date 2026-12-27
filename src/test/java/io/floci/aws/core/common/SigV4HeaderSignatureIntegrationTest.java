@@ -3,9 +3,11 @@ package io.floci.aws.core.common;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.floci.aws.testing.SignedIamUsers;
+import io.floci.aws.testing.SignedRestRequests;
 import io.floci.aws.testing.ValidateSignaturesProfile;
 import io.floci.aws.testutil.AppSyncRequestSigner;
 import io.floci.aws.testutil.AwsRequestSigner;
+import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import io.restassured.RestAssured;
@@ -37,7 +39,6 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.time.temporal.ChronoUnit;
-import java.util.HashMap;
 import java.util.Map;
 
 import static io.restassured.RestAssured.given;
@@ -72,6 +73,9 @@ class SigV4HeaderSignatureIntegrationTest {
                 .put("/legacy-signature-rejected")
                 .then().statusCode(400).body(containsString("AuthorizationHeaderMalformed"));
     }
+
+    @TestHTTPResource("/")
+    URI endpoint;
 
     @BeforeAll
     static void configureRestAssured() {
@@ -549,7 +553,6 @@ class SigV4HeaderSignatureIntegrationTest {
     @Test
     @Order(20)
     void presignedQueryGetAuthenticatesTheIssuedKeyBeforeDispatch() throws Exception {
-        URI endpoint = URI.create("http://localhost:" + RestAssured.port + "/");
         Map<String, String> query = Map.of(
                 "Action", "DescribeLoadBalancers", "Version", "2012-06-01");
         try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "validate-signatures-presigned-"); HttpClient client = HttpClient.newHttpClient()) {
@@ -654,45 +657,38 @@ class SigV4HeaderSignatureIntegrationTest {
     @Order(24)
     @ValueSource(booleans = {false, true})
     void servicesThatShareASigningNameAreServedUnderIt(boolean presigned) throws Exception {
-        Map<String, String> none = Map.of();
-        signed(presigned, "apigateway", "POST", "/", Map.of("Content-Type", JSON_1_1,
-                "X-Amz-Target", "AmazonApiGatewayV2.GetApis"), "{}").then().statusCode(200);
-        signed(presigned, "bedrock", "GET", "/guardrails", none, "").then().statusCode(200);
-        signed(presigned, "events", "POST", "/service/AWSEventsV2/operation/ListEventBuses", Map.of(
-                "Content-Type", "application/cbor", "Smithy-Protocol", "rpc-v2-cbor"), "").then().statusCode(200);
-        signed(presigned, "elasticloadbalancing", "POST", "/", Map.of("Content-Type", FORM),
-                "Action=DescribeLoadBalancers&Version=2012-06-01").then().statusCode(200);
-        signed(presigned, "rds", "POST", "/", Map.of("Content-Type", FORM),
-                "Action=DescribeDBClusters&Version=2014-10-31").then().statusCode(200);
-        signed(presigned, "appconfig", "GET", "/configuration?configuration_token=unknown", none, "")
-                .then().statusCode(400).body("message", equalTo("Invalid configuration token"));
-        signed(presigned, "bedrock-agentcore", "POST", "/runtimes/unknown/invocations",
-                Map.of("Content-Type", "application/json"), "{}")
-                .then().statusCode(200).body("output", equalTo("yes"));
+        send(presigned, "apigateway", "POST", "/", "{}", JSON_1_1,
+                Map.of("x-amz-target", "AmazonApiGatewayV2.GetApis")).then().statusCode(200);
+        send(presigned, "bedrock", "GET", "/guardrails", null, null, Map.of()).then().statusCode(200);
+        send(presigned, "events", "POST", "/service/AWSEventsV2/operation/ListEventBuses", "", "application/cbor",
+                Map.of("smithy-protocol", "rpc-v2-cbor")).then().statusCode(200);
+        query(presigned, "elasticloadbalancing", "DescribeLoadBalancers", "2012-06-01").then().statusCode(200);
+        query(presigned, "rds", "DescribeDBClusters", "2014-10-31").then().statusCode(200);
+        AwsRequestSigner appConfig = AwsRequestSigner.signedAs("test", "test", "appconfig");
+        Response configuration = presigned
+                ? SignedRestRequests.getPresigned(endpoint.resolve("/configuration"), appConfig,
+                        Map.of("configuration_token", "unknown"))
+                : SignedRestRequests.send(endpoint, appConfig, "GET", "/configuration?configuration_token=unknown",
+                        null, null);
+        configuration.then().statusCode(400).body("message", equalTo("Invalid configuration token"));
+        send(presigned, "bedrock-agentcore", "POST", "/runtimes/unknown/invocations", "{}", "application/json",
+                Map.of()).then().statusCode(200).body("output", equalTo("yes"));
     }
 
-    /** Sends the request signed with the right secret for {@code service}, in the header or the query string. */
-    private static Response signed(boolean presigned, String service, String method, String pathAndQuery,
-                                   Map<String, String> headers, String body) throws Exception {
+    /** Sent with the right secret for {@code service}, signed in the header or the query string. */
+    private Response send(boolean presigned, String service, String method, String path, String body,
+                          String contentType, Map<String, String> headers) throws Exception {
         AwsRequestSigner signer = AwsRequestSigner.signedAs("test", "test", service);
-        byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
-        String endpoint = "http://localhost:" + RestAssured.port;
-        RequestSpecification request = given().urlEncodingEnabled(false).headers(headers);
-        if (!body.isEmpty()) {
-            request.body(body);
-        }
-        if (!presigned) {
-            URI uri = URI.create(endpoint + pathAndQuery);
-            return request.headers(signer.headersFor(method, uri, Map.of(), bytes)).request(method, uri);
-        }
-        int question = pathAndQuery.indexOf('?');
-        Map<String, String> query = new HashMap<>();
-        if (question >= 0) {
-            String[] parameter = pathAndQuery.substring(question + 1).split("=");
-            query.put(parameter[0], parameter[1]);
-        }
-        String path = question < 0 ? pathAndQuery : pathAndQuery.substring(0, question);
-        return request.request(method, signer.presignedUri(method, URI.create(endpoint + path), query, bytes));
+        return presigned
+                ? SignedRestRequests.sendPresigned(endpoint, signer, method, path, body, contentType, headers)
+                : SignedRestRequests.send(endpoint, signer, method, path, body, contentType, headers);
+    }
+
+    private Response query(boolean presigned, String service, String action, String version) throws Exception {
+        return presigned
+                ? send(true, service, "POST", "/", "Action=" + action + "&Version=" + version, FORM, Map.of())
+                : SignedRestRequests.query(endpoint, AwsRequestSigner.signedAs("test", "test", service), action,
+                        version, Map.of());
     }
 
     @Test
