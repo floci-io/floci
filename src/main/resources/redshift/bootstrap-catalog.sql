@@ -1282,6 +1282,56 @@ $floci$;
 
 CREATE OR REPLACE FUNCTION pg_catalog.datediff(
     datepart text,
+    start_val text,
+    end_val timestamp without time zone
+) RETURNS bigint LANGUAGE sql STABLE STRICT AS $floci$
+    SELECT pg_catalog.datediff(datepart, start_val::timestamp without time zone, end_val)
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.datediff(
+    datepart text,
+    start_val timestamp without time zone,
+    end_val text
+) RETURNS bigint LANGUAGE sql STABLE STRICT AS $floci$
+    SELECT pg_catalog.datediff(datepart, start_val, end_val::timestamp without time zone)
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.datediff(datepart text, start_val text, end_val date)
+RETURNS bigint LANGUAGE sql STABLE STRICT AS $floci$
+    SELECT pg_catalog.datediff(datepart, start_val::timestamp without time zone, end_val::timestamp without time zone)
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.datediff(datepart text, start_val date, end_val text)
+RETURNS bigint LANGUAGE sql STABLE STRICT AS $floci$
+    SELECT pg_catalog.datediff(datepart, start_val::timestamp without time zone, end_val::timestamp without time zone)
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.datediff(
+    datepart text,
+    start_val text,
+    end_val timestamp with time zone
+) RETURNS bigint LANGUAGE sql STABLE STRICT AS $floci$
+    SELECT pg_catalog.datediff(
+        datepart,
+        start_val::timestamp with time zone::timestamp without time zone,
+        end_val::timestamp without time zone
+    )
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.datediff(
+    datepart text,
+    start_val timestamp with time zone,
+    end_val text
+) RETURNS bigint LANGUAGE sql STABLE STRICT AS $floci$
+    SELECT pg_catalog.datediff(
+        datepart,
+        start_val::timestamp without time zone,
+        end_val::timestamp with time zone::timestamp without time zone
+    )
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.datediff(
+    datepart text,
     start_val timestamp with time zone,
     end_val timestamp with time zone
 ) RETURNS bigint LANGUAGE sql STABLE STRICT AS $floci$
