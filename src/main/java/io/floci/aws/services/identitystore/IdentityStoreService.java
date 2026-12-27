@@ -9,6 +9,7 @@ import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.identitystore.model.Group;
 import io.floci.aws.services.identitystore.model.Membership;
 import io.floci.aws.services.identitystore.model.User;
+import io.floci.aws.services.ssoadmin.model.SsoInstance;
 import io.floci.core.lifecycle.Resettable;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -54,6 +55,7 @@ public class IdentityStoreService implements Resettable {
     private final AccountAwareStorageBackend<Group> groups;
     private final AccountAwareStorageBackend<User> users;
     private final AccountAwareStorageBackend<Membership> memberships;
+    private final AccountAwareStorageBackend<ObjectNode> networks;
     private final ObjectMapper mapper;
 
     @Inject
@@ -65,17 +67,40 @@ public class IdentityStoreService implements Resettable {
                         new TypeReference<Map<String, User>>() {}),
                 storageFactory.create("identitystore", "identitystore-memberships.json",
                         new TypeReference<Map<String, Membership>>() {}),
+                storageFactory.create("identitystore", "identitystore-networks.json",
+                        new TypeReference<Map<String, ObjectNode>>() {}),
                 mapper);
     }
 
     IdentityStoreService(AccountAwareStorageBackend<Group> groups,
                          AccountAwareStorageBackend<User> users,
                          AccountAwareStorageBackend<Membership> memberships,
+                         AccountAwareStorageBackend<ObjectNode> networks,
                          ObjectMapper mapper) {
         this.groups = groups;
         this.users = users;
         this.memberships = memberships;
+        this.networks = networks;
         this.mapper = mapper;
+    }
+
+    /** The network configuration last given to the identity store, empty when it was given none. */
+    Optional<ObjectNode> networkConfiguration(String identityStoreId) {
+        return networks.getForAccount(GLOBAL_PARTITION, requireStore(identityStoreId));
+    }
+
+    synchronized void updateIdentityStore(JsonNode request) {
+        IdentityStoreRequestShapes.check("UpdateIdentityStore", request);
+        String storeId = requireStore(required(request, "IdentityStoreId"));
+        JsonNode configuration = request.get("NetworkConfiguration");
+        if (configuration != null && !configuration.isNull()) {
+            networks.putForAccount(GLOBAL_PARTITION, storeId, (ObjectNode) IdentityStoreRequestShapes.networkConfiguration(configuration));
+        }
+    }
+
+    static PaginatedResult<SsoInstance> pageOfStores(List<SsoInstance> instances, JsonNode request) {
+        return Pagination.paginate(instances, SsoInstance::identityStoreId,
+                optionalMaxResults(request), text(request, "NextToken"), 50, 100, "ValidationException");
     }
 
     public synchronized Group createGroup(JsonNode request) {
@@ -407,6 +432,7 @@ public class IdentityStoreService implements Resettable {
         for (User user : scanUsers(storeId)) {
             users.deleteForAccount(GLOBAL_PARTITION, userKey(storeId, user.userId()));
         }
+        networks.deleteForAccount(GLOBAL_PARTITION, storeId);
     }
 
     @Override
@@ -414,6 +440,7 @@ public class IdentityStoreService implements Resettable {
         groups.clear();
         users.clear();
         memberships.clear();
+        networks.clear();
     }
 
     private List<Group> listGroupsAll(String storeId, String displayName) {
