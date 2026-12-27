@@ -1913,7 +1913,10 @@ public class IamConditionContextResolver {
      * the caller provides in an HTTP header it sent ({@link RequestConnection#headerKeys}). On a call an AWS service
      * makes with forward access sessions, a context holding the values the guide gives such a call
      * ({@link IamGlobalConditionKeys#forwardedCallValues}), a key the guide says such a call has redacted is left out
-     * ({@link IamGlobalConditionKeys#redactedOnServiceCalls}). Nothing is added for a null {@code connection}, a check
+     * ({@link IamGlobalConditionKeys#redactedOnServiceCalls}), and so is one the forward access sessions page says what
+     * such a call carries of the initial request under ({@link IamGlobalConditionKeys#forwardedCallConnections}): the
+     * initial request's value of each it carries is put by what makes the call ({@link #forwardedConnectionKeys}), as
+     * this connection's is not. Nothing is added for a null {@code connection}, a check
      * made off a request or a request Floci makes for a service. A value the context already holds is kept.
      */
     public static void putConnectionKeys(Map<String, List<String>> conditions, RequestConnection connection) {
@@ -2002,7 +2005,25 @@ public class IamConditionContextResolver {
         return context.isEmpty() ? conditions : context;
     }
 
-    private static boolean isForwardedCall(Map<String, List<String>> conditions) {
+    /**
+     * The keys of {@code initial}, the context of the request a call a service makes with forward access sessions
+     * follows, that the forward access sessions page says such a call carries the same value of
+     * ({@link IamGlobalConditionKeys.ForwardedConnection#SAME}): aws:SourceIp, "A FAS request can occur after an
+     * initial request reaches a public AWS service endpoint. In this case, subsequent FAS requests use the same
+     * aws:SourceIP condition key value", none where the initial request carried none, one made through a VPC endpoint.
+     */
+    public static Map<String, List<String>> forwardedConnectionKeys(Map<String, List<String>> initial) {
+        Map<String, List<String>> kept = new HashMap<>();
+        IamGlobalConditionKeys.forwardedCallConnections().forEach((key, carried) -> {
+            if (carried == IamGlobalConditionKeys.ForwardedConnection.SAME && initial.get(key) != null) {
+                kept.put(key, initial.get(key));
+            }
+        });
+        return Map.copyOf(kept);
+    }
+
+    /** Whether {@code conditions} holds the values the guide gives a call made with forward access sessions. */
+    static boolean isForwardedCall(Map<String, List<String>> conditions) {
         Map<String, String> forwarded = IamGlobalConditionKeys.forwardedCallValues();
         return !forwarded.isEmpty() && forwarded.entrySet().stream()
                 .allMatch(value -> List.of(value.getValue()).equals(conditions.get(value.getKey())));
@@ -2189,8 +2210,8 @@ public class IamConditionContextResolver {
 
     private static void putConnectionKey(Map<String, List<String>> conditions, String key, String value,
                                          boolean viaService) {
-        if (value != null && !value.isBlank()
-                && !(viaService && IamGlobalConditionKeys.redactedOnServiceCalls(key))) {
+        if (value != null && !value.isBlank() && !(viaService && (IamGlobalConditionKeys.redactedOnServiceCalls(key)
+                || IamGlobalConditionKeys.forwardedCallConnections().containsKey(key)))) {
             conditions.putIfAbsent(key, List.of(value));
         }
     }

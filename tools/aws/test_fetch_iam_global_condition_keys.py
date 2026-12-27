@@ -209,7 +209,18 @@ FAS = ('<html><body><p>For example, FAS is used by Amazon S3 to make calls to AW
        'class="code">aws:CalledViaFirst</code>, and <code class="code">aws:CalledViaLast</code> condition keys are '
        'populated with the service principal of the service that initiated the FAS call. The <code class="code">'
        'aws:ViaAWSService</code> condition key value is set to <code class="code">true</code> whenever a FAS request '
-       'is made.</p></body></html>')
+       'is made.</p><div class="awsdocs-note awsdocs-important"><div class="awsdocs-note-text"><p>When a FAS request '
+       'is made after an initial request is made through a VPC endpoint, the condition key values for <code '
+       'class="code">aws:SourceVpce</code>, <code class="code">aws:SourceVpc</code>, and <code class="code">'
+       'aws:VpcSourceIp</code> from the initial request are not used in FAS requests. When writing policies using '
+       '<code class="code">aws:VpcSourceIp</code> to conditionally grant access, you must also use <code '
+       'class="code">aws:ViaAWSService</code> to allow FAS requests. A FAS request can occur after\n an initial '
+       'request reaches a public AWS service endpoint. In this case, subsequent\n FAS requests use the same <code '
+       'class="code">aws:SourceIP</code> condition key value.</p></div></div></body></html>')
+
+CONDITION = ('<html><body><p>Context key names are not case-sensitive. For example, including the <code class="code">'
+             'aws:SourceIP</code> context key is equivalent to testing for <code class="code">AWS:SourceIp</code>.'
+             '</p></body></html>')
 
 
 SIMULATOR = ('<html><body><h6>Context that the simulator populates automatically</h6><p>The simulator populates the '
@@ -222,9 +233,10 @@ SIMULATOR = ('<html><body><h6>Context that the simulator populates automatically
 
 
 def fetcher(keys: str = KEYS, variables: str = VARIABLES, notes: str = NOTES, s3: str = S3_ENDPOINTS,
-            s3_gateway: str = S3_GATEWAY, access: str = ENDPOINT_ACCESS, simulator: str = SIMULATOR, fas: str = FAS):
+            s3_gateway: str = S3_GATEWAY, access: str = ENDPOINT_ACCESS, simulator: str = SIMULATOR, fas: str = FAS,
+            condition: str = CONDITION):
     pages = {f.GLOBAL_KEYS_PAGE: keys, f.VARIABLES_PAGE: variables, f.HEADER_KEYS_PAGE: notes, S3_PAGE: s3,
-             f.SIMULATOR_PAGE: simulator, f.FAS_PAGE: fas,
+             f.SIMULATOR_PAGE: simulator, f.FAS_PAGE: fas, f.CONDITION_PAGE: condition,
              f.GATEWAY_ENDPOINT_PAGES[0]: s3_gateway, f.GATEWAY_ENDPOINT_PAGES[1]: DYNAMODB_GATEWAY,
              f.GATEWAY_ROUTING_PAGE: GATEWAY_ROUTING, f.ENDPOINT_POLICY_PAGE: access}
     return lambda url: pages[url]
@@ -269,6 +281,35 @@ def test_a_reworded_forward_access_sessions_page_or_a_key_the_keys_page_lacks_is
     with pytest.raises(ValueError, match=r"\['aws:CalledViaLast'\], which .* does not describe"):
         f.build(fetcher(keys=KEYS.replace('<h3 id="condition-keys-calledvialast">aws:CalledViaLast</h3>',
                                           '<h3 id="condition-keys-calledvialast">aws:CalledViaFinal</h3>')))
+
+
+def test_the_keys_of_the_initial_request_a_forward_access_sessions_call_carries_are_copied():
+    built = f.build(fetcher())
+    assert built["forwardedConnection"] == {
+        "page": f.FAS_PAGE,
+        "notUsed": {"sentence": "When a FAS request is made after an initial request is made through a VPC endpoint, "
+                                "the condition key values for aws:SourceVpce, aws:SourceVpc, and aws:VpcSourceIp from "
+                                "the initial request are not used in FAS requests.",
+                    "keys": ["aws:SourceVpce", "aws:SourceVpc", "aws:VpcSourceIp"]},
+        # aws:SourceIP, as the page spells it, is the keys page's aws:SourceIp: names match whatever their case.
+        "same": {"sentence": "A FAS request can occur after an initial request reaches a public AWS service endpoint. "
+                             "In this case, subsequent FAS requests use the same aws:SourceIP condition key value.",
+                 "keys": ["aws:SourceIp"]}}
+    assert built["keyNameCase"] == {"page": f.CONDITION_PAGE, "sentence": "Context key names are not case-sensitive."}
+    assert f.CONDITION_PAGE in built["_source"]["pages"]
+
+
+def test_a_forward_access_sessions_page_no_longer_saying_which_keys_its_call_carries_is_refused():
+    with pytest.raises(ValueError, match="no longer says once which keys of the initial request"):
+        f.build(fetcher(fas=FAS.replace("are not used in FAS requests", "are dropped")))
+    with pytest.raises(ValueError, match="no longer says once which keys of the initial request"):
+        f.build(fetcher(fas=FAS.replace("reaches a public AWS service endpoint", "reaches an endpoint")))
+    with pytest.raises(ValueError, match=r"does not describe \['aws:SourceIPv6'\]"):
+        f.build(fetcher(fas=FAS.replace("aws:SourceIP</code>", "aws:SourceIPv6</code>")))
+    with pytest.raises(ValueError, match=r"both uses and does not use \['aws:SourceIp'\]"):
+        f.build(fetcher(fas=FAS.replace("aws:SourceVpc</code>, and", "aws:SourceIp</code>, and")))
+    with pytest.raises(ValueError, match="no longer says 'Context key names are not case-sensitive.'"):
+        f.build(fetcher(condition=CONDITION.replace("are not case-sensitive", "are case-insensitive")))
 
 
 def test_the_sentence_saying_which_services_of_the_chain_a_key_holds_is_copied():

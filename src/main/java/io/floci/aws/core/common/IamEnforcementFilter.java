@@ -700,6 +700,9 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                 }
             }
         }
+        // The keys a forwarded call carries are those the request's own resources were decided on, whatever the
+        // checks after them are decided on, as the filter's forwarded checks and the deferred ones read them.
+        requestContext.settleForwardedConnectionKeys();
         if (abortIfRolePassDenied(ctx, caller, principal, callerArns.orElse(null), action,
                 resolvedOperation.operation(), credentialScope, region, regionCalled(action, resources, region),
                 accountId, akid)) {
@@ -1907,12 +1910,19 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                 // The keys of the access point the request was made through, or of the one the resource names.
                 conditionContextResolver.putAccessPointKeys(resolvedOperation(ctx), resource, ctx, effectiveContext);
                 // The keys are those of the connection the request's own action is routed on, which a role it passes
-                // is checked with too; the endpoint's policy decides only the actions of the endpoint's service.
-                RequestConnection connection = routed(requestConnection(), operationAction,
-                        regionCalled(operationAction, resource, region));
+                // is checked with too; the endpoint's policy decides only the actions of the endpoint's service. A
+                // call the service makes as the caller takes the request's own keys a forwarded call carries.
+                boolean forwardedCall = IamConditionContextResolver.isForwardedCall(effectiveContext);
+                RequestConnection connection = decidedConnection(requestConnection(), operationAction,
+                        regionCalled(operationAction, resource, region), effectiveContext);
                 IamConditionContextResolver.putConnectionKeys(effectiveContext, connection, action);
-                RequestConnection checkedConnection = action.equals(operationAction)
-                        ? connection : routed(requestConnection(), action, regionCalled(action, resource, region));
+                if (!forwardedCall) {
+                    requestContext.decidedOnForwardedConnectionKeys(
+                            IamConditionContextResolver.forwardedConnectionKeys(effectiveContext));
+                }
+                RequestConnection checkedConnection = action.equals(operationAction) ? connection
+                        : decidedConnection(requestConnection(), action, regionCalled(action, resource, region),
+                                effectiveContext);
                 ResourcePolicyDecision resourcePolicyDecision = ResourcePolicyProviders.withGrants(
                         resourcePolicyProviders, evaluator, IamPolicyEvaluator.withRequirement(
                                 evaluator.evaluateResourcePolicyFor(effectiveResourcePolicies, principal, action,
@@ -2406,7 +2416,9 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
     /**
      * {@link #authorizeAdditionalResource(String, String, String, Map)} for a request another service sends on with the
      * caller's own credential, as {@link #authorizeForwardedEntryResource} has it: it carries none of this
-     * connection's keys, and no endpoint policy of this connection applies to it.
+     * connection's keys, and no endpoint policy of this connection applies to it. A call made with forward access
+     * sessions ({@code requestConditions} holding the values the guide gives one) carries the request's own source
+     * address as the request carried it ({@link #decidedConnection}).
      */
     public void authorizeForwardedResource(String authorizationHeader, String action, String resource,
                                            Map<String, List<String>> requestConditions) {
@@ -2444,8 +2456,9 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
      * the handler's operation ({@link IamAuthorizedActions#forwarded}), as {@link #abortIfForwardedDenied} checks a
      * snapshot's key: {@code use}'s action on the resource {@code name} names in the action's service, found in the
      * account and Region an ARN names, else in {@code account}, the caller's where it is null, and {@code region},
-     * checked as the caller against the resource's own policy with {@code aws:ViaAWSService} true and the action's
-     * {@code ViaService} key naming the service's endpoint there. An S3 PutObject encrypting with a customer managed
+     * checked as the caller against the resource's own policy with {@code aws:ViaAWSService} true, the action's
+     * {@code ViaService} key naming the service's endpoint there, and the request's own source address as the request
+     * carried it ({@link #decidedConnection}). An S3 PutObject encrypting with a customer managed
      * key has S3 ask KMS for {@code kms:GenerateDataKey} so, and an AWS managed key is decided by the key policy it
      * holds. Nothing is checked for a name the action's service holds nothing under, which the handler takes as it
      * does with IAM enforcement off; one it holds but no longer acts on
@@ -2825,7 +2838,8 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
     /**
      * {@link #serviceRequestRefusal(String, String)} for the caller of the current request, to be asked on any thread
      * and after the request was answered: a query learns some of what it writes only while it runs. The connection the
-     * request arrived on still gives the condition keys, its source address among them. A caller IAM no longer holds
+     * request arrived on still gives the condition keys, through no VPC endpoint, and its source address only as the
+     * request carried it ({@link #decidedConnection}). A caller IAM no longer holds
      * by then (a deleted user, key or role, an expired session), or whose access key is no longer active, is refused,
      * as {@link #filter} refuses a request signed with such a key, and as no policy allows a principal that is gone
      * anything: the IAM user guide's forward access sessions page says "The service that receives a subsequent FAS
@@ -2846,7 +2860,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
             return CallerRequestCheck.UNCHECKED;
         }
         DeferredCaller caller = deferredCaller();
-        return (endpoint, action, resource) -> caller.call(() -> {
+        return (endpoint, action, resource) -> caller.call(requestContext, () -> {
             Map<String, List<String>> calledVia = new HashMap<>();
             IamConditionContextResolver.putForwardingService(calledVia, endpoint);
             return serviceRequestRefusal(List.of(new RequestResources.StatementRequest(action, resource)),
@@ -2863,14 +2877,15 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
      * carries ({@link IamConditionContextResolver#forwardedConditions}). Nothing is checked for a name its service
      * holds nothing under, and one it holds but no longer acts on (a disabled key) is refused, as
      * {@link #authorizeForwarded} decides them. It is decided on no connection, as {@link #authorizeForwarded} decides
-     * it: the service sends the request, not the caller over the connection its own request arrived on.
+     * it: the service sends the request, not the caller over the connection its own request arrived on. It carries the
+     * request's own source address as the request carried it ({@link #decidedConnection}).
      */
     public ForwardedRequestCheck forwardedRequestCheck() {
         if (!enforces()) {
             return ForwardedRequestCheck.UNCHECKED;
         }
         DeferredCaller caller = deferredCaller();
-        return (calledVia, use, name, account, region, request) -> caller.call(
+        return (calledVia, use, name, account, region, request) -> caller.call(requestContext,
                 () -> deferredForwardedRefusal(caller, calledVia, use, name, account, region, request));
     }
 
@@ -2920,14 +2935,14 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
 
         @Override
         public Optional<String> action(String action, String resource) {
-            return caller.call(() -> serviceRequestRefusal(
+            return caller.call(requestContext, () -> serviceRequestRefusal(
                     List.of(new RequestResources.StatementRequest(action, resource)), caller.connection(), Map.of(),
                     caller.callerArn(), false));
         }
 
         @Override
         public Optional<String> held(IamAuthorizedActions.HeldUse held, String resource) {
-            return caller.call(() -> deferredHeldRefusal(caller, held, resource));
+            return caller.call(requestContext, () -> deferredHeldRefusal(caller, held, resource));
         }
     }
 
@@ -2994,11 +3009,16 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
      * credentials and connection, and the caller's ARN as the request named it.
      */
     private record DeferredCaller(String accountId, String region, String partition, String accessKeyId,
-                                  String sessionToken, RequestConnection connection, String callerArn) {
+                                  String sessionToken, RequestConnection connection, String callerArn,
+                                  Map<String, List<String>> forwardedConnectionKeys) {
 
-        /** {@code body} with the request's credentials in scope ({@link RequestScopes#callAsCaller}). */
-        <T> T call(Supplier<T> body) {
-            return RequestScopes.callAsCaller(accountId, region, accessKeyId, sessionToken, body);
+        /**
+         * {@code body} with the request's credentials in scope ({@link RequestScopes#callAsCaller}), and the request's
+         * keys a call a service makes for it carries ({@link RequestContext#callWithForwardedConnectionKeys}).
+         */
+        <T> T call(RequestContext context, Supplier<T> body) {
+            return RequestScopes.callAsCaller(accountId, region, accessKeyId, sessionToken,
+                    () -> context.callWithForwardedConnectionKeys(forwardedConnectionKeys, body));
         }
     }
 
@@ -3007,7 +3027,8 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         String accessKeyId = requestContext.getAccessKeyId();
         return new DeferredCaller(accountId, requestRegion(), requestPartition(), accessKeyId,
                 requestContext.getSessionToken(), requestConnection(), accessKeyId == null ? null
-                        : callerArn(iamService.resolveCallerArns(accessKeyId).orElse(null), accountId, accessKeyId));
+                        : callerArn(iamService.resolveCallerArns(accessKeyId).orElse(null), accountId, accessKeyId),
+                requestContext.getForwardedConnectionKeys());
     }
 
     private Optional<String> deferredForwardedRefusal(DeferredCaller caller, String calledVia,
@@ -3298,6 +3319,26 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
     }
 
     /**
+     * The connection a request for {@code action} called in {@code region} is decided on: {@code connection}
+     * {@link #routed}, or, for a call a service makes with forward access sessions ({@code context} holding the values
+     * the guide gives one), {@code connection} through no VPC endpoint, as the forward access sessions page says the
+     * values a VPC endpoint gives the initial request "are not used in FAS requests"
+     * ({@link IamGlobalConditionKeys.ForwardedConnection#NOT_USED}), so the endpoint's policy does not decide it
+     * either.
+     * Such a call has {@code context} take the request's own value of each key the page says it carries the same
+     * value of ({@link RequestContext#getForwardedConnectionKeys}): the address of a request that reached a public
+     * endpoint, none of one made through a VPC endpoint.
+     */
+    private RequestConnection decidedConnection(RequestConnection connection, String action, String region,
+                                                Map<String, List<String>> context) {
+        if (!IamConditionContextResolver.isForwardedCall(context)) {
+            return routed(connection, action, region);
+        }
+        requestContext.getForwardedConnectionKeys().forEach(context::putIfAbsent);
+        return connection == null ? null : connection.through(null);
+    }
+
+    /**
      * The Region a request for {@code action} on {@code resource}, signed for {@code region}, is called in, which its
      * connection is routed in and the keys that take the Region called hold: the resource's own for a service that
      * serves a resource only at its Region's endpoint ({@link IamGlobalConditionKeys#calledInResourceRegion}), as S3
@@ -3372,7 +3413,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
      * {@link ResourcePolicyProvider}, under the account they belong to. The grants on the resource decide beside its
      * policy either way ({@link ResourcePolicyProviders#withGrants}): a copy's source S3 decided the bucket policy of
      * is still shared by its ACL. {@code connection} gives the context its keys
-     * ({@link IamConditionContextResolver#putConnectionKeys}).
+     * ({@link IamConditionContextResolver#putConnectionKeys}), as {@link #decidedConnection} decides it.
      */
     private Decided decideAs(Caller caller, String accountId, String region, String action, String resource,
                              Map<String, List<String>> conditionContext, ResourcePolicyDecision resourcePolicyDecision,
@@ -3406,7 +3447,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         String calledIn = regionCalled(action, resource, region);
         Map<String, List<String>> effectiveContext = IamConditionContextResolver.withGlobalContext(
                 conditionContext, resource, calledIn, accountId, effectiveOwnerAccountId, action);
-        RequestConnection routedConnection = routed(connection, action, calledIn);
+        RequestConnection routedConnection = decidedConnection(connection, action, calledIn, effectiveContext);
         IamConditionContextResolver.putConnectionKeys(effectiveContext, routedConnection, action);
         RequestPrincipal principal = RequestPrincipal.caller(caller.arns().orElse(null));
         ResourcePolicyDecision policyDecision = effectiveDecision != null ? effectiveDecision
