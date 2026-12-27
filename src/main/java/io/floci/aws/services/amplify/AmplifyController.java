@@ -49,14 +49,17 @@ public class AmplifyController {
 
     private final AmplifyService service;
     private final AmplifyDeploymentService deployments;
+    private final AmplifyAccessLogs accessLogs;
     private final RegionResolver regionResolver;
     private final ObjectMapper objectMapper;
 
     @Inject
     public AmplifyController(AmplifyService service, AmplifyDeploymentService deployments,
-                             RegionResolver regionResolver, ObjectMapper objectMapper) {
+                             AmplifyAccessLogs accessLogs, RegionResolver regionResolver,
+                             ObjectMapper objectMapper) {
         this.service = service;
         this.deployments = deployments;
+        this.accessLogs = accessLogs;
         this.regionResolver = regionResolver;
         this.objectMapper = objectMapper;
     }
@@ -93,6 +96,15 @@ public class AmplifyController {
     public Response deleteApp(@Context HttpHeaders headers, @PathParam("appId") String appId) {
         DeletedApp deleted = service.deleteApp(appId, region(headers));
         return one("app", deleted(appNode(deleted.app(), deleted.productionBranch())));
+    }
+
+    @POST
+    @Path("/apps/{appId}/accesslogs")
+    @Consumes(MediaType.APPLICATION_JSON)
+    public Response generateAccessLogs(@Context HttpHeaders headers, @PathParam("appId") String appId, String body) {
+        ObjectNode response = objectMapper.createObjectNode();
+        return Response.ok(response.put("logUrl", accessLogs.generate(appId, readTree(body), region(headers))))
+                .build();
     }
 
     @POST

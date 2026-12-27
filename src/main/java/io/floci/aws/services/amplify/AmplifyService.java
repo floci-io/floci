@@ -1,5 +1,6 @@
 package io.floci.aws.services.amplify;
 
+import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsPartition;
@@ -54,7 +55,7 @@ import java.util.regex.Pattern;
 
 /** Amplify Hosting's apps, branches, webhooks and backend environments, kept per account and Region. */
 @ApplicationScoped
-public class AmplifyService implements Resettable, TagHandler {
+public class AmplifyService implements AccountPurgeable, Resettable, TagHandler {
 
     static final String SERVICE = "amplify";
 
@@ -97,6 +98,7 @@ public class AmplifyService implements Resettable, TagHandler {
     private final AccountAwareStorageBackend<Webhook> webhooks;
     private final AccountAwareStorageBackend<BackendEnvironment> environments;
     private final AmplifyJobStore jobs;
+    private final AmplifyVisits visits;
     private final RegionResolver regionResolver;
     // Taken before a Region's lock, never inside it.
     private final Object pinLock = new Object();
@@ -104,24 +106,26 @@ public class AmplifyService implements Resettable, TagHandler {
     private final SecureRandom random = new SecureRandom();
 
     @Inject
-    public AmplifyService(StorageFactory storageFactory, AmplifyJobStore jobs, RegionResolver regionResolver) {
+    public AmplifyService(StorageFactory storageFactory, AmplifyJobStore jobs, AmplifyVisits visits,
+                          RegionResolver regionResolver) {
         this(storageFactory.create(SERVICE, "amplify-apps.json", new TypeReference<Map<String, App>>() {}),
                 storageFactory.create(SERVICE, "amplify-branches.json", new TypeReference<Map<String, Branch>>() {}),
                 storageFactory.create(SERVICE, "amplify-webhooks.json", new TypeReference<Map<String, Webhook>>() {}),
                 storageFactory.create(SERVICE, "amplify-backend-environments.json",
                         new TypeReference<Map<String, BackendEnvironment>>() {}),
-                jobs, regionResolver);
+                jobs, visits, regionResolver);
     }
 
     AmplifyService(AccountAwareStorageBackend<App> apps, AccountAwareStorageBackend<Branch> branches,
                    AccountAwareStorageBackend<Webhook> webhooks,
                    AccountAwareStorageBackend<BackendEnvironment> environments, AmplifyJobStore jobs,
-                   RegionResolver regionResolver) {
+                   AmplifyVisits visits, RegionResolver regionResolver) {
         this.apps = apps;
         this.branches = branches;
         this.webhooks = webhooks;
         this.environments = environments;
         this.jobs = jobs;
+        this.visits = visits;
         this.regionResolver = regionResolver;
     }
 
@@ -153,7 +157,7 @@ public class AmplifyService implements Resettable, TagHandler {
             if (inRegion(apps, region + "/").size() >= MAX_APPS) {
                 throw limitExceeded("You have reached the maximum number of apps in this account: " + MAX_APPS + ".");
             }
-            String appId = pinnedId == null ? newAppId(region) : pinnedId;
+            String appId = pinnedId == null ? newAppId() : pinnedId;
             app.setAppId(appId);
             app.setAppArn(regionResolver.buildArn(SERVICE, region, "apps/" + appId));
             app.setDefaultDomain(appId + "." + DEFAULT_DOMAIN);
@@ -206,6 +210,7 @@ public class AmplifyService implements Resettable, TagHandler {
                 environments.delete(inAppKey(region, appId, environment.getEnvironmentName()));
             }
             apps.delete(appKey(region, appId));
+            visits.deleteOfApp(app);
             return new DeletedApp(app, productionBranch);
         }
     }
@@ -527,6 +532,12 @@ public class AmplifyService implements Resettable, TagHandler {
         branches.clear();
         webhooks.clear();
         environments.clear();
+        visits.clear();
+    }
+
+    @Override
+    public void purgeAccount(String accountId) {
+        visits.deleteOfAccount(accountId);
     }
 
     /**
@@ -657,7 +668,7 @@ public class AmplifyService implements Resettable, TagHandler {
         return branchName.replaceAll("[^A-Za-z0-9-]", "-");
     }
 
-    private String newAppId(String region) {
+    private String newAppId() {
         String id;
         do {
             StringBuilder made = new StringBuilder("d");
@@ -665,7 +676,7 @@ public class AmplifyService implements Resettable, TagHandler {
                 made.append(ID_ALPHABET.charAt(random.nextInt(ID_ALPHABET.length())));
             }
             id = made.toString();
-        } while (apps.get(appKey(region, id)).isPresent());
+        } while (inAnyAccount(id).isPresent());
         return id;
     }
 
@@ -792,7 +803,7 @@ public class AmplifyService implements Resettable, TagHandler {
         return found;
     }
 
-    private App requireApp(String appId, String region) {
+    App requireApp(String appId, String region) {
         return apps.get(appKey(region, appId))
                 .orElseThrow(() -> new AwsException("NotFoundException", "App " + appId + " not found.", 404));
     }

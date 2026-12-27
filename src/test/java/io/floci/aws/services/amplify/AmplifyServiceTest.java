@@ -44,7 +44,9 @@ class AmplifyServiceTest {
         service = new AmplifyService(AccountAwareStorageBackend.inMemory(ACCOUNT),
                 AccountAwareStorageBackend.inMemory(ACCOUNT), AccountAwareStorageBackend.inMemory(ACCOUNT),
                 AccountAwareStorageBackend.inMemory(ACCOUNT),
-                new AmplifyJobStore(AccountAwareStorageBackend.inMemory(ACCOUNT), mock(S3Service.class)),
+                new AmplifyJobStore(AccountAwareStorageBackend.inMemory(ACCOUNT), mock(S3Service.class),
+                        new RegionResolver(REGION, ACCOUNT)),
+                new AmplifyVisits(),
                 new RegionResolver(REGION, ACCOUNT));
     }
 

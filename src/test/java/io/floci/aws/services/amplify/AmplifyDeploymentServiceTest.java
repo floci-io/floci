@@ -63,7 +63,8 @@ class AmplifyDeploymentServiceTest {
     private final Deque<Runnable> workers = new ArrayDeque<>();
     private final S3Service s3 = mock(S3Service.class);
     private final AccountAwareStorageBackend<Job> stored = AccountAwareStorageBackend.inMemory(ACCOUNT);
-    private final AmplifyJobStore jobs = new AmplifyJobStore(stored, s3);
+    private final AmplifyJobStore jobs = new AmplifyJobStore(stored, s3,
+            new RegionResolver(REGION, ACCOUNT));
     private AmplifyService amplify;
     private AmplifyDeploymentService deployments;
     private String appId;
@@ -72,7 +73,8 @@ class AmplifyDeploymentServiceTest {
     void setUp() {
         amplify = new AmplifyService(AccountAwareStorageBackend.inMemory(ACCOUNT),
                 AccountAwareStorageBackend.inMemory(ACCOUNT), AccountAwareStorageBackend.inMemory(ACCOUNT),
-                AccountAwareStorageBackend.inMemory(ACCOUNT), jobs, new RegionResolver(REGION, ACCOUNT));
+                AccountAwareStorageBackend.inMemory(ACCOUNT), jobs, new AmplifyVisits(),
+                new RegionResolver(REGION, ACCOUNT));
         deployments = deploymentsAt(START);
         when(s3.ownsBucket(anyString())).thenReturn(true);
         appId = amplify.createApp(json("{\"name\":\"site\"}"), REGION).getAppId();

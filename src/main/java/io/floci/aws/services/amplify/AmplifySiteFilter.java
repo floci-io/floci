@@ -16,6 +16,7 @@ import jakarta.ws.rs.container.PreMatching;
 import jakarta.ws.rs.core.UriBuilder;
 import jakarta.ws.rs.ext.Provider;
 
+import java.time.Instant;
 import java.util.Locale;
 import java.util.Optional;
 
@@ -46,7 +47,8 @@ public class AmplifySiteFilter implements ContainerRequestFilter {
     }
 
     /** A request to a site, as the visitor sent it. The branch is empty when the app has none of the host's name. */
-    record Visit(Optional<HostedBranch> branch, String host, String rawPath, String rawQuery) {
+    record Visit(HostedApp app, Optional<HostedBranch> branch, Instant at, String host, String rawPath,
+                 String rawQuery) {
     }
 
     /** Whether a filter for custom domains or distributions, which run before this one, took the request. */
@@ -70,8 +72,9 @@ public class AmplifySiteFilter implements ContainerRequestFilter {
         String uri = currentVertxRequest.getCurrent().request().uri();
         int query = uri.indexOf('?');
         String rawPath = query < 0 ? uri : uri.substring(0, query);
-        currentVertxRequest.getCurrent().put(VISIT_KEY, new Visit(amplify.get().hostedBranch(app.get()),
-                host.replaceFirst(":\\d+$", ""), rawPath.startsWith("/") ? rawPath : "/",
+        currentVertxRequest.getCurrent().put(VISIT_KEY, new Visit(app.get(),
+                amplify.get().hostedBranch(app.get()), Instant.now(), host.replaceFirst(":\\d+$", ""),
+                rawPath.startsWith("/") ? rawPath : "/",
                 query < 0 ? null : uri.substring(query + 1)));
         request.setProperty(ROUTED_PROPERTY, Boolean.TRUE);
         request.setRequestUri(UriBuilder.fromUri(request.getUriInfo().getRequestUri())

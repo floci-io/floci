@@ -13,9 +13,11 @@ import software.amazon.awssdk.services.amplify.model.Stage;
 import software.amazon.awssdk.services.amplify.model.Webhook;
 import software.amazon.awssdk.services.s3.S3Client;
 
+import java.time.Instant;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -95,6 +97,8 @@ class AmplifyTest {
                 }
                 assertEquals(JobStatus.SUCCEED, job.summary().status());
                 assertEquals(1, client.listJobs(r -> r.appId(appId).branchName("main")).jobSummaries().size());
+                assertFalse(client.generateAccessLogs(r -> r.appId(appId).domainName(appId + ".amplifyapp.com")
+                        .startTime(Instant.now().minusSeconds(3600)).endTime(Instant.now())).logUrl().isEmpty());
             } finally {
                 try {
                     s3.deleteObject(r -> r.bucket(bucket).key("site/index.html"));
