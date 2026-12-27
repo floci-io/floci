@@ -16,6 +16,7 @@ import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.node.JsonNodeFactory;
 
 import java.util.HashMap;
 import java.util.List;
@@ -60,43 +61,29 @@ public class ApiGatewayIntegrationAuthorizer {
     }
 
     /**
-     * Whether a call made on a request that carries no caller identity may proceed. Neither a {@code $connect}
-     * authorizer nor a WebSocket route's integration has such an identity: an authorizer runs before the caller is
-     * known, and a WebSocket frame arrives over a connection no AWS principal signed. A REST request has one only on an
-     * {@code AWS_IAM} method. The caller-passthrough value names no role to call as there, so it decides nothing, and a
-     * resource naming it is left to the target's resource policy as one with no credentials is. An integration with a
-     * role calls as the role, which has to be one API Gateway can assume.
+     * Whether an integration, or a Lambda authorizer, may invoke {@code functionArn}, a function, version or alias:
+     * Lambda's {@code Invoke} of it, decided as {@link #serviceCallRefusal} decides any service's request. The
+     * request is read in the function's account, where Lambda runs it, which may be another than the API's.
      *
-     * @param credentials the integration's role ARN, or null or blank for none
-     * @param action      the IAM action, such as {@code lambda:InvokeFunction}
-     * @param resourceArn the target resource, or {@code *} for an action that acts on none
-     * @param region      the Region the call is made in, which a role's policies see as
-     *                    {@code aws:RequestedRegion}
-     * @param sourceArn   the execute-api ARN of the request
-     * @param accountId   the account that owns the API
+     * @param region              the function's Region, where Lambda authorizes the call
+     * @param sourceArn           the execute-api ARN of the request, or the authorizer's
+     * @param accountId           the account that owns the API
+     * @param callerAuthorization the verified credential of the request's caller, or null when it carries no caller
+     *                            identity: a {@code $connect} authorizer runs before the caller is known, and a
+     *                            WebSocket frame arrives over a connection no AWS principal signed
      */
-    public boolean mayCallWithoutCallerIdentity(String credentials, String action, String resourceArn, String region,
-            String sourceArn, String accountId) {
-        if (!config.services().iam().enforcementEnabled()) {
-            return true;
-        }
-        if (credentials == null || credentials.isBlank() || passesCallerThrough(credentials)) {
-            return serviceCalls.authorize(SERVICE, action, resourceArn, sourceArn, accountId) == Decision.ALLOW;
-        }
-        Optional<String> refusal = serviceRoles.refusal(credentials, accountId, ServicePrincipals.of(SERVICE),
-                sourceArn, List.of());
-        if (refusal.isEmpty()) {
-            refusal = roleAccess.refusal(credentials, action, resourceArn, region, Map.of());
-        }
-        refusal.ifPresent(reason -> LOG.infov("IAM enforcement DENY: API Gateway integration of {0}: {1}",
-                sourceArn, reason));
-        return refusal.isEmpty();
+    public boolean mayInvokeFunction(String credentials, String functionArn, String region, String sourceArn,
+                                     String accountId, String callerAuthorization) {
+        SentRequest invoke = SentRequest.json(
+                JsonNodeFactory.instance.objectNode().put("FunctionName", functionArn));
+        return serviceCallRefusal(credentials, "lambda", "Invoke", invoke, region, sourceArn, accountId,
+                AwsArnUtils.parse(functionArn).accountId(), callerAuthorization).isEmpty();
     }
 
     /**
      * Why an integration may not send {@code request}, the request for {@code action} of {@code service} as an
-     * integration URI names it, a JSON request or a Query request's form, on a request that carries no caller identity
-     * ({@link #mayCallWithoutCallerIdentity}), or nothing when it may, as {@link #serviceCallRefusal} decides it.
+     * integration URI names it, a JSON request or a Query request's form, on a request that carries no caller
+     * identity, or nothing when it may, as {@link #serviceCallRefusal} decides it.
      */
     public Optional<String> serviceRequestRefusal(String credentials, String service, String action,
                                                   SentRequest request, String region, String sourceArn,
@@ -128,6 +115,15 @@ public class ApiGatewayIntegrationAuthorizer {
     public Optional<ServiceCallRefusal> serviceCallRefusal(String credentials, String service, String action,
                                                            SentRequest request, String region, String sourceArn,
                                                            String accountId, String callerAuthorization) {
+        return serviceCallRefusal(credentials, service, action, request, region, sourceArn, accountId, accountId,
+                callerAuthorization);
+    }
+
+    /** As the public one, for a request whose names are those of {@code requestAccount}'s resources. */
+    private Optional<ServiceCallRefusal> serviceCallRefusal(String credentials, String service, String action,
+                                                            SentRequest request, String region, String sourceArn,
+                                                            String accountId, String requestAccount,
+                                                            String callerAuthorization) {
         if (!config.services().iam().enforcementEnabled()) {
             return Optional.empty();
         }
@@ -137,16 +133,17 @@ public class ApiGatewayIntegrationAuthorizer {
         Optional<ServiceCallRefusal> refusal;
         try {
             if (passthrough && callerAuthorization != null) {
-                refusal = callerRefusal(callerAuthorization, operation, request, partition, region, accountId)
+                refusal = callerRefusal(callerAuthorization, operation, request, partition, region, requestAccount)
                         .map(reason -> new ServiceCallRefusal(false, reason));
             } else if (credentials == null || credentials.isBlank() || passthrough) {
-                refusal = resourcePolicyRefusal(operation, request, partition, region, sourceArn, accountId)
+                refusal = resourcePolicyRefusal(operation, request, partition, region, sourceArn, accountId,
+                        requestAccount)
                         .map(reason -> new ServiceCallRefusal(false, reason));
             } else {
                 Optional<String> assume = serviceRoles.refusal(credentials, accountId, ServicePrincipals.of(SERVICE),
                         sourceArn, List.of());
                 refusal = assume.isPresent() ? assume.map(reason -> new ServiceCallRefusal(true, reason))
-                        : roleAccess.requestRefusal(credentials, operation, request, partition, region, accountId)
+                        : roleAccess.requestRefusal(credentials, operation, request, partition, region, requestAccount)
                                 .map(reason -> new ServiceCallRefusal(false, reason));
             }
         } catch (IllegalArgumentException e) {
@@ -182,8 +179,9 @@ public class ApiGatewayIntegrationAuthorizer {
     }
 
     private Optional<String> resourcePolicyRefusal(String operation, SentRequest request, String partition,
-                                                   String region, String sourceArn, String accountId) {
-        return roleAccess.requestRefusalAs(operation, request, partition, region, accountId, (check, context) ->
+                                                   String region, String sourceArn, String accountId,
+                                                   String requestAccount) {
+        return roleAccess.requestRefusalAs(operation, request, partition, region, requestAccount, (check, context) ->
                 serviceCalls.authorize(SERVICE, check.action(), check.resource(), sourceArn, accountId, context)
                         == Decision.ALLOW ? Optional.empty()
                         : Optional.of("no resource policy allows " + check.action() + " on " + check.resource()));
