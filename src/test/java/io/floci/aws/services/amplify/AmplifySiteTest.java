@@ -160,7 +160,7 @@ class AmplifySiteTest {
         branch.setBasicAuthCredentials(kept("branch:secret"));
         assertEquals(401, get("/", null, "app:secret").status());
         assertEquals(200, get("/", null, "branch:secret").status());
-        assertEquals(401, site.answer(hosted(), HOST, "/", null, "Basic %%%").status());
+        assertEquals(401, site.answer(hosted(), "GET", HOST, "/", null, "Basic %%%").status());
     }
 
     @Test
@@ -197,10 +197,110 @@ class AmplifySiteTest {
         assertEquals(matches, AmplifyHeaderRules.matches(pattern, path));
     }
 
+    @ParameterizedTest
+    @CsvSource(nullValues = "-", value = {
+        "GET, /, -, 0, -, /, -",
+        "GET, /blog/1, a=b, 0, -, /blog/1?a=b, -",
+        "POST, /api/a%20b, -, 0, -, /api/a%20b, -",
+        "GET, /_app/main.js, -, 200, _app/main.js, -, -",
+        "GET, /_app/missing.js, -, 404, -, -, -",
+        "GET, /_app/missing, -, 404, -, -, -",
+        "GET, /_app/page, -, 404, -, -, -",
+        "GET, /_app/, -, 200, _app/index.html, -, -",
+        "POST, /_app/main.js, -, 405, -, -, -",
+        "GET, /favicon.ico, -, 200, favicon.ico, -, -",
+        "GET, /feed.xml, x=1, 0, -, /feed.xml?x=1, -",
+        "HEAD, /feed.xml, -, 404, -, -, -",
+        "GET, /_image, -, 501, -, -, -",
+        "GET, /docs/a.html, -, 0, -, /docs/a.html, docs/a.html",
+        "HEAD, /docs/a, -, 0, -, /docs/a, -",
+        "GET, /old/1, x=1, 0, -, /blog/1?x=1, -",
+        "GET, /compute/default/server.js, -, 0, -, /compute/default/server.js, -",
+        "GET, /_app/../../compute/default/server.js, -, 404, -, -, -"})
+    void manifestRoutesARequestToAFileOrTheServer(String method, String path, String query, int status, String file,
+                                                  String serverUri, String notFound) throws IOException {
+        serverSide();
+        app.setCustomRules(List.of(new CustomRule("/old/<*>", "/blog/<*>", "200", null)));
+
+        Answer answer = site.answer(built(), method, HOST, path, query, null);
+
+        assertAnswer(answer, status, file == null ? null : "static/" + file, null);
+        assertEquals(serverUri, answer.server() == null ? null : answer.server().uri());
+        assertEquals("/feed.xml".equals(path) && serverUri != null,
+                answer.server() != null && answer.server().fallback());
+        if (notFound != null) {
+            assertAnswer(answer.server().notFound().orElseThrow(), 200, "static/" + notFound, null);
+        } else if (answer.server() != null) {
+            assertEquals(Optional.empty(), answer.server().notFound());
+        }
+    }
+
+    @Test
+    void ruleForMissingPathsLeavesTheServersPathsAlone() throws IOException {
+        serverSide();
+        app.setCustomRules(List.of(new CustomRule("/<*>", "/favicon.ico", "404", null)));
+
+        assertEquals("/blog/1", site.answer(built(), "GET", HOST, "/blog/1", null, null).server().uri());
+        assertAnswer(site.answer(built(), "GET", HOST, "/_app/missing.js", null, null), 404, "static/favicon.ico",
+                null);
+    }
+
+    @Test
+    void cacheControlOfARouteYieldsToTheSitesOwnHeaders() throws IOException {
+        serverSide();
+        assertEquals(Map.of("Cache-Control", "max-age=9"),
+                site.answer(built(), "GET", HOST, "/_app/main.js", null, null).headers());
+
+        app.setCustomHeaders("[{\"pattern\":\"**\",\"headers\":[{\"key\":\"Cache-Control\",\"value\":\"no-store\"}]}]");
+        assertEquals(Map.of("Cache-Control", "no-store"),
+                site.answer(built(), "GET", HOST, "/_app/main.js", null, null).headers());
+        assertEquals(Map.of(), site.answer(built(), "GET", HOST, "/", null, null).server().headers().apply(404));
+    }
+
+    @Test
+    void onlyABuildOfAServerSideAppHasAServer() throws IOException {
+        serverSide();
+        assertNull(site.answer(hosted(), "GET", HOST, "/", null, null).server());
+        assertEquals(405, site.answer(hosted(), "POST", HOST, "/", null, null).status());
+
+        HostedBranch hosted = built();
+        Job job = hosted.deployed().orElseThrow();
+        assertNull(site.answer(new HostedBranch(hosted.accountId(), hosted.region(), app, branch,
+                Optional.of(job.withBuild(new Job.Build("RELEASE", null, null, null, false)))), "GET", HOST, "/", null,
+                null).server());
+        // The platform of the app is that of its next job.
+        app.setPlatform("WEB");
+        assertEquals("/", site.answer(hosted, "GET", HOST, "/", null, null).server().uri());
+    }
+
+    /** Deploys a server-side rendered app with a route of each kind. */
+    private void serverSide() throws IOException {
+        deployed("deploy-manifest.json", "static/_app/main.js", "static/_app/page.html",
+                "static/_app/index.html", "static/favicon.ico", "static/docs/a.html",
+                "compute/default/server.js");
+        when(files.head(anyString(), eq(SITE + "deploy-manifest.json"), anyInt())).thenReturn("""
+                {"version": 1, "framework": {"name": "any", "version": "1"}, "imageSettings": {},
+                 "computeResources": [{"name": "default", "runtime": "nodejs22.x", "entrypoint": "server.js"}],
+                 "routes": [
+                  {"path": "/_app/*", "target": {"kind": "Static", "cacheControl": "max-age=9"}},
+                  {"path": "/_image", "target": {"kind": "ImageOptimization"}},
+                  {"path": "/docs/*", "target": {"kind": "Compute", "src": "default"}, "fallback": {"kind": "Static"}},
+                  {"path": "/compute/*", "target": {"kind": "Compute", "src": "default"}},
+                  {"path": "/*.*", "target": {"kind": "Static"}, "fallback": {"kind": "Compute", "src": "default"}},
+                  {"path": "/*", "target": {"kind": "Compute", "src": "default"}}]}
+                """.getBytes(StandardCharsets.UTF_8));
+    }
+
+    private HostedBranch built() {
+        HostedBranch manual = hosted();
+        return new HostedBranch(manual.accountId(), manual.region(), app, branch,
+                manual.deployed().map(job -> job.withBuild(new Job.Build("RELEASE", null, null, null, true))));
+    }
+
     @Test
     void branchWithoutADeploymentIsNotFound() {
         assertEquals(404, site.answer(new HostedBranch("000000000000", "us-east-1", app, branch, Optional.empty()),
-                HOST, "/", null, null).status());
+                "GET", HOST, "/", null, null).status());
     }
 
     @ParameterizedTest
@@ -216,11 +316,11 @@ class AmplifySiteTest {
     }
 
     private Answer get(String path, String query) {
-        return site.answer(hosted(), HOST, path, query, null);
+        return site.answer(hosted(), "GET", HOST, path, query, null);
     }
 
     private Answer get(String path, String query, String credentials) {
-        return site.answer(hosted(), HOST, path, query,
+        return site.answer(hosted(), "GET", HOST, path, query,
                 "Basic " + Base64.getEncoder().encodeToString(credentials.getBytes(StandardCharsets.UTF_8)));
     }
 

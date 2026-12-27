@@ -65,7 +65,7 @@ class AmplifyDeploymentServiceTest {
     private final AccountAwareStorageBackend<Job> stored = AccountAwareStorageBackend.inMemory(ACCOUNT);
     private final AmplifyBuilder builder = mock(AmplifyBuilder.class);
     private final AmplifyJobStore jobs = new AmplifyJobStore(stored, s3,
-            new RegionResolver(REGION, ACCOUNT), builder);
+            new RegionResolver(REGION, ACCOUNT), builder, mock(AmplifyCompute.class));
     private AmplifyService amplify;
     private AmplifyDeploymentService deployments;
     private String appId;

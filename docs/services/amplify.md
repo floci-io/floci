@@ -94,6 +94,7 @@ runs the builds of connected apps and the deployments of manually deployed ones.
 - `amplify.yml` at the root of the repository wins over the branch's `buildSpec`, and that over the app's. The backend
   phases run first, then the frontend's, all in one shell, so a `cd` applies to the later phases too. In a monorepo,
   `AMPLIFY_MONOREPO_APP_ROOT` names the application.
+- The files to deploy are in the `baseDirectory`, or in `.amplify-hosting` when that folder does not exist.
 - A build gets the environment variables of the app, the branch and the build specification, in that order, and AWS's
   own, such as `AWS_APP_ID`, `AWS_BRANCH` and `AWS_COMMIT_ID`. `_BUILD_TIMEOUT` is 5 to 120 minutes, and 30 by default.
 - `RELEASE` builds the branch's latest commit, or the `commitId` of the request. `RETRY` builds the commit of an old job
@@ -133,10 +134,38 @@ curl -H "Host: main.d1a2b3c4d5e6f7.amplifyapp.com" http://localhost:4566/
   most, and covers the last two when it names no times.
 - The two-label host names are not covered by Floci's own certificate, so use HTTP for them.
 
+### Server-side rendered apps
+
+An app with the platform `WEB_COMPUTE` that `StartJob` built can have a server, when its build output follows the
+[Amplify Hosting deployment specification](https://docs.aws.amazon.com/amplify/hosting/userguide/ssr-deployment-specification.html).
+The adapters for Nuxt, Astro, SvelteKit and other frameworks write it. A manual deployment stays static, as on AWS. A
+changed platform takes effect with the next job.
+
+- `deploy-manifest.json` is checked when the job deploys, and an invalid one fails its `DEPLOY` step with the reason.
+- Its `routes` lead a path to the files in `static` or to the server in `compute/default`, after `customRules` have been
+  applied. A `fallback` answers a `GET` that its target has nothing for, without the request's body. A file in `static`
+  has only its own path: `/about` does not serve `about.html`. `cacheControl` yields to the site's `customHeaders`.
+- The server runs in a container of `node:20`, `node:22` or `node:24`, whichever its `runtime` names, and has to listen
+  on port 3000. The first visitor starts it, so that request is slower, and the next deployment stops it. It needs
+  Docker.
+- The server is asked under the site's own host name, with `X-Forwarded-For`, `X-Forwarded-Proto` and
+  `X-Forwarded-Host`. Its answer is passed on as it comes, so a streamed page works.
+- A server that has exited is started again by the next request. One that does not start or fails a request is answered
+  with `500`, and one that takes longer than 15 minutes with `504`.
+- The environment variables of the app are for its builds and do not reach the server, as on AWS. Have a build command
+  write what it needs to a file the server reads. It does get a Region, placeholder credentials and `AWS_ENDPOINT_URL`,
+  so that an AWS SDK reaches Floci.
+- What the server writes goes to the log group `/aws/amplify/<appId>`, in a stream whose name starts with the branch.
+
 ## Not Implemented
 
 - A `200` rule whose target is another host (a reverse proxy) is answered with `502`.
-- Rewrite rules with a country condition, and serving server-side rendered apps.
+- Rewrite rules with a country condition.
+- Next.js apps as they are built: AWS turns `.next` into a server itself, and Floci fails the job. An adapter that
+  writes a `deploy-manifest.json` works.
+- Image optimization: a path that a route leads to `ImageOptimization` is answered with `501`.
+- For a server: the credentials of its compute role, the read-only file system outside `/tmp`, the limit of 5.72 MB on
+  an answer, and skew protection.
 - In a build: the `test` phases, the `cache` between builds, `discard-paths`, and credentials of the app's service role.
 - `totalNumberOfJobs` stays `0` for a connected app too.
 - The screenshots and artifact of a job's `VERIFY` step.
@@ -152,7 +181,7 @@ curl -H "Host: main.d1a2b3c4d5e6f7.amplifyapp.com" http://localhost:4566/
 | --- | --- | --- |
 | `FLOCI_SERVICES_AMPLIFY_ENABLED` | `true` | Enable or disable the service |
 | `FLOCI_SERVICES_AMPLIFY_DEFAULT_BUILD_IMAGE` | `node:22` | The image builds run in. It needs a shell, Bash and Git |
-| `FLOCI_SERVICES_AMPLIFY_DOCKER_NETWORK` | _(none)_ | Docker network for the build containers |
+| `FLOCI_SERVICES_AMPLIFY_DOCKER_NETWORK` | _(none)_ | Docker network for the containers of builds and servers |
 
 ## Examples
 

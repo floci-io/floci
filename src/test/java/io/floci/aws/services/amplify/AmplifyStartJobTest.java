@@ -5,6 +5,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.amplify.AmplifyBuilder.Commit;
 import io.floci.aws.services.amplify.AmplifyBuilder.Request;
+import io.floci.aws.services.amplify.AmplifyService.HostedBranch;
 import io.floci.aws.services.amplify.model.Job;
 import io.floci.aws.services.lambda.zip.ZipExtractor;
 import io.floci.aws.services.s3.PreSignedUrlGenerator;
@@ -30,10 +31,12 @@ import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.endsWith;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.atLeastOnce;
@@ -56,12 +59,14 @@ class AmplifyStartJobTest {
     private final AmplifyBuilder builder = mock(AmplifyBuilder.class);
     private AmplifyService amplify;
     private AmplifyDeploymentService deployments;
+    private final AmplifyCompute compute = mock(AmplifyCompute.class);
     private String appId;
 
     @BeforeEach
     void setUp() throws IOException {
         RegionResolver regions = new RegionResolver(REGION, ACCOUNT);
-        AmplifyJobStore jobs = new AmplifyJobStore(AccountAwareStorageBackend.inMemory(ACCOUNT), s3, regions, builder);
+        AmplifyJobStore jobs = new AmplifyJobStore(AccountAwareStorageBackend.inMemory(ACCOUNT), s3, regions, builder,
+                compute);
         amplify = new AmplifyService(AccountAwareStorageBackend.inMemory(ACCOUNT),
                 AccountAwareStorageBackend.inMemory(ACCOUNT), AccountAwareStorageBackend.inMemory(ACCOUNT),
                 AccountAwareStorageBackend.inMemory(ACCOUNT), jobs, new AmplifyVisits(), regions);
@@ -77,16 +82,30 @@ class AmplifyStartJobTest {
     }
 
     @Test
+    void deploymentReplacesTheServerOfTheOneBefore() {
+        for (int number = 0; number < 2; number++) {
+            deployments.startJob(appId, MAIN, json("{\"jobType\":\"RELEASE\"}"), REGION);
+            workers.remove().run();
+        }
+
+        HostedBranch hosted = amplify.hostedApp("main." + appId + ".amplifyapp.com").flatMap(amplify::hostedBranch)
+                .orElseThrow();
+        assertEquals(List.of(false, true), List.of(amplify.isDeployed(hosted, job("1")),
+                amplify.isDeployed(hosted, job("2"))));
+        verify(compute).stopReplacedBy(argThat(job -> job.number() == 2));
+    }
+
+    @Test
     void builtFilesAreDeployedAndTheJobNamesItsCommit() throws IOException {
         Job started = deployments.startJob(appId, MAIN, json("{\"jobType\":\"RELEASE\"}"), REGION);
         assertEquals(Job.PENDING, started.status());
-        assertEquals(new Job.Build("RELEASE", null, null, null), started.build());
+        assertEquals(new Job.Build("RELEASE", null, null, null, false), started.build());
         workers.remove().run();
 
         Job job = job("1");
         assertEquals(Job.SUCCEED, job.status());
         assertEquals(List.of("BUILD", "DEPLOY", "VERIFY"), job.steps().stream().map(Job.Step::stepName).toList());
-        assertEquals(new Job.Build("RELEASE", HEAD.id(), HEAD.message(), HEAD.time()), job.build());
+        assertEquals(new Job.Build("RELEASE", HEAD.id(), HEAD.message(), HEAD.time(), false), job.build());
         assertEquals("0000000001", amplify.getBranch(appId, MAIN, REGION).getActiveJobId());
         verify(s3).putObjectFromStream(anyString(), endsWith("/SITE/index.html"), any(), eq("text/html"), any());
 
@@ -95,6 +114,23 @@ class AmplifyStartJobTest {
         assertEquals(Optional.of("app"), request.buildSpec());
         assertEquals(Map.of("A", "app", "B", "branch", "_BUILD_TIMEOUT", "200"), request.variables());
         assertEquals(Duration.ofMinutes(120), request.timeout());
+    }
+
+    @Test
+    void serverSideAppWithoutAWorkingManifestFailsToDeploy() throws IOException {
+        amplify.updateApp(appId, json("{\"platform\":\"WEB_COMPUTE\"}"), REGION);
+        doAnswer(call -> {
+            Path site = Files.createDirectories(call.getArgument(1));
+            Files.writeString(site.resolve(AmplifyDeployManifest.FILE), "{\"version\":2}");
+            return null;
+        }).when(builder).build(any(), any(), any(), any());
+        deployments.startJob(appId, MAIN, json("{\"jobType\":\"RELEASE\"}"), REGION);
+        workers.remove().run();
+
+        Job.Step last = job("1").steps().getLast();
+        assertEquals("DEPLOY FAILED The deploy-manifest.json must have the version 1.",
+                last.stepName() + " " + last.status() + " " + last.statusReason());
+        assertNull(amplify.getBranch(appId, MAIN, REGION).getActiveJobId());
     }
 
     @Test

@@ -162,7 +162,8 @@ public class AmplifyDeploymentService implements Resettable {
         AmplifyRequestShapes.check("StartJob", List.of("appId", "branchName", "jobId", "jobType", "jobReason",
                 "commitId", "commitMessage"),
                 AmplifyService.identified(body).put("appId", appId).put("branchName", branchName));
-        if (amplify.requireApp(appId, region).getRepository() == null) {
+        App app = amplify.requireApp(appId, region);
+        if (app.getRepository() == null) {
             throw badRequest("Operation not supported for app that was not connected to a repository provider. Please "
                     + "use CreateDeployment and StartDeployment operations instead.");
         }
@@ -171,6 +172,7 @@ public class AmplifyDeploymentService implements Resettable {
         if (MANUAL.equals(type)) {
             throw badRequest("The job type MANUAL is for a manually deployed app.");
         }
+        boolean serverSide = AmplifySite.WEB_COMPUTE.equals(app.getPlatform());
         Build build;
         if (Job.RETRY.equals(type)) {
             String jobId = body.path("jobId").stringValue("");
@@ -181,10 +183,11 @@ public class AmplifyDeploymentService implements Resettable {
             if (retried == null) {
                 throw badRequest("The job " + jobId + " is a manual deployment, which has no build to retry.");
             }
-            build = new Build(type, retried.commitId(), retried.commitMessage(), retried.commitTime());
+            build = new Build(type, retried.commitId(), retried.commitMessage(), retried.commitTime(),
+                    serverSide);
         } else {
             build = new Build(type, given(body, "commitId"), given(body, "commitMessage"),
-                    AmplifyRequestShapes.timestamp(body, "commitTime").orElse(null));
+                    AmplifyRequestShapes.timestamp(body, "commitTime").orElse(null), serverSide);
         }
         return start(region, () -> {
             Job job = reserve(appId, branchName, region, null, null, null).withBuild(build);
@@ -436,6 +439,7 @@ public class AmplifyDeploymentService implements Resettable {
             }
             List<String> log = new ArrayList<>();
             log(log, "Starting deployment of job " + job.number() + " to branch " + job.branchName());
+            requireServable(job, site);
             if (!resetFence.isCurrent(generation)) {
                 LOG.infov("Amplify job {0} abandoned by an emulator reset", job.jobArn());
                 return;
@@ -463,6 +467,13 @@ public class AmplifyDeploymentService implements Resettable {
         }
     }
 
+    /** Reads the deploy manifest of a server-side rendered app, so that an invalid one fails its job. */
+    private static void requireServable(Job job, Path site) throws IOException {
+        if (AmplifySite.isServerSide(job)) {
+            AmplifyDeployManifest.of(site);
+        }
+    }
+
     private static List<Step> running(List<Step> done, String step, double start) {
         List<Step> steps = new ArrayList<>(done);
         steps.add(new Step(step, Job.RUNNING, start, null, null, false, false));
@@ -483,7 +494,8 @@ public class AmplifyDeploymentService implements Resettable {
                 .or(() -> Optional.ofNullable(app.getBuildSpec()).filter(spec -> !spec.isBlank()));
         builder.build(new AmplifyBuilder.Request(job, app.getRepository(), job.build().commitId(), buildSpec, variables,
                 buildTimeout(variables)), site, log, commit -> update(job, generation, current -> current.withBuild(
-                        new Build(job.build().type(), commit.id(), commit.message(), commit.time()))));
+                        new Build(job.build().type(), commit.id(), commit.message(), commit.time(),
+                                job.build().serverSide()))));
     }
 
     static Duration buildTimeout(Map<String, String> variables) {
@@ -516,6 +528,7 @@ public class AmplifyDeploymentService implements Resettable {
                 amplify.changeBranch(job.region(), job.appId(),
                         amplify.requireBranch(job.appId(), job.branchName(), job.region()),
                         branch -> branch.setActiveJobId(job.paddedNumber()));
+                jobs.stopReplacedServer(job);
             }
             return true;
         }
