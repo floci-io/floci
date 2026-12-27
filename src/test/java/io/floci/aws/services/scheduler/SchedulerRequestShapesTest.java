@@ -19,6 +19,7 @@ import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
+import static io.floci.aws.services.scheduler.TargetCheckTestSupport.assertValidationException;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -136,11 +137,8 @@ class SchedulerRequestShapesTest {
     }
 
     private static void assertRefused(String value, String constraint, Target target) {
-        AwsException refusal = assertThrows(AwsException.class,
-                () -> SchedulerRequestShapes.checkParameters(target));
-        assertEquals("ValidationException", refusal.getErrorCode());
-        assertEquals("1 validation error detected: " + value + " failed to satisfy constraint: " + constraint,
-                refusal.getMessage());
+        assertValidationException("1 validation error detected: " + value + " failed to satisfy constraint: "
+                + constraint, () -> SchedulerRequestShapes.checkParameters(target));
     }
 
     private static Map<String, String> entries(int count) {

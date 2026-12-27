@@ -1,6 +1,5 @@
 package io.floci.aws.services.scheduler;
 
-import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.scheduler.model.SqsParameters;
 import io.floci.aws.services.scheduler.model.Target;
 import org.junit.jupiter.api.Test;
@@ -8,9 +7,8 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import static io.floci.aws.services.scheduler.TargetCheckTestSupport.assertValidationException;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
-import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 
 class UniversalTargetInputTest {
 
@@ -155,9 +153,6 @@ class UniversalTargetInputTest {
     }
 
     private static void assertRefused(String message, Target target) {
-        AwsException refused = assertThrows(AwsException.class, () -> UniversalTargetInput.requireValid(target));
-        assertEquals("ValidationException", refused.getErrorCode());
-        assertEquals(400, refused.getHttpStatus());
-        assertEquals(message, refused.getMessage());
+        assertValidationException(message, () -> UniversalTargetInput.requireValid(target));
     }
 }

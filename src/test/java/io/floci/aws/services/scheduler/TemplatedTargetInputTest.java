@@ -10,6 +10,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import java.util.List;
 import java.util.stream.Stream;
 
+import static io.floci.aws.services.scheduler.TargetCheckTestSupport.assertValidationException;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -135,9 +136,6 @@ class TemplatedTargetInputTest {
     }
 
     private static void assertRefused(String message, String arn, String input) {
-        AwsException refused = assertThrows(AwsException.class, () -> requireValid(arn, input));
-        assertEquals("ValidationException", refused.getErrorCode());
-        assertEquals(400, refused.getHttpStatus());
-        assertEquals(message, refused.getMessage());
+        assertValidationException(message, () -> requireValid(arn, input));
     }
 }

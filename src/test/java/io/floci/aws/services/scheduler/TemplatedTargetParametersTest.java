@@ -1,6 +1,5 @@
 package io.floci.aws.services.scheduler;
 
-import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.scheduler.model.EcsParameters;
 import io.floci.aws.services.scheduler.model.EventBridgeParameters;
 import io.floci.aws.services.scheduler.model.EventBridgePutEventsV2Parameters;
@@ -14,9 +13,9 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import static io.floci.aws.services.scheduler.TargetCheckTestSupport.assertValidationException;
+import static io.floci.aws.services.scheduler.TargetCheckTestSupport.targetArn;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
-import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 
 class TemplatedTargetParametersTest {
 
@@ -105,10 +104,7 @@ class TemplatedTargetParametersTest {
     }
 
     private static void assertRefused(String message, Target target) {
-        AwsException refused = assertThrows(AwsException.class, () -> TemplatedTargetParameters.requireValid(target));
-        assertEquals("ValidationException", refused.getErrorCode());
-        assertEquals(400, refused.getHttpStatus());
-        assertEquals(message, refused.getMessage());
+        assertValidationException(message, () -> TemplatedTargetParameters.requireValid(target));
     }
 
     private static Target ecs(String taskDefinitionArn) {
@@ -120,8 +116,7 @@ class TemplatedTargetParametersTest {
     }
 
     private static Target target(String resource, String kinds) {
-        String[] parts = resource.split(":", 2);
-        Target target = new Target("arn:aws:" + parts[0] + ":us-east-1:000000000000:" + parts[1], null, "{}", null);
+        Target target = new Target(targetArn(resource), null, "{}", null);
         for (String kind : kinds == null ? new String[0] : kinds.split(" ")) {
             switch (kind) {
                 case "Ecs" -> target.setEcsParameters(
