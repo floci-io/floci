@@ -10,7 +10,7 @@ import jakarta.ws.rs.ext.Provider;
 
 /**
  * Routes requests signed for UI Builder under an internal prefix before JAX-RS matching, so a path-style request for
- * an S3 bucket named {@code app} or {@code export} still reaches S3.
+ * an S3 bucket named {@code app}, {@code export} or {@code tokens} still reaches S3.
  */
 @Provider
 @PreMatching
@@ -23,7 +23,8 @@ public class AmplifyUiBuilderRouteFilter implements ContainerRequestFilter {
     @Inject
     public AmplifyUiBuilderRouteFilter(ResolvedServiceCatalog catalog) {
         this.route = new SignedServiceRoute(catalog, AmplifyUiBuilderService.SERVICE, INTERNAL_PREFIX,
-                SignedServiceRoute.under("/app").or(SignedServiceRoute.under("/export")));
+                SignedServiceRoute.under("/app").or(SignedServiceRoute.under("/export"))
+                        .or(SignedServiceRoute.under("/tokens")));
     }
 
     @Override

@@ -33,6 +33,8 @@ UI Builder keeps the components, forms and themes of Amplify Studio for an envir
 | `StartCodegenJob` | Starts rendering the components, forms and themes of an environment as React code. |
 | `ListCodegenJobs` | Lists summaries of the code generation jobs of an environment, in pages. |
 | `GetCodegenJob` | Returns one code generation job, with the URL of its files once it is done. |
+| `ExchangeCodeForToken` | Answers an access token and a refresh token for the code of a Figma login. |
+| `RefreshToken` | Answers a new access token for a refresh token. |
 | `ListTagsForResource` | Lists the tags of a component, form or theme. |
 | `TagResource` | Adds or replaces tags on a component, form or theme. |
 | `UntagResource` | Removes tags from a component, form or theme. |
@@ -69,6 +71,20 @@ aws amplifyuibuilder list-themes --app-id "$APP_ID" --environment-name staging
 - Four jobs render at once; the others wait with the status `in_progress`.
 - Lists are in the order of creation, with at most 100 entities a page.
 
+### Figma tokens
+
+AWS documents `ExchangeCodeForToken` and `RefreshToken` only as "for internal use", so this is how Floci reads them, not
+recorded behavior. If you know what AWS does, please open an issue or a pull request.
+
+- The only provider is `figma`, and the members are those of
+  [Figma's OAuth token endpoints](https://developers.figma.com/docs/rest-api/oauth-apps/). Floci takes them as the
+  login of Amplify Studio's Figma import.
+- Floci never calls Figma. It accepts any code, and answers tokens it makes up, which Figma does not accept.
+- `RefreshToken` takes the refresh tokens Floci gave the account in the region, any number of times, and refuses others
+  with `400`.
+- `expiresIn` is when the access token expires, in seconds since the epoch, as AWS's reference calls it a date and time.
+  It is 90 days ahead, as long as Figma's tokens last. Floci itself does not expire the tokens.
+
 ## CloudFormation
 
 `AWS::AmplifyUIBuilder::Component`, `Form` and `Theme` take every property of their resource schemas. `Ref` returns
@@ -81,7 +97,6 @@ aws amplifyuibuilder list-themes --app-id "$APP_ID" --environment-name staging
 
 ## Not Implemented
 
-- `ExchangeCodeForToken` and `RefreshToken`, which AWS marks as for internal use.
 - The app and the environment are not looked up, so one that does not exist is accepted.
 - The `clientToken` of a create or update is ignored.
 - Service quotas.

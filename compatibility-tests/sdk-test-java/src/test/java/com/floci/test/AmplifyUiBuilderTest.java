@@ -23,6 +23,7 @@ import java.util.Map;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -126,6 +127,16 @@ class AmplifyUiBuilderTest {
                 HttpResponse.BodyHandlers.ofString());
         assertEquals(200, response.statusCode());
         return response.body();
+    }
+
+    @Test
+    void figmaTokens() {
+        try (AmplifyUiBuilderClient client = TestFixtures.amplifyUiBuilderClient()) {
+            String refreshToken = client.exchangeCodeForToken(r -> r.provider("figma")
+                    .request(b -> b.code("abc").redirectUri("https://studio.example.com/figma"))).refreshToken();
+            assertFalse(client.refreshToken(r -> r.provider("figma").refreshTokenBody(b -> b.token(refreshToken)))
+                    .accessToken().isEmpty());
+        }
     }
 
     @Test
