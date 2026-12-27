@@ -104,7 +104,8 @@ uses 50 when it is omitted, as for its other Athena lists; AWS's default is not
 documented and was not measured. Pass the opaque `NextToken` to continue; the
 final page omits it. Tokens are scoped to the action, account, region, catalog,
 database and `Expression`, and remain resumable after the table that ended a page
-is deleted. Invalid sizes or tokens return `InvalidRequestException`.
+is deleted, but not after Floci restarts. Invalid sizes or tokens return
+`InvalidRequestException`.
 
 `ListQueryExecutions` returns at most `MaxResults` IDs from the requested
 `WorkGroup`, defaulting to `primary`. Floci uses a bounded page of 50 when the

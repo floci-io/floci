@@ -167,9 +167,9 @@ class AthenaTableMetadataServiceTest {
     @Test
     void theLongestNamesGiveATokenTheCallAccepts() throws Exception {
         String database = "d".repeat(128);
-        String longest = "t".repeat(254);
+        String longest = "\u8868".repeat(254);
         createTables(database, List.of(longest + "a", longest + "b"));
-        String expression = "t*|" + "w".repeat(253);
+        String expression = longest.charAt(0) + "*|" + "w".repeat(253);
 
         String token = token(list(request(database).put("Expression", expression).put("MaxResults", 1)));
         assertEquals(List.of(longest + "b"),
