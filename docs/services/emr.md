@@ -1028,10 +1028,12 @@ holding the driver and its executors, or a command or a script. The cluster itse
   queries too only on a cluster with no workers as it starts, as Trino's deployment guide has a coordinator with workers
   run none (`node-scheduler.include-coordinator`), and a query it is asked before it has learnt of a worker waits for
   one, as Trino's `query-manager.required-workers`, 1, has it, about 20 seconds after Trino starts (measured on Trino
-  446). It listens on 8889: "By default, Amazon EMR configures the Presto web interface on the Presto coordinator to
-  use port 8889 (for PrestoDB and Trino)", or on the `http-server.http.port` of the cluster's `trino-config`, which
-  changes "Trino's config.properties file": its properties go there after Floci's, on the coordinator and on each
-  worker, as "configuration properties must be set on the coordinator and all worker nodes". A worker finds the
+  446). It listens on 8889: "By default, Amazon EMR configures the Presto web interface on the Presto coordinator to use
+  port 8889 (for PrestoDB and Trino)", or on the `http-server.http.port` of the cluster's `trino-config` (a value that
+  is not a port from 1 to 65535 still goes to Trino, which refuses it and does not start; only Floci's routes and the
+  workers' discovery URI use 8889 then), which changes "Trino's config.properties file": its properties go there after
+  Floci's, on the coordinator and on each worker, as "configuration properties must be set on the coordinator and all
+  worker nodes". A worker finds the
   coordinator on the primary node at that port, is reached at its node's host name (`node.internal-address`), as the
   node's addresses include a link-local one, and has the cluster's `trino-node`, `trino-log`, `trino-env`, catalogs,
   exchange manager and password authenticator, as the coordinator does, its catalogs' metastore on the primary node. It
@@ -1130,7 +1132,9 @@ holding the driver and its executors, or a command or a script. The cluster itse
   each worker with `presto.worker-memory-mb`, 2048 by default each, up to `presto.max-workers`, 4 by default, 80% of
   each container's memory PrestoDB's heap, where its image fixes 1 GB (EMR's `jvm.config` is "Not configurable"). "Trino
   and Presto can't run simultaneously on the same cluster", so a cluster that names both runs Trino. It listens on 8889,
-  or on the `http-server.http.port` of the cluster's `presto-config`, and its classifications are EMR's:
+  or on the `http-server.http.port` of the cluster's `presto-config` (one that is not a port from 1 to 65535 still goes
+  to Presto, which does not start, and only Floci's routes and the workers' discovery URI use 8889, as for Trino), and
+  its classifications are EMR's:
   `presto-config`, `presto-node`, `presto-log`, `presto-env`, `presto-password-authenticator` and each
   `presto-connector-<catalog>`, which "Change values in Presto's" files as Trino's change Trino's; it has no exchange
   manager. The coordinator runs PrestoDB's discovery server, which its workers announce themselves to; it runs the

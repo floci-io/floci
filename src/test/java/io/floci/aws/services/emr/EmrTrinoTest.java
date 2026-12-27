@@ -152,6 +152,9 @@ class EmrTrinoTest {
                 List.of(EmrQueryEngine.properties(moved).split("\n")));
         assertEquals(8890, EmrQueryEngine.port(moved));
         assertEquals(8889, EmrQueryEngine.port(Map.of("http-server.http.port", "eighty")));
+        // No port either, which the engine refuses as it starts: the primary node publishes EMR's in its place.
+        assertEquals(8889, EmrQueryEngine.port(Map.of("http-server.http.port", "70000")));
+        assertEquals(8889, EmrQueryEngine.port(Map.of("http-server.http.port", "0")));
         assertEquals("http://ip-10-0-0-1.ec2.internal:8890", EmrQueryEngine.server("ip-10-0-0-1.ec2.internal", 8890));
         // Its image's own health check, which asks the port config.properties names, without credentials.
         assertEquals(List.of("/usr/lib/trino/bin/health-check"), EmrTrino.READY_CHECK);
