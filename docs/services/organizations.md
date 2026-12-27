@@ -104,7 +104,10 @@ call `LeaveOrganization`. An account in no organization gets
   service can still store records for the account from such state; those are deleted after the next
   restart.
 - `DescribeEffectivePolicy` merges every policy of the requested type down the
-  root → OU → target chain, with the closest ancestor winning on conflicting keys. As on AWS,
+  root → OU → target chain. It applies `@@assign`, `@@append` and `@@remove` as far as
+  `@@operators_allowed_for_child_policies` of the policies above allows, and returns the result
+  without operators. When two policies of one target assign the same setting, the one attached
+  first counts. A member written without an operator is read as assigned. As on AWS,
   the access-control types (`SERVICE_CONTROL_POLICY`, `RESOURCE_CONTROL_POLICY`) are rejected.
 - A request member of the wrong JSON type, such as a `Tags` that is not a list or a string
   `MaxResults`, fails with `SerializationException` before the operation runs, worded as DynamoDB's
