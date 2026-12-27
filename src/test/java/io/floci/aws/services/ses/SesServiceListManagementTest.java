@@ -75,12 +75,12 @@ class SesServiceListManagementTest {
         contacts.createContactList(LIST, "desc", List.of(
                 new Topic("Sports", "Sports", "OPT_IN", "d"),
                 new Topic("Promos", "Promos", "OPT_OUT", "d")), List.of(), null, REGION);
-        contacts.createContact(LIST, "unsub@example.com", List.of(), true, null, REGION);
+        contacts.createContact(LIST, "unsub@example.com", List.of(), true, null, null, REGION);
         contacts.createContact(LIST, "sportsout@example.com",
-                List.of(new TopicPreference("Sports", "OPT_OUT")), false, null, REGION);
+                List.of(new TopicPreference("Sports", "OPT_OUT")), false, null, null, REGION);
         contacts.createContact(LIST, "sportsin@example.com",
-                List.of(new TopicPreference("Sports", "OPT_IN")), false, null, REGION);
-        contacts.createContact(LIST, "noprefs@example.com", List.of(), false, null, REGION);
+                List.of(new TopicPreference("Sports", "OPT_IN")), false, null, null, REGION);
+        contacts.createContact(LIST, "noprefs@example.com", List.of(), false, null, null, REGION);
     }
 
     private void send(List<String> to, String topicName) {
@@ -134,6 +134,24 @@ class SesServiceListManagementTest {
     void topicDefaultOptIn_sendsContactWithNoExplicitPreference() {
         send(List.of("noprefs@example.com"), "Sports");
         assertEquals(List.of("noprefs@example.com"), capturedRelayTo());
+    }
+
+    @Test
+    void contactDefaultOptOut_isSuppressedWithoutATopic() {
+        contacts.createContact(LIST, "quiet@example.com",
+                List.of(new TopicPreference("Sports", "OPT_IN")), false, null, "OPT_OUT", REGION);
+        send(List.of("quiet@example.com", "noprefs@example.com"), null);
+        assertEquals(List.of("noprefs@example.com"), capturedRelayTo());
+        assertTrue(contact("quiet@example.com").optsOutByDefault());
+    }
+
+    @Test
+    void contactDefaultOptOut_isSuppressedOnATopicWithoutAnExplicitOptIn() {
+        contacts.createContact(LIST, "quiet@example.com", List.of(), false, null, "OPT_OUT", REGION);
+        contacts.createContact(LIST, "sportsonly@example.com",
+                List.of(new TopicPreference("Sports", "OPT_IN")), false, null, "OPT_OUT", REGION);
+        send(List.of("quiet@example.com", "sportsonly@example.com"), "Sports");
+        assertEquals(List.of("sportsonly@example.com"), capturedRelayTo());
     }
 
     @Test
@@ -229,6 +247,14 @@ class SesServiceListManagementTest {
     void unsubscribeContact_withoutTopic_setsUnsubscribeAll() {
         contacts.unsubscribeContact(LIST, "sportsin@example.com", null, REGION);
         assertTrue(contact("sportsin@example.com").isUnsubscribeAll());
+    }
+
+    @Test
+    void unsubscribeContact_keepsTheContactDefaultStatus() {
+        contacts.createContact(LIST, "quiet@example.com", List.of(), false, null, "OPT_OUT", REGION);
+        contacts.unsubscribeContact(LIST, "quiet@example.com", "Sports", REGION);
+        contacts.unsubscribeContact(LIST, "quiet@example.com", null, REGION);
+        assertTrue(contact("quiet@example.com").optsOutByDefault());
     }
 
     @Test
@@ -355,7 +381,7 @@ class SesServiceListManagementTest {
         Topic receipts = new Topic("Receipts", "Receipts", "OPT_OUT", "d");
         receipts.setSubscriptionManagement("DISABLED");
         contacts.createContactList(LIST, "desc", List.of(receipts), List.of(), null, REGION);
-        contacts.createContact(LIST, "unsub@example.com", List.of(), true, null, REGION);
+        contacts.createContact(LIST, "unsub@example.com", List.of(), true, null, "OPT_OUT", REGION);
         configurationSet("cs-receipts", "Receipts");
 
         sendWith("cs-receipts", null, "unsub@example.com");

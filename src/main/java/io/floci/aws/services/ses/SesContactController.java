@@ -233,7 +233,7 @@ public class SesContactController {
             Boolean unsubscribeAll = parseUnsubscribeAll(request);
             String attributesData = JsonNodes.asText(request.path("AttributesData"), null);
             contactService.createContact(contactListName, emailAddress, prefs, unsubscribeAll,
-                    attributesData, region);
+                    attributesData, JsonNodes.asText(request.path("DefaultSubscriptionStatus"), null), region);
             LOG.infov("SES V2 CreateContact: {0} in {1}", emailAddress, contactListName);
             return Response.ok(objectMapper.createObjectNode()).build();
         } catch (AwsException e) {
@@ -306,7 +306,8 @@ public class SesContactController {
             Boolean unsubscribeAll = parseUnsubscribeAll(request);
             String attributesData = JsonNodes.asText(request.path("AttributesData"), null);
             contactService.updateContact(contactListName, emailAddress, prefs, prefsPresent,
-                    unsubscribeAll, attributesData, region);
+                    unsubscribeAll, attributesData,
+                    JsonNodes.asText(request.path("DefaultSubscriptionStatus"), null), region);
             LOG.infov("SES V2 UpdateContact: {0} in {1}", emailAddress, contactListName);
             return Response.ok(objectMapper.createObjectNode()).build();
         } catch (AwsException e) {
@@ -366,6 +367,7 @@ public class SesContactController {
             po.put("SubscriptionStatus", p.getSubscriptionStatus());
         }
         result.put("UnsubscribeAll", c.isUnsubscribeAll());
+        result.put("DefaultSubscriptionStatus", c.effectiveDefaultSubscriptionStatus());
         if (full && c.getAttributesData() != null) {
             result.put("AttributesData", c.getAttributesData());
         }
