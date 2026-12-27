@@ -12,7 +12,6 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
-import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
@@ -126,9 +125,8 @@ public class StepFunctionsActivityCfnProvisioner implements CfnResourceProvision
     }
 
     private void restoreTags(JsonNode snapshot) {
-        List<String> touched = new ArrayList<>();
-        snapshot.path("touched").forEach(key -> touched.add(JsonNodes.asText(key)));
-        reconcileTags(JsonNodes.asText(snapshot.path("arn")), touched, CfnRollback.snapshotTags(snapshot));
+        reconcileTags(JsonNodes.asText(snapshot.path("arn")), Ec2Tags.touchedKeys(snapshot),
+                CfnRollback.snapshotTags(snapshot));
     }
 
     private void reconcileTags(String arn, Collection<String> managedKeys, Map<String, String> desired) {

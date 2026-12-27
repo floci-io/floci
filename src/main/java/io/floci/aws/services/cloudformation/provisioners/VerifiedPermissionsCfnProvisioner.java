@@ -17,7 +17,6 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.util.HashMap;
 import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -385,11 +384,9 @@ public class VerifiedPermissionsCfnProvisioner implements CfnResourceProvisioner
                     verifiedPermissions.putSchema(schemaRequest(policyStoreId, schema == null ? EMPTY_SCHEMA : schema),
                             region);
                 }
-                Set<String> touched = new LinkedHashSet<>();
-                snapshot.path("touched").forEach(key -> touched.add(JsonNodes.asText(key)));
                 Map<String, String> priorTags = new LinkedHashMap<>();
                 snapshot.path("tags").properties().forEach(tag -> priorTags.put(tag.getKey(), JsonNodes.asText(tag.getValue())));
-                reconcileTags(restored.arn(), touched, priorTags, region);
+                reconcileTags(restored.arn(), Ec2Tags.touchedKeys(snapshot), priorTags, region);
                 Ec2Tags.restoreRecord(resource, TAG_KEYS_ATTR, snapshot);
             }
             case POLICY_TEMPLATE -> {
