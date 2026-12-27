@@ -8,6 +8,7 @@ import org.junit.jupiter.api.Test;
 
 import java.util.List;
 
+import static io.floci.aws.testing.LocaleTestSupport.withTurkishLocale;
 import static org.junit.jupiter.api.Assertions.*;
 
 class S3NotificationModelTest {
@@ -77,5 +78,19 @@ class S3NotificationModelTest {
     void filterRuleNameIsCaseInsensitive() {
         assertTrue(new FilterRule("Prefix", "images/").matches("images/photo.jpg"));
         assertTrue(new FilterRule("SUFFIX", ".jpg").matches("photo.jpg"));
+    }
+
+    @Test
+    void filterRuleNameIsCaseInsensitiveUnderTurkishLocale() {
+        withTurkishLocale(() -> {
+            assertTrue(new FilterRule("PREFIX", "images/").matches("images/photo.jpg"));
+            assertTrue(new FilterRule("SUFFIX", ".jpg").matches("images/photo.jpg"));
+            assertTrue(new FilterRule("PrEfIx", "images/").matches("images/photo.jpg"));
+            assertTrue(new FilterRule("SuFfIx", ".jpg").matches("images/photo.jpg"));
+            assertFalse(new FilterRule("PREFIX", "docs/").matches("images/photo.jpg"));
+            assertFalse(new FilterRule("SUFFIX", ".png").matches("images/photo.jpg"));
+            assertFalse(new FilterRule(null, "images/").matches("images/photo.jpg"));
+            assertFalse(new FilterRule("PREFIX", null).matches("images/photo.jpg"));
+        });
     }
 }
