@@ -12,6 +12,7 @@ import io.floci.aws.core.common.ServiceCallAuthorizer;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
 import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
+import io.floci.aws.services.iam.RoleResourceAccessAuthorizer.HeldDecision;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -97,8 +98,10 @@ public class ApiGatewayIntegrationAuthorizer {
      * integration URI names it, a JSON request or a Query request's form, or nothing when it may. The action is the
      * service's IAM namespace's ({@code cloudwatch} for the {@code monitoring} endpoint), and the checks are the ones
      * the same request made directly needs, each with the condition keys its resource gives a direct request, and
-     * the service-linked roles the request has its service create where the account has none yet
-     * ({@link RoleResourceAccessAuthorizer#requestRefusalAs}). An integration with a role calls as the role, which
+     * the requests the operation has its service make to another as the caller on what those resources hold
+     * (DynamoDB's {@code kms:Decrypt} on a table's customer managed key), and the service-linked roles the request has
+     * its service create where the account has none yet ({@link RoleResourceAccessAuthorizer#requestRefusalAs}). An
+     * integration with a role calls as the role, which
      * has to be one API Gateway can assume first. One without is decided by each target's resource policy, and so is
      * one naming the caller-passthrough value on a request that carries no caller identity; on one whose caller was
      * authenticated that value means the caller's own identity, and each check is asked of that caller
@@ -163,28 +166,48 @@ public class ApiGatewayIntegrationAuthorizer {
      */
     public record ServiceCallRefusal(boolean roleNotAssumable, String reason) {}
 
+    /**
+     * Each check asked of the caller whose credential {@code authorization} is, as a request API Gateway makes for
+     * it, and so each request the operation then has its service make to another as that caller, in the Region of
+     * its target, with the keys that request has; one on a target the service no longer acts on is refused.
+     */
     private Optional<String> callerRefusal(String authorization, String operation, SentRequest request,
                                            String partition, String region, String accountId) {
         return roleAccess.requestRefusalAs(operation, request, partition, region, accountId, (check, context) -> {
             Map<String, List<String>> forwarded = new HashMap<>(context);
             IamConditionContextResolver.putForwardedCallValues(forwarded);
-            try {
-                iamEnforcement.authorizeForwardedResource(authorization, check.action(), check.resource(), region,
-                        forwarded);
-                return Optional.empty();
-            } catch (AwsException denied) {
-                return Optional.of(denied.getMessage());
-            }
-        });
+            return forwardedRefusal(authorization, check.action(), check.resource(), region, forwarded);
+        }, HeldDecision.unlessUnusable(held ->
+                forwardedRefusal(authorization, held.use().action(), held.target(), held.region(), held.context())));
     }
 
+    private Optional<String> forwardedRefusal(String authorization, String action, String resource, String region,
+                                              Map<String, List<String>> context) {
+        try {
+            iamEnforcement.authorizeForwardedResource(authorization, action, resource, region, context);
+            return Optional.empty();
+        } catch (AwsException denied) {
+            return Optional.of(denied.getMessage());
+        }
+    }
+
+    /**
+     * Each check decided by its target's resource policy for API Gateway, and so each request the operation then has
+     * its service make to another for the same caller; one on a target the service no longer acts on is refused.
+     */
     private Optional<String> resourcePolicyRefusal(String operation, SentRequest request, String partition,
                                                    String region, String sourceArn, String accountId,
                                                    String requestAccount) {
         return roleAccess.requestRefusalAs(operation, request, partition, region, requestAccount, (check, context) ->
-                serviceCalls.authorize(SERVICE, check.action(), check.resource(), sourceArn, accountId, context)
-                        == Decision.ALLOW ? Optional.empty()
-                        : Optional.of("no resource policy allows " + check.action() + " on " + check.resource()));
+                resourcePolicyRefusal(check.action(), check.resource(), sourceArn, accountId, context),
+                HeldDecision.unlessUnusable(held -> resourcePolicyRefusal(held.use().action(), held.target(),
+                        sourceArn, accountId, held.context())));
+    }
+
+    private Optional<String> resourcePolicyRefusal(String action, String resource, String sourceArn,
+                                                   String accountId, Map<String, List<String>> context) {
+        return serviceCalls.authorize(SERVICE, action, resource, sourceArn, accountId, context) == Decision.ALLOW
+                ? Optional.empty() : Optional.of("no resource policy allows " + action + " on " + resource);
     }
 
     /** Whether the credentials are {@code arn:<partition>:iam::*:user/*}, the caller's identity and not a role. */

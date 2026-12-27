@@ -3,6 +3,7 @@ package io.floci.aws.services.iam;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.IamConditionContextResolver;
+import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.PassedRoleLookups;
 import io.floci.aws.core.common.RequestChecks;
 import io.floci.aws.core.common.RequestResources;
@@ -87,15 +88,17 @@ public class RoleResourceAccessAuthorizer {
      * Returns why the request for {@code operation}, a JSON request or a Query request's form, may not be made, as
      * {@code decision} decides each check the same request made directly needs
      * ({@link ResourceArnBuilder#requestChecks}) with the condition keys the request and its resource give it
-     * ({@link #checksRefusal}), then each service-linked role the request has its service create where the account
-     * has none yet ({@link #createdRolesRefusal}), or nothing when every check passes. An operation the tables do not
-     * read is refused, since nothing says what it may act on.
+     * ({@link #checksRefusal}), then as {@code held} decides each request the operation has its service make to
+     * another as the caller on what the records of the checks' resources hold ({@link #heldRefusalAs}), then each
+     * service-linked role the request has its service create where the account has none yet
+     * ({@link #createdRolesRefusal}), or nothing when every check passes: the order a direct request is decided in. An
+     * operation the tables do not read is refused, since nothing says what it may act on.
      */
     public Optional<String> requestRefusalAs(String operation, SentRequest request, String partition, String region,
-                                             String accountId, CheckDecision decision) {
-        return checksRefusal(operation, request, region, accountId,
-                resourceArns.requestChecks(operation, request, partition, region, accountId, null), decision)
-                .or(() -> createdRolesRefusal(operation, request, region, accountId, decision));
+                                             String accountId, CheckDecision decision, HeldDecision held) {
+        return requestRefusal(operation, request, region, accountId,
+                resourceArns.requestChecks(operation, request, partition, region, accountId, null), decision, held,
+                accountId);
     }
 
     /**
@@ -119,8 +122,24 @@ public class RoleResourceAccessAuthorizer {
                                          String accountId, List<RequestChecks.Check> checks) {
         CheckDecision decision = (check, context) ->
                 refusal(roleArn, check.action(), check.resource(), region, context, request.body());
+        return requestRefusal(operation, request, region, accountId, checks, decision, heldDecision(roleArn),
+                AwsArnUtils.parse(roleArn).accountId());
+    }
+
+    /**
+     * The first refusal of {@code request} for {@code operation} needing {@code checks}: of a check
+     * ({@link #checksRefusal}), then of a request the operation has its service make to another as the caller on what
+     * the records of the checks' resources hold, for a caller of {@code heldAccount} ({@link #heldRefusalAs}), then of
+     * a service-linked role it has its service create ({@link #createdRolesRefusal}), as a direct request is decided
+     * in that order: the filter decides its checks and held requests, and DynamoDB the roles it creates before the
+     * operation runs.
+     */
+    private Optional<String> requestRefusal(String operation, SentRequest request, String region, String accountId,
+                                            List<RequestChecks.Check> checks, CheckDecision decision,
+                                            HeldDecision held, String heldAccount) {
         return checksRefusal(operation, request, region, accountId, checks, decision)
-                .or(() -> heldRefusal(roleArn, operation, checks.stream().map(RequestChecks.Check::resource).toList()))
+                .or(() -> heldRefusalAs(operation, checks.stream().map(RequestChecks.Check::resource).toList(),
+                        heldAccount, held))
                 .or(() -> createdRolesRefusal(operation, request, region, accountId, decision));
     }
 
@@ -131,13 +150,25 @@ public class RoleResourceAccessAuthorizer {
      * operation reads or writes. A resource that is not an ARN holds nothing. Empty when it may, or for no operation.
      */
     public Optional<String> heldRefusal(String roleArn, String operation, Collection<String> resources) {
+        return heldRefusalAs(operation, resources, AwsArnUtils.parse(roleArn).accountId(), heldDecision(roleArn));
+    }
+
+    /**
+     * Why the requests {@code operation} has its service make to another as its caller, of {@code callerAccount}, on
+     * what the records of {@code resources} hold ({@link IamAuthorizedActions#heldUses}) may not be made, as
+     * {@code decision} decides each ({@link #heldUseRefusalAs}): DynamoDB's {@code kms:Decrypt} on the customer
+     * managed key of a table the operation reads or writes. A resource that is not an ARN holds nothing. Empty when
+     * each may be, or for no operation.
+     */
+    public Optional<String> heldRefusalAs(String operation, Collection<String> resources, String callerAccount,
+                                          HeldDecision decision) {
         if (operation == null) {
             return Optional.empty();
         }
         List<String> arns = resources.stream().filter(AwsArnUtils::isArn).distinct().toList();
         for (IamAuthorizedActions.HeldUse held : IamAuthorizedActions.heldUses(operation)) {
             for (String resource : arns) {
-                Optional<String> refusal = heldUseRefusal(roleArn, held, resource);
+                Optional<String> refusal = heldUseRefusalAs(held, resource, callerAccount, decision);
                 if (refusal.isPresent()) {
                     return refusal;
                 }
@@ -280,6 +311,33 @@ public class RoleResourceAccessAuthorizer {
         Optional<String> refusal(RequestChecks.Check check, Map<String, List<String>> context);
     }
 
+    /** Why a request an operation has its service make to another as its caller is refused, or nothing. */
+    @FunctionalInterface
+    public interface HeldDecision {
+        Optional<String> refusal(HeldRequest held);
+
+        /**
+         * The decision of a held request asked of a caller passed through or of the target's resource policy:
+         * {@code onUsable} on a target its service acts on, and on one it no longer acts on a refusal whatever the
+         * policies say, in the words the filter refuses one with for a direct request
+         * ({@link IamEnforcementFilter#accessDeniedMessage}).
+         */
+        static HeldDecision unlessUnusable(HeldDecision onUsable) {
+            return held -> held.usable() ? onUsable.refusal(held)
+                    : Optional.of(IamEnforcementFilter.accessDeniedMessage(held.use().action()));
+        }
+    }
+
+    /**
+     * A request an operation has its service make to another as its caller ({@link IamAuthorizedActions#heldUses}):
+     * {@code use}'s action on {@code target}, a resource of {@code account} in {@code region}, with the condition keys
+     * {@code context} and the JSON body {@code request}. {@code usable} is false for a target the action's service
+     * holds but no longer acts on (a disabled key, or one pending deletion), which that service refuses whatever the
+     * policies say; its context is then empty.
+     */
+    public record HeldRequest(IamAuthorizedActions.Forwarded use, String target, String account, String region,
+                              Map<String, List<String>> context, JsonNode request, boolean usable) {}
+
     /**
      * Returns why {@code roleArn} may not make {@code request}, the JSON body of a request for {@code action}, on the
      * resource of {@code type} its service holds under {@code name} in the account and Region given, or nothing when
@@ -325,6 +383,20 @@ public class RoleResourceAccessAuthorizer {
      * it ({@link ResourceArnBuilder#heldRefusal}), as is one it holds no longer.
      */
     public Optional<String> heldUseRefusal(String roleArn, IamAuthorizedActions.HeldUse held, String resource) {
+        return heldUseRefusalAs(held, resource, AwsArnUtils.parse(roleArn).accountId(), heldDecision(roleArn));
+    }
+
+    /**
+     * Why the request {@code held} gives an operation, made on what the record of the resource {@code resource} is or
+     * lies in holds by the operation's service as its caller, of {@code callerAccount}, may not be made, as
+     * {@code decision} decides it ({@link HeldRequest}) in that resource's account and Region, with the condition keys
+     * that request has ({@link IamConditionContextResolver#forwardedConditions}). Nothing is decided where that
+     * service holds no target there ({@link ResourceArnBuilder#heldTarget}). A target it holds but no longer acts on
+     * (a disabled key, or one pending deletion) is the decision's to refuse, and one it holds no longer is refused in
+     * the operation's own words where it has errors of its own for it ({@link ResourceArnBuilder#heldRefusal}).
+     */
+    private Optional<String> heldUseRefusalAs(IamAuthorizedActions.HeldUse held, String resource,
+                                              String callerAccount, HeldDecision decision) {
         Optional<RequestResources.Within> holder = RequestResources.within(resource, held.of());
         Optional<AwsException> refused = holder.flatMap(within -> resourceArns.heldRefusal(held, within));
         if (refused.isPresent()) {
@@ -335,14 +407,29 @@ public class RoleResourceAccessAuthorizer {
             return Optional.empty();
         }
         IamAuthorizedActions.Forwarded use = held.use();
-        if (!resourceArns.forwardedService(use).usable(target.get())) {
-            LOG.infov("Role {0} may not have {1} made on {2}, which its service does not act on", roleArn,
-                    use.action(), target.get());
-            return Optional.of(denied(roleArn, use.action(), target.get(), null));
-        }
         AwsArnUtils.Arn arn = AwsArnUtils.parse(holder.get().arn());
-        return forwardedRefusal(roleArn, use, target.get(), arn.accountId(), arn.region(),
-                held.request(holder.get()));
+        JsonNode request = held.request(holder.get());
+        boolean usable = resourceArns.forwardedService(use).usable(target.get());
+        Map<String, List<String>> context = !usable ? Map.of() : conditionContext.forwardedConditions(use,
+                target.get(), arn.region(), AwsArnUtils.parse(target.get()).partition(), callerAccount, request);
+        return decision.refusal(new HeldRequest(use, target.get(), arn.accountId(), arn.region(),
+                context == null ? Map.of() : context, request, usable));
+    }
+
+    /**
+     * The decision of a held request as {@code roleArn}: on a target its service acts on, {@link #refusal} with the
+     * request's keys and body, and on one it no longer acts on a refusal whatever the role's policies say.
+     */
+    public HeldDecision heldDecision(String roleArn) {
+        return held -> {
+            if (!held.usable()) {
+                LOG.infov("Role {0} may not have {1} made on {2}, which its service does not act on", roleArn,
+                        held.use().action(), held.target());
+                return Optional.of(denied(roleArn, held.use().action(), held.target(), null));
+            }
+            return refusal(roleArn, held.use().action(), held.target(), held.region(), held.context(),
+                    held.request());
+        };
     }
 
     /**

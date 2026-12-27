@@ -846,7 +846,10 @@ account. A `PutEvents` is checked once for each entry, with that entry's `events
 query-protocol form is read as a direct one is, so a `CreateTopic`'s numbered `Tags.member.N` need `sns:TagResource`
 and a role an `Attributes.entry.N` names needs `iam:PassRole`. An operation AWS checks by its parts, such as a
 DynamoDB transaction, is checked as each part's action, and a call that has DynamoDB create a service-linked role the
-account has none of yet needs `iam:CreateServiceLinkedRole` on it. With
+account has none of yet needs `iam:CreateServiceLinkedRole` on it. A call on a DynamoDB table under a customer managed
+key also needs `kms:Decrypt` on the key, which DynamoDB uses as whoever made the call: the role with `credentials`,
+the caller with the caller-passthrough value, and API Gateway, by the key's policy, without them. A key KMS no longer
+acts on (disabled, or pending deletion) refuses the call whatever the policies say. With
 `credentials` the role's policies decide together with the target's resource policy, and so do the caller's with the
 caller-passthrough value on a method whose signature was verified. The caller is asked for API Gateway's own call,
 so none of the client's connection keys (its source IP, an endpoint it came through) apply and `aws:ViaAWSService` is
