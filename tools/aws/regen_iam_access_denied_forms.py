@@ -51,7 +51,7 @@ REFUSAL_SOURCES = (fetch_ses_address_conditions,)
 # it: the message as measured on AWS, and the evidence, which holds an https:// link to the measurement.
 MEASURED_MESSAGES = {
     "eventbridgev2": ("Access denied.", "all 26 operations, by a role with no permission and by one an explicit Deny "
-                                        "refuses, https://github.com/floci-io/floci/pull/12455"),
+                                        "refuses, https://github.com/floci-io/floci/pull/12526"),
 }
 # The resource a refusal is on, as the table tells forms apart by.
 ANY = "*"
