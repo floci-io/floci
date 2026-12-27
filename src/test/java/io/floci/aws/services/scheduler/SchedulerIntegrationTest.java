@@ -1627,9 +1627,20 @@ class SchedulerIntegrationTest {
     @ParameterizedTest
     @Order(55)
     @CsvSource(delimiter = '|', value = {
-            "'' | EventBridgePutEventsV2Parameters or EventBridgePutRawEventsParameters",
-            "',\"EventBridgePutRawEventsParameters\":{}' | Input"})
-    void createScheduleForAnEventBridgeV2BusWithoutWhatItNeedsReturns400(String parameters, String missing) {
+            "'' | Parameters not valid due to the following reason: Parameters EventBridgePutEventsV2Parameters or "
+                    + "EventBridgePutRawEventsParameters must be specified.",
+            "',\"EventBridgePutRawEventsParameters\":{}' | Parameters not valid due to the following reason: "
+                    + "Parameters Input must be specified.",
+            "',\"EventBridgePutRawEventsParameters\":{},\"EventBridgePutEventsV2Parameters\":{\"DetailType\":\"d\","
+                    + "\"Source\":\"s\"}' | Exactly one set of target API parameters should be provided. 2 targets were "
+                    + "provided.",
+            "',\"EventBridgePutEventsV2Parameters\":{\"DetailType\":\"d\"}' | 1 validation error detected: Value null at "
+                    + "'target.eventBridgePutEventsV2Parameters.source' failed to satisfy constraint: Member must not "
+                    + "be null",
+            "',\"EventBridgePutEventsV2Parameters\":{\"Source\":\"s\"}' | 1 validation error detected: Value null at "
+                    + "'target.eventBridgePutEventsV2Parameters.detailType' failed to satisfy constraint: Member must "
+                    + "not be null"})
+    void createScheduleForAnEventBridgeV2BusWithoutWhatItNeedsReturns400(String parameters, String message) {
         given().contentType("application/json").body("""
                 {"ScheduleExpression":"rate(1 hour)","FlexibleTimeWindow":{"Mode":"OFF"},
                  "Target":{"Arn":"arn:aws:events:us-east-1:000000000000:event-busv2/b/a1b2c3d4e5f6g7h8i9j0k1l2m",
@@ -1637,7 +1648,7 @@ class SchedulerIntegrationTest {
                 """.formatted(parameters))
                 .when().post("/schedules/v2-bus-missing").then().statusCode(400)
                 .header("x-amzn-ErrorType", containsString("ValidationException"))
-                .body("Message", equalTo("Parameters not valid due to the following reason: Parameters " + missing
-                        + " must be specified."));
+                .body("Message", equalTo(message));
+        given().when().get("/schedules/v2-bus-missing").then().statusCode(404);
     }
 }

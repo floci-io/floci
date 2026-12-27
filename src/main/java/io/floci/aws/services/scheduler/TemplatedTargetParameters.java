@@ -13,11 +13,16 @@ final class TemplatedTargetParameters {
         if (!ScheduleInvoker.isEventBridgeV2BusArn(target.getArn())) {
             return;
         }
-        if (target.getEventBridgePutEventsV2Parameters() == null
-                && target.getEventBridgePutRawEventsParameters() == null) {
+        boolean events = target.getEventBridgePutEventsV2Parameters() != null;
+        boolean rawEvents = target.getEventBridgePutRawEventsParameters() != null;
+        if (events && rawEvents) {
+            throw TargetErrors.validation("Exactly one set of target API parameters should be provided. 2 targets were "
+                    + "provided.");
+        }
+        if (!events && !rawEvents) {
             throw missing("EventBridgePutEventsV2Parameters or EventBridgePutRawEventsParameters");
         }
-        if (target.getEventBridgePutRawEventsParameters() != null && target.getInput() == null) {
+        if (rawEvents && target.getInput() == null) {
             throw missing("Input");
         }
     }

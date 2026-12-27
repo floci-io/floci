@@ -9,6 +9,7 @@ import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.scheduler.model.EventBridgePutEventsV2Parameters;
 import io.floci.aws.services.scheduler.model.KinesisParameters;
 import io.floci.aws.services.scheduler.model.Schedule;
 import io.floci.aws.services.scheduler.model.ScheduleGroup;
@@ -22,6 +23,7 @@ import tools.jackson.core.type.TypeReference;
 import java.time.Clock;
 import java.time.DateTimeException;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -532,6 +534,7 @@ public class SchedulerService implements StoredResourceArns {
                     SmithyValidationErrors.notNull("target.deadLetterConfig.arn"));
         }
         requireValidPartitionKey(req.getTarget().getKinesisParameters());
+        requireDetailTypeAndSource(req.getTarget().getEventBridgePutEventsV2Parameters());
         String input = req.getTarget().getInput();
         if (input != null && input.isEmpty()) {
             throw SmithyValidationErrors.validationException(
@@ -586,6 +589,22 @@ public class SchedulerService implements StoredResourceArns {
                 : SmithyValidationErrors.lengthOutOfRange(path, partitionKey, 1, 256);
         if (violation != null) {
             throw SmithyValidationErrors.validationException(violation);
+        }
+    }
+
+    private static void requireDetailTypeAndSource(EventBridgePutEventsV2Parameters events) {
+        if (events == null) {
+            return;
+        }
+        List<String> violations = new ArrayList<>();
+        if (events.detailType() == null) {
+            violations.add(SmithyValidationErrors.notNull("target.eventBridgePutEventsV2Parameters.detailType"));
+        }
+        if (events.source() == null) {
+            violations.add(SmithyValidationErrors.notNull("target.eventBridgePutEventsV2Parameters.source"));
+        }
+        if (!violations.isEmpty()) {
+            throw SmithyValidationErrors.validationException(violations);
         }
     }
 

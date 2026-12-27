@@ -331,7 +331,7 @@ class SchedulerTest {
     }
 
     @Test
-    @Order(18)
+    @Order(27)
     @DisplayName("CreateSchedule - with the EventBridge V2 bus parameters")
     void createScheduleWithEventBridgeV2Parameters() {
         Target target = Target.builder()
