@@ -26,6 +26,8 @@ import static io.floci.aws.services.athena.AthenaTableMetadataFixtures.TABLE;
 import static io.floci.aws.services.athena.AthenaTableMetadataFixtures.TOO_LONG_PATTERN;
 import static io.floci.aws.services.athena.AthenaTableMetadataFixtures.VIEW;
 import static io.floci.aws.services.athena.AthenaTableMetadataFixtures.VIEW_PATTERN;
+import static io.floci.aws.services.athena.AthenaTableMetadataFixtures.relayedMissingDatabase;
+import static io.floci.aws.services.athena.AthenaTableMetadataFixtures.relayedMissingTable;
 import static io.floci.aws.services.athena.AthenaTableMetadataFixtures.relayedRefusal;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.MatcherAssert.assertThat;
@@ -64,6 +66,23 @@ class AthenaTableMetadataIntegrationTest {
             MetadataException malformed = assertThrows(MetadataException.class,
                     () -> tableNames(client, database, MALFORMED_PATTERN));
             assertThat(malformed.awsErrorDetails().errorMessage(), relayedRefusal());
+        });
+    }
+
+    @Test
+    void sdkReceivesTheRefusalOfAMissingDatabaseOrTable() {
+        withTables((client, database) -> {
+            String missing = database + "_absent";
+
+            MetadataException listed = assertThrows(MetadataException.class, () -> tableNames(client, missing, null));
+            assertThat(listed.awsErrorDetails().errorMessage(), relayedMissingDatabase(missing));
+
+            for (String name : List.of(database, missing)) {
+                MetadataException read = assertThrows(MetadataException.class, () -> client.getTableMetadata(
+                        request -> request.catalogName(AthenaService.DEFAULT_CATALOG).databaseName(name)
+                                .tableName("absent_table")));
+                assertThat(read.awsErrorDetails().errorMessage(), relayedMissingTable());
+            }
         });
     }
 

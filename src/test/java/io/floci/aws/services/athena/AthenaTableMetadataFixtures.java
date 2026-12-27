@@ -3,10 +3,11 @@ package io.floci.aws.services.athena;
 import org.hamcrest.Matcher;
 
 import java.util.List;
+import java.util.regex.Pattern;
 
 import static org.hamcrest.Matchers.matchesPattern;
 
-/** The tables and patterns the ListTableMetadata tests share. */
+/** The tables, patterns and refusals the table metadata tests share. */
 final class AthenaTableMetadataFixtures {
 
     static final String TABLE = "orders";
@@ -25,8 +26,21 @@ final class AthenaTableMetadataFixtures {
 
     /** Glue's refusal of {@link #MALFORMED_PATTERN}, relayed. Inferred from AWS's refusal of another member. */
     static Matcher<String> relayedRefusal() {
-        return matchesPattern("Unclosed character class near index 6\norders\\[\n      \\^ "
-                + "\\(Service: AmazonDataCatalog; Status Code: 400; Error Code: InvalidInputException; "
-                + "Request ID: [0-9a-f-]{36}; Proxy: null\\)");
+        return relayed("Unclosed character class near index 6\norders[\n      ^", "InvalidInputException");
+    }
+
+    /** Glue's refusal of a database it does not hold, relayed. */
+    static Matcher<String> relayedMissingDatabase(String database) {
+        return relayed("Database " + database + " not found.", "EntityNotFoundException");
+    }
+
+    /** Glue's refusal of a table it does not hold, relayed. It is the same when the database is missing too. */
+    static Matcher<String> relayedMissingTable() {
+        return relayed("Entity Not Found", "EntityNotFoundException");
+    }
+
+    private static Matcher<String> relayed(String message, String errorCode) {
+        return matchesPattern(Pattern.quote(message + " (Service: AmazonDataCatalog; Status Code: 400; Error Code: "
+                + errorCode + "; Request ID: ") + "[0-9a-f-]{36}; Proxy: null\\)");
     }
 }

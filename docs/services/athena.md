@@ -85,6 +85,12 @@ Glue Data Catalog alone, so these three refuse a catalog whose metadata lives
 elsewhere, a `LAMBDA`, `HIVE` or `FEDERATED` one or a `GLUE` one registered for
 another account's `catalog-id`, with `MetadataException`, and a catalog that is
 not registered with `InvalidRequestException`.
+A read Glue refuses fails with `MetadataException` and Glue's message, as on
+AWS: `Database <name> not found.` when `ListTableMetadata` names a missing
+database, and `Entity Not Found` when `GetTableMetadata` names a missing
+database or table. `ListTableMetadata` answers an empty list for `default`, the
+database of a query that names none, while Glue has no database of that name.
+What AWS answers there was not measured.
 Pass the opaque `NextToken` to continue; final pages omit it. Tokens are scoped
 to the action, caller account, and request region and remain resumable after a
 cursor catalog is deleted. Malformed tokens, tokens outside the 1-to-1024
