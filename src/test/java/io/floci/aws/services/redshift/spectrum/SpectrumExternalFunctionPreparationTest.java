@@ -45,7 +45,7 @@ class SpectrumExternalFunctionPreparationTest {
         MskStreamingViews mskViews = new MskStreamingViews(
                 new MskViewRegistry(AccountAwareStorageBackend.<MskViewBinding>inMemory(ACCOUNT)),
                 null, null, null, null, Clock.systemUTC());
-        LambdaUdfEvaluator udfEvaluator = new LambdaUdfEvaluator(functions, mock(LambdaUdfInvoker.class));
+        LambdaUdfEvaluator udfEvaluator = LambdaUdfEvaluatorFixtures.evaluator(functions);
         preparation = new SpectrumQueryPreparation(mock(ExternalCatalogRegistry.class),
                 new KinesisSchemaRegistry(AccountAwareStorageBackend.<KinesisSchemaBinding>inMemory(ACCOUNT)),
                 new MskSchemaRegistry(AccountAwareStorageBackend.<MskSchemaBinding>inMemory(ACCOUNT)), functions,
@@ -75,6 +75,17 @@ class SpectrumExternalFunctionPreparationTest {
         assertThat(binding.returnType(), equalTo("integer"));
         assertThat(binding.volatility(), equalTo("VOLATILE"));
         assertThat(binding.maxBatchSizeBytes(), equalTo(5L * 1024 * 1024));
+    }
+
+    @Test
+    void sharesTheModelsOfTheEvaluatorItIsBuiltWith() {
+        String query = "SELECT predict_churn(1)";
+        assertThat(preparation.referencesExternalFunction(query, SESSION), equalTo(false));
+
+        preparation.prepare("CREATE MODEL churn FUNCTION predict_churn(INT) RETURNS INT SAGEMAKER 'churn-ep' "
+                + "IAM_ROLE '" + ROLE + "'", SESSION, backend);
+
+        assertThat(preparation.referencesExternalFunction(query, SESSION), equalTo(true));
     }
 
     @Test

@@ -28,7 +28,12 @@ public class ModelRegistry extends SchemaBindingRegistry<ModelBinding> {
 
     public Optional<ModelBinding> findByFunction(SpectrumSession session, String schemaName,
                                                  String functionName, List<String> argumentTypes) {
-        String signature = ExternalFunctionBinding.nameOf(schemaName, functionName, argumentTypes);
+        return findByFunctionSignature(session,
+                ExternalFunctionBinding.nameOf(schemaName, functionName, argumentTypes));
+    }
+
+    /** The model whose prediction function has the {@link ModelBinding#functionSignatureKey} {@code signature}. */
+    public Optional<ModelBinding> findByFunctionSignature(SpectrumSession session, String signature) {
         return list(session.accountId(), session.clusterKey(), session.databaseName()).stream()
                 .filter(binding -> binding.functionSignatureKey().equals(signature))
                 .findFirst();

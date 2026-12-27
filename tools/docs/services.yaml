@@ -215,6 +215,19 @@ services:
     doc: docs/services/xray.md
     sources:
       - { path: services/xray/XrayController.java, mode: rest }
+  - service: amplify
+    doc: docs/services/amplify.md
+    sources:
+      - { path: services/amplify/AmplifyController.java, mode: rest }
+      - { path: core/common/SharedTagsController.java, mode: rest }
+    rename_actions:
+      ListTags: ListTagsForResource
+      TagResourcePost: TagResource
+    exclude_actions:
+      - ListTagsByQuery
+      - TagResourceByBody
+      - TagResourcePut
+      - UntagResourceByQuery
   - service: rolesanywhere
     doc: docs/services/rolesanywhere.md
     sources:

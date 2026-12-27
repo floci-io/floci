@@ -1146,9 +1146,19 @@ class SchedulerScheduleCfnProvisionerTest {
     @Test
     void unsupportedTargetParametersAreRejectedInsteadOfDiscarded() throws Exception {
         ObjectNode props = properties("same", "default");
-        ((ObjectNode) props.get("Target")).putObject("KinesisParameters").put("PartitionKey", "key");
+        ((ObjectNode) props.get("Target")).putObject("SageMakerPipelineParameters");
         assertThrows(AwsException.class, () -> provisioner.provision(resource(), props, context(null)));
         verify(scheduler, never()).createSchedule(any(), eq(REGION));
+    }
+
+    @Test
+    void kinesisParametersReachTheSchedule() throws Exception {
+        ObjectNode props = properties("same", "default");
+        ((ObjectNode) props.get("Target")).putObject("KinesisParameters").put("PartitionKey", "key");
+        provisioner.provision(resource(), props, context(null));
+        ArgumentCaptor<ScheduleRequest> request = ArgumentCaptor.forClass(ScheduleRequest.class);
+        verify(scheduler).createSchedule(request.capture(), eq(REGION));
+        assertEquals("key", request.getValue().getTarget().getKinesisParameters().getPartitionKey());
     }
 
     @Test

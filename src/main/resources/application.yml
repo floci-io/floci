@@ -855,6 +855,10 @@ floci:
         enabled: false                      # true = run Hue beside the primary node of a docker cluster with Hue
         # image: gethue/hue:%s              # %s = the release's Hue version
         # memory-mb: 1024                   # its container's memory
+      jupyterhub:
+        enabled: false                      # true = run JupyterHub beside a docker cluster's primary node
+        # image: jupyter/scipy-notebook:hub-%s  # %s = the release's JupyterHub version
+        # memory-mb: 2048                   # its container's memory, its users' notebook servers and kernels included
       flink:
         enabled: false                      # true = add EMR's Flink to a docker cluster that installs Flink
         # image-template: public.ecr.aws/emr-on-eks/flink/%s-flink:latest   # %s = the cluster's release label
@@ -1428,6 +1432,8 @@ floci:
     dlm:
       enabled: true
     signer:
+      enabled: true
+    amplify:
       enabled: true
     rolesanywhere:
       enabled: true

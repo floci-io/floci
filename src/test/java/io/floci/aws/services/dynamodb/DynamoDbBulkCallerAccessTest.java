@@ -94,21 +94,29 @@ class DynamoDbBulkCallerAccessTest {
         assertEquals(List.of("s3:PutObject on " + OBJECT), asked);
     }
 
-    /** A key use KMS refuses is S3's AccessDenied too. */
+    /**
+     * The running page's table of failure codes gives the code of a lost table key to "an AWS KMS key for the table or
+     * the Amazon S3 objects": a key use KMS refuses for an object read or written fails the operation with it, the
+     * refusal its message.
+     */
     @Test
-    void aRefusedKeyUseIsS3sAccessDeniedWithTheRefusalAsItsMessage() {
+    void aRefusedKeyUseFailsTheOperationWithTheCodeOfALostTableKey() {
         DynamoDbBulkCallerAccess.Caller refusing = new DynamoDbBulkCallerAccess.Caller((action, resource) -> {
             asked.add(action + " on " + resource);
             return Optional.empty();
         }, (use, name, account, region, request) -> Optional.of("not authorized to perform: " + use.action()),
                 (context, key) -> KEY_REQUEST, IamEnforcementFilter.OperationRecheck.UNCHECKED);
 
-        AwsException refused = assertThrows(AwsException.class,
+        AwsException written = assertThrows(DynamoDbBulkCallerAccess.OperationFailure.class,
                 () -> refusing.requireKeyAllowed(DynamoDbBulkCallerAccess.OUTPUT, OBJECT, looking(KEY)));
+        AwsException read = assertThrows(DynamoDbBulkCallerAccess.OperationFailure.class,
+                () -> refusing.requireKeyAllowed(DynamoDbBulkCallerAccess.INPUT, OBJECT, looking(KEY)));
 
-        assertEquals("AccessDenied", refused.getErrorCode());
-        assertEquals(403, refused.getHttpStatus());
-        assertEquals("not authorized to perform: kms:GenerateDataKey", refused.getMessage());
+        assertEquals("KmsAccessDeniedException", written.getErrorCode());
+        assertEquals(403, written.getHttpStatus());
+        assertEquals("not authorized to perform: kms:GenerateDataKey", written.getMessage());
+        assertEquals("KmsAccessDeniedException", read.getErrorCode());
+        assertEquals("not authorized to perform: kms:Decrypt", read.getMessage());
     }
 
     /**
@@ -125,8 +133,8 @@ class DynamoDbBulkCallerAccessTest {
 
     @Test
     void aLostBulkPutItemsFailsWithDynamoDbAccessDeniedBeforeTheKeyIsAsked() {
-        AwsException lost = assertThrows(AwsException.class, () -> rechecked(Optional.of("no BulkPutItems"),
-                Optional.empty()).requireStillAllowed(TABLE));
+        AwsException lost = assertThrows(DynamoDbBulkCallerAccess.OperationFailure.class,
+                () -> rechecked(Optional.of("no BulkPutItems"), Optional.empty()).requireStillAllowed(TABLE));
 
         assertEquals("DynamoDBAccessDeniedException", lost.getErrorCode());
         assertEquals("no BulkPutItems", lost.getMessage());
@@ -135,8 +143,8 @@ class DynamoDbBulkCallerAccessTest {
 
     @Test
     void aLostKeyFailsWithKmsAccessDenied() {
-        AwsException lost = assertThrows(AwsException.class, () -> rechecked(Optional.empty(),
-                Optional.of("no kms:Decrypt")).requireStillAllowed(TABLE));
+        AwsException lost = assertThrows(DynamoDbBulkCallerAccess.OperationFailure.class,
+                () -> rechecked(Optional.empty(), Optional.of("no kms:Decrypt")).requireStillAllowed(TABLE));
 
         assertEquals("KmsAccessDeniedException", lost.getErrorCode());
         assertEquals("no kms:Decrypt", lost.getMessage());

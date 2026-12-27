@@ -523,6 +523,11 @@
     "airflow": [
       "ListEnvironments"
     ],
+    "amplify": [
+      "CreateApp",
+      "ListApps",
+      "ListResourcesForWebACL"
+    ],
     "apigateway": [],
     "app-integrations": [
       "ListApplicationAssociations",
@@ -7822,7 +7827,10 @@
         },
         {
           "held": "kms",
-          "failureCode": "KmsAccessDeniedException"
+          "failureCode": "KmsAccessDeniedException",
+          "through": [
+            "s3"
+          ]
         }
       ]
     }

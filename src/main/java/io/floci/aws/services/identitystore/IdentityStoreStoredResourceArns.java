@@ -1,5 +1,6 @@
 package io.floci.aws.services.identitystore;
 
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
@@ -58,6 +59,19 @@ public class IdentityStoreStoredResourceArns implements StoredResourceArns {
         String storeId = names.getFirst();
         return ssoAdmin.identityStoreOwner(storeId).map(owner -> RequestResources.idArn(namespace(), type, storeId,
                 regions.partitionForRegion(region), region, owner));
+    }
+
+    /**
+     * An identity store another account's instance holds, named by the ARN its handler takes: the store is in that
+     * account only, so a request naming it so is checked on the same ARN as one naming it by its ID.
+     */
+    @Override
+    public boolean reachedInItsAccount(String arn, String accountId) {
+        return AwsArnUtils.resourceIfArnFor(arn, namespace(), namespace())
+                .flatMap(ssoAdmin::instanceOfIdentityStore)
+                .map(instance -> SsoAdminService.identityStoreArn(instance, accountId))
+                .filter(arn::equals)
+                .isPresent();
     }
 
     /**

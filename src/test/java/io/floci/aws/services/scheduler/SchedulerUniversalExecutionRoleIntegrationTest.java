@@ -1,6 +1,5 @@
 package io.floci.aws.services.scheduler;
 
-import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.redshift.model.Endpoint;
@@ -10,20 +9,14 @@ import io.floci.aws.services.scheduler.model.ScheduleRequest;
 import io.floci.aws.services.scheduler.model.Target;
 import io.floci.aws.services.sns.SnsService;
 import io.floci.aws.services.sns.model.Topic;
-import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.services.sqs.model.Message;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.IamEnforcementProfile;
-import io.floci.aws.testing.PartitionCleanup;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import jakarta.inject.Inject;
-import org.junit.jupiter.api.AfterAll;
-import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import software.amazon.awssdk.regions.Region;
@@ -57,54 +50,15 @@ import static org.mockito.Mockito.when;
 
 @QuarkusTest
 @TestProfile(IamEnforcementProfile.class)
-class SchedulerUniversalExecutionRoleIntegrationTest {
+class SchedulerUniversalExecutionRoleIntegrationTest extends SchedulerExecutionRoleTestSupport {
 
-    private static final String ACCOUNT = "000000000000";
-    private static final String SCHEDULER = "scheduler.amazonaws.com";
     private static final String UNIVERSAL_PREFIX = "arn:aws:scheduler:::aws-sdk:";
-
-    private static IamClient iam;
-
-    @Inject
-    ScheduleInvoker scheduleInvoker;
-
-    @Inject
-    SchedulerService schedulerService;
-
-    @Inject
-    SqsService sqsService;
 
     @Inject
     SnsService snsService;
 
-    @Inject
-    EmulatorConfig config;
-
     @InjectMock
     RedshiftServerlessRuntime runtime;
-
-    @RegisterExtension
-    final PartitionCleanup cleanup = new PartitionCleanup();
-
-    private SchedulerTestHarness harness;
-
-    @BeforeEach
-    void openClients() {
-        harness = new SchedulerTestHarness(schedulerService, scheduleInvoker, sqsService, config);
-        if (iam == null) {
-            iam = AwsTestClients.create(IamClient.builder(), ACCOUNT, Region.AWS_GLOBAL);
-        }
-    }
-
-    @AfterEach
-    void cleanUpSchedules() {
-        harness.cleanUp();
-    }
-
-    @AfterAll
-    static void closeClients() {
-        iam.close();
-    }
 
     private record Role(String name, String arn) {
     }

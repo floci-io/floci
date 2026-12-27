@@ -75,6 +75,9 @@ MEASURED_CODES = {
     "batch": ("AccessDeniedException", _DLQ_EVIDENCE.format("batch:tagResource target)")),
     "fis": ("AccessDeniedException", _DLQ_EVIDENCE.format("fis:tagResource and fis:startExperiment targets)")),
     "redshiftdata": ("AccessDeniedException", _DLQ_EVIDENCE.format("redshiftdata:executeStatement target)")),
+    "firehose": ("AccessDeniedException", (
+        "the ERROR_CODE of EventBridge Scheduler's dead-letter queue message, measured on 2026-12-27 in us-east-1 with a "
+        "role not allowed firehose:PutRecord, https://github.com/floci-io/floci/pull/12357 (Firehose stream target)")),
 }
 MEASURED_SPELLINGS = {
     "sns": ("SNS:TagResource", _DLQ_EVIDENCE.format("sns:tagResource target, and SNS:Publish for sns:publish)")),

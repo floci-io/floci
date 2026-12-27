@@ -31,6 +31,7 @@ SOURCES = {
     'services/emrserverless/EmrServerlessHiveDockerNightlyIntegrationTest': '',
     'services/emr/EmrDockerRunnerNightlyIntegrationTest': '',
     'services/emr/EmrHueNightlyIntegrationTest': '',
+    'services/emr/EmrJupyterHubNightlyIntegrationTest': '',
     'services/emr/EmrOozieNightlyIntegrationTest': '',
     'services/emr/EmrZeppelinNightlyIntegrationTest': '',
     'services/eks/EksEcrMirrorNightlyIntegrationTest': '',
@@ -76,6 +77,7 @@ class SelectNightlyChecksTest(unittest.TestCase):
         self.assertEqual(E2E, groups['docker-e2e'])
         self.assertEqual(['io/floci/aws/services/emr/EmrDockerRunnerNightlyIntegrationTest'], groups['docker-runner'])
         self.assertEqual(['io/floci/aws/services/emr/EmrHueNightlyIntegrationTest',
+                          'io/floci/aws/services/emr/EmrJupyterHubNightlyIntegrationTest',
                           'io/floci/aws/services/emr/EmrOozieNightlyIntegrationTest',
                           'io/floci/aws/services/emr/EmrZeppelinNightlyIntegrationTest'], groups['emr-apps'])
         self.assertEqual(['io/floci/aws/services/eks/EksEcrMirrorNightlyIntegrationTest'], groups['standard'])

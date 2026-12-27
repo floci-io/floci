@@ -22,6 +22,8 @@ public class Bucket {
     private boolean objectLockEnabled;
     private ObjectLockRetention defaultRetention; // null if no default rule
     private String policy;
+    /** The unique id each role or user the policy names was kept by when it was put, by its ARN. */
+    private Map<String, String> policyPrincipalIds;
     private String corsConfiguration;
     private String lifecycleConfiguration;
     private String transitionDefaultMinimumObjectSize; // x-amz-transition-default-minimum-object-size header value
@@ -106,6 +108,11 @@ public class Bucket {
 
     public String getPolicy() { return policy; }
     public void setPolicy(String policy) { this.policy = policy; }
+
+    public Map<String, String> getPolicyPrincipalIds() { return policyPrincipalIds; }
+    public void setPolicyPrincipalIds(Map<String, String> policyPrincipalIds) {
+        this.policyPrincipalIds = policyPrincipalIds;
+    }
 
     public String getCorsConfiguration() { return corsConfiguration; }
     public void setCorsConfiguration(String corsConfiguration) { this.corsConfiguration = corsConfiguration; }

@@ -6,6 +6,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.scheduler.model.DeadLetterConfig;
 import io.floci.aws.services.scheduler.model.FlexibleTimeWindow;
+import io.floci.aws.services.scheduler.model.KinesisParameters;
 import io.floci.aws.services.scheduler.model.RetryPolicy;
 import io.floci.aws.services.scheduler.model.Schedule;
 import io.floci.aws.services.scheduler.model.ScheduleGroup;
@@ -409,6 +410,34 @@ class SchedulerServiceTest {
 
         assertEquals("ValidationException", refused.getErrorCode());
         assertEquals("Invalid timezone Mars/Phobos.", refused.getMessage());
+    }
+
+    @Test
+    void aKinesisPartitionKeyIsRequiredAndHoldsOneTo256Characters() {
+        String path = "' at 'target.kinesisParameters.partitionKey' failed to satisfy constraint: Member must ";
+        String tooLong = "k".repeat(257);
+        assertPartitionKeyIsRefused(null, "Value null at 'target.kinesisParameters.partitionKey' failed to satisfy "
+                + "constraint: Member must not be null");
+        assertPartitionKeyIsRefused("", "Value '" + path + "have length greater than or equal to 1");
+        assertPartitionKeyIsRefused(tooLong, "Value '" + tooLong + path + "have length less than or equal to 256");
+
+        service.createSchedule(kinesisRequest("k".repeat(256)), REGION);
+        assertEquals("k".repeat(256), service.getSchedule("stream", null, REGION).getTarget()
+                .getKinesisParameters().getPartitionKey());
+    }
+
+    private void assertPartitionKeyIsRefused(String partitionKey, String violation) {
+        AwsException refused = assertThrows(AwsException.class,
+                () -> service.createSchedule(kinesisRequest(partitionKey), REGION));
+        assertEquals("ValidationException", refused.getErrorCode());
+        assertEquals("1 validation error detected: " + violation, refused.getMessage());
+    }
+
+    private static ScheduleRequest kinesisRequest(String partitionKey) {
+        Target target = new Target("arn:aws:kinesis:us-east-1:000000000000:stream/orders",
+                "arn:aws:iam::000000000000:role/r", null, null);
+        target.setKinesisParameters(new KinesisParameters(partitionKey));
+        return newRequest("stream", null, "rate(1 hour)", new FlexibleTimeWindow("OFF", null), target);
     }
 
     @Test

@@ -374,7 +374,8 @@ class DynamoDbBulkAndRestoreEnforcementIntegrationTest {
     /**
      * An input object under a customer managed key has S3 ask AWS KMS for {@code kms:Decrypt} on the key as the
      * caller, through S3, as the page's {@code AllowKMSAccess} grants "If you use AWS KMS encryption on the Amazon S3
-     * objects": a caller without it has the operation fail with S3AccessDenied, one with it has its items written.
+     * objects": a caller without it has the operation fail with the code the running page's table of failure codes
+     * gives "an AWS KMS key for the table or the Amazon S3 objects", one with it has its items written.
      */
     @Test
     void anInputObjectUnderACustomerManagedKeyNeedsTheCallersDecryptOnTheKeyThroughS3() {
@@ -386,7 +387,7 @@ class DynamoDbBulkAndRestoreEnforcementIntegrationTest {
         BulkOperationDescription refused = runBulkPutItems(user, table, key, null);
 
         assertEquals(BulkOperationStatus.FAILED, refused.bulkOperationStatus());
-        assertEquals("S3AccessDenied", refused.failureCode());
+        assertEquals("KmsAccessDeniedException", refused.failureCode());
         assertTrue(refused.failureMessage().startsWith("User: arn:aws:iam::000000000000:user/" + user.name()
                 + " is not authorized to perform: kms:Decrypt on resource: " + key), refused.failureMessage());
 
@@ -402,8 +403,8 @@ class DynamoDbBulkAndRestoreEnforcementIntegrationTest {
 
     /**
      * Reports written under a customer managed key have S3 ask AWS KMS for {@code kms:GenerateDataKey} on it as the
-     * caller, through S3: a caller without it has the operation fail with S3AccessDenied once its items are written,
-     * one with it has its manifest delivered.
+     * caller, through S3: a caller without it has the operation fail with KmsAccessDeniedException once its items are
+     * written, one with it has its manifest delivered.
      */
     @Test
     void reportsUnderACustomerManagedKeyNeedTheCallersGenerateDataKeyOnTheKeyThroughS3() {
@@ -415,7 +416,7 @@ class DynamoDbBulkAndRestoreEnforcementIntegrationTest {
         BulkOperationDescription refused = runBulkPutItems(user, table, null, key);
 
         assertEquals(BulkOperationStatus.FAILED, refused.bulkOperationStatus());
-        assertEquals("S3AccessDenied", refused.failureCode());
+        assertEquals("KmsAccessDeniedException", refused.failureCode());
         assertTrue(refused.failureMessage().startsWith("Manifest is not available. User: arn:aws:iam::000000000000:"
                 + "user/" + user.name() + " is not authorized to perform: kms:GenerateDataKey on resource: " + key),
                 refused.failureMessage());
@@ -438,8 +439,8 @@ class DynamoDbBulkAndRestoreEnforcementIntegrationTest {
     /**
      * Reports written under the output bucket's default key, with the S3 Bucket Key its default enables, have S3 ask
      * for {@code kms:GenerateDataKey} on that key as the caller, with the bucket's ARN as the encryption context, as
-     * the write sends it under a Bucket Key: a caller without it has the operation fail with S3AccessDenied, one
-     * allowed it for that context alone has its manifest delivered.
+     * the write sends it under a Bucket Key: a caller without it has the operation fail with
+     * KmsAccessDeniedException, one allowed it for that context alone has its manifest delivered.
      */
     @Test
     void reportsUnderTheOutputBucketsDefaultKeyNeedTheCallersGenerateDataKeyForTheBucketUnderABucketKey() {
@@ -451,7 +452,7 @@ class DynamoDbBulkAndRestoreEnforcementIntegrationTest {
         BulkOperationDescription refused = runBulkPutItemsUnderOutputDefault(user, table, key);
 
         assertEquals(BulkOperationStatus.FAILED, refused.bulkOperationStatus());
-        assertEquals("S3AccessDenied", refused.failureCode());
+        assertEquals("KmsAccessDeniedException", refused.failureCode());
         assertTrue(refused.failureMessage().startsWith("Manifest is not available. User: arn:aws:iam::000000000000:"
                 + "user/" + user.name() + " is not authorized to perform: kms:GenerateDataKey on resource: " + key),
                 refused.failureMessage());

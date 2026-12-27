@@ -5,6 +5,8 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.scheduler.model.DeadLetterConfig;
 import io.floci.aws.services.scheduler.model.RetryPolicy;
 import io.floci.aws.services.scheduler.model.Schedule;
+import io.floci.aws.services.scheduler.model.SqsParameters;
+import io.floci.aws.services.scheduler.model.Target;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.services.sqs.model.Message;
 import io.quarkus.test.junit.QuarkusTest;
@@ -20,8 +22,10 @@ import tools.jackson.databind.ObjectMapper;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
+import java.util.Map;
 
 import static io.floci.aws.services.scheduler.SchedulerTestHarness.REGION;
+import static io.floci.aws.services.scheduler.SchedulerTestHarness.ROLE_ARN;
 import static io.floci.aws.services.scheduler.SchedulerTestHarness.atExpression;
 import static io.floci.aws.services.scheduler.SchedulerTestHarness.queueArn;
 import static io.floci.aws.services.scheduler.SchedulerTestHarness.uniqueName;
@@ -31,7 +35,7 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * The Scheduler context attributes in a target's {@code Input} are replaced on delivery with the
+ * The Scheduler context attributes in a target's {@code Input} and parameters are replaced on delivery with the
  * schedule ARN, the scheduled time, the execution id and the attempt number.
  */
 @QuarkusTest
@@ -160,6 +164,21 @@ class SchedulerContextAttributesIntegrationTest {
         assertEquals("1", message.getMessageAttributes().get("RETRY_ATTEMPTS").getStringValue());
         assertEquals(expiresByAge ? "MaximumEventAgeInSeconds" : "MaximumRetryAttempts",
                 message.getMessageAttributes().get("EXHAUSTED_RETRY_CONDITION").getStringValue());
+    }
+
+    @Test
+    void messageGroupIdIsDeliveredWithContextAttributesReplaced() {
+        String queueName = uniqueName("ctx-group-q") + ".fifo";
+        String queueUrl = harness.createQueue(queueName,
+                Map.of("FifoQueue", "true", "ContentBasedDeduplication", "true"));
+        Target target = new Target(queueArn(queueName), ROLE_ARN, "<aws.scheduler.execution-id>", null);
+        target.setSqsParameters(new SqsParameters("<aws.scheduler.execution-id>.<aws.scheduler.attempt-number>"));
+
+        harness.fireOnce(target, null);
+
+        List<Message> messages = sqsService.receiveMessage(queueUrl, 10, 30, 0, REGION);
+        assertEquals(1, messages.size());
+        assertEquals(messages.getFirst().getBody() + ".1", messages.getFirst().getMessageGroupId());
     }
 
     @Test

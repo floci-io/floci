@@ -205,10 +205,19 @@ final class SchedulerTestHarness {
     /** As the five-argument form, running {@code beforeFiring} once the schedule is created. */
     String fireOnce(String account, String targetArn, String roleArn, String input, String dlqName,
                     Runnable beforeFiring) {
+        return fireOnce(account, new Target(targetArn, roleArn, input, null), dlqName, beforeFiring);
+    }
+
+    /** As the four-argument form, for a target with settings of its own, such as {@code KinesisParameters}. */
+    String fireOnce(Target target, String dlqName) {
+        return fireOnce(ACCOUNT, target, dlqName, () -> { });
+    }
+
+    private String fireOnce(String account, Target target, String dlqName, Runnable beforeFiring) {
         String scheduleName = uniqueName("once");
         Instant fireAt = Instant.now().plus(1, ChronoUnit.DAYS).truncatedTo(ChronoUnit.SECONDS);
         ScheduleRequest request = newRequest(scheduleName, null, atExpression(fireAt),
-                new FlexibleTimeWindow("OFF", null), new Target(targetArn, roleArn, input, null));
+                new FlexibleTimeWindow("OFF", null), target);
         RequestScopes.runAs(account, REGION, () -> schedulerService.createSchedule(request, REGION));
         scheduleNames.add(scheduleName);
         beforeFiring.run();

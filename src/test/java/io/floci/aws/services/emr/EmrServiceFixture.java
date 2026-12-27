@@ -693,6 +693,19 @@ final class EmrServiceFixture {
         });
     }
 
+    /**
+     * A new service on the same storage and clock, with Floci's JupyterHub on, from {@code image}, Floci's Livy too
+     * where {@code livy}, and IAM enforcement as given.
+     */
+    EmrService withJupyterHub(String image, boolean livy, boolean iamEnforced) {
+        return withEnabled(iamEnforced, config -> {
+            when(config.services().emr().jupyterhub().enabled()).thenReturn(true);
+            when(config.services().emr().jupyterhub().image()).thenReturn(image);
+            when(config.services().emr().jupyterhub().memoryMb()).thenReturn(2048);
+            when(config.services().emr().livy().enabled()).thenReturn(livy);
+        });
+    }
+
     /** A new service on the same storage and clock, as {@link #restart} builds, with this default release label. */
     EmrService withDefaultReleaseLabel(String label) {
         EmulatorConfig config = config(false);

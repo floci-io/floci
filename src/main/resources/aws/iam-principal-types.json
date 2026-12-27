@@ -4,7 +4,8 @@
     "pages": [
       "https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_grammar.html",
       "https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_elements_principal.html",
-      "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/private-content-restricting-access-to-s3.html"
+      "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/private-content-restricting-access-to-s3.html",
+      "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_users_rename.html"
     ],
     "formats": "src/main/resources/aws/iam-action-resources.json",
     "resourceFormats": "src/main/resources/aws/iam-request-resources.json",

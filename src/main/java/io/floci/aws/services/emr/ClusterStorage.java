@@ -202,8 +202,9 @@ public interface ClusterStorage {
      * folder its applications' logs go in, or null; whether its primary node runs a Spark History Server, as on a
      * cluster with Spark; whether it runs the YARN timeline server, as on a cluster with Hadoop, and the Tez UI, as on
      * one with Tez; the HBase its nodes run, null for none; the Flink history server its primary node runs, as on a
-     * cluster with Floci's Flink, null for none; the Hue its primary node runs, as on a cluster with Floci's Hue, null
-     * for none; and the properties of Floci's own its daemons' {@code core-site.xml} gets after {@code fs.defaultFS},
+     * cluster with Floci's Flink, null for none; the servers its primary node runs beside it, each in a container of
+     * its own, Hue and JupyterHub, as on a cluster with Floci's; and the properties of Floci's own its daemons' {@code
+     * core-site.xml} gets after {@code fs.defaultFS},
      * those letting a server of an application act for its users, as Oozie's, Hue's and HiveServer2's do ({@link
      * EmrOozie#PROXY_USER}, {@link EmrHue#PROXY_USER}, {@link EmrHiveServer2#PROXY_USER}); and the ports of the
      * servers of its applications that run on its primary node, in the node's network namespace ({@link
@@ -212,17 +213,18 @@ public interface ClusterStorage {
      */
     record Yarn(int memoryMb, int vcores, String hadoopFolder, List<Node> nodes, int replication, String logFolder,
                 boolean primaryWorks, boolean sparkHistory, boolean timelineServer, boolean tezUi, Hbase hbase,
-                FlinkHistory flinkHistory, Hue hue, Map<String, String> coreSite, List<Integer> serverPorts) {
+                FlinkHistory flinkHistory, List<Sidecar> sidecars, Map<String, String> coreSite,
+                List<Integer> serverPorts) {
 
         Yarn(int memoryMb, int vcores) {
-            this(memoryMb, vcores, null, List.of(), 1, null, true, false, false, false, null, null, null, Map.of(),
-                    List.of());
+            this(memoryMb, vcores, null, List.of(), 1, null, true, false, false, false, null, null, List.of(),
+                    Map.of(), List.of());
         }
 
         /** This YARN with its daemons run from the Hadoop in {@code folder}. */
         Yarn withHadoopFolder(String folder) {
             return new Yarn(memoryMb, vcores, folder, nodes, replication, logFolder, primaryWorks, sparkHistory,
-                    timelineServer, tezUi, hbase, flinkHistory, hue, coreSite, serverPorts);
+                    timelineServer, tezUi, hbase, flinkHistory, sidecars, coreSite, serverPorts);
         }
 
         /**
@@ -232,48 +234,43 @@ public interface ClusterStorage {
         Yarn onNodes(List<Node> workers, int copies, String folder) {
             return new Yarn(memoryMb, vcores, hadoopFolder, List.copyOf(workers), copies, folder,
                     workers.stream().noneMatch(Node::core), sparkHistory, timelineServer, tezUi, hbase, flinkHistory,
-                    hue, coreSite, serverPorts);
+                    sidecars, coreSite, serverPorts);
         }
 
         /** This YARN with its primary node running a DataNode and a NodeManager, or not. */
         Yarn withPrimaryWorking(boolean works) {
             return new Yarn(memoryMb, vcores, hadoopFolder, nodes, replication, logFolder, works, sparkHistory,
-                    timelineServer, tezUi, hbase, flinkHistory, hue, coreSite, serverPorts);
+                    timelineServer, tezUi, hbase, flinkHistory, sidecars, coreSite, serverPorts);
         }
 
         /** This YARN with its primary node running the YARN timeline server, and the Tez UI, or not. */
         Yarn withHistories(boolean timeline, boolean tez) {
             return new Yarn(memoryMb, vcores, hadoopFolder, nodes, replication, logFolder, primaryWorks, sparkHistory,
-                    timeline, tez, hbase, flinkHistory, hue, coreSite, serverPorts);
+                    timeline, tez, hbase, flinkHistory, sidecars, coreSite, serverPorts);
         }
 
         /** This YARN with its primary node running a Spark History Server, or not. */
         Yarn withSparkHistory(boolean runs) {
             return new Yarn(memoryMb, vcores, hadoopFolder, nodes, replication, logFolder, primaryWorks, runs,
-                    timelineServer, tezUi, hbase, flinkHistory, hue, coreSite, serverPorts);
+                    timelineServer, tezUi, hbase, flinkHistory, sidecars, coreSite, serverPorts);
         }
 
         /** This YARN with its nodes running {@code with}, HBase, or none where that is null. */
         Yarn withHbase(Hbase with) {
             return new Yarn(memoryMb, vcores, hadoopFolder, nodes, replication, logFolder, primaryWorks, sparkHistory,
-                    timelineServer, tezUi, with, flinkHistory, hue, coreSite, serverPorts);
+                    timelineServer, tezUi, with, flinkHistory, sidecars, coreSite, serverPorts);
         }
 
         /** This YARN with its primary node running {@code with}, Flink's history server, or none where that is null. */
         Yarn withFlinkHistory(FlinkHistory with) {
             return new Yarn(memoryMb, vcores, hadoopFolder, nodes, replication, logFolder, primaryWorks, sparkHistory,
-                    timelineServer, tezUi, hbase, with, hue, coreSite, serverPorts);
+                    timelineServer, tezUi, hbase, with, sidecars, coreSite, serverPorts);
         }
 
-        /** This YARN with its primary node running {@code with}, Hue, or none where that is null. */
-        Yarn withHue(Hue with) {
+        /** This YARN with its primary node running {@code with} beside it, Hue and JupyterHub, where it has them. */
+        Yarn withSidecars(List<Sidecar> with) {
             return new Yarn(memoryMb, vcores, hadoopFolder, nodes, replication, logFolder, primaryWorks, sparkHistory,
-                    timelineServer, tezUi, hbase, flinkHistory, with, coreSite, serverPorts);
-        }
-
-        /** The servers its primary node runs beside it, each in a container of its own: its Hue, where it has one. */
-        List<Sidecar> sidecars() {
-            return hue == null ? List.of() : List.of(hue);
+                    timelineServer, tezUi, hbase, flinkHistory, List.copyOf(with), coreSite, serverPorts);
         }
 
         /**
@@ -298,13 +295,13 @@ public interface ClusterStorage {
         /** This YARN with {@code properties} in its daemons' {@code core-site.xml}. */
         Yarn withCoreSite(Map<String, String> properties) {
             return new Yarn(memoryMb, vcores, hadoopFolder, nodes, replication, logFolder, primaryWorks, sparkHistory,
-                    timelineServer, tezUi, hbase, flinkHistory, hue, Map.copyOf(properties), serverPorts);
+                    timelineServer, tezUi, hbase, flinkHistory, sidecars, Map.copyOf(properties), serverPorts);
         }
 
         /** This YARN with its primary node publishing {@code ports}, those of its applications' servers there. */
         Yarn withServerPorts(List<Integer> ports) {
             return new Yarn(memoryMb, vcores, hadoopFolder, nodes, replication, logFolder, primaryWorks, sparkHistory,
-                    timelineServer, tezUi, hbase, flinkHistory, hue, coreSite, List.copyOf(ports));
+                    timelineServer, tezUi, hbase, flinkHistory, sidecars, coreSite, List.copyOf(ports));
         }
     }
 
@@ -349,12 +346,66 @@ public interface ClusterStorage {
     }
 
     /**
+     * JupyterHub on a cluster's primary node ({@link EmrJupyterHub}): the image it runs from, the memory its container
+     * gets, Sparkmagic's {@code config.json}, which points its kernels at the cluster's Livy ({@link
+     * EmrJupyterHub#sparkmagicConfig}), the bucket of Floci's S3 its users' notebooks are saved in, null where they
+     * stay in their homes ({@link EmrJupyterHub#s3Bucket}), the role of the cluster's EC2 instance profile, null where
+     * IAM holds none, and what Floci runs in a container of that image to make the one JupyterHub runs from, null to
+     * run it as it is ({@link EmrJupyterHub#INSTALL}).
+     */
+    record JupyterHub(String image, int memoryMb, String sparkmagicConfig, String s3Bucket, String role,
+                      String install) implements Sidecar {
+
+        @Override
+        public EmrSidecar kind() {
+            return EmrJupyterHub.SIDECAR;
+        }
+
+        @Override
+        public int port() {
+            return EmrJupyterHub.PORT;
+        }
+
+        @Override
+        public List<String> entrypoint() {
+            return List.of("/bin/sh", "-c", EmrJupyterHub.ENTRYPOINT);
+        }
+
+        /**
+         * Floci's {@code jupyterhub_config.py}, the cluster's Sparkmagic {@code config.json} and Floci's {@code
+         * jupyter_notebook_config.py}; and, where its users' notebooks are saved in S3, their bucket, Floci's endpoint
+         * as the primary node reaches it, the cluster's Region and the session the container starts with, the one of
+         * the instance profile's role, whose "role for the EC2 instance profile ... must have permissions to the
+         * bucket" on EMR.
+         */
+        @Override
+        public Map<String, String> env(SidecarStart start) {
+            Map<String, String> env = new LinkedHashMap<>();
+            env.put(EmrJupyterHub.HUB_CONFIG_VARIABLE, EmrJupyterHub.HUB_CONFIG);
+            env.put(EmrJupyterHub.SPARKMAGIC_CONFIG_VARIABLE, sparkmagicConfig);
+            env.put(EmrJupyterHub.NOTEBOOK_CONFIG_VARIABLE, EmrJupyterHub.NOTEBOOK_CONFIG);
+            if (s3Bucket != null) {
+                SessionCreds credentials = start.credentials();
+                env.put(EmrJupyterHub.S3_BUCKET_VARIABLE, s3Bucket);
+                env.put(EmrJupyterHub.S3_ENDPOINT_VARIABLE, start.endpoint());
+                env.put(EmrJupyterHub.S3_REGION_VARIABLE, start.region());
+                env.put(EmrJupyterHub.S3_ACCESS_KEY_ID_VARIABLE, credentials.accessKeyId());
+                env.put(EmrJupyterHub.S3_SECRET_ACCESS_KEY_VARIABLE, credentials.secretAccessKey());
+                env.put(EmrJupyterHub.S3_SESSION_TOKEN_VARIABLE,
+                        credentials.sessionToken() == null ? "" : credentials.sessionToken());
+            }
+            return env;
+        }
+    }
+
+    /**
      * A server a cluster's primary node runs beside it, in a container of its own that shares the node's network
      * ({@link EmrSidecar}), as the cluster runs it: the image it runs from, the memory its container gets, the port it
      * takes on that network, which the node publishes for Floci, and the role of the cluster's EC2 instance profile,
      * whose session it reaches Floci's S3 with, null where IAM holds none; its container's entrypoint, which starts as
      * root, gives the cluster's volume for it to the application's user and runs it as that user, and the variables
-     * that entrypoint reads, of where it starts.
+     * that entrypoint reads, of where it starts; and what Floci runs, as root, in a container of its image to make the
+     * one it runs from, null to run its image as it is.
      */
     interface Sidecar {
 
@@ -372,6 +423,10 @@ public interface ClusterStorage {
         List<String> entrypoint();
 
         Map<String, String> env(SidecarStart start);
+
+        default String install() {
+            return null;
+        }
     }
 
     /**

@@ -25,6 +25,7 @@ import java.io.InputStream;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 /**
  * Constructs the target resource ARN for a request so the policy evaluator
@@ -289,6 +290,35 @@ public class ResourceArnBuilder {
             }
         }
         return null;
+    }
+
+    /**
+     * The service a request one service makes to another as the caller goes to, as it holds its resources: the
+     * namespace of {@code use}'s action; null for one holding none by name.
+     */
+    public StoredResourceArns forwardedService(IamAuthorizedActions.Forwarded use) {
+        return storedResourceArns(use.action().substring(0, use.action().indexOf(':')));
+    }
+
+    /**
+     * The resource {@code held}'s request is made on for {@code holder}: what the service of its action holds under the
+     * value the record of {@code holder} holds in the held member, read in the holder's account and Region, where its
+     * own record holds the manager {@code held} is made on (a customer managed key); empty where the record holds
+     * nothing there, the value names nothing that service holds, or it holds another manager.
+     */
+    public Optional<String> heldTarget(IamAuthorizedActions.HeldUse held, RequestResources.Within holder) {
+        StoredResourceArns service = forwardedService(held.use());
+        AwsArnUtils.Arn arn = AwsArnUtils.parse(holder.arn());
+        StoredResourceArns stored = storedResourceArns(arn.service());
+        if (service == null || stored == null) {
+            return Optional.empty();
+        }
+        return stored.recordedValues(holder.arn(), List.of(held.held())).getOrDefault(held.held(), List.of())
+                .stream().findFirst()
+                .flatMap(value -> service.findInAccount(held.use().type(), List.of(value), arn.accountId(),
+                        arn.region()))
+                .filter(found -> service.recorded(found, held.managerMember()).filter(held.manager()::equals)
+                        .isPresent());
     }
 
     /**

@@ -2090,6 +2090,15 @@ class SsoAdminServiceTest {
         assertEquals(IdentityStoreAccess.FULL, service.identityStoreAccess("d-1234567890", "410987654321"));
         assertEquals(Optional.of(ACCOUNT_ID), service.identityStoreOwner(store));
         assertEquals(Optional.empty(), service.identityStoreOwner("d-1234567890"));
+        for (String reader : List.of(ACCOUNT_ID, member, delegated)) {
+            assertEquals(List.of(store), service.instancesWithReadableIdentityStore(reader).stream()
+                    .map(SsoInstance::identityStoreId).toList());
+        }
+        assertEquals(List.of(), service.instancesWithReadableIdentityStore("410987654321"));
+        assertEquals("arn:aws:identitystore::" + ACCOUNT_ID + ":identitystore/" + store,
+                service.identityStoreArn(store, member, "us-east-1"));
+        assertEquals("arn:aws-cn:identitystore::" + member + ":identitystore/d-1234567890",
+                service.identityStoreArn("d-1234567890", member, "cn-north-1"));
     }
 
     @Test

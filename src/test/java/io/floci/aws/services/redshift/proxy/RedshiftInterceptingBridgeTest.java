@@ -38,6 +38,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.BiConsumer;
 
 import static io.floci.aws.testing.InlineMocks.inlineMock;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
@@ -620,18 +621,10 @@ class RedshiftInterceptingBridgeTest {
         Mockito.when(interceptor.intercept(Mockito.anyString(), Mockito.any(), Mockito.any(Socket.class)))
                 .thenReturn(new SpectrumInterceptor.Decision.Forward(), new SpectrumInterceptor.Decision.Handled());
         startBridge(interceptor);
+
+        beginTransaction();
+
         InputStream fromBridge = testClientEnd.getInputStream();
-
-        testClientEnd.getOutputStream().write(PostgresWireDecoder.encodeQuery("BEGIN"));
-        testClientEnd.getOutputStream().flush();
-        assertEquals('Q', nextForwarded().type());
-        writeBackendFrame('C', cString("BEGIN"));
-        writeBackendFrame('Z', new byte[]{'T'});
-        assertEquals('C', fromBridge.read());
-        skipFrameBody(fromBridge);
-        assertEquals('Z', fromBridge.read());
-        skipFrameBody(fromBridge);
-
         testClientEnd.getOutputStream().write(PostgresWireDecoder.encodeQuery("CREATE EXTERNAL TABLE lake.t (id INT)"));
         testClientEnd.getOutputStream().flush();
         assertEquals('C', fromBridge.read());
@@ -1016,15 +1009,11 @@ class RedshiftInterceptingBridgeTest {
         String sql = "SHOW MODEL ALL";
         String rewritten = "SELECT v.\"Schema Name\", v.\"Model Name\" FROM (VALUES (E'public', E'm1')) "
                 + "AS v(\"Schema Name\", \"Model Name\")";
-        SpectrumQueryPreparation preparation = inlineMock(SpectrumQueryPreparation.class);
-        SpectrumInterceptor interceptor = inlineMock(SpectrumInterceptor.class);
-        when(interceptor.preparation()).thenReturn(preparation);
-        when(preparation.isShowModel(sql)).thenReturn(true);
-        when(preparation.rewriteShowModel(eq(sql), any(), any()))
-                .thenReturn(Optional.of(rewritten));
-        startBridge(interceptor);
-        testClientEnd.setSoTimeout(3000);
-        testBackendEnd.setSoTimeout(3000);
+        startPreparedBridge(3000, (preparation, interceptor) -> {
+            when(preparation.isShowModel(sql)).thenReturn(true);
+            when(preparation.rewriteShowModel(eq(sql), any(), any()))
+                    .thenReturn(Optional.of(rewritten));
+        });
 
         PostgresWireDecoder backendIn = new PostgresWireDecoder(testBackendEnd.getInputStream());
         PostgresWireDecoder clientIn = new PostgresWireDecoder(testClientEnd.getInputStream());
@@ -1045,19 +1034,112 @@ class RedshiftInterceptingBridgeTest {
         assertEquals('Z', clientIn.nextMessage().type());
     }
 
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "SELECT val FROM v|E|''|I",
+            "ROLLBACK TO SAVEPOINT s|C|ROLLBACK|T",
+            "UNLOAD (\"select id from t\") TO \"s3://b/out/\"|E|''|I"})
+    @Timeout(20)
+    void repeatsAnExternalFunctionStateResetThatItsTransactionRolledBack(String sql, char outcome, String body,
+                                                                         char status) throws Exception {
+        String call = "SELECT predict(1)";
+        SpectrumQueryPreparation preparation = startPreparedBridge(5000, (prep, interceptor) -> {
+            when(prep.referencesExternal(eq(call), any())).thenReturn(true);
+            when(prep.referencesExternalFunction(eq(call), any())).thenReturn(true);
+        });
+
+        runExtendedCycle(call, 'C', "SELECT 1", 'I');
+        verify(preparation, never()).resetUdfState(any());
+
+        runExtendedCycle(sql.replace('"', '\''), outcome, body, status);
+        verify(preparation, times(1)).resetUdfState(any());
+
+        runExtendedCycle("SELECT 2", 'C', "SELECT 1", 'I');
+        verify(preparation, times(2)).resetUdfState(any());
+
+        runExtendedCycle("SELECT 3", 'C', "SELECT 1", 'I');
+        verify(preparation, times(2)).resetUdfState(any());
+    }
+
+    @Test
+    @Timeout(20)
+    void resetsExternalFunctionStateAfterAFailedEvaluationInsideATransaction() throws Exception {
+        String call = "SELECT predict(1)";
+        SpectrumQueryPreparation preparation = startPreparedBridge(5000, (prep, interceptor) -> {
+            when(prep.referencesExternalFunction(eq(call), any())).thenReturn(true);
+            when(interceptor.intercept(anyString(), any(), any(Socket.class)))
+                    .thenReturn(new SpectrumInterceptor.Decision.Forward());
+            when(interceptor.intercept(eq(call), any(), any(Socket.class)))
+                    .thenThrow(new SpectrumSqlException("XX000", "ModelError"));
+        });
+        beginTransaction();
+        PostgresWireDecoder clientIn = new PostgresWireDecoder(testClientEnd.getInputStream());
+
+        testClientEnd.getOutputStream().write(PostgresWireDecoder.encodeQuery(call));
+        assertEquals('E', clientIn.nextMessage().type());
+        assertEquals('Z', clientIn.nextMessage().type());
+        verify(preparation, never()).resetUdfState(any());
+
+        testClientEnd.getOutputStream().write(PostgresWireDecoder.encodeQuery("SELECT 1"));
+        assertEquals('Q', nextForwarded().type());
+        verify(preparation, times(1)).resetUdfState(any());
+    }
+
+    private SpectrumQueryPreparation startPreparedBridge(
+            int timeoutMs, BiConsumer<SpectrumQueryPreparation, SpectrumInterceptor> stubber) throws IOException {
+        SpectrumQueryPreparation preparation = inlineMock(SpectrumQueryPreparation.class);
+        SpectrumInterceptor interceptor = inlineMock(SpectrumInterceptor.class);
+        when(interceptor.preparation()).thenReturn(preparation);
+        stubber.accept(preparation, interceptor);
+        startBridge(interceptor);
+        testClientEnd.setSoTimeout(timeoutMs);
+        testBackendEnd.setSoTimeout(timeoutMs);
+        return preparation;
+    }
+
+    private void beginTransaction() throws IOException {
+        testClientEnd.getOutputStream().write(PostgresWireDecoder.encodeQuery("BEGIN"));
+        testClientEnd.getOutputStream().flush();
+        assertEquals('Q', nextForwarded().type());
+        writeBackendFrame('C', cString("BEGIN"));
+        writeBackendFrame('Z', new byte[]{'T'});
+        PostgresWireDecoder clientIn = new PostgresWireDecoder(testClientEnd.getInputStream());
+        assertEquals('C', clientIn.nextMessage().type());
+        assertEquals('Z', clientIn.nextMessage().type());
+    }
+
+    /** Sends one unnamed Extended Query and answers its Execute with {@code outcome}, until ReadyForQuery. */
+    private void runExtendedCycle(String sql, char outcome, String body, char status) throws Exception {
+        sendUnnamedExtendedQuery(sql);
+        PostgresWireDecoder backendIn = new PostgresWireDecoder(testBackendEnd.getInputStream());
+        char forwarded;
+        do {
+            forwarded = backendIn.nextMessage().type();
+            switch (forwarded) {
+                case 'P' -> writeBackendFrame('1', new byte[0]);
+                case 'B' -> writeBackendFrame('2', new byte[0]);
+                case 'D' -> writeBackendFrame('n', new byte[0]);
+                case 'E' -> writeBackendFrame(outcome, cString(body));
+                case 'S' -> writeBackendFrame('Z', new byte[]{(byte) status});
+                default -> assertEquals('H', forwarded);
+            }
+        } while (forwarded != 'S');
+        PostgresWireDecoder clientIn = new PostgresWireDecoder(testClientEnd.getInputStream());
+        char received;
+        do {
+            received = clientIn.nextMessage().type();
+        } while (received != 'Z');
+    }
+
     @Test
     @Timeout(10)
     void extendedShowModelErrorDoesNotStallSubsequentStatements() throws Exception {
         String sql = "SHOW MODEL missing_model";
-        SpectrumQueryPreparation preparation = inlineMock(SpectrumQueryPreparation.class);
-        SpectrumInterceptor interceptor = inlineMock(SpectrumInterceptor.class);
-        when(interceptor.preparation()).thenReturn(preparation);
-        when(preparation.isShowModel(sql)).thenReturn(true);
-        when(preparation.rewriteShowModel(eq(sql), any(), any()))
-                .thenThrow(new SpectrumSqlException("42704", "Model \"public.missing_model\" does not exist"));
-        startBridge(interceptor);
-        testClientEnd.setSoTimeout(3000);
-        testBackendEnd.setSoTimeout(3000);
+        startPreparedBridge(3000, (preparation, interceptor) -> {
+            when(preparation.isShowModel(sql)).thenReturn(true);
+            when(preparation.rewriteShowModel(eq(sql), any(), any()))
+                    .thenThrow(new SpectrumSqlException("42704", "Model \"public.missing_model\" does not exist"));
+        });
 
         PostgresWireDecoder backendIn = new PostgresWireDecoder(testBackendEnd.getInputStream());
         PostgresWireDecoder clientIn = new PostgresWireDecoder(testClientEnd.getInputStream());

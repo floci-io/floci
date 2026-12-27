@@ -101,7 +101,20 @@ public class LambdaTaskAuthorizer {
      */
     void authorize(StateMachine machine, String credentialsRoleArn, String deniedError, List<Permission> permissions,
                    boolean checkExecutionRole) {
-        decide(machine, credentialsRoleArn, deniedError, permissions, checkExecutionRole);
+        decide(machine, credentialsRoleArn, deniedError, permissions, checkExecutionRole, null);
+    }
+
+    /**
+     * As {@link #authorize(StateMachine, String, String, List, boolean)}, for the call {@code required} gives, whose
+     * role also needs the requests its operation has its service make to another as the role, on what the records of
+     * the resources it acts on hold ({@link IamAuthorizedActions#heldUses}): DynamoDB's {@code kms:Decrypt} on the
+     * customer managed key of a table a task reads or writes. Such a request refused fails the task with
+     * {@code required}'s {@link TaskPermissions#deniedError}, as the integrated service refuses the same request made
+     * directly.
+     */
+    void authorize(StateMachine machine, String credentialsRoleArn, TaskPermissions required) {
+        decide(machine, credentialsRoleArn, required.deniedError(), required.permissions(),
+                required.checksExecutionRole(), required.operation());
     }
 
     /**
@@ -116,11 +129,11 @@ public class LambdaTaskAuthorizer {
      *         {@code refusedError} for a refused permission
      */
     void authorizeMap(StateMachine machine, String refusedError, List<Permission> permissions) {
-        decide(machine, null, refusedError, permissions, true);
+        decide(machine, null, refusedError, permissions, true, null);
     }
 
     private void decide(StateMachine machine, String credentialsRoleArn, String refusedError,
-                        List<Permission> permissions, boolean checkExecutionRole) {
+                        List<Permission> permissions, boolean checkExecutionRole, String operation) {
         AwsArnUtils.Arn owner = AwsArnUtils.parse(machine.getStateMachineArn());
         if (checkExecutionRole) {
             IamRole executionRole = access.role(machine.getRoleArn()).orElseThrow(
@@ -132,7 +145,7 @@ public class LambdaTaskAuthorizer {
                         "The execution role " + machine.getRoleArn() + " does not trust Step Functions.");
             }
         }
-        Optional<TaskRoleRefusal> refusal = taskRoleRefusal(machine, credentialsRoleArn, permissions);
+        Optional<TaskRoleRefusal> refusal = taskRoleRefusal(machine, credentialsRoleArn, permissions, operation);
         if (refusal.isPresent()) {
             throw refusal.get().assumption() ? NestedTaskCredentials.assumptionDenied(machine, credentialsRoleArn)
                     : new AslExecutor.FailStateException(refusedError, refusal.get().reason());
@@ -145,16 +158,17 @@ public class LambdaTaskAuthorizer {
      * ({@link #taskRoleRefusal}). Empty when it may.
      */
     Optional<String> cancelRefusal(StateMachine machine, String credentialsRoleArn, List<Permission> permissions) {
-        return taskRoleRefusal(machine, credentialsRoleArn, permissions).map(TaskRoleRefusal::reason);
+        return taskRoleRefusal(machine, credentialsRoleArn, permissions, null).map(TaskRoleRefusal::reason);
     }
 
     /**
      * Why the role a task's calls run as may not make calls needing {@code permissions}: the execution role refused the
      * assumption of the {@code Credentials} role, when there is one, or else the role the calls run as, that one or the
-     * execution role, refused the first permission. Empty when it may.
+     * execution role, refused the first permission, or then a request {@code operation}, where given, has its service
+     * make as that role ({@link #heldRefusal}). Empty when it may.
      */
     private Optional<TaskRoleRefusal> taskRoleRefusal(StateMachine machine, String credentialsRoleArn,
-                                                      List<Permission> permissions) {
+                                                      List<Permission> permissions, String operation) {
         String effectiveRoleArn = machine.getRoleArn();
         if (credentialsRoleArn != null) {
             Optional<String> assumption = assumeRefusal(machine.getRoleArn(), credentialsRoleArn,
@@ -164,8 +178,33 @@ public class LambdaTaskAuthorizer {
             }
             effectiveRoleArn = credentialsRoleArn;
         }
-        return firstRefusal(effectiveRoleArn, AwsArnUtils.parse(machine.getStateMachineArn()).region(), permissions)
+        String callingRoleArn = effectiveRoleArn;
+        return firstRefusal(callingRoleArn, AwsArnUtils.parse(machine.getStateMachineArn()).region(), permissions)
+                .or(() -> heldRefusal(callingRoleArn, operation, permissions))
                 .map(reason -> new TaskRoleRefusal(false, reason));
+    }
+
+    /**
+     * Why {@code roleArn} may not have the requests {@code operation} has its service make to another as the role, on
+     * what the records of the resources {@code permissions} act on hold ({@link IamAuthorizedActions#heldUses}),
+     * decided as {@link RoleResourceAccessAuthorizer#heldUseRefusal} decides each. Empty when it may, or for no
+     * operation.
+     */
+    private Optional<String> heldRefusal(String roleArn, String operation, List<Permission> permissions) {
+        if (operation == null) {
+            return Optional.empty();
+        }
+        List<String> resources = permissions.stream().map(Permission::resourceArn).filter(AwsArnUtils::isArn)
+                .distinct().toList();
+        for (IamAuthorizedActions.HeldUse held : IamAuthorizedActions.heldUses(operation)) {
+            for (String resource : resources) {
+                Optional<String> refusal = access.heldUseRefusal(roleArn, held, resource);
+                if (refusal.isPresent()) {
+                    return refusal;
+                }
+            }
+        }
+        return Optional.empty();
     }
 
     /** A refusal of the role a task's calls run as, and whether it is the assumption of its Credentials role. */

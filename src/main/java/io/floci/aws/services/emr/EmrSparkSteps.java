@@ -465,11 +465,38 @@ final class EmrSparkSteps {
     }
 
     /**
-     * Whether a cluster installs Livy: its {@code Applications} name it, unless its release is of the AWS runtime for
+     * Whether a cluster installs Livy: its {@code Applications} name it, or JupyterHub, as "Spark and Apache Livy are
+     * installed automatically when you create a cluster with JupyterHub", unless its release is of the AWS runtime for
      * Apache Spark, whose Spark's Scala Floci's Livy does not run on ({@link LivyDistribution}).
      */
     static boolean installsLivy(String releaseLabel, String applications, ObjectMapper objectMapper) {
-        return installs(releaseLabel, applications, objectMapper, EmrLivy.APPLICATION);
+        return installs(releaseLabel, applications, objectMapper, EmrLivy.APPLICATION, EmrJupyterHub.APPLICATION);
+    }
+
+    /**
+     * Whether a cluster has Spark: its {@code Applications} name it, or JupyterHub, as "Spark and Apache Livy are
+     * installed automatically when you create a cluster with JupyterHub".
+     */
+    static boolean hasSpark(String applications, ObjectMapper objectMapper) {
+        return names(applications, objectMapper, "Spark", EmrJupyterHub.APPLICATION);
+    }
+
+    /**
+     * Whether a cluster installs JupyterHub: its {@code Applications} name it, unless its release is of the AWS runtime
+     * for Apache Spark, whose applications do not include it.
+     */
+    static boolean installsJupyterHub(String releaseLabel, String applications, ObjectMapper objectMapper) {
+        return installs(releaseLabel, applications, objectMapper, EmrJupyterHub.APPLICATION);
+    }
+
+    /** The properties of a cluster's {@code jupyter-sparkmagic-conf}, keys of Sparkmagic's {@code config.json}. */
+    static Map<String, String> sparkmagicConf(String configurations, ObjectMapper objectMapper) {
+        return properties(configurations, objectMapper, EmrJupyterHub.SPARKMAGIC_CLASSIFICATION);
+    }
+
+    /** The properties of a cluster's {@code jupyter-s3-conf}, which say where its users' notebooks are saved. */
+    static Map<String, String> jupyterS3Conf(String configurations, ObjectMapper objectMapper) {
+        return properties(configurations, objectMapper, EmrJupyterHub.S3_CLASSIFICATION);
     }
 
     /**

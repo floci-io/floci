@@ -74,7 +74,7 @@ class SesServiceListManagementTest {
         // Sports defaults OPT_IN, Promos defaults OPT_OUT.
         contacts.createContactList(LIST, "desc", List.of(
                 new Topic("Sports", "Sports", "OPT_IN", "d"),
-                new Topic("Promos", "Promos", "OPT_OUT", "d")), List.of(), REGION);
+                new Topic("Promos", "Promos", "OPT_OUT", "d")), List.of(), null, REGION);
         contacts.createContact(LIST, "unsub@example.com", List.of(), true, null, REGION);
         contacts.createContact(LIST, "sportsout@example.com",
                 List.of(new TopicPreference("Sports", "OPT_OUT")), false, null, REGION);
@@ -354,7 +354,7 @@ class SesServiceListManagementTest {
         contacts.deleteContactList(LIST, REGION);
         Topic receipts = new Topic("Receipts", "Receipts", "OPT_OUT", "d");
         receipts.setSubscriptionManagement("DISABLED");
-        contacts.createContactList(LIST, "desc", List.of(receipts), List.of(), REGION);
+        contacts.createContactList(LIST, "desc", List.of(receipts), List.of(), null, REGION);
         contacts.createContact(LIST, "unsub@example.com", List.of(), true, null, REGION);
         configurationSet("cs-receipts", "Receipts");
 

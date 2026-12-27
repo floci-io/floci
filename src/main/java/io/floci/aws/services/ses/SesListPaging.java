@@ -11,6 +11,8 @@ import java.util.List;
 import java.util.Locale;
 import java.util.function.Function;
 
+import static io.floci.aws.services.ses.SesErrors.badRequest;
+
 /**
  * Paging rules of the SES list operations. Probe-confirmed against real SES (2026-09-25 to
  * 2026-09-27): the default page size, the bound, both error messages, what a v1 out-of-range
@@ -374,10 +376,6 @@ public enum SesListPaging {
     private static AwsException emailIdentitiesPageSizeError(int size) {
         return badRequest("Value " + size + " for parameter PageSize is invalid. "
                 + "PageSize must be between 1 and 1000.");
-    }
-
-    private static AwsException badRequest(String message) {
-        return new AwsException("BadRequestException", message, 400);
     }
 
     private static AwsException invalidParameterValue(String message) {

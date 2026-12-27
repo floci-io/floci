@@ -1,7 +1,7 @@
 package io.floci.aws.services.lambda;
 
 import io.floci.aws.services.ec2.Ec2Service;
-import io.floci.aws.testing.LambdaCodeFixtures;
+import io.floci.aws.testing.LambdaFunctionFixtures;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.mockito.InjectSpy;
@@ -13,17 +13,14 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
-import software.amazon.awssdk.core.SdkBytes;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.ec2.Ec2Client;
 import software.amazon.awssdk.services.ec2.model.Ec2Exception;
 import software.amazon.awssdk.services.iam.IamClient;
 import software.amazon.awssdk.services.lambda.LambdaClient;
-import software.amazon.awssdk.services.lambda.model.FunctionCode;
 import software.amazon.awssdk.services.lambda.model.GetFunctionConfigurationResponse;
 import software.amazon.awssdk.services.lambda.model.InvalidParameterValueException;
 import software.amazon.awssdk.services.lambda.model.ResourceNotFoundException;
-import software.amazon.awssdk.services.lambda.model.Runtime;
 import software.amazon.awssdk.services.lambda.model.VpcConfig;
 import software.amazon.awssdk.services.lambda.model.VpcConfigResponse;
 
@@ -53,7 +50,6 @@ class LambdaVpcResourceValidationIntegrationTest {
     private Network first;
     private Network second;
     private String roleArn;
-    private FunctionCode code;
 
     @TestHTTPResource("/")
     URI endpoint;
@@ -78,8 +74,6 @@ class LambdaVpcResourceValidationIntegrationTest {
                 "Principal":{"Service":"lambda.amazonaws.com"},"Action":"sts:AssumeRole"}]}
                 """)).role().arn();
         cleanup.add(() -> iam.deleteRole(r -> r.roleName(name)));
-        byte[] bytes = LambdaCodeFixtures.nodeJsZip("exports.handler = async event => event;");
-        code = FunctionCode.builder().zipFile(SdkBytes.fromByteArray(bytes)).build();
         cleanup.add(() -> {
             try {
                 lambda.deleteFunction(r -> r.functionName(name));
@@ -276,9 +270,8 @@ class LambdaVpcResourceValidationIntegrationTest {
     }
 
     private void createFunction(VpcConfig config) {
-        lambda.createFunction(r -> r.functionName(name).runtime(Runtime.NODEJS22_X)
-                .role(roleArn).handler("index.handler").code(code).description("original")
-                .timeout(9).memorySize(128).vpcConfig(config));
+        LambdaFunctionFixtures.createNodeJsFunction(lambda, name, roleArn, LambdaFunctionFixtures.OK_HANDLER,
+                r -> r.description("original").timeout(9).memorySize(128).vpcConfig(config));
     }
 
     private GetFunctionConfigurationResponse configuration() {

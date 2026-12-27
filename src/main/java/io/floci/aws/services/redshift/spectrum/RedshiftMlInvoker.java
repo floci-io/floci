@@ -1,19 +1,13 @@
 package io.floci.aws.services.redshift.spectrum;
 
-import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.common.SentRequest;
-import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
-import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.floci.aws.services.sagemaker.SageMakerModelErrorException;
 import io.floci.aws.services.sagemaker.SageMakerRuntimeInvoker;
 import io.floci.aws.services.sagemaker.SageMakerRuntimeInvoker.Invocation;
 import io.floci.aws.services.sagemaker.SageMakerRuntimeInvoker.Reply;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
-import tools.jackson.databind.node.JsonNodeFactory;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -25,31 +19,22 @@ import java.util.List;
  *
  * <p>Rows go in and results come back as the text PostgreSQL holds the values as, one result per row in the order of
  * the rows. A batch holds at most the model's {@code MAX_BATCH_ROWS} rows and the bytes one InvokeEndpoint request
- * may carry. The endpoint is one of the cluster's account and Region, as Redshift requires, and the model's role must
- * be allowed to invoke it when IAM enforcement is on.
+ * may carry. The endpoint is one of the cluster's account and Region, as Redshift requires. The model's role is not
+ * checked, with or without IAM enforcement.
  */
 @ApplicationScoped
 public class RedshiftMlInvoker {
 
-    private static final String INVOKE_ACTION = "sagemaker:InvokeEndpoint";
     private static final String INVOCATION_ERROR = "XX000";
     private static final int MAX_PAYLOAD_BYTES = 6 * 1024 * 1024;
     private static final int MAX_ERROR_CHARS = 1_000;
 
     private final SageMakerRuntimeInvoker runtime;
-    private final ServiceRoleAuthorizer authorizer;
-    private final RoleResourceAccessAuthorizer roleAccess;
-    private final EmulatorConfig config;
     private final RegionResolver regionResolver;
 
     @Inject
-    public RedshiftMlInvoker(SageMakerRuntimeInvoker runtime, ServiceRoleAuthorizer authorizer,
-                             RoleResourceAccessAuthorizer roleAccess, EmulatorConfig config,
-                             RegionResolver regionResolver) {
+    public RedshiftMlInvoker(SageMakerRuntimeInvoker runtime, RegionResolver regionResolver) {
         this.runtime = runtime;
-        this.authorizer = authorizer;
-        this.roleAccess = roleAccess;
-        this.config = config;
         this.regionResolver = regionResolver;
     }
 
@@ -64,7 +49,6 @@ public class RedshiftMlInvoker {
     public List<String> invoke(ModelBinding model, SpectrumSession session, String clusterRegion,
                                List<List<String>> rows) {
         String region = clusterRegion != null ? clusterRegion : regionResolver.getDefaultRegion();
-        requireAuthorized(model, session.accountId(), region);
         List<String> results = new ArrayList<>(rows.size());
         List<List<String>> batches = ExternalInvocationSupport.batches(
                 rows,
@@ -104,18 +88,5 @@ public class RedshiftMlInvoker {
     /** A container may answer an error with a whole page, too long for a SQL error message. */
     private static String shortened(String message) {
         return message.length() <= MAX_ERROR_CHARS ? message : message.substring(0, MAX_ERROR_CHARS) + "...";
-    }
-
-    private void requireAuthorized(ModelBinding model, String accountId, String region) {
-        SentRequest request = SentRequest.json(JsonNodeFactory.instance.objectNode()
-                .put("EndpointName", model.endpointName()));
-        ExternalInvocationSupport.requireAuthorized(authorizer, config, model.iamRoleArn(), accountId,
-                () -> roleAccess.requestRefusalAs(INVOKE_ACTION, request,
-                        regionResolver.partitionForRegion(region), region, accountId,
-                        (check, context) -> roleAccess.refusal(model.iamRoleArn(), check.action(), check.resource(),
-                                region, model.endpointModelName() == null ? context
-                                        : IamConditionContextResolver.withHeader(context, check.action(),
-                                                SageMakerRuntimeInvoker.TARGET_MODEL_HEADER,
-                                                model.endpointModelName()))));
     }
 }

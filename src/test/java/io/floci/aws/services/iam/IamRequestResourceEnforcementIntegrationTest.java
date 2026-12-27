@@ -4741,6 +4741,33 @@ class IamRequestResourceEnforcementIntegrationTest {
     }
 
     /**
+     * An organization's identity store is the management account's, and takes no resource-based policy, so a member
+     * account's caller reads it on its own grant alone, on the store's ARN, whether the request names the store by its
+     * id or by that ARN; a grant on another store reads neither way.
+     */
+    @Test
+    void aMemberAccountReadsItsOrganizationsIdentityStoreOnItsOwnGrant() {
+        OrganizationsFixture organizations = new OrganizationsFixture();
+        organizations.request(ACCOUNT, "CreateOrganization", "{\"FeatureSet\":\"ALL\"}").post("/").then()
+                .statusCode(200);
+        cleanup.register(organizations::cleanup);
+        String account = organizations.createAccount(ACCOUNT, "res-store-" + suffix() + "@example.com", "Store");
+        String arn = adminJson("identitystore", "AWSIdentityStore.ListIdentityStores").body("{}").post("/").then()
+                .statusCode(200).extract().path("IdentityStores[0].IdentityStoreArn");
+        String id = arn.substring(arn.lastIndexOf('/') + 1);
+        User member = userIn(account, "res-store-member");
+        String describe = "identitystore:DescribeIdentityStore";
+        for (String store : List.of(id, arn)) {
+            String body = "{\"IdentityStoreId\":\"" + store + "\"}";
+            member.policy(allowOn(describe, arn));
+            send(member, "identitystore", "AWSIdentityStore.DescribeIdentityStore", "1.1", body).statusCode(200)
+                    .body("IdentityStoreArn", equalTo(arn));
+            member.policy(allowOn(describe, arn + "0"));
+            refusedJson(send(member, "identitystore", "AWSIdentityStore.DescribeIdentityStore", "1.1", body), describe);
+        }
+    }
+
+    /**
      * An Identity Store membership is checked on its group and its user too, which the Service Authorization Reference
      * requires its actions on and its record holds, so a deny on one group refuses reading a membership of it and not
      * one of another group.

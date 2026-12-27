@@ -26,6 +26,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 
+import static io.floci.aws.services.ses.SesAssertions.assertBadRequest;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -394,12 +395,5 @@ class SesIdentityCertificateServiceTest {
 
     private static List<String> fromAddresses(PaginatedResult<SesIdentityCertificateService.Entry> page) {
         return page.items().stream().map(SesIdentityCertificateService.Entry::fromAddress).toList();
-    }
-
-    private static void assertBadRequest(String message, Runnable call) {
-        AwsException e = assertThrows(AwsException.class, call::run);
-        assertEquals("BadRequestException", e.getErrorCode());
-        assertEquals(400, e.getHttpStatus());
-        assertEquals(message, e.getMessage());
     }
 }

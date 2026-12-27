@@ -556,7 +556,8 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
 
     /**
      * Version counters and event-invoke configs are durable Lambda state: a counter
-     * lost on restart re-issues already-used version numbers from PublishVersion.
+     * lost on restart re-issues already-used version numbers from PublishVersion, and
+     * so would one dropped with its function, which is why it outlives DeleteFunction.
      * Wrapped through the same "lambda" storage key as the function store.
      */
     void initializeStorage() {
@@ -1592,8 +1593,8 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
                 executorService.dropPending(fn);
             }
             reclaimLegacyCodeDirectoryIfUnused(functionName);
-            versionCounters.remove(versionCounterKey(region, fn));
-            versionCounters.remove(legacyVersionCounterKey(region, functionName));
+            // versionCounters keeps its entry: AWS never reuses a version number, even for a function
+            // deleted and created again, so an ARN ending in :1 cannot come to name other code.
             failedReactiveSyncs.remove(arn);
             eventInvokeEntries(region, arn).forEach(entry -> eventInvokeConfigs.remove(entry.getKey()));
             if (aliasStore != null) {

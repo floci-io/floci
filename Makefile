@@ -74,6 +74,8 @@
 # tools/aws/regen_account_shapes.py.
 # src/main/resources/aws/mwaa-request-shapes.json, the Amazon MWAA request constraints of the environment
 # create, update and list operations, is generated from botocore's MWAA model by tools/aws/regen_mwaa_shapes.py.
+# src/main/resources/aws/amplify-request-shapes.json, the AWS Amplify request constraints for every operation, is
+# generated from botocore's Amplify model by tools/aws/regen_amplify_shapes.py.
 # src/main/resources/aws/kinesisvideo-request-shapes.json, the Kinesis Video Streams request constraints of the
 # stream lifecycle operations, is generated from botocore's Kinesis Video model by
 # tools/aws/regen_kinesisvideo_shapes.py.
@@ -85,6 +87,8 @@
 # src/main/resources/aws/payment-cryptography-data-request-shapes.json, the Payment Cryptography
 # data plane request constraints, is generated from botocore's data plane model by
 # tools/aws/regen_payment_cryptography_data_shapes.py.
+# src/main/resources/aws/identitystore-request-shapes.json, the Identity Store request constraints of the
+# operations it lists, is generated from botocore's model by tools/aws/regen_identitystore_shapes.py.
 # src/main/resources/aws/cloudfront-keyvaluestore-request-shapes.json, the CloudFront KeyValueStore data plane
 # request constraints, is generated from botocore's model by tools/aws/regen_cloudfront_keyvaluestore_shapes.py.
 # src/main/resources/aws/rds-ca-certificates.json, each Region's RDS certificate authorities, is
@@ -539,10 +543,12 @@ aws-data-sync-botocore: ## Regenerate only the AWS data derived from botocore, s
 	$(PYTHON) tools/aws/regen_bedrock_runtime_shapes.py
 	$(PYTHON) tools/aws/regen_account_shapes.py
 	$(PYTHON) tools/aws/regen_mwaa_shapes.py
+	$(PYTHON) tools/aws/regen_amplify_shapes.py
 	$(PYTHON) tools/aws/regen_kinesisvideo_shapes.py
 	$(PYTHON) tools/aws/regen_s3vectors_shapes.py
 	$(PYTHON) tools/aws/regen_payment_cryptography_shapes.py
 	$(PYTHON) tools/aws/regen_payment_cryptography_data_shapes.py
+	$(PYTHON) tools/aws/regen_identitystore_shapes.py
 	$(PYTHON) tools/aws/regen_cloudfront_keyvaluestore_shapes.py
 	$(PYTHON) tools/aws/regen_securityhub_shapes.py
 	$(PYTHON) tools/aws/regen_rekognition_shapes.py
@@ -728,6 +734,10 @@ aws-data-check-botocore: ## The AWS data derived from botocore must match a fres
 		echo "error: Amazon MWAA request shapes are out of date; run 'make aws-data-sync'."; \
 		exit 1; \
 	}
+	@$(PYTHON) tools/aws/regen_amplify_shapes.py --check || { \
+		echo "error: AWS Amplify request shapes are out of date; run 'make aws-data-sync'."; \
+		exit 1; \
+	}
 	@$(PYTHON) tools/aws/regen_kinesisvideo_shapes.py --check || { \
 		echo "error: Kinesis Video Streams request shapes are out of date; run 'make aws-data-sync'."; \
 		exit 1; \
@@ -746,6 +756,10 @@ aws-data-check-botocore: ## The AWS data derived from botocore must match a fres
 		echo ""; \
 		echo "error: src/main/resources/aws/payment-cryptography-data-request-shapes.json is out of date."; \
 		echo "       Run 'make aws-data-sync' and commit the result."; \
+		exit 1; \
+	}
+	@$(PYTHON) tools/aws/regen_identitystore_shapes.py --check || { \
+		echo "error: Identity Store request shapes are out of date; run 'make aws-data-sync'."; \
 		exit 1; \
 	}
 	@$(PYTHON) tools/aws/regen_cloudfront_keyvaluestore_shapes.py --check || { \

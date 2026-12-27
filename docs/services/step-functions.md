@@ -884,6 +884,13 @@ The `aws-sdk:dynamodb` form is checked as a direct DynamoDB request under enforc
 Every permission is evaluated before the call, so one refused table in a batch or a transaction writes
 nothing.
 
+A call on the items of a table encrypted under a customer managed key, or of its index, also needs what DynamoDB asks
+AWS KMS for as the role, as a [direct request](dynamodb.md#iam-enforcement) does: `kms:Decrypt` on that key through
+DynamoDB, with the table's encryption context. It is the role the task's `Credentials` name that needs it, or else the
+execution role. A table under the AWS managed key needs nothing of the role's own. A key KMS no longer uses refuses the
+task whatever its role may do. Either refusal fails the task with the integration's `AccessDeniedException`, after its
+own permissions are allowed.
+
 The `aws-sdk:redshiftdata` form's statement operations (`describeStatement`, `cancelStatement`,
 `getStatementResult`, `getStatementResultV2`, `listStatements`, `listSessions`) act on no resource in
 the service reference, so they are checked on `*`. The others are checked on the cluster
