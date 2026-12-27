@@ -26,6 +26,11 @@ final class DynamoDbTransactCapacity {
         return tableOnly(2 * units(table, item, WRITE_UNIT_BYTES));
     }
 
+    /** What a cancelled write costs the table. newItem is null when only the existing item is known. */
+    static DynamoDbWriteCapacity.Cost cancelled(TableDefinition table, JsonNode oldItem, JsonNode newItem) {
+        return tableOnly(2 * Math.max(units(table, oldItem, WRITE_UNIT_BYTES), units(table, newItem, WRITE_UNIT_BYTES)));
+    }
+
     static DynamoDbWriteCapacity.Cost read(TableDefinition table, JsonNode oldItem, JsonNode newItem) {
         return tableOnly(2 * Math.max(units(table, oldItem, READ_UNIT_BYTES), units(table, newItem, READ_UNIT_BYTES)));
     }

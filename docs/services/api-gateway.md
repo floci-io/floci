@@ -845,7 +845,8 @@ keys a direct request gives it, such as `sns:Protocol` or `dynamodb:LeadingKeys`
 account. A `PutEvents` is checked once for each entry, with that entry's `events:source` and `events:detail-type`. A
 query-protocol form is read as a direct one is, so a `CreateTopic`'s numbered `Tags.member.N` need `sns:TagResource`
 and a role an `Attributes.entry.N` names needs `iam:PassRole`. An operation AWS checks by its parts, such as a
-DynamoDB transaction, is checked as each part's action. With
+DynamoDB transaction, is checked as each part's action, and a call that has DynamoDB create a service-linked role the
+account has none of yet needs `iam:CreateServiceLinkedRole` on it. With
 `credentials` the role's policies decide together with the target's resource policy, and so do the caller's with the
 caller-passthrough value on a method whose signature was verified. The caller is asked for API Gateway's own call,
 so none of the client's connection keys (its source IP, an endpoint it came through) apply and `aws:ViaAWSService` is

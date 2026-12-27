@@ -1142,6 +1142,22 @@ class IamConditionContextResolverTest {
                 Map.of("AWSServiceName", "contributorinsights.dynamodb.amazonaws.com")));
     }
 
+    /**
+     * The request a service makes to IAM to create a service-linked role as its caller holds the keys of its members
+     * and the values of a call a service makes for its caller, whichever check decides it.
+     */
+    @Test
+    void aCreatedRolesRequestHoldsItsMembersKeysAndTheValuesOfAForwardedCall() {
+        IamAuthorizedActions.CreatedRole created =
+                IamAuthorizedActions.createdRoles("dynamodb:UpdateContributorInsights").getFirst();
+
+        Map<String, List<String>> conditions = resolver.createdRoleConditions(created);
+
+        assertEquals(List.of(created.principal()), conditions.get("iam:AWSServiceName"));
+        IamGlobalConditionKeys.forwardedCallValues()
+                .forEach((key, value) -> assertEquals(List.of(value), conditions.get(key), key));
+    }
+
     @Test
     void iamNotificationChannelComesFromCreateDelegationRequest() {
         assertEquals(Map.of("iam:NotificationChannel", List.of("arn:aws:sns:us-east-1:123456789012:t")),

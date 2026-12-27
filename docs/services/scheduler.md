@@ -85,7 +85,9 @@ as the schedule's `RoleArn`, which must be allowed the operation the
 target calls, as the same request made directly would be: `sqs:SendMessage`, `lambda:InvokeFunction` (on the
 function its ARN names, qualified by the version or alias it names), `sns:Publish`,
 `states:StartExecution`, `kinesis:PutRecord`, `firehose:PutRecord` or `events:PutEvents` (each entry with its own
-`events:source` and `events:detail-type`) on the target. `tools/aws/fetch_scheduler_templated_targets.py` vendors
+`events:source` and `events:detail-type`) on the target. A `kinesis:PutRecord` to a stream encrypted under a
+customer managed key also needs the role's `kms:GenerateDataKey` on that key, as the direct request does.
+`tools/aws/fetch_scheduler_templated_targets.py` vendors
 those operations from the guide, with the `Target` parameters member the guide lists under each, which picks an EventBridge bus's `PutEvents` (`EventBridgeParameters`)
 among the templated targets of the `events` namespace. An ECS target
 needs `ecs:RunTask` and `iam:PassRole` on the roles the task runs with. A refusal carries the target service's access

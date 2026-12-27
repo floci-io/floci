@@ -115,7 +115,8 @@ table of that name, the one DynamoDB acts on.
   own, needs nothing of AWS KMS. The key is the one the table records as `SSEDescription.KMSMasterKeyArn`, which is
   the key's ARN however `KMSMasterKeyId` named it, so pointing an alias at another key later leaves the table on its
   key. A customer managed key KMS no longer uses (disabled, or pending deletion) refuses the call whatever the
-  policies allow.
+  policies allow. A call an API Gateway integration or a Step Functions task makes as its role needs the same of that
+  role.
 - A `CreateTable`, `UpdateTable`, `RestoreTableFromBackup`, `RestoreTableToPointInTime` or `ImportTable` whose
   `SSESpecification` (`SSESpecificationOverride` for a restore, `TableCreationParameters.SSESpecification` for an
   import) names a customer managed key also needs `kms:DescribeKey` and then `kms:CreateGrant` on that key, as the
@@ -152,8 +153,10 @@ table of that name, the one DynamoDB acts on.
   allow it beside the operation, with the role's service as `iam:AWSServiceName`. It is decided before the operation
   runs: a caller IAM refuses it gets an `AccessDeniedException`, and neither the role nor the feature is made. The role
   is made once the operation succeeds, so an operation DynamoDB refuses makes none. A disable, and any call once the
-  account has the role, needs nothing of IAM. A request DynamoDB serves for a role another service acts as (an API
-  Gateway integration, an AppSync data source, a Step Functions task) creates no role.
+  account has the role, needs nothing of IAM. A request an API Gateway integration or a Step Functions task makes as
+  its role needs the same of that role, and one an integration makes for the caller it passes through the same of
+  that caller, decided before the request is made, and has the service-linked role made once it succeeds. An
+  integration with neither is decided by resource policies alone, and no resource policy lets it create the role.
 - `dynamodb:ReturnValues` and `dynamodb:ReturnConsumedCapacity` are read from the request member
   [AWS's emulator of DynamoDB](https://github.com/aws/aws-emulator/tree/main/services/service-com-amazonaws-dynamodb-dynamodb-20120810)
   gives each from, for the actions the Service Authorization Reference gives them, as the generated DynamoDB
@@ -1027,7 +1030,9 @@ aws dynamodb describe-contributor-insights --table-name Users --endpoint-url $AW
 
 `DescribeContributorInsights` lists the rule names AWS would create, in the form `DynamoDBContributorInsights-<kind>-<resource>-<creation time in ms>`, where the resource is the table name, or `<table>-<index>` for an index. The kinds are `PKC` and `PKT`, plus `SKC` and `SKT` when the table or index has a sort key. `THROTTLED_KEYS` mode has only the throttled-key rules (`PKT`, `SKT`). A table or index that never had Contributor Insights enabled reads `DISABLED`. `ListContributorInsights` returns the enabled tables and indexes, at most 100 per page.
 
-Deviations from AWS: `UpdateContributorInsights` answers `ENABLING` or `DISABLING` as on AWS, but the change applies at once, so the next `DescribeContributorInsights` reads `ENABLED` or `DISABLED`. Floci creates no CloudWatch rules and collects no key statistics, and the status is never `FAILED`.
+Deviations from AWS: `UpdateContributorInsights` answers `ENABLING` or `DISABLING` as on AWS, but the change applies at once, so the next `DescribeContributorInsights` reads `ENABLED` or `DISABLED`. The status is never `FAILED`.
+
+CloudWatch's [`GetInsightRuleReport`](cloudwatch.md#contributor-insights) shows the most accessed partition keys under the name of the `PKC` rule, in ConsumedThroughputUnits: 3 for a write unit, 1 for a read unit. The other rules have no data. Not counted are `Scan`, PartiQL, items that TTL deletes, records of `ImportTable` and `StartBulkPutItems`, and writes that do not arrive as a DynamoDB request: the `dynamoDBv2` action of an IoT rule and the Step Functions tasks `dynamodb:putItem`, `dynamodb:updateItem` and `dynamodb:deleteItem`. A failed condition of `PutItem`, `UpdateItem` or `DeleteItem` counts the size of the existing item, as on AWS. `TransactWriteItems` splits the write units of each table evenly over its members there, rounded down to whole units, as AWS does, and global secondary index entries count for their own keys. A transaction that a failed condition cancels counts only for the keys of the table, split the same way: a `Put` with the larger of the existing and the new item, the other members with the existing item. A transaction cancelled for another reason does not count, although the DynamoDB guide names the failed condition only as an example. Another failed request does not count either, where AWS counted an invalid `UpdateItem`.
 
 ## Kinesis change data capture (CDC)
 

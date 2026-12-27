@@ -47,6 +47,13 @@ public class DynamoDbJsonHandler {
         this.createdRoles = createdRoles;
     }
 
+    /**
+     * {@link #handle} for a request a service makes as a role it acts as, an API Gateway integration's, an AppSync data
+     * source's or a Step Functions task's: that service decided beforehand what the role needs for it, the
+     * service-linked roles the operation has DynamoDB create among them ({@code RoleResourceAccessAuthorizer}), and
+     * DynamoDB creates them once the operation succeeds, where the account has none yet
+     * ({@link CreatedServiceLinkedRoles#create}).
+     */
     public Response handle(String action, JsonNode input, String region) throws Exception {
         return handle(action, input, region, false);
     }
@@ -57,7 +64,7 @@ public class DynamoDbJsonHandler {
      * ({@link CreatedServiceLinkedRoles}), decided as the caller before the operation runs, refused with
      * {@code AccessDeniedException} where the caller may not have it made, and made once the operation succeeds. API
      * Gateway integrations, AppSync and Step Functions call {@link #handle} as the role they act as, which is not the
-     * caller of the request they serve.
+     * caller of the request they serve, and decide the role themselves.
      */
     public Response handleCallerRequest(String action, JsonNode input, String region) throws Exception {
         return handle(action, input, region, true);
@@ -87,7 +94,7 @@ public class DynamoDbJsonHandler {
             });
         }
         Reply reply = operations.execute(new Call(scope, Api.DYNAMODB, action, request));
-        if (callers && reply.status() / 100 == 2) {
+        if (reply.status() / 100 == 2) {
             createdRoles.create(operation, request);
         }
         return toResponse(reply);

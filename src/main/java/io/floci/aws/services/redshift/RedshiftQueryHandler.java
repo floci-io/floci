@@ -1460,7 +1460,7 @@ public class RedshiftQueryHandler {
 
     /**
      * The members a Create or ModifyScheduledAction request carries; a member left out stays null.
-     * TargetAction is a union of which exactly one member may be set.
+     * TargetAction is a union of which exactly one member may be set; the service says which it supports.
      */
     private static ScheduledAction scheduledActionRequest(MultivaluedMap<String, String> params) {
         ScheduledAction request = new ScheduledAction();
@@ -1484,13 +1484,6 @@ public class RedshiftQueryHandler {
         }
         if (!targets.isEmpty()) {
             String type = targets.get(0);
-            if ("ResizeCluster".equals(type)) {
-                throw new AwsException("ScheduledActionTypeUnsupported",
-                        "Scheduled ResizeCluster actions are not supported.", 400);
-            }
-            if (!ScheduledAction.PAUSE_CLUSTER.equals(type) && !ScheduledAction.RESUME_CLUSTER.equals(type)) {
-                throw new AwsException("InvalidScheduledAction", "Unknown TargetAction member " + type + ".", 400);
-            }
             request.setTargetActionType(type);
             request.setClusterIdentifier(requireParam(params, "TargetAction." + type + ".ClusterIdentifier"));
         }

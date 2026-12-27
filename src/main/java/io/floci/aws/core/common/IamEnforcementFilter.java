@@ -2808,7 +2808,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
      */
     public Optional<String> createdRoleRefusal(IamAuthorizedActions.CreatedRole created, String roleArn) {
         return serviceRequestRefusal(created.action(), roleArn,
-                conditionContextResolver.iamRequestConditions(created.action(), created.request()));
+                conditionContextResolver.createdRoleConditions(created));
     }
 
     /**

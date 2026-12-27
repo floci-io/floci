@@ -267,6 +267,9 @@
   "AWS::Redshift::EventSubscription": [
     "SubscriptionName"
   ],
+  "AWS::Redshift::ScheduledAction": [
+    "ScheduledActionName"
+  ],
   "AWS::RedshiftServerless::Namespace": [
     "NamespaceName"
   ],

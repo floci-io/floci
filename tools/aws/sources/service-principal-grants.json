@@ -12,12 +12,12 @@
       "https://docs.aws.amazon.com/redshift/latest/mgmt/toc-contents.json",
       "https://docs.aws.amazon.com/sns/latest/dg/sns-key-management.html",
       "https://docs.aws.amazon.com/redshift/latest/dg/toc-contents.json",
-      "https://docs.aws.amazon.com/redshift/latest/mgmt/authorizing-redshift-service-chaining-roles.html",
+      "https://docs.aws.amazon.com/IAM/latest/UserGuide/access_policies-cross-account-resource-access.html",
       "https://raw.githubusercontent.com/awsdocs/amazon-ses-developer-guide/5b3d6427a09a/doc-source/<page>.md"
     ],
     "fetcher": "tools/aws/fetch_service_principal_grants.py",
     "retrieved": "2026-12-27",
-    "note": "Every statement of each page's policies allowing a service principal, with the actions and resources it names, copied as the page gives them; the statements naming no principal of a page letting a service assume a role, as that role's, with the aws:SourceArn its trust names; every statement allowing an AWS principal, with its principals, actions, resources and conditions; and the Amazon SNS developer guide's statement for AWS services publishing to an encrypted topic, with the principals and linked page of each event source its table lists; and each statement allowing a service principal in a procedure ending in the operation it prepares, with the operation and its conditions, one a step announces but no longer shows read from the page's archived source; and each value a page spells in the account field of an ARN that is no account ID, with the first ARN spelling it; and each row of a page's table of Regional service principals, with its Region and principal; and the form a page gives the principal a service acts as from an opt-in Region; and each statement naming no principal of a guide's page saying its service uses an IAM role, with the sentence saying so; and the policy and the trust the page of a service taking a chain of roles gives the two roles of a hop."
+    "note": "Every statement of each page's policies allowing a service principal, with the actions and resources it names, copied as the page gives them; the statements naming no principal of a page letting a service assume a role, as that role's, with the aws:SourceArn its trust names; every statement allowing an AWS principal, with its principals, actions, resources and conditions; and the Amazon SNS developer guide's statement for AWS services publishing to an encrypted topic, with the principals and linked page of each event source its table lists; and each statement allowing a service principal in a procedure ending in the operation it prepares, with the operation and its conditions, one a step announces but no longer shows read from the page's archived source; and each value a page spells in the account field of an ARN that is no account ID, with the first ARN spelling it; and each row of a page's table of Regional service principals, with its Region and principal; and the form a page gives the principal a service acts as from an opt-in Region; and each statement naming no principal of a guide's page saying its service uses an IAM role, with the sentence saying so; and the policy and the trust the page of a service taking a chain of roles gives the two roles of a hop, with how many roles each page of its guides says one takes and the sentence on whose role is attached to a cluster; and the IAM User Guide's sentence on the partition a role of another account is assumed within."
   },
   "grants": [
     {
@@ -6540,7 +6540,33 @@
           "resources": [],
           "conditions": {}
         }
-      ]
+      ],
+      "limits": [
+        {
+          "page": "https://docs.aws.amazon.com/redshift/latest/dg/c-spectrum-iam-policies.html",
+          "maximum": 10
+        },
+        {
+          "page": "https://docs.aws.amazon.com/redshift/latest/dg/r_CREATE_DATABASE.html",
+          "maximum": 10
+        },
+        {
+          "page": "https://docs.aws.amazon.com/redshift/latest/dg/r_CREATE_EXTERNAL_SCHEMA.html",
+          "maximum": 10
+        },
+        {
+          "page": "https://docs.aws.amazon.com/redshift/latest/dg/r_SHOW_DATABASES.html",
+          "maximum": 10
+        }
+      ],
+      "attached": {
+        "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/copy-unload-iam-role-associating-with-clusters.html",
+        "sentence": "An IAM role can be associated with an Amazon Redshift cluster only if both the IAM role and the cluster are owned by the same AWS account."
+      }
     }
-  ]
+  ],
+  "roleDelegation": {
+    "page": "https://docs.aws.amazon.com/IAM/latest/UserGuide/access_policies-cross-account-resource-access.html",
+    "sentence": "IAM roles and resource-based policies delegate access across accounts only within a single partition."
+  }
 }

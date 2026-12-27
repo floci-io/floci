@@ -2090,9 +2090,26 @@ class IamAuthorizedActionsTest {
     }
 
     @Test
-    void eachRoleOfARedshiftChainAssumesTheNextWithTheActionItsGuideAllows() {
-        assertEquals("sts:AssumeRole", IamAuthorizedActions.roleChainAction("redshift"));
-        assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.roleChainAction("sqs"));
+    void aRedshiftChainIsTheOneItsGuidesAllow() {
+        assertEquals(new IamAuthorizedActions.RoleChain("sts:AssumeRole", 10, true, true),
+                IamAuthorizedActions.roleChain("redshift"));
+        assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.roleChain("sqs"));
+    }
+
+    @Test
+    void aMalformedRoleChainIsRefused() throws IOException {
+        String base = """
+                {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
+                 "actionsWithoutResourceTypes": {}, "authorizedByMethod": {}, "roleChains": {"redshift": """;
+        String chain = "{\"action\": \"sts:AssumeRole\", \"maximum\": 10, \"attachedInAccount\": true, "
+                + "\"assumedInPartition\": true}";
+        assertEquals(10, IamAuthorizedActions.parse(json(base + chain + "}}")).roleChains().get("redshift").maximum());
+        for (String broken : List.of("\"sts:AssumeRole\"", chain.replace("sts:", ""), chain.replace("10", "0"),
+                chain.replace("10", "\"10\""), chain.replace("\"attachedInAccount\": true", "\"other\": true"),
+                chain.replace("\"assumedInPartition\": true", "\"assumedInPartition\": \"yes\""))) {
+            assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.parse(json(base + broken + "}}")),
+                    broken);
+        }
     }
 
     // Catches: a table without what a scraper's managed exporter needs loaded, which would let every exporter read

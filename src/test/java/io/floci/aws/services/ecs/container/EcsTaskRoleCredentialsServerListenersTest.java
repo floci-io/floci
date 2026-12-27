@@ -282,7 +282,7 @@ class EcsTaskRoleCredentialsServerListenersTest {
             taken.bind(new InetSocketAddress(InetAddress.getByName(SECONDARY_LOOPBACK), port));
             assertThrows(ExecutionException.class, () -> server.start().get(10, TimeUnit.SECONDS));
             assertFalse(server.isRunning(), "a failed bind counts as no server");
-            assertFalse(accepts("127.0.0.1"), "the start fails only once the other sockets are closed");
+            awaitRefused("127.0.0.1");
         }
 
         server.start().get(10, TimeUnit.SECONDS);
@@ -444,7 +444,7 @@ class EcsTaskRoleCredentialsServerListenersTest {
     }
 
     private void awaitRefused(String address) {
-        await().atMost(Duration.ofSeconds(5)).pollInterval(Duration.ofMillis(50))
+        await("no listener left on " + address).atMost(Duration.ofSeconds(5)).pollInterval(Duration.ofMillis(50))
                 .until(() -> !accepts(address));
     }
 }

@@ -66,6 +66,7 @@ class MskBrokerAddressesTest {
             when(ec2.describeSubnets(REGION, List.of(subnetId), Map.of())).thenReturn(List.of(subnet));
         }
         config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        when(config.services().msk().enabled()).thenReturn(true);
         when(config.services().msk().mock()).thenReturn(false);
         when(config.services().ec2().vpcNetworks().enabled()).thenReturn(true);
         when(config.services().ec2().mock()).thenReturn(false);
@@ -212,6 +213,30 @@ class MskBrokerAddressesTest {
         // Once as it was first served, to clear its name, and once as the restart takes it up.
         verify(fixture.lifecycleManager, times(2))
                 .removeIfExistsStrict(argThat((String name) -> name.contains(relayId)));
+        assertTrue(fixture.placements.all().isEmpty(), "the written-down relay is taken up");
+    }
+
+    // Catches: a disabled MSK listing Docker's containers at startup, with no relay of its own to take up.
+    @Test
+    void aDisabledMskWithNoRelayWrittenDownLeavesDockerAlone() {
+        when(config.services().msk().enabled()).thenReturn(false);
+
+        addresses.recoverRelays();
+
+        verifyNoInteractions(fixture.docker);
+    }
+
+    // Catches: a relay written down while MSK was enabled holding its address for as long as MSK is disabled.
+    @Test
+    void aDisabledMskTakesUpTheRelaysWrittenDown() {
+        addresses.serve(cluster(ARN, 1, List.of("subnet-a")), "172.17.0.4");
+        assertFalse(fixture.placements.all().isEmpty(), "the relay is written down");
+        when(config.services().msk().enabled()).thenReturn(false);
+        MskBrokerAddresses restarted = new MskBrokerAddresses(config, new RegionResolver(REGION, ACCOUNT),
+                fixture.relays(MskBrokerAddresses.SERVICE, null), fixture.placements);
+
+        restarted.recoverRelays();
+
         assertTrue(fixture.placements.all().isEmpty(), "the written-down relay is taken up");
     }
 

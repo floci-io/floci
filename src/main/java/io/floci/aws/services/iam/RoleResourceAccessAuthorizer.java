@@ -24,6 +24,7 @@ import org.jboss.logging.Logger;
 import tools.jackson.databind.JsonNode;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -73,25 +74,28 @@ public class RoleResourceAccessAuthorizer {
      * ({@link ResourceArnBuilder#requestChecks}), with the condition keys the request and its resource give it as they
      * do a direct request ({@link #checksRefusal}), decided as {@link #refusal} decides it. The action, the resources
      * and their keys come from the generated tables, so a regeneration moves the call and the direct request together.
-     * An operation the tables do not read is refused, since nothing says what it may act on.
+     * An operation the tables do not read is refused, since nothing says what it may act on. The role also needs what
+     * the same request made directly has its service ask of another as the caller ({@link #roleRefusal}).
      */
     public Optional<String> requestRefusal(String roleArn, String operation, SentRequest request, String partition,
                                            String region, String accountId) {
-        return requestRefusalAs(operation, request, partition, region, accountId, (check, context) ->
-                refusal(roleArn, check.action(), check.resource(), region, context, request.body()));
+        return roleRefusal(roleArn, operation, request, region, accountId,
+                resourceArns.requestChecks(operation, request, partition, region, accountId, null));
     }
 
     /**
      * Returns why the request for {@code operation}, a JSON request or a Query request's form, may not be made, as
      * {@code decision} decides each check the same request made directly needs
      * ({@link ResourceArnBuilder#requestChecks}) with the condition keys the request and its resource give it
-     * ({@link #checksRefusal}), or nothing when every check passes. An operation the tables do not read is refused,
-     * since nothing says what it may act on.
+     * ({@link #checksRefusal}), then each service-linked role the request has its service create where the account
+     * has none yet ({@link #createdRolesRefusal}), or nothing when every check passes. An operation the tables do not
+     * read is refused, since nothing says what it may act on.
      */
     public Optional<String> requestRefusalAs(String operation, SentRequest request, String partition, String region,
                                              String accountId, CheckDecision decision) {
         return checksRefusal(operation, request, region, accountId,
-                resourceArns.requestChecks(operation, request, partition, region, accountId, null), decision);
+                resourceArns.requestChecks(operation, request, partition, region, accountId, null), decision)
+                .or(() -> createdRolesRefusal(operation, request, region, accountId, decision));
     }
 
     /**
@@ -101,9 +105,87 @@ public class RoleResourceAccessAuthorizer {
     public Optional<String> requestRefusal(String roleArn, String operation, JsonNode request, String partition,
                                            String region, String accountId, PassedRoleLookups roles) {
         SentRequest sent = SentRequest.json(request);
-        return checksRefusal(operation, sent, region, accountId,
-                resourceArns.requestChecks(operation, sent, partition, region, accountId, roles),
+        return roleRefusal(roleArn, operation, sent, region, accountId,
+                resourceArns.requestChecks(operation, sent, partition, region, accountId, roles));
+    }
+
+    /**
+     * Why {@code roleArn} may not make {@code request} for {@code operation} needing {@code checks}: the first check
+     * it is refused ({@link #checksRefusal}), then the requests the operation has its service make to another as the
+     * role, on what the records of the checks' resources hold ({@link #heldRefusal}), then the service-linked roles it
+     * has its service create as the role ({@link #createdRoleRefusal}), as a direct request is decided in that order:
+     * the filter decides its checks and held requests, and DynamoDB the roles it creates before the operation runs.
+     */
+    private Optional<String> roleRefusal(String roleArn, String operation, SentRequest request, String region,
+                                         String accountId, List<RequestChecks.Check> checks) {
+        CheckDecision decision = (check, context) ->
+                refusal(roleArn, check.action(), check.resource(), region, context, request.body());
+        return checksRefusal(operation, request, region, accountId, checks, decision)
+                .or(() -> heldRefusal(roleArn, operation, checks.stream().map(RequestChecks.Check::resource).toList()))
+                .or(() -> createdRolesRefusal(operation, request, region, accountId, decision));
+    }
+
+    /**
+     * Why {@code roleArn} may not have the requests {@code operation} has its service make to another as the role, on
+     * what the records of {@code resources} hold ({@link IamAuthorizedActions#heldUses}), decided as
+     * {@link #heldUseRefusal} decides each: DynamoDB's {@code kms:Decrypt} on the customer managed key of a table the
+     * operation reads or writes. A resource that is not an ARN holds nothing. Empty when it may, or for no operation.
+     */
+    public Optional<String> heldRefusal(String roleArn, String operation, Collection<String> resources) {
+        if (operation == null) {
+            return Optional.empty();
+        }
+        List<String> arns = resources.stream().filter(AwsArnUtils::isArn).distinct().toList();
+        for (IamAuthorizedActions.HeldUse held : IamAuthorizedActions.heldUses(operation)) {
+            for (String resource : arns) {
+                Optional<String> refusal = heldUseRefusal(roleArn, held, resource);
+                if (refusal.isPresent()) {
+                    return refusal;
+                }
+            }
+        }
+        return Optional.empty();
+    }
+
+    /**
+     * Why {@code roleArn} may not have the service of {@code operation} create each service-linked role
+     * {@code request} has it create where the account has none yet ({@link CreatedServiceLinkedRoles#due}), decided
+     * as {@link #refusal} decides it in {@code region}: the request the service makes to IAM as the role
+     * ({@code iam:CreateServiceLinkedRole}), with the keys {@link #createdRoleCheck} gives it. Empty when it may, or
+     * for no operation or request.
+     */
+    public Optional<String> createdRoleRefusal(String roleArn, String operation, JsonNode request, String region) {
+        if (operation == null || request == null) {
+            return Optional.empty();
+        }
+        return createdRolesRefusal(operation, SentRequest.json(request), region,
+                AwsArnUtils.parse(roleArn).accountId(),
                 (check, context) -> refusal(roleArn, check.action(), check.resource(), region, context, request));
+    }
+
+    /**
+     * The first service-linked role {@code request} has the service of {@code operation} create where the account has
+     * none yet that {@code decision} refuses ({@link #createdRoleCheck}), walked as the filter walks them for the
+     * signer of a request ({@link CreatedServiceLinkedRoles#firstRefusal}). Empty for a request with no JSON body.
+     */
+    private Optional<String> createdRolesRefusal(String operation, SentRequest request, String region,
+                                                 String accountId, CheckDecision decision) {
+        if (operation == null || request.body() == null) {
+            return Optional.empty();
+        }
+        return CreatedServiceLinkedRoles.firstRefusal(iamService, operation, request.body(), (created, roleArn) ->
+                checkRefusal(operation, request, region, accountId, createdRoleCheck(created, roleArn), decision));
+    }
+
+    /**
+     * The check of a service-linked role a request has its service create where the account has none yet:
+     * {@code iam:CreateServiceLinkedRole} on the role's ARN, with the condition keys of that request
+     * ({@link IamConditionContextResolver#createdRoleConditions}), as the filter decides the same role for the signer
+     * of a request ({@code IamEnforcementFilter#createdRoleRefusal}).
+     */
+    private RequestChecks.Check createdRoleCheck(IamAuthorizedActions.CreatedRole created, String roleArn) {
+        return new RequestChecks.Check(created.action(), roleArn,
+                Map.copyOf(conditionContext.createdRoleConditions(created)));
     }
 
     /**
