@@ -17,12 +17,12 @@ Floci emulates AWS Marketplace APIs under the shared `aws-marketplace` SigV4 sig
 | `ListAssessments` | Lists Marketplace Catalog assessments |
 | `ListChangeSets` | Lists change sets with pagination |
 | `ListEntities` | Lists catalog entities by entity type |
-| `ListTagsForResource` | Lists tags on a Marketplace Catalog resource |
+| `ListTagsForResource` | Lists tags on a Marketplace Catalog resource or a data subscription |
 | `PutResourcePolicy` | Creates or replaces an entity resource policy |
 | `StartAssessment` | Runs a seller testing framework against a product |
 | `StartChangeSet` | Starts an idempotent Marketplace Catalog change set |
-| `TagResource` | Adds or replaces tags on a Marketplace Catalog resource |
-| `UntagResource` | Removes tag keys from a Marketplace Catalog resource |
+| `TagResource` | Adds or replaces tags on a Marketplace Catalog resource or a data subscription |
+| `UntagResource` | Removes tag keys from a Marketplace Catalog resource or a data subscription |
 | `AcceptAgreementCancellationRequest` | Accepts an agreement cancellation request |
 | `AcceptAgreementPaymentRequest` | Accepts an agreement payment request |
 | `AcceptAgreementRequest` | Accepts an agreement request |
@@ -55,6 +55,10 @@ Floci emulates AWS Marketplace APIs under the shared `aws-marketplace` SigV4 sig
 | `GetDeploymentConfigurationJob` | - |
 | `GetDeploymentConfiguration` | - |
 | `GetBuyerDashboard` | Returns an embeddable AWS Marketplace buyer dashboard URL |
+| `CreateDataSubscription` | Subscribes an S3 bucket to a seller dataset after a test write |
+| `GetDataSubscription` | Returns a data subscription, a deleted one included |
+| `ListDataSubscriptions` | Lists the active data subscriptions with pagination |
+| `DeleteDataSubscription` | Deletes a data subscription |
 | `BatchMeterUsage` | Submits a batch of Marketplace usage records |
 | `MeterUsage` | Submits metered usage for a Marketplace product |
 | `RegisterUsage` | Registers container product usage and returns a signed token |
@@ -131,8 +135,18 @@ Deployment parameters, deployment configurations and idempotency records are per
 
 Marketplace Reporting validates buyer dashboard requests and returns account-scoped local embed URLs for supported dashboard identifiers.
 
+A data subscription names a seller dataset, a bucket and a customer managed key, both in the caller's account and in the
+same Region. Creating one writes `AWSDataSubscriptions/access-check.json` to the bucket, encrypted with the key; a bucket
+or key that can't be used is an `S3AccessException` or a `KmsKeyAccessException`, and nothing is created. A dataset has one
+active subscription per bucket and up to 100 in all. A deleted subscription leaves the list and can still be read.
+Requests are checked against constraints generated from botocore's model, and `tagResource`, `untagResource` and
+`listTagsForResource` serve a subscription's tags.
+
 ### Known deviations
 
+- Floci has no seller data, so a data subscription delivers nothing after the access check file, and
+  `deliveryCompleteness` stays absent.
+- A destination's bucket policy and key policy are not checked for the delivery principal.
 - AWS limits `GetBuyerDashboard` to an AWS Organizations management account or a delegated administrator registered for procurement insights. Floci does not currently enforce that Organizations-role prerequisite.
 
 ## Marketplace Metering
@@ -149,8 +163,8 @@ With IAM enforcement on (`FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED`), each Catalog
 request is checked as the action AWS checks for its operation, on the resources it names, from the generated tables: a
 change set by its catalog and id, an entity by its catalog and id (under the ARN the catalog minted it with, its entity
 type included), a deployment configuration by its catalog, product and delivery option, a deployment parameter under the product its path gives, a listing, an offer, an offer set or a
-product by its id, and a dashboard or a resource policy's entity by the ARN the request gives. An `aws:ResourceTag`
-condition reads the tags Floci holds on a catalog entity, a change set, a deployment configuration or a deployment parameter. A `StartChangeSet`
+product by its id, and a dashboard, a data subscription or a resource policy's entity by the ARN the request gives. An `aws:ResourceTag`
+condition reads the tags Floci holds on a catalog entity, a change set, a deployment configuration, a deployment parameter or a data subscription. A `StartChangeSet`
 change of type `AddDeliveryOptions` passes the role each AMI source in its details names (`AmiSource.AccessRoleArn`,
 "used by AWS Marketplace to access the provided AMI") to AWS Marketplace, so it also needs `iam:PassRole` on that role,
 whether the change gives its details as `DetailsDocument` or as the `Details` string. A `StartChangeSet` is checked
