@@ -47,6 +47,7 @@ printf '{"format": "json", "version": 1}\n%s\n' \
 | `GetTraceSummaries` | Lists the traces in a time window, filtered by the supported expression subset. |
 | `GetServiceGraph` | Aggregates every trace in a window into services, calls between them and their counts. |
 | `GetTraceGraph` | Answers the same graph for named traces, without a window. |
+| `GetGroups` | Lists the groups of a Region: the `Default` group AWS serves, and no others. |
 | `GetSamplingRules` | Lists the sampling rules of a Region, always including the `Default` rule AWS serves. |
 | `CreateSamplingRule` | Creates a sampling rule, minting its ARN, up to five per Region. |
 | `UpdateSamplingRule` | Changes the members supplied for a rule and keeps the rest, as AWS does. |
@@ -84,18 +85,23 @@ answers each rule's fixed rate with its reservoir size as the quota, renewed eve
 `LastRuleModification` moves when any rule of the Region changes, so a daemon that did not name the
 changed rule still refetches the set.
 
+`GetGroups` answers the one group AWS serves in every Region, `Default`, with its Insights and
+notifications disabled. Its ARN ends with an id derived from the account and Region, so it is the
+same on every call. Groups cannot be created, so no other group is ever listed. A client that
+checks its connection with `GetGroups`, as Grafana's X-Ray data source does, works against Floci.
+
 A sampling rule keeps the `Tags` it was created with, and the tagging operations change them by the
 rule's ARN. IAM reads them for `aws:ResourceTag/<key>` conditions. A key beginning with `aws:` is
 refused, as is a 51st tag. `ListTagsForResource` answers every tag in one page and ignores
-`NextToken`. Groups are not served and the `Default` rule is not stored, so their ARNs answer
-`ResourceNotFoundException`.
+`NextToken`. The `Default` group is served but not stored, like the `Default` rule, so the ARNs
+of both answer `ResourceNotFoundException`.
 
 ## Not emulated
 
 Floci stores, serves and aggregates traces; it does not analyse them. Insights, trace retrieval
-jobs, indexing rules and groups are not served: their paths are not claimed by this service, so
-a call to them reaches whatever else claims the path (S3's `/{bucket}` routes) rather than answering
-an AWS-shaped error.
+jobs, indexing rules and every group operation but `GetGroups` are not served: their paths are not
+claimed by this service, so a call to them reaches whatever else claims the path (S3's `/{bucket}`
+routes) rather than answering an AWS-shaped error.
 
 The rest of Floci is not instrumented either: the segments are those a client, an SDK or the daemon
 sends. Lambda and API Gateway do not emit segments of their own, so a trace that crosses them shows

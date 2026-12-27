@@ -16,7 +16,9 @@ import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.greaterThanOrEqualTo;
 import static org.hamcrest.Matchers.hasItems;
 import static org.hamcrest.Matchers.hasSize;
+import static org.hamcrest.Matchers.matchesPattern;
 import static org.hamcrest.Matchers.notNullValue;
+import static org.hamcrest.Matchers.startsWith;
 
 @QuarkusTest
 class XrayIntegrationTest {
@@ -267,6 +269,29 @@ class XrayIntegrationTest {
         .then()
                 .statusCode(400)
                 .body("__type", equalTo("InvalidRequestException"));
+    }
+
+    @Test
+    void getGroupsAnswersTheDefaultGroupThroughTheWire() throws Exception {
+        // Grafana's X-Ray data source calls GetGroups as its health check, with an empty request.
+        xray().body("{}")
+        .when()
+                .post("/Groups")
+        .then()
+                .statusCode(200)
+                .body("Groups", hasSize(1))
+                .body("Groups[0].GroupName", equalTo("Default"))
+                .body("Groups[0].GroupARN",
+                        matchesPattern("arn:aws:xray:us-east-1:000000000000:group/Default/[0-9A-F]{12}"))
+                .body("Groups[0].InsightsConfiguration.InsightsEnabled", equalTo(false))
+                .body("Groups[0].InsightsConfiguration.NotificationsEnabled", equalTo(false));
+
+        xray("eu-west-1").body("{}")
+        .when()
+                .post("/Groups")
+        .then()
+                .statusCode(200)
+                .body("Groups[0].GroupARN", startsWith("arn:aws:xray:eu-west-1:000000000000:group/Default/"));
     }
 
     @Test

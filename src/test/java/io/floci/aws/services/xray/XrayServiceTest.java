@@ -253,6 +253,22 @@ class XrayServiceTest {
     }
 
     @Test
+    void onlyTheDefaultGroupExistsAndItsArnIsStableAndNamesTheRegion() {
+        List<XrayService.Group> groups = service.groups(REGION);
+
+        assertEquals(1, groups.size());
+        assertEquals("Default", groups.get(0).name());
+        assertTrue(groups.get(0).arn()
+                .matches("arn:aws:xray:us-east-1:000000000000:group/Default/[0-9A-F]{12}"),
+                groups.get(0).arn());
+        assertEquals(groups, service.groups(REGION), "the id AWS ends the ARN with is stable");
+
+        XrayService.Group elsewhere = service.groups("eu-west-1").get(0);
+        assertTrue(elsewhere.arn().startsWith("arn:aws:xray:eu-west-1:000000000000:group/Default/"),
+                elsewhere.arn());
+    }
+
+    @Test
     void theDefaultRuleIsAlwaysServedFirstAndCannotBeDeleted() throws Exception {
         List<SamplingRule> rules = service.samplingRules(REGION);
 

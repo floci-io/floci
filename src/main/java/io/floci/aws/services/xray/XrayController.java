@@ -277,6 +277,23 @@ public class XrayController {
     }
 
     @POST
+    @Path("/Groups")
+    public Response getGroups(@Context HttpHeaders headers, String body) {
+        String region = regionResolver.resolveRegion(headers);
+        ObjectNode response = objectMapper.createObjectNode();
+        ArrayNode groups = response.putArray("Groups");
+        for (XrayService.Group group : xrayService.groups(region)) {
+            ObjectNode entry = groups.addObject();
+            entry.put("GroupName", group.name());
+            entry.put("GroupARN", group.arn());
+            ObjectNode insights = entry.putObject("InsightsConfiguration");
+            insights.put("InsightsEnabled", false);
+            insights.put("NotificationsEnabled", false);
+        }
+        return Response.ok(response).build();
+    }
+
+    @POST
     @Path("/GetSamplingRules")
     public Response getSamplingRules(@Context HttpHeaders headers, String body) {
         String region = regionResolver.resolveRegion(headers);

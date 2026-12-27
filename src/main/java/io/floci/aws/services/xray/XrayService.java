@@ -19,12 +19,17 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -626,8 +631,8 @@ public class XrayService implements Resettable {
     }
 
     /**
-     * The stored rule a tag call's ResourceARN names. Groups are not served and the Default rule is
-     * synthesised, never stored, so neither is found.
+     * The stored rule a tag call's ResourceARN names. The Default group and the Default rule are
+     * served but synthesised, never stored, so neither is found.
      */
     private SamplingRule taggedRule(JsonNode request, String region) {
         String arn = requiredText(request, "ResourceARN");
@@ -684,6 +689,44 @@ public class XrayService implements Resettable {
         rule.setCreatedAt(now);
         rule.setModifiedAt(now);
         return rule;
+    }
+
+    // ------------------------------------------------------------------ groups
+
+    /** The group AWS serves in every Region, the one every trace belongs to. */
+    static final String DEFAULT_GROUP_NAME = "Default";
+
+    /** One group as {@code GetGroups} reports it. Insights and their notifications are not emulated. */
+    public record Group(String name, String arn) {
+    }
+
+    /**
+     * The groups of a Region. Only the {@code Default} group exists: it is synthesised, never
+     * stored, like the {@code Default} sampling rule, and groups cannot be created.
+     */
+    public List<Group> groups(String region) {
+        return List.of(new Group(DEFAULT_GROUP_NAME, defaultGroupArn(region)));
+    }
+
+    /**
+     * AWS ends a group's ARN with an id it generates. The Default group's is derived from the
+     * account and Region, so it is stable across calls and restarts, as it is in AWS.
+     */
+    private String defaultGroupArn(String region) {
+        String accountId = rules.accountId();
+        String groupId = sha256Hex(accountId + ":" + region + ":" + DEFAULT_GROUP_NAME)
+                .substring(0, 12).toUpperCase(Locale.ROOT);
+        return AwsArnUtils.Arn.of(SERVICE, region, accountId,
+                "group/" + DEFAULT_GROUP_NAME + "/" + groupId).toString();
+    }
+
+    private static String sha256Hex(String value) {
+        try {
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
+                    .digest(value.getBytes(StandardCharsets.UTF_8)));
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 is required by the Java platform", e);
+        }
     }
 
     private String samplingRuleArn(String ruleName, String region) {
