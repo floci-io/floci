@@ -82,7 +82,7 @@ public class KmsCfnProvisioner implements CfnResourceProvisioner {
         }
     }
 
-    /** Creates the key with the properties its create call takes, then applies Enabled and EnableKeyRotation. */
+    /** Creates the key with the properties its create call takes, then applies Enabled and the rotation settings. */
     private void createKey(StackResource r, JsonNode props, ProvisionContext ctx) {
         // Unstripped: createKey reads the reserved override-id tag, then drops it.
         Map<String, String> tags = parseCfnTags(props != null ? props.get("Tags") : null, ctx);
@@ -93,6 +93,7 @@ public class KmsCfnProvisioner implements CfnResourceProvisioner {
         String spec = ctx.resolveOptional(props, "KeySpec");
         String policy = keyPolicy(props, ctx);
         Boolean rotation = ctx.resolveOptionalBoolean(props, "EnableKeyRotation");
+        Integer rotationPeriod = rotationPeriod(props, ctx);
         // Resolved with the rest, before the key is stored: an invalid value must not leave a key behind.
         Boolean enabled = ctx.resolveOptionalBoolean(props, "Enabled");
         // The shorter overload is the same call with the origin and multi-region defaults.
@@ -109,13 +110,20 @@ public class KmsCfnProvisioner implements CfnResourceProvisioner {
                 () -> kmsService.scheduleKeyDeletion(keyId, MIN_DELETION_WINDOW_DAYS, ctx.region()),
                 () -> { }, () -> {
                     if (rotation != null && rotation) {
-                        kmsService.enableKeyRotation(keyId, ctx.region());
+                        kmsService.enableKeyRotation(keyId, rotationPeriod, ctx.region());
                     }
                     // A key imported later (Origin EXTERNAL) starts disabled, which is what Enabled false asks for.
                     if (enabled != null && !enabled && key.isEnabled()) {
                         kmsService.disableKey(keyId, ctx.region());
                     }
                 });
+    }
+
+    /** The template's RotationPeriodInDays, or null: one outside KMS's range is refused, rotation on or off. */
+    private static Integer rotationPeriod(JsonNode props, ProvisionContext ctx) {
+        Integer period = ctx.resolveOptionalInt(props, "RotationPeriodInDays");
+        KmsService.requireRotationPeriodInRange(period);
+        return period;
     }
 
     /** The template's KeyPolicy as JSON, or null when it has none, which keeps the key's current policy. */
@@ -170,6 +178,10 @@ public class KmsCfnProvisioner implements CfnResourceProvisioner {
         if (rotation == null && dropped.contains("EnableKeyRotation")) {
             rotation = Boolean.FALSE;
         }
+        Integer rotationPeriod = rotationPeriod(props, ctx);
+        if (rotationPeriod == null && dropped.contains("RotationPeriodInDays")) {
+            rotationPeriod = KmsService.DEFAULT_ROTATION_PERIOD_DAYS;
+        }
         Map<String, String> desiredTags = ReservedTags.stripReservedTags(
                 parseCfnTags(props != null ? props.get("Tags") : null, ctx));
         // Only the keys the previous template or this one sets are the stack's to change or drop.
@@ -185,6 +197,7 @@ public class KmsCfnProvisioner implements CfnResourceProvisioner {
         snapshot.put("policy", key.getPolicy());
         snapshot.put("enabled", key.isEnabled());
         snapshot.put("rotation", key.isKeyRotationEnabled());
+        snapshot.put("rotationPeriod", kmsService.getKeyRotationStatus(keyId, region).rotationPeriodInDays());
         Ec2Tags.snapshotOwned(snapshot, priorTagKeys, desiredTags, key.getTags(), r.getAttributes().get(TAG_KEYS_ATTR));
         r.setPhysicalId(keyId);
         r.getAttributes().put("Arn", key.getArn());
@@ -193,25 +206,29 @@ public class KmsCfnProvisioner implements CfnResourceProvisioner {
         String finalDescription = description;
         Boolean finalEnabled = enabled;
         Boolean finalRotation = rotation;
+        Integer finalRotationPeriod = rotationPeriod;
         // A dropped KeyPolicy keeps the current policy: no AWS documentation says it resets to the default.
         CfnRollback.guarded(r, ctx, false, () -> { }, () -> restore(snapshot), () ->
-                converge(key, finalDescription, policy, finalEnabled, finalRotation, desiredTags,
-                        managedTagKeys, region));
+                converge(key, finalDescription, policy, finalEnabled, finalRotation, finalRotationPeriod,
+                        desiredTags, managedTagKeys, region));
         Ec2Tags.recordKeys(r, TAG_KEYS_ATTR, desiredTags);
     }
 
     /**
      * Drives {@code key} to the given state, calling only what differs: the one path both an update
-     * and its rollback take. A null {@code description}, {@code policy}, {@code enabled} or
-     * {@code rotation} leaves that setting as it is; only {@code managedTagKeys}
+     * and its rollback take. A null {@code description}, {@code policy}, {@code enabled},
+     * {@code rotation} or {@code period} leaves that setting as it is, and a period
+     * applies only while rotation is on; only {@code managedTagKeys}
      * absent from {@code tags} are removed, so a tag added outside the stack stays.
      */
     private void converge(KmsKey key, String description, String policy, Boolean wantEnabled, Boolean wantRotation,
-                          Map<String, String> tags, Collection<String> managedTagKeys, String region) {
+                          Integer wantPeriod, Map<String, String> tags, Collection<String> managedTagKeys,
+                          String region) {
         String keyId = key.getKeyId();
         // Read before the first call: the service may change the stored key object in place.
         boolean enabledNow = key.isEnabled();
         boolean rotationNow = key.isKeyRotationEnabled();
+        Integer periodNow = kmsService.getKeyRotationStatus(keyId, region).rotationPeriodInDays();
         String descriptionNow = key.getDescription();
         String policyNow = key.getPolicy();
         boolean enabled = wantEnabled == null ? enabledNow : wantEnabled;
@@ -226,12 +243,11 @@ public class KmsCfnProvisioner implements CfnResourceProvisioner {
         if (enabled && !enabledNow) {
             kmsService.enableKey(keyId, region);
         }
-        if (rotation != rotationNow) {
-            if (rotation) {
-                kmsService.enableKeyRotation(keyId, region);
-            } else {
-                kmsService.disableKeyRotation(keyId, region);
-            }
+        boolean periodDiffers = wantPeriod != null && !wantPeriod.equals(periodNow);
+        if (rotation && (!rotationNow || periodDiffers)) {
+            kmsService.enableKeyRotation(keyId, wantPeriod, region);
+        } else if (!rotation && rotationNow) {
+            kmsService.disableKeyRotation(keyId, region);
         }
         if (!enabled && enabledNow) {
             kmsService.disableKey(keyId, region);
@@ -271,8 +287,14 @@ public class KmsCfnProvisioner implements CfnResourceProvisioner {
         String description = CfnRollback.snapshotText(snapshot, "description");
         converge(kmsService.describeKey(keyId, region), description == null ? "" : description,
                 CfnRollback.snapshotText(snapshot, "policy"), JsonNodes.asBoolean(snapshot.path("enabled"), false),
-                JsonNodes.asBoolean(snapshot.path("rotation"), false), CfnRollback.snapshotTags(snapshot),
+                JsonNodes.asBoolean(snapshot.path("rotation"), false), snapshotPeriod(snapshot),
+                CfnRollback.snapshotTags(snapshot),
                 touchedKeys(snapshot), region);
+    }
+
+    private static Integer snapshotPeriod(JsonNode snapshot) {
+        JsonNode period = snapshot.path("rotationPeriod");
+        return period.isNumber() ? period.intValue() : null;
     }
 
     private static List<String> touchedKeys(JsonNode snapshot) {

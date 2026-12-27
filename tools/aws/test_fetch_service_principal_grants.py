@@ -121,10 +121,26 @@ ROLE_CHAIN = """<pre class="programlisting"><code class="json">{"Version":"2012-
 iam_role 'arn:aws:iam::123456789012:role/RoleA,arn:aws:iam::210987654321:role/RoleB';</code></pre>"""
 
 
+REDSHIFT_GUIDE = f.GUIDES[2]
+REDSHIFT_TOC = json.dumps({"contents": [{"href": "db-auditing.html"}]})
+AUDIT = REDSHIFT_GUIDE + "db-auditing.html"
+OPT_IN = """<p>Regions that aren't enabled by default, also known as "opt-in" Regions,
+    require a Region-specific service principal name. For these, the
+    service-principal name includes the region, in the format
+    <code class="code">redshift.region.amazonaws.com</code>.
+    For example, <code class="code">redshift.ap-east-1.amazonaws.com</code> for the Asia Pacific (Hong Kong) Region.</p>"""
+
+AUDIT_POLICY = """<pre class="programlisting"><code class="json">{"Version":"2012-10-17", "Statement": [
+  {"Sid": "Put bucket policy needed for audit logging", "Effect": "Allow",
+   "Principal": {"Service": "redshift.amazonaws.com"}, "Action": ["s3:PutObject", "s3:GetBucketAcl"],
+   "Resource": ["arn:aws:s3:::AuditLogs", "arn:aws:s3:::AuditLogs/*"]}]}</code></pre>"""
+
+
 def pages(ses: str = SES, topic_keys: str = TOPIC_KEYS) -> dict[str, str]:
     site = {url: IAM if "IAM" in url else SES.replace("ses.amazonaws.com", "s3.amazonaws.com") for url in f.PAGES}
     site.update({GUIDE + "toc-contents.json": TOC, RECEIVING: ses, FIREHOSE: ROLE, f.TOPIC_KEYS_PAGE: topic_keys,
                  AMP_GUIDE + "toc-contents.json": AMP_TOC, COLLECTOR: SCRAPER_TRUSTS, CHAINING: ROLE_CHAIN,
+                 REDSHIFT_GUIDE + "toc-contents.json": REDSHIFT_TOC, AUDIT: AUDIT_POLICY + OPT_IN,
                  SCRIPT: '<pre>export PRINCIPAL=ses.amazonaws.com\necho {"broken"</pre>',
                  "https://docs.aws.amazon.com/ses/latest/dg/configure-sns-notifications.html#encrypted":
                      '<link rel="canonical" href="https://docs.aws.amazon.com/ses/latest/dg/'
@@ -148,7 +164,8 @@ def test_copies_every_statement_allowing_a_service_principal_as_the_page_gives_i
 
 def test_reads_the_pages_a_guide_lists_skipping_a_script_that_names_a_service_principal():
     document = f.build(pages().__getitem__)
-    assert {grant["page"] for grant in document["grants"]} - set(f.PAGES) == {RECEIVING, FIREHOSE, COLLECTOR}
+    assert {grant["page"] for grant in document["grants"]} - set(f.PAGES) == {
+        RECEIVING, FIREHOSE, COLLECTOR, AUDIT}
     assert [grant for grant in document["grants"] if grant["page"] == SCRIPT] == []
 
 
@@ -409,6 +426,36 @@ def test_the_vendored_file_gives_amps_regional_service_principals_for_its_opt_in
     assert all(principal == region + ".aps.amazonaws.com" for region, principal in amp)
 
 
+def test_reads_the_form_a_page_gives_the_principal_of_an_opt_in_region():
+    assert f.read_opt_in_principal_formats(AUDIT, OPT_IN) == [
+        {"page": AUDIT, "format": "redshift.region.amazonaws.com"}]
+    assert f.read_opt_in_principal_formats(ALERT_MANAGER, REGIONAL) == []
+    site = pages()
+    document = f.build(site.__getitem__)
+    assert document["optInPrincipalFormats"] == [{"page": AUDIT, "format": "redshift.region.amazonaws.com"}]
+    site[AUDIT] = AUDIT_POLICY + OPT_IN.replace("redshift.region.", "redshift.region.api.")
+    assert f.stale(document, site)
+
+
+def test_refuses_pages_giving_no_form_of_an_opt_in_regions_principal():
+    site = pages()
+    site[AUDIT] = AUDIT_POLICY + OPT_IN.replace("in the format", "such as")
+    with pytest.raises(ValueError, match="no page read gives the form of an opt-in Region's service principal"):
+        f.build(site.__getitem__)
+
+
+def test_refuses_an_opt_in_form_with_no_label_for_the_region():
+    with pytest.raises(ValueError, match="no one label for the Region"):
+        f.read_opt_in_principal_formats(AUDIT, OPT_IN.replace("redshift.region.", "redshift."))
+
+
+def test_the_vendored_file_gives_redshifts_audit_logging_statement_and_its_opt_in_principal():
+    vendored = json.loads(f.OUTPUT.read_text(encoding="utf-8"))
+    assert {"page": AUDIT, "format": "redshift.region.amazonaws.com"} in vendored["optInPrincipalFormats"]
+    assert [grant["actions"] for grant in vendored["grants"] if grant["page"] == AUDIT] == [
+        ["s3:PutObject", "s3:GetBucketAcl"]]
+
+
 KEY_PAGE = GUIDE + "receiving-email-action-s3.html"
 KEY_ARN = """<p>If you use the SES API, you can specify the default KMS key by providing an ARN in the form of
     <code class="code">arn:aws:kms:REGION:AWSACCOUNTID:alias/aws/ses</code>. For example, if your AWS account ID is
@@ -444,11 +491,11 @@ def test_the_vendored_file_gives_an_import_job_the_bucket_and_key_statements_its
         in vendored["accountFields"]
 
 
-def test_the_vendored_file_lets_ses_iam_s3_and_aps_publish_to_a_topic():
+def test_the_vendored_file_lets_each_service_a_guide_grants_it_publish_to_a_topic():
     vendored = json.loads(f.OUTPUT.read_text(encoding="utf-8"))
     published = {grant["service"] for grant in vendored["grants"]
                  if any(action.lower() == "sns:publish" for action in grant["actions"])}
-    assert published == {"iam", "ses", "s3", "aps"}
+    assert published == {"iam", "ses", "s3", "aps", "events"}
 
 
 def test_the_vendored_file_gives_the_roles_a_scraper_assumes():

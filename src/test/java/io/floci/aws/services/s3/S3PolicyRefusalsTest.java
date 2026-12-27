@@ -2,6 +2,7 @@ package io.floci.aws.services.s3;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.services.iam.ResourcePolicyScope;
 import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -13,7 +14,9 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Predicate;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -170,6 +173,34 @@ class S3PolicyRefusalsTest {
         assertEquals("Invalid principal in policy", group.getMessage());
         assertEquals(Map.of("Detail", "\"AWS\" : \"arn:aws:iam::111122223333:group/readers\""),
                 group.getExtendedData());
+    }
+
+    /**
+     * A bucket policy naming a CloudFront origin access identity is resolved by asking whether it exists, which
+     * S3Service answers from CloudFront, and one that does not is refused ("S3 resolves an origin-access-identity
+     * principal against CloudFront: an unknown one is MalformedPolicy", as a check of AWS's evaluation suite asserts).
+     */
+    @Test
+    void aBucketPolicyNamingAnOriginAccessIdentityCloudFrontDoesNotHoldIsRefused() {
+        String statement = """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow",\
+                "Principal":{"AWS":"arn:aws:iam::cloudfront:user/CloudFront Origin Access Identity %s"},\
+                "Action":"s3:GetObject","Resource":"arn:aws:s3:::%s/*"}]}""";
+        ResourcePolicyScope scope = ResourcePolicyScope.of(S3ObjectActions.forOperation("PutBucketPolicy"),
+                S3ResourceArns.bucket("aws", BUCKET));
+        Predicate<String> cloudFrontHolds =
+                "arn:aws:iam::cloudfront:user/CloudFront Origin Access Identity E2EXAMPLE"::equals;
+
+        assertDoesNotThrow(() -> S3BucketPolicyValidator.validate(statement.formatted("E2EXAMPLE", BUCKET), scope,
+                cloudFrontHolds));
+        AwsException unknown = assertThrows(AwsException.class, () -> S3BucketPolicyValidator.validate(
+                statement.formatted("EUNKNOWN", BUCKET), scope, cloudFrontHolds));
+
+        assertEquals("MalformedPolicy", unknown.getErrorCode());
+        assertEquals("Invalid principal in policy", unknown.getMessage());
+        assertEquals(Map.of("Detail",
+                "\"AWS\" : \"arn:aws:iam::cloudfront:user/CloudFront Origin Access Identity EUNKNOWN\""),
+                unknown.getExtendedData());
     }
 
     @Test

@@ -1916,6 +1916,44 @@ def regional_service_principals(source: dict | None, partitions: dict) -> dict[s
     return {service: dict(sorted(by_region.items())) for service, by_region in sorted(found.items())}
 
 
+def opt_in_service_principals(source: dict | None, partitions: dict) -> dict[str, dict[str, dict[str, str]]]:
+    """The principal a service acts on another's resource as from an opt-in Region, by the service, the namespace of the
+    resource and the Region, where its guide gives the principal's form (`source`'s `optInPrincipalFormats`,
+    `load_service_principal_grants`): the Amazon Redshift management guide says of audit logging to a bucket that opt-in
+    Regions "require a Region-specific service principal name ... in the format redshift.region.amazonaws.com", so
+    redshift.af-south-1.amazonaws.com for a cluster in af-south-1, in whatever Region the bucket is. The service is the
+    form without its Region's label, the namespaces those the form's page grants the service actions of, and the Regions
+    every opt-in Region of the partitions whose DNS suffix the form ends in. None without the vendored file; a file
+    giving no form, a form no grant of its page is for, or one no opt-in Region fits, fails the generation."""
+    if source is None:
+        return {}
+    if not source.get("optInPrincipalFormats"):
+        raise ValueError(f"{SERVICE_PRINCIPAL_GRANTS.name} gives no optInPrincipalFormats: re-run "
+                         f"tools/aws/fetch_service_principal_grants.py")
+    found: dict[str, dict[str, dict[str, str]]] = {}
+    for form in source["optInPrincipalFormats"]:
+        fits = False
+        for partition in partitions["partitions"]:
+            suffix = "." + partition["dnsSuffix"]
+            if not form["format"].endswith(suffix):
+                continue
+            labels = form["format"][:-len(suffix)].split(".")
+            service = ".".join(label for label in labels if label != "region")
+            namespaces = {action.split(":", 1)[0].lower() for grant in source.get("grants") or []
+                          if grant["page"] == form["page"] and grant["service"] == service
+                          for action in grant["actions"]}
+            regions = {region["id"]: ".".join(region["id"] if label == "region" else label for label in labels) + suffix
+                       for region in partition["regions"] if region.get("optIn")}
+            fits = fits or bool(namespaces and regions)
+            for namespace in namespaces if regions else ():
+                found.setdefault(service, {}).setdefault(namespace, {}).update(regions)
+        if not fits:
+            raise ValueError(f"{form['page']} gives {form['format']!r} as an opt-in Region's service principal, which "
+                             f"no grant of the page is for or no opt-in Region of partitions.json fits")
+    return {service: {namespace: dict(sorted(by_region.items())) for namespace, by_region in sorted(namespaces.items())}
+            for service, namespaces in sorted(found.items())}
+
+
 def _source_type(by_name: dict[str, dict], arns: list[str]) -> tuple[str, list[str]] | None:
     """The one resource type of the reference whose ARN formats describe every one of `arns`, with those formats;
     none when they name no namespace the reference has, or fit several types or none."""
@@ -7699,6 +7737,7 @@ def build(documents: list[dict], provenance: str, routed: list[str],
         "topicKeyGrants": topic_key_grants(documents, load_service_principal_grants()),
         "serviceRoleGrants": service_role_grants(documents, load_service_principal_grants()),
         "regionalServicePrincipals": regional_service_principals(load_service_principal_grants(), load_partitions()),
+        "optInServicePrincipals": opt_in_service_principals(load_service_principal_grants(), load_partitions()),
         "serviceKeyUses": aps_service_key_uses(documents, load_aps_kms_permissions()),
         "resourceRequests": resource_requests(documents, load_service_principal_grants()),
         "roleChains": role_chains(documents, load_service_principal_grants()),
@@ -8293,6 +8332,12 @@ def _section_problems(document: dict, types: dict[str, frozenset[str]]) -> list[
     if not _regional_service_principals_hold(document.get("regionalServicePrincipals")):
         problems.append("regionalServicePrincipals is not a sorted map from each service to a sorted map from each "
                         "Region to the principal naming it")
+    if not document.get("optInServicePrincipals") or not isinstance(document["optInServicePrincipals"], dict) or not all(
+            isinstance(namespaces, dict) and namespaces and all(
+                _regional_service_principals_hold({service: by_region}) for by_region in namespaces.values())
+            for service, namespaces in document["optInServicePrincipals"].items()):
+        problems.append("optInServicePrincipals is not a map from each service to the namespaces it acts on, each to a "
+                        "sorted map from each opt-in Region to the principal naming it")
     if not _service_key_uses_hold(document.get("serviceKeyUses")):
         problems.append("serviceKeyUses is not a map from each service to the requests it makes to AWS KMS as itself, "
                         "each an action on a resource type with the resource type whose ARN its request carries as "
@@ -9394,6 +9439,8 @@ def main(argv: list[str] | None = None) -> int:
                     "serviceRoleGrants": service_role_grants(documents, load_service_principal_grants()),
                     "regionalServicePrincipals": regional_service_principals(load_service_principal_grants(),
                                                                              load_partitions()),
+                    "optInServicePrincipals": opt_in_service_principals(load_service_principal_grants(),
+                                                                       load_partitions()),
                     "serviceKeyUses": aps_service_key_uses(documents, aps_permissions),
                     "resourceRequests": resource_requests(documents, load_service_principal_grants()),
                     "roleChains": role_chains(documents, load_service_principal_grants()),

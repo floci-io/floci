@@ -138,9 +138,12 @@ class OpenSearchDomainRestartNightlyIntegrationTest {
         }
     }
 
-    /** On 1.x too, whose images keep the plugin's configuration in another directory. */
+    /**
+     * On 1.x too, whose images keep the plugin's configuration in another directory, and on 1.0, whose node runs
+     * without its image's entrypoint.
+     */
     @ParameterizedTest
-    @CsvSource({OpenSearchVersions.DEFAULT_VERSION, "OpenSearch_1.3"})
+    @CsvSource({OpenSearchVersions.DEFAULT_VERSION, "OpenSearch_1.3", "OpenSearch_1.0"})
     void anOptedInFineGrainedDomainEnforcesItsMasterUserAndKeepsItsRolesAcrossARestart(String engineVersion)
             throws Exception {
         String name = "fgac-" + UUID.randomUUID().toString().substring(0, 8);
@@ -226,8 +229,8 @@ class OpenSearchDomainRestartNightlyIntegrationTest {
     }
 
     /**
-     * An Elasticsearch domain keeps its documents too, as does an OpenSearch 1.0 one, whose image takes no
-     * {@code DISABLE_SECURITY_PLUGIN}, and an upgrade to OpenSearch 1.3 opens them.
+     * An Elasticsearch domain keeps its documents too, as does an OpenSearch 1.0 one, whose node runs without its
+     * image's entrypoint, and an upgrade to OpenSearch 1.3 opens them.
      */
     @ParameterizedTest
     @CsvSource({"Elasticsearch_7.10, 7.10.", "OpenSearch_1.0, 1.0."})

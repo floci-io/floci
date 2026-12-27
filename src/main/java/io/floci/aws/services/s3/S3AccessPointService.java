@@ -335,7 +335,8 @@ public class S3AccessPointService implements Resettable, AccountPurgeable {
     public synchronized void putPolicy(String name, String accountId, String region, String policy) {
         S3AccessPoint accessPoint = get(name, accountId, region);
         S3BucketPolicyValidator.validateAccessPointPolicy(policy, ResourcePolicyScope.of(
-                S3ObjectActions.forControlOperation("PutAccessPointPolicy"), accessPoint.arn()), this::holdsPrincipal);
+                S3ObjectActions.forControlOperation("PutAccessPointPolicy"), accessPoint.arn()),
+                arn -> holdsPrincipal(AwsArnUtils.parse(accessPoint.arn()).partition(), arn));
         S3BlockPublicAccessSettings inForce = effectivePublicAccessBlock(accessPoint);
         S3BlockPublicAccessSettings bucket = sameAccountBucketPublicAccessBlock(accessPoint);
         // S3 Control answers the refusal with the bare message, naming neither the caller nor the setting, whether
@@ -350,9 +351,12 @@ public class S3AccessPointService implements Resettable, AccountPurgeable {
         accessPointStore.putForAccount(accountId, key(accessPoint.getRegion(), accessPoint.getName()), accessPoint);
     }
 
-    /** Whether IAM holds the role or user {@code arn} names; none without S3's view of IAM. */
-    private boolean holdsPrincipal(String arn) {
-        return s3Service != null && s3Service.holdsPrincipal(arn);
+    /**
+     * Whether the principal a policy of an access point in {@code partition} names by {@code arn} exists, as S3 answers
+     * it for a bucket policy; none without S3.
+     */
+    private boolean holdsPrincipal(String partition, String arn) {
+        return s3Service != null && s3Service.holdsPrincipal(partition, arn);
     }
 
     public String getPolicy(String name, String accountId, String region) {

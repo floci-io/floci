@@ -316,6 +316,8 @@ final class TrinoSqlCompatibility {
     private static final Pattern SORT_KEY = Pattern.compile("(?is)(.*?)((?:\\s*(?<![.\\w])(?:ASC|DESC))?"
             + "(?:\\s*(?<![.\\w])NULLS\\s+(?:FIRST|LAST))?\\s*)");
     private static final Pattern ARRAY_TYPE = Pattern.compile("(?is)ARRAY\\s*(?:\\((.*)\\)|<(.*)>)");
+    /** Trino's other spelling of an array type, {@code bigint array}. */
+    private static final Pattern POSTFIX_ARRAY_TYPE = Pattern.compile("(?is)(.*\\S)\\s*(?<!\\w)ARRAY");
     /** Trino's MySQL-style date format specifiers but {@code %f}, each as DuckDB's {@code strptime} spells it. */
     private static final Map<Character, String> MYSQL_TO_DUCKDB_SPECIFIERS = Map.ofEntries(
             Map.entry('a', "%a"), Map.entry('b', "%b"), Map.entry('c', "%-m"), Map.entry('d', "%d"),
@@ -534,7 +536,7 @@ final class TrinoSqlCompatibility {
                 continue;
             }
             String function = functionAt(sql, i);
-            int open = function == null ? -1 : sql.indexOf('(', i + function.length());
+            int open = function == null ? -1 : skipSpaceAndComments(sql, i + function.length());
             int close = open < 0 ? -1 : matchingParen(sql, open);
             if (close < 0) {
                 out.append(sql.charAt(i));
@@ -1002,11 +1004,9 @@ final class TrinoSqlCompatibility {
         }
         String type = withoutComments(inner.substring(as + 2)).trim();
         int depth = 0;
-        Matcher array = ARRAY_TYPE.matcher(type);
-        while (array.matches()) {
-            type = (array.group(1) == null ? array.group(2) : array.group(1)).trim();
+        for (String element = arrayElement(type); element != null; element = arrayElement(type)) {
+            type = element;
             depth++;
-            array = ARRAY_TYPE.matcher(type);
         }
         if (!DATE.equalsIgnoreCase(type)) {
             return null;
@@ -1025,6 +1025,16 @@ final class TrinoSqlCompatibility {
         dates.append("floci_zone_date(").append(element).append(", typeof(floci_a))").append(")".repeat(depth));
         return "list_transform([" + value + "], lambda floci_a: CASE WHEN floci_is_zone_type(typeof(floci_a)) THEN "
                 + dates + " ELSE " + function + "(floci_a AS DATE" + dimensions + ") END)[1]";
+    }
+
+    /** The element type of the array type {@code type}, in any of Trino's spellings; null for any other type. */
+    private static String arrayElement(String type) {
+        Matcher postfix = POSTFIX_ARRAY_TYPE.matcher(type);
+        if (postfix.matches()) {
+            return postfix.group(1);
+        }
+        Matcher array = ARRAY_TYPE.matcher(type);
+        return array.matches() ? (array.group(1) == null ? array.group(2) : array.group(1)).trim() : null;
     }
 
     /**
@@ -2775,6 +2785,10 @@ final class TrinoSqlCompatibility {
 
     /** A Trino type name in DuckDB's syntax, whose types with a time zone take no precision. */
     static String translateType(String type) {
+        Matcher postfix = POSTFIX_ARRAY_TYPE.matcher(type);
+        if (postfix.matches()) {
+            return translateType(postfix.group(1)) + "[]";
+        }
         Matcher multiWord = MULTI_WORD_TYPE.matcher(type);
         if (multiWord.matches() && multiWord.group(2) != null && multiWord.group(3) == null) {
             return multiWord.group(1) + type.substring(multiWord.end(2));
@@ -2803,9 +2817,16 @@ final class TrinoSqlCompatibility {
         List<String> translated = new ArrayList<>();
         for (int i = 0; i < fields.size(); i++) {
             String field = fields.get(i).trim();
-            int nameEnd = nameEnd(field);
-            boolean unnamed = nameEnd < 0 || MULTI_WORD_TYPE.matcher(field).matches()
-                    || field.substring(nameEnd).trim().startsWith("<") || field.substring(nameEnd).trim().startsWith("(");
+            // As Trino reads it, "bigint array" is a type alone and "a bigint array" has a name.
+            String element = field;
+            for (Matcher array = POSTFIX_ARRAY_TYPE.matcher(element); array.matches();
+                    array = POSTFIX_ARRAY_TYPE.matcher(element)) {
+                element = array.group(1);
+            }
+            int nameEnd = nameEnd(element);
+            boolean unnamed = nameEnd < 0 || MULTI_WORD_TYPE.matcher(element).matches()
+                    || element.substring(nameEnd).trim().startsWith("<")
+                    || element.substring(nameEnd).trim().startsWith("(");
             translated.add(unnamed
                     ? "field" + i + " " + translateType(field)
                     : field.substring(0, nameEnd) + " " + translateType(field.substring(nameEnd).trim()));
@@ -2839,10 +2860,7 @@ final class TrinoSqlCompatibility {
         for (List<String> names : List.of(CAST_FUNCTIONS, PATH_FUNCTIONS, List.of(DATE_PARSE))) {
             for (String name : names) {
                 if (sql.regionMatches(true, i, name, 0, name.length())) {
-                    int j = i + name.length();
-                    while (j < sql.length() && Character.isWhitespace(sql.charAt(j))) {
-                        j++;
-                    }
+                    int j = skipSpaceAndComments(sql, i + name.length());
                     if (j < sql.length() && sql.charAt(j) == '(') {
                         return name;
                     }

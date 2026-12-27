@@ -4,6 +4,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.ParameterWindows;
 import io.floci.aws.core.common.RequestShapeModel;
+import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.common.VendoredResources;
 import tools.jackson.databind.JsonNode;
 
@@ -45,6 +46,18 @@ final class KmsRequestShapes {
 
     /** The lowest and highest value a member takes. */
     record Range(long min, long max) {
+
+        /** Refuses a {@code value} outside the range with KMS's ValidationException, naming it {@code member}. */
+        void require(String member, long value) {
+            if (value < min) {
+                throw SmithyValidationErrors.validationException("Value '" + value + "' at '" + member
+                        + "' failed to satisfy constraint: Member must have value greater than or equal to " + min);
+            }
+            if (max < value) {
+                throw SmithyValidationErrors.validationException("Value '" + value + "' at '" + member
+                        + "' failed to satisfy constraint: Member must have value less than or equal to " + max);
+            }
+        }
     }
 
     /** A resource quota: its name, as the developer guide gives it, and its default value. */

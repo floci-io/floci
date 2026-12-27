@@ -31,6 +31,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BiFunction;
 
 import static io.floci.aws.services.scheduler.SchedulerTestHarness.newRequest;
 import static org.junit.jupiter.api.Assertions.*;
@@ -839,6 +840,57 @@ class SchedulerServiceTest {
                                 new Target("arn:t", "arn:aws:iam::000000000000:role/r", null, null)),
                         REGION));
         assertEquals("ConflictException", e.getErrorCode());
+    }
+
+    @Test
+    void theChecksOfACreateAndAnUpdateRunInTheOrderAwsRunsThem() {
+        for (boolean update : List.of(false, true)) {
+            BiFunction<ScheduleRequest, String, Schedule> call =
+                    update ? service::updateSchedule : service::createSchedule;
+            ScheduleRequest request = newRequest("ordered", "late-group", "nope",
+                    new FlexibleTimeWindow("FLEXIBLE", null), new Target("arn:aws:scheduler:::aws-sdk:sqs:sendMessage",
+                            "arn:aws:iam::000000000000:role/r", "{", null));
+            request.setScheduleExpressionTimezone("Mars/Phobos");
+            String region = update ? "eu-central-1" : REGION;
+
+            assertRefused("Invalid timezone Mars/Phobos.", () -> call.apply(request, region));
+            request.setScheduleExpressionTimezone("UTC");
+            assertRefused("Invalid RequestJson provided. Reason The request json provided is invalid.",
+                    () -> call.apply(request, region));
+            request.getTarget().setInput("{\"QueueUrl\":\"q\",\"MessageBody\":\"m\"}");
+            assertRefused("MaximumWindowInMinutes must be provided when FlexibleTimeWindowMode is set to FLEXIBLE.",
+                    () -> call.apply(request, region));
+            request.setFlexibleTimeWindow(new FlexibleTimeWindow("OFF", 5));
+            assertRefused("MaximumWindowInMinutes must not be provided when FlexibleTimeWindowMode is set to OFF.",
+                    () -> call.apply(request, region));
+            request.setFlexibleTimeWindow(new FlexibleTimeWindow("OFF", null));
+            assertRefused("Schedule group late-group does not exist.", () -> call.apply(request, region));
+            service.createScheduleGroup("late-group", null, region);
+            if (update) {
+                assertRefused("Schedule ordered does not exist.", () -> call.apply(request, region));
+                request.setScheduleExpression("rate(1 hour)");
+                service.createSchedule(request, region);
+                request.setScheduleExpression("nope");
+            }
+            assertRefused("Invalid Schedule Expression nope.", () -> call.apply(request, region));
+            request.setScheduleExpression("rate(1 hour)");
+            assertEquals("ordered", call.apply(request, region).getName());
+        }
+    }
+
+    private static void assertRefused(String message, Executable call) {
+        assertEquals(message, assertThrows(AwsException.class, call).getMessage());
+    }
+
+    @Test
+    void aScheduleOperationInAMissingGroupNamesTheGroup() {
+        String message = "Schedule group nowhere does not exist.";
+        assertRefused(message, () -> service.getSchedule("s", "nowhere", REGION));
+        assertRefused(message, () -> service.deleteSchedule("s", "nowhere", REGION));
+        assertRefused(message, () -> service.listSchedules("nowhere", null, null, null, null, REGION));
+        AwsException badToken = assertThrows(AwsException.class,
+                () -> service.listSchedules("nowhere", null, null, null, "nope", REGION));
+        assertEquals("ValidationException", badToken.getErrorCode());
     }
 
     @Test

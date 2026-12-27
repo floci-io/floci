@@ -3984,8 +3984,9 @@ def test_the_vendored_acl_grants_admit_a_public_bucket_listing_and_a_new_object(
 GRANT_DOCUMENTS = [
     {"Name": "sns", "Actions": [{"Name": "Publish"}, {"Name": "Subscribe"}, {"Name": "GetTopicAttributes"}],
      "Operations": []},
-    {"Name": "kms", "Actions": [{"Name": "Decrypt"}, {"Name": "DescribeKey"}, {"Name": "GenerateDataKey"},
-                                {"Name": "GenerateDataKeyPair"}, {"Name": "Encrypt"}], "Operations": []}]
+    {"Name": "kms", "Actions": [{"Name": "CreateGrant"}, {"Name": "Decrypt"}, {"Name": "DescribeKey"},
+                                {"Name": "GenerateDataKey"}, {"Name": "GenerateDataKeyPair"}, {"Name": "Encrypt"}],
+     "Operations": []}]
 GRANTS = {"grants": [
     {"page": "iam-page", "service": "iam", "actions": ["SNS:Publish"], "resources": ["arn:aws:sns:us-east-1:1:t"]},
     {"page": "ses-page", "service": "ses", "actions": ["sns:Publish"], "resources": []},
@@ -4347,6 +4348,50 @@ def test_the_vendored_grants_give_amp_a_regional_principal_in_each_opt_in_region
     opt_in = {region["id"] for partition in r.load_partitions()["partitions"] for region in partition["regions"]
               if region.get("optIn")}
     assert set(regional_principals["aps"]) <= opt_in
+
+
+def opt_in(form: str, page: str = "audit-page") -> dict:
+    return {"grants": [{"page": "audit-page", "service": "redshift", "actions": ["s3:PutObject", "s3:GetBucketAcl"]},
+                       {"page": "keys-page", "service": "redshift", "actions": ["kms:CreateGrant"]}],
+            "optInPrincipalFormats": [{"page": page, "format": form}]}
+
+
+def test_a_service_acts_from_each_opt_in_region_as_the_form_its_guide_gives_on_what_the_page_grants():
+    found = r.opt_in_service_principals(opt_in("redshift.region.amazonaws.com"), REGIONAL_PARTITIONS)
+    assert found == {"redshift": {"s3": {"af-south-1": "redshift.af-south-1.amazonaws.com",
+                                         "eu-south-1": "redshift.eu-south-1.amazonaws.com"}}}
+    document = anchored()
+    document["optInServicePrincipals"] = found
+    assert r.validate(document, []) == []
+    document["optInServicePrincipals"] = {"redshift": {"s3": {"af-south-1": "redshift.amazonaws.com"}}}
+    assert any(problem.startswith("optInServicePrincipals") for problem in r.validate(document, []))
+    document["optInServicePrincipals"] = {}
+    assert any(problem.startswith("optInServicePrincipals") for problem in r.validate(document, []))
+    del document["optInServicePrincipals"]
+    assert any(problem.startswith("optInServicePrincipals") for problem in r.validate(document, []))
+    assert r.opt_in_service_principals(None, REGIONAL_PARTITIONS) == {}
+
+
+@pytest.mark.parametrize("source", [
+    opt_in("redshift.region.amazonaws.com", "another-page"), opt_in("ses.region.amazonaws.com"),
+    opt_in("redshift.region.amazonaws.com.cn"), opt_in("redshift.region.example.com")])
+def test_an_opt_in_form_no_grant_of_its_page_or_no_region_fits_is_refused(source):
+    with pytest.raises(ValueError, match="no grant of the page is for or no opt-in Region"):
+        r.opt_in_service_principals(source, REGIONAL_PARTITIONS)
+
+
+@pytest.mark.parametrize("source", [{}, {"optInPrincipalFormats": []}])
+def test_a_vendored_file_giving_no_opt_in_form_fails_the_generation(source):
+    with pytest.raises(ValueError, match="gives no optInPrincipalFormats"):
+        r.opt_in_service_principals(source, REGIONAL_PARTITIONS)
+
+
+def test_the_vendored_grants_give_redshift_its_audit_logging_actions_and_a_principal_in_every_opt_in_region():
+    source, partitions = r.load_service_principal_grants(), r.load_partitions()
+    regions = {region["id"] for partition in partitions["partitions"] if partition["dnsSuffix"] == "amazonaws.com"
+               for region in partition["regions"] if region.get("optIn")}
+    found = r.opt_in_service_principals(source, partitions)["redshift"]["s3"]
+    assert found == {region: f"redshift.{region}.amazonaws.com" for region in regions}
 
 
 def test_the_vendored_sns_guide_has_ses_need_generate_data_key_and_decrypt_on_a_topic_key():

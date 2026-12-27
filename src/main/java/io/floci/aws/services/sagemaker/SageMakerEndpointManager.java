@@ -83,6 +83,7 @@ public class SageMakerEndpointManager implements ContainerTeardown, Resettable {
         String containerId = null;
         try {
             ModelResource model = service.modelForEndpoint(endpoint);
+            endpoint.hostedVariant = service.firstVariant(endpoint).orElse(null);
             Map<String, Object> c = model.primaryContainer;
             String image = string(c.get("Image"));
             if (image == null) {

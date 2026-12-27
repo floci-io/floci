@@ -192,6 +192,8 @@ The attributes follow the [CloudFormation resource schema](https://docs.aws.amaz
 
 CloudWatch audit events use the AWS log groups `/aws/redshift/cluster/<clusterIdentifier>/<logType>` and CSV log records. S3 audit events are compressed with gzip and delivered to `s3://<bucketName>/[<s3KeyPrefix>/]AWSLogs/<accountId>/redshift/<region>/<YYYY>/<MM>/<DD>/<accountId>_redshift_<region>_<clusterIdentifier>_<logType>_<timestamp>.gz` using pipe-delimited records for `connectionlog` and `userlog`, and standard formatted text for `useractivitylog`. `connectionlog` and `userlog` follow the logging export selection. `useractivitylog` additionally requires `enable_user_activity_logging=true` in the cluster parameter group, which is false by default.
 
+With IAM enforcement on, `EnableLogging` with a bucket needs the bucket's policy to allow Amazon Redshift the actions the [management guide](https://docs.aws.amazon.com/redshift/latest/mgmt/db-auditing.html#db-auditing-enable-logging) gives, `s3:GetBucketAcl` on the bucket and `s3:PutObject` on its objects, and is refused with `InsufficientS3BucketPolicyFault` otherwise. The principal is `redshift.amazonaws.com`, or `redshift.<region>.amazonaws.com` for a cluster in an opt-in Region, wherever the bucket is.
+
 Audit delivery covers PostgreSQL wire connections and Data API connections, including batch statements and retained sessions. Records identify the requested database user and database, even when temporary credentials use a master connection internally. User changes are published after commit and discarded on rollback, including rollback to a savepoint on the wire path. SQL password literals are redacted, including literals separated from `PASSWORD` by SQL comments.
 
 ### Final snapshots on cluster deletion

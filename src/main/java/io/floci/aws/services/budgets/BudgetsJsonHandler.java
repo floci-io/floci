@@ -42,6 +42,8 @@ public class BudgetsJsonHandler {
             case "DescribeBudgetActionsForBudget" -> page("Actions", budgetsService.describeBudgetActionsForBudget(request));
             case "DescribeBudgetNotificationsForAccount" -> page("BudgetNotificationsForAccount", budgetsService.describeBudgetNotificationsForAccount(request));
             case "DescribeBudgetPerformanceHistory" -> describeBudgetPerformanceHistory(request);
+            case "DescribeBudgetSpend" -> Response.ok(budgetsService.describeBudgetSpend(request)).build();
+            case "DescribeBudgetSpendForPrincipal" -> page("SpendByBudget", budgetsService.describeBudgetSpendForPrincipal(request));
             case "DescribeBudgets" -> page("Budgets", budgetsService.describeBudgets(request));
             case "DescribeNotificationsForBudget" -> page("Notifications", budgetsService.describeNotifications(request));
             case "DescribeSubscribersForNotification" -> page("Subscribers", budgetsService.describeSubscribers(request));
@@ -58,9 +60,8 @@ public class BudgetsJsonHandler {
     }
 
     private Response describeBudget(JsonNode request) {
-        BudgetRecord record = budgetsService.describeBudget(request);
         ObjectNode response = objectMapper.createObjectNode();
-        response.set("Budget", record.getBudget());
+        response.set("Budget", budgetsService.describeBudget(request));
         return Response.ok(response).build();
     }
 

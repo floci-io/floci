@@ -3255,6 +3255,14 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
         return oaiStore.get(id).orElseThrow(CloudFrontErrors::noSuchCloudFrontOriginAccessIdentity);
     }
 
+    /**
+     * Whether an origin access identity of {@code id} exists in any account: the principal a bucket policy names one
+     * by carries no account, and S3 resolves it against CloudFront.
+     */
+    public boolean holdsCloudFrontOriginAccessIdentity(String id) {
+        return AccountAwareStorageBackend.entryInAnyAccount(oaiStore, accountId, id, identity -> true).isPresent();
+    }
+
     public synchronized CloudFrontOriginAccessIdentity updateCloudFrontOriginAccessIdentity(
             String id, String ifMatch, CloudFrontOriginAccessIdentity updated) {
         CloudFrontOriginAccessIdentity existing = getCloudFrontOriginAccessIdentity(id);

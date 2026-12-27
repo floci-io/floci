@@ -114,6 +114,16 @@ alert manager's SNS topic does:
 
 Each row of every such table on a page read is copied with its Region and principal (`regionalPrincipals`).
 
+A guide may instead give the form of the principal a service acts as from any opt-in Region, whatever Region the
+resource is in, as the Amazon Redshift management guide does for audit logging to a bucket:
+
+    Regions that aren't enabled by default, also known as "opt-in" Regions, require a Region-specific service principal
+    name. For these, the service-principal name includes the region, in the format redshift.region.amazonaws.com.
+
+    https://docs.aws.amazon.com/redshift/latest/mgmt/db-auditing.html#db-auditing-enable-logging
+
+Each such form is copied with its page (`optInPrincipalFormats`).
+
 Nothing in the output is written by hand.
 
 Run from anywhere in the repo:
@@ -143,7 +153,8 @@ PAGES = (
     "https://docs.aws.amazon.com/lambda/latest/dg/permissions-function-services.html",
     "https://docs.aws.amazon.com/prometheus/latest/userguide/AMP-alertmanager-receiver-AMPpermission.html",
 )
-GUIDES = ("https://docs.aws.amazon.com/ses/latest/dg/", "https://docs.aws.amazon.com/prometheus/latest/userguide/")
+GUIDES = ("https://docs.aws.amazon.com/ses/latest/dg/", "https://docs.aws.amazon.com/prometheus/latest/userguide/",
+          "https://docs.aws.amazon.com/redshift/latest/mgmt/")
 # The source of a guide, pinned, where its live pages announce a policy they no longer show (`operationGrants`): the SES
 # developer guide's, which AWS archived on GitHub.
 ARCHIVES = {"https://docs.aws.amazon.com/ses/latest/dg/":
@@ -157,7 +168,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 FETCHER = str(Path(__file__).resolve().relative_to(REPO_ROOT))
 OUTPUT = REPO_ROOT / "tools/aws/sources/service-principal-grants.json"
 FIELDS = ("grants", "rolePolicies", "awsPrincipalGrants", "topicKeys", "operationGrants", "accountFields",
-          "regionalPrincipals", "roleChains")
+          "regionalPrincipals", "optInPrincipalFormats", "roleChains")
 PRE_RE = re.compile(r"<pre[^>]*>(?P<pre>.*?)</pre>", re.S)
 SERVICE_PRINCIPAL_RE = re.compile(r"^(?P<service>[a-z0-9-]+(?:\.[a-z0-9-]+)*)\.amazonaws\.com$")
 NAMED_PRINCIPAL_RE = re.compile(r"\b(?P<service>[a-z0-9-]+(?:\.[a-z0-9-]+)*)\.amazonaws\.com\b")
@@ -173,6 +184,10 @@ REGION_ID_RE = re.compile(r"^[a-z]{2}(?:-[a-z]+)+-\d+$")
 # A Regional service principal of any partition: its DNS suffix is the Region's partition's, which the generator checks
 # against partitions.json.
 REGIONAL_PRINCIPAL_RE = re.compile(r"^[a-z0-9-]+(?:\.[a-z0-9-]+)+$")
+# The form of a service's principal in every opt-in Region, as a page's text gives it, its Region a placeholder.
+OPT_IN_FORMAT_RE = re.compile(r"opt-in\W+Regions,? require a Region-specific service[ -]principal name\b.*?"
+                              r"in the format (?P<format>[a-z0-9.-]+\.amazonaws\.com)\b")
+REGION_PLACEHOLDER = "region"
 CELL_RE = re.compile(r"<td[^>]*>(?P<cell>.*?)</td>", re.S)
 LINK_RE = re.compile(r'<a href="(?P<url>[^"]+)"')
 TAG_RE = re.compile(r"<[^>]+>")
@@ -482,6 +497,20 @@ def read_regional_principals(url: str, page: str) -> list[dict]:
     return found
 
 
+def read_opt_in_principal_formats(url: str, page: str) -> list[dict]:
+    """The form the page gives the principal a service acts as from an opt-in Region, with the label standing for the
+    Region as the page spells it, as the Amazon Redshift management guide does for audit logging: "in the format
+    redshift.region.amazonaws.com". A form with no such label, or more than one, fails the fetch: the page's wording
+    changed."""
+    found = []
+    for match in OPT_IN_FORMAT_RE.finditer(re.sub(r"\s+", " ", _text(page))):
+        if match.group("format").split(".").count(REGION_PLACEHOLDER) != 1:
+            raise ValueError(f"{url} gives {match.group('format')!r} as the form of an opt-in Region's service "
+                             f"principal, which holds no one label for the Region: the page's wording changed")
+        found.append({"page": url, "format": match.group("format")})
+    return found
+
+
 def guide_urls(fetch) -> list[str]:
     """Every page the table of contents of each guide of `GUIDES` lists."""
     from fetch_sns_source_keys import guide_pages
@@ -515,7 +544,8 @@ def build(fetch) -> dict:
                     "archived source; and each value "
                     "a page spells in the account field of an ARN that is no account ID, with the first ARN "
                     "spelling it; and each row of a page's table of Regional service principals, with its Region and "
-                    "principal; and the policy and the trust the page of a service taking a chain of roles gives "
+                    "principal; and the form a page gives the principal a service acts as from an opt-in Region; "
+                    "and the policy and the trust the page of a service taking a chain of roles gives "
                     "the two roles of a hop.",
         },
         "grants": grants,
@@ -526,6 +556,7 @@ def build(fetch) -> dict:
                             for grant in read_operation_grants(url, fetch(url), fetch)],
         "accountFields": [field for url in urls for field in read_account_fields(url, fetch(url))],
         "regionalPrincipals": regional_principals(urls, fetch),
+        "optInPrincipalFormats": opt_in_principal_formats(urls, fetch),
         "roleChains": [read_role_chain(service, url, fetch(url)) for service, url in ROLE_CHAIN_PAGES.items()],
     }
 
@@ -537,6 +568,16 @@ def regional_principals(urls: list[str], fetch) -> list[dict]:
     if not found:
         raise ValueError("no page read gives a table of Regional service principals: AMP's alert manager page's "
                          "layout changed")
+    return found
+
+
+def opt_in_principal_formats(urls: list[str], fetch) -> list[dict]:
+    """The form of every page read that gives an opt-in Region's service principal one, a page read once; none at all
+    fails the fetch, as the Amazon Redshift management guide's audit logging page gives one."""
+    found = [form for url in dict.fromkeys(urls) for form in read_opt_in_principal_formats(url, fetch(url))]
+    if not found:
+        raise ValueError("no page read gives the form of an opt-in Region's service principal: the wording of the "
+                         "Amazon Redshift management guide's audit logging page changed")
     return found
 
 

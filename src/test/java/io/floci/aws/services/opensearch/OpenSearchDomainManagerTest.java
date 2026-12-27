@@ -57,6 +57,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.CALLS_REAL_METHODS;
@@ -137,7 +138,7 @@ class OpenSearchDomainManagerTest {
     }
 
     @ParameterizedTest
-    @CsvSource({"OpenSearch_3.7,false", "OpenSearch_2.19,true", "OpenSearch_1.0,false", "Elasticsearch_7.10,false"})
+    @CsvSource({"OpenSearch_3.7,false", "OpenSearch_2.19,true", "OpenSearch_1.1,false", "Elasticsearch_7.10,false"})
     void aDomainIsNeverBlockedByHowFullTheDockerHostsDiskIs(String engineVersion, boolean securityPlugin) {
         Domain domain = securityPlugin ? runsThePlugin(fineGrainedDomain()) : domain("000000000000", "us-east-1");
         domain.setEngineVersion(engineVersion);
@@ -170,34 +171,78 @@ class OpenSearchDomainManagerTest {
     }
 
     /**
-     * The 1.0 images ignore {@code DISABLE_SECURITY_PLUGIN} and take the plugin's own setting. The 1.3.20
-     * image refuses to start on both, and those since 2.12 on the setting alone, so each image gets only the one it
-     * reads.
+     * An OpenSearch 1.0 image's entrypoint stops a healthy node when its performance analyzer ends, and now and then
+     * as it starts, so the node runs without it. The node alone reads no setting from the environment: each is an
+     * option of its command, the plugin's own setting among them, as 1.0 ignores {@code DISABLE_SECURITY_PLUGIN}.
      */
     @ParameterizedTest
     @CsvSource({
-            "OpenSearch_1.0, , plugins.security.disabled",
-            "OpenSearch_1.1, , DISABLE_SECURITY_PLUGIN",
-            "OpenSearch_1.2, , DISABLE_SECURITY_PLUGIN",
-            "OpenSearch_1.3, , DISABLE_SECURITY_PLUGIN",
-            "OpenSearch_2.19, , DISABLE_SECURITY_PLUGIN",
-            "OpenSearch_3.0, , DISABLE_SECURITY_PLUGIN",
-            "OpenSearch_1.0, registry.example.com:5000/search/opensearch:1.0.1, plugins.security.disabled",
-            "OpenSearch_2.19, opensearchproject/opensearch:1.0.0, plugins.security.disabled",
-            "OpenSearch_1.0, opensearchproject/opensearch:2.19.5, DISABLE_SECURITY_PLUGIN"
+            "OpenSearch_1.0, ",
+            "OpenSearch_1.0, registry.example.com:5000/search/opensearch:1.0.1",
+            "OpenSearch_2.19, opensearchproject/opensearch:1.0.0"
     })
-    void theSecurityPluginIsDisabledTheWayTheImageReads(String engineVersion, String configuredImage,
-                                                        String variable) {
+    void anOpenSearch10NodeRunsWithoutTheImagesEntrypoint(String engineVersion, String configuredImage) {
         when(opensearch.defaultImage()).thenReturn(Optional.ofNullable(configuredImage));
         Domain domain = domain("000000000000", "us-east-1");
         domain.setEngineVersion(engineVersion);
 
         manager.startDomain(domain);
 
-        String other = "DISABLE_SECURITY_PLUGIN".equals(variable)
-                ? "plugins.security.disabled" : "DISABLE_SECURITY_PLUGIN";
-        verify(builder).withEnv(variable, "true");
-        verify(builder, never()).withEnv(eq(other), anyString());
+        verify(builder).withCmd(openSearch10Command("plugins.security.disabled=true"));
+        verify(builder).withEnv("OPENSEARCH_JAVA_OPTS", "-Dopensearch.cgroups.hierarchy.override=/");
+        verify(builder, never()).withEnv(eq("DISABLE_SECURITY_PLUGIN"), anyString());
+    }
+
+    @Test
+    void anOpenSearch10NodeWithTheSecurityPluginServesPlainHttp() {
+        when(opensearch.defaultImage()).thenReturn(Optional.empty());
+        Domain domain = runsThePlugin(fineGrainedDomain());
+        domain.setEngineVersion("OpenSearch_1.0");
+
+        manager.startDomain(domain);
+
+        assertTrue(domain.getSecurityPluginEnabled());
+        verify(builder).withCmd(openSearch10Command("plugins.security.ssl.http.enabled=false"));
+    }
+
+    private static List<String> openSearch10Command(String securitySetting) {
+        return List.of("./bin/opensearch",
+                "-Ediscovery.type=single-node",
+                "-Ecluster.routing.allocation.disk.watermark.low=100%",
+                "-Ecluster.routing.allocation.disk.watermark.high=100%",
+                "-Ecluster.routing.allocation.disk.watermark.flood_stage=100%",
+                "-E" + securitySetting);
+    }
+
+    /**
+     * Every other image keeps its entrypoint, which reads the settings from the environment. The 1.3.20 image refuses
+     * to start on the Security plugin's own setting beside {@code DISABLE_SECURITY_PLUGIN}, and those since 2.12 on
+     * the setting alone.
+     */
+    @ParameterizedTest
+    @CsvSource({
+            "OpenSearch_1.1, , true",
+            "OpenSearch_1.2, , true",
+            "OpenSearch_1.3, , true",
+            "OpenSearch_2.19, , true",
+            "OpenSearch_3.0, , true",
+            "OpenSearch_1.0, opensearchproject/opensearch:2.19.5, true",
+            "Elasticsearch_7.10, , false"
+    })
+    void everyOtherImageKeepsItsEntrypointAndReadsTheEnvironment(String engineVersion, String configuredImage,
+                                                                 boolean securityPluginVariable) {
+        when(opensearch.defaultImage()).thenReturn(Optional.ofNullable(configuredImage));
+        Domain domain = domain("000000000000", "us-east-1");
+        domain.setEngineVersion(engineVersion);
+
+        manager.startDomain(domain);
+
+        verify(builder, never()).withCmd(anyList());
+        verify(builder, never()).withCmd(anyString());
+        verify(builder, never()).withEnv(eq("OPENSEARCH_JAVA_OPTS"), anyString());
+        verify(builder, never()).withEnv(eq("plugins.security.disabled"), anyString());
+        verify(builder).withEnv("discovery.type", "single-node");
+        verify(builder, times(securityPluginVariable ? 1 : 0)).withEnv("DISABLE_SECURITY_PLUGIN", "true");
     }
 
     @Test
