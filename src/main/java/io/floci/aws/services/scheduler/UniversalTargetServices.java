@@ -40,6 +40,11 @@ final class UniversalTargetServices {
         return namespace + ":" + Character.toUpperCase(action.charAt(0)) + action.substring(1);
     }
 
+    /** Whether Scheduler has a templated target for the ARNs of {@code targetService}, such as {@code states}. */
+    static boolean hasTemplatedTarget(String targetService) {
+        return TEMPLATED.containsKey(targetService);
+    }
+
     /** The one {@code service:action} the templated target of an ARN's service calls, such as {@code ecs:runTask}. */
     static String templatedAction(String targetService) {
         List<String> actions = TEMPLATED.get(targetService);

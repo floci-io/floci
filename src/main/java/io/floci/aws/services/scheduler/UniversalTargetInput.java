@@ -27,13 +27,12 @@ final class UniversalTargetInput {
         String[] parts = target.resource().split(":", -1);
         if (!target.region().isEmpty() || !target.accountId().isEmpty() || parts.length != 3
                 || !"aws-sdk".equals(parts[0]) || parts[2].isEmpty()) {
-            throw validation("scheduler is not a supported service for a target.");
+            throw TargetErrors.unsupportedService("scheduler");
         }
         String service = parts[1];
         String action = parts[2];
         if (service.isEmpty()) {
-            throw validation("Parameter " + targetArn
-                    + " is not valid. Reason: Provided Arn is not in correct format.");
+            throw TargetErrors.wrongArnFormat(targetArn);
         }
         if (input == null) {
             throw invalidRequest("You must provide an input to set this target for your schedule.");
@@ -68,10 +67,6 @@ final class UniversalTargetInput {
     }
 
     private static AwsException invalidRequest(String reason) {
-        return validation("Invalid RequestJson provided. Reason " + reason);
-    }
-
-    private static AwsException validation(String message) {
-        return new AwsException("ValidationException", message, 400);
+        return TargetErrors.validation("Invalid RequestJson provided. Reason " + reason);
     }
 }
