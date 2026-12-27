@@ -6,7 +6,7 @@ import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.services.sqs.model.Message;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.DockerAvailability;
-import io.floci.aws.testing.LambdaCodeFixtures;
+import io.floci.aws.testing.LambdaFunctionFixtures;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.AfterEach;
@@ -14,7 +14,6 @@ import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
-import software.amazon.awssdk.core.SdkBytes;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudwatchlogs.CloudWatchLogsClient;
 import software.amazon.awssdk.services.cloudwatchlogs.model.FilteredLogEvent;
@@ -131,14 +130,8 @@ class SchedulerLambdaUniversalTargetDockerNightlyIntegrationTest {
     }
 
     private static String createFunction(LambdaClient lambda, String function) {
-        try {
-            return lambda.createFunction(request -> request.functionName(function)
-                    .runtime(Runtime.NODEJS20_X).handler("index.handler").role(ROLE).timeout(10)
-                    .code(code -> code.zipFile(SdkBytes.fromByteArray(LambdaCodeFixtures.nodeJsZip(HANDLER)))))
-                    .functionArn();
-        } catch (Exception e) {
-            throw new IllegalStateException(e);
-        }
+        return LambdaFunctionFixtures.createNodeJsFunction(lambda, function, ROLE, HANDLER,
+                request -> request.runtime(Runtime.NODEJS20_X).timeout(10));
     }
 
     private void fire(String input, String dlqName) {

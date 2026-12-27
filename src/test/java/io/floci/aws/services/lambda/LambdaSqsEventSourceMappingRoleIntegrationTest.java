@@ -3,7 +3,7 @@ package io.floci.aws.services.lambda;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcementProfile;
-import io.floci.aws.testing.LambdaCodeFixtures;
+import io.floci.aws.testing.LambdaFunctionFixtures;
 import io.floci.aws.testing.PartitionCleanup;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
@@ -13,7 +13,6 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
-import software.amazon.awssdk.core.SdkBytes;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.lambda.LambdaClient;
 import software.amazon.awssdk.services.lambda.model.InvalidParameterValueException;
@@ -164,9 +163,7 @@ class LambdaSqsEventSourceMappingRoleIntegrationTest {
     private String function(LambdaClient lambda, String allowed) {
         String role = role(allowed);
         String name = "esm-role-" + UUID.randomUUID().toString().substring(0, 8);
-        lambda.createFunction(r -> r.functionName(name).runtime("nodejs22.x").handler("index.handler").role(role)
-                .code(code -> code.zipFile(SdkBytes.fromByteArray(LambdaCodeFixtures.nodeJsZip(
-                        "exports.handler = async () => 'ok';")))));
+        LambdaFunctionFixtures.createNodeJsFunction(lambda, name, role);
         cleanup.register(() -> {
             try (LambdaClient client = owner()) {
                 client.deleteFunction(r -> r.functionName(name));

@@ -3,18 +3,16 @@ package io.floci.aws.services.lambda;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.CfnTestStack;
-import io.floci.aws.testing.LambdaCodeFixtures;
+import io.floci.aws.testing.LambdaFunctionFixtures;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
-import software.amazon.awssdk.core.SdkBytes;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 import software.amazon.awssdk.services.lambda.LambdaClient;
 import software.amazon.awssdk.services.lambda.model.PublishVersionResponse;
-import software.amazon.awssdk.services.lambda.model.Runtime;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -116,9 +114,7 @@ class LambdaVersionNumberReuseIntegrationTest {
     }
 
     private static void create(LambdaClient lambda, String name) {
-        lambda.createFunction(request -> request.functionName(name).runtime(Runtime.NODEJS22_X).role(ROLE)
-                .handler("index.handler").code(code -> code.zipFile(SdkBytes.fromByteArray(
-                        LambdaCodeFixtures.nodeJsZip("exports.handler = async () => 'ok';")))));
+        LambdaFunctionFixtures.createNodeJsFunction(lambda, name, ROLE);
     }
 
     private static PublishVersionResponse publish(LambdaClient lambda, String name, String description) {

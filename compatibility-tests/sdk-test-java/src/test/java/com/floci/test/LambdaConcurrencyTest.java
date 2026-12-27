@@ -12,7 +12,7 @@ import static org.assertj.core.api.Assertions.*;
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 class LambdaConcurrencyTest {
 
-    private static final String FUNCTION_NAME = "sdk-test-concurrency-fn";
+    private static final String FUNCTION_NAME = TestFixtures.uniqueName("sdk-test-concurrency-fn");
     private static final String ROLE = "arn:aws:iam::000000000000:role/lambda-role";
 
     private static LambdaClient lambda;
@@ -212,8 +212,8 @@ class LambdaConcurrencyTest {
         // Reserved concurrency is function-wide: Qualifier routes the invoke to
         // the published version, whose snapshot carries no reservation, and the
         // function's reserved=0 must still throttle it.
-        lambda.publishVersion(PublishVersionRequest.builder()
-                .functionName(FUNCTION_NAME).build());
+        String version = lambda.publishVersion(PublishVersionRequest.builder()
+                .functionName(FUNCTION_NAME).build()).version();
         lambda.putFunctionConcurrency(PutFunctionConcurrencyRequest.builder()
                 .functionName(FUNCTION_NAME)
                 .reservedConcurrentExecutions(0)
@@ -221,7 +221,7 @@ class LambdaConcurrencyTest {
 
         assertThatThrownBy(() -> lambda.invoke(InvokeRequest.builder()
                 .functionName(FUNCTION_NAME)
-                .qualifier("1")
+                .qualifier(version)
                 .invocationType(InvocationType.REQUEST_RESPONSE)
                 .payload(SdkBytes.fromUtf8String("{}"))
                 .build()))
