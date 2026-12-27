@@ -20,6 +20,7 @@ import io.floci.aws.services.amplify.model.App;
 import io.floci.aws.services.amplify.model.AutoBranchCreationConfig;
 import io.floci.aws.services.amplify.model.BackendEnvironment;
 import io.floci.aws.services.amplify.model.Branch;
+import io.floci.aws.services.amplify.model.Job;
 import io.floci.aws.services.amplify.model.Webhook;
 import io.floci.core.lifecycle.Resettable;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -37,12 +38,14 @@ import java.security.SecureRandom;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -89,27 +92,30 @@ public class AmplifyService implements Resettable, TagHandler {
     private final AccountAwareStorageBackend<Branch> branches;
     private final AccountAwareStorageBackend<Webhook> webhooks;
     private final AccountAwareStorageBackend<BackendEnvironment> environments;
+    private final AmplifyJobStore jobs;
     private final RegionResolver regionResolver;
     private final StripedLocks locks = new StripedLocks(64);
     private final SecureRandom random = new SecureRandom();
 
     @Inject
-    public AmplifyService(StorageFactory storageFactory, RegionResolver regionResolver) {
+    public AmplifyService(StorageFactory storageFactory, AmplifyJobStore jobs, RegionResolver regionResolver) {
         this(storageFactory.create(SERVICE, "amplify-apps.json", new TypeReference<Map<String, App>>() {}),
                 storageFactory.create(SERVICE, "amplify-branches.json", new TypeReference<Map<String, Branch>>() {}),
                 storageFactory.create(SERVICE, "amplify-webhooks.json", new TypeReference<Map<String, Webhook>>() {}),
                 storageFactory.create(SERVICE, "amplify-backend-environments.json",
                         new TypeReference<Map<String, BackendEnvironment>>() {}),
-                regionResolver);
+                jobs, regionResolver);
     }
 
     AmplifyService(AccountAwareStorageBackend<App> apps, AccountAwareStorageBackend<Branch> branches,
                    AccountAwareStorageBackend<Webhook> webhooks,
-                   AccountAwareStorageBackend<BackendEnvironment> environments, RegionResolver regionResolver) {
+                   AccountAwareStorageBackend<BackendEnvironment> environments, AmplifyJobStore jobs,
+                   RegionResolver regionResolver) {
         this.apps = apps;
         this.branches = branches;
         this.webhooks = webhooks;
         this.environments = environments;
+        this.jobs = jobs;
         this.regionResolver = regionResolver;
     }
 
@@ -165,14 +171,15 @@ public class AmplifyService implements Resettable, TagHandler {
     }
 
     /** A deleted app, with the production branch it had. */
-    public record DeletedApp(App app, Optional<String> productionBranch) {
+    public record DeletedApp(App app, Optional<ProductionBranch> productionBranch) {
     }
 
     public DeletedApp deleteApp(String appId, String region) {
         AmplifyRequestShapes.check("DeleteApp", MAPPER.createObjectNode().put("appId", appId));
         synchronized (lock(region)) {
             App app = requireApp(appId, region);
-            Optional<String> productionBranch = productionBranch(app);
+            Optional<ProductionBranch> productionBranch = productionBranch(app);
+            jobs.deleteOfApp(region, appId);
             for (Branch branch : inRegion(branches, appPrefix(region, appId))) {
                 branches.delete(inAppKey(region, appId, branch.getBranchName()));
             }
@@ -187,14 +194,22 @@ public class AmplifyService implements Resettable, TagHandler {
         }
     }
 
-    /** The name of the app's branch whose stage is {@code PRODUCTION}, which the app reports as its own. */
-    public Optional<String> productionBranch(App app) {
+    /** The branch an app reports as its own, with the job that last deployed it, if one did. */
+    public record ProductionBranch(String name, Optional<Job> deployed) {
+    }
+
+    /** The app's branch whose stage is {@code PRODUCTION}. */
+    public Optional<ProductionBranch> productionBranch(App app) {
         String region = AwsArnUtils.parse(app.getAppArn()).region();
         return inRegion(branches, appPrefix(region, app.getAppId())).stream()
                 .filter(branch -> PRODUCTION.equals(branch.getStage()))
-                .map(Branch::getBranchName)
-                .sorted()
-                .findFirst();
+                .min(Comparator.comparing(Branch::getBranchName))
+                .map(branch -> new ProductionBranch(branch.getBranchName(), activeJob(app.getAppId(), branch, region)));
+    }
+
+    private Optional<Job> activeJob(String appId, Branch branch, String region) {
+        return branch.getActiveJobId() == null ? Optional.empty()
+                : jobs.find(region, appId, branch.getBranchName(), Integer.parseInt(branch.getActiveJobId()));
     }
 
     // -------------------------------------------------------------- branches
@@ -262,6 +277,7 @@ public class AmplifyService implements Resettable, TagHandler {
         synchronized (lock(region)) {
             Branch branch = requireBranch(appId, branchName, region);
             branches.delete(inAppKey(region, appId, branchName));
+            jobs.deleteOfBranch(region, appId, branchName);
             return branch;
         }
     }
@@ -678,14 +694,14 @@ public class AmplifyService implements Resettable, TagHandler {
     }
 
     /** A copy of a request's body for the members its path carries. */
-    private static ObjectNode identified(JsonNode body) {
+    static ObjectNode identified(JsonNode body) {
         if (!(body instanceof ObjectNode object)) {
             throw badRequest("The request body must be a JSON object.");
         }
         return object.deepCopy();
     }
 
-    private static ObjectNode branchRequest(String appId, String branchName) {
+    static ObjectNode branchRequest(String appId, String branchName) {
         return MAPPER.createObjectNode().put("appId", appId).put("branchName", branchName);
     }
 
@@ -693,7 +709,7 @@ public class AmplifyService implements Resettable, TagHandler {
         return MAPPER.createObjectNode().put("appId", appId).put("environmentName", name);
     }
 
-    private static ObjectNode page(ObjectNode request, Integer maxResults, String nextToken) {
+    static ObjectNode page(ObjectNode request, Integer maxResults, String nextToken) {
         if (maxResults != null) {
             request.put("maxResults", maxResults);
         }
@@ -704,8 +720,8 @@ public class AmplifyService implements Resettable, TagHandler {
     }
 
     /** One page of {@code all}. A page size of 0 gets an empty page and no token. */
-    private static <T> PaginatedResult<T> paginate(List<T> all, Function<T, String> cursorOf, Integer maxResults,
-                                                   int pageSize, String nextToken, String namespace) {
+    static <T> PaginatedResult<T> paginate(List<T> all, Function<T, String> cursorOf, Integer maxResults,
+                                           int pageSize, String nextToken, String namespace) {
         if (maxResults != null && maxResults == 0) {
             return new PaginatedResult<>(List.of(), null);
         }
@@ -730,7 +746,14 @@ public class AmplifyService implements Resettable, TagHandler {
                 .orElseThrow(() -> new AwsException("NotFoundException", "App " + appId + " not found.", 404));
     }
 
-    private Branch requireBranch(String appId, String branchName, String region) {
+    /** Stores a changed copy of {@code branch}. Called holding the Region's lock. */
+    void changeBranch(String region, String appId, Branch branch, Consumer<Branch> change) {
+        Branch changed = copy(branch, Branch.class);
+        change.accept(changed);
+        branches.put(inAppKey(region, appId, branch.getBranchName()), changed);
+    }
+
+    Branch requireBranch(String appId, String branchName, String region) {
         requireApp(appId, region);
         return branches.get(inAppKey(region, appId, branchName))
                 .orElseThrow(() -> new AwsException("NotFoundException",
@@ -770,7 +793,8 @@ public class AmplifyService implements Resettable, TagHandler {
                 .orElseGet(() -> AwsRegions.dnsSuffixFor(region));
     }
 
-    private Object lock(String region) {
+    /** What a change to anything of the caller's account in {@code region} is made holding. */
+    Object lock(String region) {
         return locks.lockFor(regionResolver.getAccountId() + "/" + region);
     }
 

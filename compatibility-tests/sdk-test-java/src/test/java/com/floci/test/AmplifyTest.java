@@ -5,7 +5,10 @@ import software.amazon.awssdk.core.sync.RequestBody;
 import software.amazon.awssdk.services.amplify.AmplifyClient;
 import software.amazon.awssdk.services.amplify.model.App;
 import software.amazon.awssdk.services.amplify.model.Branch;
+import software.amazon.awssdk.services.amplify.model.Job;
+import software.amazon.awssdk.services.amplify.model.JobStatus;
 import software.amazon.awssdk.services.amplify.model.NotFoundException;
+import software.amazon.awssdk.services.amplify.model.SourceUrlType;
 import software.amazon.awssdk.services.amplify.model.Stage;
 import software.amazon.awssdk.services.amplify.model.Webhook;
 import software.amazon.awssdk.services.s3.S3Client;
@@ -68,6 +71,37 @@ class AmplifyTest {
                 client.deleteBackendEnvironment(r -> r.appId(appId).environmentName("dev"));
             } finally {
                 client.deleteApp(r -> r.appId(appId));
+            }
+        }
+    }
+
+    @Test
+    void deploymentFromAnS3Prefix() throws InterruptedException {
+        try (AmplifyClient client = TestFixtures.amplifyClient(); S3Client s3 = TestFixtures.s3Client()) {
+            String bucket = "sdk-amplify-source-" + System.currentTimeMillis();
+            String appId = client.createApp(r -> r.name("sdk-deploy")).app().appId();
+            s3.createBucket(r -> r.bucket(bucket));
+            try {
+                s3.putObject(r -> r.bucket(bucket).key("site/index.html"), RequestBody.fromString("hello"));
+                client.createBranch(r -> r.appId(appId).branchName("main"));
+                String jobId = client.startDeployment(r -> r.appId(appId).branchName("main")
+                        .sourceUrl("s3://" + bucket + "/site/").sourceUrlType(SourceUrlType.BUCKET_PREFIX))
+                        .jobSummary().jobId();
+
+                Job job = client.getJob(r -> r.appId(appId).branchName("main").jobId(jobId)).job();
+                for (int i = 0; i < 60 && job.summary().endTime() == null; i++) {
+                    Thread.sleep(500);
+                    job = client.getJob(r -> r.appId(appId).branchName("main").jobId(jobId)).job();
+                }
+                assertEquals(JobStatus.SUCCEED, job.summary().status());
+                assertEquals(1, client.listJobs(r -> r.appId(appId).branchName("main")).jobSummaries().size());
+            } finally {
+                try {
+                    s3.deleteObject(r -> r.bucket(bucket).key("site/index.html"));
+                    s3.deleteBucket(r -> r.bucket(bucket));
+                } finally {
+                    client.deleteApp(r -> r.appId(appId));
+                }
             }
         }
     }

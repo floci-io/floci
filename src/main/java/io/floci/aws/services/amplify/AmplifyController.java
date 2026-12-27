@@ -5,10 +5,13 @@ import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.services.amplify.AmplifyDeploymentService.Reserved;
 import io.floci.aws.services.amplify.AmplifyService.DeletedApp;
+import io.floci.aws.services.amplify.AmplifyService.ProductionBranch;
 import io.floci.aws.services.amplify.model.App;
 import io.floci.aws.services.amplify.model.BackendEnvironment;
 import io.floci.aws.services.amplify.model.Branch;
+import io.floci.aws.services.amplify.model.Job;
 import io.floci.aws.services.amplify.model.Webhook;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.Consumes;
@@ -45,12 +48,15 @@ public class AmplifyController {
             "sourceBranch", "thumbnailUrl");
 
     private final AmplifyService service;
+    private final AmplifyDeploymentService deployments;
     private final RegionResolver regionResolver;
     private final ObjectMapper objectMapper;
 
     @Inject
-    public AmplifyController(AmplifyService service, RegionResolver regionResolver, ObjectMapper objectMapper) {
+    public AmplifyController(AmplifyService service, AmplifyDeploymentService deployments,
+                             RegionResolver regionResolver, ObjectMapper objectMapper) {
         this.service = service;
+        this.deployments = deployments;
         this.regionResolver = regionResolver;
         this.objectMapper = objectMapper;
     }
@@ -200,6 +206,112 @@ public class AmplifyController {
                 environmentNode(service.deleteBackendEnvironment(appId, environmentName, region(headers))));
     }
 
+    @POST
+    @Path("/apps/{appId}/branches/{branchName}/deployments")
+    @Consumes(MediaType.APPLICATION_JSON)
+    public Response createDeployment(@Context HttpHeaders headers, @PathParam("appId") String appId,
+                                     @PathParam("branchName") String branchName, String body) {
+        Reserved reserved = deployments.createDeployment(appId, branchName, readTree(body), region(headers));
+        ObjectNode response = objectMapper.createObjectNode();
+        response.put("jobId", String.valueOf(reserved.job().number()));
+        response.set("fileUploadUrls", objectMapper.valueToTree(reserved.fileUploadUrls()));
+        response.put("zipUploadUrl", reserved.zipUploadUrl());
+        return Response.ok(response).build();
+    }
+
+    @POST
+    @Path("/apps/{appId}/branches/{branchName}/deployments/start")
+    @Consumes(MediaType.APPLICATION_JSON)
+    public Response startDeployment(@Context HttpHeaders headers, @PathParam("appId") String appId,
+                                    @PathParam("branchName") String branchName, String body) {
+        return one("jobSummary",
+                summaryNode(deployments.startDeployment(appId, branchName, readTree(body), region(headers))));
+    }
+
+    @GET
+    @Path("/apps/{appId}/branches/{branchName}/jobs")
+    public Response listJobs(@Context HttpHeaders headers, @PathParam("appId") String appId,
+                             @PathParam("branchName") String branchName, @QueryParam("maxResults") String maxResults,
+                             @QueryParam("nextToken") String nextToken) {
+        return page("jobSummaries", deployments.listJobs(appId, branchName, pageSize(maxResults), nextToken,
+                region(headers)), this::summaryNode);
+    }
+
+    @GET
+    @Path("/apps/{appId}/branches/{branchName}/jobs/{jobId}")
+    public Response getJob(@Context HttpHeaders headers, @PathParam("appId") String appId,
+                           @PathParam("branchName") String branchName, @PathParam("jobId") String jobId) {
+        Job job = deployments.getJob(appId, branchName, jobId, region(headers));
+        ObjectNode node = objectMapper.createObjectNode();
+        node.set("summary", summaryNode(job));
+        ArrayNode steps = node.putArray("steps");
+        job.steps().forEach(step -> steps.add(stepNode(job, step)));
+        return one("job", node);
+    }
+
+    @DELETE
+    @Path("/apps/{appId}/branches/{branchName}/jobs/{jobId}")
+    public Response deleteJob(@Context HttpHeaders headers, @PathParam("appId") String appId,
+                              @PathParam("branchName") String branchName, @PathParam("jobId") String jobId) {
+        return one("jobSummary", summaryNode(deployments.deleteJob(appId, branchName, jobId, region(headers))));
+    }
+
+    @DELETE
+    @Path("/apps/{appId}/branches/{branchName}/jobs/{jobId}/stop")
+    public Response stopJob(@Context HttpHeaders headers, @PathParam("appId") String appId,
+                            @PathParam("branchName") String branchName, @PathParam("jobId") String jobId) {
+        return one("jobSummary", summaryNode(deployments.stopJob(appId, branchName, jobId, region(headers))));
+    }
+
+    @GET
+    @Path("/apps/{appId}/branches/{branchName}/jobs/{jobId}/artifacts")
+    public Response listArtifacts(@Context HttpHeaders headers, @PathParam("appId") String appId,
+                                  @PathParam("branchName") String branchName, @PathParam("jobId") String jobId,
+                                  @QueryParam("maxResults") String maxResults,
+                                  @QueryParam("nextToken") String nextToken) {
+        deployments.requireArtifactsJob(appId, branchName, jobId, pageSize(maxResults), nextToken, region(headers));
+        ObjectNode response = objectMapper.createObjectNode();
+        response.putArray("artifacts");
+        return Response.ok(response.putNull("nextToken")).build();
+    }
+
+    @GET
+    @Path("/artifacts/{artifactId}")
+    public Response getArtifactUrl(@PathParam("artifactId") String artifactId) {
+        throw deployments.artifactNotFound(artifactId);
+    }
+
+    /** A job's summary. AWS answers null for the commit, and the type, of a job that deployed no repository. */
+    private ObjectNode summaryNode(Job job) {
+        return objectMapper.createObjectNode()
+                .put("jobArn", job.jobArn())
+                .put("jobId", String.valueOf(job.number()))
+                .putNull("commitId")
+                .putNull("commitMessage")
+                .putNull("commitTime")
+                .put("startTime", job.startTime())
+                .put("status", job.status())
+                .put("endTime", job.endTime())
+                .putNull("jobType")
+                .put("sourceUrl", job.sourceUrl())
+                .put("sourceUrlType", job.sourceUrlType());
+    }
+
+    private ObjectNode stepNode(Job job, Job.Step step) {
+        return objectMapper.createObjectNode()
+                .put("stepName", step.stepName())
+                .put("startTime", step.startTime())
+                .put("status", step.status())
+                .put("endTime", step.endTime())
+                .put("logUrl", step.hasFiles() ? deployments.logUrl(job) : null)
+                .put("artifactsUrl", step.hasFiles() ? deployments.artifactUrl(job) : null)
+                .putNull("testArtifactsUrl")
+                .putNull("testConfigUrl")
+                .putNull("screenshots")
+                .put("statusReason", step.statusReason())
+                .putNull("context");
+    }
+
     private ObjectNode webhookNode(Webhook webhook) {
         ObjectNode node = objectMapper.valueToTree(webhook);
         node.remove("tags");
@@ -214,15 +326,23 @@ public class AmplifyController {
         return appNode(app, service.productionBranch(app));
     }
 
-    private ObjectNode appNode(App app, Optional<String> productionBranch) {
+    private ObjectNode appNode(App app, Optional<ProductionBranch> productionBranch) {
         ObjectNode node = objectMapper.valueToTree(app);
         NOT_KEPT_OF_AN_APP.forEach(node::putNull);
-        productionBranch.ifPresent(name -> node.putObject("productionBranch").put("branchName", name));
+        productionBranch.ifPresent(branch -> {
+            Job deployed = branch.deployed().orElse(null);
+            node.putObject("productionBranch")
+                    .put("branchName", branch.name())
+                    .put("lastDeployTime", deployed == null ? null : deployed.endTime())
+                    .put("status", deployed == null ? null : deployed.status())
+                    .putNull("thumbnailUrl");
+        });
         return node;
     }
 
     private ObjectNode branchNode(Branch branch) {
         ObjectNode node = objectMapper.valueToTree(branch);
+        node.remove("lastJobNumber");
         NOT_KEPT_OF_A_BRANCH.forEach(node::putNull);
         return node;
     }

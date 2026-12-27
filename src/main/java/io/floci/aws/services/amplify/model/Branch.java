@@ -30,6 +30,7 @@ public class Branch {
     private String framework;
     private String activeJobId;
     private String totalNumberOfJobs = "0";
+    private int lastJobNumber;
     private boolean enableBasicAuth;
     private boolean enablePerformanceMode;
     private String basicAuthCredentials;
@@ -167,6 +168,15 @@ public class Branch {
 
     public void setTotalNumberOfJobs(String totalNumberOfJobs) {
         this.totalNumberOfJobs = totalNumberOfJobs;
+    }
+
+    /** The number of the branch's last job, deleted ones included. Kept here, not a member of the API's branch. */
+    public int getLastJobNumber() {
+        return lastJobNumber;
+    }
+
+    public void setLastJobNumber(int lastJobNumber) {
+        this.lastJobNumber = lastJobNumber;
     }
 
     public boolean isEnableBasicAuth() {
