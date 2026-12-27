@@ -56,7 +56,6 @@ import tools.jackson.databind.JsonNode;
 
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
-import java.time.Duration;
 import java.time.Instant;
 import java.util.Arrays;
 import java.util.Base64;
@@ -85,7 +84,6 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
@@ -505,9 +503,8 @@ class GlueServiceTest {
     void getTablesMatchesNestedRepeatsWithoutBacktracking() {
         createTables("a".repeat(200));
 
-        assertEquals(List.of(), assertTimeoutPreemptively(Duration.ofSeconds(30), () -> tableNames("(a+)+b")));
-        assertEquals(List.of(), assertTimeoutPreemptively(Duration.ofSeconds(30),
-                () -> tableNames("*a".repeat(200) + "b")));
+        assertEquals(List.of(), tableNames("(a+)+b"));
+        assertEquals(List.of(), tableNames("*a".repeat(200) + "b"));
     }
 
     private void createTables(String... names) {

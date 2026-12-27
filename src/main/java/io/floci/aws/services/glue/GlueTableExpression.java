@@ -87,7 +87,7 @@ final class GlueTableExpression {
         try {
             java.util.regex.Pattern.compile(regex); // Clashes with the RE2 Pattern that matches the names.
         } catch (java.util.regex.PatternSyntaxException e) {
-            return e.getMessage();
+            return e.getMessage().replace(System.lineSeparator(), "\n");
         }
         return "Invalid table expression: " + re2Error.getDescription();
     }
