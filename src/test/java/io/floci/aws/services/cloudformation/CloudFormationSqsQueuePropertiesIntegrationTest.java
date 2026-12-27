@@ -39,6 +39,7 @@ class CloudFormationSqsQueuePropertiesIntegrationTest {
     private static final String SSE_STACK = "cfn-sqs-queue-sse";
     private static final String FIFO_STACK = "cfn-sqs-queue-fifo";
     private static final String FIFO_FALSE_STACK = "cfn-sqs-queue-fifo-false";
+    private static final String FIFO_NAME_STACK = "cfn-sqs-queue-fifo-name";
     private static final String FIFO_NO_VALUE_STACK = "cfn-sqs-queue-fifo-no-value";
     private static final String POLICY_STACK = "cfn-sqs-queue-policy-malformed";
     private static final String POLICY_ID_STACK = "cfn-sqs-queue-policy-id";
@@ -287,6 +288,24 @@ class CloudFormationSqsQueuePropertiesIntegrationTest {
         assertThat(CfnStackWaits.failedResourceReason(FIFO_FALSE_STACK, CFN_AUTH),
                 containsString("Unknown Attribute FifoQueue."));
         cloudFormation(FIFO_FALSE_STACK, "DeleteStack", null);
+    }
+
+    @Test
+    void aFifoQueueNameWithoutFifoQueueFailsTheStackAsAwsDoes() {
+        String template = """
+                {
+                  "Resources": {
+                    "Queue": {"Type": "AWS::SQS::Queue", "Properties": {"QueueName": "cfn-sqs-no-flag-%s.fifo"}}
+                  }
+                }
+                """;
+        cloudFormation(FIFO_NAME_STACK, "CreateStack", template.formatted(Long.toString(System.nanoTime(), 36)));
+
+        CfnStackWaits.StackState state = CfnStackWaits.awaitTerminal(FIFO_NAME_STACK, CFN_AUTH);
+        assertEquals("ROLLBACK_COMPLETE", state.status(), state.reason());
+        assertThat(CfnStackWaits.failedResourceReason(FIFO_NAME_STACK, CFN_AUTH), containsString(
+                "Can only include alphanumeric characters, hyphens, or underscores. 1 to 80 in length"));
+        cloudFormation(FIFO_NAME_STACK, "DeleteStack", null);
     }
 
     @Test

@@ -802,15 +802,9 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
 
         boolean fifoRequested = attributes != null && "true".equalsIgnoreCase(attributes.get("FifoQueue"));
         validateQueueName(queueName, fifoRequested);
-        boolean hasFifoSuffix = queueName.endsWith(".fifo");
-        if (!hasFifoSuffix && attributes != null && attributes.containsKey("FifoQueue")) {
+        if (!fifoRequested && attributes != null && attributes.containsKey("FifoQueue")) {
             // A standard queue has no FifoQueue attribute, so SQS refuses even an explicit false.
             throw new AwsException("InvalidAttributeName", "Unknown Attribute FifoQueue.", 400);
-        }
-        if (hasFifoSuffix && !fifoRequested) {
-            // Auto-set FifoQueue attribute when name ends with .fifo
-            attributes = attributes == null ? new HashMap<>() : new HashMap<>(attributes);
-            attributes.put("FifoQueue", "true");
         }
 
         validateMaximumMessageSize(attributes);
@@ -904,7 +898,8 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
                     "The name of a FIFO queue can only include alphanumeric characters, hyphens, or underscores, "
                             + "must end with .fifo suffix and be 1 to 80 in length.", 400);
         }
-        if (!allowed) {
+        // The dot in .fifo is only allowed in a FIFO queue's name.
+        if (!allowed || (!fifoRequested && queueName.endsWith(".fifo"))) {
             throw new AwsException("InvalidParameterValue",
                     "Can only include alphanumeric characters, hyphens, or underscores. 1 to 80 in length", 400);
         }

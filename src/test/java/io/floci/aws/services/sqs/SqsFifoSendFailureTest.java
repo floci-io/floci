@@ -32,7 +32,7 @@ class SqsFifoSendFailureTest {
     void retryAfterAFailedSendEnqueuesTheMessage(boolean failDedupWrite, boolean restart) {
         Fixture fixture = new Fixture();
         SqsService service = fixture.service();
-        Queue queue = service.createQueue("retry.fifo", null, REGION);
+        Queue queue = SqsFifoQueues.create(service, "retry.fifo", REGION);
         fixture.messages.failPut = !failDedupWrite;
         fixture.dedup.failPut = failDedupWrite;
 
@@ -53,7 +53,8 @@ class SqsFifoSendFailureTest {
     void compensatingAFailedGroupKeepsAnotherGroupsAcceptedIdentity(boolean restart) {
         Fixture fixture = new Fixture();
         SqsService service = fixture.service();
-        Queue queue = service.createQueue("groups.fifo", Map.of("DeduplicationScope", "messageGroup"), REGION);
+        Queue queue = SqsFifoQueues.create(service, "groups.fifo",
+                Map.of("DeduplicationScope", "messageGroup"), REGION);
         Message accepted = service.sendMessage(queue.getQueueUrl(), "accepted", 0, "group-a", "id", REGION);
         Message received = service.receiveMessage(queue.getQueueUrl(), 1, 30, 0, REGION).getFirst();
         service.deleteMessage(queue.getQueueUrl(), received.getReceiptHandle(), REGION);
@@ -75,7 +76,7 @@ class SqsFifoSendFailureTest {
     void anIdentityWriteFailureAfterEnqueueKeepsTheDeduplicationReservation(boolean restart) {
         Fixture fixture = new Fixture();
         SqsService service = fixture.service();
-        Queue queue = service.createQueue("identity.fifo", null, REGION);
+        Queue queue = SqsFifoQueues.create(service, "identity.fifo", REGION);
         fixture.identities.failPut = true;
 
         assertThrows(IllegalStateException.class,
@@ -93,7 +94,7 @@ class SqsFifoSendFailureTest {
     void failedCompensationPreservesTheSendErrorAndReportsItsCleanupFailure() {
         Fixture fixture = new Fixture();
         SqsService service = fixture.service();
-        Queue queue = service.createQueue("cleanup.fifo", null, REGION);
+        Queue queue = SqsFifoQueues.create(service, "cleanup.fifo", REGION);
         fixture.messages.failPut = true;
         fixture.dedup.failDelete = true;
 
@@ -124,7 +125,7 @@ class SqsFifoSendFailureTest {
         SqsService service = new SqsService(new InMemoryStorage<>(), new InMemoryStorage<>(), dedup,
                 new InMemoryStorage<>(), 30, 1048576, BASE_URL, new RegionResolver(REGION, "000000000000"),
                 false, null, new MutableClock());
-        Queue queue = service.createQueue("same-error.fifo", null, REGION);
+        Queue queue = SqsFifoQueues.create(service, "same-error.fifo", REGION);
 
         assertSame(backendFailure, assertThrows(IllegalStateException.class,
                 () -> service.sendMessage(queue.getQueueUrl(), "failed", 0, "group", "id", REGION)));
