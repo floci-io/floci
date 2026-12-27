@@ -161,7 +161,7 @@ public final class IamAuthorizedActions {
                  Map<String, Map<String, Map<String, List<String>>>> serviceShapeGrants,
                  Map<String, Map<String, Map<String, OperationGrant>>> serviceOperationGrants,
                  Map<String, List<String>> topicKeyGrants, Map<String, List<SourceRole>> serviceRoleGrants,
-                 Map<String, Map<String, ResourceRequest>> resourceRequests, Map<String, String> roleChains,
+                 Map<String, Map<String, ResourceRequest>> resourceRequests, Map<String, RoleChain> roleChains,
                  StepFunctionsTasks stepFunctionsTasks,
                  Map<String, List<ExporterGrant>> exporterGrants,
                  Map<String, List<ClusterPolicyRefusal>> clusterPolicyRefusals,
@@ -1996,16 +1996,25 @@ public final class IamAuthorizedActions {
     }
 
     /**
-     * The action each role of a chain {@code service} takes assumes the next with, as the policies its guide gives the
-     * two roles of a hop allow it: Amazon Redshift's {@code IAM_ROLE 'RoleA,RoleB'} needs RoleB to trust RoleA for
+     * What a chain of roles a service takes has to be, as its guides and the IAM User Guide say: {@code action} is what
+     * each role assumes the next with, {@code maximum} how many roles one takes, {@code attachedInAccount} whether the
+     * first has to be of the account of the cluster it is attached to, and {@code assumedInPartition} whether each has
+     * to be of the partition of the one before.
+     */
+    public record RoleChain(String action, int maximum, boolean attachedInAccount, boolean assumedInPartition) {
+    }
+
+    /**
+     * What a chain of roles {@code service} takes has to be, its action as the policies its guide gives the two roles of
+     * a hop allow it: Amazon Redshift's {@code IAM_ROLE 'RoleA,RoleB'} needs RoleB to trust RoleA for
      * {@code sts:AssumeRole}, and RoleA to be allowed it on RoleB.
      */
-    public static String roleChainAction(String service) {
-        String action = Holder.TABLE.roleChains().get(service);
-        if (action == null) {
+    public static RoleChain roleChain(String service) {
+        RoleChain chain = Holder.TABLE.roleChains().get(service);
+        if (chain == null) {
             throw new IllegalStateException(RESOURCE_NAME + " gives no roleChains." + service);
         }
-        return action;
+        return chain;
     }
 
     /**
@@ -2824,16 +2833,20 @@ public final class IamAuthorizedActions {
         return action;
     }
 
-    /** The action each role of a chain a service takes assumes the next with, by the service. */
-    private static Map<String, String> roleChains(JsonNode services) {
-        Map<String, String> found = new LinkedHashMap<>();
+    /** What a chain of roles a service takes has to be, by the service. */
+    private static Map<String, RoleChain> roleChains(JsonNode services) {
+        Map<String, RoleChain> found = new LinkedHashMap<>();
         services.properties().forEach(service -> {
-            String action = JsonNodes.asText(service.getValue(), "");
-            if (!ACTION.matcher(action).matches()) {
+            JsonNode chain = service.getValue();
+            String action = JsonNodes.asText(chain.path("action"), "");
+            JsonNode maximum = chain.path("maximum");
+            if (!ACTION.matcher(action).matches() || !maximum.isInt() || maximum.intValue() < 1
+                    || !chain.path("attachedInAccount").isBoolean() || !chain.path("assumedInPartition").isBoolean()) {
                 throw new IllegalStateException(RESOURCE_NAME + " gives roleChains." + service.getKey()
-                        + " no action");
+                        + " no action, number of roles, account and partition");
             }
-            found.put(service.getKey(), action);
+            found.put(service.getKey(), new RoleChain(action, maximum.intValue(),
+                    chain.path("attachedInAccount").booleanValue(), chain.path("assumedInPartition").booleanValue()));
         });
         return Map.copyOf(found);
     }

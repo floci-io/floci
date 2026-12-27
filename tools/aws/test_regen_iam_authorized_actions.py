@@ -4243,19 +4243,48 @@ def role_chain(policy: str = "sts:AssumeRole", trust: str = "sts:AssumeRole", co
          "resources": ["arn:aws:iam::111122223333:role/RoleB"] if resources is None else resources,
          "conditions": {}}], "trusts": [
         {"principals": ["arn:aws:iam::111122223333:role/RoleA"], "actions": [trust], "resources": [],
-         "conditions": conditions or {}}]}]}
+         "conditions": conditions or {}}],
+        "limits": [{"page": "a", "maximum": 10}, {"page": "b", "maximum": 10}],
+        "attached": {"page": "attaching", "sentence": "only if both the IAM role and the cluster are owned by "
+                                                       "the same AWS account."}}],
+        "roleDelegation": {"page": "delegating", "sentence": "Roles delegate access across accounts only within a "
+                                                             "single partition."}}
 
 
-def test_a_chain_of_roles_gives_the_action_each_assumes_the_next_with():
+REDSHIFT_CHAIN = {"redshift": {"action": "sts:AssumeRole", "maximum": 10, "attachedInAccount": True,
+                               "assumedInPartition": True}}
+
+
+def test_a_chain_of_roles_gives_what_its_guides_say_it_has_to_be():
     found = r.role_chains(REQUEST_DOCUMENTS, role_chain())
-    assert found == {"redshift": "sts:AssumeRole"}
+    assert found == REDSHIFT_CHAIN
     assert r.role_chains(REQUEST_DOCUMENTS, None) == {}
     assert r.role_chains(GRANT_DOCUMENTS, role_chain()) == {}
     document = anchored()
     document["roleChains"] = found
     assert r.validate(document, []) == []
-    document["roleChains"] = {"redshift": "AssumeRole"}
-    assert any("roleChains" in problem for problem in r.validate(document, []))
+    for broken in ("sts:AssumeRole", dict(REDSHIFT_CHAIN["redshift"], action="AssumeRole"),
+                   dict(REDSHIFT_CHAIN["redshift"], maximum=0), dict(REDSHIFT_CHAIN["redshift"], maximum=True),
+                   dict(REDSHIFT_CHAIN["redshift"], attachedInAccount="yes"), {"action": "sts:AssumeRole"}):
+        document["roleChains"] = {"redshift": broken}
+        assert any("roleChains" in problem for problem in r.validate(document, [])), broken
+
+
+@pytest.mark.parametrize("changed", [
+    {"limits": []}, {"limits": [{"page": "a", "maximum": 10}, {"page": "b", "maximum": 12}]}, {"attached": None},
+    {"attached": {"page": "attaching", "sentence": "if the IAM role and the cluster are owned by any AWS account."}}])
+def test_a_chain_of_roles_whose_guides_disagree_or_leave_a_rule_out_fails(changed):
+    source = role_chain()
+    source["roleChains"][0].update(changed)
+    with pytest.raises(ValueError, match="the guides of redshift let a chain take"):
+        r.role_chains(REQUEST_DOCUMENTS, source)
+    source = role_chain()
+    del source["roleDelegation"]
+    with pytest.raises(ValueError, match="the guides of redshift let a chain take"):
+        r.role_chains(REQUEST_DOCUMENTS, source)
+    source["roleDelegation"] = {"page": "delegating", "sentence": "Roles delegate access across partitions."}
+    with pytest.raises(ValueError, match="the guides of redshift let a chain take"):
+        r.role_chains(REQUEST_DOCUMENTS, source)
 
 
 @pytest.mark.parametrize("chain", [
@@ -4270,7 +4299,7 @@ def test_a_chain_of_roles_allowing_anything_but_one_unconditioned_action_on_a_ro
 
 
 def test_the_vendored_chain_gives_redshifts_hop():
-    assert r.role_chains(REQUEST_DOCUMENTS, r.load_service_principal_grants()) == {"redshift": "sts:AssumeRole"}
+    assert r.role_chains(REQUEST_DOCUMENTS, r.load_service_principal_grants()) == REDSHIFT_CHAIN
 
 
 RECEIVING = "https://docs.aws.amazon.com/ses/latest/dg/receiving-email-permissions.html"

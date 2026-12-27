@@ -361,7 +361,7 @@ class RedshiftRoleAccessTest {
         assertEquals(single, parsedSingle.terminal());
 
         String tenRoles = String.join(",",
-                IntStream.rangeClosed(1, RedshiftRoleAccess.MAX_ROLE_CHAIN_LENGTH)
+                IntStream.rangeClosed(1, 10)
                         .mapToObj(i -> "arn:aws-cn:iam::111111111111:role/r" + i)
                         .toList());
         assertEquals(10, RedshiftRoleAccess.RoleChain.parse(tenRoles).size());

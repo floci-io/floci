@@ -7286,13 +7286,22 @@ def resource_requests(documents: list[dict], source: dict | None) -> dict[str, d
     return {namespace: dict(sorted(types.items())) for namespace, types in sorted(found.items())}
 
 
-def role_chains(documents: list[dict], source: dict | None) -> dict[str, str]:
-    """The action each role of a chain a service takes assumes the next with, by the service, from the policy and the
-    trust its guide gives the two roles of a hop (`source`'s `roleChains`, `load_service_principal_grants`): Amazon
-    Redshift's RoleA has a policy allowing "sts:AssumeRole" on RoleB, which trusts RoleA for it. Every statement has to
-    allow the same one action, every policy's resource has to fit the ARN formats the reference lists for it, and no
+# How the guides say a cluster takes a role of its own account alone, and a role is assumed in its own partition alone.
+ATTACHED_IN_ACCOUNT_RE = re.compile(r"\bonly if both the IAM role and the cluster are owned by the same AWS account\b")
+DELEGATED_IN_PARTITION_RE = re.compile(r"\bdelegate access across accounts only within a single partition\b")
+
+
+def role_chains(documents: list[dict], source: dict | None) -> dict[str, dict]:
+    """What a chain of roles a service takes has to be, by the service. `action` is the action each role of a chain
+    assumes the next with, from the policy and the trust its guide gives the two roles of a hop (`source`'s
+    `roleChains`, `load_service_principal_grants`): Amazon Redshift's RoleA has a policy allowing "sts:AssumeRole" on
+    RoleB, which trusts RoleA for it. Every statement has to allow the same one action, every policy's resource has to fit the ARN formats the reference lists for it, and no
     statement may carry a condition: a condition would be a key the service gives the request, which this leaves out. A
-    namespace the reference gives no document of gives none."""
+    namespace the reference gives no document of gives none. `maximum` is how many roles one takes, which every page of
+    the service's guides saying so has to agree on; `attachedInAccount` is whether its first role is one of the cluster's
+    account ("only if both the IAM role and the cluster are owned by the same AWS account"), and `assumedInPartition`
+    whether each assumes one of its own partition, as the IAM User Guide says of every role ("only within a single
+    partition"). A source missing any of them is refused."""
     by_name = {document.get("Name"): document for document in documents}
     found = {}
     for chain in (source or {}).get("roleChains") or []:
@@ -7311,7 +7320,14 @@ def role_chains(documents: list[dict], source: dict | None) -> dict[str, str]:
                 or any(statement["conditions"] for statement in statements)):
             raise ValueError(f"{chain['page']} gives the roles of a chain policies allowing {sorted(actions)} on "
                              f"{resources}, not one action of the reference on a resource it lists with no condition")
-        found[chain["service"]] = action
+        maximums = {limit["maximum"] for limit in chain.get("limits") or []}
+        attached = ATTACHED_IN_ACCOUNT_RE.search((chain.get("attached") or {}).get("sentence", "")) is not None
+        delegated = DELEGATED_IN_PARTITION_RE.search((source.get("roleDelegation") or {}).get("sentence", "")) is not None
+        if len(maximums) != 1 or not attached or not delegated:
+            raise ValueError(f"the guides of {chain['service']} let a chain take {sorted(maximums)} roles, not one number, "
+                             f"or no longer say whose role is attached to a cluster or assumed across accounts")
+        found[chain["service"]] = {"action": action, "maximum": maximums.pop(), "attachedInAccount": attached,
+                                   "assumedInPartition": delegated}
     return dict(sorted(found.items()))
 
 
@@ -8910,9 +8926,13 @@ def _section_problems(document: dict, types: dict[str, frozenset[str]]) -> list[
                            for kind, request in types.items()):
             problems.append(f"resourceRequests {namespace} is not the request made for each resource type, with the "
                             f"condition keys holding that resource's ARN")
-    for service, action in (document.get("roleChains") or {}).items():
-        if not NAMESPACE_RE.match(service) or not ACTION_RE.match(str(action)):
-            problems.append(f"roleChains {service} is not the action each role of a chain assumes the next with")
+    for service, chain in (document.get("roleChains") or {}).items():
+        if (not NAMESPACE_RE.match(service) or not isinstance(chain, dict)
+                or set(chain) != {"action", "maximum", "attachedInAccount", "assumedInPartition"}
+                or not ACTION_RE.match(str(chain["action"])) or type(chain["maximum"]) is not int or chain["maximum"] < 1
+                or not all(isinstance(chain[key], bool) for key in ("attachedInAccount", "assumedInPartition"))):
+            problems.append(f"roleChains {service} is not the action each role of a chain assumes the next with, how many "
+                            f"roles it takes and whether they are of one account and partition")
     post = document.get("postObject")
     if post is not None and (not isinstance(post, list) or not post
                              or not all(ACTION_RE.match(str(action)) for action in post)):
