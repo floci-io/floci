@@ -130,6 +130,7 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
     private static final Pattern ACCOUNT_ID = Pattern.compile("[0-9]{12}");
     /** The page size of the SNS list operations: {@code ListSMSSandboxPhoneNumbers} caps {@code MaxItems} at it. */
     private static final int PAGE_SIZE = 100;
+    private static final int MAX_ORIGINATION_NUMBERS = 30;
     /**
      * The actions a topic policy statement can grant, which are SNS's actions in AWS's service
      * reference (https://servicereference.us-east-1.amazonaws.com/v1/sns/sns.json), plus
@@ -650,6 +651,15 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
         String prefix = smsAttributesKey(region) + "::";
         return Pagination.paginate(smsSandboxStore.scan(key -> key.startsWith(prefix)),
                 SmsSandboxPhoneNumber::getPhoneNumber, maxResults, nextToken, PAGE_SIZE,
+                "InvalidParameter");
+    }
+
+    /**
+     * A page of the account's origination numbers, of which there are none: they are bought or registered through
+     * services Floci does not have.
+     */
+    public PaginatedResult<String> listOriginationNumbers(Integer maxResults, String nextToken) {
+        return Pagination.paginate(List.of(), Function.identity(), maxResults, nextToken, MAX_ORIGINATION_NUMBERS,
                 "InvalidParameter");
     }
 
