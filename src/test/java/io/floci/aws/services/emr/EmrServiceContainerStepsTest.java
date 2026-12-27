@@ -2891,7 +2891,7 @@ class EmrServiceContainerStepsTest {
         String host = EmrService.masterPrivateDnsName(withHub.describeCluster(clusterId));
         assertEquals(List.of(new ClusterStorage.JupyterHub("jupyter/scipy-notebook:hub-1.5.0", 2048,
                 EmrJupyterHub.sparkmagicConfig(host, 8999, Map.of("livy_session_startup_timeout_seconds", "120"),
-                        EmrService.SNAPSHOT_MAPPER), null, EmrJupyterHub.INSTALL)), yarn.sidecars());
+                        EmrService.SNAPSHOT_MAPPER), null, null, EmrJupyterHub.INSTALL)), yarn.sidecars());
         assertTrue(yarn.sparkHistory());
         assertEquals(0, fixture.stepThreadsWaiting());
     }
@@ -2911,6 +2911,28 @@ class EmrServiceContainerStepsTest {
                 .getFirst();
         assertEquals("my/jupyterhub:1.5.0", hub.image());
         assertNull(hub.install());
+        assertNull(hub.s3Bucket());
+    }
+
+    @Test
+    void aClustersJupyterS3ConfSavesItsJupyterHubsNotebooksInItsBucket() {
+        fixture.clusterStorage.ownNetwork = true;
+        EmrCluster requested = cluster("hub", true, sparkStep("step", "CONTINUE"));
+        requested.setApplications(JUPYTERHUB);
+        // As EMR's example sets it.
+        requested.setConfigurations("""
+                [{"Classification": "jupyter-s3-conf",
+                  "Properties": {"s3.persistence.enabled": "true", "s3.persistence.bucket": "MyJupyterBackups"}}]""");
+
+        fixture.withJupyterHub(EmrJupyterHub.DEFAULT_IMAGE, false, false).runJobFlow(requested, REGION);
+        while (fixture.stepThreadsWaiting() > 0) {
+            fixture.runStepThread();
+        }
+
+        ClusterStorage.JupyterHub hub = (ClusterStorage.JupyterHub) fixture.clusterStorage.yarns.get(0).sidecars()
+                .getFirst();
+        assertEquals("MyJupyterBackups", hub.s3Bucket());
+        assertEquals(EmrJupyterHub.INSTALL, hub.install());
     }
 
     @Test

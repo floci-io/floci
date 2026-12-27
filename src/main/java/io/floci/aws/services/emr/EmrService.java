@@ -4739,8 +4739,9 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
 
     // The primary node's JupyterHub: the release's image, its container's memory, Sparkmagic's config.json, pointing
     // its kernels at the cluster's Livy on that node, at the port its livy-conf gives, then the cluster's
-    // jupyter-sparkmagic-conf, the instance profile's role, and Floci's install of Sparkmagic, where the image is
-    // Floci's default, which lacks it; an image of the user's own is run as it is.
+    // jupyter-sparkmagic-conf, the bucket its jupyter-s3-conf saves notebooks in, the instance profile's role, and
+    // Floci's install of Sparkmagic and s3contents, where the image is Floci's default, which lacks them; an image of
+    // the user's own is run as it is.
     private ClusterStorage.JupyterHub jupyterHubOf(EmrCluster cluster) {
         String version = EmrReleaseCatalog.applicationVersion(cluster.getReleaseLabel(), EmrJupyterHub.APPLICATION)
                 .orElseThrow();
@@ -4749,6 +4750,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
                 EmrJupyterHub.sparkmagicConfig(masterPrivateDnsName(cluster),
                         EmrLivy.port(EmrSparkSteps.livyConf(configurations, SNAPSHOT_MAPPER)),
                         EmrSparkSteps.sparkmagicConf(configurations, SNAPSHOT_MAPPER), SNAPSHOT_MAPPER),
+                EmrJupyterHub.s3Bucket(EmrSparkSteps.jupyterS3Conf(configurations, SNAPSHOT_MAPPER)),
                 instanceProfileRole(cluster, regionResolver.getAccountId()),
                 EmrJupyterHub.DEFAULT_IMAGE.equals(jupyterHubImage) ? EmrJupyterHub.INSTALL : null);
     }

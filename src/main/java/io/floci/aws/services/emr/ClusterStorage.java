@@ -348,12 +348,13 @@ public interface ClusterStorage {
     /**
      * JupyterHub on a cluster's primary node ({@link EmrJupyterHub}): the image it runs from, the memory its container
      * gets, Sparkmagic's {@code config.json}, which points its kernels at the cluster's Livy ({@link
-     * EmrJupyterHub#sparkmagicConfig}), the role of the cluster's EC2 instance profile, null where IAM holds none, and
-     * what Floci runs in a container of that image to make the one JupyterHub runs from, null to run it as it is
-     * ({@link EmrJupyterHub#INSTALL}).
+     * EmrJupyterHub#sparkmagicConfig}), the bucket of Floci's S3 its users' notebooks are saved in, null where they
+     * stay in their homes ({@link EmrJupyterHub#s3Bucket}), the role of the cluster's EC2 instance profile, null where
+     * IAM holds none, and what Floci runs in a container of that image to make the one JupyterHub runs from, null to
+     * run it as it is ({@link EmrJupyterHub#INSTALL}).
      */
-    record JupyterHub(String image, int memoryMb, String sparkmagicConfig, String role, String install)
-            implements Sidecar {
+    record JupyterHub(String image, int memoryMb, String sparkmagicConfig, String s3Bucket, String role,
+                      String install) implements Sidecar {
 
         @Override
         public EmrSidecar kind() {
@@ -370,12 +371,29 @@ public interface ClusterStorage {
             return List.of("/bin/sh", "-c", EmrJupyterHub.ENTRYPOINT);
         }
 
-        /** Floci's {@code jupyterhub_config.py} and the cluster's Sparkmagic {@code config.json}. */
+        /**
+         * Floci's {@code jupyterhub_config.py}, the cluster's Sparkmagic {@code config.json} and Floci's {@code
+         * jupyter_notebook_config.py}; and, where its users' notebooks are saved in S3, their bucket, Floci's endpoint
+         * as the primary node reaches it, the cluster's Region and the session the container starts with, the one of
+         * the instance profile's role, whose "role for the EC2 instance profile ... must have permissions to the
+         * bucket" on EMR.
+         */
         @Override
         public Map<String, String> env(SidecarStart start) {
             Map<String, String> env = new LinkedHashMap<>();
             env.put(EmrJupyterHub.HUB_CONFIG_VARIABLE, EmrJupyterHub.HUB_CONFIG);
             env.put(EmrJupyterHub.SPARKMAGIC_CONFIG_VARIABLE, sparkmagicConfig);
+            env.put(EmrJupyterHub.NOTEBOOK_CONFIG_VARIABLE, EmrJupyterHub.NOTEBOOK_CONFIG);
+            if (s3Bucket != null) {
+                SessionCreds credentials = start.credentials();
+                env.put(EmrJupyterHub.S3_BUCKET_VARIABLE, s3Bucket);
+                env.put(EmrJupyterHub.S3_ENDPOINT_VARIABLE, start.endpoint());
+                env.put(EmrJupyterHub.S3_REGION_VARIABLE, start.region());
+                env.put(EmrJupyterHub.S3_ACCESS_KEY_ID_VARIABLE, credentials.accessKeyId());
+                env.put(EmrJupyterHub.S3_SECRET_ACCESS_KEY_VARIABLE, credentials.secretAccessKey());
+                env.put(EmrJupyterHub.S3_SESSION_TOKEN_VARIABLE,
+                        credentials.sessionToken() == null ? "" : credentials.sessionToken());
+            }
             return env;
         }
     }

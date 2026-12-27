@@ -1403,35 +1403,42 @@ holding the driver and its executors, or a command or a script. The cluster itse
   its own that shares the primary node's network, as Hue's does, started with the primary node as the cluster becomes
   ready. Its image is Floci's, made once from the Jupyter project's image of the JupyterHub version the Release Guide
   gives the release, `jupyter/scipy-notebook:hub-1.5.0` for `emr-6.14.0` and later, `hub-1.4.1` for `emr-5.36.2` (an
-  amd64 image only), a pull of about 890 MB, by installing Sparkmagic 0.20.5 from conda-forge, which checks each
-  package against the checksum its channel publishes, as the image's own packages come; the install takes about a
-  minute, once, before the first cluster's JupyterHub starts, and a cluster whose install fails runs without it, its
-  later steps not trying again, as each would wait on the install. As on
-  EMR, "Spark and Apache Livy are installed automatically when you create a cluster with JupyterHub": with Floci's
-  Livy on (see **Livy**), the cluster runs Livy's server and its Spark History Server whether its `Applications` name
-  Spark and Livy or not. JupyterHub serves HTTPS on 9443, as "By default, JupyterHub on Amazon EMR is available through
-  port 9443 on the master node" and "uses a self-signed certificate", made in the container as it starts, in
-  `/etc/jupyter/conf`, with `jupyterhub_config.py` there. It signs users in with PAM, its administrator `jovyan` with
-  the password `jupyter`, as on EMR, and a browser reaches it at
-  `http://<cluster-id>.emr-jupyterhub.<floci-host>:<port>/`, which Floci's certificate covers with
-  `*.emr-jupyterhub.localhost` and `*.emr-jupyterhub.localhost.floci.io`, as for HBase, Floci reaching JupyterHub's
-  HTTPS behind it, its certificate trusted as the container's own. Until its
-  container runs, the host answers with a `503`, and starts the primary node where none runs. Its administrator's
-  password is every cluster's, and on AWS only those who reach the primary node's network reach it, so with
+  amd64 image only), a pull of about 890 MB, by installing Sparkmagic 0.20.5 and s3contents 0.11.1 from conda-forge,
+  which checks each package against the checksum its channel publishes, as the image's own packages come; the install
+  takes a minute or two, once, before the first cluster's JupyterHub starts, and a cluster whose install fails runs
+  without it, its later steps not trying again, as each would wait on the install. As on EMR, "Spark and Apache Livy are
+  installed automatically when you create a cluster with JupyterHub": with Floci's Livy on (see **Livy**), the cluster
+  runs Livy's server and its Spark History Server whether its `Applications` name Spark and Livy or not. JupyterHub
+  serves HTTPS on 9443, as "By default, JupyterHub on Amazon EMR is available through port 9443 on the master node" and
+  "uses a self-signed certificate", made in the container as it starts, in `/etc/jupyter/conf`, with
+  `jupyterhub_config.py` there. It signs users in with PAM, its administrator `jovyan` with the password `jupyter`, as
+  on EMR, and a browser reaches it at `http://<cluster-id>.emr-jupyterhub.<floci-host>:<port>/`, which Floci's
+  certificate covers with `*.emr-jupyterhub.localhost` and `*.emr-jupyterhub.localhost.floci.io`, as for HBase, Floci
+  reaching JupyterHub's HTTPS behind it, its certificate trusted as the container's own. Until its container runs, the
+  host answers with a `503`, and starts the primary node where none runs. Its administrator's password is every
+  cluster's, and on AWS only those who reach the primary node's network reach it, so with
   `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED=true` Floci starts none and the host answers with a `403`. Its notebook
   servers have Jupyter's Python 3 kernel and Sparkmagic's PySpark, Spark and SparkR kernels, which run their code in
   sessions on the cluster's Livy, at the primary node's name and the port its `livy-conf` gives, through Sparkmagic's
   `config.json` in `/etc/jupyter/conf`, then the cluster's `jupyter-sparkmagic-conf`, which "updates values in the
-  `config.json` file for Sparkmagic": each property is a key of the file, its value the JSON it reads as, an object
-  for a kernel's settings as in the Release Guide's example, or a string where it reads as none. Its users' homes,
-  under `/home` in the container, are on a volume of the cluster's that goes when the cluster ends, as on EMR they are
+  `config.json` file for Sparkmagic": each property is a key of the file, its value the JSON it reads as, an object for
+  a kernel's settings as in the Release Guide's example, or a string where it reads as none. Its users' homes, under
+  `/home` in the container, are on a volume of the cluster's that goes when the cluster ends, as on EMR they are
   "ephemeral storage that does not persist through cluster termination". JupyterHub's own database, which holds its
   users' tokens, and the secret its cookies are signed with are on that volume too, readable by root alone, so a new
-  container on a cluster still up, after Floci restarts or after JupyterHub's stops, keeps its users signed in and
-  their tokens working. A nightly check signs in to an `emr-7.5.0` cluster's JupyterHub through the cluster's host,
-  gets a token, starts the administrator's notebook server, lists its kernels, and runs a PySpark statement in a
-  session on the cluster's Livy, waiting for it as long as the cluster's `jupyter-sparkmagic-conf` says. It then stops
-  JupyterHub's container, and once the cluster's next step has started another, it checks that the token still works.
+  container on a cluster still up, after Floci restarts or after JupyterHub's stops, keeps its users signed in and their
+  tokens working. With the cluster's `jupyter-s3-conf`, `s3.persistence.enabled` `true` and `s3.persistence.bucket`
+  naming a bucket, "notebooks saved by a user persist in Amazon S3": as on EMR, "Notebooks for each user are saved to a
+  `jupyter/{{jupyterhub-user-name}}` folder in the specified bucket", which "must already exist", in Floci's S3, which
+  each user's notebook server reaches with a session of the role of the cluster's EC2 instance profile, as Hue does,
+  through s3contents, Floci's `jupyter_notebook_config.py` in `/etc/jupyter/conf` making it the server's contents
+  manager; a cluster with the same configuration opens the notebooks saved there. The session is in variables of Floci's
+  own, not AWS's, so the AWS SDK of a user's notebook does not send it to AWS. A JupyterHub from an image of your own
+  needs s3contents for it. A nightly check signs in to an `emr-7.5.0` cluster's JupyterHub through the cluster's host,
+  gets a token, starts the administrator's notebook server, lists its kernels and the notebook already in its bucket's
+  folder, saves another there, and runs a PySpark statement in a session on the cluster's Livy, waiting for it as long
+  as the cluster's `jupyter-sparkmagic-conf` says. It then stops JupyterHub's container, and once the cluster's next
+  step has started another, it checks that the token still works.
 * **Flink**: EMR runs Flink on YARN, a step starting a detached session with `flink-yarn-session -d` or running a job
   with `flink run -m yarn-cluster [-yid <application id>] <jar>`, both through `command-runner.jar`. AWS ships EMR's
   own Flink build in its EMR on EKS images, `public.ecr.aws/emr-on-eks/flink/<release>-flink:latest`, so with

@@ -137,7 +137,7 @@ class EmrClusterStorageTest {
     private static final ClusterStorage.Hue HUE = new ClusterStorage.Hue("gethue/hue:4.11.0", 1024, 8888,
             "[desktop]\ntime_zone=UTC\n", 8998, 11000, 10000, "arn:aws:iam::123456789012:role/EMR_EC2_DefaultRole");
     private static final ClusterStorage.JupyterHub JUPYTERHUB = new ClusterStorage.JupyterHub(
-            "jupyter/scipy-notebook:hub-1.5.0", 2048, "{\"kernel_python_credentials\":{}}", null,
+            "jupyter/scipy-notebook:hub-1.5.0", 2048, "{\"kernel_python_credentials\":{}}", null, null,
             EmrJupyterHub.INSTALL);
     // The tag of the image Floci makes of the Jupyter project's, sha256:scipy, for JupyterHub.
     private static final String JUPYTERHUB_TAG = Digests.sha256Hex("sha256:scipy\n" + EmrJupyterHub.INSTALL)
@@ -3565,7 +3565,7 @@ class EmrClusterStorageTest {
 
         storage.hdfs("j-1", "123456789012", "us-east-1", HOST, IMAGE, "floci-network", null,
                 () -> new ClusterStorage.Yarn(4096, 4).withSidecars(List.of(new ClusterStorage.JupyterHub(
-                        "my/jupyterhub:1", 2048, "{}", null, null))), NOT_STOPPED);
+                        "my/jupyterhub:1", 2048, "{}", null, null, null))), NOT_STOPPED);
 
         verify(lifecycle, never()).runHelper(any(), anyString(), any(), any(), any());
         verify(hubSpec).withEntrypoint(List.of("/bin/sh", "-c", EmrJupyterHub.ENTRYPOINT));
