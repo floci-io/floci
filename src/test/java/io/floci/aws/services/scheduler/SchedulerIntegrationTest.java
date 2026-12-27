@@ -13,6 +13,7 @@ import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.MatcherAssert.assertThat;
@@ -585,6 +586,35 @@ class SchedulerIntegrationTest {
         .then()
             .statusCode(200)
             .body("Target.SqsParameters.MessageGroupId", equalTo("group-1"));
+    }
+
+    @Test
+    @Order(20)
+    void createScheduleWithKinesisParametersRoundTrips() {
+        String body = """
+                {"ScheduleExpression":"rate(1 hour)","FlexibleTimeWindow":{"Mode":"OFF"},
+                 "Target":{"Arn":"arn:aws:kinesis:us-east-1:000000000000:stream/orders",
+                           "RoleArn":"arn:aws:iam::000000000000:role/scheduler-role",
+                           "KinesisParameters":%s}}
+                """;
+        given().contentType("application/json").body(body.formatted("{\"PartitionKey\":\"order-1\"}"))
+                .when().post("/schedules/kinesis-schedule")
+                .then().statusCode(200);
+        try {
+            given().when().get("/schedules/kinesis-schedule")
+                    .then().statusCode(200)
+                    .body("Target.KinesisParameters", equalTo(Map.of("PartitionKey", "order-1")));
+        } finally {
+            given().when().delete("/schedules/kinesis-schedule").then().statusCode(200);
+        }
+
+        given().contentType("application/json").body(body.formatted("{}"))
+                .when().post("/schedules/kinesis-schedule")
+                .then().statusCode(400)
+                .header("x-amzn-ErrorType", containsString("ValidationException"))
+                .body("Message", equalTo("1 validation error detected: Value null at "
+                        + "'target.kinesisParameters.partitionKey' failed to satisfy constraint: Member must not be null"));
+        given().when().get("/schedules/kinesis-schedule").then().statusCode(404);
     }
 
     @Test

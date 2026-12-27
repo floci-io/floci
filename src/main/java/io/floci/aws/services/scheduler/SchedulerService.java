@@ -9,6 +9,7 @@ import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.scheduler.model.KinesisParameters;
 import io.floci.aws.services.scheduler.model.Schedule;
 import io.floci.aws.services.scheduler.model.ScheduleGroup;
 import io.floci.aws.services.scheduler.model.ScheduleRequest;
@@ -530,6 +531,7 @@ public class SchedulerService implements StoredResourceArns {
             throw SmithyValidationErrors.validationException(
                     SmithyValidationErrors.notNull("target.deadLetterConfig.arn"));
         }
+        requireValidPartitionKey(req.getTarget().getKinesisParameters());
         String input = req.getTarget().getInput();
         if (input != null && input.isEmpty()) {
             throw SmithyValidationErrors.validationException(
@@ -569,6 +571,19 @@ public class SchedulerService implements StoredResourceArns {
         } catch (IllegalArgumentException | DateTimeException | ArithmeticException e) {
             throw new AwsException("ValidationException",
                     "Invalid Schedule Expression " + req.getScheduleExpression() + ".", 400);
+        }
+    }
+
+    private static void requireValidPartitionKey(KinesisParameters kinesis) {
+        if (kinesis == null) {
+            return;
+        }
+        String path = "target.kinesisParameters.partitionKey";
+        String partitionKey = kinesis.getPartitionKey();
+        String violation = partitionKey == null ? SmithyValidationErrors.notNull(path)
+                : SmithyValidationErrors.lengthOutOfRange(path, partitionKey, 1, 256);
+        if (violation != null) {
+            throw SmithyValidationErrors.validationException(violation);
         }
     }
 

@@ -12,6 +12,7 @@ import io.floci.aws.services.scheduler.model.DeadLetterConfig;
 import io.floci.aws.services.scheduler.model.EcsParameters;
 import io.floci.aws.services.scheduler.model.EventBridgeParameters;
 import io.floci.aws.services.scheduler.model.FlexibleTimeWindow;
+import io.floci.aws.services.scheduler.model.KinesisParameters;
 import io.floci.aws.services.scheduler.model.NetworkConfiguration;
 import io.floci.aws.services.scheduler.model.RetryPolicy;
 import io.floci.aws.services.scheduler.model.Schedule;
@@ -294,6 +295,10 @@ public class SchedulerController {
                     t.put("EcsParameters", ep);
                 }
             }
+            if (s.getTarget().getKinesisParameters() != null) {
+                t.put("KinesisParameters",
+                        Map.of("PartitionKey", s.getTarget().getKinesisParameters().getPartitionKey()));
+            }
             if (s.getTarget().getEventBridgeParameters() != null) {
                 EventBridgeParameters ebp = s.getTarget().getEventBridgeParameters();
                 Map<String, Object> eb = new HashMap<>();
@@ -443,6 +448,10 @@ public class SchedulerController {
         }
         if (node.has("EcsParameters") && !node.get("EcsParameters").isNull()) {
             target.setEcsParameters(parseEcsParameters(node.get("EcsParameters")));
+        }
+        if (node.has("KinesisParameters") && !node.get("KinesisParameters").isNull()) {
+            target.setKinesisParameters(
+                    new KinesisParameters(JsonNodes.asText(node.get("KinesisParameters").path("PartitionKey"), null)));
         }
         if (node.has("EventBridgeParameters") && !node.get("EventBridgeParameters").isNull()) {
             JsonNode ebNode = node.get("EventBridgeParameters");
