@@ -6,6 +6,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import static io.floci.aws.services.ses.SesV2Requests.assertRefused;
 import static io.floci.aws.services.ses.SesV2Requests.v2;
 import static org.hamcrest.Matchers.empty;
 import static org.hamcrest.Matchers.equalTo;
@@ -101,10 +102,5 @@ class SesContactDefaultStatusV2IntegrationTest {
 
     private static ValidatableResponse assertStatus(String status) {
         return v2().when().get(ALICE).then().statusCode(200).body("DefaultSubscriptionStatus", equalTo(status));
-    }
-
-    private static void assertRefused(ValidatableResponse response, String message) {
-        response.statusCode(400).header("x-amzn-ErrorType", equalTo("BadRequestException"))
-                .body("message", equalTo(message));
     }
 }
