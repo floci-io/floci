@@ -644,7 +644,7 @@ public class CloudFormationQueryHandler {
         }
         try {
             CloudFormationService.StackResourcesView view =
-                    cfnService.describeStackResourcesView(stackName, null, null, region);
+                    cfnService.describeStackResourceView(stackName, region);
             StackResource res = view.resources().stream()
                     .filter(r -> logicalId.equals(r.getLogicalId()))
                     .findFirst()
