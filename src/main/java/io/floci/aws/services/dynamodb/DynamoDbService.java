@@ -562,6 +562,12 @@ public class DynamoDbService implements AccountPurgeable {
                             itemsForStorage(rekeyed));
                 }
             });
+            if (aware.writesEntries() && engine.copiesItems()) {
+                aware.<JsonNode>keepOnlyKeys(rawKey -> {
+                    DynamoDbTableItems items = itemsByTable.get(rawKey);
+                    return items == null ? null : items.snapshot();
+                });
+            }
             return;
         }
         for (String key : itemStore.keys()) {
@@ -592,13 +598,12 @@ public class DynamoDbService implements AccountPurgeable {
         DynamoDbTableItems rekeyedItems = engine.newItemsToLoad(table);
         // A store keeps the trees it loaded until the next write. It gets the items as this table holds them instead.
         boolean loaded = persistedItems instanceof HashMap && !(itemStore instanceof InMemoryStorage<?, ?>);
-        boolean ownBytes = entryWritingItemStore() != null;
         for (Map.Entry<String, JsonNode> persisted : persistedItems.entrySet()) {
             String itemKey = DynamoDbItemKey.of(table, persisted.getValue());
             rekeyedItems.put(itemKey, persisted.getValue());
             if (loaded) {
                 JsonNode held = rekeyedItems.get(itemKey);
-                persisted.setValue(ownBytes ? DynamoDbHeldItem.toKeep(held) : held);
+                persisted.setValue(held);
             }
         }
         return rekeyedItems;
@@ -610,7 +615,7 @@ public class DynamoDbService implements AccountPurgeable {
                 || itemStore instanceof AccountAwareStorageBackend<?> aware && aware.isInMemory()) {
             return items;
         }
-        return entryWritingItemStore() == null ? items.snapshot() : items.snapshotToKeep();
+        return items.snapshot();
     }
 
     private void persistItems(String storageKey) {
@@ -643,7 +648,7 @@ public class DynamoDbService implements AccountPurgeable {
             if (item == null) {
                 entryStore.removeEntry(storageKey, itemKey);
             } else {
-                entryStore.putEntry(storageKey, itemKey, DynamoDbHeldItem.toKeep(item));
+                entryStore.putEntry(storageKey, itemKey, item);
             }
         }
     }

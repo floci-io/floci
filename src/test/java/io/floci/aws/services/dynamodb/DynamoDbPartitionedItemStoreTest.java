@@ -11,7 +11,6 @@ import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.dynamodb.model.AttributeDefinition;
 import io.floci.aws.services.dynamodb.model.KeySchemaElement;
 import io.floci.aws.services.dynamodb.model.TableDefinition;
-import io.floci.aws.services.dynamodb.v2.DynamoDbStoredItem;
 import io.floci.core.storage.StorageBackend;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -30,6 +29,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -93,18 +93,18 @@ class DynamoDbPartitionedItemStoreTest {
     }
 
     @Test
-    void theStoreDoesNotKeepTheBlocksOfTheTable() {
+    void theStoreHasNoCopyOfTheItemsOfAnEngineThatCopiesThem() {
         AccountAwareStorageBackend<Map<String, JsonNode>> itemStore = openItemStore();
         itemStore.put(REGION + "::Nodes", Map.of("an-older-key", item("loaded", "old")));
         DynamoDbService writing = new DynamoDbService(DynamoDbNativeEngine.V2, tableStore, itemStore, resolver, null);
         writing.putItem("Nodes", item("written", "new"), REGION);
 
-        Map<String, JsonNode> kept = itemStore.get(REGION + "::Nodes").orElseThrow();
+        Map<String, JsonNode> stored = itemStore.get(REGION + "::Nodes").orElseThrow();
+        assertEquals(Set.of(item("loaded", "old"), item("written", "new")), Set.copyOf(stored.values()));
 
-        assertEquals(2, kept.size());
-        for (JsonNode item : kept.values()) {
-            assertTrue(!(item instanceof DynamoDbStoredItem stored) || stored.heldBytes() < 1_000);
-        }
+        // The table is gone, and the store with a copy of its own would still have the items.
+        writing.clearProcessState();
+        assertEquals(Map.of(), itemStore.get(REGION + "::Nodes").orElseThrow());
     }
 
     @Test

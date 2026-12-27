@@ -20,6 +20,11 @@ enum DynamoDbNativeEngine {
             items.updateIndexes(table);
             return items;
         }
+
+        @Override
+        boolean copiesItems() {
+            return true;
+        }
     };
 
     static final DynamoDbNativeEngine DEFAULT = V1;
@@ -37,5 +42,10 @@ enum DynamoDbNativeEngine {
     /** For the items a store has of this table. An index not built here is built by its first read. */
     DynamoDbTableItems newItemsToLoad(TableDefinition table) {
         return newItems();
+    }
+
+    /** Whether a table has a copy of what it was given, so that a store which keeps the same item has it twice. */
+    boolean copiesItems() {
+        return false;
     }
 }

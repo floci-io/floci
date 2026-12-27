@@ -1,7 +1,6 @@
 package io.floci.aws.services.dynamodb.v2;
 
 import io.floci.aws.services.dynamodb.DynamoDbAccessPath;
-import io.floci.aws.services.dynamodb.DynamoDbHeldItem;
 import io.floci.aws.services.dynamodb.DynamoDbItemKey;
 import io.floci.aws.services.dynamodb.DynamoDbPage;
 import io.floci.aws.services.dynamodb.DynamoDbRange;
@@ -111,14 +110,6 @@ public final class DynamoDbBlockItems extends AbstractMap<String, JsonNode> impl
     @Override
     public DynamoDbItemsSnapshot snapshot() {
         return state.table;
-    }
-
-    @Override
-    public Map<String, JsonNode> snapshotToKeep() {
-        DynamoDbItemsSnapshot now = snapshot();
-        Map<String, JsonNode> kept = HashMap.newHashMap(now.size());
-        now.forEach((itemKey, item) -> kept.put(itemKey, DynamoDbHeldItem.toKeep(item)));
-        return kept;
     }
 
     /** The item before is read when the caller asks for its attributes. */
