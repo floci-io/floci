@@ -9,6 +9,7 @@ import io.floci.aws.services.appsync.model.DataSourceType;
 import io.floci.aws.services.iam.AssumeRolePolicyEvaluator;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
 import io.floci.aws.services.iam.model.CallerContext;
 import io.floci.aws.services.iam.model.IamRole;
 import org.junit.jupiter.api.Test;
@@ -40,14 +41,14 @@ class AppSyncDataSourceInvokersTest {
         source.setType(DataSourceType.AWS_LAMBDA);
         Map<String, Object> request = Map.of("version", "2018-05-29", "operation", "Invoke");
         doThrow(new AwsException("AccessDeniedException", "Denied", 403))
-                .when(authorizer).authorize(source, request, "us-east-1");
+                .when(authorizer).authorize(source, "us-east-1");
 
         AppSyncDataSourceInvokers dispatch = new AppSyncDataSourceInvokers(List.of(invoker), authorizer);
         AwsException error = assertThrows(AwsException.class,
                 () -> dispatch.invokeVtl(source, request, "us-east-1"));
 
         assertEquals("AccessDeniedException", error.getErrorCode());
-        verify(authorizer).authorize(source, request, "us-east-1");
+        verify(authorizer).authorize(source, "us-east-1");
         verify(invoker, never()).invokeVtl(any(), any(), any());
     }
 
@@ -59,7 +60,7 @@ class AppSyncDataSourceInvokersTest {
         source.setType(DataSourceType.AWS_LAMBDA);
         Map<String, Object> request = Map.of("operation", "Invoke");
         doThrow(new AwsException("AccessDeniedException", "Denied", 403))
-                .when(authorizer).authorize(source, request, "us-east-1");
+                .when(authorizer).authorize(source, "us-east-1");
 
         AppSyncDataSourceInvoker invoker = new AppSyncDataSourceInvoker() {
             @Override
@@ -76,7 +77,7 @@ class AppSyncDataSourceInvokersTest {
         AwsException error = assertThrows(AwsException.class,
                 () -> dispatch.invoke(source, request, "us-east-1"));
         assertEquals("AccessDeniedException", error.getErrorCode());
-        verify(authorizer).authorize(source, request, "us-east-1");
+        verify(authorizer).authorize(source, "us-east-1");
     }
 
     @Test
@@ -99,7 +100,7 @@ class AppSyncDataSourceInvokersTest {
         IamPolicyEvaluator policyEvaluator = new IamPolicyEvaluator(mapper);
         AppSyncDataSourceAuthorizer authorizer = new AppSyncDataSourceAuthorizer(iam,
                 new AssumeRolePolicyEvaluator(mapper, policyEvaluator), policyEvaluator,
-                mock(RegionResolver.class), mapper, config);
+                mock(RoleResourceAccessAuthorizer.class), mock(RegionResolver.class), config);
         AppSyncDataSourceInvoker invoker = mock(AppSyncDataSourceInvoker.class);
         when(invoker.type()).thenReturn(DataSourceType.AWS_LAMBDA);
         AppSyncDataSourceInvokers dispatch = new AppSyncDataSourceInvokers(List.of(invoker), authorizer);
@@ -143,7 +144,7 @@ class AppSyncDataSourceInvokersTest {
         IamPolicyEvaluator policyEvaluator = new IamPolicyEvaluator(mapper);
         AppSyncDataSourceAuthorizer authorizer = new AppSyncDataSourceAuthorizer(iam,
                 new AssumeRolePolicyEvaluator(mapper, policyEvaluator), policyEvaluator,
-                mock(RegionResolver.class), mapper, config);
+                mock(RoleResourceAccessAuthorizer.class), mock(RegionResolver.class), config);
         AppSyncDataSourceInvoker invoker = mock(AppSyncDataSourceInvoker.class);
         when(invoker.type()).thenReturn(DataSourceType.AWS_LAMBDA);
         AppSyncDataSourceInvokers dispatch = new AppSyncDataSourceInvokers(List.of(invoker), authorizer);

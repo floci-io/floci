@@ -339,13 +339,17 @@ configured `serviceRoleArn` before invoking a backing resource. A valid same-acc
 not present in Floci's IAM store remains permissive, as with STS AssumeRole. A known role must
 belong to the data source's account and partition, trust
 the AppSync service principal (`appsync.amazonaws.com`, the same in every partition), and have identity-policy permission for the requested operation and
-resource. An indexed DynamoDB Query or Scan checks the index ARN. RDS execution checks both
+resource. A DynamoDB data source's role is decided on each DynamoDB request the resolver's operation sends, as the
+same request made directly is decided: the action, the table, and for a Query or Scan of an index the index as well,
+with the condition keys the request gives. A table under a customer managed key also needs the role to be allowed
+`kms:Decrypt` on that key, which DynamoDB uses as the caller. RDS execution checks both
 `rds-data:ExecuteStatement` on the cluster and `secretsmanager:GetSecretValue` on the secret.
 Missing roles, missing trust, and insufficient permissions fail the field instead of calling
 the underlying service. IAM condition support here is limited to what Floci's trust and policy
 evaluators implement. `aws:SourceArn` and `aws:SourceAccount` trust conditions are checked for
 the calling API; identity-policy checks include `aws:RequestedRegion` for the resolver invocation.
-Unsupported trust conditions and unmapped DynamoDB operations fail closed. This is not a complete
+Unsupported trust conditions fail closed, and a DynamoDB operation the data source does not implement fails the
+field before any request is sent. This is not a complete
 emulation of AWS STS AssumeRole credentials.
 
 The GraphQL engine runs in the `floci-sidecar-graphql` container, so the sidecar walks the query and
