@@ -1,7 +1,7 @@
 {
   "_source": {
     "generator": "tools/aws/regen_resource_groups_shapes.py",
-    "botocore": "botocore 1.45.5 (local/aws/botocore)"
+    "botocore": "botocore 1.45.5 (installed package)"
   },
   "operations": {
     "CreateGroup": "CreateGroupInput",
@@ -10,7 +10,17 @@
     "GetGroupQuery": "GetGroupQueryInput",
     "DeleteGroup": "DeleteGroupInput",
     "GroupResources": "GroupResourcesInput",
-    "ListGroupResources": "ListGroupResourcesInput"
+    "ListGroupResources": "ListGroupResourcesInput",
+    "UpdateGroup": "UpdateGroupInput",
+    "UpdateGroupQuery": "UpdateGroupQueryInput",
+    "GetGroupConfiguration": "GetGroupConfigurationInput",
+    "PutGroupConfiguration": "PutGroupConfigurationInput",
+    "UngroupResources": "UngroupResourcesInput",
+    "SearchResources": "SearchResourcesInput",
+    "GetTags": "GetTagsInput",
+    "Tag": "TagInput",
+    "Untag": "UntagInput",
+    "UpdateAccountSettings": "UpdateAccountSettingsInput"
   },
   "shapes": {
     "CreateGroupInput": {
@@ -58,6 +68,12 @@
       "max": 300,
       "pattern": "^([\\p{L}\\p{Z}\\p{N}_.:/=+\\-@]*)$"
     },
+    "GetGroupConfigurationInput": {
+      "type": "structure",
+      "members": {
+        "Group": "GroupString"
+      }
+    },
     "GetGroupInput": {
       "type": "structure",
       "members": {
@@ -71,6 +87,21 @@
         "GroupName": "GroupName",
         "Group": "GroupString"
       }
+    },
+    "GetTagsInput": {
+      "type": "structure",
+      "required": [
+        "Arn"
+      ],
+      "members": {
+        "Arn": "GroupArnV2"
+      }
+    },
+    "GroupArnV2": {
+      "type": "string",
+      "min": 12,
+      "max": 1600,
+      "pattern": "arn:aws(-[a-z]+)*:resource-groups:[a-z]{2}(-[a-z]+)+-\\d{1}:[0-9]{12}:group/([a-zA-Z0-9_\\.-]{1,300}|[a-zA-Z0-9_\\.-]{1,150}/[a-z0-9]{26})"
     },
     "GroupConfigurationItem": {
       "type": "structure",
@@ -155,6 +186,13 @@
       "max": 5,
       "member": "GroupFilterValue"
     },
+    "GroupLifecycleEventsDesiredStatus": {
+      "type": "string",
+      "enum": [
+        "ACTIVE",
+        "INACTIVE"
+      ]
+    },
     "GroupName": {
       "type": "string",
       "min": 1,
@@ -222,6 +260,13 @@
       "min": 0,
       "max": 300,
       "pattern": "^([\\p{L}\\p{Z}\\p{N}_.:/=+\\-@]*)$"
+    },
+    "PutGroupConfigurationInput": {
+      "type": "structure",
+      "members": {
+        "Group": "GroupString",
+        "Configuration": "GroupConfigurationList"
+      }
     },
     "Query": {
       "type": "string",
@@ -292,11 +337,37 @@
         "Query": "Query"
       }
     },
+    "SearchResourcesInput": {
+      "type": "structure",
+      "required": [
+        "ResourceQuery"
+      ],
+      "members": {
+        "ResourceQuery": "ResourceQuery",
+        "MaxResults": "MaxResults",
+        "NextToken": "NextToken"
+      }
+    },
+    "TagInput": {
+      "type": "structure",
+      "required": [
+        "Arn",
+        "Tags"
+      ],
+      "members": {
+        "Arn": "GroupArnV2",
+        "Tags": "Tags"
+      }
+    },
     "TagKey": {
       "type": "string",
       "min": 1,
       "max": 128,
       "pattern": "^([\\p{L}\\p{Z}\\p{N}_.:/=+\\-@]*)$"
+    },
+    "TagKeyList": {
+      "type": "list",
+      "member": "TagKey"
     },
     "TagValue": {
       "type": "string",
@@ -308,6 +379,56 @@
       "type": "map",
       "key": "TagKey",
       "value": "TagValue"
+    },
+    "UngroupResourcesInput": {
+      "type": "structure",
+      "required": [
+        "Group",
+        "ResourceArns"
+      ],
+      "members": {
+        "Group": "GroupStringV2",
+        "ResourceArns": "ResourceArnList"
+      }
+    },
+    "UntagInput": {
+      "type": "structure",
+      "required": [
+        "Arn",
+        "Keys"
+      ],
+      "members": {
+        "Arn": "GroupArnV2",
+        "Keys": "TagKeyList"
+      }
+    },
+    "UpdateAccountSettingsInput": {
+      "type": "structure",
+      "members": {
+        "GroupLifecycleEventsDesiredStatus": "GroupLifecycleEventsDesiredStatus"
+      }
+    },
+    "UpdateGroupInput": {
+      "type": "structure",
+      "members": {
+        "GroupName": "GroupName",
+        "Group": "GroupStringV2",
+        "Description": "Description",
+        "Criticality": "Criticality",
+        "Owner": "Owner",
+        "DisplayName": "DisplayName"
+      }
+    },
+    "UpdateGroupQueryInput": {
+      "type": "structure",
+      "required": [
+        "ResourceQuery"
+      ],
+      "members": {
+        "GroupName": "GroupName",
+        "Group": "GroupString",
+        "ResourceQuery": "ResourceQuery"
+      }
     }
   }
 }
