@@ -360,9 +360,10 @@ class AthenaZonedTimestampSidecarIntegrationTest {
         ResultSet results = results("SELECT CAST(ARRAY[ARRAY[" + TOKYO + ", NULL], NULL] AS ARRAY(ARRAY(date))) AS nested, "
                 + "TRY_CAST(ARRAY[" + NEW_YORK + "] AS ARRAY(date)) AS tried, "
                 + "CAST(ARRAY[TIMESTAMP '2026-12-02 20:00:00'] AS ARRAY(date)) AS plain, "
-                + "CAST(array_agg(" + OFFSET + ") AS ARRAY(date)) AS grouped");
+                + "CAST(array_agg(" + OFFSET + ") AS ARRAY(date)) AS grouped, "
+                + "CAST(ARRAY[" + TOKYO + "] AS date array) AS postfix");
 
-        assertEquals(List.of("[[2026-12-03, NULL], NULL]", "[2026-12-02]", "[2026-12-02]", "[2026-12-03]"),
+        assertEquals(List.of("[[2026-12-03, NULL], NULL]", "[2026-12-02]", "[2026-12-02]", "[2026-12-03]", "[2026-12-03]"),
                 values(results).get(1));
     }
 
