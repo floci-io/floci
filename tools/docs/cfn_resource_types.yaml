@@ -113,7 +113,7 @@ type_order:
   AWS::ElastiCache:
     [CacheCluster, ReplicationGroup, SubnetGroup, User, UserGroup, ServerlessCache]
   AWS::Redshift:
-    [Cluster, ClusterParameterGroup, ClusterSubnetGroup, ClusterSecurityGroup, EventSubscription]
+    [Cluster, ClusterParameterGroup, ClusterSubnetGroup, ClusterSecurityGroup, EventSubscription, ScheduledAction]
   AWS::RedshiftServerless:
     [Namespace, Workgroup]
   AWS::EC2:
@@ -246,6 +246,7 @@ notes:
   AWS::ElastiCache::ServerlessCache: 'GetAtt uses the dotted Endpoint.* and ReaderEndpoint.* form'
   AWS::Redshift::ClusterSecurityGroup: accepted; no EC2-Classic security group model
   AWS::Redshift::Cluster: single-node container; Port and non-dev DBName ignored; ManageMasterPassword unsupported
+  AWS::Redshift::ScheduledAction: '`PauseCluster` and `ResumeCluster` targets; a new `ScheduledActionName` replaces it, every other property updates in place and keeps its value when the template drops it'
   AWS::RedshiftServerless::Namespace: 'Managed admin credentials use Secrets Manager; GetAtt uses the dotted Namespace.* form'
   AWS::RedshiftServerless::Workgroup: 'starts a real container; one workgroup per namespace; capacity, VPC and price-performance settings are stored only; snapshot restore properties are ignored; GetAtt uses the dotted Workgroup.* form'
   AWS::CDK::Metadata: accepted; no-op
