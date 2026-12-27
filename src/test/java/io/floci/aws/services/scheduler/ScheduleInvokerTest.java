@@ -1662,6 +1662,19 @@ class ScheduleInvokerTest {
     }
 
     @Test
+    void targetArnIsNotSearchedForContextAttributes() {
+        Target target = new Target();
+        target.setArn("arn:aws:sqs:us-east-1:000000000000:orders-<aws.scheduler.attempt-number>");
+        target.setInput("<aws.scheduler.attempt-number>");
+
+        invoker.invoke(scheduleIn("us-east-1", target), SCHEDULED_AT, EXECUTION_ID, 1);
+
+        verify(sqsService).sendMessage(
+                eq("http://localhost:4566/000000000000/orders-<aws.scheduler.attempt-number>"), eq("1"), isNull(),
+                isNull(), isNull(), eq("us-east-1"));
+    }
+
+    @Test
     void ecsGroupHasContextAttributesReplaced() {
         Target target = new Target();
         target.setArn("arn:aws:ecs:us-east-1:000000000000:cluster/c");

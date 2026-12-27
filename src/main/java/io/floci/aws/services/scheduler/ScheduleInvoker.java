@@ -304,8 +304,9 @@ public class ScheduleInvoker {
     }
 
     /**
-     * {@code schedule} with the Scheduler context attributes replaced in every setting of its target, for the attempt
-     * {@code attemptNumber}, from 1, of the occurrence scheduled at {@code scheduledAt}.
+     * {@code schedule} with the Scheduler context attributes replaced in its target's {@code Input} and parameters, for
+     * the attempt {@code attemptNumber}, from 1, of the occurrence scheduled at {@code scheduledAt}. The target's own
+     * ARNs stay as stored.
      */
     private Schedule withContext(Schedule schedule, Instant scheduledAt, String executionId, int attemptNumber) {
         try {
@@ -313,11 +314,14 @@ public class ScheduleInvoker {
             if (!json.contains(CONTEXT_PREFIX)) {
                 return schedule;
             }
-            return objectMapper.readValue(json
+            Schedule replaced = objectMapper.readValue(json
                     .replace(CONTEXT_SCHEDULE_ARN, schedule.getArn() == null ? "" : schedule.getArn())
                     .replace(CONTEXT_SCHEDULED_TIME, scheduledAt == null ? "" : formatScheduledTime(scheduledAt))
                     .replace(CONTEXT_EXECUTION_ID, executionId == null ? "" : executionId)
                     .replace(CONTEXT_ATTEMPT_NUMBER, String.valueOf(attemptNumber)), Schedule.class);
+            replaced.getTarget().setArn(schedule.getTarget().getArn());
+            replaced.getTarget().setRoleArn(schedule.getTarget().getRoleArn());
+            return replaced;
         } catch (JacksonException e) {
             throw new IllegalStateException("Schedule " + schedule.getArn() + " does not read back from its JSON", e);
         }
