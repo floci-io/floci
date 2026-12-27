@@ -16,6 +16,14 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /** What the bootstrap script defines, checked without a database; the Docker tests run it. */
 class RedshiftBootstrapSqlTest {
 
+    private static final List<String> MIXED_VARCHAR_DATEDIFF_SIGNATURES = List.of(
+            "pg_catalog.datediff(\n    datepart text,\n    start_val text,\n    end_val timestamp without time zone\n)",
+            "pg_catalog.datediff(\n    datepart text,\n    start_val timestamp without time zone,\n    end_val text\n)",
+            "pg_catalog.datediff(datepart text, start_val text, end_val date)",
+            "pg_catalog.datediff(datepart text, start_val date, end_val text)",
+            "pg_catalog.datediff(\n    datepart text,\n    start_val text,\n    end_val timestamp with time zone\n)",
+            "pg_catalog.datediff(\n    datepart text,\n    start_val timestamp with time zone,\n    end_val text\n)");
+
     private static String bootstrap() throws IOException {
         try (InputStream in = RedshiftBootstrapSqlTest.class.getResourceAsStream("/redshift/bootstrap-catalog.sql")) {
             assertNotNull(in);
@@ -150,15 +158,12 @@ class RedshiftBootstrapSqlTest {
                 "pg_catalog.datediff(\n    datepart text,\n    start_val timestamp without time zone,\n    end_val timestamp without time zone\n)",
                 "pg_catalog.datediff(datepart text, start_val date, end_val date)",
                 "pg_catalog.datediff(datepart text, start_val text, end_val text)",
-                "pg_catalog.datediff(\n    datepart text,\n    start_val text,\n    end_val timestamp without time zone\n)",
-                "pg_catalog.datediff(\n    datepart text,\n    start_val timestamp without time zone,\n    end_val text\n)",
-                "pg_catalog.datediff(datepart text, start_val text, end_val date)",
-                "pg_catalog.datediff(datepart text, start_val date, end_val text)",
-                "pg_catalog.datediff(\n    datepart text,\n    start_val text,\n    end_val timestamp with time zone\n)",
-                "pg_catalog.datediff(\n    datepart text,\n    start_val timestamp with time zone,\n    end_val text\n)",
                 "pg_catalog.datediff(\n    datepart text,\n    start_val timestamp with time zone,\n    end_val timestamp with time zone\n)",
                 "pg_catalog.datediff(\n    datepart text,\n    start_val time without time zone,\n    end_val time without time zone\n)",
                 "pg_catalog.datediff(\n    datepart text,\n    start_val time with time zone,\n    end_val time with time zone\n)")) {
+            assertEquals(1, count(sql, "CREATE OR REPLACE FUNCTION " + signature), signature);
+        }
+        for (String signature : MIXED_VARCHAR_DATEDIFF_SIGNATURES) {
             assertEquals(1, count(sql, "CREATE OR REPLACE FUNCTION " + signature), signature);
         }
     }
@@ -199,9 +204,10 @@ class RedshiftBootstrapSqlTest {
         assertTrue(datediffTzBody.contains("end_val::timestamp without time zone"));
         assertFalse(datediffTzBody.contains("AT TIME ZONE"));
 
-        for (String signature : List.of(
-                "pg_catalog.datediff(\n    datepart text,\n    start_val text,\n    end_val timestamp with time zone\n)",
-                "pg_catalog.datediff(\n    datepart text,\n    start_val timestamp with time zone,\n    end_val text\n)")) {
+        for (String signature : MIXED_VARCHAR_DATEDIFF_SIGNATURES) {
+            if (!signature.contains("timestamp with time zone")) {
+                continue;
+            }
             String header = functionHeader(sql, signature);
             assertTrue(header.contains("STABLE"), signature);
             String body = functionBody(sql, signature);
@@ -216,13 +222,12 @@ class RedshiftBootstrapSqlTest {
         String sql = bootstrap();
         for (String signature : List.of(
                 "pg_catalog.dateadd(datepart text, amount bigint, value text)",
-                "pg_catalog.datediff(datepart text, start_val text, end_val text)",
-                "pg_catalog.datediff(\n    datepart text,\n    start_val text,\n    end_val timestamp without time zone\n)",
-                "pg_catalog.datediff(\n    datepart text,\n    start_val timestamp without time zone,\n    end_val text\n)",
-                "pg_catalog.datediff(datepart text, start_val text, end_val date)",
-                "pg_catalog.datediff(datepart text, start_val date, end_val text)",
-                "pg_catalog.datediff(\n    datepart text,\n    start_val text,\n    end_val timestamp with time zone\n)",
-                "pg_catalog.datediff(\n    datepart text,\n    start_val timestamp with time zone,\n    end_val text\n)")) {
+                "pg_catalog.datediff(datepart text, start_val text, end_val text)")) {
+            String header = functionHeader(sql, signature);
+            assertTrue(header.contains("STABLE"), signature);
+            assertFalse(header.contains("IMMUTABLE"), signature);
+        }
+        for (String signature : MIXED_VARCHAR_DATEDIFF_SIGNATURES) {
             String header = functionHeader(sql, signature);
             assertTrue(header.contains("STABLE"), signature);
             assertFalse(header.contains("IMMUTABLE"), signature);
