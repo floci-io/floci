@@ -245,6 +245,7 @@ class RedshiftBootstrapSqlTest {
 
         for (String signature : List.of(
                 "pg_catalog.len(value text)",
+                "pg_catalog.len(value pg_catalog.varbyte)",
                 "pg_catalog.charindex(sub text, str text)",
                 "pg_catalog.strtol(numbs text, base integer)",
                 "floci_internal.sha1_bytes(data bytea)",

@@ -1,19 +1,12 @@
 package io.floci.aws.services.redshift;
 
-import io.floci.aws.testing.DockerAvailability;
-import io.floci.aws.testing.RedshiftTestCluster;
 import io.quarkus.test.junit.QuarkusTest;
-import jakarta.inject.Inject;
-import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.Assumptions;
-import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.sql.Connection;
-import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.HexFormat;
@@ -27,36 +20,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /** String, hash, and JSON text functions added to pg_catalog, checked against AWS Redshift examples. */
 @QuarkusTest
 @EnabledIfSystemProperty(named = "nightly.checks.enabled", matches = "true")
-class RedshiftStringHashJsonFunctionsDockerNightlyIntegrationTest {
-
-    @Inject
-    RedshiftService service;
-
-    private RedshiftTestCluster cluster;
-
-    @BeforeAll
-    static void requireDocker() throws InterruptedException {
-        Assumptions.assumeTrue(DockerAvailability.isAvailable(),
-                "Docker daemon must be available for Redshift integration tests");
-    }
-
-    @AfterEach
-    void cleanUp() {
-        if (cluster != null) {
-            cluster.close();
-        }
-    }
+class RedshiftStringHashJsonFunctionsDockerNightlyIntegrationTest extends AbstractRedshiftSqlFunctionsDockerTest {
 
     private Connection connect() throws SQLException {
-        cluster = RedshiftTestCluster.create(service, "strhashjson");
-        return cluster.connect(RedshiftTestCluster.MASTER_USER);
-    }
-
-    private static String text(Statement statement, String expression) throws SQLException {
-        try (ResultSet rows = statement.executeQuery("SELECT (" + expression + ")::varchar")) {
-            assertTrue(rows.next(), expression);
-            return rows.getString(1);
-        }
+        return connect("strhashjson");
     }
 
     private static String sha1Hex(String value) throws Exception {
@@ -67,14 +34,17 @@ class RedshiftStringHashJsonFunctionsDockerNightlyIntegrationTest {
     @Test
     void lenCharindexAndStrtolMatchRedshiftSemantics() throws Exception {
         try (Connection connection = connect(); Statement statement = connection.createStatement()) {
-            assertEquals("3", text(statement, "LEN('abc   ')"));
-            assertEquals("5", text(statement, "LEN('  abc   ')"));
-            assertEquals("0", text(statement, "LEN('   ')"));
-            assertEquals("4", text(statement, "LEN('café  ')"));
-            assertNull(text(statement, "LEN(NULL)"));
+            assertEquals("6", text(statement, "LEN('cat   ')"));
+            assertEquals("8", text(statement, "LEN('  abc   ')"));
+            assertEquals("3", text(statement, "LEN('   ')"));
+            assertEquals("6", text(statement, "LEN('café  ')"));
+            assertNull(text(statement, "LEN(NULL::text)"));
             statement.execute("CREATE TEMP TABLE len_t (c char(10))");
             statement.execute("INSERT INTO len_t VALUES ('hi')");
             assertEquals("2", text(statement, "SELECT LEN(c) FROM len_t"));
+            assertEquals("3", text(statement, "LEN(TO_VARBYTE('abc', 'utf8'))"));
+            assertEquals("5", text(statement, "LEN(TO_VARBYTE('café', 'utf8'))"));
+            assertNull(text(statement, "LEN(NULL::pg_catalog.varbyte)"));
 
             assertEquals("8", text(statement, "CHARINDEX('Red', 'Amazon Redshift')"));
             assertEquals("0", text(statement, "CHARINDEX('xyz', 'Amazon Redshift')"));
@@ -92,6 +62,8 @@ class RedshiftStringHashJsonFunctionsDockerNightlyIntegrationTest {
             assertNull(text(statement, "STRTOL(NULL, 10)"));
             assertNull(text(statement, "STRTOL('10', NULL)"));
 
+            assertEquals("0", text(statement, "STRTOL('', 10)"));
+            assertEquals("0", text(statement, "STRTOL('\\0abc', 10)"));
             assertEquals("22023", assertThrows(SQLException.class,
                     () -> statement.executeQuery("SELECT STRTOL('10', 1)")).getSQLState());
             assertEquals("22023", assertThrows(SQLException.class,
@@ -114,8 +86,7 @@ class RedshiftStringHashJsonFunctionsDockerNightlyIntegrationTest {
             assertEquals("96", text(statement, "length(SHA2('Amazon Redshift', 384))"));
             assertEquals("128", text(statement, "length(SHA2('Amazon Redshift', 512))"));
             assertNull(text(statement, "SHA2(NULL::text, 256)"));
-            assertEquals("22023", assertThrows(SQLException.class,
-                    () -> statement.executeQuery("SELECT SHA2('abc', 128)")).getSQLState());
+            assertEquals("", text(statement, "SHA2('Amazon Redshift', 128)"));
 
             String longInput = "The quick brown fox jumps over the lazy dog and repeats past sixty-four bytes!";
             assertEquals("da39a3ee5e6b4b0d3255bfef95601890afd80709", text(statement, "FUNC_SHA1('')"));

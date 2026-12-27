@@ -1371,7 +1371,12 @@ $floci$;
 
 CREATE OR REPLACE FUNCTION pg_catalog.len(value text)
 RETURNS integer LANGUAGE sql IMMUTABLE STRICT AS $floci$
-    SELECT char_length(rtrim(value, ' '))
+    SELECT char_length(value)
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.len(value pg_catalog.varbyte)
+RETURNS integer LANGUAGE sql IMMUTABLE STRICT AS $floci$
+    SELECT octet_length(value)
 $floci$;
 
 CREATE OR REPLACE FUNCTION pg_catalog.charindex(sub text, str text)
@@ -1394,8 +1399,8 @@ BEGIN
     IF base < 2 OR base > 36 THEN
         RAISE EXCEPTION 'Invalid base % for STRTOL; expected a value between 2 and 36', base USING ERRCODE = '22023';
     END IF;
-    IF cleaned = '' THEN
-        RAISE EXCEPTION 'Invalid input syntax for STRTOL: "%"', numbs USING ERRCODE = '22P02';
+    IF numbs = '' OR cleaned = '' OR left(numbs, 2) = '\0' THEN
+        RETURN 0;
     END IF;
     IF left(cleaned, 1) = '-' THEN
         negative := true;
@@ -1588,8 +1593,7 @@ BEGIN
         WHEN 384 THEN RETURN encode(sha384(value), 'hex');
         WHEN 512 THEN RETURN encode(sha512(value), 'hex');
         ELSE
-            RAISE EXCEPTION 'Invalid bit length % for SHA2; expected 0, 224, 256, 384, or 512', bits
-                USING ERRCODE = '22023';
+            RETURN '';
     END CASE;
 END
 $floci$;
