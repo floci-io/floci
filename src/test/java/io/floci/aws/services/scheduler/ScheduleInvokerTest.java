@@ -68,7 +68,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
-import java.util.UUID;
 import java.util.function.Supplier;
 import java.util.stream.Stream;
 
@@ -232,14 +231,14 @@ class ScheduleInvokerTest {
     }
 
     @Test
-    void templatedTargetWithoutInputDeliversTheDefaultScheduledEvent() throws Exception {
+    void templatedTargetWithoutInputDeliversTheDefaultScheduledEvent() {
         // Repro from floci-io/floci#3951: a templated target created without Input must receive
         // Scheduler's default notification, not "{}".
         Target target = new Target();
         target.setArn("arn:aws:sqs:eu-central-1:000000000000:no-input");
         target.setRoleArn("arn:aws:iam::000000000000:role/scheduler-role");
 
-        invoker.invoke(scheduleIn("eu-central-1", target), Instant.parse("2024-11-07T22:05:00Z"));
+        invoker.invoke(scheduleIn("eu-central-1", target), Instant.parse("2024-11-07T22:05:00Z"), EXECUTION_ID, 1);
 
         ArgumentCaptor<String> body = ArgumentCaptor.forClass(String.class);
         verify(sqsService).sendMessage(eq("http://localhost:4566/000000000000/no-input"), body.capture(),
@@ -250,18 +249,14 @@ class ScheduleInvokerTest {
     /**
      * Asserts that {@code delivered} is the default notification Scheduler sends when a templated
      * target has no Input. The expected shape is the event captured from a real invocation in
-     * aws/aws-lambda-dotnet#1864 (note {@code detail} is the string "{}"); only the id varies.
+     * aws/aws-lambda-dotnet#1864 (note {@code detail} is the string "{}"), under the execution id.
      */
-    private static void assertDefaultScheduledEvent(String delivered, String region, String time) throws Exception {
-        String exampleId = "49672d39-8c3a-4cc6-8de5-c57b0acf718f";
-        String id = JacksonConfig.jsonMapper().readTree(delivered).path("id").asString();
-        assertEquals("{\"version\":\"0\",\"id\":\"" + exampleId + "\","
+    private static void assertDefaultScheduledEvent(String delivered, String region, String time) {
+        assertEquals("{\"version\":\"0\",\"id\":\"" + EXECUTION_ID + "\","
                 + "\"detail-type\":\"Scheduled Event\",\"source\":\"aws.scheduler\","
                 + "\"account\":\"000000000000\",\"time\":\"" + time + "\",\"region\":\"" + region + "\","
                 + "\"resources\":[\"arn:aws:scheduler:" + region + ":000000000000:schedule/default/test-schedule\"],"
-                + "\"detail\":\"{}\"}",
-                id.isEmpty() ? delivered : delivered.replace(id, exampleId));
-        assertEquals(id, UUID.fromString(id).toString(), "event id is a UUID");
+                + "\"detail\":\"{}\"}", delivered);
     }
 
     @Test
@@ -1041,15 +1036,16 @@ class ScheduleInvokerTest {
     }
 
     @Test
-    void stateMachineTargetWithoutInputStartsExecutionWithTheDefaultScheduledEvent() throws Exception {
+    void stateMachineTargetWithoutInputStartsExecutionWithTheDefaultScheduledEvent() {
         String stateMachineArn = "arn:aws:states:us-east-1:000000000000:stateMachine:scheduled-workflow";
         Target target = new Target();
         target.setArn(stateMachineArn);
 
-        invoke(target, "us-east-1");
+        invoker.invoke(scheduleIn("us-east-1", target), SCHEDULED_AT, EXECUTION_ID, 1);
 
         ArgumentCaptor<String> input = ArgumentCaptor.forClass(String.class);
-        verify(stepFunctionsService).startExecution(eq(stateMachineArn), anyString(), input.capture(), eq("us-east-1"));
+        verify(stepFunctionsService).startExecution(eq(stateMachineArn), eq(EXECUTION_ID), input.capture(),
+                eq("us-east-1"));
         assertDefaultScheduledEvent(input.getValue(), "us-east-1", "2026-04-21T09:17:54Z");
     }
 
@@ -1676,18 +1672,12 @@ class ScheduleInvokerTest {
 
     @Test
     void ecsGroupHasContextAttributesReplaced() {
-        Target target = new Target();
-        target.setArn("arn:aws:ecs:us-east-1:000000000000:cluster/c");
-        EcsParameters ecs = new EcsParameters();
-        ecs.setTaskDefinitionArn("arn:aws:ecs:us-east-1:000000000000:task-definition/t:1");
-        ecs.setGroup("g:<aws.scheduler.execution-id>");
-        target.setEcsParameters(ecs);
+        Target target = ecsTarget();
+        target.getEcsParameters().setGroup("g:<aws.scheduler.execution-id>");
 
         invoker.invoke(scheduleIn("us-east-1", target), SCHEDULED_AT, EXECUTION_ID, 1);
 
-        ArgumentCaptor<RunTaskRequest> request = ArgumentCaptor.forClass(RunTaskRequest.class);
-        verify(ecsService).runTask(request.capture(), eq("us-east-1"));
-        assertEquals("g:" + EXECUTION_ID, request.getValue().getGroup());
+        assertEquals("g:" + EXECUTION_ID, deliveredRunTask("us-east-1").getGroup());
     }
 
     @Test
