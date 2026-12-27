@@ -1,6 +1,7 @@
 package io.floci.aws.services.amplify;
 
 import com.sun.net.httpserver.HttpServer;
+import io.floci.aws.config.TlsCertificateManager;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -75,7 +76,8 @@ class AmplifyDeploymentServiceTest {
         amplify = new AmplifyService(AccountAwareStorageBackend.inMemory(ACCOUNT),
                 AccountAwareStorageBackend.inMemory(ACCOUNT), AccountAwareStorageBackend.inMemory(ACCOUNT),
                 AccountAwareStorageBackend.inMemory(ACCOUNT), jobs, new AmplifyVisits(),
-                mock(AmplifyDomainStore.class), new RegionResolver(REGION, ACCOUNT));
+                mock(AmplifyDomainStore.class), new RegionResolver(REGION, ACCOUNT),
+                mock(TlsCertificateManager.class));
         deployments = deploymentsAt(START);
         when(s3.ownsBucket(anyString())).thenReturn(true);
         appId = amplify.createApp(json("{\"name\":\"site\"}"), REGION).getAppId();
