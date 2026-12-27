@@ -637,16 +637,22 @@ public final class IamAuthorizedActions {
      * names that member of the record: a DynamoDB call on a table's items, {@code kms:Decrypt} on the key its table's
      * {@code SSEDescription.KMSMasterKeyArn} names. It is made only on a target whose record holds {@code manager} in
      * {@code managerMember} (a customer managed key's {@code KeyManager}), and sends {@code contextMember} holding,
-     * under each key of {@code pairs}, the value the resource's ARN gives the variable it names.
+     * under each key of {@code pairs}, the value the resource's ARN gives the variable it names, or the whole ARN for
+     * {@code Arn}. {@code refusals} gives the operation's own error for each of the called service's, by that
+     * service's name for it (Kinesis's {@code KMSAccessDeniedException} for {@code AccessDeniedException}); empty for
+     * an operation that answers a refusal as any other.
      */
     public record HeldUse(Forwarded use, String of, String held, String managerMember, String manager,
-                          String contextMember, Map<String, String> pairs) {
+                          String contextMember, Map<String, String> pairs, Map<String, String> refusals) {
 
-        /** The body of the request made for a resource whose ARN gives its format's variables {@code variables}. */
-        public ObjectNode request(Map<String, String> variables) {
+        private static final String ARN_VARIABLE = "Arn";
+
+        /** The body of the request made for the resource {@code holder}. */
+        public ObjectNode request(RequestResources.Within holder) {
             ObjectNode request = JsonNodeFactory.instance.objectNode();
             ObjectNode context = request.putObject(contextMember);
-            pairs.forEach((key, variable) -> context.put(key, variables.get(variable)));
+            pairs.forEach((key, variable) -> context.put(key,
+                    ARN_VARIABLE.equals(variable) ? holder.arn() : holder.variables().get(variable)));
             return request;
         }
     }
@@ -3105,18 +3111,22 @@ public final class IamAuthorizedActions {
         Map<String, String> pairs = new LinkedHashMap<>();
         use.path("context").path("pairs").properties()
                 .forEach(pair -> pairs.put(pair.getKey(), JsonNodes.asText(pair.getValue(), "")));
-        if (!use.isObject() || of == null || held == null || managerMember == null || manager == null
+        Map<String, String> refusals = new LinkedHashMap<>();
+        use.path("refusals").properties()
+                .forEach(refusal -> refusals.put(refusal.getKey(), JsonNodes.asText(refusal.getValue(), "")));
+        if (!use.isObject() || refusals.containsValue("") || of == null || held == null || managerMember == null
+                || manager == null
                 || contextMember == null || pairs.isEmpty() || pairs.containsValue("")) {
             throw new IllegalStateException(RESOURCE_NAME + " gives " + namespace + ":" + operation + " a request "
                     + use + " that is not made on what the record of a type holds, for a manager of its target, with "
                     + "the context pairs it sends");
         }
         ObjectNode forwarded = (ObjectNode) use.deepCopy();
-        for (String field : List.of("of", "held", "keyManager", "context")) {
+        for (String field : List.of("of", "held", "keyManager", "context", "refusals")) {
             forwarded.remove(field);
         }
         return new HeldUse(forwardedUse(namespace, operation, forwarded), of, held, managerMember, manager,
-                contextMember, Collections.unmodifiableMap(pairs));
+                contextMember, Collections.unmodifiableMap(pairs), Map.copyOf(refusals));
     }
 
     /** The request {@code use} gives, which the service of {@code namespace} makes to another for the operation. */

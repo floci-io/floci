@@ -2933,6 +2933,18 @@ public class KmsService implements ResourceProvider {
         return keyAt(keyArn).map(key -> "Enabled".equals(key.getKeyState())).orElse(false);
     }
 
+    /** The error a cryptographic operation on the key {@code keyArn} fails with for its state; empty for none. */
+    public Optional<AwsException> unusableError(String keyArn) {
+        return keyAt(keyArn).flatMap(key -> {
+            try {
+                validateKeyIsUsableForCryptoOperations(key);
+                return Optional.empty();
+            } catch (AwsException refused) {
+                return Optional.of(refused);
+            }
+        });
+    }
+
     /**
      * Records a successful use of the key {@code keyArn} by {@code operation}, a KMS request of its own, such as one
      * another service makes on the caller's behalf, as {@link #recordUses} records one, with its own request ID.
@@ -3288,20 +3300,39 @@ public class KmsService implements ResourceProvider {
     }
 
     private AwsException aliasNotFound(String aliasName, String region) {
-        return new AwsException("NotFoundException",
-                "Alias " + regionResolver.buildArn("kms", region, aliasName) + " is not found.", 400);
+        return aliasNotFound(regionResolver.buildArn("kms", region, aliasName));
+    }
+
+    private static AwsException aliasNotFound(String aliasArn) {
+        return new AwsException("NotFoundException", "Alias " + aliasArn + " is not found.", 400);
+    }
+
+    /** The NotFoundException for {@code keyIdOrArn}, which names no key KMS holds in the account and Region. */
+    static AwsException missingKeyError(String keyIdOrArn, String accountId, String region) {
+        boolean whole = AwsArnUtils.isArnFor(keyIdOrArn, "kms");
+        String resource = whole ? AwsArnUtils.parse(keyIdOrArn).resource() : keyIdOrArn;
+        if (resource.startsWith("alias/")) {
+            return aliasNotFound(whole ? keyIdOrArn
+                    : AwsArnUtils.Arn.of("kms", region, accountId, resource).toString());
+        }
+        String keyId = whole && resource.startsWith("key/") ? resource.substring("key/".length()) : resource;
+        return noSuchKey(keyIdOrArn, keyId,
+                whole ? keyIdOrArn : AwsArnUtils.Arn.of("kms", region, accountId, "key/" + keyId).toString());
     }
 
     private static final Pattern KEY_ID_PATTERN = Pattern.compile(
             "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|mrk-[0-9a-fA-F]{32}");
 
     private AwsException keyNotFound(String keyIdOrArn, String keyId, String region) {
+        return noSuchKey(keyIdOrArn, keyId, regionResolver.buildArn("kms", region, "key/" + keyId));
+    }
+
+    private static AwsException noSuchKey(String keyIdOrArn, String keyId, String keyArn) {
         if (!KEY_ID_PATTERN.matcher(keyId).matches()) {
             String shown = AwsArnUtils.isArnFor(keyIdOrArn, "kms") ? keyId : "'" + keyId + "'";
             return new AwsException("NotFoundException", "Invalid keyId " + shown, 400);
         }
-        return new AwsException("NotFoundException",
-                "Key '" + regionResolver.buildArn("kms", region, "key/" + keyId) + "' does not exist", 400);
+        return new AwsException("NotFoundException", "Key '" + keyArn + "' does not exist", 400);
     }
 
     private static void validateKeyIsUsableForCryptoOperations(KmsKey key) {

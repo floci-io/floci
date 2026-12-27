@@ -1,6 +1,7 @@
 package io.floci.aws.services.iam;
 
 import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.JacksonConfig;
@@ -319,6 +320,30 @@ public class ResourceArnBuilder {
                         arn.region()))
                 .filter(found -> service.recorded(found, held.managerMember()).filter(held.manager()::equals)
                         .isPresent());
+    }
+
+    /**
+     * The error of its own ({@link IamAuthorizedActions.HeldUse#refusals}) the operation {@code held} is made for
+     * answers with where the service of {@code held}'s action does not act on what the record of {@code holder} holds,
+     * whatever any policy says: a key KMS holds no longer, or one it will not use (disabled, or pending deletion).
+     * Empty for an operation with no such errors, a holder whose record holds nothing there, and a usable target.
+     */
+    public Optional<AwsException> heldRefusal(IamAuthorizedActions.HeldUse held, RequestResources.Within holder) {
+        StoredResourceArns service = forwardedService(held.use());
+        AwsArnUtils.Arn arn = AwsArnUtils.parse(holder.arn());
+        StoredResourceArns stored = storedResourceArns(arn.service());
+        if (held.refusals().isEmpty() || service == null || stored == null) {
+            return Optional.empty();
+        }
+        return stored.recordedValues(holder.arn(), List.of(held.held())).getOrDefault(held.held(), List.of())
+                .stream().findFirst()
+                .flatMap(value -> service.findInAccount(held.use().type(), List.of(value), arn.accountId(),
+                                arn.region())
+                        .map(service::unusableError)
+                        .orElseGet(() -> service.missingError(held.use().type(), value, arn.accountId(),
+                                arn.region())))
+                .filter(error -> held.refusals().containsKey(error.getErrorCode()))
+                .map(error -> new AwsException(held.refusals().get(error.getErrorCode()), error.getMessage(), 400));
     }
 
     /**

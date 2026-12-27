@@ -33,6 +33,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.PriorityQueue;
 import java.util.Set;
 import java.util.WeakHashMap;
@@ -510,10 +511,31 @@ public class KinesisService implements ResourceProvider {
      * is no such stream.
      */
     Map<String, String> streamTagsInAccount(String account, String streamArn, String streamName) {
+        return streamInAccount(account, streamArn, streamName).map(KinesisStream::getTags).orElse(Map.of());
+    }
+
+    /** The KMS key the stream {@code streamArn} names is encrypted under, read in the ARN's account; none for none. */
+    Optional<String> streamKeyInAccount(String streamArn, String streamName) {
+        return streamInAccount(AwsArnUtils.parse(streamArn).accountId(), streamArn, streamName)
+                .map(KinesisStream::getKeyId);
+    }
+
+    /** The ARN of the stream {@code shardIterator} reads, where {@link #getRecords} finds it; none if malformed. */
+    Optional<String> streamArnOfIterator(String shardIterator, String region) {
+        String streamName;
+        try {
+            streamName = decodeShardIterator(shardIterator)[0];
+        } catch (AwsException ignored) {
+            // GetRecords refuses a malformed iterator itself, after the check.
+            return Optional.empty();
+        }
+        return store.get(regionKey(region, streamName)).map(KinesisStream::getStreamArn);
+    }
+
+    private Optional<KinesisStream> streamInAccount(String account, String streamArn, String streamName) {
         return AccountAwareStorageBackend.readInAccount(store, account,
                         regionKey(AwsArnUtils.parse(streamArn).region(), streamName))
-                .filter(stream -> streamArn.equals(stream.getStreamArn()))
-                .map(KinesisStream::getTags).orElse(Map.of());
+                .filter(stream -> streamArn.equals(stream.getStreamArn()));
     }
 
     /**

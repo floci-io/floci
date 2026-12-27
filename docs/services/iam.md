@@ -3546,6 +3546,8 @@ An S3 object operation is checked as the action the S3 documentation gives it:
   tables of its developer guide, and `executionRole` gives what an execution's role needs on the key, from the
   guide's sentences on it:
   see [Customer managed keys under IAM enforcement](step-functions.md#customer-managed-keys-under-iam-enforcement).
+  A read or write of an encrypted Kinesis stream needs its key too, from the table's `heldForwarded`: see
+  [Encrypted streams under IAM enforcement](kinesis.md#encrypted-streams-under-iam-enforcement).
 - **Object lock:**
   - Object retention and legal hold use their own actions: `s3:GetObjectRetention`,
     `s3:PutObjectRetention`, `s3:GetObjectLegalHold` and `s3:PutObjectLegalHold`.

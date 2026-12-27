@@ -449,6 +449,10 @@ MWAA_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/mwaa-kms-permissions.json"
 DYNAMODB_REQUEST_KEYS = REPO_ROOT / "tools/aws/sources/dynamodb-request-keys.json"
 DYNAMODB_PERMISSIONS = REPO_ROOT / "tools/aws/sources/dynamodb-permissions.json"
 DYNAMODB_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/dynamodb-kms-permissions.json"
+# What the producers and consumers of an encrypted Kinesis stream need on its KMS key, and the encryption context
+# Kinesis sends: the Kinesis Data Streams developer guide's pages, as tools/aws/fetch_kinesis_kms_permissions.py copies
+# them.
+KINESIS_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/kinesis-kms-permissions.json"
 # The permissions each CloudFormation resource type's handlers need, which its registry schema gives and
 # regen_cfn_handler_permissions.py vendors.
 CFN_HANDLER_PERMISSIONS = REPO_ROOT / "src/main/resources/aws/cfn-handler-permissions.json"
@@ -2185,6 +2189,13 @@ def load_dynamodb_kms_permissions(source: Path = DYNAMODB_KMS_PERMISSIONS) -> di
     the requests and AWS CloudTrail events of what DynamoDB sends AWS KMS, and the AWS CLI examples naming a key. The
     file is required: without it a table created under a customer managed key would need nothing beside its operation's
     own action."""
+    return json.loads(source.read_text(encoding="utf-8"))
+
+
+def load_kinesis_kms_permissions(source: Path = KINESIS_KMS_PERMISSIONS) -> dict:
+    """The vendored Kinesis Data Streams developer guide's sentences, policies and table on what the callers of an
+    encrypted stream need on its key. The file is required: without it a read or write of such a stream would need
+    nothing beside its operation's own action."""
     return json.loads(source.read_text(encoding="utf-8"))
 
 
@@ -5994,6 +6005,99 @@ def dynamodb_held_forwarded(documents: list[dict], source: dict, model: dict | N
     return {"dynamodb": {name: [held] for name in sorted(operations)}}
 
 
+def kinesis_held_forwarded(documents: list[dict], source: dict, model: dict | None = None,
+                           kms_model: dict | None = None) -> dict[str, dict[str, list[dict]]]:
+    """The request a read or write of an encrypted Kinesis stream has Kinesis make to AWS KMS as the caller, on the key
+    the stream's description holds, from the Kinesis Data Streams developer guide (`source`,
+    `load_kinesis_kms_permissions`), in the form `dynamodb_held_forwarded` gives a table's.
+
+    The guide says what producers and consumers need, and names the actions of each: those its example policies allow
+    beside the KMS action, those its table gives each kind of stream consumer, and the operations of a queue's
+    consumer. Of these an operation asks AWS KMS where botocore gives it AWS KMS's access denied error, as one of its
+    errors or, for `SubscribeToShard`, of the events it streams: a consumer's `DescribeStream` has none and asks
+    nothing. `refusals` gives the error the operation answers AWS KMS's own with, for each botocore gives both
+    (`_kms_refusals`). The key is one whose manager is not the default key's, which "does not require application of
+    custom IAM permissions". The context's one pair holds the stream's ARN (`Arn`).
+
+    Nothing where the reference has no document of either namespace. A KMS action the reference does not give a key
+    alone or no `ViaService`, an operation of a caller botocore does not have, one two kinds of caller make with
+    different actions, a type the reference does not give, keys of kinds botocore's AWS KMS model does not have, or no
+    one member of the stream's description holding a key fails rather than dropping a check."""
+    by_name = {document.get("Name"): document for document in documents}
+    if not {"kinesis", "kms"} <= set(by_name):
+        return {}
+    model = _botocore_model("kinesis") if model is None else model
+    kms_model = _botocore_model("kms") if kms_model is None else kms_model
+    page = "the Kinesis Data Streams developer guide"
+    of = source["context"]["arnOf"]
+    if of not in [each.get("Name") for each in by_name["kinesis"].get("Resources") or []]:
+        raise ValueError(f"{page} gives the encryption context the ARN of a {of}, no resource type of the Service "
+                         f"Reference's")
+    default, own = source["keys"]["default"].upper(), source["keys"]["own"].upper()
+    member, managers = _kms_key_manager(kms_model, {default, own}, page)
+    if default == own or set(managers) != {default, own}:
+        raise ValueError(f"{page} names the kinds of key {default} and {own}, not the two of botocore's AWS KMS model")
+    description = model["shapes"].get("StreamDescription", {}).get("members") or {}
+    held = [name for name in description if name.endswith("KeyId")]
+    if len(held) != 1:
+        raise ValueError(f"botocore's Kinesis model gives a stream's description the keys {held}, not one")
+    asked: dict[str, str] = {}
+    consumed = [action.split(":", 1)[1] for path in source["consumptionPaths"] for action in path["actions"]]
+    for caller in source["callers"]:
+        names = [action.split(":", 1)[1] for action in caller["actions"]]
+        needs = [(name, caller["action"]) for name in names]
+        if caller["callers"] == "consumers":
+            needs += [(name, caller["action"]) for name in consumed]
+            needs += [(name, source["queueConsumers"]["action"]) for name in source["queueConsumers"]["operations"]]
+        for name, action in needs:
+            if name not in model["operations"] or asked.setdefault(name, action) != action:
+                raise ValueError(f"{page} gives {name} the KMS action {action}, an operation botocore does not have or "
+                                 f"one it gives another")
+    found = {}
+    for name, action in sorted(asked.items()):
+        kms_operation = action.split(":", 1)[1]
+        refusals = _kms_refusals(model, name, kms_model, kms_operation)
+        if not refusals:
+            continue
+        listed, kinds = _action_and_types(by_name, action)
+        request = kms_model["shapes"][kms_model["operations"][kms_operation]["input"]["shape"]].get("members") or {}
+        if listed is None or kinds != ["key"] or "EncryptionContext" not in request:
+            raise ValueError(f"{page} gives {name} {action}, an action the Service Reference does not give a key alone "
+                             f"or whose request takes no encryption context")
+        use = _forwarded_use(action, listed, kinds[0], model["metadata"]["endpointPrefix"])
+        if "viaService" not in use:
+            raise ValueError(f"{page} gives {name} {action}, which the Service Reference gives no kms:ViaService")
+        found[name] = [{**use, "of": of, "held": held[0], "keyManager": {"member": member, "value": own},
+                        "context": {"member": "EncryptionContext", "pairs": {source["context"]["key"]: "Arn"}},
+                        "refusals": refusals}]
+    if {use["action"] for uses in found.values() for use in uses} != {each["action"] for each in source["callers"]}:
+        raise ValueError(f"botocore gives no operation of a kind of caller {page} names an AWS KMS error")
+    return {"kinesis": found}
+
+
+def _kms_refusals(model: dict, operation: str, kms_model: dict, kms_operation: str) -> dict[str, str]:
+    """The error `operation` of `model` answers each of AWS KMS's with, by AWS KMS's name for it: access denied, and
+    each botocore gives `kms_operation`, named for AWS KMS (`DisabledException`, `KMSDisabledException`). An operation
+    names its errors itself or, streaming its answer, among its events. None where it has no access denied one."""
+    shapes = model["shapes"]
+    spec = model["operations"][operation]
+    named = {error["shape"] for error in spec.get("errors") or []}
+    for member in (shapes.get((spec.get("output") or {}).get("shape"), {}).get("members") or {}).values():
+        if shapes.get(member["shape"], {}).get("eventstream"):
+            named |= {event["shape"] for event in shapes[member["shape"]]["members"].values()}
+    denied = "AccessDeniedException"
+    own = [denied, *(error["shape"] for error in kms_model["operations"][kms_operation].get("errors") or [])]
+    found = {name: answered for name in own for answered in [name if name.startswith("KMS") else f"KMS{name}"]
+             if answered in named}
+    return dict(sorted(found.items())) if denied in found else {}
+
+
+def held_forwarded(documents: list[dict]) -> dict[str, dict[str, list[dict]]]:
+    """Each service's requests to another, as its caller, on what the record of a resource holds."""
+    return {**dynamodb_held_forwarded(documents, load_dynamodb_key_use(), led=load_dynamodb_led_policies()),
+            **kinesis_held_forwarded(documents, load_kinesis_kms_permissions())}
+
+
 def _led_operations(led: list[dict], action: str, namespace: str, model: dict) -> list[str]:
     """The operations of `model` an example policy of the developer guide's needs `action` for: one whose leading
     sentence names the action, allowing it beside the action of `namespace` each of those operations is named, as the
@@ -7844,7 +7948,7 @@ def build(documents: list[dict], provenance: str, routed: list[str],
     post_tagging_field = post_object_tagging_field(post_object_permissions)
     post_tagging_header = post_object_tagging_header(post_object_permissions)
     grants = acl_grants(documents, post_object_permissions)
-    held = dynamodb_held_forwarded(documents, load_dynamodb_key_use(), led=load_dynamodb_led_policies())
+    held = held_forwarded(documents)
     forwarded_uses = all_forwarded(documents, page, load_stepfunctions_kms_permissions(), load_ssm_kms_permissions(),
                                    load_aps_kms_permissions())
     run_requests = caller_run_requests(documents, load_dynamodb_bulk_access())
@@ -7953,6 +8057,13 @@ def _held_key_manager_holds(manager) -> bool:
     return isinstance(manager, dict) and set(manager) == {"member", "value"} \
         and re.fullmatch(r"[A-Z][A-Za-z]+", str(manager["member"])) is not None \
         and re.fullmatch(r"[A-Z][A-Z_]*", str(manager["value"])) is not None
+
+
+def _refusals_hold(refusals) -> bool:
+    """Whether a held forwarded request's refusals name the operation's error for access denied, and for any other of
+    the called service's."""
+    return isinstance(refusals, dict) and "AccessDeniedException" in refusals \
+        and all(re.fullmatch(r"[A-Z][A-Za-z]+", str(name)) is not None for each in refusals.items() for name in each)
 
 
 def _held_context_holds(context) -> bool:
@@ -8213,8 +8324,9 @@ def _section_problems(document: dict, types: dict[str, frozenset[str]]) -> list[
         for operation, uses in (operations.items() if isinstance(operations, dict) else []):
             for use in (uses if isinstance(uses, list) else [None]):
                 if not isinstance(use, dict) \
-                        or set(use) != {"action", "type", "viaService", "endpoint", "of", "held", "keyManager",
-                                        "context"} \
+                        or set(use) - {"refusals"} != {"action", "type", "viaService", "endpoint", "of", "held",
+                                                       "keyManager", "context"} \
+                        or not _refusals_hold(use.get("refusals", {"AccessDeniedException": "Refused"})) \
                         or not ACTION_RE.match(str(use.get("action"))) \
                         or str(use.get("action")).startswith(namespace + ":") \
                         or use.get("viaService") != str(use.get("action")).split(":", 1)[0] + ":ViaService" \
@@ -8225,7 +8337,8 @@ def _section_problems(document: dict, types: dict[str, frozenset[str]]) -> list[
                     problems.append(f"heldForwarded {namespace}:{operation} is not another namespace's action, the "
                                     f"resource type it acts on, its ViaService key, the endpoint it names, the type "
                                     f"whose record holds it, the member holding it, the manager of the keys it is "
-                                    f"made for and the context it sends")
+                                    f"made for, the context it sends and the errors the operation answers its "
+                                    f"refusals with")
     for operation, reference in (document.get("secretReferences") or {}).items():
         if not ACTION_RE.match(operation) or not isinstance(reference, dict) \
                 or set(reference) != {"action", "type", "path"} or not ACTION_RE.match(str(reference.get("action"))) \
@@ -9317,6 +9430,7 @@ def main(argv: list[str] | None = None) -> int:
                 import fetch_secretsmanager_kms_permissions
                 import fetch_stepfunctions_task_permissions
                 import fetch_vended_log_delivery_permissions
+                import fetch_kinesis_kms_permissions
                 for vendored_source, fetcher, path, authority in (
                         (load_stepfunctions_task_permissions(), fetch_stepfunctions_task_permissions,
                          STEPFUNCTIONS_TASK_PERMISSIONS, "Step Functions developer guide"),
@@ -9329,7 +9443,9 @@ def main(argv: list[str] | None = None) -> int:
                         (load_mwaa_kms_permissions(), fetch_mwaa_kms_permissions, MWAA_KMS_PERMISSIONS,
                          "MWAA user guide and the AWS KMS developer guide"),
                         (load_dynamodb_kms_permissions(), fetch_dynamodb_kms_permissions, DYNAMODB_KMS_PERMISSIONS,
-                         "DynamoDB developer guide")):
+                         "DynamoDB developer guide"),
+                        (load_kinesis_kms_permissions(), fetch_kinesis_kms_permissions, KINESIS_KMS_PERMISSIONS,
+                         "Kinesis Data Streams developer guide")):
                     if fetcher.stale(vendored_source, fetcher.fetch_all()):
                         print(f"error: {path.relative_to(REPO_ROOT)} no longer says what the {authority} does (run "
                               f"tools/aws/{fetcher.__name__}.py)", file=sys.stderr)
@@ -9580,7 +9696,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"error: {e}", file=sys.stderr)
             return 1
         grants = acl_grants(documents, post_object_permissions)
-        held = dynamodb_held_forwarded(documents, load_dynamodb_key_use(), led=load_dynamodb_led_policies())
+        held = held_forwarded(documents)
         forwarded_uses = all_forwarded(documents, page, stepfunctions_permissions, ssm_permissions, aps_permissions)
         run_requests = caller_run_requests(documents, load_dynamodb_bulk_access())
         sections = {**named,

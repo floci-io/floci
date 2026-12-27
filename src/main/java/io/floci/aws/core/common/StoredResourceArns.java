@@ -359,6 +359,23 @@ public interface StoredResourceArns {
     }
 
     /**
+     * The error the service refuses to act on the resource {@code arn} names with, one {@link #usable} is false for: a
+     * disabled KMS key's {@code DisabledException}. Empty for a usable resource, and where the service gives none.
+     */
+    default Optional<AwsException> unusableError(String arn) {
+        return Optional.empty();
+    }
+
+    /**
+     * The error the service answers a request on {@code name} with where {@link #findInAccount} finds no resource of
+     * {@code type} under it: KMS's {@code NotFoundException} for a key it has deleted. Empty where the service gives
+     * none.
+     */
+    default Optional<AwsException> missingError(String type, String name, String account, String region) {
+        return Optional.empty();
+    }
+
+    /**
      * As {@link #findByMembers}, for a resource another account owns that the request names by that account, which its
      * service lets the caller reach when the resource's policy allows it (a Redshift Serverless snapshot shared by its
      * owner): the ARN that account's resource is stored under; empty when there is none, or the service finds none

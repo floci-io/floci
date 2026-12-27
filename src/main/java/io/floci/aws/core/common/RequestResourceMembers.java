@@ -940,8 +940,10 @@ final class RequestResourceMembers {
          * The resource of {@code type} the resource {@code arn} names is or lies in ({@link RequestResources#within}):
          * the format of the one type of the ARN's namespace it is of, a type none of whose narrower types' formats it
          * also fits (a DynamoDB index's ARN fits its table's format too), read for its variables, and the type's format
-         * filled with those of its own. Empty for an ARN of no one type, or of a type whose format gives not every
-         * variable of {@code type}'s.
+         * filled with those of its own. An ARN fitting several is of the one that gives none of its variables a
+         * {@code /}: a Kinesis consumer's {@code stream/orders/consumer/reader:1}, whose format's stream type is a
+         * variable, is no stream named {@code orders/consumer/reader:1}. Empty for an ARN of no one type, or of a type
+         * whose format gives not every variable of {@code type}'s.
          */
         Optional<RequestResources.Within> within(String arn, String type) {
             if (!AwsArnUtils.isArn(arn)) {
@@ -954,6 +956,10 @@ final class RequestResourceMembers {
                             .map(kinds::get)
                             .noneMatch(narrower -> narrower != null && narrower.pattern().matcher(arn).matches()))
                     .toList();
+            if (own.size() > 1) {
+                own = own.stream().filter(format -> variables(format.format(), arn).stream()
+                        .noneMatch(values -> values.values().stream().anyMatch(value -> value.contains("/")))).toList();
+            }
             if (wanted == null || own.size() != 1) {
                 return Optional.empty();
             }

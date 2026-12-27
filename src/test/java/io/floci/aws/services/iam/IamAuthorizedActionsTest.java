@@ -1,6 +1,7 @@
 package io.floci.aws.services.iam;
 
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.RequestResources;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer.Permission;
 import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
@@ -1237,12 +1238,44 @@ class IamAuthorizedActionsTest {
             assertEquals("KeyManager", decrypt.managerMember());
             assertEquals("CUSTOMER", decrypt.manager());
             assertEquals("{\"EncryptionContext\":{\"aws:dynamodb:tableName\":\"orders\","
-                    + "\"aws:dynamodb:subscriberId\":\"111122223333\"}}", decrypt.request(Map.of("Partition", "aws",
-                    "Region", "us-east-1", "Account", "111122223333", "TableName", "orders")).toString());
+                    + "\"aws:dynamodb:subscriberId\":\"111122223333\"}}", decrypt.request(RequestResources.within(
+                    "arn:aws:dynamodb:us-east-1:111122223333:table/orders", "table").orElseThrow()).toString());
+            assertEquals(Map.of(), decrypt.refusals());
         }
         assertEquals(List.of(), IamAuthorizedActions.heldUses("dynamodb:DescribeTable"));
         assertEquals(List.of(), IamAuthorizedActions.heldUses("dynamodb:DescribeContributorInsights"));
         assertEquals(List.of(), IamAuthorizedActions.heldUses("dynamodb:UpdateTable"));
+    }
+
+    /**
+     * The Kinesis guide: "Your Kinesis stream producers must have the kms:GenerateDataKey permission", its consumers
+     * {@code kms:Decrypt}, on the key the stream's description names, with the stream's ARN as the encryption context.
+     * A consumer's {@code DescribeStream}, which botocore gives no AWS KMS error, asks nothing.
+     */
+    @Test
+    void aReadOrWriteOfAnEncryptedStreamUsesTheKeyItsDescriptionNames() {
+        String stream = "arn:aws:kinesis:us-east-1:111122223333:stream/orders";
+        Map<String, String> needed = Map.of("PutRecord", "kms:GenerateDataKey", "PutRecords", "kms:GenerateDataKey",
+                "GetRecords", "kms:Decrypt", "SubscribeToShard", "kms:Decrypt", "ReceiveQueueRecords", "kms:Decrypt",
+                "ReceiveDeadLetterQueueRecords", "kms:Decrypt");
+        needed.forEach((operation, action) -> {
+            List<IamAuthorizedActions.HeldUse> uses = IamAuthorizedActions.heldUses("kinesis:" + operation);
+            assertEquals(1, uses.size(), operation);
+            IamAuthorizedActions.HeldUse use = uses.getFirst();
+            assertEquals(action, use.use().action(), operation);
+            assertEquals("kinesis", use.use().endpoint());
+            assertEquals("stream", use.of());
+            assertEquals("KeyId", use.held());
+            assertEquals("CUSTOMER", use.manager());
+            assertEquals("KMSAccessDeniedException", use.refusals().get("AccessDeniedException"));
+            assertEquals("KMSDisabledException", use.refusals().get("DisabledException"));
+            for (String resource : List.of(stream, stream + "/consumer/reader:1")) {
+                assertEquals("{\"EncryptionContext\":{\"aws:kinesis:arn\":\"" + stream + "\"}}",
+                        use.request(RequestResources.within(resource, "stream").orElseThrow()).toString());
+            }
+        });
+        assertEquals(List.of(), IamAuthorizedActions.heldUses("kinesis:DescribeStream"));
+        assertEquals(List.of(), IamAuthorizedActions.heldUses("kinesis:GetShardIterator"));
     }
 
     /**

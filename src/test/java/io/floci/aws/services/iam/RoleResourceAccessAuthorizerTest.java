@@ -1,5 +1,6 @@
 package io.floci.aws.services.iam;
 
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.SentRequest;
@@ -432,17 +433,50 @@ class RoleResourceAccessAuthorizerTest {
         verify(kms, never()).findInAccount(any(), any(), any(), any());
     }
 
+    /**
+     * An operation with errors of its own for KMS's (Kinesis's {@code KMSDisabledException} and
+     * {@code KMSNotFoundException}) has the role refused in KMS's words where KMS will not use the key the stream's
+     * record holds, or holds it no longer.
+     */
+    @Test
+    void aHeldUseOfAStreamWhoseKeyKmsDoesNotActOnIsRefusedInItsWords() {
+        String stream = "arn:aws:kinesis:us-east-1:" + ACCOUNT + ":stream/orders";
+        IamAuthorizedActions.HeldUse read = IamAuthorizedActions.heldUses("kinesis:GetRecords").getFirst();
+        StoredResourceArns streams = mock(StoredResourceArns.class);
+        when(streams.recordedValues(stream, List.of("KeyId"))).thenReturn(Map.of("KeyId", List.of("data")));
+        StoredResourceArns kms = mock(StoredResourceArns.class);
+        when(kms.missingError("key", "data", ACCOUNT, "us-east-1"))
+                .thenReturn(Optional.of(new AwsException("NotFoundException", "Invalid keyId 'data'", 400)));
+        ResourceArnBuilder arns = mock(ResourceArnBuilder.class);
+        when(arns.storedResourceArns("kinesis")).thenReturn(streams);
+        when(arns.storedResourceArns("kms")).thenReturn(kms);
+        when(arns.forwardedService(any())).thenCallRealMethod();
+        when(arns.heldRefusal(any(), any())).thenCallRealMethod();
+        RoleResourceAccessAuthorizer held = authorizerWith(arns);
+
+        assertThat(held.heldUseRefusal(ROLE, read, stream), equalTo(Optional.of("Invalid keyId 'data'")));
+
+        when(kms.findInAccount("key", List.of("data"), ACCOUNT, "us-east-1")).thenReturn(Optional.of(TABLE_KEY));
+        when(kms.unusableError(TABLE_KEY))
+                .thenReturn(Optional.of(new AwsException("DisabledException", TABLE_KEY + " is disabled.", 400)));
+        assertThat(held.heldUseRefusal(ROLE, read, stream), equalTo(Optional.of(TABLE_KEY + " is disabled.")));
+    }
+
     /** This test's authorizer, over DynamoDB holding {@link #TABLE} under {@link #TABLE_KEY} and {@code keys}. */
     private RoleResourceAccessAuthorizer authorizerOver(StoredResourceArns keys) {
         return authorizerOver(keys, TableKeyFixtures.tables(true));
     }
 
-    @SuppressWarnings("unchecked")
     private RoleResourceAccessAuthorizer authorizerOver(StoredResourceArns keys, StoredResourceArns tables) {
+        return authorizerWith(TableKeyFixtures.builder(tables, keys));
+    }
+
+    @SuppressWarnings("unchecked")
+    private RoleResourceAccessAuthorizer authorizerWith(ResourceArnBuilder arns) {
         Instance<ResourcePolicyProvider> providers = mock(Instance.class);
         when(providers.iterator()).thenAnswer(call -> List.of(functionPolicies).iterator());
         return new RoleResourceAccessAuthorizer(iamService, new IamPolicyEvaluator(JacksonConfig.jsonMapper()),
-                providers, mock(Instance.class), TableKeyFixtures.builder(tables, keys), conditionContext);
+                providers, mock(Instance.class), arns, conditionContext);
     }
 
     private Optional<String> requestRefusal(ObjectNode invoke) {
