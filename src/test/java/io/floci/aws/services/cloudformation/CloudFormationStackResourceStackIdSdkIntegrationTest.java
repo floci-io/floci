@@ -16,6 +16,7 @@ import software.amazon.awssdk.services.cloudformation.model.StackResourceDetail;
 import java.util.List;
 import java.util.UUID;
 
+import static io.floci.aws.services.cloudformation.CloudFormationServiceFixture.missingStackResourceMessage;
 import static io.floci.aws.testing.AwsSdkErrors.assertAwsError;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -98,8 +99,7 @@ class CloudFormationStackResourceStackIdSdkIntegrationTest {
         for (String stack : List.of(stackName, stackId)) {
             AwsServiceException error = assertAwsError("ValidationError", 400, () -> cfn.describeStackResource(
                     request -> request.stackName(stack).logicalResourceId("Absent")));
-            assertEquals("Resource Absent does not exist for stack " + stack,
-                    error.awsErrorDetails().errorMessage());
+            assertEquals(missingStackResourceMessage("Absent", stack), error.awsErrorDetails().errorMessage());
             assertEquals(List.of(), cfn.describeStackResources(
                     request -> request.stackName(stack).logicalResourceId("Absent")).stackResources());
         }

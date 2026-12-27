@@ -77,6 +77,11 @@ public final class CloudFormationServiceFixture {
         return service.describeStacks(stackName, REGION, ACCOUNT).getFirst();
     }
 
+    /** The refusal of a logical id a stack does not have; {@code stack} is the name or id the request gave. */
+    static String missingStackResourceMessage(String logicalId, String stack) {
+        return "Resource " + logicalId + " does not exist for stack " + stack;
+    }
+
     /** What the Query handler answers DescribeStackResource with. */
     static Response describeStackResource(CloudFormationService service, String stackName, String logicalId,
             String region) {

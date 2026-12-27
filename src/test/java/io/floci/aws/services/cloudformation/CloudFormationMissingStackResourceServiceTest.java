@@ -7,6 +7,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import static io.floci.aws.services.cloudformation.CloudFormationServiceFixture.describeStackResource;
+import static io.floci.aws.services.cloudformation.CloudFormationServiceFixture.missingStackResourceMessage;
 import static io.floci.aws.testing.Ec2QueryHandlerFixtures.assertError;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.Mockito.mock;
@@ -64,8 +65,7 @@ class CloudFormationMissingStackResourceServiceTest {
 
     private void assertMissing(String stackName, String logicalId) {
         try (Response response = describeStackResource(service, stackName, logicalId, REGION)) {
-            assertError(response, "ValidationError",
-                    "Resource " + logicalId + " does not exist for stack " + stackName);
+            assertError(response, "ValidationError", missingStackResourceMessage(logicalId, stackName));
         }
     }
 }

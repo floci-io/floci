@@ -23,6 +23,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
 import static io.floci.aws.services.cloudformation.CloudFormationServiceFixture.describeStackResource;
+import static io.floci.aws.services.cloudformation.CloudFormationServiceFixture.missingStackResourceMessage;
 import static io.floci.aws.testing.Ec2QueryHandlerFixtures.assertError;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.*;
@@ -110,7 +111,7 @@ class CloudFormationParallelCreateServiceTest {
                 Response unstarted = describeStackResource(service, STACK, "Later", REGION)) {
             assertEquals("CREATE_IN_PROGRESS",
                     XmlParser.extractFirst((String) started.getEntity(), "ResourceStatus", null));
-            assertError(unstarted, "ValidationError", "Resource Later does not exist for stack " + STACK);
+            assertError(unstarted, "ValidationError", missingStackResourceMessage("Later", STACK));
         }
         release.countDown();
         create.get(10, TimeUnit.SECONDS);
