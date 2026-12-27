@@ -300,12 +300,14 @@ class CloudFormationSqsQueuePropertiesIntegrationTest {
                 }
                 """;
         cloudFormation(FIFO_NAME_STACK, "CreateStack", template.formatted(Long.toString(System.nanoTime(), 36)));
-
-        CfnStackWaits.StackState state = CfnStackWaits.awaitTerminal(FIFO_NAME_STACK, CFN_AUTH);
-        assertEquals("ROLLBACK_COMPLETE", state.status(), state.reason());
-        assertThat(CfnStackWaits.failedResourceReason(FIFO_NAME_STACK, CFN_AUTH), containsString(
-                "Can only include alphanumeric characters, hyphens, or underscores. 1 to 80 in length"));
-        cloudFormation(FIFO_NAME_STACK, "DeleteStack", null);
+        try {
+            CfnStackWaits.StackState state = CfnStackWaits.awaitTerminal(FIFO_NAME_STACK, CFN_AUTH);
+            assertEquals("ROLLBACK_COMPLETE", state.status(), state.reason());
+            assertEquals("Can only include alphanumeric characters, hyphens, or underscores. 1 to 80 in length",
+                    CfnStackWaits.failedResourceReason(FIFO_NAME_STACK, CFN_AUTH));
+        } finally {
+            cloudFormation(FIFO_NAME_STACK, "DeleteStack", null);
+        }
     }
 
     @Test
