@@ -160,6 +160,7 @@ services.resourcegroupstagging.ResourceGroupsTaggingService	storage only
 services.rolesanywhere.RolesAnywhereService	storage only
 services.route53.Route53Service	to do: zone name counts
 services.s3.S3AccessLogs	to do: access log records waiting for delivery
+services.sagemaker.SageMakerAsyncInference	to do: inferences waiting in a queue
 services.sagemaker.SageMakerEndpointManager	to do: endpoint containers
 services.sagemaker.SageMakerTrainingRunner	to do: training containers
 services.scheduler.ScheduleDispatcher	to do: schedule deliveries waiting for a retry
