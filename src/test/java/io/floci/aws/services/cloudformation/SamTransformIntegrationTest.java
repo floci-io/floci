@@ -3,6 +3,7 @@ package io.floci.aws.services.cloudformation;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.testing.CfnStackWaits;
+import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.LambdaCodeFixtures;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
@@ -12,6 +13,8 @@ import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Base64;
@@ -89,14 +92,29 @@ class SamTransformIntegrationTest {
 
         waitForStackStatus(stackName, "CREATE_COMPLETE");
 
-        given()
+        String roleArn = given()
         .when()
             .get("/2015-03-31/functions/sam-hello-func")
         .then()
             .statusCode(200)
             .body("Configuration.FunctionName", equalTo("sam-hello-func"))
             .body("Configuration.Handler", equalTo("index.handler"))
-            .body("Configuration.Runtime", equalTo("nodejs22.x"));
+            .body("Configuration.Runtime", equalTo("nodejs22.x"))
+            .extract().path("Configuration.Role");
+
+        String trustPolicy = given()
+            .header("Authorization", EnforcementFixtures.auth("test", "iam"))
+            .contentType("application/x-www-form-urlencoded")
+            .formParam("Action", "GetRole")
+            .formParam("Version", "2010-05-08")
+            .formParam("RoleName", roleArn.substring(roleArn.lastIndexOf('/') + 1))
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .extract().xmlPath().getString("GetRoleResponse.GetRoleResult.Role.AssumeRolePolicyDocument");
+        assertEquals(SamPolicies.functionTrustPolicy(),
+                JacksonConfig.jsonMapper().readTree(URLDecoder.decode(trustPolicy, StandardCharsets.UTF_8)));
 
         String resourcesXml = given()
             .contentType("application/x-www-form-urlencoded")
