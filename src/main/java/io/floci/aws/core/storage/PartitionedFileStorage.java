@@ -44,6 +44,7 @@ import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 import java.util.function.Predicate;
+import java.util.function.UnaryOperator;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -129,7 +130,8 @@ public class PartitionedFileStorage<E> implements StorageBackend<String, Map<Str
     private final int shardCount;
     private final Mode mode;
     private final ObjectMapper mapper;
-    private final ObjectReader entriesReader;
+    private final ObjectReader entryReader;
+    private final UnaryOperator<E> loadedAs;
     private final ObjectWriter entriesWriter;
     private final ScheduledExecutorService scheduler;
     private final EntryJournal<E> journal;
@@ -187,6 +189,15 @@ public class PartitionedFileStorage<E> implements StorageBackend<String, Map<Str
      */
     public PartitionedFileStorage(Path directory, LegacyStore<E> legacy, Class<E> entryType, int shardCount,
                                   Mode mode, long flushIntervalMs) {
+        this(directory, legacy, entryType, UnaryOperator.identity(), shardCount, mode, flushIntervalMs);
+    }
+
+    /**
+     * @param loadedAs what to keep of an entry that was read from a file. It is called for one entry after the other,
+     *                 so a smaller form saves the memory of having all of them as they were read.
+     */
+    PartitionedFileStorage(Path directory, LegacyStore<E> legacy, Class<E> entryType, UnaryOperator<E> loadedAs,
+                           int shardCount, Mode mode, long flushIntervalMs) {
         if (shardCount < 1) {
             throw new IllegalArgumentException("shardCount must be at least 1, was " + shardCount);
         }
@@ -196,7 +207,8 @@ public class PartitionedFileStorage<E> implements StorageBackend<String, Map<Str
         this.mode = mode;
         this.mapper = JacksonConfig.jsonMapper();
         JavaType entriesType = mapper.getTypeFactory().constructMapType(Map.class, String.class, entryType);
-        this.entriesReader = mapper.readerFor(entriesType);
+        this.entryReader = mapper.readerFor(entryType);
+        this.loadedAs = loadedAs;
         this.entriesWriter = mapper.writerFor(entriesType);
         EntryJournal<E> journalFile = new EntryJournal<>(directory.resolve(JOURNAL_FILE),
                 mapper.constructType(entryType), entriesType);
@@ -562,9 +574,12 @@ public class PartitionedFileStorage<E> implements StorageBackend<String, Map<Str
 
     private void applyReplayed(EntryJournal.Change<E> change) {
         switch (change) {
-            case EntryJournal.PutEntry<E> put -> applyPutEntry(put.key(), put.entryKey(), put.value());
+            case EntryJournal.PutEntry<E> put -> applyPutEntry(put.key(), put.entryKey(), loadedAs.apply(put.value()));
             case EntryJournal.RemoveEntry<E> remove -> applyRemoveEntry(remove.key(), remove.entryKey());
-            case EntryJournal.Put<E> put -> applyPut(put.key(), put.value());
+            case EntryJournal.Put<E> put -> {
+                put.value().replaceAll((entryKey, value) -> loadedAs.apply(value));
+                applyPut(put.key(), put.value());
+            }
             case EntryJournal.Delete<E> delete -> applyDelete(delete.key());
         }
     }
@@ -907,7 +922,7 @@ public class PartitionedFileStorage<E> implements StorageBackend<String, Map<Str
                 parser.nextToken();
                 switch (field) {
                     case KEY_FIELD -> key = parser.getValueAsString();
-                    case ENTRIES_FIELD -> entries = entriesReader.readValue(parser);
+                    case ENTRIES_FIELD -> entries = readEntries(parser);
                     default -> parser.skipChildren();
                 }
             }
@@ -921,6 +936,20 @@ public class PartitionedFileStorage<E> implements StorageBackend<String, Map<Str
         Shards<E> shards = store.computeIfAbsent(key, ignored -> new Shards<>(shardCount));
         entries.forEach((entryKey, entryValue) -> shards.part(shardOf(entryKey)).put(entryKey, entryValue));
         return key;
+    }
+
+    private Map<String, E> readEntries(JsonParser parser) throws IOException {
+        if (parser.currentToken() != JsonToken.START_OBJECT) {
+            throw new IOException("\"" + ENTRIES_FIELD + "\" is not a JSON object");
+        }
+        Map<String, E> entries = new HashMap<>();
+        while (parser.nextToken() == JsonToken.PROPERTY_NAME) {
+            String entryKey = parser.currentName();
+            parser.nextToken();
+            E entry = entryReader.readValue(parser);
+            entries.put(entryKey, loadedAs.apply(entry));
+        }
+        return entries;
     }
 
     private void migrateLegacyFileIfNeeded() {

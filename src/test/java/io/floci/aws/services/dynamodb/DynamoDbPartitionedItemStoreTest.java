@@ -1,6 +1,7 @@
 package io.floci.aws.services.dynamodb;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.config.EmulatorConfig.DynamoDbServiceConfig.NativeEngine;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
@@ -377,6 +378,7 @@ class DynamoDbPartitionedItemStoreTest {
         when(config.storage().persistentPath()).thenReturn(tempDir.toString());
         when(config.storage().services().dynamodb().itemLayout()).thenReturn("per-table");
         when(config.storage().services().dynamodb().itemShards()).thenReturn(0);
+        when(config.services().dynamodb().nativeEngine()).thenReturn(NativeEngine.V1);
         ServiceConfigAccess serviceConfigAccess = mock(ServiceConfigAccess.class);
         when(serviceConfigAccess.storageMode(anyString())).thenReturn("persistent");
         StorageFactory factory = new StorageFactory(config, serviceConfigAccess);

@@ -29,6 +29,8 @@ import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertSame;
 
 /** Changing the engine changes no answer and loses no item. */
 class DynamoDbNativeEngineTest {
@@ -210,5 +212,17 @@ class DynamoDbNativeEngineTest {
 
     private static String text(Random random) {
         return TEXTS.get(random.nextInt(TEXTS.size()));
+    }
+
+    /** Trees of all items at once are what made a start with a large table slow. */
+    @Test
+    void aBlockEngineWaitsForItsTableWithBytes() {
+        JsonNode item = JacksonConfig.jsonMapper().readTree("{\"pk\":{\"S\":\"a\"},\"n\":{\"N\":\"1\"}}");
+
+        JsonNode loaded = DynamoDbNativeEngine.V2.loadedItem(item);
+
+        assertInstanceOf(DynamoDbHeldItem.class, loaded);
+        assertEquals(item, loaded.deepCopy());
+        assertSame(item, DynamoDbNativeEngine.V1.loadedItem(item));
     }
 }

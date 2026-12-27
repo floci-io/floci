@@ -263,7 +263,7 @@ public class DynamoDbService implements AccountPurgeable {
                 config.services().dynamodb().gsiBackfillMs(),
                 WindowTimer.DELAYED),
              config.services().dynamodb().ttlChangeIntervalMs(),
-             DynamoDbNativeEngine.valueOf(config.services().dynamodb().nativeEngine().name()));
+             engine(config));
         this.transactionConflicts = DynamoDbTransactionConflicts.of(
                 config.services().dynamodb().transactionConflictsEnabled());
         this.unknownRegionsAllowed = config.partitions().allowUnknownRegions();
@@ -278,6 +278,10 @@ public class DynamoDbService implements AccountPurgeable {
         this.unknownRegionsAllowed = allowed;
     }
 
+    private static DynamoDbNativeEngine engine(EmulatorConfig config) {
+        return DynamoDbNativeEngine.valueOf(config.services().dynamodb().nativeEngine().name());
+    }
+
     /** The item store the configured {@code item-layout} selects; package-private for tests. */
     static StorageBackend<String, Map<String, JsonNode>> itemStore(StorageFactory storageFactory,
                                                                   EmulatorConfig config) {
@@ -286,7 +290,7 @@ public class DynamoDbService implements AccountPurgeable {
         return switch (layout) {
             case "single-file" -> storageFactory.create("dynamodb", "dynamodb-items.json", type);
             case "per-table" -> storageFactory.createPartitioned("dynamodb", "dynamodb-items.json", type,
-                    JsonNode.class, config.storage().services().dynamodb().itemShards());
+                    JsonNode.class, engine(config)::loadedItem, config.storage().services().dynamodb().itemShards());
             default -> throw new IllegalArgumentException(
                     "Unknown floci.storage.services.dynamodb.item-layout: " + layout);
         };
@@ -599,8 +603,10 @@ public class DynamoDbService implements AccountPurgeable {
         // A store keeps the trees it loaded until the next write. It gets the items as this table holds them instead.
         boolean loaded = persistedItems instanceof HashMap && !(itemStore instanceof InMemoryStorage<?, ?>);
         for (Map.Entry<String, JsonNode> persisted : persistedItems.entrySet()) {
-            String itemKey = DynamoDbItemKey.of(table, persisted.getValue());
-            rekeyedItems.put(itemKey, persisted.getValue());
+            // An item that is read keeps what it read, and the store still has the loaded one.
+            JsonNode item = DynamoDbHeldItem.toKeep(persisted.getValue());
+            String itemKey = DynamoDbItemKey.of(table, item);
+            rekeyedItems.put(itemKey, item);
             if (loaded) {
                 JsonNode held = rekeyedItems.get(itemKey);
                 persisted.setValue(held);

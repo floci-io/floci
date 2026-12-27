@@ -3,6 +3,7 @@ package io.floci.aws.services.dynamodb;
 import io.floci.aws.services.dynamodb.model.TableDefinition;
 import io.floci.aws.services.dynamodb.v1.DynamoDbMapItems;
 import io.floci.aws.services.dynamodb.v2.DynamoDbBlockItems;
+import tools.jackson.databind.JsonNode;
 
 import java.util.function.Supplier;
 
@@ -25,6 +26,12 @@ enum DynamoDbNativeEngine {
         boolean copiesItems() {
             return true;
         }
+
+        /** The trees of all items of a large table would fill the heap before the first one is in a block. */
+        @Override
+        JsonNode loadedItem(JsonNode item) {
+            return DynamoDbBlockItems.apart(item);
+        }
     };
 
     static final DynamoDbNativeEngine DEFAULT = V1;
@@ -42,6 +49,11 @@ enum DynamoDbNativeEngine {
     /** For the items a store has of this table. An index not built here is built by its first read. */
     DynamoDbTableItems newItemsToLoad(TableDefinition table) {
         return newItems();
+    }
+
+    /** The form in which an item waits for its table, after a store read it from a file. */
+    JsonNode loadedItem(JsonNode item) {
+        return item;
     }
 
     /** Whether a table has a copy of what it was given, so that a store which keeps the same item has it twice. */

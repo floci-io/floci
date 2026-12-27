@@ -107,6 +107,11 @@ public final class DynamoDbBlockItems extends AbstractMap<String, JsonNode> impl
         return snapshot().size();
     }
 
+    /** An item as bytes, before it is in a table. */
+    public static JsonNode apart(JsonNode item) {
+        return DynamoDbItemBlocks.apart(DynamoDbItemFormat.encode(item, List.of())).read();
+    }
+
     @Override
     public DynamoDbItemsSnapshot snapshot() {
         return state.table;

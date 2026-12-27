@@ -66,6 +66,11 @@ final class DynamoDbItemBlocks {
         }
     }
 
+    /** An item in a block of its own, without key positions. */
+    static Item apart(DynamoDbItemFormat.Encoded encoded) {
+        return new Item(new Block(encoded.bytes(), List.of(), 0), 0, encoded.length(), encoded.size());
+    }
+
     static final class Block {
 
         private final byte[] bytes;

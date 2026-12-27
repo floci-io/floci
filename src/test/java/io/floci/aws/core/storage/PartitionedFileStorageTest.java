@@ -112,6 +112,34 @@ class PartitionedFileStorageTest {
         assertEquals(Set.of(), fileNames());
     }
 
+    /**
+     * A large table does not fit into memory twice, so each entry has to get its smaller form while the file is read.
+     * Entries of the journal are read in another place, and would be forgotten easily.
+     */
+    @ParameterizedTest
+    @EnumSource(value = PartitionedFileStorage.Mode.class, names = {"PERIODIC", "JOURNAL"})
+    void aLoadedEntryIsKeptInTheFormTheStoreIsGiven(PartitionedFileStorage.Mode mode) {
+        PartitionedFileStorage<String> storage = open(4, mode);
+        storage.put("table", entries(3));
+        storage.flush();
+        storage.putEntry("table", "entry-new", "new");
+        storage.put("restored", entries(3));
+        if (mode == PartitionedFileStorage.Mode.PERIODIC) {
+            storage.flush();
+        }
+
+        PartitionedFileStorage<String> reopened = new PartitionedFileStorage<>(tempDir.resolve("items"), null,
+                String.class, value -> "short " + value, 4, mode, 60_000);
+        opened.add(reopened);
+        reopened.load();
+
+        Map<String, String> expected = entries(3);
+        expected.replaceAll((key, value) -> "short " + value);
+        assertEquals(expected, reopened.get("restored").orElseThrow());
+        expected.put("entry-new", "short new");
+        assertEquals(expected, reopened.get("table").orElseThrow());
+    }
+
     @Test
     void anEntryWriteRewritesOnlyItsOwnShardFile() throws Exception {
         PartitionedFileStorage<String> storage = open(8, PartitionedFileStorage.Mode.SYNC);
