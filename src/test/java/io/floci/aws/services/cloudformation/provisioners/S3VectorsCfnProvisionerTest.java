@@ -6,8 +6,10 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.s3vectors.S3VectorsAccessLogs;
 import io.floci.aws.services.s3vectors.S3VectorsService;
 import io.floci.aws.services.s3vectors.model.VectorBucket;
+import io.floci.aws.services.s3vectors.model.VectorBucketLogging;
 import io.floci.aws.services.s3vectors.model.VectorIndex;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -36,7 +38,8 @@ class S3VectorsCfnProvisionerTest {
     private static final Instant CREATION_TIME = Instant.parse("2026-01-01T00:00:00Z");
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private final S3VectorsService service = mock(S3VectorsService.class);
-    private final S3VectorsCfnProvisioner provisioner = new S3VectorsCfnProvisioner(service);
+    private final S3VectorsAccessLogs accessLogs = mock(S3VectorsAccessLogs.class);
+    private final S3VectorsCfnProvisioner provisioner = new S3VectorsCfnProvisioner(service, accessLogs);
 
     private ProvisionContext context(String prior) {
         CloudFormationTemplateEngine engine = mock(CloudFormationTemplateEngine.class);
@@ -284,6 +287,89 @@ class S3VectorsCfnProvisionerTest {
         assertThrows(AwsException.class, () -> provisioner.provision(resource("Index"),
                 indexProps().put("VectorBucketName", ""), context(null)));
         verifyNoInteractions(service);
+    }
+
+    @Test
+    void aBucketsLoggingIsSetOnCreationAndChangedRemovedAndRolledBackInPlace() throws Exception {
+        stubCreates();
+        StackResource resource = resource("VectorBucket");
+        provisioner.provision(resource, loggingProps("logs/"), context(null));
+        verify(service).putLogging("my-bucket", new VectorBucketLogging("log-bucket", "logs/", "EventTime"), REGION);
+
+        VectorBucket bucket = new VectorBucket();
+        bucket.setVectorBucketName("my-bucket");
+        bucket.setVectorBucketArn(BUCKET_ARN);
+        bucket.setCreationTime(CREATION_TIME);
+        VectorBucketLogging before = new VectorBucketLogging("log-bucket", "logs/", "EventTime");
+        bucket.setLogging(before);
+        when(service.getVectorBucket("my-bucket", REGION)).thenReturn(bucket);
+        StackResource changed = ProvisionContexts.provisionUpdate(provisioner, resource, loggingProps("other/"),
+                context(BUCKET_ARN));
+        assertEquals(BUCKET_ARN, changed.getPhysicalId());
+        verify(service).putLogging("my-bucket", new VectorBucketLogging("log-bucket", "other/", "EventTime"),
+                REGION);
+        assertTrue(provisioner.rollbackUpdate(changed));
+        verify(service, times(2)).putLogging("my-bucket", before, REGION);
+
+        ProvisionContexts.provisionUpdate(provisioner, resource, props("{\"VectorBucketName\":\"my-bucket\"}"),
+                context(BUCKET_ARN));
+        verify(service).putLogging("my-bucket", null, REGION);
+        verify(service, times(1)).createVectorBucket(anyString(), any(), anyMap(), anyString());
+    }
+
+    @Test
+    void aBucketThatDidNotLogRollsBackToNoLogging() throws Exception {
+        stubCreates();
+        StackResource resource = resource("VectorBucket");
+        provisioner.provision(resource, props("{\"VectorBucketName\":\"my-bucket\"}"), context(null));
+        verify(service, never()).putLogging(anyString(), any(), anyString());
+        VectorBucket bucket = new VectorBucket();
+        bucket.setVectorBucketName("my-bucket");
+        bucket.setVectorBucketArn(BUCKET_ARN);
+        bucket.setCreationTime(CREATION_TIME);
+        when(service.getVectorBucket("my-bucket", REGION)).thenReturn(bucket);
+
+        StackResource changed = ProvisionContexts.provisionUpdate(provisioner, resource, loggingProps("logs/"),
+                context(BUCKET_ARN));
+
+        assertTrue(provisioner.rollbackUpdate(changed));
+        verify(service).putLogging("my-bucket", null, REGION);
+    }
+
+    @Test
+    void aRefusedLoggingTargetLeavesNoBucketAndNoChangedTags() throws Exception {
+        stubCreates();
+        StackResource resource = resource("VectorBucket");
+        provisioner.provision(resource, props("{\"VectorBucketName\":\"my-bucket\"}"), context(null));
+        doThrow(new AwsException("ValidationException", "refused", 400)).when(accessLogs)
+                .requireTarget(new VectorBucketLogging("log-bucket", "logs/", "EventTime"), REGION);
+
+        StackResource updated = ProvisionContexts.provisionUpdate(provisioner, resource, loggingProps("logs/"),
+                context(BUCKET_ARN));
+        assertTrue(updated.getStatus().endsWith("_FAILED"), updated.getStatus());
+        assertEquals("refused", updated.getStatusReason());
+        assertThrows(AwsException.class, () -> provisioner.provision(resource("VectorBucket"), loggingProps("logs/"),
+                context(null)));
+
+        verify(service, never()).replaceBucketTags(anyString(), anyMap(), anyString());
+        verify(service, times(1)).createVectorBucket(anyString(), any(), anyMap(), anyString());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"{}", "{\"TargetBucket\":\"log-bucket\"}",
+            "{\"TargetBucket\":\"log-bucket\",\"TargetPrefix\":\"\",\"TargetObjectKeyFormat\":"
+                    + "{\"PartitionedPrefix\":{\"PartitionDateSource\":\"Never\"}}}"})
+    void malformedLoggingConfigurationsFailBeforeCreatingAnything(String configuration) throws Exception {
+        ObjectNode props = props("{\"VectorBucketName\":\"my-bucket\",\"LoggingConfiguration\":" + configuration + "}");
+        assertThrows(AwsException.class, () -> provisioner.provision(resource("VectorBucket"), props, context(null)));
+        verifyNoInteractions(service, accessLogs);
+    }
+
+    private static ObjectNode loggingProps(String prefix) throws Exception {
+        return props("""
+                {"VectorBucketName":"my-bucket","LoggingConfiguration":{"TargetBucket":"log-bucket",
+                 "TargetPrefix":"%s","TargetObjectKeyFormat":{"PartitionedPrefix":{"PartitionDateSource":"EventTime"}}}}
+                """.formatted(prefix));
     }
 
     @ParameterizedTest

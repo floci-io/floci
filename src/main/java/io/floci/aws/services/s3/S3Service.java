@@ -4333,6 +4333,14 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
                 .orElse(false);
     }
 
+    /** Whether the bucket has its requester pay for requests; false when the calling account has no such bucket. */
+    public boolean isRequesterPays(String bucketName) {
+        return bucketStore.get(bucketName)
+                .map(Bucket::getRequestPaymentPayer)
+                .filter("Requester"::equals)
+                .isPresent();
+    }
+
     /** Captures only the bucket settings CloudFormation can change during an in-place update. */
     public String snapshotBucketConfiguration(String bucketName) {
         Bucket bucket = bucketStore.get(bucketName)
@@ -8671,7 +8679,7 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
             return encryptionXml;
         }
         String keyId = key.text();
-        if (!"aws:kms".equals(value) && !"aws:kms:dsse".equals(value)) {
+        if (!isKmsEncryption(value)) {
             throw new AwsException("InvalidArgument",
                     "a KMSMasterKeyID is not applicable if the default sse algorithm is not aws:kms"
                             + " or aws:kms:dsse", 400,
@@ -9604,7 +9612,7 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
 
         /** Whether S3 asks AWS KMS for the keys of this encryption: {@code aws:kms} and {@code aws:kms:dsse}. */
         boolean usesKms() {
-            return "aws:kms".equals(algorithm) || "aws:kms:dsse".equals(algorithm);
+            return isKmsEncryption(algorithm);
         }
     }
 
@@ -10201,6 +10209,11 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
 
     public boolean bucketExists(String bucketName) {
         return resolveBucket(bucketName).isPresent();
+    }
+
+    /** Whether S3 encrypts with a key it asks AWS KMS for under {@code algorithm}, SSE-KMS or DSSE-KMS. */
+    public static boolean isKmsEncryption(String algorithm) {
+        return "aws:kms".equals(algorithm) || "aws:kms:dsse".equals(algorithm);
     }
 
     /**

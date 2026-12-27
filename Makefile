@@ -99,7 +99,8 @@
 # stream lifecycle operations, is generated from botocore's Kinesis Video model by
 # tools/aws/regen_kinesisvideo_shapes.py.
 # src/main/resources/aws/s3vectors-request-shapes.json, the S3 Vectors request constraints of the operations taking
-# an encryption configuration or an index mode, is generated from botocore's S3 Vectors model by tools/aws/regen_s3vectors_shapes.py.
+# an encryption configuration, an index mode or a logging status, is generated from botocore's S3 Vectors model by
+# tools/aws/regen_s3vectors_shapes.py.
 # src/main/resources/aws/sagemaker-runtime-request-shapes.json and sagemaker-endpoint-config-request-shapes.json, the
 # request constraints of InvokeEndpointAsync and of an endpoint configuration's AsyncInferenceConfig, are generated from
 # botocore's models by tools/aws/regen_sagemaker_runtime_shapes.py and regen_sagemaker_endpoint_config_shapes.py.
@@ -1200,7 +1201,9 @@ IAM_AUTHORIZED_ACTIONS_PATHS := src/main/resources/aws/iam-authorized-actions.js
 	tools/aws/sources/ssm-secret-references.json tools/aws/fetch_ssm_secret_references.py \
 	tools/aws/test_fetch_ssm_secret_references.py \
 	tools/aws/sources/elbv2-access-log-delivery.json tools/aws/fetch_elbv2_access_log_delivery.py \
-	tools/aws/test_fetch_elbv2_access_log_delivery.py src/main/resources/aws/partitions.json \
+	tools/aws/test_fetch_elbv2_access_log_delivery.py \
+	tools/aws/sources/s3vectors-server-logs.json tools/aws/fetch_s3vectors_server_logs.py \
+	tools/aws/test_fetch_s3vectors_server_logs.py src/main/resources/aws/partitions.json \
 	tools/aws/sources/bedrock-guardrail-policies.json \
 	tools/aws/fetch_bedrock_guardrail_policies.py \
 	tools/aws/test_fetch_bedrock_guardrail_policies.py \

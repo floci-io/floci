@@ -6,8 +6,10 @@ import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.s3vectors.S3VectorsAccessLogs;
 import io.floci.aws.services.s3vectors.S3VectorsService;
 import io.floci.aws.services.s3vectors.model.VectorBucket;
+import io.floci.aws.services.s3vectors.model.VectorBucketLogging;
 import io.floci.aws.services.s3vectors.model.VectorIndex;
 import jakarta.enterprise.context.ApplicationScoped;
 import tools.jackson.core.JacksonException;
@@ -30,13 +32,17 @@ public class S3VectorsCfnProvisioner implements CfnResourceProvisioner {
     private static final String PROPERTIES = "__FlociS3VectorsProperties";
     private static final String PROPERTIES_PRIOR = "__FlociS3VectorsPropertiesBeforeUpdate";
     private static final String TAG_SNAPSHOT = "__FlociS3VectorsTagsBeforeUpdate";
+    private static final String LOGGING = "LoggingConfiguration";
+    private static final String LOGGING_SNAPSHOT = "__FlociS3VectorsLoggingBeforeUpdate";
     private static final Pattern KMS_KEY_ARN = Pattern.compile(
             "arn:" + AwsArnUtils.PARTITION_REGEX + ":kms:[-a-z0-9]*:[0-9]{12}:key/.+");
 
     private final S3VectorsService service;
+    private final S3VectorsAccessLogs accessLogs;
 
-    public S3VectorsCfnProvisioner(S3VectorsService service) {
+    public S3VectorsCfnProvisioner(S3VectorsService service, S3VectorsAccessLogs accessLogs) {
         this.service = service;
+        this.accessLogs = accessLogs;
     }
 
     @Override
@@ -50,6 +56,7 @@ public class S3VectorsCfnProvisioner implements CfnResourceProvisioner {
                 : (ObjectNode) ctx.engine().resolveNode(props);
         ObjectNode immutable = resolved.deepCopy();
         immutable.remove("Tags");
+        immutable.remove(LOGGING);
         Map<String, String> before = new HashMap<>(resource.getAttributes());
         boolean updatesEntity = ctx.isUpdate() && !CfnResourceDispatcher.isStub(ctx.priorPhysicalId(), before);
         boolean reuse = updatesEntity && immutable.equals(readProperties(resource));
@@ -67,11 +74,15 @@ public class S3VectorsCfnProvisioner implements CfnResourceProvisioner {
 
     private void provisionBucket(StackResource resource, JsonNode props, Map<String, String> tags,
                                  boolean reuse, boolean updatesEntity, ProvisionContext ctx) {
+        VectorBucketLogging logging = logging(props);
+        // Before anything is created or changed, so that a refused target leaves neither a bucket nor changed tags.
+        accessLogs.requireTarget(logging, ctx.region());
         VectorBucket bucket;
         if (reuse) {
             String name = arnParts(ctx.priorPhysicalId(), false)[1];
             bucket = service.getVectorBucket(name, ctx.region());
             snapshotTags(resource, bucket.getTags());
+            resource.getAttributes().put(LOGGING_SNAPSHOT, MAPPER.valueToTree(bucket.getLogging()).toString());
             service.replaceBucketTags(name, tags, ctx.region());
         } else {
             String name = physicalName(props, "VectorBucketName", resource, ctx);
@@ -81,6 +92,28 @@ public class S3VectorsCfnProvisioner implements CfnResourceProvisioner {
         resource.setPhysicalId(bucket.getVectorBucketArn());
         resource.getAttributes().put("VectorBucketArn", bucket.getVectorBucketArn());
         resource.getAttributes().put("CreationTime", bucket.getCreationTime().toString());
+        if (logging != null || bucket.getLogging() != null) {
+            service.putLogging(bucket.getVectorBucketName(), logging, ctx.region());
+        }
+    }
+
+    /** The LoggingConfiguration {@code props} give, checked as the API's own member is, or null when they give none. */
+    private static VectorBucketLogging logging(JsonNode props) {
+        JsonNode config = props.path(LOGGING);
+        return config.isMissingNode() || config.isNull() ? null
+                : S3VectorsAccessLogs.loggingOf(Map.of("loggingEnabled", apiMembers(config)));
+    }
+
+    /** {@code node} with the first letter of each property's name in lower case, as the API spells its members. */
+    private static JsonNode apiMembers(JsonNode node) {
+        if (!node.isObject()) {
+            return node;
+        }
+        ObjectNode members = MAPPER.createObjectNode();
+        node.properties().forEach(property -> members.set(
+                Character.toLowerCase(property.getKey().charAt(0)) + property.getKey().substring(1),
+                apiMembers(property.getValue())));
+        return members;
     }
 
     private void provisionIndex(StackResource resource, JsonNode props, Map<String, String> tags,
@@ -201,7 +234,12 @@ public class S3VectorsCfnProvisioner implements CfnResourceProvisioner {
     }
 
     private static JsonNode readProperties(StackResource resource) {
-        return readJson(resource.getAttributes().getOrDefault(PROPERTIES, "{}"));
+        JsonNode properties = readJson(resource.getAttributes().getOrDefault(PROPERTIES, "{}"));
+        if (properties instanceof ObjectNode object) {
+            // Kept with the rest by a stack from before logging was applied; a change of it replaces nothing.
+            object.remove(LOGGING);
+        }
+        return properties;
     }
 
     private static JsonNode readJson(String json) {
@@ -267,6 +305,10 @@ public class S3VectorsCfnProvisioner implements CfnResourceProvisioner {
             service.replaceIndexTags(parts[1], parts[3], tags, region);
         } else {
             service.replaceBucketTags(parts[1], tags, region);
+            String logging = resource.getAttributes().remove(LOGGING_SNAPSHOT);
+            if (logging != null) {
+                service.putLogging(parts[1], MAPPER.treeToValue(readJson(logging), VectorBucketLogging.class), region);
+            }
         }
         resource.getAttributes().remove(TAG_SNAPSHOT);
         return true;
@@ -292,6 +334,7 @@ public class S3VectorsCfnProvisioner implements CfnResourceProvisioner {
     public void clearUpdate(StackResource resource) {
         resource.getAttributes().remove(PROPERTIES_PRIOR);
         resource.getAttributes().remove(TAG_SNAPSHOT);
+        resource.getAttributes().remove(LOGGING_SNAPSHOT);
         ReplacementCleanup.clear(resource);
     }
 }

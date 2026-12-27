@@ -4,6 +4,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.util.Optional;
+
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -199,5 +201,13 @@ class AccountResolverTest {
     @Test
     void extractAccessKeyIdWithoutASlashIsNull() {
         assertNull(resolver.extractAccessKeyId("AWS4-HMAC-SHA256 Credential=AKID"));
+    }
+
+    @Test
+    void anAccountIdAndTheLocalTestKeyAreRootUsersAndNoOtherKeyIs() {
+        assertEquals(Optional.of("111122223333"), AccountResolver.rootAccountOf("111122223333", "000000000000"));
+        assertEquals(Optional.of("000000000000"), AccountResolver.rootAccountOf("test", "000000000000"));
+        assertEquals(Optional.empty(), AccountResolver.rootAccountOf("AKIAIOSFODNN7EXAMPLE", "000000000000"));
+        assertEquals(Optional.empty(), AccountResolver.rootAccountOf(null, "000000000000"));
     }
 }

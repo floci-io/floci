@@ -3518,6 +3518,50 @@ def test_the_load_balancer_log_delivery_is_the_regional_policys_statement_and_th
     assert any("loadBalancerLogDelivery" in problem for problem in r.validate(document, []))
 
 
+VECTOR_LOGS_SOURCE = {
+    "permissions": [
+        {"bucket": "vector", "sentence": "On the vector bucket, you need s3vectors:PutVectorBucketLogging to turn "
+                                         "logging on or off, and s3vectors:GetVectorBucketLogging to view it.",
+         "actions": ["s3vectors:PutVectorBucketLogging", "s3vectors:GetVectorBucketLogging"]},
+        {"bucket": "destination", "sentence": "On the destination bucket, you need s3:ListBucket.",
+         "actions": ["s3:ListBucket"]},
+        {"bucket": "destination", "sentence": "If you use the Amazon S3 console to turn on logging, you also need "
+                                              "s3:PutBucketPolicy on the destination bucket.",
+         "actions": ["s3:PutBucketPolicy"]}],
+    "policies": [{"sentence": "...", "service": "logging.s3.amazonaws.com", "action": "s3:PutObject"}]}
+VECTOR_LOGS_REFERENCE = [
+    {"Name": "s3vectors", "Actions": [{"Name": "PutVectorBucketLogging"}]},
+    {"Name": "s3", "Actions": [{"Name": "ListBucket", "Resources": [{"Name": "bucket"}]}, {"Name": "PutObject"}],
+     "Resources": [{"Name": "bucket", "ARNFormats": ["arn:${Partition}:s3:::${BucketName}"]}]}]
+
+
+def test_turning_on_a_vector_buckets_logging_needs_the_callers_access_to_the_destination_bucket():
+    found = r.vector_bucket_logging_requests(VECTOR_LOGS_REFERENCE, VECTOR_LOGS_SOURCE)
+    assert found == {"s3vectors": {"PutVectorBucketLogging": {"s3": [
+        {"action": "s3:ListBucket", "arnFormats": ["arn:${Partition}:s3:::${BucketName}"], "endpoint": "s3vectors"}]}}}
+    assert r._caller_requests_hold(found)
+    assert r.vector_bucket_logging_requests(VECTOR_LOGS_REFERENCE[:1], VECTOR_LOGS_SOURCE) == {}
+    assert r.vector_bucket_logging_requests(VECTOR_LOGS_REFERENCE[1:], VECTOR_LOGS_SOURCE) == {}
+    with pytest.raises(ValueError, match="does not say what turning on"):
+        r.vector_bucket_logging_requests(VECTOR_LOGS_REFERENCE, {"permissions": VECTOR_LOGS_SOURCE["permissions"][:1]})
+    with pytest.raises(ValueError, match="needs s3:ListBucket"):
+        r.vector_bucket_logging_requests([VECTOR_LOGS_REFERENCE[0], {"Name": "s3"}], VECTOR_LOGS_SOURCE)
+
+
+def test_a_vector_buckets_logs_are_delivered_as_the_one_statement_of_the_guides_policy():
+    delivery = r.vector_bucket_log_delivery(VECTOR_LOGS_REFERENCE, VECTOR_LOGS_SOURCE)
+    assert delivery == {"service": "logging.s3.amazonaws.com", "action": "s3:PutObject"}
+    document = anchored()
+    document["vectorBucketLogDelivery"] = delivery
+    assert r.validate(document, []) == []
+    document["vectorBucketLogDelivery"] = {"service": "logging"}
+    assert any("vectorBucketLogDelivery" in problem for problem in r.validate(document, []))
+    with pytest.raises(ValueError, match="gives 2 policy statements"):
+        r.vector_bucket_log_delivery([], {"policies": VECTOR_LOGS_SOURCE["policies"] * 2})
+    with pytest.raises(ValueError, match="Service Reference does not list"):
+        r.vector_bucket_log_delivery([{"Name": "s3", "Actions": []}], VECTOR_LOGS_SOURCE)
+
+
 def test_a_load_balancer_log_delivery_the_tables_cannot_read_is_refused():
     with pytest.raises(ValueError, match="2 access log policy statements"):
         r.load_balancer_log_delivery([], {**LOG_DELIVERY_SOURCE, "policies": [

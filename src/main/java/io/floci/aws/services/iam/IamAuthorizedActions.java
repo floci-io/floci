@@ -151,7 +151,8 @@ public final class IamAuthorizedActions {
                  Map<String, List<HeldUse>> heldForwarded, Map<String, List<CreatedRole>> createdRoles,
                  Map<String, List<RoleAction>> executionRole,
                  Map<String, PackageEndpoints> packageEndpoints, Map<String, Reference> references,
-                 LoadBalancerLogDelivery loadBalancerLogDelivery, CognitoSesSenders cognitoSesSenders,
+                 LoadBalancerLogDelivery loadBalancerLogDelivery,
+                 ServiceDelivery vectorBucketLogDelivery, CognitoSesSenders cognitoSesSenders,
                  SubscriberDelivery subscriberDelivery, Map<String, List<RegistryRead>> schemaRegistryReads,
                  RuleTargets ruleTargets, Set<String> withoutPermissions,
                  Map<String, Map<String, List<String>>> neededOn,
@@ -426,6 +427,23 @@ public final class IamAuthorizedActions {
         LoadBalancerLogDelivery delivery = Holder.TABLE.loadBalancerLogDelivery();
         if (delivery == null) {
             throw new IllegalStateException(RESOURCE_NAME + " gives no load balancer log delivery");
+        }
+        return delivery;
+    }
+
+    /** What a bucket policy grants a service principal for it to deliver to the bucket. */
+    public record ServiceDelivery(String service, String action) {
+    }
+
+    /**
+     * What a bucket policy grants for the server access logs of a vector bucket to be written to the bucket, as the S3
+     * User Guide gives it ("Add a bucket policy to the destination bucket that grants s3:PutObject to the logging
+     * service principal").
+     */
+    public static ServiceDelivery vectorBucketLogDelivery() {
+        ServiceDelivery delivery = Holder.TABLE.vectorBucketLogDelivery();
+        if (delivery == null) {
+            throw new IllegalStateException(RESOURCE_NAME + " gives no vector bucket log delivery");
         }
         return delivery;
     }
@@ -2222,7 +2240,8 @@ public final class IamAuthorizedActions {
      * The requests {@code operation} of {@code namespace} has its service make to other services with its caller's
      * credentials, in the order its guide's example policy allows them: for ImportTable, the DynamoDB developer guide's
      * policy of a caller starting an import, its Amazon S3 reads and its CloudWatch Logs actions; for
-     * ExportTableToPointInTime, the export's Amazon S3 writes. None where the file gives none.
+     * ExportTableToPointInTime, the export's Amazon S3 writes; for PutVectorBucketLogging, the reads of the bucket the
+     * logs go to that S3 Vectors checks it with. None where the file gives none.
      */
     public static List<RunRequest> callerRequests(String namespace, String operation) {
         return Holder.TABLE.callerRequests().getOrDefault(namespace, Map.of()).getOrDefault(operation, List.of());
@@ -2570,6 +2589,7 @@ public final class IamAuthorizedActions {
                 executionRole(document.path("executionRole")), packageEndpoints(document.path("packageEndpoints")),
                 references(document.path("secretReferences")),
                 loadBalancerLogDelivery(document.path("loadBalancerLogDelivery")),
+                serviceDelivery("vectorBucketLogDelivery", document.path("vectorBucketLogDelivery")),
                 cognitoSesSenders(document.path("cognitoSesSenders")),
                 subscriberDelivery(document.path("subscriberDelivery")),
                 schemaRegistryReads(document.path("schemaRegistryReads")), ruleTargets(document.path("ruleTargets")),
@@ -3337,6 +3357,20 @@ public final class IamAuthorizedActions {
                     + " that is not a service principal, an action and an account by Region");
         }
         return new LoadBalancerLogDelivery(service, action, Map.copyOf(accounts));
+    }
+
+    /** What the section {@code name} has a bucket policy grant a service principal; null where the file gives none. */
+    private static ServiceDelivery serviceDelivery(String name, JsonNode delivery) {
+        if (delivery.isMissingNode()) {
+            return null;
+        }
+        String service = JsonNodes.asText(delivery.path("service"), "");
+        String action = JsonNodes.asText(delivery.path("action"), "");
+        if (service.isEmpty() || action.indexOf(':') <= 0) {
+            throw new IllegalStateException(RESOURCE_NAME + " gives " + name + " " + delivery
+                    + " that is not a service principal and an action");
+        }
+        return new ServiceDelivery(service, action);
     }
 
     /** What the SES identity a user pool sends from must allow Amazon Cognito; null where the file gives none. */

@@ -464,6 +464,9 @@ SSM_SECRET_REFERENCES = REPO_ROOT / "tools/aws/sources/ssm-secret-references.jso
 # The Application Load Balancers guide's access log bucket policies and the accounts its legacy policy grants by Region:
 # tools/aws/fetch_elbv2_access_log_delivery.py copies them. The Regions are read by the names partitions.json gives.
 ELBV2_ACCESS_LOG_DELIVERY = REPO_ROOT / "tools/aws/sources/elbv2-access-log-delivery.json"
+# The S3 User Guide's sentences on what server access logging of a vector bucket needs, and the policy of the bucket the
+# logs go to: tools/aws/fetch_s3vectors_server_logs.py copies them.
+S3VECTORS_SERVER_LOGS = REPO_ROOT / "tools/aws/sources/s3vectors-server-logs.json"
 PARTITIONS_FILE = REPO_ROOT / "src/main/resources/aws/partitions.json"
 # The Amazon Cognito developer guide's sentences on the sending authorization policy an SES identity a user pool sends
 # from needs, the statement each principal gets and its Regions table: tools/aws/fetch_cognito_ses_senders.py copies
@@ -2242,6 +2245,13 @@ def load_ssm_secret_references(source: Path = SSM_SECRET_REFERENCES) -> dict:
 def load_elbv2_access_log_delivery(source: Path = ELBV2_ACCESS_LOG_DELIVERY) -> dict:
     """The vendored Application Load Balancers guide's access log bucket policies and legacy accounts. The file is
     required: without it a load balancer's access logs would be written whatever the bucket's policy says."""
+    return json.loads(source.read_text(encoding="utf-8"))
+
+
+def load_s3vectors_server_logs(source: Path = S3VECTORS_SERVER_LOGS) -> dict:
+    """The vendored S3 User Guide's page on server access logging for S3 Vectors. The file is required: without it a
+    caller could send a vector bucket's logs to a bucket it may not read, and they would be written whatever that
+    bucket's policy says."""
     return json.loads(source.read_text(encoding="utf-8"))
 
 
@@ -6692,6 +6702,57 @@ def load_balancer_log_delivery(documents: list[dict], source: dict, partitions: 
     return {"service": regional[0]["service"], "action": action, "legacyAccounts": dict(sorted(accounts.items()))}
 
 
+TURNS_LOGGING_ON_RE = re.compile(r"(?P<action>[a-z0-9-]+:[A-Z][A-Za-z]+) to turn logging on\b")
+
+
+def vector_bucket_logging_requests(documents: list[dict], source: dict) -> dict[str, dict[str, dict[str, list[dict]]]]:
+    """The requests S3 Vectors makes to Amazon S3 with the caller's credentials for the operation that turns on server
+    access logging, as `caller_requests` gives an operation's, from the vendored guide (`source`,
+    `load_s3vectors_server_logs`): the operation the guide needs on the vector bucket "to turn logging on or off", and
+    each action it needs "on the destination bucket", which "S3 Vectors uses ... to check the destination bucket
+    requirements when you turn on logging". What the page needs "if you use the Amazon S3 console" is the console's.
+    Each carries the endpoint of the service making it, botocore's `endpointPrefix`, as `caller_requests` gives it.
+    Nothing where the reference has no document of either namespace. A page naming no such operation or no such
+    actions, or an action the reference does not give, fails rather than dropping a check."""
+    by_name = {document.get("Name"): document for document in documents}
+    needed = {each["bucket"]: each for each in source["permissions"]
+              if each["sentence"].startswith(f"On the {each['bucket']} bucket, you need ")}
+    turned_on = TURNS_LOGGING_ON_RE.search(needed["vector"]["sentence"]) if "vector" in needed else None
+    if turned_on is None or "destination" not in needed:
+        raise ValueError("the S3 User Guide does not say what turning on a vector bucket's logging needs")
+    namespace, operation = turned_on.group("action").split(":", 1)
+    if namespace not in by_name:
+        return {}
+    endpoint = _botocore_model(namespace)["metadata"]["endpointPrefix"]
+    found: dict[str, list[dict]] = {}
+    for action in needed["destination"]["actions"]:
+        space = action.split(":", 1)[0]
+        if space not in by_name:
+            continue
+        formats = _action_arn_formats(by_name[space])
+        if action not in formats:
+            raise ValueError(f"the S3 User Guide needs {action} for a vector bucket's logging, which the Service "
+                             f"Reference does not give")
+        found.setdefault(space, []).append({"action": action, "arnFormats": formats[action], "endpoint": endpoint})
+    return {namespace: {operation: found}} if found else {}
+
+
+def vector_bucket_log_delivery(documents: list[dict], source: dict) -> dict:
+    """What the policy of the bucket a vector bucket's server access logs go to grants for them to be written, from the
+    vendored guide (`source`, `load_s3vectors_server_logs`): the service principal and the action of the one policy
+    statement it gives ("Add a bucket policy to the destination bucket that grants s3:PutObject to the logging service
+    principal"). Another number of statements than one, or an action the Service Reference does not list, fails."""
+    by_name = {document.get("Name"): document for document in documents}
+    if len(source["policies"]) != 1:
+        raise ValueError(f"the S3 User Guide gives {len(source['policies'])} policy statements for a vector bucket's "
+                         f"logs, not one")
+    statement = source["policies"][0]
+    if statement["action"].split(":", 1)[0] in by_name and _action_and_types(by_name, statement["action"])[0] is None:
+        raise ValueError(f"the S3 User Guide grants {statement['action']} for a vector bucket's logs, which the "
+                         f"Service Reference does not list")
+    return {"service": statement["service"], "action": statement["action"]}
+
+
 def cognito_ses_senders(documents: list[dict], source: dict, partitions: dict) -> dict:
     """What the policy of the SES identity a user pool sends from must allow Amazon Cognito, by the user pool's Region,
     as the Amazon Cognito developer guide gives it (`source`, `load_cognito_ses_senders`): the member and value a user
@@ -8528,6 +8589,7 @@ def build(documents: list[dict], provenance: str, routed: list[str],
         "roleChains": role_chains(documents, load_service_principal_grants()),
         "loadBalancerLogDelivery": load_balancer_log_delivery(documents, load_elbv2_access_log_delivery(),
                                                               load_partitions()),
+        "vectorBucketLogDelivery": vector_bucket_log_delivery(documents, load_s3vectors_server_logs()),
         "cognitoSesSenders": cognito_ses_senders(documents, load_cognito_ses_senders(), load_partitions()),
         "subscriberDelivery": subscriber_delivery(documents, load_eventbridgev2_target_permissions(), renamed),
         "schemaRegistryReads": schema_registry_reads(documents, load_eventbridgev2_target_permissions()),
@@ -8547,7 +8609,8 @@ def build(documents: list[dict], provenance: str, routed: list[str],
         "callerRunChecks": caller_run_checks(documents, load_dynamodb_bulk_access(), held,
                                              load_dynamodb_bulk_failure_codes(), run_requests=run_requests,
                                              forwarded_uses=forwarded_uses),
-        "callerRequests": caller_requests(documents, load_dynamodb_caller_policies()),
+        "callerRequests": {**caller_requests(documents, load_dynamodb_caller_policies()),
+                           **vector_bucket_logging_requests(documents, load_s3vectors_server_logs())},
         "exporterGrants": exporter_grants(documents, load_aps_kafka_exporter_access()),
         "clusterPolicyRefusals": cluster_policy_refusals(documents, load_aps_kafka_exporter_access()),
         "resourcePolicyActions": resource_policy_actions(
@@ -9041,6 +9104,11 @@ def _section_problems(document: dict, types: dict[str, frozenset[str]]) -> list[
                                             and re.fullmatch(r"\d{12}", str(account))
                                             for region, account in delivery["legacyAccounts"].items())):
         problems.append("loadBalancerLogDelivery is not a service principal, an action and an account by Region")
+    delivery = document.get("vectorBucketLogDelivery")
+    if delivery is not None and (not isinstance(delivery, dict) or set(delivery) != {"service", "action"}
+                                 or not re.fullmatch(r"[a-z0-9-]+(?:\.[a-z0-9-]+)+", str(delivery.get("service")))
+                                 or not ACTION_RE.match(str(delivery.get("action")))):
+        problems.append("vectorBucketLogDelivery is not a service principal and an action")
     senders = document.get("cognitoSesSenders")
 
     def senders_by_region(regions) -> bool:
@@ -10157,6 +10225,15 @@ def main(argv: list[str] | None = None) -> int:
                           f"tools/aws/fetch_elbv2_access_log_delivery.py)", file=sys.stderr)
                     return 1
             if args.source_dir is None:
+                import fetch_s3vectors_server_logs
+                if fetch_s3vectors_server_logs.stale(
+                        load_s3vectors_server_logs(),
+                        fetch_s3vectors_server_logs.fetch_url(fetch_s3vectors_server_logs.PAGE)):
+                    print(f"error: {S3VECTORS_SERVER_LOGS.relative_to(REPO_ROOT)} no longer says what "
+                          f"{fetch_s3vectors_server_logs.PAGE} does (run "
+                          f"tools/aws/fetch_s3vectors_server_logs.py)", file=sys.stderr)
+                    return 1
+            if args.source_dir is None:
                 import fetch_ses_override_permissions
                 if fetch_ses_override_permissions.stale(load_ses_override_permissions()):
                     print(f"error: {SES_OVERRIDE_PERMISSIONS.relative_to(REPO_ROOT)} no longer says what "
@@ -10433,6 +10510,7 @@ def main(argv: list[str] | None = None) -> int:
                     "roleChains": role_chains(documents, load_service_principal_grants()),
                     "loadBalancerLogDelivery": load_balancer_log_delivery(
                         documents, load_elbv2_access_log_delivery(), load_partitions()),
+                    "vectorBucketLogDelivery": vector_bucket_log_delivery(documents, load_s3vectors_server_logs()),
                     "cognitoSesSenders": cognito_ses_senders(documents, load_cognito_ses_senders(), load_partitions()),
                     "subscriberDelivery": subscriber_delivery(
                         documents, load_eventbridgev2_target_permissions(), upstream),
@@ -10453,7 +10531,9 @@ def main(argv: list[str] | None = None) -> int:
                     "callerRunChecks": caller_run_checks(documents, load_dynamodb_bulk_access(), held,
                                                          load_dynamodb_bulk_failure_codes(),
                                                          run_requests=run_requests, forwarded_uses=forwarded_uses),
-                    "callerRequests": caller_requests(documents, load_dynamodb_caller_policies()),
+                    "callerRequests": {
+                        **caller_requests(documents, load_dynamodb_caller_policies()),
+                        **vector_bucket_logging_requests(documents, load_s3vectors_server_logs())},
                     "exporterGrants": exporter_grants(documents, load_aps_kafka_exporter_access()),
                     "clusterPolicyRefusals": cluster_policy_refusals(documents, load_aps_kafka_exporter_access()),
                     "resourcePolicyActions": resource_policy_actions(

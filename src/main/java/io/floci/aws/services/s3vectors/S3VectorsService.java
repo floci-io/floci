@@ -11,6 +11,7 @@ import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.s3vectors.model.VectorBucket;
+import io.floci.aws.services.s3vectors.model.VectorBucketLogging;
 import io.floci.aws.services.s3vectors.model.VectorData;
 import io.floci.aws.services.s3vectors.model.VectorIndex;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -56,7 +57,7 @@ public class S3VectorsService implements StoredResourceArns {
     /** What a vector bucket's ARN resource starts with, its name following. */
     private static final String BUCKET_RESOURCE = "bucket/";
     /** What follows a bucket's ARN in the ARN of one of its indexes, the index's name following. */
-    private static final String INDEX_SEGMENT = "/index/";
+    static final String INDEX_SEGMENT = "/index/";
 
     static final String CLASSIC = "CLASSIC";
     static final String ENHANCED = "ENHANCED";
@@ -223,6 +224,20 @@ public class S3VectorsService implements StoredResourceArns {
             index.setIndexMode(mode);
             store.put(buildStorageKey(region, bucketName), bucket);
         }
+    }
+
+    /** Sets where the bucket's server access logs go, or with null turns them off. */
+    public void putLogging(String bucketName, VectorBucketLogging logging, String region) {
+        synchronized (lockFor(bucketName, region)) {
+            VectorBucket bucket = getVectorBucket(bucketName, region);
+            bucket.setLogging(logging);
+            store.put(buildStorageKey(region, bucketName), bucket);
+        }
+    }
+
+    /** The vector bucket {@code bucketName}, or empty when the request's account has none of that name. */
+    Optional<VectorBucket> existingBucket(String bucketName, String region) {
+        return store.get(buildStorageKey(region, bucketName));
     }
 
     public void deleteVectorBucket(String bucketName, String region) {
