@@ -47,6 +47,7 @@ public class SecretsManagerJsonHandler {
     private static final int MAX_FILTERS = 10;
     private static final int MAX_BATCH_SECRET_IDS = 20;
     private static final int MAX_RESOURCE_POLICY_LENGTH = 20480;
+    private static final String DEFAULT_POLICY = "default";
     private static final String SORT_BY_CREATED_DATE = "created-date";
     private static final List<String> SORT_BY_VALUES =
             List.of(SORT_BY_CREATED_DATE, "last-accessed-date", "last-changed-date", "name");
@@ -104,6 +105,7 @@ public class SecretsManagerJsonHandler {
             case "TagResource" -> () -> handleTagResource(request, region);
             case "UntagResource" -> () -> handleUntagResource(request, region);
             case "ListSecretVersionIds" -> () -> handleListSecretVersionIds(request, region);
+            case "ListResourcePolicies" -> () -> handleListResourcePolicies(request, region);
             case "GetResourcePolicy" -> () -> handleGetResourcePolicy(request, region);
             case "GetRandomPassword" -> () -> handleGetRandomPassword(request, region);
             case "BatchGetSecretValue" -> () -> handleBatchGetSecretValue(request, region, authorization);
@@ -171,12 +173,7 @@ public class SecretsManagerJsonHandler {
             errors = result.errors();
         } else {
             // Validate paging inputs before the service scans and filters the whole store.
-            int maxResults = request.has("MaxResults") ? JsonNodes.asInt(request.path("MaxResults"), 0) : 20;
-            if (maxResults < 1 || maxResults > 20) {
-                return Response.status(400)
-                        .entity(new AwsErrorResponse("InvalidParameterException", "MaxResults must be between 1 and 20."))
-                        .build();
-            }
+            int maxResults = maxResults(request, 20, 20);
 
             int startIndex = 0;
             if (request.has("NextToken")) {
@@ -609,16 +606,7 @@ public class SecretsManagerJsonHandler {
         secrets.sort("desc".equals(sortOrder) ? comparator.reversed() : comparator);
 
         // MaxResults is constrained to 1-100; when absent the full result set is returned.
-        int maxResults = secrets.size();
-        if (request.hasNonNull("MaxResults")) {
-            maxResults = JsonNodes.asInt(request.path("MaxResults"), 0);
-            if (maxResults < 1 || maxResults > 100) {
-                return Response.status(400)
-                        .entity(new AwsErrorResponse("InvalidParameterException",
-                                "Invalid MaxResults value, must be between 1 and 100"))
-                        .build();
-            }
-        }
+        int maxResults = maxResults(request, 100, secrets.size());
 
         // NextToken is an opaque offset into the sorted secret list.
         int offset = 0;
@@ -862,17 +850,7 @@ public class SecretsManagerJsonHandler {
         // A version with no staging labels is deprecated and AWS hides it unless asked.
         boolean includeDeprecated = JsonBooleanCoercion.checked(request.path("IncludeDeprecated"));
 
-        int maxResults = 100;
-        if (request.hasNonNull("MaxResults")) {
-            maxResults = JsonNodes.asInt(request.path("MaxResults"), 0);
-            if (maxResults < 1 || maxResults > 100) {
-                return Response.status(400)
-                        .entity(new AwsErrorResponse("InvalidParameterException",
-                                "Invalid MaxResults value, must be between 1 and 100"))
-                        .build();
-            }
-        }
-
+        int maxResults = maxResults(request, 100, 100);
         int offset = 0;
         if (request.hasNonNull("NextToken")) {
             try {
@@ -881,9 +859,7 @@ public class SecretsManagerJsonHandler {
                     throw new NumberFormatException();
                 }
             } catch (NumberFormatException e) {
-                return Response.status(400)
-                        .entity(new AwsErrorResponse("InvalidNextTokenException", "Invalid NextToken"))
-                        .build();
+                throw invalidNextToken();
             }
         }
 
@@ -939,12 +915,62 @@ public class SecretsManagerJsonHandler {
         return version != null ? version.getCreatedDate() : null;
     }
 
+    /** The request's page size, {@code absent} when it has none; one outside 1 to {@code limit} is refused. */
+    private static int maxResults(JsonNode request, int limit, int absent) {
+        if (!request.hasNonNull("MaxResults")) {
+            return absent;
+        }
+        int maxResults = JsonNodes.asInt(request.path("MaxResults"), 0);
+        if (maxResults < 1 || maxResults > limit) {
+            throw SmithyValidationErrors.validationException(
+                    SmithyValidationErrors.outOfRange("maxResults", maxResults, 1, limit));
+        }
+        return maxResults;
+    }
+
+    private static AwsException invalidNextToken() {
+        return new AwsException("InvalidNextTokenException", "Invalid NextToken", 400);
+    }
+
+    /** A secret has the default policy or none, so the list is one page and no request has a token to give back. */
+    private Response handleListResourcePolicies(JsonNode request, String region) {
+        maxResults(request, 100, 100);
+        if (request.hasNonNull("NextToken")) {
+            throw invalidNextToken();
+        }
+        Secret secret = service.getResourcePolicy(JsonNodes.asText(request.path("SecretId")), region);
+        ObjectNode response = objectMapper.createObjectNode();
+        ArrayNode policies = response.putArray("ResourcePolicies");
+        if (secret.getResourcePolicy() != null) {
+            policies.addObject().put("PolicyName", DEFAULT_POLICY);
+        }
+        return Response.ok(response).build();
+    }
+
+    /** Refuses a policy other than the default, the one policy a request may attach or delete. */
+    private static void requireDefaultPolicy(JsonNode request) {
+        if (!namesDefaultPolicy(request)) {
+            throw new AwsException("InvalidParameterException",
+                    "Invalid parameter: PolicyName must be " + DEFAULT_POLICY + ".", 400);
+        }
+    }
+
+    private static boolean namesDefaultPolicy(JsonNode request) {
+        return !request.hasNonNull("PolicyName")
+                || DEFAULT_POLICY.equals(JsonNodes.asText(request.path("PolicyName")));
+    }
+
     private Response handleGetResourcePolicy(JsonNode request, String region) {
         String secretId = JsonNodes.asText(request.path("SecretId"));
         Secret secret = service.getResourcePolicy(secretId, region);
+        if (!namesDefaultPolicy(request)) {
+            throw new AwsException("ResourceNotFoundException",
+                    "Secrets Manager can't find the specified resource policy.", 400);
+        }
         ObjectNode response = objectMapper.createObjectNode();
         response.put("ARN", secret.getArn());
         response.put("Name", secret.getName());
+        response.put("PolicyName", DEFAULT_POLICY);
         // AWS omits ResourcePolicy entirely when no policy is attached; the terraform provider
         // reads the absent field as "no policy" rather than as an error.
         if (secret.getResourcePolicy() != null) {
@@ -955,6 +981,7 @@ public class SecretsManagerJsonHandler {
 
     private Response handlePutResourcePolicy(JsonNode request, String region) {
         String secretId = JsonNodes.asText(request.path("SecretId"));
+        requireDefaultPolicy(request);
         String resourcePolicy = request.hasNonNull("ResourcePolicy") ? JsonNodes.asText(request.get("ResourcePolicy")) : null;
         if (resourcePolicy == null || resourcePolicy.isBlank()) {
             return Response.status(400)
@@ -999,6 +1026,7 @@ public class SecretsManagerJsonHandler {
         // resource id, so an empty response breaks its create outright.
         response.put("ARN", secret.getArn());
         response.put("Name", secret.getName());
+        response.put("PolicyName", DEFAULT_POLICY);
         return Response.ok(response).build();
     }
 
@@ -1139,10 +1167,12 @@ public class SecretsManagerJsonHandler {
 
     private Response handleDeleteResourcePolicy(JsonNode request, String region) {
         String secretId = JsonNodes.asText(request.path("SecretId"));
+        requireDefaultPolicy(request);
         Secret secret = service.deleteResourcePolicy(secretId, region);
         ObjectNode response = objectMapper.createObjectNode();
         response.put("ARN", secret.getArn());
         response.put("Name", secret.getName());
+        response.put("PolicyName", DEFAULT_POLICY);
         return Response.ok(response).build();
     }
 
