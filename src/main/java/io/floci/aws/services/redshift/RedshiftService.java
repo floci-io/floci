@@ -78,6 +78,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentSkipListMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.BiConsumer;
@@ -141,6 +142,25 @@ public class RedshiftService implements ManagedSecretRotator {
     private final ConcurrentHashMap<ResourceKey, ResourceLock> resourceLocks = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, ResourceKey> managedRotationReservations = new ConcurrentHashMap<>();
     private final List<BiConsumer<String, String>> clusterRemovalListeners = new CopyOnWriteArrayList<>();
+    private final Map<String, TagStore> tagStores = new ConcurrentSkipListMap<>();
+
+    /**
+     * The tags of one resource type that another service stores, which CreateTags, DeleteTags and
+     * DescribeTags reach through the type in the resource's ARN.
+     */
+    public interface TagStore {
+
+        /** The tags of {@code id} in the request's account and Region; ResourceNotFoundFault when there is none. */
+        Map<String, String> tags(String id);
+
+        void replaceTags(String id, Map<String, String> tags);
+
+        /** The tags of every such resource of the request's account and Region, by id. */
+        Map<String, Map<String, String>> tagsById();
+
+        /** The tags stored under {@code id} in {@code accountId} and {@code region}, read in place; null when none. */
+        Map<String, String> storedTags(String accountId, String region, String id);
+    }
 
     private record ResourceKey(String accountId, String kind, String identifier) { }
 
@@ -1179,6 +1199,11 @@ public class RedshiftService implements ManagedSecretRotator {
      */
     public void onClusterRemoved(BiConsumer<String, String> listener) {
         clusterRemovalListeners.add(listener);
+    }
+
+    /** Registers the store of the resources whose ARN carries {@code resourceType}, such as {@code usagelimit}. */
+    public void registerTagStore(String resourceType, TagStore store) {
+        tagStores.put(resourceType, store);
     }
 
     public boolean clusterExists(String accountId, String identifier) {
@@ -4151,8 +4176,9 @@ public class RedshiftService implements ManagedSecretRotator {
 
     /**
      * The tags held on the cluster, snapshot, parameter group, subnet group, snapshot copy grant, snapshot schedule,
-     * event subscription or integration stored under {@code arn}, in the account and Region it names, read in place
-     * and matched on the whole ARN; empty for an ARN naming nothing stored.
+     * event subscription or integration stored under {@code arn}, or on a resource of a registered {@link TagStore},
+     * in the account and Region it names, read in place and matched on the whole ARN; empty for an ARN naming nothing
+     * stored.
      */
     public Map<String, String> storedTags(String arn) {
         if (!AwsArnUtils.isArnFor(arn, "redshift")) {
@@ -4184,7 +4210,10 @@ public class RedshiftService implements ManagedSecretRotator {
             case "integration" -> AccountAwareStorageBackend.readInAccount(integrations, account, id)
                     .filter(integration -> arn.equals(integration.getIntegrationArn()))
                     .map(Integration::getTags).orElse(null);
-            default -> null;
+            default -> {
+                TagStore store = tagStores.get(resource.substring(0, sep));
+                yield store == null ? null : store.storedTags(account, region, id);
+            }
         };
         Map<String, String> held = new LinkedHashMap<>();
         if (tags != null) {
@@ -4294,6 +4323,13 @@ public class RedshiftService implements ManagedSecretRotator {
                 addTaggedResources(result, regionResolver.buildArn("redshift", regionResolver.getRegion(),
                                 "eventsubscription:" + subscription.getCustSubscriptionId()),
                         "eventsubscription", subscription.getTags(), tagKeysFilter);
+            }
+        }
+        for (Map.Entry<String, TagStore> store : tagStores.entrySet()) {
+            if (resourceType == null || store.getKey().equalsIgnoreCase(resourceType)) {
+                store.getValue().tagsById().forEach((id, tags) -> addTaggedResources(result,
+                        regionResolver.buildArn("redshift", regionResolver.getRegion(), store.getKey() + ":" + id),
+                        store.getKey(), tags, tagKeysFilter));
             }
         }
         return result;
@@ -4480,8 +4516,14 @@ public class RedshiftService implements ManagedSecretRotator {
                     snapshotSchedules.flush();
                 });
             }
-            default -> throw new AwsException("InvalidParameterValue",
-                    "Tagging for resource type '" + type + "' is not supported: " + resourceName, 400);
+            default -> {
+                TagStore store = tagStores.get(type);
+                if (store == null) {
+                    throw new AwsException("InvalidParameterValue",
+                            "Tagging for resource type '" + type + "' is not supported: " + resourceName, 400);
+                }
+                yield new TagHandle(store.tags(id), updated -> store.replaceTags(id, updated));
+            }
         };
     }
 
