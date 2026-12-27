@@ -152,7 +152,8 @@ public final class IamAuthorizedActions {
                  Map<String, List<RoleAction>> executionRole,
                  Map<String, PackageEndpoints> packageEndpoints, Map<String, Reference> references,
                  LoadBalancerLogDelivery loadBalancerLogDelivery, CognitoSesSenders cognitoSesSenders,
-                 SubscriberDelivery subscriberDelivery, RuleTargets ruleTargets, Set<String> withoutPermissions,
+                 SubscriberDelivery subscriberDelivery, Map<String, List<RegistryRead>> schemaRegistryReads,
+                 RuleTargets ruleTargets, Set<String> withoutPermissions,
                  Map<String, Map<String, List<String>>> neededOn,
                  List<String> postObject, String postObjectFields, Set<String> postObjectFormFields,
                  String postObjectTaggingField,
@@ -491,6 +492,26 @@ public final class IamAuthorizedActions {
             throw new IllegalStateException(RESOURCE_NAME + " gives no subscriber delivery");
         }
         return delivery;
+    }
+
+    /**
+     * An action the identity publishing an Avro or Protobuf event needs on the resources of {@code types} for
+     * EventBridge to read the event's schema, with the condition keys {@code keys} the request carries.
+     */
+    public record RegistryRead(String action, List<String> types, Map<String, List<String>> keys) {
+    }
+
+    /**
+     * What publishing through a schema registry of the kind {@code registry} ({@code Glue}, {@code Confluent}) needs,
+     * as the policies of the EventBridge user guide give it ("Grant the publishing identity permission to read that
+     * connection's credentials").
+     */
+    public static List<RegistryRead> schemaRegistryReads(String registry) {
+        List<RegistryRead> reads = Holder.TABLE.schemaRegistryReads().get(registry);
+        if (reads == null) {
+            throw new IllegalStateException(RESOURCE_NAME + " gives no schemaRegistryReads." + registry);
+        }
+        return reads;
     }
 
     /**
@@ -2527,7 +2548,8 @@ public final class IamAuthorizedActions {
                 references(document.path("secretReferences")),
                 loadBalancerLogDelivery(document.path("loadBalancerLogDelivery")),
                 cognitoSesSenders(document.path("cognitoSesSenders")),
-                subscriberDelivery(document.path("subscriberDelivery")), ruleTargets(document.path("ruleTargets")),
+                subscriberDelivery(document.path("subscriberDelivery")),
+                schemaRegistryReads(document.path("schemaRegistryReads")), ruleTargets(document.path("ruleTargets")),
                 withoutPermissions(document.path("withoutPermissions")), neededOn(document.path("neededOn")),
                 postObject(document.path("postObject")), postObjectFields(document.path("postObjectFields")),
                 postObjectFormFields(document.path("postObjectFormFields")),
@@ -3204,6 +3226,34 @@ public final class IamAuthorizedActions {
                     + " that is not a call by the service of a target's ARN and a dead-letter action");
         }
         return new SubscriberDelivery(Map.copyOf(targets), deadLetter);
+    }
+
+    /** What publishing through each kind of schema registry needs. */
+    private static Map<String, List<RegistryRead>> schemaRegistryReads(JsonNode registries) {
+        Map<String, List<RegistryRead>> found = new LinkedHashMap<>();
+        registries.properties().forEach(registry -> {
+            List<RegistryRead> reads = new ArrayList<>();
+            registry.getValue().forEach(read -> {
+                String action = JsonNodes.asText(read.path("action"), "");
+                List<String> types = new ArrayList<>();
+                read.path("types").forEach(type -> types.add(JsonNodes.asText(type, "")));
+                Map<String, List<String>> keys = new LinkedHashMap<>();
+                read.path("keys").properties()
+                        .forEach(key -> keys.put(key.getKey(), List.of(JsonNodes.asText(key.getValue(), ""))));
+                if (!ACTION.matcher(action).matches() || types.isEmpty() || types.contains("")
+                        || keys.containsValue(List.of(""))) {
+                    throw new IllegalStateException(RESOURCE_NAME + " gives schemaRegistryReads." + registry.getKey()
+                            + " " + read + ", no action on resource types");
+                }
+                reads.add(new RegistryRead(action, List.copyOf(types), Map.copyOf(keys)));
+            });
+            if (reads.isEmpty()) {
+                throw new IllegalStateException(RESOURCE_NAME + " gives schemaRegistryReads." + registry.getKey()
+                        + " nothing");
+            }
+            found.put(registry.getKey(), List.copyOf(reads));
+        });
+        return Map.copyOf(found);
     }
 
     /** What an EventBridge rule needs to reach its targets; null where the file gives none. */

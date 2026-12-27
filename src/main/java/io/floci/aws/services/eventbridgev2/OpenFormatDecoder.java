@@ -56,9 +56,7 @@ public class OpenFormatDecoder {
     private static final byte VERSION = 3;
     private static final byte UNCOMPRESSED = 0;
     private static final byte ZLIB = 5;
-    private static final String ACCESS_ACTION = IamAuthorizedActions.actionFor("glue", "GetSchemaVersion");
     private static final String CONFLUENT_REGISTRY = "Confluent";
-    private static final String CONFLUENT_ACCESS_ACTION = "events:RetrieveConnectionCredentials";
     private static final int CONFLUENT_HEADER_LENGTH = 5;
 
     private final GlueSchemaRegistryService glue;
@@ -117,9 +115,9 @@ public class OpenFormatDecoder {
             body = inflated.get();
         }
         Optional<VersionWithSchema> found = glue.findSchemaVersion(schemaId, region);
-        List<String> resources = found.map(f -> List.of(f.schema().getRegistryArn(), f.version().getSchemaArn()))
-                .orElse(List.of("*"));
-        if (!mayRead(resources, ACCESS_ACTION, authorization)) {
+        Map<String, String> resources = found.map(f -> Map.of("registry", f.schema().getRegistryArn(),
+                "schema", f.version().getSchemaArn())).orElse(Map.of("registry", "*", "schema", "*"));
+        if (!mayRead(GLUE_REGISTRY, resources, authorization)) {
             return RawEvents.Entry.refusedCounted(accessDenied(schemaId), data.length);
         }
         if (found.isEmpty()) {
@@ -159,11 +157,9 @@ public class OpenFormatDecoder {
         }
         int schemaId = ByteBuffer.wrap(data, 1, 4).getInt();
         String accessDenied = accessDenied(Integer.toString(schemaId));
-        if (!mayRead(List.of(connectionArn), CONFLUENT_ACCESS_ACTION, authorization)) {
-            return RawEvents.Entry.refusedCounted(accessDenied, data.length);
-        }
         Optional<Connection> connection = events.connection(connectionArn, region);
-        if (connection.isEmpty()) {
+        if (connection.isEmpty() || !mayRead(CONFLUENT_REGISTRY, Map.of("connection", connectionArn,
+                "Secret", connection.get().getSecretArn()), authorization)) {
             return RawEvents.Entry.refusedCounted(accessDenied, data.length);
         }
         ConfluentSchemaRegistry.Result result = fetched.computeIfAbsent(new FetchKey(uri, connectionArn, schemaId),
@@ -243,6 +239,14 @@ public class OpenFormatDecoder {
         }
     }
 
+    private static String named(Map<String, String> resources, String type) {
+        String resource = resources.get(type);
+        if (resource == null) {
+            throw new IllegalStateException("Reading a schema needs an action on a " + type + ", which none is named for");
+        }
+        return resource;
+    }
+
     private static String accessDenied(String schemaId) {
         return "Access denied to schema registry for schema: " + schemaId;
     }
@@ -251,13 +255,20 @@ public class OpenFormatDecoder {
         return "Content type " + contentType + " does not match the registered schema format";
     }
 
-    private boolean mayRead(List<String> resources, String action, String authorization) {
+    /**
+     * Whether the publishing caller has what the user guide says reading a schema of {@code registry} needs, on the
+     * resources of each type {@code resources} gives.
+     */
+    private boolean mayRead(String registry, Map<String, String> resources, String authorization) {
         if (authorization == null || !iamEnforcementFilter.enforces()) {
             return true;
         }
         try {
-            for (String resource : resources) {
-                iamEnforcementFilter.authorizeForwardedEntryResource(authorization, action, resource);
+            for (IamAuthorizedActions.RegistryRead read : IamAuthorizedActions.schemaRegistryReads(registry)) {
+                for (String resource : read.types().stream().map(type -> named(resources, type)).distinct().toList()) {
+                    iamEnforcementFilter.authorizeForwardedEntryResource(authorization, read.action(), resource,
+                            read.keys());
+                }
             }
             return true;
         } catch (AwsException e) {
