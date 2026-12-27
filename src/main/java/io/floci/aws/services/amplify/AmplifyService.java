@@ -195,6 +195,33 @@ public class AmplifyService implements AccountPurgeable, Resettable, TagHandler 
         }
     }
 
+    /** Puts {@code prior} back in place of what an update made of it. */
+    public void restore(App prior, String region) {
+        synchronized (lock(region)) {
+            requireApp(prior.getAppId(), region);
+            apps.put(appKey(region, prior.getAppId()), prior);
+        }
+    }
+
+    /** Puts {@code prior} back in place of what an update made of it, but for the jobs it has had since. */
+    public void restore(String appId, Branch prior, String region) {
+        synchronized (lock(region)) {
+            Branch current = requireBranch(appId, prior.getBranchName(), region);
+            prior.setActiveJobId(current.getActiveJobId());
+            prior.setLastJobNumber(current.getLastJobNumber());
+            prior.setTotalNumberOfJobs(current.getTotalNumberOfJobs());
+            branches.put(inAppKey(region, appId, prior.getBranchName()), prior);
+        }
+    }
+
+    /** Puts {@code prior} back in place of what an update made of it. */
+    public void restore(Webhook prior, String region) {
+        synchronized (lock(region)) {
+            requireWebhook(prior.getWebhookId(), region);
+            webhooks.put(webhookKey(region, prior.getWebhookId()), prior);
+        }
+    }
+
     /** A deleted app, with the production branch it had. */
     public record DeletedApp(App app, Optional<ProductionBranch> productionBranch) {
     }
