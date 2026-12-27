@@ -67,6 +67,7 @@ public final class RequestResources {
     /** The variables an ARN format takes from where the resource is, not from what the request names. */
     private static final Set<String> PLACED = Set.of("Partition", "Region", "Account");
     private static final Pattern ACCOUNT_ID = Pattern.compile("\\d{12}");
+    private static final Pattern REGION_NAME = Pattern.compile("[a-z0-9-]+");
     /** The values of a boolean member, which a handler reads letter case aside ({@code Boolean.parseBoolean}). */
     private static final Set<String> FLAG_VALUES = Set.of("true", "false");
     /** A catalog ID: the account it may lead with, then a colon and the path of nested catalogs after it. */
@@ -2370,12 +2371,17 @@ public final class RequestResources {
      * whose service mints an id after its name is the caller's resource {@code stored} finds under that name, or
      * else has that id open. A member the request leaves out that names its service's default of another type
      * ({@code defaults}) fills its variable from the ARN of that default, which {@code stored} gives in the caller's
-     * account: an ECS service a request names with no cluster is on the default cluster.
+     * account: an ECS service a request names with no cluster is on the default cluster. A resource whose
+     * {@code region} member gives its Region is the one the others name, in that Region ({@link #inItsRegion}).
      */
     private static void fill(Set<String> arns, RequestResourceMembers.Resource resource,
                              Map<String, RequestResourceMembers.ArnFormat> formats, Map<String, String> form,
                              JsonNode body, String partition, String region, String accountId,
                              StoredResourceArns stored) {
+        if (resource.region() != null) {
+            inItsRegion(arns, resource, formats, form, body, partition, region, accountId, stored);
+            return;
+        }
         RequestResourceMembers.ArnFormat format = formats.get(resource.types().getFirst());
         String account = accountOf(resource, form, body, accountId);
         if (account == null) {
@@ -2630,6 +2636,28 @@ public final class RequestResources {
     static String withoutTypePath(String value, String type) {
         String path = "/" + type + "/";
         return value.length() > path.length() && value.startsWith(path) ? value.substring(path.length()) : value;
+    }
+
+    /**
+     * The ARNs of a resource in the Region its {@code region} member gives: those its other members name, found in the
+     * request's Region, each in that one. A multi-Region KMS key has one key ID in every Region, so the replica a
+     * request names by its {@code PrimaryRegion} is the key its {@code KeyId} names there. None when the member gives no
+     * Region name, which its handler refuses.
+     */
+    private static void inItsRegion(Set<String> arns, RequestResourceMembers.Resource resource,
+                                    Map<String, RequestResourceMembers.ArnFormat> formats, Map<String, String> form,
+                                    JsonNode body, String partition, String region, String accountId,
+                                    StoredResourceArns stored) {
+        List<String> given = isNull(body, resource.region()) ? List.of() : values(form, body, resource.region());
+        if (given.isEmpty() || !REGION_NAME.matcher(given.getFirst()).matches()) {
+            return;
+        }
+        Set<String> named = new LinkedHashSet<>();
+        fill(named, resource.withRegion(null), formats, form, body, partition, region, accountId, stored);
+        named.stream().map(AwsArnUtils::parse)
+                .map(arn -> new AwsArnUtils.Arn(arn.partition(), arn.service(), given.getFirst(), arn.accountId(),
+                        arn.resource()).toString())
+                .forEach(arns::add);
     }
 
     /**

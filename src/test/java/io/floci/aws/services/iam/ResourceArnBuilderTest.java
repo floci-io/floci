@@ -1685,6 +1685,25 @@ class ResourceArnBuilderTest {
     }
 
     /**
+     * UpdatePrimaryRegion is checked on the key its {@code KeyId} names and on that key in its {@code PrimaryRegion},
+     * the replica it makes the primary; on the first alone when that is no Region name, which KMS refuses.
+     */
+    @Test
+    void updatePrimaryRegionIsCheckedOnTheKeyInBothRegions() {
+        KmsService kms = mock(KmsService.class);
+        when(kms.findKeyArnOfAccount(any(), any(), any())).thenReturn(Optional.empty());
+        ResourceArnBuilder backed = backedBy(kms);
+        String key = ":" + ACCOUNT + ":key/mrk-1234abcd12ab34cd56ef1234567890ab";
+        String primary = "arn:aws:kms:us-east-1" + key;
+        for (String keyId : List.of("mrk-1234abcd12ab34cd56ef1234567890ab", primary)) {
+            setJsonBody("{\"KeyId\":\"" + keyId + "\",\"PrimaryRegion\":\"us-west-2\"}");
+            assertEquals(List.of(primary, "arn:aws:kms:us-west-2" + key), kms(backed, "UpdatePrimaryRegion"));
+        }
+        setJsonBody("{\"KeyId\":\"" + primary + "\",\"PrimaryRegion\":\"us-*\"}");
+        assertEquals(List.of(primary), kms(backed, "UpdatePrimaryRegion"));
+    }
+
+    /**
      * ReEncrypt is checked as the two actions the permissions table gives it, never as its own name:
      * {@code kms:ReEncryptFrom} on the key it decrypts with (its {@code SourceKeyId}, or else the key of its
      * ciphertext) and {@code kms:ReEncryptTo} on the key it encrypts with.

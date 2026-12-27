@@ -6482,7 +6482,7 @@
     "kms:UpdateAlias": {"action": "kms:UpdateAlias", "types": ["alias", "key"], "resources": [{"type": "alias", "fill": {"Alias": "AliasName"}, "partialArn": true, "apis": ["json/2014-11-01"]}, {"type": "key", "fill": {"KeyId": "TargetKeyId"}, "apis": ["json/2014-11-01"]}, {"types": ["key"], "through": "AliasName", "apis": ["json/2014-11-01"]}]},
     "kms:UpdateCustomKeyStore": {"action": "kms:UpdateCustomKeyStore", "types": [], "resources": []},
     "kms:UpdateKeyDescription": {"action": "kms:UpdateKeyDescription", "types": ["key"], "resources": [{"type": "key", "fill": {"KeyId": "KeyId"}, "apis": ["json/2014-11-01"]}]},
-    "kms:UpdatePrimaryRegion": {"action": "kms:UpdatePrimaryRegion", "types": ["key"], "resources": [{"type": "key", "fill": {"KeyId": "KeyId"}, "apis": ["json/2014-11-01"]}]},
+    "kms:UpdatePrimaryRegion": {"action": "kms:UpdatePrimaryRegion", "types": ["key"], "resources": [{"type": "key", "fill": {"KeyId": "KeyId"}, "apis": ["json/2014-11-01"]}, {"type": "key", "fill": {"KeyId": "KeyId"}, "region": "PrimaryRegion", "apis": ["json/2014-11-01"]}]},
     "kms:Verify": {"action": "kms:Verify", "types": ["key"], "resources": [{"type": "key", "fill": {"KeyId": "KeyId"}, "apis": ["json/2014-11-01"]}]},
     "kms:VerifyMac": {"action": "kms:VerifyMac", "types": ["key"], "resources": [{"type": "key", "fill": {"KeyId": "KeyId"}, "apis": ["json/2014-11-01"]}]},
     "lakeformation:AddLFTagsToResource": {"action": "lakeformation:AddLFTagsToResource", "types": [], "resources": []},

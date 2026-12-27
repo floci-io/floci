@@ -154,6 +154,49 @@ class KmsIntegrationTest {
     }
 
     @Test
+    void updatePrimaryRegionAnswersNoBodyAndDescribeKeyShowsTheChange() {
+        String keyId = kms("us-east-1", "CreateKey", "{\"MultiRegion\": true}")
+                .statusCode(200).extract().path("KeyMetadata.KeyId");
+        kms("us-east-1", "ReplicateKey", "{\"KeyId\": \"" + keyId + "\", \"ReplicaRegion\": \"us-west-2\"}")
+                .statusCode(200);
+
+        kms("us-east-1", "UpdatePrimaryRegion", "{\"KeyId\": \"" + keyId + "\", \"PrimaryRegion\": \"us-west-2\"}")
+                .statusCode(200).body(emptyString());
+
+        for (String region : new String[] {"us-east-1", "us-west-2"}) {
+            String configuration = "KeyMetadata.MultiRegionConfiguration.";
+            kms(region, "DescribeKey", "{\"KeyId\": \"" + keyId + "\"}")
+                    .statusCode(200)
+                    .body(configuration + "MultiRegionKeyType",
+                            equalTo("us-west-2".equals(region) ? "PRIMARY" : "REPLICA"))
+                    .body(configuration + "PrimaryKey.Region", equalTo("us-west-2"))
+                    .body(configuration + "ReplicaKeys.Region", equalTo(List.of("us-east-1")));
+        }
+    }
+
+    @Test
+    void updatePrimaryRegionRefusesAPrimaryRegionTheModelDoes() {
+        String request = "{\"KeyId\": \"mrk-1234abcd12ab34cd56ef1234567890ab\"%s}";
+        kms("us-east-1", "UpdatePrimaryRegion", request.formatted(""))
+                .statusCode(400).body("__type", equalTo("ValidationException"));
+        kms("us-east-1", "UpdatePrimaryRegion", request.formatted(", \"PrimaryRegion\": \"west\""))
+                .statusCode(400).body("__type", equalTo("ValidationException"));
+        kms("us-east-1", "UpdatePrimaryRegion", request.formatted(", \"PrimaryRegion\": 2"))
+                .statusCode(400).body("__type", equalTo("SerializationException"));
+    }
+
+    private static ValidatableResponse kms(String region, String action, String body) {
+        return given()
+                .contentType(KMS_CONTENT_TYPE)
+                .header("X-Amz-Target", "TrentService." + action)
+                .header("Authorization", "AWS4-HMAC-SHA256 Credential=AKID/20260904/" + region + "/kms/aws4_request")
+                .body(body)
+            .when()
+                .post("/")
+            .then();
+    }
+
+    @Test
     void replicateKeyReturnsMultiRegionMetadataThroughJsonHandler() {
         String keyId = given()
                 .header("X-Amz-Target", "TrentService.CreateKey")

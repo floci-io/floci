@@ -395,10 +395,9 @@ public class KmsService implements ResourceProvider {
         synchronized (backingKeyMaterialLocks.lockFor(storedKeyId)) {
             KmsKey primary = resolveKey(keyId, storedKeyId, primaryRegion);
             if (!primary.isMultiRegion() || !MULTI_REGION_PRIMARY.equals(primary.getMultiRegionKeyType())) {
-                throw new AwsException("UnsupportedOperationException",
-                        primary.getArn() + " is not a multi-Region primary key.", 400);
+                throw notMultiRegion(primary, "primary");
             }
-            requireKeyCanBeReplicated(primary);
+            requireEnabledWithMaterial(primary);
             if (!AwsRegions.partitionFor(primaryRegion).equals(AwsRegions.partitionFor(replicaRegion))) {
                 throw new AwsException("UnsupportedOperationException",
                         "The replica region must be in the same AWS partition as the primary key.", 400);
@@ -447,7 +446,47 @@ public class KmsService implements ResourceProvider {
         }
     }
 
-    private static void requireKeyCanBeReplicated(KmsKey key) {
+    /**
+     * Makes the replica in {@code newPrimaryRegion} the primary key, the primary one of its replicas, and every other
+     * replica a replica of the new one, in one atomic write. The keys are never seen in AWS's transient Updating state.
+     */
+    public void updatePrimaryRegion(String keyId, String newPrimaryRegion, String region) {
+        String storedKeyId = resolveStoredKeyId(keyId, region);
+        synchronized (backingKeyMaterialLocks.lockFor(storedKeyId)) {
+            KmsKey primary = resolveKey(keyId, storedKeyId, region);
+            if (!MULTI_REGION_PRIMARY.equals(primary.getMultiRegionKeyType())) {
+                throw notMultiRegion(primary, "primary");
+            }
+            requireEnabledWithMaterial(primary);
+            KmsKey replica = resolveKey(storedKeyId, newPrimaryRegion);
+            if (!MULTI_REGION_REPLICA.equals(replica.getMultiRegionKeyType())) {
+                throw notMultiRegion(replica, "replica");
+            }
+            requireEnabledWithMaterial(replica);
+
+            Map<String, KmsKey> updates = new LinkedHashMap<>();
+            for (KmsKey related : listAllMultiRegionKeys(storedKeyId)) {
+                KmsKey updated = new KmsKey(related);
+                String relatedRegion = AwsArnUtils.parse(updated.getArn()).region();
+                boolean becomesPrimary = newPrimaryRegion.equals(relatedRegion);
+                updated.setMultiRegionKeyType(becomesPrimary ? MULTI_REGION_PRIMARY : MULTI_REGION_REPLICA);
+                updated.setMultiRegionPrimaryRegion(newPrimaryRegion);
+                if (becomesPrimary) {
+                    updated.setOnDemandRotationCount(primary.getOnDemandRotationCount());
+                }
+                updates.put(relatedRegion + "::" + storedKeyId, updated);
+            }
+            keyStore.putAllAtomically(updates);
+            LOG.infov("Moved the primary of KMS key {0} from {1} to {2}", storedKeyId, region, newPrimaryRegion);
+        }
+    }
+
+    private static AwsException notMultiRegion(KmsKey key, String type) {
+        return new AwsException("UnsupportedOperationException",
+                key.getArn() + " is not a multi-Region " + type + " key.", 400);
+    }
+
+    private static void requireEnabledWithMaterial(KmsKey key) {
         requireNotPendingDeletion(key);
         requireImportedKeyMaterial(key);
         if (!key.isEnabled()) {
