@@ -28,12 +28,12 @@ import java.util.Set;
 public class DynamoDbJsonHandler {
 
     private static final String NAMESPACE = "dynamodb";
-    private static final Set<String> CALLS_REFUSING_ANOTHER_ACCOUNT_FIRST = Set.of("CreateTable", "DeleteTable",
+    private static final Set<String> TABLE_CALLS = Set.of("CreateTable", "DeleteTable",
             "DescribeTable", "UpdateTable", "DescribeTimeToLive", "UpdateTimeToLive", "DescribeContinuousBackups",
             "UpdateContinuousBackups", "DescribeContributorInsights", "UpdateContributorInsights",
             "ListContributorInsights", "CreateBackup", "ListBackups", "DescribeKinesisStreamingDestination",
             "EnableKinesisStreamingDestination", "DisableKinesisStreamingDestination",
-            "UpdateKinesisStreamingDestination");
+            "UpdateKinesisStreamingDestination", "DescribeTableReplicaAutoScaling", "UpdateTableReplicaAutoScaling");
 
     private final DynamoDbOperations operations;
     private final RegionResolver regionResolver;
@@ -86,9 +86,11 @@ public class DynamoDbJsonHandler {
         JsonNode request = DynamoDbLoneSurrogates.replace(input);
         Scope scope = new Scope(regionResolver.getAccountId(),
                 region != null ? region : regionResolver.getDefaultRegion());
-        if (CALLS_REFUSING_ANOTHER_ACCOUNT_FIRST.contains(action) && request != null) {
-            DynamoDbTableNames.requireTableCallArn(JsonNodes.asText(request.path("TableName"), null),
-                    scope.region(), regionResolver.partitionForRegion(scope.region()), scope.accountId());
+        if (TABLE_CALLS.contains(action) && request != null) {
+            String table = request.hasNonNull("TableName") ? JsonNodes.asText(request.get("TableName")) : null;
+            DynamoDbTableNames.requireTableCallArn(table, scope.region(),
+                    regionResolver.partitionForRegion(scope.region()), scope.accountId());
+            DynamoDbTableNames.requireTableCallName(table);
         }
         // Null writes make DynamoDB check the account ahead of the request's other faults.
         if ("BatchWriteItem".equals(action) && request != null

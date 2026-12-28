@@ -26,6 +26,7 @@ public final class DynamoDbTableNames {
     static final int MAX_NAME_LENGTH = 255;
     static final String NAME_LENGTH_REFUSAL = "TableName must be at least " + MIN_NAME_LENGTH
             + " characters long and at most " + MAX_NAME_LENGTH + " characters long";
+    private static final int MAX_INPUT_LENGTH = 1024;
 
     private DynamoDbTableNames() {}
 
@@ -84,9 +85,25 @@ public final class DynamoDbTableNames {
 
     public static void requireTableCallArn(String input, String region, String partition, String callerAccount) {
         requireTableCallAccount(input, callerAccount);
+        requireInputLength(input);
         String violation = tableCallArnViolation(input, region, partition, "tableName");
         if (violation != null) {
             throw SmithyValidationErrors.validationException(violation);
+        }
+    }
+
+    /** Checks the short name of a table call, which reports every problem of an empty name too. */
+    public static void requireTableCallName(String input) {
+        requireInputLength(input);
+        if (input != null && !AwsArnUtils.looksLikeArn(input)) {
+            validateTableName(input);
+        }
+    }
+
+    private static void requireInputLength(String input) {
+        if (input != null && MAX_INPUT_LENGTH < input.length()) {
+            throw SmithyValidationErrors.validationException(violation(input, "tableName",
+                    "Member must have length less than or equal to " + MAX_INPUT_LENGTH));
         }
     }
 
