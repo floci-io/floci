@@ -3022,6 +3022,21 @@ class RequestResourcesTest {
     }
 
     @Test
+    void aRequiredArnIsCheckedAloneWithoutEveryResourceOfItsScope() {
+        String acl = "arn:aws:wafv2:us-east-1:000000000000:regional/webacl/site/1a2b";
+        assertEquals(List.of(acl), of("wafv2:GetSampledRequests",
+                json("{\"WebAclArn\":\"" + acl + "\",\"Scope\":\"REGIONAL\",\"RuleMetricName\":\"rule\"}")));
+        assertEquals(List.of(acl), of("wafv2:GetLoggingConfiguration",
+                json("{\"ResourceArn\":\"" + acl + "\",\"LogScope\":\"CUSTOMER\"}")));
+
+        String report = "arn:aws:pi:us-east-1:000000000000:perf-reports/rds/db-EXAMPLE/report-1";
+        for (String operation : List.of("pi:TagResource", "pi:UntagResource")) {
+            assertEquals(List.of(report), of(operation,
+                    json("{\"ServiceType\":\"RDS\",\"ResourceARN\":\"" + report + "\"}")));
+        }
+    }
+
+    @Test
     void aResponseSelectorValueGivesItsActionAndConditionKeysFromTheTable() {
         Map<String, RequestResources.ResponseAction> selected =
                 RequestResources.responseActions("pi:ListAvailableResourceDimensions");

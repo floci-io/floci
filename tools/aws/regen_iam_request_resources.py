@@ -9050,6 +9050,29 @@ def _step_source(path: Path) -> dict:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+def without_open_beside_arn(resources: list[dict], formats: dict[str, str], required: set[str],
+                            arn_members: set[str]) -> list[dict]:
+    """The resources but those a required ARN of the same type already names. A row whose members fill some of a
+    format's variables and not the last, the one naming the resource itself, names every resource of the type under
+    those: WAF's `Scope` beside a GetSampledRequests' `WebAclArn` would be every web ACL of that scope, and Performance
+    Insights' `ServiceType` beside a TagResource's `ResourceARN` every report of that service. The ARN is the
+    resource's own when it can be no other type's and its member is named as the type's ARN or the request's resource's,
+    or as the type where it takes only an ARN (`arn_members`: Partner Central's `dataSubscriptionIdentifier`); an ARN
+    of another thing (Connect's `AssociatedResourceArn`, MSK's `ClusterArn` of a topic), and a member that may hold a
+    name instead (AppConfig's `ExtensionIdentifier`), leave the row as it is."""
+    def words(name: str) -> str:
+        return re.sub(r"[^a-z0-9]", "", name.lower())
+
+    named = {kind for resource in resources if len(resource.get("types", [])) == 1
+             for kind in resource["types"] if resource.get("arn") in required
+             and (words(resource["arn"]) in (words(kind) + "arn", "resourcearn")
+                  or (resource["arn"] in arn_members and stem(resource["arn"]) == stem(kind)))}
+    return [resource for resource in resources
+            if resource.get("type") not in named or not resource.get("fill")
+            or resource.keys() - {"type", "fill", "account"}
+            or VARIABLE_RE.findall(formats[resource["type"]])[-1] in resource["fill"]]
+
+
 def read_resources(operation: str, types: list[str], formats: dict[str, str], models: dict[str, dict]) -> list[dict]:
     """The resources the rules read from the request of the clients given."""
     name = operation.split(":", 1)[1]
@@ -9112,6 +9135,9 @@ def read_resources(operation: str, types: list[str], formats: dict[str, str], mo
     resources = with_partial_arns(resources, partial_arn_members(models, name, formats))
     resources = with_partial_arns(resources, prefixed_members(models, operation, formats))
     resources = with_map_keys(resources, types, formats, models, name)
+    # A nested member (`ConfigurationRecorder.arn`) may be left out where the structure holding it is not.
+    given = {member for member in members if "." not in member} - optional
+    resources = without_open_beside_arn(resources, formats, given, arn_members)
     # Two rules naming the same resource the same way name it once.
     return [resource for index, resource in enumerate(resources) if resource not in resources[:index]]
 

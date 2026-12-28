@@ -5984,6 +5984,39 @@ def test_paired_added_and_removed_id_lists_both_name_acted_on_resources():
     assert len(r.resources_for("ec2:ModifyVpcEndpoint", ["security-group"], formats, named, shapes=shapes)) == 1
 
 
+def test_a_required_arn_of_the_type_leaves_no_open_row_of_it_beside_it():
+    # WAF's GetSampledRequests gives a WebAclArn and a Scope: the scope alone would be every web ACL under it.
+    formats = {"acl": "arn:${Partition}:svc:${Region}:${Account}:${Scope}/acl/${Name}/${Id}",
+               "topic": "arn:${Partition}:svc:${Region}:${Account}:topic/${ClusterName}/${TopicName}"}
+
+    def read(kind: str, required: list[str], **fields: str) -> list[dict]:
+        service = model({"GetThing": fields})
+        service["shapes"]["GetThingIn"]["required"] = required
+        return r.read_resources("svc:GetThing", [kind], formats, {"svc": service})
+
+    by_arn = [{"types": ["acl"], "arn": "AclArn"}]
+    open_row = {"type": "acl", "fill": {"Scope": "Scope"}}
+    assert read("acl", ["AclArn", "Scope"], AclArn="String", Scope="String") == by_arn
+    assert read("acl", ["ResourceArn"], ResourceArn="String", Scope="String") == [
+        {"types": ["acl"], "arn": "ResourceArn"}]
+    # A request that may leave the ARN out is still checked by what else it gives.
+    assert open_row in read("acl", ["Scope"], AclArn="String", Scope="String")
+
+    # The row naming the resource itself, one with a condition, one of another type and one beside another thing's ARN
+    # stay.
+    for row in ({"type": "acl", "fill": {"Scope": "Scope", "Id": "Id"}}, {**open_row, "when": {"Kind": "ACL"}},
+                {"type": "topic", "fill": {"ClusterName": "ClusterName"}}):
+        assert r.without_open_beside_arn([*by_arn, row], formats, {"AclArn"}, set()) == [*by_arn, row]
+    beside = [{"types": ["topic"], "arn": "ClusterArn"}, {"type": "topic", "fill": {"ClusterName": "ClusterName"}}]
+    assert r.without_open_beside_arn(beside, formats, {"ClusterArn"}, set()) == beside
+
+    # An identifier botocore's pattern makes an ARN is one; one that may be a name is not.
+    identified = [{"types": ["acl"], "arn": "AclIdentifier"}]
+    given, required = [*identified, open_row], {"AclIdentifier"}
+    assert r.without_open_beside_arn(given, formats, required, {"AclIdentifier"}) == identified
+    assert r.without_open_beside_arn(given, formats, required, set()) == given
+
+
 def test_nested_record_id_finds_only_containing_and_adjacent_resource_types():
     formats = {kind: "arn:${Partition}:svc:${Region}:${Account}:" + kind + "/${Id}"
                for kind in ("interface", "instance", "subnet")}
