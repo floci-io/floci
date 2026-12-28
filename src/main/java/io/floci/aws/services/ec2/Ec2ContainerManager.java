@@ -300,8 +300,7 @@ public class Ec2ContainerManager {
         if (Boolean.TRUE.equals(helper.getState().getRunning())) {
             return;
         }
-        LOG.infov("Starting again the firewall helper of EC2 instance {0}, stopped while Floci was down",
-                instance.getInstanceId());
+        LOG.infov("Starting again the stopped firewall helper of EC2 instance {0}", instance.getInstanceId());
         firewallManager.restartNamespace(helperId);
     }
 

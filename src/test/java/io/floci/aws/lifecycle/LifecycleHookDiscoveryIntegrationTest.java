@@ -60,6 +60,7 @@ class LifecycleHookDiscoveryIntegrationTest {
                 "DynamoDB Streams pollers",
                 "DynamoDB backend",
                 "EC2 metadata server",
+                "EC2 runtime",
                 "ECS runtime",
                 "ECS task-role credentials server",
                 "ELB runtime",
