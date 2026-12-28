@@ -899,6 +899,7 @@ public interface EmulatorConfig extends FlociCoreConfig {
         AmplifyBackendServiceConfig amplifybackend();
 
         AmplifyUiBuilderServiceConfig amplifyuibuilder();
+        ImageBuilderServiceConfig imagebuilder();
         CognitoIdentityServiceConfig cognitoidentity();
         GlobalAcceleratorServiceConfig globalaccelerator();
         DataSyncServiceConfig datasync();
@@ -1017,6 +1018,11 @@ public interface EmulatorConfig extends FlociCoreConfig {
         /** The image the jobs of StartCodegenJob run in, which needs Node.js and npm. */
         @WithDefault("node:22-alpine")
         String codegenImage();
+    }
+
+    interface ImageBuilderServiceConfig {
+        @WithDefault("true")
+        boolean enabled();
     }
 
     interface AmplifyServiceConfig {

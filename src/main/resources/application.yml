@@ -1450,6 +1450,8 @@ floci:
       enabled: true
       # docker-network: floci-network
       codegen-image: "node:22-alpine"          # FLOCI_SERVICES_AMPLIFYUIBUILDER_CODEGEN_IMAGE
+    imagebuilder:
+      enabled: true
     rolesanywhere:
       enabled: true
     xray:

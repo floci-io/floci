@@ -184,6 +184,7 @@ nav:
     - AWS Amplify: services/amplify.md
     - AWS Amplify Backend: services/amplifybackend.md
     - AWS Amplify UI Builder: services/amplifyuibuilder.md
+    - EC2 Image Builder: services/imagebuilder.md
     - Payment Cryptography: services/payment-cryptography.md
     - Payment Cryptography data plane: services/payment-cryptography-data.md
     - ECS: services/ecs.md

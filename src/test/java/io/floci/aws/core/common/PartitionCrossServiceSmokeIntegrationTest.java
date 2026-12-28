@@ -52,7 +52,7 @@ class PartitionCrossServiceSmokeIntegrationTest {
             "cloudfront", "cloudmap", "cloudwatch", "codebuild", "codedeploy", "codepipeline", "cognito", "cognitoidentity",
             "configservice", "connect", "controlcatalog", "controltower", "datasync", "dlm", "dms", "dsql", "dynamodb", "ec2",
             "ec2instanceconnect", "ecr", "ecs", "efs", "eks", "elasticache", "elasticbeanstalk", "elb", "elbv2", "emr", "emrcontainers", "emrserverless",
-            "eventbridge", "eventbridgev2", "firehose", "fis", "glue", "guardduty", "iot", "kinesis", "kinesisanalytics", "kinesisvideo", "lambda",
+            "eventbridge", "eventbridgev2", "firehose", "fis", "glue", "guardduty", "imagebuilder", "iot", "kinesis", "kinesisanalytics", "kinesisvideo", "lambda",
             "lambdamicrovms", "lambdaweb", "memorydb", "msk", "mwaa", "networkfirewall", "oam", "opensearch", "organizations",
             "paymentcryptography", "pipes", "quicksight", "ram", "rds", "redshift", "redshiftserverless",
             "rekognition", "resourceexplorer2", "resourcegroups", "rolesanywhere", "route53resolver",
@@ -1255,6 +1255,24 @@ class PartitionCrossServiceSmokeIntegrationTest {
                 .then().statusCode(201).extract().path("trustAnchor.trustAnchorArn");
         String id = arn.substring(arn.lastIndexOf('/') + 1);
         cleanup.register(() -> signed(region, "rolesanywhere").when().delete("/trustanchor/" + id));
+        PartitionMatrix.assertArnIn(partitionCase, arn);
+    }
+
+    @ParameterizedTest
+    @MethodSource(PartitionMatrix.NON_COMMERCIAL_CASES)
+    void imageBuilderInfraConfigArn(PartitionCase partitionCase) {
+        String region = offered(partitionCase, "imagebuilder");
+        String name = unique("smoke-ic", partitionCase);
+        String body = "{\"name\":\"" + name + "\",\"instanceProfileName\":\"smoke-profile\",\"clientToken\":\""
+                + name + "-tok\"}";
+        String arn = signed(region, "imagebuilder")
+                .contentType(JSON)
+                .body(body)
+                .when().put("/CreateInfrastructureConfiguration")
+                .then().statusCode(200).extract().path("infrastructureConfigurationArn");
+        cleanup.register(() -> signed(region, "imagebuilder")
+                .queryParam("infrastructureConfigurationArn", arn)
+                .when().delete("/DeleteInfrastructureConfiguration"));
         PartitionMatrix.assertArnIn(partitionCase, arn);
     }
 

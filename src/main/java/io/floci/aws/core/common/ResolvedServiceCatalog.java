@@ -66,6 +66,7 @@ import io.floci.aws.services.glue.iceberg.GlueIcebergController;
 import io.floci.aws.services.glue.iceberg.S3TablesIcebergController;
 import io.floci.aws.services.guardduty.GuardDutyController;
 import io.floci.aws.services.iam.IamAuthorizedActions;
+import io.floci.aws.services.imagebuilder.ImageBuilderController;
 import io.floci.aws.services.inspector2.Inspector2Controller;
 import io.floci.aws.services.iot.IotAuthorizerController;
 import io.floci.aws.services.iot.IotCommandController;
@@ -882,6 +883,10 @@ public class ResolvedServiceCatalog implements StorageCatalog {
                         "amplifyuibuilder", config.storage().mode(), 5000L, null, ServiceProtocol.REST_JSON,
                         protocols(ServiceProtocol.REST_JSON),
                         Set.of(), Set.of("amplifyuibuilder"), Set.of(), Set.of(AmplifyUiBuilderController.class)),
+                descriptor("imagebuilder", "imagebuilder", config.services().imagebuilder().enabled(), true,
+                        "imagebuilder", config.storage().mode(), 5000L, null, ServiceProtocol.REST_JSON,
+                        protocols(ServiceProtocol.REST_JSON),
+                        Set.of(), Set.of("imagebuilder"), Set.of(), Set.of(ImageBuilderController.class)),
                 descriptor("cognito-identity", "cognitoidentity",
                         config.services().cognitoidentity().enabled(), true,
                         "cognitoidentity", config.storage().mode(), 5000L, null, ServiceProtocol.JSON,
