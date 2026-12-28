@@ -108,12 +108,12 @@ class AthenaTableMetadataIntegrationTest {
         withDescribedView((client, database) -> {
             TableMetadata named = TableMetadata.builder().name(VIEW).parameters(Map.of()).build();
 
-            assertEquals(named, listedTable(client, database, TableAttributes.NAME));
+            assertEquals(named, listedTable(client, database, List.of(TableAttributes.NAME)));
             assertEquals(named.toBuilder().tableType("VIRTUAL_VIEW").build(),
-                    listedTable(client, database, TableAttributes.NAME, TableAttributes.TABLE_TYPE));
+                    listedTable(client, database, List.of(TableAttributes.NAME, TableAttributes.TABLE_TYPE)));
             assertEquals(List.of("id"),
-                    listedTable(client, database).columns().stream().map(Column::name).toList());
-            assertMetadataRefused(() -> listedTable(client, database, TableAttributes.TABLE_TYPE),
+                    listedTable(client, database, null).columns().stream().map(Column::name).toList());
+            assertMetadataRefused(() -> listedTable(client, database, List.of(TableAttributes.TABLE_TYPE)),
                     relayedMissingName());
         });
     }
@@ -250,7 +250,8 @@ class AthenaTableMetadataIntegrationTest {
                 .filter(listed -> listed.name().equals(database)).findFirst().orElseThrow();
     }
 
-    private static TableMetadata listedTable(AthenaClient client, String database, TableAttributes... attributes) {
+    /** The one table of the database, listed with {@code attributes}, or without the member when they are null. */
+    private static TableMetadata listedTable(AthenaClient client, String database, List<TableAttributes> attributes) {
         return client.listTableMetadata(request -> request.catalogName(AthenaService.DEFAULT_CATALOG)
                 .databaseName(database).attributesToGet(attributes)).tableMetadataList().getFirst();
     }
