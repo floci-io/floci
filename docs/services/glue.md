@@ -40,7 +40,7 @@ descriptor keeps the `AdditionalLocations`, `BucketColumns`, `SortColumns`, `Ske
 |--------|-------------|
 | CreateTable | Creates a table definition in the local Glue Data Catalog. |
 | GetTable | Returns a stored table definition and resolves schema references when possible. |
-| GetTables | Lists table definitions for a database in pages using `MaxResults` and `NextToken`, filtered by [`Expression`](#table-name-patterns). |
+| GetTables | Lists table definitions for a database in pages using `MaxResults` and `NextToken`, filtered by [`Expression`](#table-name-patterns) and cut down by [`AttributesToGet`](#table-attributes). |
 | UpdateTable | Replaces a table definition; the previous version is archived unless `SkipArchive` is set. |
 | DeleteTable | Deletes a table definition from a database. |
 | BatchDeleteTable | Deletes several tables of a database, reporting the missing ones in `Errors`. |
@@ -458,6 +458,15 @@ The `Expression` of `GetTables` is a pattern for the whole table name, in its ca
 - The rest is a regular expression. `.` is one character, so `sales.*` needs at least one after `sales`, and `sales?` finds `sale` as well as `sales`.
 
 A `*` or `|` that is escaped or in a character class is literal. AWS's reading of those is not known. A malformed pattern fails with `InvalidInputException`. Floci matches with RE2, so lookarounds, backreferences and possessive quantifiers are refused, and so is an expression that compiles too large. For a [federated S3 Tables catalog](#catalogs-and-amazon-s3-tables), `Expression` is not applied.
+
+## Table attributes
+
+The `AttributesToGet` of `GetTables` selects what is returned of each table:
+
+- `NAME` returns `Name` with `DatabaseName`, `Retention` as `0`, `IsRegisteredWithLakeFormation`, and for a [federated S3 Tables catalog](#catalogs-and-amazon-s3-tables) `CatalogId`.
+- `NAME` with `TABLE_TYPE` also returns `TableType`, when the table has one.
+
+An empty list, an unknown attribute and a list without `NAME` fail with `InvalidInputException`. AWS's API model also knows `DEFAULT` and `LATEST_ICEBERG_METADATA`, but does not document them for `GetTables`: next to `NAME`, Floci returns the whole table for them. A `NextToken` continues the listing whatever attributes the next request asks for.
 
 ## Integration with Athena
 
