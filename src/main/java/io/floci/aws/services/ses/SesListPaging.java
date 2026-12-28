@@ -311,6 +311,11 @@ public enum SesListPaging {
         return Pagination.tokenStartsWith(token, issuer + ":") || Pagination.tokenStartsWith(token, issuer + "#");
     }
 
+    /** True when {@code token} is one this list issued in {@code region} bound to some scope. */
+    boolean issuedWithScope(String token, String region) {
+        return Pagination.tokenStartsWith(token, namespace + "@" + region + "#");
+    }
+
     int pageSize(Integer requested) {
         if (requested == null) {
             return defaultPageSize;

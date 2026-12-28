@@ -101,7 +101,7 @@ class SesContactFilterServiceTest {
         assertError("BadRequestException", "1 validation error detected: Value at 'filter.filteredStatus' "
                 + "failed to satisfy constraint: Member must satisfy enum value set: [OPT_OUT, OPT_IN]",
                 () -> service.listContacts(LIST, REGION, SesListPaging.V2_LIST_CONTACTS, null, null,
-                        new ContactFilter("opt_in", null)));
+                        new ContactFilter("opt_in", null), null));
     }
 
     @Test
@@ -154,7 +154,7 @@ class SesContactFilterServiceTest {
 
     private SesContactService.ContactPage list(String listName, Integer pageSize, String token,
                                                ContactFilter filter) {
-        return service.listContacts(listName, REGION, SesListPaging.V2_LIST_CONTACTS, pageSize, token, filter);
+        return service.listContacts(listName, REGION, SesListPaging.V2_LIST_CONTACTS, pageSize, token, filter, null);
     }
 
     private static List<String> names(List<Contact> contacts) {

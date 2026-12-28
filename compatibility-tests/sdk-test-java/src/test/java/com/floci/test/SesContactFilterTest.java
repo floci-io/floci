@@ -7,6 +7,15 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import software.amazon.awssdk.services.sesv2.SesV2Client;
 import software.amazon.awssdk.services.sesv2.model.Contact;
+import software.amazon.awssdk.services.sesv2.model.ContactAttributeExpression;
+import software.amazon.awssdk.services.sesv2.model.ContactAttributeFilter;
+import software.amazon.awssdk.services.sesv2.model.ContactAttributeFilterGroup;
+import software.amazon.awssdk.services.sesv2.model.ContactAttributeLogicalOperator;
+import software.amazon.awssdk.services.sesv2.model.ContactAttributeNumberExpression;
+import software.amazon.awssdk.services.sesv2.model.ContactAttributeNumberOperator;
+import software.amazon.awssdk.services.sesv2.model.ContactAttributeStringExpression;
+import software.amazon.awssdk.services.sesv2.model.ContactAttributeStringOperator;
+import software.amazon.awssdk.services.sesv2.model.ContactAttributeType;
 import software.amazon.awssdk.services.sesv2.model.CreateContactListRequest;
 import software.amazon.awssdk.services.sesv2.model.CreateContactRequest;
 import software.amazon.awssdk.services.sesv2.model.DeleteContactListRequest;
@@ -18,6 +27,7 @@ import software.amazon.awssdk.services.sesv2.model.TopicFilter;
 import software.amazon.awssdk.services.sesv2.model.TopicPreference;
 
 import java.util.List;
+import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assumptions.assumeFalse;
@@ -38,6 +48,7 @@ class SesContactFilterTest {
         sesV2 = TestFixtures.sesV2Client(ACCOUNT_ID);
         deleteList();
         sesV2.createContactList(CreateContactListRequest.builder().contactListName(LIST)
+                .attributesSchema(Map.of("plan", ContactAttributeType.STRING, "age", ContactAttributeType.NUMBER))
                 .topics(Topic.builder().topicName("news").displayName("News")
                         .defaultSubscriptionStatus(SubscriptionStatus.OPT_IN).build())
                 .build());
@@ -47,7 +58,8 @@ class SesContactFilterTest {
                         .subscriptionStatus(SubscriptionStatus.OPT_OUT).build())
                 .build());
         sesV2.createContact(CreateContactRequest.builder().contactListName(LIST)
-                .emailAddress("no-preference@example.com").build());
+                .emailAddress("no-preference@example.com")
+                .attributesData("{\"plan\":\"Gold\",\"age\":30}").build());
     }
 
     @AfterAll
@@ -71,6 +83,31 @@ class SesContactFilterTest {
     void topicFilterUsesTheDefaultOnlyWhenAsked() {
         assertThat(optedIn(false)).isEmpty();
         assertThat(optedIn(true)).containsExactly("no-preference@example.com");
+    }
+
+    @Test
+    @DisplayName("Attribute filter selects by value and AttributesToGet returns the named attributes")
+    void attributeFilterSelectsByValue() {
+        ContactAttributeExpression gold = ContactAttributeExpression.builder()
+                .stringExpression(ContactAttributeStringExpression.builder().attributeName("plan")
+                        .operator(ContactAttributeStringOperator.EQUALS).values("gold").build()).build();
+        ContactAttributeExpression adult = ContactAttributeExpression.builder()
+                .numberExpression(ContactAttributeNumberExpression.builder().attributeName("age")
+                        .operator(ContactAttributeNumberOperator.GREATER_THAN).value(20.0).build()).build();
+
+        List<Contact> contacts = sesV2.listContacts(ListContactsRequest.builder().contactListName(LIST)
+                        .attributesToGet("age")
+                        .filter(ListContactsFilter.builder().attributeFilter(ContactAttributeFilter.builder()
+                                .logicalOperator(ContactAttributeLogicalOperator.AND)
+                                .filterGroups(ContactAttributeFilterGroup.builder()
+                                        .logicalOperator(ContactAttributeLogicalOperator.AND)
+                                        .expressions(gold, adult).build())
+                                .build()).build())
+                        .build())
+                .contacts();
+
+        assertThat(contacts).extracting(Contact::emailAddress).containsExactly("no-preference@example.com");
+        assertThat(contacts.getFirst().attributesData()).isEqualTo("{\"age\":30}");
     }
 
     private static List<String> optedIn(boolean useDefault) {
