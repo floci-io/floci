@@ -182,7 +182,8 @@ for another class fails before the retention or tags change, and the stack rolls
 creates the new group with the class the template declares. `KmsKeyId` is applied when the group is
 created; an update associates the key the template declares, or disassociates the current one when the
 template drops it, without replacing the group. A key set outside the stack stays when the template
-never declared one.
+never declared one. When a later resource fails the update, the rollback puts back the retention, KMS
+key, tags and deletion protection the group had.
 
 ## CloudWatch Logs log streams
 
