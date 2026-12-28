@@ -23,6 +23,7 @@ import regen_account_shapes
 import regen_acm_shapes
 import regen_amp_shapes
 import regen_amplify_shapes
+import regen_amplifybackend_shapes
 import regen_amplifyuibuilder_shapes
 import regen_apigateway_documentation_shapes
 import regen_apigateway_shapes
@@ -30,6 +31,7 @@ import regen_apigateway_stage_shapes
 import regen_appconfig_shapes
 import regen_appintegrations_shapes
 import regen_athena_shapes
+import regen_autoscaling_shapes
 import regen_bcm_data_exports_shapes
 import regen_bedrock_runtime_shapes
 import regen_bedrock_shapes
@@ -46,6 +48,7 @@ import regen_ecs_shapes
 import regen_eks_shapes
 import regen_backup_shapes
 import regen_codebuild_shapes
+import regen_globalaccelerator_shapes
 import regen_kinesisanalytics_shapes
 import regen_marketplace_discovery_shapes
 import regen_memorydb_shapes
@@ -88,6 +91,7 @@ import regen_tagging_shapes
 import regen_wafv2_api_key_shapes
 import regen_wafv2_shapes
 import regen_marketplace_reporting_shapes
+import regen_translate_shapes
 import request_shapes as r
 
 
@@ -570,6 +574,8 @@ def test_build_constraints_output_is_stable():
     (regen_account_shapes, "account/2021-02-01", "account-request-shapes.json", {}),
     (regen_acm_shapes, "acm/2015-12-08", "acm-request-shapes.json", {"prepare": regen_acm_shapes.prepare}),
     (regen_bcm_data_exports_shapes, "bcm-data-exports/2023-11-26", "bcm-data-exports-request-shapes.json", {}),
+    (regen_translate_shapes, "translate/2017-07-01", "translate-request-shapes.json",
+     {"prepare": r.drop_blob_and_timestamp_members}),
     (regen_identitystore_shapes, "identitystore/2020-06-15", "identitystore-request-shapes.json", {}),
     (regen_cognito_identity_shapes, "cognito-identity/2014-06-30", "cognito-identity-request-shapes.json", {}),
     (regen_appconfig_shapes, "appconfig/2019-10-09", "appconfig-request-shapes.json",
@@ -579,6 +585,7 @@ def test_build_constraints_output_is_stable():
     (regen_marketplace_discovery_shapes, "marketplace-discovery/2026-02-05",
      "marketplace-discovery-request-shapes.json", {}),
     (regen_cloudmap_shapes, "servicediscovery/2017-03-14", "cloudmap-request-shapes.json", {}),
+    (regen_globalaccelerator_shapes, "globalaccelerator/2018-08-08", "globalaccelerator-request-shapes.json", {}),
     (regen_sesv2_multi_region_endpoint_shapes, "sesv2/2019-09-27",
      "sesv2-multi-region-endpoint-request-shapes.json", {}),
     (regen_detective_shapes, "detective/2018-10-26", "detective-request-shapes.json",
@@ -591,6 +598,8 @@ def test_build_constraints_output_is_stable():
     (regen_rum_shapes, "rum/2018-05-10", "rum-request-shapes.json",
      {"prepare": r.drop_blob_and_timestamp_members}),
     (regen_servicequotas_shapes, "service-quotas/2019-06-24", "servicequotas-request-shapes.json", {}),
+    (regen_autoscaling_shapes, "autoscaling/2011-01-01", "autoscaling-request-shapes.json",
+     {"prepare": r.drop_blob_and_timestamp_members}),
     (regen_mwaa_shapes, "mwaa/2020-07-01", "mwaa-request-shapes.json",
      {"prepare": r.widen_partition_and_region}),
     (regen_control_catalog_shapes, "controlcatalog/2018-05-10", "control-catalog-request-shapes.json", {}),
@@ -675,18 +684,34 @@ def test_the_amplify_script_runs_the_shared_main_with_every_operation(monkeypatc
     })]
 
 
-def test_the_amplify_ui_builder_script_runs_the_shared_main_with_every_operation(monkeypatch):
+def test_members_are_named_as_they_are_sent():
+    model = {"shapes": {"Id": {"type": "string"}, "Request": {"type": "structure", "required": ["AppId"], "members": {
+        "AppId": {"shape": "Id", "locationName": "appId"}, "Name": {"shape": "Id"}}}}}
+
+    assert r.name_members_as_sent(model)["shapes"]["Request"] == {"type": "structure", "required": ["appId"], "members": {
+        "appId": {"shape": "Id", "locationName": "appId"}, "Name": {"shape": "Id"}}}
+
+    with pytest.raises(ValueError, match="sent by one name"):
+        r.name_members_as_sent({"shapes": {"Request": {"type": "structure", "members": {
+            "AppId": {"shape": "Id", "locationName": "id"}, "Id": {"shape": "Id", "locationName": "id"}}}}})
+
+
+@pytest.mark.parametrize("script, model, prepare", [
+    (regen_amplifybackend_shapes, "amplifybackend/2020-08-11", r.name_members_as_sent),
+    (regen_amplifyuibuilder_shapes, "amplifyuibuilder/2021-08-11", r.widen_partition_and_region),
+])
+def test_the_amplify_studio_scripts_run_the_shared_main_with_every_operation(monkeypatch, script, model, prepare):
     calls = []
     monkeypatch.setattr(r, "main", lambda argv, **kwargs: calls.append((argv, kwargs)) or 0)
 
-    assert regen_amplifyuibuilder_shapes.main(["--check"]) == 0
+    assert script.main(["--check"]) == 0
     assert calls == [(["--check"], {
-        "script": regen_amplifyuibuilder_shapes.__file__,
-        "model": Path("amplifyuibuilder/2021-08-11"),
-        "output": r.REPO_ROOT / "src/main/resources/aws/amplifyuibuilder-request-shapes.json",
-        "description": regen_amplifyuibuilder_shapes.__doc__,
+        "script": script.__file__,
+        "model": Path(model),
+        "output": r.REPO_ROOT / f"src/main/resources/aws/{model.split('/')[0]}-request-shapes.json",
+        "description": script.__doc__,
         "constraints": True,
-        "prepare": r.widen_partition_and_region,
+        "prepare": prepare,
     })]
 
 
@@ -723,17 +748,20 @@ def test_the_amplify_enums_take_the_recorded_order_and_refuse_a_stale_one():
     regen_account_shapes,
     regen_acm_shapes,
     regen_bcm_data_exports_shapes,
+    regen_translate_shapes,
     regen_identitystore_shapes,
     regen_cognito_identity_shapes,
     regen_appconfig_shapes,
     regen_marketplace_reporting_shapes,
     regen_marketplace_discovery_shapes,
     regen_cloudmap_shapes,
+    regen_globalaccelerator_shapes,
     regen_sesv2_multi_region_endpoint_shapes,
     regen_detective_shapes,
     regen_appintegrations_shapes,
     regen_rum_shapes,
     regen_servicequotas_shapes,
+    regen_autoscaling_shapes,
     regen_tagging_shapes,
     regen_control_catalog_shapes,
     regen_cloudcontrol_shapes,

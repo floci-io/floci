@@ -11,7 +11,8 @@ import java.util.Map;
  * its HTTP status; the {@code headers} the request goes on with besides its own, in place of any it has of those
  * names; how long the interface may send nothing before the request is given up, {@code idleTimeout}, or null for
  * the proxy's own; and whether the interface serves HTTPS, {@code tls}, with a certificate of its own making that
- * nothing could check, as one in a container Floci started does, in place of HTTP.
+ * nothing could check, as one in a container Floci started does, or its cluster's own, which need not name the address
+ * Floci reaches it at, in place of HTTP.
  */
 public record AppUiRoute(String host, int port, Map<String, String> rewrites, Runnable unreachable, int status,
                          String refusal, int unansweredStatus, String unanswered, Map<String, String> headers,
@@ -54,7 +55,10 @@ public record AppUiRoute(String host, int port, Map<String, String> rewrites, Ru
                 headers, idleTimeout, tls);
     }
 
-    /** This route, its interface serving HTTPS with a certificate of its own making, which the proxy takes as it is. */
+    /**
+     * This route, its interface serving HTTPS with a certificate of its own making, or its cluster's own, which the
+     * proxy takes as it is.
+     */
     public AppUiRoute withTls() {
         return new AppUiRoute(host, port, rewrites, unreachable, status, refusal, unansweredStatus, unanswered,
                 headers, idleTimeout, true);

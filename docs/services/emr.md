@@ -293,16 +293,23 @@ EMR, a certificate whose common name is not the wildcard of the nodes' private D
 interfaces over TLS too, on ports 9871 and 9865, beside HTTP on 9870 and 9864, as the guide lists both for every cluster
 ("View web interfaces hosted on Amazon EMR clusters"): the node's `hdfs-site` gets `dfs.http.policy` `HTTP_AND_HTTPS`,
 under the cluster's own. Floci publishes neither port, so clients reach them from the cluster's network, as its steps
-do; it runs no JournalNode. A configuration with no `S3Object`, or a zip file that cannot be read from S3, is no zip
-file, is larger than 1 MiB with its files inflated, lacks either file, holds a key or certificate that cannot be read,
-or a key that is not its first certificate's keeps the node from starting, so the step that started it fails ("The step
-could not start: ..."), where EMR fails the cluster as it starts. A private key a passphrase protects fails in AWS's
-words, "Failed to read the private key from /emr/instance-controller/emr-encryption/privateKey.pem" ("Using PEM
-certificates"); the other failures are in Floci's, as AWS documents none. A step's own container holds neither the key
-stores nor the files that name them. Certificates that EMR makes itself (`EMR`) or that a Java class of the customer's
-provides (`Custom`) are not made, so a cluster with them has Spark's AES and no TLS. The TLS of the other endpoints
-certificates are for, the web interfaces of YARN and Spark's history server among them, is not applied; the endpoints
-that use SASL also need Kerberos, which Floci does not run.
+do; it runs no JournalNode. From `emr-7.3.0` its YARN's web interfaces serve TLS alone too: the ResourceManager on port
+8088, the timeline server on 8188, each NodeManager on 8044 and the JobHistory server on 19890, as the guide lists them
+for TLS; their `yarn-site` gets `yarn.http.policy` `HTTPS_ONLY` and their `mapred-site`
+`mapreduce.jobhistory.http.policy` `HTTPS_ONLY`, under the cluster's own, as "To disable HTTPS for the YARN web
+application endpoints, configure yarn.http.policy = HTTP_ONLY", and a node's instance group's over the cluster's for its
+NodeManager. Its steps' jobs take the policies too. Floci's application UI links reach them over HTTPS, taking the
+certificate as it is, as Floci reaches them at an address of its own, and Floci's Hue reaches them over HTTPS without
+checking it, as AWS documents no setting of Hue's for them. A configuration with no `S3Object`, or a zip file that
+cannot be read from S3, is no zip file, is larger than 1 MiB with its files inflated, lacks either file, holds a key or
+certificate that cannot be read, or a key that is not its first certificate's keeps the node from starting, so the step
+that started it fails ("The step could not start: ..."), where EMR fails the cluster as it starts. A private key a
+passphrase protects fails in AWS's words, "Failed to read the private key from
+/emr/instance-controller/emr-encryption/privateKey.pem" ("Using PEM certificates"); the other failures are in Floci's,
+as AWS documents none. A step's own container holds neither the key stores nor the files that name them. Certificates
+that EMR makes itself (`EMR`) or that a Java class of the customer's provides (`Custom`) are not made, so a cluster with
+them has Spark's AES and no TLS. The TLS of the other endpoints certificates are for, the web interface of Spark's
+history server among them, is not applied; the endpoints that use SASL also need Kerberos, which Floci does not run.
 A cluster made with `RunJobFlow`'s uniform form, `MasterInstanceType`, `SlaveInstanceType` and `InstanceCount` in place
 of `InstanceGroups` or `InstanceFleets`, gets the instance groups that form describes: "If the value is 1, the same
 instance serves as both the master and core and task node. If the value is greater than 1, one instance is the master
@@ -721,32 +728,35 @@ AWS's; one changed, past its hour or given before Floci restarted opens a `403` 
 `404`.
 
 In the `docker` mode, an on-cluster UI that runs on the cluster's primary node opens for real: the `ResourceManager`
-("YARN ResourceManager | http://master-public-dns-name:8088/"), an `ApplicationMaster` through the ResourceManager's
-web proxy, and the `JobHistoryServer`, on a cluster whose primary node runs YARN (see **YARN**), and on one with Spark
-its `SparkHistoryServer` ("Spark HistoryServer | http://master-public-dns-name:18080/"). A step's Spark on the
-cluster's YARN keeps its event logs where "By default, Amazon EMR stores event logs", "the /var/log/spark/apps directory
-of HDFS" (`spark.eventLog.dir`, unless the cluster's `spark-defaults` give another, which the server then does not
-read), and gives the server's address as `spark.yarn.historyServer.address`, so an ended application's tracking URL
-leads to its page there; the server reads that folder only, whatever the cluster's `spark.history.*` settings say. On a
-cluster with Hadoop, the `YarnTimelineService`, Hadoop's YARN timeline server on its own default port, 8188, with its
-store on the primary node's volume, which the ResourceManager publishes its applications to and which, as no source
-gives how EMR's Tez reaches it, a Hive step's Tez logs its DAGs to through its REST interface; and on one with Tez too,
-where its image has Tez (a cluster with Hive, or Floci's Pig), the `TezUI` ("Tez |
-http://master-public-dns-name:8080/tez-ui"), Tez's own page, whose configuration names the
-timeline server and the ResourceManager, both of which answer its requests from its own host. Each opens on a host of
-its own, as AWS's application UIs are on hosts of their own under "emrappui-prod.us-east-1.amazonaws.com", which "are
-registered in the Public Suffix List": `http://<secret>-<port>.emrappui.<Floci's host and port>/`, the secret 26
-random letters and digits that only this link holds, so the host itself is the link's authority, as the interface
-takes no AWS credentials. Floci's host must resolve its subdomains: `localhost` and `localhost.floci.io` do, and Floci's
-TLS certificate names `*.emrappui.localhost` and `*.emrappui.localhost.floci.io`. Requests to the host go on to that
-port of the primary node, which Floci reaches at a port Docker publishes on the host's loopback interface alone, or,
-Floci in a container, on the cluster's network, which its container joins; the node's daemons write their links to
-one another by the node's name, and Floci makes each such link, in the text it sends, a link to that interface's own
-host under the same secret, so the ResourceManager's links to a job's history and to its containers' logs on the
-NodeManager of a primary node that works open too. A NodeManager on a core or task node, which Floci does not reach,
-keeps its links as written. The link lasts an hour, as the page's does, after which its host answers with a `403`
-page; once its cluster has ended, its host answers with a `404` one. A request's body goes on to the interface as it
-arrives, and an interface that sends nothing for a minute has the request given up with a `502` page.
+("YARN ResourceManager | http://master-public-dns-name:8088/"), an `ApplicationMaster` through the ResourceManager's web
+proxy, and the `JobHistoryServer`, on a cluster whose primary node runs YARN (see **YARN**), and on one with Spark its
+`SparkHistoryServer` ("Spark HistoryServer | http://master-public-dns-name:18080/"). A step's Spark on the cluster's
+YARN keeps its event logs where "By default, Amazon EMR stores event logs", "the /var/log/spark/apps directory of HDFS"
+(`spark.eventLog.dir`, unless the cluster's `spark-defaults` give another, which the server then does not read), and
+gives the server's address as `spark.yarn.historyServer.address`, so an ended application's tracking URL leads to its
+page there; the server reads that folder only, whatever the cluster's `spark.history.*` settings say. On a cluster with
+Hadoop, the `YarnTimelineService`, Hadoop's YARN timeline server on its own default port, 8188, with its store on the
+primary node's volume, which the ResourceManager publishes its applications to and which, as no source gives how EMR's
+Tez reaches it, a Hive step's Tez logs its DAGs to through its REST interface; and on one with Tez too, where its image
+has Tez (a cluster with Hive, or Floci's Pig), the `TezUI` ("Tez | http://master-public-dns-name:8080/tez-ui"), Tez's
+own page, whose configuration names the timeline server and the ResourceManager, both of which answer its requests from
+its own host. Each opens on a host of its own, as AWS's application UIs are on hosts of their own under
+"emrappui-prod.us-east-1.amazonaws.com", which "are registered in the Public Suffix List":
+`http://<secret>-<port>.emrappui.<Floci's host and port>/`, the secret 26 random letters and digits that only this link
+holds, so the host itself is the link's authority, as the interface takes no AWS credentials. Floci's host must resolve
+its subdomains: `localhost` and `localhost.floci.io` do, and Floci's TLS certificate names `*.emrappui.localhost` and
+`*.emrappui.localhost.floci.io`. Requests to the host go on to that port of the primary node, which Floci reaches at a
+port Docker publishes on the host's loopback interface alone, or, Floci in a container, on the cluster's network, which
+its container joins; the node's daemons write their links to one another by the node's name, and Floci makes each such
+link, in the text it sends, a link to that interface's own host under the same secret, so the ResourceManager's links to
+a job's history and to its containers' logs on the NodeManager of a primary node that works open too. A NodeManager on a
+core or task node, which Floci does not reach, keeps its links as written. On a cluster whose YARN serves its web
+interfaces over TLS, from `emr-7.3.0` with a security configuration's `PEM` certificates (see [Cluster
+lifecycle](#cluster-lifecycle)), Floci reaches them over HTTPS on the ports the guide lists for TLS, the JobHistory
+server on 19890, and makes their `https` links links to their hosts too. The link lasts an hour, as the page's does,
+after which its host answers with a `403` page; once its cluster has ended, its host answers with a `404` one. A
+request's body goes on to the interface as it arrives, and an interface that sends nothing for a minute has the request
+given up with a `502` page.
 
 * **CreatePersistentAppUI** takes an EMR cluster's ARN of the account in the Region as its `TargetResourceArn`; Floci
   keeps none for an EMR on EKS virtual cluster. The persistent Spark History Server is there "Starting with Amazon
@@ -1030,10 +1040,14 @@ holding the driver and its executors, or a command or a script. The cluster itse
   The images hold EMR Serverless's build of Tez, whose `tez-site.xml` names its own plugins, so on YARN Hive runs the
   stock classes from the same jars, with an application master of 1 GB and tasks of 768 MB and one virtual core, and
   Tez's own DAG recovery folder, in the application's staging folder, rather than the image's folder on the
-  application master's host, which EMR Serverless gives each one to itself and two on one node would share. It gets
-  the cluster's `core-site`,
-  `tez-site` and `hive-site` properties, each a `--hiveconf`, then the step's own arguments, so a `--hiveconf` of
-  the step's wins over a classification's, as it does over `hive-site.xml`; the cluster's `hive-env` exports are its
+  application master's host, which EMR Serverless gives each one to itself and two on one node would share. Its
+  containers read the node's Hadoop configuration too (`tez.classpath.add-hadoop-conf`), as the image's `tez-site.xml`
+  has Tez take the cluster's Hadoop libraries, whose class path starts with it, so its application master trusts a
+  security configuration's certificates as the node does. Its YARN clients get the cluster's ResourceManager addresses
+  and YARN HTTP policy, as a Spark step's `yarn-site.xml` has them, which the application master runs on too, so it
+  logs its DAGs to the timeline server over HTTPS where that serves HTTPS alone. It gets the cluster's `core-site`,
+  `tez-site` and `hive-site` properties, each a `--hiveconf`, then the step's own arguments, so a `--hiveconf` of the
+  step's wins over a classification's, as it does over `hive-site.xml`; the cluster's `hive-env` exports are its
   environment. Floci's settings come before them all, and any of them replaces one: S3A on Floci's S3 for `s3://`,
   where Tez runs, the cluster's HDFS, and its metastore. "By default, Hive records metastore information in a
   MySQL database on the primary node's file system", which Floci keeps in a Derby database of the metastore service

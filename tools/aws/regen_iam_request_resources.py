@@ -160,7 +160,9 @@ type's has, which the condition resolver fills from the ARN the action acts on;
 and, for every namespace read, `resourceKeys` the type's other condition keys that name a member of its botocore shape
 (`ec2:Vpc` a network interface's `VpcId`, `ec2:VolumeSize` a volume's `Size` after the type's own name,
 `ram:ResourceShareName` a resource share's `name`), which its service answers from the resource it holds, as an ARN
-where the reference types the key as one. In a namespace `STRUCTURE_KEYS` opts in, an ARN
+where the reference types the key as one; an ARN key no member names is the member named as the key followed by
+`Arn`, holding that ARN (`ecs:cluster`, "the ARN of an Amazon ECS cluster", a service deployment's `clusterArn`). In a
+namespace `STRUCTURE_KEYS` opts in, an ARN
 key named as another type with a word before it names the structure of the type's shape that begins with the key's
 name, whose members fill that type's ARN (`ec2:AccepterVpc` a peering connection's `AccepterVpcInfo`, its `VpcId`,
 `Region` and owning account), or, where no structure does, the member holding that type's id (`ec2:ParentSnapshot` a
@@ -1622,8 +1624,10 @@ def resource_keys(documents: list[dict], data: Path, namespaces: dict[str, list[
     shape's own name (`ec2:VolumeSize` a `Volume`'s `Size`), holding a scalar. Each is `{"member": <member>}`, with
     `"arn": <type>` where the reference types the key as an ARN and the namespace has a type named as the key (`ec2:Vpc`
     takes a `vpc` ARN); an ARN key with no such type is left out, as are keys with a variable and keys no member names,
-    but in a namespace `STRUCTURE_KEYS` opts in (`structure_key`), where an ARN key named as another type with a word
-    before it is the structure member that fills that type's ARN, with `"fill"` its members by the variable each fills,
+    but an ARN key whose name followed by `Arn` names a member holding a scalar, which is that member, the ARN it holds
+    being the key's (`_arn_member`: `ecs:cluster` a service deployment's `clusterArn`), and in a namespace
+    `STRUCTURE_KEYS` opts in (`structure_key`), where an ARN key named as another type with a word before it is the
+    structure member that fills that type's ARN, with `"fill"` its members by the variable each fills,
     or, where the shape has no such structure, the member holding that type's id (`ec2:ParentSnapshot` a volume's
     `SnapshotId`). A key the namespace's `ALIAS_KEY_SOURCES` gives as one of a few aliases or an account's ID also has
     `"alias"`, the member documented as holding one of those aliases (`_alias_member`), read first. A key no member
@@ -1669,6 +1673,11 @@ def resource_keys(documents: list[dict], data: Path, namespaces: dict[str, list[
                     continue
                 named = key.split(":", 1)[1].lower()
                 member = _member_named(named, members) or _member_after(named, shape_name, members)
+                held = _arn_member(named, members, shapes) \
+                    if member is None and "ARN" in key_types.get(key, []) else None
+                if held is not None:
+                    keys[key] = {"member": held}
+                    continue
                 if member is None and namespace in STRUCTURE_KEYS and "ARN" in key_types.get(key, []):
                     structured = structure_key(named, shape, shapes, by_shape_name, formats, resource["Name"])
                     if structured is not None:
@@ -1741,6 +1750,14 @@ def _member_named(named: str, members: dict[str, tuple[str, str]]) -> tuple[str,
     """The member, of `members` by lowered name, that a lowered name names, as itself or without its `Id` (`vpc` a
     `VpcId`); None for neither."""
     return members.get(named) or members.get(named + "id")
+
+
+def _arn_member(named: str, members: dict[str, tuple[str, str]], shapes: dict) -> str | None:
+    """The member, of `members` by lowered name, that holds the ARN a key typed as an ARN gives, named as the key's
+    lowered name followed by `arn` (`ecs:cluster` a service deployment's `clusterArn`), holding a scalar; None for
+    none."""
+    member = members.get(named + "arn")
+    return member[0] if member and shapes.get(member[1], {}).get("type") in SCALAR_SHAPES else None
 
 
 def _member_after(named: str, shape_name: str, members: dict[str, tuple[str, str]]) -> tuple[str, str] | None:

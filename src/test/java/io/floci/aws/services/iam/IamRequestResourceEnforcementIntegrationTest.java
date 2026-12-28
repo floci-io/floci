@@ -3163,11 +3163,21 @@ class IamRequestResourceEnforcementIntegrationTest {
         refusedJson(serviceQuota(user, "L-00000000"), "servicequotas:GetServiceQuota");
     }
 
-    /** A translation is checked on the terminology its {@code TerminologyNames} give, {@code terminology/<name>}. */
+    /**
+     * A translation is checked on the terminology its {@code TerminologyNames} give, by the ARN Translate stores it
+     * under, {@code terminology/<name>/LATEST}.
+     */
     @Test
     void aTranslationIsCheckedOnTheTerminologyItNames() {
         String name = "res-terminology-" + suffix();
-        String arn = "arn:aws:translate:" + REGION + ":" + ACCOUNT + ":terminology/" + name;
+        String arn = "arn:aws:translate:" + REGION + ":" + ACCOUNT + ":terminology/" + name + "/LATEST";
+        adminJson("translate", "AWSShineFrontendService_20170701.ImportTerminology")
+                .body("{\"Name\":\"" + name + "\",\"MergeStrategy\":\"OVERWRITE\",\"TerminologyData\":{"
+                        + "\"Format\":\"CSV\",\"File\":\"" + Base64.getEncoder()
+                        .encodeToString("en,fr\nhello,bonjour\n".getBytes(StandardCharsets.UTF_8)) + "\"}}")
+                .post("/").then().statusCode(200);
+        cleanup.register(() -> adminJson("translate", "AWSShineFrontendService_20170701.DeleteTerminology")
+                .body("{\"Name\":\"" + name + "\"}").post("/").then().statusCode(200));
         String text = "\"Text\":\"hello\",\"SourceLanguageCode\":\"en\",\"TargetLanguageCode\":\"fr\"";
         String document = "\"Document\":{\"Content\":\""
                 + Base64.getEncoder().encodeToString("hello".getBytes(StandardCharsets.UTF_8))

@@ -57,7 +57,7 @@ class PartitionCrossServiceSmokeIntegrationTest {
             "paymentcryptography", "pipes", "quicksight", "ram", "rds", "redshift", "redshiftserverless",
             "rekognition", "resourceexplorer2", "resourcegroups", "rolesanywhere", "route53resolver",
             "s3tables", "s3vectors", "sagemaker", "scheduler", "secretsmanager", "servicequotas", "ses", "signer", "sns", "sqs",
-            "stepfunctions", "timestreaminfluxdb", "transfer", "verifiedpermissions", "wafv2",
+            "stepfunctions", "timestreaminfluxdb", "transfer", "translate", "verifiedpermissions", "wafv2",
             "xray");
 
     private static final String JSON_1_0 = "application/x-amz-json-1.0";
@@ -83,6 +83,23 @@ class PartitionCrossServiceSmokeIntegrationTest {
                 .post("/").then().statusCode(200).extract().path("CollectionArn");
         cleanup.register(() -> signed(region, "rekognition").contentType(JSON_1_1)
                 .header("X-Amz-Target", "RekognitionService.DeleteCollection").body(body).post("/"));
+        PartitionMatrix.assertArnIn(partitionCase, arn);
+    }
+
+    @ParameterizedTest
+    @MethodSource(PartitionMatrix.NON_COMMERCIAL_CASES)
+    void translateTerminologyArn(PartitionCase partitionCase) {
+        String region = offered(partitionCase, "translate");
+        String name = unique("smoke-terms", partitionCase);
+        String file = Base64.getEncoder().encodeToString("en,de\ncloud,Wolke\n".getBytes(StandardCharsets.UTF_8));
+        String arn = signed(region, "translate").contentType(JSON_1_1)
+                .header("X-Amz-Target", "AWSShineFrontendService_20170701.ImportTerminology")
+                .body("{\"Name\":\"" + name + "\",\"MergeStrategy\":\"OVERWRITE\",\"TerminologyData\":{\"File\":\""
+                        + file + "\",\"Format\":\"CSV\"}}")
+                .post("/").then().statusCode(200).extract().path("TerminologyProperties.Arn");
+        cleanup.register(() -> signed(region, "translate").contentType(JSON_1_1)
+                .header("X-Amz-Target", "AWSShineFrontendService_20170701.DeleteTerminology")
+                .body("{\"Name\":\"" + name + "\"}").post("/"));
         PartitionMatrix.assertArnIn(partitionCase, arn);
     }
 

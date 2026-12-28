@@ -60,6 +60,8 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
@@ -1117,6 +1119,18 @@ class EcsCfnProvisionerTest {
     }
 
     @Test
+    void aTaskDefinitionTagWithAReservedKeyIsRefusedBeforeTheRevisionIsRegistered() {
+        ObjectNode props = mapper.createObjectNode().put("Family", "web");
+        props.putArray("Tags").addObject().put("Key", "aws:team").put("Value", "core");
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> provisioner.provision(resource("AWS::ECS::TaskDefinition", "TaskDef"), props, ctx()));
+
+        assertEquals("Tag keys cannot start with aws:, which is reserved for AWS use.", refused.getMessage());
+        verify(ecs, never()).registerTaskDefinition(any(RegisterTaskDefinitionRequest.class), anyString());
+    }
+
+    @Test
     void aTaskDefinitionUpdateDeregistersTheDisplacedRevisionAfterCommit() {
         TaskDefinition next = new TaskDefinition();
         next.setTaskDefinitionArn(TASK_DEF_ARN.replace(":3", ":4"));
@@ -1397,6 +1411,54 @@ class EcsCfnProvisionerTest {
 
         verify(ecs, times(2)).updateClusterSettings("web", priorSettings, REGION);
         assertFalse(previous.getAttributes().containsKey(CfnRollback.ECS_CLUSTER_SETTINGS_SNAPSHOT_ATTR));
+    }
+
+    @Test
+    void aFailedTaskDefinitionTagUpdatePutsBackTheTagsItRemoved() {
+        doThrow(new AwsException("ServerException", "write failed", 500))
+                .when(ecs).tagResource(TASK_DEF_ARN, Map.of("env", "prod"));
+
+        StackResource attempted = replaceTeamTagWithEnvTag();
+
+        InOrder calls = inOrder(ecs);
+        calls.verify(ecs).untagResource(TASK_DEF_ARN, List.of("team"));
+        calls.verify(ecs).tagResource(TASK_DEF_ARN, Map.of("team", "core"));
+        assertFalse(attempted.getAttributes().containsKey(EcsCfnProvisioner.TASK_DEFINITION_TAGS_SNAPSHOT_ATTR));
+    }
+
+    @Test
+    void aTaskDefinitionTagRestoreThatFailedIsRetriedWhenTheRollbackIsContinued() {
+        doThrow(new AwsException("ServerException", "write failed", 500)).when(ecs).tagResource(any(), any());
+        StackResource attempted = replaceTeamTagWithEnvTag();
+        StackResource previous = resource("AWS::ECS::TaskDefinition", "TaskDef");
+        previous.setPhysicalId(TASK_DEF_ARN);
+        provisioner.mergeFailedUpdateResourceTracking(previous, attempted);
+        clearInvocations(ecs);
+        doNothing().when(ecs).tagResource(any(), any());
+
+        assertTrue(provisioner.rollbackUpdate(previous));
+
+        verify(ecs).tagResource(TASK_DEF_ARN, Map.of("team", "core"));
+        assertFalse(previous.getAttributes().containsKey(EcsCfnProvisioner.TASK_DEFINITION_TAGS_SNAPSHOT_ATTR));
+    }
+
+    /** A tag-only update, expected to fail, from {@code team=core} to {@code env=prod}. */
+    private StackResource replaceTeamTagWithEnvTag() {
+        TaskDefinition prior = new TaskDefinition();
+        prior.setTaskDefinitionArn(TASK_DEF_ARN);
+        prior.setStatus(EcsService.STATUS_ACTIVE);
+        prior.setTags(Map.of("team", "core"));
+        when(ecs.describeTaskDefinition(TASK_DEF_ARN, REGION)).thenReturn(prior);
+        StackResource attempted = resource("AWS::ECS::TaskDefinition", "TaskDef");
+        assertThrows(AwsException.class, () -> provisioner.provision(attempted, taskDefinitionTagged("env", "prod"),
+                ctx(TASK_DEF_ARN, taskDefinitionTagged("team", "core"))));
+        return attempted;
+    }
+
+    private ObjectNode taskDefinitionTagged(String key, String value) {
+        ObjectNode props = mapper.createObjectNode().put("Family", "web");
+        props.putArray("Tags").addObject().put("Key", key).put("Value", value);
+        return props;
     }
 
     @Test

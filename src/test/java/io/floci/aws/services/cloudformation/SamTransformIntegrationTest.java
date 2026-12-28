@@ -198,6 +198,63 @@ class SamTransformIntegrationTest {
         assertEquals(functionArn + ":live", statement.path("Resource").asString());
     }
 
+    /** The function's policy lets API Gateway in for the event's route of the API the stack creates, and no other. */
+    @Test
+    void samApiEventGrantsTheFunctionToItsRouteAlone() {
+        String stackName = "sam-api-grant-" + Long.toString(System.nanoTime(), 36);
+        String functionName = stackName + "-fn";
+        stacksToDelete.add(stackName);
+
+        given()
+            .contentType("application/x-www-form-urlencoded")
+            .formParam("Action", "CreateStack")
+            .formParam("StackName", stackName)
+            .formParam("TemplateBody", """
+                Transform: AWS::Serverless-2016-10-31
+                Resources:
+                  Fn:
+                    Type: AWS::Serverless::Function
+                    Properties:
+                      FunctionName: %s
+                      Runtime: nodejs22.x
+                      Handler: index.handler
+                      InlineCode: "exports.handler = async () => ({ statusCode: 200 });"
+                      Events:
+                        Item:
+                          Type: Api
+                          Properties:
+                            Path: /items/{id}
+                            Method: get
+                """.formatted(functionName))
+            .formParam("Capabilities.member.1", "CAPABILITY_IAM")
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200);
+        waitForStackStatus(stackName, "CREATE_COMPLETE");
+
+        String apiId = given()
+            .contentType("application/x-www-form-urlencoded")
+            .formParam("Action", "DescribeStackResource")
+            .formParam("StackName", stackName)
+            .formParam("LogicalResourceId", "ServerlessRestApi")
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .extract().path("**.find { it.name() == 'PhysicalResourceId' }.text()");
+        JsonNode statements = JacksonConfig.jsonMapper().readTree(given()
+        .when()
+            .get("/2015-03-31/functions/" + functionName + "/policy")
+        .then()
+            .statusCode(200)
+            .extract().<String>path("Policy")).path("Statement");
+        assertEquals(1, statements.size());
+        assertEquals("apigateway.amazonaws.com", statements.at("/0/Principal/Service").asString());
+        assertEquals("arn:aws:execute-api:us-east-1:000000000000:" + apiId + "/*/GET/items/*",
+                statements.at("/0/Condition/ArnLike/AWS:SourceArn").asString());
+    }
+
     @Test
     @Tag("docker")
     void samFunction_withAutoPublishAlias_createsVersionAndAlias() throws Exception {

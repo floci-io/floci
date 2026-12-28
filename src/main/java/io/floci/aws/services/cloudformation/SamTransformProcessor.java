@@ -3,7 +3,6 @@ package io.floci.aws.services.cloudformation;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.JsonNodes;
-import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.services.cloudformation.provisioners.ApiGatewayRestApiCfnProvisioner;
 import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
@@ -20,6 +19,7 @@ import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Function;
@@ -49,6 +49,10 @@ class SamTransformProcessor {
 
     /** A {@code ${Name}} reference in an {@code Fn::Sub} string, as SAM matches one. */
     private static final Pattern SUB_REFERENCE = Pattern.compile("\\$\\{([A-Za-z0-9.]+|AWS::[A-Z][A-Za-z]*)}");
+
+    /** A parameter of a REST API's path, and of an HTTP API's, that SAM writes {@code *} for in a permission. */
+    private static final Pattern REST_API_PARAMETER = Pattern.compile("\\{[a-zA-Z0-9._-]+\\+?}");
+    private static final Pattern HTTP_API_PARAMETER = Pattern.compile("\\{([a-zA-Z0-9._-]+|proxy\\+)}");
 
     /** What SAM accepts as a logical id. */
     private static final Pattern ALPHANUMERIC = Pattern.compile("[A-Za-z0-9]+");
@@ -792,12 +796,24 @@ class SamTransformProcessor {
                 route.functionLogicalId() + "HttpApiPermission" + sanitize(apiLogicalId), resources);
         ObjectNode perm = objectMapper.createObjectNode();
         perm.put("Type", "AWS::Lambda::Permission");
-        ObjectNode permProps = objectMapper.createObjectNode();
+        String path = "$default".equals(route.path()) ? "" : permittedPath(route.path(), HTTP_API_PARAMETER);
+        ObjectNode permProps = SamPolicies.apiEventPermission("HttpApi", ref(apiLogicalId),
+                permittedMethod(route.httpMethod()), path);
         permProps.set("FunctionName", ref(route.functionLogicalId()));
-        permProps.put("Action", SamPolicies.permissionAction("PushEventSource._construct_permission"));
-        permProps.put("Principal", ServicePrincipals.of("apigateway"));
         perm.set("Properties", permProps);
         resources.set(permissionLogicalId, perm);
+    }
+
+    /** The method a permission names for a route's: the translator writes {@code *} for every one. */
+    private static String permittedMethod(String method) {
+        return "any".equalsIgnoreCase(method) || "x-amazon-apigateway-any-method".equalsIgnoreCase(method) ? "*"
+                : method.toUpperCase(Locale.ROOT);
+    }
+
+    /** The path a permission names for a route's: no slash at its end, each {@code parameter} a {@code *}. */
+    private static String permittedPath(String path, Pattern parameter) {
+        String trimmed = path.length() > 1 && path.endsWith("/") ? path.substring(0, path.length() - 1) : path;
+        return parameter.matcher(trimmed).replaceAll("*");
     }
 
     private Map<String, String> expandImplicitRestApiAuthorizers(String apiId, JsonNode auth,
@@ -878,10 +894,8 @@ class SamTransformProcessor {
             if (!JsonNodes.asBoolean(config.path("DisableFunctionDefaultPermissions"), false)) {
                 ObjectNode permission = objectMapper.createObjectNode();
                 permission.put("Type", "AWS::Lambda::Permission");
-                ObjectNode permissionProps = objectMapper.createObjectNode();
+                ObjectNode permissionProps = SamPolicies.apiPermission("ApiGenerator._get_permission", ref(apiId));
                 permissionProps.set("FunctionName", functionArn.deepCopy());
-                permissionProps.put("Action", SamPolicies.permissionAction("ApiGenerator._get_permission"));
-                permissionProps.put("Principal", ServicePrincipals.of("apigateway"));
                 permission.set("Properties", permissionProps);
                 resources.set(uniqueId(logicalId + "Permission", resources), permission);
             }
@@ -977,7 +991,7 @@ class SamTransformProcessor {
 
         Map<String, String> pathToResource = new LinkedHashMap<>();
         List<String> methodIds = new ArrayList<>();
-        Set<String> permissionFns = new LinkedHashSet<>();
+        List<ApiRoute> permitted = new ArrayList<>();
         Set<String> seenRoutes = new LinkedHashSet<>();
 
         for (ApiRoute r : routes) {
@@ -1004,18 +1018,17 @@ class SamTransformProcessor {
             m.set("Properties", mp);
             resources.set(methodLogicalId, m);
             methodIds.add(methodLogicalId);
-            permissionFns.add(r.functionLogicalId());
+            permitted.add(r);
         }
 
-        for (String fn : permissionFns) {
+        for (ApiRoute r : permitted) {
             ObjectNode perm = objectMapper.createObjectNode();
             perm.put("Type", "AWS::Lambda::Permission");
-            ObjectNode pp = objectMapper.createObjectNode();
-            pp.set("FunctionName", ref(fn));
-            pp.put("Action", SamPolicies.permissionAction("PushEventSource._construct_permission"));
-            pp.put("Principal", ServicePrincipals.of("apigateway"));
+            ObjectNode pp = SamPolicies.apiEventPermission("Api", ref(apiId), permittedMethod(r.httpMethod()),
+                    permittedPath(r.path(), REST_API_PARAMETER));
+            pp.set("FunctionName", ref(r.functionLogicalId()));
             perm.set("Properties", pp);
-            resources.set(uniqueId(fn + "ApiPermission", resources), perm);
+            resources.set(uniqueId(r.functionLogicalId() + "ApiPermission", resources), perm);
         }
 
         String deploymentId = uniqueId(apiId + "Deployment", resources);

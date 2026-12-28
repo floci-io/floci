@@ -1,0 +1,156 @@
+{
+  "_source": {
+    "generator": "tools/aws/regen_globalaccelerator_shapes.py",
+    "botocore": "botocore 1.45.5 (installed package)"
+  },
+  "operations": {
+    "CreateCrossAccountAttachment": "CreateCrossAccountAttachmentRequest",
+    "DeleteCrossAccountAttachment": "DeleteCrossAccountAttachmentRequest",
+    "DescribeCrossAccountAttachment": "DescribeCrossAccountAttachmentRequest",
+    "ListCrossAccountAttachments": "ListCrossAccountAttachmentsRequest",
+    "ListCrossAccountResourceAccounts": "ListCrossAccountResourceAccountsRequest",
+    "ListCrossAccountResources": "ListCrossAccountResourcesRequest",
+    "UpdateCrossAccountAttachment": "UpdateCrossAccountAttachmentRequest"
+  },
+  "shapes": {
+    "AttachmentName": {
+      "type": "string",
+      "max": 64,
+      "pattern": "[\\S\\s]+"
+    },
+    "AwsAccountId": {
+      "type": "string",
+      "min": 12,
+      "max": 12,
+      "pattern": "^\\d{12}$"
+    },
+    "CreateCrossAccountAttachmentRequest": {
+      "type": "structure",
+      "required": [
+        "Name",
+        "IdempotencyToken"
+      ],
+      "members": {
+        "Name": "AttachmentName",
+        "Principals": "Principals",
+        "Resources": "Resources",
+        "IdempotencyToken": "IdempotencyToken",
+        "Tags": "Tags"
+      }
+    },
+    "DeleteCrossAccountAttachmentRequest": {
+      "type": "structure",
+      "required": [
+        "AttachmentArn"
+      ],
+      "members": {
+        "AttachmentArn": "GenericString"
+      }
+    },
+    "DescribeCrossAccountAttachmentRequest": {
+      "type": "structure",
+      "required": [
+        "AttachmentArn"
+      ],
+      "members": {
+        "AttachmentArn": "GenericString"
+      }
+    },
+    "GenericString": {
+      "type": "string",
+      "max": 255
+    },
+    "IdempotencyToken": {
+      "type": "string",
+      "max": 255
+    },
+    "ListCrossAccountAttachmentsRequest": {
+      "type": "structure",
+      "members": {
+        "MaxResults": "MaxResults",
+        "NextToken": "GenericString"
+      }
+    },
+    "ListCrossAccountResourceAccountsRequest": {
+      "type": "structure",
+      "members": {}
+    },
+    "ListCrossAccountResourcesRequest": {
+      "type": "structure",
+      "required": [
+        "ResourceOwnerAwsAccountId"
+      ],
+      "members": {
+        "AcceleratorArn": "GenericString",
+        "ResourceOwnerAwsAccountId": "AwsAccountId",
+        "MaxResults": "MaxResults",
+        "NextToken": "GenericString"
+      }
+    },
+    "MaxResults": {
+      "type": "integer",
+      "min": 1,
+      "max": 100
+    },
+    "Principal": {
+      "type": "string",
+      "max": 256,
+      "pattern": "(^\\d{12}$|arn:.*)"
+    },
+    "Principals": {
+      "type": "list",
+      "member": "Principal"
+    },
+    "Resource": {
+      "type": "structure",
+      "members": {
+        "EndpointId": "GenericString",
+        "Cidr": "GenericString",
+        "Region": "GenericString"
+      }
+    },
+    "Resources": {
+      "type": "list",
+      "member": "Resource"
+    },
+    "Tag": {
+      "type": "structure",
+      "required": [
+        "Key",
+        "Value"
+      ],
+      "members": {
+        "Key": "TagKey",
+        "Value": "TagValue"
+      }
+    },
+    "TagKey": {
+      "type": "string",
+      "min": 1,
+      "max": 128
+    },
+    "TagValue": {
+      "type": "string",
+      "min": 0,
+      "max": 256
+    },
+    "Tags": {
+      "type": "list",
+      "member": "Tag"
+    },
+    "UpdateCrossAccountAttachmentRequest": {
+      "type": "structure",
+      "required": [
+        "AttachmentArn"
+      ],
+      "members": {
+        "AttachmentArn": "GenericString",
+        "Name": "AttachmentName",
+        "AddPrincipals": "Principals",
+        "RemovePrincipals": "Principals",
+        "AddResources": "Resources",
+        "RemoveResources": "Resources"
+      }
+    }
+  }
+}

@@ -642,6 +642,8 @@ floci:
       enabled: true
     amplify:
       enabled: true
+    amplifybackend:
+      enabled: true
     amplifyuibuilder:
       enabled: true
     imagebuilder:

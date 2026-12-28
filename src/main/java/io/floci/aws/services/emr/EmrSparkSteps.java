@@ -69,6 +69,8 @@ final class EmrSparkSteps {
     // "Change values in Hadoop's log4j.properties file", and hadoop-env "Change values in the Hadoop environment for
     // all Hadoop components", through its export classification.
     private static final String MAPRED_SITE = "mapred-site";
+    // And yarn-site, which will "Change values in YARN's yarn-site.xml file".
+    private static final String YARN_SITE = "yarn-site";
     // "Change hadoop ssl server configuration" and "Change hadoop ssl client configuration": the ssl-server.xml and
     // ssl-client.xml of a cluster's nodes (Release Guide, Hadoop's classifications).
     private static final String HADOOP_SSL_SERVER = "hadoop-ssl-server";
@@ -855,6 +857,14 @@ final class EmrSparkSteps {
     /** The properties of a cluster's {@code mapred-site}, which its steps' MapReduce gets in its mapred-site.xml. */
     static Map<String, String> mapredSite(String configurations, ObjectMapper objectMapper) {
         return properties(configurations, objectMapper, MAPRED_SITE);
+    }
+
+    /**
+     * The properties of a cluster's {@code yarn-site}, of which its nodes' and steps' {@code yarn-site.xml} get those
+     * its security configuration gave it (EmrService#securityYarnSite).
+     */
+    static Map<String, String> yarnSite(String configurations, ObjectMapper objectMapper) {
+        return properties(configurations, objectMapper, YARN_SITE);
     }
 
     /** The properties of a cluster's {@code hadoop-ssl-server}, which its nodes' ssl-server.xml gets. */

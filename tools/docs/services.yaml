@@ -229,6 +229,10 @@ services:
       - TagResourceByBody
       - TagResourcePut
       - UntagResourceByQuery
+  - service: amplifybackend
+    doc: docs/services/amplifybackend.md
+    sources:
+      - { path: services/amplifybackend/AmplifyBackendController.java, mode: rest }
   - service: amplifyuibuilder
     doc: docs/services/amplifyuibuilder.md
     sources:

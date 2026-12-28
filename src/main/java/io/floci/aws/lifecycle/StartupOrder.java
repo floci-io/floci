@@ -28,11 +28,12 @@ public final class StartupOrder {
     /**
      * Brings back the runtime behind persisted resources: containers, proxies, data planes. The RDS hooks take the
      * first offsets; a resource that registers with another one restores after it, such as ECS tasks, which register
-     * as load balancer targets, after the load balancers.
+     * as load balancer targets, after the load balancers. The EC2 metadata server starts here too, right before the
+     * EC2 instances that need it.
      */
     public static final int RUNTIME_RESTORE = 6_000;
 
-    /** The side servers containers call into, such as the EC2 metadata server. */
+    /** The side servers containers call into, such as the ECS task-role credentials server. */
     public static final int SERVERS = 7_000;
 
     /** Marks the emulator ready, unless start or ready init hooks defer that to the HTTP server's start. Always last. */

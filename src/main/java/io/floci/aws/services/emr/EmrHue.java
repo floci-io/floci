@@ -118,11 +118,14 @@ final class EmrHue {
      * for Hue's Spark notebook, its Oozie server, for Hue's Oozie editor, and its HiveServer2, for Hue's Hive editor,
      * on that node at {@code livyPort}, {@code ooziePort} and {@code hiveServerPort}, each where it is not 0, as "To
      * use the Hue Notebook for Spark, you must install Hue with Livy and Spark"; and its S3 browser on Floci's S3 where
-     * {@code s3} is not null ({@link S3}).
+     * {@code s3} is not null ({@link S3}). Its ResourceManager is reached over HTTPS where {@code yarnHttps}, and its
+     * JobHistory server on its HTTPS port where {@code jobHistoryHttps} ({@link EmrClusterStorage#yarnHttps}, {@link
+     * EmrClusterStorage#jobHistoryHttps}), their certificates taken as they are: AWS documents no setting of Hue's for
+     * them, and the cluster's certificates need not name the primary node.
      */
-    static String flociIni(String host, boolean sparkHistory, int livyPort, int ooziePort, int hiveServerPort,
-                           S3 s3) {
-        String yarn = "http://" + host + ":" + EmrClusterStorage.RESOURCE_MANAGER_WEB_PORT;
+    static String flociIni(String host, boolean sparkHistory, boolean yarnHttps, boolean jobHistoryHttps,
+                           int livyPort, int ooziePort, int hiveServerPort, S3 s3) {
+        String yarn = (yarnHttps ? "https://" : "http://") + host + ":" + EmrClusterStorage.RESOURCE_MANAGER_WEB_PORT;
         // The image's key emptied, as Hue reads the script's only where no key is set.
         StringBuilder ini = new StringBuilder()
                 .append("[").append(DESKTOP).append("]\n")
@@ -142,8 +145,12 @@ final class EmrHue {
                 .append("resourcemanager_host=").append(host).append('\n')
                 .append("resourcemanager_api_url=").append(yarn).append('\n')
                 .append("proxy_api_url=").append(yarn).append('\n')
-                .append("history_server_api_url=http://").append(host).append(':')
-                .append(EmrServerlessSparkRunner.JOB_HISTORY_WEB_PORT).append('\n');
+                .append("history_server_api_url=").append(jobHistoryHttps ? "https://" : "http://").append(host)
+                .append(':').append(jobHistoryHttps ? EmrServerlessSparkRunner.JOB_HISTORY_HTTPS_PORT
+                        : EmrServerlessSparkRunner.JOB_HISTORY_WEB_PORT).append('\n');
+        if (yarnHttps || jobHistoryHttps) {
+            ini.append("ssl_cert_ca_verify=false\n");
+        }
         if (sparkHistory) {
             ini.append("spark_history_server_url=http://").append(host).append(':')
                     .append(EmrServerlessSparkRunner.SPARK_HISTORY_WEB_PORT).append('\n');
