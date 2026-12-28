@@ -60,7 +60,6 @@ AWS::AutoScaling::AutoScalingGroup	InstanceId	accepted and ignored
 AWS::AutoScaling::AutoScalingGroup	InstanceLifecyclePolicy	accepted and ignored
 AWS::AutoScaling::AutoScalingGroup	LifecycleHookSpecificationList	accepted and ignored
 AWS::AutoScaling::AutoScalingGroup	NewInstancesProtectedFromScaleIn	accepted and ignored
-AWS::AutoScaling::AutoScalingGroup	NotificationConfigurations	accepted and ignored
 AWS::AutoScaling::AutoScalingGroup	PlacementGroup	accepted and ignored
 AWS::AutoScaling::AutoScalingGroup	SkipZonalShiftValidation	accepted and ignored
 AWS::AutoScaling::AutoScalingGroup	TrafficSources	accepted and ignored
