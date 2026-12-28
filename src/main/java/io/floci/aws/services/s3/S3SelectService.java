@@ -70,14 +70,14 @@ public class S3SelectService {
 
     /**
      * Answers a SelectObjectContent request over {@code read}, an object and an open stream over the
-     * body that matches it, and takes over closing {@code read}. A query floci-duck runs (Parquet, and
-     * JSON or CSV with a header row while it is available) reads the object itself, with
-     * {@code duckCredential}, so it is answered here. Its expression must keep to S3 Select's grammar,
-     * checked before the sidecar is called or started. The others are evaluated as the returned stream is
-     * written, a record at a time, so the object is never held in memory. A request that cannot be answered
-     * fails here, before any of the response is written; one that fails while it is written, such as on a
-     * record over S3 Select's limit, ends the stream with a request-level error message after the records
-     * selected so far.
+     * body that matches it, and takes over closing {@code read}. A query floci-duck runs (Parquet, and, while
+     * it is available, JSON, or CSV with {@code FileHeaderInfo} USE unless its {@code FieldDelimiter} is longer
+     * than one character) reads the object itself, with {@code duckCredential}, so it is answered here. Its
+     * expression must keep to S3 Select's grammar, checked before the sidecar is called or started. The others
+     * are evaluated as the returned stream is written, a record at a time, so the object is never held in memory.
+     * A request that cannot be answered fails here, before any of the response is written; one that fails while
+     * it is written, such as on a record over S3 Select's limit, ends the stream with a request-level error
+     * message after the records selected so far.
      */
     public EventStream select(S3Service.ObjectRead read, DuckCredential duckCredential, String requestXml) {
         try {
