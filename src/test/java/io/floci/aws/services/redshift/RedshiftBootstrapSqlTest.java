@@ -251,6 +251,7 @@ class RedshiftBootstrapSqlTest {
                 "floci_internal.sha1_bytes(data bytea)",
                 "floci_internal.fnv_hash_bytes(data bytea, seed bigint DEFAULT -3750763034362895579)",
                 "floci_internal.int_to_bytes(value bigint, byte_count integer, big_endian boolean DEFAULT false)",
+                "floci_internal.char_to_bytes(value character)",
                 "floci_internal.crc32c_bytes(data bytea)",
                 "pg_catalog.sha2(value pg_catalog.varbyte, bits integer)",
                 "pg_catalog.sha2(value text, bits integer)",
@@ -258,6 +259,8 @@ class RedshiftBootstrapSqlTest {
                 "pg_catalog.func_sha1(value text)",
                 "pg_catalog.fnv_hash(value text)",
                 "pg_catalog.fnv_hash(value text, seed bigint)",
+                "pg_catalog.fnv_hash(value character)",
+                "pg_catalog.fnv_hash(value character, seed bigint)",
                 "pg_catalog.fnv_hash(value pg_catalog.varbyte)",
                 "pg_catalog.fnv_hash(value pg_catalog.varbyte, seed bigint)",
                 "pg_catalog.fnv_hash(value smallint)",
@@ -289,6 +292,7 @@ class RedshiftBootstrapSqlTest {
                 "GRANT EXECUTE ON FUNCTION floci_internal.sha1_bytes(bytea) TO PUBLIC;",
                 "GRANT EXECUTE ON FUNCTION floci_internal.fnv_hash_bytes(bytea, bigint) TO PUBLIC;",
                 "GRANT EXECUTE ON FUNCTION floci_internal.int_to_bytes(bigint, integer, boolean) TO PUBLIC;",
+                "GRANT EXECUTE ON FUNCTION floci_internal.char_to_bytes(character) TO PUBLIC;",
                 "GRANT EXECUTE ON FUNCTION floci_internal.crc32c_bytes(bytea) TO PUBLIC;")) {
             assertEquals(1, count(sql, grant), grant);
         }

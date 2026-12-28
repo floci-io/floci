@@ -1471,7 +1471,7 @@ DECLARE
     offset_pos integer;
     i integer;
 BEGIN
-    pad_len := (56 - (length(padded) % 64)) % 64;
+    pad_len := (56 - (length(padded) % 64) + 64) % 64;
     IF pad_len > 0 THEN
         padded := padded || decode(repeat('00', pad_len), 'hex');
     END IF;
@@ -1559,6 +1559,14 @@ $floci$;
 
 GRANT EXECUTE ON FUNCTION floci_internal.fnv_hash_bytes(bytea, bigint) TO PUBLIC;
 
+-- Casting character(n) to text strips its blank padding, so the padding is added back from the stored length.
+CREATE OR REPLACE FUNCTION floci_internal.char_to_bytes(value character)
+RETURNS bytea LANGUAGE sql IMMUTABLE STRICT AS $floci$
+    SELECT convert_to(value::text || repeat(' ', octet_length(value) - octet_length(value::text)), 'UTF8')
+$floci$;
+
+GRANT EXECUTE ON FUNCTION floci_internal.char_to_bytes(character) TO PUBLIC;
+
 CREATE OR REPLACE FUNCTION floci_internal.crc32c_bytes(data bytea)
 RETURNS text LANGUAGE plpgsql IMMUTABLE STRICT AS $floci$
 DECLARE
@@ -1621,6 +1629,16 @@ $floci$;
 CREATE OR REPLACE FUNCTION pg_catalog.fnv_hash(value text, seed bigint)
 RETURNS bigint LANGUAGE sql IMMUTABLE STRICT AS $floci$
     SELECT floci_internal.fnv_hash_bytes(convert_to(value, 'UTF8'), seed)
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.fnv_hash(value character)
+RETURNS bigint LANGUAGE sql IMMUTABLE STRICT AS $floci$
+    SELECT floci_internal.fnv_hash_bytes(floci_internal.char_to_bytes(value))
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.fnv_hash(value character, seed bigint)
+RETURNS bigint LANGUAGE sql IMMUTABLE STRICT AS $floci$
+    SELECT floci_internal.fnv_hash_bytes(floci_internal.char_to_bytes(value), seed)
 $floci$;
 
 CREATE OR REPLACE FUNCTION pg_catalog.fnv_hash(value pg_catalog.varbyte)

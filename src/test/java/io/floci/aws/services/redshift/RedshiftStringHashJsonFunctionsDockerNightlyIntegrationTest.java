@@ -102,8 +102,8 @@ class RedshiftStringHashJsonFunctionsDockerNightlyIntegrationTest extends Redshi
             assertEquals("7783490368944507294",
                     text(statement, "FNV_HASH(TO_VARBYTE('Amazon Redshift', 'utf8'))"));
             assertNotEquals(text(statement, "FNV_HASH('a')"), text(statement, "FNV_HASH('a ')"));
-            assertTrue(text(statement, "FNV_HASH(1::smallint)").matches("-?\\d+"));
-            assertTrue(text(statement, "FNV_HASH(1::bigint)").matches("-?\\d+"));
+            assertEquals("589727492704079044", text(statement, "FNV_HASH(1::smallint)"));
+            assertEquals("-8517097267634966620", text(statement, "FNV_HASH(1::bigint)"));
             assertTrue(text(statement, "FNV_HASH(true)").matches("-?\\d+"));
             assertTrue(text(statement, "FNV_HASH(false, 1::bigint)").matches("-?\\d+"));
             assertNull(text(statement, "FNV_HASH(NULL::text)"));
@@ -112,6 +112,34 @@ class RedshiftStringHashJsonFunctionsDockerNightlyIntegrationTest extends Redshi
             assertEquals("00000000", text(statement, "CRC32('')"));
             assertEquals("f2726906", text(statement, "CRC32(TO_VARBYTE('Amazon Redshift', 'utf8'))"));
             assertNull(text(statement, "CRC32(NULL::text)"));
+        }
+    }
+
+    @Test
+    void funcSha1PadsInputsAroundTheBlockBoundary() throws Exception {
+        try (Connection connection = connect(); Statement statement = connection.createStatement()) {
+            for (int length : new int[] {55, 56, 62, 63, 64, 120}) {
+                assertEquals(sha1Hex("a".repeat(length)),
+                        text(statement, "FUNC_SHA1(repeat('a', " + length + "))"), "length " + length);
+            }
+        }
+    }
+
+    @Test
+    void fnvHashKeepsTrailingSpacesOfChar() throws Exception {
+        try (Connection connection = connect(); Statement statement = connection.createStatement()) {
+            String padded = text(statement, "FNV_HASH('café  '::varchar)");
+            assertNotEquals(text(statement, "FNV_HASH('café'::varchar)"), padded);
+            assertEquals(padded, text(statement, "FNV_HASH('café'::char(6))"));
+            assertEquals(text(statement, "FNV_HASH('café  '::varchar, FNV_HASH(1))"),
+                    text(statement, "FNV_HASH('café'::char(6), FNV_HASH(1))"));
+            assertEquals(text(statement, "FNV_HASH('   '::varchar)"), text(statement, "FNV_HASH(''::char(3))"));
+
+            statement.execute("CREATE TEMP TABLE fnv_t (c char(10))");
+            statement.execute("INSERT INTO fnv_t VALUES ('hi')");
+            assertEquals(text(statement, "FNV_HASH('hi        '::varchar)"),
+                    text(statement, "SELECT FNV_HASH(c) FROM fnv_t"));
+            assertNull(text(statement, "FNV_HASH(NULL::char(3))"));
         }
     }
 
