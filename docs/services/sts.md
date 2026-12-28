@@ -321,18 +321,29 @@ are evaluated as the identity whose long-term key signed the call, as on AWS:
   still bounded by the account's service control policies. Whatever those allow, they reach no IAM operation unless an
   MFA device minted the session, and no STS operation but `AssumeRole`, `GetCallerIdentity`, `GetScopedCredentials`,
   `GetWebIdentityToken` and `GetDelegatedAccessToken`; see [MFA](#mfa).
-- `GetFederationToken` credentials have no permissions without a session policy (`Policy`). With one, they have the
-  intersection of that policy and the permissions of the IAM user that minted them, never those of a role that shares
-  the federated user's name. A resource policy naming the federated user's ARN can grant access on its own, but not
-  past an explicit `Deny` in the user's policies or permissions boundary. Whatever their policies allow, they cannot
-  call any IAM operation, nor any STS operation except `GetCallerIdentity`, `GetScopedCredentials` and
+- `GetFederationToken` credentials have no permissions without a session policy (`Policy` or `PolicyArns`). With one,
+  they have the intersection of that policy and the permissions of the IAM user that minted them, never those of a role
+  that shares the federated user's name. A resource policy naming the federated user's ARN can grant access on its own,
+  but not past an explicit `Deny` in the user's policies or permissions boundary. Whatever their policies allow, they
+  cannot call any IAM operation, nor any STS operation except `GetCallerIdentity`, `GetScopedCredentials` and
   `GetDelegatedAccessToken`. These limit API operations alone, the ones botocore's IAM and STS models define, so an
   action that is no operation, as `iam:PassRole` or the `sts:GetServiceBearerToken` a CodeArtifact token needs, is
   decided by the session's policies.
-  Managed session policies (`PolicyArns`) are not supported yet.
 
 Both lists of STS operations come from the API reference pages of `GetSessionToken` and `GetFederationToken`, through
 `tools/aws/fetch_sts_session_limits.py` and `tools/aws/regen_sts_shapes.py` into `sts-request-shapes.json`.
+
+The managed policies that `AssumeRole`, `AssumeRoleWithSAML`, `AssumeRoleWithWebIdentity` and `GetFederationToken` name
+in `PolicyArns` restrict the session together with its inline `Policy`: "The resulting session's permissions are the
+intersection of the role's identity-based policy and the session policies"
+([AssumeRole](https://docs.aws.amazon.com/STS/latest/APIReference/API_AssumeRole.html)). One of the session policies
+has to allow a request, and a `Deny` in any of them refuses it. Each is a policy managed by AWS or one of the account
+of the role or user. AWS refuses an ARN that names neither; Floci makes the session, and that ARN allows it nothing,
+also once a policy is created under it.
+
+A policy is read at its default version when a request is made, so a change to it holds for a session made before, and
+one deleted since allows nothing, also once another policy is created under its ARN. That is Floci's own reading: AWS's
+documentation does not say what a session does when one of its policies changes or is deleted.
 
 A session minted with another session's temporary credentials, which AWS does not accept here, with an inactive access
 key or one that belongs to another account, or by an IAM user since deleted and recreated under the same name, is not
