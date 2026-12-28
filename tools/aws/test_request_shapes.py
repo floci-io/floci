@@ -46,6 +46,7 @@ import regen_ecs_shapes
 import regen_eks_shapes
 import regen_backup_shapes
 import regen_codebuild_shapes
+import regen_globalaccelerator_shapes
 import regen_kinesisanalytics_shapes
 import regen_marketplace_discovery_shapes
 import regen_memorydb_shapes
@@ -582,6 +583,7 @@ def test_build_constraints_output_is_stable():
     (regen_marketplace_discovery_shapes, "marketplace-discovery/2026-02-05",
      "marketplace-discovery-request-shapes.json", {}),
     (regen_cloudmap_shapes, "servicediscovery/2017-03-14", "cloudmap-request-shapes.json", {}),
+    (regen_globalaccelerator_shapes, "globalaccelerator/2018-08-08", "globalaccelerator-request-shapes.json", {}),
     (regen_sesv2_multi_region_endpoint_shapes, "sesv2/2019-09-27",
      "sesv2-multi-region-endpoint-request-shapes.json", {}),
     (regen_detective_shapes, "detective/2018-10-26", "detective-request-shapes.json",
@@ -733,6 +735,7 @@ def test_the_amplify_enums_take_the_recorded_order_and_refuse_a_stale_one():
     regen_marketplace_reporting_shapes,
     regen_marketplace_discovery_shapes,
     regen_cloudmap_shapes,
+    regen_globalaccelerator_shapes,
     regen_sesv2_multi_region_endpoint_shapes,
     regen_detective_shapes,
     regen_appintegrations_shapes,
