@@ -54,10 +54,12 @@ public class ImageBuilderComponentService implements Resettable {
     private static final String BUILD_ARN = "componentBuildVersionArn";
     private static final String VERSION_ARN = "componentVersionArn";
     private static final String NAME_PATTERN = "^[-_A-Za-z-0-9][-_A-Za-z0-9 ]{1,126}[-_A-Za-z-0-9]$";
-    private static final String BUILD_ARN_PATTERN = "^arn:aws(?:-[a-z0-9]+)*:imagebuilder:[a-z0-9-]*[a-z0-9]:"
+    private static final String BUILD_ARN_PATTERN =
+            "^arn:aws(?:-[a-z0-9]+)*:imagebuilder:[a-z0-9-]*[a-z0-9]:" // partition-literal: quoted verbatim in the error
             + "(?:[0-9]{12}|aws(?:-[a-z-]+)?|third-party):component/[a-z0-9-_]+/"
             + "(?:(?:([0-9]+|x)\\.([0-9]+|x)\\.([0-9]+|x))|(?:[0-9]+\\.[0-9]+\\.[0-9]+/[0-9]+))$";
-    private static final String VERSION_ARN_PATTERN = "^arn:aws(?:-[a-z]+)*:imagebuilder:[a-z]{2,}(?:-[a-z]+)+-[0-9]+:"
+    private static final String VERSION_ARN_PATTERN =
+            "^arn:aws(?:-[a-z]+)*:imagebuilder:[a-z]{2,}(?:-[a-z]+)+-[0-9]+:" // partition-literal: quoted verbatim in the error
             + "(?:[0-9]{12}|aws(?:-[a-z-]+)?|third-party):component/[a-z0-9-_]+/"
             + "([0-9]+|x)\\.([0-9]+|x)\\.([0-9]+|x)$";
     /** The parts of a component's ARN: what precedes the version, the version, and the build number if any. */
