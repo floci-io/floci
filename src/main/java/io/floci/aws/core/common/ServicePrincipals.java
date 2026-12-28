@@ -63,6 +63,15 @@ public final class ServicePrincipals {
         return labels + UNIVERSAL_SUFFIX;
     }
 
+    /** The Region a service principal names: {@code cn-north-1} for {@code logs.cn-north-1.amazonaws.com.cn}. */
+    public static Optional<String> region(String principal) {
+        return AwsPartitions.stripKnownDnsSuffix(principal.trim())
+                .map(AwsPartitions.DnsSuffixMatch::prefix)
+                .filter(labels -> labels.indexOf('.') > 0)
+                .map(labels -> labels.substring(labels.lastIndexOf('.') + 1))
+                .filter(AwsRegions::isRegionId);
+    }
+
     /**
      * Whether {@code principal} is written as a service principal, a name ending in a DNS suffix a partition publishes
      * ({@code aps.us-east-1.amazonaws.com}), rather than an ARN, an account or {@code *}: a KMS grant names its grantee

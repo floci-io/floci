@@ -51,7 +51,7 @@ class CopyEtlLoaderTest {
                 }
             });
             CopyBackendSession backend = new CopyBackendSession(client, frame -> { });
-            assertEquals(3, CopyEtlLoader.execute(backend, spec, s3, null, null, List.of(), false));
+            assertEquals(3, CopyEtlLoader.execute(backend, spec, s3, null, new RedshiftRoleCaller(null, List.of()), false));
             backend.finish(false);
             backend.synchronize();
             serving.get(5, TimeUnit.SECONDS);
@@ -116,7 +116,7 @@ class CopyEtlLoaderTest {
             });
             CopyBackendSession backend = new CopyBackendSession(client, frame -> { });
             backend.loadErrorSink(errors::add);
-            assertEquals(3, CopyEtlLoader.execute(backend, spec, s3, null, null, List.of(), false));
+            assertEquals(3, CopyEtlLoader.execute(backend, spec, s3, null, new RedshiftRoleCaller(null, List.of()), false));
             backend.finish(false);
             backend.synchronize();
             serving.get(5, TimeUnit.SECONDS);
@@ -186,7 +186,7 @@ class CopyEtlLoaderTest {
             });
             CopyBackendSession backend = new CopyBackendSession(client, frame -> { });
             backend.loadErrorSink(errors::add);
-            assertEquals(2, CopyEtlLoader.execute(backend, spec, s3, null, null, List.of(), false));
+            assertEquals(2, CopyEtlLoader.execute(backend, spec, s3, null, new RedshiftRoleCaller(null, List.of()), false));
             backend.finish(false);
             backend.synchronize();
             serving.get(5, TimeUnit.SECONDS);
@@ -285,10 +285,10 @@ class CopyEtlLoaderTest {
             backend.loadErrorSink(errors::add);
             if (failure) {
                 S3CopySimulator.S3TransferException error = assertThrows(S3CopySimulator.S3TransferException.class,
-                        () -> CopyEtlLoader.execute(backend, spec, s3, null, null, List.of(), false));
+                        () -> CopyEtlLoader.execute(backend, spec, s3, null, new RedshiftRoleCaller(null, List.of()), false));
                 assertEquals(code == 1211 ? "22P04" : "22P02", error.sqlState());
             } else {
-                assertEquals(expectedCount, CopyEtlLoader.execute(backend, spec, s3, null, null, List.of(), false));
+                assertEquals(expectedCount, CopyEtlLoader.execute(backend, spec, s3, null, new RedshiftRoleCaller(null, List.of()), false));
             }
             backend.finish(failure);
             backend.synchronize();

@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.redshift.proxy.RedshiftRoleAccess;
+import io.floci.aws.services.redshift.proxy.RedshiftRoleCaller;
 import io.floci.aws.services.redshift.proxy.S3CopySimulator;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.S3Object;
@@ -46,7 +47,7 @@ public final class SpectrumS3Reader {
     public Stream<SpectrumRow> read(SpectrumExternalSchema schema, SpectrumExternalTable table) {
         // The phase-one interceptor knows only the account and database, not the cluster's roles, so the
         // role is enforced here without the cluster-association check. The session overload has both.
-        return read(schema, table, schema.iamRoleArn(), null);
+        return read(schema, table, schema.iamRoleArn(), new RedshiftRoleCaller(schema.accountId(), null));
     }
 
     public Stream<SpectrumRow> read(SpectrumSession session, SpectrumExternalSchema schema,
@@ -55,7 +56,7 @@ public final class SpectrumS3Reader {
                 || !session.databaseName().equals(table.databaseName())) {
             throw new SpectrumReadException(SQLSTATE_AUTHORIZATION, "Spectrum session does not match external table");
         }
-        return read(schema, table, schema.iamRoleArn(), session.iamRoleArns());
+        return read(schema, table, schema.iamRoleArn(), session.roleCaller());
     }
 
     /**
@@ -63,13 +64,13 @@ public final class SpectrumS3Reader {
      * must close it (try-with-resources) even when they stop reading early.
      */
     private Stream<SpectrumRow> read(SpectrumExternalSchema schema, SpectrumExternalTable table, String roleArn,
-                                     List<String> associatedRoleArns) {
+                                     RedshiftRoleCaller caller) {
         String accountId = schema.accountId();
         Location location = Location.parse(table.location());
         RedshiftRoleAccess.RoleSession roleSession = null;
         try {
             if (roleArn != null) {
-                roleSession = RedshiftRoleAccess.resolveRoleSession(roleArn, iamService, accountId, associatedRoleArns,
+                roleSession = RedshiftRoleAccess.resolveRoleSession(roleArn, iamService, caller,
                         RedshiftRoleAccess.STREAMING_ROLE_SESSION_TTL);
             }
             RedshiftRoleAccess.RoleSession session = roleSession;

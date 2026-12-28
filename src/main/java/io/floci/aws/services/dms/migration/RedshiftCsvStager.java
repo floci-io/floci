@@ -6,6 +6,7 @@ import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.floci.aws.services.redshift.proxy.RedshiftRoleAccess;
+import io.floci.aws.services.redshift.proxy.RedshiftRoleCaller;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.PutObjectOptions;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -154,7 +155,7 @@ public class RedshiftCsvStager {
             RedshiftRoleAccess.authorizeRoleAction(s3Service, iamService, roleArn, action,
                     RedshiftRoleAccess.objectArn(roleArn, bucket, key));
             RedshiftRoleAccess.RoleSession session =
-                    RedshiftRoleAccess.resolveRoleSession(roleArn, iamService, null, null);
+                    RedshiftRoleAccess.resolveRoleSession(roleArn, iamService, RedshiftRoleCaller.NO_CLUSTER);
             try {
                 signedCheck.authorize(session.accessKeyId(), session.sessionToken(), bucket, key);
             } finally {

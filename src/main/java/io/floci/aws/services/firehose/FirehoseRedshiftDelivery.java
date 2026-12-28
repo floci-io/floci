@@ -12,6 +12,7 @@ import io.floci.aws.services.redshift.RedshiftJdbcTargets;
 import io.floci.aws.services.redshift.RedshiftJdbcTargets.Backend;
 import io.floci.aws.services.redshift.RedshiftJdbcUrl;
 import io.floci.aws.services.redshift.proxy.RedshiftRoleAccess;
+import io.floci.aws.services.redshift.proxy.RedshiftRoleCaller;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -139,7 +140,7 @@ public class FirehoseRedshiftDelivery {
      */
     private RedshiftRoleAccess.RoleSession mintLoadCredentials(String roleArn) {
         return RedshiftRoleAccess.roleExists(roleArn, iamService)
-                ? RedshiftRoleAccess.resolveRoleSession(roleArn, iamService, null, null, LOAD_CREDENTIALS_TTL)
+                ? RedshiftRoleAccess.resolveRoleSession(roleArn, iamService, RedshiftRoleCaller.NO_CLUSTER, LOAD_CREDENTIALS_TTL)
                 : null;
     }
 

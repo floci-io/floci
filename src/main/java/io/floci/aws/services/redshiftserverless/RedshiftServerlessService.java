@@ -212,7 +212,7 @@ public class RedshiftServerlessService implements Resettable, StoredResourceArns
                 ? workgroup.getMasterUsername() : adminUserOf(namespace);
         RedshiftServerlessRuntime.Backend backend = runtime.start(accountId, region, workgroup.getWorkgroupName(),
                 masterUsername, namespace.getAdminUserPassword(), namespace.getDbName(), workgroup.getEndpoint(),
-                adopt, adminSupplier(accountId, region, namespace.getNamespaceName()));
+                adopt, adminSupplier(accountId, region, namespace.getNamespaceName()), workgroup.getWorkgroupArn());
         workgroup.setMasterUsername(masterUsername);
         workgroup.setRuntimeHost(backend.host());
         workgroup.setRuntimePort(backend.port());
