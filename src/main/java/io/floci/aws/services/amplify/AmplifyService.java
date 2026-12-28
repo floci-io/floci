@@ -28,6 +28,7 @@ import io.floci.aws.services.amplify.model.DomainAssociation;
 import io.floci.aws.services.amplify.model.DomainAssociation.SubDomain;
 import io.floci.aws.services.amplify.model.Job;
 import io.floci.aws.services.amplify.model.Webhook;
+import io.floci.aws.services.wafv2.WafV2Service;
 import io.floci.core.lifecycle.Resettable;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -111,6 +112,7 @@ public class AmplifyService implements AccountPurgeable, Resettable, TagHandler 
     private final AmplifyDomainStore domains;
     private final RegionResolver regionResolver;
     private final TlsCertificateManager certificates;
+    private final WafV2Service waf;
     // Taken before a Region's lock, never inside it.
     private final Object pinLock = new Object();
     private final StripedLocks locks = new StripedLocks(64);
@@ -119,20 +121,20 @@ public class AmplifyService implements AccountPurgeable, Resettable, TagHandler 
     @Inject
     public AmplifyService(StorageFactory storageFactory, AmplifyJobStore jobs, AmplifyVisits visits,
                           AmplifyDomainStore domains, RegionResolver regionResolver,
-                          TlsCertificateManager certificates) {
+                          TlsCertificateManager certificates, WafV2Service waf) {
         this(storageFactory.create(SERVICE, "amplify-apps.json", new TypeReference<Map<String, App>>() {}),
                 storageFactory.create(SERVICE, "amplify-branches.json", new TypeReference<Map<String, Branch>>() {}),
                 storageFactory.create(SERVICE, "amplify-webhooks.json", new TypeReference<Map<String, Webhook>>() {}),
                 storageFactory.create(SERVICE, "amplify-backend-environments.json",
                         new TypeReference<Map<String, BackendEnvironment>>() {}),
-                jobs, visits, domains, regionResolver, certificates);
+                jobs, visits, domains, regionResolver, certificates, waf);
     }
 
     AmplifyService(AccountAwareStorageBackend<App> apps, AccountAwareStorageBackend<Branch> branches,
                    AccountAwareStorageBackend<Webhook> webhooks,
                    AccountAwareStorageBackend<BackendEnvironment> environments, AmplifyJobStore jobs,
                    AmplifyVisits visits, AmplifyDomainStore domains, RegionResolver regionResolver,
-                   TlsCertificateManager certificates) {
+                   TlsCertificateManager certificates, WafV2Service waf) {
         this.apps = apps;
         this.branches = branches;
         this.webhooks = webhooks;
@@ -142,6 +144,7 @@ public class AmplifyService implements AccountPurgeable, Resettable, TagHandler 
         this.domains = domains;
         this.regionResolver = regionResolver;
         this.certificates = certificates;
+        this.waf = waf;
     }
 
     // ------------------------------------------------------------------ apps
@@ -245,7 +248,7 @@ public class AmplifyService implements AccountPurgeable, Resettable, TagHandler 
     }
 
     /** A deleted app, with the production branch it had. */
-    public record DeletedApp(App app, Optional<ProductionBranch> productionBranch) {
+    public record DeletedApp(App app, Optional<ProductionBranch> productionBranch, Optional<String> webAclArn) {
     }
 
     public DeletedApp deleteApp(String appId, String region) {
@@ -253,6 +256,7 @@ public class AmplifyService implements AccountPurgeable, Resettable, TagHandler 
         synchronized (lock(region)) {
             App app = requireApp(appId, region);
             Optional<ProductionBranch> productionBranch = productionBranch(app);
+            Optional<String> webAclArn = webAclArn(app);
             domains.deleteOfApp(region, appId);
             jobs.deleteOfApp(region, appId);
             for (Branch branch : inRegion(branches, appPrefix(region, appId))) {
@@ -266,8 +270,14 @@ public class AmplifyService implements AccountPurgeable, Resettable, TagHandler 
             }
             apps.delete(appKey(region, appId));
             visits.deleteOfApp(app);
-            return new DeletedApp(app, productionBranch);
+            waf.releaseResource(app.getAppArn());
+            return new DeletedApp(app, productionBranch, webAclArn);
         }
+    }
+
+    /** The web ACL WAF v2 has associated with the app. */
+    public Optional<String> webAclArn(App app) {
+        return waf.associatedWebAclArn(app.getAppArn());
     }
 
     /** The branch an app reports as its own, with the job that last deployed it, if one did. */

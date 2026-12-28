@@ -79,6 +79,9 @@ runs the builds of connected apps and the deployments of manually deployed ones.
 - A backend environment is a record: no CloudFormation stack is created, deleted or checked. Its name is 2 to 10
   lowercase letters. One created without a stack name or deployment artifacts gets names derived from the app and the
   environment.
+- `wafConfiguration` reports the web ACL that WAF v2's `AssociateWebACL` put on the app, at once as
+  `ASSOCIATION_SUCCESS`. The web ACL has to be of the `CLOUDFRONT` scope; a regional one is refused with
+  `WAFInvalidParameterException`. Deleting the app ends the association.
 
 ### Deployments
 
@@ -243,7 +246,7 @@ ARN of each.
 - The bucket policy that lets Amplify read an S3 source is not checked.
 - The MD5 hashes of a `fileMap` are not compared with the uploaded files.
 - For a custom domain: the `autoSubDomainIAMRole`. Its `cloudfront.net` name leads nowhere.
-- A web ACL on an app.
+- A web ACL on an app filters no request, and does not get the resource policy that Amplify adds to it on AWS.
 - CloudFormation does not add its `aws:cloudformation:` tags to an app or a branch.
 
 ## Configuration
