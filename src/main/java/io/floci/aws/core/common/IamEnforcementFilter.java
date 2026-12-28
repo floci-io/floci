@@ -3255,8 +3255,9 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                 iamService.heldPolicies(akid).orElse(null), action);
         String operation = resolvedOperation(ctx);
         RequestResources.Api api = operation == null ? null : RequestResources.requestApi(operation, ctx);
-        return AccessDeniedForms.message(credentialScope, api, RequestResources.queryWire(ctx), callerArn, action,
-                        resource, reason)
+        ServiceDescriptor service = ProtocolClaim.serviceOf(ctx);
+        return AccessDeniedForms.message(credentialScope, api, service == null ? null : service.externalKey(),
+                        RequestResources.queryWire(ctx), callerArn, action, resource, reason)
                 .orElseGet(() -> AccessDeniedMessages.notAuthorized(callerArn, action, resource, reason));
     }
 

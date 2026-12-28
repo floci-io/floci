@@ -625,7 +625,8 @@ name, as on AWS, and checked on the resource their request names: `PutEvents`, `
 `DescribeEventBus`, `UpdateEventBus` and `DeleteEventBus` on the `event-busv2` ARN in `EventBusArn`, the subscriber operations on the
 `subscriber` ARN in `SubscriberArn`, and `CreateSubscriber` on its bus and on
 `subscriber/<name>/*`, and `CreateEventBus` on `event-busv2/<name>/*`. A V2 request is never
-checked on the default [EventBridge](eventbridge.md) bus.
+checked on the default [EventBridge](eventbridge.md) bus. A refused request answers `AccessDeniedException` (403)
+with the message `Access denied.`, as on AWS.
 
 The tags of a bus, a subscriber and an event source are read for `aws:ResourceTag` conditions.
 

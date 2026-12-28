@@ -82,12 +82,23 @@ class SchedulerEventBridgeV2BusIntegrationTest extends SchedulerExecutionRoleTes
     }
 
     @ParameterizedTest
-    @CsvSource({
-            "events:PutEvents,    false, ResourceNotFoundException",
-            "events:PutRawEvents, true,  ResourceNotFoundException",
-            "events:PutRawEvents, false, AccessDeniedException",
-            "events:PutEvents,    true,  AccessDeniedException"})
-    void aFailedCallGoesToTheDeadLetterQueueWithoutARetry(String allowed, boolean raw, String errorCode) {
+    @CsvSource({"events:PutEvents, false", "events:PutRawEvents, true"})
+    void aMissingBusGoesToTheDeadLetterQueueWithoutARetry(String allowed, boolean raw) {
+        Message message = deadLetterOfAMissingBus(allowed, raw);
+
+        assertEquals("ResourceNotFoundException", attribute(message, "ERROR_CODE"));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"events:PutRawEvents, false", "events:PutEvents, true"})
+    void aRefusedCallGoesToTheDeadLetterQueueWithoutARetry(String allowed, boolean raw) {
+        Message message = deadLetterOfAMissingBus(allowed, raw);
+
+        assertEquals("AccessDeniedException", attribute(message, "ERROR_CODE"));
+        assertEquals("Access denied.", attribute(message, "ERROR_MESSAGE"));
+    }
+
+    private Message deadLetterOfAMissingBus(String allowed, boolean raw) {
         String busArn = "arn:aws:events:us-east-1:" + ACCOUNT + ":event-busv2/" + uniqueName("none")
                 + "/a1b2c3d4e5f6g7h8i9j0k1l2m";
         String dlqName = uniqueName("sched-v2-dlq");
@@ -102,9 +113,9 @@ class SchedulerEventBridgeV2BusIntegrationTest extends SchedulerExecutionRoleTes
         harness.fireOnce(target, dlqName);
 
         Message message = harness.deadLetter(dlqUrl);
-        assertEquals(errorCode, attribute(message, "ERROR_CODE"));
         assertEquals("0", attribute(message, "RETRY_ATTEMPTS"));
         assertEquals(busArn, json(message.getBody()).path("EventBusArn").asString());
+        return message;
     }
 
     private String busWithSubscriber(String queueUrl) {

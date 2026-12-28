@@ -1320,6 +1320,7 @@ class EventBridgeV2ServiceTest {
                 + "{\"Source\":\"a\",\"DetailType\":\"t\",\"Detail\":\"{}\"}]}"), REGION);
 
         assertEquals("MalformedDetail", results.getFirst().errorCode());
+        assertEquals("Detail is not valid JSON", results.getFirst().errorMessage());
         assertNull(results.get(1).errorCode());
         verify(delivery, never()).deliver(any(), any());
     }

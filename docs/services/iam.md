@@ -2744,7 +2744,8 @@ access policy refusing the account), which no refusal of the caller is. `tools/a
 every message the suite's checks compare an answer with into `tools/aws/sources/access-denied-forms.json`, with the
 check it is read from, the API that answered it and the action of the call whose answer it is compared with, and
 `tools/aws/regen_iam_access_denied_forms.py` gives each API, and each action of it, the forms it agrees on in
-`src/main/resources/aws/iam-access-denied-forms.json`. Every other API is answered in this format,
+`src/main/resources/aws/iam-access-denied-forms.json`. EventBridge V2 answers every refusal `Access denied.`, as
+measured on AWS, naming neither the caller nor the action. Every other API is answered in this format,
 except that S3 answers `Access Denied` alone to a caller outside the bucket owner's organization and EC2's
 `UnauthorizedOperation` puts `You are not authorized to perform this operation.` before it. A refusal no policy made, such as a presigned URL used for another
 object, keeps `User is not authorized to perform: <action>`.
