@@ -851,7 +851,7 @@ public class AthenaService {
                     DEFAULT_CATALOG + " is a reserved data catalog name.", 400);
         }
         validateCatalogType(type);
-        if (dataCatalogStore.get(catalogKey(region, name)).isPresent()) {
+        if (findDataCatalog(region, name).isPresent()) {
             throw new AwsException("InvalidRequestException",
                     "DataCatalog " + name + " already exists.", 400);
         }
@@ -1617,7 +1617,7 @@ public class AthenaService {
         if (DEFAULT_CATALOG.equals(name)) {
             return;
         }
-        DataCatalog catalog = dataCatalogStore.get(catalogKey(region, name))
+        DataCatalog catalog = findDataCatalog(region, name)
                 .orElseThrow(() -> AthenaErrors.invalidInput("Cannot find catalog " + name + "."));
         String catalogId = catalog.getParameters() == null ? null : catalog.getParameters().get("catalog-id");
         if (!"GLUE".equals(catalog.getType()) || (catalogId != null && !catalogId.equals(regionResolver.getAccountId()))) {
@@ -1625,8 +1625,12 @@ public class AthenaService {
         }
     }
 
+    private Optional<DataCatalog> findDataCatalog(String region, String name) {
+        return dataCatalogStore.get(catalogKey(region, name));
+    }
+
     private DataCatalog requireDataCatalog(String region, String name) {
-        return dataCatalogStore.get(catalogKey(region, name))
+        return findDataCatalog(region, name)
                 .orElseThrow(() -> new AwsException("InvalidRequestException",
                         "DataCatalog " + name + " was not found.", 400));
     }
@@ -1637,7 +1641,7 @@ public class AthenaService {
      * only InvalidRequestException, so they keep {@link #requireDataCatalog}.
      */
     private DataCatalog requireTaggedDataCatalog(String region, String name, String resourceArn) {
-        return dataCatalogStore.get(catalogKey(region, name))
+        return findDataCatalog(region, name)
                 .orElseThrow(() -> new AwsException("ResourceNotFoundException",
                         "Resource " + resourceArn + " was not found.", 400));
     }
