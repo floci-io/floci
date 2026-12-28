@@ -419,8 +419,12 @@ public class AthenaService {
                         return null;
                     }
                     List<Table> projectionTables = tablesForProjectionCheck(database);
-                    PartitionProjection.assertLocationTemplatesComplete(statement, projectionTables);
-                    PartitionProjection.assertInjectedColumnsFiltered(statement, projectionTables);
+                    if (duckDbSql) {
+                        PartitionProjection.assertNoneProjected(statement, projectionTables);
+                    } else {
+                        PartitionProjection.assertLocationTemplatesComplete(statement, projectionTables);
+                        PartitionProjection.assertInjectedColumnsFiltered(statement, projectionTables);
+                    }
                     // S3 Tables catalogs the query names are attached under their own names; a write to an Iceberg
                     // table of the default catalog goes through the engine's attachment of Glue's Iceberg catalog.
                     AthenaIcebergStatements.S3TablesAttachment s3Tables = icebergStatements.s3TablesAttachment(

@@ -724,15 +724,7 @@ class AthenaServiceTest {
      */
     @Test
     void anInjectedPartitionColumnIsCheckedAgainstTheBoundValue() throws Exception {
-        Table events = new Table();
-        events.setName("audit_events");
-        StorageDescriptor storage = new StorageDescriptor();
-        storage.setLocation("s3://lake/audit_events/");
-        storage.setColumns(List.of(column("id")));
-        events.setStorageDescriptor(storage);
-        events.setPartitionKeys(List.of(column("tenant")));
-        events.setParameters(Map.of("projection.enabled", "true", "projection.tenant.type", "injected"));
-        when(glueService.getTables("analytics")).thenReturn(List.of(events));
+        when(glueService.getTables("analytics")).thenReturn(List.of(injectedTenantTable()));
         String query = "SELECT id FROM audit_events WHERE tenant = ?";
 
         String unfiltered = service.startQueryExecution(query, "primary", context("analytics"),
@@ -746,6 +738,37 @@ class AthenaServiceTest {
                 new ResultConfiguration("s3://athena-results/"), List.of("'tenant'"));
         awaitState(filtered, QueryExecutionState.SUCCEEDED);
         verify(duckClient).execute(eq("SELECT id FROM audit_events WHERE tenant = 'tenant'\n"), any(), any(), any(), any());
+    }
+
+    /** Athena's DuckDB engine reads no table with partition projection, a filter on its injected key or not. */
+    @Test
+    void aDuckDbWorkGroupRefusesATableWithPartitionProjection() throws Exception {
+        when(glueService.getTables("analytics")).thenReturn(List.of(injectedTenantTable()));
+
+        String id = service.startQueryExecution("SELECT id FROM audit_events WHERE tenant = 'abc'",
+                workGroup("duck", "DuckDB"), context("analytics"), new ResultConfiguration("s3://athena-results/"),
+                List.of());
+        awaitState(id, QueryExecutionState.FAILED);
+
+        assertEquals("Glue table 'analytics.audit_events' uses Athena partition projection (projection.enabled), "
+                + "which is not supported yet: Athena derives its partitions from the projection.* parameters and "
+                + "ignores the ones registered in Glue, so a scan of the registered ones would read no rows or the "
+                + "wrong ones. Set projection.enabled to false and register the partitions to read it",
+                service.getQueryExecution(REGION, id).getStatus().getStateChangeReason());
+        verifyNoInteractions(duckClient);
+    }
+
+    private static Table injectedTenantTable() {
+        Table events = new Table();
+        events.setDatabaseName("analytics");
+        events.setName("audit_events");
+        StorageDescriptor storage = new StorageDescriptor();
+        storage.setLocation("s3://lake/audit_events/");
+        storage.setColumns(List.of(column("id")));
+        events.setStorageDescriptor(storage);
+        events.setPartitionKeys(List.of(column("tenant")));
+        events.setParameters(Map.of("projection.enabled", "true", "projection.tenant.type", "injected"));
+        return events;
     }
 
     /** A value bound as an expression can name a table the query doesn't, and its view is set up all the same. */

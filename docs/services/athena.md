@@ -229,6 +229,7 @@ A workgroup whose `EngineVersion.SelectedEngineVersion` is exactly `DuckDB` runs
 - **Functions.** They are DuckDB's own: `date_diff` counts the unit boundaries between two values, `ts AT TIME ZONE zone` reads a `timestamp` as the wall time of `zone`, and a function only Trino has, such as `json_extract_scalar`, fails the query. The session is in UTC here too.
 - **Results.** A column without an alias has DuckDB's name (`(1 + 1)`, `count_star()`), `Type` is DuckDB's type (`INTEGER`, `DECIMAL(10,2)`, `INTEGER[]`), and values are returned as DuckDB writes them (`2026-12-02 10:00:00`).
 - **Statements.** A statement that starts with `FROM`, `SUMMARIZE`, `TABLE`, `PIVOT`, `UNPIVOT` or a parenthesis returns rows as well, and the query of a `CREATE TABLE AS` can start with `FROM`. A `PIVOT` has to list its values (`ON b IN ('x')`).
+- **Partition projection.** A query that reads a table with `projection.enabled` set to `true` fails. To read the table, set the property to `false` and register its partitions.
 - **Executions.** `GetQueryExecution` reports `DuckDB` as the selected and effective engine version, and a query keeps the engine it ran on when its workgroup changes.
 
 Where Floci differs from an Athena DuckDB workgroup:
@@ -265,7 +266,7 @@ A table whose location holds no data, or only folder markers (keys ending in `/`
 
 ## Partition projection
 
-A Glue table with `projection.enabled` set to `true` is read the way Athena reads it, from its partition layout rather than from its whole location:
+A Glue table with `projection.enabled` set to `true` is read the way Athena reads it, from its partition layout rather than from its whole location (a [DuckDB workgroup](#duckdb-workgroups) refuses it, as on Athena):
 
 - **Read path**: only the partition folders are read, `<location>/<key>=*/...` in the default `column=value` layout, or the `storage.location.template` with each `${key}` placeholder as a wildcard (one per folder, for a `date` format that holds slashes). Anything else stored under the location, such as query results, is not read as table data.
 - **Partition values**: in the default layout, DuckDB's Hive partitioning supplies each key's value, read as text and cast to the key's declared type, so a `string` key holding `2026-11-14` stays a string; a folder whose value the key's type cannot hold (`dt=latest` for a `date`) is not read. A `date` or `timestamp` key whose date projection sets a `format` is parsed with it in either layout (`dt=20261116` for `yyyyMMdd`); a format using pattern letters other than `yyyy`, `yy`, `MM`, `dd`, `HH`, `mm` and `ss` is cast as an ISO value. With a template, the view takes each value from the object's S3 path by matching it against the template, and casts it to the key's declared type. A `date` projection whose `format` holds slashes (`yyyy/MM/dd/HH`, the Firehose layout) spans that many folders behind one placeholder. A repeated placeholder must hold the same value at each occurrence, and an object whose path value does not parse as its key's type is not read.

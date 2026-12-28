@@ -76,7 +76,7 @@ public final class PartitionProjection {
     private static final Pattern DISTINCT_FROM = Pattern.compile(
             KEYWORD_BOUNDS.formatted("(IS\\s+(?:NOT\\s+)?DISTINCT\\s+)FROM"), Pattern.CASE_INSENSITIVE);
 
-    private static final Set<String> TABLE_ALIAS_KEYWORDS = Set.of("select", "where", "join", "inner", "left", "right",
+    private static final Set<String> TABLE_ALIAS_KEYWORDS = Set.of("where", "join", "inner", "left", "right",
             "full", "cross", "on", "group", "having", "order", "limit", "offset", "union", "intersect",
             "except", "window", "qualify", "fetch", "using", "natural", "lateral", "tablesample");
 
@@ -265,6 +265,29 @@ public final class PartitionProjection {
                     "INVALID_TABLE_PROPERTY: The '" + LOCATION_TEMPLATE + "' table property must contain "
                             + "templates for all partition columns! Table: " + table.getDatabaseName() + "."
                             + table.getName() + " Template: " + parameter(table, LOCATION_TEMPLATE), 400);
+        }
+    }
+
+    /**
+     * Fails a query in DuckDB SQL that names a table with partition projection, with the error Athena reports for it:
+     * its DuckDB engine reads no such table, whatever the query filters. Tables are matched as
+     * {@link #assertInjectedColumnsFiltered} matches them.
+     */
+    public static void assertNoneProjected(String query, List<Table> tables) {
+        if (query == null || tables == null) {
+            return;
+        }
+        String code = sourceCode(query);
+        for (Table table : tables) {
+            if (table == null || table.getName() == null || !enabled(table)
+                    || tableAliases(code, table.getName()).isEmpty()) {
+                continue;
+            }
+            throw new AwsException("InvalidRequestException", "Glue table '" + table.getDatabaseName() + "."
+                    + table.getName() + "' uses Athena partition projection (projection.enabled), which is not "
+                    + "supported yet: Athena derives its partitions from the projection.* parameters and ignores the "
+                    + "ones registered in Glue, so a scan of the registered ones would read no rows or the wrong "
+                    + "ones. Set projection.enabled to false and register the partitions to read it", 400);
         }
     }
 
@@ -499,8 +522,8 @@ public final class PartitionProjection {
                 }
                 boolean isSubquery = (k + 6 <= chars.length && clause.regionMatches(true, k, "SELECT", 0, 6)
                         && isWordBoundary(clause, k, 6))
-                        || (k + 4 <= chars.length && (clause.regionMatches(true, k, "WITH", 0, 4)
-                        || clause.regionMatches(true, k, "FROM", 0, 4)) && isWordBoundary(clause, k, 4));
+                        || (k + 4 <= chars.length && clause.regionMatches(true, k, "WITH", 0, 4)
+                        && isWordBoundary(clause, k, 4));
                 if (isSubquery) {
                     int depth = 1;
                     int subStart = i + 1;
@@ -528,13 +551,8 @@ public final class PartitionProjection {
         return new String(chars);
     }
 
-    /**
-     * The {@code FROM} clause a {@code WHERE} filters, which in DuckDB SQL can also stand before the {@code SELECT}:
-     * {@code FROM t SELECT a WHERE b}.
-     */
     private static String findPrecedingFromClause(String code, int whereStart) {
         int depth = 0;
-        int end = whereStart;
         for (int i = whereStart - 1; i >= 0; i--) {
             char c = code.charAt(i);
             if (c == ')') {
@@ -549,11 +567,7 @@ public final class PartitionProjection {
                     break;
                 }
                 if (code.regionMatches(true, i, "FROM", 0, 4) && isWordBoundary(code, i, 4)) {
-                    return code.substring(i, end);
-                }
-                if (end == whereStart && code.regionMatches(true, i, "SELECT", 0, 6) && isWordBoundary(code, i, 6)) {
-                    end = i;
-                    continue;
+                    return code.substring(i, whereStart);
                 }
                 if ((code.regionMatches(true, i, "SELECT", 0, 6) && isWordBoundary(code, i, 6))
                         || (code.regionMatches(true, i, "UNION", 0, 5) && isWordBoundary(code, i, 5))

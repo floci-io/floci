@@ -382,27 +382,6 @@ class PartitionProjectionTest {
                 List.of(injectedTenantTable())));
     }
 
-    /** In DuckDB SQL the {@code FROM} clause can stand before the {@code SELECT}. */
-    @Test
-    void aFromClauseBeforeItsSelectIsTheOneTheWhereClauseFilters() {
-        Table orders = table("orders", Map.of(), List.of());
-        for (String sql : List.of("FROM audit_events WHERE tenant = 'abc'",
-                "FROM audit_events SELECT id WHERE tenant = 'abc'",
-                "FROM audit_events a SELECT a.id WHERE a.tenant = 'abc'",
-                "FROM orders o, audit_events a SELECT o.id, a.id WHERE a.tenant = 'abc'",
-                "SELECT * FROM (FROM audit_events SELECT id WHERE tenant = 'abc') AS t WHERE id = 1")) {
-            assertDoesNotThrow(() -> PartitionProjection.assertInjectedColumnsFiltered(sql,
-                    List.of(injectedTenantTable(), orders)), sql);
-        }
-        for (String sql : List.of("FROM audit_events", "FROM audit_events SELECT id",
-                "FROM audit_events SELECT tenant WHERE id = 1",
-                "FROM audit_events SELECT id UNION ALL SELECT 1 WHERE tenant = 'abc'",
-                "SELECT * FROM audit_events WHERE id IN (FROM orders SELECT id WHERE tenant = 'abc')")) {
-            assertThrows(AwsException.class, () -> PartitionProjection.assertInjectedColumnsFiltered(sql,
-                    List.of(injectedTenantTable(), orders)), sql);
-        }
-    }
-
     /** DuckDB SQL reads a table without a {@code FROM} in these. */
     @Test
     void aTableReadWithoutAFromClauseIsChecked() {
@@ -427,6 +406,28 @@ class PartitionProjectionTest {
             assertDoesNotThrow(() -> PartitionProjection.assertInjectedColumnsFiltered(sql,
                     List.of(injectedTenantTable())), sql);
         }
+    }
+
+    /** As probed on Athena in us-west-2 on 2026-12-28, for an enum, an integer and an injected key. */
+    @Test
+    void aProjectedTableIsRefusedInDuckDbSql() {
+        Table orders = table("orders", Map.of(), List.of());
+        List<Table> tables = List.of(orders, injectedTenantTable());
+        for (String sql : List.of("SELECT id FROM audit_events", "SELECT id FROM audit_events WHERE tenant = 'abc'",
+                "FROM audit_events SELECT id WHERE tenant = 'abc'", "FROM orders, audit_events SELECT 1",
+                "TABLE audit_events", "SUMMARIZE audit_events", "UNPIVOT audit_events ON id",
+                "SELECT id FROM orders WHERE id IN (FROM db.audit_events SELECT id)")) {
+            AwsException refused = assertThrows(AwsException.class,
+                    () -> PartitionProjection.assertNoneProjected(sql, tables), sql);
+            assertTrue(refused.getMessage().contains("audit_events' uses Athena partition projection "
+                    + "(projection.enabled), which is not supported yet: "), refused.getMessage());
+        }
+        for (String sql : List.of("SELECT id FROM orders", "SELECT id FROM audit_events_daily",
+                "SELECT $$FROM audit_events x$$ AS \"FROM audit_events\" FROM orders")) {
+            assertDoesNotThrow(() -> PartitionProjection.assertNoneProjected(sql, tables), sql);
+        }
+        Table off = table("audit_events", Map.of("projection.enabled", "false"), List.of());
+        assertDoesNotThrow(() -> PartitionProjection.assertNoneProjected("TABLE audit_events", List.of(off)));
     }
 
     @Test
@@ -469,8 +470,8 @@ class PartitionProjectionTest {
     @Test
     void theFromOfAnIsDistinctFromStartsNoClause() {
         Table orders = table("orders", Map.of(), List.of());
-        for (String sql : List.of("FROM audit_events SELECT id, id IS DISTINCT FROM other WHERE tenant = 'abc'",
-                "FROM audit_events SELECT CASE WHEN id is not  distinct from other THEN 1 END WHERE tenant = 'abc'",
+        for (String sql : List.of("SELECT id, id IS DISTINCT FROM other FROM audit_events WHERE tenant = 'abc'",
+                "SELECT id FROM audit_events WHERE id is not  distinct from other AND tenant = 'abc'",
                 "SELECT * FROM audit_events a JOIN orders o ON a.id IS DISTINCT FROM o.id WHERE a.tenant = 'abc'",
                 "SELECT id IS DISTINCT FROM audit_events FROM orders",
                 "SELECT id IS DISTINCT FROM other, audit_events FROM orders")) {
