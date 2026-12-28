@@ -62,15 +62,14 @@ final class DynamoDbUpdateTableChecks {
     }
 
     static void requireThroughputToFitBilling(JsonNode request) {
-        requireToFitBilling(request, request,
+        requireToFitBilling(JsonNodes.asText(request.path("BillingMode"), null), request,
                 "ProvisionedThroughput must be specified when BillingMode is PROVISIONED",
                 " for OnDemandThroughput cannot be specified when the table BillingMode is PROVISIONED",
                 "ProvisionedThroughput cannot be specified when BillingMode is PAY_PER_REQUEST");
     }
 
-    private static void requireToFitBilling(JsonNode request, JsonNode capacity, String throughputMissing,
+    static void requireToFitBilling(String billingMode, JsonNode capacity, String throughputMissing,
             String limitRefused, String throughputRefused) {
-        String billingMode = JsonNodes.asText(request.path("BillingMode"), null);
         boolean throughput = capacity.hasNonNull("ProvisionedThroughput");
         String limit = onDemandLimit(capacity);
         if ("PROVISIONED".equals(billingMode) && !throughput) {
@@ -120,7 +119,7 @@ final class DynamoDbUpdateTableChecks {
         // DynamoDB writes "cannot not" here.
         requireIndexToFitBilling(request, index, "cannot not");
         if (index.hasNonNull("WarmThroughput") && (request.hasNonNull("BillingMode")
-                || index.hasNonNull("ProvisionedThroughput") || onDemandLimit(index) != null)) {
+                || index.hasNonNull("ProvisionedThroughput") || index.hasNonNull("OnDemandThroughput"))) {
             throw invalidParameter("WarmThroughput must be the only operation in the request for index: "
                     + JsonNodes.asText(index.path("IndexName")));
         }
@@ -128,7 +127,7 @@ final class DynamoDbUpdateTableChecks {
 
     private static void requireIndexToFitBilling(JsonNode request, JsonNode index, String refusal) {
         String name = JsonNodes.asText(index.path("IndexName"));
-        requireToFitBilling(request, index,
+        requireToFitBilling(JsonNodes.asText(request.path("BillingMode"), null), index,
                 "ProvisionedThroughput is not specified for index: " + name,
                 " for OnDemandThroughput for index : " + name
                         + " cannot be specified when table BillingMode is PROVISIONED",
@@ -296,14 +295,14 @@ final class DynamoDbUpdateTableChecks {
         boolean throughput = request.hasNonNull("ProvisionedThroughput");
         boolean billingMode = request.hasNonNull("BillingMode");
         boolean stream = request.hasNonNull("StreamSpecification");
-        boolean onDemand = onDemandLimit(request) != null;
+        boolean onDemand = setsOnDemandLimit(request);
         boolean warm = hasWarmThroughput(request);
         boolean indexOnDemand = false;
         boolean indexWarm = false;
         boolean newOrDeletedIndex = request.hasNonNull("VectorIndexUpdates");
         for (JsonNode update : request.path("GlobalSecondaryIndexUpdates")) {
             newOrDeletedIndex |= update.hasNonNull("Create") || update.hasNonNull("Delete");
-            indexOnDemand |= onDemandLimit(update.path("Update")) != null;
+            indexOnDemand |= setsOnDemandLimit(update.path("Update"));
             indexWarm |= hasWarmThroughput(update.path("Update"));
         }
         if (throughput && stream) {
@@ -337,11 +336,17 @@ final class DynamoDbUpdateTableChecks {
         return warm.hasNonNull("ReadUnitsPerSecond") || warm.hasNonNull("WriteUnitsPerSecond");
     }
 
-    private static String onDemandLimit(JsonNode node) {
+    private static boolean setsOnDemandLimit(JsonNode node) {
         JsonNode onDemand = node.path("OnDemandThroughput");
-        if (onDemand.hasNonNull("MaxReadRequestUnits")) {
-            return "MaxReadRequestUnits";
+        return onDemand.hasNonNull("MaxReadRequestUnits") || onDemand.hasNonNull("MaxWriteRequestUnits");
+    }
+
+    // DynamoDB names the write limit for an empty OnDemandThroughput.
+    static String onDemandLimit(JsonNode node) {
+        if (!node.hasNonNull("OnDemandThroughput")) {
+            return null;
         }
-        return onDemand.hasNonNull("MaxWriteRequestUnits") ? "MaxWriteRequestUnits" : null;
+        return node.get("OnDemandThroughput").hasNonNull("MaxReadRequestUnits")
+                ? "MaxReadRequestUnits" : "MaxWriteRequestUnits";
     }
 }

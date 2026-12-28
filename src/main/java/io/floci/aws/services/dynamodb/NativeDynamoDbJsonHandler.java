@@ -267,7 +267,9 @@ public class NativeDynamoDbJsonHandler {
         NativeDynamoDbTableService.requireThroughputWhenProvisioned(textOrNull(request, "BillingMode"),
                 request.hasNonNull("ProvisionedThroughput"));
         DynamoDbCapacityQuotas.requireThroughputInBounds(request);
+        DynamoDbCreateTableChecks.requireOnDemandThroughputToFitBilling(request);
         requireSupportedSseSpecification(request);
+        DynamoDbCreateTableChecks.requireValidKeysAndIndexes(request);
         TableDefinition table = createTableFromSpec(request, tableName, "", region,
                 dynamoDbService.apiCreateStatus(), policyDocument, tags);
 
