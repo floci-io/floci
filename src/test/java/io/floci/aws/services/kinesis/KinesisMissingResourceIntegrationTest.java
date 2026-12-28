@@ -120,8 +120,12 @@ class KinesisMissingResourceIntegrationTest {
         for (String name : List.of(stream, GONE)) {
             assertNotFound("Shard " + NO_SHARD + " in stream " + name + " under account " + ACCOUNT
                     + " does not exist", iteratorOf(name, NO_SHARD));
-            assertNotFound("Could not find shard nope in stream " + name + " under account " + ACCOUNT + ".",
-                    iteratorOf(name, "nope"));
+            assertNotFound("Shard shardId-002147483647 in stream " + name + " under account " + ACCOUNT
+                    + " does not exist", iteratorOf(name, "2147483647"));
+            for (String shardId : List.of("nope", "2147483648", "shardId-999999999999")) {
+                assertNotFound("Could not find shard " + shardId + " in stream " + name + " under account " + ACCOUNT
+                        + ".", iteratorOf(name, shardId));
+            }
         }
     }
 
