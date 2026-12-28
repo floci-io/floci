@@ -246,6 +246,7 @@ class RedshiftBootstrapSqlTest {
         for (String signature : List.of(
                 "pg_catalog.len(value text)",
                 "pg_catalog.len(value pg_catalog.varbyte)",
+                "pg_catalog.textlen(value pg_catalog.varbyte)",
                 "pg_catalog.charindex(sub text, str text)",
                 "pg_catalog.strtol(numbs text, base integer)",
                 "floci_internal.sha1_bytes(data bytea)",
@@ -257,6 +258,10 @@ class RedshiftBootstrapSqlTest {
                 "pg_catalog.sha2(value text, bits integer)",
                 "pg_catalog.func_sha1(value pg_catalog.varbyte)",
                 "pg_catalog.func_sha1(value text)",
+                "pg_catalog.sha1(value pg_catalog.varbyte)",
+                "pg_catalog.sha1(value text)",
+                "pg_catalog.sha(value pg_catalog.varbyte)",
+                "pg_catalog.sha(value text)",
                 "pg_catalog.fnv_hash(value text)",
                 "pg_catalog.fnv_hash(value text, seed bigint)",
                 "pg_catalog.fnv_hash(value character)",
