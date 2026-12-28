@@ -3,9 +3,9 @@ package io.floci.aws.services.cloudformation.provisioners;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
-import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
 import io.floci.aws.services.cloudformation.WaitConditionSignals;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.core.docker.ContainerReachableEndpoint;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -95,7 +95,7 @@ public class WaitConditionCfnProvisioner implements CfnResourceProvisioner {
                 snapshotBeforeUpdate(resource);
             }
             String token = signals.createHandle(ctx.accountId(), stackArn(ctx) + "/" + resource.getLogicalId());
-            resource.setPhysicalId(reachableEndpoint.customResourceResponseBaseUrl() + WaitConditionSignals.PATH + token);
+            resource.setPhysicalId(reachableEndpoint.preferHttpsBaseUrl() + WaitConditionSignals.PATH + token);
         }
         resource.getAttributes().put("Id", resource.getPhysicalId());
     }

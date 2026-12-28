@@ -1,8 +1,8 @@
 package io.floci.aws.services.common.container;
 
-import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
 import io.floci.aws.services.iam.model.SessionCreds;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.core.docker.ContainerReachableEndpoint;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;

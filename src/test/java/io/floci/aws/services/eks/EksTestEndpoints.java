@@ -1,6 +1,6 @@
 package io.floci.aws.services.eks;
 
-import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
+import io.floci.core.docker.ContainerReachableEndpoint;
 
 import java.util.Optional;
 

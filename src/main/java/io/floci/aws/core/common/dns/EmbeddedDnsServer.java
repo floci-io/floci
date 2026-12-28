@@ -6,6 +6,7 @@ import io.floci.aws.core.common.DomainNames;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.docker.CurrentContainerNetworkResolver;
 import io.floci.aws.core.common.docker.DockerBridgeAddress;
+import io.floci.core.dns.ContainerDns;
 import io.floci.core.dns.DnsQuery;
 import io.floci.core.dns.DnsResolver;
 import io.floci.core.dns.DnsResponse;
@@ -70,7 +71,7 @@ import java.util.regex.Pattern;
  */
 @ApplicationScoped
 @Startup
-public class EmbeddedDnsServer implements DnsResolver {
+public class EmbeddedDnsServer implements DnsResolver, ContainerDns {
 
     private static final Logger LOG = Logger.getLogger(EmbeddedDnsServer.class);
     public static final String DEFAULT_SUFFIX = EmulatorNamesResolver.DEFAULT_SUFFIX;
@@ -188,6 +189,7 @@ public class EmbeddedDnsServer implements DnsResolver {
         server = new DnsServer(vertx, this, upstreamDnsServers);
     }
 
+    @Override
     public Optional<String> getServerIp() {
         return server == null ? Optional.empty() : server.containerAddress();
     }
