@@ -34,7 +34,7 @@ public final class GlueServiceFixtures {
         GlueSchemaRegistryService schemaRegistry = new GlueSchemaRegistryService(storage, regions);
         KmsService kms = new KmsService(storage, regions);
         GlueService glue = new GlueService(storage, schemaRegistry, regions,
-                new ResourceGroupsTaggingService(storage), kms);
+                new ResourceGroupsTaggingService(storage, regions), kms);
         return new Wiring(glue, schemaRegistry, kms, regions);
     }
 }

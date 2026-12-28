@@ -1,16 +1,20 @@
 package io.floci.aws.core.common;
 
+import io.floci.aws.services.iam.IamAuthorizedActions;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.TreeMap;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 
 /** A JSON request is checked as the enforcement filter checks the same request made directly. */
 class RequestChecksTest {
@@ -311,6 +315,121 @@ class RequestChecksTest {
                 .map(check -> check.context().get("aws:RequestTag/team")).toList());
         assertEquals(List.of(role), checks.stream().filter(check -> check.action().equals("iam:PassRole"))
                 .map(RequestChecks.Check::resource).toList());
+    }
+
+    /**
+     * A Resource Groups Tagging API write needs, beside its own action on {@code *}, the tagging permission of the
+     * service owning each resource it names, as its handler checks it ("you must also have the tagging permission
+     * defined by the service that created the resource"): the type's action, with the request-tag keys it takes.
+     */
+    @Test
+    void aTaggingApiWriteIsCheckedOnEachResourceForItsOwningServicesTaggingAction() throws Exception {
+        String vpc = "arn:aws:ec2:us-east-1:000000000000:vpc/vpc-0a1b2c3d";
+        String instance = "arn:aws:ec2:us-east-1:000000000000:instance/i-0123456789abcdef0";
+        Map<String, List<String>> tagged = Map.of("aws:RequestTag/team", List.of("a"), "aws:TagKeys", List.of("team"));
+        assertEquals(List.of(new RequestChecks.Check("tag:TagResources", "*", Map.of()),
+                        new RequestChecks.Check("ec2:CreateTags", vpc, tagged),
+                        new RequestChecks.Check("ec2:CreateTags", instance, tagged)),
+                checks("tag:TagResources", "{\"ResourceARNList\":[\"" + vpc + "\",\"" + instance + "\"],"
+                        + "\"Tags\":{\"team\":\"a\"}}"));
+    }
+
+    /**
+     * What a tagging API page says a type also needs is checked so as well: the read of a bucket's tags to tag it and
+     * of a Glue connection to untag it, neither of which takes a key of the request's.
+     */
+    @Test
+    void aTaggingApiWriteIsCheckedForTheReadAPageSaysTheTypeNeeds() throws Exception {
+        String connection = "arn:aws:glue:us-east-1:000000000000:connection/c1";
+        String arns = "\"ResourceARNList\":[\"arn:aws:s3:::b1\",\"" + connection + "\"]";
+        assertEquals(List.of(new RequestChecks.Check("tag:TagResources", "*", Map.of()),
+                        new RequestChecks.Check("s3:GetBucketTagging", "arn:aws:s3:::b1", Map.of())),
+                checks("tag:TagResources", "{" + arns + ",\"Tags\":{\"team\":\"a\"}}"));
+        assertEquals(List.of(new RequestChecks.Check("tag:UntagResources", "*", Map.of()),
+                        new RequestChecks.Check("glue:GetConnection", connection, Map.of())),
+                checks("tag:UntagResources", "{" + arns + ",\"TagKeys\":[\"team\"]}"));
+    }
+
+    /** An untag gives the owning service's action the keys it removes as {@code aws:TagKeys}, and nothing else. */
+    @Test
+    void aTaggingApiUntagGivesTheOwningServicesActionTheKeysItRemoves() throws Exception {
+        String instance = "arn:aws:ec2:us-east-1:000000000000:instance/i-0123456789abcdef0";
+        assertEquals(List.of(new RequestChecks.Check("tag:UntagResources", "*", Map.of()),
+                        new RequestChecks.Check("ec2:DeleteTags", instance, Map.of("aws:TagKeys", List.of("team")))),
+                checks("tag:UntagResources", "{\"ResourceARNList\":[\"" + instance + "\"],\"TagKeys\":[\"team\"]}"));
+    }
+
+    /**
+     * The role path reads a write's members as its handler does ({@link TaggingApiMembers}): a list given as an object,
+     * or tags given as an array, is a member the handler answers as missing, so it names nothing to check either. Tags
+     * given as an array give no key: each resource is still checked for its tagging action, with no
+     * {@code aws:RequestTag} key and an empty {@code aws:TagKeys}.
+     */
+    @Test
+    void aTaggingApiWritesMembersOfAnotherShapeNameNothingAsTheHandlerReadsThem() throws Exception {
+        String instance = "arn:aws:ec2:us-east-1:000000000000:instance/i-0123456789abcdef0";
+        assertEquals(List.of(new RequestChecks.Check("tag:TagResources", "*", Map.of())),
+                checks("tag:TagResources", "{\"ResourceARNList\":{\"a\":\"" + instance + "\"},"
+                        + "\"Tags\":{\"team\":\"a\"}}"));
+        assertEquals(List.of(new RequestChecks.Check("tag:UntagResources", "*", Map.of()),
+                        new RequestChecks.Check("ec2:DeleteTags", instance, Map.of("aws:TagKeys", List.of()))),
+                checks("tag:UntagResources", "{\"ResourceARNList\":[\"" + instance + "\"],"
+                        + "\"TagKeys\":{\"k\":\"team\"}}"));
+        assertEquals(List.of(new RequestChecks.Check("tag:TagResources", "*", Map.of()),
+                        new RequestChecks.Check("ec2:CreateTags", instance, Map.of("aws:TagKeys", List.of()))),
+                checks("tag:TagResources", "{\"ResourceARNList\":[\"" + instance + "\"],\"Tags\":[\"team\"]}"));
+        assertNull(TaggingApiMembers.tagsOrNull(MAPPER.readTree("[\"team\"]")));
+        assertEquals(Map.of("team", "a"), TaggingApiMembers.tagsOrNull(MAPPER.readTree("{\"team\":\"a\"}")));
+        assertEquals(null, TaggingApiMembers.stringsOrNull(MAPPER.readTree("{\"k\":\"v\"}")));
+    }
+
+    /**
+     * A resource the table gives no action for is checked for the write's own action alone, as in its handler: among
+     * them an ECS cluster and a log group, whose tagging actions no example of the tagging API's pages gives a side,
+     * and an API Gateway REST API.
+     */
+    @Test
+    void aTaggingApiWriteOnAResourceTheTableHasNoActionForIsCheckedForItsOwnActionAlone() throws Exception {
+        String arns = "\"ResourceARNList\":[\"arn:aws:sqs:us-east-1:000000000000:q1\","
+                + "\"arn:aws:ecs:us-east-1:000000000000:cluster/c1\","
+                + "\"arn:aws:nosuchservice:us-east-1:000000000000:thing/t1\",\"arn:aws:s3:::b1/key.txt\","
+                + "\"arn:aws:logs:us-east-1:000000000000:log-group:g1\","
+                + "\"arn:aws:apigateway:us-east-1::/restapis/a1b2c3\"]";
+        assertEquals(List.of(new RequestChecks.Check("tag:TagResources", "*", Map.of())),
+                checks("tag:TagResources", "{" + arns + ",\"Tags\":{\"k\":\"v\"}}"));
+        assertEquals(List.of(new RequestChecks.Check("tag:UntagResources", "*", Map.of())),
+                checks("tag:UntagResources", "{" + arns + ",\"TagKeys\":[\"k\"]}"));
+    }
+
+    /**
+     * The tagging API writes the role path checks are exactly the operations whose generated per-entry rows name a
+     * side of the tagging API action table, each read from the members its row names, taken here from the vendored file
+     * itself. A regeneration that dropped TagResources' or UntagResources' row would leave its role-path calls with no
+     * per-resource check, so the two are pinned as well.
+     */
+    @Test
+    void theTaggingApiWritesAreTheGeneratedByResourceTypeRows() throws Exception {
+        Map<String, List<IamAuthorizedActions.TaggingWrite>> generated = new TreeMap<>();
+        try (InputStream in = RequestChecksTest.class.getClassLoader()
+                .getResourceAsStream("aws/iam-authorized-actions.json")) {
+            MAPPER.readTree(in).path("perEntry").properties().forEach(namespace -> namespace.getValue().properties()
+                    .forEach(operation -> {
+                        List<IamAuthorizedActions.TaggingWrite> writes = new ArrayList<>();
+                        operation.getValue().forEach(row -> {
+                            if (row.has("byResourceType")) {
+                                writes.add(new IamAuthorizedActions.TaggingWrite(
+                                        TaggingApiActions.Side.of(row.path("byResourceType").asString()),
+                                        row.path("resources").asString(null), row.path("tags").asString(null),
+                                        row.path("tagKeys").asString(null)));
+                            }
+                        });
+                        if (!writes.isEmpty()) {
+                            generated.put(namespace.getKey() + ":" + operation.getKey(), List.copyOf(writes));
+                        }
+                    }));
+        }
+        assertEquals(generated, new TreeMap<>(RequestChecks.TAGGING_API_WRITES));
+        assertEquals(Set.of("tag:TagResources", "tag:UntagResources"), RequestChecks.TAGGING_API_WRITES.keySet());
     }
 
     /** An operation the request-resource table does not read needs nothing here. */
