@@ -1,19 +1,21 @@
 package io.floci.aws.services.amplify;
 
-import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.HttpMessageSize;
 import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.core.common.RequestSourceAddress;
 import io.floci.aws.services.amplify.AmplifyService.HostedBranch;
 import io.floci.aws.services.amplify.AmplifySite.Answer;
 import io.floci.aws.services.amplify.AmplifySite.ServerCall;
 import io.floci.aws.services.amplify.AmplifySiteFilter.Visit;
 import io.floci.aws.services.amplify.AmplifyVisits.Visited;
 import io.floci.aws.services.amplify.SiteServerProxy.Call;
-import io.floci.aws.services.amplify.SiteServerProxy.Relay;
 import io.floci.aws.services.amplify.SiteServerProxy.Reply;
 import io.quarkus.vertx.http.runtime.CurrentVertxRequest;
 import io.smallrye.common.annotation.RunOnVirtualThread;
 import io.vertx.core.http.HttpServerRequest;
-import io.vertx.core.http.HttpVersion;
+import io.vertx.core.http.HttpServerResponse;
+import io.vertx.core.net.SocketAddress;
+import io.vertx.ext.web.RoutingContext;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.Consumes;
 import jakarta.ws.rs.DELETE;
@@ -121,23 +123,9 @@ public class AmplifySiteController {
         if (visit == null) {
             return Response.status(404).build();
         }
-        try {
-            Response response = visit.branch().map(branch -> answer(branch, visit, headers, body))
-                    .orElseGet(() -> Response.status(404).build());
-            if (response.getEntity() instanceof Relay relay) {
-                // Its size and time are known once it has gone by.
-                relay.whenDone(bytes -> record(visit, headers, response, bytes));
-            } else {
-                String length = response.getHeaderString(HttpHeaders.CONTENT_LENGTH);
-                record(visit, headers, response,
-                        response.getEntity() == null || length == null ? 0 : Long.parseLong(length));
-            }
-            return response;
-        } catch (RuntimeException e) {
-            record(visit, headers, Response.status(e instanceof AwsException refused ? refused.getHttpStatus() : 500)
-                    .build(), 0);
-            throw e;
-        }
+        recordWhenAnswered(visit, currentVertxRequest.getCurrent());
+        return visit.branch().map(branch -> answer(branch, visit, headers, body))
+                .orElseGet(() -> Response.status(404).build());
     }
 
     private Response answer(HostedBranch branch, Visit visit, HttpHeaders headers, InputStream body) {
@@ -150,16 +138,20 @@ public class AmplifySiteController {
         });
     }
 
-    private void record(Visit visit, HttpHeaders headers, Response response, long bytes) {
-        HttpServerRequest request = currentVertxRequest.getCurrent().request();
-        visits.add(visit.app().app(), new Visited(visit.at(), request.remoteAddress().hostAddress(),
-                request.remoteAddress().port(), request.method().name(), visit.app().label(), visit.host(),
-                visit.rawPath(), visit.rawQuery(),
-                response.getStatus(), headers.getHeaderString("Referer"),
-                headers.getHeaderString(HttpHeaders.USER_AGENT), headers.getHeaderString("X-Forwarded-For"),
-                request.scheme(), request.version() == HttpVersion.HTTP_2 ? "HTTP/2.0" : "HTTP/1.1",
-                response.getHeaderString(HttpHeaders.CONTENT_TYPE), bytes,
-                Duration.between(visit.at(), Instant.now()).toMillis() / 1000.0, UUID.randomUUID().toString()));
+    /** Records the visit once its answer is sent, so with the status, the size and the time of the whole of it. */
+    private void recordWhenAnswered(Visit visit, RoutingContext routing) {
+        HttpServerRequest request = routing.request();
+        // Known only while the visitor is connected.
+        SocketAddress client = RequestSourceAddress.socketAddressOf(request);
+        routing.addEndHandler(ended -> {
+            HttpServerResponse response = routing.response();
+            visits.add(visit.app().app(), new Visited(visit.at(), client.hostAddress(), client.port(),
+                    request.method().name(), visit.app().label(), visit.host(), visit.rawPath(), visit.rawQuery(),
+                    response.getStatusCode(), request.getHeader("Referer"), request.getHeader(HttpHeaders.USER_AGENT),
+                    request.getHeader("X-Forwarded-For"), request.scheme(), HttpMessageSize.protocol(request.version()),
+                    response.headers().get(HttpHeaders.CONTENT_TYPE), response.bytesWritten(),
+                    Duration.between(visit.at(), Instant.now()).toMillis() / 1000.0, UUID.randomUUID().toString()));
+        });
     }
 
     // --------------------------------------------------------------- files
