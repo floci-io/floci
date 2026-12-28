@@ -172,8 +172,10 @@ def test_an_answer_of_a_gateway_is_asked_again_too(status):
     ConnectionResetError(104, "Connection reset by peer"),
     http.client.RemoteDisconnected("Remote end closed connection without response"),
     urllib.error.URLError(ConnectionRefusedError(111, "Connection refused")),
+    urllib.error.URLError(BrokenPipeError(32, "Broken pipe")),
+    ConnectionAbortedError(103, "Software caused connection abort"),
 ])
-def test_a_page_whose_connection_is_refused_or_reset_is_asked_again(failure):
+def test_a_page_whose_connection_is_refused_or_breaks_is_asked_again(failure):
     opener, asked = _answers(failure, b"the page")
     slept: list[float] = []
 
