@@ -155,6 +155,59 @@ public class AmplifyGen3Service implements Resettable, TagHandler {
         }
     }
 
+    /** Removes the backend of an app, with the backend settings of its environments. */
+    public void removeBackend(String name, String region) {
+        synchronized (lock) {
+            Gen3App app = requireApp(name, region);
+            double now = now();
+            for (Gen3Environment environment : app.environments().values()) {
+                if (environment.settings().has("Backend")) {
+                    app = app.withEnvironment(environment.withSettings(
+                            environment.settings().deepCopy().without("Backend"), now));
+                }
+            }
+            apps.put(key(region, name), app.withSettings(app.settings().deepCopy().without("Backend"), now));
+        }
+    }
+
+    /**
+     * Puts an app back as {@code before} has it. Its custom environments stay as they are, but for the backend settings
+     * they lost with the app's backend.
+     */
+    public void restore(Gen3App before, String region) {
+        synchronized (lock) {
+            Gen3App restored = before;
+            for (Gen3Environment environment : before.environments().values()) {
+                if (Gen3Settings.CUSTOM.equals(environment.type())) {
+                    restored = restored.withoutEnvironment(environment.name());
+                }
+            }
+            for (Gen3Environment environment : requireApp(before.name(), region).environments().values()) {
+                if (Gen3Settings.CUSTOM.equals(environment.type())) {
+                    restored = restored.withEnvironment(withBackendOf(before, environment));
+                }
+            }
+            apps.put(key(region, before.name()), restored);
+        }
+    }
+
+    private static Gen3Environment withBackendOf(Gen3App before, Gen3Environment environment) {
+        Gen3Environment prior = before.environments().get(environment.name());
+        if (prior == null || !prior.settings().has("Backend") || environment.settings().has("Backend")) {
+            return environment;
+        }
+        ObjectNode settings = environment.settings().deepCopy();
+        settings.set("Backend", prior.settings().get("Backend").deepCopy());
+        return environment.withSettings(settings, prior.updatedAt());
+    }
+
+    /** Puts an environment of an app back as {@code before} has it. */
+    public void restore(String appName, Gen3Environment before, String region) {
+        synchronized (lock) {
+            apps.put(key(region, appName), requireApp(appName, region).withEnvironment(before));
+        }
+    }
+
     /** Deletes the app with its environments. Their log groups stay, as on AWS. */
     public void deleteApp(String name, String region) {
         AmplifyGen3RequestShapes.check("DeleteApp", named(name));

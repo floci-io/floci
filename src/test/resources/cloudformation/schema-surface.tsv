@@ -2,6 +2,8 @@ AWS::Amplify::App	AppId,AppName,Arn,DefaultDomain	AccessToken,AutoBranchCreation
 AWS::Amplify::Branch	Arn	AppId,Backend,BasicAuthConfig,BranchName,BuildSpec,ComputeRoleArn,Description,EnableAutoBuild,EnablePerformanceMode,EnablePullRequestPreview,EnableSkewProtection,EnvironmentVariables,Framework,PullRequestEnvironmentName,Stage,Tags
 AWS::Amplify::Domain	Arn,Certificate,CertificateRecord,DomainStatus,StatusReason,UpdateStatus	AppId,AutoSubDomainCreationPatterns,AutoSubDomainIAMRole,CertificateSettings,DomainName,EnableAutoSubDomain,SubDomainSettings
 AWS::Amplify::Webhook	Arn,WebhookId,WebhookUrl	AppId,BranchName,Description,Tags
+AWS::AmplifyGen3::App	AppArn,CreatedAt	AppName,Backend,PreviewEnvironment,ProductionEnvironment,SourceConfig,Tags,Web
+AWS::AmplifyGen3::Environment	CreatedAt,EnvironmentArn,Type	AppName,Backend,EnvironmentName,EnvironmentRoleArn,EnvironmentRolePermissionMode,EnvironmentVariables,GradualRolloutConfig,NetworkConfig,SourceConfig,Tags,WafLogConfigs,Web
 AWS::AmplifyUIBuilder::Component	CreatedAt,Id,ModifiedAt	AppId,BindingProperties,Children,CollectionProperties,ComponentType,EnvironmentName,Events,Name,Overrides,Properties,SchemaVersion,SourceId,Tags,Variants
 AWS::AmplifyUIBuilder::Form	Id	AppId,Cta,DataType,EnvironmentName,Fields,FormActionType,LabelDecorator,Name,SchemaVersion,SectionalElements,Style,Tags
 AWS::AmplifyUIBuilder::Theme	CreatedAt,Id,ModifiedAt	AppId,EnvironmentName,Name,Overrides,Tags,Values

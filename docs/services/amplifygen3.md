@@ -57,6 +57,18 @@ aws amplifygen3 get-environment --app-name shop --environment-name production
 - Floci has no plan to choose, so it refuses nothing for a plan's quota. `ListPlanViolations` compares the account with
   the plan it names.
 
+## CloudFormation
+
+`AWS::AmplifyGen3::App` holds the settings and variables of its production and preview environments, and
+`AWS::AmplifyGen3::Environment` is a custom one. `Ref` returns the ARN of each.
+
+- `Fn::GetAtt` returns the attributes of the two environments by path, such as
+  `ProductionEnvironment.EnvironmentArn`. The log group of the access logs is there while they are delivered.
+- A new `AppName` or `EnvironmentName` replaces the resource. A changed `ProductionBranch`, or an app's `SourceConfig`
+  that is added or dropped, needs a new `AppName` in the same update: a stack cannot replace an app that keeps its name.
+- An update that drops the `Backend` of an app, the `SourceConfig` of an `Environment` or the environment variables
+  removes them. Another setting that is dropped keeps its value.
+
 ## Configuration
 
 | Variable | Default | Description |

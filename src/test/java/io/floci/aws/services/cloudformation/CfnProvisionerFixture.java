@@ -5,6 +5,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
 import io.floci.aws.services.acm.AcmService;
+import io.floci.aws.services.amplifygen3.AmplifyGen3Service;
 import io.floci.aws.services.amplifyuibuilder.AmplifyUiBuilderService;
 import io.floci.aws.services.apigateway.ApiGatewayService;
 import io.floci.aws.services.apigatewayv2.ApiGatewayV2Service;
@@ -19,6 +20,7 @@ import io.floci.aws.services.bedrock.BedrockService;
 import io.floci.aws.services.bedrockagentcorecontrol.BedrockAgentCoreControlService;
 import io.floci.aws.services.bedrockagentcorecontrol.BedrockAgentCoreMemoryService;
 import io.floci.aws.services.cloudformation.provisioners.AcmCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.AmplifyGen3CfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.AmplifyUiBuilderCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.ApiGatewayAccountCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.ApiGatewayApiKeyCfnProvisioner;
@@ -350,6 +352,7 @@ final class CfnProvisionerFixture {
         private ElastiCacheService elastiCacheService;
         private ElastiCacheMemcachedService elastiCacheMemcachedService;
         private ElastiCacheServerlessService elastiCacheServerlessService;
+        private AmplifyGen3Service amplifyGen3Service;
         private AmplifyUiBuilderService amplifyUiBuilderService;
         private MwaaService mwaaService;
         private RedshiftService redshiftService;
@@ -669,6 +672,9 @@ final class CfnProvisionerFixture {
             }
             if (elastiCacheServerlessService != null) {
                 discovered.add(new ElastiCacheServerlessCfnProvisioner(elastiCacheServerlessService));
+            }
+            if (amplifyGen3Service != null && config != null) {
+                discovered.add(new AmplifyGen3CfnProvisioner(amplifyGen3Service, config));
             }
             if (amplifyUiBuilderService != null && config != null) {
                 discovered.add(new AmplifyUiBuilderCfnProvisioner(amplifyUiBuilderService, config));
@@ -1099,6 +1105,11 @@ final class CfnProvisionerFixture {
 
         public Builder elastiCacheServerless(ElastiCacheServerlessService s) {
             this.elastiCacheServerlessService = s;
+            return this;
+        }
+
+        public Builder amplifyGen3Service(AmplifyGen3Service s) {
+            this.amplifyGen3Service = s;
             return this;
         }
 
