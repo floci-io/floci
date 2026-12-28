@@ -535,10 +535,6 @@ public class SesContactService implements SesTaggable {
     /** A ListContacts {@code Filter}; each member is null when the request has none. */
     public record ContactFilter(String filteredStatus, TopicFilter topicFilter,
                                 SesContactAttributeFilter attributeFilter) {
-
-        public ContactFilter(String filteredStatus, TopicFilter topicFilter) {
-            this(filteredStatus, topicFilter, null);
-        }
     }
 
     public record TopicFilter(String topicName, boolean useDefaultIfPreferenceUnavailable) {
@@ -911,32 +907,25 @@ public class SesContactService implements SesTaggable {
      * {@code DefaultSubscriptionStatus} is used. This follows the SES model and was not probed at send time.
      */
     public boolean isListManagementOptedOut(Contact contact, ContactList list, String topicName) {
-        if (contact.isUnsubscribeAll()) {
-            return true;
-        }
         if (topicName == null) {
-            return contact.optsOutByDefault();
+            return contact.isUnsubscribeAll() || contact.optsOutByDefault();
         }
-        String explicit = explicitTopicStatus(contact, topicName);
-        if (explicit != null) {
-            return "OPT_OUT".equals(explicit);
-        }
-        return contact.optsOutByDefault() || "OPT_OUT".equals(defaultTopicStatus(list, topicName));
+        return "OPT_OUT".equals(effectiveTopicStatus(contact, list, topicName));
     }
 
     /**
-     * What a contact's status for {@code topic} comes to: {@code UnsubscribeAll}, then its explicit
-     * preference, then its own {@code DefaultSubscriptionStatus}, then the topic's default.
+     * What a contact's status for a topic comes to: {@code UnsubscribeAll}, then its explicit preference,
+     * then its own {@code DefaultSubscriptionStatus}, then the topic's default, null when the list lacks it.
      */
-    static String effectiveTopicStatus(Contact contact, Topic topic) {
+    static String effectiveTopicStatus(Contact contact, ContactList list, String topicName) {
         if (contact.isUnsubscribeAll()) {
             return "OPT_OUT";
         }
-        String explicit = explicitTopicStatus(contact, topic.getTopicName());
+        String explicit = explicitTopicStatus(contact, topicName);
         if (explicit != null) {
             return explicit;
         }
-        return contact.optsOutByDefault() ? "OPT_OUT" : topic.getDefaultSubscriptionStatus();
+        return contact.optsOutByDefault() ? "OPT_OUT" : defaultTopicStatus(list, topicName);
     }
 
     private static String explicitTopicStatus(Contact contact, String topicName) {
@@ -951,7 +940,7 @@ public class SesContactService implements SesTaggable {
         return null;
     }
 
-    public String defaultTopicStatus(ContactList list, String topicName) {
+    public static String defaultTopicStatus(ContactList list, String topicName) {
         for (Topic topic : topicsOf(list)) {
             if (topicName.equals(topic.getTopicName())) {
                 return topic.getDefaultSubscriptionStatus();

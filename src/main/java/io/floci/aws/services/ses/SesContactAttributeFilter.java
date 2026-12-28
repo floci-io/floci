@@ -439,8 +439,8 @@ record SesContactAttributeFilter(String logicalOperator, List<Group> groups) {
     }
 
     private static List<String> topicsWithStatus(Contact contact, ContactList list, String status) {
-        return topics(list).filter(Topic::isSubscriptionManaged)
-                .filter(topic -> status.equals(SesContactService.effectiveTopicStatus(contact, topic)))
-                .map(Topic::getTopicName).toList();
+        return topics(list).filter(Topic::isSubscriptionManaged).map(Topic::getTopicName)
+                .filter(topicName -> status.equals(SesContactService.effectiveTopicStatus(contact, list, topicName)))
+                .toList();
     }
 }

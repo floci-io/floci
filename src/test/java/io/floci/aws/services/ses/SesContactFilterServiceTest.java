@@ -52,8 +52,8 @@ class SesContactFilterServiceTest {
 
     @Test
     void filteredStatusAlone_matchesUnsubscribeAllOnly() {
-        assertEquals(List.of("c1", "c2", "c3", "c6", "c7"), names(new ContactFilter(IN, null)));
-        assertEquals(List.of("c4", "c5"), names(new ContactFilter(OUT, null)));
+        assertEquals(List.of("c1", "c2", "c3", "c6", "c7"), names(new ContactFilter(IN, null, null)));
+        assertEquals(List.of("c4", "c5"), names(new ContactFilter(OUT, null, null)));
     }
 
     @Test
@@ -73,25 +73,26 @@ class SesContactFilterServiceTest {
     void topicFilter_doesNotUseTheContactDefaultStatus() {
         service.updateContact(LIST, "c3@example.com", null, false, false, null, "OPT_OUT", REGION);
 
-        assertEquals(List.of("c1", "c2", "c3", "c6", "c7"), names(new ContactFilter(IN, null)));
+        assertEquals(List.of("c1", "c2", "c3", "c6", "c7"), names(new ContactFilter(IN, null, null)));
         assertEquals(List.of("c2", "c3", "c7"), names(topic(IN, "tin", true)));
         assertEquals(List.of("c1", "c4", "c5", "c6"), names(topic(OUT, "tin", true)));
     }
 
     @Test
     void filteredPages_areExactAndTheTokenIsNotBoundToTheFilter() {
-        PaginatedResult<Contact> first = page(new ContactFilter(IN, null), 2, null);
+        PaginatedResult<Contact> first = page(new ContactFilter(IN, null, null), 2, null);
         assertEquals(List.of("c1", "c2"), names(first.items()));
-        PaginatedResult<Contact> second = page(new ContactFilter(IN, null), 2, first.nextToken());
+        PaginatedResult<Contact> second = page(new ContactFilter(IN, null, null), 2, first.nextToken());
         assertEquals(List.of("c3", "c6"), names(second.items()));
         // The token is a position, so another filter (or none) continues from the same place.
         assertEquals(List.of("c3", "c4"), names(page(null, 2, first.nextToken()).items()));
-        assertEquals(List.of("c4", "c5"), names(page(new ContactFilter(OUT, null), 2, first.nextToken()).items()));
+        assertEquals(List.of("c4", "c5"),
+                names(page(new ContactFilter(OUT, null, null), 2, first.nextToken()).items()));
     }
 
     @Test
     void lastFilteredPage_hasNoToken() {
-        PaginatedResult<Contact> only = page(new ContactFilter(OUT, null), 2, null);
+        PaginatedResult<Contact> only = page(new ContactFilter(OUT, null, null), 2, null);
         assertEquals(List.of("c4", "c5"), names(only.items()));
         assertNull(only.nextToken());
     }
@@ -101,13 +102,13 @@ class SesContactFilterServiceTest {
         assertError("BadRequestException", "1 validation error detected: Value at 'filter.filteredStatus' "
                 + "failed to satisfy constraint: Member must satisfy enum value set: [OPT_OUT, OPT_IN]",
                 () -> service.listContacts(LIST, REGION, SesListPaging.V2_LIST_CONTACTS, null, null,
-                        new ContactFilter("opt_in", null), null));
+                        new ContactFilter("opt_in", null, null), null));
     }
 
     @Test
     void missingStatusOrBlankTopic_isRejected() {
         assertError("BadRequestException", "Invalid FilteredStatus <null>",
-                () -> list(LIST, null, null, new ContactFilter(null, new TopicFilter("tin", false))));
+                () -> list(LIST, null, null, new ContactFilter(null, new TopicFilter("tin", false), null)));
         assertError("BadRequestException", "TopicName can't be blank in TopicFilter.",
                 () -> list(LIST, null, null, topic(IN, "", false)));
         assertError("BadRequestException", "TopicName can't be blank in TopicFilter.",
@@ -127,9 +128,9 @@ class SesContactFilterServiceTest {
     void errors_followTheProbedPrecedence() {
         assertError("BadRequestException", "1 validation error detected: Value at 'filter.filteredStatus' "
                 + "failed to satisfy constraint: Member must satisfy enum value set: [OPT_OUT, OPT_IN]",
-                () -> list("ghost", 0, "garbage", new ContactFilter("BOGUS", new TopicFilter("", false))));
+                () -> list("ghost", 0, "garbage", new ContactFilter("BOGUS", new TopicFilter("", false), null)));
         assertError("BadRequestException", "The page size must be between 1 and 1000",
-                () -> list(LIST, 0, null, new ContactFilter(null, null)));
+                () -> list(LIST, 0, null, new ContactFilter(null, null, null)));
         assertError("BadRequestException", "TopicName can't be blank in TopicFilter.",
                 () -> list("ghost", null, "garbage", topic(IN, "", false)));
         assertError("BadRequestException", "Provided NextToken is invalid",
@@ -141,7 +142,7 @@ class SesContactFilterServiceTest {
     }
 
     private static ContactFilter topic(String status, String topicName, boolean useDefault) {
-        return new ContactFilter(status, new TopicFilter(topicName, useDefault));
+        return new ContactFilter(status, new TopicFilter(topicName, useDefault), null);
     }
 
     private List<String> names(ContactFilter filter) {
