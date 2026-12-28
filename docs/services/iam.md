@@ -5183,9 +5183,14 @@ floci populates:
   and refuses one of an image the account registers.
 - The same keys of other services' types, wherever the type's botocore shape names them, as `resourceKeys` gives them:
   a resource share's `ram:ResourceShareName`, its `name`, and a resource share invitation's, its `resourceShareName`;
-  an IAM Identity Center application's `sso:ApplicationAccount`, its `ApplicationAccount`. Each is read from the record
-  the service answers the caller with (`StoredResourceArns.heldRecord`), without changing it: a share the caller may
-  see, an invitation sent to it, an application of its account. A key whose member the record does not hold stays
+  an IAM Identity Center application's `sso:ApplicationAccount`, its `ApplicationAccount`. A key the Service
+  Reference types as an ARN that no member names is the member named as the key followed by `Arn`, which holds that
+  ARN: an ECS service deployment's or service revision's `ecs:cluster` and `ecs:service`, its `clusterArn` and
+  `serviceArn` (the Service Authorization Reference's "the ARN of an Amazon ECS cluster" and "the ARN of an Amazon ECS
+  service"), and an EC2 Capacity Reservation's `ec2:PlacementGroup`, its `PlacementGroupArn`. Each is read from the
+  record the service answers the caller with (`StoredResourceArns.heldRecord`), without changing it: a share the
+  caller may see, an invitation sent to it, an application of its account, a deployment or revision of its account
+  and the request's Region. A key whose member the record does not hold stays
   absent: Floci's resource shares hold no `resourceShareConfiguration`, so their
   `ram:RetainSharingOnAccountLeaveOrganization` is absent, and its ElastiCache snapshots no `KmsKeyId`, so their
   `elasticache:KmsKeyId` is absent.
