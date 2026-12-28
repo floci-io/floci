@@ -1382,6 +1382,42 @@ class EmrServiceContainerStepsTest {
     }
 
     @Test
+    void aClustersTezUiServesTlsWithItsPemCertificatesFromEmr730() {
+        fixture.clusterStorage.ownNetwork = true;
+        service.createSecurityConfiguration("pem", """
+                {"EncryptionConfiguration": {"EnableInTransitEncryption": true, "EnableAtRestEncryption": false,
+                  "InTransitEncryptionConfiguration": {"TLSCertificateConfiguration": {
+                    "CertificateProviderType": "PEM", "S3Object": "s3://certificates/certs.zip"}}}}""", REGION);
+        Map<String, EmrCluster> clusters = new LinkedHashMap<>();
+        Map<String, ClusterStorage.Yarn> yarns = new LinkedHashMap<>();
+        for (String name : List.of("emr-7.3.0", "emr-7.2.0", "no-certificates", "no-tez")) {
+            EmrCluster requested = cluster(name, true, sparkStep(name, "CONTINUE"));
+            requested.setReleaseLabel(name.startsWith("emr-") ? name : "emr-7.3.0");
+            requested.setApplications(name.equals("no-tez") ? "[{\"Name\": \"Hadoop\"}, {\"Name\": \"Hive\"}]"
+                    : "[{\"Name\": \"Hadoop\"}, {\"Name\": \"Hive\"}, {\"Name\": \"Tez\"}]");
+            if (!name.equals("no-certificates")) {
+                requested.setSecurityConfiguration("pem");
+            }
+            clusters.put(name, service.runJobFlow(requested, REGION));
+            while (fixture.stepThreadsWaiting() > 0) {
+                fixture.runStepThread();
+            }
+            yarns.put(name, fixture.clusterStorage.yarns.getLast());
+        }
+
+        assertTrue(yarns.get("emr-7.3.0").tezUi());
+        assertTrue(yarns.get("emr-7.3.0").tezUiHttps());
+        assertTrue(service.webInterfaces(clusters.get("emr-7.3.0")).orElseThrow().tlsPorts()
+                .contains(EmrClusterStorage.TEZ_UI_PORT));
+        // Before emr-7.3.0, without certificates, and on a cluster without the Tez UI, it serves HTTP.
+        assertTrue(yarns.get("emr-7.2.0").tezUi());
+        assertEquals(List.of(false, false, false), List.of(yarns.get("emr-7.2.0").tezUiHttps(),
+                yarns.get("no-certificates").tezUiHttps(), yarns.get("no-tez").tezUiHttps()));
+        assertFalse(service.webInterfaces(clusters.get("emr-7.2.0")).orElseThrow().tlsPorts()
+                .contains(EmrClusterStorage.TEZ_UI_PORT));
+    }
+
+    @Test
     void aClustersSparkHistoryServerServesTlsWithItsPemCertificatesAndYarnLinksToItsHttpsPortFromEmr7100() {
         fixture.clusterStorage.ownNetwork = true;
         service.createSecurityConfiguration("pem", """

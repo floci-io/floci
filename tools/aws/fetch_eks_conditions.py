@@ -33,7 +33,7 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-import vendored_sources
+from vendored_sources import fetch_url
 
 PAGE = "https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonelastickubernetesservice.html"
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -97,10 +97,6 @@ def build(fetch) -> dict:
         },
         "keys": sorted(keys, key=lambda entry: entry["key"]),
     }
-
-
-def fetch_url(url: str) -> str:
-    return vendored_sources.fetch_bytes(url).decode("utf-8")
 
 
 def stale(vendored: dict, page: str) -> bool:

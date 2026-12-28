@@ -6,6 +6,7 @@ import io.floci.aws.testing.PartitionCleanup;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
+import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
@@ -14,6 +15,7 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 
 import java.net.URI;
 import java.time.Instant;
+import java.util.List;
 import java.util.UUID;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
@@ -228,6 +230,43 @@ class XrayIamEnforcementIntegrationTest {
                 .body("{\"SamplingRuleUpdate\":{\"RuleName\":\"" + untagged + "\",\"Priority\":7}}")
                 .when().post("/UpdateSamplingRule")
                 .then().statusCode(403);
+    }
+
+    /** A request names a group by its name, a policy by the ARN with the ID the group was given. */
+    @Test
+    void aUserReachesTheGroupsItsPolicyNamesByArnOrTag() {
+        String named = createGroup("");
+        String tagged = createGroup(",\"Tags\":[{\"Key\":\"team\",\"Value\":\"orders\"}]");
+        String other = createGroup("");
+        String key = userWithPolicy("""
+                {"Version":"2012-10-17","Statement":[
+                 {"Effect":"Allow","Action":"xray:GetGroup","Resource":"%s"},
+                 {"Effect":"Allow","Action":"xray:GetGroup","Resource":"*",
+                  "Condition":{"StringEquals":{"aws:ResourceTag/team":"orders"}}}]}
+                """.formatted(named));
+
+        for (String arn : List.of(named, tagged)) {
+            getGroup(key, "GroupName", arn.split("/")[1]).statusCode(200).body("Group.GroupARN", equalTo(arn));
+            getGroup(key, "GroupARN", arn).statusCode(200);
+        }
+        getGroup(key, "GroupName", other.split("/")[1]).statusCode(403);
+        getGroup(key, "GroupARN", other).statusCode(403);
+    }
+
+    private ValidatableResponse getGroup(String key, String member, String value) {
+        return given().header("Authorization", auth(key, "xray")).contentType("application/json")
+                .body("{\"" + member + "\":\"" + value + "\"}").post("/GetGroup").then();
+    }
+
+    private String createGroup(String tags) {
+        String name = "iam-" + UUID.randomUUID().toString().substring(0, 8);
+        String arn = given().header("Authorization", auth(allowedKey, "xray")).contentType("application/json")
+                .body("{\"GroupName\":\"" + name + "\"" + tags + "}").post("/CreateGroup")
+                .then().statusCode(200).extract().path("Group.GroupARN");
+        cleanup.register(() -> given().header("Authorization", auth(allowedKey, "xray"))
+                .contentType("application/json").body("{\"GroupARN\":\"" + arn + "\"}").post("/DeleteGroup")
+                .then().statusCode(200));
+        return arn;
     }
 
     private static String ruleBody(String name, String tags) {

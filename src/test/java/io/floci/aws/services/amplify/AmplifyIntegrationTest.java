@@ -14,8 +14,10 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
+import static io.floci.aws.testing.WafV2Requests.waf;
 import static io.restassured.RestAssured.given;
 import static org.awaitility.Awaitility.await;
 import static org.hamcrest.Matchers.anEmptyMap;
@@ -127,6 +129,49 @@ class AmplifyIntegrationTest {
                     .then().statusCode(200).body("branch.tags", nullValue());
         } finally {
             amplify().when().delete("/apps/" + appId).then().statusCode(200);
+        }
+    }
+
+    /** The web ACL is made and associated in us-east-1, as CloudFront's are, whichever Region the app is in. */
+    @Test
+    void webAclOfAnAppIsReportedUntilItIsDisassociated() {
+        JsonPath created = amplify("eu-west-1").body("{\"name\":\"site\"}").when().post("/apps")
+                .then().statusCode(200).extract().jsonPath();
+        String app = "/apps/" + created.getString("app.appId");
+        String resource = "\"ResourceArn\":\"" + created.getString("app.appArn") + "\"";
+        String global = "\"Name\":\"amplify-" + UUID.randomUUID() + "\",\"Scope\":\"CLOUDFRONT\"";
+        String deleteAcl = null;
+        try {
+            JsonPath acl = waf("CreateWebACL", "us-east-1", "{" + global + ",\"DefaultAction\":{\"Allow\":{}},"
+                    + "\"VisibilityConfig\":{\"SampledRequestsEnabled\":true,\"CloudWatchMetricsEnabled\":true,"
+                    + "\"MetricName\":\"amplify\"}}").statusCode(200).extract().jsonPath();
+            String aclArn = acl.getString("Summary.ARN");
+            deleteAcl = "{" + global + ",\"Id\":\"" + acl.getString("Summary.Id") + "\",\"LockToken\":\""
+                    + acl.getString("Summary.LockToken") + "\"}";
+            String associate = "{\"WebACLArn\":\"" + aclArn + "\"," + resource + "}";
+
+            waf("AssociateWebACL", "us-east-1", associate).statusCode(200);
+            amplify("eu-west-1").when().get(app).then().statusCode(200)
+                    .body("app.wafConfiguration.webAclArn", equalTo(aclArn))
+                    .body("app.wafConfiguration.wafStatus", equalTo("ASSOCIATION_SUCCESS"));
+            waf("GetWebACLForResource", "us-east-1", "{" + resource + "}").statusCode(200)
+                    .body("WebACL.ARN", equalTo(aclArn));
+
+            waf("DisassociateWebACL", "us-east-1", "{" + resource + "}").statusCode(200);
+            amplify("eu-west-1").when().get(app).then().statusCode(200).body("app.wafConfiguration", nullValue());
+
+            waf("AssociateWebACL", "us-east-1", associate).statusCode(200);
+            waf("DeleteWebACL", "us-east-1", deleteAcl).statusCode(400)
+                    .body("__type", equalTo("WAFAssociatedItemException"));
+            amplify("eu-west-1").when().delete(app).then().statusCode(200)
+                    .body("app.wafConfiguration.webAclArn", equalTo(aclArn));
+            waf("DeleteWebACL", "us-east-1", deleteAcl).statusCode(200);
+        } finally {
+            // Both are gone already when nothing above failed.
+            amplify("eu-west-1").when().delete(app);
+            if (deleteAcl != null) {
+                waf("DeleteWebACL", "us-east-1", deleteAcl);
+            }
         }
     }
 
@@ -445,7 +490,11 @@ class AmplifyIntegrationTest {
     }
 
     private static RequestSpecification amplify() {
-        return given().header("Authorization", auth(ACCOUNT, "amplify")).contentType("application/json");
+        return amplify("us-east-1");
+    }
+
+    private static RequestSpecification amplify(String region) {
+        return given().header("Authorization", auth(ACCOUNT, region, "amplify")).contentType("application/json");
     }
 
     private static RequestSpecification route53() {

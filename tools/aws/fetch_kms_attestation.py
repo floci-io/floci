@@ -60,7 +60,6 @@ import io
 import re
 import ssl
 import sys
-import urllib.request
 import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
@@ -121,9 +120,7 @@ def fetch_url(url: str) -> str:
     """A page as text; for the root certificate's archive, the one PEM certificate it holds."""
     if not url.endswith(".zip"):
         return fetch_eks_conditions.fetch_url(url)
-    request = urllib.request.Request(url, headers={"User-Agent": "floci-tools"})
-    with urllib.request.urlopen(request, timeout=60) as response:
-        return archived_certificate(response.read())
+    return archived_certificate(vendored_sources.fetch_bytes(url))
 
 
 def archived_certificate(archive: bytes) -> str:

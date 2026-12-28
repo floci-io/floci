@@ -52,10 +52,7 @@ public class StepFunctionsActivityCfnProvisioner implements CfnResourceProvision
             ReplacementCleanup.endRollbackRetry(r);
         }
         Map<String, String> attributesBefore = new HashMap<>(r.getAttributes());
-        String name = ctx.resolveOptional(props, "Name");
-        if (name == null || name.isBlank()) {
-            throw CfnPropertyTypes.modelValidation("#: required key [Name] not found)");
-        }
+        String name = CfnPropertyTypes.requireText("Name", ctx.resolveOptional(props, "Name"));
         // Resolved before anything changes, so a template that cannot be read changes nothing.
         JsonNode encryption = props != null && props.hasNonNull("EncryptionConfiguration")
                 ? StepFunctionsCfnProvisioner.encryptionConfiguration(

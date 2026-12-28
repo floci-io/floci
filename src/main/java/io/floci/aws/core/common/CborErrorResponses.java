@@ -46,7 +46,7 @@ public final class CborErrorResponses {
             boolean eventBridgeV2 = service != null && "eventsv2".equals(service.externalKey());
             Object entity = eventBridgeV2 && EventBridgeV2Handler.MODELED_ERRORS.contains(e.jsonType())
                     ? modeledBody(e)
-                    : AwsErrorResponse.omittingNullMessage(e.jsonType(), e.getMessage());
+                    : genericBody(e);
             byte[] body = CBOR_MAPPER.writeValueAsBytes(entity);
             String fault = e.getHttpStatus() < 500 ? "Sender" : "Receiver";
             Response.ResponseBuilder response = Response.status(e.getHttpStatus())
@@ -58,6 +58,18 @@ public final class CborErrorResponses {
         } catch (Exception ex) {
             return Response.status(e.getHttpStatus()).build();
         }
+    }
+
+    /** The body the JSON protocols write for the error, with the members an exception adds to it. */
+    private static Object genericBody(AwsException e) {
+        if (e.getExtendedData() == null) {
+            return AwsErrorResponse.omittingNullMessage(e.jsonType(), e.getMessage());
+        }
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("__type", e.jsonType());
+        body.put("message", e.getMessage());
+        body.putAll(e.getExtendedData());
+        return body;
     }
 
     private static Map<String, String> modeledBody(AwsException e) {

@@ -48,6 +48,7 @@ order:
   - AWS::AppSync
   - AWS::AppConfig
   - AWS::Amplify
+  - AWS::AmplifyGen3
   - AWS::AmplifyUIBuilder
   - AWS::StepFunctions
   - AWS::CodePipeline
@@ -132,6 +133,7 @@ type_order:
   AWS::AppSync: [GraphQLApi, GraphQLSchema, DataSource, FunctionConfiguration, Resolver, ApiKey]
   AWS::AppConfig: [Application, Environment, ConfigurationProfile, DeploymentStrategy]
   AWS::Amplify: [App, Branch, Domain, Webhook]
+  AWS::AmplifyGen3: [App, Environment]
   AWS::AmplifyUIBuilder: [Component, Form, Theme]
   AWS::CodePipeline: [Pipeline, CustomActionType, Webhook]
   AWS::Batch: [ComputeEnvironment, JobQueue, JobDefinition]
@@ -144,6 +146,7 @@ type_order:
 # Namespace -> the service name shown in the Service column.
 service_labels:
   AWS::Amplify: Amplify Hosting
+  AWS::AmplifyGen3: Amplify Gen 3
   AWS::AmplifyUIBuilder: Amplify UI Builder
   AWS::ApiGateway: API Gateway (v1)
   AWS::ApiGatewayV2: API Gateway v2
@@ -319,6 +322,8 @@ row_notes:
     and replacement.
   AWS::Amplify: >-
     `Ref` returns the ARN of each. See [Amplify](amplify.md#cloudformation) for updates.
+  AWS::AmplifyGen3: >-
+    `Ref` returns the ARN of each. See [Amplify Gen 3](amplifygen3.md#cloudformation) for updates.
   AWS::AmplifyUIBuilder: >-
     `Ref` returns `<AppId>|<EnvironmentName>|<Id>`. See [Amplify UI Builder](amplifyuibuilder.md#cloudformation).
   AWS::AppSync: >-

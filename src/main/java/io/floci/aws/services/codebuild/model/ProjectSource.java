@@ -15,6 +15,7 @@ public class ProjectSource {
     private Boolean reportBuildStatus;
     private Boolean insecureSsl;
     private String sourceIdentifier;
+    private SourceAuth auth;
 
     public String getType() { return type; }
     public void setType(String type) { this.type = type; }
@@ -36,4 +37,7 @@ public class ProjectSource {
 
     public String getSourceIdentifier() { return sourceIdentifier; }
     public void setSourceIdentifier(String sourceIdentifier) { this.sourceIdentifier = sourceIdentifier; }
+
+    public SourceAuth getAuth() { return auth; }
+    public void setAuth(SourceAuth auth) { this.auth = auth; }
 }

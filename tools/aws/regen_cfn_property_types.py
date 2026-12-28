@@ -41,10 +41,11 @@ import argparse
 import io
 import json
 import sys
-import urllib.request
 import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
+
+import vendored_sources
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "src/main/resources/aws/cfn-property-types.json"
@@ -53,6 +54,7 @@ FETCH_TIMEOUT_SECONDS = 60
 
 # The resource types whose provisioners read their properties through CfnPropertyTypes.
 RESOURCE_TYPES = ["AWS::Amplify::App", "AWS::Amplify::Branch", "AWS::Amplify::Domain", "AWS::Amplify::Webhook",
+                  "AWS::AmplifyGen3::App", "AWS::AmplifyGen3::Environment",
                   "AWS::AmplifyUIBuilder::Component", "AWS::AmplifyUIBuilder::Form", "AWS::AmplifyUIBuilder::Theme",
                   "AWS::AutoScaling::LaunchConfiguration", "AWS::CloudWatch::OTelEnrichment",
                   "AWS::CloudWatch::ResourceMetricsConfiguration", "AWS::DSQL::Cluster", "AWS::EC2::Instance",
@@ -128,8 +130,7 @@ def fetch_schemas(source_dir: Path | None) -> tuple[dict[str, dict], str]:
     if source_dir is not None:
         return ({resource_type: json.loads((source_dir / file_name(resource_type)).read_text(encoding="utf-8"))
                  for resource_type in RESOURCE_TYPES}, f"--source-dir {source_dir}")
-    with urllib.request.urlopen(ARCHIVE_URL, timeout=FETCH_TIMEOUT_SECONDS) as response:
-        archive = zipfile.ZipFile(io.BytesIO(response.read()))
+    archive = zipfile.ZipFile(io.BytesIO(vendored_sources.fetch_bytes(ARCHIVE_URL, timeout=FETCH_TIMEOUT_SECONDS)))
     schemas = {}
     for resource_type in RESOURCE_TYPES:
         try:

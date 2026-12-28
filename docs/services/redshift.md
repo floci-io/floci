@@ -468,6 +468,34 @@ Redshift:
 
 See AWS's [date and time functions](https://docs.aws.amazon.com/redshift/latest/dg/Date_functions_header.html).
 
+## String, hash, and JSON text functions
+
+A cluster's database defines the Amazon Redshift string, hash, and JSON text functions that PostgreSQL 15 does not have.
+All hash helpers are implemented in SQL and PL/pgSQL inside `floci_internal`, so no PostgreSQL extensions are required.
+
+| Function | Result |
+|---|---|
+| `LEN(value)` | The `INTEGER` number of characters in `value` (counts trailing spaces for `VARCHAR`, excludes trailing padding for `CHAR`), or the byte length for `VARBYTE`. |
+| `CHARINDEX(substring, string)` | The 1-based `INTEGER` position of `substring` in `string`, or `0` when absent. |
+| `STRTOL(num_string, base)` | Parses `num_string` in `base` (`2` through `36`) into a signed `BIGINT`. Supports optional leading sign and `0x`/`0X` prefix for base `16`. Returns `0` for an empty string or one starting with `\0`. |
+| `SHA2(value, bits)` | Lowercase hexadecimal digest for `VARCHAR` or `VARBYTE`. Accepts `bits` of `0` (treated as `256`), `224`, `256`, `384`, or `512`; other values return an empty string (`''`). |
+| `FUNC_SHA1(value)` | 40-character lowercase hexadecimal SHA-1 digest for `VARCHAR` or `VARBYTE`. |
+| `FNV_HASH(value [, seed])` | 64-bit FNV-1a `BIGINT` hash with optional `BIGINT` seed for chaining. Supports `CHAR`, `VARCHAR`, `VARBYTE`, `SMALLINT`, `INTEGER`, `BIGINT`, and `BOOLEAN`. Trailing spaces are not ignored, including the blank padding of `CHAR`. |
+| `CRC32(value)` | 8-character lowercase hexadecimal CRC-32C (Castagnoli) checksum for `VARCHAR` or `VARBYTE`. |
+| `IS_VALID_JSON(json_string)` | `true` when `json_string` is a valid JSON object, `false` otherwise (including arrays, scalars, and empty strings), `NULL` for `NULL`. |
+| `IS_VALID_JSON_ARRAY(json_string)` | `true` when `json_string` is a valid JSON array, `false` otherwise (including objects, scalars, and empty strings), `NULL` for `NULL`. |
+| `JSON_EXTRACT_ARRAY_ELEMENT_TEXT(json_string, pos [, null_if_invalid])` | The element at zero-based index `pos` as `TEXT`. Returns `NULL` for negative or out-of-bounds indices and JSON `null`. Invalid or non-array JSON fails with SQLSTATE `22023` unless `null_if_invalid` is `true`, in which case it returns `NULL`. |
+
+```sql
+SELECT LEN('cat   '), CHARINDEX('Red', 'Amazon Redshift'), STRTOL('0xf', 16);
+SELECT SHA2('Amazon Redshift', 256), FUNC_SHA1('Amazon Redshift'), FNV_HASH('Amazon Redshift'), CRC32('Amazon Redshift');
+SELECT IS_VALID_JSON('{"a":1}'), IS_VALID_JSON_ARRAY('[1,2]'), JSON_EXTRACT_ARRAY_ELEMENT_TEXT('["a","b","c"]', 1);
+```
+
+See AWS's [string functions](https://docs.aws.amazon.com/redshift/latest/dg/String_functions_header.html),
+[hash functions](https://docs.aws.amazon.com/redshift/latest/dg/hash-functions.html), and
+[JSON functions](https://docs.aws.amazon.com/redshift/latest/dg/json-functions.html).
+
 ## Cross-region snapshot copy
 
 `EnableSnapshotCopy` makes a background sweep (`FLOCI_SERVICES_REDSHIFT_SNAPSHOT_COPY_SWEEP_INTERVAL_SECONDS`, 60 by default) copy the cluster's snapshots to the destination Region.

@@ -57,11 +57,11 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-import urllib.request
 from pathlib import Path
 
 import fetch_dynamodb_permissions
 import fetch_dynamodb_request_keys
+import vendored_sources
 from regen_partitions import resolve_botocore_data
 from regen_query_services import latest_model_dir, load_model
 
@@ -501,8 +501,7 @@ def main(argv=None):
         if args.source:
             reference = json.loads(args.source.read_text())
         else:
-            with urllib.request.urlopen(URL, timeout=30) as response:
-                reference = json.load(response)
+            reference = json.loads(vendored_sources.fetch_bytes(URL, timeout=30))
         keys = action_keys(reference)
         types = resource_types(reference)
         if args.verify:

@@ -39,6 +39,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import vendored_sources
+from vendored_sources import fetch_url
 
 GUIDE = "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Streams.html"
 TEMPLATE_REFERENCE = ("https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/"
@@ -52,10 +53,6 @@ FIELDS = ("edit", "templateChange", "globalTableChange")
 EDIT = "It is not possible to edit a StreamViewType once a stream has been setup."
 TEMPLATE_CHANGE = "When you modify the StreamViewType property, DynamoDB creates a new stream"
 GLOBAL_TABLE_CHANGE = "You can only modify this value for a AWS::DynamoDB::GlobalTable resource"
-
-
-def fetch_url(url: str) -> str:
-    return vendored_sources.fetch_bytes(url).decode("utf-8")
 
 
 def text(fragment: str) -> str:

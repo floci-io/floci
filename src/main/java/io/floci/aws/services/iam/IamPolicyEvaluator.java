@@ -751,8 +751,8 @@ public class IamPolicyEvaluator {
         // a simulation cannot answer differently from the request it models.
         return new SimulatedPolicies(
                 parseEach(caller.identityPolicies()),
-                caller.sessionPolicyDocument() == null
-                        ? null : parseEach(List.of(caller.sessionPolicyDocument())),
+                caller.sessionPolicyDocuments().isEmpty()
+                        ? null : parseEach(caller.sessionPolicyDocuments()),
                 caller.boundaryPolicyDocument() == null
                         ? null : parseEach(List.of(caller.boundaryPolicyDocument())),
                 scpWalk(caller.scpLevels(), action, resource, ctx));

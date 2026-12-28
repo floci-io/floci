@@ -143,24 +143,29 @@ class EmrTlsCertificatesTest {
     }
 
     @Test
-    void aNodesStoresAreWrittenInEmrsFolderOfThemWithItsSslFilesBeside() throws Exception {
+    void aNodesStoresAreWrittenInEmrsFolderOfThemWithItsSslFilesBesideAndTheZipsPemFilesInEmrsFolderOfThem()
+            throws Exception {
         byte[] zip = certificatesZip();
         EmrTlsCertificates.Stores stores = EmrTlsCertificates.stores(LOCATION, zip, Map.of(), Map.of());
         ByteArrayOutputStream out = new ByteArrayOutputStream();
 
         EmrTlsCertificates.write(stores, out);
 
-        Map<String, byte[]> entries = new LinkedHashMap<>();
-        try (TarArchiveInputStream tar = new TarArchiveInputStream(new ByteArrayInputStream(out.toByteArray()))) {
-            for (TarArchiveEntry entry = tar.getNextEntry(); entry != null; entry = tar.getNextEntry()) {
-                entries.put(entry.getName(), tar.readAllBytes());
-                assertEquals(entry.isDirectory() ? 0755 : 0644, entry.getMode() & 0777, entry.getName());
-            }
-        }
-        assertEquals(List.of("usr/share/aws/emr/security/", "usr/share/aws/emr/security/conf/",
+        Map<String, byte[]> entries = entries(out.toByteArray());
+        assertEquals(List.of("usr/share/aws/emr/security/", "usr/share/aws/emr/security/conf/", "emr/",
+                "emr/instance-controller/", "emr/instance-controller/emr-encryption/",
                 "usr/share/aws/emr/security/conf/keystore.jks", "usr/share/aws/emr/security/conf/truststore.jks",
                 "usr/share/aws/emr/security/conf/ssl-server.xml", "usr/share/aws/emr/security/conf/ssl-client.xml",
-                "usr/share/aws/emr/security/conf/spark-history-ssl.conf"), new ArrayList<>(entries.keySet()));
+                "usr/share/aws/emr/security/conf/spark-history-ssl.conf",
+                "emr/instance-controller/emr-encryption/privateKey.pem",
+                "emr/instance-controller/emr-encryption/certificateChain.pem"), new ArrayList<>(entries.keySet()));
+        Map<String, String> files = certificateFiles();
+        assertEquals(List.of(files.get(EmrTlsCertificates.PRIVATE_KEY),
+                files.get(EmrTlsCertificates.CERTIFICATE_CHAIN)),
+                List.of(new String(entries.get("emr/instance-controller/emr-encryption/privateKey.pem"),
+                                StandardCharsets.UTF_8),
+                        new String(entries.get("emr/instance-controller/emr-encryption/certificateChain.pem"),
+                                StandardCharsets.UTF_8)));
         Properties history = new Properties();
         history.load(new StringReader(new String(entries.get("usr/share/aws/emr/security/conf/spark-history-ssl.conf"),
                 StandardCharsets.UTF_8)));
@@ -168,8 +173,8 @@ class EmrTlsCertificatesTest {
         assertArrayEquals(stores.keyStore(), entries.get("usr/share/aws/emr/security/conf/keystore.jks"));
         String server = new String(entries.get("usr/share/aws/emr/security/conf/ssl-server.xml"),
                 StandardCharsets.UTF_8);
-        assertTrue(server.contains("<property><name>ssl.server.keystore.location</name>"
-                + "<value>/usr/share/aws/emr/security/conf/keystore.jks</value></property>"), server);
+        assertTrue(server.contains("<property>\n  <name>ssl.server.keystore.location</name>\n"
+                + "  <value>/usr/share/aws/emr/security/conf/keystore.jks</value>\n</property>\n"), server);
         assertTrue(server.startsWith("<?xml version=\"1.0\"?>\n<configuration>\n"), server);
         assertFalse(new String(entries.get("usr/share/aws/emr/security/conf/ssl-client.xml"), StandardCharsets.UTF_8)
                 .contains("ssl.server."));
@@ -198,6 +203,75 @@ class EmrTlsCertificatesTest {
         Map<String, String> untrusting = EmrTlsCertificates.sparkHistory(EmrTlsCertificates.stores(LOCATION,
                 ZipFixtures.zipOf(files), Map.of(), Map.of()).sslServer());
         assertFalse(untrusting.containsKey("spark.ssl.historyServer.trustStore"), untrusting.toString());
+    }
+
+    @Test
+    void aRunsCertificateFilesAreItsNodesWithTheSslFilesInItsImagesHadoopConfigurationToo() throws Exception {
+        EmrTlsCertificates.Stores stores = EmrTlsCertificates.stores(LOCATION, certificatesZip(), Map.of(), Map.of());
+        ByteArrayOutputStream node = new ByteArrayOutputStream();
+        EmrTlsCertificates.write(stores, node);
+        ByteArrayOutputStream run = new ByteArrayOutputStream();
+
+        EmrTlsCertificates.writeOnRun(stores, run);
+
+        Map<String, byte[]> entries = entries(run.toByteArray());
+        List<String> names = new ArrayList<>(entries(node.toByteArray()).keySet());
+        names.addAll(List.of("etc/hadoop/conf/ssl-server.xml", "etc/hadoop/conf/ssl-client.xml"));
+        assertEquals(names, new ArrayList<>(entries.keySet()));
+        assertArrayEquals(entries.get("usr/share/aws/emr/security/conf/ssl-server.xml"),
+                entries.get("etc/hadoop/conf/ssl-server.xml"));
+        assertArrayEquals(entries.get("usr/share/aws/emr/security/conf/ssl-client.xml"),
+                entries.get("etc/hadoop/conf/ssl-client.xml"));
+    }
+
+    @Test
+    void awsCommandsReadTheTrustStoreAndItsPasswordOutOfTheSslServerXml() throws Exception {
+        EmrTlsCertificates.Stores stores = EmrTlsCertificates.stores(LOCATION, certificatesZip(), Map.of(), Map.of());
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        EmrTlsCertificates.writeOnRun(stores, out);
+        String server = new String(entries(out.toByteArray()).get("etc/hadoop/conf/ssl-server.xml"),
+                StandardCharsets.UTF_8);
+
+        String path = valueAfter(server, "ssl.server.truststore.location");
+        String password = valueAfter(server, "ssl.server.truststore.password");
+
+        assertEquals(EmrTlsCertificates.TRUST_STORE, path);
+        KeyStore trust = load(stores.trustStore(), password);
+        assertEquals(Pem.parseCertificate(CERTIFICATE.certificatePem()), trust.getCertificate("trusted-0"));
+    }
+
+    // What the Release Guide's commands give, in "In-transit encryption in HiveServer2": sed -n '/name/,+2p' file |
+    // awk -F "[><]" '/value/{print $3}', the line naming it and the two after, the third field of each that says
+    // "value", as $(...) keeps them, its last line ends dropped.
+    private static String valueAfter(String file, String name) {
+        List<String> lines = file.lines().toList();
+        StringBuilder printed = new StringBuilder();
+        for (int i = 0; i < lines.size(); i++) {
+            if (lines.get(i).contains(name)) {
+                for (String line : lines.subList(i, Math.min(i + 3, lines.size()))) {
+                    if (line.contains("value")) {
+                        String[] fields = line.split("[><]", -1);
+                        printed.append(fields.length > 2 ? fields[2] : "").append('\n');
+                    }
+                }
+                i += 2;
+            }
+        }
+        return printed.toString().replaceAll("\n+$", "");
+    }
+
+    // A tar archive's entries by name, each entry's mode the one a node's files have: the private key for the user the
+    // node makes its owner alone.
+    private static Map<String, byte[]> entries(byte[] archive) throws Exception {
+        Map<String, byte[]> entries = new LinkedHashMap<>();
+        try (TarArchiveInputStream tar = new TarArchiveInputStream(new ByteArrayInputStream(archive))) {
+            for (TarArchiveEntry entry = tar.getNextEntry(); entry != null; entry = tar.getNextEntry()) {
+                entries.put(entry.getName(), tar.readAllBytes());
+                int mode = entry.isDirectory() ? 0755 : entry.getName().endsWith("privateKey.pem") ? 0600 : 0644;
+                assertEquals(mode, entry.getMode() & 0777, entry.getName());
+            }
+        }
+        return entries;
     }
 
     private static String refused(byte[] zip) {

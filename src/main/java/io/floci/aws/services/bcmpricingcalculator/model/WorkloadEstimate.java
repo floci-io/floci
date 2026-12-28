@@ -1,5 +1,6 @@
 package io.floci.aws.services.bcmpricingcalculator.model;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.time.Instant;
@@ -19,6 +20,9 @@ public class WorkloadEstimate {
     private Instant expiresAt;
     private Instant rateTimestamp;
     private String clientToken;
+    /** The name it was created with, once an update gave it another. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String createdName;
     private Map<String, String> tags = new LinkedHashMap<>();
 
     public WorkloadEstimate() {}
@@ -44,6 +48,8 @@ public class WorkloadEstimate {
     public void setRateTimestamp(Instant rateTimestamp) { this.rateTimestamp = rateTimestamp; }
     public String getClientToken() { return clientToken; }
     public void setClientToken(String clientToken) { this.clientToken = clientToken; }
+    public String getCreatedName() { return createdName; }
+    public void setCreatedName(String createdName) { this.createdName = createdName; }
     public Map<String, String> getTags() { return tags; }
     public void setTags(Map<String, String> tags) { this.tags = tags == null ? new LinkedHashMap<>() : new LinkedHashMap<>(tags); }
 }

@@ -107,6 +107,16 @@ class UniversalTargetInputTest {
     }
 
     @Test
+    void anActionOfSchedulerItselfIsNotSupportedOnceItsRequiredMembersAreThere() {
+        String refusal = "aws-sdk:scheduler service is not supported.";
+        assertReason(refusal, "scheduler:deleteSchedule", "{\"Name\":\"a\",\"X\":1}");
+        assertReason(refusal, "scheduler:getSchedule", "{\"Name\":\"a\"}");
+        assertReason(refusal, "scheduler:listSchedules", "{}");
+        assertReason("Request payload is missing the following field(s): Name.", "scheduler:deleteSchedule", "{}");
+        assertReason("The api nope is not valid for the service aws-sdk:scheduler.", "scheduler:nope", "{}");
+    }
+
+    @Test
     void aReadWithoutItsRequiredMembersIsMissingThem() {
         assertReason("Request payload is missing the following field(s): QueueUrl.", "sqs:receiveMessage", "{}");
     }

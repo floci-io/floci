@@ -1787,7 +1787,7 @@ class CognitoServiceTest {
                 "https://example.com", List.of("ALLOW_USER_AUTH"), 15, 20, List.of("https://example.com/logout"),
                 "ENABLED", List.of("email"), 7, List.of("COGNITO", "Google"),
                 Map.of("AccessToken", "minutes", "IdToken", "minutes", "RefreshToken", "days"),
-                List.of("family_name"), Map.of("Feature", "ENABLED"), false, 10);
+                List.of("family_name"), Map.of("Feature", "ENABLED"), false, 10, true);
         String secret = client.getClientSecret();
 
         UserPoolClient updated = service.updateUserPoolClient(pool.getId(), client.getClientId(), null, null,

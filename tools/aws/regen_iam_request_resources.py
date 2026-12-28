@@ -173,9 +173,9 @@ holding the account's ID. A namespace `RECORD_KEY_SOURCES`
 grants gives its types' keys at the member its vendored key source names (an EKS access entry's `eks:username`, its
 `username`; a KMS key's `kms:MultiRegionKeyType`, its `KeyMetadata`'s `MultiRegionConfiguration.MultiRegionKeyType`),
 the record's value as it stands, each of a list, with the `partitions` its source limits the key to
-(`ssm:DocumentType`, a document's `DocumentType`); one `ASSOCIATION_KEY_SOURCES` grants also gives the keys holding what
-is associated with the resource at the member of the list its service answers for it (a KMS key's
-`kms:ResourceAliases`, ListAliases' `Aliases.AliasName`), with `identityPoliciesOnly` where the source says identity
+(`ssm:DocumentType`, a document's `DocumentType`); one `ASSOCIATION_KEY_SOURCES` grants gives the keys holding what is
+associated with the resource at the member of the list its service answers for it (a KMS or Payment Cryptography
+key's `ResourceAliases`, ListAliases' `Aliases.AliasName`), with `identityPoliciesOnly` where the source says identity
 policies alone read it. `madeResourceKeys` gives a create
 the keys the reference lists on the resource it makes, read from its request: the request parameter that AWS's own
 sample of the operation (`SAMPLE_SOURCES`) answers with in that structure's member, and the parameter named as another
@@ -490,6 +490,7 @@ import fetch_kms_api_permissions
 import fetch_kms_conditions
 import fetch_lambda_permissions
 import fetch_mwaa_airflow_roles
+import fetch_payment_cryptography_conditions
 import fetch_pi_iam
 import fetch_rds_cluster_group_permissions
 import fetch_rds_conditions
@@ -996,17 +997,23 @@ RECORD_KEY_SOURCES = {"eks": (fetch_eks_conditions.OUTPUT, "keys", "member"),
 # ---------------------------------------------------------------------------------------------------------------------
 SUPPLIED_TAG_SOURCES = {"ssm": (fetch_ssm_conditions.OUTPUT, ("sessionTags", "tags"))}
 # ---------------------------------------------------------------------------------------------------------------------
-# ASSOCIATION_KEY_SOURCES: namespaces of `RECORD_KEY_SOURCES` whose resource types also have keys holding the things of
-# a kind associated with the resource (`associated_keys`), each read from the namespace's vendored source (the file and
-# its list of entries): the kind's plural as the key's row names it, the kind, and what of each the key holds, as the
-# key's section of the guide says a policy names it by. The key's value is that member of the entries of the one list
-# an operation answers whose request holds a member botocore documents as listing "only <plural> that are associated
-# with the specified" resource. Granted for KMS, whose key the Service Reference gives `kms:ResourceAliases`, whose row
-# reads "based on aliases associated with the AWS KMS key" and whose section of the guide "use an alias name"
-# (tools/aws/fetch_kms_conditions.py), which ListAliases answers for its `KeyId`, "Lists only aliases that are
-# associated with the specified KMS key", in its `Aliases`' `AliasName`.
+# ASSOCIATION_KEY_SOURCES: namespaces whose resource types have keys holding the things of a kind associated with the
+# resource (`associated_keys`), each read from the namespace's vendored source (the file and its list of entries): the
+# kind's plural as the key's row names it, the kind, and what of each the key holds, as the key's section of the guide
+# says a policy names it by. The key's value, on a type, is that member of the entries of the one list an operation
+# answers whose request holds a member named as the type and botocore documents as listing "only <plural> that are
+# associated with the specified" resource, or as the one "for which you want to list all <plural>". Granted for KMS,
+# whose key the Service Reference gives `kms:ResourceAliases`, whose row reads "based on aliases associated with the
+# AWS KMS key" and whose section of the guide "use an alias name" (tools/aws/fetch_kms_conditions.py), which ListAliases
+# answers for its `KeyId`, "Lists only aliases that are associated with the specified KMS key", in its `Aliases`'
+# `AliasName`; and for Payment Cryptography, whose key and alias the Service Reference give
+# `payment-cryptography:ResourceAliases`, whose row reads "aliases associated with a key" and whose user guide says
+# "you specify the alias name" (tools/aws/fetch_payment_cryptography_conditions.py), which ListAliases answers for its
+# `KeyArn`, "The keyARN for which you want to list all aliases", in its `Aliases`' `AliasName`. Its alias type, whose
+# ARN names no key, has no such list, so it holds no such key.
 # ---------------------------------------------------------------------------------------------------------------------
-ASSOCIATION_KEY_SOURCES = {"kms": (fetch_kms_conditions.OUTPUT, "associations")}
+ASSOCIATION_KEY_SOURCES = {"kms": (fetch_kms_conditions.OUTPUT, "associations"),
+                           "payment-cryptography": (fetch_payment_cryptography_conditions.OUTPUT, "associations")}
 # ---------------------------------------------------------------------------------------------------------------------
 # ABAC_KEY_SOURCES: namespaces whose vendored source gives, in a table, the policy type each global key on a resource's
 # tags is read in, and the operations it applies to: the file, its list of rows, and the operations its rows name as
@@ -1665,52 +1672,67 @@ def resource_keys(documents: list[dict], data: Path, namespaces: dict[str, list[
         aliased = alias_keys(namespace)
         found = {}
         for resource in document.get("Resources", []):
-            if namespace in RECORD_KEY_SOURCES:
-                keys = recorded_keys(namespace, resource["Name"], resource.get("ConditionKeys", []), shapes, outputs)
-                keys.update(associated_keys(namespace, resource.get("ConditionKeys", []), shapes, operations))
-                keys = dict(sorted(keys.items()))
-                if keys:
-                    found[resource["Name"]] = keys
-                continue
-            shape_name = _shape_name(resource["Name"])
-            shape = shapes.get(shape_name)
-            if not shape or shape.get("type") != "structure":
-                continue
-            members = {name.lower(): (name, spec["shape"]) for name, spec in shape.get("members", {}).items()}
-            keys = {}
-            for key in resource.get("ConditionKeys", []):
-                if not key.startswith(namespace + ":") or "${" in key:
-                    continue
-                named = key.split(":", 1)[1].lower()
-                member = _member_named(named, members) or _member_after(named, shape_name, members)
-                held = _arn_member(named, members, shapes) \
-                    if member is None and "ARN" in key_types.get(key, []) else None
-                if held is not None:
-                    keys[key] = {"member": held}
-                    continue
-                if member is None and namespace in STRUCTURE_KEYS and "ARN" in key_types.get(key, []):
-                    structured = structure_key(named, shape, shapes, by_shape_name, formats, resource["Name"])
-                    if structured is not None:
-                        keys[key] = structured
-                    continue
-                if member is None and "ARN" not in key_types.get(key, []):
-                    member = _member_held(named, shape, shapes, shape_name)
-                if member is None or shapes.get(member[1], {}).get("type") not in SCALAR_SHAPES:
-                    continue
-                spec = {"member": member[0]}
-                if "ARN" in key_types.get(key, []):
-                    if named not in by_shape_name:
-                        continue
-                    spec["arn"] = by_shape_name[named]
-                alias = _alias_member(shape, shapes, aliased[key], member[0]) if key in aliased else None
-                if alias is not None and "arn" not in spec:
-                    spec["alias"] = alias
-                keys[key] = spec
+            # A namespace whose record source gives its keys reads those alone; any other reads what botocore names.
+            keys = recorded_keys(namespace, resource["Name"], resource.get("ConditionKeys", []), shapes, outputs) \
+                if namespace in RECORD_KEY_SOURCES \
+                else inferred_keys(namespace, resource, shapes, key_types, by_shape_name, formats, aliased)
+            if namespace in ASSOCIATION_KEY_SOURCES:
+                associated = associated_keys(namespace, resource["Name"], resource.get("ConditionKeys", []), shapes,
+                                             operations)
+                for key, spec in associated.items():
+                    if keys.setdefault(key, spec) != spec:
+                        raise ValueError(f"{key} on {namespace}'s {resource['Name']} is read as {keys[key]} and as "
+                                         f"{spec}, not one way")
             if keys:
                 found[resource["Name"]] = dict(sorted(keys.items()))
+        if unheld := unheld_associations(namespace, document, found):
+            path = ASSOCIATION_KEY_SOURCES[namespace][0]
+            raise ValueError(f"botocore answers no list for a request of only what is associated with the specified "
+                             f"resource of a type {namespace} lists {', '.join(unheld)} on, which {path.name} names")
         if found:
             result[namespace] = dict(sorted(found.items()))
     return dict(sorted(result.items()))
+
+
+def inferred_keys(namespace: str, resource: dict, shapes: dict, key_types: dict[str, list[str]],
+                  by_shape_name: dict[str, str], formats: dict[str, str], aliased: dict[str, list[str]]) -> dict:
+    """The keys of `resource`, a resource type of `namespace`'s Service Reference document, that botocore's shape of
+    the type names a member of (`resource_keys`), by key; empty where botocore has no such structure."""
+    shape_name = _shape_name(resource["Name"])
+    shape = shapes.get(shape_name)
+    if not shape or shape.get("type") != "structure":
+        return {}
+    members = {name.lower(): (name, spec["shape"]) for name, spec in shape.get("members", {}).items()}
+    keys = {}
+    for key in resource.get("ConditionKeys", []):
+        if not key.startswith(namespace + ":") or "${" in key:
+            continue
+        named = key.split(":", 1)[1].lower()
+        member = _member_named(named, members) or _member_after(named, shape_name, members)
+        held = _arn_member(named, members, shapes) \
+            if member is None and "ARN" in key_types.get(key, []) else None
+        if held is not None:
+            keys[key] = {"member": held}
+            continue
+        if member is None and namespace in STRUCTURE_KEYS and "ARN" in key_types.get(key, []):
+            structured = structure_key(named, shape, shapes, by_shape_name, formats, resource["Name"])
+            if structured is not None:
+                keys[key] = structured
+            continue
+        if member is None and "ARN" not in key_types.get(key, []):
+            member = _member_held(named, shape, shapes, shape_name)
+        if member is None or shapes.get(member[1], {}).get("type") not in SCALAR_SHAPES:
+            continue
+        spec = {"member": member[0]}
+        if "ARN" in key_types.get(key, []):
+            if named not in by_shape_name:
+                continue
+            spec["arn"] = by_shape_name[named]
+        alias = _alias_member(shape, shapes, aliased[key], member[0]) if key in aliased else None
+        if alias is not None and "arn" not in spec:
+            spec["alias"] = alias
+        keys[key] = spec
+    return keys
 
 
 def alias_keys(namespace: str) -> dict[str, list[str]]:
@@ -1862,13 +1884,17 @@ def identity_policy_tag_keys(tag_keys: dict[str, dict[str, list[str]]]) -> dict[
     return result
 
 
-def associated_keys(namespace: str, condition_keys: list[str], shapes: dict, operations: dict) -> dict[str, dict]:
-    """The keys of a resource type of an `ASSOCIATION_KEY_SOURCES` namespace its vendored source says hold the things
-    of a kind associated with the resource, each `{"member": "<list>.<member>"}` by key: the member named as the kind
-    and what of each the key holds (`AliasName`), of the entries of the one list an operation answers whose request
-    holds a member botocore documents as listing "only <plural> that are associated with the specified" resource
-    (ListAliases' `Aliases`, for its `KeyId`). A key the type lists with no such operation, or more than one, is
-    refused, so a botocore model that drops or doubles the listing loses no key unseen."""
+def associated_keys(namespace: str, kind: str, condition_keys: list[str], shapes: dict,
+                    operations: dict) -> dict[str, dict]:
+    """The keys of the resource type `kind` of an `ASSOCIATION_KEY_SOURCES` namespace its vendored source says hold
+    the things of a kind associated with the resource, each `{"member": "<list>.<member>"}` by key: the member named as
+    the kind and what of each the key holds (`AliasName`), of the entries of the one list an operation answers whose
+    request holds a member named as the type, with `Id`, `Arn` or `Identifier` after it, that botocore documents as
+    listing "only <plural> that are associated with the specified" resource (KMS' ListAliases' `Aliases`, for its
+    `KeyId`), or as the one "for which you want to list all <plural>" (Payment Cryptography's, for its `KeyArn`). A type
+    no such operation lists them for holds no such key (a Payment Cryptography alias, whose ARN names no key); one more
+    than one does is refused, and so is a key no type the namespace lists it on holds (`unheld_associations`), so a
+    botocore model that drops or doubles the listing loses no key unseen."""
     if namespace not in ASSOCIATION_KEY_SOURCES:
         return {}
     path, entries = ASSOCIATION_KEY_SOURCES[namespace]
@@ -1877,12 +1903,14 @@ def associated_keys(namespace: str, condition_keys: list[str], shapes: dict, ope
         if entry["key"] not in condition_keys:
             continue
         member = entry["kind"].title() + entry["held"].title()
-        listing = re.compile(rf"\bonly {re.escape(entry['plural'])} that are associated with the specified\b")
+        listing = re.compile(rf"\b(?:only {re.escape(entry['plural'])} that are associated with the specified|"
+                             rf"for which you want to list all {re.escape(entry['plural'])})\b")
+        naming = re.compile(rf"^{re.escape(_shape_name(kind))}(?:Id|Arn|Identifier)$")
         found = []
         for name, operation in sorted(operations.items()):
             request = shapes.get(operation.get("input", {}).get("shape"), {})
-            if not any(listing.search(_lead(spec.get("documentation")))
-                       for spec in request.get("members", {}).values()):
+            if not any(naming.match(named) and listing.search(_lead(spec.get("documentation")))
+                       for named, spec in request.get("members", {}).items()):
                 continue
             answer = shapes.get(operation.get("output", {}).get("shape"), {})
             for listed, spec in answer.get("members", {}).items():
@@ -1890,12 +1918,26 @@ def associated_keys(namespace: str, condition_keys: list[str], shapes: dict, ope
                 if held.get("type") == "list" \
                         and member in shapes.get(held["member"]["shape"], {}).get("members", {}):
                     found.append(f"{listed}.{member}")
+        if not found:
+            continue
         if len(found) != 1:
             raise ValueError(f"botocore answers {len(found)} lists of {member} for a request of only "
-                             f"{entry['plural']} associated with the specified resource, not one, which "
+                             f"{entry['plural']} associated with the specified {kind}, not one, which "
                              f"{path.name} names for {entry['key']}")
         keys[entry["key"]] = {"member": found[0], **policy_scope(entry, path)}
     return keys
+
+
+def unheld_associations(namespace: str, document: dict, found: dict[str, dict]) -> list[str]:
+    """The keys of an `ASSOCIATION_KEY_SOURCES` namespace's source that a resource type of the namespace lists and none
+    holds (`associated_keys`): a listing botocore no longer documents as of any type it is listed on."""
+    if namespace not in ASSOCIATION_KEY_SOURCES:
+        return []
+    path, entries = ASSOCIATION_KEY_SOURCES[namespace]
+    listed = {key for resource in document.get("Resources", []) for key in resource.get("ConditionKeys", [])}
+    held = {key for keys in found.values() for key in keys}
+    return sorted(entry["key"] for entry in json.loads(path.read_text(encoding="utf-8"))[entries]
+                  if entry["key"] in listed and entry["key"] not in held)
 
 
 def record_of(kind: str, members: list[str], shapes: dict, outputs: set[str],
@@ -12634,6 +12676,9 @@ def main(argv: list[str] | None = None) -> int:
             untrue += verify_sources(TYPED_TAG_KEY_SOURCES, TYPED_TAG_KEY_FETCHERS)
             # A call of its own: SSM has a permission source too.
             untrue += verify_sources({"ssm": fetch_ssm_conditions.OUTPUT}, {"ssm": fetch_ssm_conditions})
+            # KMS's association source is verified with its other pages (kms-request-shapes-verify).
+            untrue += verify_sources({"payment-cryptography": fetch_payment_cryptography_conditions.OUTPUT},
+                                     {"payment-cryptography": fetch_payment_cryptography_conditions})
             # A call of its own: RDS has a permission source too.
             untrue += verify_sources(ATTACHED_TAG_KEY_SOURCES, {"rds": fetch_rds_conditions})
             # A call of its own: S3 has a tag inheritance source too.

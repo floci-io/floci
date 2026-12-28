@@ -221,7 +221,7 @@ class AthenaTest {
                 StartQueryExecutionResponse started = athena.startQueryExecution(
                         StartQueryExecutionRequest.builder()
                                 .queryString("CREATE DATABASE IF NOT EXISTS " + dbName
-                                        + " LOCATION '" + location + "'")
+                                        + " COMMENT 'Returned orders' LOCATION '" + location + "'")
                                 .workGroup("primary")
                                 .build());
 
@@ -244,6 +244,12 @@ class AthenaTest {
 
                 assertThat(glue.getDatabase(r -> r.name(dbName)).database().locationUri())
                         .isEqualTo(location);
+                Database database = athena.getDatabase(r -> r.catalogName("AwsDataCatalog").databaseName(dbName))
+                        .database();
+                assertThat(database.name()).isEqualTo(dbName);
+                assertThat(database.description()).isEqualTo("Returned orders");
+                assertThat(athena.listDatabases(r -> r.catalogName("AwsDataCatalog")).databaseList())
+                        .contains(database);
             } finally {
                 try {
                     glue.deleteDatabase(r -> r.name(dbName));

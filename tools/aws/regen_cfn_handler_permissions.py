@@ -47,11 +47,11 @@ import io
 import json
 import re
 import sys
-import urllib.request
 import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
 
+import vendored_sources
 from regen_cfn_schema_surface import ARCHIVE_URL, FETCH_TIMEOUT_SECONDS, INVENTORY, SCHEMALESS, inventory_types
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -71,8 +71,7 @@ def fetch_schemas(source_dir: Path | None) -> tuple[list[dict], str]:
         if not paths:
             raise ValueError(f"{source_dir} holds no schema")
         return [json.loads(path.read_text(encoding="utf-8")) for path in paths], f"--source-dir {source_dir}"
-    with urllib.request.urlopen(ARCHIVE_URL, timeout=FETCH_TIMEOUT_SECONDS) as response:
-        archive = zipfile.ZipFile(io.BytesIO(response.read()))
+    archive = zipfile.ZipFile(io.BytesIO(vendored_sources.fetch_bytes(ARCHIVE_URL, timeout=FETCH_TIMEOUT_SECONDS)))
     return [json.loads(archive.read(name).decode("utf-8")) for name in archive.namelist()], ARCHIVE_URL
 
 

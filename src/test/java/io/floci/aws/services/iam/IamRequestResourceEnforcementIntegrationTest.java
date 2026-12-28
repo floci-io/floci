@@ -5960,8 +5960,7 @@ class IamRequestResourceEnforcementIntegrationTest {
      * environment alone, and CreateConfigurationTemplate's and CreateEnvironment's
      * {@code elasticbeanstalk:FromSolutionStack} the ARN of the solution stack their {@code SolutionStackName} names: a
      * policy denying one version refuses a deploy of it and lets another through, and one allowing templates or
-     * environments on one stack refuses another (Floci serves no template creation, so the template let through is
-     * answered {@code UnsupportedOperation}).
+     * environments on one stack refuses another.
      */
     @Test
     void anElasticBeanstalkDeployOrTemplateIsCheckedOnTheVersionOrStackItNames() {
@@ -5991,8 +5990,8 @@ class IamRequestResourceEnforcementIntegrationTest {
                 + "\"Resource\":\"*\",\"Condition\":{\"StringEquals\":{\"elasticbeanstalk:FromSolutionStack\":\""
                 + prefix + ":solutionstack/" + stack + "\"}}}");
         beanstalk(user, "CreateConfigurationTemplate").formParam("ApplicationName", application)
-                .formParam("TemplateName", "on").formParam("SolutionStackName", stack).post("/").then().statusCode(400)
-                .body(containsString("UnsupportedOperation"));
+                .formParam("TemplateName", "on").formParam("SolutionStackName", stack).post("/").then()
+                .statusCode(200);
         refused(beanstalk(user, "CreateConfigurationTemplate").formParam("ApplicationName", application)
                 .formParam("TemplateName", "off").formParam("SolutionStackName", stack.replace("3.11", "3.12"))
                 .post("/").then(), "elasticbeanstalk:CreateConfigurationTemplate");
@@ -6038,6 +6037,10 @@ class IamRequestResourceEnforcementIntegrationTest {
                     .formParam("ApplicationName", application).formParam("VersionLabel", label)
                     .post("/").then().statusCode(200);
         }
+        admin("elasticbeanstalk").formParam("Action", "CreateConfigurationTemplate").formParam("Version", "2010-12-01")
+                .formParam("ApplicationName", application).formParam("TemplateName", "mine")
+                .formParam("SolutionStackName", "64bit Amazon Linux 2023 v4.3.0 running Python 3.11")
+                .post("/").then().statusCode(200);
         String arn = "arn:aws:elasticbeanstalk:" + REGION + ":" + ACCOUNT + ":";
         User user = user("res-eb-app");
 

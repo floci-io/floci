@@ -34,9 +34,10 @@ import html
 import json
 import re
 import sys
-import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
+
+from vendored_sources import fetch_url
 
 GUIDE = "https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/"
 PERMISSIONS_PAGE = GUIDE + "CloudWatch-PromQL.html"
@@ -140,12 +141,6 @@ def build(permissions_page: str, index: str, pages: dict[str, str]) -> dict:
         "permissions": read_permissions(permissions_page),
         "operations": [read_operation(pages[link], GUIDE + link) for link in links],
     }
-
-
-def fetch_url(url: str) -> str:
-    request = urllib.request.Request(url, headers={"User-Agent": "floci-tools"})
-    with urllib.request.urlopen(request, timeout=60) as response:
-        return response.read().decode("utf-8")
 
 
 def fetch_all(fetch=fetch_url) -> tuple[str, str, dict[str, str]]:

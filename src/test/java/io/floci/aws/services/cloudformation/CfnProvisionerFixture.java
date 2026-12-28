@@ -5,6 +5,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
 import io.floci.aws.services.acm.AcmService;
+import io.floci.aws.services.amplifygen3.AmplifyGen3Service;
 import io.floci.aws.services.amplifyuibuilder.AmplifyUiBuilderService;
 import io.floci.aws.services.apigateway.ApiGatewayService;
 import io.floci.aws.services.apigatewayv2.ApiGatewayV2Service;
@@ -19,6 +20,7 @@ import io.floci.aws.services.bedrock.BedrockService;
 import io.floci.aws.services.bedrockagentcorecontrol.BedrockAgentCoreControlService;
 import io.floci.aws.services.bedrockagentcorecontrol.BedrockAgentCoreMemoryService;
 import io.floci.aws.services.cloudformation.provisioners.AcmCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.AmplifyGen3CfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.AmplifyUiBuilderCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.ApiGatewayAccountCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.ApiGatewayApiKeyCfnProvisioner;
@@ -51,6 +53,7 @@ import io.floci.aws.services.cloudformation.provisioners.CloudWatchCompositeAlar
 import io.floci.aws.services.cloudformation.provisioners.CloudWatchDashboardCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.CloudWatchOTelEnrichmentCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.CloudWatchResourceMetricsConfigurationCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.CodeBuildSourceCredentialCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.CodeDeployCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.CodeDeployDeploymentGroupCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.CognitoCfnProvisioner;
@@ -156,6 +159,7 @@ import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
 import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsService;
 import io.floci.aws.services.cloudwatch.metrics.OTelEnrichmentService;
 import io.floci.aws.services.cloudwatch.metrics.ResourceMetricsConfigurationService;
+import io.floci.aws.services.codebuild.CodeBuildService;
 import io.floci.aws.services.codedeploy.CodeDeployService;
 import io.floci.aws.services.cognito.CognitoService;
 import io.floci.aws.services.configservice.AwsConfigService;
@@ -350,12 +354,14 @@ final class CfnProvisionerFixture {
         private ElastiCacheService elastiCacheService;
         private ElastiCacheMemcachedService elastiCacheMemcachedService;
         private ElastiCacheServerlessService elastiCacheServerlessService;
+        private AmplifyGen3Service amplifyGen3Service;
         private AmplifyUiBuilderService amplifyUiBuilderService;
         private MwaaService mwaaService;
         private RedshiftService redshiftService;
         private RedshiftServerlessService redshiftServerlessService;
         private RedshiftScheduledActionService redshiftScheduledActionService;
         private CloudMapService cloudMapService;
+        private CodeBuildService codeBuildService;
         private EventBridgeV2Service eventBridgeV2Service;
         private GuardDutyService guardDutyService;
         private BedrockService bedrockService;
@@ -670,6 +676,9 @@ final class CfnProvisionerFixture {
             if (elastiCacheServerlessService != null) {
                 discovered.add(new ElastiCacheServerlessCfnProvisioner(elastiCacheServerlessService));
             }
+            if (amplifyGen3Service != null && config != null) {
+                discovered.add(new AmplifyGen3CfnProvisioner(amplifyGen3Service, config));
+            }
             if (amplifyUiBuilderService != null && config != null) {
                 discovered.add(new AmplifyUiBuilderCfnProvisioner(amplifyUiBuilderService, config));
             }
@@ -685,6 +694,9 @@ final class CfnProvisionerFixture {
             }
             if (redshiftServerlessService != null) {
                 discovered.add(new RedshiftServerlessCfnProvisioner(redshiftServerlessService));
+            }
+            if (codeBuildService != null) {
+                discovered.add(new CodeBuildSourceCredentialCfnProvisioner(codeBuildService));
             }
             if (cloudMapService != null) {
                 discovered.add(new CloudMapCfnProvisioner(cloudMapService));
@@ -1102,6 +1114,11 @@ final class CfnProvisionerFixture {
             return this;
         }
 
+        public Builder amplifyGen3Service(AmplifyGen3Service s) {
+            this.amplifyGen3Service = s;
+            return this;
+        }
+
         public Builder amplifyUiBuilderService(AmplifyUiBuilderService s) {
             this.amplifyUiBuilderService = s;
             return this;
@@ -1128,6 +1145,11 @@ final class CfnProvisionerFixture {
 
         public Builder redshiftServerlessService(RedshiftServerlessService s) {
             this.redshiftServerlessService = s;
+            return this;
+        }
+
+        public Builder codeBuild(CodeBuildService v) {
+            this.codeBuildService = v;
             return this;
         }
 

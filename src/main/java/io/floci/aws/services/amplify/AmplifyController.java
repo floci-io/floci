@@ -99,7 +99,7 @@ public class AmplifyController {
     @Path("/apps/{appId}")
     public Response deleteApp(@Context HttpHeaders headers, @PathParam("appId") String appId) {
         DeletedApp deleted = service.deleteApp(appId, region(headers));
-        return one("app", deleted(appNode(deleted.app(), deleted.productionBranch())));
+        return one("app", deleted(appNode(deleted.app(), deleted.productionBranch(), deleted.webAclArn())));
     }
 
     @POST
@@ -388,10 +388,10 @@ public class AmplifyController {
     }
 
     private ObjectNode appNode(App app) {
-        return appNode(app, service.productionBranch(app));
+        return appNode(app, service.productionBranch(app), service.webAclArn(app));
     }
 
-    private ObjectNode appNode(App app, Optional<ProductionBranch> productionBranch) {
+    private ObjectNode appNode(App app, Optional<ProductionBranch> productionBranch, Optional<String> webAclArn) {
         ObjectNode node = objectMapper.valueToTree(app);
         NOT_KEPT_OF_AN_APP.forEach(node::putNull);
         productionBranch.ifPresent(branch -> {
@@ -402,6 +402,9 @@ public class AmplifyController {
                     .put("status", deployed == null ? null : deployed.status())
                     .putNull("thumbnailUrl");
         });
+        webAclArn.ifPresent(arn -> node.putObject("wafConfiguration")
+                .put("webAclArn", arn)
+                .put("wafStatus", "ASSOCIATION_SUCCESS"));
         return node;
     }
 

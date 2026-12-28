@@ -11,6 +11,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.athena.AthenaClient;
+import software.amazon.awssdk.services.athena.model.Database;
+import software.amazon.awssdk.services.athena.model.DatabaseAttributes;
 import software.amazon.awssdk.services.athena.model.InvalidRequestException;
 import software.amazon.awssdk.services.athena.model.ListTableMetadataRequest;
 import software.amazon.awssdk.services.athena.model.ListTableMetadataResponse;
@@ -20,6 +22,7 @@ import software.amazon.awssdk.services.athena.model.TableMetadata;
 import java.util.List;
 import java.util.Map;
 import java.util.function.BiConsumer;
+import java.util.function.Consumer;
 
 import static io.floci.aws.services.athena.AthenaTableMetadataFixtures.LONGEST_PATTERN;
 import static io.floci.aws.services.athena.AthenaTableMetadataFixtures.MALFORMED_PATTERN;
@@ -34,6 +37,7 @@ import static io.floci.aws.services.athena.AthenaTableMetadataFixtures.relayedRe
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.contains;
+import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasKey;
 import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -70,10 +74,33 @@ class AthenaTableMetadataIntegrationTest {
     }
 
     @Test
+    void sdkReadsAndListsADatabase() {
+        withDescribedDatabase((client, database) -> {
+            assertEquals(database, readDatabase(client, database.name()));
+            assertEquals(database, listedDatabase(client, database.name()));
+            assertEquals(Database.builder().name(database.name()).build(),
+                    listedDatabase(client, database.name(), DatabaseAttributes.NAME));
+        });
+    }
+
+    @Test
+    void theRestRouteListsADatabaseWithTheAttributesAskedFor() {
+        withDescribedDatabase((client, database) -> {
+            String listed = "DatabaseList.find { it.Name == '" + database.name() + "' }";
+
+            restRead("", Map.of()).body(listed, equalTo(Map.of("Name", database.name(),
+                    "Description", database.description(), "Parameters", database.parameters())));
+            restRead("", Map.of("AttributesToGet", "NAME"))
+                    .body(listed, equalTo(Map.of("Name", database.name())));
+        });
+    }
+
+    @Test
     void sdkReceivesTheRefusalOfAMissingDatabaseOrTable() {
         withTables((client, database) -> {
             String missing = database + "_absent";
 
+            assertMetadataRefused(() -> readDatabase(client, missing), relayedMissingDatabase(missing));
             assertMetadataRefused(() -> tableNames(client, missing, null), relayedMissingDatabase(missing));
             for (String name : List.of(database, missing)) {
                 assertMetadataRefused(() -> client.getTableMetadata(request -> request
@@ -143,14 +170,30 @@ class AthenaTableMetadataIntegrationTest {
     }
 
     private static ValidatableResponse restListing(String database, Map<String, ?> query) {
+        return restRead("/" + database + "/tables", query);
+    }
+
+    /** Reads the route {@code path} below the databases of the default catalog. */
+    private static ValidatableResponse restRead(String path, Map<String, ?> query) {
         return given()
                 .header("Authorization", "AWS4-HMAC-SHA256 Credential=" + ACCOUNT
                         + "/20260101/us-east-1/athena/aws4_request")
                 .queryParams(query)
             .when()
-                .get("/data-catalogs/AwsDataCatalog/databases/" + database + "/tables")
+                .get("/data-catalogs/AwsDataCatalog/databases" + path)
             .then()
                 .statusCode(200);
+    }
+
+    private static Database readDatabase(AthenaClient client, String database) {
+        return client.getDatabase(request -> request.catalogName(AthenaService.DEFAULT_CATALOG)
+                .databaseName(database)).database();
+    }
+
+    private static Database listedDatabase(AthenaClient client, String database, DatabaseAttributes... attributes) {
+        return client.listDatabases(request -> request.catalogName(AthenaService.DEFAULT_CATALOG)
+                .attributesToGet(attributes)).databaseList().stream()
+                .filter(listed -> listed.name().equals(database)).findFirst().orElseThrow();
     }
 
     private static List<String> tableNames(AthenaClient client, String database, String expression) {
@@ -162,12 +205,29 @@ class AthenaTableMetadataIntegrationTest {
         return page.tableMetadataList().stream().map(TableMetadata::name).toList();
     }
 
+    /** Runs {@code action} with a database as Athena returns it. Glue also holds a location for it. */
+    private static void withDescribedDatabase(BiConsumer<AthenaClient, Database> action) {
+        GlueCatalogFixtures.withCatalog(ACCOUNT, "described_database_", (glue, name) -> {
+            Database database = Database.builder().name(name).description("Returned orders")
+                    .parameters(Map.of("owner", "Alice")).build();
+            glue.updateDatabase(request -> request.name(name).databaseInput(input -> input.name(name)
+                    .description(database.description()).locationUri("s3://bucket/returns/")
+                    .parameters(database.parameters())));
+
+            withAthena(client -> action.accept(client, database));
+        });
+    }
+
     private static void withTables(BiConsumer<AthenaClient, String> action) {
         GlueCatalogFixtures.withCatalog(ACCOUNT, "table_metadata_", (glue, database) -> {
             GlueCatalogFixtures.createTables(glue, database, NAMES.toArray(String[]::new));
-            try (AthenaClient client = AwsTestClients.create(AthenaClient.builder(), ACCOUNT, Region.US_EAST_1)) {
-                action.accept(client, database);
-            }
+            withAthena(client -> action.accept(client, database));
         });
+    }
+
+    private static void withAthena(Consumer<AthenaClient> action) {
+        try (AthenaClient client = AwsTestClients.create(AthenaClient.builder(), ACCOUNT, Region.US_EAST_1)) {
+            action.accept(client);
+        }
     }
 }

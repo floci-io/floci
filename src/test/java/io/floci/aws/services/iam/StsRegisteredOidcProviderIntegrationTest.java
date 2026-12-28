@@ -6,6 +6,8 @@ import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.apigatewayv2.JwtSignatureVerifier;
 import io.floci.aws.services.iam.model.IamRole;
 import io.floci.aws.services.iam.model.OpenIDConnectProvider;
+import io.floci.aws.testing.AwsTestClients;
+import io.floci.aws.testing.IamTestPolicies;
 import io.floci.aws.testing.SignedIamEnforcementProfile;
 import io.floci.aws.testing.SignedIamUsers;
 import io.quarkus.test.InjectMock;
@@ -18,12 +20,15 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.auth.credentials.AnonymousCredentialsProvider;
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
+import software.amazon.awssdk.auth.credentials.AwsSessionCredentials;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.iam.IamClient;
+import software.amazon.awssdk.services.iam.model.IamException;
 import software.amazon.awssdk.services.iam.model.Role;
 import software.amazon.awssdk.services.sts.StsClient;
 import software.amazon.awssdk.services.sts.model.AssumeRoleWithWebIdentityResponse;
+import software.amazon.awssdk.services.sts.model.Credentials;
 import software.amazon.awssdk.services.sts.model.StsException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -347,6 +352,30 @@ class StsRegisteredOidcProviderIntegrationTest {
             assertEquals(403, other.statusCode());
         } finally {
             iam.deleteRole(b -> b.roleName(permitting.roleName()));
+        }
+    }
+
+    /** The managed policies the request names in {@code PolicyArns} restrict the session. */
+    @Test
+    void aManagedPolicyRestrictsTheSession() throws Exception {
+        iam.putRolePolicy(b -> b.roleName(role.roleName()).policyName("all")
+                .policyDocument(IamTestPolicies.allow("\"*\"", "*")));
+        String token = token(issuer, "sts.amazonaws.com", privateKey);
+        try {
+            Credentials credentials = sts.assumeRoleWithWebIdentity(b -> b.roleArn(role.arn())
+                    .roleSessionName("registered").webIdentityToken(token)
+                    .policyArns(p -> p.arn("arn:aws:iam::aws:policy/IAMReadOnlyAccess"))).credentials();
+            sessions.add(credentials.accessKeyId());
+            try (IamClient session = AwsTestClients.create(IamClient.builder(), AwsSessionCredentials.create(
+                    credentials.accessKeyId(), credentials.secretAccessKey(), credentials.sessionToken()),
+                    Region.US_EAST_1, endpoint)) {
+                assertEquals(role.arn(), session.getRole(b -> b.roleName(role.roleName())).role().arn());
+                IamException refused = assertThrows(IamException.class, () -> session.updateRole(b -> b
+                        .roleName(role.roleName()).description("changed")));
+                assertEquals("AccessDenied", refused.awsErrorDetails().errorCode());
+            }
+        } finally {
+            iam.deleteRolePolicy(b -> b.roleName(role.roleName()).policyName("all"));
         }
     }
 

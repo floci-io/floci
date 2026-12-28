@@ -11,6 +11,9 @@ services.account.AccountRegions	storage only
 services.account.AccountService	storage only
 services.amplify.AmplifyDeploymentService	storage only
 services.amplifybackend.AmplifyBackendService	storage only
+services.amplifygen3.AmplifyGen3Service	storage only
+services.amplifygen3.Gen3Deployments	storage only
+services.amplifygen3.Gen3SourceUploads	storage only
 services.amplifyuibuilder.AmplifyUiBuilderService	storage only
 services.amplifyuibuilder.AmplifyUiCodegenService	storage only
 services.amplifyuibuilder.AmplifyUiTokenService	storage only
@@ -24,7 +27,9 @@ services.aps.RcfSidecarManager	no account state: one stateless container that ev
 services.aps.ScraperCollectorManager	to do: scraper containers
 services.batch.BatchDockerRunner	to do: job containers
 services.budgets.BudgetsService	storage only
+services.ce.CostAllocationTagService	storage only
 services.ce.CostAnomalyService	storage only
+services.ce.CostCategoryService	storage only
 services.cloudtrail.CloudTrailService	to do: event history and records waiting for delivery
 services.cloudwatch.logs.CloudWatchLogsMetricFilterService	to do: metric samples waiting to be published
 services.cloudwatch.logs.CloudWatchLogsQueryDefinitionService	storage only

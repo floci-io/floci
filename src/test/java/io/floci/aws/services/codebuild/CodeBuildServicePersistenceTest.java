@@ -10,6 +10,7 @@ import io.floci.aws.services.codebuild.model.ProjectEnvironment;
 import io.floci.aws.services.codebuild.model.ProjectSource;
 import io.floci.aws.services.codebuild.model.ReportGroup;
 import io.floci.aws.services.codebuild.model.SourceCredential;
+import io.floci.aws.services.codebuild.model.Webhook;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.StorageBackend;
 import org.junit.jupiter.api.Test;
@@ -18,6 +19,7 @@ import tools.jackson.core.type.TypeReference;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -61,6 +63,36 @@ class CodeBuildServicePersistenceTest {
         List<SourceCredential> creds = reloaded.listSourceCredentials(REGION);
         assertEquals(1, creds.size());
         assertEquals(cred.getArn(), creds.getFirst().getArn());
+    }
+
+    @Test
+    void webhooksSecretsAndPoliciesSurviveRestartAndEndWithTheirProject() {
+        SharedStorageFactory storage = new SharedStorageFactory();
+        CodeBuildService first = serviceWithStorage(storage);
+        String arn = first.createProject(REGION, ACCOUNT, "hooked", null, source("GITHUB_ENTERPRISE"), null, null,
+                artifacts("NO_ARTIFACTS"), null, new ProjectEnvironment(), "arn:aws:iam::" + ACCOUNT + ":role/cb",
+                null, null, null, null, null, null, null).getArn();
+        String policy = """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":"111122223333"},
+                "Action":"codebuild:BatchGetProjects","Resource":"%s"}]}""".formatted(arn);
+        first.putResourcePolicy(REGION, arn, policy);
+        CodeBuildService.WebhookChange created = first.createWebhook(REGION, ACCOUNT, "hooked",
+                new Webhook(null, "main", null, null, null, null, null, null, null));
+        String payloadUrl = created.webhook().payloadUrl();
+        String token = payloadUrl.substring(payloadUrl.indexOf("?t=") + 3, payloadUrl.indexOf("&v=1"));
+
+        CodeBuildService reloaded = serviceWithStorage(storage);
+
+        CodeBuildService.WebhookProject target = reloaded.webhookProject(token).orElseThrow();
+        assertEquals(created.secret(), target.secret());
+        assertEquals(created.webhook(), target.project().getWebhook());
+        assertEquals(policy, reloaded.getResourcePolicy(REGION, arn));
+        assertEquals(Optional.of(policy), reloaded.storedResourcePolicy(arn));
+        reloaded.deleteProject(REGION, "hooked");
+
+        CodeBuildService afterDelete = serviceWithStorage(storage);
+        assertEquals(Optional.empty(), afterDelete.webhookProject(token));
+        assertEquals(Optional.empty(), afterDelete.storedResourcePolicy(arn));
     }
 
     @Test
