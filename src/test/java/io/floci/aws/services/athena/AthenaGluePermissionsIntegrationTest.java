@@ -295,9 +295,7 @@ class AthenaGluePermissionsIntegrationTest {
         }
 
         private ValidatableResponse athena(String operation, String body) {
-            return given().header("Authorization", auth(accessKeyId, "athena"))
-                    .header("X-Amz-Target", "AmazonAthena." + operation).contentType("application/x-amz-json-1.1")
-                    .body(body).when().post("/").then();
+            return AthenaRequests.json(auth(accessKeyId, "athena"), operation, body);
         }
     }
 }

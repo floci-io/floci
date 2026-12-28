@@ -116,6 +116,12 @@ public class AthenaRestController {
         return dispatch("ListQueryExecutions", uriInfo, mapper.createObjectNode());
     }
 
+    @POST
+    @Path("/batch-get-query-executions")
+    public Response batchGetQueryExecution(@Context UriInfo uriInfo, @Context HttpHeaders headers, byte[] body) {
+        return dispatch("BatchGetQueryExecution", uriInfo, bodyMembers(headers, body));
+    }
+
     @GET
     @Path("/query-executions/{QueryExecutionId}")
     public Response getQueryExecution(@Context UriInfo uriInfo) {
@@ -162,6 +168,42 @@ public class AthenaRestController {
     @Path("/workgroups/{WorkGroup}")
     public Response deleteWorkGroup(@Context UriInfo uriInfo) {
         return dispatch("DeleteWorkGroup", uriInfo, mapper.createObjectNode());
+    }
+
+    @POST
+    @Path("/workgroups/{WorkGroup}/prepared-statements")
+    public Response createPreparedStatement(@Context UriInfo uriInfo, @Context HttpHeaders headers, byte[] body) {
+        return dispatch("CreatePreparedStatement", uriInfo, bodyMembers(headers, body));
+    }
+
+    @GET
+    @Path("/workgroups/{WorkGroup}/prepared-statements")
+    public Response listPreparedStatements(@Context UriInfo uriInfo) {
+        return dispatch("ListPreparedStatements", uriInfo, mapper.createObjectNode());
+    }
+
+    @GET
+    @Path("/workgroups/{WorkGroup}/prepared-statements/{StatementName}")
+    public Response getPreparedStatement(@Context UriInfo uriInfo) {
+        return dispatch("GetPreparedStatement", uriInfo, mapper.createObjectNode());
+    }
+
+    @PATCH
+    @Path("/workgroups/{WorkGroup}/prepared-statements/{StatementName}")
+    public Response updatePreparedStatement(@Context UriInfo uriInfo, @Context HttpHeaders headers, byte[] body) {
+        return dispatch("UpdatePreparedStatement", uriInfo, bodyMembers(headers, body));
+    }
+
+    @DELETE
+    @Path("/workgroups/{WorkGroup}/prepared-statements/{StatementName}")
+    public Response deletePreparedStatement(@Context UriInfo uriInfo) {
+        return dispatch("DeletePreparedStatement", uriInfo, mapper.createObjectNode());
+    }
+
+    @POST
+    @Path("/workgroups/{WorkGroup}/batch-get-prepared-statements")
+    public Response batchGetPreparedStatement(@Context UriInfo uriInfo, @Context HttpHeaders headers, byte[] body) {
+        return dispatch("BatchGetPreparedStatement", uriInfo, bodyMembers(headers, body));
     }
 
     @GET

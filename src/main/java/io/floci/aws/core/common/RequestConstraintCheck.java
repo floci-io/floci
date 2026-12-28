@@ -171,17 +171,21 @@ public final class RequestConstraintCheck {
     private final StructureText structureText;
     /** The form every member answers in, or {@code null} to follow each shape's {@code sensitive} flag. */
     private final SmithyValidationErrors.Violations memberForm;
+    /** The form every list and map answers in, or {@code null} to follow each shape's {@code sensitive} flag. */
+    private final SmithyValidationErrors.Violations collectionForm;
     private final Set<String> wordable = ConcurrentHashMap.newKeySet();
     /** {@link #canWord}'s answer for each operation, which the model never changes. */
     private final Map<String, Boolean> canWord = new ConcurrentHashMap<>();
 
     private RequestConstraintCheck(JsonNode model, Messages messages, ViolationOrder order,
-                                   StructureText structureText, SmithyValidationErrors.Violations memberForm) {
+                                   StructureText structureText, SmithyValidationErrors.Violations memberForm,
+                                   SmithyValidationErrors.Violations collectionForm) {
         this.model = model;
         this.messages = messages;
         this.order = order;
         this.structureText = structureText;
         this.memberForm = memberForm;
+        this.collectionForm = collectionForm;
         this.patterns = VendoredShapes.patterns(model.path("shapes"));
     }
 
@@ -210,7 +214,7 @@ public final class RequestConstraintCheck {
                                               SmithyValidationErrors.Violations memberForm) {
         return VendoredResources.read(name, description,
                 input -> new RequestConstraintCheck(MAPPER.readTree(input), messages, order, structureText,
-                        memberForm));
+                        memberForm, null));
     }
 
     public static RequestConstraintCheck of(JsonNode model, Messages messages) {
@@ -229,7 +233,12 @@ public final class RequestConstraintCheck {
     public static RequestConstraintCheck of(JsonNode model, Messages messages, ViolationOrder order,
                                             StructureText structureText,
                                             SmithyValidationErrors.Violations memberForm) {
-        return new RequestConstraintCheck(model, messages, order, structureText, memberForm);
+        return new RequestConstraintCheck(model, messages, order, structureText, memberForm, null);
+    }
+
+    /** This check with every list and map answering in {@code form} too, as a service that quotes neither does. */
+    public RequestConstraintCheck withCollectionForm(SmithyValidationErrors.Violations form) {
+        return new RequestConstraintCheck(model, messages, order, structureText, memberForm, form);
     }
 
     /**
@@ -659,8 +668,8 @@ public final class RequestConstraintCheck {
                     throw messages.type(errorPath, type);
                 }
             }
-            case "list" -> collectList(name, shape, value, path, errorPath, shapeFormOf(shape), found);
-            case "map" -> collectMap(shape, value, path, errorPath, shapeFormOf(shape), found);
+            case "list" -> collectList(name, shape, value, path, errorPath, collectionFormOf(shape), found);
+            case "map" -> collectMap(shape, value, path, errorPath, collectionFormOf(shape), found);
             default -> throw unwordable(errorPath, path, type);
         }
     }
@@ -874,7 +883,12 @@ public final class RequestConstraintCheck {
         return memberForm != null ? memberForm : shapeFormOf(shape);
     }
 
-    /** The form {@code shape}'s own {@code sensitive} flag picks, which a list or a map is always quoted in. */
+    /** The form a list or a map of {@code shape} answers in: the fixed collection form when there is one. */
+    private SmithyValidationErrors.Violations collectionFormOf(JsonNode shape) {
+        return collectionForm != null ? collectionForm : shapeFormOf(shape);
+    }
+
+    /** The form {@code shape}'s own {@code sensitive} flag picks. */
     private static SmithyValidationErrors.Violations shapeFormOf(JsonNode shape) {
         return JsonNodes.asBoolean(shape.path("sensitive"), false)
                 ? SmithyValidationErrors.Violations.WITHOUT_VALUES

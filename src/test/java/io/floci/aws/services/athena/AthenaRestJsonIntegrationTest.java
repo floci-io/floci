@@ -264,7 +264,8 @@ class AthenaRestJsonIntegrationTest {
         athena().body("{}").when().post("/query-executions")
                 .then().statusCode(400)
                 .body("__type", equalTo("InvalidRequestException"))
-                .body("message", containsString("QueryString"));
+                .body("message", equalTo("1 validation error detected: Value at 'queryString' failed to satisfy constraint: Member must "
+                        + "not be null"));
         String missing = UUID.randomUUID().toString();
         athena().when().get("/query-executions/" + missing)
                 .then().statusCode(400)
@@ -360,7 +361,7 @@ class AthenaRestJsonIntegrationTest {
         athena().when().get("/query-executions/rest-execution/runtime-statistics")
                 .then().statusCode(404)
                 .body("__type", equalTo("UnknownOperationException"));
-        athena().body("{}").when().post("/workgroups/primary/prepared-statements")
+        athena().body("{}").when().post("/workgroups/primary/sessions")
                 .then().statusCode(404)
                 .body("__type", equalTo("UnknownOperationException"));
         athena().body("{}").when().put("/workgroups/primary")
