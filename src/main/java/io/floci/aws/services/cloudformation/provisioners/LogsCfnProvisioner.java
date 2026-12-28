@@ -97,7 +97,12 @@ public class LogsCfnProvisioner implements CfnResourceProvisioner {
             }
         }
         String kmsKeyId = ctx.resolveOptionalWritten(props, "KmsKeyId");
-        boolean dropKmsKey = kmsKeyId == null && ctx.changes(r.getResourceType(), props).dropped().contains("KmsKeyId");
+        Set<String> dropped = ctx.changes(r.getResourceType(), props).dropped();
+        boolean dropKmsKey = kmsKeyId == null && dropped.contains("KmsKeyId");
+        Boolean deletionProtection = ctx.resolveOptionalBoolean(props, "DeletionProtectionEnabled");
+        if (deletionProtection == null && dropped.contains("DeletionProtectionEnabled")) {
+            deletionProtection = false;
+        }
         Map<String, String> tags = new HashMap<>();
         JsonNode tagsNode = props != null ? ctx.engine().resolveNode(props.get("Tags")) : null;
         if (tagsNode != null && tagsNode.isArray()) {
@@ -120,8 +125,12 @@ public class LogsCfnProvisioner implements CfnResourceProvisioner {
                 && logsService.logGroupExists(name, ctx.region())) {
             requireUnchangedClass(name, logGroupClass, ctx.region());
             reconcileLogGroup(name, retentionInDays, kmsKeyId, dropKmsKey, tags, ctx.region());
+            if (deletionProtection != null) {
+                logsService.putLogGroupDeletionProtection(name, deletionProtection, ctx.region());
+            }
         } else {
-            logsService.createLogGroup(name, retentionInDays, tags, false, kmsKeyId, logGroupClass, ctx.region());
+            logsService.createLogGroup(name, retentionInDays, tags, Boolean.TRUE.equals(deletionProtection), kmsKeyId,
+                    logGroupClass, ctx.region());
         }
 
         // Ref returns the log group name; GetAtt Arn is arn:aws:logs:<region>:<account>:log-group:<name>:*

@@ -385,7 +385,6 @@ AWS::Lambda::Version	ProvisionedConcurrencyConfig	accepted and ignored
 AWS::Lambda::Version	RuntimePolicy	accepted and ignored
 AWS::Logs::LogGroup	BearerTokenAuthenticationEnabled	accepted and ignored
 AWS::Logs::LogGroup	DataProtectionPolicy	accepted and ignored
-AWS::Logs::LogGroup	DeletionProtectionEnabled	accepted and ignored
 AWS::Logs::LogGroup	FieldIndexPolicies	accepted and ignored
 AWS::Logs::LogGroup	ResourcePolicyDocument	accepted and ignored
 AWS::Organizations::Account	RoleName	accepted and ignored

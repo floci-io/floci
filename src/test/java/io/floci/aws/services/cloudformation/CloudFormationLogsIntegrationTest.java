@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.testing.CfnStackWaits;
+import io.floci.aws.testing.LogsRequests;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.RestAssured;
 import io.restassured.config.EncoderConfig;
@@ -618,6 +619,41 @@ class CloudFormationLogsIntegrationTest {
         stackAction("UpdateStack", stackName, logGroupTemplate(logGroupName, 7));
         CfnStackWaits.awaitStatus(stackName, "UPDATE_COMPLETE", CFN_AUTH);
         assertNull(logGroup(logGroupName).get("kmsKeyId"));
+    }
+
+    @Test
+    void deletionProtectionIsCreatedChangedAndDroppedOnUpdate() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String logGroupName = "/cfn/protected-" + suffix;
+        String stackName = "cfn-logs-protection-" + suffix;
+        String enabled = logGroupTemplate(logGroupName, 7, ", \"DeletionProtectionEnabled\": true");
+        String disabled = logGroupTemplate(logGroupName, 7, ", \"DeletionProtectionEnabled\": \"false\"");
+
+        stackAction("CreateStack", stackName, enabled);
+        try {
+            CfnStackWaits.awaitStatus(stackName, "CREATE_COMPLETE", CFN_AUTH);
+            assertEquals(true, logGroup(logGroupName).get("deletionProtectionEnabled"));
+
+            updateAndExpectProtection(stackName, disabled, logGroupName, false);
+            updateAndExpectProtection(stackName, enabled, logGroupName, true);
+            updateAndExpectProtection(stackName, logGroupTemplate(logGroupName, 7, ""), logGroupName, false);
+        } finally {
+            turnProtectionOff(logGroupName);
+            CfnStackWaits.deleteStack(stackName);
+        }
+    }
+
+    /** Lets the stack be deleted when the test failed while its group was protected. */
+    private static void turnProtectionOff(String logGroupName) {
+        LogsRequests.logs("PutLogGroupDeletionProtection",
+                Map.of("logGroupIdentifier", logGroupName, "deletionProtectionEnabled", false));
+    }
+
+    private static void updateAndExpectProtection(String stackName, String template, String logGroupName,
+                                                  boolean expected) {
+        stackAction("UpdateStack", stackName, template);
+        CfnStackWaits.awaitStatus(stackName, "UPDATE_COMPLETE", CFN_AUTH);
+        assertEquals(expected, logGroup(logGroupName).get("deletionProtectionEnabled"));
     }
 
     private static String kmsTemplate(String logGroupName, String kmsKeyId) {
