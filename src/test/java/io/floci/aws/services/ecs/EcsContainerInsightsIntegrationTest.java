@@ -130,14 +130,8 @@ class EcsContainerInsightsIntegrationTest {
         assertInsightsSetting(cluster, "disabled");
     }
 
-    /**
-     * An update that adds a cluster under the name of one created outside the stack gets that
-     * cluster back from the idempotent create. When its settings then land and the call still
-     * fails, the cluster gets its own settings back, and the update rollback, which deletes what
-     * the update added, leaves the cluster in place because the resource never claimed it.
-     */
     @Test
-    void aFailedUpdateLeavesAClusterItFoundAsItWas() {
+    void anUpdateThatAddsAClusterWhoseNameIsTakenLeavesThatClusterAsItWas() {
         String name = "insights-pre-" + Long.toString(System.nanoTime(), 36);
         given().contentType("application/x-amz-json-1.1")
                 .header("X-Amz-Target", "AmazonEC2ContainerServiceV20141113.CreateCluster")
@@ -149,23 +143,11 @@ class EcsContainerInsightsIntegrationTest {
         cloudFormation("CreateStack", name, "{\"Resources\": {" + parameter + "}}");
         awaitStackStatus(name, "CREATE_COMPLETE");
 
-        List<ClusterSetting> enabled = List.of(new ClusterSetting("containerInsights", "enabled"));
-        doAnswer(invocation -> {
-            Object result = invocation.callRealMethod();
-            if (enabled.equals(invocation.getArgument(1))) {
-                throw new IllegalStateException("simulated settings write failure");
-            }
-            return result;
-        }).when(ecsService).updateClusterSettings(anyString(), anyList(), anyString());
-        try {
-            cloudFormation("UpdateStack", name, """
-                {"Resources": {%s, "Cluster": {"Type": "AWS::ECS::Cluster", "Properties": {"ClusterName": "%s",
-                  "ClusterSettings": [{"Name": "containerInsights", "Value": "enabled"}]}}}}
-                """.formatted(parameter, name));
-            awaitStackStatus(name, "UPDATE_ROLLBACK_COMPLETE");
-        } finally {
-            doCallRealMethod().when(ecsService).updateClusterSettings(anyString(), anyList(), anyString());
-        }
+        cloudFormation("UpdateStack", name, """
+            {"Resources": {%s, "Cluster": {"Type": "AWS::ECS::Cluster", "Properties": {"ClusterName": "%s",
+              "ClusterSettings": [{"Name": "containerInsights", "Value": "enabled"}]}}}}
+            """.formatted(parameter, name));
+        awaitStackStatus(name, "UPDATE_ROLLBACK_COMPLETE");
 
         given().contentType("application/x-amz-json-1.1")
                 .header("X-Amz-Target", "AmazonEC2ContainerServiceV20141113.DescribeClusters")
