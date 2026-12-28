@@ -37,12 +37,7 @@ record Gen3SiteRules(List<Route> routes, Optional<String> fallback) {
 
     /** @throws IllegalArgumentException for a file Amplify cannot apply, with the reason */
     static Gen3SiteRules parse(String text, String environmentName) {
-        JsonNode config;
-        try {
-            config = JSONC.readTree(text);
-        } catch (JacksonException e) {
-            throw new IllegalArgumentException(FILE + " is not valid JSONC: " + e.getOriginalMessage());
-        }
+        JsonNode config = read(text);
         // Those of an environment replace the others, also when there are none.
         JsonNode own = config.path("env").path(environmentName).path("routes");
         String at = own.isMissingNode() ? "routes" : "env." + environmentName + ".routes";
@@ -60,6 +55,15 @@ record Gen3SiteRules(List<Route> routes, Optional<String> fallback) {
                     + MAX_FALLBACK + " characters");
         }
         return new Gen3SiteRules(List.copyOf(routes), Optional.of(page));
+    }
+
+    /** @throws IllegalArgumentException for a file that is not JSON with comments and trailing commas */
+    static JsonNode read(String text) {
+        try {
+            return JSONC.readTree(text);
+        } catch (JacksonException e) {
+            throw new IllegalArgumentException(FILE + " is not valid JSONC: " + e.getOriginalMessage());
+        }
     }
 
     private static Route route(String name, String pattern, JsonNode rule) {

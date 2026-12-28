@@ -9,6 +9,7 @@ import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.concurrent.WorkerResetFence;
 import io.floci.aws.services.amplify.AmplifyJobStore;
 import io.floci.aws.services.amplify.AmplifySiteFiles;
+import io.floci.aws.services.amplify.BuildContainers;
 import io.floci.aws.services.amplifygen3.model.Gen3Alias;
 import io.floci.aws.services.amplifygen3.model.Gen3Deployment;
 import io.floci.aws.services.amplifygen3.model.Gen3Environment;
@@ -21,12 +22,14 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.io.IOException;
+import java.nio.file.Path;
 import java.security.SecureRandom;
 import java.time.Clock;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.Executor;
+import java.util.function.BooleanSupplier;
 
 /**
  * The deployments of prebuilt apps. The uploaded zip is really unpacked and its site stored, in the background.
@@ -38,7 +41,6 @@ import java.util.concurrent.Executor;
 public class Gen3Deployments implements Resettable {
 
     private static final Logger LOG = Logger.getLogger(Gen3Deployments.class);
-    private static final String PREBUILT = "PREBUILT_ARTIFACT";
     private static final String ID_ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789";
     private static final int ID_LENGTH = 10;
     // Amplify User Guide, "Deployment retention" and "Service quotas".
@@ -52,6 +54,8 @@ public class Gen3Deployments implements Resettable {
     private final Gen3Site site;
     private final TlsCertificateManager certificates;
     private final Gen3SourceUploads uploads;
+    private final Gen3Builder builder;
+    private final BuildContainers containers;
     private final AmplifyJobStore buckets;
     private final AmplifySiteFiles siteFiles;
     private final RegionResolver regionResolver;
@@ -67,15 +71,17 @@ public class Gen3Deployments implements Resettable {
     @Inject
     public Gen3Deployments(AmplifyGen3Service gen3, Gen3DeploymentStore deployments, Gen3Aliases aliases,
                            Gen3Site site, TlsCertificateManager certificates, Gen3SourceUploads uploads,
-                           AmplifyJobStore buckets, AmplifySiteFiles siteFiles, RegionResolver regionResolver,
+                           Gen3Builder builder, BuildContainers containers, AmplifyJobStore buckets,
+                           AmplifySiteFiles siteFiles, RegionResolver regionResolver,
                            Clock clock) {
-        this(gen3, deployments, aliases, site, certificates, uploads, buckets, siteFiles, regionResolver, clock,
-                task -> Thread.ofVirtual().start(task));
+        this(gen3, deployments, aliases, site, certificates, uploads, builder, containers, buckets, siteFiles,
+                regionResolver, clock, task -> Thread.ofVirtual().start(task));
     }
 
     Gen3Deployments(AmplifyGen3Service gen3, Gen3DeploymentStore deployments, Gen3Aliases aliases,
                     Gen3Site site, TlsCertificateManager certificates, Gen3SourceUploads uploads,
-                    AmplifyJobStore buckets, AmplifySiteFiles siteFiles,
+                    Gen3Builder builder, BuildContainers containers, AmplifyJobStore buckets,
+                    AmplifySiteFiles siteFiles,
                     RegionResolver regionResolver, Clock clock, Executor workers) {
         this.gen3 = gen3;
         this.deployments = deployments;
@@ -83,6 +89,8 @@ public class Gen3Deployments implements Resettable {
         this.site = site;
         this.certificates = certificates;
         this.uploads = uploads;
+        this.builder = builder;
+        this.containers = containers;
         this.buckets = buckets;
         this.siteFiles = siteFiles;
         this.regionResolver = regionResolver;
@@ -99,18 +107,19 @@ public class Gen3Deployments implements Resettable {
             throw AmplifyGen3Service.notFound("Branch '" + request.get("BranchArn").stringValue() + "' not found");
         }
         JsonNode source = request.path("SourceConfig").path("ManualUploadSource");
-        if (!PREBUILT.equals(source.path("SourceType").stringValue(null))) {
-            throw Gen3Settings.invalid("Floci deploys only a ManualUploadSource of the type PREBUILT_ARTIFACT. "
-                    + "It does not build an app from its source.");
+        if (!source.isObject()) {
+            throw Gen3Settings.invalid("Floci deploys only a ManualUploadSource. It does not build an app from its "
+                    + "Git repository.");
         }
         Gen3SourceUpload upload = uploads.require(source.get("SourceUploadId").stringValue(), region);
         Map<String, String> tags = AmplifyGen3Service.tags(request);
         Gen3Environment environment = gen3.requireEnvironment(appName, environmentName, region);
         String id = newId(region, appName, environmentName);
         Gen3Deployment created = new Gen3Deployment(regionResolver.getAccountId(), region, appName, environmentName, id,
-                environment.arn() + "/deployment/" + id, upload.id(), PREBUILT,
+                environment.arn() + "/deployment/" + id, upload.id(),
+                source.get("SourceType").stringValue(),
                 request.path("Description").stringValue(null), tags, environment.variables(), Gen3Deployment.QUEUED,
-                null, null, now(), null, null, null);
+                null, null, now(), null, null, null, null);
         certificates.ensureHosts(Gen3Site.LOCAL_HOSTS);
         // Before the locks, since a large zip takes a while.
         deployments.copyZip(Gen3SourceUploads.objectKey(upload.id()), created);
@@ -230,8 +239,14 @@ public class Gen3Deployments implements Resettable {
             String bucket = buckets.ensureBucket(deployment.accountId(), deployment.region());
             String zip = Gen3DeploymentStore.zipKey(deployment);
             if (siteFiles.exists(bucket, zip)) {
-                siteFiles.deployZip(bucket, zip, Gen3DeploymentStore.siteFolder(deployment), MAX_FILES, MAX_FILE_BYTES,
-                        () -> resetFence.isCurrent(generation));
+                String folder = Gen3DeploymentStore.siteFolder(deployment);
+                BooleanSupplier wanted = () -> resetFence.isCurrent(generation);
+                if (deployment.fromSource()) {
+                    siteFiles.deployZip(bucket, zip, folder, MAX_FILES, MAX_FILE_BYTES, wanted,
+                            (source, work) -> build(deployment, generation, source, work));
+                } else {
+                    siteFiles.deployZip(bucket, zip, folder, MAX_FILES, MAX_FILE_BYTES, wanted);
+                }
                 site.rules(bucket, Gen3DeploymentStore.siteFolder(deployment), deployment.environmentName());
                 status = Gen3Deployment.SUCCEEDED;
                 reason = null;
@@ -244,6 +259,7 @@ public class Gen3Deployments implements Resettable {
             LOG.warnv(e, "Amplify Gen 3 deployment {0} failed", deployment.arn());
             reason = e.getMessage();
             code = switch (e) {
+                case Gen3Builder.BuildException failed -> failed.code();
                 case IOException unreadable -> "SOURCE_DOWNLOAD_FAILED";
                 case IllegalArgumentException invalid -> "CONFIG_RETRIEVAL_FAILED";
                 default -> "INTERNAL_SERVICE_ERROR";
@@ -259,6 +275,32 @@ public class Gen3Deployments implements Resettable {
     }
 
     /**
+     * Builds the source of a deployment, unless it was deleted or wiped by a reset before its build could be
+     * stopped.
+     */
+    private Path build(Gen3Deployment deployment, int generation, Path source, Path work) throws IOException {
+        builder.accept(deployment);
+        try {
+            if (find(deployment).isEmpty() || !resetFence.isCurrent(generation)) {
+                throw new IOException("The deployment was deleted.");
+            }
+            JsonNode settings = gen3.getApp(deployment.appName(), deployment.region()).settings();
+            Path site = builder.build(deployment, settings.path("Web").path("BuildConfig"), source, work);
+            synchronized (gen3.lock()) {
+                find(deployment).ifPresent(current -> deployments.put(current.built(now())));
+            }
+            return site;
+        } finally {
+            builder.forget(deployment);
+        }
+    }
+
+    private Optional<Gen3Deployment> find(Gen3Deployment deployment) {
+        return deployments.find(deployment.region(), deployment.appName(), deployment.environmentName(),
+                deployment.id());
+    }
+
+    /**
      * How a deployment ended. It is not {@code recorded} when it was deleted or wiped by a reset meanwhile, and then
      * nothing is {@code next}: an environment that was made anew under its name has a worker of its own.
      */
@@ -268,8 +310,7 @@ public class Gen3Deployments implements Resettable {
     /** Records the end, and in the same step starts the deployment that waits, so that no other can come between. */
     private End end(Gen3Deployment deployment, int generation, String status, String reason, String code) {
         synchronized (gen3.lock()) {
-            Optional<Gen3Deployment> current = deployments.find(deployment.region(), deployment.appName(),
-                    deployment.environmentName(), deployment.id());
+            Optional<Gen3Deployment> current = find(deployment);
             if (current.isEmpty() || !resetFence.isCurrent(generation)) {
                 return new End(false, Optional.empty());
             }
@@ -321,7 +362,10 @@ public class Gen3Deployments implements Resettable {
 
     @Override
     public void beforeReset() {
+        // The wait for the workers is far shorter than a build. One accepted between the two is stopped after it.
+        containers.stopAll();
         resetFence.beforeReset();
+        containers.stopAll();
     }
 
     @Override

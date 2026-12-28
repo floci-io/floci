@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.amplify.AmplifyJobStore;
+import io.floci.aws.services.amplify.BuildContainers;
 import io.floci.aws.services.amplifygen3.model.Gen3Alias;
 import io.floci.aws.services.amplifygen3.model.Gen3Deployment;
 import io.floci.aws.services.s3.S3Service;
@@ -26,20 +27,22 @@ public class Gen3DeploymentStore {
     private final AccountAwareStorageBackend<Gen3Deployment> deployments;
     private final AccountAwareStorageBackend<Gen3Alias> aliases;
     private final S3Service s3Service;
+    private final BuildContainers builds;
 
     @Inject
-    public Gen3DeploymentStore(StorageFactory storageFactory, S3Service s3Service) {
+    public Gen3DeploymentStore(StorageFactory storageFactory, S3Service s3Service, BuildContainers builds) {
         this(storageFactory.create(AmplifyGen3Service.SERVICE, "amplifygen3-deployments.json",
                 new TypeReference<Map<String, Gen3Deployment>>() {}),
                 storageFactory.create(AmplifyGen3Service.SERVICE, "amplifygen3-aliases.json",
-                        new TypeReference<Map<String, Gen3Alias>>() {}), s3Service);
+                        new TypeReference<Map<String, Gen3Alias>>() {}), s3Service, builds);
     }
 
     Gen3DeploymentStore(AccountAwareStorageBackend<Gen3Deployment> deployments,
-                        AccountAwareStorageBackend<Gen3Alias> aliases, S3Service s3Service) {
+                        AccountAwareStorageBackend<Gen3Alias> aliases, S3Service s3Service, BuildContainers builds) {
         this.deployments = deployments;
         this.aliases = aliases;
         this.s3Service = s3Service;
+        this.builds = builds;
     }
 
     /** Those of an app, the newest first. */
@@ -76,6 +79,7 @@ public class Gen3DeploymentStore {
     /** Deletes the deployment with its files. */
     void delete(Gen3Deployment deployment) {
         deployments.delete(key(deployment));
+        builds.stop(deployment.arn());
         deleteSite(deployment);
         deleteZip(deployment);
     }
