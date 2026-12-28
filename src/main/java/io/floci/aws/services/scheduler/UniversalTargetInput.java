@@ -53,7 +53,7 @@ final class UniversalTargetInput {
         }
         Optional<String> refused = AwsSdkActions.refusedByScheduler(service, action);
         if (refused.isPresent()) {
-            throw invalidRequest(refused.get() + " API is not supported.");
+            throw invalidRequest(refused.get() + " is not supported.");
         }
         if ("lambda".equals(service) && "invoke".equals(action)
                 && !"Event".equals(request.path("InvocationType").stringValue(null))) {
