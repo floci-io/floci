@@ -2,6 +2,9 @@ AWS::Amplify::App	engine
 AWS::Amplify::Branch	engine
 AWS::Amplify::Domain	engine
 AWS::Amplify::Webhook	engine
+AWS::AmplifyUIBuilder::Component	engine
+AWS::AmplifyUIBuilder::Form	engine
+AWS::AmplifyUIBuilder::Theme	engine
 AWS::ApiGateway::Account	unchecked:not read yet
 AWS::ApiGateway::ApiKey	unchecked:not read yet
 AWS::ApiGateway::Authorizer	own:Recreating a missing authorizer changes its id without displacing an authorizer.

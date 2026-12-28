@@ -43,6 +43,10 @@ Floci emulates the AWS WAF v2 management API. Web ACLs, IP sets, regex pattern s
 | `PutPermissionPolicy` | Attaches an IAM-style policy to a rule group |
 | `GetPermissionPolicy` | Returns the policy attached to a rule group |
 | `DeletePermissionPolicy` | Removes the policy from a rule group |
+| `CreateAPIKey` | Creates an API key for the CAPTCHA JavaScript API, or returns the one its token domains already have |
+| `GetDecryptedAPIKey` | Returns the token domains of an API key |
+| `DeleteAPIKey` | Deletes an API key |
+| `ListAPIKeys` | Lists the API keys for a scope |
 | `TagResource` | Adds tags to a WAF resource |
 | `UntagResource` | Removes tags from a WAF resource |
 | `ListTagsForResource` | Lists tags for a WAF resource |
@@ -79,6 +83,8 @@ Creating, reading, updating or deleting a web ACL, IP set, regex pattern set or 
 ## Tags
 
 Every WAF v2 resource accepts at most 50 tags. `TagResource`, `CreateWebACL`, `CreateIPSet`, `CreateRegexPatternSet` and `CreateRuleGroup` reject a request that would leave the resource with more than 50 tags with `WAFLimitsExceededException`; overwriting an existing key does not count toward the limit. Tag keys must be 1-128 characters and values 0-256 characters, both limited to letters, numbers, spaces and `_ . : / = + - @`. An invalid key or value is rejected with `WAFInvalidParameterException` (`Field: TAGS`, or `TAG_KEYS` for `UntagResource`).
+
+[CAPTCHA API keys](https://docs.aws.amazon.com/waf/latest/developerguide/waf-js-captcha-api-key.html) are kept per Region and scope. As on AWS, a set of token domains has one key, so `CreateAPIKey` with the same domains in any order returns it again, a key holds up to 5 domains and returns them sorted, and a string that was never a key is `WAFInvalidParameterException` while a deleted key is `WAFNonexistentItemException`. AWS also limits the size of the encrypted key and refuses a single domain of 253 characters; Floci refuses domains that add up to 253 characters or more, since AWS does not document the exact size. A public suffix such as `co.uk`, which AWS refuses, is accepted. `ListAPIKeys` lists the oldest key first. Its `ApplicationIntegrationURL` has the form AWS gives it, but Floci serves no CAPTCHA script, so nothing checks a key against a page's domain.
 
 ## Example
 

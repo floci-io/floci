@@ -1,5 +1,6 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
+import io.floci.aws.core.common.ApiShapeConverter;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
@@ -95,6 +96,43 @@ final class CfnPropertyTypes {
         }
         types.finish();
         return new HandlerReader(engine).read(resourceType, props);
+    }
+
+    /**
+     * {@code properties} of {@code resourceType}, as {@link #readValidated} returns them, with their members named in
+     * the lower camel case of an API. The keys of a map are the template's own, so they stay as they are.
+     */
+    static JsonNode withApiNames(String resourceType, JsonNode properties) {
+        String shape = Holder.MODEL.operations().get(resourceType);
+        if (shape == null) {
+            throw notVendored(resourceType);
+        }
+        return withApiNamesOf(shape, properties);
+    }
+
+    private static JsonNode withApiNamesOf(String shapeName, JsonNode value) {
+        Shape shape = Holder.MODEL.shapes().get(shapeName);
+        switch (shape.type()) {
+            case "structure", "map" -> {
+                boolean named = "structure".equals(shape.type());
+                ObjectNode out = JsonNodeFactory.instance.objectNode();
+                for (Map.Entry<String, JsonNode> entry : value.properties()) {
+                    String of = named ? shape.members().get(entry.getKey()) : shape.element();
+                    out.set(named ? ApiShapeConverter.lowerFirst(entry.getKey()) : entry.getKey(), of == null
+                            ? ApiShapeConverter.convert(entry.getValue(), ApiShapeConverter.OMIT_NULL_PROPERTIES)
+                            : withApiNamesOf(of, entry.getValue()));
+                }
+                return out;
+            }
+            case "list" -> {
+                ArrayNode out = JsonNodeFactory.instance.arrayNode();
+                value.forEach(item -> out.add(withApiNamesOf(shape.element(), item)));
+                return out;
+            }
+            default -> {
+                return ApiShapeConverter.convert(value, ApiShapeConverter.OMIT_NULL_PROPERTIES);
+            }
+        }
     }
 
     /** The shape the vendored shape {@code shapeName} declares for its member {@code member}. */

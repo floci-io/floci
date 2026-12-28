@@ -5,6 +5,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
+import io.floci.aws.services.iam.ServiceCaller;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
@@ -37,7 +38,6 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.mock;
@@ -69,7 +69,7 @@ class LambdaUdfInvokerTest {
     void setUp() {
         lambda = mock(LambdaService.class);
         authorizer = mock(ServiceRoleAuthorizer.class);
-        when(authorizer.refusal(anyString(), anyString(), anyString(), any(), anyList()))
+        when(authorizer.refusal(anyString(), anyString(), any(ServiceCaller.class), anyList()))
                 .thenReturn(Optional.empty());
         roleAccess = mock(RoleResourceAccessAuthorizer.class);
         when(roleAccess.refusal(anyString(), anyString(), anyString(), any(), any())).thenReturn(Optional.empty());
@@ -271,7 +271,7 @@ class LambdaUdfInvokerTest {
 
     @Test
     void aRoleThatMayNotInvokeTheFunctionIsRefusedBeforeAnyCall() {
-        when(authorizer.refusal(eq(ROLE), eq(ACCOUNT), anyString(), isNull(), anyList()))
+        when(authorizer.refusal(eq(ROLE), eq(ACCOUNT), any(ServiceCaller.class), anyList()))
                 .thenReturn(Optional.of("The role does not allow lambda:InvokeFunction."));
 
         SpectrumSqlException refused = assertThrows(SpectrumSqlException.class,
@@ -449,7 +449,7 @@ class LambdaUdfInvokerTest {
                 ok("{\"success\":true,\"num_records\":1,\"results\":[5]}"));
 
         assertThat(invoker.invoke(function, SESSION, REGION, "u", 1, rows(new String[] {"1"})), equalTo(List.of("5")));
-        verify(authorizer).refusal(eq(ROLE), eq(ACCOUNT), anyString(), isNull(), anyList());
+        verify(authorizer).refusal(eq(ROLE), eq(ACCOUNT), any(ServiceCaller.class), anyList());
         verify(roleAccess).refusal(eq(ROLE), eq("lambda:InvokeFunction"), eq(arn), eq("us-east-1"), any());
     }
 
@@ -476,7 +476,7 @@ class LambdaUdfInvokerTest {
                 "u", 1, rows(new String[] {"1"}));
 
         assertThat(results, equalTo(List.of("5")));
-        verify(authorizer).refusal(eq(ROLE), eq(ACCOUNT), eq("redshift.amazonaws.com"), isNull(), anyList());
+        verify(authorizer).refusal(eq(ROLE), eq(ACCOUNT), any(ServiceCaller.class), anyList());
         verify(roleAccess).refusal(eq(ROLE_C), eq("lambda:InvokeFunction"), eq(targetArn), eq("eu-west-1"), any());
         verify(roleAccess, times(1)).refusal(anyString(), anyString(), anyString(), any(), any());
     }

@@ -18,11 +18,15 @@ import jakarta.inject.Inject;
 import tools.jackson.core.type.TypeReference;
 
 import java.time.Clock;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
 /**
@@ -36,6 +40,30 @@ public class AmplifyDomainStore {
 
     private static final long RECORD_TTL_SECONDS = 300;
     private static final String CNAME = "CNAME";
+    /** ACM's fixed text, which AWS answered for a name under {@link #UNDER_REVIEW}. */
+    static final String REVIEW_FAILURE = "We require additional verification to request a certificate for one or more "
+            + "domain names in this request. The following page describes this in more detail: https://docs.aws.amazon"
+            + ".com/acm/latest/userguide/troubleshooting-failed.html#failed-additional-verification-required";
+    /** As reported in github.com/aws-amplify/amplify-hosting/issues/3657. */
+    static final String CAA_FAILURE = "At least one of your domains has a CAA record that does not include Amazon as "
+            + "an approved Certificate Authority. Please add an entry to your CAA DNS record like the following: "
+            + "[0 issue \"amazontrust.com\"], so that we can provision an SSL certificate for your domain. To learn "
+            + "more, visit https://docs.aws.amazon.com/acm/latest/userguide/troubleshooting-caa.html";
+    /** As reported in github.com/aws-amplify/amplify-hosting/issues/3593, where Amplify's team gives the time too. */
+    static final String TIMEOUT_FAILURE = "[AmplifyWaitTimeout] The domain association has failed because we did not "
+            + "find the CNAME verification record on the DNS entries of your domain. Please check our troubleshooting "
+            + "guide for help: https://docs.aws.amazon.com/amplify/latest/userguide/custom-domain-troubleshoot-guide"
+            + ".html";
+    private static final Duration VERIFICATION_TIMEOUT = Duration.ofHours(48);
+    /** The one domain AWS is recorded to hold back for a review by ACM. */
+    private static final String UNDER_REVIEW = "example.com";
+    private static final Set<String> AMAZON_AUTHORITIES = Set.of("amazon.com", "amazontrust.com", "awstrust.com",
+            "amazonaws.com"); // partition-literal: a CA name ACM's guide lists for CAA records
+    /** The properties RFC 8659 defines. A CA has to refuse when it does not know one that is marked as critical. */
+    private static final Set<String> CAA_PROPERTIES = Set.of("issue", "issuewild", "iodef");
+    private static final int CAA_CRITICAL = 128;
+    /** The flags, the tag and the quoted value of a CAA record, without the parameters of its authority. */
+    private static final Pattern CAA = Pattern.compile("(\\d{1,3})\\s+(\\w+)\\s+\"?\\s*([^\";\\s]*)[^\"]*\"?");
     /** Amplify Hosting User Guide, "Amplify Hosting service quotas". */
     static final int MAX_SUBDOMAINS = 50;
 
@@ -78,6 +106,11 @@ public class AmplifyDomainStore {
         return domains.isEmptyInAllAccounts() ? List.of() : domains.scanAllAccounts();
     }
 
+    /** The account's domains that are served with a certificate of its own. */
+    List<DomainAssociation> withCustomCertificate() {
+        return domains.scan(key -> true).stream().filter(domain -> domain.customCertificateArn() != null).toList();
+    }
+
     /** Whether another domain leads {@code host} to its app already, as a host is of one distribution at a time. */
     boolean isTaken(DomainAssociation domain, String host) {
         return inEveryAccount().stream().anyMatch(other -> !other.arn().equals(domain.arn())
@@ -118,13 +151,76 @@ public class AmplifyDomainStore {
 
     // --------------------------------------------------------------- status
 
+    /** Whether ACM refuses a certificate for {@code domainName} until AWS Support has reviewed the request. */
+    static boolean needsReview(String domainName) {
+        return DomainNames.isWithin(DomainNames.asciiLowerCase(DomainNames.withoutTrailingDot(domainName)),
+                UNDER_REVIEW);
+    }
+
     /**
      * Whether the certificate of {@code domain} is there: the caller's own, or one that is validated by its record or
      * by the wait that stands in for a DNS provider Floci cannot see, as ACM's certificates are.
      */
     boolean hasCertificate(DomainAssociation domain) {
-        return domain.verification() == null
-                || leads(domain, cname(domain.verification().name(), domain.verification().target()));
+        DomainAssociation settled = settled(domain);
+        return settled.failure() == null
+                && (settled.verification() == null || DomainAssociation.ISSUED.equals(settled.issuance()));
+    }
+
+    /**
+     * {@code domain} with what has become of the certificate Amplify manages. That is stored, as an issued one stays
+     * when its record is removed, and a failed one does when its cause is.
+     */
+    DomainAssociation settled(DomainAssociation domain) {
+        if (domain.verification() == null || domain.issuance() != null) {
+            return domain;
+        }
+        ResourceRecordSet record = cname(domain.verification().name(), domain.verification().target());
+        // A wait that ends after the time a certificate has fails it, however late that is read.
+        boolean waitsTooLong = validationWaitSeconds > VERIFICATION_TIMEOUT.toSeconds()
+                && !route53.hasAuthoritativePublicZone(record.getName());
+        String issuance = null;
+        if (!waitsTooLong && leads(domain, record)) {
+            issuance = isAmazonShutOut(domain.domainName()) ? CAA_FAILURE : DomainAssociation.ISSUED;
+        } else if (now() >= domain.since() + VERIFICATION_TIMEOUT.toSeconds()) {
+            issuance = TIMEOUT_FAILURE;
+        }
+        if (issuance == null) {
+            return domain;
+        }
+        DomainAssociation settled = domain.withIssuance(issuance);
+        String key = key(domain.region(), domain.appId(), domain.domainName());
+        // It was read and looked up with no lock held, so it may have changed, and is settled on the next read then.
+        synchronized (this) {
+            if (domains.getForAccount(domain.accountId(), key).filter(domain::equals).isPresent()) {
+                domains.putForAccount(domain.accountId(), key, settled);
+            }
+        }
+        return settled;
+    }
+
+    /**
+     * Whether the CAA records closest to {@code domainName} keep Amazon from a certificate for it or for its wildcard,
+     * as Amplify asks for both (ACM User Guide, "Configure a CAA record"; github.com/aws-amplify/amplify-hosting/
+     * issues/200).
+     */
+    private boolean isAmazonShutOut(String domainName) {
+        String name = DomainNames.withoutTrailingDot(domainName);
+        List<ResourceRecord> records = List.of();
+        while (records.isEmpty() && !name.isEmpty()) {
+            records = route53.publicRecordSets(name, "CAA").stream()
+                    .flatMap(set -> Stream.ofNullable(set.getRecords()).flatMap(List::stream)).toList();
+            name = name.contains(".") ? name.substring(name.indexOf('.') + 1) : "";
+        }
+        List<Matcher> rules = records.stream().map(record -> CAA.matcher(record.getValue().strip()))
+                .filter(Matcher::matches).toList();
+        boolean unknownCritical = rules.stream().anyMatch(rule -> (Integer.parseInt(rule.group(1)) & CAA_CRITICAL) != 0
+                && !CAA_PROPERTIES.contains(DomainNames.asciiLowerCase(rule.group(2))));
+        return unknownCritical || Stream.of("issue", "issuewild").anyMatch(tag -> {
+            List<String> authorities = rules.stream().filter(rule -> rule.group(2).equalsIgnoreCase(tag))
+                    .map(rule -> DomainNames.asciiLowerCase(rule.group(3))).toList();
+            return !authorities.isEmpty() && authorities.stream().noneMatch(AMAZON_AUTHORITIES::contains);
+        });
     }
 
     /** Whether visitors of {@code subDomain} reach the app. */

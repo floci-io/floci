@@ -38,13 +38,15 @@ public class DynamoDbJsonHandler {
     private final DynamoDbOperations operations;
     private final RegionResolver regionResolver;
     private final CreatedServiceLinkedRoles createdRoles;
+    private final DynamoDbCallerAccess callerAccess;
 
     @Inject
     public DynamoDbJsonHandler(DynamoDbOperations operations, RegionResolver regionResolver,
-                               CreatedServiceLinkedRoles createdRoles) {
+                               CreatedServiceLinkedRoles createdRoles, DynamoDbCallerAccess callerAccess) {
         this.operations = operations;
         this.regionResolver = regionResolver;
         this.createdRoles = createdRoles;
+        this.callerAccess = callerAccess;
     }
 
     /**
@@ -56,6 +58,16 @@ public class DynamoDbJsonHandler {
      */
     public Response handle(String action, JsonNode input, String region) throws Exception {
         return handle(action, input, region, false);
+    }
+
+    /**
+     * As {@link #handle(String, JsonNode, String)}, for an operation another service calls as the role
+     * {@code roleArn} it acts as, which is the caller the operation reads and writes Amazon S3 as while it runs
+     * ({@link DynamoDbCallerAccess#asRole}): an import's source, an export's destination.
+     */
+    public Response handleAsRole(String action, JsonNode input, String region, String roleArn) throws Exception {
+        return callerAccess.asRole(roleArn, region != null ? region : regionResolver.getDefaultRegion(),
+                () -> handle(action, input, region, false));
     }
 
     /**
@@ -87,7 +99,7 @@ public class DynamoDbJsonHandler {
                 DynamoDbTableNames.requireCallerAccount(table, scope.accountId());
             }
         }
-        String operation = NAMESPACE + ":" + action;
+        String operation = operation(action);
         if (callers) {
             createdRoles.refusal(operation, request).ifPresent(refusal -> {
                 throw new AwsException("AccessDeniedException", refusal, 400);
@@ -98,6 +110,14 @@ public class DynamoDbJsonHandler {
             createdRoles.create(operation, request);
         }
         return toResponse(reply);
+    }
+
+    /**
+     * The operation a request for {@code action} is, as {@code <namespace>:<Operation>}, by which the generated IAM
+     * tables read it: the name {@link #handle} gives its own request, for a service sending one through it.
+     */
+    public static String operation(String action) {
+        return NAMESPACE + ":" + action;
     }
 
     public Response handleLegacy(String action, JsonNode request, String region) throws Exception {

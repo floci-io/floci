@@ -287,6 +287,11 @@ public class RumService implements ResourceProvider, TagHandler {
         monitorStore.put(key, updated);
     }
 
+    /** The account that owns {@code monitor}, the request's own for one stored without it. */
+    String accountOf(AppMonitor monitor) {
+        return monitor.getOwnerAccountId() != null ? monitor.getOwnerAccountId() : regionResolver.getAccountId();
+    }
+
     public synchronized void deleteAppMonitor(String region, String name) {
         validateName(name);
         String key = storageKey(region, name);
@@ -322,9 +327,7 @@ public class RumService implements ResourceProvider, TagHandler {
                 continue;
             }
             String region = regionFromKey(key);
-            String accountId = monitor.getOwnerAccountId() != null
-                    ? monitor.getOwnerAccountId()
-                    : regionResolver.getAccountId();
+            String accountId = accountOf(monitor);
             String arn = AwsArnUtils.Arn.of(SERVICE, region, accountId,
                     RESOURCE_APP_MONITOR + "/" + monitor.getName()).toString();
             resources.add(new ExplorerResource(

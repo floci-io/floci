@@ -3,9 +3,12 @@ package io.floci.aws.services.rum;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.PaginatedResult;
+import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.rum.model.AppMonitor;
 import io.floci.aws.services.rum.model.RumEvent;
+import io.floci.aws.services.rum.model.RumMetricDefinition;
+import io.floci.aws.services.rum.model.RumMetricsDestination;
 import io.floci.aws.services.rum.model.RumResourcePolicy;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.Consumes;
@@ -27,6 +30,8 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.util.List;
+
 /**
  * CloudWatch RUM (Smithy restJson1) — minimal app-monitor lifecycle.
  *
@@ -45,14 +50,16 @@ public class RumController {
 
     private final RumService service;
     private final RumDataService data;
+    private final RumMetricsService metrics;
     private final ObjectMapper objectMapper;
     private final RegionResolver regionResolver;
 
     @Inject
-    public RumController(RumService service, RumDataService data, ObjectMapper objectMapper,
-                         RegionResolver regionResolver) {
+    public RumController(RumService service, RumDataService data, RumMetricsService metrics,
+                         ObjectMapper objectMapper, RegionResolver regionResolver) {
         this.service = service;
         this.data = data;
+        this.metrics = metrics;
         this.objectMapper = objectMapper;
         this.regionResolver = regionResolver;
     }
@@ -180,6 +187,137 @@ public class RumController {
             response.put("PolicyRevisionId", deleted.revisionId());
         }
         return Response.ok(response).build();
+    }
+
+    @POST
+    @Path("/rummetrics/{AppMonitorName}/metricsdestination")
+    public Response putRumMetricsDestination(@Context HttpHeaders headers, @PathParam("AppMonitorName") String name,
+                                             String body) {
+        metrics.putDestination(regionResolver.resolveRegion(headers), name, parse(body));
+        return Response.ok(objectMapper.createObjectNode()).build();
+    }
+
+    @GET
+    @Path("/rummetrics/{AppMonitorName}/metricsdestination")
+    public Response listRumMetricsDestinations(@Context HttpHeaders headers, @PathParam("AppMonitorName") String name,
+                                               @QueryParam("maxResults") String maxResults,
+                                               @QueryParam("nextToken") String nextToken) {
+        PaginatedResult<RumMetricsDestination> page = metrics.listDestinations(regionResolver.resolveRegion(headers),
+                name, query(null, null, maxResults, nextToken));
+        ObjectNode response = objectMapper.createObjectNode();
+        ArrayNode destinations = response.putArray("Destinations");
+        for (RumMetricsDestination destination : page.items()) {
+            ObjectNode summary = destinations.addObject().put("Destination", destination.destination());
+            putGiven(summary, "DestinationArn", destination.arn());
+            putGiven(summary, "IamRoleArn", destination.iamRoleArn());
+        }
+        putGiven(response, "NextToken", page.nextToken());
+        return Response.ok(response).build();
+    }
+
+    @DELETE
+    @Path("/rummetrics/{AppMonitorName}/metricsdestination")
+    public Response deleteRumMetricsDestination(@Context HttpHeaders headers,
+                                                @PathParam("AppMonitorName") String name,
+                                                @QueryParam("destination") String destination,
+                                                @QueryParam("destinationArn") String destinationArn) {
+        metrics.deleteDestination(regionResolver.resolveRegion(headers), name,
+                query(destination, destinationArn, null, null));
+        return Response.ok(objectMapper.createObjectNode()).build();
+    }
+
+    @POST
+    @Path("/rummetrics/{AppMonitorName}/metrics")
+    public Response batchCreateRumMetricDefinitions(@Context HttpHeaders headers,
+                                                    @PathParam("AppMonitorName") String name, String body) {
+        RumMetricsService.BatchResult result = metrics.createDefinitions(regionResolver.resolveRegion(headers), name,
+                parse(body));
+        ObjectNode response = objectMapper.createObjectNode();
+        response.set("Errors", errors(result, "MetricDefinition"));
+        response.set("MetricDefinitions", definitions(result.definitions()));
+        return Response.ok(response).build();
+    }
+
+    @GET
+    @Path("/rummetrics/{AppMonitorName}/metrics")
+    public Response batchGetRumMetricDefinitions(@Context HttpHeaders headers,
+                                                 @PathParam("AppMonitorName") String name,
+                                                 @QueryParam("destination") String destination,
+                                                 @QueryParam("destinationArn") String destinationArn,
+                                                 @QueryParam("maxResults") String maxResults,
+                                                 @QueryParam("nextToken") String nextToken) {
+        PaginatedResult<RumMetricDefinition> page = metrics.getDefinitions(regionResolver.resolveRegion(headers), name,
+                query(destination, destinationArn, maxResults, nextToken));
+        ObjectNode response = objectMapper.createObjectNode();
+        response.set("MetricDefinitions", definitions(page.items()));
+        putGiven(response, "NextToken", page.nextToken());
+        return Response.ok(response).build();
+    }
+
+    @PATCH
+    @Path("/rummetrics/{AppMonitorName}/metrics")
+    public Response updateRumMetricDefinition(@Context HttpHeaders headers, @PathParam("AppMonitorName") String name,
+                                              String body) {
+        metrics.updateDefinition(regionResolver.resolveRegion(headers), name, parse(body));
+        return Response.ok(objectMapper.createObjectNode()).build();
+    }
+
+    @DELETE
+    @Path("/rummetrics/{AppMonitorName}/metrics")
+    public Response batchDeleteRumMetricDefinitions(@Context HttpHeaders headers,
+                                                    @PathParam("AppMonitorName") String name,
+                                                    @QueryParam("destination") String destination,
+                                                    @QueryParam("destinationArn") String destinationArn,
+                                                    @QueryParam("metricDefinitionIds") List<String> ids) {
+        ObjectNode request = query(destination, destinationArn, null, null);
+        if (!ids.isEmpty()) {
+            ids.forEach(request.putArray("MetricDefinitionIds")::add);
+        }
+        RumMetricsService.BatchResult result = metrics.deleteDefinitions(regionResolver.resolveRegion(headers), name,
+                request);
+        ObjectNode response = objectMapper.createObjectNode();
+        response.set("Errors", errors(result, "MetricDefinitionId"));
+        ArrayNode deleted = response.putArray("MetricDefinitionIds");
+        result.definitions().forEach(definition -> deleted.add(definition.id()));
+        return Response.ok(response).build();
+    }
+
+    /** The members a request on a metrics destination gives in its query string, as a body would hold them. */
+    private ObjectNode query(String destination, String destinationArn, String maxResults, String nextToken) {
+        ObjectNode request = objectMapper.createObjectNode();
+        putGiven(request, "Destination", destination);
+        putGiven(request, "DestinationArn", destinationArn);
+        putGiven(request, "NextToken", nextToken);
+        Integer max = Pagination.parseMaxResults(maxResults, "ValidationException");
+        if (max != null) {
+            request.put("MaxResults", max);
+        }
+        return request;
+    }
+
+    private ArrayNode definitions(List<RumMetricDefinition> definitions) {
+        ArrayNode array = objectMapper.createArrayNode();
+        for (RumMetricDefinition definition : definitions) {
+            array.addObject().put("MetricDefinitionId", definition.id())
+                    .setAll((ObjectNode) definition.definition().deepCopy());
+        }
+        return array;
+    }
+
+    private ArrayNode errors(RumMetricsService.BatchResult result, String member) {
+        ArrayNode errors = objectMapper.createArrayNode();
+        for (RumMetricsService.Failure failure : result.failures()) {
+            ObjectNode error = errors.addObject();
+            error.set(member, failure.item());
+            error.put("ErrorCode", failure.code()).put("ErrorMessage", failure.message());
+        }
+        return errors;
+    }
+
+    private static void putGiven(ObjectNode node, String member, String value) {
+        if (value != null) {
+            node.put(member, value);
+        }
     }
 
     private Response policy(RumResourcePolicy policy) {

@@ -20,19 +20,25 @@ from pathlib import Path
 import pytest
 
 import regen_account_shapes
+import regen_acm_shapes
 import regen_amp_shapes
 import regen_amplify_shapes
 import regen_amplifyuibuilder_shapes
 import regen_apigateway_documentation_shapes
 import regen_apigateway_shapes
 import regen_apigateway_stage_shapes
+import regen_appconfig_shapes
 import regen_appintegrations_shapes
 import regen_athena_shapes
 import regen_bcm_data_exports_shapes
 import regen_bedrock_runtime_shapes
 import regen_bedrock_shapes
+import regen_cloudcontrol_shapes
 import regen_codeartifact_shapes
+import regen_cognito_identity_shapes
+import regen_control_catalog_shapes
 import regen_cur_shapes
+import regen_detective_shapes
 import regen_dynamodb_shapes
 import regen_dynamodbstreams_shapes
 import regen_ecr_shapes
@@ -40,10 +46,13 @@ import regen_ecs_shapes
 import regen_eks_shapes
 import regen_backup_shapes
 import regen_codebuild_shapes
+import regen_kinesisanalytics_shapes
 import regen_marketplace_discovery_shapes
 import regen_memorydb_shapes
 import regen_mwaa_shapes
 import regen_rum_shapes
+import regen_sagemaker_endpoint_config_shapes
+import regen_sagemaker_runtime_shapes
 import regen_secretsmanager_shapes
 import regen_servicequotas_shapes
 import regen_ssm_shapes
@@ -69,10 +78,14 @@ import regen_logs_delivery_shapes
 import regen_resource_groups_shapes
 import regen_rekognition_shapes
 import regen_s3vectors_shapes
+import regen_scheduler_shapes
 import regen_securityhub_shapes
+import regen_sesv2_multi_region_endpoint_shapes
 import regen_sesv2_shapes
 import regen_stepfunctions_shapes
 import regen_sts_shapes
+import regen_tagging_shapes
+import regen_wafv2_api_key_shapes
 import regen_wafv2_shapes
 import regen_marketplace_reporting_shapes
 import request_shapes as r
@@ -272,6 +285,29 @@ def test_load_model_reads_a_gzipped_service_model(tmp_path):
     assert r.load_model(tmp_path, Path("svc/2020-01-01")) == SESV2_MODEL
 
 
+@pytest.mark.parametrize("name, opened", [("examples-1.json", open), ("examples-1.json.gz", gzip.open)])
+def test_main_gives_the_generator_the_examples_plain_or_gzipped(tmp_path, monkeypatch, name, opened):
+    printed = {"GetKeyPolicy": [{"output": {"Policy": "{}"}}]}
+    with opened(tmp_path / name, "wt", encoding="utf-8") as f:
+        json.dump({"version": "1.0", "examples": printed}, f)
+    monkeypatch.setattr(r, "resolve_botocore_data", lambda _: (tmp_path, "botocore test"))
+    monkeypatch.setattr(r, "load_model", lambda data, model: DYNAMODB_MODEL)
+    seen = []
+
+    assert r.main(["--output", str(tmp_path / "out.json")], script=r.__file__, model=Path("."), output=tmp_path,
+                  examples=True, extend=lambda model, document: seen.append(model["examples"])) == 0
+    assert seen == [printed]
+
+
+def test_main_without_the_examples_it_needs_exits(tmp_path, monkeypatch):
+    monkeypatch.setattr(r, "resolve_botocore_data", lambda _: (tmp_path, "botocore test"))
+    monkeypatch.setattr(r, "load_model", lambda data, model: DYNAMODB_MODEL)
+
+    with pytest.raises(SystemExit, match="no examples-1.json"):
+        r.main(["--output", str(tmp_path / "out.json")], script=r.__file__, model=Path("."), output=tmp_path,
+               examples=True)
+
+
 def test_load_model_without_a_service_model_exits(tmp_path):
     with pytest.raises(SystemExit):
         r.load_model(tmp_path, Path("svc/2020-01-01"))
@@ -294,7 +330,7 @@ def test_load_model_without_a_service_model_exits(tmp_path):
     (regen_sqs_shapes, "sqs/2012-11-05", "sqs-request-shapes.json", {}),
     (regen_organizations_shapes, "organizations/2016-11-28", "organizations-request-shapes.json", {}),
     (regen_kms_shapes, "kms/2014-11-01", "kms-request-shapes.json",
-     {"required": True, "extend": regen_kms_shapes.readings}),
+     {"required": True, "extend": regen_kms_shapes.readings, "examples": True}),
 ])
 def test_each_script_runs_the_shared_main_with_its_model_and_output(script, model, output, options, monkeypatch):
     calls = []
@@ -532,27 +568,46 @@ def test_build_constraints_output_is_stable():
      {"prepare": regen_iam_shapes.prepare}),
     (regen_sts_shapes, "sts/2011-06-15", "sts-request-shapes.json", {"extend": regen_sts_shapes.readings}),
     (regen_account_shapes, "account/2021-02-01", "account-request-shapes.json", {}),
+    (regen_acm_shapes, "acm/2015-12-08", "acm-request-shapes.json", {"prepare": regen_acm_shapes.prepare}),
     (regen_bcm_data_exports_shapes, "bcm-data-exports/2023-11-26", "bcm-data-exports-request-shapes.json", {}),
     (regen_identitystore_shapes, "identitystore/2020-06-15", "identitystore-request-shapes.json", {}),
+    (regen_cognito_identity_shapes, "cognito-identity/2014-06-30", "cognito-identity-request-shapes.json", {}),
+    (regen_appconfig_shapes, "appconfig/2019-10-09", "appconfig-request-shapes.json",
+     {"prepare": regen_appconfig_shapes.prepare, "sensitive": True}),
     (regen_marketplace_reporting_shapes, "marketplace-reporting/2018-05-10",
      "marketplace-reporting-request-shapes.json", {}),
     (regen_marketplace_discovery_shapes, "marketplace-discovery/2026-02-05",
      "marketplace-discovery-request-shapes.json", {}),
     (regen_cloudmap_shapes, "servicediscovery/2017-03-14", "cloudmap-request-shapes.json", {}),
+    (regen_sesv2_multi_region_endpoint_shapes, "sesv2/2019-09-27",
+     "sesv2-multi-region-endpoint-request-shapes.json", {}),
+    (regen_detective_shapes, "detective/2018-10-26", "detective-request-shapes.json",
+     {"prepare": r.widen_partition_and_region}),
     (regen_appintegrations_shapes, "appintegrations/2020-07-29", "appintegrations-request-shapes.json",
      {"prepare": r.widen_partition_and_region}),
+    (regen_cloudcontrol_shapes, "cloudcontrol/2021-09-30", "cloudcontrol-request-shapes.json",
+     {"prepare": regen_cloudcontrol_shapes.prepare}),
+    (regen_tagging_shapes, "resourcegroupstaggingapi/2017-01-26", "tagging-request-shapes.json", {}),
     (regen_rum_shapes, "rum/2018-05-10", "rum-request-shapes.json",
      {"prepare": r.drop_blob_and_timestamp_members}),
     (regen_servicequotas_shapes, "service-quotas/2019-06-24", "servicequotas-request-shapes.json", {}),
     (regen_mwaa_shapes, "mwaa/2020-07-01", "mwaa-request-shapes.json",
      {"prepare": r.widen_partition_and_region}),
+    (regen_control_catalog_shapes, "controlcatalog/2018-05-10", "control-catalog-request-shapes.json", {}),
+    (regen_kinesisanalytics_shapes, "kinesisanalyticsv2/2018-05-23", "kinesisanalytics-request-shapes.json",
+     {"prepare": regen_kinesisanalytics_shapes.prepare}),
     (regen_kinesisvideo_shapes, "kinesisvideo/2017-09-30", "kinesisvideo-request-shapes.json", {}),
     (regen_s3vectors_shapes, "s3vectors/2025-07-15", "s3vectors-request-shapes.json", {}),
+    (regen_sagemaker_endpoint_config_shapes, "sagemaker/2017-07-24", "sagemaker-endpoint-config-request-shapes.json",
+     {"prepare": regen_sagemaker_endpoint_config_shapes.async_inference_only}),
+    (regen_sagemaker_runtime_shapes, "sagemaker-runtime/2017-05-13", "sagemaker-runtime-request-shapes.json",
+     {"sensitive": True}),
     (regen_securityhub_shapes, "securityhub/2018-10-26", "securityhub-request-shapes.json",
      {"prepare": regen_securityhub_shapes.prepare}),
     (regen_ecr_shapes, "ecr/2015-09-21", "ecr-request-shapes.json", {}),
     (regen_resource_groups_shapes, "resource-groups/2017-11-27", "resource-groups-request-shapes.json", {}),
     (regen_logs_delivery_shapes, "logs/2014-03-28", "logs-delivery-request-shapes.json", {}),
+    (regen_wafv2_api_key_shapes, "wafv2/2019-07-29", "wafv2-api-key-request-shapes.json", {}),
     (regen_wafv2_shapes, "wafv2/2019-07-29", "wafv2-request-shapes.json", {"prepare": regen_wafv2_shapes.prepare}),
     (regen_codeartifact_shapes, "codeartifact/2018-09-22", "codeartifact-request-shapes.json",
      {"extend": regen_codeartifact_shapes.readings}),
@@ -658,6 +713,7 @@ def test_the_amplify_enums_take_the_recorded_order_and_refuse_a_stale_one():
     regen_amp_shapes,
     regen_cur_shapes,
     regen_stepfunctions_shapes,
+    regen_scheduler_shapes,
     regen_pricing_shapes,
     regen_emr_containers_shapes,
     regen_bedrock_shapes,
@@ -665,19 +721,31 @@ def test_the_amplify_enums_take_the_recorded_order_and_refuse_a_stale_one():
     regen_lambda_microvm_shapes,
     regen_lambda_event_source_mapping_shapes,
     regen_account_shapes,
+    regen_acm_shapes,
     regen_bcm_data_exports_shapes,
     regen_identitystore_shapes,
+    regen_cognito_identity_shapes,
+    regen_appconfig_shapes,
     regen_marketplace_reporting_shapes,
     regen_marketplace_discovery_shapes,
     regen_cloudmap_shapes,
+    regen_sesv2_multi_region_endpoint_shapes,
+    regen_detective_shapes,
     regen_appintegrations_shapes,
     regen_rum_shapes,
     regen_servicequotas_shapes,
+    regen_tagging_shapes,
+    regen_control_catalog_shapes,
+    regen_cloudcontrol_shapes,
     regen_mwaa_shapes,
+    regen_kinesisanalytics_shapes,
     regen_kinesisvideo_shapes,
     regen_eventbridgev2_shapes,
     regen_s3vectors_shapes,
+    regen_sagemaker_endpoint_config_shapes,
+    regen_sagemaker_runtime_shapes,
     regen_dynamodbstreams_shapes,
+    regen_wafv2_api_key_shapes,
     regen_wafv2_shapes,
 ])
 def test_each_vendored_constraints_file_carries_its_operations_and_resolves_its_shapes(script):
@@ -1064,3 +1132,19 @@ def test_build_refuses_an_input_with_located_members_inside_another_shape():
 
     with pytest.raises(ValueError, match="Outer holds Inner"):
         r.build({"operations": operations, "shapes": shapes}, "botocore", "generator")
+
+
+@pytest.mark.parametrize("order, message", [
+    ({}, "no measured order for the values of Status"),
+    ({"Status": ["DONE", "STOPPED"]}, "not the measured"),
+])
+def test_an_enum_whose_values_were_not_measured_stops_the_generator(order, message):
+    model = {"shapes": {"Status": {"type": "string", "enum": ["DONE", "RUNNING"]}}}
+    with pytest.raises(SystemExit, match=message):
+        r.order_enum_values(model, order, ["Status"])
+
+
+def test_an_enum_takes_the_measured_order():
+    model = {"shapes": {"Status": {"type": "string", "enum": ["DONE", "RUNNING"]}, "Name": {"type": "string"}}}
+    r.order_enum_values(model, {"Status": ["RUNNING", "DONE"]}, ["Name", "Status"])
+    assert model["shapes"]["Status"]["enum"] == ["RUNNING", "DONE"]

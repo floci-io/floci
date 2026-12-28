@@ -287,28 +287,25 @@ Control's signs `cloudcontrolapi` and is listed under `cloudformation`, and the 
 The endpoint is live rather than a pinned dependency, so a fresh generation is not byte-identical.
 As with `regen_iam_action_resources.py`, what must hold is that nothing here is invented:
 
-- `--check` is offline and structural: sorted, every name usable, every action in its own
-  namespace and differing from the operation or of its name under another namespace, and the anchor
-  cases still present; the actions
-  without resource types are listed for exactly the scopes `rest-routes.json` reads routes for; and
-  an operation authorized by method is one a route of its scope serves, named nowhere else here;
-  every name `scopeNamespaces` moves is a usable name moved to another namespace; and
-  `functionUrlInvocation` gives lambda: actions, each once, with each key's member or value; and
-  `executeApiInvocation` gives one action, a WebSocket route's ARN format and a Lambda authorizer's policy action in
-  its namespace; and `eventSourceMappingRoleActions` and `onFailureDestinationRoleActions` give
-  each namespace its own actions, each once, the latter's with their ARN formats; and `exporterGrants` gives each
-  exporter's request member its actions, each once with a resource type, its ARN format and the member it is decided
-  for, and `clusterPolicyRefusals` a namespace's clusters refusing a cluster policy with actions of another namespace;
-  `resourcePolicyActions` the only actions the policy of a type of resource may allow, and `brokerActions` what a
-  message broker checks for each request of a client, and `graphqlInvocation` the one action a query of a GraphQL API
-  is checked for;
-  and `credentialOperations` gives an operation, for each choice of request members, another operation;
-  and `authTokens` gives
-  each namespace one action of its own, another of its own for each database role that names one, and global
-  condition keys by resource type; and `bearerTokens` gives each namespace one action and one condition key of its
-  own, with a different value of the key for each kind of key; and `packageEndpoints` gives each namespace the actions
-  of its own a package manager's reads and publishes are checked for, and by format those a format's publish needs
-  beside them and those changing a format's tags needs, each on one resource type.
+- `--check` is offline and structural: sorted, every name usable, every action in its own namespace and differing from
+  the operation or of its name under another namespace, and the anchor cases still present; the actions without
+  resource types are listed for exactly the scopes `rest-routes.json` reads routes for; and an operation authorized by
+  method is one a route of its scope serves, named nowhere else here; every name `scopeNamespaces` moves is a usable
+  name moved to another namespace; and `functionUrlInvocation` gives lambda: actions, each once, with each key's
+  member or value; and `executeApiInvocation` gives one action, a WebSocket route's ARN format and a Lambda
+  authorizer's policy action in its namespace; and `eventSourceMappingRoleActions` and
+  `onFailureDestinationRoleActions` give each namespace its own actions, each once, the latter's with their ARN
+  formats; and `exporterGrants` gives each exporter's request member its actions, each once with a resource type, its
+  ARN format and the member it is decided for, and `clusterPolicyRefusals` a namespace's clusters refusing a cluster
+  policy with actions of another namespace; `resourcePolicyActions` the only actions the policy of a type of resource
+  may allow, and `brokerActions` what a message broker checks for each request of a client, and `graphqlInvocation`
+  the one action a query of a GraphQL API is checked for; `credentialOperations` gives an operation, for each choice
+  of request members, another operation; and `clientActions` the one action of a type of resource that no operation
+  needs; and `authTokens` gives each namespace one action of its own, another of its own for each database role that
+  names one, and global condition keys by resource type; and `bearerTokens` gives each namespace one action and one
+  condition key of its own, with a different value of the key for each kind of key; and `packageEndpoints` gives each
+  namespace the actions of its own a package manager's reads and publishes are checked for, and by format those a
+  format's publish needs beside them and those changing a format's tags needs, each on one resource type.
 - `--verify` is the real gate and needs the network. Every vendored entry must still be what AWS
   publishes for that operation, every action listed without resource types must still have none,
   every operation authorized by method must still list its routes' methods, `scopeNamespaces` must still be
@@ -323,6 +320,13 @@ As with `regen_iam_action_resources.py`, what must hold is that nothing here is 
   `packageEndpoints` what the AWS CodeArtifact guide's pages, the reference and botocore's package formats give. An
   entry AWS has added is reported without failing: being behind leaves that operation authorized as its own name,
   or that route unchecked, which is where it was before this existed.
+
+A property of a CloudFormation resource type is in no botocore model, and the type's schema lists its handlers'
+permissions without saying which property needs which, so the operation whose effect a property puts into force is
+`MEASURED_STACK_PROPERTIES`, each entry quoting AWS's recorded answer with its link (`stackProperties`). A stack's
+AWS::DynamoDB::Table declaring KinesisStreamSpecification starts streaming to the stream it names, which is what
+dynamodb:EnableKinesisStreamingDestination does, so the service-linked role that operation has DynamoDB create is
+created for the stack too.
 
 Run from anywhere in the repo:
     python3 tools/aws/regen_iam_authorized_actions.py           # rewrite the vendored file in place
@@ -388,6 +392,9 @@ DYNAMODB_REQUIRED_PERMISSIONS = REPO_ROOT / "tools/aws/sources/dynamodb-required
 # The sentences of the DynamoDB developer guide's global tables security pages naming the actions each operation on a
 # global table needs and where, as tools/aws/fetch_dynamodb_global_tables_permissions.py copies them.
 DYNAMODB_GLOBAL_TABLES_PERMISSIONS = REPO_ROOT / "tools/aws/sources/dynamodb-global-tables-permissions.json"
+# The service-linked role table: the role AWS mints for each service principal, as tools/slr/service_linked_roles.py
+# generates it from AWS's recordings, policy documents and documentation.
+SERVICE_LINKED_ROLES = REPO_ROOT / "src/main/resources/iam/service-linked-roles.tsv"
 STEPFUNCTIONS_VERSION_PERMISSIONS = REPO_ROOT / "tools/aws/sources/stepfunctions-version-permissions.json"
 # The ACL permission the Amazon S3 POST Object page says a browser upload needs, and the access policy permissions
 # each ACL permission maps to, as tools/aws/fetch_s3_post_object_permissions.py copies them.
@@ -432,6 +439,9 @@ VENDED_LOG_DELIVERY_PERMISSIONS = REPO_ROOT / "tools/aws/sources/vended-log-deli
 # The Secrets Manager user guide's sentences on the request to AWS KMS a read of a secret makes as its caller, as
 # tools/aws/fetch_secretsmanager_kms_permissions.py copies them.
 SECRETSMANAGER_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/secretsmanager-kms-permissions.json"
+# What the Secrets Manager user guide says cross-account replication needs and on which secret, and the resource policy
+# Secrets Manager attaches to the replica, as tools/aws/fetch_secretsmanager_cross_account_replication.py copies them.
+SECRETSMANAGER_CROSS_ACCOUNT = REPO_ROOT / "tools/aws/sources/secretsmanager-cross-account-replication.json"
 # The AWS KMS developer guide's AWS KMS permissions a Parameter Store caller needs for a SecureString value, with its
 # sentences on the parameter a read decrypts with and on the encryption context Parameter Store sends, as
 # tools/aws/fetch_ssm_kms_permissions.py copies them.
@@ -467,6 +477,9 @@ SSM_SECRET_REFERENCES = REPO_ROOT / "tools/aws/sources/ssm-secret-references.jso
 # The Application Load Balancers guide's access log bucket policies and the accounts its legacy policy grants by Region:
 # tools/aws/fetch_elbv2_access_log_delivery.py copies them. The Regions are read by the names partitions.json gives.
 ELBV2_ACCESS_LOG_DELIVERY = REPO_ROOT / "tools/aws/sources/elbv2-access-log-delivery.json"
+# The S3 User Guide's sentences on what server access logging of a vector bucket needs, and the policy of the bucket the
+# logs go to: tools/aws/fetch_s3vectors_server_logs.py copies them.
+S3VECTORS_SERVER_LOGS = REPO_ROOT / "tools/aws/sources/s3vectors-server-logs.json"
 PARTITIONS_FILE = REPO_ROOT / "src/main/resources/aws/partitions.json"
 # The Amazon Cognito developer guide's sentences on the sending authorization policy an SES identity a user pool sends
 # from needs, the statement each principal gets and its Regions table: tools/aws/fetch_cognito_ses_senders.py copies
@@ -607,6 +620,8 @@ NAMESPACE_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
 SERVICE_PRINCIPAL_RE = re.compile(r"^[a-z0-9-]+(?:\.[a-z0-9-]+)*$")
 # An operation or action name.
 NAME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9]{0,127}$")
+# An action's own name, which may hold a hyphen (VPC Lattice's `AssociateViaAWSService-EventsAndStates`).
+ACTION_NAME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9]*(-[A-Za-z0-9]+)*$")
 # A name a client signs or is routed under: its own, its signing name or its endpoint prefix, which may hold dots
 # (`runtime.sagemaker`) or capitals (`IoTSecuredTunneling`).
 SCOPE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.-]{0,63}$")
@@ -682,6 +697,32 @@ MEASURED_VERSIONED: dict[tuple[str, str], tuple[str, str, str, str]] = {
          "Grants permission to delete an annotation from a specific version of an object"),
         ("ListObjectAnnotations", "ListObjectVersionAnnotations",
          "Grants permission to list annotations on a specific version of an object"))
+}
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# What a property of a CloudFormation resource type puts into force, where neither botocore nor the Service Reference
+# says it: a resource type's properties are in no botocore model, and its schema lists its handlers' permissions
+# without saying which property needs which. Each entry is the operation whose effect AWS was recorded putting into
+# force for the property, as `<namespace>:<Operation>`, quoting the recording with its link. An entry is refused
+# without a link, for an operation botocore's model of its namespace has not, or one whose action the type's schema
+# does not give its create handler (`stack_properties`).
+# ---------------------------------------------------------------------------------------------------------------------
+_EVALUATION_SUITE = "https://github.com/aws/aws-emulator-evaluation-suite"
+_KINESIS_STACK_CHECK = (f"{_EVALUATION_SUITE}/blob/main/behavioral/dynamodb__kinesis/"
+                        "check_e2e_ddbkds_list_streaming_tables_all_regions_lifecycle.py")
+MEASURED_STACK_PROPERTIES: dict[tuple[str, str], tuple[str, str]] = {
+    ("AWS::DynamoDB::Table", "KinesisStreamSpecification"): (
+        "dynamodb:EnableKinesisStreamingDestination",
+        f"AWS's emulator evaluation suite ({_EVALUATION_SUITE}), whose README says 'Every fidelity test was verified "
+        f"against at least two sandboxed AWS accounts' and that a behavioral one 'asserts how AWS behaved': its "
+        f"{_KINESIS_STACK_CHECK}, deploying deployments/ddbkds-stream-estate/template.json beside it, asserts a stack "
+        "whose AWS::DynamoDB::Table declares KinesisStreamSpecification with the StreamArn of the stack's "
+        "AWS::Kinesis::Stream reaches CREATE_COMPLETE and DescribeKinesisStreamingDestination on the table settles to "
+        "one ACTIVE destination on that stream ('KinesisStreamSpecification on the ... table produced ..., expected "
+        "one ACTIVE destination'), which botocore documents EnableKinesisStreamingDestination as starting: 'Starts "
+        "table data replication to the specified Kinesis data stream ... use DescribeKinesisStreamingDestination to "
+        "check if streaming to the Kinesis data stream is ACTIVE'"),
 }
 
 
@@ -2149,6 +2190,13 @@ def load_secretsmanager_kms_permissions(source: Path = SECRETSMANAGER_KMS_PERMIS
     return json.loads(source.read_text(encoding="utf-8"))
 
 
+def load_secretsmanager_cross_account(source: Path = SECRETSMANAGER_CROSS_ACCOUNT) -> dict:
+    """The vendored Secrets Manager user guide's steps of cross-account replication, with what each needs, and the
+    resource policy of a replica. The file is required: without it a secret would be replicated to another account with
+    nothing beside the operation's own action."""
+    return json.loads(source.read_text(encoding="utf-8"))
+
+
 def load_ssm_kms_permissions(source: Path = SSM_KMS_PERMISSIONS) -> dict:
     """The vendored AWS KMS developer guide's sentences on the AWS KMS permissions a Parameter Store caller needs for a
     SecureString value. The file is required: without it a read that decrypts would need nothing beside its
@@ -2248,6 +2296,13 @@ def load_elbv2_access_log_delivery(source: Path = ELBV2_ACCESS_LOG_DELIVERY) -> 
     return json.loads(source.read_text(encoding="utf-8"))
 
 
+def load_s3vectors_server_logs(source: Path = S3VECTORS_SERVER_LOGS) -> dict:
+    """The vendored S3 User Guide's page on server access logging for S3 Vectors. The file is required: without it a
+    caller could send a vector bucket's logs to a bucket it may not read, and they would be written whatever that
+    bucket's policy says."""
+    return json.loads(source.read_text(encoding="utf-8"))
+
+
 def load_cognito_ses_senders(source: Path = COGNITO_SES_SENDERS) -> dict:
     """The vendored Amazon Cognito developer guide's sentences on the sending authorization policy a user pool's SES
     identity needs. The file is required: without it a user pool would send as Cognito from any identity, whatever its
@@ -2286,6 +2341,17 @@ def load_dynamodb_global_tables_permissions(source: Path = DYNAMODB_GLOBAL_TABLE
     file is required: without it a replica added in another Region would need nothing there but the one action
     botocore says its request invokes."""
     return json.loads(source.read_text(encoding="utf-8"))
+
+
+def load_service_linked_roles(source: Path = SERVICE_LINKED_ROLES) -> dict[str, list[str]]:
+    """Each role of the generated service-linked role table, with the principals it is minted for. The file is
+    required: without it a role a page names could not be given the principal the request creating it holds."""
+    roles: dict[str, list[str]] = {}
+    for line in source.read_text(encoding="utf-8").splitlines():
+        if line and not line.startswith("#"):
+            principal, role = line.split("\t")[:2]
+            roles.setdefault(role, []).append(principal)
+    return roles
 
 
 def load_eventbridgev2_target_permissions(source: Path = EVENTBRIDGEV2_TARGET_PERMISSIONS) -> dict:
@@ -3211,6 +3277,29 @@ def graphql_invocation(documents: list[dict], source: dict) -> dict:
     return {"action": action}
 
 
+def client_actions(documents: list[dict]) -> dict[str, dict[str, str]]:
+    """The action a client of a type of resource is checked for where no operation of an API is called, by namespace and
+    the reference's type: the only action the reference puts on the type that none of its operations needs, such as
+    lambda:InvokeWebFunctionEndpoint for a request to a web function's endpoint. A type with several such actions is
+    left out, since the reference does not say which a request needs, and so is a namespace with no operations."""
+    needed = {f"{entry.get('Service')}:{entry.get('Name')}" for document in documents
+              for operation in document.get("Operations") or [] for entry in operation.get("AuthorizedActions") or []}
+    found = {}
+    for document in documents:
+        if not document.get("Operations"):
+            continue
+        by_type: dict[str, list[str]] = {}
+        for action in document.get("Actions") or []:
+            name = f"{document['Name']}:{action['Name']}"
+            if name not in needed:
+                for resource in action.get("Resources") or []:
+                    by_type.setdefault(resource["Name"], []).append(name)
+        only = {kind: actions[0] for kind, actions in sorted(by_type.items()) if len(actions) == 1}
+        if only:
+            found[document["Name"]] = only
+    return dict(sorted(found.items()))
+
+
 def published_flag_companions(documents: list[dict], source: dict | None,
                               models: dict[str, dict] | None = None) -> dict[str, dict[str, list[dict]]]:
     """The action a request publishing a message with a flag set needs beside its own, as the AWS IoT Core developer
@@ -4072,6 +4161,181 @@ def secret_and_key_companions(documents: list[dict], source: dict | None, models
         raise ValueError(f"botocore documents no request as needing the read of a secret of {sorted(named)} and the "
                          f"use of its key: its wording changed")
     return found
+
+
+# botocore's documentation of a request member naming the secret a step of cross-account replication is on ("The ARN or
+# name of the primary secret in your account to replicate.", "The ARN of a primary secret in another Amazon Web Services
+# account."), and of the one member a request makes a cross-account replica by.
+NAMED_SECRET_RE = re.compile(r"^The ARN(?: or name)? of (?:the|a) (?P<secret>[a-z]+ secret)\b")
+MAKES_REPLICA_RE = re.compile(r"\bInclude this field to create a cross-account replica secret\b")
+# botocore's documentation of the member of a secret's record a cross-account replica alone has.
+IS_REPLICA_RE = re.compile(r"\bthis cross-account replica secret\b.*\bomitted if the secret is not a cross-account "
+                           r"replica\b")
+
+
+def cross_account_replication(documents: list[dict], source: dict | None, model: dict | None = None,
+                              kms_model: dict | None = None) -> tuple[dict, dict]:
+    """What the operations of Secrets Manager's cross-account replication need beside their own action, from the user
+    guide's steps (`source`, `load_secretsmanager_cross_account`), as the companions of each operation and as what the
+    association makes on the caller's behalf (`crossAccountReplication`). A step's first action is its operation's.
+
+    A companion is an action the reference lists the operation as authorized by: on every request where the step gives
+    it the secret the operation's own action is on (AssociateCrossAccountReplica's secretsmanager:GetSecretValue, both
+    "on the primary secret"); where the request makes a replica, by the one member botocore documents so ("Include this
+    field to create a cross-account replica secret": `CrossAccountPrimaryARN`); and where neither, by the member of the
+    secret's record that a replica alone has ("This field is omitted if the secret is not a cross-account replica":
+    `CrossAccountPrimary`), as StopReplicationToReplica also promotes a replica in another Region. One the guide says a
+    condition key names the policy for (`policyName`) carries that key with the name of the policy, as does one the
+    reference gives the key.
+
+    The other actions are requests Secrets Manager makes as the caller: `accept`, on the replica, and `keyUses`, on the
+    key of each secret, by the member of the request naming the secret (`on`, `of`), found by botocore's documentation
+    of it ("The ARN of the replica secret in the other account": `NAMED_SECRET_RE`). The accept carries each condition
+    key the reference gives it that a member of the request is named as, and each its policy compares: the ARN of the
+    primary as the member naming that secret, any other value as it stands. No page says which secret a key named as
+    that member (`SecretId`) holds for a request on the replica, so it is not carried. A use of a key carries the encryption
+    context the guide scopes it by. `policy` is the resource policy, by the operation and the member making the
+    replica, with the primary's ARN, account and partition written `${PrimaryArn}`, `${PrimaryAccount}` and
+    `${Partition}`.
+
+    A step whose actions the reference does not list, a secret no one member names, a use of a key in no context, or a
+    policy comparing another resource fails rather than dropping a check."""
+    by_name = {document.get("Name"): document for document in documents}
+    namespace = source["managedPolicy"]["document"]["Statement"][0]["Action"].split(":", 1)[0] if source else None
+    if namespace not in by_name:
+        return {}, {}
+    data = resolve_botocore_data(None)[0] if model is None or kms_model is None else None
+    if model is None:
+        model = load_model(latest_model_dir(data, "secretsmanager"))
+    if kms_model is None:
+        kms_model = load_model(latest_model_dir(data, "kms"))
+    endpoint, policy = model["metadata"]["endpointPrefix"], source["managedPolicy"]
+    listed = {operation["Name"]: {f"{service}:{each}" for service, each in _authorized_actions(namespace, operation)}
+              for operation in by_name[namespace].get("Operations") or []}
+    if not any(step["needs"][0]["action"].split(":", 1)[1] in listed for step in source["steps"]):
+        # The document describes other operations of the service only.
+        return {}, {}
+
+    def one(found: list, what: str):
+        if len(found) != 1:
+            raise ValueError(f"cross-account replication: {what} is {found}, not one")
+        return found[0]
+
+    def documented(members: dict, pattern: re.Pattern) -> list[str]:
+        return [name for name, member in sorted(members.items())
+                if pattern.search(_documentation_text(member.get("documentation") or ""))]
+
+    def reference(action: str) -> tuple[dict, str]:
+        entry, kinds = _action_and_types(by_name, action)
+        return entry or {}, one(kinds, f"the resource type the Service Reference gives {action}")
+
+    companions_found: dict[str, list[dict]] = {}
+    association, making = None, None
+    for step in source["steps"]:
+        own, *others = step["needs"]
+        operation = own["action"].split(":", 1)[1]
+        members = _shape_members(model, (model["operations"].get(operation) or {}).get("input"))
+        if not members or own["action"] not in listed.get(operation, set()):
+            raise ValueError(f"cross-account replication: \"{step['sentence']}\" names no operation of {namespace}")
+        named = {each["secret"]: name for name in members
+                 if (each := NAMED_SECRET_RE.match(_documentation_text(members[name].get("documentation") or "")))}
+        makes = documented(members, MAKES_REPLICA_RE)
+        if makes:
+            making = {"operation": operation, "member": one(makes, f"the member making {operation}'s replica")}
+        elsewhere = []
+        for need in others:
+            if need["action"] not in listed[operation]:
+                elsewhere.append(need)
+                continue
+            keys = reference(need["action"])[0].get("ActionConditionKeys") or []
+            named_policy = {"keys": {source["policyName"]["key"]: {"value": policy["name"]}}} \
+                if source["policyName"]["key"] in keys else {}
+            if "on" in need:
+                if need["on"] != own.get("on"):
+                    raise ValueError(f"cross-account replication: {operation} needs {need['action']} on the "
+                                     f"{need['on']}, not on the secret it is itself checked on")
+                where = {"always": True}
+            elif makes:
+                where = {"member": making["member"]}
+            else:
+                record = _shape_members(model, model["operations"]["DescribeSecret"].get("output"))
+                where = {"held": one(documented(record, IS_REPLICA_RE), "the member a replica alone has")}
+            companions_found.setdefault(operation, []).append(
+                {"action": need["action"], **where, **named_policy, "callerPolicyWhenChained": False})
+        if elsewhere:
+            if association is not None:
+                raise ValueError("cross-account replication: two steps need actions of another secret or its key")
+            association = operation, members, named, elsewhere
+    if association is None or making is None:
+        raise ValueError("cross-account replication: no step associates a replica, or none makes one")
+    operation, members, named, elsewhere = association
+
+    accepted = one([need for need in elsewhere if "on" in need], "the action on the replica")
+    entry, kind = reference(accepted["action"])
+    statement = one(policy["document"]["Statement"], "the statement of the replica's policy")
+    if statement["Action"] != accepted["action"] or policy["on"] != accepted["on"]:
+        raise ValueError(f"cross-account replication: the replica's policy allows {statement['Action']}, not "
+                         f"{accepted['action']}")
+    others = {member for secret, member in named.items() if secret != accepted["on"]}
+    keys = {key: {"member": key.split(":", 1)[1]} for key in entry.get("ActionConditionKeys") or []
+            if key.startswith(namespace + ":") and key.split(":", 1)[1] in set(members) - others}
+    primary_member = one(sorted(others), "the member naming the primary secret")
+    primary_arn = None
+    for compared in statement["Condition"].values():
+        for key, value in compared.items():
+            if str(value).startswith("arn:"):
+                primary_arn = value
+                keys[key] = {"member": primary_member}
+            else:
+                keys[key] = {"value": value}
+    root = re.fullmatch(r"arn:(?P<partition>[^:]+):iam::(?P<account>\d{12}):root", str(statement["Principal"].get("AWS")))
+    if root is None or primary_arn is None or primary_arn.split(":")[1:5:3] != [root["partition"], root["account"]]:
+        raise ValueError("cross-account replication: the replica's policy does not name the primary secret and the "
+                         "root of its account")
+    document = json.loads(json.dumps(policy["document"]).replace(primary_arn, "${PrimaryArn}").replace(
+        root.group(0), "arn:${Partition}:iam::${PrimaryAccount}:root"))
+
+    context = source["context"]
+    context_member = "".join(word.capitalize() for word in context["named"].split())
+    uses = []
+    for need in (need for need in elsewhere if "keyOf" in need):
+        entry_of_key, key_kind = reference(need["action"])
+        sent = _shape_members(kms_model, kms_model["operations"][need["action"].split(":", 1)[1]].get("input"))
+        if context["uses"].get(need["action"]) != need["keyOf"] or context_member not in sent \
+                or need["keyOf"] not in named:
+            raise ValueError(f"cross-account replication: {need['action']} is on the key of the {need['keyOf']}, which "
+                             f"the guide's encryption context or no member of {operation} names")
+        uses.append({**_forwarded_use(need["action"], entry_of_key, key_kind, endpoint), "of": named[need["keyOf"]],
+                     "context": {"member": context_member, "key": context["key"], "arn": "resource"}})
+    if not uses:
+        raise ValueError("cross-account replication: the association uses no key")
+    accept = {"action": accepted["action"], "type": kind, "endpoint": endpoint, "on": named[accepted["on"]],
+              "keys": dict(sorted(keys.items()))}
+    return {namespace: companions_found}, {namespace: {
+        "operation": operation, "accept": accept, "keyUses": uses,
+        "policy": {**making, "name": policy["name"], "document": document}}}
+
+
+def _cross_account_replication_holds(section: object) -> bool:
+    """Whether what each service's cross-account replication makes on its caller's behalf is an action on the replica
+    with its condition keys, the uses of the secrets' keys, each in an encryption context, and the replica's policy."""
+    def held(namespace: str, entry) -> bool:
+        if not isinstance(entry, dict) or set(entry) != {"operation", "accept", "keyUses", "policy"} \
+                or not NAME_RE.match(str(entry["operation"])):
+            return False
+        accept, uses, policy = entry["accept"], entry["keyUses"], entry["policy"]
+        return isinstance(accept, dict) and set(accept) == {"action", "type", "endpoint", "on", "keys"} \
+            and str(accept["action"]).startswith(namespace + ":") and bool(NAME_RE.match(str(accept["on"]))) \
+            and bool(accept["keys"]) and _companion_keys_hold(accept["keys"]) \
+            and isinstance(uses, list) and bool(uses) and all(
+                isinstance(use, dict) and set(use) == {"action", "type", "viaService", "endpoint", "of", "context"}
+                and str(use["action"]).startswith("kms:") and use["viaService"] == "kms:ViaService"
+                and bool(NAME_RE.match(str(use["of"]))) and _forwarded_context_holds(use["context"]) for use in uses) \
+            and isinstance(policy, dict) and set(policy) == {"operation", "member", "name", "document"} \
+            and isinstance(policy["document"], dict) \
+            and set(re.findall(r"\$\{(\w+)}", json.dumps(policy["document"]))) \
+            == {"Partition", "PrimaryAccount", "PrimaryArn"}
+    return isinstance(section, dict) and all(held(namespace, entry) for namespace, entry in section.items())
 
 
 def _secret_and_key(by_name: dict[str, dict], source: dict, sentence: re.Match,
@@ -6467,6 +6731,37 @@ def created_roles(documents: list[dict], pages: list[dict], model: dict | None =
     return {namespace: dict(sorted(found.items()))} if found else {}
 
 
+def stack_properties(documents: list[dict], handlers: dict | None = None,
+                     models: dict[str, dict] | None = None) -> dict[str, dict[str, str]]:
+    """The operation, as `<namespace>:<Operation>`, whose effect each property of a CloudFormation resource type puts
+    into force, by type and property, as `MEASURED_STACK_PROPERTIES` records it: a stack's AWS::DynamoDB::Table
+    declaring KinesisStreamSpecification starts streaming to the stream it names, as
+    dynamodb:EnableKinesisStreamingDestination does. An entry without a link to its evidence, for an operation
+    botocore's model of its namespace (`models`, loaded unless given) has not, or one whose action the type's schema
+    does not give its create handler (`handlers`, the vendored CloudFormation handler permissions unless given), fails.
+    Nothing for a namespace the reference has no document of."""
+    by_name = {document.get("Name"): document for document in documents}
+    if handlers is None:
+        handlers = json.loads(CFN_HANDLER_PERMISSIONS.read_text(encoding="utf-8"))["types"]
+    models = {} if models is None else models
+    found: dict[str, dict[str, str]] = {}
+    for (kind, name), (action, evidence) in MEASURED_STACK_PROPERTIES.items():
+        namespace, operation = action.split(":", 1)
+        if namespace not in by_name:
+            continue
+        if "https://" not in evidence:
+            raise ValueError(f"MEASURED_STACK_PROPERTIES gives {kind} {name} with no link to its evidence")
+        model = models.get(namespace) or _botocore_model(namespace)
+        if operation not in model["operations"]:
+            raise ValueError(f"MEASURED_STACK_PROPERTIES gives {kind} {name} {action}, which botocore's {namespace} "
+                             f"model has no operation for")
+        if action not in ((handlers.get(kind) or {}).get("handlers") or {}).get("create", []):
+            raise ValueError(f"MEASURED_STACK_PROPERTIES gives {kind} {name} {action}, which the type's schema does "
+                             f"not give its create handler")
+        found.setdefault(kind, {})[name] = action
+    return {kind: dict(sorted(names.items())) for kind, names in sorted(found.items())}
+
+
 def _role_created_when(model: dict, operation: str, page: dict) -> dict[str, str]:
     """What `operation`'s request holds when it has its service create the role of `page`, as `created_roles` says."""
     sentences = (page.get("roleCreation") or {}).get("sentences") or []
@@ -6484,6 +6779,91 @@ def _role_created_when(model: dict, operation: str, page: dict) -> dict[str, str
         raise ValueError(f"{page['page']} says its service-linked role is created when you {deed}, which {operation} "
                          f"is not named for and gives in {giving}, not in one member of botocore's request")
     return {giving[0]: deed.upper()}
+
+
+# A service-linked role's name in a page's sentence, as IAM names every such role (AWSServiceRoleFor...).
+SERVICE_LINKED_ROLE_RE = re.compile(r"\bAWSServiceRoleFor[A-Za-z0-9_+=,.@-]*[A-Za-z0-9](?![A-Za-z0-9_])")
+# The documentation of the member of an IAM request holding a service principal: CreateServiceLinkedRole's
+# AWSServiceName, "The service principal for the Amazon Web Services service to which this role is attached."
+SERVICE_PRINCIPAL_DOC_RE = re.compile(r"^The service principal\b")
+
+
+def replica_created_roles(documents: list[dict], source: dict | None, roles: dict[str, list[str]],
+                          models: dict[str, dict] | None = None) -> dict[str, dict[str, list[dict]]]:
+    """The service-linked roles an operation has its service create as the caller for a member of its request that
+    invokes another action, from a section of the DynamoDB developer guide's global tables security pages (`source`,
+    `DYNAMODB_GLOBAL_TABLES_PERMISSIONS`): one listing an action on a role alone, after a paragraph naming the one role
+    it creates, beside one listing an action botocore's documentation says a member's request invokes
+    (`_destination_members`). The page's "Permissions for creating global tables": "Global tables require cross-Region
+    replication, which DynamoDB manages through the AWSServiceRoleForDynamoDBReplication service-linked role (SLR). The
+    following permission allows DynamoDB to create this role automatically when you create a global table for the
+    first time: iam:CreateServiceLinkedRole", beside "You must have the following permissions on the table resource in
+    the Regions for the replicas to be added: ..., dynamodb:CreateTableReplica, ...", and botocore's
+    ReplicationGroupUpdate: "This request invokes the CreateTableReplica action in the destination Region".
+
+    Each, as `created_roles` gives one: the action, its one resource type, the principal the service-linked role table
+    gives the role (`roles`, `load_service_linked_roles`), the role, the request holding the principal in the one
+    required member of the action's request botocore documents as the service principal (CreateServiceLinkedRole's
+    `AWSServiceName`), nothing the request must hold in a member's value (`when`), the member whose value makes the
+    operation create the role (`member`, `ReplicaUpdates.*.Create.RegionName`: a replica to be added), and the endpoint
+    of the operation's service. A paragraph naming no role or several, a role the table gives no principal or several,
+    a request with no one member holding a principal, or a section listing no action a member invokes, fails rather
+    than dropping a check."""
+    by_name = {document.get("Name"): document for document in documents}
+    sections: dict[tuple[str, str], list[dict]] = {}
+    for page in (source or {}).get("pages", []):
+        for requirement in page["requirements"]:
+            sections.setdefault((page["page"], requirement["section"]), []).append(requirement)
+    invoking = list(_destination_members(documents, models))
+    found: dict[str, dict[str, list[dict]]] = {}
+    for (url, section), requirements in sections.items():
+        for requirement in requirements:
+            if len(requirement["actions"]) != 1:
+                continue
+            action = requirement["actions"][0]
+            listed, kinds = _action_and_types(by_name, action)
+            if listed is None or kinds != ["role"]:
+                continue
+            where = f"{url}'s '{section}' lists {action}"
+            named = list(dict.fromkeys(name for sentence in requirement.get("lead") or []
+                                       for name in SERVICE_LINKED_ROLE_RE.findall(sentence)))
+            if len(named) != 1:
+                raise ValueError(f"{where} after a paragraph naming {named}, not the one role it creates")
+            principals = roles.get(named[0]) or []
+            if len(principals) != 1:
+                raise ValueError(f"{where} for {named[0]}, which the service-linked role table gives "
+                                 f"{len(principals)} principals, not one")
+            space, short = action.split(":", 1)
+            space_model = (models or {}).get(space) or _botocore_model(space)
+            shape = space_model["shapes"][space_model["operations"][short]["input"]["shape"]]
+            holding = [member for member in shape.get("required") or [] if SERVICE_PRINCIPAL_DOC_RE.match(
+                _plain(shape["members"][member].get("documentation") or ""))]
+            if len(holding) != 1:
+                raise ValueError(f"{where}, whose request botocore gives {holding} as the member holding a service "
+                                 f"principal, not one")
+            beside = {each for other in requirements if other is not requirement for each in other["actions"]}
+            due = [(namespace, name, member) for namespace, _, name, operation_actions, invoked, member in invoking
+                   if f"{namespace}:{invoked}" in beside and invoked in operation_actions]
+            if not due:
+                raise ValueError(f"{where} beside no action botocore says a member of a request invokes")
+            for namespace, name, member in due:
+                endpoint = ((models or {}).get(namespace) or _botocore_model(namespace))["metadata"]["endpointPrefix"]
+                entry = {"action": action, "type": kinds[0], "principal": principals[0], "role": named[0],
+                         "request": {holding[0]: principals[0]}, "when": {}, "member": member, "endpoint": endpoint}
+                if entry not in found.setdefault(namespace, {}).setdefault(name, []):
+                    found[namespace][name].append(entry)
+    return found
+
+
+def _with_roles(*tables: dict[str, dict[str, list[dict]]]) -> dict[str, dict[str, list[dict]]]:
+    """The created roles of each table, by namespace and operation, in order, each once."""
+    merged: dict[str, dict[str, list[dict]]] = {}
+    for table in tables:
+        for namespace, operations in table.items():
+            for operation, entries in operations.items():
+                kept = merged.setdefault(namespace, {}).setdefault(operation, [])
+                kept.extend(entry for entry in entries if entry not in kept)
+    return {namespace: dict(sorted(operations.items())) for namespace, operations in merged.items()}
 
 
 def caller_requests(documents: list[dict], pages: list[dict], model: dict | None = None,
@@ -6670,6 +7050,57 @@ def load_balancer_log_delivery(documents: list[dict], source: dict, partitions: 
                              f"which no partition names")
         accounts[regions[_unaccented(each["region"])]] = each["account"]
     return {"service": regional[0]["service"], "action": action, "legacyAccounts": dict(sorted(accounts.items()))}
+
+
+TURNS_LOGGING_ON_RE = re.compile(r"(?P<action>[a-z0-9-]+:[A-Z][A-Za-z]+) to turn logging on\b")
+
+
+def vector_bucket_logging_requests(documents: list[dict], source: dict) -> dict[str, dict[str, dict[str, list[dict]]]]:
+    """The requests S3 Vectors makes to Amazon S3 with the caller's credentials for the operation that turns on server
+    access logging, as `caller_requests` gives an operation's, from the vendored guide (`source`,
+    `load_s3vectors_server_logs`): the operation the guide needs on the vector bucket "to turn logging on or off", and
+    each action it needs "on the destination bucket", which "S3 Vectors uses ... to check the destination bucket
+    requirements when you turn on logging". What the page needs "if you use the Amazon S3 console" is the console's.
+    Each carries the endpoint of the service making it, botocore's `endpointPrefix`, as `caller_requests` gives it.
+    Nothing where the reference has no document of either namespace. A page naming no such operation or no such
+    actions, or an action the reference does not give, fails rather than dropping a check."""
+    by_name = {document.get("Name"): document for document in documents}
+    needed = {each["bucket"]: each for each in source["permissions"]
+              if each["sentence"].startswith(f"On the {each['bucket']} bucket, you need ")}
+    turned_on = TURNS_LOGGING_ON_RE.search(needed["vector"]["sentence"]) if "vector" in needed else None
+    if turned_on is None or "destination" not in needed:
+        raise ValueError("the S3 User Guide does not say what turning on a vector bucket's logging needs")
+    namespace, operation = turned_on.group("action").split(":", 1)
+    if namespace not in by_name:
+        return {}
+    endpoint = _botocore_model(namespace)["metadata"]["endpointPrefix"]
+    found: dict[str, list[dict]] = {}
+    for action in needed["destination"]["actions"]:
+        space = action.split(":", 1)[0]
+        if space not in by_name:
+            continue
+        formats = _action_arn_formats(by_name[space])
+        if action not in formats:
+            raise ValueError(f"the S3 User Guide needs {action} for a vector bucket's logging, which the Service "
+                             f"Reference does not give")
+        found.setdefault(space, []).append({"action": action, "arnFormats": formats[action], "endpoint": endpoint})
+    return {namespace: {operation: found}} if found else {}
+
+
+def vector_bucket_log_delivery(documents: list[dict], source: dict) -> dict:
+    """What the policy of the bucket a vector bucket's server access logs go to grants for them to be written, from the
+    vendored guide (`source`, `load_s3vectors_server_logs`): the service principal and the action of the one policy
+    statement it gives ("Add a bucket policy to the destination bucket that grants s3:PutObject to the logging service
+    principal"). Another number of statements than one, or an action the Service Reference does not list, fails."""
+    by_name = {document.get("Name"): document for document in documents}
+    if len(source["policies"]) != 1:
+        raise ValueError(f"the S3 User Guide gives {len(source['policies'])} policy statements for a vector bucket's "
+                         f"logs, not one")
+    statement = source["policies"][0]
+    if statement["action"].split(":", 1)[0] in by_name and _action_and_types(by_name, statement["action"])[0] is None:
+        raise ValueError(f"the S3 User Guide grants {statement['action']} for a vector bucket's logs, which the "
+                         f"Service Reference does not list")
+    return {"service": statement["service"], "action": statement["action"]}
 
 
 def cognito_ses_senders(documents: list[dict], source: dict, partitions: dict) -> dict:
@@ -7493,7 +7924,8 @@ def companions(documents: list[dict], page: dict | None,
                refusals: dict | None = None, data_api: dict | None = None,
                overrides: dict | None = None, deed: dict | None = None,
                vended: dict | None = None, secret_keys: dict | None = None,
-               global_tables: dict | None = None, broker: dict | None = None) -> dict[str, dict[str, list[dict]]]:
+               global_tables: dict | None = None, broker: dict | None = None,
+               cross_account: dict | None = None) -> dict[str, dict[str, list[dict]]]:
     """The actions an operation needs beside its own only when it sets a value, from the IAM user guide's page on source
     identity (`page`, `load_source_identity`): for each operation the page names the request member passing the value
     in, the action the page says setting one needs, where the reference lists it among the operation's actions, with
@@ -7525,6 +7957,8 @@ def companions(documents: list[dict], page: dict | None,
     the one a request creating a replica identity with DEED needs (`deed`, `SES_DEED_PERMISSIONS`,
     `ses_deed_companions`). And the read of a secret botocore says a structure of the request needs, with the request to
     AWS KMS that read makes (`secret_keys`, `SECRETSMANAGER_KMS_PERMISSIONS`, `secret_and_key_companions`).
+    And what the operations of Secrets Manager's cross-account replication need (`cross_account`,
+    `SECRETSMANAGER_CROSS_ACCOUNT`, `cross_account_replication`).
     And the actions a request needs in a Region a member of it names, from botocore's documentation of the action it
     invokes there and the DynamoDB developer guide's global tables security pages (`global_tables`,
     `DYNAMODB_GLOBAL_TABLES_PERMISSIONS`, `destination_region_companions`).
@@ -7533,8 +7967,9 @@ def companions(documents: list[dict], page: dict | None,
     And the actions botocore's documentation of an operation says it needs, for a member or on every request
     (`documented_companions`), those the operation is not itself checked as, and those a request asks for by a
     boolean member named after them, where it sets it to true (`member_flag_companions`), and those its documentation
-    needs for the kind of thing a member's value says it acts on (`kind_companions`). Each request is read in
-    botocore's model of its client (`models` by client, botocore's own unless given)."""
+    needs for the kind of thing a member's value says it acts on (`kind_companions`) and for the options of the
+    request it lists (`option_companions`). Each request is read in botocore's model of its client (`models` by
+    client, botocore's own unless given)."""
     found = _session_tag_companions(documents, session_tags)
     for namespace, operations in endpoint_operations(documents, endpoints)[1].items():
         for operation, needed in operations.items():
@@ -7555,13 +7990,16 @@ def companions(documents: list[dict], page: dict | None,
                                   *rds_data_companions(documents, data_api, models).items(),
                                   *vended_log_companions(documents, vended, models).items(),
                                   *secret_and_key_companions(documents, secret_keys, models).items(),
+                                  *cross_account_replication(documents, cross_account,
+                                                             (models or {}).get("secretsmanager"),
+                                                             (models or {}).get("kms"))[0].items(),
                                   *ses_override_companions(documents, overrides, models).items(),
                                   *ses_deed_companions(documents, deed, None, models).items(),
                                   *destination_region_companions(documents, global_tables, models).items(),
                                   *published_flag_companions(documents, broker, models).items()]:
         for operation, needed in operations.items():
             found.setdefault(namespace, {}).setdefault(operation, []).extend(needed)
-    for reading in (documented_companions, member_flag_companions, kind_companions):
+    for reading in (documented_companions, member_flag_companions, kind_companions, option_companions):
         for namespace, operations in reading(documents, models, found).items():
             for operation, needed in operations.items():
                 # An operation checked as another's action (CloudFront's CreateDistributionWithTags, as
@@ -7781,6 +8219,14 @@ GRANTABLE_ITEM_RE = re.compile(r"<li>\s*(?:<p>\s*)?<code>(?P<action>[a-z0-9-]+:[
 # data protection policy, you must have the logs:PutDataProtectionPolicy and logs:PutAccountPolicy permissions.").
 KIND_RE = re.compile(r"\bTo [a-z]+ (?:an? |the )?(?P<words>[a-z]+(?: [a-z]+)*), you must have the "
                      r"(?P<first>[a-z0-9-]+:[A-Za-z]+) and (?P<second>[a-z0-9-]+:[A-Za-z]+) permissions\.")
+# A sentence of the operation's saying the options it names need an action beside its own ("To use queryTexts, a
+# metadata filter, or returnMetadata set to true with this operation, you must have both the s3vectors:QueryVectors
+# and s3vectors:GetVectors permissions.", "If you set returnData or returnMetadata to true, you must have both ..."),
+# and one of those options, with the value it is set to where the sentence gives one.
+OPTIONS_RE = re.compile(r"\b(?:To use (?P<used>[^.:]+?) with this operation|If you set (?P<set>[^.:]+?) to true) ?, "
+                        r"you must have both (?:the )?(?P<first>[a-z0-9-]+:[A-Za-z]+) and "
+                        r"(?P<second>[a-z0-9-]+:[A-Za-z]+) permissions\.")
+OPTION_RE = re.compile(r"^(?:an? |the )?(?P<words>[A-Za-z]+(?: [a-z]+)*?)(?P<true> set to true)?$")
 # botocore's documentation of a structure of a request saying what one of its members asks for invokes an action in
 # another Region (`destination_region_companions`: DynamoDB's ReplicationGroupUpdate, "A new replica to be added to an
 # existing regional table or global table. This request invokes the CreateTableReplica action in the destination
@@ -7828,9 +8274,35 @@ def destination_region_companions(documents: list[dict], source: dict | None,
     one member naming a Region, fails the generation: botocore's documentation or its model changed."""
     requirements = [requirement for page in (source or {}).get("pages", []) for requirement in page["requirements"]]
     found: dict[str, dict[str, list[dict]]] = {}
-    for namespace, actions, name, listed, requests in _extra_requests(documents, models):
+    for namespace, actions, name, listed, invoked, member in _destination_members(documents, models):
         allowed = {*listed, name}
-        needed: list[dict] = []
+        needed = found.setdefault(namespace, {}).setdefault(name, [])
+        beside = [] if invoked == name else [
+            action.split(":", 1)[1] for requirement in requirements
+            if f"{namespace}:{invoked}" in requirement["actions"] for action in requirement["actions"]
+            if action.split(":", 1)[0] == namespace and action != f"{namespace}:{invoked}"]
+        for action in [invoked, *beside]:
+            types = _own_types(actions, action, name)[1]
+            if action not in allowed or not types or _tagging(actions, action) \
+                    or any(companion["action"] == f"{namespace}:{action}"
+                           and companion["member"] == member for companion in needed):
+                continue
+            needed.append({"action": f"{namespace}:{action}", "member": member, "namesRegion": True,
+                           "types": types, "keys": {}, "callerPolicyWhenChained": False})
+    return {namespace: {name: needed for name, needed in operations.items() if needed}
+            for namespace, operations in found.items() if any(operations.values())}
+
+
+def _destination_members(documents: list[dict], models: dict[str, dict] | None):
+    """Each member of an operation's request botocore's documentation of its structure says invokes an action in the
+    destination Region, as (namespace, the namespace's actions by name, the operation's name, the names of the actions
+    the reference lists for it, the action invoked, and the member naming the Region): DynamoDB's
+    ReplicationGroupUpdate, "A new replica to be added to an existing regional table or global table. This request
+    invokes the CreateTableReplica action in the destination Region.", by the member whose name begins the action's
+    (`Create`) and its one member naming a Region (`RegionName`, "The Region where the new replica will be created"):
+    `ReplicaUpdates.*.Create.RegionName`. A sentence naming no member of its structure, or more than one, or a member
+    with no one member naming a Region, fails the generation: botocore's documentation or its model changed."""
+    for namespace, actions, name, listed, requests in _extra_requests(documents, models):
         for shapes, spec in requests:
             for path, structure in _request_structures(shapes, spec):
                 members = structure.get("members") or {}
@@ -7847,22 +8319,7 @@ def destination_region_companions(documents: list[dict], source: dict | None,
                     if len(naming) != 1:
                         raise ValueError(f"{said}, by its {asking[0]}, which has {len(naming)} members naming a "
                                          f"Region, not one")
-                    member = f"{path}.{asking[0]}.{naming[0]}"
-                    beside = [] if invoked == name else [
-                        action.split(":", 1)[1] for requirement in requirements
-                        if f"{namespace}:{invoked}" in requirement["actions"] for action in requirement["actions"]
-                        if action.split(":", 1)[0] == namespace and action != f"{namespace}:{invoked}"]
-                    for action in [invoked, *beside]:
-                        types = _own_types(actions, action, name)[1]
-                        if action not in allowed or not types or _tagging(actions, action) \
-                                or any(companion["action"] == f"{namespace}:{action}"
-                                       and companion["member"] == member for companion in needed):
-                            continue
-                        needed.append({"action": f"{namespace}:{action}", "member": member, "namesRegion": True,
-                                       "types": types, "keys": {}, "callerPolicyWhenChained": False})
-        if needed:
-            found.setdefault(namespace, {})[name] = needed
-    return found
+                    yield namespace, actions, name, listed, invoked, f"{path}.{asking[0]}.{naming[0]}"
 
 
 def _plain(html: str) -> str:
@@ -8077,6 +8534,68 @@ def kind_companions(documents: list[dict], models: dict[str, dict] | None = None
     return found
 
 
+def option_companions(documents: list[dict], models: dict[str, dict] | None = None,
+                      given: dict[str, dict[str, list[dict]]] | None = None) -> dict[str, dict[str, list[dict]]]:
+    """The actions botocore's documentation of an operation (step 2.2) says it needs beside its own for the options of
+    its request it lists: "To use queryTexts, a metadata filter, or returnMetadata set to true with this operation, you
+    must have both the s3vectors:QueryVectors and s3vectors:GetVectors permissions." (S3 Vectors' QueryVectors), "If
+    you set returnData or returnMetadata to true, you must have both ..." (its ListVectors). Each option is the one
+    member of the request it names, as it is or as the generators' names go (`stem`, `related`: a metadata filter is
+    `filter`); the action is needed where the request gives the member, or sets it to true where the sentence says so,
+    on the operation's own resources of the types the reference gives both actions (step 3.1). The reference need not
+    list the action for the operation: it lists none for S3 Vectors. An option naming no member of the request, or more
+    than one, and an action the reference does not have or gives none of the operation's types, fail the generation, as
+    the check would be lost. An action another reading gives the operation (`given`) gives none. Read in botocore's
+    model of each client the reference lists the operation for (`models` by client, botocore's own unless given)."""
+    from regen_iam_request_resources import related, stem
+
+    def named(words: str, members: dict) -> str:
+        found = [member for member in members if member == words] \
+            or [member for member in members if related(stem(member), stem(words))]
+        if len(found) != 1:
+            raise ValueError(f"botocore's documentation needs an action for '{words}', which names {found or 'none'} "
+                             f"of its request's members, not one")
+        return found[0]
+
+    found: dict[str, dict[str, list[dict]]] = {}
+    loaded: dict[str, dict | None] = {}
+    data = None if models is not None else resolve_botocore_data(None)[0]
+    for document in documents:
+        namespace = document.get("Name")
+        actions = {reference.get("Name"): reference for reference in document.get("Actions") or []}
+        for operation in document.get("Operations") or []:
+            name = operation.get("Name")
+            already = {companion["action"] for companion in ((given or {}).get(namespace) or {}).get(name, [])}
+            needed: set[tuple[str, str, bool]] = set()
+            for shapes, spec in _client_requests(namespace, operation, models, loaded, data):
+                for sentence in OPTIONS_RE.finditer(_plain(spec.get("documentation") or "")):
+                    both = {sentence["first"], sentence["second"]}
+                    others = both - {f"{namespace}:{name}"}
+                    if len(both) != 2 or len(others) != 1:
+                        continue
+                    action = others.pop()
+                    service, each = action.split(":", 1)
+                    if service != namespace or _tagging(actions, each) or action in already:
+                        continue
+                    members = shapes[spec["input"]["shape"]].get("members", {})
+                    for words in re.split(r" ?, (?:or )?| or ", sentence["used"] or sentence["set"]):
+                        option = OPTION_RE.match(words.strip())
+                        if option is None:
+                            raise ValueError(f"botocore's documentation of {namespace}:{name} needs {action} for "
+                                             f"'{words}', which names no option as it did")
+                        needed.add((named(option["words"], members), action,
+                                    bool(option["true"] or sentence["set"])))
+            for member, action, flag in sorted(needed):
+                _, own = _own_types(actions, action.split(":", 1)[1], name)
+                if not own:
+                    raise ValueError(f"botocore's documentation of {namespace}:{name} needs {action}, which the "
+                                     f"reference gives none of the operation's resource types")
+                found.setdefault(namespace, {}).setdefault(name, []).append(
+                    {"action": action, "member": member, **({"values": ["true"]} if flag else {}), "types": own,
+                     "callerPolicyWhenChained": False})
+    return found
+
+
 def vendored_companions(documents: list[dict], source_identity: dict | None, requests: dict | None,
                         session_tags: dict | None, page: dict | None,
                         renamed: dict[str, dict[str, str]]) -> dict[str, dict[str, list[dict]]]:
@@ -8099,7 +8618,8 @@ def vendored_companions(documents: list[dict], source_identity: dict | None, req
         data_api=load_rds_data_secret_permissions(), overrides=load_ses_override_permissions(),
         deed=load_ses_deed_permissions(), vended=load_vended_log_delivery_permissions(),
         secret_keys=load_secretsmanager_kms_permissions(),
-        global_tables=load_dynamodb_global_tables_permissions(), broker=load_iot_broker_permissions())
+        global_tables=load_dynamodb_global_tables_permissions(), broker=load_iot_broker_permissions(),
+        cross_account=load_secretsmanager_cross_account())
 
 
 def _required_permission_companions(documents: list[dict], source: dict | None,
@@ -8453,7 +8973,9 @@ def build(documents: list[dict], provenance: str, routed: list[str],
     post_tagging_header = post_object_tagging_header(post_object_permissions)
     grants = acl_grants(documents, post_object_permissions)
     held = held_forwarded(documents)
-    roles = created_roles(documents, load_dynamodb_led_pages())
+    roles = _with_roles(created_roles(documents, load_dynamodb_led_pages()),
+                        replica_created_roles(documents, load_dynamodb_global_tables_permissions(),
+                                              load_service_linked_roles()))
     forwarded_uses = all_forwarded(documents, page, load_stepfunctions_kms_permissions(), load_ssm_kms_permissions(),
                                    load_aps_kms_permissions())
     run_requests = caller_run_requests(documents, load_dynamodb_bulk_access())
@@ -8486,6 +9008,7 @@ def build(documents: list[dict], provenance: str, routed: list[str],
         "forwarded": forwarded_uses,
         "heldForwarded": held,
         "createdRoles": roles,
+        "stackProperties": stack_properties(documents),
         "secretReferences": secret_references(documents, load_ssm_secret_references()),
         "withoutPermissions": without_permissions(documents),
         "neededOn": needed_on(documents),
@@ -8504,10 +9027,12 @@ def build(documents: list[dict], provenance: str, routed: list[str],
         "optInServicePrincipals": opt_in_service_principals(load_service_principal_grants(), load_partitions()),
         "guideRoleGrants": guide_role_grants(documents, load_service_principal_grants()),
         "serviceKeyUses": aps_service_key_uses(documents, load_aps_kms_permissions()),
+        "crossAccountReplication": cross_account_replication(documents, load_secretsmanager_cross_account())[1],
         "resourceRequests": resource_requests(documents, load_service_principal_grants()),
         "roleChains": role_chains(documents, load_service_principal_grants()),
         "loadBalancerLogDelivery": load_balancer_log_delivery(documents, load_elbv2_access_log_delivery(),
                                                               load_partitions()),
+        "vectorBucketLogDelivery": vector_bucket_log_delivery(documents, load_s3vectors_server_logs()),
         "cognitoSesSenders": cognito_ses_senders(documents, load_cognito_ses_senders(), load_partitions()),
         "subscriberDelivery": subscriber_delivery(documents, load_eventbridgev2_target_permissions(), renamed),
         "schemaRegistryReads": schema_registry_reads(documents, load_eventbridgev2_target_permissions()),
@@ -8527,7 +9052,8 @@ def build(documents: list[dict], provenance: str, routed: list[str],
         "callerRunChecks": caller_run_checks(documents, load_dynamodb_bulk_access(), held,
                                              load_dynamodb_bulk_failure_codes(), run_requests=run_requests,
                                              forwarded_uses=forwarded_uses),
-        "callerRequests": caller_requests(documents, load_dynamodb_caller_policies()),
+        "callerRequests": {**caller_requests(documents, load_dynamodb_caller_policies()),
+                           **vector_bucket_logging_requests(documents, load_s3vectors_server_logs())},
         "exporterGrants": exporter_grants(documents, load_aps_kafka_exporter_access()),
         "clusterPolicyRefusals": cluster_policy_refusals(documents, load_aps_kafka_exporter_access()),
         "resourcePolicyActions": resource_policy_actions(
@@ -8535,6 +9061,7 @@ def build(documents: list[dict], provenance: str, routed: list[str],
         "brokerActions": broker_actions(documents, load_iot_broker_permissions()),
         "graphqlInvocation": graphql_invocation(documents, load_appsync_graphql_permissions()),
         "credentialOperations": credential_operations(documents),
+        "clientActions": client_actions(documents),
         "authTokens": auth_tokens(documents, load_auth_token_permissions()),
         "bearerTokens": bearer_tokens(documents, load_bearer_token_permissions()),
         "packageEndpoints": package_endpoints(documents, load_codeartifact_permissions()),
@@ -8856,7 +9383,9 @@ def _section_problems(document: dict, types: dict[str, frozenset[str]]) -> list[
         for operation, roles in (operations.items() if isinstance(operations, dict) else []):
             for role in (roles if isinstance(roles, list) else [None]):
                 if not isinstance(role, dict) \
-                        or set(role) != {"action", "type", "principal", "role", "request", "when", "endpoint"} \
+                        or set(role) - {"member"} != {"action", "type", "principal", "role", "request", "when",
+                                                      "endpoint"} \
+                        or "member" in role and not MEMBER_PATH_RE.match(str(role["member"]).replace(".*.", ".")) \
                         or not HEADER_NAME_RE.match(str(role.get("endpoint"))) \
                         or not ACTION_RE.match(str(role.get("action"))) \
                         or str(role.get("action")).startswith(namespace + ":") \
@@ -8874,8 +9403,15 @@ def _section_problems(document: dict, types: dict[str, frozenset[str]]) -> list[
                     problems.append(f"createdRoles {namespace}:{operation} is not another namespace's action, the "
                                     f"resource type it acts on, the service principal and the name of the role it "
                                     f"creates, the members of its request holding the principal, the values "
-                                    f"the operation's request holds when it creates it, and the endpoint of the "
-                                    f"service creating it")
+                                    f"the operation's request holds when it creates it, the member whose value "
+                                    f"makes it create it where one does, and the endpoint of the service creating "
+                                    f"it")
+    for kind, names in (document.get("stackProperties") or {}).items():
+        if not re.fullmatch(r"AWS::[A-Za-z0-9]+::[A-Za-z0-9]+", kind) or not isinstance(names, dict) or not names \
+                or not all(re.fullmatch(r"[A-Z][A-Za-z0-9]*", str(name)) and ACTION_RE.match(str(action))
+                           for name, action in names.items()):
+            problems.append(f"stackProperties {kind} is not the action each property of a CloudFormation resource "
+                            f"type puts into force")
     for operation, reference in (document.get("secretReferences") or {}).items():
         if not ACTION_RE.match(operation) or not isinstance(reference, dict) \
                 or set(reference) != {"action", "type", "path"} or not ACTION_RE.match(str(reference.get("action"))) \
@@ -9020,6 +9556,11 @@ def _section_problems(document: dict, types: dict[str, frozenset[str]]) -> list[
                                             and re.fullmatch(r"\d{12}", str(account))
                                             for region, account in delivery["legacyAccounts"].items())):
         problems.append("loadBalancerLogDelivery is not a service principal, an action and an account by Region")
+    delivery = document.get("vectorBucketLogDelivery")
+    if delivery is not None and (not isinstance(delivery, dict) or set(delivery) != {"service", "action"}
+                                 or not re.fullmatch(r"[a-z0-9-]+(?:\.[a-z0-9-]+)+", str(delivery.get("service")))
+                                 or not ACTION_RE.match(str(delivery.get("action")))):
+        problems.append("vectorBucketLogDelivery is not a service principal and an action")
     senders = document.get("cognitoSesSenders")
 
     def senders_by_region(regions) -> bool:
@@ -9182,6 +9723,10 @@ def _section_problems(document: dict, types: dict[str, frozenset[str]]) -> list[
         problems.append("serviceKeyUses is not a map from each service to the requests it makes to AWS KMS as itself, "
                         "each an action on a resource type with the resource type whose ARN its request carries as "
                         "${Arn}")
+    if not _cross_account_replication_holds(document.get("crossAccountReplication", {})):
+        problems.append("crossAccountReplication is not a map from each service to the operation associating a replica, "
+                        "the action accepting it with its condition keys, the uses of the secrets' keys, and the "
+                        "policy of the replica")
     if not _exporter_grants_hold(document.get("exporterGrants")):
         problems.append("exporterGrants is not a map from each exporter's request member to the actions it needs, each "
                         "once on a resource type with its ARN format and the member it is decided for, one on the "
@@ -9198,6 +9743,9 @@ def _section_problems(document: dict, types: dict[str, frozenset[str]]) -> list[
     if not _credential_operations_hold(document.get("credentialOperations")):
         problems.append("credentialOperations is not a map from a namespace's operations to the operation giving the "
                         "credentials each choice of request members connects with")
+    if not _client_actions_hold(document.get("clientActions")):
+        problems.append("clientActions is not a map from a namespace to the one action of its own a client of each "
+                        "resource type is checked for")
     if not _cluster_policy_refusals_hold(document.get("clusterPolicyRefusals")):
         problems.append("clusterPolicyRefusals is not a map from a namespace to the enumeration values of its clusters "
                         "whose policy may not allow actions of another namespace, with that namespace")
@@ -9556,6 +10104,15 @@ def _credential_operations_hold(namespaces: object) -> bool:
         for namespace, operations in namespaces.items())
 
 
+def _client_actions_hold(namespaces: object) -> bool:
+    """Whether the client actions section gives a namespace an action of its own for each resource type."""
+    return isinstance(namespaces, dict) and all(
+        isinstance(types, dict) and types
+        and all(isinstance(kind, str) and kind and ACTION_RE.match(str(action)) is not None
+                and action.startswith(f"{namespace}:") for kind, action in types.items())
+        for namespace, types in namespaces.items())
+
+
 def _cluster_policy_refusals_hold(refusals: object) -> bool:
     """Whether the cluster policy section gives a namespace the enumeration values of its clusters whose policy may not
     allow actions of another namespace, each an enumeration's name, its value and that namespace."""
@@ -9734,15 +10291,21 @@ def _companion_source_holds(namespace: str, companion: dict) -> bool:
     # A flag of the request may call for it on what the record holds there (an RDS DeleteDBCluster setting
     # DeleteDBInstances needs rds:DeleteDBInstance on each instance its cluster's DBClusterMembers name), the held
     # member one of each of a list's entries.
-    if fields in ({"held"}, {"held", "types"}, {"held", "types", "member", "values"}):
+    # One attaching or removing a policy of a fixed name carries the key naming it (`keys`), as stopping a cross-account
+    # replica's replication does.
+    if fields in ({"held"}, {"held", "keys"}, {"held", "types"}, {"held", "types", "member", "values"}):
         types = companion.get("types", ["Held"])
         values = companion.get("values", ["true"])
         held = str(companion["held"]).split(".")
         return len(held) <= 2 and all(NAME_RE.match(part) for part in held) \
+            and _companion_keys_hold(companion.get("keys", {})) \
             and ("member" not in fields or bool(NAME_RE.match(str(companion["member"])))) \
             and isinstance(values, list) and values == ["true"] \
             and isinstance(types, list) and bool(types) and types == sorted(set(types)) \
             and all(isinstance(kind, str) and RESOURCE_TYPE_RE.fullmatch(kind) for kind in types)
+    if fields == {"member", "keys"}:
+        return bool(NAME_RE.match(str(companion["member"]))) and bool(companion["keys"]) \
+            and _companion_keys_hold(companion["keys"])
     if "member" in fields and fields <= {"member", "header", "values", "default", "source", "copied", "types"}:
         if "types" in fields:
             types = companion["types"]
@@ -9796,7 +10359,7 @@ def _unscoped_problems(unscoped: object, routed: list[str]) -> list[str]:
         problems.append(f"actionsWithoutResourceTypes lists {list(unscoped)}, not the scopes rest-routes.json reads "
                         f"routes for, {routed}")
     for namespace, actions in unscoped.items():
-        if not isinstance(actions, list) or not all(isinstance(action, str) and NAME_RE.match(action)
+        if not isinstance(actions, list) or not all(isinstance(action, str) and ACTION_NAME_RE.match(action)
                                                     for action in actions):
             problems.append(f"actionsWithoutResourceTypes.{namespace} is not a list of action names")
         elif actions != sorted(set(actions)):
@@ -10064,6 +10627,7 @@ def main(argv: list[str] | None = None) -> int:
                 import fetch_dynamodb_kms_permissions
                 import fetch_mwaa_kms_permissions
                 import fetch_rds_data_secret_permissions
+                import fetch_secretsmanager_cross_account_replication
                 import fetch_secretsmanager_kms_permissions
                 import fetch_stepfunctions_task_permissions
                 import fetch_vended_log_delivery_permissions
@@ -10077,6 +10641,8 @@ def main(argv: list[str] | None = None) -> int:
                          VENDED_LOG_DELIVERY_PERMISSIONS, "CloudWatch Logs, Amazon S3 and AWS Context user guides"),
                         (load_secretsmanager_kms_permissions(), fetch_secretsmanager_kms_permissions,
                          SECRETSMANAGER_KMS_PERMISSIONS, "Secrets Manager user guide"),
+                        (load_secretsmanager_cross_account(), fetch_secretsmanager_cross_account_replication,
+                         SECRETSMANAGER_CROSS_ACCOUNT, "Secrets Manager user guide"),
                         (load_mwaa_kms_permissions(), fetch_mwaa_kms_permissions, MWAA_KMS_PERMISSIONS,
                          "MWAA user guide and the AWS KMS developer guide"),
                         (load_dynamodb_kms_permissions(), fetch_dynamodb_kms_permissions, DYNAMODB_KMS_PERMISSIONS,
@@ -10122,6 +10688,15 @@ def main(argv: list[str] | None = None) -> int:
                     print(f"error: {ELBV2_ACCESS_LOG_DELIVERY.relative_to(REPO_ROOT)} no longer says what "
                           f"{fetch_elbv2_access_log_delivery.PAGE} does (run "
                           f"tools/aws/fetch_elbv2_access_log_delivery.py)", file=sys.stderr)
+                    return 1
+            if args.source_dir is None:
+                import fetch_s3vectors_server_logs
+                if fetch_s3vectors_server_logs.stale(
+                        load_s3vectors_server_logs(),
+                        fetch_s3vectors_server_logs.fetch_url(fetch_s3vectors_server_logs.PAGE)):
+                    print(f"error: {S3VECTORS_SERVER_LOGS.relative_to(REPO_ROOT)} no longer says what "
+                          f"{fetch_s3vectors_server_logs.PAGE} does (run "
+                          f"tools/aws/fetch_s3vectors_server_logs.py)", file=sys.stderr)
                     return 1
             if args.source_dir is None:
                 import fetch_ses_override_permissions
@@ -10353,7 +10928,9 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         grants = acl_grants(documents, post_object_permissions)
         held = held_forwarded(documents)
-        roles = created_roles(documents, load_dynamodb_led_pages())
+        roles = _with_roles(created_roles(documents, load_dynamodb_led_pages()),
+                            replica_created_roles(documents, load_dynamodb_global_tables_permissions(),
+                                                  load_service_linked_roles()))
         forwarded_uses = all_forwarded(documents, page, stepfunctions_permissions, ssm_permissions, aps_permissions)
         run_requests = caller_run_requests(documents, load_dynamodb_bulk_access())
         sections = {**named,
@@ -10376,6 +10953,7 @@ def main(argv: list[str] | None = None) -> int:
                     "forwarded": forwarded_uses,
                     "heldForwarded": held,
                     "createdRoles": roles,
+                    "stackProperties": stack_properties(documents),
                     "secretReferences": secret_references(documents, load_ssm_secret_references()),
                     "withoutPermissions": without_permissions(documents),
                     "neededOn": needed_on(documents),
@@ -10396,10 +10974,13 @@ def main(argv: list[str] | None = None) -> int:
                                                                        load_partitions()),
                     "guideRoleGrants": guide_role_grants(documents, load_service_principal_grants()),
                     "serviceKeyUses": aps_service_key_uses(documents, aps_permissions),
+                    "crossAccountReplication": cross_account_replication(
+                        documents, load_secretsmanager_cross_account())[1],
                     "resourceRequests": resource_requests(documents, load_service_principal_grants()),
                     "roleChains": role_chains(documents, load_service_principal_grants()),
                     "loadBalancerLogDelivery": load_balancer_log_delivery(
                         documents, load_elbv2_access_log_delivery(), load_partitions()),
+                    "vectorBucketLogDelivery": vector_bucket_log_delivery(documents, load_s3vectors_server_logs()),
                     "cognitoSesSenders": cognito_ses_senders(documents, load_cognito_ses_senders(), load_partitions()),
                     "subscriberDelivery": subscriber_delivery(
                         documents, load_eventbridgev2_target_permissions(), upstream),
@@ -10420,7 +11001,9 @@ def main(argv: list[str] | None = None) -> int:
                     "callerRunChecks": caller_run_checks(documents, load_dynamodb_bulk_access(), held,
                                                          load_dynamodb_bulk_failure_codes(),
                                                          run_requests=run_requests, forwarded_uses=forwarded_uses),
-                    "callerRequests": caller_requests(documents, load_dynamodb_caller_policies()),
+                    "callerRequests": {
+                        **caller_requests(documents, load_dynamodb_caller_policies()),
+                        **vector_bucket_logging_requests(documents, load_s3vectors_server_logs())},
                     "exporterGrants": exporter_grants(documents, load_aps_kafka_exporter_access()),
                     "clusterPolicyRefusals": cluster_policy_refusals(documents, load_aps_kafka_exporter_access()),
                     "resourcePolicyActions": resource_policy_actions(
@@ -10428,6 +11011,7 @@ def main(argv: list[str] | None = None) -> int:
                     "brokerActions": broker_actions(documents, load_iot_broker_permissions()),
                     "graphqlInvocation": graphql_invocation(documents, load_appsync_graphql_permissions()),
                     "credentialOperations": credential_operations(documents),
+                    "clientActions": client_actions(documents),
                     "authTokens": auth_tokens(documents, auth_token_permissions),
                     "bearerTokens": bearer_tokens(documents, bearer_token_permissions),
                     "packageEndpoints": package_endpoints(documents, codeartifact_permissions),

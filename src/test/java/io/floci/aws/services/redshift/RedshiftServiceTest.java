@@ -117,7 +117,7 @@ class RedshiftServiceTest {
         order.verify(cm).resume("111111111111", "warehouse", "admin", "dev");
         order.verify(proxyManager).startProxy(eq("111111111111:warehouse"), eq(7107),
                 eq("backend"), eq(5433), eq("localhost"), eq("admin"), eq("Secret123"), eq("dev"),
-                any(), anyList(), isNull());
+                any(), anyList(), isNull(), any());
         verify(cm, never()).stop(anyString(), anyString());
     }
 
@@ -169,7 +169,7 @@ class RedshiftServiceTest {
                 .thenReturn(new RedshiftContainerHandle("original", "warehouse", "backend", 5432));
         doThrow(new IllegalStateException("proxy start failed")).when(proxyManager).startProxy(
                 anyString(), anyInt(), anyString(), anyInt(), anyString(), anyString(), anyString(), anyString(),
-                any(), anyList(), isNull());
+                any(), anyList(), isNull(), any());
         doThrow(new IllegalStateException("proxy close failed")).when(proxyManager)
                 .stopProxy("111111111111:warehouse");
 
@@ -273,7 +273,7 @@ class RedshiftServiceTest {
         assertThrows(AwsException.class, () -> service.pauseCluster("warehouse"));
         assertEquals("available", cluster.getClusterStatus());
         verify(proxyManager).startProxy(anyString(), eq(7107), eq("backend"), eq(5432), anyString(),
-                eq("admin"), eq("Secret123"), eq("dev"), any(), anyList(), isNull());
+                eq("admin"), eq("Secret123"), eq("dev"), any(), anyList(), isNull(), any());
         verify(cm, never()).stop(anyString(), anyString());
     }
 
@@ -319,7 +319,7 @@ class RedshiftServiceTest {
                 .thenReturn(new RedshiftContainerHandle("original", "warehouse", "backend", 5432));
         doThrow(new IllegalStateException("bind failed")).doNothing().when(proxyManager).startProxy(
                 anyString(), anyInt(), anyString(), anyInt(), anyString(), anyString(), anyString(), anyString(),
-                any(), anyList(), isNull());
+                any(), anyList(), isNull(), any());
         assertThrows(AwsException.class, () -> service.resumeCluster("warehouse"));
         assertEquals("paused", cluster.getClusterStatus());
         verify(cm).pause("111111111111", "warehouse");
@@ -671,7 +671,7 @@ class RedshiftServiceTest {
                 .thenReturn(new RedshiftContainerHandle("surviving-container", "survivor", "localhost", 5432));
         doThrow(new IllegalStateException("proxy bind failed")).when(proxyManager).startProxy(
                 anyString(), anyInt(), anyString(), anyInt(), anyString(), anyString(), anyString(), anyString(),
-                any(), anyList(), isNull());
+                any(), anyList(), isNull(), any());
 
         service.onStart(null);
 
@@ -1082,7 +1082,7 @@ class RedshiftServiceTest {
                 null, List.of(), List.of(role), role);
         assertEquals(role, cluster.getDefaultIamRoleArn());
         verify(proxyManager).startProxy(eq("111111111111:c1"), anyInt(), eq("localhost"), eq(5432),
-                anyString(), eq("admin"), eq("pw"), eq("dev"), any(), eq(List.of(role)), eq(role));
+                anyString(), eq("admin"), eq("pw"), eq("dev"), any(), eq(List.of(role)), eq(role), any());
         verify(clusterBackend, atLeastOnce()).flush();
     }
 
@@ -1612,6 +1612,17 @@ class RedshiftServiceTest {
     }
 
     @Test
+    void describeIntegrationsRejectsMaxRecordsOutsideTheRange() {
+        for (int outOfRange : new int[] {19, 101}) {
+            AwsException refused = assertThrows(AwsException.class,
+                    () -> service.describeIntegrations(null, outOfRange, null, null));
+
+            assertEquals("InvalidParameterValue", refused.getErrorCode());
+            assertEquals("MaxRecords must be between 20 and 100.", refused.getMessage());
+        }
+    }
+
+    @Test
     void createIntegrationQueuesSynchronizingAndPublishesAfterTheChange() {
         String streamArn = "arn:aws:dynamodb:us-east-1:111111111111:table/orders/stream/2026-09-18T00:00:00.000";
         existingStreams.add(streamArn);
@@ -2104,9 +2115,9 @@ class RedshiftServiceTest {
         verify(cm).adoptOrStart("111111111111", "cluster-a", "admin", "pw-a");
         verify(cm).adoptOrStart("222222222222", "cluster-b", "admin", "pw-b");
         verify(proxyManager).startProxy(eq("111111111111:cluster-a"), anyInt(), anyString(), anyInt(), anyString(),
-                eq("admin"), eq("pw-a"), eq("dev"), any(), eq(clusterA.getIamRoleArns()), eq(clusterA.getDefaultIamRoleArn()));
+                eq("admin"), eq("pw-a"), eq("dev"), any(), eq(clusterA.getIamRoleArns()), eq(clusterA.getDefaultIamRoleArn()), any());
         verify(proxyManager).startProxy(eq("222222222222:cluster-b"), anyInt(), anyString(), anyInt(), anyString(),
-                eq("admin"), eq("pw-b"), eq("dev"), any(), eq(clusterB.getIamRoleArns()), eq(clusterB.getDefaultIamRoleArn()));
+                eq("admin"), eq("pw-b"), eq("dev"), any(), eq(clusterB.getIamRoleArns()), eq(clusterB.getDefaultIamRoleArn()), any());
         verify(clusterBackend).putForAccount(eq("111111111111"), eq("cluster-a"), any(Cluster.class));
         verify(clusterBackend).putForAccount(eq("222222222222"), eq("cluster-b"), any(Cluster.class));
         verify(clusterBackend).flush();
@@ -2172,7 +2183,7 @@ class RedshiftServiceTest {
 
         verify(proxyManager).startProxy(eq("111111111111:c1"), eq(7108),
                 eq("172.17.0.12"), eq(32830), eq("localhost"),
-                eq("admin"), eq("Secret123"), eq("dev"), any(), any(), isNull());
+                eq("admin"), eq("Secret123"), eq("dev"), any(), any(), isNull(), any());
     }
 
     @Test
@@ -2220,7 +2231,7 @@ class RedshiftServiceTest {
 
         verify(proxyManager).startProxy(eq("111111111111:c1"), eq(cluster.getProxyPort()),
                 eq("172.17.0.9"), eq(32800), eq("localhost"),
-                eq("admin"), eq("Secret123"), eq("dev"), any(), any(), isNull());
+                eq("admin"), eq("Secret123"), eq("dev"), any(), any(), isNull(), any());
     }
 
     @Test
@@ -2600,7 +2611,7 @@ class RedshiftServiceTest {
         verify(proxyManager).stopProxy("111111111111:c1");
         verify(proxyManager).startProxy(eq("111111111111:c1"), eq(7107),
                 eq("172.17.0.11"), eq(32820), eq("localhost"),
-                eq("admin"), eq("Secret123"), eq("dev"), any(), eq(cluster.getIamRoleArns()), eq(cluster.getDefaultIamRoleArn()));
+                eq("admin"), eq("Secret123"), eq("dev"), any(), eq(cluster.getIamRoleArns()), eq(cluster.getDefaultIamRoleArn()), any());
     }
 
     @Test
@@ -2631,7 +2642,7 @@ class RedshiftServiceTest {
         // replacement container must be stopped too, once before the restart, once in
         // rollback, so it is not left running behind a "failed" cluster.
         verify(proxyManager).startProxy(eq("111111111111:c1"), eq(7107), any(), anyInt(),
-                any(), any(), any(), any(), any(), any(), isNull());
+                any(), any(), any(), any(), any(), any(), isNull(), any());
         verify(proxyManager, times(2)).stopProxy("111111111111:c1");
         verify(cm, times(2)).stop("111111111111", "c1");
     }
@@ -3878,7 +3889,7 @@ class RedshiftServiceTest {
         assertEquals(restored.getEndpoint().getPort(), restored.getProxyPort());
         verify(proxyManager).startProxy(eq("111111111111:restored"), anyInt(),
                 eq("172.17.0.10"), eq(32810), eq("localhost"),
-                eq("admin"), eq("Secret123"), eq("dev"), any(), any(), isNull());
+                eq("admin"), eq("Secret123"), eq("dev"), any(), any(), isNull(), any());
     }
 
     @Test
@@ -4320,6 +4331,45 @@ class RedshiftServiceTest {
     void createTagsRejectsUnknownResourceType() {
         assertThrows(AwsException.class, () ->
                 service.createTags("arn:aws:redshift:us-east-1:111111111111:reservednode:foo", Map.of("env", "test")));
+    }
+
+    @Test
+    void aRegisteredTagStoreServesTheTagCallsOfItsArnType() {
+        Map<String, Map<String, String>> stored = new LinkedHashMap<>();
+        stored.put("limit-1", new LinkedHashMap<>(Map.of("env", "test")));
+        service.registerTagStore("usagelimit", new RedshiftService.TagStore() {
+            @Override
+            public Map<String, String> tags(String id) {
+                return stored.get(id);
+            }
+
+            @Override
+            public void replaceTags(String id, Map<String, String> tags) {
+                stored.put(id, new LinkedHashMap<>(tags));
+            }
+
+            @Override
+            public Map<String, Map<String, String>> tagsById() {
+                return stored;
+            }
+
+            @Override
+            public Map<String, String> storedTags(String accountId, String region, String id) {
+                return "111111111111".equals(accountId) && "us-east-1".equals(region) ? stored.get(id) : null;
+            }
+        });
+        String arn = "arn:aws:redshift:us-east-1:111111111111:usagelimit:limit-1";
+
+        service.createTags(arn, Map.of("team", "data"));
+        service.deleteTags(arn, List.of("env"));
+
+        assertEquals(Map.of("team", "data"), stored.get("limit-1"));
+        assertEquals(List.of(new RedshiftService.TaggedResource(arn, "usagelimit", "team", "data")),
+                service.describeTags(arn, null, null));
+        assertEquals(List.of(new RedshiftService.TaggedResource(arn, "usagelimit", "team", "data")),
+                service.describeTags(null, "usagelimit", null));
+        assertEquals(Map.of("team", "data"), service.storedTags(arn));
+        assertEquals(Map.of(), service.storedTags("arn:aws:redshift:eu-west-1:111111111111:usagelimit:limit-1"));
     }
 
     @Test

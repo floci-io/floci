@@ -1,0 +1,31 @@
+{
+  "_source": {
+    "pages": [
+      "https://docs.aws.amazon.com/redshift/latest/mgmt/authorizing-redshift-service-database-users.html",
+      "https://docs.aws.amazon.com/redshift/latest/mgmt/authorizing-redshift-service-regions.html",
+      "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-authentication-access-control.html",
+      "https://docs.aws.amazon.com/redshift/latest/mgmt/serverless-security-other-services.html"
+    ],
+    "fetcher": "tools/aws/fetch_redshift_role_trust.py",
+    "retrieved": "2026-12-27",
+    "note": "What Amazon Redshift assumes an IAM role with, from its Management Guide: the action its trust policies allow, the request member holding the external ID, the service principal naming a Region, and, by the service of the cluster's or the workgroup's ARN, the principals a role for it trusts and the ARN of a database user its external ID is."
+  },
+  "action": "sts:AssumeRole",
+  "externalIdMember": "ExternalId",
+  "regionalPrincipal": "redshift.${region}.amazonaws.com",
+  "callers": {
+    "redshift": {
+      "principals": [
+        "redshift.amazonaws.com"
+      ],
+      "externalId": "arn:aws:redshift:${region}:${account-id}:dbuser:${cluster-name}/${user-name}"
+    },
+    "redshift-serverless": {
+      "principals": [
+        "redshift-serverless.amazonaws.com",
+        "redshift.amazonaws.com"
+      ],
+      "externalId": "arn:aws:redshift:${region}:${account-id}:dbuser:serverless-${account-id}-${workgroup-id}/${user-name}"
+    }
+  }
+}

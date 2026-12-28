@@ -39,6 +39,7 @@ import java.util.Set;
 import java.util.WeakHashMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Function;
 import java.util.function.UnaryOperator;
 import java.util.regex.Pattern;
 
@@ -322,13 +323,11 @@ public class KinesisService implements ResourceProvider {
      * name alone, or an ARN for another account, region or resource type, names no stream here.
      */
     public KinesisStream describeStreamByArn(String streamArn, String region) {
-        String streamName = AwsArnUtils.parseOrThrow(streamArn, () -> new AwsException(
-                "ResourceNotFoundException", "Stream " + streamArn + " not found", 400)).resourceId();
-        KinesisStream stream = resolveStream(streamName, region);
-        if (!streamArn.equals(stream.getStreamArn())) {
-            throw new AwsException("ResourceNotFoundException", "Stream " + streamName + " not found", 400);
-        }
-        return stream;
+        AwsArnUtils.Arn arn = AwsArnUtils.parseOrThrow(streamArn,
+                () -> KinesisNotFound.stream(streamArn, regionResolver.getAccountId()));
+        return store.get(regionKey(region, arn.resourceId()))
+                .filter(stream -> streamArn.equals(stream.getStreamArn()))
+                .orElseThrow(() -> KinesisNotFound.stream(arn.resourceId(), arn.accountId()));
     }
 
     public KinesisConsumer registerStreamConsumer(String streamArn, String consumerName, String region) {
@@ -356,31 +355,38 @@ public class KinesisService implements ResourceProvider {
 
     public void deregisterStreamConsumer(String streamArn, String consumerName, String consumerArn, String region) {
         synchronized (consumerStore) {
-            String resolvedArn = consumerArn;
-            if (resolvedArn == null && streamArn != null && consumerName != null) {
-                resolvedArn = consumerStore.scan(k -> true).stream()
-                        .filter(c -> c.getStreamArn().equals(streamArn) && c.getConsumerName().equals(consumerName))
-                        .findFirst().map(KinesisConsumer::getConsumerArn).orElse(null);
-            }
-            if (resolvedArn != null) {
-                consumerStore.delete(regionKey(region, resolvedArn));
-                LOG.infov("Deregistered Kinesis consumer: {0}", resolvedArn);
-            }
+            String resolvedArn = describeStreamConsumer(streamArn, consumerName, consumerArn, region).getConsumerArn();
+            consumerStore.delete(regionKey(region, resolvedArn));
+            LOG.infov("Deregistered Kinesis consumer: {0}", resolvedArn);
         }
     }
 
     public KinesisConsumer describeStreamConsumer(String streamArn, String consumerName, String consumerArn, String region) {
-        if (consumerArn != null) {
-            return consumerStore.get(region + "::" + consumerArn)
-                    .orElseThrow(() -> new AwsException("ResourceNotFoundException", "Consumer not found", 400));
+        if (consumerArn == null) {
+            if (streamArn == null || consumerName == null) {
+                throw new AwsException("InvalidArgumentException",
+                        "Both streamARN and consumer name must be provided if consumerARN is not provided.", 400);
+            }
+            return listStreamConsumers(streamArn, region).stream()
+                    .filter(c -> c.getConsumerName().equals(consumerName))
+                    .findFirst()
+                    .orElseThrow(() -> KinesisNotFound.consumerNamed(streamArn, consumerName));
         }
-        return consumerStore.scan(k -> true).stream()
-                .filter(c -> c.getStreamArn().equals(streamArn) && c.getConsumerName().equals(consumerName))
-                .findFirst()
-                .orElseThrow(() -> new AwsException("ResourceNotFoundException", "Consumer not found", 400));
+        KinesisConsumerArn arn = KinesisConsumerArn.parse(consumerArn);
+        if (streamArn != null && !streamArn.equals(arn.streamArn())
+                || consumerName != null && !consumerName.equals(arn.consumerName())) {
+            throw new AwsException("InvalidArgumentException", "Input parameter mismatch. Provide either the "
+                    + "ConsumerARN alone or StreamARN with ConsumerName.", 400);
+        }
+        return resolveConsumer(consumerArn, region, KinesisNotFound::consumer);
     }
 
     public List<KinesisConsumer> listStreamConsumers(String streamArn, String region) {
+        describeStreamByArn(streamArn, region);
+        return consumersOf(streamArn);
+    }
+
+    private List<KinesisConsumer> consumersOf(String streamArn) {
         return consumerStore.scan(k -> true).stream()
                 .filter(c -> c.getStreamArn().equals(streamArn))
                 .toList();
@@ -407,7 +413,7 @@ public class KinesisService implements ResourceProvider {
             }
             KinesisStream stream = resolveStream(streamName, region);
             synchronized (consumerStore) {
-                List<KinesisConsumer> consumers = listStreamConsumers(stream.getStreamArn(), region);
+                List<KinesisConsumer> consumers = consumersOf(stream.getStreamArn());
                 if (!consumers.isEmpty() && !enforceConsumerDeletion) {
                     throw new AwsException("ResourceInUseException",
                             "Stream " + streamName + " has registered consumers", 400);
@@ -450,7 +456,7 @@ public class KinesisService implements ResourceProvider {
         if (isConsumerResource(resourceArn, region)) {
             String key = regionKey(region, resourceArn);
             synchronized (consumerStore) {
-                KinesisConsumer consumer = resolveConsumer(key);
+                KinesisConsumer consumer = resolveTaggedConsumer(resourceArn, region);
                 validateResourceTagLimit(consumer.getTags(), tags);
                 consumer.setTags(withTags(consumer.getTags(), tags));
                 consumerStore.put(key, consumer);
@@ -472,7 +478,7 @@ public class KinesisService implements ResourceProvider {
         if (isConsumerResource(resourceArn, region)) {
             String key = regionKey(region, resourceArn);
             synchronized (consumerStore) {
-                KinesisConsumer consumer = resolveConsumer(key);
+                KinesisConsumer consumer = resolveTaggedConsumer(resourceArn, region);
                 consumer.setTags(withoutTags(consumer.getTags(), tagKeys));
                 consumerStore.put(key, consumer);
             }
@@ -551,7 +557,7 @@ public class KinesisService implements ResourceProvider {
     public Map<String, String> listTagsForResource(String resourceArn, String region) {
         if (isConsumerResource(resourceArn, region)) {
             synchronized (consumerStore) {
-                return new HashMap<>(resolveConsumer(regionKey(region, resourceArn)).getTags());
+                return new HashMap<>(resolveTaggedConsumer(resourceArn, region).getTags());
             }
         }
         String streamName = streamNameFromResourceArn(resourceArn);
@@ -569,7 +575,7 @@ public class KinesisService implements ResourceProvider {
         String policy;
         if (isConsumerResource(resourceArn, region)) {
             synchronized (consumerStore) {
-                policy = resolveConsumer(regionKey(region, resourceArn)).getResourcePolicy();
+                policy = resolveConsumer(resourceArn, region, KinesisNotFound::consumerOfAPolicy).getResourcePolicy();
             }
         } else {
             synchronized (lockFor(regionKey(region, streamNameFromResourceArn(resourceArn)))) {
@@ -593,7 +599,7 @@ public class KinesisService implements ResourceProvider {
         if (isConsumerResource(resourceArn, region)) {
             String key = regionKey(region, resourceArn);
             synchronized (consumerStore) {
-                KinesisConsumer consumer = resolveConsumer(key);
+                KinesisConsumer consumer = resolveConsumer(resourceArn, region, KinesisNotFound::consumerOfAPolicy);
                 consumer.setResourcePolicy(change.apply(consumer.getResourcePolicy()));
                 consumerStore.put(key, consumer);
             }
@@ -618,16 +624,23 @@ public class KinesisService implements ResourceProvider {
         if (!arn.resource().startsWith("stream/")) {
             throw new AwsException("InvalidArgumentException", "ResourceARN must name a stream or consumer", 400);
         }
-        return arn.resource().contains("/consumer/");
+        return arn.resourceAfterType().contains("/");
     }
 
     private String streamNameFromResourceArn(String resourceArn) {
         return AwsArnUtils.parse(resourceArn).resourceId();
     }
 
-    private KinesisConsumer resolveConsumer(String key) {
-        return consumerStore.get(key)
-                .orElseThrow(() -> new AwsException("ResourceNotFoundException", "Consumer not found", 400));
+    private KinesisConsumer resolveConsumer(String consumerArn, String region,
+                                            Function<KinesisConsumerArn, AwsException> notFound) {
+        KinesisConsumerArn arn = KinesisConsumerArn.parse(consumerArn);
+        describeStreamByArn(arn.streamArn(), region);
+        return consumerStore.get(regionKey(region, consumerArn)).orElseThrow(() -> notFound.apply(arn));
+    }
+
+    private KinesisConsumer resolveTaggedConsumer(String consumerArn, String region) {
+        return resolveConsumer(consumerArn, region,
+                arn -> KinesisNotFound.consumerNamed(arn.streamArn(), arn.consumerName()));
     }
 
     private void validateResourceTagLimit(Map<String, String> current, Map<String, String> added) {
@@ -781,10 +794,16 @@ public class KinesisService implements ResourceProvider {
             // mutating and re-persisting a stale, deleted instance.
             KinesisStream stream = resolveStream(streamName, region);
             requireActive(stream);
-            splitShardOnStream(stream, shardId, newStartingHashKey, () -> beginStatusUpdate(stream));
+            splitShardOnStream(stream, KinesisShardId.canonical(shardId), newStartingHashKey,
+                    () -> beginStatusUpdate(stream));
             store.put(key, stream);
             LOG.infov("Split shard {0} in stream {1}", shardId, streamName);
         }
+    }
+
+    private static AwsException missingShard(KinesisStream stream, String shardId) {
+        return KinesisNotFound.shard(shardId, stream.getStreamName(),
+                AwsArnUtils.parse(stream.getStreamArn()).accountId());
     }
 
     private void splitShardOnStream(KinesisStream stream, String shardId, String newStartingHashKey) {
@@ -796,7 +815,7 @@ public class KinesisService implements ResourceProvider {
         KinesisShard parent = stream.getShards().stream()
                 .filter(s -> s.getShardId().equals(shardId))
                 .findFirst()
-                .orElseThrow(() -> new AwsException("ResourceNotFoundException", "Shard " + shardId + " not found", 400));
+                .orElseThrow(() -> missingShard(stream, shardId));
 
         if (parent.isClosed()) {
             throw new AwsException("InvalidArgumentException", "Shard " + shardId + " is already closed", 400);
@@ -847,7 +866,8 @@ public class KinesisService implements ResourceProvider {
             // mutating and re-persisting a stale, deleted instance.
             KinesisStream stream = resolveStream(streamName, region);
             requireActive(stream);
-            mergeShardsOnStream(stream, shardId, adjacentShardId, () -> beginStatusUpdate(stream));
+            mergeShardsOnStream(stream, KinesisShardId.canonical(shardId), KinesisShardId.canonical(adjacentShardId),
+                    () -> beginStatusUpdate(stream));
             store.put(key, stream);
             LOG.infov("Merged shards {0} and {1} in stream {2}", shardId, adjacentShardId, streamName);
         }
@@ -862,11 +882,11 @@ public class KinesisService implements ResourceProvider {
         KinesisShard shard1 = stream.getShards().stream()
                 .filter(s -> s.getShardId().equals(shardId))
                 .findFirst()
-                .orElseThrow(() -> new AwsException("ResourceNotFoundException", "Shard " + shardId + " not found", 400));
+                .orElseThrow(() -> missingShard(stream, shardId));
         KinesisShard shard2 = stream.getShards().stream()
                 .filter(s -> s.getShardId().equals(adjacentShardId))
                 .findFirst()
-                .orElseThrow(() -> new AwsException("ResourceNotFoundException", "Shard " + adjacentShardId + " not found", 400));
+                .orElseThrow(() -> missingShard(stream, adjacentShardId));
 
         if (shard1.isClosed() || shard2.isClosed()) {
             throw new AwsException("InvalidArgumentException", "One or both shards are already closed", 400);
@@ -1341,7 +1361,9 @@ public class KinesisService implements ResourceProvider {
 
     public String getShardIterator(String streamName, String shardId, String type, String sequenceNumber,
                                    Long timestampMillis, String region) {
-        KinesisStream stream = resolveStream(streamName, region);
+        String shard = KinesisShardId.canonical(shardId);
+        KinesisStream stream = store.get(regionKey(region, streamName)).orElseThrow(
+                () -> KinesisNotFound.iteratorShard(shard, streamName, regionResolver.getAccountId()));
         // Format: streamName|shardId|type|sequenceNumber|index|timestampMillis
         // The 6th slot was added for AT_TIMESTAMP; empty for other iterator types.
         // Old 5-part iterators still decode via split(-1) compatibility in getRecords.
@@ -1350,8 +1372,8 @@ public class KinesisService implements ResourceProvider {
         // afterwards are visible to getRecords, and retention pruning of older records
         // can never shift what this iterator resolves to.
         String raw = String.format("%s|%s|%s|%s|%d|%s",
-                streamName, shardId, type,
-                resolveIteratorSequenceNumber(stream, shardId, type, sequenceNumber),
+                streamName, shard, type,
+                resolveIteratorSequenceNumber(stream, shard, type, sequenceNumber),
                 0,
                 timestampMillis != null ? timestampMillis.toString() : "");
         return Base64.getEncoder().encodeToString(raw.getBytes(StandardCharsets.UTF_8));
@@ -1391,7 +1413,8 @@ public class KinesisService implements ResourceProvider {
         KinesisShard shard = stream.getShards().stream()
                 .filter(s -> s.getShardId().equals(shardId))
                 .findFirst()
-                .orElseThrow(() -> new AwsException("ResourceNotFoundException", "Shard not found", 400));
+                .orElseThrow(() -> KinesisNotFound.iteratorShard(shardId, stream.getStreamName(),
+                        AwsArnUtils.parse(stream.getStreamArn()).accountId()));
         if (!"LATEST".equals(type)) {
             boolean sequenceType = "AT_SEQUENCE_NUMBER".equals(type) || "AFTER_SEQUENCE_NUMBER".equals(type);
             if (sequenceType && (sequenceNumber == null || sequenceNumber.isEmpty())) {
@@ -1657,14 +1680,13 @@ public class KinesisService implements ResourceProvider {
 
     private KinesisStream resolveStream(String streamName, String region) {
         return store.get(regionKey(region, streamName))
-                .orElseThrow(() -> new AwsException("ResourceNotFoundException", "Stream " + streamName + " not found", 400));
+                .orElseThrow(() -> KinesisNotFound.stream(streamName, regionResolver.getAccountId()));
     }
 
     private KinesisStream resolveStreamForAccount(String accountId, String streamName, String region) {
         if (accountId != null && store instanceof AccountAwareStorageBackend<KinesisStream> aware) {
             return aware.getForAccount(accountId, regionKey(region, streamName))
-                    .orElseThrow(() -> new AwsException("ResourceNotFoundException",
-                            "Stream " + streamName + " not found", 400));
+                    .orElseThrow(() -> KinesisNotFound.stream(streamName, accountId));
         }
         return resolveStream(streamName, region);
     }
@@ -1681,8 +1703,7 @@ public class KinesisService implements ResourceProvider {
             return aware.getForAccountMigratingLegacy(accountId, regionKey(region, streamName),
                             s -> accountId.equals(s.getAccountId())
                                     || (s.getStreamArn() != null && s.getStreamArn().contains(":" + accountId + ":")))
-                    .orElseThrow(() -> new AwsException("ResourceNotFoundException",
-                            "Stream " + streamName + " not found", 400));
+                    .orElseThrow(() -> KinesisNotFound.stream(streamName, accountId));
         }
         return resolveStream(streamName, region);
     }

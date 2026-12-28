@@ -1,0 +1,278 @@
+package io.floci.aws.services.emr;
+
+import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.CertificateMaterialException;
+import io.floci.aws.core.common.Pem;
+import io.floci.aws.core.common.S3Uri;
+import io.floci.aws.services.emrserverless.EmrServerlessSparkRunner;
+import io.floci.core.docker.RetryingTarCopier;
+import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
+import org.apache.commons.compress.archivers.tar.TarArchiveOutputStream;
+
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.OutputStream;
+import java.io.UncheckedIOException;
+import java.nio.charset.StandardCharsets;
+import java.security.GeneralSecurityException;
+import java.security.KeyStore;
+import java.security.PrivateKey;
+import java.security.SecureRandom;
+import java.security.cert.X509Certificate;
+import java.util.Base64;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipInputStream;
+
+/**
+ * The TLS certificates a security configuration's in-transit encryption gives a cluster's nodes from a zip file in
+ * S3, its PEM ones: "Two artifacts are required within the zip file: privateKey.pem and certificateChain.pem. A third
+ * file, trustedCertificates.pem, is optional" (Management Guide, "Create a security configuration"). A node holds them
+ * as key stores in EMR's folder of them, where its {@code keystore-thrift.jks} is (Release Guide, Amazon EMR 7.3.0),
+ * named by the {@code ssl-server.xml} and {@code ssl-client.xml} of its Hadoop configuration, where EMR's users read
+ * them: "reference /etc/hadoop/conf/ssl-server.xml to find the TRUSTSTORE_PATH and TRUSTSTORE_PASSWORD parameter
+ * values using configuration ssl.server.truststore.location and ssl.server.truststore.password" (Release Guide,
+ * "In-transit encryption in HiveServer2").
+ */
+final class EmrTlsCertificates {
+
+    static final String PRIVATE_KEY = "privateKey.pem";
+    static final String CERTIFICATE_CHAIN = "certificateChain.pem";
+    static final String TRUSTED_CERTIFICATES = "trustedCertificates.pem";
+    /** The folder of a node's key stores, which holds the ssl-server.xml and ssl-client.xml naming them too. */
+    static final String FOLDER = "/usr/share/aws/emr/security/conf";
+    static final String KEY_STORE = FOLDER + "/keystore.jks";
+    static final String TRUST_STORE = FOLDER + "/truststore.jks";
+    static final String SSL_SERVER = FOLDER + "/ssl-server.xml";
+    static final String SSL_CLIENT = FOLDER + "/ssl-client.xml";
+    // AWS's words for a private key it cannot read, such as one a passphrase protects: "the cluster fails to start
+    // with an error similar to Failed to read the private key from /emr/instance-controller/emr-encryption/
+    // privateKey.pem" (Management Guide, "Using PEM certificates").
+    static final String KEY_NOT_READ =
+            "Failed to read the private key from /emr/instance-controller/emr-encryption/privateKey.pem";
+    // "If a zip file is specified, it must contain files named exactly privateKey.pem and certificateChain.pem"
+    // (Management Guide, "Create a security configuration"); AWS gives no words for one that does not.
+    private static final String FILES_MISSING =
+            "The zip file %s must contain files named exactly privateKey.pem and certificateChain.pem";
+    private static final String CERTIFICATES_NOT_READ = "The %s of the zip file %s %s";
+    private static final String KEY_NOT_PAIRED =
+            "The privateKey.pem of the zip file %s is not the key of the first certificate of its certificateChain.pem";
+    private static final String NOT_A_ZIP = "The certificates %s are not a zip file";
+    private static final String ZIP_TOO_LARGE = "The certificates %s are larger than %d bytes";
+    private static final String FILES_TOO_LARGE = "The files of the zip file %s are larger than %d bytes";
+    // A zip file of PEM certificates is a few kilobytes; one larger than this, or whose files inflate past it, all of
+    // them counted, is not read on.
+    static final int MAX_BYTES = 1024 * 1024;
+    private static final String STORE_TYPE = "jks";
+    private static final String KEY_ALIAS = "emr";
+    private static final List<String> FILES = List.of(PRIVATE_KEY, CERTIFICATE_CHAIN, TRUSTED_CERTIFICATES);
+
+    private EmrTlsCertificates() {
+    }
+
+    /**
+     * A node's key stores, made from the certificates, the trust store null where there is none, and the properties of
+     * the ssl-server.xml and ssl-client.xml that name them.
+     */
+    record Stores(byte[] keyStore, byte[] trustStore, Map<String, String> sslServer, Map<String, String> sslClient) {
+    }
+
+    /**
+     * The key stores the certificates in {@code zip}, read from {@code location}, give a node, each with a password of
+     * its own, which its ssl-server.xml properties name, its ssl-client.xml ones the trust store alone, the cluster's
+     * {@code hadoop-ssl-server} properties, {@code sslServer}, and {@code hadoop-ssl-client} ones, {@code sslClient},
+     * over them. Its key store holds the private key with the certificate chain, its trust store the trusted
+     * certificates. Without trustedCertificates.pem there is no trust store, and the node trusts Java's own
+     * authorities, which the guide has in mind as it recommends the file for a certificate "that isn't signed by the
+     * the Java default trusted root certification authority (CA)" ("Using PEM certificates").
+     *
+     * @throws IllegalArgumentException where the files are not there or cannot be read, with AWS's words for a private
+     *                                  key it cannot read (KEY_NOT_READ)
+     */
+    static Stores stores(String location, byte[] zip, Map<String, String> sslServer, Map<String, String> sslClient) {
+        checkSize(location, zip.length);
+        Map<String, String> files = files(location, zip);
+        if (!files.containsKey(PRIVATE_KEY) || !files.containsKey(CERTIFICATE_CHAIN)) {
+            throw new IllegalArgumentException(FILES_MISSING.formatted(location));
+        }
+        PrivateKey key;
+        try {
+            key = Pem.readPrivateKey(files.get(PRIVATE_KEY));
+        } catch (CertificateMaterialException e) {
+            throw new IllegalArgumentException(KEY_NOT_READ, e);
+        }
+        List<X509Certificate> chain = certificates(location, CERTIFICATE_CHAIN, files);
+        if (!isPair(key, chain.get(0))) {
+            throw new IllegalArgumentException(KEY_NOT_PAIRED.formatted(location));
+        }
+        List<X509Certificate> trusted = files.containsKey(TRUSTED_CERTIFICATES)
+                ? certificates(location, TRUSTED_CERTIFICATES, files) : null;
+        String keyPassword = password();
+        String trustPassword = trusted != null ? password() : null;
+        byte[] keyStore = store(keyPassword, keys -> keys.setKeyEntry(KEY_ALIAS, key, keyPassword.toCharArray(),
+                chain.toArray(new X509Certificate[0])));
+        byte[] trustStore = trusted == null ? null : store(trustPassword, trust -> {
+            for (int i = 0; i < trusted.size(); i++) {
+                trust.setCertificateEntry("trusted-" + i, trusted.get(i));
+            }
+        });
+        Map<String, String> server = new LinkedHashMap<>();
+        server.put("ssl.server.keystore.type", STORE_TYPE);
+        server.put("ssl.server.keystore.location", KEY_STORE);
+        server.put("ssl.server.keystore.password", keyPassword);
+        server.put("ssl.server.keystore.keypassword", keyPassword);
+        // A client needs no key store: Hadoop's servers ask for no client certificate unless told to.
+        Map<String, String> client = new LinkedHashMap<>();
+        if (trustStore != null) {
+            putTrustStore(server, "ssl.server.", trustPassword);
+            putTrustStore(client, "ssl.client.", trustPassword);
+        }
+        server.putAll(sslServer);
+        client.putAll(sslClient);
+        return new Stores(keyStore, trustStore, Collections.unmodifiableMap(server),
+                Collections.unmodifiableMap(client));
+    }
+
+    /**
+     * The S3 object a security configuration's {@code S3Object} names: "The format can be a path (for example,
+     * s3://MyConfig/artifacts/CertFiles.zip) or an ARN (for example, arn:aws:s3:::Code/MyCertProvider.jar)" (Management
+     * Guide, "Create a security configuration").
+     *
+     * @throws IllegalArgumentException where it names no object, or is empty, as for a PEM provider with no
+     *                                  {@code S3Object}, which "must be a reference to the location in Amazon S3 of a
+     *                                  zip file"
+     */
+    static S3Uri object(String location) {
+        if (location.isEmpty()) {
+            throw new IllegalArgumentException("The PEM certificates of the security configuration name no S3Object");
+        }
+        AwsArnUtils.S3ObjectRef arn = AwsArnUtils.parseS3ObjectArn(location);
+        S3Uri object = arn != null ? new S3Uri(arn.bucket(), arn.key())
+                : S3Uri.isS3(location) ? S3Uri.parseAnyScheme(location) : null;
+        if (object == null || object.key().isEmpty() || object.key().endsWith("/")) {
+            throw new IllegalArgumentException("The certificates " + location + " name no object in S3");
+        }
+        return object;
+    }
+
+    /** Writes {@code stores} to {@code out} as a tar archive extracted at a node's root, in FOLDER. */
+    static void write(Stores stores, OutputStream out) throws IOException {
+        try (TarArchiveOutputStream tar = RetryingTarCopier.newTarStream(out)) {
+            String folder = FOLDER.substring(1);
+            for (String made : List.of(folder.substring(0, folder.lastIndexOf('/')), folder)) {
+                TarArchiveEntry entry = new TarArchiveEntry(made + "/", TarArchiveEntry.LF_DIR);
+                entry.setMode(0755);
+                tar.putArchiveEntry(entry);
+                tar.closeArchiveEntry();
+            }
+            RetryingTarCopier.putEntry(tar, KEY_STORE.substring(1), stores.keyStore(), 0644);
+            if (stores.trustStore() != null) {
+                RetryingTarCopier.putEntry(tar, TRUST_STORE.substring(1), stores.trustStore(), 0644);
+            }
+            RetryingTarCopier.putEntry(tar, SSL_SERVER.substring(1), siteFile(stores.sslServer()), 0644);
+            RetryingTarCopier.putEntry(tar, SSL_CLIENT.substring(1), siteFile(stores.sslClient()), 0644);
+        }
+    }
+
+    /** A Hadoop {@code *-site.xml} of {@code properties}, as its bytes. */
+    static byte[] siteFile(Map<String, String> properties) {
+        return ("<?xml version=\"1.0\"?>\n<configuration>\n" + EmrServerlessSparkRunner.siteProperties(properties)
+                + "\n</configuration>\n").getBytes(StandardCharsets.UTF_8);
+    }
+
+    /**
+     * Refuses certificates of {@code size} bytes, the size of their zip file, where it is larger than MAX_BYTES.
+     *
+     * @throws IllegalArgumentException where it is
+     */
+    static void checkSize(String location, long size) {
+        if (size > MAX_BYTES) {
+            throw new IllegalArgumentException(ZIP_TOO_LARGE.formatted(location, MAX_BYTES));
+        }
+    }
+
+    // The files of the zip file that are among FILES, by name: those at its top, named exactly so. Every file is read,
+    // so that what it inflates to is counted, up to MAX_BYTES in all.
+    private static Map<String, String> files(String location, byte[] zip) {
+        Map<String, String> files = new HashMap<>();
+        boolean anyEntry = false;
+        int left = MAX_BYTES;
+        try (ZipInputStream entries = new ZipInputStream(new ByteArrayInputStream(zip))) {
+            for (ZipEntry entry = entries.getNextEntry(); entry != null; entry = entries.getNextEntry()) {
+                anyEntry = true;
+                byte[] bytes = entries.readNBytes(left + 1);
+                if (bytes.length > left) {
+                    throw new IllegalArgumentException(FILES_TOO_LARGE.formatted(location, MAX_BYTES));
+                }
+                left -= bytes.length;
+                if (!entry.isDirectory() && FILES.contains(entry.getName())) {
+                    files.put(entry.getName(), new String(bytes, StandardCharsets.UTF_8));
+                }
+            }
+        } catch (IOException e) {
+            throw new IllegalArgumentException(NOT_A_ZIP.formatted(location), e);
+        }
+        if (!anyEntry) {
+            throw new IllegalArgumentException(NOT_A_ZIP.formatted(location));
+        }
+        return files;
+    }
+
+    // Whether key is the private key of certificate, the first of a chain, as a TLS server's must be; a key of another
+    // algorithm is not.
+    private static boolean isPair(PrivateKey key, X509Certificate certificate) {
+        try {
+            return Pem.isPair(key, certificate.getPublicKey());
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private static List<X509Certificate> certificates(String location, String name, Map<String, String> files) {
+        try {
+            return Pem.parseCertificates(files.get(name));
+        } catch (CertificateMaterialException e) {
+            throw new IllegalArgumentException(CERTIFICATES_NOT_READ.formatted(name, location, e.getMessage()), e);
+        }
+    }
+
+    // The properties naming a node's trust store, each with that prefix.
+    private static void putTrustStore(Map<String, String> properties, String prefix, String password) {
+        properties.put(prefix + "truststore.type", STORE_TYPE);
+        properties.put(prefix + "truststore.location", TRUST_STORE);
+        properties.put(prefix + "truststore.password", password);
+    }
+
+    // A store's password, random, of letters, digits, '-' and '_'.
+    private static String password() {
+        byte[] bytes = new byte[24];
+        new SecureRandom().nextBytes(bytes);
+        return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
+    }
+
+    private interface StoreFiller {
+        void fill(KeyStore store) throws GeneralSecurityException;
+    }
+
+    // A new JKS store, filled, as the bytes of its file, with that password.
+    private static byte[] store(String password, StoreFiller filler) {
+        try {
+            KeyStore store = KeyStore.getInstance(STORE_TYPE.toUpperCase(Locale.ROOT));
+            store.load(null, null);
+            filler.fill(store);
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            store.store(out, password.toCharArray());
+            return out.toByteArray();
+        } catch (GeneralSecurityException e) {
+            throw new IllegalStateException("Could not make a key store: " + e.getMessage(), e);
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+}

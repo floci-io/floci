@@ -68,8 +68,22 @@ holds the policy, generated from those pages (`make sns-default-topic-policy-syn
 A policy may only grant SNS's own actions: `AddPermission`, and a `Policy` set through
 `SetTopicAttributes` or `CreateTopic`, answer `InvalidParameter` ("Policy statement action out of
 service scope!") for an `sns:` action SNS does not have, such as `sns:PublishBatch`, which AWS
-covers with `sns:Publish`. `Receive` is accepted, and action names in a policy are matched
-ignoring case. Wildcards, `NotAction` and other services' actions are not checked.
+covers with `sns:Publish`. The actions are SNS's in the AWS Service Reference and `Receive`, which no
+operation has and which AWS's emulator of SNS records a topic policy granting
+(`sns-topic-policy-actions.json`, `tools/aws/fetch_sns_topic_policy_actions.py`). Action names in a
+policy are matched ignoring case, and `AddPermission`'s as written. Wildcards, `NotAction` and other
+services' actions are not checked.
+A request naming another account's topic by its ARN acts on that topic, in the account that owns it:
+`Publish`, `Subscribe`, `DeleteTopic`, `GetTopicAttributes`, `SetTopicAttributes`, `AddPermission`,
+`RemovePermission`, `ListSubscriptionsByTopic` and `ListTagsForResource`, the actions the
+[developer guide's table](https://docs.aws.amazon.com/sns/latest/dg/sns-access-policy-language-api-permissions-reference.html)
+says a topic policy grants that Floci serves. `TagResource` and `UntagResource` change the topic their
+ARN names too ("The ARN of the topic to which to add tags"); the table lists neither, so IAM still
+checks them on the caller's topic of that name as well. Under IAM enforcement a request of one of the
+table's actions is checked on that topic alone, never also on a topic of that name in the caller's
+account, and a tag condition reads the owner's topic's tags: the generated request resources mark
+each of those actions' topics as read in its own account (`inItsAccount`), from the same vendored
+table.
 Under IAM enforcement the topic policy decides what AWS services may publish to the topic, such as
 [SES's event destinations and notifications](ses.md#iam-enforcement), and takes part in an IAM
 caller's request the way any [resource-based policy](iam.md#resource-based-policies) does, over the

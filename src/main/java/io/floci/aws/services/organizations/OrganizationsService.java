@@ -74,9 +74,7 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
 
     private static final String ID_ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789";
 
-    static final String FULL_AWS_ACCESS_POLICY_ID = "p-FullAWSAccess";
-    private static final String FULL_AWS_ACCESS_CONTENT =
-            "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Action\":\"*\",\"Resource\":\"*\"}]}";
+    private static final FullAwsAccessPolicy FULL_AWS_ACCESS = FullAwsAccessPolicy.get();
 
     static final String SERVICE_CONTROL_POLICY = "SERVICE_CONTROL_POLICY";
     private static final String RESOURCE_CONTROL_POLICY = "RESOURCE_CONTROL_POLICY";
@@ -1238,7 +1236,7 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
                     policy.setName(CONTROL_TOWER_GUARDRAIL_NAME);
                     policy.setDescription("Control Tower governance marker for registered OUs");
                     policy.setType(SERVICE_CONTROL_POLICY);
-                    policy.setContent(FULL_AWS_ACCESS_CONTENT);
+                    policy.setContent(FULL_AWS_ACCESS.document());
                     policy.setAwsManaged(false);
                     policy.setOrganizationId(organization.getId());
                     policy.setArn(policyArn(organization, CONTROL_TOWER_GUARDRAIL_ID, SERVICE_CONTROL_POLICY));
@@ -1484,9 +1482,11 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
     /**
      * The tags Organizations keeps on the account, root, OU, policy or resource policy {@code arn} names, in the
      * organization and management account it names, matched on the whole ARN, as ListTagsForResource lists them;
-     * none for an ARN naming nothing it keeps tags on. IAM reads them for an {@code aws:ResourceTag} condition.
+     * none for an ARN naming nothing it keeps tags on. The ARN of a policy AWS manages names no organization, so its
+     * tags are those {@code callerAccountId}'s organization gave it. IAM reads them for an {@code aws:ResourceTag}
+     * condition.
      */
-    public Map<String, String> storedTags(String arn) {
+    public Map<String, String> storedTags(String callerAccountId, String arn) {
         if (!AwsArnUtils.isArnFor(arn, "organizations")) {
             return Map.of();
         }
@@ -1496,8 +1496,11 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
             return Map.of();
         }
         String id = parts[parts.length - 1];
-        return organizationById(parts[1])
-                .filter(organization -> organization.getMasterAccountId().equals(parsed.accountId()))
+        Optional<Organization> named = namesManagedPolicy(parsed)
+                ? organizationWithManagedPolicy(callerAccountId, arn)
+                : organizationById(parts[1])
+                        .filter(organization -> organization.getMasterAccountId().equals(parsed.accountId()));
+        return named
                 .flatMap(organization -> heldTags(organization, id, arn))
                 .<Map<String, String>>map(LinkedHashMap::new)
                 .orElse(Map.of());
@@ -1670,6 +1673,30 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
         return organizations.getForAccount(management, path[1])
                 .filter(organization -> management.equals(organization.getMasterAccountId()))
                 .map(Organization::getResourcePolicyContent);
+    }
+
+    /**
+     * The organization of {@code callerAccountId} when {@code arn} is of a policy AWS manages in it. Such an ARN names
+     * no organization, so whose delegation policy governs a request on it is told by who asks.
+     */
+    Optional<Organization> organizationWithManagedPolicy(String callerAccountId, String arn) {
+        if (!AwsArnUtils.isArnFor(arn, "organizations")) {
+            return Optional.empty();
+        }
+        AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
+        if (!namesManagedPolicy(parsed)) {
+            return Optional.empty();
+        }
+        String id = parsed.resource().substring(parsed.resource().lastIndexOf('/') + 1);
+        return findOrganizationForAccount(callerAccountId)
+                .filter(organization -> policies.getForAccount(organization.getMasterAccountId(), id)
+                        .filter(policy -> policy.isAwsManaged() && arn.equals(policy.getArn()))
+                        .isPresent());
+    }
+
+    /** Whether {@code arn} has, in place of an account, what the ARN of a policy AWS manages has there. */
+    private static boolean namesManagedPolicy(AwsArnUtils.Arn arn) {
+        return FULL_AWS_ACCESS.arn().accountId().equals(arn.accountId());
     }
 
     public ResourcePolicyView describeResourcePolicy(String callerAccountId) {
@@ -2245,17 +2272,17 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
 
     private void createFullAwsAccessPolicy(Organization organization, String rootId, String masterAccountId) {
         OrganizationPolicy policy = new OrganizationPolicy();
-        policy.setId(FULL_AWS_ACCESS_POLICY_ID);
-        policy.setName("FullAWSAccess");
-        policy.setDescription("Allows access to every operation");
-        policy.setType(SERVICE_CONTROL_POLICY);
+        policy.setId(FULL_AWS_ACCESS.id());
+        policy.setName(FULL_AWS_ACCESS.name());
+        policy.setDescription(FULL_AWS_ACCESS.description());
+        policy.setType(FULL_AWS_ACCESS.type());
         policy.setAwsManaged(true);
-        policy.setContent(FULL_AWS_ACCESS_CONTENT);
+        policy.setContent(FULL_AWS_ACCESS.document());
         policy.setOrganizationId(organization.getId());
-        policy.setArn(policyArn(organization, FULL_AWS_ACCESS_POLICY_ID, SERVICE_CONTROL_POLICY));
+        policy.setArn(arn(FULL_AWS_ACCESS.arn().accountId(), FULL_AWS_ACCESS.arn().resource()));
         policy.getTargets().add(rootId);
         policy.getTargets().add(masterAccountId);
-        policies.putForAccount(masterAccountId, FULL_AWS_ACCESS_POLICY_ID, policy);
+        policies.putForAccount(masterAccountId, FULL_AWS_ACCESS.id(), policy);
     }
 
     /**
@@ -2263,10 +2290,10 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
      * denied everything the moment it is created.
      */
     private void attachFullAwsAccess(Organization organization, String targetId) {
-        policies.getForAccount(organization.getMasterAccountId(), FULL_AWS_ACCESS_POLICY_ID)
+        policies.getForAccount(organization.getMasterAccountId(), FULL_AWS_ACCESS.id())
                 .ifPresent(policy -> {
                     policy.getTargets().add(targetId);
-                    policies.putForAccount(organization.getMasterAccountId(), FULL_AWS_ACCESS_POLICY_ID, policy);
+                    policies.putForAccount(organization.getMasterAccountId(), FULL_AWS_ACCESS.id(), policy);
                 });
     }
 

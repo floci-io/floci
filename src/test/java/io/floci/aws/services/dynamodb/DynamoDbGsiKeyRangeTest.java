@@ -2,14 +2,17 @@ package io.floci.aws.services.dynamodb;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.dynamodb.model.AttributeDefinition;
 import io.floci.aws.services.dynamodb.model.GlobalSecondaryIndex;
 import io.floci.aws.services.dynamodb.model.KeySchemaElement;
 import io.floci.aws.services.dynamodb.model.TableDefinition;
 import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedClass;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -33,14 +36,24 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * Every sort key condition on a global secondary index selects its own rows, in both directions and at every page size.
  * The order of the values is the documented one of ScanIndexForward: numeric, by UTF-8 bytes and by unsigned bytes.
  */
+@ParameterizedClass
+@EnumSource(DynamoDbNativeEngine.class)
 class DynamoDbGsiKeyRangeTest {
+
+    private final DynamoDbNativeEngine engine;
 
     private static final String REGION = "us-east-1";
     private static final String TABLE = "Ranges";
     private static final String INDEX = "ByGroup";
 
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
-    private final DynamoDbService service = new DynamoDbService(new InMemoryStorage<>());
+    private final DynamoDbService service;
+
+    DynamoDbGsiKeyRangeTest(DynamoDbNativeEngine engine) {
+        this.engine = engine;
+        this.service = new DynamoDbService(engine, new InMemoryStorage<>(), new InMemoryStorage<>(),
+                new RegionResolver(REGION, "000000000000"), null);
+    }
 
     record Range(String type, List<String> ordered, String operator, int bound) {
         @Override
@@ -161,9 +174,10 @@ class DynamoDbGsiKeyRangeTest {
             "r BETWEEN :w AND :v, -, -"})
     void aPageEvaluatesOnlyItsOwnRowsOfALargePartition(String condition, String forward, String backward) {
         TableDefinition table = createTable("N");
-        DynamoDbIndexRows rows = new DynamoDbIndexRows(table, DynamoDbAccessPath.resolve(table, INDEX));
+        DynamoDbTableItems items = engine.newItems();
+        items.updateIndexes(table);
         for (int i = 0; i < 2000; i++) {
-            rows.put("k" + i, item("g", "id" + i, value("N", String.valueOf(i))));
+            items.put("k" + i, item("g", "id" + i, value("N", String.valueOf(i))));
         }
         JsonNode values = mapper.readTree("""
                 {":v": {"N": "1500"}, ":w": {"N": "1510"}, ":gap": {"N": "1500.5"}}""");
@@ -177,9 +191,9 @@ class DynamoDbGsiKeyRangeTest {
                 start.set("r", bound.value());
             }
             AtomicInteger evaluated = new AtomicInteger();
-            DynamoDbPage page = DynamoDbPage.read(rows.range(
-                    rows.position(start, bound == null ? direction : bound.inclusive() == direction),
-                    rows.position(partitionKey, !direction), direction),
+            DynamoDbPage page = items.read(table, new DynamoDbRange(DynamoDbAccessPath.resolve(table, INDEX),
+                    new DynamoDbRange.KeyEdge(start, bound == null ? direction : bound.inclusive() == direction),
+                    new DynamoDbRange.KeyEdge(partitionKey, !direction), direction),
                     item -> {
                         evaluated.incrementAndGet();
                         return ExpressionEvaluator.evaluate(parsed, item, null, values);

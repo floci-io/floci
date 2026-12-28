@@ -95,6 +95,7 @@ quarkus:
         - pricing-snapshots/**
         - ui/*.html
         - appsync/*.mjs
+        - amplifyuibuilder/*.js
         - lambdaweb/*.mjs
         - emr/*.py
         - ec2/*.yaml
@@ -116,6 +117,7 @@ quarkus:
         - redshift/*.sql
         - dsql/*.sql
         - i18n/*.properties
+        - text/snowball/*
         - floci/version.properties
         - org/apache/velocity/runtime/defaults/*.properties
         # DriverManager finds the JDBC drivers through ServiceLoader, and the MySQL
@@ -569,6 +571,7 @@ floci:
       transaction-conflicts-enabled: false # FLOCI_SERVICES_DYNAMODB_TRANSACTION_CONFLICTS_ENABLED. Busy items cancel overlapping transactions (native engine).
       randomize-attribute-order: true      # FLOCI_SERVICES_DYNAMODB_RANDOMIZE_ATTRIBUTE_ORDER. Shuffle attributes and map keys where AWS does (native engine).
       backend: native                      # FLOCI_SERVICES_DYNAMODB_BACKEND: native or local
+      native-engine: v1                    # FLOCI_SERVICES_DYNAMODB_NATIVE_ENGINE: v1 or v2. How the native backend keeps items in memory.
       # local-endpoint: http://dynamodb-local:8000   # FLOCI_SERVICES_DYNAMODB_LOCAL_ENDPOINT
       local-connect-timeout-seconds: 2     # FLOCI_SERVICES_DYNAMODB_LOCAL_CONNECT_TIMEOUT_SECONDS
       local-request-timeout-seconds: 10    # FLOCI_SERVICES_DYNAMODB_LOCAL_REQUEST_TIMEOUT_SECONDS
@@ -753,6 +756,8 @@ floci:
       proxy-max-connections: 100                  # Max concurrent proxy connections before new ones are refused
       aurora-auto-pause-enabled: true             # FLOCI_SERVICES_RDS_AURORA_AUTO_PAUSE_ENABLED; pause a MinCapacity=0 Aurora cluster after SecondsUntilAutoPause without connections
       aurora-resume-delay-millis: 0               # FLOCI_SERVICES_RDS_AURORA_RESUME_DELAY_MILLIS; hold the first connection this long while a paused cluster resumes (Aurora takes about 15000)
+    pi:
+      enabled: true                               # FLOCI_SERVICES_PI_ENABLED; requires RDS
     rds-data:
       enabled: true
       transaction-ttl-seconds: 180
@@ -1339,6 +1344,8 @@ floci:
         image: "node:22-alpine"
     s3vectors:
       enabled: true
+      server-access-logs-enabled: true       # FLOCI_SERVICES_S3VECTORS_SERVER_ACCESS_LOGS_ENABLED - deliver server access logs for vector buckets with logging configured
+      server-access-logs-flush-interval-seconds: 60  # FLOCI_SERVICES_S3VECTORS_SERVER_ACCESS_LOGS_FLUSH_INTERVAL_SECONDS
     s3tables:
       enabled: true
     iot:
@@ -1439,6 +1446,8 @@ floci:
       default-build-image: "node:22"           # FLOCI_SERVICES_AMPLIFY_DEFAULT_BUILD_IMAGE
     amplifyuibuilder:
       enabled: true
+      # docker-network: floci-network
+      codegen-image: "node:22-alpine"          # FLOCI_SERVICES_AMPLIFYUIBUILDER_CODEGEN_IMAGE
     imagebuilder:
       enabled: true
     rolesanywhere:

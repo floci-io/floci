@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 import regen_rest_routes as r
+from served_namespaces import reference_namespaces
 
 
 def model(protocol: str, api_version: str, **operations: tuple[str, str]) -> dict:
@@ -69,7 +70,6 @@ def test_each_operation_keeps_its_method_and_request_uri_under_its_scope():
 
 
 def test_scopes_read_each_models_latest_api_version_signing_name_or_endpoint_prefix(tmp_path, monkeypatch):
-    monkeypatch.setattr(r, "MODELS", ("apigatewayv2", "s3control", "efs"))
     versions = {
         # The latest API version is the one read: the older one's metadata would give another scope.
         "apigatewayv2": {"2017-01-01": signed(model("rest-json", "2017-01-01"), "apigateway-old"),
@@ -170,7 +170,6 @@ def test_an_older_api_version_signed_for_another_scope_or_taking_anothers_route_
 
 
 def test_every_api_version_of_a_model_is_loaded(tmp_path, monkeypatch):
-    monkeypatch.setattr(r, "MODELS", ("lambda",))
     for version in ("2014-11-11", "2015-03-31"):
         directory = tmp_path / "lambda" / version
         directory.mkdir(parents=True)
@@ -190,7 +189,7 @@ def test_check_passes_on_a_fresh_generation_and_fails_on_a_stale_one(tmp_path, m
     monkeypatch.setattr(r, "DOCUMENTED", {})
     monkeypatch.setattr(r, "ROUTED", {})
     monkeypatch.setattr(r, "LEGACY", {})
-    for name in r.MODELS:
+    for name in ("lambda", "s3"):
         directory = tmp_path / "data" / name / "2020-01-01"
         directory.mkdir(parents=True)
         with gzip.open(directory / "service-2.json.gz", "wt", encoding="utf-8") as f:
@@ -359,14 +358,77 @@ def test_a_non_denial_error_does_not_supply_the_denial_status():
     assert "accessDeniedStatus" not in doc["models"]["quicksight"]
 
 
-def test_models_sharing_a_scope_must_agree_on_the_denial_status():
+def test_models_sharing_a_scope_each_keep_their_own_denial_status():
+    """Kinesis Video Streams answers 401, and its WebRTC storage, signed for the same name, 403."""
     first = model("rest-json", "2020-01-01", GetThing=("GET", "/things/{Name}"))
-    second = model("rest-json", "2020-01-01", GetThing=("GET", "/things/{Name}"))
-    for service, status in ((first, 401), (second, 403)):
-        service["operations"]["GetThing"]["errors"] = [{"shape": "AccessDeniedException"}]
+    second = model("rest-json", "2020-01-01", GetOther=("GET", "/others/{Name}"))
+    for service, operation, status in ((first, "GetThing", 401), (second, "GetOther", 403)):
+        service["metadata"]["endpointPrefix"] = "kinesisvideo"
+        service["operations"][operation]["errors"] = [{"shape": "AccessDeniedException"}]
         service["shapes"] = {"AccessDeniedException": {"error": {"httpStatusCode": status}}}
-    with pytest.raises(SystemExit, match="conflicting access-denied HTTP statuses"):
-        r.build({"lambda": first, "lambda-microvms": second}, "botocore test")
+    models = r.build({"kinesisvideo": first, "kinesis-video-webrtc-storage": second}, "botocore test")["models"]
+    assert {name: entry["accessDeniedStatus"] for name, entry in models.items()} == {
+        "kinesisvideo": 401, "kinesis-video-webrtc-storage": 403}
+
+
+def test_an_operation_no_request_can_be_told_apart_as_is_left_out_with_its_reason(monkeypatch):
+    first = model("rest-json", "2020-01-01", PrepareAgent=("POST", "/agents/{agentId}/"))
+    second = model("rest-json", "2020-01-01", InvokeInlineAgent=("POST", "/agents/{sessionId}"),
+                   Retrieve=("POST", "/retrieve"))
+    for service in (first, second):
+        service["metadata"]["endpointPrefix"] = "bedrock"
+    models = {"bedrock-agent": first, "bedrock-agent-runtime": second}
+    built = r.build(models, "botocore test")
+    entry = json.loads(r.render(built))["models"]["bedrock-agent-runtime"]
+    assert set(entry["operations"]) == {"Retrieve"} and set(entry["notRouted"]) == {"InvokeInlineAgent"}
+    monkeypatch.setattr(r, "NOT_ROUTED", {})
+    with pytest.raises(SystemExit, match="cannot tell apart"):
+        r.build(models, "botocore test")
+    # A reason outliving its operation fails.
+    monkeypatch.setattr(r, "NOT_ROUTED", {"bedrock-agent": {"Gone": "no longer there"}})
+    with pytest.raises(SystemExit, match="Gone"):
+        r.build(models, "botocore test")
+
+
+def test_a_deprecated_operation_gives_way_to_one_of_its_own_model_alone():
+    old = model("rest-json", "2020-01-01", StartImport=("POST", "/imports/"))
+    new = model("rest-json", "2020-01-01", ListImports=("POST", "/imports/"))
+    old["operations"]["StartImport"]["deprecated"] = True
+    for service in (old, new):
+        service["metadata"]["endpointPrefix"] = "lex"
+    with pytest.raises(SystemExit, match="cannot tell apart"):
+        r.build({"lex-one": old, "lex-two": new}, "botocore test")
+    both = model("rest-json", "2020-01-01", StartImport=("POST", "/imports/"), ListImports=("POST", "/imports/"))
+    both["operations"]["StartImport"]["deprecated"] = True
+    assert set(r.build({"lex-one": both}, "botocore test")["models"]["lex-one"]["operations"]) == {
+        "StartImport", "ListImports"}
+
+
+def test_every_model_whose_latest_api_version_speaks_rest_is_read(tmp_path):
+    for name, version, protocol in (("svc", "2020-01-01", "json"), ("svc", "2021-01-01", "rest-json"),
+                                    ("xml", "2020-01-01", "rest-xml"), ("query", "2020-01-01", "query"),
+                                    ("moved", "2020-01-01", "rest-json"), ("moved", "2021-01-01", "json")):
+        directory = tmp_path / name / version
+        directory.mkdir(parents=True)
+        (directory / "service-2.json").write_text(json.dumps(model(protocol, version, Ping=("GET", "/ping"))))
+    (tmp_path / "empty").mkdir()
+    assert r.model_names(tmp_path) == ("svc", "xml")
+
+
+def test_a_model_not_read_signs_for_a_name_the_reference_has_no_namespace_for():
+    data, _ = r.resolve_botocore_data(None)
+    scopes = json.loads((r.REPO_ROOT / "src/main/resources/aws/iam-authorized-actions.json").read_text(
+        encoding="utf-8"))["scopeNamespaces"]
+    for name in r.NOT_READ:
+        assert name not in r.model_names(data)
+        scope = r.credential_scope(r.load_model(r.latest_model_dir(data, name)))
+        assert scopes.get(scope, scope) not in reference_namespaces()
+
+
+def test_the_vendored_models_are_those_botocore_gives_and_not_the_documented_endpoints(tmp_path):
+    vendored = tmp_path / "rest-routes.json"
+    vendored.write_text(json.dumps({"models": {"svc": {}, "page": {"documented": {}}}}))
+    assert r.routed_models(vendored) == {"svc"}
 
 
 @pytest.mark.parametrize("name", ["controltower", "fis", "resource-explorer-2", "signer"])
@@ -781,7 +843,7 @@ def test_check_carries_the_documented_routes_over_and_verify_compares_them_with_
     monkeypatch.setattr(r, "DOCUMENTED", {"glue-iceberg-rest": glue})
     monkeypatch.setattr(r, "ROUTED", {})
     monkeypatch.setattr(r, "LEGACY", {})
-    for name in r.MODELS:
+    for name in ("lambda", "s3"):
         directory = tmp_path / "data" / name / "2020-01-01"
         directory.mkdir(parents=True)
         with gzip.open(directory / "service-2.json.gz", "wt", encoding="utf-8") as f:
@@ -1040,7 +1102,6 @@ def test_a_regeneration_reads_a_routed_endpoint_from_its_vendored_file_and_check
                                                                                                monkeypatch):
     vendored = tmp_path / "bedrock-responses-routes.json"
     vendored.write_text(json.dumps(responses_source()), encoding="utf-8")
-    monkeypatch.setattr(r, "MODELS", ("bedrock", "bedrock-runtime"))
     monkeypatch.setattr(r, "DOCUMENTED", {})
     monkeypatch.setattr(r, "ROUTED", {"bedrock-runtime-openai": vendored})
     monkeypatch.setattr(r, "LEGACY", {})

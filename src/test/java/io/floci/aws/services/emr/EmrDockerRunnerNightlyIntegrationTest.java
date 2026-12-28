@@ -379,6 +379,109 @@ class EmrDockerRunnerNightlyIntegrationTest {
     }
 
     @Test
+    void aClusterWhoseSecurityConfigurationEncryptsItsLocalDisksCarriesItsHdfsBlocksEncryptedWithAes() {
+        String securityConfiguration = "docker-runner-local-disk-" + System.nanoTime();
+        emr("CreateSecurityConfiguration", JSON.createObjectNode().put("Name", securityConfiguration)
+                .put("SecurityConfiguration", """
+                    {"EncryptionConfiguration": {"EnableInTransitEncryption": false, "EnableAtRestEncryption": true,
+                      "AtRestEncryptionConfiguration": {"LocalDiskEncryptionConfiguration": {
+                        "EncryptionKeyProviderType": "AwsKms",
+                        "AwsKmsKey": "arn:aws:kms:us-east-1:000000000000:key/disks"}}}}""").toString())
+                .then().statusCode(200);
+        cleanup.register(() -> emr("DeleteSecurityConfiguration", "{\"Name\":\"" + securityConfiguration + "\"}"));
+        startCluster("[]", null, "", securityConfiguration);
+
+        // A step's copies into the cluster's HDFS and back out go through its DataNode, which asks for encryption.
+        assertEquals("COMPLETED", runStep("command-runner.jar", "s3-dist-cp",
+                "--src", s3Uri("in/"), "--dest", "hdfs:///encrypted/"));
+        assertEquals("COMPLETED", runStep("command-runner.jar", "s3-dist-cp",
+                "--src", "hdfs:///encrypted/", "--dest", s3Uri("encrypted/")));
+        assertEquals(WORDS,
+                s3.getObjectAsBytes(request -> request.bucket(bucket).key("encrypted/words.txt")).asUtf8String());
+        // A Hadoop client logging its handshake with the DataNode.
+        String saslLogged = "printf '%s\\n' 'log4j.rootLogger=WARN,console'"
+                + " 'log4j.appender.console=org.apache.log4j.ConsoleAppender'"
+                + " 'log4j.appender.console.layout=org.apache.log4j.PatternLayout'"
+                + " 'log4j.logger.org.apache.hadoop.hdfs.protocol.datatransfer.sasl=DEBUG'"
+                + " > /tmp/floci-sasl-log4j.properties"
+                + " && HADOOP_CLIENT_OPTS=-Dlog4j.configuration=file:/tmp/floci-sasl-log4j.properties";
+        // A step's own client, with the step's configuration, reads the block encrypted with AES, and fails otherwise.
+        assertEquals("COMPLETED", runStep("command-runner.jar", "bash", "-c", saslLogged
+                + " hadoop fs -cat hdfs:///encrypted/words.txt 2>&1"
+                + " | grep -q 'Client using cipher suite AES/CTR/NoPadding'"));
+        // So does a client on the node, with the node's configuration.
+        String hdfs = ContainerStorageHelper.dockerName(config, "emr-" + clusterId + "-hdfs");
+        ContainerExec.Result read = ContainerExec.runMerged(lifecycle.getDockerClient(), hdfs,
+                new String[]{"bash", "-c", saslLogged + " hdfs dfs -cat hdfs:///encrypted/words.txt"}, 120);
+        assertEquals(0, read.exitCode(), read.summary());
+        assertTrue(read.stdout().contains("Client using cipher suite AES/CTR/NoPadding"), read.stdout());
+        assertTrue(read.stdout().contains("a b a") && read.stdout().contains("c b a"), read.stdout());
+    }
+
+    @Test
+    void aClusterWhoseSecurityConfigurationEncryptsInTransitServesItsShuffleAndHdfsWebOverTlsWithItsPemCertificates() {
+        String securityConfiguration = inTransitSecurityConfiguration();
+        startCluster("[]", null, ",{\"Name\":\"core\",\"InstanceRole\":\"CORE\",\"InstanceType\":\"m5.xlarge\","
+                + "\"InstanceCount\":1}", securityConfiguration);
+
+        // Its reducer, on the core node, fetches the mapper's output from the node's NodeManager, which serves it only
+        // over TLS.
+        assertEquals("COMPLETED", runSingleTaskStreamingStep("command-runner.jar",
+                "-files", side("mapper.py", "reducer.py"), "-mapper", "python3 mapper.py",
+                "-reducer", "python3 reducer.py", "-input", s3Uri("in/"), "-output", s3Uri("shuffled/")));
+        assertEquals(WORD_COUNTS, counts("shuffled/"));
+        // With the certificate of the zip file, valid for the node's name.
+        String core = ContainerStorageHelper.dockerName(config, "emr-" + clusterId + "-node-1-1");
+        ContainerExec.Result handshake = ContainerExec.runMerged(lifecycle.getDockerClient(), core,
+                new String[]{"bash", "-c", "printf '%s' \"$1\" > /tmp/floci-ca.pem && openssl s_client"
+                        + " -connect \"$(hostname):13562\" -CAfile /tmp/floci-ca.pem -verify_return_error"
+                        + " -verify_hostname \"$(hostname)\" < /dev/null", "_",
+                EmrCertificateFixtures.CERTIFICATE.certificatePem()}, 120);
+        assertEquals(0, handshake.exitCode(), handshake.summary());
+        assertTrue(handshake.stdout().contains("Verify return code: 0 (ok)"), handshake.stdout());
+        // Its DataNode, and the primary node's NameNode, serve their web interfaces over TLS with it as well, valid
+        // for their names, and over HTTP beside.
+        ContainerExec.Result web = ContainerExec.runMerged(lifecycle.getDockerClient(), core,
+                new String[]{"bash", "-c", "printf '%s' \"$1\" > /tmp/floci-ca.pem"
+                        + " && for url in \"https://$FLOCI_HDFS_HOST:9871\" \"https://$(hostname):9865\""
+                        + " \"http://$FLOCI_HDFS_HOST:9870\" \"http://$(hostname):9864\"; do"
+                        + " curl -sSf -m 20 --cacert /tmp/floci-ca.pem \"$url/jmx\" > /dev/null || exit; done", "_",
+                EmrCertificateFixtures.CERTIFICATE.certificatePem()}, 120);
+        assertEquals(0, web.exitCode(), web.summary());
+    }
+
+    @Test
+    void aClusterWhoseSecurityConfigurationEncryptsInTransitRunsItsSparkStepsWithAesEncryptedRpc() {
+        String securityConfiguration = inTransitSecurityConfiguration();
+        put("side/rpc.py", """
+                import sys
+                from pyspark.sql import SparkSession
+                spark = SparkSession.builder.getOrCreate()
+                sc = spark.sparkContext
+                keys = sc.parallelize(range(1000), 4).map(lambda x: (x % 7, 1)).reduceByKey(lambda a, b: a + b).count()
+                conf = sc.getConf()
+                where = " ".join([sc.master, conf.get("spark.authenticate"), conf.get("spark.network.crypto.enabled"),
+                                  str(keys)])
+                spark.createDataFrame([(where,)], ["value"]).coalesce(1).write.text(sys.argv[1])
+                """);
+        startCluster("[]", null, "", securityConfiguration);
+
+        // Its driver, in the step's container, authenticates its executors, on the primary node, with Spark's AES-based
+        // protocol, which logs each one it lets in, and the step fails without one.
+        String logged = "printf '%s\\n' 'rootLogger.level = warn' 'rootLogger.appenderRef.stdout.ref = console'"
+                + " 'appender.console.type = Console' 'appender.console.name = console'"
+                + " 'appender.console.layout.type = PatternLayout' 'appender.console.layout.pattern = %p %c{1}: %m%n'"
+                + " 'logger.crypto.name = org.apache.spark.network.crypto' 'logger.crypto.level = debug'"
+                + " > /tmp/floci-rpc-log4j2.properties"
+                + " && spark-submit --driver-java-options"
+                + " -Dlog4j.configurationFile=file:/tmp/floci-rpc-log4j2.properties "
+                + s3Uri("side/rpc.py") + " " + s3Uri("rpc/") + " > /tmp/floci-rpc.log 2>&1;"
+                + " grep -q 'AuthRpcHandler: Authorization successful' /tmp/floci-rpc.log";
+        assertEquals("COMPLETED", runStep("command-runner.jar", "bash", "-c", logged));
+        assertEquals("yarn true true 7\n", partFiles("rpc/"));
+    }
+
+    @Test
     void aClustersSparkEnvExportReachesItsSparkStepsDriver() {
         put("side/env.py", """
                 import os, sys
@@ -528,14 +631,39 @@ class EmrDockerRunnerNightlyIntegrationTest {
 
     /** The same, with the instance groups {@code moreGroups}, each led by a comma, after its primary node's. */
     private void startCluster(String configurations, String logUri, String moreGroups) {
+        startCluster(configurations, logUri, moreGroups, null);
+    }
+
+    /** The same, with {@code securityConfiguration} as its SecurityConfiguration when that is not null. */
+    private void startCluster(String configurations, String logUri, String moreGroups, String securityConfiguration) {
         clusterId = emr("RunJobFlow", "{\"Name\":\"docker-runner\",\"ReleaseLabel\":\"emr-7.5.0\","
                 + (logUri == null ? "" : "\"LogUri\":\"" + logUri + "\",")
+                + (securityConfiguration == null ? ""
+                        : "\"SecurityConfiguration\":\"" + securityConfiguration + "\",")
                 + "\"Applications\":[{\"Name\":\"Hadoop\"},{\"Name\":\"Spark\"}],"
                 + "\"Configurations\":" + configurations + ","
                 + "\"Instances\":{\"KeepJobFlowAliveWhenNoSteps\":true,\"InstanceGroups\":[{\"Name\":\"primary\","
                 + "\"InstanceRole\":\"MASTER\",\"InstanceType\":\"m5.xlarge\",\"InstanceCount\":1}" + moreGroups + "]}}")
                 .then().statusCode(200).extract().jsonPath().getString("JobFlowId");
         cleanup.register(() -> terminateClusterAndAwaitCleanup(clusterId, emrService));
+    }
+
+    /**
+     * A security configuration of in-transit encryption with EmrCertificateFixtures' PEM certificates, in a zip file in
+     * the test's bucket, by its name.
+     */
+    private String inTransitSecurityConfiguration() {
+        String name = "docker-runner-in-transit-" + System.nanoTime();
+        s3.putObject(request -> request.bucket(bucket).key("certificates/certs.zip"),
+                RequestBody.fromBytes(EmrCertificateFixtures.certificatesZip()));
+        emr("CreateSecurityConfiguration", JSON.createObjectNode().put("Name", name)
+                .put("SecurityConfiguration", """
+                    {"EncryptionConfiguration": {"EnableInTransitEncryption": true, "EnableAtRestEncryption": false,
+                      "InTransitEncryptionConfiguration": {"TLSCertificateConfiguration": {
+                        "CertificateProviderType": "PEM", "S3Object": "%s"}}}}"""
+                        .formatted(s3Uri("certificates/certs.zip"))).toString()).then().statusCode(200);
+        cleanup.register(() -> emr("DeleteSecurityConfiguration", "{\"Name\":\"" + name + "\"}"));
+        return name;
     }
 
     /** Runs a tiny streaming fixture with one mapper and one reducer. */

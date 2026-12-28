@@ -20,6 +20,8 @@ well, and its tags are kept in the tagging store.
 | `GetResources` | Lists tagged resources, with ARN, tag, resource type, and pagination filters |
 | `GetTagKeys` | Lists distinct tag keys for the current region |
 | `GetTagValues` | Lists distinct values for a requested tag key in the current region |
+| `ListRequiredTags` | Lists the tag keys the account's effective tag policy requires, by resource type |
+| `GetComplianceSummary` | Counts the resources of the organization's accounts that do not comply with their tag policy |
 
 `TagResources` and `UntagResources` return an empty `FailedResourcesMap` on
 success. An ARN the owning service rejected is listed there with that
@@ -127,6 +129,45 @@ to the calling account. An ARN with an empty account segment, such as an API
 Gateway ARN, only leaves the account out of the ARN; the resource is still
 listed for the account that owns it.
 
+## Required tags
+
+`ListRequiredTags` reads the caller's effective tag policy in
+[Organizations](organizations.md): each resource type in a tag's
+`report_required_tag_for` is returned with its CloudFormation types and the
+keys required on it, in resource type order. A tag without a `tag_key` is
+listed in lowercase, the default capitalization of a tag policy. `<service>:ALL_SUPPORTED` stands
+for every type of the service that AWS's Organizations user guide lists with
+reporting of required tags, and a type it does not list that way is left out.
+An account outside an organization, or without a tag policy, has none. AWS
+does not document what it returns in those cases, nor the default page size,
+which is 200 in Floci. A `NextToken` is valid for 15 minutes, as in AWS.
+
+## Tag policy compliance
+
+`GetResources` with `IncludeComplianceDetails` compares each resource with the
+account's effective tag policy, and `ExcludeCompliantResources` keeps the
+noncompliant ones. For each tag of the policy:
+
+| Member | Holds |
+|---|---|
+| `NoncompliantKeys` | The resource's key, when its capitalization is not the policy's |
+| `KeysWithNoncompliantValues` | The policy's key, when the resource has it with another capitalization or value |
+| `MissingTagKeys` | The policy's key, when it is required on the resource's type and the resource lacks it |
+
+A value of the policy can have a `*` wildcard. Any capitalization will do for a
+required key the policy gives none. A resource without tags complies, as AWS
+leaves untagged resources out, and so does any resource of an account without a
+tag policy.
+
+`GetComplianceSummary` counts the noncompliant resources of every account of
+the organization, or of the accounts, OUs or root in `TargetIdFilters`, by the
+attributes in `GroupBy`. It has to be called from the management account in
+`us-east-1`, with trusted access for `tagpolicies.tag.amazonaws.com` and a tag
+policy attached. A group whose resources all comply has a count of 0. AWS
+evaluates an organization every 48 hours; Floci counts the resources as they
+are when it is called. Without `GroupBy`, all are in one count. IAM resources
+are not counted, as `GetResources` does not list them.
+
 ## Configuration
 
 | Variable | Default | Description |
@@ -186,3 +227,5 @@ print(resources["ResourceTagMappingList"])
 - Validation that a `TagResources` ARN names an existing resource: an ARN that
   no emulated service lists is accepted and kept in the tagging store.
 - AWS Organizations tag policy enforcement.
+- `StartReportCreation` and `DescribeReportCreation`: AWS does not publish the
+  columns of the report.

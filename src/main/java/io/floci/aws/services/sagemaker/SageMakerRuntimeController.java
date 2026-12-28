@@ -3,6 +3,8 @@ package io.floci.aws.services.sagemaker;
 import io.floci.aws.core.common.AwsEventStreamWriter;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.services.sagemaker.SageMakerAsyncInference.Accepted;
+import io.floci.aws.services.sagemaker.SageMakerAsyncInference.Request;
 import io.floci.aws.services.sagemaker.SageMakerRuntimeInvoker.Invocation;
 import io.floci.aws.services.sagemaker.SageMakerRuntimeInvoker.Reply;
 import io.floci.aws.services.sagemaker.SageMakerRuntimeInvoker.StreamedReply;
@@ -22,20 +24,27 @@ import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.core.StreamingOutput;
 import org.jboss.resteasy.reactive.server.core.CurrentRequestManager;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
+import java.time.Duration;
+import java.util.List;
 import java.util.Map;
 
 @Path("/endpoints")
 public class SageMakerRuntimeController {
 
+    private static final String PREFIX = "X-Amzn-SageMaker-";
+
     private final SageMakerRuntimeInvoker invoker;
+    private final SageMakerAsyncInference asyncInference;
     private final RegionResolver regionResolver;
     private final ObjectMapper objectMapper;
 
     @Inject
-    public SageMakerRuntimeController(SageMakerRuntimeInvoker invoker, RegionResolver regionResolver,
-                                      ObjectMapper objectMapper) {
+    public SageMakerRuntimeController(SageMakerRuntimeInvoker invoker, SageMakerAsyncInference asyncInference,
+                                      RegionResolver regionResolver, ObjectMapper objectMapper) {
         this.invoker = invoker;
+        this.asyncInference = asyncInference;
         this.regionResolver = regionResolver;
         this.objectMapper = objectMapper;
     }
@@ -102,6 +111,76 @@ public class SageMakerRuntimeController {
             return error(424, modelError(e));
         } catch (AwsException e) {
             return error(e.getHttpStatus(), Map.of("__type", e.getErrorCode(), "message", e.getMessage()));
+        }
+    }
+
+    @POST
+    @Path("/{endpointName}/async-invocations")
+    @Consumes(MediaType.WILDCARD)
+    @Produces(MediaType.WILDCARD)
+    public Response invokeAsync(@PathParam("endpointName") String endpointName, @Context HttpHeaders headers,
+                                byte[] body) {
+        try {
+            ObjectNode members = objectMapper.createObjectNode().put("EndpointName", endpointName);
+            for (String member : List.of("Accept", "InferenceId", "InputLocation", "S3OutputPathExtension", "Filename")) {
+                put(members, member, headers.getHeaderString(headerOf(member)));
+            }
+            put(members, "ContentType", headers.getHeaderString(PREFIX + "Content-Type"));
+            put(members, "CustomAttributes", headers.getHeaderString(SageMakerRuntimeInvoker.CUSTOM_ATTRIBUTES_HEADER));
+            Duration timeInQueue = seconds(members, "RequestTTLSeconds", headers,
+                    SageMakerAsyncInference.DEFAULT_TIME_IN_QUEUE);
+            Duration timeout = seconds(members, "InvocationTimeoutSeconds", headers,
+                    SageMakerAsyncInference.DEFAULT_INVOCATION_TIMEOUT);
+            if (body != null) {
+                members.put("Body", body);
+            }
+            SageMakerRequestShapes.checkInvokeEndpointAsync(members);
+            Accepted accepted = asyncInference.invoke(regionResolver.getAccountId(),
+                    regionResolver.resolveRegion(headers), endpointName,
+                    new Request(text(members, "ContentType"), text(members, "Accept"),
+                            text(members, "CustomAttributes"), text(members, "InferenceId"),
+                            text(members, "InputLocation"), text(members, "S3OutputPathExtension"),
+                            text(members, "Filename"), timeInQueue, timeout, body));
+            Response.ResponseBuilder out = Response.status(202).type(MediaType.APPLICATION_JSON)
+                    .entity(Map.of("InferenceId", accepted.inferenceId()));
+            if (accepted.outputLocation() != null) {
+                out.header(PREFIX + "OutputLocation", accepted.outputLocation());
+            }
+            if (accepted.failureLocation() != null) {
+                out.header(PREFIX + "FailureLocation", accepted.failureLocation());
+            }
+            return out.build();
+        } catch (AwsException e) {
+            return error(e.getHttpStatus(), Map.of("__type", e.getErrorCode(), "message", e.getMessage()));
+        }
+    }
+
+    private static String headerOf(String member) {
+        return PREFIX + ("InferenceId".equals(member) ? "Inference-Id" : member);
+    }
+
+    private static void put(ObjectNode members, String member, String value) {
+        if (value != null) {
+            members.put(member, value);
+        }
+    }
+
+    private static String text(ObjectNode members, String member) {
+        return SageMakerService.text(members, member);
+    }
+
+    /** Reads a member of whole seconds into {@code members}, for its bounds to be checked with the others. */
+    private static Duration seconds(ObjectNode members, String member, HttpHeaders headers, Duration otherwise) {
+        String value = headers.getHeaderString(PREFIX + member);
+        if (value == null) {
+            return otherwise;
+        }
+        try {
+            int seconds = Integer.parseInt(value.trim());
+            members.put(member, seconds);
+            return Duration.ofSeconds(seconds);
+        } catch (NumberFormatException e) {
+            throw new AwsException("ValidationError", member + " must be a whole number: " + value, 400);
         }
     }
 

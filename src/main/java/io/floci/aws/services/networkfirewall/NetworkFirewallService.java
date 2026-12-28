@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AvailabilityZones;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Digests;
+import io.floci.aws.core.common.EpochSeconds;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
@@ -18,8 +19,10 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.time.Clock;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -28,6 +31,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.function.Consumer;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 import java.util.stream.StreamSupport;
 
 @ApplicationScoped
@@ -56,14 +60,22 @@ public class NetworkFirewallService {
     private static final Set<String> FIREWALL_POLICY_UPDATE_FIELDS =
             Set.of("Description", "EncryptionConfiguration");
 
+    /** What {@code DescribeRuleGroupMetadata} returns of a rule group's response. */
+    private static final List<String> RULE_GROUP_METADATA =
+            List.of("RuleGroupArn", "RuleGroupName", "Description", "Type", "Capacity", "LastModifiedTime");
+    private static final List<String> FIREWALL_METADATA =
+            List.of("FirewallArn", "FirewallPolicyArn", "Description", "TransitGatewayAttachmentId");
+
     private final ObjectMapper objectMapper;
     private final StorageBackend<String, ObjectNode> ruleGroups;
     private final StorageBackend<String, ObjectNode> firewallPolicies;
     private final StorageBackend<String, ObjectNode> firewalls;
     private final StorageBackend<String, ObjectNode> loggingConfigurations;
+    private final NetworkFirewallResourcePolicies resourcePolicies;
+    private final Clock clock;
 
     @Inject
-    public NetworkFirewallService(ObjectMapper objectMapper, StorageFactory storageFactory) {
+    public NetworkFirewallService(ObjectMapper objectMapper, StorageFactory storageFactory, Clock clock) {
         this(objectMapper,
                 storageFactory.create("networkfirewall", "network-firewall-rule-groups.json",
                         new TypeReference<Map<String, ObjectNode>>() {}),
@@ -72,19 +84,26 @@ public class NetworkFirewallService {
                 storageFactory.create("networkfirewall", "network-firewall-firewalls.json",
                         new TypeReference<Map<String, ObjectNode>>() {}),
                 storageFactory.create("networkfirewall", "network-firewall-logging.json",
-                        new TypeReference<Map<String, ObjectNode>>() {}));
+                        new TypeReference<Map<String, ObjectNode>>() {}),
+                new NetworkFirewallResourcePolicies(
+                        storageFactory.create("networkfirewall", "network-firewall-resource-policies.json",
+                                new TypeReference<Map<String, String>>() {}), objectMapper), clock);
     }
 
     NetworkFirewallService(ObjectMapper objectMapper,
                            StorageBackend<String, ObjectNode> ruleGroups,
                            StorageBackend<String, ObjectNode> firewallPolicies,
                            StorageBackend<String, ObjectNode> firewalls,
-                           StorageBackend<String, ObjectNode> loggingConfigurations) {
+                           StorageBackend<String, ObjectNode> loggingConfigurations,
+                           NetworkFirewallResourcePolicies resourcePolicies,
+                           Clock clock) {
         this.objectMapper = objectMapper;
         this.ruleGroups = ruleGroups;
         this.firewallPolicies = firewallPolicies;
         this.firewalls = firewalls;
         this.loggingConfigurations = loggingConfigurations;
+        this.resourcePolicies = resourcePolicies;
+        this.clock = clock;
     }
 
     /** @see #updateRuleGroup for why this is synchronized. */
@@ -144,6 +163,98 @@ public class NetworkFirewallService {
     public synchronized ObjectNode deleteRuleGroup(String arn, String name, String region) {
         deleteRequired(ruleGroups, arn, name, "RuleGroup", region);
         return objectMapper.createObjectNode();
+    }
+
+    /** The rule group without its rules, as {@code DescribeRuleGroupMetadata} returns it. */
+    public ObjectNode describeRuleGroupMetadata(String arn, String name, String region) {
+        ObjectNode stored = require(ruleGroups, arn, name, "RuleGroup", "ResourceArn", "ResourceName", region);
+        JsonNode response = stored.path("RuleGroupResponse");
+        ObjectNode metadata = objectMapper.createObjectNode();
+        for (String member : RULE_GROUP_METADATA) {
+            if (response.hasNonNull(member)) {
+                metadata.set(member, response.get(member).deepCopy());
+            }
+        }
+        JsonNode options = stored.path("RuleGroup").path("StatefulRuleOptions");
+        if (options.isObject()) {
+            metadata.set("StatefulRuleOptions", options.deepCopy());
+        }
+        return metadata;
+    }
+
+    /**
+     * Those of the sid, msg and metadata of each rule of a stateful rule group that its
+     * {@code SummaryConfiguration} selects. A group that selects none has an empty summary.
+     */
+    public ObjectNode describeRuleGroupSummary(String arn, String name, String type, String region) {
+        ObjectNode stored = require(ruleGroups, arn, name, "RuleGroup", "ResourceArn", "ResourceName", region);
+        JsonNode response = stored.path("RuleGroupResponse");
+        if ("STATELESS".equals(type) || "STATELESS".equals(textOrNull(response, "Type"))) {
+            throw new AwsException("InvalidRequestException",
+                    "A summary is available for stateful rule groups only.", 400);
+        }
+        ObjectNode result = objectMapper.createObjectNode();
+        result.put("RuleGroupName", textOrNull(response, "RuleGroupName"));
+        if (response.hasNonNull("Description")) {
+            result.put("Description", textOrNull(response, "Description"));
+        }
+        JsonNode selected = response.path("SummaryConfiguration").path("RuleOptions");
+        JsonNode source = stored.path("RuleGroup").path("RulesSource");
+        String rules = textOrNull(response, "Rules");
+        ArrayNode summaries = result.putObject("Summary").putArray("RuleSummaries");
+        if (!selected.isEmpty()) {
+            SuricataRuleSummaries.add(summaries, rules != null ? rules : textOrNull(source, "RulesString"),
+                    source.path("StatefulRules"), Set.copyOf(JsonNodes.asTexts(selected)));
+        }
+        return result;
+    }
+
+    public ObjectNode describeFirewallMetadata(String arn, String region) {
+        ObjectNode firewall = require(firewalls, arn, null, "Firewall", "FirewallArn", "FirewallName", region);
+        ObjectNode status = (ObjectNode) firewallResponse(firewall, region).path("FirewallStatus");
+        ObjectNode metadata = objectMapper.createObjectNode();
+        for (String member : FIREWALL_METADATA) {
+            if (firewall.hasNonNull(member)) {
+                metadata.set(member, firewall.get(member).deepCopy());
+            }
+        }
+        metadata.set("Status", status.path("Status"));
+        ObjectNode zones = metadata.putObject("SupportedAvailabilityZones");
+        Map<String, String> addressTypes = new HashMap<>();
+        for (JsonNode mapping : firewall.path("SubnetMappings")) {
+            addressTypes.put(textOrNull(mapping, "SubnetId"), textOrNull(mapping, "IPAddressType"));
+        }
+        for (Map.Entry<String, JsonNode> zone : status.path("SyncStates").properties()) {
+            String type = addressTypes.get(textOrNull(zone.getValue().path("Attachment"), "SubnetId"));
+            zones.putObject(zone.getKey()).put("IPAddressType", type == null ? "IPV4" : type);
+        }
+        return metadata;
+    }
+
+    public synchronized ObjectNode putResourcePolicy(String resourceArn, String policy, String region) {
+        requireResource(resourceArn, region);
+        resourcePolicies.put(resourceArn, policy);
+        return objectMapper.createObjectNode();
+    }
+
+    public ObjectNode describeResourcePolicy(String resourceArn, String region) {
+        requireResource(resourceArn, region);
+        return objectMapper.createObjectNode().put("Policy",
+                resourcePolicies.get(resourceArn).orElseThrow(NetworkFirewallService::notFound));
+    }
+
+    public synchronized ObjectNode deleteResourcePolicy(String resourceArn, String region) {
+        describeResourcePolicy(resourceArn, region);
+        resourcePolicies.delete(resourceArn);
+        return objectMapper.createObjectNode();
+    }
+
+    /** Refuses an ARN that names no rule group, firewall policy or firewall of the Region. */
+    private void requireResource(String arn, String region) {
+        if (!inRegion(arn, region)
+                || Stream.of(ruleGroups, firewallPolicies, firewalls).noneMatch(store -> store.get(arn).isPresent())) {
+            throw notFound();
+        }
     }
 
     public ObjectNode listRuleGroups(String type, String region) {
@@ -233,7 +344,8 @@ public class NetworkFirewallService {
             "UpdateSubnetChangeProtection", "SubnetChangeProtection",
             "UpdateFirewallPolicyChangeProtection", "FirewallPolicyChangeProtection",
             "UpdateAvailabilityZoneChangeProtection", "AvailabilityZoneChangeProtection",
-            "UpdateFirewallAnalysisSettings", "EnabledAnalysisTypes");
+            "UpdateFirewallAnalysisSettings", "EnabledAnalysisTypes",
+            "UpdateFirewallEncryptionConfiguration", "EncryptionConfiguration");
 
     /**
      * Botocore documents omission as removal for UpdateFirewallDescription alone:
@@ -295,6 +407,7 @@ public class NetworkFirewallService {
         }
         ObjectNode response = firewallResponse(existing, region);
         firewalls.delete(firewallArn);
+        resourcePolicies.delete(firewallArn);
         loggingConfigurations.delete(firewallArn);
         return response;
     }
@@ -734,6 +847,7 @@ public class NetworkFirewallService {
         responseInfo.put(nameField, name);
         responseInfo.put("ResourceArn", resourceArn);
         responseInfo.put("ResourceName", name);
+        putModifiedNow(responseInfo);
         ObjectNode stored = objectMapper.createObjectNode();
         if (body != null && !body.isMissingNode()) {
             stored.set(requestBodyField, body.deepCopy());
@@ -791,8 +905,13 @@ public class NetworkFirewallService {
                 response.set(field, value.deepCopy());
             }
         }
+        putModifiedNow(response);
         replacement.put("UpdateToken", UUID.randomUUID().toString());
         return replacement;
+    }
+
+    private void putModifiedNow(ObjectNode response) {
+        response.put("LastModifiedTime", EpochSeconds.fromInstant(clock.instant()));
     }
 
     private ObjectNode describeNamed(StorageBackend<String, ObjectNode> store, String arn, String name,
@@ -927,6 +1046,7 @@ public class NetworkFirewallService {
                                 String region) {
         ObjectNode stored = require(store, arn, name, kind, "ResourceArn", "ResourceName", region);
         store.delete(resourceArn(stored));
+        resourcePolicies.delete(resourceArn(stored));
     }
 
     private String resourceArn(JsonNode stored) {

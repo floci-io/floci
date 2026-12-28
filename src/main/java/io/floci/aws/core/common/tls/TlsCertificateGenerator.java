@@ -84,9 +84,9 @@ public class TlsCertificateGenerator {
     /**
      * What an issued leaf is for. Decides the Extended Key Usage. A CA passes {@code null}.
      * {@code SERVER} carries both serverAuth and clientAuth, as ACM-issued certificates do;
-     * {@code CLIENT} is clientAuth only.
+     * {@code CLIENT} is clientAuth only, and {@code CODE_SIGNING} is codeSigning only, critical as AWS Signer has it.
      */
-    public enum LeafUsage { SERVER, CLIENT }
+    public enum LeafUsage { SERVER, CLIENT, CODE_SIGNING }
 
     /** A signer: the issuer's certificate (for its DN) and its private key. */
     public record Issuer(X509Certificate certificate, PrivateKey key) {}
@@ -223,6 +223,9 @@ public class TlsCertificateGenerator {
         } else if (usage == LeafUsage.CLIENT) {
             certBuilder.addExtension(Extension.extendedKeyUsage, false,
                     new ExtendedKeyUsage(KeyPurposeId.id_kp_clientAuth));
+        } else if (usage == LeafUsage.CODE_SIGNING) {
+            certBuilder.addExtension(Extension.extendedKeyUsage, true,
+                    new ExtendedKeyUsage(KeyPurposeId.id_kp_codeSigning));
         }
 
         String signatureAlgorithm = issuerKey instanceof ECKey ? "SHA512withECDSA" : "SHA512WithRSA";

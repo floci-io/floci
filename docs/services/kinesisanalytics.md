@@ -28,6 +28,13 @@ state backed by a live Flink job on Floci's Docker network.
 | `DescribeApplicationSnapshot` | Returns details about an application snapshot |
 | `ListApplicationSnapshots` | Lists the snapshots for an application |
 | `DeleteApplicationSnapshot` | Deletes an application snapshot |
+| `ListApplicationVersions` | Lists the versions of an application, with paging |
+| `DescribeApplicationVersion` | Returns an application as it was in one of its versions |
+| `AddApplicationCloudWatchLoggingOption` | Sends the application's logs to a CloudWatch log stream |
+| `DeleteApplicationCloudWatchLoggingOption` | Removes a CloudWatch logging option |
+| `AddApplicationVpcConfiguration` | Adds a VPC configuration, checked against EC2 |
+| `DeleteApplicationVpcConfiguration` | Removes a VPC configuration |
+| `UpdateApplicationMaintenanceConfiguration` | Moves the 8 hour maintenance window |
 <!-- floci:actions:end -->
 
 ## How it works
@@ -183,6 +190,24 @@ still bringing its cluster back is `STOPPING` until that cluster is removed, and
 when Floci stops has what survives of its cluster removed at the next start, and is `READY` then.
 While Docker refuses to remove that cluster, the application stays `STOPPING` and the next start
 tries again.
+
+### Versions, logging options and VPC configurations
+
+Every change of an application makes a new version. `ListApplicationVersions` lists them and
+`DescribeApplicationVersion` returns the configuration an earlier one had. An application created
+before Floci kept versions only has the ones made since. A change names the version it is based on with
+`CurrentApplicationVersionId`, or with the `ConditionalToken` that `DescribeApplication` returns.
+
+The logs of a running application go to the log stream of its first CloudWatch logging option, set by
+`CreateApplication` or `AddApplicationCloudWatchLoggingOption`. An added, moved or deleted option takes
+effect at once, for what is logged from then on. Without an option the logs go to the
+`/aws/kinesis-analytics/<application name>` group.
+
+A VPC configuration is checked against Floci's EC2 subnets and security groups and returned with its
+VPC. It does not change the network the Flink containers run in, so the job's access is not restricted.
+
+`UpdateApplicationMaintenanceConfiguration` moves the 8 hour maintenance window, which starts at the hour
+AWS documents for the Region. Floci does no maintenance in it.
 
 ### CloudWatch Logs format
 

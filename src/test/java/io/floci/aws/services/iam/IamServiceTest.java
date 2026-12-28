@@ -1948,7 +1948,7 @@ class IamServiceTest {
         IamRole role = iamService.createServiceLinkedRole("autoscaling.amazonaws.com.cn", null, null);
         assertEquals("AWSServiceRoleForAutoScaling", role.getRoleName());
         assertEquals("/aws-service-role/autoscaling.amazonaws.com/", role.getPath());
-        assertTrue(role.getAssumeRolePolicyDocument().contains("\"Service\":\"autoscaling.amazonaws.com\""),
+        assertTrue(role.getAssumeRolePolicyDocument().contains("\"Service\":[\"autoscaling.amazonaws.com\"]"),
                 role.getAssumeRolePolicyDocument());
 
         IamRole es = iamService.createServiceLinkedRole("es.amazonaws.com.cn", null, null);

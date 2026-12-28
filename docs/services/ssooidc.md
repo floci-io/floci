@@ -39,8 +39,12 @@ checks for its operation, from the generated tables: `CreateTokenWithIAM`, and a
 `RegisterClient`, `StartDeviceAuthorization` and `CreateToken` are operations AWS serves without credentials, so the
 `aws sso login` flow stays unsigned and unchecked.
 
-Not checked yet: `CreateTokenWithIAM` is checked on `*` rather than the application its `clientId` gives, whose ARN is
-of the `sso` service.
+`CreateTokenWithIAM` is checked on the application its `clientId` names, which botocore documents as "This value is
+an application ARN that has OAuth grants configured", the Service Reference's `Application` type of the `sso`
+service (`arn:${Partition}:sso::${AccountId}:application/${InstanceId}/${ApplicationId}`): a grant or a Deny on one
+application holds for that application alone. The IAM Identity Center User Guide says the application's own policy
+"defines which IAM principals are authorized to call IAM authentication method API actions such as
+CreateTokenWithIAM", its `Resource` "*" meaning "this application"; Floci reads that policy as well.
 
 ## Configuration
 

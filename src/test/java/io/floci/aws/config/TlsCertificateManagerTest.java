@@ -14,6 +14,7 @@ import java.security.cert.X509Certificate;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
@@ -109,6 +110,14 @@ class TlsCertificateManagerTest extends TlsCertificateManagerFixture {
         m.ensureHost(NEW_HOST.toUpperCase());
 
         assertArrayEquals(certAfterFirst, servedCertificate());
+        verify(defaultTls, times(1)).reload();
+    }
+
+    @Test
+    void hostsGivenTogetherAreAddedWithOneReissue() throws Exception {
+        manager().ensureHosts(Arrays.asList(NEW_HOST, "public.example.com", null, "b.dev.localhost.floci.io"));
+
+        assertEquals(List.of(NEW_HOST, "b.dev.localhost.floci.io"), readMetadata().getLearnedHostnames());
         verify(defaultTls, times(1)).reload();
     }
 

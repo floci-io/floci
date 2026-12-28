@@ -1,0 +1,209 @@
+package io.floci.aws.services.dynamodb;
+
+import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
+import tools.jackson.databind.JsonNode;
+
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+
+import static io.floci.aws.services.dynamodb.DynamoDbService.invalidParameter;
+
+/** What DynamoDB refuses in an UpdateTable request before it looks the table up. */
+final class DynamoDbUpdateTableChecks {
+
+    static final String INDEX_CHANGE_DURING_IOPS_UPDATE =
+            "You cannot create or delete index while updating table IOPS";
+
+    private static final List<String> CHANGES = List.of("ProvisionedThroughput", "BillingMode", "StreamSpecification",
+            "GlobalSecondaryIndexUpdates", "VectorIndexUpdates", "SSESpecification", "ReplicaUpdates",
+            "DeletionProtectionEnabled", "OnDemandThroughput", "WarmThroughput", "TableClass",
+            "GlobalTableSettingsReplicationMode", "DisassociationProtectionEnabled");
+
+    private static final List<String> NO_CHANGE_NEXT_TO_CONSISTENCY =
+            List.of("GlobalTableSettingsReplicationMode", "DisassociationProtectionEnabled");
+
+    private static final List<OnlyOperation> ONLY_OPERATIONS = List.of(
+            new OnlyOperation("SSESpecification", "Server-Side Encryption"),
+            new OnlyOperation("TableClass", "TableClass"),
+            new OnlyOperation("DeletionProtectionEnabled", "DeletionProtection"));
+
+    private static final List<String> INDEX_ACTIONS = List.of("Update", "Create", "Delete");
+
+    private DynamoDbUpdateTableChecks() {
+    }
+
+    private record OnlyOperation(String member, String label) {
+    }
+
+    // MultiRegionConsistency alone is no change, and DynamoDB then leaves it out of the list.
+    static void requireAnyChange(JsonNode request) {
+        boolean consistency = request.hasNonNull("MultiRegionConsistency");
+        if (CHANGES.stream().filter(request::hasNonNull)
+                .filter(member -> !consistency || !NO_CHANGE_NEXT_TO_CONSISTENCY.contains(member)).map(request::get)
+                .allMatch(change -> change.isArray() && change.isEmpty())) {
+            throw new AwsException("ValidationException", "At least one of ProvisionedThroughput, BillingMode, "
+                    + "UpdateStreamEnabled, GlobalSecondaryIndexUpdates, SSESpecification, ReplicaUpdates, "
+                    + "MultiAccountReplicaReady, ReplicaTransitRoleArn, "
+                    + (consistency ? "" : "MultiRegionConsistency, ")
+                    + "DeletionProtectionEnabled, OnDemandThroughput, WarmThroughput or TableClass is required", 400);
+        }
+    }
+
+    static void requireThroughputToFitBilling(JsonNode request) {
+        requireToFitBilling(request, request,
+                "ProvisionedThroughput must be specified when BillingMode is PROVISIONED",
+                " for OnDemandThroughput cannot be specified when the table BillingMode is PROVISIONED",
+                "ProvisionedThroughput cannot be specified when BillingMode is PAY_PER_REQUEST");
+    }
+
+    private static void requireToFitBilling(JsonNode request, JsonNode capacity, String throughputMissing,
+            String limitRefused, String throughputRefused) {
+        String billingMode = JsonNodes.asText(request.path("BillingMode"), null);
+        boolean throughput = capacity.hasNonNull("ProvisionedThroughput");
+        String limit = onDemandLimit(capacity);
+        if ("PROVISIONED".equals(billingMode) && !throughput) {
+            throw invalidParameter(throughputMissing);
+        }
+        if ("PROVISIONED".equals(billingMode) && limit != null) {
+            throw invalidParameter(limit + limitRefused);
+        }
+        if ("PAY_PER_REQUEST".equals(billingMode) && throughput) {
+            throw invalidParameter(throughputRefused);
+        }
+    }
+
+    static void requireOneActionPerIndex(JsonNode request) {
+        JsonNode updates = request.path("GlobalSecondaryIndexUpdates");
+        if (updates.isArray() && updates.isEmpty()) {
+            throw invalidParameter("List of GlobalSecondaryIndexUpdates is empty");
+        }
+        Set<String> names = new HashSet<>();
+        for (JsonNode update : updates) {
+            for (String action : INDEX_ACTIONS) {
+                String name = JsonNodes.asText(update.path(action).path("IndexName"), null);
+                if (name != null && !names.add(name)) {
+                    throw invalidParameter("Only one global secondary index update per index is allowed "
+                            + "simultaneously. Index: " + name);
+                }
+            }
+        }
+        for (JsonNode update : updates) {
+            long actions = INDEX_ACTIONS.stream().filter(update::hasNonNull).count();
+            if (actions == 0) {
+                throw invalidParameter("One of GlobalSecondaryIndexUpdate.Update, GlobalSecondaryIndexUpdate.Create, "
+                        + "GlobalSecondaryIndexUpdate.Delete must not be null");
+            }
+            if (actions > 1) {
+                throw invalidParameter("Only one global secondary index action is allowed per "
+                        + "GlobalSecondaryIndexUpdate object");
+            }
+        }
+    }
+
+    static void requireNewIndexToFitBilling(JsonNode request, JsonNode index) {
+        requireIndexToFitBilling(request, index, "should not");
+    }
+
+    static void requireIndexUpdateToFitBilling(JsonNode request, JsonNode index) {
+        // DynamoDB writes "cannot not" here.
+        requireIndexToFitBilling(request, index, "cannot not");
+        if (index.hasNonNull("WarmThroughput") && (request.hasNonNull("BillingMode")
+                || index.hasNonNull("ProvisionedThroughput") || onDemandLimit(index) != null)) {
+            throw invalidParameter("WarmThroughput must be the only operation in the request for index: "
+                    + JsonNodes.asText(index.path("IndexName")));
+        }
+    }
+
+    private static void requireIndexToFitBilling(JsonNode request, JsonNode index, String refusal) {
+        String name = JsonNodes.asText(index.path("IndexName"));
+        requireToFitBilling(request, index,
+                "ProvisionedThroughput is not specified for index: " + name,
+                " for OnDemandThroughput for index : " + name
+                        + " cannot be specified when table BillingMode is PROVISIONED",
+                "ProvisionedThroughput " + refusal + " be specified for index: " + name
+                        + " when BillingMode is PAY_PER_REQUEST");
+    }
+
+    static void requireSeparateGlobalTableChange(JsonNode request) {
+        boolean besideReplicas = hasChangeBeside(request, "ReplicaUpdates");
+        if (request.hasNonNull("GlobalTableWitnessUpdates")) {
+            if (besideReplicas) {
+                throw invalidParameter("Requests that modify replicas or witnesses must not also modify other fields");
+            }
+            if (!"STRONG".equals(JsonNodes.asText(request.path("MultiRegionConsistency"), null))) {
+                throw invalidParameter("MultiRegionConsistency must be set as STRONG when GlobalTableWitnessUpdates "
+                        + "parameter is present.");
+            }
+        }
+        if (besideReplicas && (request.hasNonNull("ReplicaUpdates") || request.hasNonNull("MultiRegionConsistency"))) {
+            throw invalidParameter("Replica modification must be the only operation in the request");
+        }
+        requireOnlyChange(request, "DisassociationProtectionEnabled", "DisassociateProtectionEnabled");
+        requireOnlyChange(request, "GlobalTableSettingsReplicationMode", "GlobalTableSettingsReplicationMode");
+    }
+
+    private static void requireOnlyChange(JsonNode request, String member, String label) {
+        if (request.hasNonNull(member) && hasChangeBeside(request, member)) {
+            throw invalidParameter(label + " modification must be the only operation in the request");
+        }
+    }
+
+    private static boolean hasChangeBeside(JsonNode request, String member) {
+        return CHANGES.stream().anyMatch(change -> !change.equals(member) && request.hasNonNull(change));
+    }
+
+    static void requireChangesToCombine(JsonNode request) {
+        boolean throughput = request.hasNonNull("ProvisionedThroughput");
+        boolean billingMode = request.hasNonNull("BillingMode");
+        boolean stream = request.hasNonNull("StreamSpecification");
+        boolean onDemand = onDemandLimit(request) != null;
+        boolean warm = hasWarmThroughput(request);
+        boolean indexOnDemand = false;
+        boolean indexWarm = false;
+        boolean newOrDeletedIndex = request.hasNonNull("VectorIndexUpdates");
+        for (JsonNode update : request.path("GlobalSecondaryIndexUpdates")) {
+            newOrDeletedIndex |= update.hasNonNull("Create") || update.hasNonNull("Delete");
+            indexOnDemand |= onDemandLimit(update.path("Update")) != null;
+            indexWarm |= hasWarmThroughput(update.path("Update"));
+        }
+        if (throughput && stream) {
+            throw invalidParameter("You cannot modify stream status while updating table IOPS");
+        }
+        if (throughput && newOrDeletedIndex) {
+            throw invalidParameter(INDEX_CHANGE_DURING_IOPS_UPDATE);
+        }
+        if (stream && newOrDeletedIndex) {
+            throw invalidParameter("You cannot create or delete index while changing stream status");
+        }
+        boolean otherChange = throughput || billingMode || stream || onDemand || warm || newOrDeletedIndex
+                || request.hasNonNull("GlobalSecondaryIndexUpdates");
+        List<OnlyOperation> onlyOperations = ONLY_OPERATIONS.stream()
+                .filter(operation -> request.hasNonNull(operation.member())).toList();
+        if (onlyOperations.size() > 1 || (!onlyOperations.isEmpty() && otherChange)) {
+            throw invalidParameter(onlyOperations.getFirst().label()
+                    + " modification must be the only operation in the request");
+        }
+        if ((onDemand || indexOnDemand) && (throughput || stream || warm) || onDemand && indexWarm) {
+            throw invalidParameter("OnDemandThroughput can only be combined with BillingMode in an "
+                    + "UpdateTable request");
+        }
+        if ((warm || indexWarm) && (throughput || billingMode || stream)) {
+            throw invalidParameter("WarmThroughput must be the only operation in the request");
+        }
+    }
+
+    private static boolean hasWarmThroughput(JsonNode node) {
+        JsonNode warm = node.path("WarmThroughput");
+        return warm.hasNonNull("ReadUnitsPerSecond") || warm.hasNonNull("WriteUnitsPerSecond");
+    }
+
+    private static String onDemandLimit(JsonNode node) {
+        JsonNode onDemand = node.path("OnDemandThroughput");
+        if (onDemand.hasNonNull("MaxReadRequestUnits")) {
+            return "MaxReadRequestUnits";
+        }
+        return onDemand.hasNonNull("MaxWriteRequestUnits") ? "MaxWriteRequestUnits" : null;
+    }
+}

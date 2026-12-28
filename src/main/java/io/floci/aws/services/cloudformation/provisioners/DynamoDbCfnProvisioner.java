@@ -22,6 +22,8 @@ import io.floci.aws.services.dynamodb.model.KinesisStreamingDestination;
 import io.floci.aws.services.dynamodb.model.LocalSecondaryIndex;
 import io.floci.aws.services.dynamodb.model.ProvisionedThroughput;
 import io.floci.aws.services.dynamodb.model.TableDefinition;
+import io.floci.aws.services.iam.CreatedServiceLinkedRoles;
+import io.floci.aws.services.iam.IamAuthorizedActions;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -62,7 +64,10 @@ import java.util.Set;
  * {@code AWS::DynamoDB::GlobalTable} keeps the settings it replaces, including a global table's
  * replica regions, so a failed stack update can put them back.
  * {@code PointInTimeRecoverySpecification} is reconciled and restored too; a global table takes it
- * from its replica in the stack's region.
+ * from its replica in the stack's region. A destination a {@code KinesisStreamSpecification} enables
+ * has DynamoDB create the service-linked roles of the operation the generated table records the
+ * property putting into force ({@link IamAuthorizedActions#stackPropertyAction}) where the account
+ * has none yet, as that operation made directly does ({@link CreatedServiceLinkedRoles}).
  */
 @ApplicationScoped
 public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
@@ -100,10 +105,12 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
     }
 
     private final DynamoDbFacade dynamoDb;
+    private final CreatedServiceLinkedRoles createdRoles;
 
     @Inject
-    public DynamoDbCfnProvisioner(DynamoDbFacade dynamoDb) {
+    public DynamoDbCfnProvisioner(DynamoDbFacade dynamoDb, CreatedServiceLinkedRoles createdRoles) {
         this.dynamoDb = dynamoDb;
+        this.createdRoles = createdRoles;
     }
 
     @Override
@@ -419,7 +426,8 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
             }
 
             if (kinesisManaged) {
-                table = reconcileKinesisDestinations(scope, tableName, table, desiredKinesis, true);
+                table = reconcileKinesisDestinations(scope, r.getResourceType(), tableName, table, desiredKinesis,
+                        true);
             }
 
             r.setPhysicalId(tableName);
@@ -844,8 +852,9 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
      * or not the table already forwards to it; a rollback restores destinations the table already had
      * and enables them as they were.
      */
-    private TableDefinition reconcileKinesisDestinations(Scope scope, String tableName, TableDefinition table,
-                                                         List<KinesisDestinationSpec> desired, boolean fromTemplate) {
+    private TableDefinition reconcileKinesisDestinations(Scope scope, String type, String tableName,
+                                                         TableDefinition table, List<KinesisDestinationSpec> desired,
+                                                         boolean fromTemplate) {
         if (fromTemplate) {
             for (KinesisDestinationSpec destination : desired) {
                 requireUsableStreamArn(tableName, destination.streamArn());
@@ -867,12 +876,32 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
                         destination.streamArn(), destination.precision());
             } else if (fromTemplate) {
                 table = enableKinesisDestination(scope, tableName, destination);
+                createKinesisStreamingRoles(type, tableName, destination);
             } else {
                 table = dynamoDb.tables().enableKinesisStreamingDestination(scope, tableName,
                         destination.streamArn(), destination.precision());
+                createKinesisStreamingRoles(type, tableName, destination);
             }
         }
         return table;
+    }
+
+    /**
+     * Has DynamoDB create each service-linked role of the operation the generated table records a
+     * {@code KinesisStreamSpecification} of a resource of {@code type} putting into force, where the
+     * stack's account has none yet, as that operation's request made directly has it made once it
+     * succeeds. Nothing for a type the table records no such operation for.
+     */
+    private void createKinesisStreamingRoles(String type, String tableName, KinesisDestinationSpec destination) {
+        String operation = IamAuthorizedActions.stackPropertyAction(type, KINESIS_STREAM_SPECIFICATION);
+        if (operation == null) {
+            return;
+        }
+        ObjectNode request = MAPPER.createObjectNode().put("TableName", tableName)
+                .put("StreamArn", destination.streamArn());
+        request.putObject("EnableKinesisStreamingConfiguration")
+                .put("ApproximateCreationDateTimePrecision", destination.precision());
+        createdRoles.create(operation, request);
     }
 
     /**
@@ -1107,7 +1136,8 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
                 priorDestinations.add(new KinesisDestinationSpec(JsonNodes.asText(destination.path("streamArn")),
                         JsonNodes.asText(destination.path("precision"))));
             }
-            table = reconcileKinesisDestinations(scope, tableName, table, priorDestinations, false);
+            table = reconcileKinesisDestinations(scope, resource.getResourceType(), tableName, table,
+                    priorDestinations, false);
         }
 
         if (snapshot.has("replicaRegions")) {

@@ -113,6 +113,12 @@ def reached(roots: Iterable[str], follow: Callable[[str], Iterable[str]]) -> lis
     return list(seen)
 
 
+def reachable(model: dict, operations: Iterable[str]) -> list[str]:
+    """The names of the shapes the inputs of `operations` reach, sorted."""
+    return sorted(reached((model["operations"][name]["input"]["shape"] for name in operations),
+                          lambda name: referred(model["shapes"][name], keys=True)))
+
+
 def build(model: dict, provenance: str, generator: str, outputs: bool = False, required: bool = False,
           results: bool = False, sensitive: bool = False, errors: bool = False,
           check: Callable[[str, dict], None] | None = None) -> dict:
@@ -276,6 +282,20 @@ def widen_partition_and_region(model: dict) -> dict:
     return model
 
 
+def order_enum_values(model: dict, order: dict[str, list[str]], names: Iterable[str]) -> None:
+    """Puts the values of each enum among the shapes `names` in the `order` AWS lists them in. An enum with no order,
+    or whose values the model changed, stops the generator."""
+    for name in names:
+        shape = model["shapes"][name]
+        if "enum" not in shape:
+            continue
+        if name not in order:
+            raise SystemExit(f"error: no measured order for the values of {name}: {shape['enum']}")
+        if sorted(order[name]) != sorted(shape["enum"]):
+            raise SystemExit(f"error: the model's values of {name} are {shape['enum']}, not the measured {order[name]}")
+        shape["enum"] = list(order[name])
+
+
 def drop_blob_and_timestamp_members(model: dict) -> dict:
     """The model, with every structure member whose shape is a blob or a timestamp dropped.
 
@@ -334,7 +354,7 @@ def main(argv: list[str] | None, *, script: str, model: Path, output: Path,
          prepare: Callable[[dict], dict] | None = None,
          results: bool = False, sensitive: bool = False, errors: bool = False,
          check: Callable[[str, dict], None] | None = None, query: bool = False,
-         extend: Callable[[dict, dict], None] | None = None, union: bool = False) -> int:
+         extend: Callable[[dict, dict], None] | None = None, union: bool = False, examples: bool = False) -> int:
     """Drives one generator: parse the flags, read the model, write or check the vendored file.
 
     `operations` picks the constraints flavour, keeping those operations' declared constraints
@@ -353,7 +373,8 @@ def main(argv: list[str] | None, *, script: str, model: Path, output: Path,
     `results`, `errors` and `check` are `build`'s, for a generator that keeps every
     operation's member types. `sensitive` is `build`'s and `build_constraints`'s, `query` and `union` are
     `build_constraints`'s. `extend` sees the model and the document built from it, and adds the
-    generator's own reading of the model to the document before it is written or checked."""
+    generator's own reading of the model to the document before it is written or checked. `examples` gives that
+    model the requests and responses of botocore's `examples-1.json` beside it, by operation, as `examples`."""
     parser = argparse.ArgumentParser(description=description, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--check", action="store_true", help="exit 1 when the vendored file differs from a fresh generation")
     parser.add_argument("--botocore-data", type=Path, help="botocore data directory")
@@ -362,6 +383,11 @@ def main(argv: list[str] | None, *, script: str, model: Path, output: Path,
 
     data, provenance = resolve_botocore_data(args.botocore_data)
     loaded = load_model(data, model)
+    if examples:
+        source = service_model(data / model, "examples-1.json")
+        if source is None:
+            raise SystemExit(f"error: no examples-1.json found in {data / model}")
+        loaded = {**loaded, "examples": load_json_model(source)["examples"]}
     if prepare is not None:
         loaded = prepare(loaded)
     if constraints and operations is None:

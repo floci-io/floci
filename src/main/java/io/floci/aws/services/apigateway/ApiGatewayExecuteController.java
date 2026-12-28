@@ -21,6 +21,7 @@ import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.JsonPaths;
 import io.floci.aws.core.common.LambdaFunctionErrors;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.RequestConnection;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.ResteasyRequests;
 import io.floci.aws.core.common.SentRequest;
@@ -1369,7 +1370,8 @@ public class ApiGatewayExecuteController {
                     auth.getIdentitySource(), ttl, identities != null ? identities : List.of());
             RestLambdaAuthorizer.Result verified = restLambdaAuthorizer.get(key);
             if (verified == null) {
-                try (RestLambdaAuthorizer.Invocation pending = restLambdaAuthorizer.beginInvocation(key)) {
+                try (AuthorizerResultCache.Invocation<RestLambdaAuthorizer.Result> pending =
+                             restLambdaAuthorizer.beginInvocation(key)) {
                     InvokeResult invocation = lambdaService.invokeTarget(region, function,
                             event.getBytes(StandardCharsets.UTF_8), InvocationType.RequestResponse);
                     if (invocation.getFunctionError() != null) {
@@ -3905,50 +3907,86 @@ public class ApiGatewayExecuteController {
             event.put("identitySource", identities);
             event.put("authorizationToken", identities);
         }
-        String eventJson = event.toString();
+        String methodArn = buildMethodArn(region, apiId, stageName, httpMethod, path);
+        RequestConnection connection = routeContext.connection(isSecureTransport(uriInfo));
+        AuthorizerResultCache<HttpApiAuthorizerKey, JsonNode> results = apiGatewayV2Service.authorizerResults();
+        Integer ttl = authorizer.getAuthorizerResultTtlInSeconds();
+        // Caching takes an identity source, whose values are what a result is kept under.
+        HttpApiAuthorizerKey key = ttl == null || ttl <= 0 || identityValues.isEmpty() ? null
+                : new HttpApiAuthorizerKey(
+                        new StageScope(regionResolver.getAccountId(), region, apiId, stageName),
+                        authorizer.getAuthorizerId(), authorizer.getAuthorizerUri(), payloadFormatVersion,
+                        Boolean.TRUE.equals(authorizer.getEnableSimpleResponses()), identitySources, ttl,
+                        identityValues);
+        JsonNode kept = key == null ? null : results.get(key);
+        if (kept != null) {
+            return requestAuthorizerDecision(apiId, authorizer, kept.deepCopy(), methodArn, connection);
+        }
+        try (AuthorizerResultCache.Invocation<JsonNode> pending = key == null ? null : results.beginInvocation(key)) {
+            JsonNode response = invokeRequestAuthorizer(region, apiId, authorizer, event);
+            if (response == null) {
+                return requestAuthorizerFailure();
+            }
+            RequestAuthorizerResult decision = requestAuthorizerDecision(apiId, authorizer, response, methodArn,
+                    connection);
+            boolean answered = decision.errorResponse() == null || decision.errorResponse().getStatus() == 403;
+            if (pending != null && answered) {
+                pending.cache(response.deepCopy());
+            }
+            return decision;
+        }
+    }
 
+    private RequestAuthorizerResult requestAuthorizerFailure() {
+        return new RequestAuthorizerResult(httpApiError(500, "Internal Server Error"), null);
+    }
+
+    /** What the authorizer's function returned, or null when it failed or returned no JSON. */
+    private JsonNode invokeRequestAuthorizer(String region, String apiId, Authorizer authorizer, ObjectNode event) {
         // Extract the Lambda function name from the authorizer URI
         String functionName = functionNameFromUri(authorizer.getAuthorizerUri());
         if (functionName == null) {
             LOG.warnv("Cannot extract function name from authorizer URI: {0}", authorizer.getAuthorizerUri());
-            return new RequestAuthorizerResult(Response.status(500)
-                    .entity(jsonMessage("Internal Server Error"))
-                    .type(MediaType.APPLICATION_JSON).build(), null);
+            return null;
         }
 
         // Invoke the authorizer Lambda
         InvokeResult invokeResult;
         try {
             invokeResult = lambdaService.invokeTarget(region, functionName,
-                    eventJson.getBytes(StandardCharsets.UTF_8), InvocationType.RequestResponse);
+                    event.toString().getBytes(StandardCharsets.UTF_8), InvocationType.RequestResponse);
         } catch (Exception e) {
             LOG.warnv("Lambda REQUEST authorizer invocation failed for API {0}: {1}", apiId, e.getMessage());
-            return new RequestAuthorizerResult(Response.status(500)
-                    .entity(jsonMessage("Internal Server Error"))
-                    .type(MediaType.APPLICATION_JSON).build(), null);
+            return null;
         }
 
         // Check for function error (Lambda threw an exception)
         if (invokeResult.getFunctionError() != null) {
             LOG.warnv("Lambda REQUEST authorizer returned function error for API {0}: {1}",
                     apiId, invokeResult.getFunctionError());
-            return new RequestAuthorizerResult(Response.status(500)
-                    .entity(jsonMessage("Internal Server Error"))
-                    .type(MediaType.APPLICATION_JSON).build(), null);
+            return null;
         }
 
         byte[] payload = invokeResult.getPayload();
         if (payload == null || payload.length == 0) {
             LOG.warnv("Lambda REQUEST authorizer returned empty payload for API {0}", apiId);
-            return new RequestAuthorizerResult(Response.status(500)
-                    .entity(jsonMessage("Internal Server Error"))
-                    .type(MediaType.APPLICATION_JSON).build(), null);
+            return null;
         }
-
-        // Parse the authorizer response
         try {
-            JsonNode response = objectMapper.readTree(payload);
+            return objectMapper.readTree(payload);
+        } catch (JacksonException e) {
+            LOG.warnv("Failed to parse authorizer response for API {0}: {1}", apiId, e.getMessage());
+            return null;
+        }
+    }
 
+    /**
+     * Reads an authorizer's response, new or cached, for one request: a policy is evaluated on the requested method
+     * each time, and a simple response allows or denies them all.
+     */
+    private RequestAuthorizerResult requestAuthorizerDecision(String apiId, Authorizer authorizer, JsonNode response,
+                                                              String methodArn, RequestConnection connection) {
+        try {
             // Check if simple responses are enabled (format 2.0 feature)
             Boolean enableSimpleResponses = authorizer.getEnableSimpleResponses();
             if (Boolean.TRUE.equals(enableSimpleResponses)) {
@@ -3956,9 +3994,7 @@ public class ApiGatewayExecuteController {
                 JsonNode isAuthorized = response.path("isAuthorized");
                 if (isAuthorized.isMissingNode() || isAuthorized.isNull()) {
                     LOG.warnv("Lambda REQUEST authorizer simple response missing isAuthorized for API {0}", apiId);
-                    return new RequestAuthorizerResult(Response.status(500)
-                            .entity(jsonMessage("Internal Server Error"))
-                            .type(MediaType.APPLICATION_JSON).build(), null);
+                    return requestAuthorizerFailure();
                 }
                 if (!JsonNodes.asBoolean(isAuthorized, false)) {
                     return new RequestAuthorizerResult(Response.status(403)
@@ -3972,14 +4008,10 @@ public class ApiGatewayExecuteController {
             JsonNode policyDocument = response.path("policyDocument");
             if (policyDocument.isMissingNode() || policyDocument.isNull()) {
                 LOG.warnv("Authorizer response missing policyDocument for API {0}", apiId);
-                return new RequestAuthorizerResult(Response.status(500)
-                        .entity(jsonMessage("Internal Server Error"))
-                        .type(MediaType.APPLICATION_JSON).build(), null);
+                return requestAuthorizerFailure();
             }
 
-            String methodArn = buildMethodArn(region, apiId, stageName, httpMethod, path);
-            if (!authorizerPolicyEvaluator.permits(policyDocument, methodArn,
-                    routeContext.connection(isSecureTransport(uriInfo)))) {
+            if (!authorizerPolicyEvaluator.permits(policyDocument, methodArn, connection)) {
                 return new RequestAuthorizerResult(Response.status(403)
                         .entity(jsonMessage("User is not authorized to access this resource"))
                         .type(MediaType.APPLICATION_JSON).build(), null);
@@ -3987,10 +4019,8 @@ public class ApiGatewayExecuteController {
 
             return new RequestAuthorizerResult(null, requestAuthorizerContext(response));
         } catch (Exception e) {
-            LOG.warnv("Failed to parse authorizer response for API {0}: {1}", apiId, e.getMessage());
-            return new RequestAuthorizerResult(Response.status(500)
-                    .entity(jsonMessage("Internal Server Error"))
-                    .type(MediaType.APPLICATION_JSON).build(), null);
+            LOG.warnv("Failed to evaluate authorizer response for API {0}: {1}", apiId, e.getMessage());
+            return requestAuthorizerFailure();
         }
     }
 

@@ -1,6 +1,7 @@
 package io.floci.aws.services.amplify;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.config.TlsCertificateManager;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
@@ -46,7 +47,7 @@ public record AmplifyTestServices(AmplifyService amplify, AmplifyDomainService d
                 AccountAwareStorageBackend.inMemory(account),
                 new AmplifyJobStore(AccountAwareStorageBackend.inMemory(account), mock(S3Service.class), regions,
                         mock(AmplifyBuilder.class), mock(AmplifyCompute.class)),
-                new AmplifyVisits(), store, regions);
+                new AmplifyVisits(), store, regions, mock(TlsCertificateManager.class));
         return new AmplifyTestServices(amplify, new AmplifyDomainService(amplify, store, acm, regions, config));
     }
 }

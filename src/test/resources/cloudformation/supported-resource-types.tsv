@@ -2,6 +2,9 @@ AWS::Amplify::App	AmplifyCfnProvisioner
 AWS::Amplify::Branch	AmplifyCfnProvisioner
 AWS::Amplify::Domain	AmplifyCfnProvisioner
 AWS::Amplify::Webhook	AmplifyCfnProvisioner
+AWS::AmplifyUIBuilder::Component	AmplifyUiBuilderCfnProvisioner
+AWS::AmplifyUIBuilder::Form	AmplifyUiBuilderCfnProvisioner
+AWS::AmplifyUIBuilder::Theme	AmplifyUiBuilderCfnProvisioner
 AWS::ApiGateway::Account	ApiGatewayAccountCfnProvisioner
 AWS::ApiGateway::ApiKey	ApiGatewayApiKeyCfnProvisioner
 AWS::ApiGateway::Authorizer	ApiGatewayRestApiCfnProvisioner

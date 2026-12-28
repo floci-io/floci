@@ -85,6 +85,12 @@ Glue Data Catalog alone, so these three refuse a catalog whose metadata lives
 elsewhere, a `LAMBDA`, `HIVE` or `FEDERATED` one or a `GLUE` one registered for
 another account's `catalog-id`, with `MetadataException`, and a catalog that is
 not registered with `InvalidRequestException`.
+A read Glue refuses fails with `MetadataException` and Glue's message, as on
+AWS: `Database <name> not found.` when `ListTableMetadata` names a missing
+database, and `Entity Not Found` when `GetTableMetadata` names a missing
+database or table. `ListTableMetadata` answers an empty list for `default`, the
+database of a query that names none, while Glue has no database of that name.
+What AWS answers there was not measured.
 Pass the opaque `NextToken` to continue; final pages omit it. Tokens are scoped
 to the action, caller account, and request region and remain resumable after a
 cursor catalog is deleted. Malformed tokens, tokens outside the 1-to-1024
@@ -98,6 +104,14 @@ call, so Floci infers from that, without a measurement on Athena, that the
 pattern covers the whole name in its case, that groups are not kept together at
 a `|`, and that a malformed pattern fails with `MetadataException` and Glue's
 message.
+
+It returns at most `MaxResults` of those tables, 1 to 50, in name order. Floci
+uses 50 when it is omitted, as for its other Athena lists; AWS's default is not
+documented and was not measured. Pass the opaque `NextToken` to continue; the
+final page omits it. Tokens are scoped to the action, account, region, catalog,
+database and `Expression`, and remain resumable after the table that ended a page
+is deleted, but not after Floci restarts. Invalid sizes or tokens return
+`InvalidRequestException`.
 
 `ListQueryExecutions` returns at most `MaxResults` IDs from the requested
 `WorkGroup`, defaulting to `primary`. Floci uses a bounded page of 50 when the

@@ -7,8 +7,6 @@ import io.floci.aws.core.common.AwsPartition;
 import io.floci.aws.core.common.AwsPartitions;
 import io.floci.aws.core.common.CustomResourceLiveness;
 import io.floci.aws.core.common.EpochSeconds;
-import io.floci.aws.core.common.IamGlobalConditionKeys;
-import io.floci.aws.core.common.IamGlobalConditionKeys.ValueSource;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
@@ -529,10 +527,10 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
                         && config != null
                         && config.services().lambda().acceptExternalLayerArns();
                 if (!acceptable) {
+                    String action = IamAuthorizedActions.actionFor("lambda", "GetLayerVersion");
                     throw new AwsException("AccessDeniedException",
-                            "User is not authorized to perform: lambda:GetLayerVersion on resource: "
-                                    + arn + " " + PolicyType.RESOURCE_BASED_POLICY.noAllow("lambda:GetLayerVersion"),
-                            403);
+                            "User is not authorized to perform: " + action + " on resource: " + arn + " "
+                                    + PolicyType.RESOURCE_BASED_POLICY.noAllow(action), 403);
                 }
                 LOG.warnv("Layer {0} belongs to another account; recorded on the function but its"
                         + " content will not be mounted at /opt", arn);
@@ -4656,14 +4654,15 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
 
     /**
      * The model constraints on the AddPermission members that become conditions. A member the condition table names
-     * that holds a value other than a string is refused, as the cast it once went through refused it, so a statement
-     * is never saved without the condition the caller asked for.
+     * that holds a value of another type than its own, a boolean for a flag and a string for the rest, is refused, so a
+     * statement is never saved without the condition the caller asked for.
      */
     private static void validatePermissionConditions(Map<String, Object> request) {
-        LambdaPermissionConditions.conditions().keySet().forEach(member -> {
+        LambdaPermissionConditions.conditions().forEach((member, conditionOf) -> {
             Object value = request.get(member);
-            if (value != null && !(value instanceof String)) {
-                throw new AwsException("InvalidParameterValueException", member + " must be a string", 400);
+            if (value != null && !(conditionOf.flag() ? value instanceof Boolean : value instanceof String)) {
+                throw new AwsException("InvalidParameterValueException",
+                        member + " must be a " + (conditionOf.flag() ? "boolean" : "string"), 400);
             }
         });
         validatePattern(request.get("SourceAccount"), "sourceAccount", ACCOUNT_ID_PATTERN);
@@ -4697,45 +4696,19 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     }
 
     /**
-     * The statement's Condition, in the layout AWS writes: each member the add-permission examples of the Lambda
-     * developer guide print a condition for, under its operator and key as Lambda spells them
-     * ({@link LambdaPermissionConditions}: {@code SourceArn} under {@code ArnLike} as {@code AWS:SourceArn},
-     * {@code SourceAccount} under {@code StringEquals} as {@code AWS:SourceAccount}), the other string members under
-     * {@code StringEquals}, and {@code InvokedViaFunctionUrl} under {@code Bool} as the string {@code "true"}. Empty
-     * when the request carries none of them.
+     * The statement's Condition, in the layout AWS writes: each member a condition is known for, under its operator and
+     * key as Lambda spells them ({@link LambdaPermissionConditions}). Empty when the request carries none of them.
      */
     private static Map<String, Object> permissionCondition(Map<String, Object> request) {
         Map<String, Map<String, Object>> written = new LinkedHashMap<>();
         LambdaPermissionConditions.conditions().forEach((member, conditionOf) -> {
-            if (request.get(member) instanceof String value) {
+            String value = conditionOf.value(request.get(member));
+            if (value != null) {
                 written.computeIfAbsent(conditionOf.operator(), operator -> new LinkedHashMap<>())
                         .put(conditionOf.key(), value);
             }
         });
-        Map<String, Object> stringEquals = written.computeIfAbsent("StringEquals", operator -> new LinkedHashMap<>());
-        String functionUrlAuthType = (String) request.get("FunctionUrlAuthType");
-        if (functionUrlAuthType != null) {
-            stringEquals.put("lambda:FunctionUrlAuthType", functionUrlAuthType);
-        }
-        String principalOrgId = (String) request.get("PrincipalOrgID");
-        if (principalOrgId != null) {
-            stringEquals.put(IamGlobalConditionKeys.key(ValueSource.PRINCIPAL_ORG_ID), principalOrgId);
-        }
-        String eventSourceToken = (String) request.get("EventSourceToken");
-        if (eventSourceToken != null) {
-            stringEquals.put("lambda:EventSourceToken", eventSourceToken);
-        }
-
-        Map<String, Object> condition = new LinkedHashMap<>();
-        written.forEach((operator, entries) -> {
-            if (!entries.isEmpty()) {
-                condition.put(operator, entries);
-            }
-        });
-        if (Boolean.TRUE.equals(request.get("InvokedViaFunctionUrl"))) {
-            condition.put("Bool", Map.of("lambda:InvokedViaFunctionUrl", "true"));
-        }
-        return condition;
+        return new LinkedHashMap<>(written);
     }
 
     public Map<String, Object> getPolicy(String region, String functionName, String qualifier) {

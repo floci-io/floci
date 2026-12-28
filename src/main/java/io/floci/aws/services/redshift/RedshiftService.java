@@ -78,6 +78,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentSkipListMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.BiConsumer;
@@ -104,10 +105,8 @@ public class RedshiftService implements ManagedSecretRotator {
     private final AccountAwareStorageBackend<Snapshot> snapshotCopies;
     private final AccountAwareStorageBackend<ClusterParameterGroup> parameterGroups;
     private final AccountAwareStorageBackend<ClusterSubnetGroup> subnetGroups;
-    private static final int MIN_INTEGRATION_RECORDS = 20;
     private static final String S3_EVENT_SOURCE_TYPE = "s3-event-notifications";
     private static final int MAX_S3_INTEGRATIONS_PER_TARGET = 50;
-    private static final int MAX_INTEGRATION_RECORDS = 100;
     private static final int MAX_INTEGRATION_DESCRIPTION = 1000;
     private static final int MAX_INTEGRATION_NAME = 63;
     // Modelled constraint on CreateIntegration.IntegrationName: a letter first, then alphanumeric
@@ -141,6 +140,25 @@ public class RedshiftService implements ManagedSecretRotator {
     private final ConcurrentHashMap<ResourceKey, ResourceLock> resourceLocks = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, ResourceKey> managedRotationReservations = new ConcurrentHashMap<>();
     private final List<BiConsumer<String, String>> clusterRemovalListeners = new CopyOnWriteArrayList<>();
+    private final Map<String, TagStore> tagStores = new ConcurrentSkipListMap<>();
+
+    /**
+     * The tags of one resource type that another service stores, which CreateTags, DeleteTags and
+     * DescribeTags reach through the type in the resource's ARN.
+     */
+    public interface TagStore {
+
+        /** The tags of {@code id} in the request's account and Region; ResourceNotFoundFault when there is none. */
+        Map<String, String> tags(String id);
+
+        void replaceTags(String id, Map<String, String> tags);
+
+        /** The tags of every such resource of the request's account and Region, by id. */
+        Map<String, Map<String, String>> tagsById();
+
+        /** The tags stored under {@code id} in {@code accountId} and {@code region}, read in place; null when none. */
+        Map<String, String> storedTags(String accountId, String region, String id);
+    }
 
     private record ResourceKey(String accountId, String kind, String identifier) { }
 
@@ -420,7 +438,8 @@ public class RedshiftService implements ManagedSecretRotator {
                         handle.getHost(), handle.getPort(), endpoint.getAddress(),
                         cluster.getMasterUsername(), password, CLUSTER_DB_NAME,
                         passwordValidatorFor(entry.accountId(), cluster.getClusterIdentifier()),
-                        cluster.getIamRoleArns(), cluster.getDefaultIamRoleArn());
+                        cluster.getIamRoleArns(), cluster.getDefaultIamRoleArn(),
+                        clusterArn(entry.accountId(), cluster));
                 cluster.setContainerHost(handle.getHost());
                 cluster.setContainerPort(handle.getPort());
                 cluster.setEndpoint(endpoint);
@@ -535,7 +554,8 @@ public class RedshiftService implements ManagedSecretRotator {
             proxyManager.startProxy(relayKey(accountId, identifier), proxyPort,
                     handle.getHost(), handle.getPort(), endpoint.getAddress(),
                     username, password, CLUSTER_DB_NAME,
-                    passwordValidatorFor(accountId, identifier), cluster.getIamRoleArns(), cluster.getDefaultIamRoleArn());
+                    passwordValidatorFor(accountId, identifier), cluster.getIamRoleArns(), cluster.getDefaultIamRoleArn(),
+                    clusterArn(accountId, cluster));
             cluster.setContainerHost(handle.getHost());
             cluster.setContainerPort(handle.getPort());
             cluster.setEndpoint(endpoint);
@@ -888,7 +908,7 @@ public class RedshiftService implements ManagedSecretRotator {
             all = all.stream().filter(integration -> matchesFilter(integration, filter)).toList();
         }
 
-        int pageSize = resolveMaxRecords(maxRecords);
+        int pageSize = RedshiftPaging.maxRecords(maxRecords);
         int from = 0;
         if (marker != null && !marker.isBlank()) {
             int previous = -1;
@@ -1092,18 +1112,6 @@ public class RedshiftService implements ManagedSecretRotator {
         return AwsArnUtils.isArn(sourceArn) ? AwsArnUtils.parse(sourceArn).service() : null;
     }
 
-    private static int resolveMaxRecords(Integer maxRecords) {
-        if (maxRecords == null) {
-            return MAX_INTEGRATION_RECORDS;
-        }
-        if (maxRecords < MIN_INTEGRATION_RECORDS || maxRecords > MAX_INTEGRATION_RECORDS) {
-            throw new AwsException("InvalidParameterValue",
-                    "MaxRecords must be between " + MIN_INTEGRATION_RECORDS + " and "
-                            + MAX_INTEGRATION_RECORDS + ".", 400);
-        }
-        return maxRecords;
-    }
-
     public Integration deleteIntegration(String integrationArn) {
         if (integrationArn == null || integrationArn.isBlank()) {
             throw new AwsException("InvalidParameterValue", "IntegrationArn is required.", 400);
@@ -1179,6 +1187,11 @@ public class RedshiftService implements ManagedSecretRotator {
      */
     public void onClusterRemoved(BiConsumer<String, String> listener) {
         clusterRemovalListeners.add(listener);
+    }
+
+    /** Registers the store of the resources whose ARN carries {@code resourceType}, such as {@code usagelimit}. */
+    public void registerTagStore(String resourceType, TagStore store) {
+        tagStores.put(resourceType, store);
     }
 
     public boolean clusterExists(String accountId, String identifier) {
@@ -1907,7 +1920,8 @@ public class RedshiftService implements ManagedSecretRotator {
         proxyManager.startProxy(relayKey(accountId, cluster.getClusterIdentifier()), port,
                 handle.getHost(), handle.getPort(), endpoint.getAddress(), cluster.getMasterUsername(), password,
                 CLUSTER_DB_NAME, passwordValidatorFor(accountId, cluster.getClusterIdentifier()),
-                cluster.getIamRoleArns(), cluster.getDefaultIamRoleArn());
+                cluster.getIamRoleArns(), cluster.getDefaultIamRoleArn(),
+                clusterArn(accountId, cluster));
         cluster.setContainerHost(handle.getHost());
         cluster.setContainerPort(handle.getPort());
         cluster.setEndpoint(endpoint);
@@ -1962,7 +1976,8 @@ public class RedshiftService implements ManagedSecretRotator {
             cluster.setProxyPort(proxyPort);
             proxyManager.startProxy(key, proxyPort, handle.getHost(), handle.getPort(),
                     endpoint.getAddress(), cluster.getMasterUsername(), password, CLUSTER_DB_NAME,
-                    passwordValidatorFor(accountId, clusterIdentifier), cluster.getIamRoleArns(), cluster.getDefaultIamRoleArn());
+                    passwordValidatorFor(accountId, clusterIdentifier), cluster.getIamRoleArns(), cluster.getDefaultIamRoleArn(),
+                    clusterArn(accountId, cluster));
             cluster.setContainerHost(handle.getHost());
             cluster.setContainerPort(handle.getPort());
             cluster.setEndpoint(endpoint);
@@ -2882,7 +2897,8 @@ public class RedshiftService implements ManagedSecretRotator {
             proxyManager.startProxy(relayKey(accountId, clusterIdentifier), proxyPort,
                     handle.getHost(), handle.getPort(), endpoint.getAddress(),
                     username, password, CLUSTER_DB_NAME,
-                    passwordValidatorFor(accountId, clusterIdentifier), cluster.getIamRoleArns(), cluster.getDefaultIamRoleArn());
+                    passwordValidatorFor(accountId, clusterIdentifier), cluster.getIamRoleArns(), cluster.getDefaultIamRoleArn(),
+                    clusterArn(accountId, cluster));
             cluster.setContainerHost(handle.getHost());
             cluster.setContainerPort(handle.getPort());
             cluster.setEndpoint(endpoint);
@@ -3390,11 +3406,6 @@ public class RedshiftService implements ManagedSecretRotator {
         return grant;
     }
 
-    /** Default and maximum page size AWS documents for DescribeSnapshotCopyGrants. */
-    private static final int SNAPSHOT_COPY_GRANT_PAGE_DEFAULT = 100;
-    private static final int SNAPSHOT_COPY_GRANT_PAGE_MAX = 100;
-    private static final int SNAPSHOT_COPY_GRANT_PAGE_MIN = 20;
-
     /**
      * Pages grants by name, which is their primary key, so the order is stable across calls
      * and a marker stays resumable when grants are created or deleted between pages.
@@ -3404,12 +3415,7 @@ public class RedshiftService implements ManagedSecretRotator {
      * the combination: a name matches at most one grant, which fits in any page.
      */
     public PaginatedResult<SnapshotCopyGrant> describeSnapshotCopyGrants(String name, Integer maxRecords, String marker) {
-        if (maxRecords != null
-                && (maxRecords < SNAPSHOT_COPY_GRANT_PAGE_MIN || maxRecords > SNAPSHOT_COPY_GRANT_PAGE_MAX)) {
-            throw new AwsException("InvalidParameterValue",
-                    "MaxRecords must be between " + SNAPSHOT_COPY_GRANT_PAGE_MIN
-                            + " and " + SNAPSHOT_COPY_GRANT_PAGE_MAX + ".", 400);
-        }
+        int pageSize = RedshiftPaging.maxRecords(maxRecords);
 
         List<SnapshotCopyGrant> matching;
         if (name != null && !name.isBlank()) {
@@ -3422,7 +3428,7 @@ public class RedshiftService implements ManagedSecretRotator {
         }
 
         return Pagination.paginate(matching, SnapshotCopyGrant::getSnapshotCopyGrantName,
-                maxRecords, marker, SNAPSHOT_COPY_GRANT_PAGE_DEFAULT, SNAPSHOT_COPY_GRANT_PAGE_MAX,
+                pageSize, marker, RedshiftPaging.MAX_MAX_RECORDS, RedshiftPaging.MAX_MAX_RECORDS,
                 "InvalidParameterValue", "Marker");
     }
 
@@ -4151,8 +4157,9 @@ public class RedshiftService implements ManagedSecretRotator {
 
     /**
      * The tags held on the cluster, snapshot, parameter group, subnet group, snapshot copy grant, snapshot schedule,
-     * event subscription or integration stored under {@code arn}, in the account and Region it names, read in place
-     * and matched on the whole ARN; empty for an ARN naming nothing stored.
+     * event subscription or integration stored under {@code arn}, or on a resource of a registered {@link TagStore},
+     * in the account and Region it names, read in place and matched on the whole ARN; empty for an ARN naming nothing
+     * stored.
      */
     public Map<String, String> storedTags(String arn) {
         if (!AwsArnUtils.isArnFor(arn, "redshift")) {
@@ -4184,7 +4191,10 @@ public class RedshiftService implements ManagedSecretRotator {
             case "integration" -> AccountAwareStorageBackend.readInAccount(integrations, account, id)
                     .filter(integration -> arn.equals(integration.getIntegrationArn()))
                     .map(Integration::getTags).orElse(null);
-            default -> null;
+            default -> {
+                TagStore store = tagStores.get(resource.substring(0, sep));
+                yield store == null ? null : store.storedTags(account, region, id);
+            }
         };
         Map<String, String> held = new LinkedHashMap<>();
         if (tags != null) {
@@ -4296,6 +4306,13 @@ public class RedshiftService implements ManagedSecretRotator {
                         "eventsubscription", subscription.getTags(), tagKeysFilter);
             }
         }
+        for (Map.Entry<String, TagStore> store : tagStores.entrySet()) {
+            if (resourceType == null || store.getKey().equalsIgnoreCase(resourceType)) {
+                store.getValue().tagsById().forEach((id, tags) -> addTaggedResources(result,
+                        regionResolver.buildArn("redshift", regionResolver.getRegion(), store.getKey() + ":" + id),
+                        store.getKey(), tags, tagKeysFilter));
+            }
+        }
         return result;
     }
 
@@ -4319,6 +4336,13 @@ public class RedshiftService implements ManagedSecretRotator {
     /** The ARN of a cluster of the request's account and Region, as Redshift's tag calls take it. */
     public String clusterArn(String clusterIdentifier) {
         return regionResolver.buildArn("redshift", regionResolver.getRegion(), "cluster:" + clusterIdentifier);
+    }
+
+    /** The ARN of a cluster of {@code accountId}, in the Region it was created in. */
+    private String clusterArn(String accountId, Cluster cluster) {
+        String region = clusterRegion(cluster);
+        return new AwsArnUtils.Arn(regionResolver.partitionForRegion(region), "redshift", region, accountId,
+                "cluster:" + cluster.getClusterIdentifier()).toString();
     }
 
     private String snapshotArn(String clusterIdentifier, String snapshotIdentifier) {
@@ -4480,8 +4504,14 @@ public class RedshiftService implements ManagedSecretRotator {
                     snapshotSchedules.flush();
                 });
             }
-            default -> throw new AwsException("InvalidParameterValue",
-                    "Tagging for resource type '" + type + "' is not supported: " + resourceName, 400);
+            default -> {
+                TagStore store = tagStores.get(type);
+                if (store == null) {
+                    throw new AwsException("InvalidParameterValue",
+                            "Tagging for resource type '" + type + "' is not supported: " + resourceName, 400);
+                }
+                yield new TagHandle(store.tags(id), updated -> store.replaceTags(id, updated));
+            }
         };
     }
 

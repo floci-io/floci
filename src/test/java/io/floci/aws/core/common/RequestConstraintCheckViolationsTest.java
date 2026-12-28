@@ -61,13 +61,13 @@ class RequestConstraintCheckViolationsTest {
             """;
 
     private static final RequestConstraintCheck CHECK =
-            check(new RequestConstraintCheck.ViolationOrder(true, true), null, null);
+            check(new RequestConstraintCheck.ViolationOrder(true, true, true), null, null);
     private static final RequestConstraintCheck STANDARD =
             check(RequestConstraintCheck.ViolationOrder.STANDARD, null, null);
     private static final RequestConstraintCheck PATTERN_FIRST =
-            check(new RequestConstraintCheck.ViolationOrder(true, false), null, null);
+            check(new RequestConstraintCheck.ViolationOrder(true, false, true), null, null);
     private static final RequestConstraintCheck HASH_ORDER =
-            check(new RequestConstraintCheck.ViolationOrder(false, true), null, null);
+            check(new RequestConstraintCheck.ViolationOrder(false, true, true), null, null);
     private static final RequestConstraintCheck QUOTED =
             check(RequestConstraintCheck.ViolationOrder.STANDARD, (shapeName, value) -> shapeName + value, null);
     private static final RequestConstraintCheck WITHOUT_VALUES =
@@ -198,6 +198,21 @@ class RequestConstraintCheckViolationsTest {
         assertEquals(List.of(
                 "Value 'C' at 'kind' failed to satisfy constraint: Member must satisfy enum value set: [B, A]"),
                 CHECK.violations("Put", json("{" + REQUIRED_OK + ", \"Kind\": \"C\"}")));
+    }
+
+    @Test
+    void nullRuleOfAnElementIsNamedOnlyForANullOneWhereTheServiceSaysSo() {
+        RequestConstraintCheck check =
+                check(new RequestConstraintCheck.ViolationOrder(true, false, false), null, null);
+        String rules = "Member must satisfy constraint: [Member must have length less than or equal to 5, "
+                + "Member must have length greater than or equal to 2, "
+                + "Member must satisfy regular expression pattern: [a-z]+";
+
+        assertEquals(List.of("Value '[A1]' at 'names' failed to satisfy constraint: " + rules + "]"),
+                check.violations("Put", json("{" + REQUIRED_OK + ", \"Names\": [\"A1\"]}")));
+        assertEquals(List.of("Value '[ab, null]' at 'names' failed to satisfy constraint: " + rules
+                + ", Member must not be null]"),
+                check.violations("Put", json("{" + REQUIRED_OK + ", \"Names\": [\"ab\", null]}")));
     }
 
     @Test

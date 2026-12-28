@@ -1,11 +1,14 @@
 package io.floci.aws.services.dynamodb.model;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 import tools.jackson.databind.JsonNode;
 
 @RegisterForReflection
 @JsonIgnoreProperties(ignoreUnknown = true)
+// An image left out is read back as null. Written as a JSON null, it would come back as a NullNode.
+@JsonInclude(JsonInclude.Include.NON_NULL)
 public class DynamoDbStreamRecord {
 
     private String eventId;

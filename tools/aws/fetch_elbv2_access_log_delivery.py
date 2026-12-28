@@ -74,8 +74,8 @@ def _statements(document: object) -> list[dict]:
     return [document] if isinstance(document, dict) else []
 
 
-def policies(content: str) -> list[dict]:
-    """Each statement of a policy on the page that allows a service principal an action, with the sentence before the
+def policies(content: str, page: str = PAGE) -> list[dict]:
+    """Each statement of a policy on `page` that allows a service principal an action, with the sentence before the
     policy. A block that is no JSON document, as a fragment of one is, holds no policy."""
     found = []
     for pre in PRE_RE.finditer(content):
@@ -92,7 +92,7 @@ def policies(content: str) -> list[dict]:
                 continue
             found.append({"sentence": sentence, "service": principal["Service"], "action": statement["Action"]})
     if not found:
-        raise ValueError(f"{PAGE} gives no policy allowing a service principal: its layout changed")
+        raise ValueError(f"{page} gives no policy allowing a service principal: its layout changed")
     return found
 
 

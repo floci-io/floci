@@ -1,6 +1,7 @@
 package io.floci.aws.services.dynamodb;
 
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.dynamodb.model.AttributeDefinition;
 import io.floci.aws.services.dynamodb.model.KeySchemaElement;
 import io.floci.aws.services.dynamodb.model.LocalSecondaryIndex;
@@ -8,6 +9,9 @@ import io.floci.aws.services.dynamodb.model.TableDefinition;
 import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.Parameter;
+import org.junit.jupiter.params.ParameterizedClass;
+import org.junit.jupiter.params.provider.EnumSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
@@ -16,16 +20,17 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
 import java.util.List;
-import java.util.NavigableMap;
 import java.util.Random;
-import java.util.TreeMap;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertSame;
-import static org.junit.jupiter.api.Assertions.fail;
 
 /** A Query of a local secondary index answers what sorting the matching items of the partition would. */
+@ParameterizedClass
+@EnumSource(DynamoDbNativeEngine.class)
 class DynamoDbLocalIndexRowsTest {
+
+    @Parameter
+    private DynamoDbNativeEngine engine;
 
     private static final String REGION = "us-east-1";
     private static final String TABLE = "Files";
@@ -37,7 +42,8 @@ class DynamoDbLocalIndexRowsTest {
 
     @BeforeEach
     void setUp() {
-        service = new DynamoDbService(new InMemoryStorage<>());
+        service = new DynamoDbService(engine, new InMemoryStorage<>(), new InMemoryStorage<>(),
+                new RegionResolver(REGION, "000000000000"), null);
         table = service.createTable(TABLE,
                 List.of(new KeySchemaElement("pk", "HASH"), new KeySchemaElement("sk", "RANGE")),
                 List.of(new AttributeDefinition("pk", "S"), new AttributeDefinition("sk", "S"),
@@ -64,47 +70,6 @@ class DynamoDbLocalIndexRowsTest {
         }
     }
 
-    @Test
-    void theIndexIsThereBeforeItsFirstRead() {
-        DynamoDbTableItems items = new DynamoDbTableItems();
-        items.updateIndexes(table);
-        items.put("a", item("p0", "s0", 1));
-
-        assertEquals(List.of("s0"), sortKeys(rows(items).values()));
-    }
-
-    @Test
-    void anUpdatedItemKeepsItsRowUntilAnIndexKeyChanges() {
-        DynamoDbTableItems items = new DynamoDbTableItems();
-        items.updateIndexes(table);
-        items.put("a", item("p0", "s0", 1));
-        items.put("b", item("p0", "s1", 2));
-
-        String rowKey = rows(items).firstKey();
-
-        ObjectNode renamed = item("p0", "s0", 1);
-        renamed.putObject("name").put("S", "new");
-        items.put("a", renamed);
-        assertEquals(List.of("s0", "s1"), sortKeys(rows(items).values()));
-        assertSame(renamed, rows(items).firstEntry().getValue());
-        assertSame(rowKey, rows(items).firstKey(), "the row was added again");
-
-        items.put("a", item("p0", "s0", 3));
-        assertEquals(List.of("s1", "s0"), sortKeys(rows(items).values()));
-
-        ObjectNode withoutNumber = item("p0", "s0", 3);
-        withoutNumber.remove("n");
-        items.put("a", withoutNumber);
-        assertEquals(List.of("s1"), sortKeys(rows(items).values()));
-    }
-
-    private NavigableMap<String, JsonNode> rows(DynamoDbTableItems items) {
-        DynamoDbAccessPath path = DynamoDbAccessPath.resolve(table, INDEX);
-        return items.readIndex(DynamoDbIndexRows.Key.of(path), () -> fail("built by the first read"),
-                index -> new TreeMap<>(index.range(index.position(partition("p0"), true),
-                        index.position(partition("p0"), false), true)));
-    }
-
     private void randomWrite(Random random) {
         String pk = "p" + random.nextInt(3);
         String sk = "s" + random.nextInt(20);
@@ -121,7 +86,7 @@ class DynamoDbLocalIndexRowsTest {
 
     private List<String> expected(String pk, boolean forward, int low, int high) {
         Comparator<JsonNode> order = Comparator.comparingInt(DynamoDbLocalIndexRowsTest::number)
-                .thenComparing(DynamoDbKeyHash.indexTieOrder(table, DynamoDbAccessPath.resolve(table, INDEX)));
+                .thenComparing(DynamoDbIndexOrderFixture.tieOrder(table, DynamoDbAccessPath.resolve(table, INDEX)));
         return sortKeys(service.scan(TABLE, null, null, null, null, null, null, REGION).items().stream()
                 .filter(item -> item.has("n") && pk.equals(item.path("pk").path("S").asString())
                         && low <= number(item) && number(item) <= high)

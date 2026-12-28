@@ -42,6 +42,7 @@ class SpectrumRenameDatabasePreparationTest {
     private MskSchemaRegistry mskSchemas;
     private FederatedSchemaRegistry federatedSchemas;
     private ExternalFunctionRegistry functions;
+    private ModelRegistry models;
     private KinesisViewRegistry kinesisViews;
     private MskViewRegistry mskViews;
     private ExternalTableMaterializer materializer;
@@ -59,6 +60,7 @@ class SpectrumRenameDatabasePreparationTest {
                 AccountAwareStorageBackend.<FederatedSchemaBinding>inMemory(ACCOUNT));
         functions = new ExternalFunctionRegistry(
                 AccountAwareStorageBackend.<ExternalFunctionBinding>inMemory(ACCOUNT));
+        models = new ModelRegistry(AccountAwareStorageBackend.<ModelBinding>inMemory(ACCOUNT));
         kinesisViews = new KinesisViewRegistry(AccountAwareStorageBackend.<KinesisViewBinding>inMemory(ACCOUNT));
         mskViews = new MskViewRegistry(AccountAwareStorageBackend.<MskViewBinding>inMemory(ACCOUNT));
         materializer = mock(ExternalTableMaterializer.class);
@@ -71,7 +73,7 @@ class SpectrumRenameDatabasePreparationTest {
                 Clock.systemUTC());
         MskStreamingViews mViews = new MskStreamingViews(mskViews, null, null, null, null, Clock.systemUTC());
         preparation = new SpectrumQueryPreparation(catalogSchemas, kinesisSchemas, mskSchemas, federatedSchemas,
-                functions, LambdaUdfEvaluatorFixtures.evaluator(functions),
+                functions, LambdaUdfEvaluatorFixtures.evaluator(functions, models),
                 materializer, new ExternalStatementParser(), mock(GlueService.class), metadata,
                 new ExternalCatalogLocks(), kViews, mViews, (accountId, clusterIdentifier) -> null,
                 (statement, session, sql) -> { });
@@ -146,6 +148,21 @@ class SpectrumRenameDatabasePreparationTest {
                 .orElseThrow();
         assertThat(moved.databaseName(), equalTo("dw"));
         assertThat(moved.lambdaFunction(), equalTo("double-fn"));
+    }
+
+    @Test
+    void movesModelBindings() {
+        models.bind(new ModelBinding(ACCOUNT, CLUSTER, "dev", "public", "churn", "predict_churn",
+                List.of("integer"), "integer", "churn-ep", null, ROLE, 100, "admin", "2026-12-26 00:00:00"));
+
+        assertThat(preparation.handlesDdl("ALTER DATABASE dev RENAME TO dw", SESSION), equalTo(true));
+        assertThat(preparation.prepare("ALTER DATABASE dev RENAME TO dw", SESSION, backend), equalTo(true));
+
+        assertThat(models.list(ACCOUNT, CLUSTER, "dev"), empty());
+        ModelBinding moved = models.find(ACCOUNT, CLUSTER, "dw", ModelBinding.modelKey("public", "churn"))
+                .orElseThrow();
+        assertThat(moved.databaseName(), equalTo("dw"));
+        assertThat(moved.endpointName(), equalTo("churn-ep"));
     }
 
     @Test

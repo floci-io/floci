@@ -128,7 +128,6 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     private static final int ROLE_INLINE_POLICY_SIZE_LIMIT = IamQuotas.inlinePolicySize("role");
     private static final Logger LOG = Logger.getLogger(IamService.class);
 
-    private static final String ASSUME_ROLE = IamAuthorizedActions.actionFor("sts", "AssumeRole");
     private static final String SERVICE_ROLE_POLICY_NOT_ATTACHABLE_TO_ROLE =
             "Cannot attach a Service Role Policy to a Customer Role";
     private static final String SERVICE_ROLE_POLICY_NOT_ATTACHABLE = "The request failed because AWS service role "
@@ -155,64 +154,13 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     /** What the IAM half of that refusal adds, naming what the credentials do not carry. */
     private static final String WITHOUT_MFA_INFORMATION = " that include no MFA information";
     /**
-     * What the account password policy's {@code AllowUsersToChangePassword} authorizes. The guide:
-     * the option "gives users access to the iam:ChangePassword action for only their user and to
-     * the iam:GetAccountPasswordPolicy action", and "does not attach a permissions policy to each
-     * user. Rather, IAM applies the permissions at the account-level for all users". So this is one
-     * document for the whole account, and {@code ${aws:username}} is what binds it to the caller,
-     * exactly as AWS's own {@code IAMUserChangePassword} policy writes the same grant. The second
-     * resource is that policy's second pattern, for a user under a path. A principal with no
-     * {@code aws:username}, a role session or the account root, resolves the variable to nothing
-     * and the statement then matches no user at all, which is the behaviour the guide describes for
-     * a key with no value and the reason this grant needs no principal check of its own.
+     * AWS's own policy for what the account password policy's {@code AllowUsersToChangePassword} authorizes. The guide:
+     * the option "gives users access to the iam:ChangePassword action for only their user and to the
+     * iam:GetAccountPasswordPolicy action", and "does not attach a permissions policy to each user. Rather, IAM applies
+     * the permissions at the account-level for all users". {@code ${aws:username}} binds it to the caller, so a
+     * principal with no user name, a role session or the account root, is given no user by it.
      */
-    private static final String PASSWORD_SELF_SERVICE_GRANT =
-            "{\"Version\":\"2012-10-17\",\"Statement\":["
-                    + "{\"Effect\":\"Allow\",\"Action\":\"iam:ChangePassword\","
-                    + "\"Resource\":[\"%s\",\"%s\"]},"
-                    + "{\"Effect\":\"Allow\",\"Action\":\"iam:GetAccountPasswordPolicy\","
-                    + "\"Resource\":\"*\"}]}";
-    /**
-     * What the customer-side guide grants the holder of a delegation request: "By default, IAM
-     * principals who initiate a delegation request are automatically granted permissions to manage
-     * that specific request. They can associate it with their account, view request details, reject
-     * a request, forward it to an administrator for approval, release the exchange token to the
-     * product provider after admin approval, and list delegation requests that they own."
-     *
-     * <p>So the actions are the ones that note names, each on the requests the caller owns, and
-     * approving is not among them: the page lists {@code iam:AcceptDelegationRequest} as a
-     * permission an administrator grants, which is the step this grant deliberately leaves to one.
-     * The summary rides along with reading the request, which the API reference states outright:
-     * {@code GetHumanReadableSummary}'s "rules are identical to GetDelegationRequest API
-     * behavior, such that a party who has permissions to call GetDelegationRequest for a given
-     * delegation request will always be able to retrieve the human readable summary for that
-     * request", so the two are granted together or the summary would be refused to the one
-     * identity the note says may read the request.
-     *
-     * <p>Listing carries no resource of its own, the Service Reference giving
-     * {@code ListDelegationRequests} no resource type, so the statement is written on {@code *}
-     * and scoped by the condition key that reference does publish for it,
-     * {@code iam:DelegationRequestOwner}, held to the owner's own ARN. That is the difference the
-     * guide draws between the two permissions: the one an administrator grants is "List
-     * delegation requests for your account", while the one an owner carries without a policy is
-     * to "list delegation requests that they own". So an owner's call names itself as
-     * {@code OwnerId} and is answered, one that names another owner or no owner at all is
-     * refused, and an account-wide listing stays with the granted permission. The key's published
-     * type is ARN, hence {@code ArnEquals}.
-     *
-     * <p>Associating cannot be granted here at all: a request records no owner until it is
-     * claimed, so there is nobody to write a grant for before the claim. That is a documented
-     * limit of this reading rather than a decision about the operation.
-     */
-    private static final String DELEGATION_OWNER_GRANT =
-            "{\"Version\":\"2012-10-17\",\"Statement\":["
-                    + "{\"Effect\":\"Allow\",\"Action\":[\"iam:GetDelegationRequest\","
-                    + "\"iam:GetHumanReadableSummary\",\"iam:RejectDelegationRequest\","
-                    + "\"iam:UpdateDelegationRequest\",\"iam:SendDelegationToken\"],"
-                    + "\"Resource\":[%s]},"
-                    + "{\"Effect\":\"Allow\",\"Action\":\"iam:ListDelegationRequests\","
-                    + "\"Resource\":\"*\",\"Condition\":{\"ArnEquals\":"
-                    + "{\"iam:DelegationRequestOwner\":\"%s\"}}}]}";
+    private static final String CHANGE_OWN_PASSWORD_POLICY = "IAMUserChangePassword";
     private static final String DEFAULT_DEPLOYER_USER = "floci-deployer";
     private static final String DEFAULT_DEPLOYER_ACCESS_KEY_ID = "floci";
     private static final String DEFAULT_DEPLOYER_SECRET_ACCESS_KEY = "floci";
@@ -1689,9 +1637,8 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
      * else propagates.
      */
     public IamRole provisionAccountAccessRole(String accountId, String roleName, String managementAccountId) {
-        String trustPolicy = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
-                + "\"Principal\":{\"AWS\":\"" + regionResolver.buildGlobalArn("iam", managementAccountId, "root")
-                + "\"},\"Action\":\"" + ASSUME_ROLE + "\"}]}";
+        String trustPolicy = RoleTrustPolicies.managementAccount(
+                regionResolver.buildGlobalArn("iam", managementAccountId, "root"));
         String administratorAccess = AwsManagedPolicies.arnPrefix(regionResolver.getPartition())
                 + "/AdministratorAccess";
         return RequestScopes.callAs(accountId, () -> {
@@ -2101,9 +2048,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
             }
             // A legacy spelling (es.amazonaws.com.cn) names the same role, so its path and trust
             // policy carry the universal principal the name was derived from.
-            String principal = ServicePrincipals.canonical(awsServiceName);
-            String trustPolicy = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
-                    + "\"Principal\":{\"Service\":\"" + principal + "\"},\"Action\":\"" + ASSUME_ROLE + "\"}]}";
+            String trustPolicy = RoleTrustPolicies.serviceLinked(ServicePrincipals.canonical(awsServiceName));
             IamRole role = createRole(roleName, serviceLinkedRolePath(awsServiceName),
                     trustPolicy, description, 0, Map.of(), null, true);
             role.setServiceLinkedRole(true);
@@ -8411,7 +8356,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
      * The same context without the account-level grants that apply to an identity without being
      * attached to it, for {@code GetContextKeysForPrincipalPolicy}: AWS scopes that answer to "the
      * identity-based policies attached to the specified entity, and any additional policies that
-     * you provide", so the key {@link #PASSWORD_SELF_SERVICE_GRANT} references is not one the
+     * you provide", so the key {@link #CHANGE_OWN_PASSWORD_POLICY} references is not one the
      * caller has to supply. A simulation does evaluate with the grant, the way the request path
      * does, and stays on {@link #resolvePrincipalContext}.
      */
@@ -8612,7 +8557,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
 
     /**
      * The policies an IAM user is evaluated with: its own and its groups', plus the account-level
-     * grant {@link #PASSWORD_SELF_SERVICE_GRANT} carries when the account password policy allows
+     * grant {@link #CHANGE_OWN_PASSWORD_POLICY} carries when the account password policy allows
      * users to change their own password.
      *
      * <p>{@link #collectUserPolicies} stays the user's own set, which is what the guide means by
@@ -8712,8 +8657,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
 
     /**
      * The grant the holder of a delegation request carries over that request, or empty for an
-     * identity that owns none. See {@link #DELEGATION_OWNER_GRANT} for what the guide gives them
-     * and what it leaves to a granted permission.
+     * identity that owns none: {@link DelegationOwnerPermissions}.
      *
      * <p>The principal is whoever claimed the request, which is an IAM user's ARN or a role
      * session's {@code assumed-role} ARN, so a name is resolved to a user's ARN first and anything
@@ -8731,11 +8675,10 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         if (owned.isEmpty()) {
             return Optional.empty();
         }
-        String resources = owned.stream()
-                .map(id -> "\"" + regionResolver.buildGlobalArn("iam", accountId,
-                        "delegation-request/" + id) + "\"")
-                .collect(Collectors.joining(","));
-        return Optional.of(DELEGATION_OWNER_GRANT.formatted(resources, ownerArn));
+        DelegationOwnerPermissions permissions = DelegationOwnerPermissions.table();
+        List<String> requests = owned.stream().map(id -> regionResolver.buildGlobalArn("iam", accountId,
+                permissions.resourceType() + "/" + id)).toList();
+        return Optional.of(permissions.policy(requests, ownerArn));
     }
 
     /**
@@ -8787,9 +8730,8 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         if (!allowed) {
             return Optional.empty();
         }
-        return Optional.of(PASSWORD_SELF_SERVICE_GRANT.formatted(
-                regionResolver.buildGlobalArn("iam", accountId, "user/${aws:username}"),
-                regionResolver.buildGlobalArn("iam", accountId, "user/*/${aws:username}")));
+        return Optional.of(AwsManagedPolicies.documentForAccount(CHANGE_OWN_PASSWORD_POLICY,
+                regionResolver.getPartition(), accountId));
     }
 
     /**

@@ -2,15 +2,16 @@ package io.floci.aws.services.scheduler;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.PassedRoleLookups;
+import io.floci.aws.core.common.SentRequest;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.floci.aws.services.scheduler.model.Schedule;
 import io.floci.aws.services.scheduler.model.Target;
 import org.junit.jupiter.api.Test;
-import tools.jackson.databind.JsonNode;
 
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.regex.Pattern;
 
@@ -49,7 +50,7 @@ class SchedulerExecutionRoleTest {
         RoleResourceAccessAuthorizer roleAccess = mock(RoleResourceAccessAuthorizer.class);
         String roleArn = "arn:aws:iam::000000000000:role/run";
         String session = RoleResourceAccessAuthorizer.sessionArn(roleArn);
-        when(roleAccess.requestRefusal(eq(roleArn), eq("sns:Publish"), any(JsonNode.class), anyString(),
+        when(roleAccess.requestRefusal(eq(roleArn), eq("sns:Publish"), any(SentRequest.class), anyString(),
                 anyString(), anyString(), any(PassedRoleLookups.class)))
                 .thenReturn(Optional.of("User: " + session + " is not authorized to perform: sns:Publish"));
         SchedulerExecutionRole executionRole = new SchedulerExecutionRole(config, roleAccess,
@@ -60,7 +61,7 @@ class SchedulerExecutionRoleTest {
         schedule.setArn("arn:aws:scheduler:us-east-1:000000000000:schedule/default/nightly");
         schedule.setTarget(target);
 
-        String message = executionRole.refusal(schedule, "sns:Publish", mock(JsonNode.class), "us-east-1")
+        String message = executionRole.refusal(schedule, "sns:Publish", new SentRequest(null, Map.of()), "us-east-1")
                 .orElseThrow();
 
         assertTrue(message.matches(Pattern.quote("User: " + session + "/")

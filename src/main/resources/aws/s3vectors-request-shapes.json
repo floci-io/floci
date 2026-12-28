@@ -7,8 +7,10 @@
     "CreateIndex": "CreateIndexInput",
     "CreateVectorBucket": "CreateVectorBucketInput",
     "PutVectorBucketDefaultIndexMode": "PutVectorBucketDefaultIndexModeInput",
+    "PutVectorBucketLogging": "PutVectorBucketLoggingInput",
     "QueryVectors": "QueryVectorsInput",
-    "UpdateIndexMode": "UpdateIndexModeInput"
+    "UpdateIndexMode": "UpdateIndexModeInput",
+    "UpdateMetadataConfiguration": "UpdateMetadataConfigurationInput"
   },
   "shapes": {
     "AnalyzerStatus": {
@@ -125,11 +127,50 @@
         "ko"
       ]
     },
+    "LoggingEnabled": {
+      "type": "structure",
+      "required": [
+        "targetBucket",
+        "targetPrefix",
+        "targetObjectKeyFormat"
+      ],
+      "members": {
+        "targetBucket": "LoggingTargetBucket",
+        "targetPrefix": "LoggingTargetPrefix",
+        "targetObjectKeyFormat": "TargetObjectKeyFormat"
+      }
+    },
+    "LoggingTargetBucket": {
+      "type": "string",
+      "min": 3,
+      "max": 63
+    },
+    "LoggingTargetPrefix": {
+      "type": "string"
+    },
     "MetadataConfiguration": {
       "type": "structure",
       "members": {
         "nonFilterableMetadataKeys": "NonFilterableMetadataKeys",
         "textSearchConfigurations": "MetadataConfigurationTextSearchConfigurationsList"
+      }
+    },
+    "MetadataConfigurationAdd": {
+      "type": "structure",
+      "members": {
+        "textSearchConfigurations": "MetadataConfigurationAddTextSearchConfigurationsList"
+      }
+    },
+    "MetadataConfigurationAddTextSearchConfigurationsList": {
+      "type": "list",
+      "min": 0,
+      "max": 10,
+      "member": "TextSearchConfiguration"
+    },
+    "MetadataConfigurationDelete": {
+      "type": "structure",
+      "members": {
+        "textSearchConfigurations": "TextSearchConfigurationKeys"
       }
     },
     "MetadataConfigurationTextSearchConfigurationsList": {
@@ -149,6 +190,22 @@
       "max": 10,
       "member": "MetadataKey"
     },
+    "PartitionDateSource": {
+      "type": "string",
+      "enum": [
+        "EventTime",
+        "DeliveryTime"
+      ]
+    },
+    "PartitionedPrefix": {
+      "type": "structure",
+      "required": [
+        "partitionDateSource"
+      ],
+      "members": {
+        "partitionDateSource": "PartitionDateSource"
+      }
+    },
     "PutVectorBucketDefaultIndexModeInput": {
       "type": "structure",
       "required": [
@@ -158,6 +215,17 @@
         "vectorBucketName": "VectorBucketName",
         "vectorBucketArn": "VectorBucketArn",
         "defaultIndexMode": "IndexMode"
+      }
+    },
+    "PutVectorBucketLoggingInput": {
+      "type": "structure",
+      "required": [
+        "vectorBucketLoggingStatus"
+      ],
+      "members": {
+        "vectorBucketName": "VectorBucketName",
+        "vectorBucketArn": "VectorBucketArn",
+        "vectorBucketLoggingStatus": "VectorBucketLoggingStatus"
       }
     },
     "QueryText": {
@@ -231,6 +299,15 @@
       "key": "TagKey",
       "value": "TagValue"
     },
+    "TargetObjectKeyFormat": {
+      "type": "structure",
+      "required": [
+        "partitionedPrefix"
+      ],
+      "members": {
+        "partitionedPrefix": "PartitionedPrefix"
+      }
+    },
     "TextSearchConfiguration": {
       "type": "structure",
       "required": [
@@ -241,6 +318,21 @@
         "language": "LanguageCode",
         "status": "AnalyzerStatus"
       }
+    },
+    "TextSearchConfigurationKey": {
+      "type": "structure",
+      "required": [
+        "metadataKey"
+      ],
+      "members": {
+        "metadataKey": "MetadataKey"
+      }
+    },
+    "TextSearchConfigurationKeys": {
+      "type": "list",
+      "min": 1,
+      "max": 10,
+      "member": "TextSearchConfigurationKey"
     },
     "TopK": {
       "type": "integer",
@@ -258,9 +350,25 @@
         "indexMode": "IndexMode"
       }
     },
+    "UpdateMetadataConfigurationInput": {
+      "type": "structure",
+      "members": {
+        "vectorBucketName": "VectorBucketName",
+        "indexName": "IndexName",
+        "indexArn": "IndexArn",
+        "add": "MetadataConfigurationAdd",
+        "delete": "MetadataConfigurationDelete"
+      }
+    },
     "VectorBucketArn": {
       "type": "string",
       "pattern": "arn:aws[-a-z0-9]*:s3vectors:[a-z0-9-]+:[0-9]{12}:bucket/[a-z0-9][a-z0-9-.]{1,61}[a-z0-9]"
+    },
+    "VectorBucketLoggingStatus": {
+      "type": "structure",
+      "members": {
+        "loggingEnabled": "LoggingEnabled"
+      }
     },
     "VectorBucketName": {
       "type": "string",

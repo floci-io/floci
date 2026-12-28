@@ -1,5 +1,6 @@
 package io.floci.aws.services.amplify;
 
+import io.floci.aws.config.TlsCertificateManager;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -57,7 +58,7 @@ class AmplifyAccessLogsTest {
         amplify = new AmplifyService(AccountAwareStorageBackend.inMemory(ACCOUNT),
                 AccountAwareStorageBackend.inMemory(ACCOUNT), AccountAwareStorageBackend.inMemory(ACCOUNT),
                 AccountAwareStorageBackend.inMemory(ACCOUNT), store, visits,
-                mock(AmplifyDomainStore.class), regions);
+                mock(AmplifyDomainStore.class), regions, mock(TlsCertificateManager.class));
         when(s3.ownsBucket(anyString())).thenReturn(true);
         PreSignedUrlGenerator urls = mock(PreSignedUrlGenerator.class);
         when(urls.generatePresignedUrl(anyString(), anyString(), startsWith("accesslogs/"), eq("GET"), anyInt(),

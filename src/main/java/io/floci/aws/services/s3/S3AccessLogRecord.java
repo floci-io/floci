@@ -1,9 +1,9 @@
 package io.floci.aws.services.s3;
 
 import java.time.Instant;
-import java.time.ZoneOffset;
-import java.time.format.DateTimeFormatter;
-import java.util.Locale;
+
+import static io.floci.aws.services.s3.ServerAccessLogFields.field;
+import static io.floci.aws.services.s3.ServerAccessLogFields.quoted;
 
 /**
  * One request in a bucket's server access log, in the space-delimited format of the S3 User Guide's "Amazon S3 server
@@ -25,9 +25,6 @@ record S3AccessLogRecord(String bucketOwner, String bucket, Instant time, String
                          String userAgent, String versionId, String hostId, String signatureVersion,
                          String authenticationType, String hostHeader, String tlsVersion) {
 
-    private static final DateTimeFormatter TIME =
-            DateTimeFormatter.ofPattern("'['dd/MMM/yyyy:HH:mm:ss Z']'", Locale.ENGLISH).withZone(ZoneOffset.UTC);
-
     /** This record in another bucket's log, under another operation and key, as a copy's read is recorded. */
     S3AccessLogRecord inBucket(String bucketOwner, String bucket, String operation, String key, String versionId) {
         return new S3AccessLogRecord(bucketOwner, bucket, time, remoteIp, requester, requestId, operation, key,
@@ -47,7 +44,7 @@ record S3AccessLogRecord(String bucketOwner, String bucket, Instant time, String
         return String.join(" ",
                 field(bucketOwner),
                 field(bucket),
-                TIME.format(time),
+                ServerAccessLogFields.time(time),
                 field(remoteIp),
                 field(requester),
                 field(requestId),
@@ -72,15 +69,5 @@ record S3AccessLogRecord(String bucketOwner, String bucket, Instant time, String
                 "-",
                 "-",
                 "-");
-    }
-
-    // A value that would split the line, as a space would, is not one the format can carry.
-    private static String field(String value) {
-        return value == null || value.isEmpty() || value.chars().anyMatch(Character::isWhitespace) ? "-" : value;
-    }
-
-    // As the guide shows a header's value, which it notes may carry unescaped quotes from the user's input.
-    private static String quoted(String value) {
-        return "\"" + (value == null || value.isEmpty() ? "-" : value.replace('\n', ' ').replace('\r', ' ')) + "\"";
     }
 }

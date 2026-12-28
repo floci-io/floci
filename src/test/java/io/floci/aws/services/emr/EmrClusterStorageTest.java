@@ -32,6 +32,7 @@ import com.github.dockerjava.api.model.Network;
 import com.github.dockerjava.api.model.NetworkSettings;
 import com.github.dockerjava.api.model.Statistics;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.docker.ContainerBuilder;
@@ -51,6 +52,7 @@ import io.floci.aws.services.iam.model.SessionCreds;
 import io.floci.aws.services.lambda.launcher.BootstrapProcess;
 import io.floci.aws.services.lambda.launcher.LambdaExecutionRoleCredentials;
 import io.floci.aws.services.s3.S3Service;
+import io.floci.aws.services.s3.model.S3Object;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.core.docker.ContainerTeardown;
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
@@ -167,6 +169,12 @@ class EmrClusterStorageTest {
             .onNodes(List.of(CORE_NODE, TASK_NODE), 1, "s3://logs/j-1/containers/");
     private static final ClusterStorage.Yarn CORE_ONLY = new ClusterStorage.Yarn(4096, 4)
             .onNodes(List.of(CORE_NODE), 1, "s3://logs/j-1/containers/");
+    // A core node whose group gives its HDFS a key length of its own, beside the primary node's.
+    private static final ClusterStorage.Yarn OWN_KEY_LENGTH = new ClusterStorage.Yarn(4096, 4)
+            .onNodes(List.of(new ClusterStorage.Node("1-1", CORE_HOST, true, null, null, null,
+                    Map.of("dfs.encrypt.data.transfer.cipher.key.bitlength", "128"), null, null), TASK_NODE), 1,
+                    "s3://logs/j-1/containers/")
+            .withHdfsSite(Map.of("dfs.encrypt.data.transfer.cipher.key.bitlength", "256"));
     // A cluster with Hive, whose EC2 instance profile's role is r, with no core-site or hive-site.
     private static final ClusterStorage.HiveMetastore METASTORE =
             new ClusterStorage.HiveMetastore("arn:aws:iam::123456789012:role/r", Map.of());
@@ -295,10 +303,185 @@ class EmrClusterStorageTest {
                 () -> new ClusterStorage.Yarn(4096, 4).onNodes(List.of(CORE_NODE, TASK_NODE), 2, null), NOT_STOPPED);
 
         verify(spec, times(3)).withEnv("FLOCI_HDFS_REPLICATION", "2");
+        verify(spec, never()).withEnv(eq("FLOCI_HDFS_SITE"), any());
         verify(spec, times(3)).withEntrypoint(argThat(entrypoint -> entrypoint.get(2).contains(
                 "<name>dfs.replication</name><value>${FLOCI_HDFS_REPLICATION:-1}</value>")
                 && entrypoint.get(2).contains("datanode_name=; [ -z \"$FLOCI_NODE_HOST\" ] || datanode_name=\"<property>"
                         + "<name>dfs.datanode.hostname</name><value>$FLOCI_NODE_HOST</value></property>\"")));
+    }
+
+    @Test
+    void everyNodesHdfsSiteEndsWithTheSettingsItsSecurityConfigurationGaveTheCluster() {
+        nodesStart(coreName, taskName);
+
+        SparkJobRunner.Storage started = storage.hdfs("j-1", "123456789012", "us-east-1", HOST, IMAGE,
+                "floci-network", null, () -> TWO_NODES.withHdfsSite(Map.of("dfs.encrypt.data.transfer", "true")),
+                NOT_STOPPED);
+
+        verify(spec, times(3)).withEnv("FLOCI_HDFS_SITE",
+                "<property><name>dfs.encrypt.data.transfer</name><value>true</value></property>");
+        verify(spec, times(3)).withEntrypoint(argThat(entrypoint -> entrypoint.get(2).contains(
+                "<value>$FLOCI_HDFS_BIND:9867</value></property>\" \"$FLOCI_HDFS_SITE\" '</configuration>'"
+                        + " > /tmp/floci-hdfs-conf/hdfs-site.xml")));
+        // The steps, clients of its HDFS on the primary node, as its daemons there.
+        assertEquals(Map.of("dfs.encrypt.data.transfer", "true"), started.hdfsSite());
+    }
+
+    @Test
+    void aNodeWhoseGroupGivesItsHdfsOtherSettingsThanThePrimaryNodesRunsItsDaemonsWithThem() {
+        nodesStart(coreName, taskName);
+
+        storage.hdfs("j-1", "123456789012", "us-east-1", HOST, IMAGE, "floci-network", null,
+                () -> OWN_KEY_LENGTH, NOT_STOPPED);
+
+        verify(spec).withEnv("FLOCI_HDFS_SITE", "<property><name>dfs.encrypt.data.transfer.cipher.key.bitlength"
+                + "</name><value>128</value></property>");
+        // The primary node and the task node, whose group has none of its own.
+        verify(spec, times(2)).withEnv("FLOCI_HDFS_SITE", "<property><name>"
+                + "dfs.encrypt.data.transfer.cipher.key.bitlength</name><value>256</value></property>");
+    }
+
+    @Test
+    void eachNodeOfAClusterWithCertificatesHoldsItsKeyStoresBeforeItsDaemonsStartAndServesTheShuffleOverTls()
+            throws Exception {
+        nodesStart(coreName, taskName);
+        List<byte[]> archives = certificatesCopiedBeforeStart();
+        ClusterStorage.Yarn yarn = TWO_NODES.withMapredSite(Map.of(EmrService.SHUFFLE_SSL, "true"))
+                .withTls(new ClusterStorage.Tls("arn:aws:s3:::certificates/artifacts/certs.zip",
+                        Map.of("ssl.server.exclude.cipher.list", "TLS_RSA_WITH_AES_128_CBC_SHA"), Map.of()));
+
+        storage.hdfs("j-1", "123456789012", "us-east-1", HOST, IMAGE, "floci-network", null, () -> yarn,
+                NOT_STOPPED);
+
+        // The primary node and each of the others, at the root of their containers.
+        verify(lifecycle, never()).createAndStart(any());
+        assertEquals(3, archives.size());
+        verify(docker.copyArchiveToContainerCmd("c-1"), times(3)).withRemotePath("/");
+        Map<String, byte[]> entries = untar(archives.get(0));
+        assertTrue(entries.keySet().containsAll(List.of("usr/share/aws/emr/security/conf/keystore.jks",
+                "usr/share/aws/emr/security/conf/ssl-server.xml", "usr/share/aws/emr/security/conf/ssl-client.xml")),
+                entries.keySet()::toString);
+        assertTrue(new String(entries.get("usr/share/aws/emr/security/conf/ssl-server.xml"), UTF_8).contains(
+                "<name>ssl.server.exclude.cipher.list</name><value>TLS_RSA_WITH_AES_128_CBC_SHA</value>"));
+        // Its Hadoop configuration takes the files that name them, and MapReduce's settings.
+        verify(spec, times(3)).withEntrypoint(argThat(entrypoint -> entrypoint.get(2).contains(
+                "[ ! -f /usr/share/aws/emr/security/conf/ssl-server.xml ] || cp"
+                        + " /usr/share/aws/emr/security/conf/ssl-server.xml"
+                        + " /usr/share/aws/emr/security/conf/ssl-client.xml /tmp/floci-hdfs-conf || exit")));
+        verify(spec, times(3)).withEnv("FLOCI_HDFS_MAPRED_SITE",
+                "<property><name>mapreduce.shuffle.ssl.enabled</name><value>true</value></property>");
+    }
+
+    @Test
+    void aNodeWhoseGroupGivesItsCertificatesFilesOtherPropertiesHoldsThemAndTheOthersTheClusters() throws Exception {
+        nodesStart(coreName, taskName);
+        List<byte[]> archives = certificatesCopiedBeforeStart();
+        ClusterStorage.Tls tls = new ClusterStorage.Tls("arn:aws:s3:::certificates/artifacts/certs.zip", Map.of(),
+                Map.of());
+        ClusterStorage.Yarn yarn = new ClusterStorage.Yarn(4096, 4)
+                .onNodes(List.of(new ClusterStorage.Node("1-1", CORE_HOST, true, null, null, null, null, null,
+                        new ClusterStorage.Tls(tls.location(), Map.of("ssl.server.exclude.cipher.list",
+                                "TLS_RSA_WITH_AES_256_CBC_SHA"), Map.of())), TASK_NODE), 1, "s3://logs/j-1/containers/")
+                .withTls(tls);
+
+        storage.hdfs("j-1", "123456789012", "us-east-1", HOST, IMAGE, "floci-network", null, () -> yarn,
+                NOT_STOPPED);
+
+        assertEquals(3, archives.size());
+        int excluding = 0;
+        for (byte[] archive : archives) {
+            String server = new String(untar(archive).get("usr/share/aws/emr/security/conf/ssl-server.xml"), UTF_8);
+            excluding += server.contains("<value>TLS_RSA_WITH_AES_256_CBC_SHA</value>") ? 1 : 0;
+        }
+        assertEquals(1, excluding);
+    }
+
+    // The archives copied into each node's container before it starts, its certificates being the zip file of
+    // EmrCertificateFixtures at s3://certificates/artifacts/certs.zip, all its containers c-1.
+    private List<byte[]> certificatesCopiedBeforeStart() {
+        S3Object certificates = new S3Object("certificates", "artifacts/certs.zip",
+                EmrCertificateFixtures.certificatesZip(), "application/zip");
+        when(s3.headObject("certificates", "artifacts/certs.zip")).thenReturn(certificates);
+        when(s3.getObject("certificates", "artifacts/certs.zip")).thenReturn(certificates);
+        when(lifecycle.createAndStart(any(), any(Consumer.class))).thenAnswer(starting -> {
+            starting.<Consumer<String>>getArgument(1).accept("c-1");
+            return new ContainerLifecycleManager.ContainerInfo("c-1", Map.of());
+        });
+        CopyArchiveToContainerCmd copy = mock(CopyArchiveToContainerCmd.class, RETURNS_SELF);
+        List<byte[]> archives = new ArrayList<>();
+        when(copy.withTarInputStream(any())).thenAnswer(streaming -> {
+            archives.add(streaming.<InputStream>getArgument(0).readAllBytes());
+            return copy;
+        });
+        when(docker.copyArchiveToContainerCmd("c-1")).thenReturn(copy);
+        return archives;
+    }
+
+    @Test
+    void aNodeWhoseCertificatesCannotBeReadDoesNotStart() {
+        nodesStart(coreName, taskName);
+        when(s3.headObject("certificates", "certs.zip")).thenThrow(new AwsException("NoSuchKey",
+                "The specified key does not exist.", 404));
+        ClusterStorage.Yarn yarn = TWO_NODES.withTls(new ClusterStorage.Tls("s3://certificates/certs.zip", Map.of(),
+                Map.of()));
+
+        IllegalArgumentException refused = assertThrows(IllegalArgumentException.class, () -> storage.hdfs("j-1",
+                "123456789012", "us-east-1", HOST, IMAGE, "floci-network", null, () -> yarn, NOT_STOPPED));
+
+        assertEquals("Could not read the certificates s3://certificates/certs.zip: The specified key does not exist.",
+                refused.getMessage());
+        verify(lifecycle, never()).createAndStart(any());
+        verify(lifecycle, never()).createAndStart(any(), any(Consumer.class));
+    }
+
+    @Test
+    void certificatesTooLargeToBeCertificatesAreNotReadAndTheNodeDoesNotStart() {
+        nodesStart(coreName, taskName);
+        when(s3.headObject("certificates", "certs.zip")).thenReturn(new S3Object("certificates", "certs.zip",
+                EmrTlsCertificates.MAX_BYTES + 1L, "application/zip", "\"etag\""));
+        ClusterStorage.Yarn yarn = TWO_NODES.withTls(new ClusterStorage.Tls("s3://certificates/certs.zip", Map.of(),
+                Map.of()));
+
+        IllegalArgumentException refused = assertThrows(IllegalArgumentException.class, () -> storage.hdfs("j-1",
+                "123456789012", "us-east-1", HOST, IMAGE, "floci-network", null, () -> yarn, NOT_STOPPED));
+
+        assertEquals("The certificates s3://certificates/certs.zip are larger than 1048576 bytes",
+                refused.getMessage());
+        verify(s3, never()).getObject(anyString(), anyString());
+        verify(lifecycle, never()).createAndStart(any(), any(Consumer.class));
+    }
+
+    @Test
+    void aNodeWhoseGroupGivesItsMapReduceOtherSettingsThanThePrimaryNodesRunsItsNodeManagerWithThem() {
+        nodesStart(coreName, taskName);
+        ClusterStorage.Yarn yarn = new ClusterStorage.Yarn(4096, 4)
+                .onNodes(List.of(new ClusterStorage.Node("1-1", CORE_HOST, true, null, null, null, null,
+                        Map.of(EmrService.SHUFFLE_SSL, "false"), null), TASK_NODE), 1, "s3://logs/j-1/containers/")
+                .withMapredSite(Map.of(EmrService.SHUFFLE_SSL, "true"));
+
+        storage.hdfs("j-1", "123456789012", "us-east-1", HOST, IMAGE, "floci-network", null, () -> yarn,
+                NOT_STOPPED);
+
+        verify(spec).withEnv("FLOCI_HDFS_MAPRED_SITE",
+                "<property><name>mapreduce.shuffle.ssl.enabled</name><value>false</value></property>");
+        verify(spec, times(2)).withEnv("FLOCI_HDFS_MAPRED_SITE",
+                "<property><name>mapreduce.shuffle.ssl.enabled</name><value>true</value></property>");
+    }
+
+    @Test
+    void aNodeFoundRunningWithItsGroupsHdfsSettingsStays() {
+        nodesStart(coreName, taskName);
+        runningNodes(node(coreName, "running", IMAGE, CORE_HOST, true, EmrClusterStorage.nodeSpec(
+                        OWN_KEY_LENGTH.withHdfsSite(Map.of("dfs.encrypt.data.transfer.cipher.key.bitlength", "128")),
+                        true, null)),
+                node(taskName, "running", IMAGE, TASK_HOST, false, EmrClusterStorage.nodeSpec(OWN_KEY_LENGTH, false,
+                        null)));
+
+        storage.hdfs("j-1", "123456789012", "us-east-1", HOST, IMAGE, "floci-network", null,
+                () -> OWN_KEY_LENGTH, NOT_STOPPED);
+
+        verify(spec, never()).withName(coreName);
+        verify(spec, never()).withName(taskName);
     }
 
     @Test
@@ -1715,11 +1898,23 @@ class EmrClusterStorageTest {
                 yarn.withHistories(false, true), yarn.withHbase(hbase),
                 yarn.withFlinkHistory(new ClusterStorage.FlinkHistory(8082, Map.of())),
                 yarn.withServerPorts(List.of(8998)), yarn.withCoreSite(Map.of("hadoop.proxyuser.hue.hosts", "*")),
+                yarn.withHdfsSite(Map.of("dfs.encrypt.data.transfer", "true")),
+                yarn.withMapredSite(Map.of(EmrService.SHUFFLE_SSL, "true")),
+                yarn.withTls(new ClusterStorage.Tls("s3://certificates/certs.zip", Map.of(), Map.of())),
                 yarn.withHadoopFolder("/opt/hadoop"), new ClusterStorage.Yarn(8192, 4))) {
             assertNotEquals(primary, EmrClusterStorage.primarySpec(false, null, changed), changed::toString);
         }
         assertNotEquals(primary, EmrClusterStorage.primarySpec(false, METASTORE, yarn));
         assertNotEquals(primary, EmrClusterStorage.primarySpec(false, null, null));
+        // Other certificates, or other properties in the files that name them.
+        ClusterStorage.Tls tls = new ClusterStorage.Tls("s3://certificates/certs.zip", Map.of(), Map.of());
+        for (ClusterStorage.Tls other : List.of(new ClusterStorage.Tls("s3://certificates/other.zip", Map.of(),
+                        Map.of()),
+                new ClusterStorage.Tls(tls.location(), Map.of("ssl.server.exclude.cipher.list", "a"), Map.of()),
+                new ClusterStorage.Tls(tls.location(), Map.of(), Map.of("ssl.client.truststore.type", "pkcs12")))) {
+            assertNotEquals(EmrClusterStorage.nodeSpec(yarn.withTls(tls), true, null),
+                    EmrClusterStorage.nodeSpec(yarn.withTls(other), true, null), other::toString);
+        }
         // A core node runs HBase's region server, a task node none.
         ClusterStorage.Yarn withHbase = yarn.withHbase(hbase);
         assertNotEquals(EmrClusterStorage.nodeSpec(yarn, true, null),
@@ -1746,7 +1941,7 @@ class EmrClusterStorageTest {
         Set<String> resized = Set.of("nodes", "replication", "primaryWorks");
         Set<String> readByNoNode = Set.of("logFolder");
         Set<String> inSpec = Set.of("memoryMb", "vcores", "hadoopFolder", "sparkHistory", "timelineServer", "tezUi",
-                "hbase", "flinkHistory", "sidecars", "coreSite", "serverPorts");
+                "hbase", "flinkHistory", "sidecars", "coreSite", "hdfsSite", "mapredSite", "tls", "serverPorts");
         Set<String> all = new HashSet<>(resized);
         all.addAll(readByNoNode);
         all.addAll(inSpec);
@@ -1755,6 +1950,7 @@ class EmrClusterStorageTest {
                 components(ClusterStorage.Hbase.class));
         assertEquals(Set.of("site", "log4j2"), components(ClusterStorage.Phoenix.class));
         assertEquals(Set.of("webPort", "environment"), components(ClusterStorage.FlinkHistory.class));
+        assertEquals(Set.of("location", "sslServer", "sslClient"), components(ClusterStorage.Tls.class));
         assertEquals(Set.of("role", "settings", "queryEngine", "hdfs"), components(ClusterStorage.HiveMetastore.class));
     }
 
@@ -2030,8 +2226,10 @@ class EmrClusterStorageTest {
         verify(spec).withEntrypoint(argThat(entrypoint -> entrypoint.get(2).contains(String.join(" ",
                 "\"<property><name>dfs.namenode.rpc-bind-host</name><value>$FLOCI_HDFS_BIND</value></property>\"",
                 "\"<property><name>dfs.namenode.http-address</name><value>$FLOCI_HDFS_BIND:9870</value></property>\"",
+                "\"<property><name>dfs.namenode.https-address</name><value>$FLOCI_HDFS_BIND:9871</value></property>\"",
                 "\"<property><name>dfs.datanode.address</name><value>$FLOCI_HDFS_BIND:9866</value></property>\"",
                 "\"<property><name>dfs.datanode.http.address</name><value>$FLOCI_HDFS_BIND:9864</value></property>\"",
+                "\"<property><name>dfs.datanode.https.address</name><value>$FLOCI_HDFS_BIND:9865</value></property>\"",
                 "\"<property><name>dfs.datanode.ipc.address</name>"
                         + "<value>$FLOCI_HDFS_BIND:9867</value></property>\""))));
         assertEquals(List.of(List.of(READY.split(" ")), List.of(READY.split(" "))), looks);
@@ -2179,7 +2377,7 @@ class EmrClusterStorageTest {
                 "\"<property><name>mapreduce.jobhistory.admin.address</name>"
                         + "<value>$FLOCI_HDFS_HOST:10033</value></property>\"",
                 "\"<property><name>mapreduce.jobhistory.bind-host</name><value>$FLOCI_HDFS_BIND</value></property>\"",
-                "'</configuration>' > /tmp/floci-hdfs-conf/mapred-site.xml || exit"))));
+                "\"$FLOCI_HDFS_MAPRED_SITE\" '</configuration>' > /tmp/floci-hdfs-conf/mapred-site.xml || exit"))));
         // Started with the NameNode, as none needs the HDFS to start; ready once the NodeManager has registered and the
         // JobHistory server answers, and the node gone if any daemon exits while starting.
         verify(spec).withEntrypoint(argThat(entrypoint -> Pattern.compile("yarn nodemanager & n=\\$\\(\\(n \\+ 1\\)\\); fi; "
@@ -2905,9 +3103,10 @@ class EmrClusterStorageTest {
         verify(spec).withEntrypoint(argThat(entrypoint -> entrypoint.get(2).indexOf("hive --service metastore")
                 < entrypoint.get(2).indexOf("until curl -sf -m 5 \"http://$(cat /tmp/floci-hdfs-bind):9870/jmx")));
         // With the Hive image's Hadoop configuration, as Hive steps run, its core-site.xml with the properties the
-        // node's daemons get after the image's, which Hadoop takes its proxy users from; in a folder Derby can write
-        // its log in; its database on the primary node's own volume, its warehouse in the HDFS, ready only once it
-        // listens, and the node gone if it exits while starting.
+        // node's daemons get after the image's, which Hadoop takes its proxy users from, and an hdfs-site.xml with
+        // those the node's daemons get from the cluster's security configuration, where it has any; in a folder Derby
+        // can write its log in; its database on the primary node's own volume, its warehouse in the HDFS, ready only
+        // once it listens, and the node gone if it exits while starting.
         verify(spec).withEntrypoint(argThat(entrypoint -> entrypoint.get(2).contains(String.join("\n",
                 "if [ -n \"$FLOCI_HIVE_METASTORE\" ]; then",
                 "  mkdir -p /tmp/floci-metastore-conf && cp -rL /etc/hadoop/conf.hive/. /tmp/floci-metastore-conf/"
@@ -2916,6 +3115,9 @@ class EmrClusterStorageTest {
                         + " '<xi:include href=\"file:///etc/hadoop/conf.hive/core-site.xml\"/>'"
                         + " \"$FLOCI_HDFS_CORE_SITE\" '</configuration>' > /tmp/floci-metastore-conf/core-site.xml"
                         + " || exit",
+                "  [ -z \"$FLOCI_HDFS_SITE\" ] || printf '%s\\n'"
+                        + " '<configuration xmlns:xi=\"http://www.w3.org/2001/XInclude\">'  \"$FLOCI_HDFS_SITE\""
+                        + " '</configuration>' > /tmp/floci-metastore-conf/hdfs-site.xml || exit",
                 "fi",
                 "exec setpriv "))
                 && entrypoint.get(2).contains(
@@ -5356,6 +5558,17 @@ class EmrClusterStorageTest {
     private EmrClusterStorage queuingDecommissions(List<Runnable> queued, Duration poll) {
         return new EmrClusterStorage(lifecycle, containerBuilder, awsEnv, roleCredentials, currentContainer, config, s3,
                 Duration.ofSeconds(120), System::nanoTime, queued::add, poll);
+    }
+
+    // The files of a tar archive, by their paths in it.
+    private static Map<String, byte[]> untar(byte[] archive) throws IOException {
+        Map<String, byte[]> files = new LinkedHashMap<>();
+        try (TarArchiveInputStream entries = new TarArchiveInputStream(new ByteArrayInputStream(archive))) {
+            for (TarArchiveEntry entry = entries.getNextEntry(); entry != null; entry = entries.getNextEntry()) {
+                files.put(entry.getName(), entries.readAllBytes());
+            }
+        }
+        return files;
     }
 
     // The files, by their paths in the archive, as Docker archives a folder.

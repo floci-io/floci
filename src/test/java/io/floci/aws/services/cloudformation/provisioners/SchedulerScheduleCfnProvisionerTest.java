@@ -6,6 +6,7 @@ import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.scheduler.SchedulerService;
+import io.floci.aws.services.scheduler.model.SageMakerPipelineParameters;
 import io.floci.aws.services.scheduler.model.Schedule;
 import io.floci.aws.services.scheduler.model.ScheduleRequest;
 import org.junit.jupiter.api.BeforeEach;
@@ -20,6 +21,7 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -1146,7 +1148,7 @@ class SchedulerScheduleCfnProvisionerTest {
     @Test
     void unsupportedTargetParametersAreRejectedInsteadOfDiscarded() throws Exception {
         ObjectNode props = properties("same", "default");
-        ((ObjectNode) props.get("Target")).putObject("SageMakerPipelineParameters");
+        ((ObjectNode) props.get("Target")).putObject("BatchParameters");
         assertThrows(AwsException.class, () -> provisioner.provision(resource(), props, context(null)));
         verify(scheduler, never()).createSchedule(any(), eq(REGION));
     }
@@ -1159,6 +1161,18 @@ class SchedulerScheduleCfnProvisionerTest {
         ArgumentCaptor<ScheduleRequest> request = ArgumentCaptor.forClass(ScheduleRequest.class);
         verify(scheduler).createSchedule(request.capture(), eq(REGION));
         assertEquals("key", request.getValue().getTarget().getKinesisParameters().getPartitionKey());
+    }
+
+    @Test
+    void pipelineParametersReachTheSchedule() throws Exception {
+        ObjectNode props = properties("same", "default");
+        ((ObjectNode) props.get("Target")).putObject("SageMakerPipelineParameters")
+                .putArray("PipelineParameterList").addObject().put("Name", "day").put("Value", "mon");
+        provisioner.provision(resource(), props, context(null));
+        ArgumentCaptor<ScheduleRequest> request = ArgumentCaptor.forClass(ScheduleRequest.class);
+        verify(scheduler).createSchedule(request.capture(), eq(REGION));
+        assertEquals(new SageMakerPipelineParameters(List.of(new SageMakerPipelineParameters.Parameter("day", "mon"))),
+                request.getValue().getTarget().getSageMakerPipelineParameters());
     }
 
     @Test

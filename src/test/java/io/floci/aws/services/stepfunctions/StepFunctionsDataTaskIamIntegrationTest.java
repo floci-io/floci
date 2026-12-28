@@ -26,6 +26,7 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -40,6 +41,7 @@ import static io.floci.aws.testing.StepFunctionsTestClient.STATES_TRUST;
 import static io.floci.aws.testing.StepFunctionsTestClient.policy;
 import static io.floci.aws.testing.StepFunctionsTestClient.trusting;
 import static io.restassured.RestAssured.given;
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -358,6 +360,40 @@ class StepFunctionsDataTaskIamIntegrationTest {
         assertTrue(refused.jsonPath().getString("cause").contains("kms:Decrypt on resource: " + key),
                 refused.asString());
         assertEquals("SUCCEEDED", allowed.jsonPath().getString("status"), allowed.asString());
+    }
+
+    /**
+     * An export a task's role starts writes its files as that role, as an export started directly writes them as its
+     * caller: the task starts it, and a role refused the writes of its bucket has the export fail, naming the role.
+     */
+    @Test
+    void anExportATaskStartsWritesItsFilesAsTheTasksRole() throws Exception {
+        String table = table();
+        dynamoDb("UpdateContinuousBackups", Map.of("TableName", table,
+                "PointInTimeRecoverySpecification", Map.of("PointInTimeRecoveryEnabled", true)));
+        dynamoDb("PutItem", Map.of("TableName", table, "Item", Map.of("pk", Map.of("S", "a"))));
+        Map<String, Object> task = Map.of("Type", "Task",
+                "Resource", "arn:aws:states:::aws-sdk:dynamodb:exportTableToPointInTime",
+                "Parameters", Map.of("TableArn", tableArn(table), "S3Bucket", bucket(ACCOUNT, REGION),
+                        "S3Prefix", "out"), "End", true);
+        String role = role(STATES_TRUST, policy(List.of(Map.of("Effect", "Allow",
+                "Action", "dynamodb:ExportTableToPointInTime", "Resource", tableArn(table)))));
+
+        Response started = terminal(start(machine(task, role), "{}"));
+
+        assertEquals("SUCCEEDED", started.jsonPath().getString("status"), started.asString());
+        String export = JacksonConfig.jsonMapper().readTree(started.jsonPath().getString("output"))
+                .path("ExportDescription").path("ExportArn").asString();
+        JsonNode ended = await().alias("DescribeExport for " + export)
+                .pollDelay(Duration.ZERO).atMost(Duration.ofSeconds(10))
+                .until(() -> JacksonConfig.jsonMapper().readTree(dynamoDb("DescribeExport",
+                                Map.of("ExportArn", export)).asString()).path("ExportDescription"),
+                        description -> !"IN_PROGRESS".equals(description.path("ExportStatus").asString()));
+        assertEquals("FAILED", ended.path("ExportStatus").asString(), ended.toString());
+        assertEquals("S3AccessDenied", ended.path("FailureCode").asString(), ended.toString());
+        assertTrue(ended.path("FailureMessage").asString().startsWith("User: arn:aws:sts::" + ACCOUNT
+                + ":assumed-role/" + role.substring(role.lastIndexOf('/') + 1) + " is not authorized to perform: s3:"),
+                ended.toString());
     }
 
     @Test

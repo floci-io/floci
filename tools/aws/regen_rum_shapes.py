@@ -19,9 +19,16 @@ OUTPUT = request_shapes.REPO_ROOT / "src/main/resources/aws/rum-request-shapes.j
 MODEL = Path("rum/2018-05-10")
 
 OPERATIONS = (
+    "BatchCreateRumMetricDefinitions",
+    "BatchDeleteRumMetricDefinitions",
+    "BatchGetRumMetricDefinitions",
+    "DeleteRumMetricsDestination",
     "GetAppMonitorData",
+    "ListRumMetricsDestinations",
     "PutResourcePolicy",
     "PutRumEvents",
+    "PutRumMetricsDestination",
+    "UpdateRumMetricDefinition",
 )
 
 

@@ -4,7 +4,6 @@ import io.floci.aws.core.common.AwsArnShapes;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
-import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.services.iam.AssumeRolePolicyEvaluator;
 import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
@@ -177,12 +176,18 @@ public final class RedshiftRoleAccess {
      */
     public static RoleSession resolveRoleSession(String iamRoleArn, IamService iamService,
                                           String clusterAccountId, List<String> associatedRoleArns) {
-        return resolveRoleSession(iamRoleArn, iamService, clusterAccountId, associatedRoleArns, ROLE_SESSION_TTL);
+        return resolveRoleSession(iamRoleArn, iamService, new RedshiftRoleCaller(clusterAccountId, associatedRoleArns));
     }
 
-    public static RoleSession resolveRoleSession(String iamRoleArn, IamService iamService,
-                                          String clusterAccountId, List<String> associatedRoleArns,
-                                          Duration sessionTtl) {
+    public static RoleSession resolveRoleSession(String iamRoleArn, IamService iamService, RedshiftRoleCaller caller) {
+        return resolveRoleSession(iamRoleArn, iamService, caller, ROLE_SESSION_TTL);
+    }
+
+    /** As above, with a session lasting {@code sessionTtl}. */
+    public static RoleSession resolveRoleSession(String iamRoleArn, IamService iamService, RedshiftRoleCaller caller,
+                                                 Duration sessionTtl) {
+        String clusterAccountId = caller.accountId();
+        List<String> associatedRoleArns = caller.associatedRoleArns();
         RoleChain chain = RoleChain.parse(iamRoleArn);
         String firstRoleArn = chain.first();
         AwsArnUtils.Arn firstParsed = AwsArnUtils.parse(firstRoleArn);
@@ -205,12 +210,10 @@ public final class RedshiftRoleAccess {
             throw new S3CopySimulator.S3TransferException(SQLSTATE_INSUFFICIENT_PRIVILEGE,
                     "IAM Role '" + firstRoleArn + "' could not be assumed: role does not exist", null);
         }
-        if (clusterAccountId != null
-                && !ROLE_TRUST_POLICY_EVALUATOR.allowsService(
-                        firstRole.get().getAssumeRolePolicyDocument(), ServicePrincipals.of("redshift"))) {
+        if (clusterAccountId != null && !ROLE_TRUST_POLICY_EVALUATOR.allowsService(firstRole.get(), caller.service())) {
             throw new S3CopySimulator.S3TransferException(SQLSTATE_INSUFFICIENT_PRIVILEGE,
                     "IAM Role '" + firstRoleArn + "' could not be assumed: trust policy does not allow "
-                            + ServicePrincipals.of("redshift"),
+                            + caller.service().description(),
                     null);
         }
 

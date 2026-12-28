@@ -10,6 +10,9 @@
     "AWS::Amplify::Branch": "AWS::Amplify::Branch",
     "AWS::Amplify::Domain": "AWS::Amplify::Domain",
     "AWS::Amplify::Webhook": "AWS::Amplify::Webhook",
+    "AWS::AmplifyUIBuilder::Component": "AWS::AmplifyUIBuilder::Component",
+    "AWS::AmplifyUIBuilder::Form": "AWS::AmplifyUIBuilder::Form",
+    "AWS::AmplifyUIBuilder::Theme": "AWS::AmplifyUIBuilder::Theme",
     "AWS::AutoScaling::LaunchConfiguration": "AWS::AutoScaling::LaunchConfiguration",
     "AWS::CloudWatch::OTelEnrichment": "AWS::CloudWatch::OTelEnrichment",
     "AWS::CloudWatch::ResourceMetricsConfiguration": "AWS::CloudWatch::ResourceMetricsConfiguration",
@@ -657,6 +660,593 @@
       "type": "string",
       "minLength": 0,
       "maxLength": 256
+    },
+    "AWS::AmplifyUIBuilder::Component": {
+      "type": "structure",
+      "members": {
+        "AppId": "String",
+        "BindingProperties": "AWS::AmplifyUIBuilder::Component/ComponentBindingProperties",
+        "Children": "AWS::AmplifyUIBuilder::Component.Children",
+        "CollectionProperties": "AWS::AmplifyUIBuilder::Component/ComponentCollectionProperties",
+        "ComponentType": "AWS::AmplifyUIBuilder::Component.ComponentType",
+        "CreatedAt": "String",
+        "EnvironmentName": "String",
+        "Events": "AWS::AmplifyUIBuilder::Component/ComponentEvents",
+        "Id": "String",
+        "ModifiedAt": "String",
+        "Name": "AWS::AmplifyUIBuilder::Component.Name",
+        "Overrides": "AWS::AmplifyUIBuilder::Component/ComponentOverrides",
+        "Properties": "AWS::AmplifyUIBuilder::Component/ComponentProperties",
+        "SchemaVersion": "String",
+        "SourceId": "String",
+        "Tags": "AWS::AmplifyUIBuilder::Component/Tags",
+        "Variants": "AWS::AmplifyUIBuilder::Component.Variants"
+      }
+    },
+    "AWS::AmplifyUIBuilder::Component.Children": {
+      "type": "list",
+      "member": "AWS::AmplifyUIBuilder::Component/ComponentChild"
+    },
+    "AWS::AmplifyUIBuilder::Component.ComponentType": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255
+    },
+    "AWS::AmplifyUIBuilder::Component.Name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255
+    },
+    "AWS::AmplifyUIBuilder::Component.Variants": {
+      "type": "list",
+      "member": "AWS::AmplifyUIBuilder::Component/ComponentVariant"
+    },
+    "AWS::AmplifyUIBuilder::Component/ActionParameters": {
+      "type": "structure",
+      "members": {
+        "Type": "AWS::AmplifyUIBuilder::Component/ComponentProperty",
+        "Url": "AWS::AmplifyUIBuilder::Component/ComponentProperty",
+        "Anchor": "AWS::AmplifyUIBuilder::Component/ComponentProperty",
+        "Target": "AWS::AmplifyUIBuilder::Component/ComponentProperty",
+        "Global": "AWS::AmplifyUIBuilder::Component/ComponentProperty",
+        "Model": "String",
+        "Id": "AWS::AmplifyUIBuilder::Component/ComponentProperty",
+        "Fields": "AWS::AmplifyUIBuilder::Component/ComponentProperties",
+        "State": "AWS::AmplifyUIBuilder::Component/MutationActionSetStateParameter"
+      }
+    },
+    "AWS::AmplifyUIBuilder::Component/ComponentBindingProperties": {
+      "type": "map",
+      "value": "AWS::AmplifyUIBuilder::Component/ComponentBindingPropertiesValue"
+    },
+    "AWS::AmplifyUIBuilder::Component/ComponentBindingPropertiesValue": {
+      "type": "structure",
+      "members": {
+        "Type": "String",
+        "BindingProperties": "AWS::AmplifyUIBuilder::Component/ComponentBindingPropertiesValueProperties",
+        "DefaultValue": "String"
+      }
+    },
+    "AWS::AmplifyUIBuilder::Component/ComponentBindingPropertiesValueProperties": {
+      "type": "structure",
+      "members": {
+        "Model": "String",
+        "Field": "String",
+        "Predicates": "AWS::AmplifyUIBuilder::Component/ComponentBindingPropertiesValueProperties.Predicates",
+        "UserAttribute": "String",
+        "Bucket": "String",
+        "Key": "String",
+        "DefaultValue": "String",
+        "SlotName": "String"
+      }
+    },
+    "AWS::AmplifyUIBuilder::Component/ComponentBindingPropertiesValueProperties.Predicates": {
+      "type": "list",
+      "member": "AWS::AmplifyUIBuilder::Component/Predicate"
+    },
+    "AWS::AmplifyUIBuilder::Component/ComponentChild": {
+      "type": "structure",
+      "members": {
+        "ComponentType": "String",
+        "Name": "String",
+        "Properties": "AWS::AmplifyUIBuilder::Component/ComponentProperties",
+        "Children": "AWS::AmplifyUIBuilder::Component/ComponentChild.Children",
+        "Events": "AWS::AmplifyUIBuilder::Component/ComponentEvents",
+        "SourceId": "String"
+      },
+      "required": [
+        "ComponentType",
+        "Name",
+        "Properties"
+      ]
+    },
+    "AWS::AmplifyUIBuilder::Component/ComponentChild.Children": {
+      "type": "list",
+      "member": "AWS::AmplifyUIBuilder::Component/ComponentChild"
+    },
+    "AWS::AmplifyUIBuilder::Component/ComponentCollectionProperties": {
+      "type": "map",
+      "value": "AWS::AmplifyUIBuilder::Component/ComponentDataConfiguration"
+    },
+    "AWS::AmplifyUIBuilder::Component/ComponentConditionProperty": {
+      "type": "structure",
+      "members": {
+        "Property": "String",
+        "Field": "String",
+        "Operator": "String",
+        "Operand": "String",
+        "Then": "AWS::AmplifyUIBuilder::Component/ComponentProperty",
+        "Else": "AWS::AmplifyUIBuilder::Component/ComponentProperty",
+        "OperandType": "String"
+      }
+    },
+    "AWS::AmplifyUIBuilder::Component/ComponentDataConfiguration": {
+      "type": "structure",
+      "members": {
+        "Model": "String",
+        "Sort": "AWS::AmplifyUIBuilder::Component/ComponentDataConfiguration.Sort",
+        "Predicate": "AWS::AmplifyUIBuilder::Component/Predicate",
+        "Identifiers": "AWS::AmplifyUIBuilder::Component/ComponentDataConfiguration.Identifiers"
+      },
+      "required": [
+        "Model"
+      ]
+    },
+    "AWS::AmplifyUIBuilder::Component/ComponentDataConfiguration.Identifiers": {
+      "type": "list",
+      "member": "String"
+    },
+    "AWS::AmplifyUIBuilder::Component/ComponentDataConfiguration.Sort": {
+      "type": "list",
+      "member": "AWS::AmplifyUIBuilder::Component/SortProperty"
+    },
+    "AWS::AmplifyUIBuilder::Component/ComponentEvent": {
+      "type": "structure",
+      "members": {
+        "Action": "String",
+        "Parameters": "AWS::AmplifyUIBuilder::Component/ActionParameters",
+        "BindingEvent": "String"
+      }
+    },
+    "AWS::AmplifyUIBuilder::Component/ComponentEvents": {
+      "type": "map",
+      "value": "AWS::AmplifyUIBuilder::Component/ComponentEvent"
+    },
+    "AWS::AmplifyUIBuilder::Component/ComponentOverrides": {
+      "type": "map",
+      "value": "AWS::AmplifyUIBuilder::Component/ComponentOverridesValue"
+    },
+    "AWS::AmplifyUIBuilder::Component/ComponentOverridesValue": {
+      "type": "map",
+      "value": "String"
+    },
+    "AWS::AmplifyUIBuilder::Component/ComponentProperties": {
+      "type": "map",
+      "value": "AWS::AmplifyUIBuilder::Component/ComponentProperty"
+    },
+    "AWS::AmplifyUIBuilder::Component/ComponentProperty": {
+      "type": "structure",
+      "members": {
+        "Value": "String",
+        "BindingProperties": "AWS::AmplifyUIBuilder::Component/ComponentPropertyBindingProperties",
+        "CollectionBindingProperties": "AWS::AmplifyUIBuilder::Component/ComponentPropertyBindingProperties",
+        "DefaultValue": "String",
+        "Model": "String",
+        "Bindings": "AWS::AmplifyUIBuilder::Component/FormBindings",
+        "Event": "String",
+        "UserAttribute": "String",
+        "Concat": "AWS::AmplifyUIBuilder::Component/ComponentProperty.Concat",
+        "Condition": "AWS::AmplifyUIBuilder::Component/ComponentConditionProperty",
+        "Configured": "Boolean",
+        "Type": "String",
+        "ImportedValue": "String",
+        "ComponentName": "String",
+        "Property": "String"
+      }
+    },
+    "AWS::AmplifyUIBuilder::Component/ComponentProperty.Concat": {
+      "type": "list",
+      "member": "AWS::AmplifyUIBuilder::Component/ComponentProperty"
+    },
+    "AWS::AmplifyUIBuilder::Component/ComponentPropertyBindingProperties": {
+      "type": "structure",
+      "members": {
+        "Property": "String",
+        "Field": "String"
+      },
+      "required": [
+        "Property"
+      ]
+    },
+    "AWS::AmplifyUIBuilder::Component/ComponentVariant": {
+      "type": "structure",
+      "members": {
+        "VariantValues": "AWS::AmplifyUIBuilder::Component/ComponentVariantValues",
+        "Overrides": "AWS::AmplifyUIBuilder::Component/ComponentOverrides"
+      }
+    },
+    "AWS::AmplifyUIBuilder::Component/ComponentVariantValues": {
+      "type": "map",
+      "value": "String"
+    },
+    "AWS::AmplifyUIBuilder::Component/FormBindingElement": {
+      "type": "structure",
+      "members": {
+        "Element": "String",
+        "Property": "String"
+      },
+      "required": [
+        "Element",
+        "Property"
+      ]
+    },
+    "AWS::AmplifyUIBuilder::Component/FormBindings": {
+      "type": "map",
+      "value": "AWS::AmplifyUIBuilder::Component/FormBindingElement"
+    },
+    "AWS::AmplifyUIBuilder::Component/MutationActionSetStateParameter": {
+      "type": "structure",
+      "members": {
+        "ComponentName": "String",
+        "Property": "String",
+        "Set": "AWS::AmplifyUIBuilder::Component/ComponentProperty"
+      },
+      "required": [
+        "ComponentName",
+        "Property",
+        "Set"
+      ]
+    },
+    "AWS::AmplifyUIBuilder::Component/Predicate": {
+      "type": "structure",
+      "members": {
+        "Or": "AWS::AmplifyUIBuilder::Component/Predicate.Or",
+        "And": "AWS::AmplifyUIBuilder::Component/Predicate.And",
+        "Field": "String",
+        "Operator": "String",
+        "Operand": "String",
+        "OperandType": "AWS::AmplifyUIBuilder::Component/Predicate.OperandType"
+      }
+    },
+    "AWS::AmplifyUIBuilder::Component/Predicate.And": {
+      "type": "list",
+      "member": "AWS::AmplifyUIBuilder::Component/Predicate"
+    },
+    "AWS::AmplifyUIBuilder::Component/Predicate.OperandType": {
+      "type": "string",
+      "pattern": "^boolean|string|number$"
+    },
+    "AWS::AmplifyUIBuilder::Component/Predicate.Or": {
+      "type": "list",
+      "member": "AWS::AmplifyUIBuilder::Component/Predicate"
+    },
+    "AWS::AmplifyUIBuilder::Component/SortDirection": {
+      "type": "string"
+    },
+    "AWS::AmplifyUIBuilder::Component/SortProperty": {
+      "type": "structure",
+      "members": {
+        "Field": "String",
+        "Direction": "AWS::AmplifyUIBuilder::Component/SortDirection"
+      },
+      "required": [
+        "Direction",
+        "Field"
+      ]
+    },
+    "AWS::AmplifyUIBuilder::Component/Tags": {
+      "type": "map",
+      "value": "AWS::AmplifyUIBuilder::Component/Tags.*"
+    },
+    "AWS::AmplifyUIBuilder::Component/Tags.*": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "AWS::AmplifyUIBuilder::Form": {
+      "type": "structure",
+      "members": {
+        "AppId": "String",
+        "Cta": "AWS::AmplifyUIBuilder::Form/FormCTA",
+        "DataType": "AWS::AmplifyUIBuilder::Form/FormDataTypeConfig",
+        "EnvironmentName": "String",
+        "Fields": "AWS::AmplifyUIBuilder::Form/FieldsMap",
+        "FormActionType": "AWS::AmplifyUIBuilder::Form/FormActionType",
+        "Id": "String",
+        "LabelDecorator": "AWS::AmplifyUIBuilder::Form/LabelDecorator",
+        "Name": "AWS::AmplifyUIBuilder::Form.Name",
+        "SchemaVersion": "String",
+        "SectionalElements": "AWS::AmplifyUIBuilder::Form/SectionalElementMap",
+        "Style": "AWS::AmplifyUIBuilder::Form/FormStyle",
+        "Tags": "AWS::AmplifyUIBuilder::Form/Tags"
+      }
+    },
+    "AWS::AmplifyUIBuilder::Form.Name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255
+    },
+    "AWS::AmplifyUIBuilder::Form/FieldConfig": {
+      "type": "structure",
+      "members": {
+        "Label": "String",
+        "Position": "AWS::AmplifyUIBuilder::Form/FieldPosition",
+        "Excluded": "Boolean",
+        "InputType": "AWS::AmplifyUIBuilder::Form/FieldInputConfig",
+        "Validations": "AWS::AmplifyUIBuilder::Form/FieldConfig.Validations"
+      }
+    },
+    "AWS::AmplifyUIBuilder::Form/FieldConfig.Validations": {
+      "type": "list",
+      "member": "AWS::AmplifyUIBuilder::Form/FieldValidationConfiguration"
+    },
+    "AWS::AmplifyUIBuilder::Form/FieldInputConfig": {
+      "type": "structure",
+      "members": {
+        "Type": "String",
+        "Required": "Boolean",
+        "ReadOnly": "Boolean",
+        "Placeholder": "String",
+        "DefaultValue": "String",
+        "DescriptiveText": "String",
+        "DefaultChecked": "Boolean",
+        "DefaultCountryCode": "String",
+        "ValueMappings": "AWS::AmplifyUIBuilder::Form/ValueMappings",
+        "Name": "String",
+        "MinValue": "Double",
+        "MaxValue": "Double",
+        "Step": "Double",
+        "Value": "String",
+        "IsArray": "Boolean",
+        "FileUploaderConfig": "AWS::AmplifyUIBuilder::Form/FileUploaderFieldConfig"
+      },
+      "required": [
+        "Type"
+      ]
+    },
+    "AWS::AmplifyUIBuilder::Form/FieldPosition": {
+      "type": "json"
+    },
+    "AWS::AmplifyUIBuilder::Form/FieldValidationConfiguration": {
+      "type": "structure",
+      "members": {
+        "Type": "String",
+        "StrValues": "AWS::AmplifyUIBuilder::Form/FieldValidationConfiguration.StrValues",
+        "NumValues": "AWS::AmplifyUIBuilder::Form/FieldValidationConfiguration.NumValues",
+        "ValidationMessage": "String"
+      },
+      "required": [
+        "Type"
+      ]
+    },
+    "AWS::AmplifyUIBuilder::Form/FieldValidationConfiguration.NumValues": {
+      "type": "list",
+      "member": "Double"
+    },
+    "AWS::AmplifyUIBuilder::Form/FieldValidationConfiguration.StrValues": {
+      "type": "list",
+      "member": "String"
+    },
+    "AWS::AmplifyUIBuilder::Form/FieldsMap": {
+      "type": "map",
+      "value": "AWS::AmplifyUIBuilder::Form/FieldConfig"
+    },
+    "AWS::AmplifyUIBuilder::Form/FileUploaderFieldConfig": {
+      "type": "structure",
+      "members": {
+        "AccessLevel": "AWS::AmplifyUIBuilder::Form/StorageAccessLevel",
+        "AcceptedFileTypes": "AWS::AmplifyUIBuilder::Form/FileUploaderFieldConfig.AcceptedFileTypes",
+        "ShowThumbnails": "Boolean",
+        "IsResumable": "Boolean",
+        "MaxFileCount": "Double",
+        "MaxSize": "Double"
+      },
+      "required": [
+        "AcceptedFileTypes",
+        "AccessLevel"
+      ]
+    },
+    "AWS::AmplifyUIBuilder::Form/FileUploaderFieldConfig.AcceptedFileTypes": {
+      "type": "list",
+      "member": "String"
+    },
+    "AWS::AmplifyUIBuilder::Form/FormActionType": {
+      "type": "string"
+    },
+    "AWS::AmplifyUIBuilder::Form/FormButton": {
+      "type": "structure",
+      "members": {
+        "Excluded": "Boolean",
+        "Children": "String",
+        "Position": "AWS::AmplifyUIBuilder::Form/FieldPosition"
+      }
+    },
+    "AWS::AmplifyUIBuilder::Form/FormButtonsPosition": {
+      "type": "string"
+    },
+    "AWS::AmplifyUIBuilder::Form/FormCTA": {
+      "type": "structure",
+      "members": {
+        "Position": "AWS::AmplifyUIBuilder::Form/FormButtonsPosition",
+        "Clear": "AWS::AmplifyUIBuilder::Form/FormButton",
+        "Cancel": "AWS::AmplifyUIBuilder::Form/FormButton",
+        "Submit": "AWS::AmplifyUIBuilder::Form/FormButton"
+      }
+    },
+    "AWS::AmplifyUIBuilder::Form/FormDataSourceType": {
+      "type": "string"
+    },
+    "AWS::AmplifyUIBuilder::Form/FormDataTypeConfig": {
+      "type": "structure",
+      "members": {
+        "DataSourceType": "AWS::AmplifyUIBuilder::Form/FormDataSourceType",
+        "DataTypeName": "String"
+      },
+      "required": [
+        "DataSourceType",
+        "DataTypeName"
+      ]
+    },
+    "AWS::AmplifyUIBuilder::Form/FormInputBindingProperties": {
+      "type": "map",
+      "value": "AWS::AmplifyUIBuilder::Form/FormInputBindingPropertiesValue"
+    },
+    "AWS::AmplifyUIBuilder::Form/FormInputBindingPropertiesValue": {
+      "type": "structure",
+      "members": {
+        "Type": "String",
+        "BindingProperties": "AWS::AmplifyUIBuilder::Form/FormInputBindingPropertiesValueProperties"
+      }
+    },
+    "AWS::AmplifyUIBuilder::Form/FormInputBindingPropertiesValueProperties": {
+      "type": "structure",
+      "members": {
+        "Model": "String"
+      }
+    },
+    "AWS::AmplifyUIBuilder::Form/FormInputValueProperty": {
+      "type": "structure",
+      "members": {
+        "Value": "String",
+        "BindingProperties": "AWS::AmplifyUIBuilder::Form/FormInputValuePropertyBindingProperties",
+        "Concat": "AWS::AmplifyUIBuilder::Form/FormInputValueProperty.Concat"
+      }
+    },
+    "AWS::AmplifyUIBuilder::Form/FormInputValueProperty.Concat": {
+      "type": "list",
+      "member": "AWS::AmplifyUIBuilder::Form/FormInputValueProperty"
+    },
+    "AWS::AmplifyUIBuilder::Form/FormInputValuePropertyBindingProperties": {
+      "type": "structure",
+      "members": {
+        "Property": "String",
+        "Field": "String"
+      },
+      "required": [
+        "Property"
+      ]
+    },
+    "AWS::AmplifyUIBuilder::Form/FormStyle": {
+      "type": "structure",
+      "members": {
+        "HorizontalGap": "AWS::AmplifyUIBuilder::Form/FormStyleConfig",
+        "VerticalGap": "AWS::AmplifyUIBuilder::Form/FormStyleConfig",
+        "OuterPadding": "AWS::AmplifyUIBuilder::Form/FormStyleConfig"
+      }
+    },
+    "AWS::AmplifyUIBuilder::Form/FormStyleConfig": {
+      "type": "json"
+    },
+    "AWS::AmplifyUIBuilder::Form/LabelDecorator": {
+      "type": "string"
+    },
+    "AWS::AmplifyUIBuilder::Form/SectionalElement": {
+      "type": "structure",
+      "members": {
+        "Type": "String",
+        "Position": "AWS::AmplifyUIBuilder::Form/FieldPosition",
+        "Text": "String",
+        "Level": "Double",
+        "Orientation": "String",
+        "Excluded": "Boolean"
+      },
+      "required": [
+        "Type"
+      ]
+    },
+    "AWS::AmplifyUIBuilder::Form/SectionalElementMap": {
+      "type": "map",
+      "value": "AWS::AmplifyUIBuilder::Form/SectionalElement"
+    },
+    "AWS::AmplifyUIBuilder::Form/StorageAccessLevel": {
+      "type": "string"
+    },
+    "AWS::AmplifyUIBuilder::Form/Tags": {
+      "type": "map",
+      "value": "AWS::AmplifyUIBuilder::Form/Tags.*"
+    },
+    "AWS::AmplifyUIBuilder::Form/Tags.*": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "AWS::AmplifyUIBuilder::Form/ValueMapping": {
+      "type": "structure",
+      "members": {
+        "DisplayValue": "AWS::AmplifyUIBuilder::Form/FormInputValueProperty",
+        "Value": "AWS::AmplifyUIBuilder::Form/FormInputValueProperty"
+      },
+      "required": [
+        "Value"
+      ]
+    },
+    "AWS::AmplifyUIBuilder::Form/ValueMappings": {
+      "type": "structure",
+      "members": {
+        "Values": "AWS::AmplifyUIBuilder::Form/ValueMappings.Values",
+        "BindingProperties": "AWS::AmplifyUIBuilder::Form/FormInputBindingProperties"
+      },
+      "required": [
+        "Values"
+      ]
+    },
+    "AWS::AmplifyUIBuilder::Form/ValueMappings.Values": {
+      "type": "list",
+      "member": "AWS::AmplifyUIBuilder::Form/ValueMapping"
+    },
+    "AWS::AmplifyUIBuilder::Theme": {
+      "type": "structure",
+      "members": {
+        "AppId": "String",
+        "CreatedAt": "String",
+        "EnvironmentName": "String",
+        "Id": "String",
+        "ModifiedAt": "String",
+        "Name": "AWS::AmplifyUIBuilder::Theme.Name",
+        "Overrides": "AWS::AmplifyUIBuilder::Theme.Overrides",
+        "Tags": "AWS::AmplifyUIBuilder::Theme/Tags",
+        "Values": "AWS::AmplifyUIBuilder::Theme.Values"
+      }
+    },
+    "AWS::AmplifyUIBuilder::Theme.Name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255
+    },
+    "AWS::AmplifyUIBuilder::Theme.Overrides": {
+      "type": "list",
+      "member": "AWS::AmplifyUIBuilder::Theme/ThemeValues"
+    },
+    "AWS::AmplifyUIBuilder::Theme.Values": {
+      "type": "list",
+      "member": "AWS::AmplifyUIBuilder::Theme/ThemeValues"
+    },
+    "AWS::AmplifyUIBuilder::Theme/Tags": {
+      "type": "map",
+      "value": "AWS::AmplifyUIBuilder::Theme/Tags.*"
+    },
+    "AWS::AmplifyUIBuilder::Theme/Tags.*": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "AWS::AmplifyUIBuilder::Theme/ThemeValue": {
+      "type": "structure",
+      "members": {
+        "Value": "String",
+        "Children": "AWS::AmplifyUIBuilder::Theme/ThemeValue.Children"
+      }
+    },
+    "AWS::AmplifyUIBuilder::Theme/ThemeValue.Children": {
+      "type": "list",
+      "member": "AWS::AmplifyUIBuilder::Theme/ThemeValues"
+    },
+    "AWS::AmplifyUIBuilder::Theme/ThemeValues": {
+      "type": "structure",
+      "members": {
+        "Key": "String",
+        "Value": "AWS::AmplifyUIBuilder::Theme/ThemeValue"
+      }
     },
     "AWS::AutoScaling::LaunchConfiguration": {
       "type": "structure",

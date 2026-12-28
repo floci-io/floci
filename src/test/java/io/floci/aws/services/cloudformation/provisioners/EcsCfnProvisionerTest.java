@@ -1010,6 +1010,19 @@ class EcsCfnProvisionerTest {
     }
 
     @Test
+    void aServiceTagWithAReservedKeyIsRefusedBeforeTheServiceIsCreated() {
+        ObjectNode props = withTeamTag("core");
+        props.withArray("Tags").addObject().put("Key", "aws:ecs:serviceName").put("Value", "other");
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> provisioner.provision(resource("AWS::ECS::Service", "Service"), props, ctx()));
+
+        assertEquals("InvalidParameterException", refused.getErrorCode());
+        assertEquals("Tag keys cannot start with aws:, which is reserved for AWS use.", refused.getMessage());
+        verify(ecs, never()).createService(any(CreateServiceRequest.class), anyString());
+    }
+
+    @Test
     void anUpdateDrivesTheStacksOwnServiceTagsBeforeItStartsTasks() {
         EcsServiceModel prior = service("front");
         prior.setTags(Map.of("team", "core", "env", "dev", "owner", "ops"));

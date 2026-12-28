@@ -29,6 +29,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -332,6 +333,40 @@ class DynamoDbStreamLifecycleTest {
         clock.advance(Duration.ofDays(2));
 
         assertEquals("DISABLED", streams.describeStream(streamArn).getStreamStatus());
+    }
+
+    @Test
+    void anIteratorFromBeforeTheStreamWasDisabledReadsOnToTheEnd() {
+        DynamoDbStreamService streams = streams(Settings.DEFAULTS);
+        String streamArn = enable(streams);
+        for (int i = 0; i < 250; i++) {
+            put(streams, "k" + i);
+        }
+        DynamoDbStreamService.GetRecordsResult page = streams.getRecords(streams.getShardIterator(
+                streamArn, DynamoDbStreamService.SHARD_ID, "TRIM_HORIZON", null), 100);
+        List<String> read = new ArrayList<>(keys(page.records()));
+
+        streams.disableStream(table.getTableArn());
+        while (page.nextShardIterator() != null) {
+            page = streams.getRecords(page.nextShardIterator(), 100);
+            read.addAll(keys(page.records()));
+        }
+
+        assertEquals(IntStream.range(0, 250).mapToObj(i -> "k" + i).toList(), read);
+    }
+
+    @Test
+    void recordsOfADisabledStreamStillAgeOutOneByOneWhenRetentionIsOn() {
+        DynamoDbStreamService streams = streams(RETENTION);
+        String streamArn = enable(streams);
+        put(streams, "old");
+        clock.advance(Duration.ofHours(2));
+        put(streams, "young");
+        streams.disableStream(table.getTableArn());
+
+        clock.advance(Duration.ofHours(23));
+
+        assertEquals(List.of("young"), keys(readAll(streams, streamArn, DynamoDbStreamService.SHARD_ID)));
     }
 
     @Test

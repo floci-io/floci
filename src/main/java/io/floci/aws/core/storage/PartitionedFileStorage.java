@@ -42,7 +42,9 @@ import java.util.concurrent.locks.Lock;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.function.BooleanSupplier;
+import java.util.function.Function;
 import java.util.function.Predicate;
+import java.util.function.UnaryOperator;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -118,12 +120,6 @@ public class PartitionedFileStorage<E> implements StorageBackend<String, Map<Str
         ConcurrentHashMap<String, E> part(int shard) {
             return parts.get(shard);
         }
-
-        Map<String, E> merged() {
-            Map<String, E> merged = new HashMap<>();
-            parts.forEach(merged::putAll);
-            return Collections.unmodifiableMap(merged);
-        }
     }
 
     private final ConcurrentHashMap<String, Shards<E>> store = new ConcurrentHashMap<>();
@@ -134,7 +130,8 @@ public class PartitionedFileStorage<E> implements StorageBackend<String, Map<Str
     private final int shardCount;
     private final Mode mode;
     private final ObjectMapper mapper;
-    private final ObjectReader entriesReader;
+    private final ObjectReader entryReader;
+    private final UnaryOperator<E> loadedAs;
     private final ObjectWriter entriesWriter;
     private final ScheduledExecutorService scheduler;
     private final EntryJournal<E> journal;
@@ -164,6 +161,10 @@ public class PartitionedFileStorage<E> implements StorageBackend<String, Map<Str
     // Set once load() has replayed the journal; compaction waits for it.
     private volatile boolean loaded;
     private volatile boolean released;
+    // Set by keepOnlyKeys: who has the maps with the values. The shards then hold keptElsewhere for each value.
+    private volatile Function<String, Map<String, E>> owner;
+    @SuppressWarnings("unchecked")
+    private final E keptElsewhere = (E) new Object();
     // Runs after the mutation lock is released, before a required write coordinates with release.
     private volatile Runnable beforePersistChange = () -> { };
 
@@ -188,6 +189,15 @@ public class PartitionedFileStorage<E> implements StorageBackend<String, Map<Str
      */
     public PartitionedFileStorage(Path directory, LegacyStore<E> legacy, Class<E> entryType, int shardCount,
                                   Mode mode, long flushIntervalMs) {
+        this(directory, legacy, entryType, UnaryOperator.identity(), shardCount, mode, flushIntervalMs);
+    }
+
+    /**
+     * @param loadedAs what to keep of an entry that was read from a file. It is called for one entry after the other,
+     *                 so a smaller form saves the memory of having all of them as they were read.
+     */
+    PartitionedFileStorage(Path directory, LegacyStore<E> legacy, Class<E> entryType, UnaryOperator<E> loadedAs,
+                           int shardCount, Mode mode, long flushIntervalMs) {
         if (shardCount < 1) {
             throw new IllegalArgumentException("shardCount must be at least 1, was " + shardCount);
         }
@@ -197,7 +207,8 @@ public class PartitionedFileStorage<E> implements StorageBackend<String, Map<Str
         this.mode = mode;
         this.mapper = JacksonConfig.jsonMapper();
         JavaType entriesType = mapper.getTypeFactory().constructMapType(Map.class, String.class, entryType);
-        this.entriesReader = mapper.readerFor(entriesType);
+        this.entryReader = mapper.readerFor(entryType);
+        this.loadedAs = loadedAs;
         this.entriesWriter = mapper.writerFor(entriesType);
         EntryJournal<E> journalFile = new EntryJournal<>(directory.resolve(JOURNAL_FILE),
                 mapper.constructType(entryType), entriesType);
@@ -232,7 +243,7 @@ public class PartitionedFileStorage<E> implements StorageBackend<String, Map<Str
     @Override
     public Optional<Map<String, E>> get(String key) {
         Shards<E> value = store.get(key);
-        return value == null ? Optional.empty() : Optional.of(value.merged());
+        return value == null ? Optional.empty() : Optional.of(merged(key, value));
     }
 
     @Override
@@ -255,7 +266,7 @@ public class PartitionedFileStorage<E> implements StorageBackend<String, Map<Str
     public List<Map<String, E>> scan(Predicate<String> keyFilter) {
         return store.entrySet().stream()
                 .filter(e -> keyFilter.test(e.getKey()))
-                .map(e -> e.getValue().merged())
+                .map(e -> merged(e.getKey(), e.getValue()))
                 .collect(Collectors.toCollection(ArrayList::new));
     }
 
@@ -302,6 +313,7 @@ public class PartitionedFileStorage<E> implements StorageBackend<String, Map<Str
 
     private void loadLocked() {
         loaded = false;
+        owner = null;
         store.clear();
         dirty.clear();
         migrateLegacyFileIfNeeded();
@@ -416,6 +428,18 @@ public class PartitionedFileStorage<E> implements StorageBackend<String, Map<Str
         }
         if (id != null) {
             persistChange(journaled, List.of(id));
+        }
+    }
+
+    @Override
+    public void keepOnlyKeys(Function<String, Map<String, E>> maps) {
+        compactionLock.writeLock().lock();
+        try {
+            owner = maps;
+            store.values().forEach(shards ->
+                    shards.parts.forEach(part -> part.replaceAll((entryKey, value) -> keptElsewhere)));
+        } finally {
+            compactionLock.writeLock().unlock();
         }
     }
 
@@ -550,9 +574,12 @@ public class PartitionedFileStorage<E> implements StorageBackend<String, Map<Str
 
     private void applyReplayed(EntryJournal.Change<E> change) {
         switch (change) {
-            case EntryJournal.PutEntry<E> put -> applyPutEntry(put.key(), put.entryKey(), put.value());
+            case EntryJournal.PutEntry<E> put -> applyPutEntry(put.key(), put.entryKey(), loadedAs.apply(put.value()));
             case EntryJournal.RemoveEntry<E> remove -> applyRemoveEntry(remove.key(), remove.entryKey());
-            case EntryJournal.Put<E> put -> applyPut(put.key(), put.value());
+            case EntryJournal.Put<E> put -> {
+                put.value().replaceAll((entryKey, value) -> loadedAs.apply(value));
+                applyPut(put.key(), put.value());
+            }
             case EntryJournal.Delete<E> delete -> applyDelete(delete.key());
         }
     }
@@ -562,7 +589,8 @@ public class PartitionedFileStorage<E> implements StorageBackend<String, Map<Str
 
     private ShardId applyPutEntry(String key, String entryKey, E entryValue) {
         ShardId id = new ShardId(key, shardOf(entryKey));
-        store.computeIfAbsent(key, ignored -> new Shards<>(shardCount)).part(id.shard()).put(entryKey, entryValue);
+        store.computeIfAbsent(key, ignored -> new Shards<>(shardCount)).part(id.shard())
+                .put(entryKey, toKeep(entryValue));
         dirty.add(id);
         return id;
     }
@@ -704,8 +732,41 @@ public class PartitionedFileStorage<E> implements StorageBackend<String, Map<Str
 
     private Shards<E> split(Map<String, E> value) {
         Shards<E> shards = new Shards<>(shardCount);
-        value.forEach((entryKey, entryValue) -> shards.part(shardOf(entryKey)).put(entryKey, entryValue));
+        value.forEach((entryKey, entryValue) -> shards.part(shardOf(entryKey)).put(entryKey, toKeep(entryValue)));
         return shards;
+    }
+
+    private E toKeep(E value) {
+        return owner == null ? value : keptElsewhere;
+    }
+
+    /** The entries of a shard with their values, wherever these are. */
+    private Map<String, E> withValues(String key, Map<String, E> part) {
+        Function<String, Map<String, E>> maps = owner;
+        if (maps == null) {
+            return part;
+        }
+        Map<String, E> all = maps.apply(key);
+        if (all == null) {
+            return Map.of();
+        }
+        if (shardCount == 1) {
+            return all;
+        }
+        Map<String, E> entries = HashMap.newHashMap(part.size());
+        for (String entryKey : part.keySet()) {
+            E value = all.get(entryKey);
+            if (value != null) {
+                entries.put(entryKey, value);
+            }
+        }
+        return entries;
+    }
+
+    private Map<String, E> merged(String key, Shards<E> shards) {
+        Map<String, E> merged = new HashMap<>();
+        shards.parts.forEach(part -> merged.putAll(withValues(key, part)));
+        return Collections.unmodifiableMap(merged);
     }
 
     private void markAll(String key) {
@@ -769,12 +830,13 @@ public class PartitionedFileStorage<E> implements StorageBackend<String, Map<Str
             try {
                 Shards<E> value = store.get(id.key());
                 ConcurrentHashMap<String, E> part = value == null ? null : value.part(id.shard());
-                if (part == null || part.isEmpty()) {
+                Map<String, E> entries = part == null ? Map.of() : withValues(id.key(), part);
+                if (entries.isEmpty()) {
                     Files.deleteIfExists(file);
                     return true;
                 }
                 beforeShardWrite.run();
-                StorageFiles.writeAtomically(file, tempFile -> writeShardContent(tempFile, id.key(), part));
+                StorageFiles.writeAtomically(file, tempFile -> writeShardContent(tempFile, id.key(), entries));
                 return true;
             } catch (IOException | JacksonException e) {
                 dirty.add(id);
@@ -860,7 +922,7 @@ public class PartitionedFileStorage<E> implements StorageBackend<String, Map<Str
                 parser.nextToken();
                 switch (field) {
                     case KEY_FIELD -> key = parser.getValueAsString();
-                    case ENTRIES_FIELD -> entries = entriesReader.readValue(parser);
+                    case ENTRIES_FIELD -> entries = readEntries(parser);
                     default -> parser.skipChildren();
                 }
             }
@@ -874,6 +936,20 @@ public class PartitionedFileStorage<E> implements StorageBackend<String, Map<Str
         Shards<E> shards = store.computeIfAbsent(key, ignored -> new Shards<>(shardCount));
         entries.forEach((entryKey, entryValue) -> shards.part(shardOf(entryKey)).put(entryKey, entryValue));
         return key;
+    }
+
+    private Map<String, E> readEntries(JsonParser parser) throws IOException {
+        if (parser.currentToken() != JsonToken.START_OBJECT) {
+            throw new IOException("\"" + ENTRIES_FIELD + "\" is not a JSON object");
+        }
+        Map<String, E> entries = new HashMap<>();
+        while (parser.nextToken() == JsonToken.PROPERTY_NAME) {
+            String entryKey = parser.currentName();
+            parser.nextToken();
+            E entry = entryReader.readValue(parser);
+            entries.put(entryKey, loadedAs.apply(entry));
+        }
+        return entries;
     }
 
     private void migrateLegacyFileIfNeeded() {

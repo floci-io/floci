@@ -7,7 +7,7 @@
 # `make slr-table` to regenerate, or `make slr-check` to see what drifted.
 #
 # None of these can be derived from the principal. Capitalising the principal gives the
-# wrong name for 229 of these 254 services, and the API Reference says only that
+# wrong name for 232 of these 257 services, and the API Reference says only that
 # "some services do not support the CustomSuffix parameter" without listing which.
 #
 # Suffix support is only ever known from a recorded create: `unknown` means no recording
@@ -23,7 +23,7 @@
 #   docs              AWS's service-linked role page stating the role's trust, copied
 #                     into tools/slr/docs.json by tools/slr/fetch_slr_docs.py
 #
-# 254 services: 113 docs, 70 policy-documents, 71 recording / suffix 3 allowed, 68 refused, 183 unknown / 185 with policies
+# 257 services: 116 docs, 70 policy-documents, 71 recording / suffix 3 allowed, 68 refused, 186 unknown / 186 with policies
 # recordings: bedf7cb0bdd1fbd9113a4aab0bd849b71db3a6987ab28836948b8fbb16712e01 (sha256 of the LocalStack tests/aws/services/iam/test_iam.snapshot.json that tools/slr/recordings.json was copied from)
 access-analyzer.amazonaws.com	AWSServiceRoleForAccessAnalyzer	unknown	policy-documents	/aws-service-role/AccessAnalyzerServiceRolePolicy
 accountdiscovery.ssm.amazonaws.com	AWSServiceRoleForAmazonSSM_AccountDiscovery	refused	recording	/aws-service-role/AWSSystemsManagerAccountDiscoveryServicePolicy
@@ -211,6 +211,7 @@ redshift.amazonaws.com	AWSServiceRoleForRedshift	refused	recording	/aws-service-
 refactor-spaces.amazonaws.com	AWSServiceRoleForMigrationHubRefactorSpaces	unknown	docs	-
 remediation.config.amazonaws.com	AWSServiceRoleForConfigRemediation	unknown	policy-documents	-
 replication.cassandra.amazonaws.com	AWSServiceRoleForKeyspacesReplication	refused	recording	/aws-service-role/KeyspacesReplicationServiceRolePolicy
+replication.dynamodb.amazonaws.com	AWSServiceRoleForDynamoDBReplication	unknown	docs	-
 replication.ecr.amazonaws.com	AWSServiceRoleForECRReplication	refused	recording	/aws-service-role/ECRReplicationServiceRolePolicy
 replication.lexv2.amazonaws.com	AWSServiceRoleForLexV2Replication	unknown	docs	/aws-service-role/AmazonLexReplicationPolicy
 replicator.lambda.amazonaws.com	AWSServiceRoleForLambdaReplicator	unknown	docs	-
@@ -249,11 +250,13 @@ sms-voice.amazonaws.com	AWSServiceRoleForSMSVoice	unknown	docs	/aws-service-role
 social-messaging.amazonaws.com	AWSServiceRoleForSocialMessaging	unknown	docs	/aws-service-role/AWSSocialMessagingServiceRolePolicy
 split-cost-allocation-data.bcm.amazonaws.com	AWSServiceRoleForSplitCostAllocationData	unknown	docs	/aws-service-role/SplitCostAllocationDataServiceRolePolicy
 spot.amazonaws.com	AWSServiceRoleForEC2Spot	unknown	policy-documents	-
+spotfleet.amazonaws.com	AWSServiceRoleForEC2SpotFleet	unknown	docs	/aws-service-role/AWSEC2SpotFleetServiceRolePolicy
 ssm-incidents.amazonaws.com	AWSServiceRoleForIncidentManager	refused	recording	/aws-service-role/AWSIncidentManagerServiceRolePolicy
 ssm-quicksetup.amazonaws.com	AWSServiceRoleForSSMQuickSetup	refused	recording	/aws-service-role/SSMQuickSetupRolePolicy
 ssm-sap.amazonaws.com	AWSServiceRoleForAWSSSMForSAP	unknown	policy-documents	-
 ssm.amazonaws.com	AWSServiceRoleForAmazonSSM	refused	recording	/aws-service-role/AmazonSSMServiceRolePolicy
 sso.amazonaws.com	AWSServiceRoleForSSO	refused	recording	/aws-service-role/AWSSSOServiceRolePolicy
+stacksets.cloudformation.amazonaws.com	AWSServiceRoleForCloudFormationStackSetsOrgAdmin	unknown	docs	-
 support.amazonaws.com	AWSServiceRoleForSupport	unknown	policy-documents	/aws-service-role/AWSSupportServiceRolePolicy
 supportplans.amazonaws.com	AWSServiceRoleForSupportPlans	unknown	policy-documents	/aws-service-role/AWSSupportPlansServiceRolePolicy
 sync.proton.amazonaws.com	AWSServiceRoleForProtonSync	unknown	policy-documents	-

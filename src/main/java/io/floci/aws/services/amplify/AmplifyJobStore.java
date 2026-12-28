@@ -22,7 +22,8 @@ import java.util.function.Predicate;
 
 /**
  * The jobs of every branch, and the files of each in a bucket Floci keeps for the account and Region: what was
- * uploaded for it, its log and artifact, and the site it deployed. The access logs of an app are there too.
+ * uploaded for it, its log and artifact, and the site it deployed. The access logs of an app are there too, and the
+ * files of UI Builder's code generation jobs.
  */
 @ApplicationScoped
 public class AmplifyJobStore {
@@ -138,7 +139,7 @@ public class AmplifyJobStore {
      * The bucket the files of the account's jobs are in, made when there is none yet. Refused when another account made
      * a bucket with its name first, which would get the files.
      */
-    String ensureBucket(String accountId, String region) {
+    public String ensureBucket(String accountId, String region) {
         String bucket = bucket(accountId, region);
         if (s3Service.ownsBucket(bucket)) {
             return bucket;
@@ -163,7 +164,7 @@ public class AmplifyJobStore {
         return bucket(job.accountId(), job.region());
     }
 
-    private static String bucket(String accountId, String region) {
+    static String bucket(String accountId, String region) {
         return "floci-" + accountId + "-" + region + "-amplify";
     }
 

@@ -1,6 +1,7 @@
 """Tests for fetch_lambda_permission_outputs.py, offline, on pages in the guide's layout."""
 from __future__ import annotations
 
+import html
 import json
 
 import pytest
@@ -31,8 +32,24 @@ OTHER_PAGE = ('<html><body><pre class="programlisting"><code>aws lambda add-perm
               '--function-name f</code></pre></body></html>')
 
 
+REFERENCE = {"Name": "lambda", "Actions": [
+    {"Name": "InvokeFunction", "ActionConditionKeys": ["lambda:EventSourceToken"]},
+    {"Name": "AddPermission", "ActionConditionKeys": ["lambda:Principal"]}],
+    "ConditionKeys": [{"Name": "lambda:EventSourceToken", "Types": ["String"]},
+                      {"Name": "lambda:Principal", "Types": ["String"]}]}
+
+
 def fetcher(pages: dict[str, str]):
-    return lambda url: pages[url]
+    return lambda url: {f.REFERENCE: json.dumps(REFERENCE), **pages}[url]
+
+
+def block(text: str) -> str:
+    return f'<pre class="programlisting"><code>{html.escape(text)}</code></pre>'
+
+
+def url_statement(value: str, action="lambda:InvokeFunctionUrl", effect: str = "Allow") -> dict:
+    return {"Effect": effect, "Principal": "*", "Action": action,
+            "Condition": {"StringEquals": {"lambda:FunctionUrlAuthType": value}}}
 
 
 def test_each_command_followed_by_the_statement_it_printed_is_copied():
@@ -44,12 +61,40 @@ def test_each_command_followed_by_the_statement_it_printed_is_copied():
                    "\"lambda:InvokeFunction\" --principal iot.amazonaws.com \\\n--source-arn arn:aws:iot:us-east-1:"
                    "123456789012:rule/my-rule \\\n--source-account 123456789012",
         "statement": STATEMENT}]
-    assert built["_source"]["pages"] == [f.TOC_PAGE]
+    assert built["_source"]["pages"] == [f.TOC_PAGE, f.REFERENCE]
+    assert built["policies"] == []
+    # Only the keys of the actions the statements grant: lambda:Principal is AddPermission's own.
+    assert built["keys"] == [{"key": "lambda:EventSourceToken", "types": ["String"],
+                              "actions": ["lambda:InvokeFunction"]}]
+
+
+def test_a_command_is_copied_with_the_statement_of_the_page_s_policy_it_creates():
+    created, flagged = url_statement("NONE"), {**url_statement("NONE", "lambda:InvokeFunction"),
+                                               "Condition": {"Bool": {"lambda:InvokedViaFunctionUrl": "true"}}}
+    others = [url_statement("AWS_IAM"), url_statement("NONE", effect="Deny"),
+              url_statement("NONE", ["lambda:InvokeFunctionUrl"]),
+              {"Effect": "Allow", "Principal": "*", "Action": "lambda:InvokeFunctionUrl"}]
+    by_type = "aws lambda add-permission --action lambda:InvokeFunctionUrl --principal '*' --function-url-auth-type NONE"
+    by_flag = "aws lambda add-permission --action lambda:InvokeFunction --invoked-via-function-url --principal '*'"
+    page = block(json.dumps({"Statement": [created, flagged, *others]})) + block(by_type) + block(by_flag)
+    assert f.page_examples(OTHER, page) == ([], [{"page": OTHER, "command": by_type, "statement": created},
+                                                 {"page": OTHER, "command": by_flag, "statement": flagged}])
+
+
+def test_the_options_of_a_command_are_read_as_the_shell_reads_them():
+    assert f.options("aws lambda add-permission \\\n  --invoked-via-function-url --action \"lambda:InvokeFunction\" "
+                     "--principal '*'") == {"invoked-via-function-url": "true", "action": "lambda:InvokeFunction",
+                                            "principal": "*"}
+
+
+def test_a_reference_giving_the_granted_actions_no_key_is_refused():
+    with pytest.raises(ValueError, match="gives none of lambda:InvokeAsync a condition key"):
+        f.granted_keys(REFERENCE, {"lambda:InvokeAsync"})
 
 
 def test_a_code_block_carrying_attributes_after_its_class_is_read():
     marked = IOT_PAGE.replace('<pre class="programlisting">', '<pre class="programlisting" data-example-id="8ed2">')
-    assert [example["page"] for example in f.page_examples(IOT, marked)] == [IOT]
+    assert [example["page"] for example in f.page_examples(IOT, marked)[0]] == [IOT]
 
 
 def test_every_page_the_table_of_contents_lists_is_read_once():

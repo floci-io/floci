@@ -10,6 +10,7 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.core.common.SignedMarkers;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.athena.model.CreateWorkGroupConfigurationRequest;
@@ -84,8 +85,12 @@ public class AthenaService {
     private static final String DUCKDB_UTC_OFFSET = "+00";
     private static final DateTimeFormatter DUCKDB_SECONDS = DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm:ss");
     public static final String DEFAULT_CATALOG = "AwsDataCatalog";
+    /** The database of a query that names none, which nobody need have created in Glue. */
+    private static final String DEFAULT_DATABASE = "default";
     private static final String DEFAULT_OUTPUT_BUCKET = "floci-athena-results";
     private static final String DEFAULT_WORKGROUP = "primary";
+    /** The page size of a list request without MaxResults, for which AWS documents no default. */
+    static final int DEFAULT_PAGE_SIZE = 50;
     private static final String START_QUERY_EXECUTION = "athena:StartQueryExecution";
     private static final String PUT_OBJECT = IamAuthorizedActions.actionFor("s3", "PutObject");
     private static final String DEFAULT_ENGINE_VERSION = "Athena engine version 3";
@@ -147,6 +152,8 @@ public class AthenaService {
     private final AthenaCreateTableAsExecutor createTableAsExecutor;
     private final AthenaIcebergStatements icebergStatements;
     private final IamEnforcementFilter iamEnforcementFilter;
+    /** Bounded by the length Athena's model allows a token, as a Glue table name may take more. */
+    private final SignedMarkers tableListingMarkers = new SignedMarkers(1024);
 
     @Inject
     public AthenaService(StorageFactory storageFactory,
@@ -216,7 +223,7 @@ public class AthenaService {
         // Read when the query runs, on another thread, so a caller changing its list later changes nothing.
         List<String> parameters = executionParameters == null ? List.of() : List.copyOf(executionParameters);
         String id = UUID.randomUUID().toString();
-        String database = context != null && context.getDatabase() != null ? context.getDatabase() : "default";
+        String database = context != null && context.getDatabase() != null ? context.getDatabase() : DEFAULT_DATABASE;
         QueryExecutionContext resolvedContext = context != null ? context : new QueryExecutionContext();
         resolvedContext.setDatabase(database);
         if (resolvedContext.getCatalog() == null || resolvedContext.getCatalog().isBlank()) {
@@ -485,10 +492,10 @@ public class AthenaService {
                 .filter(execution -> group.equals(Objects.requireNonNullElse(execution.getWorkGroup(), DEFAULT_WORKGROUP)))
                 .filter(execution -> answeredIn(execution.getQueryExecutionId(), region))
                 .toList();
-        int limit = maxResults == null || maxResults == 0 ? 50 : maxResults;
+        int limit = maxResults == null || maxResults == 0 ? DEFAULT_PAGE_SIZE : maxResults;
         return Pagination.paginate(executions, QueryExecution::getQueryExecutionId, limit, nextToken,
                 "ListQueryExecutions:" + regionResolver.getAccountId() + ":" + region + ":" + group,
-                token -> new AwsException("InvalidRequestException", "Invalid NextToken.", 400));
+                AthenaService::invalidNextToken);
     }
 
     public void stopQueryExecution(String region, String id) {
@@ -705,7 +712,7 @@ public class AthenaService {
     }
 
     public PaginatedResult<Map<String, Object>> listDataCatalogsPage(String region, Integer maxResults, String nextToken) {
-        int limit = maxResults == null ? 50 : maxResults;
+        int limit = maxResults == null ? DEFAULT_PAGE_SIZE : maxResults;
         if (limit < 2 || limit > 50) {
             throw new AwsException("InvalidRequestException", "MaxResults must be between 2 and 50.", 400);
         }
@@ -716,7 +723,7 @@ public class AthenaService {
             String name = (String) catalog.get("CatalogName");
             return DEFAULT_CATALOG.equals(name) ? "0" : "1" + name;
         }, limit, nextToken, "ListDataCatalogs:" + regionResolver.getAccountId() + ":" + region,
-                token -> new AwsException("InvalidRequestException", "Invalid NextToken.", 400));
+                AthenaService::invalidNextToken);
     }
 
     public Map<String, Object> getDataCatalog(String region, String name) {
@@ -802,25 +809,55 @@ public class AthenaService {
     }
 
     /**
-     * The tables whose name {@code expression} finds, all of them without one. AWS relays Glue's refusals on this
-     * call, from which Floci infers that the pattern is read as Glue's GetTables reads its own.
+     * A page of the tables whose name {@code expression} finds, of all of them without one. AWS relays Glue's
+     * refusals on this call, from which Floci infers that the pattern is read as Glue's GetTables reads its own.
+     * A database Glue does not hold is refused, except {@link #DEFAULT_DATABASE}, which lists no tables.
      */
-    public List<Map<String, Object>> listTableMetadata(String catalog, String database, String expression) {
+    public PaginatedResult<Map<String, Object>> listTableMetadata(String region, String catalog, String database,
+                                                                  String expression, Integer maxResults,
+                                                                  String nextToken) {
         List<Table> tables;
         try {
+            if (!DEFAULT_DATABASE.equals(GlueService.normalizeName(database))) {
+                glueService.getDatabase(database);
+            }
             tables = glueService.getTables(database, expression);
         } catch (AwsException e) {
-            throw new AwsException("MetadataException", AwsErrorMessages.relayedBySdkV1(
-                    e.getMessage(), "AmazonDataCatalog", e.getHttpStatus(), e.getErrorCode()), 400);
+            throw relayedFromGlue(e);
         }
-        return tables.stream()
-                .sorted(Comparator.comparing(Table::getName))
-                .map(table -> tableMetadata(catalog, database, table))
-                .toList();
+        PaginatedResult<Table> page = Pagination.slice(tables, Table::getName,
+                maxResults == null ? DEFAULT_PAGE_SIZE : maxResults, nextToken, tableListingMarkers,
+                tableListingScope(region, catalog, database, expression), AthenaService::invalidNextToken);
+        return new PaginatedResult<>(page.items().stream()
+                .map(table -> tableMetadata(catalog, database, table)).toList(), page.nextToken());
+    }
+
+    static AwsException invalidNextToken(String token) {
+        return new AwsException("InvalidRequestException", "Invalid NextToken.", 400);
+    }
+
+    /** The catalog and database are length-prefixed, as either may hold the separator. */
+    private String tableListingScope(String region, String catalog, String database, String expression) {
+        String databaseName = GlueService.normalizeName(database);
+        return "ListTableMetadata:" + regionResolver.getAccountId() + ":" + region + ":"
+                + catalog.length() + ":" + catalog + ":" + databaseName.length() + ":" + databaseName + ":"
+                + (expression == null ? "" : expression);
     }
 
     public Map<String, Object> getTableMetadata(String catalog, String database, String tableName) {
-        return tableMetadata(catalog, database, glueService.getTable(database, tableName));
+        Table table;
+        try {
+            table = glueService.getTableEntity(database, tableName);
+        } catch (AwsException e) {
+            throw relayedFromGlue(e);
+        }
+        return tableMetadata(catalog, database, table);
+    }
+
+    /** Glue's refusal of a metadata read, as Athena relays it. */
+    private static AwsException relayedFromGlue(AwsException e) {
+        return new AwsException("MetadataException", AwsErrorMessages.relayedBySdkV1(
+                e.getMessage(), "AmazonDataCatalog", e.getHttpStatus(), e.getErrorCode()), 400);
     }
 
     public ResultSet getQueryResults(String region, String id) {

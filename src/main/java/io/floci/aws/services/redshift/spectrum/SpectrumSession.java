@@ -1,11 +1,35 @@
 package io.floci.aws.services.redshift.spectrum;
 
+import io.floci.aws.services.redshift.proxy.RedshiftRoleCaller;
+
 import java.util.List;
 
 public record SpectrumSession(String accountId, String clusterKey, String databaseName,
-                              List<String> iamRoleArns, boolean inTransaction) {
+                              List<String> iamRoleArns, boolean inTransaction, String resourceArn,
+                              String databaseUser) {
     public SpectrumSession {
         iamRoleArns = iamRoleArns == null ? List.of() : List.copyOf(iamRoleArns);
+    }
+
+    /** A session whose cluster's ARN and database user are not known. */
+    public SpectrumSession(String accountId, String clusterKey, String databaseName, List<String> iamRoleArns,
+                           boolean inTransaction) {
+        this(accountId, clusterKey, databaseName, iamRoleArns, inTransaction, null, null);
+    }
+
+    /** This session, in a transaction or not. */
+    public SpectrumSession withTransaction(boolean open) {
+        return new SpectrumSession(accountId, clusterKey, databaseName, iamRoleArns, open, resourceArn, databaseUser);
+    }
+
+    /** This session, run by {@code user}. */
+    public SpectrumSession withDatabaseUser(String user) {
+        return new SpectrumSession(accountId, clusterKey, databaseName, iamRoleArns, inTransaction, resourceArn, user);
+    }
+
+    /** Who an IAM role this session names is assumed for. */
+    public RedshiftRoleCaller roleCaller() {
+        return new RedshiftRoleCaller(accountId, iamRoleArns, resourceArn, databaseUser);
     }
 
     /** {@link #clusterIdentifier(String)} of this session's cluster key. */

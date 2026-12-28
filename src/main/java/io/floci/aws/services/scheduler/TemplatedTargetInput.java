@@ -14,8 +14,8 @@ import java.io.IOException;
 
 /**
  * What CreateSchedule and UpdateSchedule check of the {@code Input} of a templated target that takes JSON. AWS reads
- * the whole text with Jackson 2, any number of values, and quotes that parser's location. It then converts the Input
- * of an ECS target to the RunTask {@code overrides}.
+ * the whole text with Jackson 2, any number of values, and quotes that parser's location. After the target's parameters
+ * it converts the Input of an ECS target to the RunTask {@code overrides}.
  */
 final class TemplatedTargetInput {
 
@@ -25,16 +25,13 @@ final class TemplatedTargetInput {
     private TemplatedTargetInput() {
     }
 
-    static void requireValid(String targetArn, String input) {
+    static void requireJson(String targetArn, String input) {
         if (input == null || !takesJson(targetArn)) {
             return;
         }
         String problem = problem(input);
         if (problem != null) {
             throw new AwsException("ValidationException", problem, 400);
-        }
-        if (isEcs(targetArn)) {
-            requireTaskOverride(input);
         }
     }
 
@@ -67,7 +64,10 @@ final class TemplatedTargetInput {
     }
 
     /** AWS converts the first value only. */
-    private static void requireTaskOverride(String input) {
+    static void requireTaskOverride(String targetArn, String input) {
+        if (input == null || !isEcs(targetArn)) {
+            return;
+        }
         try (JsonParser parser = JACKSON2.createParser(input)) {
             if (parser.nextToken() == JsonToken.VALUE_NULL) {
                 throw new AwsException("InternalServerException",

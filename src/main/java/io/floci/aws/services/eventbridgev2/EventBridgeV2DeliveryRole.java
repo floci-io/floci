@@ -88,7 +88,7 @@ public class EventBridgeV2DeliveryRole {
     private Access access(SubscriberV2 subscriber, String operation, JsonNode request, String region,
                           boolean requestKeys) {
         return decide(subscriber, operation, (roleArn, owner) -> requestKeys
-                ? roleAccess.requestRefusal(roleArn, operation, request, owner.partition(), region,
+                ? roleAccess.requestRefusal(roleArn, operation, SentRequest.json(request), owner.partition(), region,
                         owner.accountId(), null)
                 : roleAccess.requestRefusal(roleArn, operation, SentRequest.json(request), owner.partition(),
                         region, owner.accountId()));

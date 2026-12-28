@@ -40,7 +40,7 @@ class CopyJobRunnerTest {
         S3Service s3 = mock(S3Service.class);
         withBackend(new ByteArrayOutputStream(), new ArrayList<>(), sql -> List.of(), backend -> {
             S3CopySimulator.S3TransferException error = assertThrows(S3CopySimulator.S3TransferException.class,
-                    () -> CopyJobRunner.load(backend, "missing", s3, null, ACCOUNT, List.of()));
+                    () -> CopyJobRunner.load(backend, "missing", s3, null, new RedshiftRoleCaller(ACCOUNT, List.of())));
             assertEquals("42704", error.sqlState());
         });
         verifyNoInteractions(s3);
@@ -135,7 +135,7 @@ class CopyJobRunnerTest {
             return jobRows(sql, List.of());
         }, backend -> {
             backend.begin(false);
-            long count = CopyJobRunner.load(backend, "job", s3, iam, ACCOUNT, List.of(ROLE), parquetWriter);
+            long count = CopyJobRunner.load(backend, "job", s3, iam, new RedshiftRoleCaller(ACCOUNT, List.of(ROLE)), parquetWriter);
             backend.finish(false);
             assertEquals(1, count);
         });
@@ -166,7 +166,7 @@ class CopyJobRunnerTest {
         }, backend -> {
             backend.begin(false);
             S3CopySimulator.S3TransferException error = assertThrows(S3CopySimulator.S3TransferException.class,
-                    () -> CopyJobRunner.load(backend, "job", s3, iam, ACCOUNT, List.of(ROLE), parquetWriter));
+                    () -> CopyJobRunner.load(backend, "job", s3, iam, new RedshiftRoleCaller(ACCOUNT, List.of(ROLE)), parquetWriter));
             assertEquals("53400", error.sqlState());
             backend.finish(true);
         });
@@ -175,7 +175,7 @@ class CopyJobRunnerTest {
 
     private static long runJob(CopyBackendSession backend, S3Service s3, IamService iam) throws Exception {
         backend.begin(false);
-        long count = CopyJobRunner.load(backend, "job", s3, iam, ACCOUNT, List.of(ROLE));
+        long count = CopyJobRunner.load(backend, "job", s3, iam, new RedshiftRoleCaller(ACCOUNT, List.of(ROLE)));
         backend.finish(false);
         return count;
     }

@@ -1,12 +1,14 @@
 package io.floci.aws.services.amplify;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.config.TlsCertificateManager;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.acm.AcmCertificateReferenceProvider.CertificateReference;
 import io.floci.aws.services.acm.AcmService;
 import io.floci.aws.services.acm.model.Certificate;
 import io.floci.aws.services.acm.model.CertificateStatus;
@@ -21,6 +23,8 @@ import io.floci.aws.testing.MutableClock;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
@@ -30,15 +34,23 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyCollection;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class AmplifyDomainServiceTest {
@@ -56,7 +68,9 @@ class AmplifyDomainServiceTest {
     private final RegionResolver regions = new RegionResolver(REGION, ACCOUNT);
     private final EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
     private Route53Service route53;
+    private AmplifyDomainStore domains;
     private AmplifyService amplify;
+    private final TlsCertificateManager certificates = mock(TlsCertificateManager.class);
     private AmplifyDomainService service;
     private String appId;
 
@@ -80,13 +94,13 @@ class AmplifyDomainServiceTest {
 
     /** Starts over with ACM's validation wait at {@code seconds}. */
     private void waiting(int seconds) {
-        AmplifyDomainStore domains = new AmplifyDomainStore(stored, route53, seconds, clock);
+        domains = new AmplifyDomainStore(stored, route53, seconds, clock);
         amplify = new AmplifyService(AccountAwareStorageBackend.inMemory(ACCOUNT),
                 AccountAwareStorageBackend.inMemory(ACCOUNT), AccountAwareStorageBackend.inMemory(ACCOUNT),
                 AccountAwareStorageBackend.inMemory(ACCOUNT),
                 new AmplifyJobStore(AccountAwareStorageBackend.inMemory(ACCOUNT), mock(S3Service.class), regions,
                         mock(AmplifyBuilder.class), mock(AmplifyCompute.class)),
-                new AmplifyVisits(), domains, regions);
+                new AmplifyVisits(), domains, regions, certificates);
         service = new AmplifyDomainService(amplify, domains, acm, regions, config);
         appId = app();
     }
@@ -330,10 +344,157 @@ class AmplifyDomainServiceTest {
         certificate(CertificateStatus.ISSUED, "*.site.test");
         assertRefused("BadRequestException", body);
         certificate(CertificateStatus.ISSUED, "SITE.test", "*.site.test");
+        // ACM looks a certificate up by its id alone.
+        assertRefused("BadRequestException", body.replace("000000000000", "111111111111"));
         create(body);
 
         assertEquals("BadRequestException", refused(() -> service.update(appId, DOMAIN, json("""
                 {"subDomainSettings":[{"prefix":"a.b","branchName":"main"}]}"""), REGION)).getErrorCode());
+    }
+
+    @Test
+    void customCertificateIsInUseWhileADomainNamesIt() {
+        AmplifyAcmCertificateReferences references = new AmplifyAcmCertificateReferences(
+                new AmplifyDomainStore(stored, route53, NEVER, clock));
+        String arn = "arn:aws:acm:us-east-1:000000000000:certificate/a";
+        certificate(CertificateStatus.ISSUED, "*.site.test");
+        JsonNode created = create("""
+                {"domainName":"site.test","subDomainSettings":[{"prefix":"www","branchName":"main"}],
+                 "certificateSettings":{"type":"CUSTOM","customCertificateArn":"%s"}}""".formatted(arn));
+        assertEquals(List.of(new CertificateReference(arn, created.path("domainAssociationArn").stringValue())),
+                references.acmCertificateReferences());
+
+        service.update(appId, DOMAIN, json("{\"certificateSettings\":{\"type\":\"AMPLIFY_MANAGED\"}}"), REGION);
+
+        assertEquals(List.of(), references.acmCertificateReferences());
+    }
+
+    /** What AWS answered for a name under {@code example.com}. */
+    @Test
+    void domainThatAcmHasToReviewFails() {
+        JsonNode created = create("""
+                {"domainName":"a.example.com","subDomainSettings":[{"prefix":"","branchName":"main"}]}""");
+        assertEquals("CREATING", created.path("domainStatus").stringValue());
+
+        JsonNode failed = service.get(appId, "a.example.com", REGION);
+
+        assertEquals("FAILED", failed.path("domainStatus").stringValue());
+        assertTrue(failed.path("statusReason").stringValue().startsWith("We require additional verification to "));
+        assertTrue(failed.path("certificateVerificationDNSRecord").isNull());
+        assertTrue(failed.path("updateStatus").isNull());
+        assertFalse(failed.at("/subDomains/0/verified").booleanValue());
+        create("""
+                {"domainName":"notexample.com","subDomainSettings":[{"prefix":"","branchName":"main"}]}""");
+        assertEquals("PENDING_VERIFICATION",
+                service.get(appId, "notexample.com", REGION).path("domainStatus").stringValue());
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+            0 issue "letsencrypt.org"                             | FAILED
+            0 issue ";"                                           | FAILED
+            0 issue "amazon.com"                                  | AVAILABLE
+            0 issue "letsencrypt.org",0 issue "AmazonTrust.com; a=b" | AVAILABLE
+            0 issue "amazon.com",0 issuewild "letsencrypt.org"    | FAILED
+            0 issuewild "awstrust.com"                            | AVAILABLE
+            0 iodef "mailto:a@site.test"                          | AVAILABLE
+            0 issue "amazon.com",128 other "x"                    | FAILED
+            0 issue "amazon.com",0 other "x"                      | AVAILABLE
+            128 issue "amazon.com"                                | AVAILABLE
+            """)
+    void certificateNeedsCaaRecordsThatAllowAmazon(String values, String status) {
+        record(zone(DOMAIN), "CAA", DOMAIN, values.split(","));
+        create(www());
+
+        assertEquals(status, status());
+        assertEquals("FAILED".equals(status), amplify.hostedApp("www.site.test").isEmpty());
+        assertEquals("FAILED".equals(status), get().path("statusReason").isString());
+    }
+
+    @Test
+    void closestCaaRecordsCount() {
+        String zone = zone("test");
+        record(zone, "CAA", "test", "0 issue \"letsencrypt.org\"");
+        record(zone, "CAA", DOMAIN, "0 issue \"amazon.com\"");
+        create(www());
+        assertEquals("AVAILABLE", status());
+
+        create("""
+                {"domainName":"other.test","subDomainSettings":[{"prefix":"","branchName":"main"}]}""");
+        assertEquals("FAILED", service.get(appId, "other.test", REGION).path("domainStatus").stringValue());
+    }
+
+    @Test
+    void outcomeOfTheCertificateStays() {
+        String zone = zone(DOMAIN);
+        create(www());
+        assertEquals("AVAILABLE", status());
+        record(zone, "CAA", DOMAIN, "0 issue \"letsencrypt.org\"");
+        assertEquals("AVAILABLE", status());
+
+        certificate(CertificateStatus.ISSUED, "*.site.test");
+        service.update(appId, DOMAIN, json("""
+                {"certificateSettings":{"type":"CUSTOM",
+                 "customCertificateArn":"arn:aws:acm:us-east-1:000000000000:certificate/a"}}"""), REGION);
+        assertEquals("AVAILABLE", status());
+        service.update(appId, DOMAIN, json("{\"certificateSettings\":{\"type\":\"AMPLIFY_MANAGED\"}}"), REGION);
+        assertEquals("FAILED", status());
+        assertEquals("UPDATE_FAILED", get().path("updateStatus").stringValue());
+    }
+
+    @Test
+    void domainWithoutItsRecordFailsAfterTwoDays() {
+        create(www());
+        clock.advance(Duration.ofHours(48).minusSeconds(1));
+        assertEquals("PENDING_VERIFICATION", status());
+
+        clock.advance(Duration.ofSeconds(1));
+        assertEquals("FAILED", status());
+        assertTrue(get().path("statusReason").stringValue().startsWith("[AmplifyWaitTimeout] "));
+
+        record(zone(DOMAIN), "_abc.site.test", "_def.acm-validations.aws");
+        assertEquals("FAILED", status());
+    }
+
+    @Test
+    void waitLongerThanTwoDaysFailsWheneverItIsRead() {
+        waiting((int) Duration.ofHours(72).toSeconds());
+        create(www());
+
+        clock.advance(Duration.ofHours(73));
+        assertEquals("FAILED", status());
+    }
+
+    /** A change of a domain holds the lock while it writes records, and visitors of every site would wait for it. */
+    @Test
+    void visitDoesNotWaitForAChangeOfADomain() throws Exception {
+        zone(DOMAIN);
+        create(www());
+        assertEquals("AVAILABLE", status());
+
+        synchronized (domains) {
+            assertTrue(CompletableFuture.supplyAsync(() -> amplify.hostedApp("www.site.test"))
+                    .get(10, TimeUnit.SECONDS).isPresent());
+        }
+    }
+
+    @Test
+    void hostsAreInTheServerCertificate() {
+        doAnswer(call -> {
+            assertFalse(Thread.holdsLock(amplify.lock(REGION)));
+            return null;
+        }).when(certificates).ensureHosts(anyCollection());
+        create("""
+                {"domainName":"site.test","enableAutoSubDomain":true,
+                 "subDomainSettings":[{"prefix":"","branchName":"main"}]}""");
+        verify(certificates).ensureHosts(List.of("site.test"));
+
+        service.update(appId, DOMAIN,
+                json("{\"subDomainSettings\":[{\"prefix\":\"*\",\"branchName\":\"main\"}]}"), REGION);
+        verify(certificates).ensureHosts(List.of("*.site.test"));
+
+        branch(appId, "new");
+        verify(certificates).ensureHosts(argThat(hosts -> hosts.contains("new.site.test")));
     }
 
     @Test
@@ -389,7 +550,8 @@ class AmplifyDomainServiceTest {
     void domainOfAnotherAccountNeedsASubdomain() {
         stored.putForAccount(OTHER_ACCOUNT, REGION + "/dother/site.test.", new DomainAssociation(OTHER_ACCOUNT, REGION,
                 "dother", "arn:aws:amplify:us-east-1:111111111111:apps/dother/domains/site.test", DOMAIN, false, null,
-                null, "AMPLIFY_MANAGED", null, null, "dx.cloudfront.net", List.of(), List.of(), 0, false));
+                null, "AMPLIFY_MANAGED", null, null, "dx.cloudfront.net", List.of(), List.of(), 0, false,
+                null));
 
         assertEquals("The requested domain cannot be used by this AWS account. Please contact AWS support for "
                 + "assistance.", refused(() -> create("""
@@ -453,6 +615,7 @@ class AmplifyDomainServiceTest {
         certificate.setStatus(status);
         certificate.setDomainName(name);
         certificate.setSubjectAlternativeNames(List.of(others));
+        certificate.setArn("arn:aws:acm:us-east-1:000000000000:certificate/a");
         when(acm.describeCertificate(anyString(), anyString())).thenReturn(certificate);
     }
 
@@ -464,12 +627,12 @@ class AmplifyDomainServiceTest {
         record(zone, "CNAME", name, target);
     }
 
-    private void record(String zone, String type, String name, String value) {
+    private void record(String zone, String type, String name, String... values) {
         ResourceRecordSet record = new ResourceRecordSet();
         record.setName(name);
         record.setType(type);
         record.setTtl(60L);
-        record.setRecords(List.of(new ResourceRecord(value)));
+        record.setRecords(Stream.of(values).map(ResourceRecord::new).toList());
         route53.changeResourceRecordSets(zone, List.of(Map.of("action", "CREATE", "rrs", record)), null);
     }
 
