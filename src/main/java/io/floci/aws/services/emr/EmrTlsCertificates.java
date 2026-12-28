@@ -13,6 +13,7 @@ import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
+import java.io.StringWriter;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
@@ -27,6 +28,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Properties;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
@@ -51,6 +53,14 @@ final class EmrTlsCertificates {
     static final String TRUST_STORE = FOLDER + "/truststore.jks";
     static final String SSL_SERVER = FOLDER + "/ssl-server.xml";
     static final String SSL_CLIENT = FOLDER + "/ssl-client.xml";
+    /**
+     * The Spark properties a node's Spark History Server serves TLS with where it does (EmrService#SPARK_HISTORY_SSL):
+     * Spark's {@code historyServer} settings of the key stores its ssl-server.xml names. They hold the stores'
+     * passwords, as ssl-server.xml does, and are read as it is, by the node's daemons, which run as hadoop.
+     */
+    static final String SPARK_HISTORY = FOLDER + "/spark-history-ssl.conf";
+    // Each ssl-server.xml property naming a key store, and the setting of Spark's historyServer namespace that does.
+    private static final Map<String, String> SPARK_HISTORY_KEYS = sparkHistoryKeys();
     // AWS's words for a private key it cannot read, such as one a passphrase protects: "the cluster fails to start
     // with an error similar to Failed to read the private key from /emr/instance-controller/emr-encryption/
     // privateKey.pem" (Management Guide, "Using PEM certificates").
@@ -177,7 +187,50 @@ final class EmrTlsCertificates {
             }
             RetryingTarCopier.putEntry(tar, SSL_SERVER.substring(1), siteFile(stores.sslServer()), 0644);
             RetryingTarCopier.putEntry(tar, SSL_CLIENT.substring(1), siteFile(stores.sslClient()), 0644);
+            RetryingTarCopier.putEntry(tar, SPARK_HISTORY.substring(1),
+                    propertiesFile(sparkHistory(stores.sslServer())), 0644);
         }
+    }
+
+    /**
+     * The Spark History Server's TLS settings on a node whose ssl-server.xml has {@code sslServer}: on, with the key
+     * stores, their passwords and types it names.
+     */
+    static Map<String, String> sparkHistory(Map<String, String> sslServer) {
+        Map<String, String> settings = new LinkedHashMap<>();
+        settings.put(EmrService.SPARK_HISTORY_SSL, "true");
+        SPARK_HISTORY_KEYS.forEach((property, setting) -> {
+            if (sslServer.containsKey(property)) {
+                settings.put(setting, sslServer.get(property));
+            }
+        });
+        return settings;
+    }
+
+    // Spark reads its properties files as java.util.Properties, whose own escaping this keeps.
+    private static byte[] propertiesFile(Map<String, String> settings) {
+        Properties properties = new Properties();
+        properties.putAll(settings);
+        StringWriter out = new StringWriter();
+        try {
+            properties.store(out, null);
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+        return out.toString().getBytes(StandardCharsets.UTF_8);
+    }
+
+    private static Map<String, String> sparkHistoryKeys() {
+        Map<String, String> keys = new LinkedHashMap<>();
+        String spark = EmrService.SPARK_HISTORY_SSL_PREFIX;
+        keys.put("ssl.server.keystore.location", spark + "keyStore");
+        keys.put("ssl.server.keystore.password", spark + "keyStorePassword");
+        keys.put("ssl.server.keystore.keypassword", spark + "keyPassword");
+        keys.put("ssl.server.keystore.type", spark + "keyStoreType");
+        keys.put("ssl.server.truststore.location", spark + "trustStore");
+        keys.put("ssl.server.truststore.password", spark + "trustStorePassword");
+        keys.put("ssl.server.truststore.type", spark + "trustStoreType");
+        return Collections.unmodifiableMap(keys);
     }
 
     /** A Hadoop {@code *-site.xml} of {@code properties}, as its bytes. */

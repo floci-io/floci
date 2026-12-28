@@ -310,6 +310,12 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
     // Set on a primary node that runs a Spark History Server, as on a cluster with Spark; its version on its web port
     // says it has started.
     private static final String SPARK_HISTORY_VARIABLE = "FLOCI_SPARK_HISTORY";
+    // Set on such a node whose Spark History Server serves HTTPS (Yarn#sparkHistoryHttps), to its HTTPS port: it reads
+    // the image's Spark defaults, then its TLS settings (EmrTlsCertificates.SPARK_HISTORY), from a file only hadoop,
+    // whom the node's daemons run as, reads, and its version on that port says it has started.
+    private static final String SPARK_HISTORY_HTTPS_VARIABLE = "FLOCI_SPARK_HISTORY_HTTPS_PORT";
+    private static final String SPARK_HISTORY_PROPERTIES = "/tmp/floci-spark-history.conf";
+    private static final String SPARK_DEFAULTS = "${SPARK_CONF_DIR:-/usr/lib/spark/conf}/spark-defaults.conf";
     // Set on a cluster's primary node that runs Flink's history server, to the port it takes, with the configuration it
     // reads in this folder; its configuration on its web port says it has started.
     private static final String FLINK_HISTORY_VARIABLE = "FLOCI_FLINK_HISTORY";
@@ -323,8 +329,9 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
             "appender.floci.type = Console",
             "appender.floci.layout.type = PatternLayout",
             "appender.floci.layout.pattern = %d{yyyy-MM-dd HH:mm:ss,SSS} %-5p %-60c %x - %m%n");
-    private static final String SPARK_HISTORY_VERSION = "http://" + BIND + ":"
-            + EmrServerlessSparkRunner.SPARK_HISTORY_WEB_PORT + "/api/v1/version";
+    private static final String SPARK_HISTORY_VERSION = "http${" + SPARK_HISTORY_HTTPS_VARIABLE + ":+s}://" + BIND
+            + ":${" + SPARK_HISTORY_HTTPS_VARIABLE + ":-" + EmrServerlessSparkRunner.SPARK_HISTORY_WEB_PORT + "}"
+            + "/api/v1/version";
     // Where a NodeManager keeps its containers' logs, on the node's volume, as <application>/<container>/<file>.
     private static final String YARN_LOGS = "/mnt/yarn/logs";
     private static final int LOG_LISTING_SECONDS = 30;
@@ -647,11 +654,16 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
                     + "hdfs dfs -mkdir -p $dirs || exit 1; "
                     + "fi; "
                     + HBASE_PRIMARY_DAEMONS
-                    + "if [ -n \"$" + SPARK_HISTORY_VARIABLE + "\" ]; then "
+                    + "if [ -n \"$" + SPARK_HISTORY_VARIABLE + "\" ]; then history=; "
+                    + "if [ -n \"$" + SPARK_HISTORY_HTTPS_VARIABLE + "\" ]; then "
+                    + "(umask 077; { [ ! -f \"" + SPARK_DEFAULTS + "\" ] || cat \"" + SPARK_DEFAULTS + "\"; echo; cat "
+                    + EmrTlsCertificates.SPARK_HISTORY + "; } > " + SPARK_HISTORY_PROPERTIES + ") || exit 1; "
+                    + "history=\"--properties-file " + SPARK_HISTORY_PROPERTIES + "\"; fi; "
                     + "SPARK_LOCAL_IP=$FLOCI_HDFS_BIND SPARK_HISTORY_OPTS=\"-Dspark.history.fs.logDirectory="
                     + "hdfs://$FLOCI_HDFS_HOST:8020" + EmrServerlessSparkRunner.SPARK_EVENT_LOGS
                     + " -Dspark.history.ui.port=" + EmrServerlessSparkRunner.SPARK_HISTORY_WEB_PORT + "\""
-                    + " /usr/lib/spark/bin/spark-class org.apache.spark.deploy.history.HistoryServer & n=$((n + 1)); "
+                    + " /usr/lib/spark/bin/spark-class org.apache.spark.deploy.history.HistoryServer $history"
+                    + " & n=$((n + 1)); "
                     + "fi; "
                     + "if [ -n \"$" + FLINK_HISTORY_VARIABLE + "\" ]; then "
                     + String.join("; ", EmrServerlessSparkRunner.flinkConfCopy(FLINK_HISTORY_CONF,
@@ -680,7 +692,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
                     + untilReady(WEB_READ + JOB_HISTORY_INFO + " | grep -q historyInfo")
                     + "fi; "
                     + "if [ -n \"$" + SPARK_HISTORY_VARIABLE + "\" ]; then "
-                    + untilReady("curl -sf -m 5 " + SPARK_HISTORY_VERSION + " > /dev/null")
+                    + untilReady("curl -sfk -m 5 " + SPARK_HISTORY_VERSION + " > /dev/null")
                     + "fi; "
                     + "if [ -n \"$" + FLINK_HISTORY_VARIABLE + "\" ]; then "
                     + untilReady("curl -sf -m 5 " + FLINK_HISTORY_CONFIG + " > /dev/null")
@@ -1915,6 +1927,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
         yarnSpec(spec, yarn, yarn != null ? yarn.hbase() : null);
         if (yarn != null) {
             specPart(spec, "sparkHistory", yarn.sparkHistory());
+            specPart(spec, "sparkHistoryHttps", yarn.sparkHistoryHttps());
             specPart(spec, "timelineServer", yarn.timelineServer());
             specPart(spec, "tezUi", yarn.tezUi());
             specPart(spec, "flinkHistory", yarn.flinkHistory() == null ? null : yarn.flinkHistory().webPort());
@@ -2109,6 +2122,12 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
         return yarnHttps(yarn) ? NODE_MANAGER_HTTPS_PORT : NODE_MANAGER_WEB_PORT;
     }
 
+    /** The port of the web interface of a cluster's Spark History Server, its HTTPS one where it serves HTTPS. */
+    static int sparkHistoryWebPort(Yarn yarn) {
+        return yarn.sparkHistoryHttps() ? EmrServerlessSparkRunner.SPARK_HISTORY_HTTPS_PORT
+                : EmrServerlessSparkRunner.SPARK_HISTORY_WEB_PORT;
+    }
+
     /** The same for its JobHistory server. */
     static int jobHistoryWebPort(Yarn yarn) {
         return jobHistoryHttps(yarn) ? EmrServerlessSparkRunner.JOB_HISTORY_HTTPS_PORT
@@ -2241,7 +2260,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
                 spec.withLoopbackPortBinding(nodeManagerWebPort(yarn), 0);
             }
             if (yarn.sparkHistory()) {
-                spec.withLoopbackPortBinding(EmrServerlessSparkRunner.SPARK_HISTORY_WEB_PORT, 0);
+                spec.withLoopbackPortBinding(sparkHistoryWebPort(yarn), 0);
             }
             if (yarn.flinkHistory() != null) {
                 spec.withLoopbackPortBinding(yarn.flinkHistory().webPort(), 0);
@@ -2282,6 +2301,10 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
             }
             if (yarn.sparkHistory()) {
                 spec.withEnv(SPARK_HISTORY_VARIABLE, "1");
+            }
+            if (yarn.sparkHistoryHttps()) {
+                spec.withEnv(SPARK_HISTORY_HTTPS_VARIABLE,
+                        String.valueOf(EmrServerlessSparkRunner.SPARK_HISTORY_HTTPS_PORT));
             }
             if (yarn.flinkHistory() != null) {
                 spec.withEnv(FLINK_HISTORY_VARIABLE, String.valueOf(yarn.flinkHistory().webPort()));
