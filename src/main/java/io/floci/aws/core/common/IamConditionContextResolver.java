@@ -2172,6 +2172,21 @@ public class IamConditionContextResolver {
     }
 
     /**
+     * The global keys of an AssumeRoleWithSAML or an AssumeRoleWithWebIdentity, which no AWS credentials sign: those
+     * {@link #withGlobalContext} gives a request, without the ones that describe its signer. The IAM user guide has
+     * {@code aws:PrincipalIsAWSService} "present in the request context for all signed API requests that use AWS
+     * credentials" alone, and does not say which account {@code aws:PrincipalAccount} names for an identity an
+     * assertion or a token authenticates, so that key is left out too.
+     */
+    public static Map<String, List<String>> federatedRequestContext(String resourceArn, String region,
+                                                                    String resourceOwnerAccountId, String action) {
+        Map<String, List<String>> conditions = withGlobalContext(null, resourceArn, region, null,
+                resourceOwnerAccountId, action);
+        IamGlobalConditionKeys.keys(ValueSource.SERVICE_PRINCIPAL).forEach(conditions::remove);
+        return conditions;
+    }
+
+    /**
      * Adds the keys an anonymous request carries, with the values the IAM user guide gives one
      * ({@link IamGlobalConditionKeys#anonymousValues}).
      */
