@@ -1549,11 +1549,13 @@ Auto Scaling group launching from a template or a launch configuration gets its 
 way. CloudFormation does not pass them yet: an `AWS::EC2::Instance` launches without the
 `BlockDeviceMappings` it or its launch template declares, and an `AWS::EC2::LaunchTemplate` or
 `AWS::AutoScaling::LaunchConfiguration` stores none, so instances launched from what a stack
-creates get the AMI's devices alone. A mapping naming a `VolumeType` outside the service model's
-enum fails with `InvalidParameterValue`, as `ModifyVolume` does; one with `NoDevice` set creates no
-device, so its `VolumeType` is not checked. Template versions are not checked when they are stored,
-so a template naming an unknown `VolumeType` is accepted by `CreateLaunchTemplate` and fails at
-launch.
+creates get the AMI's devices alone. A mapping naming a `VolumeType` AWS doesn't know, or one not in
+lower case (`GP3A`), fails with `UnknownVolumeType`, though `CreateVolume` takes a type in any case; an
+io1, io2 or io2a mapping without `Iops`, or another type's mapping with it, fails with
+`InvalidParameterCombination`; as on AWS (measured with dry-run launches), the launch checks no IOPS
+range. A mapping with `NoDevice` set creates no device, so it is not checked. Template versions are
+not checked when they are stored, so a template with such a mapping is accepted by
+`CreateLaunchTemplate` and fails at launch, as on AWS.
 
 The launch's mappings then apply over the AMI's own block device mapping the same way, and the
 launch creates one EBS volume for each device left, attached at that device:

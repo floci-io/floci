@@ -6030,7 +6030,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         launchMappings.stream()
                 .filter(m -> m.getNoDevice() == null)
                 .filter(m -> m.getEbs() != null && m.getEbs().getVolumeType() != null)
-                .forEach(m -> requireValidVolumeType(m.getEbs().getVolumeType()));
+                .forEach(m -> requireLaunchableVolume(m.getEbs()));
         List<Instance> launched = new ArrayList<>();
         // Resolving the AMI, building the instances that depend on it and publishing them is one
         // step. A DeregisterImage releases the captured layer only when no live instance resolves
@@ -21035,11 +21035,19 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         return false;
     }
 
-    private static void requireValidVolumeType(String volumeType) {
+    /**
+     * Refuses a launch mapping's volume as a launch does, from the request or a launch template alike (measured with
+     * dry-run launches): a type unknown or not in lower case is {@code UnknownVolumeType}, though CreateVolume takes
+     * one in any case; io1, io2 and io2a need {@code Iops}, and the other types refuse it. A launch's dry run checks
+     * no IOPS range (measured), so neither does this.
+     */
+    private static void requireLaunchableVolume(LaunchTemplateData.Ebs ebs) {
+        String volumeType = ebs.getVolumeType();
         if (!VOLUME_SIZE_RANGES_GIB.containsKey(volumeType)) {
-            throw new AwsException("InvalidParameterValue",
-                    "Value (" + volumeType + ") for parameter volumeType is invalid. Unknown volume type.", 400);
+            throw new AwsException("UnknownVolumeType",
+                    "Unsupported volume type '" + volumeType + "' for volume creation.", 400);
         }
+        requireIopsCombination(volumeType, ebs.getIops());
     }
 
     public VolumeModification modifyVolume(String region, String volumeId, Integer size,

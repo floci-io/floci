@@ -575,6 +575,61 @@ class Ec2LaunchBlockDeviceMappingsIntegrationTest {
         assertNothingLaunched(account);
     }
 
+    /**
+     * Rows measured with dry-run launches on AWS, each from the request's own mapping and from a launch template's:
+     * the type must be one AWS knows, in lower case; io1, io2 and io2a need Iops, and the other types refuse it; the
+     * IOPS range is not checked at launch.
+     */
+    @ParameterizedTest(name = "{0} Iops {1}")
+    @CsvSource(nullValues = "-", value = {
+        "GP3A,    -,    UnknownVolumeType,           Unsupported volume type 'GP3A' for volume creation.",
+        "Gp3,     -,    UnknownVolumeType,           Unsupported volume type 'Gp3' for volume creation.",
+        "unknown, -,    UnknownVolumeType,           Unsupported volume type 'unknown' for volume creation.",
+        "io2,     -,    InvalidParameterCombination, The parameter iops must be specified for io2 volumes.",
+        "gp2,     300,  InvalidParameterCombination, The parameter iops is not supported for gp2 volumes.",
+        "gp3a,    -,    DryRunOperation,             -",
+        "gp3,     5001, DryRunOperation,             -"
+    })
+    void aLaunchRefusesTheMappingsAwsRefusesFromTheRequestAndFromATemplate(String volumeType, String iops,
+                                                                          String code, String message) {
+        String account = account();
+        List<String> mapping = new ArrayList<>(List.of("DeviceName", "/dev/sdh",
+                "Ebs.VolumeSize", "10", "Ebs.VolumeType", volumeType));
+        if (iops != null) {
+            mapping.addAll(List.of("Ebs.Iops", iops));
+        }
+        List<String> fromRequest = new ArrayList<>();
+        List<String> inTemplate = new ArrayList<>(List.of("LaunchTemplateName", "mapping-" + account,
+                "LaunchTemplateData.ImageId", "ami-0abcdef1234567890"));
+        for (int i = 0; i < mapping.size(); i += 2) {
+            fromRequest.addAll(List.of("BlockDeviceMapping.1." + mapping.get(i), mapping.get(i + 1)));
+            inTemplate.addAll(List.of("LaunchTemplateData.BlockDeviceMapping.1." + mapping.get(i), mapping.get(i + 1)));
+        }
+        // The template stores the mapping unchecked, as AWS's does (measured).
+        String template = ec2(account, "CreateLaunchTemplate", inTemplate.toArray(String[]::new))
+                .getString("CreateLaunchTemplateResponse.launchTemplate.launchTemplateId");
+        List<RequestSpecification> launches = List.of(
+                launchRequest(account, "ami-0abcdef1234567890", fromRequest.toArray(String[]::new)),
+                launchRequest(account, null, "LaunchTemplate.LaunchTemplateId", template));
+
+        for (RequestSpecification launch : launches) {
+            ValidatableResponse dryRun = launch.formParam("DryRun", "true").post("/").then()
+                    .body("Response.Errors.Error.Code", equalTo(code));
+            if (message != null) {
+                dryRun.statusCode(400).body("Response.Errors.Error.Message", equalTo(message));
+            }
+        }
+        if (message != null) {
+            refused(account, "ami-0abcdef1234567890", fromRequest.toArray(String[]::new))
+                    .body("Response.Errors.Error.Code", equalTo(code))
+                    .body("Response.Errors.Error.Message", equalTo(message));
+            refused(account, null, "LaunchTemplate.LaunchTemplateId", template)
+                    .body("Response.Errors.Error.Code", equalTo(code))
+                    .body("Response.Errors.Error.Message", equalTo(message));
+            assertNothingLaunched(account);
+        }
+    }
+
     @Test
     void aDeviceNameAttachVolumeWouldRefuseIsRefused() {
         String account = account();

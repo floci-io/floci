@@ -6826,8 +6826,8 @@ class Ec2IntegrationTest {
             .post("/")
         .then()
             .statusCode(400)
-            .body(containsString("<Code>InvalidParameterValue</Code>"))
-            .body(containsString("Value (gp9) for parameter volumeType is invalid. Unknown volume type."));
+            .body(containsString("<Code>UnknownVolumeType</Code>"))
+            .body(containsString("Unsupported volume type 'gp9' for volume creation."));
     }
 
     @Test
@@ -6902,8 +6902,8 @@ class Ec2IntegrationTest {
             .post("/")
         .then()
             .statusCode(400)
-            .body(containsString("<Code>InvalidParameterValue</Code>"))
-            .body(containsString("Value (gp9) for parameter volumeType is invalid. Unknown volume type."));
+            .body(containsString("<Code>UnknownVolumeType</Code>"))
+            .body(containsString("Unsupported volume type 'gp9' for volume creation."));
     }
 
     @Test
