@@ -6125,13 +6125,18 @@ floci populates:
   read from that environment's ARN; where names holding a `/` let it be read more than one way, the application is
   the one Floci holds the environment in. AWS's evaluation suite, its checks run against AWS, allows a
   `CreateConfigurationTemplate` under `elasticbeanstalk:FromSolutionStack` holding the ARN of the stack its
-  `SolutionStackName` names, `arn:aws:elasticbeanstalk:us-east-1::solutionstack/` followed by the name.
-  `tools/aws/fetch_elasticbeanstalk_conditions.py` vendors both, with each key's resource type and its ARN from the
-  Service Reference, into `tools/aws/sources/elasticbeanstalk-condition-keys.json`, and the resource is in the
-  `arnKeyResources` section of `request-condition-keys.json`. The Service Reference lists the three keys on
-  `CreateEnvironment` and `UpdateConfigurationTemplate` too, the first two on `CreateConfigurationTemplate`, and three
-  more `From` keys (`FromApplication`, `FromEnvironment`, `FromPlatform`); no vendored source names the member any of
-  those is read from, so a request carries none of them.
+  `SolutionStackName` names, `arn:aws:elasticbeanstalk:us-east-1::solutionstack/` followed by the name. AWS's
+  [emulator of Elastic Beanstalk](https://github.com/aws/aws-emulator/tree/main/services/service-com-amazonaws-elasticbeanstalk-awselasticbeanstalkservice)
+  gives a `CreateEnvironment` the same key from the same member: its condition context's `from_solution_stack`
+  formats `arn:aws:{ACTION_PREFIX}:{region}::solutionstack/{solution_stack_name}`, and its `CreateEnvironment` handler
+  passes it `input.solution_stack_name`. `tools/aws/fetch_elasticbeanstalk_conditions.py` vendors all three, with each
+  key's resource type and its ARN from the Service Reference, into
+  `tools/aws/sources/elasticbeanstalk-condition-keys.json`, and the resource is in the `arnKeyResources` section of
+  `request-condition-keys.json`. These are known gaps, each needing a source naming its member: the Service Reference
+  lists `FromApplicationVersion` and `FromConfigurationTemplate` on `CreateEnvironment` and
+  `CreateConfigurationTemplate`, the three keys on `UpdateConfigurationTemplate` (whose request has no member naming
+  a version, a template or a stack), and three more `From` keys (`FromApplication`, `FromEnvironment`,
+  `FromPlatform`); no vendored source names the member any of those is read from, so a request carries none of them.
 - `bedrock-agentcore:actorId` and `bedrock-agentcore:sessionId`: the actor and the session an AgentCore memory request
   names, in its body (`CreateEvent`, `IngestData`) or in the labels of its path (`GetEvent`, `DeleteEvent`,
   `ListEvents`, and `ListSessions`' actor). `bedrock-agentcore:namespace` on a `BatchCreateMemoryRecords` or

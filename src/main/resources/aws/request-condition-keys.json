@@ -10653,6 +10653,11 @@
         "SolutionStackName"
       ]
     },
+    "elasticbeanstalk:CreateEnvironment": {
+      "elasticbeanstalk:FromSolutionStack": [
+        "SolutionStackName"
+      ]
+    },
     "elasticbeanstalk:UpdateEnvironment": {
       "elasticbeanstalk:FromApplicationVersion": [
         "VersionLabel"
@@ -16556,6 +16561,9 @@
     "elasticbeanstalk:CreateConfigurationTemplate": {
       "SolutionStackName": "SolutionStackName"
     },
+    "elasticbeanstalk:CreateEnvironment": {
+      "SolutionStackName": "SolutionStackName"
+    },
     "elasticbeanstalk:UpdateEnvironment": {
       "TemplateName": "ConfigurationTemplateName",
       "VersionLabel": "VersionLabel"
@@ -20149,6 +20157,9 @@
     "elasticbeanstalk:CreateConfigurationTemplate": {
       "SolutionStackName": "string"
     },
+    "elasticbeanstalk:CreateEnvironment": {
+      "SolutionStackName": "string"
+    },
     "elasticbeanstalk:UpdateEnvironment": {
       "TemplateName": "string",
       "VersionLabel": "string"
@@ -22755,6 +22766,7 @@
     "elasticache:ModifyGlobalReplicationGroup": "query",
     "elasticache:ResetCacheParameterGroup": "query",
     "elasticbeanstalk:CreateConfigurationTemplate": "query",
+    "elasticbeanstalk:CreateEnvironment": "query",
     "elasticbeanstalk:UpdateEnvironment": "query",
     "elasticfilesystem:CreateFileSystem": "rest-json",
     "elasticloadbalancing:ApplySecurityGroupsToLoadBalancer": "query",
@@ -25057,6 +25069,14 @@
       }
     },
     "elasticbeanstalk:CreateConfigurationTemplate": {
+      "elasticbeanstalk:FromSolutionStack": {
+        "type": "solutionstack",
+        "fill": {
+          "SolutionStackName": "SolutionStackName"
+        }
+      }
+    },
+    "elasticbeanstalk:CreateEnvironment": {
       "elasticbeanstalk:FromSolutionStack": {
         "type": "solutionstack",
         "fill": {

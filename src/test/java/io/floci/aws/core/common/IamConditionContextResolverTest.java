@@ -1751,8 +1751,8 @@ class IamConditionContextResolverTest {
      * UpdateEnvironment's {@code elasticbeanstalk:FromApplicationVersion} the version its {@code VersionLabel} names
      * and {@code elasticbeanstalk:FromConfigurationTemplate} the template its {@code TemplateName} names, each in the
      * application its {@code ApplicationName} names or, where it names none, in the application of the environment
-     * checked; CreateConfigurationTemplate's {@code elasticbeanstalk:FromSolutionStack} the solution stack its
-     * {@code SolutionStackName} names.
+     * checked; CreateConfigurationTemplate's and CreateEnvironment's {@code elasticbeanstalk:FromSolutionStack} the
+     * solution stack their {@code SolutionStackName} names.
      */
     @Test
     void anElasticBeanstalkRequestHoldsTheArnsOfTheVersionTemplateAndStackItNames() {
@@ -1792,6 +1792,11 @@ class IamConditionContextResolverTest {
         assertEquals(List.of("arn:aws:elasticbeanstalk:us-east-1::solutionstack/" + stack),
                 reading.requestConditions("elasticbeanstalk:CreateConfigurationTemplate", new SentRequest(null,
                         Map.of("Action", "CreateConfigurationTemplate", "ApplicationName", "shop", "TemplateName", "t",
+                                "SolutionStackName", stack)), "us-east-1", "123456789012")
+                        .get("elasticbeanstalk:FromSolutionStack"));
+        assertEquals(List.of("arn:aws:elasticbeanstalk:us-east-1::solutionstack/" + stack),
+                reading.requestConditions("elasticbeanstalk:CreateEnvironment", new SentRequest(null,
+                        Map.of("Action", "CreateEnvironment", "ApplicationName", "shop", "EnvironmentName", "prod",
                                 "SolutionStackName", stack)), "us-east-1", "123456789012")
                         .get("elasticbeanstalk:FromSolutionStack"));
     }
@@ -2083,7 +2088,7 @@ class IamConditionContextResolverTest {
                 read++;
             }
         }
-        assertEquals(56, read);
+        assertEquals(57, read);
         assertEquals(7, found);
         assertEquals(4, placed);
         assertEquals(new RequestConditionKeys.FoundResource("kms", "key"), RequestConditionKeys.foundResource(
