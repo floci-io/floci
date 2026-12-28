@@ -13,6 +13,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import java.util.List;
 import java.util.Optional;
 
+import static io.floci.aws.testing.BedrockRouteFixtures.route;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -176,10 +177,4 @@ class BedrockRuntimeStartupValidatorTest {
         return new BedrockRuntimeStartupValidator(config, mock(ContainerDetector.class));
     }
 
-    private static EmulatorConfig.BedrockBackendRouteConfig route(String prefix, String backend) {
-        EmulatorConfig.BedrockBackendRouteConfig route = mock(EmulatorConfig.BedrockBackendRouteConfig.class);
-        when(route.modelPrefix()).thenReturn(Optional.ofNullable(prefix));
-        when(route.backend()).thenReturn(Optional.ofNullable(backend));
-        return route;
-    }
 }

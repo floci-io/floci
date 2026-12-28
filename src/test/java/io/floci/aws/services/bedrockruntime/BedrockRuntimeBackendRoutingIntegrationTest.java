@@ -7,6 +7,7 @@ import io.floci.aws.services.bedrockruntime.backend.InvokeModelStreamEvents;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.BedrockBackendRoutingProfile;
 import io.floci.aws.testing.PartitionCleanup;
+import io.restassured.specification.RequestSpecification;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
@@ -23,7 +24,6 @@ import software.amazon.awssdk.services.bedrock.model.GuardrailWordConfig;
 import software.amazon.awssdk.services.bedrockruntime.BedrockRuntimeAsyncClient;
 import software.amazon.awssdk.services.bedrockruntime.BedrockRuntimeClient;
 import software.amazon.awssdk.services.bedrockruntime.model.ContentBlock;
-import software.amazon.awssdk.services.bedrockruntime.model.ContentBlockDeltaEvent;
 import software.amazon.awssdk.services.bedrockruntime.model.ConversationRole;
 import software.amazon.awssdk.services.bedrockruntime.model.ConverseResponse;
 import software.amazon.awssdk.services.bedrockruntime.model.ConverseStreamOutput;
@@ -105,6 +105,10 @@ class BedrockRuntimeBackendRoutingIntegrationTest {
     private final AtomicReference<String> lastProxyModel = new AtomicReference<>();
     private final AtomicInteger proxyCalls = new AtomicInteger();
 
+    private static RequestSpecification jsonRequest(String body) {
+        return given().contentType("application/json").header("Authorization", AUTH_HEADER).body(body);
+    }
+
     @BeforeEach
     void setUp() throws IOException {
         proxyCalls.set(0);
@@ -144,10 +148,7 @@ class BedrockRuntimeBackendRoutingIntegrationTest {
     void converse_routesPerModelPrefixAndFallsBackToStub() {
         // Claude plain id, cross-region profile id, and ARN -> CLI
         for (String modelId : List.of(CLAUDE_MODEL, CLAUDE_PROFILE, CLAUDE_ARN)) {
-            given()
-                .contentType("application/json")
-                .header("Authorization", AUTH_HEADER)
-                .body(CONVERSE_REQUEST)
+            jsonRequest(CONVERSE_REQUEST)
             .when()
                 .post("/model/" + modelId + "/converse")
             .then()
@@ -157,10 +158,7 @@ class BedrockRuntimeBackendRoutingIntegrationTest {
         assertEquals(0, proxyCalls.get());
 
         // Llama and GPT-OSS -> Proxy with modelId preserved unchanged
-        given()
-            .contentType("application/json")
-            .header("Authorization", AUTH_HEADER)
-            .body(CONVERSE_REQUEST)
+        jsonRequest(CONVERSE_REQUEST)
         .when()
             .post("/model/" + LLAMA_MODEL + "/converse")
         .then()
@@ -168,10 +166,7 @@ class BedrockRuntimeBackendRoutingIntegrationTest {
             .body("output.message.content[0].text", equalTo("Hello from the proxy backend"));
         assertEquals(LLAMA_MODEL, lastProxyModel.get());
 
-        given()
-            .contentType("application/json")
-            .header("Authorization", AUTH_HEADER)
-            .body(CONVERSE_REQUEST)
+        jsonRequest(CONVERSE_REQUEST)
         .when()
             .post("/model/" + GPT_OSS_MODEL + "/converse")
         .then()
@@ -181,10 +176,7 @@ class BedrockRuntimeBackendRoutingIntegrationTest {
         assertEquals(2, proxyCalls.get());
 
         // Unmatched model -> global fallback stub
-        given()
-            .contentType("application/json")
-            .header("Authorization", AUTH_HEADER)
-            .body(CONVERSE_REQUEST)
+        jsonRequest(CONVERSE_REQUEST)
         .when()
             .post("/model/" + UNKNOWN_MODEL + "/converse")
         .then()
@@ -195,10 +187,7 @@ class BedrockRuntimeBackendRoutingIntegrationTest {
 
     @Test
     void converse_overlappingPrefixesUseFirstConfiguredRoute() {
-        given()
-            .contentType("application/json")
-            .header("Authorization", AUTH_HEADER)
-            .body(CONVERSE_REQUEST)
+        jsonRequest(CONVERSE_REQUEST)
         .when()
             .post("/model/" + OVERLAP_MODEL + "/converse")
         .then()
@@ -215,8 +204,7 @@ class BedrockRuntimeBackendRoutingIntegrationTest {
         List<ConverseStreamOutput> cliEvents = ConverseStreamEvents.collect(ACCOUNT, request ->
                 request.modelId(CLAUDE_MODEL).messages(Message.builder().role(ConversationRole.USER)
                         .content(ContentBlock.fromText("hi")).build()));
-        String cliText = cliEvents.stream().filter(ContentBlockDeltaEvent.class::isInstance)
-                .map(e -> ((ContentBlockDeltaEvent) e).delta().text()).collect(Collectors.joining());
+        String cliText = ConverseStreamEvents.text(cliEvents);
         assertEquals("Hello from the cli backend", cliText);
         assertEquals(0, proxyCalls.get());
 
@@ -231,8 +219,7 @@ class BedrockRuntimeBackendRoutingIntegrationTest {
         List<ConverseStreamOutput> proxyEvents = ConverseStreamEvents.collect(ACCOUNT, request ->
                 request.modelId(LLAMA_MODEL).messages(Message.builder().role(ConversationRole.USER)
                         .content(ContentBlock.fromText("hi")).build()));
-        String proxyText = proxyEvents.stream().filter(ContentBlockDeltaEvent.class::isInstance)
-                .map(e -> ((ContentBlockDeltaEvent) e).delta().text()).collect(Collectors.joining());
+        String proxyText = ConverseStreamEvents.text(proxyEvents);
         assertEquals("Proxy stream", proxyText);
         assertEquals(1, proxyCalls.get());
         assertEquals(LLAMA_MODEL, lastProxyModel.get());
@@ -241,8 +228,7 @@ class BedrockRuntimeBackendRoutingIntegrationTest {
         List<ConverseStreamOutput> stubEvents = ConverseStreamEvents.collect(ACCOUNT, request ->
                 request.modelId(UNKNOWN_MODEL).messages(Message.builder().role(ConversationRole.USER)
                         .content(ContentBlock.fromText("hi")).build()));
-        String stubText = stubEvents.stream().filter(ContentBlockDeltaEvent.class::isInstance)
-                .map(e -> ((ContentBlockDeltaEvent) e).delta().text()).collect(Collectors.joining());
+        String stubText = ConverseStreamEvents.text(stubEvents);
         assertEquals("Floci stub response for model=" + UNKNOWN_MODEL, stubText);
         assertEquals(1, proxyCalls.get());
     }
@@ -250,10 +236,7 @@ class BedrockRuntimeBackendRoutingIntegrationTest {
     @Test
     void invokeModel_routesToCliPreservesProxyLimitationAndFallsBackToStub() {
         // Claude -> CLI translates Anthropic Messages
-        given()
-            .contentType("application/json")
-            .header("Authorization", AUTH_HEADER)
-            .body(ANTHROPIC_REQUEST)
+        jsonRequest(ANTHROPIC_REQUEST)
         .when()
             .post("/model/" + CLAUDE_MODEL + "/invoke")
         .then()
@@ -263,10 +246,7 @@ class BedrockRuntimeBackendRoutingIntegrationTest {
             .body("content[0].text", equalTo("Hello from the cli backend"));
 
         // Llama -> Proxy preserves 400 ValidationException without contacting upstream
-        given()
-            .contentType("application/json")
-            .header("Authorization", AUTH_HEADER)
-            .body(ANTHROPIC_REQUEST)
+        jsonRequest(ANTHROPIC_REQUEST)
         .when()
             .post("/model/" + LLAMA_MODEL + "/invoke")
         .then()
@@ -276,10 +256,7 @@ class BedrockRuntimeBackendRoutingIntegrationTest {
         assertEquals(0, proxyCalls.get());
 
         // Unmatched -> Stub generic shape
-        given()
-            .contentType("application/json")
-            .header("Authorization", AUTH_HEADER)
-            .body("{\"prompt\": \"hi\"}")
+        jsonRequest("{\"prompt\": \"hi\"}")
         .when()
             .post("/model/" + UNKNOWN_MODEL + "/invoke")
         .then()
@@ -290,10 +267,7 @@ class BedrockRuntimeBackendRoutingIntegrationTest {
     @Test
     void invokeModelWithResponseStream_routesToCliAndPreservesProxyAndStubUnsupported() {
         // Claude -> CLI streams Anthropic chunks
-        byte[] cliStream = given()
-            .contentType("application/json")
-            .header("Authorization", AUTH_HEADER)
-            .body(ANTHROPIC_REQUEST)
+        byte[] cliStream = jsonRequest(ANTHROPIC_REQUEST)
         .when()
             .post("/model/" + CLAUDE_MODEL + "/invoke-with-response-stream")
         .then()
@@ -306,10 +280,7 @@ class BedrockRuntimeBackendRoutingIntegrationTest {
         assertEquals("Hello from the cli backend", chunks.get(2).path("delta").path("text").stringValue());
 
         // Llama -> Proxy returns 501 UnsupportedOperationException
-        given()
-            .contentType("application/json")
-            .header("Authorization", AUTH_HEADER)
-            .body(ANTHROPIC_REQUEST)
+        jsonRequest(ANTHROPIC_REQUEST)
         .when()
             .post("/model/" + LLAMA_MODEL + "/invoke-with-response-stream")
         .then()
@@ -318,10 +289,7 @@ class BedrockRuntimeBackendRoutingIntegrationTest {
         assertEquals(0, proxyCalls.get());
 
         // Unmatched -> Stub returns 501 UnsupportedOperationException
-        given()
-            .contentType("application/json")
-            .header("Authorization", AUTH_HEADER)
-            .body("{}")
+        jsonRequest("{}")
         .when()
             .post("/model/" + UNKNOWN_MODEL + "/invoke-with-response-stream")
         .then()
@@ -331,10 +299,7 @@ class BedrockRuntimeBackendRoutingIntegrationTest {
 
     @Test
     void countTokens_doesNotInvokeAnyRoutedBackend() {
-        given()
-            .contentType("application/json")
-            .header("Authorization", AUTH_HEADER)
-            .body("""
+        jsonRequest("""
                 {"input": {"converse": {"messages": [{"role": "user", "content": [{"text": "count these tokens"}]}]}}}
                 """)
         .when()
@@ -389,10 +354,7 @@ class BedrockRuntimeBackendRoutingIntegrationTest {
                 .messages(Message.builder().role(ConversationRole.USER)
                         .content(ContentBlock.fromText("Tell me about vandrelix")).build())
                 .guardrailConfig(g -> g.guardrailIdentifier(inputBlockedGuardrail).guardrailVersion("DRAFT")));
-        String blockedStreamText = proxyStreamBlockedInput.stream()
-                .filter(ContentBlockDeltaEvent.class::isInstance)
-                .map(e -> ((ContentBlockDeltaEvent) e).delta().text())
-                .collect(Collectors.joining());
+        String blockedStreamText = ConverseStreamEvents.text(proxyStreamBlockedInput);
         assertEquals(BLOCKED_INPUT, blockedStreamText);
         assertEquals(1, proxyCalls.get());
 
@@ -402,10 +364,7 @@ class BedrockRuntimeBackendRoutingIntegrationTest {
                 .messages(Message.builder().role(ConversationRole.USER)
                         .content(ContentBlock.fromText("hello")).build())
                 .guardrailConfig(g -> g.guardrailIdentifier(outputBlockedGuardrail).guardrailVersion("DRAFT")));
-        String cliBlockedStreamText = cliStreamBlockedOutput.stream()
-                .filter(ContentBlockDeltaEvent.class::isInstance)
-                .map(e -> ((ContentBlockDeltaEvent) e).delta().text())
-                .collect(Collectors.joining());
+        String cliBlockedStreamText = ConverseStreamEvents.text(cliStreamBlockedOutput);
         assertEquals(BLOCKED_OUTPUT, cliBlockedStreamText);
     }
 
@@ -491,12 +450,9 @@ class BedrockRuntimeBackendRoutingIntegrationTest {
         assertEquals("INTERVENED", stopChunk.path("amazon-bedrock-guardrailAction").stringValue());
 
         // Stub fallback still ignores InvokeModel guardrail headers
-        given()
-            .contentType("application/json")
-            .header("Authorization", AUTH_HEADER)
+        jsonRequest(ANTHROPIC_REQUEST)
             .header("X-Amzn-Bedrock-GuardrailIdentifier", guardrailId)
             .header("X-Amzn-Bedrock-GuardrailVersion", "DRAFT")
-            .body(ANTHROPIC_REQUEST)
         .when()
             .post("/model/anthropic.unmatched-stub/invoke")
         .then()

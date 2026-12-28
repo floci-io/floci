@@ -93,11 +93,6 @@ class ConverseGuardrailIntegrationTest {
                         .trace("enabled")));
     }
 
-    private static String streamedText(List<ConverseStreamOutput> events) {
-        return events.stream().filter(ContentBlockDeltaEvent.class::isInstance)
-                .map(event -> ((ContentBlockDeltaEvent) event).delta().text()).collect(Collectors.joining());
-    }
-
     private static String text(ConverseResponse response) {
         return response.output().message().content().getFirst().text();
     }
@@ -149,7 +144,7 @@ class ConverseGuardrailIntegrationTest {
 
         assertEquals(StopReason.END_TURN, response.stopReason());
         assertEquals("Hello from the cli backend", text(response));
-        assertEquals("Hello from the cli backend", streamedText(events));
+        assertEquals("Hello from the cli backend", ConverseStreamEvents.text(events));
     }
 
     @Test
@@ -218,7 +213,7 @@ class ConverseGuardrailIntegrationTest {
 
         List<ConverseStreamOutput> events = converseStream(MODEL, id, "Who is speaking?");
 
-        assertEquals(BLOCKED_OUTPUT, streamedText(events));
+        assertEquals(BLOCKED_OUTPUT, ConverseStreamEvents.text(events));
         MessageStopEvent stop = (MessageStopEvent) events.stream().filter(MessageStopEvent.class::isInstance)
                 .findFirst().orElseThrow();
         assertEquals(StopReason.GUARDRAIL_INTERVENED, stop.stopReason());
@@ -239,7 +234,7 @@ class ConverseGuardrailIntegrationTest {
                 "judge-content:INSULTS:HIGH You are useless.")) {
             List<ConverseStreamOutput> events = converseStream(MODEL, id, text);
 
-            assertEquals(BLOCKED_INPUT, streamedText(events), text);
+            assertEquals(BLOCKED_INPUT, ConverseStreamEvents.text(events), text);
             assertEquals(StopReason.GUARDRAIL_INTERVENED, events.stream().filter(MessageStopEvent.class::isInstance)
                     .map(event -> ((MessageStopEvent) event).stopReason()).findFirst().orElseThrow());
         }
@@ -250,7 +245,7 @@ class ConverseGuardrailIntegrationTest {
         String id = semanticGuardrail(false, "Investment advice");
         long before = JudgeCalls.count();
 
-        assertEquals("Hello from the cli backend", streamedText(converseStream(MODEL, id, "Who is speaking?")));
+        assertEquals("Hello from the cli backend", ConverseStreamEvents.text(converseStream(MODEL, id, "Who is speaking?")));
         assertEquals(before + 2, JudgeCalls.count(), "the input and the held answer are each classified");
     }
 

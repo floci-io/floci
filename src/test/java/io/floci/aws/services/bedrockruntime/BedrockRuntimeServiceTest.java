@@ -19,10 +19,10 @@ import java.io.OutputStream;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
-import java.util.Optional;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 
+import static io.floci.aws.testing.BedrockRouteFixtures.route;
 import static io.floci.aws.services.bedrockruntime.ConverseGuardrailFixture.GUARDRAIL_ID;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
@@ -78,12 +78,6 @@ class BedrockRuntimeServiceTest {
                 mock(ApplyGuardrailService.class), MAPPER);
     }
 
-    private static EmulatorConfig.BedrockBackendRouteConfig route(String prefix, String backend) {
-        EmulatorConfig.BedrockBackendRouteConfig route = mock(EmulatorConfig.BedrockBackendRouteConfig.class);
-        when(route.modelPrefix()).thenReturn(Optional.ofNullable(prefix));
-        when(route.backend()).thenReturn(Optional.ofNullable(backend));
-        return route;
-    }
 
     private static ObjectNode converseRequest() {
         ObjectNode request = MAPPER.createObjectNode();

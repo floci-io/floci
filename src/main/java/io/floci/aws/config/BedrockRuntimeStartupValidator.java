@@ -8,9 +8,6 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
 import jakarta.inject.Inject;
 
-import java.util.List;
-import java.util.Optional;
-
 @ApplicationScoped
 public class BedrockRuntimeStartupValidator {
 
@@ -30,42 +27,11 @@ public class BedrockRuntimeStartupValidator {
             return;
         }
         boolean semanticChecks = validateSemanticChecks(runtime.guardrails());
-        boolean cliRoute = validateBackendRoutes(runtime.backendRoutes());
+        boolean cliRoute = BedrockBackendRoutes.validate(runtime.backendRoutes()).stream()
+                .anyMatch(route -> route.backend() == BedrockBackendRoutes.Backend.CLI);
         if (semanticChecks || "cli".equalsIgnoreCase(runtime.backend()) || cliRoute) {
             validateCliBackend(runtime.cli(), containerDetector.isRunningInContainer(), System.getenv("PATH"));
         }
-    }
-
-    /** Validates configured model-prefix routes and returns whether any route targets the {@code cli} backend. */
-    static boolean validateBackendRoutes(List<EmulatorConfig.BedrockBackendRouteConfig> routes) {
-        if (routes == null || routes.isEmpty()) {
-            return false;
-        }
-        boolean usesCli = false;
-        for (int i = 0; i < routes.size(); i++) {
-            EmulatorConfig.BedrockBackendRouteConfig route = routes.get(i);
-            String prefixPath = "floci.services.bedrock-runtime.backend-routes[" + i + "]";
-            if (route == null) {
-                throw new IllegalStateException(prefixPath + " must not be null");
-            }
-            Optional<String> modelPrefix = route.modelPrefix();
-            if (modelPrefix == null || modelPrefix.isEmpty() || modelPrefix.get().isBlank()) {
-                throw new IllegalStateException(prefixPath + ".model-prefix is required and must not be blank");
-            }
-            Optional<String> backend = route.backend();
-            if (backend == null || backend.isEmpty() || backend.get().isBlank()) {
-                throw new IllegalStateException(
-                        prefixPath + ".backend is required and must be stub, proxy, or cli");
-            }
-            String backendValue = backend.get();
-            if ("cli".equalsIgnoreCase(backendValue)) {
-                usesCli = true;
-            } else if (!"stub".equalsIgnoreCase(backendValue) && !"proxy".equalsIgnoreCase(backendValue)) {
-                throw new IllegalStateException(
-                        prefixPath + ".backend must be stub, proxy, or cli, not \"" + backendValue + "\"");
-            }
-        }
-        return usesCli;
     }
 
     /** Whether the semantic checks are on; when they are, their model id must be set and must name a model. */

@@ -182,13 +182,18 @@ What to expect: a verdict approximates AWS's and can differ from it, and from on
 
 ## Model-specific backend routing
 
-By default, `floci.services.bedrock-runtime.backend` applies one backend (`stub`, `proxy`, or `cli`) to every Bedrock model ID. To use different backends for different models in the same Floci instance — for example, routing Claude models to `cli` while sending Llama and GPT-OSS models to `proxy` — configure an optional ordered list under `floci.services.bedrock-runtime.backend-routes`:
+By default, `floci.services.bedrock-runtime.backend` applies one backend (`stub`, `proxy`, or `cli`) to every Bedrock model ID. To use different backends for different models in the same Floci instance, for example by routing Claude models to `cli` and Llama and GPT-OSS models to `proxy`, configure an optional ordered list under `floci.services.bedrock-runtime.backend-routes`:
 
 ```yaml
 floci:
   services:
     bedrock-runtime:
       backend: stub
+      cli:
+        command: /usr/local/bin/bedrock-cli
+      proxy:
+        url: http://localhost:8000/v1
+        passthrough: true
 
       backend-routes:
         - model-prefix: anthropic.claude-
@@ -201,11 +206,13 @@ floci:
           backend: proxy
 ```
 
+Install your CLI executable at the configured path and replace the proxy URL with your OpenAI-compatible endpoint. The proxy uses the incoming model ID when no mapping matches.
+
 With that configuration, `anthropic.claude-sonnet-4-5` and `anthropic.claude-opus-4-5` route to `cli`, `meta.llama3-3-70b-instruct-v1:0` and `openai.gpt-oss-120b-1:0` route to `proxy`, and any unmatched model falls back to `stub`.
 
 ### Matching, ordering, and fallback
 
-- **Literal prefix matching:** Floci checks the incoming Bedrock `modelId` directly with `modelId.startsWith(modelPrefix)` — no regular expressions, and no normalization or rewriting of the `modelId`. Plain model IDs (`anthropic.claude-sonnet-4-5`), inference-profile and cross-region inference-profile IDs (`us.anthropic.claude-sonnet-4-5`), and full Bedrock ARNs (`arn:aws:bedrock:us-east-1:123456789012:inference-profile/us.anthropic.claude-sonnet-4-5`) are matched as-is and passed unchanged to the selected backend.
+- **Literal prefix matching:** Floci checks the incoming Bedrock `modelId` directly with `modelId.startsWith(modelPrefix)`, with no regular expressions or normalization or rewriting of the `modelId`. Plain model IDs (`anthropic.claude-sonnet-4-5`), inference-profile and cross-region inference-profile IDs (`us.anthropic.claude-sonnet-4-5`), and full Bedrock ARNs (`arn:aws:bedrock:us-east-1:123456789012:inference-profile/us.anthropic.claude-sonnet-4-5`) are matched as-is and passed unchanged to the selected backend.
 - **Ordered first-match semantics:** Routes are evaluated in their configured order, and the first route whose `model-prefix` matches wins. If you configure overlapping prefixes such as `anthropic.` before `anthropic.claude-`, the `anthropic.` route always wins for `anthropic.claude-*`.
 - **Global fallback:** If no route matches, Floci falls back to `floci.services.bedrock-runtime.backend`. For example, to use `cli` as the default for unmatched models while overriding Llama models to `proxy`:
 
@@ -214,6 +221,11 @@ floci:
   services:
     bedrock-runtime:
       backend: cli
+      cli:
+        command: /usr/local/bin/bedrock-cli
+      proxy:
+        url: http://localhost:8000/v1
+        passthrough: true
 
       backend-routes:
         - model-prefix: meta.llama

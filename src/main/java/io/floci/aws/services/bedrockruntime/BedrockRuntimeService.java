@@ -1,5 +1,6 @@
 package io.floci.aws.services.bedrockruntime;
 
+import io.floci.aws.config.BedrockBackendRoutes;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.services.bedrockruntime.backend.BedrockBackend;
 import io.floci.aws.services.bedrockruntime.backend.CliBackend;
@@ -14,8 +15,6 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.io.OutputStream;
-import java.util.List;
-import java.util.Optional;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
@@ -127,41 +126,12 @@ public class BedrockRuntimeService {
 
     private BedrockBackend backend(String modelId) {
         EmulatorConfig.BedrockRuntimeServiceConfig runtime = config.services().bedrockRuntime();
-        List<EmulatorConfig.BedrockBackendRouteConfig> routes = runtime.backendRoutes();
-        BedrockBackend matched = null;
-        if (routes != null) {
-            for (int i = 0; i < routes.size(); i++) {
-                EmulatorConfig.BedrockBackendRouteConfig route = routes.get(i);
-                String prefixPath = "floci.services.bedrock-runtime.backend-routes[" + i + "]";
-                if (route == null) {
-                    throw new IllegalStateException(prefixPath + " must not be null");
-                }
-                Optional<String> modelPrefix = route.modelPrefix();
-                if (modelPrefix == null || modelPrefix.isEmpty() || modelPrefix.get().isBlank()) {
-                    throw new IllegalStateException(prefixPath + ".model-prefix is required and must not be blank");
-                }
-                Optional<String> routeBackend = route.backend();
-                if (routeBackend == null || routeBackend.isEmpty() || routeBackend.get().isBlank()) {
-                    throw new IllegalStateException(
-                            prefixPath + ".backend is required and must be stub, proxy, or cli");
-                }
-                BedrockBackend resolved = resolveRouteBackend(routeBackend.get(), i);
-                if (matched == null && modelId != null && modelId.startsWith(modelPrefix.get())) {
-                    matched = resolved;
-                }
+        for (BedrockBackendRoutes.Route route : BedrockBackendRoutes.validate(runtime.backendRoutes())) {
+            if (modelId != null && modelId.startsWith(route.prefix())) {
+                return backendFor(route.backend());
             }
         }
-        return matched != null ? matched : resolveGlobalBackend(runtime.backend());
-    }
-
-    private BedrockBackend resolveRouteBackend(String backend, int index) {
-        BedrockBackend resolved = resolveKnownBackend(backend);
-        if (resolved == null) {
-            throw new IllegalStateException(
-                    "floci.services.bedrock-runtime.backend-routes[" + index
-                            + "].backend must be stub, proxy, or cli, not \"" + backend + "\"");
-        }
-        return resolved;
+        return resolveGlobalBackend(runtime.backend());
     }
 
     private BedrockBackend resolveGlobalBackend(String backend) {
@@ -175,15 +145,15 @@ public class BedrockRuntimeService {
     }
 
     private BedrockBackend resolveKnownBackend(String backend) {
-        if ("proxy".equalsIgnoreCase(backend)) {
-            return proxyBackend;
-        }
-        if ("cli".equalsIgnoreCase(backend)) {
-            return cliBackend;
-        }
-        if ("stub".equalsIgnoreCase(backend)) {
-            return stubBackend;
-        }
-        return null;
+        BedrockBackendRoutes.Backend known = BedrockBackendRoutes.Backend.from(backend);
+        return known == null ? null : backendFor(known);
+    }
+
+    private BedrockBackend backendFor(BedrockBackendRoutes.Backend backend) {
+        return switch (backend) {
+            case STUB -> stubBackend;
+            case PROXY -> proxyBackend;
+            case CLI -> cliBackend;
+        };
     }
 }
