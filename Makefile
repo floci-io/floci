@@ -97,6 +97,9 @@
 # src/main/resources/aws/servicequotas-request-shapes.json, the Service Quotas request constraints of the template,
 # tag, history, automatic management and utilization report operations, is generated from botocore's Service Quotas
 # model by tools/aws/regen_servicequotas_shapes.py.
+# src/main/resources/aws/autoscaling-request-shapes.json, the Auto Scaling request constraints of the notification,
+# batch scheduled action and account setting operations, is generated from botocore's Auto Scaling service model by
+# tools/aws/regen_autoscaling_shapes.py.
 # src/main/resources/aws/rum-request-shapes.json, the CloudWatch RUM request constraints of the event, resource
 # policy and metric operations, is generated from botocore's RUM model by tools/aws/regen_rum_shapes.py.
 # src/main/resources/aws/wafv2-api-key-request-shapes.json, the WAFv2 request constraints of the API key operations, is
@@ -678,6 +681,7 @@ aws-data-sync-botocore: ## Regenerate only the AWS data derived from botocore, s
 	$(PYTHON) tools/aws/regen_appintegrations_shapes.py
 	$(PYTHON) tools/aws/regen_rum_shapes.py
 	$(PYTHON) tools/aws/regen_servicequotas_shapes.py
+	$(PYTHON) tools/aws/regen_autoscaling_shapes.py
 	$(PYTHON) tools/aws/regen_tagging_shapes.py
 	$(PYTHON) tools/aws/regen_control_catalog_shapes.py
 	$(PYTHON) tools/aws/regen_cloudcontrol_shapes.py
@@ -920,6 +924,10 @@ aws-data-check-botocore: ## The AWS data derived from botocore must match a fres
 	}
 	@$(PYTHON) tools/aws/regen_servicequotas_shapes.py --check || { \
 		echo "error: Service Quotas request shapes are out of date; run 'make aws-data-sync'."; \
+		exit 1; \
+	}
+	@$(PYTHON) tools/aws/regen_autoscaling_shapes.py --check || { \
+		echo "error: Auto Scaling request shapes are out of date; run 'make aws-data-sync'."; \
 		exit 1; \
 	}
 	@$(PYTHON) tools/aws/regen_tagging_shapes.py --check || { \

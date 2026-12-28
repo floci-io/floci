@@ -30,6 +30,7 @@ import regen_apigateway_stage_shapes
 import regen_appconfig_shapes
 import regen_appintegrations_shapes
 import regen_athena_shapes
+import regen_autoscaling_shapes
 import regen_bcm_data_exports_shapes
 import regen_bedrock_runtime_shapes
 import regen_bedrock_shapes
@@ -596,6 +597,8 @@ def test_build_constraints_output_is_stable():
     (regen_rum_shapes, "rum/2018-05-10", "rum-request-shapes.json",
      {"prepare": r.drop_blob_and_timestamp_members}),
     (regen_servicequotas_shapes, "service-quotas/2019-06-24", "servicequotas-request-shapes.json", {}),
+    (regen_autoscaling_shapes, "autoscaling/2011-01-01", "autoscaling-request-shapes.json",
+     {"prepare": r.drop_blob_and_timestamp_members}),
     (regen_mwaa_shapes, "mwaa/2020-07-01", "mwaa-request-shapes.json",
      {"prepare": r.widen_partition_and_region}),
     (regen_control_catalog_shapes, "controlcatalog/2018-05-10", "control-catalog-request-shapes.json", {}),
@@ -741,6 +744,7 @@ def test_the_amplify_enums_take_the_recorded_order_and_refuse_a_stale_one():
     regen_appintegrations_shapes,
     regen_rum_shapes,
     regen_servicequotas_shapes,
+    regen_autoscaling_shapes,
     regen_tagging_shapes,
     regen_control_catalog_shapes,
     regen_cloudcontrol_shapes,
