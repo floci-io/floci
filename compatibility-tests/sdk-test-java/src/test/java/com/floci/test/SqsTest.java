@@ -314,7 +314,9 @@ class SqsTest {
         assertThat(dlqRcv.messages().get(0).body()).isEqualTo("dlq-test");
         // Two receives from the source and this one: the receive that moved the message does not count
         assertThat(dlqRcv.messages().get(0).attributes())
-                .containsEntry(MessageSystemAttributeName.APPROXIMATE_RECEIVE_COUNT, "3");
+                .containsEntry(MessageSystemAttributeName.APPROXIMATE_RECEIVE_COUNT, "3")
+                .containsEntry(MessageSystemAttributeName.DEAD_LETTER_QUEUE_SOURCE_ARN,
+                        dlqArn.replace("sdk-test-dlq", queueUrl.substring(queueUrl.lastIndexOf('/') + 1)));
 
         // Cleanup
         sqs.deleteMessage(b -> b.queueUrl(dlqUrl).receiptHandle(dlqRcv.messages().get(0).receiptHandle()));

@@ -16,6 +16,7 @@ import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
@@ -27,6 +28,7 @@ import java.util.Map;
 
 import static io.floci.aws.testing.SqsRedrivePolicies.redrivePolicy;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** What a consumer reads of a message a redrive policy moved to a dead-letter queue. */
@@ -35,6 +37,7 @@ class SqsDeadLetterServiceTest {
 
     private static final String REGION = "us-east-1";
     private static final String COUNT = "ApproximateReceiveCount";
+    private static final String SOURCE = "DeadLetterQueueSourceArn";
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     /** The two ways to send ReceiveMessage, each answering the system attributes of the messages it received. */
@@ -83,19 +86,42 @@ class SqsDeadLetterServiceTest {
 
     @ParameterizedTest
     @CsvSource({"QUERY,false,1", "QUERY,true,2", "JSON,false,2", "JSON,true,1"})
-    void theFirstReadOfADeadLetteredMessageCountsOneMoreThanTheSourceDelivered(
+    void theFirstReadOfADeadLetteredMessageCountsOneMoreThanTheSourceDeliveredAndNamesTheSource(
             Protocol protocol, boolean fifo, int maxReceiveCount) throws Exception {
         String dlq = createQueue("dlq", fifo, Map.of());
         String source = createSource("source", fifo, dlq, maxReceiveCount);
         send(source, fifo);
 
         for (int receive = 1; receive <= maxReceiveCount; receive++) {
-            assertRead(protocol, source, receive);
+            assertRead(protocol, source, receive, null);
         }
         assertEquals(List.of(), protocol.receive(sqs, source));
 
-        assertRead(protocol, dlq, maxReceiveCount + 1);
-        assertRead(protocol, dlq, maxReceiveCount + 2);
+        assertRead(protocol, dlq, maxReceiveCount + 1, source);
+        assertRead(protocol, dlq, maxReceiveCount + 2, source);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"QUERY,MessageSystemAttribute", "QUERY,Attribute", "JSON,MessageSystemAttribute", "JSON,Attribute"})
+    void theSourceIsReturnedOnlyWhenAskedFor(Protocol protocol, String namesParameter) throws Exception {
+        String dlq = createQueue("dlq", false, Map.of());
+        String source = createSource("source", false, dlq, 1);
+        send(source, false);
+        deadLetter(source);
+
+        assertEquals(List.of(Map.of(SOURCE, arn(source))), protocol.receive(sqs, dlq, namesParameter, SOURCE));
+        assertEquals(arn(source), protocol.receive(sqs, dlq, namesParameter, "All").getFirst().get(SOURCE));
+        assertEquals(List.of(Map.of(COUNT, "4")), protocol.receive(sqs, dlq, namesParameter, COUNT));
+    }
+
+    @ParameterizedTest
+    @EnumSource(Protocol.class)
+    void aMessageSentStraightToTheDeadLetterQueueNamesNoSource(Protocol protocol) throws Exception {
+        String dlq = createQueue("dlq", false, Map.of());
+        createSource("source", false, dlq, 1);
+        send(dlq, false);
+
+        assertRead(protocol, dlq, 1, null);
     }
 
     @ParameterizedTest
@@ -108,9 +134,26 @@ class SqsDeadLetterServiceTest {
 
         moveBack(dlq);
 
-        assertRead(Protocol.JSON, source, 1);
+        assertRead(Protocol.JSON, source, 1, null);
         assertEquals(List.of(), Protocol.JSON.receive(sqs, source));
-        assertRead(Protocol.JSON, dlq, 2);
+        assertRead(Protocol.JSON, dlq, 2, source);
+    }
+
+    @Test
+    void aMessageAnEarlierVersionDeadLetteredStillMovesBackToItsSource() throws Exception {
+        String dlq = createQueue("dlq", false, Map.of());
+        String source = createSource("source", false, dlq, 1);
+        send(source, false);
+        deadLetter(source);
+        Message stored = sqs.peekMessages(dlq, REGION).getFirst();
+        stored.setDeadLetterQueueSourceArn(null);
+        stored.setReceiveCountOnArrival(0);
+        stored.setOriginalSourceQueueUrl(source);
+
+        assertRead(Protocol.JSON, dlq, 2, null);
+        moveBack(dlq);
+
+        assertRead(Protocol.JSON, source, 1, null);
     }
 
     @Test
@@ -121,10 +164,10 @@ class SqsDeadLetterServiceTest {
         send(first, false);
         deadLetter(first);
 
-        assertRead(Protocol.JSON, middle, 2);
-        assertRead(Protocol.JSON, middle, 3);
+        assertRead(Protocol.JSON, middle, 2, first);
+        assertRead(Protocol.JSON, middle, 3, first);
         assertEquals(List.of(), Protocol.JSON.receive(sqs, middle));
-        assertRead(Protocol.JSON, last, 4);
+        assertRead(Protocol.JSON, last, 4, middle);
     }
 
     @Test
@@ -138,13 +181,19 @@ class SqsDeadLetterServiceTest {
             List<Message> received = sqs.receiveMessage(url, 1, 0, 1, REGION);
             assertEquals(1, received.size());
             assertEquals(receive, received.getFirst().getReceiveCount());
+            assertEquals(receive == 1 ? null : arn(url), received.getFirst().getDeadLetterQueueSourceArn());
         }
     }
 
-    private void assertRead(Protocol protocol, String url, int count) throws Exception {
+    private void assertRead(Protocol protocol, String url, int count, String source) throws Exception {
         List<Map<String, String>> received = protocol.receive(sqs, url);
         assertEquals(1, received.size());
         assertEquals(String.valueOf(count), received.getFirst().get(COUNT));
+        if (source == null) {
+            assertFalse(received.getFirst().containsKey(SOURCE));
+        } else {
+            assertEquals(arn(source), received.getFirst().get(SOURCE));
+        }
     }
 
     /** Receives past a {@code maxReceiveCount} of 1. */

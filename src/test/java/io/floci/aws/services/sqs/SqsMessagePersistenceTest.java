@@ -133,10 +133,13 @@ class SqsMessagePersistenceTest {
             Message message = new Message("dead-lettered");
             message.setReceiveCount(2);
             message.setReceiveCountOnArrival(2);
+            message.setDeadLetterQueueSourceArn("arn:aws:sqs:us-east-1:000000000000:origin");
             source.queue().addMessage(message);
 
             try (Store restored = restore(mode, source)) {
-                assertEquals(2, restored.queue().peekAll().getFirst().getReceiveCountOnArrival());
+                Message reloaded = restored.queue().peekAll().getFirst();
+                assertEquals(2, reloaded.getReceiveCountOnArrival());
+                assertEquals(message.getDeadLetterQueueSourceArn(), reloaded.getDeadLetterQueueSourceArn());
             }
         }
     }
@@ -149,6 +152,7 @@ class SqsMessagePersistenceTest {
         assertNull(message.getReceiptHandle());
         assertNull(message.getVisibleAt());
         assertEquals(0, message.getReceiveCountOnArrival());
+        assertNull(message.getDeadLetterQueueSourceArn());
         assertTrue(message.isVisible());
         assertFalse(mapper.valueToTree(message).has("visible"));
     }

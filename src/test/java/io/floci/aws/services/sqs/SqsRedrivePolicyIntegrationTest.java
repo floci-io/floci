@@ -7,6 +7,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.sqs.SqsClient;
+import software.amazon.awssdk.services.sqs.model.Message;
+import software.amazon.awssdk.services.sqs.model.MessageSystemAttributeName;
 import software.amazon.awssdk.services.sqs.model.QueueAttributeName;
 
 import java.util.ArrayList;
@@ -27,7 +29,7 @@ import static io.floci.aws.testing.SqsRedrivePolicies.storedRedrivePolicy;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 
-/** SetQueueAttributes and CreateQueue refuse a broken RedrivePolicy, through the AWS SDK. */
+/** SetQueueAttributes and CreateQueue refuse a broken RedrivePolicy, and a valid one moves a message, through the AWS SDK. */
 @QuarkusTest
 class SqsRedrivePolicyIntegrationTest {
 
@@ -35,13 +37,15 @@ class SqsRedrivePolicyIntegrationTest {
     private final List<String> queueUrls = new ArrayList<>();
     private SqsClient sqs;
     private String sourceUrl;
+    private String dlqUrl;
     private String dlqArn;
 
     @BeforeEach
     void createQueues() {
         sqs = AwsTestClients.create(SqsClient.builder(), "test", Region.US_EAST_1);
         sourceUrl = createQueue(unique + "-source", Map.of());
-        dlqArn = queueArn(createQueue(unique + "-dlq", Map.of()));
+        dlqUrl = createQueue(unique + "-dlq", Map.of());
+        dlqArn = queueArn(dlqUrl);
     }
 
     @AfterEach
@@ -94,6 +98,24 @@ class SqsRedrivePolicyIntegrationTest {
         }
         assertEquals(created, sqs.createQueue(r -> r.queueName(unique + "-created")
                 .attributes(Map.of(QueueAttributeName.REDRIVE_POLICY, policy))).queueUrl());
+    }
+
+    @Test
+    void aDeadLetteredMessageReportsItsReceivesAndItsSource() {
+        setRedrivePolicy(redrivePolicy(dlqArn));
+        sqs.sendMessage(r -> r.queueUrl(sourceUrl).messageBody("dead-lettered"));
+
+        assertEquals(List.of(Map.of(MessageSystemAttributeName.APPROXIMATE_RECEIVE_COUNT, "1")), receive(sourceUrl));
+        assertEquals(List.of(), receive(sourceUrl));
+        assertEquals(List.of(Map.of(MessageSystemAttributeName.APPROXIMATE_RECEIVE_COUNT, "2",
+                MessageSystemAttributeName.DEAD_LETTER_QUEUE_SOURCE_ARN, queueArn(sourceUrl))), receive(dlqUrl));
+    }
+
+    private List<Map<MessageSystemAttributeName, String>> receive(String url) {
+        return sqs.receiveMessage(r -> r.queueUrl(url).visibilityTimeout(0).messageSystemAttributeNames(
+                MessageSystemAttributeName.APPROXIMATE_RECEIVE_COUNT,
+                MessageSystemAttributeName.DEAD_LETTER_QUEUE_SOURCE_ARN))
+                .messages().stream().map(Message::attributes).toList();
     }
 
     private void assertRefused(String policy, String code, String message) {

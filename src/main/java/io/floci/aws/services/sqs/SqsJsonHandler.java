@@ -121,6 +121,9 @@ public class SqsJsonHandler {
         if (msg.getAwsTraceHeader() != null && (all || requested.contains("AWSTraceHeader"))) {
             attrs.put("AWSTraceHeader", msg.getAwsTraceHeader());
         }
+        if (msg.getDeadLetterQueueSourceArn() != null && (all || requested.contains("DeadLetterQueueSourceArn"))) {
+            attrs.put("DeadLetterQueueSourceArn", msg.getDeadLetterQueueSourceArn());
+        }
         if (!attrs.isEmpty()) {
             msgNode.set("Attributes", attrs);
         }

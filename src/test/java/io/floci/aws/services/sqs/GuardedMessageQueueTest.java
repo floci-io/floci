@@ -748,6 +748,7 @@ class GuardedMessageQueueTest {
         message.setMessageDeduplicationId("synthetic-deduplication");
         message.setSequenceNumber(42);
         message.setOriginalSourceQueueUrl("http://localhost:4566/111111111111/source");
+        message.setDeadLetterQueueSourceArn("arn:aws:sqs:us-east-1:111111111111:source");
         message.setAwsTraceHeader("Root=1-00000000-000000000000000000000000");
         message.setSenderId("synthetic-sender");
         message.setRetentionStartTimestamp(sent.plusSeconds(10));
@@ -771,6 +772,7 @@ class GuardedMessageQueueTest {
         assertEquals(message.getMessageDeduplicationId(), copy.getMessageDeduplicationId());
         assertEquals(message.getSequenceNumber(), copy.getSequenceNumber());
         assertEquals(message.getOriginalSourceQueueUrl(), copy.getOriginalSourceQueueUrl());
+        assertEquals(message.getDeadLetterQueueSourceArn(), copy.getDeadLetterQueueSourceArn());
         assertEquals(message.getAwsTraceHeader(), copy.getAwsTraceHeader());
         assertEquals(message.getSenderId(), copy.getSenderId());
         assertEquals(message.getRetentionStartTimestamp(), copy.getRetentionStartTimestamp());
@@ -799,6 +801,7 @@ class GuardedMessageQueueTest {
         source.setAwsTraceHeader("synthetic-trace");
         source.setSenderId("synthetic-sender");
         source.setOriginalSourceQueueUrl("http://localhost:4566/111111111111/source");
+        source.setDeadLetterQueueSourceArn("arn:aws:sqs:us-east-1:111111111111:source");
         source.setRetentionStartTimestamp(Instant.EPOCH);
         source.setFirstReceiveTimestamp(Instant.EPOCH.plusSeconds(1));
         source.setReceiveCount(7);
@@ -820,6 +823,7 @@ class GuardedMessageQueueTest {
         assertEquals(source.getMessageDeduplicationId(), copy.getMessageDeduplicationId());
         assertEquals(source.getSequenceNumber(), copy.getSequenceNumber());
         assertEquals(source.getOriginalSourceQueueUrl(), copy.getOriginalSourceQueueUrl());
+        assertNull(copy.getDeadLetterQueueSourceArn());
         assertEquals(source.getAwsTraceHeader(), copy.getAwsTraceHeader());
         assertEquals(source.getSenderId(), copy.getSenderId());
         assertEquals(0, copy.getReceiveCount());
