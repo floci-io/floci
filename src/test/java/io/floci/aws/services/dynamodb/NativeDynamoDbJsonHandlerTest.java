@@ -1371,6 +1371,61 @@ class NativeDynamoDbJsonHandlerTest {
         return ex;
     }
 
+    // Answers of DynamoDB in us-east-1. OMP stands for "One or more parameter values were invalid".
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+            {} | NOTHING
+            {"AttributeDefinitions":[{"AttributeName":"a","AttributeType":"S"}]} | NOTHING
+            {"GlobalSecondaryIndexUpdates":[]} | NOTHING
+            {"ProvisionedThroughput":{"ReadCapacityUnits":1,"WriteCapacityUnits":1},"BillingMode":"PROVISIONED","OnDemandThroughput":{"MaxWriteRequestUnits":5}} | OMP: MaxWriteRequestUnits for OnDemandThroughput cannot be specified when the table BillingMode is PROVISIONED
+            {"ProvisionedThroughput":{"ReadCapacityUnits":1,"WriteCapacityUnits":1},"BillingMode":"PROVISIONED","OnDemandThroughput":{"MaxReadRequestUnits":5},"SSESpecification":{"Enabled":true,"SSEType":"AES256"}} | OMP: MaxReadRequestUnits for OnDemandThroughput cannot be specified when the table BillingMode is PROVISIONED
+            {"GlobalSecondaryIndexUpdates":[],"TableClass":"STANDARD"} | OMP: List of GlobalSecondaryIndexUpdates is empty
+            {"GlobalSecondaryIndexUpdates":[],"SSESpecification":{"Enabled":true,"SSEType":"AES256"}} | OMP: SSEType AES256 is not supported
+            {"GlobalSecondaryIndexUpdates":[{}]} | OMP: One of GlobalSecondaryIndexUpdate.Update, GlobalSecondaryIndexUpdate.Create, GlobalSecondaryIndexUpdate.Delete must not be null
+            {"GlobalSecondaryIndexUpdates":[{"Create":{"IndexName":"idx1","KeySchema":[{"AttributeName":"a","KeyType":"HASH"}],"Projection":{"ProjectionType":"ALL"}},"Delete":{"IndexName":"idx2"}}],"AttributeDefinitions":[{"AttributeName":"a","AttributeType":"S"}]} | OMP: Only one global secondary index action is allowed per GlobalSecondaryIndexUpdate object
+            {"GlobalSecondaryIndexUpdates":[{},{"Delete":{"IndexName":"idx1"}},{"Delete":{"IndexName":"idx1"}}]} | OMP: Only one global secondary index update per index is allowed simultaneously. Index: idx1
+            {"GlobalSecondaryIndexUpdates":[{"Create":{"IndexName":"idx1","KeySchema":[{"AttributeName":"a","KeyType":"HASH"}],"Projection":{"ProjectionType":"ALL"}}},{"Delete":{"IndexName":"idx1"}},{"Delete":{"IndexName":"idx1"}}]} | OMP: Only one global secondary index update per index is allowed simultaneously. Index: idx1
+            {"ProvisionedThroughput":{"ReadCapacityUnits":1,"WriteCapacityUnits":1},"BillingMode":"PROVISIONED","GlobalSecondaryIndexUpdates":[{"Create":{"IndexName":"idx1","KeySchema":[{"AttributeName":"a","KeyType":"HASH"}],"Projection":{"ProjectionType":"ALL"}}}],"AttributeDefinitions":[{"AttributeName":"a","AttributeType":"S"}]} | OMP: ProvisionedThroughput is not specified for index: idx1
+            {"ProvisionedThroughput":{"ReadCapacityUnits":1,"WriteCapacityUnits":1},"BillingMode":"PROVISIONED","GlobalSecondaryIndexUpdates":[{"Update":{"IndexName":"idx2","OnDemandThroughput":{"MaxReadRequestUnits":5}}},{"Create":{"IndexName":"idx1","KeySchema":[{"AttributeName":"a","KeyType":"HASH"}],"Projection":{"ProjectionType":"ALL"}}}]} | OMP: ProvisionedThroughput is not specified for index: idx2
+            {"ProvisionedThroughput":{"ReadCapacityUnits":1,"WriteCapacityUnits":1},"BillingMode":"PROVISIONED","GlobalSecondaryIndexUpdates":[{"Create":{"IndexName":"idx1","KeySchema":[{"AttributeName":"a","KeyType":"HASH"}],"Projection":{"ProjectionType":"INCLUDE"}}}],"AttributeDefinitions":[{"AttributeName":"a","AttributeType":"S"}]} | OMP: ProvisionedThroughput is not specified for index: idx1
+            {"ProvisionedThroughput":{"ReadCapacityUnits":1,"WriteCapacityUnits":1},"BillingMode":"PROVISIONED","GlobalSecondaryIndexUpdates":[{"Create":{"IndexName":"idx1","KeySchema":[{"AttributeName":"a","KeyType":"HASH"}],"Projection":{"ProjectionType":"ALL"},"ProvisionedThroughput":{"ReadCapacityUnits":1,"WriteCapacityUnits":1},"OnDemandThroughput":{"MaxReadRequestUnits":5}}}],"AttributeDefinitions":[{"AttributeName":"a","AttributeType":"S"}]} | OMP: MaxReadRequestUnits for OnDemandThroughput for index : idx1 cannot be specified when table BillingMode is PROVISIONED
+            {"ProvisionedThroughput":{"ReadCapacityUnits":1,"WriteCapacityUnits":1},"BillingMode":"PROVISIONED","GlobalSecondaryIndexUpdates":[{"Update":{"IndexName":"idx1","ProvisionedThroughput":{"ReadCapacityUnits":1,"WriteCapacityUnits":1},"OnDemandThroughput":{"MaxWriteRequestUnits":5}}}]} | OMP: MaxWriteRequestUnits for OnDemandThroughput for index : idx1 cannot be specified when table BillingMode is PROVISIONED
+            {"BillingMode":"PAY_PER_REQUEST","GlobalSecondaryIndexUpdates":[{"Create":{"IndexName":"idx1","KeySchema":[{"AttributeName":"a","KeyType":"HASH"}],"Projection":{"ProjectionType":"ALL"},"ProvisionedThroughput":{"ReadCapacityUnits":1,"WriteCapacityUnits":1}}}],"AttributeDefinitions":[{"AttributeName":"a","AttributeType":"S"}],"StreamSpecification":{"StreamEnabled":true}} | OMP: ProvisionedThroughput should not be specified for index: idx1 when BillingMode is PAY_PER_REQUEST
+            {"BillingMode":"PAY_PER_REQUEST","GlobalSecondaryIndexUpdates":[{"Update":{"IndexName":"idx1","ProvisionedThroughput":{"ReadCapacityUnits":1,"WriteCapacityUnits":1}}}]} | OMP: ProvisionedThroughput cannot not be specified for index: idx1 when BillingMode is PAY_PER_REQUEST
+            {"ProvisionedThroughput":{"ReadCapacityUnits":1,"WriteCapacityUnits":1},"StreamSpecification":{"StreamEnabled":true,"StreamViewType":"KEYS_ONLY"},"GlobalSecondaryIndexUpdates":[{"Create":{"IndexName":"idx1","KeySchema":[{"AttributeName":"a","KeyType":"HASH"}],"Projection":{"ProjectionType":"ALL"}}}],"AttributeDefinitions":[{"AttributeName":"a","AttributeType":"S"}]} | OMP: You cannot modify stream status while updating table IOPS
+            {"ProvisionedThroughput":{"ReadCapacityUnits":1,"WriteCapacityUnits":1},"StreamSpecification":{"StreamEnabled":false}} | OMP: You cannot modify stream status while updating table IOPS
+            {"ProvisionedThroughput":{"ReadCapacityUnits":1,"WriteCapacityUnits":1},"GlobalSecondaryIndexUpdates":[{"Delete":{"IndexName":"idx1"}}],"SSESpecification":{"Enabled":true}} | OMP: You cannot create or delete index while updating table IOPS
+            {"StreamSpecification":{"StreamEnabled":true,"StreamViewType":"KEYS_ONLY"},"GlobalSecondaryIndexUpdates":[{"Create":{"IndexName":"idx1","KeySchema":[{"AttributeName":"a","KeyType":"HASH"}],"Projection":{"ProjectionType":"ALL"}}}],"AttributeDefinitions":[{"AttributeName":"a","AttributeType":"S"}],"SSESpecification":{"Enabled":true}} | OMP: You cannot create or delete index while changing stream status
+            {"SSESpecification":{"Enabled":true},"DeletionProtectionEnabled":true,"TableClass":"STANDARD"} | OMP: Server-Side Encryption modification must be the only operation in the request
+            {"ProvisionedThroughput":{"ReadCapacityUnits":1,"WriteCapacityUnits":1},"SSESpecification":{"Enabled":false}} | OMP: Server-Side Encryption modification must be the only operation in the request
+            {"SSESpecification":{},"TableClass":"STANDARD"} | OMP: Server-Side Encryption modification must be the only operation in the request
+            {"DeletionProtectionEnabled":false,"TableClass":"STANDARD"} | OMP: TableClass modification must be the only operation in the request
+            {"GlobalSecondaryIndexUpdates":[{"Update":{"IndexName":"idx1","OnDemandThroughput":{"MaxReadRequestUnits":5}}}],"TableClass":"STANDARD"} | OMP: TableClass modification must be the only operation in the request
+            {"BillingMode":"PAY_PER_REQUEST","OnDemandThroughput":{"MaxReadRequestUnits":5},"TableClass":"STANDARD"} | OMP: TableClass modification must be the only operation in the request
+            {"ProvisionedThroughput":{"ReadCapacityUnits":1,"WriteCapacityUnits":1},"DeletionProtectionEnabled":true} | OMP: DeletionProtection modification must be the only operation in the request
+            {"OnDemandThroughput":{"MaxReadRequestUnits":0},"DeletionProtectionEnabled":true} | OMP: DeletionProtection modification must be the only operation in the request
+            {"ProvisionedThroughput":{"ReadCapacityUnits":1,"WriteCapacityUnits":1},"GlobalSecondaryIndexUpdates":[{"Update":{"IndexName":"idx1","OnDemandThroughput":{"MaxReadRequestUnits":5}}}]} | OMP: OnDemandThroughput can only be combined with BillingMode in an UpdateTable request
+            {"BillingMode":"PAY_PER_REQUEST","StreamSpecification":{"StreamEnabled":true,"StreamViewType":"KEYS_ONLY"},"OnDemandThroughput":{"MaxReadRequestUnits":5}} | OMP: OnDemandThroughput can only be combined with BillingMode in an UpdateTable request
+            {"GlobalSecondaryIndexUpdates":[{"Create":{"IndexName":"idx1","KeySchema":[{"AttributeName":"a","KeyType":"HASH"}],"Projection":{"ProjectionType":"ALL"}}}],"AttributeDefinitions":[{"AttributeName":"a","AttributeType":"S"}],"OnDemandThroughput":{"MaxReadRequestUnits":5}} | Requested resource not found: Table: Missing not found
+            {"BillingMode":"PAY_PER_REQUEST","GlobalSecondaryIndexUpdates":[{"Delete":{"IndexName":"idx1"}}],"OnDemandThroughput":{"MaxReadRequestUnits":5}} | Requested resource not found: Table: Missing not found
+            {"BillingMode":"PAY_PER_REQUEST","StreamSpecification":{"StreamEnabled":true,"StreamViewType":"KEYS_ONLY"}} | Requested resource not found: Table: Missing not found
+            {"OnDemandThroughput":{},"ProvisionedThroughput":{"ReadCapacityUnits":1,"WriteCapacityUnits":1}} | Requested resource not found: Table: Missing not found
+            {"AttributeDefinitions":[{"AttributeName":"a","AttributeType":"S"}],"TableClass":"STANDARD"} | Requested resource not found: Table: Missing not found
+            {"SSESpecification":null,"TableClass":"STANDARD"} | Requested resource not found: Table: Missing not found
+            """)
+    void updateTableRefusesChangesThatDoNotFitTogetherBeforeTheTable(String changes, String message) {
+        ObjectNode request = (ObjectNode) mapper.readTree(changes);
+        request.put("TableName", "Missing");
+
+        AwsException ex = assertThrows(AwsException.class, () -> handler.handle("UpdateTable", request, "us-east-1"));
+
+        assertEquals(message.replace("OMP", "One or more parameter values were invalid").replace("NOTHING",
+                "At least one of ProvisionedThroughput, BillingMode, UpdateStreamEnabled, "
+                        + "GlobalSecondaryIndexUpdates, SSESpecification, ReplicaUpdates, MultiAccountReplicaReady, "
+                        + "ReplicaTransitRoleArn, MultiRegionConsistency, DeletionProtectionEnabled, "
+                        + "OnDemandThroughput, WarmThroughput or TableClass is required"), ex.getMessage());
+    }
+
     @ParameterizedTest
     @CsvSource(delimiter = '|', textBlock = """
             40001 | 1     | 1     | 1     | The requested ReadCapacityUnits, 40001, is above the per table maximum for the account in eu-west-2. Per table maximum: 40000.
@@ -1636,17 +1691,19 @@ class NativeDynamoDbJsonHandlerTest {
 
     @ParameterizedTest
     @CsvSource(delimiter = '|', textBlock = """
-            null                          | STANDARD
-            "STANDARD"                    | STANDARD
-            "STANDARD_INFREQUENT_ACCESS"  | STANDARD_INFREQUENT_ACCESS
+            null                          | {"BillingMode":"PAY_PER_REQUEST"} | STANDARD
+            "STANDARD"                    | {}                                | STANDARD
+            "STANDARD_INFREQUENT_ACCESS"  | {}                                | STANDARD_INFREQUENT_ACCESS
             """)
-    void createAndUpdateTableAcceptNullAndKnownTableClasses(String tableClass, String stored) throws Exception {
+    void createAndUpdateTableAcceptNullAndKnownTableClasses(String tableClass, String otherChange, String stored)
+            throws Exception {
         ObjectNode create = (ObjectNode) json("""
                 {"TableName":"Tbl","BillingMode":"PAY_PER_REQUEST","KeySchema":[{"AttributeName":"pk","KeyType":"HASH"}],
                  "AttributeDefinitions":[{"AttributeName":"pk","AttributeType":"S"}]}
                 """);
         create.set("TableClass", json(tableClass));
-        ObjectNode update = (ObjectNode) json("{\"TableName\":\"Tbl\"}");
+        ObjectNode update = (ObjectNode) json(otherChange);
+        update.put("TableName", "Tbl");
         update.set("TableClass", json(tableClass));
 
         assertEquals(stored, tableClassOf(handler.handle("CreateTable", create, "eu-west-1")));
