@@ -1984,6 +1984,8 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
                 msg.setDeadLetterQueueSourceArn(ownedQueueArn(queue, region));
                 if (queue.isFifo()) {
                     msg.setRetentionStartTimestamp(clock.instant());
+                    // As AWS does, so that messages sent under one deduplication ID stay distinct there.
+                    msg.setMessageDeduplicationId(msg.getMessageId());
                 }
             }
             String dlqStorageKey = regionKey(region, dlqUrl);
