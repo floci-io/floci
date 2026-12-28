@@ -57,8 +57,8 @@ public class ElasticBeanstalkStoredResourceArns implements StoredResourceArns {
     }
 
     /**
-     * Whether Elastic Beanstalk holds the application, version or environment of those names, which settles an ARN
-     * whose names hold a {@code /}.
+     * Whether Elastic Beanstalk holds the application, version, template or environment of those names, which settles
+     * an ARN whose names hold a {@code /}.
      */
     @Override
     public boolean holds(String type, Map<String, String> values) {
