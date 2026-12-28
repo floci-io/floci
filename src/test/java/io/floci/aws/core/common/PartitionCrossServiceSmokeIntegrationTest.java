@@ -57,8 +57,8 @@ class PartitionCrossServiceSmokeIntegrationTest {
             "paymentcryptography", "pipes", "quicksight", "ram", "rds", "redshift", "redshiftserverless",
             "rekognition", "resourceexplorer2", "resourcegroups", "rolesanywhere", "route53", "route53resolver",
             "s3tables", "s3vectors", "sagemaker", "scheduler", "secretsmanager", "servicequotas", "ses", "signer", "sns", "sqs",
-            "stepfunctions", "timestreaminfluxdb", "transfer", "translate", "verifiedpermissions", "wafv2",
-            "xray");
+            "stepfunctions", "textract", "timestreaminfluxdb", "transfer", "translate", "verifiedpermissions",
+            "wafv2", "xray");
 
     private static final String JSON_1_0 = "application/x-amz-json-1.0";
     private static final String JSON_1_1 = "application/x-amz-json-1.1";
@@ -84,6 +84,25 @@ class PartitionCrossServiceSmokeIntegrationTest {
         cleanup.register(() -> signed(region, "rekognition").contentType(JSON_1_1)
                 .header("X-Amz-Target", "RekognitionService.DeleteCollection").body(body).post("/"));
         PartitionMatrix.assertArnIn(partitionCase, arn);
+    }
+
+    /** No Textract answer holds an adapter's ARN, so its tags are asked for by the one it has in the partition. */
+    @ParameterizedTest
+    @MethodSource(PartitionMatrix.NON_COMMERCIAL_CASES)
+    void textractAdapterArn(PartitionCase partitionCase) {
+        String region = offered(partitionCase, "textract");
+        String id = signed(region, "textract").contentType(JSON_1_1)
+                .header("X-Amz-Target", "Textract.CreateAdapter")
+                .body("{\"AdapterName\":\"" + unique("smoke-adapter", partitionCase)
+                        + "\",\"FeatureTypes\":[\"QUERIES\"]}")
+                .post("/").then().statusCode(200).extract().path("AdapterId");
+        cleanup.register(() -> signed(region, "textract").contentType(JSON_1_1)
+                .header("X-Amz-Target", "Textract.DeleteAdapter").body("{\"AdapterId\":\"" + id + "\"}").post("/"));
+        signed(region, "textract").contentType(JSON_1_1)
+                .header("X-Amz-Target", "Textract.ListTagsForResource")
+                .body("{\"ResourceARN\":\"arn:" + partitionCase.partition() + ":textract:" + region
+                        + ":000000000000:/adapters/" + id + "\"}")
+                .post("/").then().statusCode(200);
     }
 
     @ParameterizedTest
