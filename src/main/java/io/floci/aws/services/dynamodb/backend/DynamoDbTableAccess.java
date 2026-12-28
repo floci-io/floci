@@ -136,7 +136,5 @@ public interface DynamoDbTableAccess {
     TableDefinition applyReplicaUpdates(Scope scope, String tableName, List<String> addRegions,
                                         List<String> removeRegions);
 
-    TableDefinition ensureGlobalTable(Scope scope, String tableName);
-
     List<ExplorerResource> resources(String accountId);
 }

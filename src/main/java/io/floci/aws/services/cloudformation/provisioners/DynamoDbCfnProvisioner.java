@@ -1159,8 +1159,7 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
      * no longer declared are removed, so an UpdateStack that edits the Replicas list converges rather
      * than only ever growing. The deployment region is served by the table itself and the service
      * rejects a replica there (as the UpdateTable ReplicaUpdates API does), so it is filtered out of
-     * the reconcile. The table is still marked a global table homed in that region, so DescribeTable
-     * lists the deployment region as an ACTIVE replica alongside the others, as AWS does.
+     * the reconcile. A table that declares no other replica is a regional table, as on AWS.
      */
     private void reconcileGlobalTableReplicas(String tableName, JsonNode props, ProvisionContext ctx) {
         CloudFormationTemplateEngine engine = ctx.engine();
@@ -1179,10 +1178,6 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
 
         Scope scope = new Scope(ctx.accountId(), localRegion);
         TableDefinition table = dynamoDb.tables().describeTable(scope, tableName);
-        // This resource is a global table, so mark it homed in the deployment region even when it
-        // declares no other replica: DescribeTable then lists the home region as an ACTIVE replica,
-        // the single-region global table AWS reports (and CDK TableV2 emits by default).
-        dynamoDb.tables().ensureGlobalTable(scope, tableName);
         reconcileReplicaRegions(scope, tableName, table.getReplicaRegions(), declared);
     }
 

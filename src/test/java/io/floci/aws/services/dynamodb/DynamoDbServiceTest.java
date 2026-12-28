@@ -563,9 +563,21 @@ class DynamoDbServiceTest {
         service.applyReplicaUpdates("Users", List.of("eu-west-1"), List.of(), "us-east-1");
 
         assertEquals("us-east-1", service.describeTable("Users", "us-east-1").getGlobalTableHomeRegion());
-        // The home region stays a global table even after the last replica is removed.
+    }
+
+    @Test
+    void removingTheLastReplicaMakesTheTableRegional() {
+        createUsersTable("us-east-1");
+        service.applyReplicaUpdates("Users", List.of("eu-west-1", "ap-south-1"), List.of(), "us-east-1");
+        service.setDisassociationProtection("Users", false, "us-east-1");
+
         service.applyReplicaUpdates("Users", List.of(), List.of("eu-west-1"), "us-east-1");
         assertEquals("us-east-1", service.describeTable("Users", "us-east-1").getGlobalTableHomeRegion());
+
+        service.applyReplicaUpdates("Users", List.of(), List.of("ap-south-1"), "us-east-1");
+        TableDefinition table = service.describeTable("Users", "us-east-1");
+        assertNull(table.getGlobalTableHomeRegion());
+        assertTrue(table.isDisassociationProtectionEnabled());
     }
 
     @Test
