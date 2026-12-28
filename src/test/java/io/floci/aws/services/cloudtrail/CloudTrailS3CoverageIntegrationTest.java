@@ -24,6 +24,7 @@ import java.util.UUID;
 import java.util.concurrent.ThreadLocalRandom;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
+import static io.floci.aws.testing.EnforcementFixtures.uniqueName;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.contains;
@@ -495,9 +496,9 @@ class CloudTrailS3CoverageIntegrationTest {
 
     @Test
     void requestsRefusedForAnotherExpectedBucketOwnerAreRecordedWithTheirError() throws IOException {
-        String suffix = UUID.randomUUID().toString().substring(0, 8);
-        String bucket = "ct-s3-owner-" + suffix;
-        String logs = startTrail(suffix, bucket);
+        String name = uniqueName("owner");
+        String bucket = "ct-s3-" + name;
+        String logs = startTrail(name, bucket);
         given().when().put("/" + bucket).then().statusCode(200);
         removeBucketAfterTest(bucket);
         given().header("x-amz-expected-bucket-owner", "111122223333").body("one")

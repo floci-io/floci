@@ -1,7 +1,6 @@
 package io.floci.aws.services.s3;
 
-import java.util.UUID;
-
+import static io.floci.aws.testing.EnforcementFixtures.uniqueName;
 import static io.restassured.RestAssured.given;
 
 /** Buckets and objects made through unsigned S3 requests, for tests of what is done with them. */
@@ -12,7 +11,7 @@ final class S3RestFixtures {
 
     /** Creates a bucket whose name starts with {@code prefix} and returns the name. */
     static String createBucket(String prefix) {
-        String bucket = prefix + "-" + UUID.randomUUID().toString().substring(0, 8);
+        String bucket = uniqueName(prefix);
         given().when().put("/" + bucket).then().statusCode(200);
         return bucket;
     }

@@ -4697,12 +4697,12 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
 
     /**
      * Refuses a request whose bucket another account owns than the one it expects, and one whose expected owner is
-     * no AWS account ID, with {@code 400 InvalidBucketOwnerAWSAccountID}. No expected owner, or a bucket that does
-     * not exist, is left to the request itself, which answers {@code NoSuchBucket} for the second.
-     * {@code key} is null for a request on the bucket.
+     * no AWS account ID, an empty value included, with {@code 400 InvalidBucketOwnerAWSAccountID}. No expected
+     * owner (null), or a bucket that does not exist, is left to the request itself, which answers
+     * {@code NoSuchBucket} for the second. {@code key} is null for a request on the bucket.
      */
     public void requireExpectedBucketOwner(String bucketName, String key, String expectedOwner) {
-        if (expectedOwner == null || expectedOwner.isBlank()) {
+        if (expectedOwner == null) {
             return;
         }
         if (!AccountResolver.isAccountId(expectedOwner)) {
