@@ -8,6 +8,8 @@ import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.PaginatedResult;
+import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.SmithyValidationErrors;
@@ -3968,15 +3970,18 @@ public class DynamoDbService implements AccountPurgeable {
         return regions;
     }
 
-    /** ListGlobalTables, optionally narrowed to the tables replicated into one region. */
-    public List<TableDefinition> listGlobalTables(String regionFilter, String region) {
-        return tableStore.scan(k -> k.startsWith(region + "::")).stream()
+    /** One page of ListGlobalTables, optionally narrowed to the tables replicated into one region. */
+    public PaginatedResult<TableDefinition> listGlobalTables(String regionFilter, Integer limit,
+                                                             String exclusiveStartName, String region) {
+        List<TableDefinition> tables = tableStore.scan(k -> k.startsWith(region + "::")).stream()
                 .filter(t -> t.getGlobalTableHomeRegion() != null)
                 .filter(t -> regionFilter == null || regionFilter.isBlank()
                         || regionFilter.equals(t.getGlobalTableHomeRegion())
                         || t.getReplicaRegions().contains(regionFilter))
                 .sorted(Comparator.comparing(TableDefinition::getTableName))
                 .toList();
+        return Pagination.paginateUnencoded(tables, TableDefinition::getTableName, limit, exclusiveStartName,
+                MAX_TABLE_NAMES_PER_PAGE, Integer.MAX_VALUE, DynamoDbTableNames.MAX_NAME_LENGTH, "ValidationException");
     }
 
     /**
