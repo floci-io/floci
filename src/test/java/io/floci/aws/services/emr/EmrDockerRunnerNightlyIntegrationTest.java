@@ -25,6 +25,7 @@ import org.apache.commons.compress.compressors.gzip.GzipCompressorOutputStream;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import software.amazon.awssdk.core.sync.RequestBody;
@@ -50,6 +51,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.TreeMap;
 import java.util.UUID;
+import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -98,6 +100,11 @@ class EmrDockerRunnerNightlyIntegrationTest {
             for word in sorted(counts):
                 print(word + "\\t" + str(counts[word]))
             """;
+
+    // Where a check of a cluster's TLS writes the zip file's certificate in a node's container, and the curl that
+    // fetches a page trusting it, its answer an error where the fetch fails.
+    private static final String CERTIFICATE_FILE = "/tmp/floci-ca.pem";
+    private static final String CURL_TRUSTING_CERTIFICATE = "curl -sSf -m 20 --cacert " + CERTIFICATE_FILE + " ";
 
     @RegisterExtension
     final PartitionCleanup cleanup = new PartitionCleanup();
@@ -419,10 +426,11 @@ class EmrDockerRunnerNightlyIntegrationTest {
     }
 
     @Test
-    void aClusterWhoseSecurityConfigurationEncryptsInTransitServesItsShuffleAndHdfsWebOverTlsWithItsPemCertificates() {
+    @Timeout(value = 5, unit = TimeUnit.MINUTES)
+    void aClusterWhoseInTransitEncryptionServesItsShuffleAndWebInterfacesOverTlsWithItsPemCertificates() {
         String securityConfiguration = inTransitSecurityConfiguration();
         startCluster("[]", null, ",{\"Name\":\"core\",\"InstanceRole\":\"CORE\",\"InstanceType\":\"m5.xlarge\","
-                + "\"InstanceCount\":1}", securityConfiguration);
+                + "\"InstanceCount\":1}", securityConfiguration, "[{\"Name\":\"Hadoop\"},{\"Name\":\"Hive\"}]");
 
         // Its reducer, on the core node, fetches the mapper's output from the node's NodeManager, which serves it only
         // over TLS.
@@ -432,22 +440,35 @@ class EmrDockerRunnerNightlyIntegrationTest {
         assertEquals(WORD_COUNTS, counts("shuffled/"));
         // With the certificate of the zip file, valid for the node's name.
         String core = ContainerStorageHelper.dockerName(config, "emr-" + clusterId + "-node-1-1");
-        ContainerExec.Result handshake = ContainerExec.runMerged(lifecycle.getDockerClient(), core,
-                new String[]{"bash", "-c", "printf '%s' \"$1\" > /tmp/floci-ca.pem && openssl s_client"
-                        + " -connect \"$(hostname):13562\" -CAfile /tmp/floci-ca.pem -verify_return_error"
-                        + " -verify_hostname \"$(hostname)\" < /dev/null", "_",
-                EmrCertificateFixtures.CERTIFICATE.certificatePem()}, 120);
+        ContainerExec.Result handshake = trustingCertificate(core, "openssl s_client -connect \"$(hostname):13562\""
+                + " -CAfile " + CERTIFICATE_FILE + " -verify_return_error -verify_hostname \"$(hostname)\""
+                + " < /dev/null");
         assertEquals(0, handshake.exitCode(), handshake.summary());
         assertTrue(handshake.stdout().contains("Verify return code: 0 (ok)"), handshake.stdout());
         // Its DataNode, and the primary node's NameNode, serve their web interfaces over TLS with it as well, valid
         // for their names, and over HTTP beside.
-        ContainerExec.Result web = ContainerExec.runMerged(lifecycle.getDockerClient(), core,
-                new String[]{"bash", "-c", "printf '%s' \"$1\" > /tmp/floci-ca.pem"
-                        + " && for url in \"https://$FLOCI_HDFS_HOST:9871\" \"https://$(hostname):9865\""
-                        + " \"http://$FLOCI_HDFS_HOST:9870\" \"http://$(hostname):9864\"; do"
-                        + " curl -sSf -m 20 --cacert /tmp/floci-ca.pem \"$url/jmx\" > /dev/null || exit; done", "_",
-                EmrCertificateFixtures.CERTIFICATE.certificatePem()}, 120);
+        ContainerExec.Result web = answerTrustingCertificate(core, "https://$FLOCI_HDFS_HOST:9871/jmx",
+                "https://$(hostname):9865/jmx", "http://$FLOCI_HDFS_HOST:9870/jmx", "http://$(hostname):9864/jmx");
         assertEquals(0, web.exitCode(), web.summary());
+        // Its emr-7.5.0's ResourceManager, timeline server and JobHistory server on the primary node, and the node's
+        // NodeManager, serve theirs over TLS alone, the first two on their HTTP ports; the cluster got ready and ran
+        // its job reading them so.
+        ContainerExec.Result yarnWeb = answerTrustingCertificate(core,
+                "https://$FLOCI_HDFS_HOST:8088/ws/v1/cluster/info", "https://$FLOCI_HDFS_HOST:8188/ws/v1/timeline",
+                "https://$FLOCI_HDFS_HOST:19890/ws/v1/history/info", "https://$(hostname):8044/ws/v1/node/info");
+        assertEquals(0, yarnWeb.exitCode(), yarnWeb.summary());
+        // Its ResourceManager's HTTP is closed.
+        ContainerExec.Result http = trustingCertificate(core,
+                "! curl -s -m 20 -o /dev/null \"http://$FLOCI_HDFS_HOST:8088/ws/v1/cluster/info\"");
+        assertEquals(0, http.exitCode(), http.summary());
+        // A Hive query's Tez application master, on the core node, logs its DAG to the timeline server over TLS,
+        // trusting the certificates as the node's Hadoop configuration says.
+        assertEquals("COMPLETED",
+                runStep("command-runner.jar", "hive", "-e", "CREATE TABLE tls_rows AS SELECT 1 AS x"));
+        ContainerExec.Result dags = trustingCertificate(core,
+                CURL_TRUSTING_CERTIFICATE + "\"https://$FLOCI_HDFS_HOST:8188/ws/v1/timeline/TEZ_DAG_ID\"");
+        assertEquals(0, dags.exitCode(), dags.summary());
+        assertTrue(dags.stdout().contains("\"entitytype\":\"TEZ_DAG_ID\""), dags.stdout());
     }
 
     @Test
@@ -636,16 +657,39 @@ class EmrDockerRunnerNightlyIntegrationTest {
 
     /** The same, with {@code securityConfiguration} as its SecurityConfiguration when that is not null. */
     private void startCluster(String configurations, String logUri, String moreGroups, String securityConfiguration) {
+        startCluster(configurations, logUri, moreGroups, securityConfiguration,
+                "[{\"Name\":\"Hadoop\"},{\"Name\":\"Spark\"}]");
+    }
+
+    /** The same, running {@code applications}, the cluster's Applications, in place of Hadoop and Spark. */
+    private void startCluster(String configurations, String logUri, String moreGroups, String securityConfiguration,
+                              String applications) {
         clusterId = emr("RunJobFlow", "{\"Name\":\"docker-runner\",\"ReleaseLabel\":\"emr-7.5.0\","
                 + (logUri == null ? "" : "\"LogUri\":\"" + logUri + "\",")
                 + (securityConfiguration == null ? ""
                         : "\"SecurityConfiguration\":\"" + securityConfiguration + "\",")
-                + "\"Applications\":[{\"Name\":\"Hadoop\"},{\"Name\":\"Spark\"}],"
+                + "\"Applications\":" + applications + ","
                 + "\"Configurations\":" + configurations + ","
                 + "\"Instances\":{\"KeepJobFlowAliveWhenNoSteps\":true,\"InstanceGroups\":[{\"Name\":\"primary\","
                 + "\"InstanceRole\":\"MASTER\",\"InstanceType\":\"m5.xlarge\",\"InstanceCount\":1}" + moreGroups + "]}}")
                 .then().statusCode(200).extract().jsonPath().getString("JobFlowId");
         cleanup.register(() -> terminateClusterAndAwaitCleanup(clusterId, emrService));
+    }
+
+    // Runs command with bash in container, the zip file's certificate written to CERTIFICATE_FILE first, its output
+    // merged, two minutes given.
+    private ContainerExec.Result trustingCertificate(String container, String command) {
+        return ContainerExec.runMerged(lifecycle.getDockerClient(), container, new String[]{"bash", "-c",
+                "printf '%s' \"$1\" > " + CERTIFICATE_FILE + " && " + command, "_",
+                EmrCertificateFixtures.CERTIFICATE.certificatePem()}, 120);
+    }
+
+    // Fetches each of urls from container, trusting the zip file's certificate, the command failing at the first one
+    // that does not answer.
+    private ContainerExec.Result answerTrustingCertificate(String container, String... urls) {
+        String quoted = Arrays.stream(urls).map(url -> "\"" + url + "\"").collect(Collectors.joining(" "));
+        return trustingCertificate(container, "for url in " + quoted + "; do " + CURL_TRUSTING_CERTIFICATE
+                + "\"$url\" > /dev/null || exit; done");
     }
 
     /**

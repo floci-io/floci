@@ -309,7 +309,8 @@ public class EmrAppUiService implements AppUiRoutes {
         grants.values().removeIf(grant -> !now.isBefore(grant.expires()));
         String secret = secret();
         Grant grant = new Grant(regionResolver.getAccountId(), regionResolver.getRegion(), cluster.getId(),
-                interfaces.primaryHost(), interfaces.ports(), now.plus(VALIDITY), new ConcurrentHashMap<>(), history);
+                interfaces.primaryHost(), interfaces.ports(), interfaces.tlsPorts(), now.plus(VALIDITY),
+                new ConcurrentHashMap<>(), history);
         grants.put(secret, grant);
         boolean ready;
         if (history) {
@@ -363,11 +364,12 @@ public class EmrAppUiService implements AppUiRoutes {
     }
 
     // The interface's port on the primary node, where Floci serves it: an application master's UI through the
-    // ResourceManager's web proxy.
+    // ResourceManager's web proxy, and the JobHistory server's on its HTTPS port where it serves HTTPS.
     private static Integer portOf(String type, EmrService.WebInterfaces interfaces) {
         int port = switch (type) {
             case RESOURCE_MANAGER, APPLICATION_MASTER -> EmrClusterStorage.RESOURCE_MANAGER_WEB_PORT;
-            case JOB_HISTORY_SERVER -> EmrServerlessSparkRunner.JOB_HISTORY_WEB_PORT;
+            case JOB_HISTORY_SERVER -> interfaces.ports().contains(EmrServerlessSparkRunner.JOB_HISTORY_HTTPS_PORT)
+                    ? EmrServerlessSparkRunner.JOB_HISTORY_HTTPS_PORT : EmrServerlessSparkRunner.JOB_HISTORY_WEB_PORT;
             case SPARK_HISTORY_SERVER -> EmrServerlessSparkRunner.SPARK_HISTORY_WEB_PORT;
             case YARN_TIMELINE_SERVICE -> EmrClusterStorage.TIMELINE_WEB_PORT;
             case TEZ_UI -> EmrClusterStorage.TEZ_UI_PORT;
@@ -407,7 +409,7 @@ public class EmrAppUiService implements AppUiRoutes {
      * interfaces' ports; when it expires; and where Floci reaches each port, once found.
      */
     private record Grant(String accountId, String region, String clusterId, String primaryHost, Set<Integer> ports,
-                         Instant expires, Map<Integer, Found> endpoints, boolean history) {
+                         Set<Integer> tlsPorts, Instant expires, Map<Integer, Found> endpoints, boolean history) {
     }
 
     // Where Floci found a port of the cluster's own primary node's container, and when, which is asked again once
@@ -472,18 +474,22 @@ public class EmrAppUiService implements AppUiRoutes {
             grant.endpoints().put(port, found);
         }
         // The node's daemons write links to one another by the node's name, which the browser reaches as each
-        // interface's own host, under this one's Floci host and port.
+        // interface's own host, under this one's Floci host and port; those that serve HTTPS, with https.
         Map<String, String> rewrites = new LinkedHashMap<>();
         for (int other : grant.ports()) {
             rewrites.put("http://" + grant.primaryHost() + ":" + other, host.origin(scheme, other));
+            if (grant.tlsPorts().contains(other)) {
+                rewrites.put("https://" + grant.primaryHost() + ":" + other, host.origin(scheme, other));
+            }
         }
         // A live interface in use keeps its cluster busy for an AutoTerminationPolicy.
         if (!grant.history()) {
             clusters.interfaceUsed(grant.accountId(), grant.clusterId());
         }
         Found routed = found;
-        return new AppUiRoute(found.endpoint().host(), found.endpoint().port(), rewrites,
+        AppUiRoute route = new AppUiRoute(found.endpoint().host(), found.endpoint().port(), rewrites,
                 () -> grant.endpoints().remove(port, routed), 0, null);
+        return grant.tlsPorts().contains(port) ? route.withTls() : route;
     }
 
     /** What a page link names: an interface of a cluster, for an application or none, and when it expires. */
