@@ -27,6 +27,7 @@ import regen_amplifyuibuilder_shapes
 import regen_apigateway_documentation_shapes
 import regen_apigateway_shapes
 import regen_apigateway_stage_shapes
+import regen_appconfig_shapes
 import regen_appintegrations_shapes
 import regen_athena_shapes
 import regen_bcm_data_exports_shapes
@@ -570,6 +571,8 @@ def test_build_constraints_output_is_stable():
     (regen_bcm_data_exports_shapes, "bcm-data-exports/2023-11-26", "bcm-data-exports-request-shapes.json", {}),
     (regen_identitystore_shapes, "identitystore/2020-06-15", "identitystore-request-shapes.json", {}),
     (regen_cognito_identity_shapes, "cognito-identity/2014-06-30", "cognito-identity-request-shapes.json", {}),
+    (regen_appconfig_shapes, "appconfig/2019-10-09", "appconfig-request-shapes.json",
+     {"prepare": regen_appconfig_shapes.prepare, "sensitive": True}),
     (regen_marketplace_reporting_shapes, "marketplace-reporting/2018-05-10",
      "marketplace-reporting-request-shapes.json", {}),
     (regen_marketplace_discovery_shapes, "marketplace-discovery/2026-02-05",
@@ -719,6 +722,7 @@ def test_the_amplify_enums_take_the_recorded_order_and_refuse_a_stale_one():
     regen_bcm_data_exports_shapes,
     regen_identitystore_shapes,
     regen_cognito_identity_shapes,
+    regen_appconfig_shapes,
     regen_marketplace_reporting_shapes,
     regen_marketplace_discovery_shapes,
     regen_cloudmap_shapes,
