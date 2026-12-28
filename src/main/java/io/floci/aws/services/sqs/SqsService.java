@@ -1709,7 +1709,7 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
         if (MessagingIds.isValid(value)) {
             return;
         }
-        String reason = parameter + " can only include alphanumeric and punctuation characters. 1 to 128 in length";
+        String reason = parameter + " " + MessagingIds.RULE;
         throw new AwsException("InvalidParameterValue", inBatch ? reason
                 : "Value " + value + " for parameter " + parameter + " is invalid. Reason: " + reason + ".", 400);
     }

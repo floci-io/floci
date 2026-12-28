@@ -299,8 +299,7 @@ final class SnsPublishChecks {
     }
 
     private static AwsException invalidIdPattern(String name) {
-        return invalidParameter("The " + name + " parameter can only include alphanumeric and punctuation"
-                + " characters. 1 to 128 in length");
+        return invalidParameter("The " + name + " parameter " + MessagingIds.RULE);
     }
 
     static void checkBatchShape(List<Map<String, Object>> entries) {
