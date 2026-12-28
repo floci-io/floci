@@ -450,6 +450,11 @@ lists them among the condition keys of `AssumeRole`, so an identity policy can r
 `"sts:RoleSessionName": "${aws:username}"`, or an external ID, and a `Deny` conditioned on any of them applies only
 when it matches.
 
+The trust policy reads the [global condition keys](iam.md#condition-keys-floci-populates) of the request as
+well, `aws:SourceIp`, `aws:SecureTransport`, `aws:RequestedRegion` and `aws:CurrentTime` among them. The trust
+policy of `AssumeRoleWithSAML` and `AssumeRoleWithWebIdentity` reads them too, with enforcement off as with it
+on. No AWS credentials sign these two, so they carry no key of a signer, such as `aws:PrincipalIsAWSService`.
+
 The trust policy is the role's resource-based policy, and IAM enforcement evaluates it as it does a bucket or a
 queue policy, with the role as its resource, since a trust policy names no `Resource`. Within the role's account, an
 `Allow` that names the caller grants the call without an identity policy of the caller's: the
