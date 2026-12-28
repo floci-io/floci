@@ -14,6 +14,7 @@ import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.time.Instant;
 import java.util.List;
 import java.util.stream.Stream;
 
@@ -237,6 +238,38 @@ class CloudFormationKmsKeyPropertiesIntegrationTest {
         CfnRequests.deploy("CreateStack", stack, template(rotation(period)), auth, "ROLLBACK_COMPLETE");
 
         assertEquals(keysBefore, kms(account, "ListKeys", everyKey).getList("Keys"));
+    }
+
+    @Test
+    void deletingTheStackSchedulesTheKeyForDeletionAfterItsPendingWindow() {
+        assertEquals(30, deletionWindowAfter(template("")));
+        assertEquals(7, deletionWindowAfter(template(pendingWindow(7))));
+        assertEquals(10, deletionWindowAfter(template(pendingWindow(7)), template(pendingWindow(10))));
+        assertEquals(30, deletionWindowAfter(template(pendingWindow(7)), template("")));
+        assertEquals(7, deletionWindowAfter(template(pendingWindow(7)), failing(template(pendingWindow(10)))));
+    }
+
+    /** Creates a stack, updates it with each of {@code updates}, deletes it, and returns the key's waiting days. */
+    private static long deletionWindowAfter(String template, String... updates) {
+        String account = TestAccounts.randomId();
+        String stack = "kms-cfn-window-" + account;
+        String auth = EnforcementFixtures.auth(account, "cloudformation");
+        CfnRequests.deploy("CreateStack", stack, template, auth, "CREATE_COMPLETE");
+        String keyId = CfnRequests.physicalId(stack, KEY_RESOURCE, auth);
+        for (String update : updates) {
+            CfnRequests.deploy("UpdateStack", stack, update, auth,
+                    update.contains("BadSecret") ? "UPDATE_ROLLBACK_COMPLETE" : "UPDATE_COMPLETE");
+        }
+
+        CfnStackWaits.deleteStack(stack, auth);
+
+        JsonPath key = kms(account, "DescribeKey", "{\"KeyId\":\"%s\"}".formatted(keyId));
+        assertEquals("PendingDeletion", key.getString("KeyMetadata.KeyState"));
+        return Math.round((key.getDouble("KeyMetadata.DeletionDate") - Instant.now().getEpochSecond()) / 86400);
+    }
+
+    private static String pendingWindow(int days) {
+        return "\"PendingWindowInDays\": " + days;
     }
 
     private static int rotationPeriod(String account, String keyId) {
