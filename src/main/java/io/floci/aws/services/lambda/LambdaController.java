@@ -264,8 +264,10 @@ public class LambdaController {
         try {
             @SuppressWarnings("unchecked")
             Map<String, Object> request = objectMapper.readValue(body, Map.class);
+            // The function is updated in its own account, and its S3 object read in the caller's.
+            String codeAccount = regionResolver.getAccountId();
             LambdaFunction fn = lambdaService.inNamedAccountOfFunction(region, functionName,
-                    () -> lambdaService.updateFunctionCode(region, functionName, request));
+                    () -> lambdaService.updateFunctionCode(region, functionName, request, codeAccount));
             return Response.ok(buildFunctionConfiguration(fn)).build();
         } catch (AwsException e) {
             throw e;

@@ -162,6 +162,8 @@ part in authorizing calls to the function:
   version, and the event-invoke configuration operations act on that version's configuration. The guide's
   table of operations limited to a version does not list the others, which act on the whole function:
   given another account's function, they refuse a name ending in a version or alias.
+  `UpdateFunctionCode` reads the `S3Bucket` it names in the caller's account, with `DryRun` too, so a
+  caller deploys from its own bucket, never from one of that name in the function's account.
   `ListTags`, `TagResource` and `UntagResource`, which name their resource by a full ARN alone, do
   the same for a function; the Resource Groups Tagging API acts in the caller's account only.
   `lambda-cross-account-actions.json` holds the guide's list, which the generated table reads.
@@ -475,6 +477,9 @@ This allows you to update your Lambda code by simply re-uploading your ZIP to S3
 
 Published versions retain their own code snapshots. Reactive sync updates only `$LATEST`;
 publication and extraction share the per-function lock so a version cannot capture a partial update.
+
+A function another account's `UpdateFunctionCode` deployed from its own bucket follows that bucket: an
+upload to a bucket of the same name in the function's own account does not redeploy it.
 
 ### Example
 

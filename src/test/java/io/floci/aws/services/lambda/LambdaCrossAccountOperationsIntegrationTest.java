@@ -2,8 +2,10 @@ package io.floci.aws.services.lambda;
 
 import io.floci.aws.services.lambda.LambdaCrossAccountOperations.Operation;
 import io.floci.aws.services.lambda.launcher.LambdaRuntimeLauncher;
+import io.floci.aws.services.s3.model.S3Checksum;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcementProfile;
+import io.floci.aws.testing.LambdaCodeFixtures;
 import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.InjectMock;
@@ -17,6 +19,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.net.URI;
 import java.util.List;
@@ -29,6 +32,7 @@ import static io.floci.aws.services.lambda.LambdaCrossAccountOperations.answer;
 import static io.floci.aws.services.lambda.LambdaCrossAccountOperations.state;
 import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.startsWith;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.mockito.ArgumentMatchers.any;
@@ -97,6 +101,53 @@ class LambdaCrossAccountOperationsIntegrationTest {
             assertNotEquals(ownersBefore, state(OWNER, theirs));
         }
         assertEquals(callersBefore, state(CALLER, own));
+    }
+
+    /**
+     * UpdateFunctionCode's {@code S3Bucket} "can be in a different Amazon Web Services account" from the function's:
+     * it is the caller's, for a dry run too, and an upload to it redeploys the function.
+     */
+    @Test
+    void anUpdateDeploysTheObjectOfTheCallersBucket() {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String theirs = LambdaCrossAccountOperations.createFunction(cleanup, OWNER, "shared-" + suffix, 1);
+        String user = userUpdatingCode(suffix, theirs);
+        String bucket = "code-" + suffix;
+        byte[] callers = LambdaCodeFixtures.nodeJsZip("exports.handler = async () => 'caller';");
+        byte[] owners = LambdaCodeFixtures.nodeJsZip("exports.handler = async () => 'owner';");
+        LambdaRestFixtures.putCode(cleanup, CALLER, bucket, "code.zip", callers);
+        String before = state(OWNER, theirs);
+
+        LambdaRestFixtures.updateCodeFromS3(user, theirs, bucket, "code.zip", true).then().statusCode(200);
+        assertEquals(before, state(OWNER, theirs));
+
+        LambdaRestFixtures.updateCodeFromS3(user, theirs, bucket, "code.zip", false).then().statusCode(200)
+                .body("FunctionArn", equalTo(theirs)).body("CodeSha256", equalTo(S3Checksum.sha256Base64(callers)));
+        LambdaRestFixtures.putCode(cleanup, OWNER, bucket, "code.zip", owners);
+        assertEquals(S3Checksum.sha256Base64(callers), LambdaRestFixtures.codeSha256(OWNER, theirs));
+        LambdaRestFixtures.updateCodeFromS3(user, theirs, bucket, "code.zip", false).then().statusCode(200)
+                .body("CodeSha256", equalTo(S3Checksum.sha256Base64(callers)));
+
+        byte[] next = LambdaCodeFixtures.nodeJsZip("exports.handler = async () => 'next';");
+        LambdaRestFixtures.putCode(cleanup, CALLER, bucket, "code.zip", next);
+        assertEquals(S3Checksum.sha256Base64(next), LambdaRestFixtures.codeSha256(OWNER, theirs));
+    }
+
+    @ParameterizedTest(name = "DryRun {0}")
+    @ValueSource(booleans = {true, false})
+    void anUpdateDoesNotReadTheBucketOfTheFunctionsAccount(boolean dryRun) {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String theirs = LambdaCrossAccountOperations.createFunction(cleanup, OWNER, "shared-" + suffix, 1);
+        String user = userUpdatingCode(suffix, theirs);
+        String bucket = "code-" + suffix;
+        LambdaRestFixtures.putCode(cleanup, OWNER, bucket, "code.zip",
+                LambdaCodeFixtures.nodeJsZip("exports.handler = async () => 'owner';"));
+        String before = state(OWNER, theirs);
+
+        LambdaRestFixtures.updateCodeFromS3(user, theirs, bucket, "code.zip", dryRun).then().statusCode(400)
+                .body("message", startsWith("Unable to fetch code from s3://" + bucket + "/code.zip"));
+
+        assertEquals(before, state(OWNER, theirs));
     }
 
     @Test
@@ -200,6 +251,13 @@ class LambdaCrossAccountOperationsIntegrationTest {
                 "UpdateFunctionCode");
         return LambdaCrossAccountOperations.operations().stream()
                 .filter(operation -> names.contains(operation.name())).toList();
+    }
+
+    /** A user of {@code CALLER} whom its policy and that function's allow to update its code. */
+    private String userUpdatingCode(String suffix, String function) {
+        LambdaRestFixtures.addPermission(OWNER, function, null,
+                Map.of("Principal", CALLER, "Action", "lambda:UpdateFunctionCode"));
+        return userAllowed(suffix, "lambda:UpdateFunctionCode", function);
     }
 
     /** Creates an IAM user of {@code CALLER} allowed {@code action} on that function, registering its removal. */

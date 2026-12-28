@@ -840,7 +840,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
                 if ("hot-reload".equals(s3Bucket)) {
                     applyHotReload(fn, s3Key);
                 } else {
-                    extractZipCodeFromS3(fn, s3Bucket, s3Key, region);
+                    extractZipCodeFromS3(fn, s3Bucket, s3Key, ownerAccount(fn), region);
                 }
             }
         }
@@ -1118,7 +1118,18 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
                 + ("$LATEST".equals(version) ? "" : "%020d".formatted(Long.parseLong(version)));
     }
 
+    /** {@link #updateFunctionCode(String, String, Map, String)} of a function of the caller's own account. */
     public LambdaFunction updateFunctionCode(String region, String functionName, Map<String, Object> request) {
+        return updateFunctionCode(region, functionName, request, regionResolver.getAccountId());
+    }
+
+    /**
+     * UpdateFunctionCode, reading the {@code S3Bucket} it names as {@code codeAccount}'s: the account of the request,
+     * which another account's function policy can let update that function, from a bucket that "can be in a different
+     * Amazon Web Services account".
+     */
+    public LambdaFunction updateFunctionCode(String region, String functionName, Map<String, Object> request,
+                                             String codeAccount) {
         // Read before the lookup: AWS refuses a DryRun that isn't a boolean ahead of an unknown function.
         booleanMember(request, "DryRun");
         LambdaFunction fn = getFunction(region, functionName);
@@ -1135,7 +1146,8 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
                 ? null : resolveImageUri(imageUri);
         synchronized (lockForConcurrencyOp(fn.getFunctionArn())) {
             // Read again under the lock: a DeleteFunction during the lookup must not be undone by saving the old object.
-            return updateFunctionCodeLocked(region, getFunction(region, functionName), request, resolvedImageUri);
+            return updateFunctionCodeLocked(region, getFunction(region, functionName), request, resolvedImageUri,
+                    codeAccount);
         }
     }
 
@@ -1172,7 +1184,8 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     }
 
     private LambdaFunction updateFunctionCodeLocked(String region, LambdaFunction fn,
-                                                    Map<String, Object> request, String resolvedImageUri) {
+                                                    Map<String, Object> request, String resolvedImageUri,
+                                                    String codeAccount) {
         String functionName = fn.getFunctionName();
         List<String> architectures = validateArchitectures(request.get("Architectures"));
 
@@ -1186,7 +1199,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         if (booleanMember(request, "DryRun")) {
             // A dry run changes nothing and publishes no version; AWS looks the function up first (measured in
             // us-east-1). The code it names must still be one the update could take, short of unpacking it.
-            checkCodeSource(zipFileBase64, s3Bucket, s3Key);
+            checkCodeSource(zipFileBase64, s3Bucket, s3Key, codeAccount, region);
             return fn;
         }
 
@@ -1194,6 +1207,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
             extractZipCode(fn, zipFileBase64, region);
             fn.setS3Bucket(null);
             fn.setS3Key(null);
+            fn.setS3BucketAccountId(null);
         }
         if (imageUri != null) {
             synchronized (lockForImageUriPair(fn.getFunctionArn())) {
@@ -1205,7 +1219,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
             if ("hot-reload".equals(s3Bucket)) {
                 applyHotReload(fn, s3Key);
             } else {
-                extractZipCodeFromS3(fn, s3Bucket, s3Key, region);
+                extractZipCodeFromS3(fn, s3Bucket, s3Key, codeAccount, region);
             }
         }
 
@@ -3066,6 +3080,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
             snapshot.setCodeSigningConfigArn(fn.getCodeSigningConfigArn());
             snapshot.setS3Bucket(fn.getS3Bucket());
             snapshot.setS3Key(fn.getS3Key());
+            snapshot.setS3BucketAccountId(fn.getS3BucketAccountId());
             snapshot.setHotReloadHostPath(fn.getHotReloadHostPath());
             snapshot.setImageUri(fn.getImageUri());
             snapshot.setResolvedImageUri(fn.getResolvedImageUri());
@@ -4536,25 +4551,29 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
                 && "kubernetes".equalsIgnoreCase(config.services().lambda().executor().trim());
     }
 
-    private void extractZipCodeFromS3(LambdaFunction fn, String s3Bucket, String s3Key, String region) {
-        DeploymentPackage zip = fetchCode(s3Bucket, s3Key, () -> readS3Package(fn, s3Bucket, s3Key, region));
+    /** Deploys the object at {@code s3://s3Bucket/s3Key}, the bucket of that name of {@code codeAccount}. */
+    private void extractZipCodeFromS3(LambdaFunction fn, String s3Bucket, String s3Key, String codeAccount,
+                                      String region) {
+        DeploymentPackage zip = fetchCode(s3Bucket, s3Key, codeAccount, region,
+                () -> readS3Package(fn, s3Bucket, s3Key, region));
         try (zip) {
             extractZipCodePackage(fn, zip, region);
         }
         fn.setS3Bucket(s3Bucket);
         fn.setS3Key(s3Key);
+        fn.setS3BucketAccountId(codeAccount.equals(ownerAccount(fn)) ? null : codeAccount);
     }
 
     /**
-     * Reads the code at {@code s3://s3Bucket/s3Key} with {@code read}, refusing it as {@code UpdateFunctionCode} does
-     * when S3 isn't available or the object can't be read.
+     * Reads the code at {@code s3://s3Bucket/s3Key} with {@code read} in {@code codeAccount}, refusing it as
+     * {@code UpdateFunctionCode} does when S3 isn't available or the object can't be read.
      */
-    private <T> T fetchCode(String s3Bucket, String s3Key, Callable<T> read) {
+    private <T> T fetchCode(String s3Bucket, String s3Key, String codeAccount, String region, Callable<T> read) {
         if (s3Service == null) {
             throw new AwsException("ServiceUnavailableException", "S3 service not available", 503);
         }
         try {
-            return read.call();
+            return isAnotherAccount(codeAccount) ? RequestScopes.callAsChecked(codeAccount, region, read) : read.call();
         } catch (Exception e) {
             throw new AwsException("InvalidParameterValueException",
                     "Unable to fetch code from s3://" + s3Bucket + "/" + s3Key + ": " + e.getMessage(), 400);
@@ -4572,7 +4591,8 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
      * The checks {@code UpdateFunctionCode} makes on the code it names before unpacking it: an inline ZIP's size,
      * a hot-reload path, and an S3 object that can be read.
      */
-    private void checkCodeSource(String zipFileBase64, String s3Bucket, String s3Key) {
+    private void checkCodeSource(String zipFileBase64, String s3Bucket, String s3Key, String codeAccount,
+                                 String region) {
         if (zipFileBase64 != null) {
             requireDirectUploadSize(zipFileBase64);
         }
@@ -4583,7 +4603,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
             HotReloadPathPolicy.dockerHostPath(config, s3Key);
             return;
         }
-        fetchCode(s3Bucket, s3Key, () -> s3Service.headObject(s3Bucket, s3Key));
+        fetchCode(s3Bucket, s3Key, codeAccount, region, () -> s3Service.headObject(s3Bucket, s3Key));
     }
 
     private void applyHotReload(LambdaFunction fn, String hostPath) {
@@ -4592,6 +4612,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         fn.setCodeLocalPath(null);
         fn.setS3Bucket(null);
         fn.setS3Key(null);
+        fn.setS3BucketAccountId(null);
         fn.setCodeSizeBytes(0);
         fn.setCodeSha256("");
         LOG.infov("Hot-reload configured for function {0}: bind-mounting {1}", fn.getFunctionName(), resolvedHostPath);
@@ -5562,12 +5583,11 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
             if (!event.bucketName().equals(fn.getS3Bucket()) || !event.key().equals(fn.getS3Key())) {
                 continue;
             }
-            // A function reads its code from the bucket its name resolves to in the function's own account, so
-            // only a function whose bucket is the one written redeploys: another account's same-named bucket
-            // must not replace its code.
+            // A function reads its code from the bucket its name resolves to in the account that deployed it
+            // (codeBucketOwner), so only a function whose bucket is the one written redeploys: another account's
+            // same-named bucket must not replace its code.
             String ownerAccountId = ownerAccount(fn);
-            if (writtenOwner == null
-                    || !writtenOwner.equals(RequestScopes.callAs(ownerAccountId, () -> bucketOwner(event.bucketName())))) {
+            if (writtenOwner == null || !writtenOwner.equals(codeBucketOwner(fn))) {
                 continue;
             }
             String region = regionResolver.regionOf(fn.getFunctionArn());
@@ -5599,6 +5619,15 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         } catch (AwsException noSuchBucket) {
             return null;
         }
+    }
+
+    /**
+     * The account that owns the bucket the function's code was deployed from, or null when none does: the one its name
+     * resolves to in the function's own account, or in the other account that updated it from a bucket of its own.
+     */
+    private String codeBucketOwner(LambdaFunction fn) {
+        String account = fn.getS3BucketAccountId() != null ? fn.getS3BucketAccountId() : ownerAccount(fn);
+        return RequestScopes.callAs(account, () -> bucketOwner(fn.getS3Bucket()));
     }
 
     /** Re-reads the function, which may have been redeployed or deleted while the sync was queued. */
@@ -5638,6 +5667,10 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
             return;
         }
         if (bucketName.equals(fn.getS3Bucket()) && key.equals(fn.getS3Key())) {
+            // An update since the upload may have deployed from another account's bucket of that name.
+            if (!Objects.equals(codeBucketOwner(fn), bucketOwner(bucketName))) {
+                return;
+            }
             LOG.infov("Reactive S3 Sync: updating function {0} from s3://{1}/{2}",
                     fn.getFunctionName(), bucketName, key);
             try {
