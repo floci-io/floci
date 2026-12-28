@@ -1,6 +1,5 @@
 package io.floci.aws.core.common;
 
-import io.floci.aws.core.common.auth.SigV4Canonicalization;
 import tools.jackson.databind.JsonNode;
 
 import java.nio.charset.StandardCharsets;
@@ -41,7 +40,7 @@ record SdkQueryRequest(Map<String, List<String>> headers, byte[] body, String si
     private record Form(JsonNode shapes, boolean ec2, List<String> parameters) {
 
         void add(String name, String value) {
-            parameters.add(SigV4Canonicalization.uriEncode(name) + "=" + SigV4Canonicalization.uriEncode(value));
+            parameters.add(SdkRestJsonRequest.parameter(name, value));
         }
 
         void value(String name, String shapeName, JsonNode value) {
