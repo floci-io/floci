@@ -2,6 +2,7 @@ package io.floci.aws.services.acm.model;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.time.Instant;
@@ -46,6 +47,11 @@ public class Certificate {
     private String certAuthorityArn;
     private List<DomainValidation> domainValidationOptions;
     private String idempotencyToken;
+    /** True once the certificate has been exported. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private Boolean exported;
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private Instant revokedAt;
 
     public Certificate() {
         this.subjectAlternativeNames = new ArrayList<>();
@@ -261,6 +267,22 @@ public class Certificate {
 
     public void setIdempotencyToken(String idempotencyToken) {
         this.idempotencyToken = idempotencyToken;
+    }
+
+    public Boolean getExported() {
+        return exported;
+    }
+
+    public void setExported(Boolean exported) {
+        this.exported = exported;
+    }
+
+    public Instant getRevokedAt() {
+        return revokedAt;
+    }
+
+    public void setRevokedAt(Instant revokedAt) {
+        this.revokedAt = revokedAt;
     }
 
     @JsonIgnore

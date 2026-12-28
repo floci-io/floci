@@ -76,6 +76,8 @@
 # src/main/resources/aws/account-request-shapes.json, the Account Management request constraints of the
 # contact, phone verification and account information operations, is generated from botocore's Account model by
 # tools/aws/regen_account_shapes.py.
+# src/main/resources/aws/acm-request-shapes.json, the ACM request constraints of the search, domain validation and
+# resource tag operations, is generated from botocore's ACM model by tools/aws/regen_acm_shapes.py.
 # src/main/resources/aws/bcm-data-exports-request-shapes.json, the BCM Data Exports request constraints of the tag
 # and table operations, is generated from botocore's model by tools/aws/regen_bcm_data_exports_shapes.py.
 # src/main/resources/aws/marketplace-reporting-request-shapes.json, the Marketplace Reporting request constraints of the
@@ -624,6 +626,7 @@ aws-data-sync-botocore: ## Regenerate only the AWS data derived from botocore, s
 	$(PYTHON) tools/aws/regen_bedrock_shapes.py
 	$(PYTHON) tools/aws/regen_bedrock_runtime_shapes.py
 	$(PYTHON) tools/aws/regen_account_shapes.py
+	$(PYTHON) tools/aws/regen_acm_shapes.py
 	$(PYTHON) tools/aws/regen_bcm_data_exports_shapes.py
 	$(PYTHON) tools/aws/regen_marketplace_reporting_shapes.py
 	$(PYTHON) tools/aws/regen_marketplace_discovery_shapes.py
@@ -833,6 +836,10 @@ aws-data-check-botocore: ## The AWS data derived from botocore must match a fres
 	}
 	@$(PYTHON) tools/aws/regen_account_shapes.py --check || { \
 		echo "error: Account Management request shapes are out of date; run 'make aws-data-sync'."; \
+		exit 1; \
+	}
+	@$(PYTHON) tools/aws/regen_acm_shapes.py --check || { \
+		echo "error: ACM request shapes are out of date; run 'make aws-data-sync'."; \
 		exit 1; \
 	}
 	@$(PYTHON) tools/aws/regen_bcm_data_exports_shapes.py --check || { \
