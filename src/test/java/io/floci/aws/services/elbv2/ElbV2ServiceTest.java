@@ -1588,7 +1588,7 @@ class ElbV2ServiceTest {
         assertEquals("register".equals(change) ? 2 : 0, storedGroup(arn).getTargets().size());
     }
 
-    /** A group saved with a hole in its list loads without it, rather than failing every call that reads it. */
+    /** A group saved with a hole in its list is restored without it, and the repaired list is saved. */
     @Test
     void aTargetGroupSavedWithAHoleInItsListIsRestoredWithoutIt(@TempDir Path dir) {
         ElbV2Service first = serviceWithStorage(new PersistentStorageFactory(dir), dataPlane, healthChecker);
@@ -1604,14 +1604,22 @@ class ElbV2ServiceTest {
                 .thenReturn(new ElbV2HealthChecker.TargetHealthStatus("healthy", null, null));
         ElbV2Service reloaded = serviceWithStorage(new PersistentStorageFactory(dir),
                 mock(ElbV2DataPlane.class), reloadedHealthChecker);
-
-        assertEquals(List.of("10.0.0.9"), reloaded.describeTargetGroups(REGION, null, List.of(arn), null)
-                .getFirst().getTargets().stream().map(TargetDescription::getId).toList());
-        assertEquals(1, reloaded.describeTargetHealth(REGION, arn, null).size());
         reloaded.restorePersistedRuntime();
+
+        assertEquals(List.of("10.0.0.9"), registeredIds(reloaded, arn));
+        assertEquals(1, reloaded.describeTargetHealth(REGION, arn, null).size());
         ArgumentCaptor<List<TargetDescription>> restored = ArgumentCaptor.captor();
         verify(reloadedHealthChecker).addTargets(eq(arn), restored.capture(), any(TargetGroup.class));
         assertFalse(restored.getValue().contains(null));
+
+        ElbV2Service afterRepair = serviceWithStorage(new PersistentStorageFactory(dir),
+                mock(ElbV2DataPlane.class), mock(ElbV2HealthChecker.class));
+        assertEquals(List.of("10.0.0.9"), registeredIds(afterRepair, arn));
+    }
+
+    private static List<String> registeredIds(ElbV2Service service, String targetGroupArn) {
+        return service.describeTargetGroups(REGION, null, List.of(targetGroupArn), null).getFirst()
+                .getTargets().stream().map(TargetDescription::getId).toList();
     }
 
     @ParameterizedTest

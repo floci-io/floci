@@ -183,24 +183,10 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         this.tags = new StorageBackedMap<>(tagStore);
         normalizeRegionMaps(loadBalancers);
         normalizeRegionMaps(targetGroups);
-        dropMissingTargets();
         normalizeRegionMaps(listeners);
         normalizeRegionMaps(rules);
         normalizeRegionMaps(tags);
         rebuildIndexes();
-    }
-
-    /** Drops the holes the unlocked in-place edits of an earlier version left in a saved list (issue #12642). */
-    private void dropMissingTargets() {
-        for (Map<String, TargetGroup> regionTargetGroups : allAccounts(targetGroups, targetGroupStore)) {
-            for (TargetGroup targetGroup : regionTargetGroups.values()) {
-                List<TargetDescription> registered = targetGroup.getTargets();
-                if (registered != null && registered.contains(null)) {
-                    targetGroup.setTargets(registered.stream().filter(Objects::nonNull)
-                            .collect(Collectors.toCollection(ArrayList::new)));
-                }
-            }
-        }
     }
 
     private <V> void normalizeRegionMaps(Map<String, Map<String, V>> resources) {
@@ -299,6 +285,7 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
     private void restoreAccountRuntime()
     {
         refreshCanonicalHostedZones();
+        dropMissingTargets();
         if (healthChecker != null) {
             for (Map<String, TargetGroup> regionTargetGroups : targetGroups.values()) {
                 for (TargetGroup targetGroup : regionTargetGroups.values()) {
@@ -1580,10 +1567,7 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
 
     // ── Targets ───────────────────────────────────────────────────────────────
 
-    /**
-     * Gives the group a new list holding its registrations and {@code targets}, replacing any registration of
-     * the same target. Target calls run one at a time per group, so none loses another's and a read is whole.
-     */
+    /** Gives the group a new list of its registrations and {@code targets}, one target call at a time per group. */
     public void registerTargets(String region, String tgArn, List<TargetDescription> targets) {
         validateTargetPorts(targets);
         TargetGroup tg = requireTargetGroup(region, tgArn);
@@ -2455,6 +2439,28 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
                 lb.setCanonicalHostedZoneId(canonicalHostedZoneId(lbType, region));
             }
             loadBalancers.put(region, regionLoadBalancers);
+        }
+    }
+
+    /** A list saved with a missing entry is restored without it and written back, not left a hole (#12642). */
+    private void dropMissingTargets() {
+        for (String region : List.copyOf(targetGroups.keySet())) {
+            Map<String, TargetGroup> regionTargetGroups = targetGroups.get(region);
+            if (regionTargetGroups == null) {
+                continue;
+            }
+            boolean repaired = false;
+            for (TargetGroup targetGroup : regionTargetGroups.values()) {
+                List<TargetDescription> registered = targetGroup.getTargets();
+                if (registered != null && registered.contains(null)) {
+                    targetGroup.setTargets(registered.stream().filter(Objects::nonNull)
+                            .collect(Collectors.toCollection(ArrayList::new)));
+                    repaired = true;
+                }
+            }
+            if (repaired) {
+                persistRegion(targetGroups, region);
+            }
         }
     }
 
