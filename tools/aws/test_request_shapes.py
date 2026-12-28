@@ -23,6 +23,7 @@ import regen_account_shapes
 import regen_acm_shapes
 import regen_amp_shapes
 import regen_amplify_shapes
+import regen_amplifybackend_shapes
 import regen_amplifyuibuilder_shapes
 import regen_apigateway_documentation_shapes
 import regen_apigateway_shapes
@@ -678,18 +679,34 @@ def test_the_amplify_script_runs_the_shared_main_with_every_operation(monkeypatc
     })]
 
 
-def test_the_amplify_ui_builder_script_runs_the_shared_main_with_every_operation(monkeypatch):
+def test_members_are_named_as_they_are_sent():
+    model = {"shapes": {"Id": {"type": "string"}, "Request": {"type": "structure", "required": ["AppId"], "members": {
+        "AppId": {"shape": "Id", "locationName": "appId"}, "Name": {"shape": "Id"}}}}}
+
+    assert r.name_members_as_sent(model)["shapes"]["Request"] == {"type": "structure", "required": ["appId"], "members": {
+        "appId": {"shape": "Id", "locationName": "appId"}, "Name": {"shape": "Id"}}}
+
+    with pytest.raises(ValueError, match="sent by one name"):
+        r.name_members_as_sent({"shapes": {"Request": {"type": "structure", "members": {
+            "AppId": {"shape": "Id", "locationName": "id"}, "Id": {"shape": "Id", "locationName": "id"}}}}})
+
+
+@pytest.mark.parametrize("script, model, prepare", [
+    (regen_amplifybackend_shapes, "amplifybackend/2020-08-11", r.name_members_as_sent),
+    (regen_amplifyuibuilder_shapes, "amplifyuibuilder/2021-08-11", r.widen_partition_and_region),
+])
+def test_the_amplify_studio_scripts_run_the_shared_main_with_every_operation(monkeypatch, script, model, prepare):
     calls = []
     monkeypatch.setattr(r, "main", lambda argv, **kwargs: calls.append((argv, kwargs)) or 0)
 
-    assert regen_amplifyuibuilder_shapes.main(["--check"]) == 0
+    assert script.main(["--check"]) == 0
     assert calls == [(["--check"], {
-        "script": regen_amplifyuibuilder_shapes.__file__,
-        "model": Path("amplifyuibuilder/2021-08-11"),
-        "output": r.REPO_ROOT / "src/main/resources/aws/amplifyuibuilder-request-shapes.json",
-        "description": regen_amplifyuibuilder_shapes.__doc__,
+        "script": script.__file__,
+        "model": Path(model),
+        "output": r.REPO_ROOT / f"src/main/resources/aws/{model.split('/')[0]}-request-shapes.json",
+        "description": script.__doc__,
         "constraints": True,
-        "prepare": r.widen_partition_and_region,
+        "prepare": prepare,
     })]
 
 

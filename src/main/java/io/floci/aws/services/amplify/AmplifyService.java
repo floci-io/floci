@@ -590,6 +590,14 @@ public class AmplifyService implements AccountPurgeable, Resettable, TagHandler 
                 "backendenvironments/" + region + "/" + appId);
     }
 
+    /** The names of the app's backend environments, in order. */
+    public List<String> backendEnvironmentNames(String appId, String region) {
+        return inRegion(environments, appPrefix(region, appId)).stream()
+                .map(BackendEnvironment::getEnvironmentName)
+                .sorted()
+                .toList();
+    }
+
     public BackendEnvironment deleteBackendEnvironment(String appId, String name, String region) {
         AmplifyRequestShapes.check("DeleteBackendEnvironment", environmentRequest(appId, name));
         synchronized (lock(region)) {
@@ -996,8 +1004,8 @@ public class AmplifyService implements AccountPurgeable, Resettable, TagHandler 
                 .orElseGet(() -> AwsRegions.dnsSuffixFor(region));
     }
 
-    /** What a change to anything of the caller's account in {@code region} is made holding. */
-    Object lock(String region) {
+    /** What a change to anything of the caller's account in {@code region} is made holding, in Amplify Backend too. */
+    public Object lock(String region) {
         return locks.lockFor(regionResolver.getAccountId() + "/" + region);
     }
 

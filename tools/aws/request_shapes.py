@@ -282,6 +282,22 @@ def widen_partition_and_region(model: dict) -> dict:
     return model
 
 
+def name_members_as_sent(model: dict) -> dict:
+    """The model, with every structure member under the `locationName` it is sent by. It suits a REST JSON model whose
+    members have names of their own, such as `AppId` for the `appId` of the path and the body."""
+    for shape in model["shapes"].values():
+        if shape["type"] != "structure":
+            continue
+        members = shape.get("members", {})
+        sent = {member: spec.get("locationName", member) for member, spec in members.items()}
+        if len(set(sent.values())) != len(sent):
+            raise ValueError(f"two members are sent by one name: {sent}")
+        shape["members"] = {sent[member]: spec for member, spec in members.items()}
+        if "required" in shape:
+            shape["required"] = [sent[member] for member in shape["required"]]
+    return model
+
+
 def order_enum_values(model: dict, order: dict[str, list[str]], names: Iterable[str]) -> None:
     """Puts the values of each enum among the shapes `names` in the `order` AWS lists them in. An enum with no order,
     or whose values the model changed, stops the generator."""
