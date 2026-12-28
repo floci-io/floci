@@ -1324,6 +1324,33 @@ class IamAuthorizedActionsTest {
                         .principal());
         assertEquals(List.of(), IamAuthorizedActions.createdRoles("dynamodb:DisableKinesisStreamingDestination"));
         assertEquals(List.of(), IamAuthorizedActions.createdRoles("dynamodb:DescribeContributorInsights"));
+        assertNull(IamAuthorizedActions.createdRoles("dynamodb:UpdateContributorInsights").getFirst().member());
+    }
+
+    /**
+     * The developer guide's global tables page: "Global tables require cross-Region replication, which DynamoDB manages
+     * through the AWSServiceRoleForDynamoDBReplication service-linked role (SLR). The following permission allows
+     * DynamoDB to create this role automatically when you create a global table for the first time", beside the
+     * permissions "in the Regions for the replicas to be added", a request botocore says a replica to be added
+     * invokes; the role's principal is the one its ARN on the same page names, as the table of service-linked roles
+     * gives it.
+     */
+    @Test
+    void anUpdateOfATableAddingAReplicaCreatesTheReplicationRole() {
+        List<IamAuthorizedActions.CreatedRole> roles = IamAuthorizedActions.createdRoles("dynamodb:UpdateTable");
+
+        assertEquals(1, roles.size());
+        IamAuthorizedActions.CreatedRole role = roles.getFirst();
+        assertEquals("iam:CreateServiceLinkedRole", role.action());
+        assertEquals("role", role.type());
+        assertEquals("replication.dynamodb.amazonaws.com", role.principal());
+        assertEquals(Optional.of("AWSServiceRoleForDynamoDBReplication"),
+                ServiceLinkedRoles.roleName(role.principal()));
+        assertEquals("AWSServiceRoleForDynamoDBReplication", role.role());
+        assertEquals(Map.of("AWSServiceName", role.principal()), role.request());
+        assertEquals(Map.of(), role.when());
+        assertEquals("ReplicaUpdates.*.Create.RegionName", role.member());
+        assertEquals("dynamodb", role.endpoint());
     }
 
     /**

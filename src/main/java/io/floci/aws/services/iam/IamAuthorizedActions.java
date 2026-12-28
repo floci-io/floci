@@ -737,11 +737,14 @@ public final class IamAuthorizedActions {
      * makes to IAM, {@code action} on the resource type {@code type} with the members {@code request} holding the
      * role's service principal ({@code AWSServiceName}), for the role of {@code principal} named {@code role}, made
      * when the operation's request holds each value of {@code when} in its member ("When you enable Contributor
-     * Insights": {@code ContributorInsightsAction} {@code ENABLE}), whatever it holds where {@code when} is empty.
-     * {@code endpoint} is botocore's endpoint of the service creating it, which the request to IAM is called via.
+     * Insights": {@code ContributorInsightsAction} {@code ENABLE}), whatever it holds where {@code when} is empty,
+     * and gives {@code member} a value, a path into the request as a companion's member is, where it is given (a
+     * DynamoDB UpdateTable adding a replica, {@code ReplicaUpdates.*.Create.RegionName}: "The following permission
+     * allows DynamoDB to create this role automatically when you create a global table for the first time"). {@code
+     * endpoint} is botocore's endpoint of the service creating it, which the request to IAM is called via.
      */
     public record CreatedRole(String action, String type, String principal, String role, Map<String, String> request,
-                              Map<String, String> when, String endpoint) {
+                              Map<String, String> when, String member, String endpoint) {
     }
 
     /**
@@ -3574,6 +3577,7 @@ public final class IamAuthorizedActions {
         String principal = JsonNodes.asText(role.path("principal"), null);
         String name = JsonNodes.asText(role.path("role"), null);
         String endpoint = JsonNodes.asText(role.path("endpoint"), null);
+        String given = JsonNodes.asText(role.path("member"), null);
         Map<String, String> request = new LinkedHashMap<>();
         role.path("request").properties()
                 .forEach(member -> request.put(member.getKey(), JsonNodes.asText(member.getValue(), "")));
@@ -3583,14 +3587,16 @@ public final class IamAuthorizedActions {
         if (!role.isObject() || action.indexOf(':') <= 0 || action.startsWith(namespace + ":") || type == null
                 || principal == null || name == null || endpoint == null || request.isEmpty()
                 || request.values().stream().anyMatch(value -> !value.equals(principal))
-                || !role.path("when").isObject() || when.containsValue("")) {
+                || !role.path("when").isObject() || when.containsValue("")
+                || role.has("member") && (given == null || given.isBlank())) {
             throw new IllegalStateException(RESOURCE_NAME + " gives " + namespace + ":" + operation
                     + " a created role " + role + " that is not another service's action on a type, the service "
                     + "principal and name of the role, the members of its request holding the principal, the values "
-                    + "the operation's request holds when it creates it, and the endpoint of the service creating it");
+                    + "the operation's request holds when it creates it, the member whose value makes it create it "
+                    + "where one does, and the endpoint of the service creating it");
         }
         return new CreatedRole(action, type, principal, name, Collections.unmodifiableMap(request),
-                Collections.unmodifiableMap(when), endpoint);
+                Collections.unmodifiableMap(when), given, endpoint);
     }
 
     /** The request on what a record holds {@code use} gives, which the operation has its service make to another. */

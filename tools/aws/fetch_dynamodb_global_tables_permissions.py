@@ -14,9 +14,23 @@ give each sentence before the actions it lists:
     https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/globaltables-security.html
     https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/globaltables_MA_security.html
 
+The legacy (2017.11.29) version's page gives what CreateGlobalTable and UpdateGlobalTable need the same way, its whole
+page under its title on IAM:
+
+    To create and maintain global tables in DynamoDB, you must have the dynamodb:CreateGlobalTable permission to access
+    each of the following: ...
+
+    https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/gt_IAM.html
+
 This script copies each sentence of the pages' section on IAM that names an action as code or ends a paragraph a list
 of actions follows, with the heading it is under, the names it sets as code and the actions of that list, as they
-stand. Nothing in the output is written by hand, and the generator reads it against botocore's requests.
+stand, and, for one ending a paragraph, the paragraph's sentences before it, which may name what the list is for:
+
+    Global tables require cross-Region replication, which DynamoDB manages through the
+    AWSServiceRoleForDynamoDBReplication service-linked role (SLR). The following permission allows DynamoDB to
+    create this role automatically when you create a global table for the first time:
+      iam:CreateServiceLinkedRole
+ Nothing in the output is written by hand, and the generator reads it against botocore's requests.
 
 Run from anywhere in the repo:
     python3 tools/aws/fetch_dynamodb_global_tables_permissions.py           # rewrite the vendored file from the pages
@@ -36,13 +50,16 @@ from fetch_dynamodb_permissions import fetch_url
 SOURCES = (
     "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/globaltables-security.html",
     "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/globaltables_MA_security.html",
+    "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/gt_IAM.html",
 )
 REPO_ROOT = Path(__file__).resolve().parents[2]
 FETCHER = str(Path(__file__).resolve().relative_to(REPO_ROOT))
 OUTPUT = REPO_ROOT / "tools/aws/sources/dynamodb-global-tables-permissions.json"
 FIELDS = ("pages",)
-# The heading of each page's section on the permissions its operations need.
-SECTION = "How global tables use AWS IAM"
+# The heading of each page's section on the permissions its operations need, as the tag and the text it has: the
+# current version's pages give it a section, the legacy version's page the whole page under its title.
+SECTION = ("h2", "How global tables use AWS IAM")
+SECTIONS = {SOURCES[0]: SECTION, SOURCES[1]: SECTION, SOURCES[2]: ("h1", "Using IAM with global tables")}
 # An IAM action as a page sets it as code.
 ACTION_RE = re.compile(r"^[a-z0-9-]+:[A-Za-z0-9]+$")
 EMPTY_TAGS = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"}
@@ -125,23 +142,28 @@ def listed_actions(element: _Element | None) -> list[str]:
 
 
 def read_page(page: str, url: str) -> dict:
-    """Each sentence of the page's section on IAM (`SECTION`) naming an action as code or ending a paragraph a list of
-    actions follows: the heading it is under, its text, the names it sets as code, and the actions of that list."""
-    headings = [element for element in _Tree(page).root.walk() if element.tag == "h2" and element.text() == SECTION]
+    """Each sentence of the page's section on IAM (`SECTIONS`) naming an action as code or ending a paragraph a list of
+    actions follows: the heading it is under, its text, the names it sets as code, and the actions of that list. The
+    section runs to the next heading of its level or above, and a heading below its level heads what follows it."""
+    tag, title = SECTIONS[url]
+    level = int(tag[1])
+    above = {f"h{number}" for number in range(1, level + 1)}
+    below = {f"h{number}" for number in range(level + 1, 5)}
+    headings = [element for element in _Tree(page).root.walk() if element.tag == tag and element.text() == title]
     if len(headings) != 1:
-        raise ValueError(f"{url} has {len(headings)} sections headed '{SECTION}', not one: its layout changed")
+        raise ValueError(f"{url} has {len(headings)} sections headed '{title}', not one: its layout changed")
     siblings = headings[0].parent.elements()
     after = siblings[siblings.index(headings[0]) + 1:]
-    section = after[:next((index for index, element in enumerate(after) if element.tag == "h2"), len(after))]
+    section = after[:next((index for index, element in enumerate(after) if element.tag in above), len(after))]
     requirements: list[dict] = []
-    heading = [SECTION]
+    heading = [title]
 
     def visit(elements: list[_Element]) -> None:
         listed: set[int] = set()
         for index, element in enumerate(elements):
             if index in listed or element.tag == "pre":
                 continue
-            if element.tag in ("h3", "h4"):
+            if element.tag in below:
                 heading[0] = element.text()
             elif element.tag == "p":
                 actions = listed_actions(elements[index + 1] if index + 1 < len(elements) else None)
@@ -151,13 +173,15 @@ def read_page(page: str, url: str) -> dict:
                 for place, found in enumerate(said):
                     ending = actions if place == len(said) - 1 else []
                     if ending or any(ACTION_RE.match(code) for code in found["code"]):
-                        requirements.append({"section": heading[0], **found, "actions": ending})
+                        lead = [before["text"] for before in said[:place]] if ending else []
+                        requirements.append({"section": heading[0], **found, "actions": ending,
+                                             **({"lead": lead} if lead else {})})
             else:
                 visit(element.elements())
 
     visit(section)
     if not requirements:
-        raise ValueError(f"{url}'s section '{SECTION}' names no permission: its layout changed")
+        raise ValueError(f"{url}'s section '{title}' names no permission: its layout changed")
     return {"page": url, "requirements": requirements}
 
 
@@ -169,14 +193,15 @@ def build(fetch) -> dict:
             "retrieved": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
             "note": "Each sentence of the pages' section on IAM that names an action as code or ends a paragraph a "
                     "list of actions follows, with the heading it is under, the names it sets as code and the "
-                    "actions of that list, copied as they stand.",
+                    "actions of that list, copied as they stand; for one ending a paragraph, the paragraph's "
+                    "sentences before it (`lead`).",
         },
         "pages": [read_page(fetch(url), url) for url in SOURCES],
     }
 
 
 def fetch_all(fetch=fetch_url) -> dict[str, str]:
-    """Each global tables security page, by URL."""
+    """Each global tables security page, the legacy version's included, by URL."""
     return {url: fetch(url) for url in SOURCES}
 
 

@@ -2,6 +2,7 @@ package io.floci.aws.services.iam;
 
 import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.SentRequest;
 import io.floci.aws.services.iam.model.IamRole;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -76,14 +77,15 @@ public class CreatedServiceLinkedRoles {
     }
 
     /**
-     * The roles {@code request} has {@code operation} create, by the values it holds, that the account lacks, as
+     * The roles {@code request} has {@code operation} create, by the values it holds and the member it gives one
+     * ({@link IamAuthorizedActions.CreatedRole#member}), that the account lacks, as
      * {@code iamService} holds its roles: the ones a caller of the operation, or a role a service makes it as, needs
      * {@code iam:CreateServiceLinkedRole} for.
      */
     public static List<IamAuthorizedActions.CreatedRole> due(IamService iamService, String operation,
                                                              JsonNode request) {
         return IamAuthorizedActions.createdRoles(operation).stream()
-                .filter(created -> holds(request, created.when()))
+                .filter(created -> holds(request, created.when()) && gives(request, created.member()))
                 .filter(created -> iamService.serviceLinkedRole(created.principal()).isEmpty())
                 .toList();
     }
@@ -91,5 +93,11 @@ public class CreatedServiceLinkedRoles {
     private static boolean holds(JsonNode request, Map<String, String> when) {
         return when.entrySet().stream().allMatch(member -> request != null
                 && member.getValue().equals(JsonNodes.asText(request.path(member.getKey()), null)));
+    }
+
+    /** Whether {@code request} gives {@code member} a value that is not blank, as a companion reads it; any if null. */
+    private static boolean gives(JsonNode request, String member) {
+        return member == null || request != null && SentRequest.json(request).values(member).stream()
+                .anyMatch(value -> value != null && !value.isBlank());
     }
 }

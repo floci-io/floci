@@ -21,8 +21,12 @@ import java.util.List;
 import java.util.UUID;
 import java.util.stream.Collectors;
 
+import static io.floci.aws.testing.DynamoDbEnforcementFixtures.REPLICATION;
+import static io.floci.aws.testing.DynamoDbEnforcementFixtures.REPLICATION_ROLE;
+import static io.floci.aws.testing.DynamoDbEnforcementFixtures.REPLICA_ACTIONS;
 import static io.floci.aws.testing.DynamoDbEnforcementFixtures.admin;
 import static io.floci.aws.testing.DynamoDbEnforcementFixtures.assertDenied;
+import static io.floci.aws.testing.DynamoDbEnforcementFixtures.createsServiceLinkedRole;
 import static io.floci.aws.testing.DynamoDbEnforcementFixtures.tableArn;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
@@ -30,15 +34,14 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
  * An UpdateTable adding a replica needs, on the table in the replica's Region, the action botocore says its request
  * invokes there ("This request invokes the CreateTableReplica action in the destination Region") and the others the
  * global tables security page lists beside it ("You must have the following permissions on the table resource in the
- * Regions for the replicas to be added"); one updating a replica needs UpdateTable on the table in its Region.
+ * Regions for the replicas to be added"); one updating a replica needs UpdateTable on the table in its Region. Each
+ * user here may also create the replication role DynamoDB creates for the account's first replica, so a replica is
+ * decided on its Regions whichever test made that role; {@code DynamoDbServiceLinkedRoleCreationIntegrationTest}
+ * checks the role itself.
  */
 @QuarkusTest
 @TestProfile(IamEnforcementProfile.class)
 class DynamoDbReplicaRegionEnforcementIntegrationTest {
-
-    private static final List<String> REPLICA_ACTIONS = List.of("dynamodb:CreateTable", "dynamodb:CreateTableReplica",
-            "dynamodb:Query", "dynamodb:Scan", "dynamodb:UpdateItem", "dynamodb:PutItem", "dynamodb:GetItem",
-            "dynamodb:DeleteItem", "dynamodb:BatchWriteItem");
 
     @TestHTTPResource("/")
     static URI baseUri;
@@ -134,12 +137,12 @@ class DynamoDbReplicaRegionEnforcementIntegrationTest {
     }
 
     /**
-     * A user allowed UpdateTable on the table in us-east-1, where the requests are sent, and {@code actions} on the
-     * table in {@code region}.
+     * A user allowed UpdateTable on the table in us-east-1, where the requests are sent, {@code actions} on the table
+     * in {@code region}, and the replication role DynamoDB creates.
      */
     private User userWith(String table, String region, List<String> actions) {
         String statements = "{\"Effect\":\"Allow\",\"Action\":\"dynamodb:UpdateTable\",\"Resource\":\""
-                + tableArn("us-east-1", table) + "\"}";
+                + tableArn("us-east-1", table) + "\"}," + createsServiceLinkedRole(REPLICATION, REPLICATION_ROLE);
         if (!actions.isEmpty()) {
             statements += ",{\"Effect\":\"Allow\",\"Action\":[" + actions.stream()
                     .map(action -> "\"" + action + "\"").collect(Collectors.joining(",")) + "],\"Resource\":\""

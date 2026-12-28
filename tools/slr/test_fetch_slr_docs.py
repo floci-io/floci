@@ -217,6 +217,67 @@ class TestStatements:
         assert fetch.service_role_policies(CATALOG) == ["AmazonGuardDutyServiceRolePolicy"]
 
 
+GLOBAL_TABLES = (
+    "<h2>Replication service-linked role</h2>"
+    "<p>Amazon DynamoDB automatically creates the <code>AWSServiceRoleForDynamoDBReplication</code> service-linked "
+    "role (SLR) when you create your first global table.</p>"
+    "<h2>Example IAM policies for creating global tables</h2>"
+    '<pre>{"Effect": "Allow", "Action": ["iam:CreateServiceLinkedRole"], "Resource": ["arn:aws:iam::'
+    '<span class="replaceable">123456789012</span>:role/aws-service-role/replication.dynamodb.amazonaws.com/'
+    'AWSServiceRoleForDynamoDBReplication"]}</pre>')
+
+
+class TestCreatedRoles:
+    def test_a_role_its_service_creates_takes_the_principal_its_arn_on_the_page_gives(self):
+        assert fetch.statements(page(GLOBAL_TABLES), POLICIES) == [{
+            "sentence": "Amazon DynamoDB automatically creates the AWSServiceRoleForDynamoDBReplication service-linked "
+                        "role (SLR) when you create your first global table.",
+            "roles": ["AWSServiceRoleForDynamoDBReplication"],
+            "principals": ["replication.dynamodb.amazonaws.com"],
+            "rolePath": "role/aws-service-role/replication.dynamodb.amazonaws.com/AWSServiceRoleForDynamoDBReplication",
+            "policies": [],
+        }]
+
+    def test_a_role_named_as_created_is_read_too(self):
+        [read] = fetch.statements(page(
+            "<p>The Application Auto Scaling service creates a service-linked role (SLR) named "
+            "AWSServiceRoleForApplicationAutoScaling_DynamoDBTable.</p><pre>arn:aws:iam::111122223333:role/"
+            "aws-service-role/dynamodb.application-autoscaling.amazonaws.com/"
+            "AWSServiceRoleForApplicationAutoScaling_DynamoDBTable</pre>"), POLICIES)
+        assert (read["roles"], read["principals"]) == (["AWSServiceRoleForApplicationAutoScaling_DynamoDBTable"],
+                                                       ["dynamodb.application-autoscaling.amazonaws.com"])
+
+    def test_a_created_role_whose_arn_the_page_does_not_give_is_not_read(self):
+        """The multi-account global tables page names AWSServiceRoleForDynamoDBGlobalTableSettingsManagement as
+        created and gives no ARN of it."""
+        assert fetch.statements(page(
+            "<p>Amazon DynamoDB automatically creates the AWSServiceRoleForDynamoDBGlobalTableSettingsManagement "
+            "service-linked role (SLR) when you create your first multi-account global table replica.</p>"),
+            POLICIES) == []
+
+    def test_a_created_role_whose_arns_give_two_principals_is_not_read(self):
+        assert fetch.statements(page(
+            GLOBAL_TABLES + "<pre>arn:aws:iam::111122223333:role/aws-service-role/other.amazonaws.com/"
+            "AWSServiceRoleForDynamoDBReplication</pre>"), POLICIES) == []
+
+    def test_a_replaceable_role_name_in_an_arn_gives_no_principal(self):
+        assert fetch.statements(page(GLOBAL_TABLES.replace(
+            "/AWSServiceRoleForDynamoDBReplication\"]",
+            '/<span class="replaceable">AWSServiceRoleForDynamoDBReplication</span>"]')), POLICIES) == []
+
+    def test_an_arn_alone_states_no_role(self):
+        """Only a role the page says its service creates is read, not every role an example policy names."""
+        assert fetch.statements(page(GLOBAL_TABLES.split("<h2>Example", 1)[0].replace("creates", "uses")
+                                     + "<pre>role/aws-service-role/replication.dynamodb.amazonaws.com/"
+                                     "AWSServiceRoleForDynamoDBReplication</pre>"), POLICIES) == []
+
+    def test_a_role_with_a_trust_statement_is_read_once(self):
+        [read] = fetch.statements(page(
+            "<p>The AWSServiceRoleForDynamoDBReplication service-linked role trusts the following services to assume "
+            "the role: replication.dynamodb.amazonaws.com</p>" + GLOBAL_TABLES), POLICIES)
+        assert "rolePath" not in read
+
+
 class TestArnReference:
     def test_each_row_names_its_principal_and_role(self):
         rows = fetch.arn_reference(arn_page(
@@ -443,8 +504,12 @@ def test_the_vendored_file_is_what_the_fetcher_writes():
         assert url.startswith(fetch.DOCS), url
         for statement in read:
             assert statement["roles"] and statement["principals"], url
-            for name in statement["roles"] + statement["principals"]:
+            named = statement["roles"] if "rolePath" in statement else statement["roles"] + statement["principals"]
+            for name in named:
                 assert name in statement["sentence"], (url, name)
+            if "rolePath" in statement:
+                assert statement["rolePath"] == (f"role/aws-service-role/{statement['principals'][0]}/"
+                                                 f"{statement['roles'][0]}"), url
             for policy in statement["policies"]:
                 assert policy["policy"] in policy["sentence"], (url, policy)
     for row in vendored["arnReference"]["rows"]:
