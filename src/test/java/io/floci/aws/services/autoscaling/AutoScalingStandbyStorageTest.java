@@ -30,6 +30,7 @@ import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
+import static org.mockito.Mockito.mock;
 
 /**
  * A move into or out of standby that a restart interrupts finishes after the restart: the member's
@@ -59,14 +60,14 @@ class AutoScalingStandbyStorageTest {
         ElbV2Service elb = mock(ElbV2Service.class);
         IllegalStateException failure = new IllegalStateException("target storage write failed");
         doThrow(failure).when(elb).deregisterTargets(eq(REGION), eq("owned-target-group"), anyList());
-        AutoScalingReconciler reconciler = new AutoScalingReconciler(service, ec2, elb);
+        AutoScalingReconciler reconciler = AutoScalingReconcilers.create(service, ec2, elb);
 
         assertSame(failure, assertThrows(IllegalStateException.class, () -> reconciler.reconcile(stored)));
 
         service = restart(mode);
         assertEquals(List.of("i-a", "i-b"), memberIds(service));
         reset(elb);
-        new AutoScalingReconciler(service, ec2, elb).reconcile(group(service));
+        AutoScalingReconcilers.create(service, ec2, elb).reconcile(group(service));
         verify(elb).deregisterTargets(eq(REGION), eq("owned-target-group"),
                 argThat(targets -> targets.stream().map(target -> target.getId()).toList()
                         .equals(List.of("i-a", "i-b"))));
@@ -145,7 +146,7 @@ class AutoScalingStandbyStorageTest {
         AutoScalingGroupFixtures.reportRunningExcept(ec2, stopped);
         service.ec2Service = ec2;
         AutoScalingReconciler reconciler = new AutoScalingReconciler(service, ec2, mock(ElbV2Service.class),
-                mock(ElbClassicService.class), null);
+                mock(ElbClassicService.class), null, mock(AutoScalingNotifications.class));
         reconciler.reconcile(group(service));
         return ec2;
     }
@@ -179,7 +180,7 @@ class AutoScalingStandbyStorageTest {
     }
 
     private static AutoScalingQueryHandler handler(AutoScalingService service) {
-        return new AutoScalingQueryHandler(service);
+        return new AutoScalingQueryHandler(service, mock(AutoScalingNotifications.class));
     }
 
     private static XmlPath ok(Response response) {

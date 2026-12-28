@@ -141,6 +141,7 @@ public class IamConditionContextResolver {
     private final Instance<LambdaWebService> lambdaWebService;
     private final Instance<RequestConditionSpelling> requestConditionSpellings;
     private final Instance<StoredResourceArns> storedResourceArns;
+    private final Instance<TaggingStoreTags> taggingStore;
     private final RequestContext requestContext;
     private final RegionResolver regionResolver;
     private final EmulatorConfig config;
@@ -161,14 +162,15 @@ public class IamConditionContextResolver {
                                        Instance<LambdaWebService> lambdaWebService,
                                        Instance<RequestConditionSpelling> requestConditionSpellings,
                                        Instance<StoredResourceArns> storedResourceArns,
+                                       Instance<TaggingStoreTags> taggingStore,
                                        RequestContext requestContext,
                                        RegionResolver regionResolver,
                                        EmulatorConfig config,
                                        CurrentVertxRequest currentVertxRequest,
                                        ResolvedServiceCatalog serviceCatalog) {
         this(dynamoDbFacade, ec2Service, s3Service, iamService,
-                lambdaWebService, requestConditionSpellings, storedResourceArns, requestContext, regionResolver,
-                config, currentVertxRequest, serviceCatalog, Clock.systemUTC());
+                lambdaWebService, requestConditionSpellings, storedResourceArns, taggingStore, requestContext,
+                regionResolver, config, currentVertxRequest, serviceCatalog, Clock.systemUTC());
     }
 
     IamConditionContextResolver(Instance<DynamoDbFacade> dynamoDbFacade,
@@ -178,6 +180,7 @@ public class IamConditionContextResolver {
                                 Instance<LambdaWebService> lambdaWebService,
                                 Instance<RequestConditionSpelling> requestConditionSpellings,
                                 Instance<StoredResourceArns> storedResourceArns,
+                                Instance<TaggingStoreTags> taggingStore,
                                 RequestContext requestContext,
                                 RegionResolver regionResolver,
                                 EmulatorConfig config,
@@ -190,6 +193,7 @@ public class IamConditionContextResolver {
         this.lambdaWebService = lambdaWebService;
         this.requestConditionSpellings = requestConditionSpellings;
         this.storedResourceArns = storedResourceArns;
+        this.taggingStore = taggingStore;
         this.requestContext = requestContext;
         this.regionResolver = regionResolver;
         this.config = config;
@@ -230,7 +234,13 @@ public class IamConditionContextResolver {
      */
     public static Map<String, List<String>> resourceTags(String resource,
                                                          Function<String, Map<String, String>> tagsOf) {
-        return withResourceTags(resourceTagKeys(resource, withInheritedTags(resource, tagsOf)),
+        return resourceTags(resource, tagsOf.apply(resource), tagsOf);
+    }
+
+    /** As {@link #resourceTags(String, Function)}, with {@code own} for the tags of the resource itself. */
+    private static Map<String, List<String>> resourceTags(String resource, Map<String, String> own,
+                                                          Function<String, Map<String, String>> tagsOf) {
+        return withResourceTags(resourceTagKeys(resource, withInheritedTags(resource, own, tagsOf)),
                 containerTagKeys(resource, tagsOf));
     }
 
@@ -250,13 +260,12 @@ public class IamConditionContextResolver {
     }
 
     /**
-     * The tags {@code stored} holds on the resource {@code resource} names, laid over those of the resource the
+     * The tags {@code own} of the resource {@code resource} names, laid over those {@code tagsOf} gives the one the
      * request-resources table gives it as its tag parent ({@code tagParents}), its own taking precedence, as API
      * Gateway's Developer Guide says of a stage's tags and its REST API's; its own alone when it has no parent.
      */
-    private static Map<String, String> withInheritedTags(String resource,
+    private static Map<String, String> withInheritedTags(String resource, Map<String, String> own,
                                                          Function<String, Map<String, String>> tagsOf) {
-        Map<String, String> own = tagsOf.apply(resource);
         Optional<String> parent = RequestResourceMembers.table().tagParent(resource);
         if (parent.isEmpty()) {
             return own;
@@ -272,7 +281,11 @@ public class IamConditionContextResolver {
      * (it reads no resource tag for {@code iam:PassRole}). Null when none is left.
      */
     public Map<String, List<String>> resourceTags(String action, String resource) {
-        Map<String, List<String>> tags = resourceTags(resource);
+        return readTags(action, resourceTags(resource));
+    }
+
+    /** {@code tags} without the keys the generated IAM condition-key table does not read for {@code action}. */
+    private static Map<String, List<String>> readTags(String action, Map<String, List<String>> tags) {
         Set<String> unread = IamConditionKeys.unreadTagPrefixes(action);
         if (tags == null || unread.isEmpty()) {
             return tags;
@@ -645,6 +658,55 @@ public class IamConditionContextResolver {
     }
 
     /**
+     * As {@link #withResourceContext}, for a resource a Resource Groups Tagging API write names, whose tags may be in
+     * that API's own store ({@link TaggingStoreTags}): each set of condition keys the policies must allow the write
+     * with, so that a Deny on a tag refuses it wherever the tag is kept. The first set has the tags the service owning
+     * the resource keeps alone, and the next the store's beside them. The store takes the tags of a resource whose
+     * service has no part in the tagging API, but its copy may also be left from before the resource was made, so a tag
+     * the service does not have can refuse the write and never grants it. A service that keeps its resources' tags in
+     * that store, as Glue does, has them, so they are in the first set too and can grant. The service's value of a tag
+     * both have is the resource's, as GetResources returns it.
+     *
+     * <p>A service answers for the caller's own account and Region: for an ARN of another the store's value of a tag
+     * counts beside its own, and the tags the store keeps under the ARN's account and Region are read beside those it
+     * keeps under {@code accountId} and {@code region}.
+     */
+    public List<Map<String, List<String>>> withTaggingApiResourceContext(Map<String, List<String>> context,
+                                                                         String action, String resource,
+                                                                         String region, String accountId) {
+        Map<String, List<String>> own = withResourceContext(context, action, resource);
+        if (!AwsArnUtils.isArn(resource) || taggingStore == null || !taggingStore.isResolvable()) {
+            return List.of(own);
+        }
+        AwsArnUtils.Arn arn = AwsArnUtils.parse(resource);
+        String arnAccount = arn.accountId().isBlank() ? accountId : arn.accountId();
+        String arnRegion = arn.region().isBlank() ? region : arn.region();
+        boolean elsewhere = !Objects.equals(arnAccount, accountId) || !Objects.equals(arnRegion, region);
+        TaggingStoreTags store = taggingStore.get();
+        List<Map<String, String>> copies = new ArrayList<>(List.of(store.storedTags(accountId, region, resource)));
+        if (elsewhere) {
+            copies.add(store.storedTags(arnAccount, arnRegion, resource));
+        }
+        copies.removeIf(Map::isEmpty);
+        if (copies.isEmpty()) {
+            return List.of(own);
+        }
+        StoredResourceArns owner = storedResourceArns(arn.service());
+        // A set, as a service that keeps its own tags in the tagging store gives the same keys twice.
+        Set<Map<String, List<String>>> contexts = new LinkedHashSet<>();
+        contexts.add(own);
+        Function<String, Map<String, String>> tagsOf = owner == null ? ignored -> Map.of() : owner::storedTags;
+        Map<String, String> ownTags = tagsOf.apply(resource);
+        for (Map<String, String> copy : copies) {
+            Map<String, String> tags = new LinkedHashMap<>(ownTags);
+            copy.forEach(elsewhere ? tags::put : tags::putIfAbsent);
+            contexts.add(withResourceTags(withResourceTags(context,
+                    readTags(action, resourceTags(resource, tags, tagsOf))), resourceKeys(action, resource)));
+        }
+        return List.copyOf(contexts);
+    }
+
+    /**
      * {@code context} without each key the request gives that the Service Reference lists for {@code action} on other
      * resource types than {@code resource}'s alone ({@link RequestConditionKeys#keyResourceTypes}), "Pay close
      * attention to whether the key is in the same row as a specific resource type": a check on a security group
@@ -744,9 +806,7 @@ public class IamConditionContextResolver {
      */
     public Map<String, List<String>> resolve(String credentialScope, String action,
                                              ContainerRequestContext ctx) {
-        return resolve(credentialScope, action,
-                ctx.getProperty(IamEnforcementFilter.RESOLVED_OPERATION_PROPERTY) instanceof String operation
-                        ? operation : null, ctx);
+        return resolve(credentialScope, action, IamEnforcementFilter.resolvedOperation(ctx), ctx);
     }
 
     /**
@@ -1219,12 +1279,15 @@ public class IamConditionContextResolver {
                 .filter(member -> !member.startsWith("?") && !member.startsWith("/") && !member.startsWith("^"))
                 .toList();
         Function<String, List<String>> body;
+        // What the body holds at a member as it stands, a value its service refuses included (`carried`).
+        Function<String, List<String>> raw;
         Function<String, Map<String, List<String>>> filled = NOTHING_FILLED;
         JsonNode jsonBody = null;
         boolean cbor = "smithy-rpc-v2-cbor".equals(protocol);
         if ("query".equals(protocol) || "ec2".equals(protocol) || (cbor && IamActionRegistry.isQueryRequest(ctx))) {
             Map<String, String> form = formParameters(ctx);
             body = member -> formValues(form, member);
+            raw = body;
         } else if ("rest-xml".equals(protocol)) {
             // A request sending no body sets none of its body's members and still sets its headers and query
             // string: a CreateBucket in us-east-1 sends no CreateBucketConfiguration, and its x-amz-acl is its
@@ -1237,6 +1300,7 @@ public class IamConditionContextResolver {
                 return null;
             }
             body = member -> read.getOrDefault(member, List.of());
+            raw = body;
         } else if ("json".equals(protocol) || "rest-json".equals(protocol) || cbor) {
             JsonNode json = bodyMembers.isEmpty() ? null : PassedRoles.jsonBody(ctx);
             if (json == null && !bodyMembers.isEmpty()) {
@@ -1247,6 +1311,7 @@ public class IamConditionContextResolver {
             body = member -> json == null ? List.of()
                     : memberValues(json, member, "boolean".equals(RequestConditionKeys.type(entry, member)),
                             documents);
+            raw = member -> json == null ? List.of() : memberValues(json, member, false, documents);
             filled = member -> json == null ? Map.of()
                     : filledValues(json, member, "boolean".equals(RequestConditionKeys.type(entry, member)));
         } else {
@@ -1281,6 +1346,11 @@ public class IamConditionContextResolver {
                             .map(List::of).orElse(List.of())
                     : body.apply(member);
         };
+        // A member is carried where the request holds a value of it, one its service refuses as no boolean included, so
+        // a key's default is not taken in its place ("if parameter is not present").
+        Predicate<String> carried = member -> !formattedValues(entry, member, values).isEmpty()
+                || routed == null && !unselected.contains(member) && !otherApis.contains(member)
+                && !raw.apply(member).isEmpty();
         String region = requestRegion();
         Function<RequestResourceMembers.Resource, List<String>> named = resource -> RequestResources.resourceArns(
                 entry, resource, ctx, regionResolver.partitionForRegion(region), region, requestContext.getAccountId(),
@@ -1293,7 +1363,7 @@ public class IamConditionContextResolver {
         JsonNode entries = list == null || jsonBody == null ? null : jsonBody.path(list);
         if (entries == null || !entries.isArray() || entries.size() < 2) {
             return requestConditions(entry, member -> formattedValues(entry, member, values), filled, named, found,
-                    spelling);
+                    spelling, carried);
         }
         // Each entry is authorized on its own, so each is read alone: the first's keys are the request's, the others'
         // are kept for entryContexts.
@@ -1306,9 +1376,12 @@ public class IamConditionContextResolver {
                     : unselected.contains(member) ? List.of()
                     : memberValues(element, member.substring(field.length()),
                             "boolean".equals(RequestConditionKeys.type(entry, member)), JSON_DOCUMENTS);
+            Predicate<String> ownCarried = member -> !member.startsWith(field) ? carried.test(member)
+                    : !formattedValues(entry, member, own).isEmpty() || !unselected.contains(member)
+                    && !memberValues(element, member.substring(field.length()), false, JSON_DOCUMENTS).isEmpty();
             // An entry giving none of the keys (no Source and no DetailType) is read as giving none of them.
             each.add(Objects.requireNonNullElse(requestConditions(entry, member -> formattedValues(entry, member, own),
-                    filled, named, found, spelling), Map.of()));
+                    filled, named, found, spelling, ownCarried), Map.of()));
         }
         ctx.setProperty(ENTRY_CONDITIONS + action, new EntryConditions(entryKeys, List.copyOf(each)));
         return each.getFirst().isEmpty() ? null : each.getFirst();
@@ -1638,7 +1711,8 @@ public class IamConditionContextResolver {
      * value for each of some values of its member
      * ({@link RequestConditionKeys#memberValues}) takes that value for each, and nothing for another
      * ({@code kms:MultiRegionKeyType}, {@code PRIMARY} on a CreateKey whose MultiRegion is true). A key the request
-     * gives no value for holds the value the table gives it there ({@link RequestConditionKeys#defaults}).
+     * carries none of the members of holds the value the table gives it there ({@link RequestConditionKeys#defaults}),
+     * a member being carried where {@code values} reads a value of it.
      */
     private static Map<String, List<String>> requestConditions(String action, Function<String, List<String>> values,
                                                                Function<String, Map<String, List<String>>> filled,
@@ -1646,6 +1720,23 @@ public class IamConditionContextResolver {
                                                                        List<String>> resourceArns,
                                                                ValueArns valueArns,
                                                                RequestConditionSpelling spelling) {
+        return requestConditions(action, values, filled, resourceArns, valueArns, spelling,
+                member -> !values.apply(member).isEmpty());
+    }
+
+    /**
+     * As {@link #requestConditions(String, Function, Function, Function, ValueArns, RequestConditionSpelling)}, a
+     * member being carried where {@code carried} says the request holds a value of it, one its service refuses
+     * included: the Service Authorization Reference gives {@code memorydb:TLSEnabled} true "if parameter is not
+     * present", so a CreateCluster whose {@code TLSEnabled} is a number, which MemoryDB refuses, holds none.
+     */
+    private static Map<String, List<String>> requestConditions(String action, Function<String, List<String>> values,
+                                                               Function<String, Map<String, List<String>>> filled,
+                                                               Function<RequestResourceMembers.Resource,
+                                                                       List<String>> resourceArns,
+                                                               ValueArns valueArns,
+                                                               RequestConditionSpelling spelling,
+                                                               Predicate<String> carried) {
         Map<String, List<String>> conditions = new LinkedHashMap<>();
         for (String key : RequestConditionKeys.requestKeys(action)) {
             // A key holding an ARN takes no name a member also accepts (ECS's cluster) as it is: AWS gives it the ARN.
@@ -1722,7 +1813,11 @@ public class IamConditionContextResolver {
                         null, false);
             }
         }
-        RequestConditionKeys.defaults(action).forEach((key, value) -> conditions.putIfAbsent(key, List.of(value)));
+        RequestConditionKeys.defaults(action).forEach((key, value) -> {
+            if (!conditions.containsKey(key) && RequestConditionKeys.members(action, key).stream().noneMatch(carried)) {
+                conditions.put(key, List.of(value));
+            }
+        });
         return conditions.isEmpty() ? null : conditions;
     }
 
@@ -3066,8 +3161,28 @@ public class IamConditionContextResolver {
     public Map<String, List<String>> withEc2ResourceContext(String scope, String action, String resource,
                                                            String region, String accountId, Map<String, String> form,
                                                            Map<String, List<String>> context) {
-        if (!"ec2".equals(scope) || RequestResources.isTarget(action, resource)
-                || !AwsArnUtils.isArn(resource) || !ec2Service.isResolvable()) {
+        if (!"ec2".equals(scope) || RequestResources.isTarget(action, resource)) {
+            return context;
+        }
+        return withEc2ArnContext(action, resource, region, accountId, form, context);
+    }
+
+    /**
+     * As {@link #withEc2ResourceContext}, for a check of an EC2 resource made outside an EC2 request: the Resource
+     * Groups Tagging API's check of each resource it tags. The resource's keys are read even where the action reads
+     * resources of its type as targets, whose keys an EC2 request gives from its parameters
+     * ({@link #ec2ConditionContext}): this check has none. The context as it is for a resource of another service.
+     */
+    public Map<String, List<String>> withEc2EntryContext(String action, String resource, String region,
+                                                        String accountId, Map<String, List<String>> context) {
+        return region == null || accountId == null ? context
+                : withEc2ArnContext(action, resource, region, accountId, Map.of(), context);
+    }
+
+    private Map<String, List<String>> withEc2ArnContext(String action, String resource, String region,
+                                                        String accountId, Map<String, String> form,
+                                                        Map<String, List<String>> context) {
+        if (!AwsArnUtils.isArn(resource) || !ec2Service.isResolvable()) {
             return context;
         }
         AwsArnUtils.Arn arn = AwsArnUtils.parse(resource);

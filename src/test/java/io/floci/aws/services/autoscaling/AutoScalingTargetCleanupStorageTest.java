@@ -68,7 +68,7 @@ class AutoScalingTargetCleanupStorageTest {
             failNextTargetWrite(targets);
             return invocation.callRealMethod();
         }).when(elb).deregisterTargets(eq(REGION), eq(SECOND), anyList());
-        AutoScalingReconciler reconciler = new AutoScalingReconciler(scaling, mock(Ec2Service.class), elb);
+        AutoScalingReconciler reconciler = AutoScalingReconcilers.create(scaling, mock(Ec2Service.class), elb);
 
         assertThrows(UncheckedIOException.class, () -> reconciler.reconcile(group));
 
@@ -80,7 +80,7 @@ class AutoScalingTargetCleanupStorageTest {
         scaling = scalingService();
         AutoScalingGroup restored = scaling.requireGroup(REGION, "cleanup-group");
         assertEquals(List.of("i-owned"), restored.getInstances().stream().map(AsgInstance::getInstanceId).toList());
-        new AutoScalingReconciler(scaling, mock(Ec2Service.class), elbService()).reconcile(restored);
+        AutoScalingReconcilers.create(scaling, mock(Ec2Service.class), elbService()).reconcile(restored);
         factory.shutdownAll();
         factory = StorageFactories.open(directory, "wal", ACCOUNT);
 

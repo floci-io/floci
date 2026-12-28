@@ -17,7 +17,7 @@ A scaling policy's or scheduled action's id is minted when it is created and kep
 updated, so a CloudWatch alarm or a stack naming its ARN keeps naming it. One stored before this
 format was used keeps its earlier ARN.
 
-## Supported Operations (55 total)
+## Supported Operations (62 total)
 
 ### Launch Configurations
 
@@ -245,7 +245,35 @@ imply an atomic transaction spanning Auto Scaling and EC2 after a process crash.
 |---|---|
 | `PutScheduledUpdateGroupAction` | Creates or updates a schedule: recurrence, time zone, start/end time, capacity bounds |
 | `DescribeScheduledActions` | Lists scheduled actions filtered by group or action name |
-| `DeleteScheduledAction` | Removes a scheduled action |
+| `DeleteScheduledAction` | Removes a scheduled action; an unknown name raises `ValidationError` |
+| `BatchPutScheduledUpdateGroupAction` | Writes up to 50 actions; those refused come back in `FailedScheduledUpdateGroupActions` and the others are stored |
+| `BatchDeleteScheduledAction` | Removes up to 50 actions; unknown names come back in `FailedScheduledActions` |
+
+An action's cron expression, IANA time zone and end time are checked when it is written, two actions of a
+group cannot share a start time, and a group has at most 125 actions. Actions are stored and listed; Floci
+does not run them.
+
+### Notifications
+
+| Operation | Notes |
+|---|---|
+| `PutNotificationConfiguration` | Sets the notification types an SNS topic is told of, replacing that topic's earlier ones, and sends the topic a test message. The topic must exist; a group has at most 10 |
+| `DescribeNotificationConfigurations` | One entry per topic and type, filtered by group name; `MaxRecords`/`NextToken` paging |
+| `DeleteNotificationConfiguration` | Removes a topic from the group |
+
+A group publishes to its topics when the reconciler launches or terminates an instance and when a launch or
+termination fails. Each instance gets a message of its own, with the fields of AWS's messages. A failure that
+repeats with the same error is sent once, as it is recorded once. An instance that stops before it comes into
+service counts as a failed launch. Deleting a group with `ForceDelete` sends
+nothing. The subjects of the two error types (`Auto Scaling: launch error for group "<name>"` and
+`termination error`) are Floci's wording.
+
+Auto Scaling publishes as the group's service-linked role. With IAM enforcement on, a topic of another account
+needs a policy that allows that role `sns:Publish`; without it the topic is refused as an invalid ARN, and a
+topic whose policy changes later gets no more messages. `IncludeManagedResources` has no effect, since Floci has
+no groups with an `Operator`.
+
+`NotificationConfigurations` of an `AWS::AutoScaling::AutoScalingGroup` sets the same topics from a template.
 
 ### Warm Pools
 
@@ -275,6 +303,8 @@ and unknown IDs are ignored. Omitting the filter returns the full matching activ
 | `DescribeAdjustmentTypes` | Returns the four standard adjustment types |
 | `DescribeMetricCollectionTypes` | Returns standard metric and granularity names |
 | `DescribeAutoScalingNotificationTypes` | Returns all notification type names |
+| `DescribeScalingProcessTypes` | Returns the nine scaling process names |
+| `DescribeAccountSettings` | Returns `launchBeforeTerminate`, the only setting AWS documents, as `disabled`: Floci has no `PutAccountSetting` |
 
 ## Suspended Process Reasons
 

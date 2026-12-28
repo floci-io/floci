@@ -122,10 +122,7 @@ class S3SelectIntegrationTest {
     }
 
     private static String records(ValidatableResponse response) {
-        return EventStreamMessages.decode(response.extract().asByteArray()).stream()
-                .filter(message -> "Records".equals(message.type()))
-                .map(Message::text)
-                .reduce("", String::concat);
+        return EventStreamMessages.records(EventStreamMessages.decode(response.extract().asByteArray()));
     }
 
     @Test
@@ -385,6 +382,16 @@ class S3SelectIntegrationTest {
         select(bucket, "d.json", "SELECT name, age FROM S3Object", JSON_IN, CSV_OUT)
                 .body(containsString("Alice,30"))
                 .body(containsString("Bob,25"));
+    }
+
+    @Test
+    void select_csvOutputIsWrittenWithItsOwnDelimiters() {
+        String bucket = "sel-output-delimiters";
+        createBucketAndPut(bucket, "d.csv", "\"Smith, John\",35\n\"tab\there\",22\n");
+
+        assertEquals("Smith, John\t35;\"tab\there\"\t22;", records(select(bucket, "d.csv", "SELECT * FROM S3Object",
+                "<CSV><FileHeaderInfo>NONE</FileHeaderInfo><FieldDelimiter>,</FieldDelimiter></CSV>",
+                "<CSV><FieldDelimiter>&#9;</FieldDelimiter><RecordDelimiter>;</RecordDelimiter></CSV>")));
     }
 
     // ── G: Real stats bytes ───────────────────────────────────────────────

@@ -1,0 +1,20 @@
+{
+ "metadata": {"protocol": "rest-json", "endpointPrefix": "edge.sagemaker", "signingName": "sagemaker"},
+ "operations": {
+  "getDeployments": {"method": "POST", "uri": "/GetDeployments", "input": "GetDeploymentsRequest"},
+  "getDeviceRegistration": {"method": "POST", "uri": "/GetDeviceRegistration", "input": "GetDeviceRegistrationRequest"},
+  "sendHeartbeat": {"method": "POST", "uri": "/SendHeartbeat", "input": "SendHeartbeatRequest"}
+ },
+ "shapes": {
+  "DeploymentModel": {"type": "structure", "members": {"ModelHandle": {"shape": "string"}, "ModelName": {"shape": "string"}, "ModelVersion": {"shape": "string"}, "DesiredState": {"shape": "string"}, "State": {"shape": "string"}, "Status": {"shape": "string"}, "StatusReason": {"shape": "string"}, "RollbackFailureReason": {"shape": "string"}}},
+  "DeploymentModels": {"type": "list", "member": "DeploymentModel"},
+  "DeploymentResult": {"type": "structure", "members": {"DeploymentName": {"shape": "string"}, "DeploymentStatus": {"shape": "string"}, "DeploymentStatusMessage": {"shape": "string"}, "DeploymentStartTime": {"shape": "timestamp"}, "DeploymentEndTime": {"shape": "timestamp"}, "DeploymentModels": {"shape": "DeploymentModels"}}},
+  "EdgeMetric": {"type": "structure", "members": {"Dimension": {"shape": "string"}, "MetricName": {"shape": "string"}, "Value": {"shape": "double"}, "Timestamp": {"shape": "timestamp"}}},
+  "EdgeMetrics": {"type": "list", "member": "EdgeMetric"},
+  "GetDeploymentsRequest": {"type": "structure", "members": {"DeviceName": {"shape": "string"}, "DeviceFleetName": {"shape": "string"}}},
+  "GetDeviceRegistrationRequest": {"type": "structure", "members": {"DeviceName": {"shape": "string"}, "DeviceFleetName": {"shape": "string"}}},
+  "Model": {"type": "structure", "members": {"ModelName": {"shape": "string"}, "ModelVersion": {"shape": "string"}, "LatestSampleTime": {"shape": "timestamp"}, "LatestInference": {"shape": "timestamp"}, "ModelMetrics": {"shape": "EdgeMetrics"}}},
+  "Models": {"type": "list", "member": "Model"},
+  "SendHeartbeatRequest": {"type": "structure", "members": {"AgentMetrics": {"shape": "EdgeMetrics"}, "Models": {"shape": "Models"}, "AgentVersion": {"shape": "string"}, "DeviceName": {"shape": "string"}, "DeviceFleetName": {"shape": "string"}, "DeploymentResult": {"shape": "DeploymentResult"}}}
+ }
+}

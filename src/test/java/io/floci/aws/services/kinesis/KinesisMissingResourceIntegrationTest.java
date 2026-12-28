@@ -225,8 +225,7 @@ class KinesisMissingResourceIntegrationTest {
     }
 
     private void assertInvalid(String message, Consumer<KinesisClient> call) {
-        assertEquals(message, assertAwsError("InvalidArgumentException", 400, () -> call.accept(kinesis))
-                .awsErrorDetails().errorMessage());
+        assertAwsError("InvalidArgumentException", 400, message, () -> call.accept(kinesis));
     }
 
     private void assertRefused(String message, boolean describe, String streamArn, String name, String consumerArn) {
@@ -243,7 +242,6 @@ class KinesisMissingResourceIntegrationTest {
     }
 
     private void assertNotFound(String message, Consumer<KinesisClient> call) {
-        assertEquals(message, assertAwsError("ResourceNotFoundException", 400, () -> call.accept(kinesis))
-                .awsErrorDetails().errorMessage());
+        assertAwsError("ResourceNotFoundException", 400, message, () -> call.accept(kinesis));
     }
 }

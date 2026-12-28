@@ -1,7 +1,9 @@
 package io.floci.aws.services.iam;
 
 import io.floci.aws.core.common.XmlParser;
+import io.floci.aws.services.iam.model.CallerContext;
 import io.floci.aws.testing.AwsTestClients;
+import io.floci.aws.testing.IamTestPolicies;
 import io.floci.aws.testing.SamlMetadata;
 import io.floci.aws.testutil.LogCapture;
 import io.quarkus.test.common.http.TestHTTPResource;
@@ -99,6 +101,9 @@ class AssumeRoleWithSamlValidationIntegrationTest {
 
     @Inject
     SAMLProviderService samlProviders;
+
+    @Inject
+    IamPolicyEvaluator policyEvaluator;
 
     private static KeyPair signingKeys;
     private static String certificateBase64;
@@ -204,6 +209,32 @@ class AssumeRoleWithSamlValidationIntegrationTest {
         String role = createRoleWithCondition("{\"StringEquals\":{\"saml:aud\":\"https://signin.example.test/saml\"}}");
         assume(role, assertion(role, PROVIDER, Instant.now().plusSeconds(300), AUDIENCE, ISSUER, true), PROVIDER)
                 .statusCode(403).body(containsString("AccessDenied"));
+    }
+
+    /** The session is restricted by the request's {@code Policy} and {@code PolicyArns} together. */
+    @Test
+    void theRequestsInlineAndManagedPoliciesRestrictTheSession() {
+        String role = createRole(true);
+        iamService.putRolePolicy(role.substring(role.lastIndexOf('/') + 1), "all",
+                IamTestPolicies.allow("\"*\"", "*"));
+        String accessKeyId = assumeRequest(role,
+                        assertion(role, PROVIDER, Instant.now().plusSeconds(300), AUDIENCE, ISSUER, true), PROVIDER)
+                .formParam("Policy", IamTestPolicies.allow("\"s3:ListAllMyBuckets\"", "*"))
+                .formParam("PolicyArns.member.1.arn", "arn:aws:iam::aws:policy/AmazonSSMReadOnlyAccess")
+                .when().post("/").then().statusCode(200)
+                .extract().path("AssumeRoleWithSAMLResponse.AssumeRoleWithSAMLResult.Credentials.AccessKeyId");
+        try {
+            CallerContext session = iamService.resolveCallerContext(accessKeyId);
+            Map<String, IamPolicyEvaluator.Decision> decisions = new LinkedHashMap<>();
+            for (String action : List.of("s3:ListAllMyBuckets", "ssm:DescribeParameters", "sqs:ListQueues")) {
+                decisions.put(action, policyEvaluator.evaluate(session, List.of(), action, "*", Map.of()));
+            }
+            assertEquals(Map.of("s3:ListAllMyBuckets", IamPolicyEvaluator.Decision.ALLOW,
+                    "ssm:DescribeParameters", IamPolicyEvaluator.Decision.ALLOW,
+                    "sqs:ListQueues", IamPolicyEvaluator.Decision.DENY), decisions);
+        } finally {
+            iamService.unregisterSession(ACCOUNT, accessKeyId);
+        }
     }
 
     /**

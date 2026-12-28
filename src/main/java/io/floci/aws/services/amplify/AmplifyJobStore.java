@@ -89,6 +89,36 @@ public class AmplifyJobStore {
         ofBranch(region, appId, branchName).forEach(this::delete);
     }
 
+    /** What the job's build keeps for the branch's next one. It is the job's own, so a late build replaces no other. */
+    static String cacheKey(Job job) {
+        return folder(job) + AmplifyBuilder.CACHE;
+    }
+
+    void deleteCache(Job job) {
+        String bucket = bucket(job);
+        if (s3Service.ownsBucket(bucket)) {
+            s3Service.deleteObject(bucket, cacheKey(job));
+        }
+    }
+
+    /** The jobs of the branch before {@code job}, the latest first. */
+    List<Job> before(Job job) {
+        return ofBranch(job.region(), job.appId(), job.branchName()).stream()
+                .filter(other -> other.number() < job.number())
+                .sorted(Comparator.comparingInt(Job::number).reversed()).toList();
+    }
+
+    /** Has builds of the app read {@code repository} with {@code token}, or without one when it is empty. */
+    void useToken(String region, String appId, String repository, String token) {
+        builder.useToken(regionResolver.getAccountId(), region, appId, repository, token);
+    }
+
+    /** The job whose files are {@code filesId}. */
+    Optional<Job> ofFiles(String region, String filesId) {
+        return jobs.keys().stream().filter(key -> key.startsWith(region + "/")).map(jobs::get)
+                .flatMap(Optional::stream).filter(job -> job.filesId().equals(filesId)).findFirst();
+    }
+
     /** A file in the account's bucket. */
     record StoredFile(String bucket, String key) {
     }
@@ -110,10 +140,12 @@ public class AmplifyJobStore {
         if (s3Service.ownsBucket(bucket)) {
             s3Service.deleteObjectsWithPrefix(bucket, accessLogs(appId), key -> { });
         }
+        useToken(region, appId, null, "");
     }
 
     void clear() {
         builder.stopAll();
+        builder.forgetTokens();
         compute.stopAll();
         jobs.clear();
     }
@@ -164,13 +196,23 @@ public class AmplifyJobStore {
         return bucket(job.accountId(), job.region());
     }
 
-    static String bucket(String accountId, String region) {
+    public static String bucket(String accountId, String region) {
         return "floci-" + accountId + "-" + region + "-amplify";
     }
 
     /** The key of a file of the job's {@code DEPLOY} step, laid out as in the URLs AWS answers. */
     static String deployKey(Job job, String file) {
         return folder(job) + "DEPLOY/" + file;
+    }
+
+    /** The key of a file of the job's {@code TEST} step. */
+    static String testKey(Job job, String file) {
+        return folder(job) + "TEST/" + file;
+    }
+
+    /** Where the artifacts of the job's tests are. */
+    static String testFolder(Job job) {
+        return testKey(job, "files/");
     }
 
     /** Where the files of the site the job deployed are. */

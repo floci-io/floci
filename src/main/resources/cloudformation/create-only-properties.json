@@ -11,6 +11,15 @@
   "AWS::Amplify::Webhook": [
     "AppId"
   ],
+  "AWS::AmplifyGen3::App": [
+    "AppName",
+    "SourceConfig/GitHubSource/ProductionBranch",
+    "SourceConfig/GitLabSource/ProductionBranch"
+  ],
+  "AWS::AmplifyGen3::Environment": [
+    "AppName",
+    "EnvironmentName"
+  ],
   "AWS::AmplifyUIBuilder::Component": [
     "AppId",
     "EnvironmentName"
@@ -270,6 +279,9 @@
   ],
   "AWS::CodeBuild::Project": [
     "Name"
+  ],
+  "AWS::CodeBuild::SourceCredential": [
+    "ServerType"
   ],
   "AWS::CodeDeploy::Application": [
     "ApplicationName",

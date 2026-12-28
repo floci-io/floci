@@ -60,9 +60,10 @@ import html
 import json
 import re
 import sys
-import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
+
+from vendored_sources import fetch_url
 
 PAGE = "https://docs.aws.amazon.com/cognito/latest/developerguide/user-pool-email.html"
 TABLE_ID = "ses-regions-table"
@@ -236,12 +237,6 @@ def build(page: str) -> dict:
         "regions": regions(page),
         "footnote": footnote(page),
     }
-
-
-def fetch_url(url: str) -> str:
-    request = urllib.request.Request(url, headers={"User-Agent": "floci-tools"})
-    with urllib.request.urlopen(request, timeout=60) as response:
-        return response.read().decode("utf-8")
 
 
 def stale(vendored: dict, page: str) -> bool:

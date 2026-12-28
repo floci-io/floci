@@ -1473,6 +1473,144 @@ class NativeDynamoDbJsonHandlerTest {
 
     @ParameterizedTest
     @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+            {"ProvisionedThroughput":{"ReadCapacityUnits":0,"WriteCapacityUnits":0}} | 2 validation errors detected: Value '0' at 'provisionedThroughput.writeCapacityUnits' failed to satisfy constraint: Member must have value greater than or equal to 1; Value '0' at 'provisionedThroughput.readCapacityUnits' failed to satisfy constraint: Member must have value greater than or equal to 1
+            {"ProvisionedThroughput":{}} | 2 validation errors detected: Value null at 'provisionedThroughput.writeCapacityUnits' failed to satisfy constraint: Member must not be null; Value null at 'provisionedThroughput.readCapacityUnits' failed to satisfy constraint: Member must not be null
+            {"ProvisionedThroughput":{"ReadCapacityUnits":0}} | 2 validation errors detected: Value null at 'provisionedThroughput.writeCapacityUnits' failed to satisfy constraint: Member must not be null; Value '0' at 'provisionedThroughput.readCapacityUnits' failed to satisfy constraint: Member must have value greater than or equal to 1
+            {"ProvisionedThroughput":{"ReadCapacityUnits":null,"WriteCapacityUnits":1}} | 1 validation error detected: Value null at 'provisionedThroughput.readCapacityUnits' failed to satisfy constraint: Member must not be null
+            {"BillingMode":"X","ProvisionedThroughput":{},"StreamSpecification":{"StreamViewType":"X"},"SSESpecification":{"SSEType":"X"}} | 6 validation errors detected: Value 'X' at 'billingMode' failed to satisfy constraint: Member must satisfy enum value set: [PROVISIONED, PAY_PER_REQUEST]; Value 'X' at 'sSESpecification.sSEType' failed to satisfy constraint: Member must satisfy enum value set: [AES256, KMS]; Value null at 'provisionedThroughput.writeCapacityUnits' failed to satisfy constraint: Member must not be null; Value null at 'provisionedThroughput.readCapacityUnits' failed to satisfy constraint: Member must not be null; Value 'X' at 'streamSpecification.streamViewType' failed to satisfy constraint: Member must satisfy enum value set: [OLD_IMAGE, KEYS_ONLY, NEW_AND_OLD_IMAGES, NEW_IMAGE]; Value null at 'streamSpecification.streamEnabled' failed to satisfy constraint: Member must not be null
+            {"ProvisionedThroughput":{"ReadCapacityUnits":0,"WriteCapacityUnits":1},"StreamSpecification":{"StreamViewType":"X"}} | 3 validation errors detected: Value '0' at 'provisionedThroughput.readCapacityUnits' failed to satisfy constraint: Member must have value greater than or equal to 1; Value 'X' at 'streamSpecification.streamViewType' failed to satisfy constraint: Member must satisfy enum value set: [OLD_IMAGE, KEYS_ONLY, NEW_AND_OLD_IMAGES, NEW_IMAGE]; Value null at 'streamSpecification.streamEnabled' failed to satisfy constraint: Member must not be null
+            {"TableClass":"X","ProvisionedThroughput":{"ReadCapacityUnits":0,"WriteCapacityUnits":1}} | Invalid table-class parameter provided. Please try again with a valid table-class value: [STANDARD, STANDARD_INFREQUENT_ACCESS].
+            {"GlobalSecondaryIndexUpdates":[{"Update":{"IndexName":"idx1","ProvisionedThroughput":{"ReadCapacityUnits":0,"WriteCapacityUnits":0}}}]} | 2 validation errors detected: Value '0' at 'globalSecondaryIndexUpdates.1.member.update.provisionedThroughput.writeCapacityUnits' failed to satisfy constraint: Member must have value greater than or equal to 1; Value '0' at 'globalSecondaryIndexUpdates.1.member.update.provisionedThroughput.readCapacityUnits' failed to satisfy constraint: Member must have value greater than or equal to 1
+            {"GlobalSecondaryIndexUpdates":[{"Update":{"ProvisionedThroughput":{"ReadCapacityUnits":0,"WriteCapacityUnits":1}}}]} | 2 validation errors detected: Value null at 'globalSecondaryIndexUpdates.1.member.update.indexName' failed to satisfy constraint: Member must not be null; Value '0' at 'globalSecondaryIndexUpdates.1.member.update.provisionedThroughput.readCapacityUnits' failed to satisfy constraint: Member must have value greater than or equal to 1
+            {"GlobalSecondaryIndexUpdates":[{"Update":{"IndexName":"i","ProvisionedThroughput":{"ReadCapacityUnits":0,"WriteCapacityUnits":1}}}]} | 2 validation errors detected: Value 'i' at 'globalSecondaryIndexUpdates.1.member.update.indexName' failed to satisfy constraint: Member must have length greater than or equal to 3; Value '0' at 'globalSecondaryIndexUpdates.1.member.update.provisionedThroughput.readCapacityUnits' failed to satisfy constraint: Member must have value greater than or equal to 1
+            {"GlobalSecondaryIndexUpdates":[{"Create":{}}]} | 3 validation errors detected: Value null at 'globalSecondaryIndexUpdates.1.member.create.indexName' failed to satisfy constraint: Member must not be null; Value null at 'globalSecondaryIndexUpdates.1.member.create.keySchema' failed to satisfy constraint: Member must not be null; Value null at 'globalSecondaryIndexUpdates.1.member.create.projection' failed to satisfy constraint: Member must not be null
+            {"GlobalSecondaryIndexUpdates":[{"Create":{"IndexName":"idx1","KeySchema":[],"Projection":{"ProjectionType":"ALL"}}}],"AttributeDefinitions":[{"AttributeName":"a","AttributeType":"S"}]} | 1 validation error detected: Value '[]' at 'globalSecondaryIndexUpdates.1.member.create.keySchema' failed to satisfy constraint: Member must have length greater than or equal to 1
+            {"GlobalSecondaryIndexUpdates":[{"Create":{"IndexName":"idx1","KeySchema":[{"AttributeName":"a","KeyType":"X"}],"Projection":{"ProjectionType":"ALL"}}}],"AttributeDefinitions":[{"AttributeName":"a","AttributeType":"S"}]} | 1 validation error detected: Value 'X' at 'globalSecondaryIndexUpdates.1.member.create.keySchema.1.member.keyType' failed to satisfy constraint: Member must satisfy enum value set: [HASH, RANGE]
+            {"GlobalSecondaryIndexUpdates":[{"Create":{"IndexName":"idx1","KeySchema":[{"KeyType":"HASH"}],"Projection":{"ProjectionType":"ALL"}}}],"AttributeDefinitions":[{"AttributeName":"a","AttributeType":"S"}]} | 1 validation error detected: Value null at 'globalSecondaryIndexUpdates.1.member.create.keySchema.1.member.attributeName' failed to satisfy constraint: Member must not be null
+            {"GlobalSecondaryIndexUpdates":[{"Create":{"IndexName":"idx1","KeySchema":[{"AttributeName":"a","KeyType":"HASH"}],"Projection":{"ProjectionType":"INCLUDE","NonKeyAttributes":[]}}}],"AttributeDefinitions":[{"AttributeName":"a","AttributeType":"S"}]} | 1 validation error detected: Value '[]' at 'globalSecondaryIndexUpdates.1.member.create.projection.nonKeyAttributes' failed to satisfy constraint: Member must have length greater than or equal to 1
+            {"GlobalSecondaryIndexUpdates":[{"Create":{"IndexName":"i","ProvisionedThroughput":{"ReadCapacityUnits":0,"WriteCapacityUnits":0},"Projection":{"ProjectionType":"X"}}}],"AttributeDefinitions":[{"AttributeName":"a","AttributeType":"S"}]} | 5 validation errors detected: Value 'i' at 'globalSecondaryIndexUpdates.1.member.create.indexName' failed to satisfy constraint: Member must have length greater than or equal to 3; Value null at 'globalSecondaryIndexUpdates.1.member.create.keySchema' failed to satisfy constraint: Member must not be null; Value 'X' at 'globalSecondaryIndexUpdates.1.member.create.projection.projectionType' failed to satisfy constraint: Member must satisfy enum value set: [ALL, INCLUDE, KEYS_ONLY]; Value '0' at 'globalSecondaryIndexUpdates.1.member.create.provisionedThroughput.writeCapacityUnits' failed to satisfy constraint: Member must have value greater than or equal to 1; Value '0' at 'globalSecondaryIndexUpdates.1.member.create.provisionedThroughput.readCapacityUnits' failed to satisfy constraint: Member must have value greater than or equal to 1
+            {"GlobalSecondaryIndexUpdates":[{"Update":{"IndexName":"idx1","ProvisionedThroughput":{"ReadCapacityUnits":0,"WriteCapacityUnits":1}}},{"Delete":{}}]} | 2 validation errors detected: Value '0' at 'globalSecondaryIndexUpdates.1.member.update.provisionedThroughput.readCapacityUnits' failed to satisfy constraint: Member must have value greater than or equal to 1; Value null at 'globalSecondaryIndexUpdates.2.member.delete.indexName' failed to satisfy constraint: Member must not be null
+            {"GlobalSecondaryIndexUpdates":[{"Create":{},"Update":{}}]} | 4 validation errors detected: Value null at 'globalSecondaryIndexUpdates.1.member.create.indexName' failed to satisfy constraint: Member must not be null; Value null at 'globalSecondaryIndexUpdates.1.member.create.keySchema' failed to satisfy constraint: Member must not be null; Value null at 'globalSecondaryIndexUpdates.1.member.create.projection' failed to satisfy constraint: Member must not be null; Value null at 'globalSecondaryIndexUpdates.1.member.update.indexName' failed to satisfy constraint: Member must not be null
+            {"AttributeDefinitions":[{"AttributeName":"a"}],"ProvisionedThroughput":{"ReadCapacityUnits":1,"WriteCapacityUnits":1}} | 1 validation error detected: Value null at 'attributeDefinitions.1.member.attributeType' failed to satisfy constraint: Member must not be null
+            {"AttributeDefinitions":[{"AttributeName":"a"}]} | 1 validation error detected: Value null at 'attributeDefinitions.1.member.attributeType' failed to satisfy constraint: Member must not be null
+            {"AttributeDefinitions":[{}],"BillingMode":"X","ProvisionedThroughput":{"ReadCapacityUnits":0},"GlobalSecondaryIndexUpdates":[{"Create":{}}],"StreamSpecification":{"StreamViewType":"X"},"SSESpecification":{"SSEType":"X"},"ReplicaUpdates":[]} | 10 validation errors detected: Value '[]' at 'replicaUpdates' failed to satisfy constraint: Member must have length greater than or equal to 1; Value 'X' at 'billingMode' failed to satisfy constraint: Member must satisfy enum value set: [PROVISIONED, PAY_PER_REQUEST]; Value 'X' at 'sSESpecification.sSEType' failed to satisfy constraint: Member must satisfy enum value set: [AES256, KMS]; Value null at 'provisionedThroughput.writeCapacityUnits' failed to satisfy constraint: Member must not be null; Value '0' at 'provisionedThroughput.readCapacityUnits' failed to satisfy constraint: Member must have value greater than or equal to 1; Value null at 'globalSecondaryIndexUpdates.1.member.create.indexName' failed to satisfy constraint: Member must not be null; Value null at 'globalSecondaryIndexUpdates.1.member.create.keySchema' failed to satisfy constraint: Member must not be null; Value null at 'globalSecondaryIndexUpdates.1.member.create.projection' failed to satisfy constraint: Member must not be null; Value 'X' at 'streamSpecification.streamViewType' failed to satisfy constraint: Member must satisfy enum value set: [OLD_IMAGE, KEYS_ONLY, NEW_AND_OLD_IMAGES, NEW_IMAGE]; Value null at 'streamSpecification.streamEnabled' failed to satisfy constraint: Member must not be null
+            {"ReplicaUpdates":[],"ProvisionedThroughput":{"ReadCapacityUnits":0,"WriteCapacityUnits":1}} | 2 validation errors detected: Value '[]' at 'replicaUpdates' failed to satisfy constraint: Member must have length greater than or equal to 1; Value '0' at 'provisionedThroughput.readCapacityUnits' failed to satisfy constraint: Member must have value greater than or equal to 1
+            {"GlobalSecondaryIndexUpdates":[{"Create":{"IndexName":"idx1","KeySchema":[{"AttributeName":"a","KeyType":"HASH"}],"Projection":{}}}],"AttributeDefinitions":[{"AttributeName":"a","AttributeType":"S"}]} | OMP: Unknown ProjectionType: null
+            {"AttributeDefinitions":[{}],"TableClass":"STANDARD"} | 2 validation errors detected: Value null at 'attributeDefinitions.1.member.attributeType' failed to satisfy constraint: Member must not be null; Value null at 'attributeDefinitions.1.member.attributeName' failed to satisfy constraint: Member must not be null
+            {"GlobalSecondaryIndexUpdates":[{"Create":{"IndexName":"idx1","KeySchema":[{"AttributeName":"a","KeyType":"HASH"}],"Projection":{"ProjectionType":null}}}]} | OMP: AttributeDefinitions is not specified for index: idx1
+            {"GlobalSecondaryIndexUpdates":[{"Delete":{}},{"Delete":{}},{"Delete":{}},{"Delete":{}},{"Delete":{}},{"Delete":{}},{"Delete":{}},{"Delete":{}},{"Delete":{}},{"Delete":{}},{"Delete":{}}]} | 10 validation errors detected: Value null at 'globalSecondaryIndexUpdates.1.member.delete.indexName' failed to satisfy constraint: Member must not be null; Value null at 'globalSecondaryIndexUpdates.2.member.delete.indexName' failed to satisfy constraint: Member must not be null; Value null at 'globalSecondaryIndexUpdates.3.member.delete.indexName' failed to satisfy constraint: Member must not be null; Value null at 'globalSecondaryIndexUpdates.4.member.delete.indexName' failed to satisfy constraint: Member must not be null; Value null at 'globalSecondaryIndexUpdates.5.member.delete.indexName' failed to satisfy constraint: Member must not be null; Value null at 'globalSecondaryIndexUpdates.6.member.delete.indexName' failed to satisfy constraint: Member must not be null; Value null at 'globalSecondaryIndexUpdates.7.member.delete.indexName' failed to satisfy constraint: Member must not be null; Value null at 'globalSecondaryIndexUpdates.8.member.delete.indexName' failed to satisfy constraint: Member must not be null; Value null at 'globalSecondaryIndexUpdates.9.member.delete.indexName' failed to satisfy constraint: Member must not be null; Value null at 'globalSecondaryIndexUpdates.10.member.delete.indexName' failed to satisfy constraint: Member must not be null
+            {"ProvisionedThroughput":{"ReadCapacityUnits":1,"WriteCapacityUnits":10000000000000}} | Given value 10000000000000 for WriteCapacityUnits is out of bounds
+            {"ProvisionedThroughput":{"ReadCapacityUnits":10000000000000,"WriteCapacityUnits":10000000000000}} | Given value 10000000000000 for ReadCapacityUnits is out of bounds
+            {"ProvisionedThroughput":{"ReadCapacityUnits":18446744073709551617,"WriteCapacityUnits":1}} | Given value 9223372036854775807 for ReadCapacityUnits is out of bounds
+            {"ProvisionedThroughput":{"ReadCapacityUnits":9223372036854775808,"WriteCapacityUnits":1}} | Given value 9223372036854775807 for ReadCapacityUnits is out of bounds
+            {"ProvisionedThroughput":{"ReadCapacityUnits":1,"WriteCapacityUnits":18446744073709551617}} | Given value 9223372036854775807 for WriteCapacityUnits is out of bounds
+            {"ProvisionedThroughput":{"ReadCapacityUnits":-9223372036854775809,"WriteCapacityUnits":1}} | 1 validation error detected: Value '-9223372036854775808' at 'provisionedThroughput.readCapacityUnits' failed to satisfy constraint: Member must have value greater than or equal to 1
+            {"ProvisionedThroughput":{"ReadCapacityUnits":0.5,"WriteCapacityUnits":1}} | 1 validation error detected: Value '0' at 'provisionedThroughput.readCapacityUnits' failed to satisfy constraint: Member must have value greater than or equal to 1
+            {"ProvisionedThroughput":{"ReadCapacityUnits":10000000000000,"WriteCapacityUnits":1},"BillingMode":"PAY_PER_REQUEST"} | OMP: ProvisionedThroughput cannot be specified when BillingMode is PAY_PER_REQUEST
+            {"ProvisionedThroughput":{"ReadCapacityUnits":10000000000000,"WriteCapacityUnits":1},"SSESpecification":{"Enabled":true,"SSEType":"AES256"}} | Given value 10000000000000 for ReadCapacityUnits is out of bounds
+            {"GlobalSecondaryIndexUpdates":[{"Create":{"IndexName":"idx1","KeySchema":[{"AttributeName":"a","KeyType":"HASH"}],"Projection":{"NonKeyAttributes":["x"]}}}],"AttributeDefinitions":[{"AttributeName":"a","AttributeType":"S"}]} | OMP: Unknown ProjectionType: null
+            {"GlobalSecondaryIndexUpdates":[{"Create":{"IndexName":"idx1","KeySchema":[{"AttributeName":"a","KeyType":"HASH"}],"Projection":{},"ProvisionedThroughput":{"ReadCapacityUnits":1,"WriteCapacityUnits":1}}}],"AttributeDefinitions":[{"AttributeName":"a","AttributeType":"S"}],"BillingMode":"PAY_PER_REQUEST"} | OMP: ProvisionedThroughput should not be specified for index: idx1 when BillingMode is PAY_PER_REQUEST
+            """)
+    void updateTableChecksItsValuesBeforeTheTable(String changes, String message) {
+        ObjectNode request = (ObjectNode) json(changes);
+        request.put("TableName", "Missing");
+
+        assertEquals(message.replace("OMP", "One or more parameter values were invalid"),
+                expectValidationException("UpdateTable", request).getMessage());
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+            {"ReplicaUpdates":[{"Disassociate":{}}]} | 1 validation error detected: Value null at 'replicaUpdates.1.member.disassociate.regionName' failed to satisfy constraint: Member must not be null
+            {"ReplicaUpdates":[{"Disassociate":{"RegionName":"us-east-1","DisassociationMode":"X"}}]} | 1 validation error detected: Value 'X' at 'replicaUpdates.1.member.disassociate.disassociationMode' failed to satisfy constraint: Member must satisfy enum value set: [WAIT_FOR_REPLICATION]
+            {"ReplicaUpdates":[{"Disassociate":{"DisassociationMode":"X"}}]} | 2 validation errors detected: Value null at 'replicaUpdates.1.member.disassociate.regionName' failed to satisfy constraint: Member must not be null; Value 'X' at 'replicaUpdates.1.member.disassociate.disassociationMode' failed to satisfy constraint: Member must satisfy enum value set: [WAIT_FOR_REPLICATION]
+            {"ReplicaUpdates":[{"Disassociate":{"RegionName":"us-east-1"}}]} | DisassociationMode must be specified for a Disassociate replica update.
+            {"ReplicaUpdates":[{"Disassociate":null}]} | There are no actions specified in the Replica Update Action of the request.
+            {"ReplicaUpdates":[{},{}]} | There are no actions specified in the Replica Update Action of the request.
+            {"ReplicaUpdates":[{},{"Disassociate":{"RegionName":"us-east-1"}}]} | DisassociationMode must be specified for a Disassociate replica update.
+            {"ReplicaUpdates":[{},{"Disassociate":{"RegionName":"us-east-1","DisassociationMode":"WAIT_FOR_REPLICATION"}}]} | Requested resource not found: Table: Missing not found
+            {"ReplicaUpdates":[{"Disassociate":{"RegionName":"us-east-1","DisassociationMode":"WAIT_FOR_REPLICATION"}},{"Disassociate":{"RegionName":"us-east-1","DisassociationMode":"WAIT_FOR_REPLICATION"}}]} | Cannot add, delete, or update duplicate regions through ReplicaUpdates.
+            {"ReplicaUpdates":[{"Disassociate":{"RegionName":"us-east-1","DisassociationMode":"WAIT_FOR_REPLICATION"}},{"Create":{"RegionName":"us-east-2"}}]} | Update table operation with more than one type of replica actions not allowed.
+            {"ReplicaUpdates":[{"Disassociate":{"RegionName":"us-east-1","DisassociationMode":"WAIT_FOR_REPLICATION"}},{"Delete":{"RegionName":"us-east-2"}}]} | Update table operation with more than one type of replica actions not allowed.
+            {"ReplicaUpdates":[{"Disassociate":{"RegionName":"us-east-1","DisassociationMode":"WAIT_FOR_REPLICATION"}},{"Update":{"RegionName":"us-east-2","TableClassOverride":"STANDARD"}}]} | Update table operation with more than one type of replica actions not allowed.
+            {"ReplicaUpdates":[{"Create":{"RegionName":"us-east-2"}},{"Disassociate":{"RegionName":"us-east-1","DisassociationMode":"WAIT_FOR_REPLICATION"}}]} | Update table operation with more than one type of replica actions not allowed.
+            {"ReplicaUpdates":[{"Disassociate":{"RegionName":"us-east-1","DisassociationMode":"WAIT_FOR_REPLICATION"},"Create":{"RegionName":"us-east-2"}}]} | Update table operation with more than one type of replica actions not allowed.
+            {"ReplicaUpdates":[{"Disassociate":{"RegionName":"us-east-1","DisassociationMode":"X"}},{"Create":{"RegionName":"us-east-2"}}]} | 1 validation error detected: Value 'X' at 'replicaUpdates.1.member.disassociate.disassociationMode' failed to satisfy constraint: Member must satisfy enum value set: [WAIT_FOR_REPLICATION]
+            {"ReplicaUpdates":[{"Disassociate":{"RegionName":"us-east-1","DisassociationMode":"WAIT_FOR_REPLICATION"}}],"TableClass":"STANDARD"} | OMP: Replica modification must be the only operation in the request
+            {"ReplicaUpdates":[{"Disassociate":{"RegionName":"us-east-1","DisassociationMode":"WAIT_FOR_REPLICATION"}}],"DisassociationProtectionEnabled":false} | OMP: Replica modification must be the only operation in the request
+            {"ReplicaUpdates":[{"Disassociate":{"RegionName":"us-east-1","DisassociationMode":"WAIT_FOR_REPLICATION"}}],"MultiRegionConsistency":"EVENTUAL"} | There are no actions specified in the Replica Update Action of the request.
+            {"ReplicaUpdates":[{"Create":{"RegionName":"us-east-2"}},{"Disassociate":{}}]} | 1 validation error detected: Value null at 'replicaUpdates.2.member.disassociate.regionName' failed to satisfy constraint: Member must not be null
+            {"ReplicaUpdates":[{"Disassociate":{"RegionName":"us-east-1","DisassociationMode":"WAIT_FOR_REPLICATION"}}]} | Requested resource not found: Table: Missing not found
+            {"ReplicaUpdates":[{"Disassociate":{"RegionName":"us-east-2","DisassociationMode":"WAIT_FOR_REPLICATION"}}]} | DisassociateReplicaAction can only disassociate the replica in the region receiving the request.
+            """)
+    void updateTableChecksADisassociationBeforeTheTable(String changes, String message) {
+        ObjectNode request = (ObjectNode) json(changes);
+        request.put("TableName", "Missing");
+
+        AwsException ex = assertThrows(AwsException.class,
+                () -> handler.handle("UpdateTable", request, "us-east-1"));
+
+        assertEquals(message.replace("OMP:", "One or more parameter values were invalid:"), ex.getMessage());
+    }
+
+    @Test
+    void disassociatedReplicaBecomesATableOfItsOwn() throws Exception {
+        createOnDemandTable("Tbl");
+        updateTable("""
+                {"TableName":"Tbl","ReplicaUpdates":[{"Create":{"RegionName":"us-east-1"}}]}""");
+        assertTrue(describedTable("Tbl").get("DisassociationProtectionEnabled").asBoolean());
+
+        assertEquals("Cannot disassociate table Tbl in region eu-west-1 because it has disassociate protection enabled. "
+                + "Disable disassociate protection first.", disassociationError("Tbl"));
+        updateTable("""
+                {"TableName":"Tbl","DisassociationProtectionEnabled":false}""");
+        assertFalse(describedTable("Tbl").get("DisassociationProtectionEnabled").asBoolean());
+        updateTable(DISASSOCIATE.formatted("Tbl"));
+
+        JsonNode table = describedTable("Tbl");
+        assertEquals("ACTIVE", table.get("TableStatus").asString());
+        assertFalse(table.has("Replicas"));
+        assertFalse(table.has("GlobalTableVersion"));
+        assertFalse(table.has("DisassociationProtectionEnabled"));
+        updateTable("""
+                {"TableName":"Tbl","ReplicaUpdates":[{"Create":{"RegionName":"us-east-1"}}]}""");
+        assertTrue(describedTable("Tbl").get("DisassociationProtectionEnabled").asBoolean());
+    }
+
+    @Test
+    void tableThatIsNotGlobalHasNothingToDisassociate() throws Exception {
+        createOnDemandTable("Tbl");
+        assertFalse(describedTable("Tbl").has("DisassociationProtectionEnabled"));
+
+        assertEquals("Replica specified in the Replica Disassociate action of the request was not found.",
+                disassociationError("Tbl"));
+        AwsException ex = assertThrows(AwsException.class, () -> updateTable("""
+                {"TableName":"Tbl","DisassociationProtectionEnabled":false}"""));
+        assertEquals("InternalFailure", ex.getErrorCode());
+        assertEquals(500, ex.getHttpStatus());
+    }
+
+    private static final String DISASSOCIATE = """
+            {"TableName":"%s","ReplicaUpdates":[{"Disassociate":{"RegionName":"eu-west-1",
+                "DisassociationMode":"WAIT_FOR_REPLICATION"}}]}""";
+
+    private String disassociationError(String tableName) {
+        return assertThrows(AwsException.class, () -> updateTable(DISASSOCIATE.formatted(tableName))).getMessage();
+    }
+
+    private void createOnDemandTable(String tableName) throws Exception {
+        handler.handle("CreateTable", json("""
+                {"TableName":"%s","BillingMode":"PAY_PER_REQUEST","KeySchema":[{"AttributeName":"pk","KeyType":"HASH"}],
+                 "AttributeDefinitions":[{"AttributeName":"pk","AttributeType":"S"}]}
+                """.formatted(tableName)), "eu-west-1");
+    }
+
+    private void updateTable(String request) throws Exception {
+        handler.handle("UpdateTable", json(request), "eu-west-1");
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
             {"TableName":"a"}                    | 1 validation error detected: Value 'a' at 'tableName' failed to satisfy constraint: Member must have length greater than or equal to 3
             {"TableName":"a","TableClass":"X"}   | 1 validation error detected: Value 'a' at 'tableName' failed to satisfy constraint: Member must have length greater than or equal to 3
             {"TableName":"a","BillingMode":"X"}  | 1 validation error detected: Value 'a' at 'tableName' failed to satisfy constraint: Member must have length greater than or equal to 3
@@ -1777,9 +1915,7 @@ class NativeDynamoDbJsonHandlerTest {
                 .path("TableClass").asString();
     }
 
-    // An UpdateTable index update checks its index name through the one check DynamoDbTableNames holds: the pattern
-    // first, then the length, at the member each update names. CreateTable and the restore overrides check theirs
-    // earlier, length first, as DynamoDB orders them there.
+    // DynamoDB gives the length and the pattern of an index name in either order here, the length first more often.
     @ParameterizedTest
     @CsvSource(delimiter = '|', textBlock = """
             {"Create":{"IndexName":"%s","KeySchema":[{"AttributeName":"g","KeyType":"HASH"}],"Projection":{}}} | create
@@ -1791,15 +1927,51 @@ class NativeDynamoDbJsonHandlerTest {
             ObjectNode request = (ObjectNode) json("{\"TableName\":\"Tbl\"}");
             request.putArray("GlobalSecondaryIndexUpdates").add(json(update.formatted(name)));
 
-            List<String> violations = DynamoDbTableNames.nameViolations(name,
+            List<String> violations = DynamoDbTableNames.olderNameViolations(name,
                     "globalSecondaryIndexUpdates.1.member." + member + ".indexName");
             assertEquals(SmithyValidationErrors.message(violations),
                     expectValidationException("UpdateTable", request).getMessage());
             if ("a!".equals(name)) {
-                assertTrue(violations.getFirst().contains("regular expression pattern"), "the pattern comes first");
-                assertTrue(violations.get(1).contains("length greater than or equal to 3"));
+                assertTrue(violations.getFirst().contains("length greater than or equal to 3"));
+                assertTrue(violations.get(1).contains("regular expression pattern"));
             }
         }
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+            {"ReadCapacityUnits":10000000000000,"WriteCapacityUnits":1} | Given value 10000000000000 for ReadCapacityUnits is out of bounds
+            {"ReadCapacityUnits":1,"WriteCapacityUnits":10000000000000} | Given value 10000000000000 for WriteCapacityUnits is out of bounds
+            {"ReadCapacityUnits":18446744073709551617,"WriteCapacityUnits":1} | Given value 9223372036854775807 for ReadCapacityUnits is out of bounds
+            """)
+    void createTableChecksTheThroughputBoundBeforeTheKeys(String throughput, String message) {
+        ObjectNode request = (ObjectNode) json("""
+                {"TableName":"Tbl","KeySchema":[{"AttributeName":"pk","KeyType":"HASH"}],
+                 "AttributeDefinitions":[{"AttributeName":"other","AttributeType":"S"}],
+                 "SSESpecification":{"Enabled":true,"SSEType":"AES256"}}
+                """);
+        request.set("ProvisionedThroughput", json(throughput));
+
+        assertEquals(message, expectValidationException("CreateTable", request).getMessage());
+    }
+
+    @Test
+    void createTableChecksTheKeysBeforeTheNameIsTaken() throws Exception {
+        ObjectNode request = (ObjectNode) json("""
+                {"TableName":"Tbl","BillingMode":"PAY_PER_REQUEST","KeySchema":[{"AttributeName":"pk","KeyType":"HASH"}],
+                 "AttributeDefinitions":[{"AttributeName":"pk","AttributeType":"S"}]}
+                """);
+        handler.handle("CreateTable", request, "eu-west-1");
+        assertEquals("ResourceInUseException", assertThrows(AwsException.class,
+                () -> handler.handle("CreateTable", request, "eu-west-1")).getErrorCode());
+
+        request.set("AttributeDefinitions", json("""
+                [{"AttributeName":"other","AttributeType":"S"}]
+                """));
+
+        assertEquals("One or more parameter values were invalid: Some index key attributes are not defined in "
+                + "AttributeDefinitions. Keys: [pk], AttributeDefinitions: [other]",
+                expectValidationException("CreateTable", request).getMessage());
     }
 
     @Test
@@ -2237,6 +2409,9 @@ class NativeDynamoDbJsonHandlerTest {
             {"TableName":"absent","AttributeDefinitions":[{"AttributeName":"d","AttributeType":"S"},{"AttributeName":"c","AttributeType":"S"}],"GlobalSecondaryIndexUpdates":[{"Create":{"IndexName":"gsi2","KeySchema":[{"AttributeName":"b","KeyType":"HASH"},{"AttributeName":"a","KeyType":"RANGE"}],"Projection":{"ProjectionType":"ALL"}}}]} ^ One or more parameter values were invalid: Some index key attributes are not defined in AttributeDefinitions. Keys: [b, a], AttributeDefinitions: [d, c]
             {"TableName":"absent","AttributeDefinitions":[{"AttributeName":"c","AttributeType":"S"}],"GlobalSecondaryIndexUpdates":[{"Create":{"IndexName":"gsi2","KeySchema":[{"AttributeName":"a","KeyType":"RANGE"}],"Projection":{"ProjectionType":"ALL"}}}]} ^ One or more parameter values were invalid: Some index key attributes are not defined in AttributeDefinitions. Keys: [a], AttributeDefinitions: [c]
             {"TableName":"absent","AttributeDefinitions":[{"AttributeName":"a","AttributeType":"S"}],"GlobalSecondaryIndexUpdates":[{"Create":{"IndexName":"gsi2","KeySchema":[{"AttributeName":"a","KeyType":"RANGE"}],"Projection":{"ProjectionType":"ALL"}}}]} ^ Invalid KeySchema: The first KeySchemaElement is not a HASH key type
+            {"TableName":"absent","AttributeDefinitions":[{"AttributeName":"b","AttributeType":"S"},{"AttributeName":"c","AttributeType":"S"},{"AttributeName":"d","AttributeType":"S"}],"GlobalSecondaryIndexUpdates":[{"Create":{"IndexName":"gsi2","KeySchema":[{"AttributeName":"b","KeyType":"HASH"},{"AttributeName":"c","KeyType":"RANGE"},{"AttributeName":"d","KeyType":"HASH"}],"Projection":{"ProjectionType":"ALL"}}}]} ^ One or more parameter values were invalid: All HASH key attributes must precede RANGE key attributes in the KeySchema
+            {"TableName":"absent","AttributeDefinitions":[{"AttributeName":"b","AttributeType":"S"},{"AttributeName":"c","AttributeType":"S"},{"AttributeName":"x","AttributeType":"S"}],"GlobalSecondaryIndexUpdates":[{"Create":{"IndexName":"gsi2","KeySchema":[{"AttributeName":"b","KeyType":"HASH"},{"AttributeName":"b","KeyType":"HASH"},{"AttributeName":"c","KeyType":"RANGE"}],"Projection":{"ProjectionType":"ALL"}}}]} ^ The KeySchema contains multiple key attributes with the same name
+            {"TableName":"absent","AttributeDefinitions":[{"AttributeName":"b","AttributeType":"S"},{"AttributeName":"c","AttributeType":"S"},{"AttributeName":"d","AttributeType":"S"},{"AttributeName":"e","AttributeType":"S"},{"AttributeName":"f","AttributeType":"S"}],"GlobalSecondaryIndexUpdates":[{"Create":{"IndexName":"gsi2","KeySchema":[{"AttributeName":"b","KeyType":"HASH"},{"AttributeName":"c","KeyType":"HASH"},{"AttributeName":"d","KeyType":"HASH"},{"AttributeName":"e","KeyType":"HASH"},{"AttributeName":"f","KeyType":"HASH"}],"Projection":{"ProjectionType":"ALL"}}}]} ^ One or more parameter values were invalid: The KeySchema exceeds the maximum allowed number of HASH key attributes
             {"TableName":"absent","AttributeDefinitions":[{"AttributeName":"a","AttributeType":"S"}],"GlobalSecondaryIndexUpdates":[{"Create":{"IndexName":"gsi2","KeySchema":[{"AttributeName":"a","KeyType":"RANGE"}],"Projection":{"ProjectionType":"INCLUDE"}}}]} ^ Invalid KeySchema: The first KeySchemaElement is not a HASH key type
             {"TableName":"onDemand","AttributeDefinitions":[{"AttributeName":"a","AttributeType":"S"}],"GlobalSecondaryIndexUpdates":[{"Create":{"IndexName":"gsi2","KeySchema":[{"AttributeName":"a","KeyType":"HASH"}],"Projection":{"ProjectionType":"INCLUDE"},"ProvisionedThroughput":{"ReadCapacityUnits":1,"WriteCapacityUnits":1}}}]} ^ One or more parameter values were invalid: ProjectionType is INCLUDE, but NonKeyAttributes is not specified
             {"TableName":"provisioned","AttributeDefinitions":[{"AttributeName":"a","AttributeType":"S"}],"GlobalSecondaryIndexUpdates":[{"Create":{"IndexName":"gsi2","KeySchema":[{"AttributeName":"a","KeyType":"HASH"}],"Projection":{"ProjectionType":"INCLUDE"}}}]} ^ One or more parameter values were invalid: ProjectionType is INCLUDE, but NonKeyAttributes is not specified

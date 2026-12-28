@@ -1252,6 +1252,8 @@ final class CognitoAuthFlowHandler {
     }
 
     CognitoUser signInAfterConfirmation(UserPool pool, UserPoolClient client, String session) {
+        service.refuseBlockedAddress(client,
+                findUserAuthSession(pool, client, session, CONFIRMED_SIGN_UP).username());
         UserAuthSession state = consumeUserAuthSession(pool, client, session, CONFIRMED_SIGN_UP);
         CognitoUser user = authenticateConfirmation(pool, client, state, Map.of());
         firePostAuthentication(pool, client, user, Map.of(), false);

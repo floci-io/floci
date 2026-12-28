@@ -37,9 +37,10 @@ import html
 import json
 import re
 import sys
-import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
+
+from vendored_sources import fetch_url
 
 PAGE = "https://docs.aws.amazon.com/AmazonS3/latest/userguide/table-bucket-tagging.html"
 # The section of the page on the key, and the one on aws:RequestTag.
@@ -99,12 +100,6 @@ def build(page: str) -> dict:
         "keys": [{"key": key.group("key"), "operation": created_by.group("operation"),
                   "sentence": on_create.group(0), "operationSentence": created_by.string}],
     }
-
-
-def fetch_url(url: str) -> str:
-    request = urllib.request.Request(url, headers={"User-Agent": "floci-tools"})
-    with urllib.request.urlopen(request, timeout=60) as response:
-        return response.read().decode("utf-8")
 
 
 def fetch_all(fetch=fetch_url) -> tuple[str]:

@@ -2250,6 +2250,39 @@
     "memorydb:CreateMultiRegionCluster": [
       "memorydb:TLSEnabled"
     ],
+    "memorydb:CreateUser": [
+      "memorydb:UserAuthenticationMode"
+    ],
+    "memorydb:DeleteCluster": [
+      "memorydb:TLSEnabled"
+    ],
+    "memorydb:DeleteMultiRegionCluster": [
+      "memorydb:TLSEnabled"
+    ],
+    "memorydb:DescribeMultiRegionClusters": [
+      "memorydb:TLSEnabled"
+    ],
+    "memorydb:ListAllowedMultiRegionClusterUpdates": [
+      "memorydb:TLSEnabled"
+    ],
+    "memorydb:ListTags": [
+      "memorydb:TLSEnabled"
+    ],
+    "memorydb:PauseMultiRegionClusterReplication": [
+      "memorydb:TLSEnabled"
+    ],
+    "memorydb:TagResource": [
+      "memorydb:TLSEnabled"
+    ],
+    "memorydb:UntagResource": [
+      "memorydb:TLSEnabled"
+    ],
+    "memorydb:UpdateMultiRegionCluster": [
+      "memorydb:TLSEnabled"
+    ],
+    "memorydb:UpdateUser": [
+      "memorydb:UserAuthenticationMode"
+    ],
     "neptune-graph:CreateGraph": [
       "neptune-graph:PublicConnectivity"
     ],
@@ -6189,6 +6222,9 @@
     "memorydb:TLSEnabled": [
       "Bool"
     ],
+    "memorydb:UserAuthenticationMode": [
+      "String"
+    ],
     "neptune-graph:PublicConnectivity": [
       "Bool"
     ],
@@ -7029,6 +7065,31 @@
         "vpc-endpoint"
       ]
     },
+    "memorydb:DeleteCluster": {
+      "memorydb:TLSEnabled": [
+        "multiregioncluster"
+      ]
+    },
+    "memorydb:ListTags": {
+      "memorydb:TLSEnabled": [
+        "multiregioncluster"
+      ]
+    },
+    "memorydb:TagResource": {
+      "memorydb:TLSEnabled": [
+        "multiregioncluster"
+      ]
+    },
+    "memorydb:UntagResource": {
+      "memorydb:TLSEnabled": [
+        "multiregioncluster"
+      ]
+    },
+    "memorydb:UpdateMultiRegionCluster": {
+      "memorydb:TLSEnabled": [
+        "multiregioncluster"
+      ]
+    },
     "rds:AddTagsToResource": {
       "rds:Vpc": [
         "db"
@@ -7426,6 +7487,43 @@
       "security-group",
       "subnet",
       "vpc-endpoint"
+    ],
+    "memorydb:DeleteCluster": [
+      "cluster",
+      "multiregioncluster",
+      "snapshot"
+    ],
+    "memorydb:ListTags": [
+      "acl",
+      "cluster",
+      "multiregioncluster",
+      "parametergroup",
+      "snapshot",
+      "subnetgroup",
+      "user"
+    ],
+    "memorydb:TagResource": [
+      "acl",
+      "cluster",
+      "multiregioncluster",
+      "parametergroup",
+      "reservednode",
+      "snapshot",
+      "subnetgroup",
+      "user"
+    ],
+    "memorydb:UntagResource": [
+      "acl",
+      "cluster",
+      "multiregioncluster",
+      "parametergroup",
+      "snapshot",
+      "subnetgroup",
+      "user"
+    ],
+    "memorydb:UpdateMultiRegionCluster": [
+      "multiregioncluster",
+      "multiregionparametergroup"
     ],
     "rds:AddTagsToResource": [
       "auto-backup",
@@ -12167,6 +12265,16 @@
     "memorydb:CreateMultiRegionCluster": {
       "memorydb:TLSEnabled": [
         "TLSEnabled"
+      ]
+    },
+    "memorydb:CreateUser": {
+      "memorydb:UserAuthenticationMode": [
+        "AuthenticationMode.Type"
+      ]
+    },
+    "memorydb:UpdateUser": {
+      "memorydb:UserAuthenticationMode": [
+        "AuthenticationMode.Type"
       ]
     },
     "neptune-graph:CreateGraph": {
@@ -17170,6 +17278,12 @@
     "memorydb:CreateMultiRegionCluster": {
       "TLSEnabled": "BooleanOptional"
     },
+    "memorydb:CreateUser": {
+      "AuthenticationMode.Type": "InputAuthenticationType"
+    },
+    "memorydb:UpdateUser": {
+      "AuthenticationMode.Type": "InputAuthenticationType"
+    },
     "neptune-graph:CreateGraph": {
       "publicConnectivity": "Boolean"
     },
@@ -20766,6 +20880,12 @@
     "memorydb:CreateMultiRegionCluster": {
       "TLSEnabled": "boolean"
     },
+    "memorydb:CreateUser": {
+      "AuthenticationMode.Type": "string"
+    },
+    "memorydb:UpdateUser": {
+      "AuthenticationMode.Type": "string"
+    },
     "neptune-graph:CreateGraph": {
       "publicConnectivity": "boolean"
     },
@@ -22854,6 +22974,8 @@
     "lambda:UpdateWebFunctionEndpoint": "rest-json",
     "memorydb:CreateCluster": "smithy-rpc-v2-cbor",
     "memorydb:CreateMultiRegionCluster": "smithy-rpc-v2-cbor",
+    "memorydb:CreateUser": "smithy-rpc-v2-cbor",
+    "memorydb:UpdateUser": "smithy-rpc-v2-cbor",
     "neptune-graph:CreateGraph": "rest-json",
     "neptune-graph:CreateGraphUsingImportTask": "rest-json",
     "neptune-graph:RestoreGraphFromSnapshot": "rest-json",
@@ -23322,6 +23444,39 @@
     },
     "kms:ReEncryptTo": {
       "kms:EncryptionAlgorithm": "SYMMETRIC_DEFAULT"
+    },
+    "memorydb:CreateCluster": {
+      "memorydb:TLSEnabled": "true"
+    },
+    "memorydb:CreateMultiRegionCluster": {
+      "memorydb:TLSEnabled": "true"
+    },
+    "memorydb:DeleteCluster": {
+      "memorydb:TLSEnabled": "true"
+    },
+    "memorydb:DeleteMultiRegionCluster": {
+      "memorydb:TLSEnabled": "true"
+    },
+    "memorydb:DescribeMultiRegionClusters": {
+      "memorydb:TLSEnabled": "true"
+    },
+    "memorydb:ListAllowedMultiRegionClusterUpdates": {
+      "memorydb:TLSEnabled": "true"
+    },
+    "memorydb:ListTags": {
+      "memorydb:TLSEnabled": "true"
+    },
+    "memorydb:PauseMultiRegionClusterReplication": {
+      "memorydb:TLSEnabled": "true"
+    },
+    "memorydb:TagResource": {
+      "memorydb:TLSEnabled": "true"
+    },
+    "memorydb:UntagResource": {
+      "memorydb:TLSEnabled": "true"
+    },
+    "memorydb:UpdateMultiRegionCluster": {
+      "memorydb:TLSEnabled": "true"
     },
     "rds:AddRoleToDBInstance": {
       "rds:Vpc": "true"

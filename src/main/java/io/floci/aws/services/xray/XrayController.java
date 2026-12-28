@@ -139,7 +139,7 @@ public class XrayController {
         response.put("StartTime", startTime);
         response.put("EndTime", endTime);
         ArrayNode services = response.putArray("Services");
-        for (XrayGraph.Node node : xrayService.serviceGraph(startTime, endTime, region)) {
+        for (XrayGraph.Node node : xrayService.serviceGraph(startTime, endTime, request, region)) {
             services.add(graphNode(node));
         }
         response.put("ContainsOldGroupVersions", false);
@@ -274,23 +274,6 @@ public class XrayController {
             throw new WebApplicationException(JsonErrorResponseUtils.createSerializationErrorResponse());
         }
         return JsonNodes.asDouble(value, 0.0);
-    }
-
-    @POST
-    @Path("/Groups")
-    public Response getGroups(@Context HttpHeaders headers, String body) {
-        String region = regionResolver.resolveRegion(headers);
-        ObjectNode response = objectMapper.createObjectNode();
-        ArrayNode groups = response.putArray("Groups");
-        for (XrayService.Group group : xrayService.groups(region)) {
-            ObjectNode entry = groups.addObject();
-            entry.put("GroupName", group.name());
-            entry.put("GroupARN", group.arn());
-            ObjectNode insights = entry.putObject("InsightsConfiguration");
-            insights.put("InsightsEnabled", false);
-            insights.put("NotificationsEnabled", false);
-        }
-        return Response.ok(response).build();
     }
 
     @POST
@@ -431,10 +414,6 @@ public class XrayController {
     }
 
     private JsonNode readTree(String body) {
-        try {
-            return objectMapper.readTree(body == null || body.isBlank() ? "{}" : body);
-        } catch (Exception e) {
-            throw new WebApplicationException(JsonErrorResponseUtils.createSerializationErrorResponse());
-        }
+        return XrayRequests.read(objectMapper, body);
     }
 }

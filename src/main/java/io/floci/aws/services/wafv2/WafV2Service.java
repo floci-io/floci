@@ -327,10 +327,27 @@ public class WafV2Service {
     // ──────────────────────────── Association ────────────────────────────
 
     public void associateWebAcl(String webAclArn, String resourceArn) {
-        if (webAclArn == null || scanArn(webAclStore, webAclArn) == null) {
+        WebAcl acl = webAclArn == null ? null : scanArn(webAclStore, webAclArn);
+        if (acl == null) {
             throw nonexistentItem();
         }
+        if (AwsArnUtils.isArnFor(resourceArn, "amplify", "apps") && !("CLOUDFRONT".equals(acl.getScope())
+                && AwsArnUtils.parse(resourceArn).partition().equals(AwsArnUtils.parse(webAclArn).partition()))) {
+            // The CloudFront of its own partition is in front of an app, so no other web ACL fits it.
+            throw new AwsException("WAFInvalidParameterException",
+                    "The resource is not supported in current region", 400);
+        }
         associationStore.put(resourceArn, webAclArn);
+    }
+
+    /** The web ACL {@code resourceArn} is associated with, whichever Region asks, for the service that has it. */
+    public Optional<String> associatedWebAclArn(String resourceArn) {
+        return associationStore.get(resourceArn);
+    }
+
+    /** Drops the association of a resource that is deleted, which would keep its web ACL from being deleted. */
+    public void releaseResource(String resourceArn) {
+        associationStore.delete(resourceArn);
     }
 
     /** Removes the association of {@code resourceArn}, if its web ACL is one the request's Region reaches. */

@@ -52,14 +52,23 @@ public final class LocalAwsSigningSession implements AutoCloseable {
     public static HttpResponse<byte[]> postAsRole(HttpClient http, IamService iam, String roleArn, String sessionName,
                                                   URI uri, byte[] payload, String region, String service,
                                                   Map<String, List<String>> headers) throws Exception {
+        return sendAsRole(http, iam, roleArn, sessionName, "POST", uri, payload, region, service, headers);
+    }
+
+    /** As {@link #postAsRole}, with any method. */
+    public static HttpResponse<byte[]> sendAsRole(HttpClient http, IamService iam, String roleArn, String sessionName,
+                                                  String method, URI uri, byte[] payload, String region,
+                                                  String service, Map<String, List<String>> headers)
+            throws Exception {
         AwsArnUtils.Arn role = AwsArnUtils.parse(roleArn);
         String roleName = AwsArnShapes.roleName(role).orElse(role.resourceId());
         String roleId = iam.findRole(role.accountId(), roleName).map(IamRole::getRoleId).orElse(roleName);
         try (LocalAwsSigningSession session = assumedRole(iam, role.accountId(), roleArn, sessionName,
                 roleId + ":" + sessionName)) {
             HttpRequest.Builder request = HttpRequest.newBuilder(uri).timeout(Duration.ofSeconds(60))
-                    .POST(HttpRequest.BodyPublishers.ofByteArray(payload));
-            session.sign("POST", uri, payload, region, service, headers).forEach((name, values) -> {
+                    .method(method, payload.length == 0 ? HttpRequest.BodyPublishers.noBody()
+                            : HttpRequest.BodyPublishers.ofByteArray(payload));
+            session.sign(method, uri, payload, region, service, headers).forEach((name, values) -> {
                 if (!"host".equals(name)) {
                     values.forEach(value -> request.header(name, value));
                 }

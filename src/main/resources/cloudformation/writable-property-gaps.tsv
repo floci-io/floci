@@ -60,7 +60,6 @@ AWS::AutoScaling::AutoScalingGroup	InstanceId	accepted and ignored
 AWS::AutoScaling::AutoScalingGroup	InstanceLifecyclePolicy	accepted and ignored
 AWS::AutoScaling::AutoScalingGroup	LifecycleHookSpecificationList	accepted and ignored
 AWS::AutoScaling::AutoScalingGroup	NewInstancesProtectedFromScaleIn	accepted and ignored
-AWS::AutoScaling::AutoScalingGroup	NotificationConfigurations	accepted and ignored
 AWS::AutoScaling::AutoScalingGroup	PlacementGroup	accepted and ignored
 AWS::AutoScaling::AutoScalingGroup	SkipZonalShiftValidation	accepted and ignored
 AWS::AutoScaling::AutoScalingGroup	TrafficSources	accepted and ignored
@@ -135,11 +134,10 @@ AWS::CloudWatch::Alarm	ThresholdMetricId	accepted and ignored
 AWS::CloudWatch::Alarm	WarmUpConfiguration	accepted and ignored
 AWS::CloudWatch::CompositeAlarm	ActionConfiguration	accepted and ignored
 AWS::CloudWatch::OTelEnrichment	EnableTagEnrichment	accepted and ignored
+AWS::CodeBuild::SourceCredential	Username	accepted and not stored, as ImportSourceCredentials does
 AWS::CodeDeploy::DeploymentGroup	Deployment	accepted and ignored; the stack creates the group without running a first deployment
 AWS::CodeDeploy::DeploymentGroup	DeploymentQueue	accepted and ignored
 AWS::CodeDeploy::DeploymentGroup	Ec2DeploymentOptions	accepted and ignored
-AWS::Cognito::UserPoolClient	AuthSessionValidity	accepted and ignored
-AWS::Cognito::UserPoolClient	EnablePropagateAdditionalUserContextData	accepted and ignored
 AWS::Cognito::UserPoolClient	PublishSecretsInAWSSecretsManager	accepted and ignored
 AWS::Cognito::UserPoolDomain	Routing	accepted and ignored, as the CognitoCfnProvisioner javadoc records
 AWS::Cognito::UserPoolIdentityProvider	AcrMapping	accepted and ignored
@@ -552,7 +550,6 @@ AWS::RedshiftServerless::Workgroup	Workgroup	accepted and ignored
 AWS::Route53::HostedZone	HostedZoneFeatures	accepted and ignored
 AWS::Route53::HostedZone	QueryLoggingConfig	accepted and ignored
 AWS::Route53::RecordSet	AZAffinity	accepted and ignored
-AWS::Route53::RecordSet	CidrRoutingConfig	accepted and ignored
 AWS::Route53::RecordSet	Comment	accepted and ignored
 AWS::Route53::RecordSet	GeoLocation	accepted and ignored
 AWS::S3::Bucket	AbacStatus	accepted and ignored

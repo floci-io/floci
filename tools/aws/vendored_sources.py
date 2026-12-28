@@ -24,17 +24,21 @@ from typing import Callable
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
-# A page that answers 429 (too many requests) or 503 (unavailable) is asked for again after the wait its Retry-After
-# header names, or after 2, 4 and 8 seconds when it names none. Three repeats and two minutes of waiting at most for one
-# page: past either bound the page fails, as one that cannot be read does.
-RETRY_STATUSES = (429, 503)
-ATTEMPTS = 4
+# A page that answers 429 (too many requests), 502, 503 or 504 (its server, or one behind it, has no answer now) is
+# asked for again after the wait its Retry-After header names, or after 2, 4, 8, 16 and 32 seconds when it names none.
+# So is a page whose connection is refused or breaks. Five repeats and two minutes of waiting at most for one page: past
+# either bound the page fails, as one that cannot be read does.
+RETRY_STATUSES = (429, 502, 503, 504)
+ATTEMPTS = 6
 WAIT_LIMIT_SECONDS = 120.0
 
 
 def asked_again_when_refused(error: OSError) -> bool:
-    """Whether a failure is one a page is asked for again after: a 429 or 503 answer."""
-    return isinstance(error, urllib.error.HTTPError) and error.code in RETRY_STATUSES
+    """Whether a failure is one a page is asked for again after: an answer with one of RETRY_STATUSES, or a connection
+    that is refused or breaks, which urlopen wraps when it happens before the request is sent."""
+    if isinstance(error, urllib.error.HTTPError):
+        return error.code in RETRY_STATUSES
+    return isinstance(error.reason if isinstance(error, urllib.error.URLError) else error, ConnectionError)
 
 
 def fetch_bytes(url: str, agent: str = "floci-tools", *, headers: dict[str, str] | None = None,
@@ -43,7 +47,7 @@ def fetch_bytes(url: str, agent: str = "floci-tools", *, headers: dict[str, str]
                 now: Callable[[], float] | None = None) -> bytes:
     """The page at `url`, asked for again within `attempts` tries and the bounds above, while `retry` says so for its
     failure. Any other failure is raised at once, and so is the last one once the tries or the bounds are spent. A
-    Retry-After is read for a 429 or 503 only; any other retried failure waits as the backoff says."""
+    Retry-After is read for RETRY_STATUSES only; any other retried failure waits as the backoff says."""
     opener = opener or urllib.request.urlopen
     sleep = sleep or time.sleep
     now = now or time.time
@@ -66,8 +70,13 @@ def fetch_bytes(url: str, agent: str = "floci-tools", *, headers: dict[str, str]
     raise AssertionError("unreachable: the last attempt returns or raises")
 
 
+def fetch_url(url: str) -> str:
+    """The text of the page at `url`, asked for again as `fetch_bytes` does."""
+    return fetch_bytes(url).decode("utf-8")
+
+
 def _wait_for(error: OSError, attempt: int, now: Callable[[], float]) -> float:
-    """The seconds Retry-After names for a 429 or 503, as a number or as an HTTP date, else the backoff for this try."""
+    """The seconds Retry-After names for one of RETRY_STATUSES, as a number or an HTTP date, else the try's backoff."""
     named = None
     if isinstance(error, urllib.error.HTTPError) and error.code in RETRY_STATUSES and error.headers is not None:
         named = error.headers.get("Retry-After")

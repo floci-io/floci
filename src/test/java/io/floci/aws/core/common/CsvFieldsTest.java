@@ -28,6 +28,13 @@ class CsvFieldsTest {
     }
 
     @Test
+    void onlyTheDelimitersInUseAreQuoted() {
+        assertEquals("a,b", CsvFields.escape("a,b", "\t", "\n"));
+        assertEquals("\"a\tb\"", CsvFields.escape("a\tb", "\t", "\n"));
+        assertEquals("\"a;b\"", CsvFields.escape("a;b", "\t", ";"));
+    }
+
+    @Test
     void anEscapedFieldIsParsedBackToItsValue() {
         String value = "a,\"b\",c";
 

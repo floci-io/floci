@@ -155,8 +155,12 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
      */
     public static final int RESOURCE_MANAGER_WEB_PORT = 8088;
     public static final int TIMELINE_WEB_PORT = 8188;
-    /** A cluster's Spark History Server's port, "Spark HistoryServer | http://master-public-dns-name:18080/". */
+    /**
+     * A cluster's Spark History Server's port, "Spark HistoryServer | http://master-public-dns-name:18080/", and its
+     * HTTPS one, where it serves HTTPS, "18480" (Management Guide, "Understanding in-transit encryption").
+     */
     public static final int SPARK_HISTORY_WEB_PORT = 18080;
+    public static final int SPARK_HISTORY_HTTPS_PORT = 18480;
     /**
      * Where a cluster's Spark applications keep their event logs, which its Spark History Server reads: "By default,
      * Amazon EMR stores event logs in the /var/log/spark/apps directory of HDFS".
@@ -475,6 +479,8 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
                     + " -e '/^spark\\.submit\\.customResourceManager/d' \"$conf/spark-defaults.conf\"",
             "printf '\\n%s\\n' \"$" + SPARK_DEFAULTS_VARIABLE + "\" >> \"$conf/spark-defaults.conf\""),
             HADOOP_CONF_SETUP, PIG_CONF_SETUP, HBASE_CONF_SETUP, FLINK_CONF_SETUP);
+    // What a copy of the certificate files of a run's cluster is, in the message of its failure.
+    private static final String CLUSTER_CERTIFICATES = "the certificates of the cluster";
     // The archives a driver needs in its working directory are put in this folder of its container, each in a
     // numbered folder of its own, which the copy creates.
     private static final String ARCHIVES_FOLDER = "/tmp/floci-archives";
@@ -540,6 +546,17 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
     // Set for a Hive step on a cluster, whose shell commands (Hive's "!") find the sudo a step has (see SUDO).
     private static final String CLUSTER_STEP_VARIABLE = "FLOCI_CLUSTER_STEP";
     /**
+     * The Hadoop configuration of an image, which a run on an EMR cluster with in-transit encryption finds the
+     * ssl-server.xml and ssl-client.xml of its nodes' certificates in, where EMR's users read them ({@link
+     * Storage#certificates}).
+     */
+    public static final String HADOOP_CONF = "/etc/hadoop/conf";
+    /**
+     * EMR's folder of a node's key stores and the ssl-server.xml and ssl-client.xml naming them, which a run on a
+     * cluster with in-transit encryption holds too ({@link Storage#certificates}), both files always together.
+     */
+    public static final String SECURITY_CONF = "/usr/share/aws/emr/security/conf";
+    /**
      * Where an EMR cluster's image with Hive keeps its Hive image's Hadoop configuration, which puts Tez on the class
      * path, apart from the one its other steps' Hadoop reads; Hive runs with it where an image has it.
      */
@@ -568,11 +585,12 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
     // the root of the container for one; so the container starts as root, makes that path its user's, then runs hive
     // as that user, in that user's home, as a Spark image's working directory is: Tez in local mode puts each task's
     // files in the working directory, and the Hive image names none, which leaves the root. In an EMR cluster's image
-    // with Hive, Hive reads its own Hadoop configuration (HIVE_HADOOP_CONF), and a step on a cluster finds SUDO and AWS
-    // first on its PATH, as a Spark step does. A job with HIVE_SITE_VARIABLE set reads a copy of Hive's configuration
-    // whose hive-site.xml has its properties after the image's, which it includes by its absolute path, and whose
-    // tez-site.xml has them after Tez's: Hive's configuration folder comes first on its class path, so that file is
-    // the one Tez reads, last, over the session's settings from hive-site.xml, where a --hiveconf's would stay.
+    // with Hive, Hive reads its own Hadoop configuration (HIVE_HADOOP_CONF), with the ssl-server.xml and ssl-client.xml
+    // of the cluster's certificates where its run holds them (Storage#certificates), and a step on a cluster finds SUDO
+    // and AWS first on its PATH, as a Spark step does. A job with HIVE_SITE_VARIABLE set reads a copy of Hive's
+    // configuration whose hive-site.xml has its properties after the image's, which it includes by its absolute path,
+    // and whose tez-site.xml has them after Tez's: Hive's configuration folder comes first on its class path, so that
+    // file is the one Tez reads, last, over the session's settings from hive-site.xml, where a --hiveconf's would stay.
     private static final String HIVE_WRAPPER = String.join("\n",
             "host=$(hostname)",
             "export CLIENT_AM_BIND_ADDRESS=0.0.0.0 TASK_AM_BIND_ADDRESS=0.0.0.0 SHUFFLE_BIND_ADDRESS=0.0.0.0",
@@ -581,7 +599,11 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
             "  mkdir -p \"$" + HIVE_SCRATCH_VARIABLE + "\" && chown " + IMAGE_USER + ":" + IMAGE_USER + " \"$"
                     + HIVE_SCRATCH_VARIABLE + "\" || exit",
             "fi",
-            "if [ -d " + HIVE_HADOOP_CONF + " ]; then export HADOOP_CONF_DIR=" + HIVE_HADOOP_CONF + "; fi",
+            "if [ -d " + HIVE_HADOOP_CONF + " ]; then",
+            "  [ ! -f " + SECURITY_CONF + "/ssl-server.xml ] || cp " + SECURITY_CONF + "/ssl-server.xml "
+                    + SECURITY_CONF + "/ssl-client.xml " + HIVE_HADOOP_CONF + " || exit",
+            "  export HADOOP_CONF_DIR=" + HIVE_HADOOP_CONF,
+            "fi",
             "if [ -n \"${" + HIVE_SITE_VARIABLE + ":-}\" ]; then",
             "  hive_conf=\"${HIVE_CONF_DIR:-/etc/hive/conf}\"",
             "  mkdir -p " + HIVE_CONF + " && cp -rL \"$hive_conf/.\" " + HIVE_CONF + " || exit",
@@ -855,6 +877,11 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
             // in is read now, before the driver starts; one before an archive or while it streams in puts in no
             // more of them.
             BooleanSupplier stopped = () -> launch.stopRequested() || progress.cancelled();
+            // A run on an EMR cluster holds the certificate files of its nodes, as on EMR it runs on the primary node.
+            if (!stopped.getAsBoolean() && job.storage() != null && job.storage().certificates() != null) {
+                RetryingTarCopier.copyStreamed(lifecycleManager.getDockerClient(), containerId, "/",
+                        CLUSTER_CERTIFICATES, job.storage().certificates());
+            }
             putArchives(job, archives, containerId, stopped);
             if (stopped.getAsBoolean()) {
                 return Outcome.halted();
@@ -1673,13 +1700,18 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
     // match the one YARN's default scheduler grants, so Tez would give each container back. Its YARN clients take the
     // properties a Spark step's yarn-site.xml has (yarnSite), its cluster's YARN's HTTP policy among them, as does its
     // Tez application master, which runs on its client's settings, so that it logs its DAGs to the timeline server
-    // over HTTPS where that serves HTTPS alone. A query that runs MapReduce instead, its hive.execution.engine set to
-    // mr, asks the cluster's JobHistory server about its jobs.
+    // over HTTPS where that serves HTTPS alone. Its Tez shuffles through Tez's own handler where the cluster's
+    // NodeManagers serve it (Storage#tezShuffle), as Hive's does on EMR from emr-6.11.0, over HTTP, rather than through
+    // MapReduce's, which serves its shuffle over TLS alone on a cluster that encrypts it. A query that runs MapReduce
+    // instead, its hive.execution.engine set to mr, asks the cluster's JobHistory server about its jobs.
     private static List<SparkSetting> hiveOnYarnSettings(Job job, List<String> executorEnvironment) {
         String root = hadoopRoot(job);
         List<SparkSetting> settings = new ArrayList<>(tezOnYarnSettings(job, executorEnvironment,
                 List.of(root + "/hive/lib/hive-exec.jar"), "HIVE_HOME=" + root + "/hive"));
         yarnProperties(job).forEach((name, value) -> settings.add(new SparkSetting(name, value)));
+        if (job.storage().tezShuffle() != null) {
+            settings.add(new SparkSetting("tez.am.shuffle.auxiliary-service.id", job.storage().tezShuffle()));
+        }
         settings.add(new SparkSetting("hive.tez.container.size", "768"));
         settings.add(new SparkSetting("hive.tez.cpu.vcores", "1"));
         settings.add(jobHistory(job));

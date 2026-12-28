@@ -69,7 +69,7 @@ class ElasticBeanstalkTest {
         assertThat(application.application().applicationName()).isEqualTo(applicationName);
         assertThat(application.application().applicationArn())
                 .endsWith(":application/" + applicationName);
-        assertThat(application.application().configurationTemplates()).contains("default");
+        assertThat(application.application().configurationTemplates()).isEmpty();
 
         CreateApplicationVersionResponse version = elasticBeanstalk.createApplicationVersion(CreateApplicationVersionRequest.builder()
                 .applicationName(applicationName)

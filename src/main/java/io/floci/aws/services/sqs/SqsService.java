@@ -802,10 +802,7 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
 
         boolean fifoRequested = attributes != null && "true".equalsIgnoreCase(attributes.get("FifoQueue"));
         validateQueueName(queueName, fifoRequested);
-        if (!fifoRequested && attributes != null && attributes.containsKey("FifoQueue")) {
-            // A standard queue has no FifoQueue attribute, so SQS refuses even an explicit false.
-            throw new AwsException("InvalidAttributeName", "Unknown Attribute FifoQueue.", 400);
-        }
+        validateFifoQueueAttribute(attributes, fifoRequested);
 
         validateMaximumMessageSize(attributes);
         attributes = validateMessageRetentionPeriod(attributes);
@@ -883,6 +880,20 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
         messagesByQueue.put(storageKey, messages);
         LOG.infov("Created {0} queue: {1} in region {2}", queue.isFifo() ? "FIFO" : "standard", queueName, region);
         return queue;
+    }
+
+    /** A FIFO queue takes only {@code FifoQueue=true}. A standard one has no such attribute, so even {@code false} is refused. */
+    private static void validateFifoQueueAttribute(Map<String, String> attributes, boolean fifo) {
+        if (attributes == null || !attributes.containsKey("FifoQueue")) {
+            return;
+        }
+        if (!fifo) {
+            throw new AwsException("InvalidAttributeName", "Unknown Attribute FifoQueue.", 400);
+        }
+        if (!"true".equalsIgnoreCase(attributes.get("FifoQueue"))) {
+            throw new AwsException("InvalidAttributeValue",
+                    "Invalid value for the parameter FifoQueue. Reason: Modifying queue type is not supported.", 400);
+        }
     }
 
     private static void validateQueueName(String queueName, boolean fifoRequested) {
@@ -2146,6 +2157,7 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
         validateTimeoutAttributes(attributes);
         validatePolicy(attributes);
         String redrivePolicy = validateRedrivePolicy(attributes);
+        validateFifoQueueAttribute(attributes, queue.isFifo());
         attributes = compactRedrivePolicies(attributes);
         requireDeadLetterTarget(redrivePolicy, queue.isFifo(), region);
         if (attributes != null) {

@@ -67,6 +67,8 @@ public class CloudWatchMetricsQueryHandler {
     private final OTelEnrichmentService otelEnrichment;
     private final ResourceMetricsConfigurationService resourceMetrics;
     private final InsightRuleReportService insightRuleReports;
+    private final CloudWatchDetectorsAndRulesHandler detectorsAndRules;
+    private final InsightRuleService insightRules;
 
     @Inject
     public CloudWatchMetricsQueryHandler(CloudWatchMetricsService metricsService,
@@ -74,13 +76,17 @@ public class CloudWatchMetricsQueryHandler {
                                          CloudWatchMetricStreamsService metricStreamsService,
                                          OTelEnrichmentService otelEnrichment,
                                          ResourceMetricsConfigurationService resourceMetrics,
-                                         InsightRuleReportService insightRuleReports) {
+                                         InsightRuleReportService insightRuleReports,
+                                         CloudWatchDetectorsAndRulesHandler detectorsAndRules,
+                                         InsightRuleService insightRules) {
         this.metricsService = metricsService;
         this.dashboardsService = dashboardsService;
         this.metricStreamsService = metricStreamsService;
         this.otelEnrichment = otelEnrichment;
         this.resourceMetrics = resourceMetrics;
         this.insightRuleReports = insightRuleReports;
+        this.detectorsAndRules = detectorsAndRules;
+        this.insightRules = insightRules;
     }
 
     public Response handle(String action, MultivaluedMap<String, String> params, String region) {
@@ -125,8 +131,9 @@ public class CloudWatchMetricsQueryHandler {
             case "UpdateResourceMetricsConfiguration" -> resourceMetricsConfigurationResponse(action,
                     resourceMetrics.update(region, params.getFirst("ResourceArn"), metricSelections(params)));
             case "DeleteResourceMetricsConfiguration" -> handleDeleteResourceMetricsConfiguration(params, region);
-            default -> AwsQueryResponse.error("UnsupportedOperation",
-                    "Operation " + action + " is not supported by CloudWatch Query.", AwsNamespaces.CW, 400);
+            default -> detectorsAndRules.handleQuery(normalizedAction, params, region)
+                    .orElseGet(() -> AwsQueryResponse.error("UnsupportedOperation",
+                            "Operation " + action + " is not supported by CloudWatch Query.", AwsNamespaces.CW, 400));
         };
     }
 
@@ -530,6 +537,8 @@ public class CloudWatchMetricsQueryHandler {
             tags = dashboardsService.listTagsForResource(arn, region);
         } else if (CloudWatchMetricStreamsService.isMetricStreamArn(arn)) {
             tags = metricStreamsService.listTagsForResource(arn, region);
+        } else if (InsightRuleService.isInsightRuleArn(arn)) {
+            tags = insightRules.listTagsForResource(arn, region);
         } else {
             tags = metricsService.listTagsForResource(arn, region);
         }
@@ -546,6 +555,8 @@ public class CloudWatchMetricsQueryHandler {
             dashboardsService.tagResource(arn, tags, region);
         } else if (CloudWatchMetricStreamsService.isMetricStreamArn(arn)) {
             metricStreamsService.tagResource(arn, tags, region);
+        } else if (InsightRuleService.isInsightRuleArn(arn)) {
+            insightRules.tagResource(arn, tags, region);
         } else {
             metricsService.tagResource(arn, tags, region);
         }
@@ -562,6 +573,8 @@ public class CloudWatchMetricsQueryHandler {
             dashboardsService.untagResource(arn, keys, region);
         } else if (CloudWatchMetricStreamsService.isMetricStreamArn(arn)) {
             metricStreamsService.untagResource(arn, keys, region);
+        } else if (InsightRuleService.isInsightRuleArn(arn)) {
+            insightRules.untagResource(arn, keys, region);
         } else {
             metricsService.untagResource(arn, keys, region);
         }

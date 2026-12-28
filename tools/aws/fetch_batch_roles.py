@@ -40,9 +40,10 @@ import json
 import re
 import sys
 import urllib.parse
-import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
+
+from vendored_sources import fetch_url
 
 API_REFERENCE = "https://docs.aws.amazon.com/batch/latest/APIReference/"
 USER_GUIDE = "https://docs.aws.amazon.com/batch/latest/userguide/"
@@ -293,12 +294,6 @@ def build(fetch) -> dict:
         },
         "members": members,
     }
-
-
-def fetch_url(url: str) -> str:
-    request = urllib.request.Request(url, headers={"User-Agent": "floci-tools"})
-    with urllib.request.urlopen(request, timeout=60) as response:
-        return response.read().decode("utf-8")
 
 
 def fetch_all(fetch=fetch_url) -> tuple:

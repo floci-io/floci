@@ -190,6 +190,7 @@ action_count_sources:
   cloudwatch: services/cloudwatch/logs/CloudWatchLogsHandler.java  # the CloudWatch Logs row; it routes the nested handlers by name
   cloudwatch#metrics:
     sources:
+      - services/cloudwatch/metrics/CloudWatchDetectorsAndRulesHandler.java
       - services/cloudwatch/metrics/CloudWatchMetricsJsonHandler.java
       - services/cloudwatch/metrics/CloudWatchMetricsQueryHandler.java
   codebuild: services/codebuild/CodeBuildJsonHandler.java

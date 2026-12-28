@@ -97,7 +97,7 @@ class EventBridgeServiceTest {
                 null,
                 dispatcherMock,
                 replayDispatcherMock,
-                new ResourceGroupsTaggingService(null),
+                new ResourceGroupsTaggingService(null, new RegionResolver("us-east-1", "000000000000")),
                 mock(AppSyncTargetValidator.class),
                 v2Service
         );

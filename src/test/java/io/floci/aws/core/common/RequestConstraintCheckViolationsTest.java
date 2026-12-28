@@ -228,6 +228,25 @@ class RequestConstraintCheckViolationsTest {
     }
 
     @Test
+    void nullElementsPassWhereTheServiceSaysSo() {
+        RequestConstraintCheck.ViolationOrder passing =
+                new RequestConstraintCheck.ViolationOrder(false, false, false, true);
+        RequestConstraintCheck check = check(passing, null, null);
+        RequestConstraintCheck quoting = check(passing, (shape, value) -> "Inner", null);
+
+        assertEquals(List.of(), check.violations("Put",
+                json("{" + REQUIRED_OK + ", \"Names\": [\"ab\", null], \"Tags\": {\"a\": null}}")));
+        assertEquals(List.of(), check.violations("Listed", json("{\"Few\": [null]}")));
+        assertEquals(List.of(), quoting.violations("Listed", json("{\"Few\": [null]}")));
+        assertEquals(List.of("Value '{a=null, b=toolong}' at 'tags' failed to satisfy constraint: "
+                + "Map value must satisfy constraint: [Member must have length less than or equal to 4, "
+                + "Member must have length greater than or equal to 0, "
+                + "Member must satisfy regular expression pattern: [a-z]*]"),
+                check.violations("Put",
+                        json("{" + REQUIRED_OK + ", \"Tags\": {\"a\": null, \"b\": \"toolong\"}}")));
+    }
+
+    @Test
     void sensitiveStringLeavesItsValueOut() {
         assertEquals(List.of(
                 "Value at 'secret' failed to satisfy constraint: Member must have length greater than or equal to 6"),
@@ -515,6 +534,17 @@ class RequestConstraintCheckViolationsTest {
     }
 
     @Test
+    void collectionFormLeavesEveryListAndMapValueOut() {
+        String request = "{" + REQUIRED_OK + ", \"Names\": [\"abc\", \"def\", \"ghi\"], "
+                + "\"Tags\": {\"a\": \"x\", \"b\": \"y\", \"c\": \"z\"}}";
+        assertEquals(List.of(
+                "Value at 'tags' failed to satisfy constraint: Member must have length less than or equal to 2",
+                "Value at 'names' failed to satisfy constraint: Member must have length less than or equal to 2"),
+                WITHOUT_VALUES.withCollectionForm(SmithyValidationErrors.Violations.WITHOUT_VALUES)
+                        .violations("Put", json(request)));
+    }
+
+    @Test
     void fixedFormNamesAMissingRequiredMemberWithoutNull() {
         assertEquals(List.of(
                 "Value at 'name' failed to satisfy constraint: Member must not be null",
@@ -694,6 +724,31 @@ class RequestConstraintCheckViolationsTest {
         IllegalStateException error = assertThrows(IllegalStateException.class,
                 () -> CHECK.violations("Bounded", json("{}")));
         assertEquals("Bounded's Longs[] is a long, which this check does not word yet", error.getMessage());
+    }
+
+    @Test
+    void listOfListsOfStructuresWordsEachMemberAtItsPositionInBoth() {
+        RequestConstraintCheck check = RequestConstraintCheck.of(json("""
+                {"operations": {"Nested": "NestedInput", "Texts": "TextsInput"},
+                 "shapes": {
+                   "NestedInput": {"type": "structure", "members": {"Groups": "Groups"}},
+                   "Groups": {"type": "list", "member": "Group"},
+                   "Group": {"type": "list", "member": "Filter"},
+                   "Filter": {"type": "structure", "required": ["Type"], "members": {"Type": "Text"}},
+                   "TextsInput": {"type": "structure", "members": {"Rows": "Rows"}},
+                   "Rows": {"type": "list", "member": "Row"},
+                   "Row": {"type": "list", "member": "Text"},
+                   "Text": {"type": "string"}}}
+                """), RequestConstraintCheck.standardMessages("InvalidInputException"));
+
+        assertEquals(List.of(), check.violations("Nested", json("{\"Groups\": [[{\"Type\": \"a\"}], []]}")));
+        assertEquals(List.of(
+                "Value null at 'groups.1.member.2.member.type' failed to satisfy constraint: Member must not be null",
+                "Value null at 'groups.2.member' failed to satisfy constraint: Member must not be null"),
+                check.violations("Nested", json("{\"Groups\": [[{\"Type\": \"a\"}, {}], null]}")));
+        assertThrows(AwsException.class, () -> check.violations("Nested", json("{\"Groups\": [{}]}")));
+        assertEquals("Texts's Rows[] is a list, which this check does not word yet",
+                assertThrows(IllegalStateException.class, () -> check.violations("Texts", json("{}"))).getMessage());
     }
 
     @Test

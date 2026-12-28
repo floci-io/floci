@@ -14,6 +14,8 @@ import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.core.SdkBytes;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.rekognition.RekognitionClient;
+import software.amazon.awssdk.services.rekognition.model.AssociateFacesResponse;
+import software.amazon.awssdk.services.rekognition.model.AssociatedFace;
 import software.amazon.awssdk.services.rekognition.model.CreateCollectionResponse;
 import software.amazon.awssdk.services.rekognition.model.DescribeCollectionResponse;
 import software.amazon.awssdk.services.rekognition.model.Face;
@@ -25,6 +27,9 @@ import software.amazon.awssdk.services.rekognition.model.ListFacesResponse;
 import software.amazon.awssdk.services.rekognition.model.ResourceAlreadyExistsException;
 import software.amazon.awssdk.services.rekognition.model.ResourceNotFoundException;
 import software.amazon.awssdk.services.rekognition.model.SearchFacesByImageResponse;
+import software.amazon.awssdk.services.rekognition.model.UnsuccessfulFaceDeletion;
+import software.amazon.awssdk.services.rekognition.model.UnsuccessfulFaceDeletionReason;
+import software.amazon.awssdk.services.rekognition.model.UserStatus;
 
 import java.net.URI;
 import java.nio.file.Files;
@@ -32,6 +37,7 @@ import java.nio.file.Path;
 import java.time.Instant;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 
@@ -176,24 +182,70 @@ class RekognitionCollectionIntegrationTest {
         given().body(TestImages.jpeg(100, 100)).put("/mock-bucket/collection-face.jpg").then().statusCode(200);
         String image = "\"Image\":{\"S3Object\":{\"Bucket\":\"mock-bucket\",\"Name\":\"collection-face.jpg\"}}";
         String[][] cases = {
-                {"CreateCollection", "{\"CollectionId\":\"bad/id\"}", "InvalidParameterException"},
-                {"CreateCollection", "{\"CollectionId\":\"tenant\",\"Tags\":{\"aws:owner\":\"team\"}}", "InvalidParameterException"},
-                {"DeleteCollection", "{}", "InvalidParameterException"},
+                {"CreateCollection", "{\"CollectionId\":\"bad/id\"}", "ValidationException"},
+                {"CreateCollection", "{\"CollectionId\":\"tenant\",\"Tags\":{\"aws:owner\":\"team\"}}", "ValidationException"},
+                {"DeleteCollection", "{}", "ValidationException"},
                 {"DescribeCollection", "{\"CollectionId\":1}", "SerializationException"},
-                {"ListCollections", "{\"MaxResults\":4097}", "InvalidParameterException"},
+                {"ListCollections", "{\"MaxResults\":4097}", "ValidationException"},
                 {"ListCollections", "{\"MaxResults\":2147483648}", "SerializationException"},
-                {"IndexFaces", "{\"CollectionId\":\"tenant\"," + image + ",\"DetectionAttributes\":[\"UNKNOWN\"]}", "InvalidParameterException"},
-                {"IndexFaces", "{\"CollectionId\":\"tenant\"," + image + ",\"QualityFilter\":\"BAD\"}", "InvalidParameterException"},
-                {"ListFaces", "{\"CollectionId\":\"tenant\",\"FaceIds\":[]}", "InvalidParameterException"},
-                {"DeleteFaces", "{\"CollectionId\":\"tenant\",\"FaceIds\":[\"bad-id\"]}", "InvalidParameterException"},
-                {"SearchFaces", "{\"CollectionId\":\"tenant\",\"FaceId\":\"00000000-0000-0000-0000-000000000000\",\"FaceMatchThreshold\":-0.1}", "InvalidParameterException"},
-                {"SearchFacesByImage", "{\"CollectionId\":\"tenant\"," + image + ",\"FaceMatchThreshold\":100.1}", "InvalidParameterException"},
+                {"IndexFaces", "{\"CollectionId\":\"tenant\"," + image + ",\"DetectionAttributes\":[\"UNKNOWN\"]}", "ValidationException"},
+                {"IndexFaces", "{\"CollectionId\":\"tenant\"," + image + ",\"QualityFilter\":\"BAD\"}", "ValidationException"},
+                {"ListFaces", "{\"CollectionId\":\"tenant\",\"FaceIds\":[]}", "ValidationException"},
+                {"ListFaces", "{\"CollectionId\":\"tenant\",\"FaceIds\":[null]}", "ValidationException"},
+                {"DeleteFaces", "{\"CollectionId\":\"tenant\",\"FaceIds\":[\"bad-id\"]}", "ValidationException"},
+                {"SearchFaces", "{\"CollectionId\":\"tenant\",\"FaceId\":\"00000000-0000-0000-0000-000000000000\",\"FaceMatchThreshold\":-0.1}", "ValidationException"},
+                {"SearchFacesByImage", "{\"CollectionId\":\"tenant\"," + image + ",\"FaceMatchThreshold\":100.1}", "ValidationException"},
                 {"SearchFacesByImage", "{\"CollectionId\":\"tenant\"," + image + ",\"FaceMatchThreshold\":\"50\"}", "SerializationException"}
         };
         for (String[] testCase : cases) {
             given().contentType("application/x-amz-json-1.1")
                     .header("X-Amz-Target", "RekognitionService." + testCase[0])
                     .body(testCase[1]).post("/").then().statusCode(400).body("__type", equalTo(testCase[2]));
+        }
+    }
+
+    @Test
+    void usersHoldFacesUntilTheyAreFreedOrDeleted() {
+        given().put("/mock-bucket");
+        given().body(TestImages.jpeg(100, 100)).put("/mock-bucket/collection-face.jpg").then().statusCode(200);
+        String id = "users-" + UUID.randomUUID();
+        try (RekognitionClient client = client(Region.US_EAST_1, "test")) {
+            String arn = client.createCollection(r -> r.collectionId(id).tags(Map.of("env", "test"))).collectionArn();
+            try {
+                Image image = Image.builder().s3Object(s3 -> s3.bucket("mock-bucket").name("collection-face.jpg"))
+                        .build();
+                List<String> faces = client.indexFaces(r -> r.collectionId(id).image(image)).faceRecords().stream()
+                        .map(record -> record.face().faceId()).toList();
+                client.createUser(r -> r.collectionId(id).userId("alice"));
+                assertEquals(1L, client.describeCollection(r -> r.collectionId(id)).userCount());
+                assertEquals(UserStatus.CREATED, client.listUsers(r -> r.collectionId(id)).users().getFirst()
+                        .userStatus());
+
+                AssociateFacesResponse associated = client.associateFaces(r -> r.collectionId(id).userId("alice")
+                        .faceIds(faces));
+                assertEquals(faces, associated.associatedFaces().stream().map(AssociatedFace::faceId).toList());
+                assertEquals(UserStatus.ACTIVE, associated.userStatus());
+                assertEquals(2, client.listFaces(r -> r.collectionId(id).userId("alice")).faces().size());
+
+                UnsuccessfulFaceDeletion refused = client.deleteFaces(r -> r.collectionId(id)
+                        .faceIds(faces.getFirst())).unsuccessfulFaceDeletions().getFirst();
+                assertEquals("alice", refused.userId());
+                assertEquals(List.of(UnsuccessfulFaceDeletionReason.ASSOCIATED_TO_AN_EXISTING_USER),
+                        refused.reasons());
+
+                assertEquals(faces.getFirst(), client.disassociateFaces(r -> r.collectionId(id).userId("alice")
+                        .faceIds(faces.getFirst())).disassociatedFaces().getFirst().faceId());
+                client.deleteUser(r -> r.collectionId(id).userId("alice"));
+                assertTrue(client.listUsers(r -> r.collectionId(id)).users().isEmpty());
+                assertEquals(Set.copyOf(faces), Set.copyOf(client.deleteFaces(r -> r.collectionId(id).faceIds(faces))
+                        .deletedFaces()));
+
+                client.tagResource(r -> r.resourceArn(arn).tags(Map.of("owner", "team")));
+                client.untagResource(r -> r.resourceArn(arn).tagKeys("env"));
+                assertEquals(Map.of("owner", "team"), client.listTagsForResource(r -> r.resourceArn(arn)).tags());
+            } finally {
+                client.deleteCollection(r -> r.collectionId(id));
+            }
         }
     }
 

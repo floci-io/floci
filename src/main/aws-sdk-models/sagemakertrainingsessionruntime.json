@@ -1,0 +1,42 @@
+{
+ "metadata": {"protocol": "rest-json", "endpointPrefix": "training-session-runtime.sagemaker", "signingName": "sagemaker"},
+ "operations": {
+  "executeSamplingOperation": {"method": "POST", "uri": "/v1/training-sessions/{trainingSessionName}/sampling-operations", "input": "ExecuteSamplingOperationInput"},
+  "executeTrainingOperation": {"method": "POST", "uri": "/v1/training-sessions/{trainingSessionName}/operations", "input": "ExecuteTrainingOperationInput"},
+  "getSamplingOperationResult": {"method": "GET", "uri": "/v1/training-sessions/{trainingSessionName}/sampling-operations/{operationId}", "input": "GetSamplingOperationResultInput"},
+  "getTrainingOperationResult": {"method": "GET", "uri": "/v1/training-sessions/{trainingSessionName}/operations/{operationId}", "input": "GetTrainingOperationResultInput"},
+  "sampleTrainingSession": {"method": "POST", "uri": "/training-sessions/{trainingSessionName}/sample", "input": "SampleTrainingSessionInput"},
+  "sampleTrainingSessionWithResponseStream": {"method": "POST", "uri": "/training-sessions/{trainingSessionName}/sample-with-response-stream", "input": "SampleTrainingSessionWithResponseStreamInput"}
+ },
+ "shapes": {
+  "AdamParamsConfig": {"type": "structure", "members": {"learningRate": {"shape": "double", "sdkName": "LearningRate"}, "beta1": {"shape": "double", "sdkName": "Beta1"}, "beta2": {"shape": "double", "sdkName": "Beta2"}, "eps": {"shape": "double", "sdkName": "Eps"}, "weightDecay": {"shape": "double", "sdkName": "WeightDecay"}, "gradClipNorm": {"shape": "double", "sdkName": "GradClipNorm"}, "loraPlusLrRatio": {"shape": "double", "sdkName": "LoraPlusLrRatio"}}},
+  "ComputeLogprobsConfig": {"type": "structure", "members": {"prompt": {"shape": "ModelInput", "sdkName": "Prompt"}, "modelPackageArn": {"shape": "string", "sdkName": "ModelPackageArn"}}},
+  "Datum": {"type": "structure", "members": {"modelInput": {"shape": "ModelInput", "sdkName": "ModelInput"}, "lossFnInputs": {"shape": "TensorDataMap", "sdkName": "LossFnInputs"}}},
+  "DatumList": {"type": "list", "member": "Datum"},
+  "Document": {"type": "structure", "members": {}},
+  "EncodedTextChunk": {"type": "structure", "members": {"tokens": {"shape": "IntegerList", "sdkName": "Tokens"}, "type": {"shape": "string", "sdkName": "Type"}}},
+  "EncodedTextChunkList": {"type": "list", "member": "EncodedTextChunk"},
+  "ExecuteSamplingOperationInput": {"type": "structure", "members": {"trainingSessionName": {"shape": "string", "location": "uri", "locationName": "trainingSessionName", "sdkName": "TrainingSessionName"}, "operationConfig": {"shape": "SampleOperationConfig", "sdkName": "OperationConfig"}}},
+  "ExecuteTrainingOperationInput": {"type": "structure", "members": {"trainingSessionName": {"shape": "string", "location": "uri", "locationName": "trainingSessionName", "sdkName": "TrainingSessionName"}, "sequenceNumber": {"shape": "integer", "sdkName": "SequenceNumber"}, "clientToken": {"shape": "string", "sdkName": "ClientToken"}, "operationConfig": {"shape": "OperationConfig", "sdkName": "OperationConfig"}}},
+  "ForwardBackwardConfig": {"type": "structure", "members": {"lossFnName": {"shape": "string", "sdkName": "LossFnName"}, "datumList": {"shape": "DatumList", "sdkName": "DatumList"}, "lossFnConfig": {"shape": "Document", "sdkName": "LossFnConfig"}}},
+  "ForwardConfig": {"type": "structure", "members": {"lossFnName": {"shape": "string", "sdkName": "LossFnName"}, "datumList": {"shape": "DatumList", "sdkName": "DatumList"}, "lossFnConfig": {"shape": "Document", "sdkName": "LossFnConfig"}}},
+  "GetSamplingOperationResultInput": {"type": "structure", "members": {"trainingSessionName": {"shape": "string", "location": "uri", "locationName": "trainingSessionName", "sdkName": "TrainingSessionName"}, "operationId": {"shape": "string", "location": "uri", "locationName": "operationId", "sdkName": "OperationId"}}},
+  "GetTrainingOperationResultInput": {"type": "structure", "members": {"trainingSessionName": {"shape": "string", "location": "uri", "locationName": "trainingSessionName", "sdkName": "TrainingSessionName"}, "operationId": {"shape": "string", "location": "uri", "locationName": "operationId", "sdkName": "OperationId"}}},
+  "IntegerList": {"type": "list", "member": "integer"},
+  "LoadStateConfig": {"type": "structure", "members": {"modelPackageArn": {"shape": "string", "sdkName": "ModelPackageArn"}, "loadOptimizer": {"shape": "boolean", "sdkName": "LoadOptimizer"}}},
+  "LoadWeightsForSamplingConfig": {"type": "structure", "members": {"modelPackageArn": {"shape": "string", "sdkName": "ModelPackageArn"}}},
+  "ModelInput": {"type": "structure", "members": {"chunks": {"shape": "EncodedTextChunkList", "sdkName": "Chunks"}}},
+  "OperationConfig": {"type": "structure", "members": {"forward": {"shape": "ForwardConfig", "sdkName": "Forward"}, "forwardBackward": {"shape": "ForwardBackwardConfig", "sdkName": "ForwardBackward"}, "optimizerStep": {"shape": "OptimizerStepConfig", "sdkName": "OptimizerStep"}, "saveWeights": {"shape": "SaveWeightsConfig", "sdkName": "SaveWeights"}, "saveState": {"shape": "SaveStateConfig", "sdkName": "SaveState"}, "loadState": {"shape": "LoadStateConfig", "sdkName": "LoadState"}}},
+  "OptimizerStepConfig": {"type": "structure", "members": {"adamParamsConfig": {"shape": "AdamParamsConfig", "sdkName": "AdamParamsConfig"}}},
+  "SampleConfig": {"type": "structure", "members": {"prompt": {"shape": "ModelInput", "sdkName": "Prompt"}, "numSamples": {"shape": "integer", "sdkName": "NumSamples"}, "samplingParams": {"shape": "SamplingParams", "sdkName": "SamplingParams"}, "includePromptLogprobs": {"shape": "boolean", "sdkName": "IncludePromptLogprobs"}, "topkPromptLogprobs": {"shape": "integer", "sdkName": "TopkPromptLogprobs"}, "modelPackageArn": {"shape": "string", "sdkName": "ModelPackageArn"}}},
+  "SampleOperationConfig": {"type": "structure", "members": {"sample": {"shape": "SampleConfig", "sdkName": "Sample"}, "computeLogprobs": {"shape": "ComputeLogprobsConfig", "sdkName": "ComputeLogprobs"}, "loadWeightsForSampling": {"shape": "LoadWeightsForSamplingConfig", "sdkName": "LoadWeightsForSampling"}}},
+  "SampleTrainingSessionInput": {"type": "structure", "members": {"trainingSessionName": {"shape": "string", "location": "uri", "locationName": "trainingSessionName", "sdkName": "TrainingSessionName"}, "contentType": {"shape": "string", "location": "header", "locationName": "Content-Type", "sdkName": "ContentType"}, "accept": {"shape": "string", "location": "header", "locationName": "Accept", "sdkName": "Accept"}, "modelPackageArn": {"shape": "string", "location": "header", "locationName": "X-Amzn-SageMaker-Model-Package", "sdkName": "ModelPackageArn"}, "body": {"shape": "blob", "sdkName": "Body"}}, "payload": "body"},
+  "SampleTrainingSessionWithResponseStreamInput": {"type": "structure", "members": {"trainingSessionName": {"shape": "string", "location": "uri", "locationName": "trainingSessionName", "sdkName": "TrainingSessionName"}, "contentType": {"shape": "string", "location": "header", "locationName": "Content-Type", "sdkName": "ContentType"}, "accept": {"shape": "string", "location": "header", "locationName": "Accept", "sdkName": "Accept"}, "modelPackageArn": {"shape": "string", "location": "header", "locationName": "X-Amzn-SageMaker-Model-Package", "sdkName": "ModelPackageArn"}, "body": {"shape": "blob", "sdkName": "Body"}}, "payload": "body"},
+  "SamplingParams": {"type": "structure", "members": {"maxTokens": {"shape": "integer", "sdkName": "MaxTokens"}, "temperature": {"shape": "double", "sdkName": "Temperature"}, "topK": {"shape": "integer", "sdkName": "TopK"}, "topP": {"shape": "double", "sdkName": "TopP"}, "seed": {"shape": "integer", "sdkName": "Seed"}, "stop": {"shape": "StopSequenceList", "sdkName": "Stop"}}},
+  "SaveStateConfig": {"type": "structure", "members": {"description": {"shape": "string", "sdkName": "Description"}}},
+  "SaveWeightsConfig": {"type": "structure", "members": {"mergeWeights": {"shape": "boolean", "sdkName": "MergeWeights"}, "description": {"shape": "string", "sdkName": "Description"}}},
+  "StopSequenceList": {"type": "list", "member": "string"},
+  "TensorData": {"type": "structure", "members": {"data": {"shape": "Document", "sdkName": "Data"}, "dtype": {"shape": "string", "sdkName": "Dtype"}, "shape": {"shape": "IntegerList", "sdkName": "Shape"}}},
+  "TensorDataMap": {"type": "map", "value": "TensorData"}
+ }
+}

@@ -15,11 +15,18 @@ Floci emulates Amazon Athena with **real SQL execution** powered by a [floci-duc
 | `CreateNamedQuery` | Saves SQL text in a workgroup and returns its ID |
 | `GetNamedQuery` | Returns a saved query's name, database, SQL text, description and workgroup |
 | `BatchGetNamedQuery` | Returns up to 50 saved queries and per-ID errors for missing queries |
+| `CreatePreparedStatement` | Saves a parameterized statement in a workgroup under a name |
+| `UpdatePreparedStatement` | Replaces a prepared statement's query and, when given, its description |
+| `DeletePreparedStatement` | Deletes a prepared statement |
+| `GetPreparedStatement` | Returns a prepared statement's query, workgroup, description and last change |
+| `BatchGetPreparedStatement` | Returns several prepared statements and an entry for each name not found |
+| `ListPreparedStatements` | Lists a workgroup's prepared statements with pagination |
 | `ListNamedQueries` | Lists saved query IDs in a workgroup with pagination |
 | `UpdateNamedQuery` | Updates a saved query's name, SQL text and description |
 | `DeleteNamedQuery` | Deletes a saved query |
 | `StartQueryExecution` | Submits a SQL query; executed asynchronously via DuckDB |
 | `GetQueryExecution` | Returns query status (`QUEUED`, `RUNNING`, `SUCCEEDED`, `FAILED`) |
+| `BatchGetQueryExecution` | Returns up to 50 query executions and an entry for each ID not found |
 | `GetQueryResults` | Returns the result set for a completed query |
 | `ListQueryExecutions` | Returns a list of past query executions |
 | `StopQueryExecution` | Cancels a running query |
@@ -34,7 +41,8 @@ Floci emulates Amazon Athena with **real SQL execution** powered by a [floci-duc
 | `DeleteDataCatalog` | Deletes a data catalog and returns the record it removed |
 | `TagResource` | Adds tags to a workgroup or data catalog ARN |
 | `UntagResource` | Removes tags from a workgroup or data catalog ARN |
-| `ListDatabases` | - |
+| `ListDatabases` | Lists the name, description and parameters of each Glue database, or its name alone with `AttributesToGet` |
+| `GetDatabase` | Returns the name, description and parameters of a Glue database |
 | `ListTableMetadata` | - |
 | `GetTableMetadata` | - |
 | `ListTagsForResource` | Returns the tags on a workgroup or data catalog |
@@ -75,24 +83,44 @@ pages omit it. Tokens are scoped to the action, account, region, and workgroup,
 and remain resumable after a cursor query is deleted. Invalid sizes or tokens
 return `InvalidRequestException`.
 
+Prepared statements belong to a workgroup, which holds up to 1000 and takes them with
+it when it is deleted. `StartQueryExecution` runs the SQL that manages them:
+`PREPARE name FROM statement` creates one or replaces the query of the one there,
+`EXECUTE name USING value, ...` runs it, and `DEALLOCATE PREPARE name` deletes it.
+`EXECUTE name` without `USING` takes its values from `ExecutionParameters`. The values
+bind as `ExecutionParameters` do, and a count that does not match fails the query. The
+execution keeps the `EXECUTE` as it was written, with `SubstatementType` `EXECUTE`.
+Naming a statement the query's workgroup does not hold returns `InvalidRequestException`
+before an execution exists. AWS documents neither that answer for `DEALLOCATE PREPARE`
+nor the `StatementType` of `PREPARE` and `DEALLOCATE PREPARE`: Floci answers the first
+as it does for `EXECUTE` and reports the second as `UTILITY`.
+
+`BatchGetQueryExecution` refuses a batch that repeats an ID or finds no execution at all.
+
 `ListDataCatalogs` accepts `MaxResults` from 2 to 50. Floci uses 50 when it is
 omitted, since the API reference does not document a default. The built-in
 `AwsDataCatalog` stays first, followed by registered catalogs in name order.
-`GetDataCatalog` requires `Name`; `ListDatabases`, `ListTableMetadata` and
-`GetTableMetadata` require `CatalogName`. Name `AwsDataCatalog` explicitly to
-read the built-in catalog. Floci reads databases and tables from the account's
-Glue Data Catalog alone, so these three refuse a catalog whose metadata lives
+`GetDataCatalog` requires `Name`; `ListDatabases`, `GetDatabase`,
+`ListTableMetadata` and `GetTableMetadata` require `CatalogName`. Name
+`AwsDataCatalog` explicitly to read the built-in catalog. Floci reads databases and tables from the account's
+Glue Data Catalog alone, so these four refuse a catalog whose metadata lives
 elsewhere, a `LAMBDA`, `HIVE` or `FEDERATED` one or a `GLUE` one registered for
 another account's `catalog-id`, with `MetadataException`, and a catalog that is
 not registered with `InvalidRequestException`.
 A read Glue refuses fails with `MetadataException` and Glue's message, as on
-AWS: `Database <name> not found.` when `ListTableMetadata` names a missing
-database, and `Entity Not Found` when `GetTableMetadata` names a missing
-database or table. `ListTableMetadata` answers an empty list for `default`, the
+AWS: `Database <name> not found.` when `GetDatabase` or `ListTableMetadata`
+names a missing database, and `Entity Not Found` when `GetTableMetadata` names a
+missing database or table. `ListTableMetadata` answers an empty list for `default`, the
 database of a query that names none, while Glue has no database of that name.
-What AWS answers there was not measured.
-Pass the opaque `NextToken` to continue; final pages omit it. Tokens are scoped
-to the action, caller account, and request region and remain resumable after a
+`GetDatabase` refuses `default` until then and `ListDatabases` leaves it out, as
+there is no database to return.
+What AWS answers for `default` was not measured on any of these calls.
+`GetDatabase` and `ListDatabases` return a database's `Name`, and its
+`Description` and `Parameters` when Glue holds them. `ListDatabases` returns
+names alone when `AttributesToGet` is `["NAME"]`.
+
+`ListDataCatalogs` pages: pass the opaque `NextToken` to continue; final pages
+omit it. Tokens are scoped to the action, caller account, and request region and remain resumable after a
 cursor catalog is deleted. Malformed tokens, tokens outside the 1-to-1024
 character range, and invalid page sizes return `InvalidRequestException`.
 
@@ -190,6 +218,7 @@ Athena engine version 3 runs Trino SQL; Floci runs it on DuckDB, so a few Trino 
     - The zone types need floci-duck 1.1.0 or later. An older instance at `FLOCI_SERVICES_DUCK_URL`, or an older `FLOCI_SERVICES_DUCK_DEFAULT_IMAGE`, fails a query that writes a zone as a literal with an unknown type `tstz_...`.
 - **`AT TIME ZONE` and `at_timezone`.** Bridged for every query. `ts AT TIME ZONE zone` and `at_timezone(ts, zone)` read a `timestamp` as a UTC instant, as Athena does (DuckDB alone would read it as the wall time of `zone`), and a `timestamp with time zone` as the instant it is, and give a `timestamp with time zone`. A date is refused, as on Athena; so are a text and, unlike Athena, a time. A zone given as a literal, by name or as an offset, stays with the result as one given to `with_timezone` does (see above, with the differences listed there): `TIMESTAMP '2026-12-02 20:00:00' AT TIME ZONE 'Asia/Tokyo'` shows as `2026-12-03 05:00:00.000 Asia/Tokyo` (Athena writes no fraction for a timestamp that has none), `date(...)`, `hour(...)`, `to_iso8601` and the like read that zone, the value still equals `ts`, `CAST(... AS timestamp)` gives UTC's wall time, and another `AT TIME ZONE` changes the zone alone, as on Athena. An interval literal added or subtracted right after it (`ts AT TIME ZONE 'Asia/Tokyo' + INTERVAL '1' DAY`) keeps the zone, as on Athena: one of days, hours, minutes or seconds is a length of time, and one of months or years is added on the zone's calendar (noon on 2026-03-07 in `America/New_York` plus `INTERVAL '1' MONTH` is noon on 2026-04-07, across the clock change). Where that sum is a wall time the zone has twice it keeps the offset the value had, one the zone skips is moved forward, and a day the month lacks becomes the month's last. An interval written `YEAR TO MONTH` (`INTERVAL '1-2' YEAR TO MONTH`) fails with DuckDB's parser error anywhere in a query. The limits of a value that carries a zone apply (see `with_timezone` above): a `RANGE` offset that is not written with `INTERVAL` can fail with `Unimplemented type for cast` where the same query ran before the zone was kept, floci-duck 1.1.0 or later is needed, and `date(x)`, `hour(x)`, `date_trunc` and a cast to `date` or `varchar` anywhere in the statement go through a macro, so a filter written with one of them no longer skips Parquet row groups. A statement that names more than 32 zones other than UTC keeps none that `AT TIME ZONE` gives, so that an expression mixing them (a `CASE` with a branch for each zone) still runs: each is then handled as a computed zone is. So is each zone of the values a `CASE`, `IF`, `COALESCE`, `GREATEST` or `LEAST` gives when they are moved to more than one zone (`CASE z WHEN 'Europe/London' THEN ts AT TIME ZONE 'Europe/London' WHEN 'Asia/Tokyo' THEN ts AT TIME ZONE 'Asia/Tokyo' END`), so that `hour(...)` and the like read each value in the zone it was moved to, as on Athena, where keeping the zones would read every value in one of them. That holds for one of these inside another and for a value that goes through `date_trunc`, `NULLIF`, `max`, `min`, `max_by`, `min_by`, `any_value`, `arbitrary`, `first_value`, `last_value`, `nth_value`, `lag`, `lead` or a cast to `timestamp with time zone` on the way, and `GREATEST`, `LEAST`, `max`, `min` and `NULLIF` compare the instants; another `AT TIME ZONE` applied to the expression, a comparison (`CASE ... END = ts`, `IN`, `BETWEEN`), a value or a timestamp minus the expression, the expression minus a `TIMESTAMP '...'` or another value moved by an `AT TIME ZONE`, and `date_diff` take its instant, and `to_iso8601` applied to it directly writes its zone, as on Athena, though `date_diff` then counts days and longer units on UTC's calendar where Athena uses the zone's when the expression is its first value. Its instant is off by the zone's offset anywhere else, such as in a column that is compared, in a field of a row that is (`(CASE ... END, k) IN (SELECT ...)`), in a `UNION`, or where a column is taken from it (`CASE ... END - ts`, since the column could hold an interval), as a computed zone's is; an interval added to it (`CASE ... END + INTERVAL '1' DAY`) gives a sum that reads right on its own, but is read off by the zone's offset as a value of another of these expressions, next to one a literal moves to a zone; `GROUP BY` and `DISTINCT` keep two values of the same instant in different zones apart, where Athena takes them as one; and a zone that reaches the expression through a subquery or a column is not seen. A zone in a condition, and one a value is moved to before its last `AT TIME ZONE`, keeps its type. An unknown zone fails with DuckDB's message, `Unknown TimeZone`. A zone that is computed (`ts AT TIME ZONE zone_column`) has to be a name or an offset written `+hh:mm`, and is not kept: the result holds the wall time of the zone labelled UTC, so `date(...)`, `hour(...)` and the like still answer as on Athena, but it shows as `2026-12-03 05:00:00.000 UTC`, and its instant is off by the zone's offset, which shows in a comparison with another timestamp, in `CAST(... AS timestamp)` and in another `AT TIME ZONE` applied to it. Only in a statement that also writes a zone other than UTC as a literal does such a value keep its instant and its zone within its own expression, as the values of a mixed `CASE` do: it can be compared with a value of the literal's zone, or be mixed with one in a `CASE`, and gives what Athena gives. Through a column, a `UNION` or an array, or beside a subquery's rows, it is the wall time there too, so a comparison of such a column with `ts AT TIME ZONE zone_column` then does not match. `to_iso8601` applied to it directly is given the zone and writes `2026-12-03T05:00:00.000+09:00`; through a column, or in a query with a `GROUP BY` and no such literal, it writes the wall time with `Z`. The same holds for a literal zone after an operand that is not a column, a call, a typed literal (`TIMESTAMP '...'`), an expression in parentheses, a `CASE`, or an element or a field of one of them.
 - **`extract(dow FROM x)`.** Numbers the days from Monday, 1, to Sunday, 7, as Trino does; DuckDB's own `dow` gives 0 for Sunday. The other spellings `extract(day_of_week FROM x)` and `day_of_week(x)` are not bridged.
+- **`date_diff`.** Defined for every query. `date_diff(unit, a, b)` counts the whole units from `a` to `b`, as Athena does: `date_diff('day', TIMESTAMP '2026-12-02 23:00:00', TIMESTAMP '2026-12-03 01:00:00')` is `0`, where DuckDB's own `date_diff` counts the midnight between them and gives `1`. Which clock counts the days of a value with a zone is under `with_timezone`. Two dates with `hour`, `minute`, `second` or `millisecond` are refused, as on Athena. A unit only DuckDB knows (`decade`, `dayofyear`) is accepted, and DuckDB's other spelling `datediff` keeps counting boundaries.
 - **Types in `CAST` and `TRY_CAST`.** `ARRAY<T>`, `ARRAY(T)` and `T ARRAY` become DuckDB's `T[]`, `MAP<K, V>` becomes `MAP(K, V)` and `ROW(name T, ...)` becomes `STRUCT(name T, ...)`, so `CROSS JOIN UNNEST(CAST(json_parse(col) AS ARRAY<JSON>)) AS t(item)` works. `timestamp(p) with time zone` and `time(p) with time zone` lose their precision, which DuckDB does not take, so the value keeps up to six fractional digits where Trino rounds it to `p`.
 - **Multi-argument `UNNEST`.** `CROSS JOIN UNNEST(a, b) AS t (x, y)`, which zips the arrays by position and pads the shorter with `NULL` (a `NULL` array counting as empty), runs as `CROSS JOIN LATERAL (SELECT unnest(a), unnest(b)) AS t (x, y)`, which DuckDB zips and pads the same way, under `LEFT JOIN ... ON TRUE` too. The alias and a column list naming one column per array are needed; a source without them is left for DuckDB to reject. A single-argument `UNNEST` of an array, with or without `WITH ORDINALITY`, runs as written. Not yet bridged: a multi-argument `UNNEST ... WITH ORDINALITY`, and `UNNEST` of a `MAP` into key and value columns.
 - **Result types.** A JSON result column is reported as `json` and an unsigned count such as `json_array_length` as `bigint`, as Athena reports them. A column without an alias is named `_col` and its position among the query's columns, from zero (`_col0`), as Athena names it. A column of a `VALUES` without column names keeps DuckDB's name (`col0`).

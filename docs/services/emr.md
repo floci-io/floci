@@ -286,10 +286,12 @@ Hadoop configuration names both and its `ssl-client.xml` the trust store, with t
 cluster's. Without `trustedCertificates.pem` a node has no trust store and trusts Java's own authorities. Its
 NodeManager serves MapReduce's shuffle over TLS, as EMR's does on port 13562 from `emr-4.8.0` ("Understanding in-transit
 encryption"): its `mapred-site.xml` and the steps' jobs get `mapreduce.shuffle.ssl.enabled`, under the `mapred-site` of
-the node's own `Configurations`, its instance group's over the cluster's, so reducers fetch map output over TLS. As on
-EMR, a certificate whose common name is not the wildcard of the nodes' private DNS names, `*.ec2.internal` in
-`us-east-1` and `*.<region>.compute.internal` elsewhere, fails the reducers' hostname check unless the cluster's
-`core-site` sets `hadoop.ssl.hostname.verifier` to `ALLOW_ALL`. Its HDFS NameNode and DataNodes serve their web
+the node's own `Configurations`, its instance group's over the cluster's, so reducers fetch map output over TLS. From
+`emr-6.11.0` Hive's Tez shuffles through Tez's own handler instead, over HTTP, as the guide gives Tez's endpoints no
+in-transit encryption and says port 13562 "is only used by Hadoop MapReduce" (see **Hive steps**). As on EMR, a
+certificate whose common name is not the wildcard of the nodes' private DNS names, `*.ec2.internal` in `us-east-1` and
+`*.<region>.compute.internal` elsewhere, fails the reducers' hostname check unless the cluster's `core-site` sets
+`hadoop.ssl.hostname.verifier` to `ALLOW_ALL`. Its HDFS NameNode and DataNodes serve their web
 interfaces over TLS too, on ports 9871 and 9865, beside HTTP on 9870 and 9864, as the guide lists both for every cluster
 ("View web interfaces hosted on Amazon EMR clusters"): the node's `hdfs-site` gets `dfs.http.policy` `HTTP_AND_HTTPS`,
 under the cluster's own. Floci publishes neither port, so clients reach them from the cluster's network, as its steps
@@ -300,16 +302,32 @@ for TLS; their `yarn-site` gets `yarn.http.policy` `HTTPS_ONLY` and their `mapre
 application endpoints, configure yarn.http.policy = HTTP_ONLY", and a node's instance group's over the cluster's for its
 NodeManager. Its steps' jobs take the policies too. Floci's application UI links reach them over HTTPS, taking the
 certificate as it is, as Floci reaches them at an address of its own, and Floci's Hue reaches them over HTTPS without
-checking it, as AWS documents no setting of Hue's for them. A configuration with no `S3Object`, or a zip file that
-cannot be read from S3, is no zip file, is larger than 1 MiB with its files inflated, lacks either file, holds a key or
-certificate that cannot be read, or a key that is not its first certificate's keeps the node from starting, so the step
-that started it fails ("The step could not start: ..."), where EMR fails the cluster as it starts. A private key a
-passphrase protects fails in AWS's words, "Failed to read the private key from
-/emr/instance-controller/emr-encryption/privateKey.pem" ("Using PEM certificates"); the other failures are in Floci's,
-as AWS documents none. A step's own container holds neither the key stores nor the files that name them. Certificates
-that EMR makes itself (`EMR`) or that a Java class of the customer's provides (`Custom`) are not made, so a cluster with
-them has Spark's AES and no TLS. The TLS of the other endpoints certificates are for, the web interface of Spark's
-history server among them, is not applied; the endpoints that use SASL also need Kerberos, which Floci does not run.
+checking it, as AWS documents no setting of Hue's for them. Its Spark History Server serves TLS on port 18480, as the
+guide lists it from `emr-5.3.0`: its `spark-defaults` gets `spark.ssl.historyServer.enabled` `true`, under the cluster's
+own, and the server reads the primary node's key stores, so its HTTP port, 18080, answers with a redirect there, and
+Floci's application UI links and Hue reach it on 18480, links over HTTP to 18080 among them, as the redirect would send
+them. From `emr-7.10.0` its `spark-defaults` also gets `spark.yarn.historyServer.address`
+`${hadoopconf-yarn.resourcemanager.hostname}:18480`, the guide's own fix, so YARN's links to an ended application lead
+to its history over HTTPS; on `emr-7.3.0` to `emr-7.9.0` they lead to 18080, the known issue the guide gives for those
+releases. From `emr-7.3.0` its Tez UI serves TLS alone on port 8080, which the guide has "HTTPS-enabled when in-transit
+encryption is enable", with the zip file's own PEM files, which each node keeps in
+`/emr/instance-controller/emr-encryption`, the folder AWS's error for a private key it cannot read names; Floci's
+application UI links reach it over HTTPS. No classification configures the server the Tez UI runs on, so a cluster has
+no setting that turns its TLS off. The Spark History Server and Tez UI Floci keeps after the cluster ends serve HTTP. A
+configuration with no `S3Object`, or a zip file that cannot be read from S3, is no zip file, is larger than 1 MiB with
+its files inflated, lacks either file, holds a key or certificate that cannot be read, or a key that is not its first
+certificate's keeps the node from starting, so the step that started it fails ("The step could not start: ..."), where
+EMR fails the cluster as it starts. A private key a passphrase protects fails in AWS's words, "Failed to read the
+private key from /emr/instance-controller/emr-encryption/privateKey.pem" ("Using PEM certificates"); the other failures
+are in Floci's, as AWS documents none. A step's own container, a notebook execution's, and those of the cluster's Livy,
+Zeppelin, Oozie and HiveServer2 servers, which on EMR run on the primary node, get the same files before they start,
+with the `ssl-server.xml` and `ssl-client.xml` in `/etc/hadoop/conf` as well, where the Release Guide has a HiveServer2
+client on that node read the trust store and its password with `sed` and `awk` ("In-transit encryption in HiveServer2"),
+each property's name and value on lines of their own, as those commands take them to be; their Hadoop, Hive's included,
+takes those two files. Certificates that EMR makes itself (`EMR`) or that a Java class of the customer's provides
+(`Custom`) are not made, so a cluster with them has Spark's AES and no TLS. The TLS of the other endpoints certificates
+are for, Spark's own UI on port 4440 among them, is not applied; the endpoints that use SASL also need Kerberos, which
+Floci does not run.
 A cluster made with `RunJobFlow`'s uniform form, `MasterInstanceType`, `SlaveInstanceType` and `InstanceCount` in place
 of `InstanceGroups` or `InstanceFleets`, gets the instance groups that form describes: "If the value is 1, the same
 instance serves as both the master and core and task node. If the value is greater than 1, one instance is the master
@@ -1045,9 +1063,12 @@ holding the driver and its executors, or a command or a script. The cluster itse
   has Tez take the cluster's Hadoop libraries, whose class path starts with it, so its application master trusts a
   security configuration's certificates as the node does. Its YARN clients get the cluster's ResourceManager addresses
   and YARN HTTP policy, as a Spark step's `yarn-site.xml` has them, which the application master runs on too, so it
-  logs its DAGs to the timeline server over HTTPS where that serves HTTPS alone. It gets the cluster's `core-site`,
-  `tez-site` and `hive-site` properties, each a `--hiveconf`, then the step's own arguments, so a `--hiveconf` of the
-  step's wins over a classification's, as it does over `hive-site.xml`; the cluster's `hive-env` exports are its
+  logs its DAGs to the timeline server over HTTPS where that serves HTTPS alone. From `emr-6.11.0`, which "Enabled Tez
+  Shuffle Handler by default for Hive on Tez jobs", its Tez shuffles through Tez's own handler, which the NodeManagers
+  of a cluster with Hive run beside MapReduce's as the `tez_shuffle` auxiliary service, on port 13563, over HTTP; Pig's
+  Tez keeps MapReduce's. It gets the cluster's `core-site`, `tez-site` and `hive-site` properties, each a `--hiveconf`,
+  then the step's own arguments, so a `--hiveconf` of the step's wins over a classification's, as it does over
+  `hive-site.xml`; the cluster's `hive-env` exports are its
   environment. Floci's settings come before them all, and any of them replaces one: S3A on Floci's S3 for `s3://`,
   where Tez runs, the cluster's HDFS, and its metastore. "By default, Hive records metastore information in a
   MySQL database on the primary node's file system", which Floci keeps in a Derby database of the metastore service

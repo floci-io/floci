@@ -7,6 +7,8 @@ import io.floci.aws.services.account.AccountController;
 import io.floci.aws.services.amazonmq.AmazonMqController;
 import io.floci.aws.services.amplify.AmplifyController;
 import io.floci.aws.services.amplify.AmplifySiteController;
+import io.floci.aws.services.amplifybackend.AmplifyBackendController;
+import io.floci.aws.services.amplifygen3.AmplifyGen3Controller;
 import io.floci.aws.services.amplifyuibuilder.AmplifyUiBuilderController;
 import io.floci.aws.services.apigateway.ApiGatewayController;
 import io.floci.aws.services.appconfig.AppConfigController;
@@ -151,6 +153,7 @@ import io.floci.aws.services.ssooidc.SsoOidcController;
 import io.floci.aws.services.ssoportal.SsoPortalController;
 import io.floci.aws.services.swf.model.SwfConstants;
 import io.floci.aws.services.xray.XrayController;
+import io.floci.aws.services.xray.XraySettingsController;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 
@@ -855,7 +858,7 @@ public class ResolvedServiceCatalog implements StorageCatalog {
                 descriptor("xray", "xray", config.services().xray().enabled(), true,
                         "xray", config.storage().mode(), 5000L, null, ServiceProtocol.REST_JSON,
                         protocols(ServiceProtocol.REST_JSON),
-                        Set.of(), Set.of("xray"), Set.of(), Set.of(XrayController.class)),
+                        Set.of(), Set.of("xray"), Set.of(), Set.of(XrayController.class, XraySettingsController.class)),
                 descriptor("dlm", "dlm", config.services().dlm().enabled(), true,
                         "dlm", config.storage().mode(), 5000L, null, ServiceProtocol.REST_JSON,
                         protocols(ServiceProtocol.REST_JSON),
@@ -873,6 +876,14 @@ public class ResolvedServiceCatalog implements StorageCatalog {
                         protocols(ServiceProtocol.REST_JSON),
                         Set.of(), Set.of("amplify"), Set.of(),
                         Set.of(AmplifyController.class, AmplifySiteController.class)),
+                descriptor("amplifybackend", "amplifybackend", config.services().amplifybackend().enabled(), true,
+                        "amplifybackend", config.storage().mode(), 5000L, null, ServiceProtocol.REST_JSON,
+                        protocols(ServiceProtocol.REST_JSON),
+                        Set.of(), Set.of("amplifybackend"), Set.of(), Set.of(AmplifyBackendController.class)),
+                descriptor("amplifygen3", "amplifygen3", config.services().amplifygen3().enabled(), true,
+                        "amplifygen3", config.storage().mode(), 5000L, null, ServiceProtocol.REST_JSON,
+                        protocols(ServiceProtocol.REST_JSON),
+                        Set.of(), Set.of("amplifygen3"), Set.of(), Set.of(AmplifyGen3Controller.class)),
                 descriptor("amplifyuibuilder", "amplifyuibuilder", config.services().amplifyuibuilder().enabled(), true,
                         "amplifyuibuilder", config.storage().mode(), 5000L, null, ServiceProtocol.REST_JSON,
                         protocols(ServiceProtocol.REST_JSON),

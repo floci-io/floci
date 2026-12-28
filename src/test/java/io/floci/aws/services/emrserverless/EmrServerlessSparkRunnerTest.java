@@ -27,6 +27,7 @@ import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.S3Object;
 import io.floci.aws.testing.MutableClock;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.core.docker.RetryingTarCopier;
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream;
 import org.apache.commons.compress.archivers.tar.TarArchiveOutputStream;
@@ -299,9 +300,14 @@ class EmrServerlessSparkRunnerTest {
         verify(spec).withEnv("FLOCI_INSTANCE_ROLE", "MASTER");
         verify(spec).withEntrypoint(argThat((List<String> entrypoint) -> entrypoint.get(2).contains(
                 EmrServerlessSparkRunner.NODE_INFO)));
-        // In its cluster's image, which holds Spark too, Hive reads its own Hadoop configuration.
+        // In its cluster's image, which holds Spark too, Hive reads its own Hadoop configuration, with the ssl files
+        // of its cluster's certificates where the run holds them.
         verify(spec).withEntrypoint(argThat((List<String> entrypoint) -> entrypoint.get(2).contains(
-                "if [ -d /etc/hadoop/conf.hive ]; then export HADOOP_CONF_DIR=/etc/hadoop/conf.hive; fi")));
+                "if [ -d /etc/hadoop/conf.hive ]; then\n"
+                        + "  [ ! -f /usr/share/aws/emr/security/conf/ssl-server.xml ] || cp"
+                        + " /usr/share/aws/emr/security/conf/ssl-server.xml"
+                        + " /usr/share/aws/emr/security/conf/ssl-client.xml /etc/hadoop/conf.hive || exit\n"
+                        + "  export HADOOP_CONF_DIR=/etc/hadoop/conf.hive\nfi")));
         verify(spec, never()).withEnv(eq("FLOCI_HADOOP_SITE"), anyString());
         verify(spec, never()).withEnv(eq("FLOCI_MAPRED_SITE"), anyString());
     }
@@ -905,6 +911,31 @@ class EmrServerlessSparkRunnerTest {
         InOrder order = inOrder(lifecycle, copy);
         order.verify(lifecycle).create(any());
         order.verify(copy, times(2)).withRemotePath("/");
+        order.verify(lifecycle).startCreated(eq("driver"), any());
+    }
+
+    @Test
+    void aRunOnAClusterWithCertificatesHoldsTheirFilesBeforeItsDriverStarts() {
+        EmrServerlessSparkRunner runner = runner();
+        CopyArchiveToContainerCmd copy = mock(CopyArchiveToContainerCmd.class, RETURNS_SELF);
+        when(docker.copyArchiveToContainerCmd("driver")).thenReturn(copy);
+        Map<String, String> copied = copiedIn(copy);
+        SparkJobRunner.Storage storage = new SparkJobRunner.Storage("j-1-home", "j-1-mnt").withCertificates(out -> {
+            try (TarArchiveOutputStream tar = RetryingTarCopier.newTarStream(out)) {
+                RetryingTarCopier.putEntry(tar, "etc/hadoop/conf/ssl-client.xml", bytes("<configuration/>"), 0644);
+            }
+        });
+
+        runner.run(new SparkJobRunner.Job("emr", "s-1", "123456789012", "eu-west-1", "emr-7.5.0", SPARK, null, null,
+                "floci-network", "arn:aws:iam::123456789012:role/job", Map.of(), List.of("s3://bucket/jobs/app.jar"),
+                null, Duration.ZERO, null, null, Map.of(), List.of(), storage, Map.of(), Map.of(), Map.of(), Map.of(),
+                Map.of(), null), progress);
+
+        // Extracted at the root of the created container.
+        assertEquals(Map.of("etc/hadoop/conf/ssl-client.xml", "<configuration/>"), copied);
+        InOrder order = inOrder(lifecycle, copy);
+        order.verify(lifecycle).create(any());
+        order.verify(copy).withRemotePath("/");
         order.verify(lifecycle).startCreated(eq("driver"), any());
     }
 
@@ -1713,6 +1744,24 @@ class EmrServerlessSparkRunnerTest {
                 "yarn.http.policy=HTTPS_ONLY")) {
             assertTrue(arguments.contains(setting), setting + " in " + arguments);
         }
+    }
+
+    @Test
+    void aHiveStepsTezShufflesThroughTezsOwnHandlerWhereItsClustersNodeManagersServeIt() {
+        SparkJobRunner.Storage tezShuffle = ON_YARN.withTezShuffle("tez_shuffle");
+        List<String> own = EmrServerlessSparkRunner.hiveArguments(hiveJob(List.of("-e", "select 1"))
+                .onStorage(tezShuffle), ENDPOINT, AWS_ENVIRONMENT);
+        List<String> mapReduce = EmrServerlessSparkRunner.hiveArguments(hiveJob(List.of("-e", "select 1"))
+                .onStorage(ON_YARN), ENDPOINT, AWS_ENVIRONMENT);
+        String command = EmrServerlessSparkRunner.tezSite(stepJob(Map.of()).onStorage(tezShuffle), AWS_ENVIRONMENT);
+
+        // The later setting wins.
+        assertTrue(own.lastIndexOf("tez.am.shuffle.auxiliary-service.id=tez_shuffle")
+                > own.lastIndexOf("tez.am.shuffle.auxiliary-service.id=mapreduce_shuffle"), own.toString());
+        assertFalse(mapReduce.contains("tez.am.shuffle.auxiliary-service.id=tez_shuffle"), mapReduce.toString());
+        // A command's Tez, Pig's, keeps MapReduce's.
+        assertTrue(command.contains("tez.am.shuffle.auxiliary-service.id</name><value>mapreduce_shuffle"), command);
+        assertFalse(command.contains("tez_shuffle"), command);
     }
 
     @Test

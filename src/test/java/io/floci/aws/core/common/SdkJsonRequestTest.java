@@ -109,5 +109,6 @@ class SdkJsonRequestTest {
     void onlyAnActionOfTheModelIsWritten() {
         assertTrue(SdkJsonRequest.writes(SdkModels.service("sqs").orElseThrow(), "sendMessage"));
         assertFalse(SdkJsonRequest.writes(SdkModels.service("sqs").orElseThrow(), "noSuchAction"));
+        assertFalse(SdkJsonRequest.writes(SdkModels.service("lambda").orElseThrow(), "invoke"));
     }
 }

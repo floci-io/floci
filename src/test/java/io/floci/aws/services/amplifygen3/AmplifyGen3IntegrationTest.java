@@ -1,0 +1,187 @@
+package io.floci.aws.services.amplifygen3;
+
+import io.floci.aws.testing.PresignedUploads;
+import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.path.json.JsonPath;
+import io.restassured.response.ValidatableResponse;
+import io.restassured.specification.RequestSpecification;
+import org.junit.jupiter.api.Test;
+
+import java.io.ByteArrayOutputStream;
+import java.net.URI;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.UUID;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipOutputStream;
+
+import static io.floci.aws.testing.EnforcementFixtures.auth;
+import static io.restassured.RestAssured.given;
+import static org.awaitility.Awaitility.await;
+import static org.hamcrest.Matchers.anEmptyMap;
+import static org.hamcrest.Matchers.contains;
+import static org.hamcrest.Matchers.empty;
+import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.hasItem;
+import static org.hamcrest.Matchers.not;
+import static org.hamcrest.Matchers.notNullValue;
+import static org.hamcrest.Matchers.nullValue;
+import static org.hamcrest.Matchers.startsWith;
+
+@QuarkusTest
+class AmplifyGen3IntegrationTest {
+
+    private static final String ACCOUNT = "000000000000";
+    private static final String ROLE = "arn:aws:iam::000000000000:role/site";
+
+    @Test
+    void appHasItsOwnEnvironmentsVariablesAndTags() {
+        String name = "gen3-" + UUID.randomUUID().toString().substring(0, 8);
+        String app = "/apps/" + name;
+        String arn = create(name).statusCode(200).extract().path("AppArn");
+        try {
+            refused(create(name), 409, "ConflictException", "App with name '" + name + "' already exists");
+            gen3().when().get(app).then().statusCode(200).body("AppArn", equalTo(arn))
+                    .body("UpdatedAt", notNullValue()).body("Web", nullValue());
+            gen3().when().get("/apps").then().statusCode(200).body("Apps.AppName", hasItem(name));
+            given().header("Authorization", auth(ACCOUNT, "amplify")).when().get("/apps").then().statusCode(200)
+                    .body("apps.name", not(hasItem(name)));
+
+            gen3().when().get(app + "/environments").then().statusCode(200)
+                    .body("Environments.EnvironmentName", contains("preview", "production"));
+            gen3().when().get(app + "/environments/production").then().statusCode(200)
+                    .body("Type", equalTo("PRODUCTION"))
+                    .body("NetworkConfig", anEmptyMap())
+                    .body("Web.AccessLogConfig.CloudWatchLogsConfig.SamplingRate", equalTo(5));
+            given().header("Authorization", auth(ACCOUNT, "logs")).contentType("application/x-amz-json-1.1")
+                    .header("X-Amz-Target", "Logs_20140328.DescribeLogGroups")
+                    .body("{\"logGroupNamePrefix\":\"/aws/amplifygen3/" + name + "/\"}").when().post("/")
+                    .then().statusCode(200)
+                    .body("logGroups.logGroupName", contains("/aws/amplifygen3/" + name + "/production/access-logs"))
+                    .body("logGroups.retentionInDays", contains(7));
+            gen3().body("{\"EnvironmentRolePermissionMode\":\"FULL\"}").when().patch(app + "/environments/preview")
+                    .then().statusCode(200).body("EnvironmentRolePermissionMode", equalTo("FULL"))
+                    .body("EnvironmentName", equalTo("preview"));
+
+            String variables = app + "/environments/preview/environment-variables";
+            gen3().body("{\"EnvironmentVariables\":[{\"Key\":\"A\",\"Value\":\"1\",\"Type\":\"PLAINTEXT\"},"
+                            + "{\"Key\":\"B\",\"Value\":\"2\",\"Type\":\"SENSITIVE\"}]}")
+                    .when().put(variables).then().statusCode(200);
+            gen3().when().get(variables).then().statusCode(200)
+                    .body("EnvironmentVariables.Key", contains("A", "B"))
+                    .body("EnvironmentVariables[0].Value", equalTo("1"))
+                    .body("EnvironmentVariables[1].Value", nullValue());
+            gen3().queryParam("keys", "A", "B").when().delete(variables).then().statusCode(200);
+            gen3().when().get(variables).then().statusCode(200).body("EnvironmentVariables", empty());
+
+            gen3().body("{\"Tags\":{\"stage\":\"blue\"}}").when().post("/tags/{arn}", arn).then().statusCode(200);
+            gen3().when().get("/tags/{arn}", arn).then().statusCode(200).body("Tags.stage", equalTo("blue"));
+            gen3().queryParam("tagKeys", "stage").when().delete("/tags/{arn}", arn).then().statusCode(200);
+            gen3().when().get("/tags/{arn}", arn).then().statusCode(200).body("Tags", anEmptyMap());
+        } finally {
+            gen3().when().delete(app);
+        }
+        refused(gen3().when().get(app).then(), 404, "ResourceNotFoundException",
+                "App with name '" + name + "' not found");
+        refused(gen3().when().get("/tags/{arn}", arn).then(), 404, "ResourceNotFoundException",
+                "Resource was not found");
+    }
+
+    @Test
+    void anUploadTakesTheZipOfItsDigestAndRecordsItsSize() throws Exception {
+        byte[] zip = "a zip".getBytes(StandardCharsets.UTF_8);
+        String digest = PresignedUploads.sha256(zip);
+        JsonPath created = gen3().body("{\"ZipUpload\":{\"Digest\":\"" + digest + "\"}}").when().post("/source-uploads")
+                .then().statusCode(200).body("ZipUpload.Digest", equalTo(digest)).extract().jsonPath();
+        String upload = "/source-uploads/" + created.getString("SourceUploadId");
+        gen3().when().get(upload).then().statusCode(200).body("SizeInBytes", equalTo(0));
+
+        URI url = URI.create(created.getString("ZipUpload.UploadUrl"));
+        PresignedUploads.put(url, digest, "other".getBytes(StandardCharsets.UTF_8)).statusCode(400);
+        gen3().when().get(upload).then().statusCode(200).body("SizeInBytes", equalTo(0));
+        PresignedUploads.put(url, digest, zip).statusCode(200);
+
+        gen3().when().get(upload).then().statusCode(200).body("SizeInBytes", equalTo(zip.length))
+                .body("ZipUpload.UploadUrl", equalTo(url.toString()));
+        gen3().when().get("/source-uploads").then().statusCode(200)
+                .body("SourceUploads.SourceUploadId", hasItem(created.getString("SourceUploadId")));
+        gen3().when().delete(upload).then().statusCode(204);
+        gen3().when().get(upload).then().statusCode(404);
+    }
+
+    @Test
+    void anUploadedSiteIsDeployed() throws Exception {
+        String name = "gen3-" + UUID.randomUUID().toString().substring(0, 8);
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        try (ZipOutputStream zip = new ZipOutputStream(bytes)) {
+            zip.putNextEntry(new ZipEntry("index.html"));
+            zip.write("<h1>hi</h1>".getBytes(StandardCharsets.UTF_8));
+        }
+        String digest = PresignedUploads.sha256(bytes.toByteArray());
+        create(name).statusCode(200);
+        try {
+            JsonPath upload = gen3().body("{\"ZipUpload\":{\"Digest\":\"" + digest + "\"}}").when()
+                    .post("/source-uploads").then().statusCode(200).extract().jsonPath();
+            PresignedUploads.put(URI.create(upload.getString("ZipUpload.UploadUrl")), digest, bytes.toByteArray())
+                    .statusCode(200);
+            String path = "/apps/" + name + "/environments/preview/deployments";
+            String id = gen3().body("{\"SourceConfig\":{\"ManualUploadSource\":{\"SourceUploadId\":\""
+                            + upload.getString("SourceUploadId") + "\",\"SourceType\":\"PREBUILT_ARTIFACT\"}}}")
+                    .when().post(path).then().statusCode(200).body("Status", equalTo("QUEUED")).extract()
+                    .path("DeploymentId");
+
+            await().atMost(Duration.ofSeconds(30)).until(() -> gen3().when().get(path + "/" + id).then()
+                    .statusCode(200).extract().path("Status"), equalTo("SUCCEEDED"));
+
+            gen3().when().get(path + "/" + id).then().body("DomainName", equalTo(id + "--" + name + ".amplify.app"))
+                    .body("Steps.Deploy.Status", equalTo("SUCCEEDED"));
+            gen3().when().get("/apps/" + name + "/deployments").then().statusCode(200)
+                    .body("Deployments.DeploymentId", contains(id));
+            String aliases = "/apps/" + name + "/environments/preview/aliases";
+            gen3().when().get(aliases + "/preview").then().statusCode(200)
+                    .body("RoutingConfig[0].DeploymentId", equalTo(id)).body("Type", equalTo("ENVIRONMENT"));
+            String host = id + "--" + name + ".amplify.app";
+            given().header("Host", host).when().get("/").then().statusCode(200).body(equalTo("<h1>hi</h1>"))
+                    .header("Content-Type", startsWith("text/html"));
+            given().header("Host", host).when().get("/missing.js").then().statusCode(404);
+            String site = URI.create(gen3().when().get(aliases + "/preview").then().extract().path("Url")).getHost();
+            given().header("Host", site.replace(".amplify.app", ".amplify.localhost.floci.io"))
+                    .header("Accept", "text/html").when().get("/").then().statusCode(200)
+                    .cookie("amplify-deployment", id);
+            given().when().get("/_amplifygen3-site").then().statusCode(404);
+            gen3().body("{\"AppName\":\"" + name + "\",\"EnvironmentName\":\"preview\",\"DeploymentId\":\"" + id
+                    + "\",\"CacheTags\":[\"a\"]}").when().post("/runtime/reset-cache").then().statusCode(202);
+            gen3().when().delete(path + "/" + id).then().statusCode(409);
+            gen3().when().delete(aliases + "/preview").then().statusCode(200);
+            gen3().when().delete(path + "/" + id).then().statusCode(200);
+            gen3().when().get(path + "/" + id).then().statusCode(404);
+        } finally {
+            gen3().when().delete("/apps/" + name).then().statusCode(200);
+        }
+    }
+
+    @Test
+    void planViolationsNeedAPlan() {
+        refused(gen3().when().get("/violations").then(), 400, "ValidationException",
+                "1 validation error detected: Value null at 'targetPlan' failed to satisfy constraint: "
+                        + "Member must not be null");
+        gen3().queryParam("targetPlan", "PRO").when().get("/violations").then().statusCode(200)
+                .body("Violations", notNullValue());
+    }
+
+    private static ValidatableResponse create(String name) {
+        String environment = "{\"EnvironmentType\":\"%s\",\"EnvironmentPermissionsConfig\":{\"ExecutionRoleArn\":\""
+                + ROLE + "\"}}";
+        return gen3().body("{\"AppName\":\"" + name + "\",\"DefaultEnvironmentsConfiguration\":["
+                        + environment.formatted("PRODUCTION") + "," + environment.formatted("PREVIEW") + "]}")
+                .when().post("/apps").then();
+    }
+
+    private static void refused(ValidatableResponse answer, int status, String type, String message) {
+        answer.statusCode(status).header("x-amzn-errortype", equalTo(type)).body("message", equalTo(message));
+    }
+
+    private static RequestSpecification gen3() {
+        return given().header("Authorization", auth(ACCOUNT, "amplifygen3")).contentType("application/json");
+    }
+}

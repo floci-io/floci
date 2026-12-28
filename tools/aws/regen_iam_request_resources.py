@@ -173,9 +173,9 @@ holding the account's ID. A namespace `RECORD_KEY_SOURCES`
 grants gives its types' keys at the member its vendored key source names (an EKS access entry's `eks:username`, its
 `username`; a KMS key's `kms:MultiRegionKeyType`, its `KeyMetadata`'s `MultiRegionConfiguration.MultiRegionKeyType`),
 the record's value as it stands, each of a list, with the `partitions` its source limits the key to
-(`ssm:DocumentType`, a document's `DocumentType`); one `ASSOCIATION_KEY_SOURCES` grants also gives the keys holding what
-is associated with the resource at the member of the list its service answers for it (a KMS key's
-`kms:ResourceAliases`, ListAliases' `Aliases.AliasName`), with `identityPoliciesOnly` where the source says identity
+(`ssm:DocumentType`, a document's `DocumentType`); one `ASSOCIATION_KEY_SOURCES` grants gives the keys holding what is
+associated with the resource at the member of the list its service answers for it (a KMS or Payment Cryptography
+key's `ResourceAliases`, ListAliases' `Aliases.AliasName`), with `identityPoliciesOnly` where the source says identity
 policies alone read it. `madeResourceKeys` gives a create
 the keys the reference lists on the resource it makes, read from its request: the request parameter that AWS's own
 sample of the operation (`SAMPLE_SOURCES`) answers with in that structure's member, and the parameter named as another
@@ -490,6 +490,7 @@ import fetch_kms_api_permissions
 import fetch_kms_conditions
 import fetch_lambda_permissions
 import fetch_mwaa_airflow_roles
+import fetch_payment_cryptography_conditions
 import fetch_pi_iam
 import fetch_rds_cluster_group_permissions
 import fetch_rds_conditions
@@ -507,6 +508,7 @@ import fetch_ses_address_conditions
 import fetch_ses_override_permissions
 import fetch_ses_sending_conditions
 import fetch_smithy_required_actions
+import fetch_lambda_cross_account_actions
 import fetch_sns_topic_policy_actions
 import fetch_sqs_owner_accounts
 import fetch_sqs_redrive_permissions
@@ -700,6 +702,8 @@ PATH_SOURCES: dict[str, Path] = {
 # vendored sources that say so. Each gives the actions a policy grants another account on the resource it is attached
 # to (`actions`), with the sentence saying such a grant lets that account act on the resource (`grants`), and the
 # actions a policy may name that the Service Reference does not list (`policyOnly`), each with what was recorded of it.
+# One whose documentation lists API operations rather than actions gives those (`operations`), each granted as the action
+# it is authorized as (`granted_in_its_account`).
 #
 # Granted for SNS. Its developer guide lists the actions a topic policy grants ("Amazon SNS supports the actions shown
 # in the following table") and says what a grant to another account gives it ("After this statement is added, the AWS
@@ -711,11 +715,18 @@ PATH_SOURCES: dict[str, Path] = {
 # authorization decisions"), which `policy_actions` adds to the namespace's actions, acting on no type, as the source
 # names none. tools/aws/fetch_sns_topic_policy_actions.py vendors both. Each file is written by its own script from its
 # sources, unchanged, and the generator only reads it: nothing about an action is stated here.
+#
+# Granted for Lambda. Its developer guide lists the operations a function's policy grants ("The following Lambda API
+# actions support resource-based policies") and says whom such a policy grants them to ("With resource-based permissions
+# policies, you can grant other AWS accounts, users, organizations, and AWS services access to your Lambda Event
+# Functions"). tools/aws/fetch_lambda_cross_account_actions.py vendors both.
 # ---------------------------------------------------------------------------------------------------------------------
 RESOURCE_POLICY_SOURCES: dict[str, Path] = {
+    "lambda": fetch_lambda_cross_account_actions.OUTPUT,
     "sns": fetch_sns_topic_policy_actions.OUTPUT,
 }
 RESOURCE_POLICY_FETCHERS = {
+    "lambda": fetch_lambda_cross_account_actions,
     "sns": fetch_sns_topic_policy_actions,
 }
 
@@ -986,17 +997,23 @@ RECORD_KEY_SOURCES = {"eks": (fetch_eks_conditions.OUTPUT, "keys", "member"),
 # ---------------------------------------------------------------------------------------------------------------------
 SUPPLIED_TAG_SOURCES = {"ssm": (fetch_ssm_conditions.OUTPUT, ("sessionTags", "tags"))}
 # ---------------------------------------------------------------------------------------------------------------------
-# ASSOCIATION_KEY_SOURCES: namespaces of `RECORD_KEY_SOURCES` whose resource types also have keys holding the things of
-# a kind associated with the resource (`associated_keys`), each read from the namespace's vendored source (the file and
-# its list of entries): the kind's plural as the key's row names it, the kind, and what of each the key holds, as the
-# key's section of the guide says a policy names it by. The key's value is that member of the entries of the one list
-# an operation answers whose request holds a member botocore documents as listing "only <plural> that are associated
-# with the specified" resource. Granted for KMS, whose key the Service Reference gives `kms:ResourceAliases`, whose row
-# reads "based on aliases associated with the AWS KMS key" and whose section of the guide "use an alias name"
-# (tools/aws/fetch_kms_conditions.py), which ListAliases answers for its `KeyId`, "Lists only aliases that are
-# associated with the specified KMS key", in its `Aliases`' `AliasName`.
+# ASSOCIATION_KEY_SOURCES: namespaces whose resource types have keys holding the things of a kind associated with the
+# resource (`associated_keys`), each read from the namespace's vendored source (the file and its list of entries): the
+# kind's plural as the key's row names it, the kind, and what of each the key holds, as the key's section of the guide
+# says a policy names it by. The key's value, on a type, is that member of the entries of the one list an operation
+# answers whose request holds a member named as the type and botocore documents as listing "only <plural> that are
+# associated with the specified" resource, or as the one "for which you want to list all <plural>". Granted for KMS,
+# whose key the Service Reference gives `kms:ResourceAliases`, whose row reads "based on aliases associated with the
+# AWS KMS key" and whose section of the guide "use an alias name" (tools/aws/fetch_kms_conditions.py), which ListAliases
+# answers for its `KeyId`, "Lists only aliases that are associated with the specified KMS key", in its `Aliases`'
+# `AliasName`; and for Payment Cryptography, whose key and alias the Service Reference give
+# `payment-cryptography:ResourceAliases`, whose row reads "aliases associated with a key" and whose user guide says
+# "you specify the alias name" (tools/aws/fetch_payment_cryptography_conditions.py), which ListAliases answers for its
+# `KeyArn`, "The keyARN for which you want to list all aliases", in its `Aliases`' `AliasName`. Its alias type, whose
+# ARN names no key, has no such list, so it holds no such key.
 # ---------------------------------------------------------------------------------------------------------------------
-ASSOCIATION_KEY_SOURCES = {"kms": (fetch_kms_conditions.OUTPUT, "associations")}
+ASSOCIATION_KEY_SOURCES = {"kms": (fetch_kms_conditions.OUTPUT, "associations"),
+                           "payment-cryptography": (fetch_payment_cryptography_conditions.OUTPUT, "associations")}
 # ---------------------------------------------------------------------------------------------------------------------
 # ABAC_KEY_SOURCES: namespaces whose vendored source gives, in a table, the policy type each global key on a resource's
 # tags is read in, and the operations it applies to: the file, its list of rows, and the operations its rows name as
@@ -1655,52 +1672,67 @@ def resource_keys(documents: list[dict], data: Path, namespaces: dict[str, list[
         aliased = alias_keys(namespace)
         found = {}
         for resource in document.get("Resources", []):
-            if namespace in RECORD_KEY_SOURCES:
-                keys = recorded_keys(namespace, resource["Name"], resource.get("ConditionKeys", []), shapes, outputs)
-                keys.update(associated_keys(namespace, resource.get("ConditionKeys", []), shapes, operations))
-                keys = dict(sorted(keys.items()))
-                if keys:
-                    found[resource["Name"]] = keys
-                continue
-            shape_name = _shape_name(resource["Name"])
-            shape = shapes.get(shape_name)
-            if not shape or shape.get("type") != "structure":
-                continue
-            members = {name.lower(): (name, spec["shape"]) for name, spec in shape.get("members", {}).items()}
-            keys = {}
-            for key in resource.get("ConditionKeys", []):
-                if not key.startswith(namespace + ":") or "${" in key:
-                    continue
-                named = key.split(":", 1)[1].lower()
-                member = _member_named(named, members) or _member_after(named, shape_name, members)
-                held = _arn_member(named, members, shapes) \
-                    if member is None and "ARN" in key_types.get(key, []) else None
-                if held is not None:
-                    keys[key] = {"member": held}
-                    continue
-                if member is None and namespace in STRUCTURE_KEYS and "ARN" in key_types.get(key, []):
-                    structured = structure_key(named, shape, shapes, by_shape_name, formats, resource["Name"])
-                    if structured is not None:
-                        keys[key] = structured
-                    continue
-                if member is None and "ARN" not in key_types.get(key, []):
-                    member = _member_held(named, shape, shapes, shape_name)
-                if member is None or shapes.get(member[1], {}).get("type") not in SCALAR_SHAPES:
-                    continue
-                spec = {"member": member[0]}
-                if "ARN" in key_types.get(key, []):
-                    if named not in by_shape_name:
-                        continue
-                    spec["arn"] = by_shape_name[named]
-                alias = _alias_member(shape, shapes, aliased[key], member[0]) if key in aliased else None
-                if alias is not None and "arn" not in spec:
-                    spec["alias"] = alias
-                keys[key] = spec
+            # A namespace whose record source gives its keys reads those alone; any other reads what botocore names.
+            keys = recorded_keys(namespace, resource["Name"], resource.get("ConditionKeys", []), shapes, outputs) \
+                if namespace in RECORD_KEY_SOURCES \
+                else inferred_keys(namespace, resource, shapes, key_types, by_shape_name, formats, aliased)
+            if namespace in ASSOCIATION_KEY_SOURCES:
+                associated = associated_keys(namespace, resource["Name"], resource.get("ConditionKeys", []), shapes,
+                                             operations)
+                for key, spec in associated.items():
+                    if keys.setdefault(key, spec) != spec:
+                        raise ValueError(f"{key} on {namespace}'s {resource['Name']} is read as {keys[key]} and as "
+                                         f"{spec}, not one way")
             if keys:
                 found[resource["Name"]] = dict(sorted(keys.items()))
+        if unheld := unheld_associations(namespace, document, found):
+            path = ASSOCIATION_KEY_SOURCES[namespace][0]
+            raise ValueError(f"botocore answers no list for a request of only what is associated with the specified "
+                             f"resource of a type {namespace} lists {', '.join(unheld)} on, which {path.name} names")
         if found:
             result[namespace] = dict(sorted(found.items()))
     return dict(sorted(result.items()))
+
+
+def inferred_keys(namespace: str, resource: dict, shapes: dict, key_types: dict[str, list[str]],
+                  by_shape_name: dict[str, str], formats: dict[str, str], aliased: dict[str, list[str]]) -> dict:
+    """The keys of `resource`, a resource type of `namespace`'s Service Reference document, that botocore's shape of
+    the type names a member of (`resource_keys`), by key; empty where botocore has no such structure."""
+    shape_name = _shape_name(resource["Name"])
+    shape = shapes.get(shape_name)
+    if not shape or shape.get("type") != "structure":
+        return {}
+    members = {name.lower(): (name, spec["shape"]) for name, spec in shape.get("members", {}).items()}
+    keys = {}
+    for key in resource.get("ConditionKeys", []):
+        if not key.startswith(namespace + ":") or "${" in key:
+            continue
+        named = key.split(":", 1)[1].lower()
+        member = _member_named(named, members) or _member_after(named, shape_name, members)
+        held = _arn_member(named, members, shapes) \
+            if member is None and "ARN" in key_types.get(key, []) else None
+        if held is not None:
+            keys[key] = {"member": held}
+            continue
+        if member is None and namespace in STRUCTURE_KEYS and "ARN" in key_types.get(key, []):
+            structured = structure_key(named, shape, shapes, by_shape_name, formats, resource["Name"])
+            if structured is not None:
+                keys[key] = structured
+            continue
+        if member is None and "ARN" not in key_types.get(key, []):
+            member = _member_held(named, shape, shapes, shape_name)
+        if member is None or shapes.get(member[1], {}).get("type") not in SCALAR_SHAPES:
+            continue
+        spec = {"member": member[0]}
+        if "ARN" in key_types.get(key, []):
+            if named not in by_shape_name:
+                continue
+            spec["arn"] = by_shape_name[named]
+        alias = _alias_member(shape, shapes, aliased[key], member[0]) if key in aliased else None
+        if alias is not None and "arn" not in spec:
+            spec["alias"] = alias
+        keys[key] = spec
+    return keys
 
 
 def alias_keys(namespace: str) -> dict[str, list[str]]:
@@ -1852,13 +1884,17 @@ def identity_policy_tag_keys(tag_keys: dict[str, dict[str, list[str]]]) -> dict[
     return result
 
 
-def associated_keys(namespace: str, condition_keys: list[str], shapes: dict, operations: dict) -> dict[str, dict]:
-    """The keys of a resource type of an `ASSOCIATION_KEY_SOURCES` namespace its vendored source says hold the things
-    of a kind associated with the resource, each `{"member": "<list>.<member>"}` by key: the member named as the kind
-    and what of each the key holds (`AliasName`), of the entries of the one list an operation answers whose request
-    holds a member botocore documents as listing "only <plural> that are associated with the specified" resource
-    (ListAliases' `Aliases`, for its `KeyId`). A key the type lists with no such operation, or more than one, is
-    refused, so a botocore model that drops or doubles the listing loses no key unseen."""
+def associated_keys(namespace: str, kind: str, condition_keys: list[str], shapes: dict,
+                    operations: dict) -> dict[str, dict]:
+    """The keys of the resource type `kind` of an `ASSOCIATION_KEY_SOURCES` namespace its vendored source says hold
+    the things of a kind associated with the resource, each `{"member": "<list>.<member>"}` by key: the member named as
+    the kind and what of each the key holds (`AliasName`), of the entries of the one list an operation answers whose
+    request holds a member named as the type, with `Id`, `Arn` or `Identifier` after it, that botocore documents as
+    listing "only <plural> that are associated with the specified" resource (KMS' ListAliases' `Aliases`, for its
+    `KeyId`), or as the one "for which you want to list all <plural>" (Payment Cryptography's, for its `KeyArn`). A type
+    no such operation lists them for holds no such key (a Payment Cryptography alias, whose ARN names no key); one more
+    than one does is refused, and so is a key no type the namespace lists it on holds (`unheld_associations`), so a
+    botocore model that drops or doubles the listing loses no key unseen."""
     if namespace not in ASSOCIATION_KEY_SOURCES:
         return {}
     path, entries = ASSOCIATION_KEY_SOURCES[namespace]
@@ -1867,12 +1903,14 @@ def associated_keys(namespace: str, condition_keys: list[str], shapes: dict, ope
         if entry["key"] not in condition_keys:
             continue
         member = entry["kind"].title() + entry["held"].title()
-        listing = re.compile(rf"\bonly {re.escape(entry['plural'])} that are associated with the specified\b")
+        listing = re.compile(rf"\b(?:only {re.escape(entry['plural'])} that are associated with the specified|"
+                             rf"for which you want to list all {re.escape(entry['plural'])})\b")
+        naming = re.compile(rf"^{re.escape(_shape_name(kind))}(?:Id|Arn|Identifier)$")
         found = []
         for name, operation in sorted(operations.items()):
             request = shapes.get(operation.get("input", {}).get("shape"), {})
-            if not any(listing.search(_lead(spec.get("documentation")))
-                       for spec in request.get("members", {}).values()):
+            if not any(naming.match(named) and listing.search(_lead(spec.get("documentation")))
+                       for named, spec in request.get("members", {}).items()):
                 continue
             answer = shapes.get(operation.get("output", {}).get("shape"), {})
             for listed, spec in answer.get("members", {}).items():
@@ -1880,12 +1918,26 @@ def associated_keys(namespace: str, condition_keys: list[str], shapes: dict, ope
                 if held.get("type") == "list" \
                         and member in shapes.get(held["member"]["shape"], {}).get("members", {}):
                     found.append(f"{listed}.{member}")
+        if not found:
+            continue
         if len(found) != 1:
             raise ValueError(f"botocore answers {len(found)} lists of {member} for a request of only "
-                             f"{entry['plural']} associated with the specified resource, not one, which "
+                             f"{entry['plural']} associated with the specified {kind}, not one, which "
                              f"{path.name} names for {entry['key']}")
         keys[entry["key"]] = {"member": found[0], **policy_scope(entry, path)}
     return keys
+
+
+def unheld_associations(namespace: str, document: dict, found: dict[str, dict]) -> list[str]:
+    """The keys of an `ASSOCIATION_KEY_SOURCES` namespace's source that a resource type of the namespace lists and none
+    holds (`associated_keys`): a listing botocore no longer documents as of any type it is listed on."""
+    if namespace not in ASSOCIATION_KEY_SOURCES:
+        return []
+    path, entries = ASSOCIATION_KEY_SOURCES[namespace]
+    listed = {key for resource in document.get("Resources", []) for key in resource.get("ConditionKeys", [])}
+    held = {key for keys in found.values() for key in keys}
+    return sorted(entry["key"] for entry in json.loads(path.read_text(encoding="utf-8"))[entries]
+                  if entry["key"] in listed and entry["key"] not in held)
 
 
 def record_of(kind: str, members: list[str], shapes: dict, outputs: set[str],
@@ -2177,27 +2229,58 @@ def resource_policy_source(namespace: str, path: Path) -> dict:
     return source
 
 
-def granted_in_its_account() -> frozenset[str]:
-    """The actions a resource policy of a namespace grants another account on the resource it is attached to, as its
-    vendored source (`RESOURCE_POLICY_SOURCES`) lists them: a request of one naming another account's resource acts on
-    that resource, in its account."""
-    return frozenset(f"{namespace}:{action}" for namespace, path in sorted(RESOURCE_POLICY_SOURCES.items())
-                     for action in resource_policy_source(namespace, path).get("actions", []))
+def granted_in_its_account(operations: dict[str, dict]) -> dict[str, frozenset[str]]:
+    """The actions a resource policy of a namespace grants another account on the resource it is attached to, each with
+    the types such a resource is of. The namespace's vendored source (`RESOURCE_POLICY_SOURCES`) lists the actions, or
+    the operations authorized as them, as each one's entry of `operations` gives it: the Lambda guide lists Invoke, which
+    is authorized as lambda:InvokeFunction, as InvokeWithResponseStream is. The types are each type an entry of those
+    actions acts on that its request names by itself (`named_alone`)."""
+    granted = {}
+    for namespace, path in sorted(RESOURCE_POLICY_SOURCES.items()):
+        source = resource_policy_source(namespace, path)
+        actions = {f"{namespace}:{action}" for action in source.get("actions", [])} \
+            | {operations[operation]["action"] for name in source.get("operations", [])
+               if (operation := f"{namespace}:{name}") in operations}
+        entries = [entry for entry in operations.values() if entry and entry.get("action") in actions]
+        attached = frozenset(kind for entry in entries for kind in named_alone(entry))
+        granted.update(dict.fromkeys(actions, attached))
+    return granted
 
 
-def with_in_its_account(entry: dict | None, granted: frozenset[str]) -> dict | None:
+def named_alone(entry: dict) -> set[str]:
+    """The types the entry's action acts on that its request names by members filling the type's format, or by an ARN
+    member naming that type alone. Lambda's GetFunction names a function so; TagResource's `Resource`, an ARN of a
+    function or of any of eight other types, says of none that a function's policy is attached to it."""
+    by_arn: dict[str, set[str]] = {}
+    found = set()
+    for resource in entry.get("resources") or []:
+        if "arn" in resource:
+            by_arn.setdefault(resource["arn"], set()).update(resource.get("types") or [])
+        elif resource.get("fill"):
+            found.add(resource["type"])
+    return (found | {kind for kinds in by_arn.values() if len(kinds) == 1 for kind in kinds}) \
+        & set(entry.get("types") or [])
+
+
+def with_in_its_account(entry: dict | None, granted: dict[str, frozenset[str]]) -> dict | None:
     """The operation's entry, each resource its request names by an ARN or by members filling the format, of a type
-    its action acts on, read in the account its ARN names (`inItsAccount`), where the action is one a resource policy
-    grants another account (`granted_in_its_account`): the request acts on that resource, and the caller's own of that
-    name is no resource it names. Every other resource, and every operation of another action, is as it was."""
+    a resource policy is attached to, read in the account its ARN names (`inItsAccount`), where the action is one such
+    a policy grants another account (`granted_in_its_account`): the request acts on that resource, and the caller's own
+    of that name is no resource it names. An ARN member naming such a type or others is read apart as each, the others
+    being the caller's of that name too. Every other resource, and every operation of another action, is as it was."""
     if not entry or entry.get("action") not in granted:
         return entry
-    acted = set(entry.get("types") or [])
     found = []
     for resource in entry.get("resources") or []:
-        named = ("arn" in resource and set(resource.get("types") or []) <= acted) \
-            or (resource.get("type") in acted and bool(resource.get("fill")))
-        found.append({**resource, "inItsAccount": True} if named else resource)
+        types = resource.get("types") or [] if "arn" in resource else [resource["type"]] if resource.get("fill") else []
+        attached = [kind for kind in types if kind in granted[entry["action"]]]
+        others = [kind for kind in types if kind not in attached]
+        if not attached:
+            found.append(resource)
+        elif others:
+            found += [{**resource, "types": attached, "inItsAccount": True}, {**resource, "types": others}]
+        else:
+            found.append({**resource, "inItsAccount": True})
     return {**entry, "resources": found}
 
 
@@ -10633,7 +10716,7 @@ def build(documents: list[dict], provenance: str, data: Path, botocore: str) -> 
     dataset = dataset_rows(namespaces, formats, acted, data)
     operations = dict(sorted({**operations, **{operation: with_routed(operations.get(operation), entry)
                                                for operation, entry in dataset.items()}}.items()))
-    granted = granted_in_its_account()
+    granted = granted_in_its_account(operations)
     operations = {operation: with_in_its_account(entry, granted) for operation, entry in operations.items()}
     unqualified = unqualified_types(formats, operations, namespaces, data)
     alternates = alternate_formats(formats)
@@ -12271,7 +12354,7 @@ def derive(document: dict, data: Path) -> list[str]:
                                         set(document["namespaces"]))
         dataset = dataset_rows(document["namespaces"], document["arnFormats"],
                                {entry["action"]: entry["types"] for entry in document["operations"].values()}, data)
-        granted = granted_in_its_account()
+        granted = granted_in_its_account(document["operations"])
     except ValueError as e:
         return problems + [str(e)]
     for operation, entry in document["operations"].items():
@@ -12589,6 +12672,9 @@ def main(argv: list[str] | None = None) -> int:
             untrue += verify_sources(TYPED_TAG_KEY_SOURCES, TYPED_TAG_KEY_FETCHERS)
             # A call of its own: SSM has a permission source too.
             untrue += verify_sources({"ssm": fetch_ssm_conditions.OUTPUT}, {"ssm": fetch_ssm_conditions})
+            # KMS's association source is verified with its other pages (kms-request-shapes-verify).
+            untrue += verify_sources({"payment-cryptography": fetch_payment_cryptography_conditions.OUTPUT},
+                                     {"payment-cryptography": fetch_payment_cryptography_conditions})
             # A call of its own: RDS has a permission source too.
             untrue += verify_sources(ATTACHED_TAG_KEY_SOURCES, {"rds": fetch_rds_conditions})
             # A call of its own: S3 has a tag inheritance source too.

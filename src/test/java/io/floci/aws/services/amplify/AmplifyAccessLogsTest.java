@@ -8,6 +8,7 @@ import io.floci.aws.services.amplify.AmplifyVisits.Visited;
 import io.floci.aws.services.amplify.model.App;
 import io.floci.aws.services.s3.PreSignedUrlGenerator;
 import io.floci.aws.services.s3.S3Service;
+import io.floci.aws.services.wafv2.WafV2Service;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -58,7 +59,7 @@ class AmplifyAccessLogsTest {
         amplify = new AmplifyService(AccountAwareStorageBackend.inMemory(ACCOUNT),
                 AccountAwareStorageBackend.inMemory(ACCOUNT), AccountAwareStorageBackend.inMemory(ACCOUNT),
                 AccountAwareStorageBackend.inMemory(ACCOUNT), store, visits,
-                mock(AmplifyDomainStore.class), regions, mock(TlsCertificateManager.class));
+                mock(AmplifyDomainStore.class), regions, mock(TlsCertificateManager.class), mock(WafV2Service.class));
         when(s3.ownsBucket(anyString())).thenReturn(true);
         PreSignedUrlGenerator urls = mock(PreSignedUrlGenerator.class);
         when(urls.generatePresignedUrl(anyString(), anyString(), startsWith("accesslogs/"), eq("GET"), anyInt(),

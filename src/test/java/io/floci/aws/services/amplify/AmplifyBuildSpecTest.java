@@ -1,6 +1,7 @@
 package io.floci.aws.services.amplify;
 
 import io.floci.aws.services.amplify.AmplifyBuildSpec.Phase;
+import io.floci.aws.services.amplify.AmplifyBuildSpec.Tests;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -52,7 +53,7 @@ class AmplifyBuildSpecTest {
         assertEquals(List.of("echo done"), spec.postBuild().commands());
         assertEquals("dist", spec.baseDirectory());
         assertEquals(List.of("**/*"), spec.files());
-        assertTrue(spec.hasTests());
+        assertEquals(Optional.empty(), spec.tests());
     }
 
     @Test
@@ -74,6 +75,26 @@ class AmplifyBuildSpecTest {
         assertEquals(List.of("*.html"), two.files());
         assertThrows(IllegalArgumentException.class, () -> AmplifyBuildSpec.parse(content, Optional.empty()));
         assertThrows(IllegalArgumentException.class, () -> AmplifyBuildSpec.parse(content, Optional.of("apps/three")));
+    }
+
+    @Test
+    void cachedPathsStayInsideTheProjectAndTestsHaveTheirOwnPhases() {
+        AmplifyBuildSpec spec = AmplifyBuildSpec.parse("""
+                frontend:
+                  artifacts: {baseDirectory: dist, discard-paths: yes}
+                  cache: {paths: ['node_modules/**/*', '.npm/*.tgz', /root/.npm, a/../../b, '/**/*']}
+                test:
+                  phases:
+                    preTest: {commands: npm ci}
+                    test: {commands: [npx cypress run]}
+                  artifacts: {baseDirectory: cypress, configFilePath: '**/mochawesome.json', files: ['**/*.png']}
+                """, Optional.empty());
+
+        assertTrue(spec.discardPaths());
+        assertEquals(List.of("node_modules", ".npm/*.tgz"), spec.cached());
+        assertEquals(new Tests(List.of(new Phase("test preTest", List.of("npm ci")),
+                new Phase("test test", List.of("npx cypress run"))), "cypress", List.of("**/*.png"),
+                "**/mochawesome.json"), spec.tests().orElseThrow());
     }
 
     @ParameterizedTest

@@ -88,7 +88,7 @@ class S3SelectEvaluator {
      * record to {@code out}, and stops reading once the LIMIT is reached.
      */
     static void evaluateCsv(BufferedReader reader, Query query, String fileHeaderInfo, ObjectMapper mapper,
-                            String outputFormat, RecordSink out) throws IOException {
+                            S3SelectOutput output, RecordSink out) throws IOException {
         LineReader in = new LineReader(reader);
         List<String> headers = List.of();
         if ("USE".equalsIgnoreCase(fileHeaderInfo) || "IGNORE".equalsIgnoreCase(fileHeaderInfo)) {
@@ -97,7 +97,7 @@ class S3SelectEvaluator {
                 headers = CsvParser.parseLine(header).stream().map(String::trim).toList();
             }
         }
-        Selection selection = new Selection(query, mapper, "JSON".equalsIgnoreCase(outputFormat), out);
+        Selection selection = new Selection(query, mapper, "JSON".equalsIgnoreCase(output.format()), output, out);
         String line;
         while (!selection.done() && (line = in.readLine()) != null) {
             if (!line.trim().isEmpty()) {
@@ -166,11 +166,11 @@ class S3SelectEvaluator {
     // ── Duck rows formatting ───────────────────────────────────────────────
 
     /**
-     * Serializes rows returned by floci-duck (/query) into the requested output format.
+     * Serializes rows returned by floci-duck (/query) into the requested output format, with its delimiters.
      * DuckDB already applied filtering and projection, so this is pure serialization.
      */
-    static String formatDuckRows(List<Map<String, Object>> rows, String outputFormat, ObjectMapper mapper) {
-        boolean toJson = "JSON".equalsIgnoreCase(outputFormat);
+    static String formatDuckRows(List<Map<String, Object>> rows, S3SelectOutput output, ObjectMapper mapper) {
+        boolean toJson = "JSON".equalsIgnoreCase(output.format());
         StringBuilder sb = new StringBuilder();
         for (Map<String, Object> row : rows) {
             if (toJson) {
@@ -179,8 +179,8 @@ class S3SelectEvaluator {
                 } catch (Exception ignored) {}
             } else {
                 sb.append(row.values().stream()
-                        .map(v -> v == null ? "" : csvEscape(v.toString()))
-                        .collect(Collectors.joining(","))).append("\n");
+                        .map(v -> v == null ? "" : output.csvField(v.toString()))
+                        .collect(Collectors.joining(output.fieldDelimiter()))).append(output.recordDelimiter());
             }
         }
         return sb.toString();
@@ -193,9 +193,9 @@ class S3SelectEvaluator {
      * top-level array, or else one JSON value per line. Each selected record goes to {@code out}, and
      * reading stops once the LIMIT is reached.
      */
-    static void evaluateJson(BufferedReader in, Query query, ObjectMapper mapper, String outputFormat,
+    static void evaluateJson(BufferedReader in, Query query, ObjectMapper mapper, S3SelectOutput output,
                              RecordSink out) throws IOException {
-        Selection selection = new Selection(query, mapper, !"CSV".equalsIgnoreCase(outputFormat), out);
+        Selection selection = new Selection(query, mapper, !"CSV".equalsIgnoreCase(output.format()), output, out);
         if (startsWithArray(in)) {
             ElementLimitedReader limited = new ElementLimitedReader(in);
             JsonParser parser = mapper.createParser(limited);
@@ -344,14 +344,16 @@ class S3SelectEvaluator {
         private final S3SelectInterpreter interpreter;
         private final ObjectMapper mapper;
         private final boolean toJson;
+        private final S3SelectOutput output;
         private final RecordSink out;
         private int selected;
 
-        Selection(Query query, ObjectMapper mapper, boolean toJson, RecordSink out) {
+        Selection(Query query, ObjectMapper mapper, boolean toJson, S3SelectOutput output, RecordSink out) {
             this.query = query;
             this.interpreter = new S3SelectInterpreter(query.statement);
             this.mapper = mapper;
             this.toJson = toJson;
+            this.output = output;
             this.out = out;
         }
 
@@ -407,7 +409,7 @@ class S3SelectEvaluator {
                 }
                 return json.write(mapper);
             }
-            CsvRecordWriter csv = new CsvRecordWriter();
+            CsvRecordWriter csv = new CsvRecordWriter(output);
             if (items == null) {
                 record.values().forEach(csv::add);
             }
@@ -426,16 +428,21 @@ class S3SelectEvaluator {
     /** A CSV record, refused once its fields are past the record limit. */
     private static final class CsvRecordWriter {
 
+        private final S3SelectOutput output;
         private final StringBuilder line = new StringBuilder();
         private boolean empty = true;
 
+        CsvRecordWriter(S3SelectOutput output) {
+            this.output = output;
+        }
+
         void add(Object value) {
-            String field = csvEscape(S3SelectInterpreter.text(value));
-            if (line.length() + field.length() + (empty ? 0 : 1) > MAX_RECORD_CHARS) {
+            String field = output.csvField(S3SelectInterpreter.text(value));
+            if (line.length() + field.length() + (empty ? 0 : output.fieldDelimiter().length()) > MAX_RECORD_CHARS) {
                 throw overMaxRecordSize();
             }
             if (!empty) {
-                line.append(',');
+                line.append(output.fieldDelimiter());
             }
             line.append(field);
             empty = false;
@@ -632,14 +639,5 @@ class S3SelectEvaluator {
         public String toString() {
             return text.toString();
         }
-    }
-
-    // ── Shared helpers ─────────────────────────────────────────────────────
-
-    private static String csvEscape(String s) {
-        if (s.contains(",") || s.contains("\"") || s.contains("\n") || s.contains("\r")) {
-            return "\"" + s.replace("\"", "\"\"") + "\"";
-        }
-        return s;
     }
 }
