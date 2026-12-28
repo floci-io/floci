@@ -3561,7 +3561,7 @@ def test_every_namespace_read_gives_the_keys_a_member_of_its_types_shape_names(m
 def test_resource_keys_are_the_reference_keys_a_member_of_the_types_shape_names(monkeypatch):
     model = {"shapes": {
         "NetworkInterface": {"type": "structure", "members": {
-            "VpcId": {"shape": "String"}, "SubnetId": {"shape": "String"},
+            "VpcId": {"shape": "String", "documentation": "<p>The ID of the VPC.</p>"}, "SubnetId": {"shape": "String"},
             "NetworkInterfaceId": {"shape": "String"}, "Groups": {"shape": "GroupList"}}},
         "String": {"type": "string"}, "GroupList": {"type": "list", "member": {"shape": "String"}}}}
     monkeypatch.setattr(r, "load_models", lambda data, clients: {"ec2": model})
@@ -3575,8 +3575,9 @@ def test_resource_keys_are_the_reference_keys_a_member_of_the_types_shape_names(
                                "ec2:Region", "ec2:Groups", "ec2:Attribute/${AttributeName}"]},
             {"Name": "vpc", "ARNFormats": ["arn:${Partition}:ec2:${Region}:${Account}:vpc/${VpcId}"],
              "ConditionKeys": []}]}
-    # A key named as the member or as it without its Id; a list member, a key no member names, an ARN key with no
-    # type named as it and a key with a variable are left out.
+    # A key named as the member, and an ARN key the member botocore documents as the ID of the type the key names
+    # holds, with that type's ARN; a list member, a key no member names, an ARN key with no type named as it and a key
+    # with a variable are left out.
     assert r.resource_keys([document], Path("."), {"ec2": ["ec2"]}) == {"ec2": {"network-interface": {
         "ec2:NetworkInterfaceID": {"member": "NetworkInterfaceId"}, "ec2:Vpc": {"member": "VpcId", "arn": "vpc"}}}}
     assert r.resource_keys([document], Path("."), {}) == {}
@@ -3586,6 +3587,48 @@ def test_resource_keys_are_the_reference_keys_a_member_of_the_types_shape_names(
     monkeypatch.setattr(r, "load_models", lambda data, clients: {"ec2": model, "ec2@2014-09-01": older})
     assert r.resource_keys([document], Path("."), {"ec2": ["ec2"]}) == {"ec2": {"network-interface": {
         "ec2:NetworkInterfaceID": {"member": "NetworkInterfaceId"}, "ec2:Vpc": {"member": "VpcId", "arn": "vpc"}}}}
+    # A member named as the key with `Id` after it, which botocore does not document as the type's ID, is not the key.
+    undocumented = {"shapes": {**model["shapes"], "NetworkInterface": {"type": "structure", "members": {
+        **model["shapes"]["NetworkInterface"]["members"], "VpcId": {"shape": "String"}}}}}
+    monkeypatch.setattr(r, "load_models", lambda data, clients: {"ec2": undocumented})
+    assert r.resource_keys([document], Path("."), {"ec2": ["ec2"]}) == {"ec2": {"network-interface": {
+        "ec2:NetworkInterfaceID": {"member": "NetworkInterfaceId"}}}}
+
+
+def test_an_arn_key_no_member_names_is_the_member_botocore_documents_as_the_id_of_its_type(monkeypatch):
+    def documented(text):
+        return {"shape": "String", "documentation": f"<p>{text}</p>"}
+
+    model = {"shapes": {
+        "Subnet": {"type": "structure", "members": {
+            "SubnetId": documented("The ID of the subnet."),
+            "VpcId": documented("The ID of the VPC the subnet is in."),
+            "Ipv6Pool": documented("The ID of the VPC endpoint the subnet routes to."),
+            "OutpostArn": documented("The Amazon Resource Name (ARN) of the Outpost.")}},
+        "SecurityGroup": {"type": "structure", "members": {
+            "GroupId": documented("The ID of the security group."),
+            "VpcId": documented("The ID of the VPC for the security group.")}},
+        "String": {"type": "string"}}}
+    monkeypatch.setattr(r, "load_models", lambda data, clients: {"ec2": model})
+
+    def arn(kind):
+        return f"arn:${{Partition}}:ec2:${{Region}}:${{Account}}:{kind}/${{Id}}"
+
+    document = {"Name": "ec2", "ConditionKeys": [{"Name": "ec2:Vpc", "Types": ["ARN"]},
+                                                 {"Name": "ec2:Outpost", "Types": ["ARN"]}],
+                "Resources": [{"Name": "subnet", "ARNFormats": [arn("subnet")], "ConditionKeys": ["ec2:Vpc"]},
+                              {"Name": "security-group", "ARNFormats": [arn("security-group")],
+                               "ConditionKeys": ["ec2:Vpc"]},
+                              {"Name": "vpc", "ARNFormats": [arn("vpc")]}]}
+    # What the ID is of ends before a clause of its own ("the VPC the subnet is in") or a "for" clause; a member
+    # documented as the ID of another type (the VPC endpoint's) is not the key's.
+    expected = {"ec2": {"security-group": {"ec2:Vpc": {"member": "VpcId", "arn": "vpc"}},
+                        "subnet": {"ec2:Vpc": {"member": "VpcId", "arn": "vpc"}}}}
+    assert r.resource_keys([document], Path("."), {"ec2": ["ec2"]}) == expected
+    # Two members documented as one type's ID name none of them.
+    model["shapes"]["Subnet"]["members"]["DefaultVpcId"] = documented("The ID of the default VPC.")
+    assert r.resource_keys([document], Path("."), {"ec2": ["ec2"]}) == {
+        "ec2": {"security-group": {"ec2:Vpc": {"member": "VpcId", "arn": "vpc"}}}}
 
 
 def test_an_arn_key_no_member_names_is_the_member_botocore_documents_as_the_arn_of_its_type(monkeypatch):
@@ -4117,11 +4160,17 @@ def test_a_key_holding_an_alias_or_an_account_reads_the_member_documented_as_hol
     monkeypatch.setattr(r, "load_models", lambda data, clients: {"ec2": {"shapes": twice}})
     assert r.resource_keys([IMAGE_DOCUMENT], Path("."), {"ec2": ["ec2"]})["ec2"]["image"]["ec2:Owner"] == {
         "member": "OwnerId"}
-    # A namespace with no such source names no alias.
+    # The row gives the key as the owner of the resource with an AWS account ID among its values, so it is the one
+    # member documented as an account's ID; a row giving it as another resource's owner, or a namespace with no such
+    # source, reads no member for the key, no member being named as it.
     monkeypatch.setattr(r, "load_models", lambda data, clients: {"ec2": {"shapes": IMAGE_SHAPES}})
+    another = ("Filters access by the service owner of the VPC endpoint service (amazon, aws-marketplace, or an AWS "
+               "account ID)")
+    rows.write_text(json.dumps({"keys": [{"key": "ec2:Owner", "aliases": ["amazon", "aws-marketplace"],
+                                          "row": another}]}))
+    assert "ec2:Owner" not in r.resource_keys([IMAGE_DOCUMENT], Path("."), {"ec2": ["ec2"]})["ec2"]["image"]
     monkeypatch.setattr(r, "ALIAS_KEY_SOURCES", {})
-    assert r.resource_keys([IMAGE_DOCUMENT], Path("."), {"ec2": ["ec2"]})["ec2"]["image"]["ec2:Owner"] == {
-        "member": "OwnerId"}
+    assert "ec2:Owner" not in r.resource_keys([IMAGE_DOCUMENT], Path("."), {"ec2": ["ec2"]})["ec2"]["image"]
 
 
 PARENT_SHAPES = {
