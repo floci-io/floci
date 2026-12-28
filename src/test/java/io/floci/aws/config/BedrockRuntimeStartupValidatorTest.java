@@ -10,6 +10,7 @@ import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.util.List;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
@@ -102,5 +103,83 @@ class BedrockRuntimeStartupValidatorTest {
     void semanticChecksOtherThanNoneOrCliAreRefused() {
         assertEquals("floci.services.bedrock-runtime.guardrails.semantic-checks must be none or cli, not \"false\"",
                 startupError(semanticValidator("false", null, null)));
+    }
+
+    @Test
+    @DisabledOnOs(OS.WINDOWS)
+    void validBackendRoutesAreAccepted() {
+        List<EmulatorConfig.BedrockBackendRouteConfig> routes = List.of(
+                route("anthropic.claude-", "cli"),
+                route("meta.llama", "PROXY"),
+                route("amazon.nova", "Stub"));
+
+        assertDoesNotThrow(() -> routeValidator("stub", routes, "/bin/sh").onStart(new StartupEvent()));
+    }
+
+    @Test
+    void emptyAndNullBackendRoutesAreAccepted() {
+        assertDoesNotThrow(() -> routeValidator("stub", List.of(), null).onStart(new StartupEvent()));
+        assertDoesNotThrow(() -> routeValidator("stub", null, null).onStart(new StartupEvent()));
+    }
+
+    @Test
+    void nonCliRoutesDoNotRequireCliCommand() {
+        List<EmulatorConfig.BedrockBackendRouteConfig> routes = List.of(
+                route("meta.llama", "proxy"),
+                route("amazon.nova", "stub"));
+
+        assertDoesNotThrow(() -> routeValidator("stub", routes, null).onStart(new StartupEvent()));
+    }
+
+    @Test
+    void cliRouteRequiresCliCommandEvenWhenGlobalBackendIsStub() {
+        List<EmulatorConfig.BedrockBackendRouteConfig> routes = List.of(route("anthropic.claude-", "CLI"));
+
+        String error = startupError(routeValidator("stub", routes, null));
+
+        assertTrue(error.contains("cli.command is required"), error);
+    }
+
+    @Test
+    void blankOrMissingRouteModelPrefixIsRejected() {
+        assertEquals("floci.services.bedrock-runtime.backend-routes[0].model-prefix is required and must not be blank",
+                startupError(routeValidator("stub", List.of(route("   ", "proxy")), null)));
+        assertEquals("floci.services.bedrock-runtime.backend-routes[0].model-prefix is required and must not be blank",
+                startupError(routeValidator("stub", List.of(route("", "proxy")), null)));
+        assertEquals("floci.services.bedrock-runtime.backend-routes[0].model-prefix is required and must not be blank",
+                startupError(routeValidator("stub", List.of(route(null, "proxy")), null)));
+    }
+
+    @Test
+    void missingOrUnsupportedRouteBackendIsRejected() {
+        assertEquals("floci.services.bedrock-runtime.backend-routes[0].backend is required and must be stub, proxy, or cli",
+                startupError(routeValidator("stub", List.of(route("meta.llama", null)), null)));
+        assertEquals("floci.services.bedrock-runtime.backend-routes[0].backend is required and must be stub, proxy, or cli",
+                startupError(routeValidator("stub", List.of(route("meta.llama", "  ")), null)));
+        assertEquals("floci.services.bedrock-runtime.backend-routes[1].backend must be stub, proxy, or cli, not \"unknown\"",
+                startupError(routeValidator("stub",
+                        List.of(route("meta.llama", "proxy"), route("anthropic.claude-", "unknown")), null)));
+    }
+
+    private static BedrockRuntimeStartupValidator routeValidator(String globalBackend,
+            List<EmulatorConfig.BedrockBackendRouteConfig> routes, String cliCommand) {
+        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        EmulatorConfig.BedrockRuntimeServiceConfig runtime = config.services().bedrockRuntime();
+        when(runtime.enabled()).thenReturn(true);
+        when(runtime.backend()).thenReturn(globalBackend);
+        when(runtime.backendRoutes()).thenReturn(routes);
+        when(runtime.proxy().errorBodyTimeoutMillis()).thenReturn(1000);
+        when(runtime.guardrails().semanticChecks()).thenReturn("none");
+        when(runtime.cli().command()).thenReturn(Optional.ofNullable(cliCommand));
+        when(runtime.cli().requestTimeoutSeconds()).thenReturn(30);
+        when(runtime.cli().maxConcurrency()).thenReturn(1);
+        return new BedrockRuntimeStartupValidator(config, mock(ContainerDetector.class));
+    }
+
+    private static EmulatorConfig.BedrockBackendRouteConfig route(String prefix, String backend) {
+        EmulatorConfig.BedrockBackendRouteConfig route = mock(EmulatorConfig.BedrockBackendRouteConfig.class);
+        when(route.modelPrefix()).thenReturn(Optional.ofNullable(prefix));
+        when(route.backend()).thenReturn(Optional.ofNullable(backend));
+        return route;
     }
 }

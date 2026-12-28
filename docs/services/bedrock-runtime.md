@@ -5,7 +5,7 @@
 
 Floci emulates the AWS Bedrock Runtime data-plane API. The response shape matches the real AWS Converse and InvokeModel contracts so AWS SDK and CLI clients accept the reply without error.
 
-Three backends are available, selected via `floci.services.bedrock-runtime.backend`:
+Three backends are available, selected globally via `floci.services.bedrock-runtime.backend` or per model ID prefix via `floci.services.bedrock-runtime.backend-routes` (see [Model-specific backend routing](#model-specific-backend-routing)):
 
 - `stub` (default) — no real model inference: every call returns a fixed assistant turn plus synthetic token usage metadata.
 - `proxy`: forwards `Converse` and `ConverseStream` requests to any OpenAI-compatible `/chat/completions` endpoint (Ollama, OpenRouter, LiteLLM, vLLM, ...), translating request/response shapes including tool use. `InvokeModel` is not supported in this mode and returns `400 ValidationException`. See [Proxy Backend](#proxy-backend) below.
@@ -163,7 +163,9 @@ What to expect: a verdict approximates AWS's and can differ from it, and from on
 | Variable | Default | Description |
 |---|---|---|
 | `FLOCI_SERVICES_BEDROCK_RUNTIME_ENABLED` | `true` | Enable or disable the service |
-| `FLOCI_SERVICES_BEDROCK_RUNTIME_BACKEND` | `stub` | `stub`, `proxy` or `cli` |
+| `FLOCI_SERVICES_BEDROCK_RUNTIME_BACKEND` | `stub` | Global fallback backend: `stub`, `proxy` or `cli` |
+| `FLOCI_SERVICES_BEDROCK_RUNTIME_BACKEND_ROUTES_0__MODEL_PREFIX` | _(none)_ | Model ID prefix for route entry `0` (increment the index for more); see [Model-specific backend routing](#model-specific-backend-routing) |
+| `FLOCI_SERVICES_BEDROCK_RUNTIME_BACKEND_ROUTES_0__BACKEND` | _(none)_ | Backend for route entry `0`: `stub`, `proxy` or `cli` |
 | `FLOCI_SERVICES_BEDROCK_RUNTIME_PROXY_URL` | _(none)_ | Base URL of the OpenAI-compatible backend, e.g. `http://localhost:11434/v1`. Required when `backend=proxy`. |
 | `FLOCI_SERVICES_BEDROCK_RUNTIME_PROXY_API_KEY` | _(none)_ | Sent as `Authorization: Bearer {value}` when set |
 | `FLOCI_SERVICES_BEDROCK_RUNTIME_PROXY_DEFAULT_MODEL` | _(none)_ | Fallback OpenAI-side model id when no mapping matches and passthrough is disabled |
@@ -177,6 +179,61 @@ What to expect: a verdict approximates AWS's and can differ from it, and from on
 | `FLOCI_SERVICES_BEDROCK_RUNTIME_GUARDRAILS_ENABLED` | `false` | Apply a Converse or ConverseStream request's `guardrailConfig`, see [Guardrails on Converse and ConverseStream](#guardrails-on-converse-and-conversestream), and the guardrail headers of InvokeModel and InvokeModelWithResponseStream, see [Guardrails on InvokeModel](#guardrails-on-invokemodel). Off, they are ignored. |
 | `FLOCI_SERVICES_BEDROCK_RUNTIME_GUARDRAILS_SEMANTIC_CHECKS` | `none` | `none` or `cli`. With `cli`, a model run through the cli command reads the text for the policies no pattern can check, see [Semantic checks](#semantic-checks). Not `off`, which YAML reads as a boolean. |
 | `FLOCI_SERVICES_BEDROCK_RUNTIME_GUARDRAILS_SEMANTIC_CHECKS_MODEL_ID` | _(none)_ | The model id sent to the command for those checks. Required when `semantic-checks=cli`, and not an ARN. Floci refuses to start with `semantic-checks=cli` unless `cli.command` is set and resolves, with any `backend`. |
+
+## Model-specific backend routing
+
+By default, `floci.services.bedrock-runtime.backend` applies one backend (`stub`, `proxy`, or `cli`) to every Bedrock model ID. To use different backends for different models in the same Floci instance — for example, routing Claude models to `cli` while sending Llama and GPT-OSS models to `proxy` — configure an optional ordered list under `floci.services.bedrock-runtime.backend-routes`:
+
+```yaml
+floci:
+  services:
+    bedrock-runtime:
+      backend: stub
+
+      backend-routes:
+        - model-prefix: anthropic.claude-
+          backend: cli
+
+        - model-prefix: meta.llama
+          backend: proxy
+
+        - model-prefix: openai.gpt-oss
+          backend: proxy
+```
+
+With that configuration, `anthropic.claude-sonnet-4-5` and `anthropic.claude-opus-4-5` route to `cli`, `meta.llama3-3-70b-instruct-v1:0` and `openai.gpt-oss-120b-1:0` route to `proxy`, and any unmatched model falls back to `stub`.
+
+### Matching, ordering, and fallback
+
+- **Literal prefix matching:** Floci checks the incoming Bedrock `modelId` directly with `modelId.startsWith(modelPrefix)` — no regular expressions, and no normalization or rewriting of the `modelId`. Plain model IDs (`anthropic.claude-sonnet-4-5`), inference-profile and cross-region inference-profile IDs (`us.anthropic.claude-sonnet-4-5`), and full Bedrock ARNs (`arn:aws:bedrock:us-east-1:123456789012:inference-profile/us.anthropic.claude-sonnet-4-5`) are matched as-is and passed unchanged to the selected backend.
+- **Ordered first-match semantics:** Routes are evaluated in their configured order, and the first route whose `model-prefix` matches wins. If you configure overlapping prefixes such as `anthropic.` before `anthropic.claude-`, the `anthropic.` route always wins for `anthropic.claude-*`.
+- **Global fallback:** If no route matches, Floci falls back to `floci.services.bedrock-runtime.backend`. For example, to use `cli` as the default for unmatched models while overriding Llama models to `proxy`:
+
+```yaml
+floci:
+  services:
+    bedrock-runtime:
+      backend: cli
+
+      backend-routes:
+        - model-prefix: meta.llama
+          backend: proxy
+```
+
+- **Applied across all inference operations:** Model-specific routing applies consistently to `Converse`, `ConverseStream`, `InvokeModel`, and `InvokeModelWithResponseStream`, using one resolved backend for the entire request or stream. `CountTokens` remains backend-independent. Guardrails on `Converse`, `ConverseStream`, `InvokeModel`, and `InvokeModelWithResponseStream` continue to follow the selected backend (`InvokeModel` and `InvokeModelWithResponseStream` guardrail translation still applies only when the selected backend is `cli`).
+- **Backend operation limitations:** Selecting a backend for a model does not add operations that backend does not support. Routing a model to `proxy` still returns `400 ValidationException` for `InvokeModel` and `501 UnsupportedOperationException` for `InvokeModelWithResponseStream`; routing a model to `stub` still returns `501 UnsupportedOperationException` for `InvokeModelWithResponseStream`.
+- **Startup validation:** Every configured route must specify a non-blank `model-prefix` and a `backend` of `stub`, `proxy`, or `cli` (case-insensitive). Invalid routes fail startup with an `IllegalStateException` rather than silently falling back to `stub`. If any route targets `cli`, Floci validates `floci.services.bedrock-runtime.cli.command` at startup even when the global `backend` is `stub` or `proxy`.
+- **Environment variables and properties:** Because SmallRye Config binds indexed configuration lists with double underscores after the index, routes can also be set via environment variables (or indexed properties `floci.services.bedrock-runtime.backend-routes[0].model-prefix`):
+
+```bash
+export FLOCI_SERVICES_BEDROCK_RUNTIME_BACKEND=stub
+export FLOCI_SERVICES_BEDROCK_RUNTIME_BACKEND_ROUTES_0__MODEL_PREFIX=anthropic.claude-
+export FLOCI_SERVICES_BEDROCK_RUNTIME_BACKEND_ROUTES_0__BACKEND=cli
+export FLOCI_SERVICES_BEDROCK_RUNTIME_BACKEND_ROUTES_1__MODEL_PREFIX=meta.llama
+export FLOCI_SERVICES_BEDROCK_RUNTIME_BACKEND_ROUTES_1__BACKEND=proxy
+```
+
+- **Backward compatibility:** `backend-routes` is completely optional. Omitting it or setting an empty list (`[]`) preserves the existing global `backend` behavior unchanged.
 
 ## Guardrails on Converse and ConverseStream
 
