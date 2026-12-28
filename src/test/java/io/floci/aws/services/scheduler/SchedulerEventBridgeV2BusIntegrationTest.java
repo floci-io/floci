@@ -18,6 +18,7 @@ import software.amazon.awssdk.services.eventbridgev2.model.TransformerType;
 import tools.jackson.databind.JsonNode;
 
 import java.time.Duration;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -71,13 +72,16 @@ class SchedulerEventBridgeV2BusIntegrationTest extends SchedulerExecutionRoleTes
         String queueUrl = harness.createQueue(uniqueName("sched-v2-events"));
         String busArn = busWithSubscriber(queueUrl);
         Target target = new Target(busArn, role("events:PutRawEvents", busArn), "{\"a\": \"\u00e9\"}", null);
-        target.setEventBridgePutRawEventsParameters(new EventBridgePutRawEventsParameters(Map.of("app", "shop")));
+        Map<String, String> metadata = new HashMap<>();
+        metadata.put("app", "shop");
+        metadata.put("none", null);
+        target.setEventBridgePutRawEventsParameters(new EventBridgePutRawEventsParameters(metadata));
 
         harness.fireOnce(target, null);
 
         JsonNode event = received(queueUrl);
         assertEquals("{\"a\":\"\u00e9\"}", event.path("Data").toString());
-        assertEquals("shop", event.at("/Metadata/app").asString());
+        assertEquals("{\"app\":\"shop\"}", event.path("Metadata").toString());
         assertEquals("application/json", event.at("/SystemMetadata/ContentType").asString());
     }
 

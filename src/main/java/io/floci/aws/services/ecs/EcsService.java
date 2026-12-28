@@ -2336,6 +2336,14 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
             throw new AwsException("InvalidParameterException",
                     "Network Configuration must be provided when networkMode 'awsvpc' is specified.", 400);
         }
+        AwsVpcConfiguration vpc = networkConfiguration.getAwsvpcConfiguration();
+        if (vpc.getSubnets().stream().anyMatch(Objects::isNull)) {
+            throw new AwsException("InvalidParameterException",
+                    "subnets can not be null or have null elements.", 400);
+        }
+        if (vpc.getSecurityGroups() != null && vpc.getSecurityGroups().stream().anyMatch(Objects::isNull)) {
+            throw new AwsException("InvalidParameterException", "security group cannot be blank.", 400);
+        }
     }
 
     private static String effectiveCpu(TaskDefinition taskDef, RunTaskRequest request) {
