@@ -22,6 +22,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Consumer;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
@@ -30,6 +31,7 @@ import static io.floci.aws.services.scheduler.TargetCheckTestSupport.assertValid
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class SchedulerRequestShapesTest {
 
@@ -127,6 +129,88 @@ class SchedulerRequestShapesTest {
         target.getEcsParameters().setTaskDefinitionArn("");
         assertRefused("Value '' at 'target.ecsParameters.taskDefinitionArn'",
                 "Member must have length greater than or equal to 1", target);
+    }
+
+    static Stream<Arguments> refusedEcsTags() {
+        String longText = "v".repeat(257);
+        String keyRules = "Map keys must satisfy constraint: [Member must have length less than or equal to 128, "
+                + "Member must have length greater than or equal to 1]";
+        String valueRules = "Map value must satisfy constraint: [Member must have length less than or equal to 256, "
+                + "Member must have length greater than or equal to 1";
+        return Stream.of(
+                Arguments.of(List.of(Map.of(longText, "core")), keyRules),
+                Arguments.of(List.of(Map.of("key", "team", "value", "")), valueRules),
+                Arguments.of(List.of(Map.of("key", "team", "value", longText)), valueRules),
+                Arguments.of(Collections.nCopies(51, Map.of("key", "team", "value", "core")),
+                        "Member must have length less than or equal to 50"));
+    }
+
+    @ParameterizedTest
+    @MethodSource("refusedEcsTags")
+    void ecsTagsOutsideTheModelAreRefused(List<Map<String, Object>> tags, String constraint) {
+        Target target = ecs(parameters -> parameters.setTags(tags));
+        AwsException refusal = assertThrows(AwsException.class,
+                () -> SchedulerRequestShapes.checkConstraints(schedule(target)));
+        assertEquals("ValidationException", refusal.getErrorCode());
+        assertTrue(refusal.getMessage().contains("target.ecsParameters.tags"), refusal.getMessage());
+        assertTrue(refusal.getMessage().contains(constraint), refusal.getMessage());
+    }
+
+    @Test
+    void anEcsTargetPropagatesTheTagsOfItsTaskDefinitionOnly() {
+        assertRefused("Value 'SERVICE' at 'target.ecsParameters.propagateTags'",
+                "Member must satisfy enum value set: [TASK_DEFINITION]",
+                ecs(parameters -> parameters.setPropagateTags("SERVICE")));
+    }
+
+    static Stream<Arguments> refusedEcsSettings() {
+        return Stream.of(
+                refusedEcs("Value '11' at 'taskCount'", "Member must have value less than or equal to 10",
+                        ecs -> ecs.setTaskCount(11)),
+                refusedEcs("Value '0' at 'taskCount'", "Member must have value greater than or equal to 1",
+                        ecs -> ecs.setTaskCount(0)),
+                refusedEcs("Value 'LAMBDA' at 'launchType'",
+                        "Member must satisfy enum value set: [FARGATE, EXTERNAL, EC2]",
+                        ecs -> ecs.setLaunchType("LAMBDA")),
+                refusedEcs("Value '' at 'group'", "Member must have length greater than or equal to 1",
+                        ecs -> ecs.setGroup("")),
+                refusedEcs("Value at 'placementConstraints'", "Member must have length less than or equal to 10",
+                        ecs -> ecs.setPlacementConstraints(Collections.nCopies(11, Map.of("type", "memberOf")))),
+                refusedEcs("Value 'nearest' at 'placementStrategy.1.member.type'",
+                        "Member must satisfy enum value set: [binpack, random, spread]",
+                        ecs -> ecs.setPlacementStrategy(List.of(Map.of("type", "nearest")))),
+                refusedEcs("Value 'MAYBE' at 'networkConfiguration.awsvpcConfiguration.assignPublicIp'",
+                        "Member must satisfy enum value set: [ENABLED, DISABLED]",
+                        ecs -> ecs.setNetworkConfiguration(network(List.of("subnet-a"), "MAYBE"))),
+                refusedEcs("Value null at 'networkConfiguration.awsvpcConfiguration.subnets'",
+                        "Member must not be null", ecs -> ecs.setNetworkConfiguration(network(null, "ENABLED"))));
+    }
+
+    private static Arguments refusedEcs(String value, String constraint, Consumer<EcsParameters> setting) {
+        return Arguments.of(value.replace("at '", "at 'target.ecsParameters."), constraint, setting);
+    }
+
+    @ParameterizedTest
+    @MethodSource("refusedEcsSettings")
+    void ecsSettingsOutsideTheModelAreRefused(String value, String constraint, Consumer<EcsParameters> setting) {
+        assertRefused(value, constraint, ecs(setting));
+    }
+
+    @Test
+    void ecsSettingsInsideTheModelAreAccepted() {
+        assertDoesNotThrow(() -> SchedulerRequestShapes.checkConstraints(schedule(ecs(parameters -> {
+            parameters.setTags(Collections.nCopies(50, Map.of("key", "team", "value", "v".repeat(256))));
+            parameters.setPropagateTags("TASK_DEFINITION");
+            parameters.setPlatformVersion("1.4.0");
+            parameters.setReferenceId("");
+            parameters.setTaskCount(10);
+            parameters.setLaunchType("EXTERNAL");
+            parameters.setGroup("batch");
+            parameters.setNetworkConfiguration(network(List.of("subnet-a"), null));
+            parameters.setPlacementConstraints(List.of(Map.of("type", "distinctInstance")));
+            parameters.setPlacementStrategy(List.of(Map.of("type", "spread", "field", "instanceId")));
+            parameters.setCapacityProviderStrategy(List.of(Map.of("capacityProvider", "FARGATE_SPOT", "weight", 1)));
+        }))));
     }
 
     @Test
@@ -250,6 +334,24 @@ class SchedulerRequestShapesTest {
     private static Target pipeline(List<SageMakerPipelineParameters.Parameter> parameters) {
         Target target = target();
         target.setSageMakerPipelineParameters(new SageMakerPipelineParameters(parameters));
+        return target;
+    }
+
+    private static NetworkConfiguration network(List<String> subnets, String assignPublicIp) {
+        AwsVpcConfiguration vpc = new AwsVpcConfiguration();
+        vpc.setSubnets(subnets);
+        vpc.setAssignPublicIp(assignPublicIp);
+        NetworkConfiguration network = new NetworkConfiguration();
+        network.setAwsvpcConfiguration(vpc);
+        return network;
+    }
+
+    private static Target ecs(Consumer<EcsParameters> settings) {
+        EcsParameters parameters = new EcsParameters();
+        parameters.setTaskDefinitionArn("web:1");
+        settings.accept(parameters);
+        Target target = target();
+        target.setEcsParameters(parameters);
         return target;
     }
 

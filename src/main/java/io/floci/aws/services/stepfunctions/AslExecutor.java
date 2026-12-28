@@ -55,6 +55,7 @@ import io.floci.aws.services.rdsdata.RdsDataService;
 import io.floci.aws.services.redshiftdata.RedshiftDataJsonHandler;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.S3Object;
+import io.floci.aws.services.scheduler.EcsTargetShape;
 import io.floci.aws.services.scheduler.SchedulerController;
 import io.floci.aws.services.scheduler.SchedulerService;
 import io.floci.aws.services.scheduler.model.Schedule;
@@ -2215,6 +2216,9 @@ public class AslExecutor {
             normalizeAwsSdkSchedulerTimestamp(object, "StartDate");
             normalizeAwsSdkSchedulerTimestamp(object, "EndDate");
             normalizeAwsSdkSchedulerTargetInput(object);
+            if (object.get("Target") instanceof ObjectNode target) {
+                object.set("Target", EcsTargetShape.toApi(target, Set.of()));
+            }
         }
         return normalized;
     }

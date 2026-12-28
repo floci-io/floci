@@ -20,7 +20,8 @@ class RequestConstraintCheckViolationsTest {
     private static final String MODEL = """
             {"operations": {"Put": "PutInput", "Blobby": "BlobbyInput", "Listy": "ListyInput", "Mappy": "MappyInput",
                             "Loop": "LoopInput", "Raw": "RawInput", "Bounded": "BoundedInput", "Paged": "PagedInput",
-                            "Listed": "ListedInput", "Paired": "PairedInput", "Upload": "UploadInput"},
+                            "Listed": "ListedInput", "Paired": "PairedInput", "Upload": "UploadInput",
+                            "Tagged": "TaggedInput"},
              "shapes": {
                "PutInput": {"type": "structure", "required": ["Name", "Inner"],
                             "members": {"Name": "Name", "Inner": "Inner", "Kind": "Kind", "Count": "Count",
@@ -58,6 +59,8 @@ class RequestConstraintCheckViolationsTest {
                "Items": {"type": "list", "member": "Inner"},
                "MappyInput": {"type": "structure", "members": {"Marks": "Marks"}},
                "Marks": {"type": "map", "key": "Name", "value": "Inner"},
+               "TaggedInput": {"type": "structure", "members": {"TagSets": "TagSets"}},
+               "TagSets": {"type": "list", "min": 0, "max": 2, "member": "Tags"},
                "LoopInput": {"type": "structure", "members": {"Self": "LoopInput", "Name": "Name"}}
              }}
             """;
@@ -474,6 +477,20 @@ class RequestConstraintCheckViolationsTest {
                 "Value null at 'items.3.member.leaf' failed to satisfy constraint: Member must not be null",
                 "Value null at 'items.4.member' failed to satisfy constraint: Member must not be null"),
                 CHECK.violations("Listy", json("{\"Items\": [{\"Leaf\": \"abc\"}, {\"Leaf\": \"A1\"}, {}, null]}")));
+    }
+
+    @Test
+    void listOfMapsWordsItsSizeAndEachElementAtItsPosition() {
+        assertEquals(List.of(), CHECK.violations("Tagged", json("{\"TagSets\": [{\"a\": \"x\"}, {}]}")));
+        assertEquals(List.of(
+                "Value at 'tagSets' failed to satisfy constraint: Member must have length less than or equal to 2",
+                "Value null at 'tagSets.1.member' failed to satisfy constraint: Member must not be null",
+                "Value '{a=toolong}' at 'tagSets.3.member' failed to satisfy constraint: "
+                        + "Map value must satisfy constraint: [Member must have length less than or equal to 4, "
+                        + "Member must have length greater than or equal to 0, "
+                        + "Member must satisfy regular expression pattern: [a-z]*, Member must not be null]"),
+                CHECK.violations("Tagged", json("{\"TagSets\": [null, {\"a\": \"x\"}, {\"a\": \"toolong\"}]}")));
+        assertTrue(CHECK.canWord("Tagged"));
     }
 
     @Test
