@@ -237,6 +237,29 @@ class CognitoManagedLoginIntegrationTest {
     }
 
     @Test
+    void confirmingFromABlockedAddressConfirmsTheUserAndSignsNobodyIn() throws Exception {
+        String poolId = emailPool(Map.of("UserPoolTier", "PLUS",
+                "UserPoolAddOns", Map.of("AdvancedSecurityMode", "ENFORCED"),
+                "Policies", Map.of("SignInPolicy", Map.of("AllowedFirstAuthFactors", List.of("EMAIL_OTP")))));
+        String email = "blocked-" + System.nanoTime() + "@example.com";
+        Response login = loginPage(null, "/cognito-idp/oauth2/authorize",
+                authorizeRequest(choiceBasedClient(poolId)));
+        Response signup = follow(null, pageLink(login, "Create account"));
+        Response confirm = redirectPage(null, post(null, signup, Map.of("username", email, "password", PASSWORD)));
+        cognitoJson("SetRiskConfiguration", """
+                {"UserPoolId":"%s","RiskExceptionConfiguration":{"BlockedIPRangeList":["127.0.0.0/8","::1/128"]}}
+                """.formatted(poolId));
+
+        Response refused = post(null, confirm, Map.of("confirmation", confirmationCode(email, 0)));
+        refused.then().statusCode(400);
+        assertNull(refused.getCookie("cognito"));
+        String user = "{\"UserPoolId\":\"" + poolId + "\",\"Username\":\"" + email + "\"}";
+        assertEquals("CONFIRMED", cognitoJson("AdminGetUser", user).path("UserStatus").asString());
+        assertEquals("Block", cognitoJson("AdminListUserAuthEvents", user).path("AuthEvents").path(0)
+                .path("EventRisk").path("RiskDecision").asString());
+    }
+
+    @Test
     void passwordResetPreservesTheGrantAndStillRequiresMfa() throws Exception {
         String message = "arn:aws:lambda:::reset-message";
         String confirmed = "arn:aws:lambda:::reset-confirmed";

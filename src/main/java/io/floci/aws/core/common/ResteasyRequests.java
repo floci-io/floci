@@ -37,10 +37,7 @@ public final class ResteasyRequests {
         return contentType != null && contentType.isBlank() ? null : headers.getMediaType();
     }
 
-    /**
-     * Whether a request's media type says its body is CBOR, under either name AWS gives it. IAM and a resource
-     * that reads a body IAM also reads ask this one question, so the two never take the same body differently.
-     */
+    /** Whether a request's media type says its body is CBOR, under either name AWS gives it. */
     public static boolean isCbor(MediaType mediaType) {
         return mediaType != null
                 && "application".equalsIgnoreCase(mediaType.getType())

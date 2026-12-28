@@ -560,7 +560,13 @@ public class CodeBuildRunner implements ContainerTeardown, VpcDependencyProvider
         env.put("CODEBUILD_BUILD_NUMBER", String.valueOf(build.getBuildNumber()));
         env.put("CODEBUILD_BUILD_IMAGE", build.getEnvironment() != null && build.getEnvironment().getImage() != null
                 ? build.getEnvironment().getImage() : project.getEnvironment().getImage());
-        env.put("CODEBUILD_INITIATOR", "user");
+        env.put("CODEBUILD_INITIATOR", build.getInitiator());
+        if (build.getSourceVersion() != null) {
+            env.put("CODEBUILD_SOURCE_VERSION", build.getSourceVersion());
+        }
+        if (build.getResolvedSourceVersion() != null) {
+            env.put("CODEBUILD_RESOLVED_SOURCE_VERSION", build.getResolvedSourceVersion());
+        }
         env.put("CODEBUILD_SRC_DIR", "/codebuild/output/src/src");
         env.put("CODEBUILD_LOG_PATH", logStream);
         env.put("AWS_DEFAULT_REGION", region);
@@ -605,6 +611,9 @@ public class CodeBuildRunner implements ContainerTeardown, VpcDependencyProvider
                 if (name != null) { env.put(name, value != null ? value : ""); }
             }
         }
+
+        // The event's own account of itself, which no variable of a buildspec or project may replace.
+        env.putAll(build.getWebhookVariables());
 
         List<String> result = new ArrayList<>();
         env.forEach((k, v) -> result.add(k + "=" + (v != null ? v : "")));

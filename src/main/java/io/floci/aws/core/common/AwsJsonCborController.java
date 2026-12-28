@@ -414,8 +414,8 @@ public class AwsJsonCborController {
         return request;
     }
 
-    // Shared: PassedRoles reads the same body before this controller runs, and AthenaRestController reads a
-    // REST-JSON body as PassedRoles did.
+    // Shared: RequestBodyReader reads the same body before this controller runs, and AthenaRestController reads a
+    // REST-JSON body itself.
     public static boolean isGZipped(List<String> contentEncodingHeaders) {
         if (contentEncodingHeaders == null) {
             return false;

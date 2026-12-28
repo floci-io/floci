@@ -31,7 +31,9 @@ public class XrayRouteFilter implements ContainerRequestFilter {
             "/TraceSummaries", "/ServiceGraph", "/TraceGraph", "/GetSamplingRules",
             "/CreateSamplingRule", "/UpdateSamplingRule", "/DeleteSamplingRule", "/Groups",
             "/SamplingTargets", "/TelemetryRecords", "/TagResource", "/UntagResource",
-            "/ListTagsForResource");
+            "/ListTagsForResource", "/CreateGroup", "/GetGroup", "/UpdateGroup", "/DeleteGroup",
+            "/EncryptionConfig", "/PutEncryptionConfig", "/PutResourcePolicy", "/ListResourcePolicies",
+            "/DeleteResourcePolicy");
 
     private static final Predicate<String> PUBLIC_PATHS = SERVED_PATHS::contains;
 

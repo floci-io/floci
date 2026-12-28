@@ -2,6 +2,8 @@ AWS::Amplify::App	AmplifyCfnProvisioner
 AWS::Amplify::Branch	AmplifyCfnProvisioner
 AWS::Amplify::Domain	AmplifyCfnProvisioner
 AWS::Amplify::Webhook	AmplifyCfnProvisioner
+AWS::AmplifyGen3::App	AmplifyGen3CfnProvisioner
+AWS::AmplifyGen3::Environment	AmplifyGen3CfnProvisioner
 AWS::AmplifyUIBuilder::Component	AmplifyUiBuilderCfnProvisioner
 AWS::AmplifyUIBuilder::Form	AmplifyUiBuilderCfnProvisioner
 AWS::AmplifyUIBuilder::Theme	AmplifyUiBuilderCfnProvisioner
@@ -76,6 +78,7 @@ AWS::CloudWatch::Dashboard	CloudWatchDashboardCfnProvisioner
 AWS::CloudWatch::OTelEnrichment	CloudWatchOTelEnrichmentCfnProvisioner
 AWS::CloudWatch::ResourceMetricsConfiguration	CloudWatchResourceMetricsConfigurationCfnProvisioner
 AWS::CodeBuild::Project	CodeBuildCfnProvisioner
+AWS::CodeBuild::SourceCredential	CodeBuildSourceCredentialCfnProvisioner
 AWS::CodeDeploy::Application	CodeDeployCfnProvisioner
 AWS::CodeDeploy::DeploymentConfig	CodeDeployCfnProvisioner
 AWS::CodeDeploy::DeploymentGroup	CodeDeployDeploymentGroupCfnProvisioner

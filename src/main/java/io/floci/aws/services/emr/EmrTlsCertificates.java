@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.CertificateMaterialException;
 import io.floci.aws.core.common.Pem;
 import io.floci.aws.core.common.S3Uri;
+import io.floci.aws.core.common.XmlBuilder;
 import io.floci.aws.services.emrserverless.EmrServerlessSparkRunner;
 import io.floci.core.docker.RetryingTarCopier;
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
@@ -48,7 +49,7 @@ final class EmrTlsCertificates {
     static final String CERTIFICATE_CHAIN = "certificateChain.pem";
     static final String TRUSTED_CERTIFICATES = "trustedCertificates.pem";
     /** The folder of a node's key stores, which holds the ssl-server.xml and ssl-client.xml naming them too. */
-    static final String FOLDER = "/usr/share/aws/emr/security/conf";
+    static final String FOLDER = EmrServerlessSparkRunner.SECURITY_CONF;
     static final String KEY_STORE = FOLDER + "/keystore.jks";
     static final String TRUST_STORE = FOLDER + "/truststore.jks";
     static final String SSL_SERVER = FOLDER + "/ssl-server.xml";
@@ -185,6 +186,19 @@ final class EmrTlsCertificates {
      * PEM_FOLDER.
      */
     static void write(Stores stores, OutputStream out) throws IOException {
+        write(stores, out, false);
+    }
+
+    /**
+     * Writes {@code stores} to {@code out} as {@link #write} does, for the container of a run on the cluster, as on
+     * EMR it runs on the primary node, with the ssl-server.xml and ssl-client.xml in the Hadoop configuration of its
+     * image as well, where EMR's users read them ({@link EmrServerlessSparkRunner#HADOOP_CONF}).
+     */
+    static void writeOnRun(Stores stores, OutputStream out) throws IOException {
+        write(stores, out, true);
+    }
+
+    private static void write(Stores stores, OutputStream out, boolean onRun) throws IOException {
         try (TarArchiveOutputStream tar = RetryingTarCopier.newTarStream(out)) {
             String folder = FOLDER.substring(1);
             String pemFolder = PEM_FOLDER.substring(1);
@@ -208,6 +222,13 @@ final class EmrTlsCertificates {
                     stores.privateKey().getBytes(StandardCharsets.UTF_8), 0600);
             RetryingTarCopier.putEntry(tar, PEM_CERTIFICATE_CHAIN.substring(1),
                     stores.certificateChain().getBytes(StandardCharsets.UTF_8), 0644);
+            if (onRun) {
+                String conf = EmrServerlessSparkRunner.HADOOP_CONF.substring(1);
+                RetryingTarCopier.putEntry(tar, conf + SSL_SERVER.substring(FOLDER.length()),
+                        siteFile(stores.sslServer()), 0644);
+                RetryingTarCopier.putEntry(tar, conf + SSL_CLIENT.substring(FOLDER.length()),
+                        siteFile(stores.sslClient()), 0644);
+            }
         }
     }
 
@@ -252,10 +273,17 @@ final class EmrTlsCertificates {
         return Collections.unmodifiableMap(keys);
     }
 
-    /** A Hadoop {@code *-site.xml} of {@code properties}, as its bytes. */
+    /**
+     * A Hadoop {@code *-site.xml} of {@code properties}, as its bytes, laid out as Hadoop's own are, each property's
+     * name and value on lines of their own, which AWS's commands for reading the trust store out of ssl-server.xml
+     * take it to have: {@code sed -n '/ssl.server.truststore.location/,+2p' /etc/hadoop/conf/ssl-server.xml | awk -F
+     * "[><]" '/value/{print $3}'} (Release Guide, "In-transit encryption in HiveServer2").
+     */
     static byte[] siteFile(Map<String, String> properties) {
-        return ("<?xml version=\"1.0\"?>\n<configuration>\n" + EmrServerlessSparkRunner.siteProperties(properties)
-                + "\n</configuration>\n").getBytes(StandardCharsets.UTF_8);
+        StringBuilder file = new StringBuilder("<?xml version=\"1.0\"?>\n<configuration>\n");
+        properties.forEach((name, value) -> file.append("<property>\n  <name>").append(XmlBuilder.escape(name))
+                .append("</name>\n  <value>").append(XmlBuilder.escape(value)).append("</value>\n</property>\n"));
+        return file.append("</configuration>\n").toString().getBytes(StandardCharsets.UTF_8);
     }
 
     /**
