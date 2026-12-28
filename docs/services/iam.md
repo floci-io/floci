@@ -4890,14 +4890,20 @@ session policies, permissions boundaries, SCPs, and the `Condition` of a role tr
 variable can only resolve to a key floci populates, which is the list under
 [Condition keys floci populates](#condition-keys-floci-populates).
 
-A role trust policy is the narrower case, because `sts:AssumeRole` is authorized before there is a
-session to describe: its context carries `aws:PrincipalArn`, `aws:PrincipalAccount`,
-`aws:ResourceAccount`, `aws:RequestedRegion`, `aws:PrincipalIsAWSService`, `aws:CurrentTime`,
-`aws:EpochTime`, `sts:RoleSessionName`, `aws:TokenIssueTime` when the caller is itself a session,
-`sts:ExternalId` when the request passes one, and `aws:RequestTag/<key>` and `aws:TagKeys` for the
-tags an `AssumeRole` passes. `aws:username`, `aws:userid` and
-`aws:PrincipalType` are not among them, so a variable naming one of those resolves to nothing in a
-trust policy and the value it sits in matches nothing.
+A role trust policy is read before there is a session of the role to describe, so its context describes
+the caller, the request and the role. For `sts:AssumeRole` it holds, among others:
+
+- who is calling, as every other policy sees it: `aws:PrincipalArn`, `aws:PrincipalAccount`,
+  `aws:PrincipalType`, `aws:userid`, `aws:PrincipalTag/<key>`, `aws:username` for an IAM user,
+  `aws:TokenIssueTime` and `aws:SourceIdentity` for a session, and the [MFA keys](sts.md#mfa)
+- the request: `aws:RequestedRegion`, `aws:CurrentTime`, `aws:EpochTime`, `aws:PrincipalIsAWSService`,
+  `aws:SourceIp`, `aws:SecureTransport`, and `aws:UserAgent` and `aws:referer` when it sends the header
+- what the request passes: `sts:RoleSessionName`, `sts:ExternalId`, `sts:SourceIdentity`,
+  `sts:TransitiveTagKeys`, and its session tags as `aws:RequestTag/<key>` and `aws:TagKeys`
+- the role: `aws:ResourceAccount`, and its tags as `aws:ResourceTag/<key>`
+
+What the trust policy of an `AssumeRoleWithSAML` or an `AssumeRoleWithWebIdentity` reads is under
+[STS](sts.md#session-tags).
 
 #### Supported Condition Operators:
 - `StringEquals`, `StringNotEquals`, `StringEqualsIgnoreCase`, `StringNotEqualsIgnoreCase`
@@ -5636,11 +5642,12 @@ floci populates:
   `iam-global-condition-keys.json` gives the address to each key whose entry says "Use this key to compare the
   requester's IP address", and whether the request came over TLS to each whose entry says "Use this key to check
   whether the request was sent using TLS". It is on every request
-  the enforcement filter checks and in the context S3 builds when it evaluates a bucket policy
-  itself. A check whose `aws:ViaAWSService` is true, a call a service makes with forward access sessions,
-  takes none from its own connection. It carries the address the caller's request was decided on, as the IAM User
-  Guide's forward access sessions page says: "A FAS request can occur after an initial request reaches a public AWS
-  service endpoint. In this case, subsequent FAS requests use the same aws:SourceIP condition key value". One after a
+  the enforcement filter checks, in the context S3 builds when it evaluates a bucket policy
+  itself, and in a role trust policy's context. A check whose `aws:ViaAWSService` is true, a call a service makes with
+  forward access sessions, takes none from its own connection. It carries the address the caller's request was
+  decided on, as the IAM User Guide's forward access sessions page says: "A FAS request can occur after an initial
+  request reaches a public AWS service endpoint. In this case, subsequent FAS requests use the same aws:SourceIP
+  condition key value". One after a
   request made through a VPC endpoint carries none, and is decided through no endpoint, as the page says the values
   of `aws:SourceVpce`, `aws:SourceVpc` and `aws:VpcSourceIp` "from the initial request are not used in FAS requests":
   neither the endpoint's keys nor its policy apply to it. The generated `iam-global-condition-keys.json` marks each

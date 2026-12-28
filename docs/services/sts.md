@@ -548,8 +548,10 @@ A federated trust policy's `Condition` is read by the condition engine every oth
 does not carry. Its context holds the assertion's claims under the Service Authorization Reference's
 `saml:` keys (`saml:aud`, `saml:sub`, `saml:iss`, `saml:namequalifier`), or the token's under its
 issuer's prefix, each read under that prefix alone, `sts:RoleSessionName`, the role's tags, the
-request tags and the source identity. The token's keys are those the IAM User Guide's Default mapping
-gives, which it says to "use ... if your IdP is not listed in the tab options": `<issuer>:sub`,
+request tags, the source identity, and the request's global keys, those of its connection among them
+(`aws:SourceIp`, `aws:SecureTransport`, `aws:UserAgent`, `aws:referer`) and those of a signer left out.
+The token's keys are those the IAM User Guide's Default mapping gives, which it says to "use ... if
+your IdP is not listed in the tab options": `<issuer>:sub`,
 `<issuer>:aud`, `<issuer>:oaud`, `<issuer>:amr` and `<issuer>:email`, each read from the claim the
 guide names, and absent where the token sets none. `<issuer>:aud` is the one audience the token was
 accepted for, the one the response returns as `Audience`: its `azp` where it sets one, as "AWS STS

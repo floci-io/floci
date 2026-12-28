@@ -98,13 +98,11 @@ public class StsQueryHandler {
     private final CentralRootAccess centralRootAccess;
     private final WebIdentityTokenIssuer tokenIssuer;
     private final RequestContext requestContext;
+    private final CurrentVertxRequest currentRequest;
     private final Clock clock;
 
     /** CSPRNG for session secret keys and session tokens; ordinary IDs keep using {@link ThreadLocalRandom}. */
     private final SecureRandom secureRandom = new SecureRandom();
-
-    @Inject
-    CurrentVertxRequest currentRequest;
 
     @Context
     HttpHeaders headers;
@@ -124,10 +122,12 @@ public class StsQueryHandler {
                            DelegationRequestService delegationRequestService,
                            CentralRootAccess centralRootAccess,
                            WebIdentityTokenIssuer tokenIssuer,
-                           RequestContext requestContext) {
+                           RequestContext requestContext,
+                           CurrentVertxRequest currentRequest) {
         this(iamService, accountResolver, regionResolver, config, trustPolicyEvaluator, webIdentityTrustEvaluator,
                 tokenVerifier, oidcIssuerKeys, registeredIssuerKeys, samlProviderService, samlTrustEvaluator,
-                delegationRequestService, centralRootAccess, tokenIssuer, requestContext, Clock.systemUTC());
+                delegationRequestService, centralRootAccess, tokenIssuer, requestContext, currentRequest,
+                Clock.systemUTC());
     }
 
     StsQueryHandler(IamService iamService, AccountResolver accountResolver, RegionResolver regionResolver,
@@ -142,6 +142,7 @@ public class StsQueryHandler {
                     CentralRootAccess centralRootAccess,
                     WebIdentityTokenIssuer tokenIssuer,
                     RequestContext requestContext,
+                    CurrentVertxRequest currentRequest,
                     Clock clock) {
         this.iamService = iamService;
         this.accountResolver = accountResolver;
@@ -158,6 +159,7 @@ public class StsQueryHandler {
         this.centralRootAccess = centralRootAccess;
         this.tokenIssuer = tokenIssuer;
         this.requestContext = requestContext;
+        this.currentRequest = currentRequest;
         this.clock = clock;
     }
 

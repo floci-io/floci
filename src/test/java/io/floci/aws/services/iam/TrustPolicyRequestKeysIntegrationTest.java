@@ -28,11 +28,7 @@ import software.amazon.awssdk.services.sts.model.Credentials;
 import software.amazon.awssdk.services.sts.model.Tag;
 import tools.jackson.databind.ObjectMapper;
 
-import javax.xml.crypto.dsig.Transform;
-import javax.xml.crypto.dsig.XMLSignatureFactory;
-import javax.xml.crypto.dsig.spec.TransformParameterSpec;
 import java.net.URI;
-import java.security.GeneralSecurityException;
 import java.security.KeyFactory;
 import java.security.PrivateKey;
 import java.security.spec.PKCS8EncodedKeySpec;
@@ -297,21 +293,13 @@ class TrustPolicyRequestKeysIntegrationTest {
         return role -> {
             String assertion = AssumeRoleWithSamlValidationIntegrationTest.assertion(role, provider,
                     Instant.now().plusSeconds(1800), "urn:amazon:webservices", ISSUER, true, false,
-                    TrustPolicyRequestKeysIntegrationTest::enveloped, null,
+                    factory -> List.of(AssumeRoleWithSamlValidationIntegrationTest.enveloped(factory)), null,
                     carries ? Map.of("Project", List.of("blue")) : Map.of(), List.of(),
                     carries ? Map.of("https://aws.amazon.com/SAML/Attributes/SourceIdentity", List.of(SOURCE_IDENTITY))
                             : Map.of(), "https://signin.aws.amazon.com/saml");
             return sts.assumeRoleWithSAML(r -> r.roleArn(role).principalArn(provider).samlAssertion(assertion)
                     .overrideConfiguration(TrustPolicyRequestKeysIntegrationTest::fromPage)).credentials();
         };
-    }
-
-    private static List<Transform> enveloped(XMLSignatureFactory factory) {
-        try {
-            return List.of(factory.newTransform(Transform.ENVELOPED, (TransformParameterSpec) null));
-        } catch (GeneralSecurityException e) {
-            throw new IllegalStateException(e);
-        }
     }
 
     private static Function<String, Credentials> assumeRoleWithWebIdentity(StsClient sts, String token) {
