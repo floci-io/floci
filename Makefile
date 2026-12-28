@@ -84,6 +84,8 @@
 # tag operations, is generated from botocore's model by tools/aws/regen_translate_shapes.py.
 # src/main/resources/aws/marketplace-reporting-request-shapes.json, the Marketplace Reporting request constraints of the
 # data subscription operations, is generated from botocore's model by tools/aws/regen_marketplace_reporting_shapes.py.
+# src/main/resources/aws/bcm-pricing-calculator-request-shapes.json, the BCM Pricing Calculator request constraints, is
+# generated from botocore's model by tools/aws/regen_bcm_pricing_calculator_shapes.py.
 # src/main/resources/aws/marketplace-discovery-request-shapes.json, the Marketplace Discovery request constraints of the
 # batch, listing attribute and principal offer operations, is generated from botocore's model by
 # tools/aws/regen_marketplace_discovery_shapes.py.
@@ -692,6 +694,7 @@ aws-data-sync-botocore: ## Regenerate only the AWS data derived from botocore, s
 	$(PYTHON) tools/aws/regen_bcm_data_exports_shapes.py
 	$(PYTHON) tools/aws/regen_translate_shapes.py
 	$(PYTHON) tools/aws/regen_marketplace_reporting_shapes.py
+	$(PYTHON) tools/aws/regen_bcm_pricing_calculator_shapes.py
 	$(PYTHON) tools/aws/regen_marketplace_discovery_shapes.py
 	$(PYTHON) tools/aws/regen_accessanalyzer_shapes.py
 	$(PYTHON) tools/aws/regen_detective_shapes.py
@@ -925,6 +928,10 @@ aws-data-check-botocore: ## The AWS data derived from botocore must match a fres
 	}
 	@$(PYTHON) tools/aws/regen_marketplace_reporting_shapes.py --check || { \
 		echo "error: Marketplace Reporting request shapes are out of date; run 'make aws-data-sync'."; \
+		exit 1; \
+	}
+	@$(PYTHON) tools/aws/regen_bcm_pricing_calculator_shapes.py --check || { \
+		echo "error: BCM Pricing Calculator request shapes are out of date; run 'make aws-data-sync'."; \
 		exit 1; \
 	}
 	@$(PYTHON) tools/aws/regen_marketplace_discovery_shapes.py --check || { \
