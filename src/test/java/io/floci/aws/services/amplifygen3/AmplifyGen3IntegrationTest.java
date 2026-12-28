@@ -1,14 +1,23 @@
 package io.floci.aws.services.amplifygen3;
 
+import io.floci.aws.testing.PresignedUploads;
 import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.path.json.JsonPath;
 import io.restassured.response.ValidatableResponse;
 import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.Test;
 
+import java.io.ByteArrayOutputStream;
+import java.net.URI;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.UUID;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipOutputStream;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static io.restassured.RestAssured.given;
+import static org.awaitility.Awaitility.await;
 import static org.hamcrest.Matchers.anEmptyMap;
 import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.empty;
@@ -75,6 +84,63 @@ class AmplifyGen3IntegrationTest {
                 "App with name '" + name + "' not found");
         refused(gen3().when().get("/tags/{arn}", arn).then(), 404, "ResourceNotFoundException",
                 "Resource was not found");
+    }
+
+    @Test
+    void anUploadTakesTheZipOfItsDigestAndRecordsItsSize() throws Exception {
+        byte[] zip = "a zip".getBytes(StandardCharsets.UTF_8);
+        String digest = PresignedUploads.sha256(zip);
+        JsonPath created = gen3().body("{\"ZipUpload\":{\"Digest\":\"" + digest + "\"}}").when().post("/source-uploads")
+                .then().statusCode(200).body("ZipUpload.Digest", equalTo(digest)).extract().jsonPath();
+        String upload = "/source-uploads/" + created.getString("SourceUploadId");
+        gen3().when().get(upload).then().statusCode(200).body("SizeInBytes", equalTo(0));
+
+        URI url = URI.create(created.getString("ZipUpload.UploadUrl"));
+        PresignedUploads.put(url, digest, "other".getBytes(StandardCharsets.UTF_8)).statusCode(400);
+        gen3().when().get(upload).then().statusCode(200).body("SizeInBytes", equalTo(0));
+        PresignedUploads.put(url, digest, zip).statusCode(200);
+
+        gen3().when().get(upload).then().statusCode(200).body("SizeInBytes", equalTo(zip.length))
+                .body("ZipUpload.UploadUrl", equalTo(url.toString()));
+        gen3().when().get("/source-uploads").then().statusCode(200)
+                .body("SourceUploads.SourceUploadId", hasItem(created.getString("SourceUploadId")));
+        gen3().when().delete(upload).then().statusCode(204);
+        gen3().when().get(upload).then().statusCode(404);
+    }
+
+    @Test
+    void anUploadedSiteIsDeployed() throws Exception {
+        String name = "gen3-" + UUID.randomUUID().toString().substring(0, 8);
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        try (ZipOutputStream zip = new ZipOutputStream(bytes)) {
+            zip.putNextEntry(new ZipEntry("index.html"));
+            zip.write("<h1>hi</h1>".getBytes(StandardCharsets.UTF_8));
+        }
+        String digest = PresignedUploads.sha256(bytes.toByteArray());
+        create(name).statusCode(200);
+        try {
+            JsonPath upload = gen3().body("{\"ZipUpload\":{\"Digest\":\"" + digest + "\"}}").when()
+                    .post("/source-uploads").then().statusCode(200).extract().jsonPath();
+            PresignedUploads.put(URI.create(upload.getString("ZipUpload.UploadUrl")), digest, bytes.toByteArray())
+                    .statusCode(200);
+            String path = "/apps/" + name + "/environments/preview/deployments";
+            String id = gen3().body("{\"SourceConfig\":{\"ManualUploadSource\":{\"SourceUploadId\":\""
+                            + upload.getString("SourceUploadId") + "\",\"SourceType\":\"PREBUILT_ARTIFACT\"}}}")
+                    .when().post(path).then().statusCode(200).body("Status", equalTo("QUEUED")).extract()
+                    .path("DeploymentId");
+
+            await().atMost(Duration.ofSeconds(30)).until(() -> gen3().when().get(path + "/" + id).then()
+                    .statusCode(200).extract().path("Status"), equalTo("SUCCEEDED"));
+
+            gen3().when().get(path + "/" + id).then().body("DomainName", equalTo(id + "--" + name + ".amplify.app"))
+                    .body("Steps.Deploy.Status", equalTo("SUCCEEDED"));
+            gen3().when().get("/apps/" + name + "/deployments").then().statusCode(200)
+                    .body("Deployments.DeploymentId", contains(id));
+            gen3().when().delete(path + "/" + id).then().statusCode(200);
+            gen3().when().get(path + "/" + id).then().statusCode(404);
+        } finally {
+            gen3().when().delete("/apps/" + name).then().statusCode(200);
+        }
     }
 
     @Test

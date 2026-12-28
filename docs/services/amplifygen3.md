@@ -25,6 +25,15 @@ Amplify Gen 3 hosts web apps by environment. An app starts with the environments
 | `ListEnvironmentVariables` | Lists environment variables, in pages. |
 | `DeleteEnvironmentVariables` | Deletes environment variables. |
 | `ListPlanViolations` | Lists what of the account does not fit a plan. |
+| `CreateSourceUpload` | Creates an upload and the URL to put its zip to. |
+| `ListSourceUploads` | Lists the uploads of the Region, in pages. |
+| `GetSourceUpload` | Returns an upload, with the size of its zip. |
+| `DeleteSourceUpload` | Deletes an upload and its zip. |
+| `CreateDeployment` | Deploys an uploaded prebuilt app to an environment. |
+| `ListDeploymentsForEnvironment` | Lists the deployments of an environment, the newest first. |
+| `ListDeploymentsForApp` | Lists the deployments of an app, the newest first. |
+| `GetDeployment` | Returns a deployment. |
+| `DeleteDeployment` | Deletes a deployment and its site. |
 <!-- floci:actions:end -->
 
 `TagResource`, `UntagResource` and `ListTagsForResource` work on apps and environments.
@@ -45,7 +54,7 @@ aws amplifygen3 get-environment --app-name shop --environment-name production
 
 - `production` and `preview` cannot be deleted. Every other environment is a custom one.
 - With a repository, `production` tracks the production branch and `preview` every other one. The settings are stored;
-  Floci does not deploy to an environment yet. Disconnecting the repository stops every environment from tracking
+  Floci does not deploy a push to them. Disconnecting the repository stops every environment from tracking
   branches.
 - The name of an app or environment has only letters, digits, hyphens and underscores.
 - `production` delivers 5 percent of its access logs to CloudWatch Logs, and other environments none until they are set
@@ -54,6 +63,14 @@ aws amplifygen3 get-environment --app-name shop --environment-name production
 - An update changes only the settings it names.
 - The value of a `SENSITIVE` variable is not returned. The variables of an environment can have 4 KB together.
 - Backend settings are stored, with no backend behind them yet, so an app reports no backend `Status`.
+- The `Digest` of an upload is the SHA-256 of its zip in base64. The request to its URL carries it as
+  `x-amz-checksum-sha256`, and another zip is refused. The URL lasts an hour, which is Floci's own choice.
+- `CreateDeployment` deploys a `PREBUILT_ARTIFACT` upload: Floci unpacks the zip and stores its files in the background.
+  The deployment has its own copy of the zip, so the upload can be deleted.
+  It does not build `SOURCE_CODE` or a `GitSource`, and refuses them. A zip can have 10,000 files of 100 MB each.
+- The uploads to one environment are deployed one at a time. Of those that wait only the newest runs, and the older ones
+  end as `CANCELLED`. The last 50 that succeeded are kept, and older ones become `EXPIRED`.
+- A deployment names its host as `DomainName`, and Floci does not serve the site there yet.
 - Floci has no plan to choose, so it refuses nothing for a plan's quota. `ListPlanViolations` compares the account with
   the plan it names.
 
