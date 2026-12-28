@@ -157,8 +157,10 @@ final class TrinoSqlCompatibility {
     private static final List<String> UNZONED_TYPES = List.of("DATE", "TIMESTAMP", "TIMESTAMP_S", "TIMESTAMP_MS",
             "TIMESTAMP_NS");
 
-    static final String FUNCTION_MACROS = String.join("\n",
-            "SET TimeZone = 'UTC';",
+    /** Sets a query's session to UTC, Athena's own zone whatever the engine version. */
+    static final String SESSION_TIME_ZONE = "SET TimeZone = 'UTC';\n";
+
+    static final String FUNCTION_MACROS = SESSION_TIME_ZONE + String.join("\n",
             "CREATE OR REPLACE MACRO json_extract_scalar(j, p) AS CASE WHEN json_type(json_extract(j, "
                     + JSON_PATH + ")) IN ('OBJECT', 'ARRAY') THEN NULL ELSE json_extract_string(j, " + JSON_PATH
                     + ") END;",

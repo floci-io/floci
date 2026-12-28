@@ -168,6 +168,8 @@ no `ResultConfiguration`, it reports none (`primary` reports an empty one, as on
 AWS); a query then names its own output location, and Floci writes results to
 `s3://floci-athena-results/results/` when neither does. With no `EngineVersion`,
 it selects `AUTO`, reported with the effective version `Athena engine version 3`.
+One that selects `DuckDB` runs its queries as DuckDB SQL (see
+[DuckDB workgroups](#duckdb-workgroups)).
 `ManagedQueryResultsConfiguration` (`Enabled` and an optional
 `EncryptionConfiguration.KmsKey`) and `EnableMinimumEncryptionConfiguration`
 round-trip through `CreateWorkGroup`, `UpdateWorkGroup`
@@ -203,7 +205,7 @@ object there.
 
 ## Trino SQL on DuckDB
 
-Athena engine version 3 runs Trino SQL; Floci runs it on DuckDB, so a few Trino constructs are bridged before the query reaches the sidecar:
+Athena engine version 3 runs Trino SQL; Floci runs it on DuckDB, so a few Trino constructs are bridged before the query reaches the sidecar (a workgroup that selects the `DuckDB` engine version [skips all of this](#duckdb-workgroups)):
 
 - **`cardinality`.** It counts the elements of an array and the entries of a map, as Trino does; DuckDB's own takes a map alone.
 - **JSON functions.** `json_extract_scalar`, `json_parse`, `json_format`, `json_size` and `is_json_scalar` are defined for every query and answer as Trino does: `json_extract_scalar` returns a scalar as text and `NULL` for an object, an array, a JSON `null` or a missing path, and `json_parse` and `json_format` give compact JSON. Their paths accept Trino's bracketed member names (`$["a b"]`). `json_extract` and `json_array_length` are DuckDB's own and already match. `json_array_get` and `json_array_contains` are not bridged.
@@ -222,6 +224,23 @@ Athena engine version 3 runs Trino SQL; Floci runs it on DuckDB, so a few Trino 
 - **Types in `CAST` and `TRY_CAST`.** `ARRAY<T>`, `ARRAY(T)` and `T ARRAY` become DuckDB's `T[]`, `MAP<K, V>` becomes `MAP(K, V)` and `ROW(name T, ...)` becomes `STRUCT(name T, ...)`, so `CROSS JOIN UNNEST(CAST(json_parse(col) AS ARRAY<JSON>)) AS t(item)` works. `timestamp(p) with time zone` and `time(p) with time zone` lose their precision, which DuckDB does not take, so the value keeps up to six fractional digits where Trino rounds it to `p`.
 - **Multi-argument `UNNEST`.** `CROSS JOIN UNNEST(a, b) AS t (x, y)`, which zips the arrays by position and pads the shorter with `NULL` (a `NULL` array counting as empty), runs as `CROSS JOIN LATERAL (SELECT unnest(a), unnest(b)) AS t (x, y)`, which DuckDB zips and pads the same way, under `LEFT JOIN ... ON TRUE` too. The alias and a column list naming one column per array are needed; a source without them is left for DuckDB to reject. A single-argument `UNNEST` of an array, with or without `WITH ORDINALITY`, runs as written. Not yet bridged: a multi-argument `UNNEST ... WITH ORDINALITY`, and `UNNEST` of a `MAP` into key and value columns.
 - **Result types.** A JSON result column is reported as `json` and an unsigned count such as `json_array_length` as `bigint`, as Athena reports them. A column without an alias is named `_col` and its position among the query's columns, from zero (`_col0`), as Athena names it. A column of a `VALUES` without column names keeps DuckDB's name (`col0`).
+
+## DuckDB workgroups
+
+A workgroup whose `EngineVersion.SelectedEngineVersion` is exactly `DuckDB` runs its queries as DuckDB SQL, without the bridges above, as Athena does:
+
+- **Functions.** They are DuckDB's own: `date_diff` counts the unit boundaries between two values, `ts AT TIME ZONE zone` reads a `timestamp` as the wall time of `zone`, and a function only Trino has, such as `json_extract_scalar`, fails the query. The session is in UTC here too.
+- **Results.** A column without an alias has DuckDB's name (`(1 + 1)`, `count_star()`), `Type` is DuckDB's type (`INTEGER`, `DECIMAL(10,2)`, `INTEGER[]`), and values are returned as DuckDB writes them (`2026-12-02 10:00:00`).
+- **Statements.** A statement that starts with `FROM`, `SUMMARIZE`, `TABLE`, `PIVOT`, `UNPIVOT` or a parenthesis returns rows as well, and the query of a `CREATE TABLE AS` can start with `FROM`. A `PIVOT` has to list its values (`ON b IN ('x')`).
+- **Partition projection.** A query that reads a table with `projection.enabled` set to `true` fails (one that needs no row of it, as with `LIMIT 0`, returns none). To read the table, set the property to `false` and register its partitions.
+- **Executions.** `GetQueryExecution` reports `DuckDB` as the selected and effective engine version, and a query keeps the engine it ran on when its workgroup changes.
+
+Where Floci differs from an Athena DuckDB workgroup:
+
+- `CREATE TABLE` and the other DDL keep the forms described below; DuckDB's own table properties, such as `type = 'HIVE'`, which Athena asks for in a `CREATE TABLE AS`, are refused.
+- `PREPARE` and `EXECUTE` work, and an execution parameter may be an expression, where Athena takes a single constant.
+- `EngineVersion` on `StartQueryExecution` is ignored, so only the workgroup selects the engine, and `ListEngineVersions` is not supported.
+- The sidecar's DuckDB names some columns differently (`main.list_value(1, 2)` for `list_value(1, 2)`), reports an untyped `NULL` as `INTEGER`, words its errors its own way, and has no `cardinality` for an array.
 
 ## Format inference
 
@@ -250,7 +269,7 @@ A table whose location holds no data, or only folder markers (keys ending in `/`
 
 ## Partition projection
 
-A Glue table with `projection.enabled` set to `true` is read the way Athena reads it, from its partition layout rather than from its whole location:
+A Glue table with `projection.enabled` set to `true` is read the way Athena reads it, from its partition layout rather than from its whole location (a [DuckDB workgroup](#duckdb-workgroups) refuses it, as on Athena):
 
 - **Read path**: only the partition folders are read, `<location>/<key>=*/...` in the default `column=value` layout, or the `storage.location.template` with each `${key}` placeholder as a wildcard (one per folder, for a `date` format that holds slashes). Anything else stored under the location, such as query results, is not read as table data.
 - **Partition values**: in the default layout, DuckDB's Hive partitioning supplies each key's value, read as text and cast to the key's declared type, so a `string` key holding `2026-11-14` stays a string; a folder whose value the key's type cannot hold (`dt=latest` for a `date`) is not read. A `date` or `timestamp` key whose date projection sets a `format` is parsed with it in either layout (`dt=20261116` for `yyyyMMdd`); a format using pattern letters other than `yyyy`, `yy`, `MM`, `dd`, `HH`, `mm` and `ss` is cast as an ISO value. With a template, the view takes each value from the object's S3 path by matching it against the template, and casts it to the key's declared type. A `date` projection whose `format` holds slashes (`yyyy/MM/dd/HH`, the Firehose layout) spans that many folders behind one placeholder. A repeated placeholder must hold the same value at each occurrence, and an object whose path value does not parse as its key's type is not read.

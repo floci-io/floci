@@ -628,4 +628,44 @@ class AthenaTest {
         assertThatThrownBy(() -> athena.getDataCatalog(r -> r.name(name)))
                 .isInstanceOf(InvalidRequestException.class);
     }
+
+    @Test
+    @Order(18)
+    @DisplayName("a query in a DuckDB work group runs as DuckDB SQL and returns DuckDB's names, types and values")
+    void aDuckDbWorkGroupRunsItsQueriesAsDuckDbSql() throws InterruptedException {
+        String groupName = TestFixtures.uniqueName("sdk-duckdb");
+        athena.createWorkGroup(r -> r.name(groupName)
+                .configuration(c -> c.engineVersion(v -> v.selectedEngineVersion("DuckDB"))));
+        try {
+            // Engine version 3 counts no whole day between the two values.
+            String id = athena.startQueryExecution(StartQueryExecutionRequest.builder()
+                    .queryString("SELECT date_diff('day', TIMESTAMP '2026-12-02 23:00:00', "
+                            + "TIMESTAMP '2026-12-03 01:00:00') AS d, TIMESTAMP '2026-12-02 10:00:00' AS ts, 1 + 1")
+                    .workGroup(groupName)
+                    .resultConfiguration(ResultConfiguration.builder()
+                            .outputLocation("s3://floci-athena-results/sdk-tests/")
+                            .build())
+                    .build()).queryExecutionId();
+
+            QueryExecutionStatus status = TestFixtures.awaitAthenaQueryTerminal(athena, id, Duration.ofSeconds(60));
+            assertThat(status.state())
+                    .as("Athena query did not succeed: %s", status.stateChangeReason())
+                    .isEqualTo(QueryExecutionState.SUCCEEDED);
+            EngineVersion engineVersion =
+                    athena.getQueryExecution(r -> r.queryExecutionId(id)).queryExecution().engineVersion();
+            assertThat(engineVersion.selectedEngineVersion()).isEqualTo("DuckDB");
+            assertThat(engineVersion.effectiveEngineVersion()).isEqualTo("DuckDB");
+
+            ResultSet results = athena.getQueryResults(r -> r.queryExecutionId(id)).resultSet();
+            assertThat(results.resultSetMetadata().columnInfo()).extracting(ColumnInfo::name)
+                    .containsExactly("d", "ts", "(1 + 1)");
+            assertThat(results.resultSetMetadata().columnInfo()).extracting(ColumnInfo::type)
+                    .containsExactly("BIGINT", "TIMESTAMP", "INTEGER");
+            assertThat(results.rows()).hasSize(2);
+            assertThat(results.rows().get(1).data()).extracting(Datum::varCharValue)
+                    .containsExactly("1", "2026-12-02 10:00:00", "2");
+        } finally {
+            athena.deleteWorkGroup(r -> r.workGroup(groupName).recursiveDeleteOption(true));
+        }
+    }
 }
