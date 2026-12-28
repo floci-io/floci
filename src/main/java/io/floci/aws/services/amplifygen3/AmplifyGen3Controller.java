@@ -4,6 +4,8 @@ import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.services.amplifygen3.model.Gen3Alias;
+import io.floci.aws.services.amplifygen3.model.Gen3Alias.Rollout;
 import io.floci.aws.services.amplifygen3.model.Gen3App;
 import io.floci.aws.services.amplifygen3.model.Gen3Deployment;
 import io.floci.aws.services.amplifygen3.model.Gen3Environment;
@@ -42,16 +44,18 @@ public class AmplifyGen3Controller {
     private final AmplifyGen3Service service;
     private final Gen3SourceUploads uploads;
     private final Gen3Deployments deployments;
+    private final Gen3Aliases aliases;
     private final RegionResolver regionResolver;
     private final ObjectMapper objectMapper;
 
     @Inject
     public AmplifyGen3Controller(AmplifyGen3Service service, Gen3SourceUploads uploads,
-                                 Gen3Deployments deployments, RegionResolver regionResolver,
-                                 ObjectMapper objectMapper) {
+                                 Gen3Deployments deployments, Gen3Aliases aliases,
+                                 RegionResolver regionResolver, ObjectMapper objectMapper) {
         this.service = service;
         this.uploads = uploads;
         this.deployments = deployments;
+        this.aliases = aliases;
         this.regionResolver = regionResolver;
         this.objectMapper = objectMapper;
     }
@@ -244,6 +248,9 @@ public class AmplifyGen3Controller {
             default -> deployment.status();
         });
         times(step, deployment);
+        ArrayNode serving = node.putArray("Aliases");
+        aliases.list(appName, name, null, null, region(headers)).items().stream()
+                .filter(alias -> alias.serves(id)).forEach(alias -> serving.add(aliasNode(alias)));
         return ok(node);
     }
 
@@ -256,6 +263,100 @@ public class AmplifyGen3Controller {
         return ok(object());
     }
 
+    @GET
+    @Path(ENVIRONMENT + "/aliases")
+    public Response listAliases(@Context HttpHeaders headers, @PathParam("appName") String appName,
+                                @PathParam("environmentName") String name,
+                                @QueryParam("maxResults") String maxResults,
+                                @QueryParam("nextToken") String nextToken) {
+        return page("Aliases", aliases.list(appName, name, size(maxResults), nextToken, region(headers)),
+                this::aliasNode);
+    }
+
+    @GET
+    @Path(ENVIRONMENT + "/aliases/{aliasName}")
+    public Response getAlias(@Context HttpHeaders headers, @PathParam("appName") String appName,
+                             @PathParam("environmentName") String name, @PathParam("aliasName") String aliasName) {
+        Gen3Alias alias = aliases.get(appName, name, aliasName, region(headers));
+        ObjectNode node = aliasNode(alias);
+        node.putObject("GradualRolloutConfig").putObject("PresetConfig").put("Preset", alias.preset());
+        if (alias.rollout() != null) {
+            node.set("GradualRolloutState", rolloutNode(alias.rollout()));
+        }
+        return ok(node);
+    }
+
+    @PATCH
+    @Path(ENVIRONMENT + "/aliases/{aliasName}")
+    public Response updateAliasRouting(@Context HttpHeaders headers, @PathParam("appName") String appName,
+                                       @PathParam("environmentName") String name,
+                                       @PathParam("aliasName") String aliasName, String body) {
+        Gen3Alias alias = aliases.route(appName, name, aliasName, members(body), region(headers));
+        ObjectNode node = object();
+        if (alias.rollout() != null) {
+            node.set("GradualRolloutState", rolloutNode(alias.rollout()));
+        }
+        return ok(node);
+    }
+
+    @DELETE
+    @Path(ENVIRONMENT + "/aliases/{aliasName}")
+    public Response deleteAlias(@Context HttpHeaders headers, @PathParam("appName") String appName,
+                                @PathParam("environmentName") String name, @PathParam("aliasName") String aliasName) {
+        aliases.delete(appName, name, aliasName, region(headers));
+        return ok(object());
+    }
+
+    @POST
+    @Path(ENVIRONMENT + "/aliases/{aliasName}/rollout/cancel")
+    public Response cancelGradualRollout(@Context HttpHeaders headers, @PathParam("appName") String appName,
+                                         @PathParam("environmentName") String name,
+                                         @PathParam("aliasName") String aliasName) {
+        aliases.cancelRollout(appName, name, aliasName, region(headers));
+        return ok(object());
+    }
+
+    @POST
+    @Path("/runtime/reset-cache")
+    public Response resetCache(@Context HttpHeaders headers, String body) {
+        deployments.checkCacheRequest("ResetCache", members(body), region(headers));
+        return Response.accepted(object()).build();
+    }
+
+    @POST
+    @Path("/runtime/start-cache-revalidation")
+    public Response startCacheRevalidation(@Context HttpHeaders headers, String body) {
+        deployments.checkCacheRequest("StartCacheRevalidation", members(body), region(headers));
+        return Response.accepted(object()).build();
+    }
+
+    private ObjectNode aliasNode(Gen3Alias alias) {
+        ObjectNode node = object().put("AliasName", alias.name()).put("AliasArn", alias.arn())
+                .put("Type", "ENVIRONMENT").put("Url", "https://" + alias.host());
+        node.set("RoutingConfig", routingNode(alias.deploymentId()));
+        return node.put("CreatedAt", alias.createdAt()).put("UpdatedAt", alias.updatedAt());
+    }
+
+    private ArrayNode routingNode(String deploymentId) {
+        ArrayNode routing = objectMapper.createArrayNode();
+        routing.addObject().put("DeploymentId", deploymentId).put("Weight", 100);
+        return routing;
+    }
+
+    private ObjectNode rolloutNode(Rollout rollout) {
+        ObjectNode node = object().put("Status", rollout.status());
+        node.set("SourceRoutingConfig", routingNode(rollout.sourceId()));
+        node.set("TargetRoutingConfig", routingNode(rollout.targetId()));
+        ArrayNode schedule = node.putArray("Schedule");
+        rollout.stages().forEach(stage -> schedule.addObject().put("Weight", stage.weight())
+                .put("EffectiveAt", stage.effectiveAt()));
+        node.put("CurrentStageIndex", rollout.stageAt(aliases.now())).put("StartedAt", rollout.startedAt());
+        if (rollout.endedAt() != null) {
+            node.put("EndedAt", rollout.endedAt());
+        }
+        return node;
+    }
+
     private ObjectNode deploymentNode(Gen3Deployment deployment) {
         ObjectNode node = object().put("AppName", deployment.appName()).put("DeploymentId", deployment.id())
                 .put("DeploymentArn", deployment.arn()).put("EnvironmentName", deployment.environmentName());
@@ -266,7 +367,7 @@ public class AmplifyGen3Controller {
         }
         node.put("Status", deployment.status());
         if (Gen3Deployment.SUCCEEDED.equals(deployment.status())) {
-            node.put("DomainName", deployment.id() + "--" + deployment.appName() + ".amplify.app");
+            node.put("DomainName", Gen3Aliases.hostOf(deployment.id() + "--" + deployment.appName()));
         }
         node.put("CreatedAt", deployment.createdAt());
         times(node, deployment);

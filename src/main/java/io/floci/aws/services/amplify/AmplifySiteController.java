@@ -13,8 +13,6 @@ import io.floci.aws.services.amplify.AmplifySite.Answer;
 import io.floci.aws.services.amplify.AmplifySite.ServerCall;
 import io.floci.aws.services.amplify.AmplifySiteFilter.Visit;
 import io.floci.aws.services.amplify.AmplifyVisits.Visited;
-import io.floci.aws.services.s3.S3Service;
-import io.floci.aws.services.s3.model.S3Object;
 import io.quarkus.vertx.http.runtime.CurrentVertxRequest;
 import io.smallrye.common.annotation.RunOnVirtualThread;
 import io.vertx.core.MultiMap;
@@ -189,26 +187,8 @@ public class AmplifySiteController {
             response.header(HttpHeaders.LOCATION, answer.location());
         }
         if (answer.key() != null) {
-            S3Service.ObjectRead read = files.open(answer.bucket(), answer.key());
-            S3Object file = read.object();
-            response.header(HttpHeaders.CONTENT_TYPE, file.getContentType())
-                    .header(HttpHeaders.ETAG, file.getETag());
-            boolean unchanged = answer.status() == 200
-                    && file.getETag().equals(headers.getHeaderString(HttpHeaders.IF_NONE_MATCH));
-            if (unchanged) {
-                response.status(304);
-            } else {
-                response.header(HttpHeaders.CONTENT_LENGTH, file.getSize());
-            }
-            if (HttpMethod.HEAD.equals(method) || unchanged) {
-                close(read);
-            } else {
-                response.entity((StreamingOutput) out -> {
-                    try (read) {
-                        read.body().transferTo(out);
-                    }
-                });
-            }
+            SiteFileResponse.add(response, files.open(answer.bucket(), answer.key()), answer.status(), method,
+                    headers.getHeaderString(HttpHeaders.IF_NONE_MATCH));
         }
         setAll(response, answer.headers());
         return response.build();

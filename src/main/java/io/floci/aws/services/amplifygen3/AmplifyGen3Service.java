@@ -217,7 +217,7 @@ public class AmplifyGen3Service implements Resettable, TagHandler {
         synchronized (lock) {
             requireApp(name, region);
             apps.delete(key(region, name));
-            deployments.ofApp(region, name).forEach(deployments::delete);
+            deployments.deleteOfApp(region, name);
         }
     }
 
@@ -264,6 +264,7 @@ public class AmplifyGen3Service implements Resettable, TagHandler {
             Gen3Environment environment = requireEnvironment(app, name);
             ObjectNode settings = environment.settings().deepCopy();
             Gen3Settings.updateEnvironment(settings, request, app.settings());
+            Gen3Settings.checkRollout(environment.type(), Gen3Settings.preset(settings));
             deliverAccessLogs(appName, name, settings, region);
             Gen3Environment changed = environment.withSettings(settings, now());
             apps.put(key(region, appName), app.withEnvironment(changed));
@@ -279,7 +280,7 @@ public class AmplifyGen3Service implements Resettable, TagHandler {
                 throw Gen3Settings.invalid("Environment '" + name + "' cannot be deleted: every app has it.");
             }
             apps.put(key(region, appName), app.withoutEnvironment(name));
-            deployments.ofEnvironment(region, appName, name).forEach(deployments::delete);
+            deployments.deleteOfEnvironment(region, appName, name);
         }
     }
 

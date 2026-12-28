@@ -57,7 +57,7 @@ public class AmplifySiteFilter implements ContainerRequestFilter {
     }
 
     /** Whether a filter for custom domains or distributions, which run before this one, took the request. */
-    private static boolean isRouted(ContainerRequestContext request) {
+    public static boolean isRouted(ContainerRequestContext request) {
         return Boolean.TRUE.equals(request.getProperty(ApiGatewayCustomDomainFilter.ROUTED_PROPERTY))
                 || Boolean.TRUE.equals(request.getProperty(CloudFrontDistributionFilter.ROUTED_PROPERTY))
                 || request.getProperty(CognitoCustomDomainFilter.POOL_PROPERTY) != null;

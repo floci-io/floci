@@ -209,13 +209,13 @@ public class AmplifySiteFiles {
     }
 
     /** The first {@code limit} bytes of an object. */
-    byte[] head(String bucket, String key, int limit) throws IOException {
+    public byte[] head(String bucket, String key, int limit) throws IOException {
         try (S3Service.ObjectRead read = s3Service.openObject(bucket, key, null)) {
             return read.body().readNBytes(limit);
         }
     }
 
-    S3Service.ObjectRead open(String bucket, String key) {
+    public S3Service.ObjectRead open(String bucket, String key) {
         return s3Service.openObject(bucket, key, null);
     }
 

@@ -73,7 +73,7 @@ final class Gen3Settings {
         ObjectNode settings = MAPPER.createObjectNode();
         settings.put("EnvironmentRoleArn", roleArn);
         settings.put("EnvironmentRolePermissionMode", permissionMode == null ? "SCOPED" : permissionMode);
-        settings.putObject("GradualRolloutConfig").putObject("PresetConfig").put("Preset", "ALL_AT_ONCE");
+        settings.putObject("GradualRolloutConfig").putObject("PresetConfig").put("Preset", Gen3Rollouts.ALL_AT_ONCE);
         settings.putObject("NetworkConfig");
         ObjectNode web = settings.putObject("Web");
         ObjectNode logs = web.putObject("AccessLogConfig");
@@ -109,6 +109,18 @@ final class Gen3Settings {
         }
         updateSource(settings, request.path("SourceConfig"), appSettings);
         updateBackend(settings, request.path("Backend"), appSettings);
+    }
+
+    static String preset(JsonNode settings) {
+        return settings.path("GradualRolloutConfig").path("PresetConfig").path("Preset")
+                .stringValue(Gen3Rollouts.ALL_AT_ONCE);
+    }
+
+    /** Refuses a gradual rollout for the preview environment (Amplify User Guide, "Gradual deployments"). */
+    static void checkRollout(String environmentType, String preset) {
+        if (PREVIEW.equals(environmentType) && !Gen3Rollouts.ALL_AT_ONCE.equals(preset)) {
+            throw invalid("Gradual rollouts are not supported on the preview environment.");
+        }
     }
 
     private static void updateSource(ObjectNode settings, JsonNode source, ObjectNode appSettings) {

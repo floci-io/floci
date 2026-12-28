@@ -1,5 +1,6 @@
 package io.floci.aws.services.amplifygen3;
 
+import io.floci.aws.config.TlsCertificateManager;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.EpochSeconds;
 import io.floci.aws.core.common.PaginatedResult;
@@ -8,6 +9,7 @@ import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.concurrent.WorkerResetFence;
 import io.floci.aws.services.amplify.AmplifyJobStore;
 import io.floci.aws.services.amplify.AmplifySiteFiles;
+import io.floci.aws.services.amplifygen3.model.Gen3Alias;
 import io.floci.aws.services.amplifygen3.model.Gen3Deployment;
 import io.floci.aws.services.amplifygen3.model.Gen3Environment;
 import io.floci.aws.services.amplifygen3.model.Gen3SourceUpload;
@@ -46,6 +48,9 @@ public class Gen3Deployments implements Resettable {
 
     private final AmplifyGen3Service gen3;
     private final Gen3DeploymentStore deployments;
+    private final Gen3Aliases aliases;
+    private final Gen3Site site;
+    private final TlsCertificateManager certificates;
     private final Gen3SourceUploads uploads;
     private final AmplifyJobStore buckets;
     private final AmplifySiteFiles siteFiles;
@@ -60,18 +65,23 @@ public class Gen3Deployments implements Resettable {
                     "Deployments are not accepted while the emulator is resetting.", 429));
 
     @Inject
-    public Gen3Deployments(AmplifyGen3Service gen3, Gen3DeploymentStore deployments, Gen3SourceUploads uploads,
+    public Gen3Deployments(AmplifyGen3Service gen3, Gen3DeploymentStore deployments, Gen3Aliases aliases,
+                           Gen3Site site, TlsCertificateManager certificates, Gen3SourceUploads uploads,
                            AmplifyJobStore buckets, AmplifySiteFiles siteFiles, RegionResolver regionResolver,
                            Clock clock) {
-        this(gen3, deployments, uploads, buckets, siteFiles, regionResolver, clock,
+        this(gen3, deployments, aliases, site, certificates, uploads, buckets, siteFiles, regionResolver, clock,
                 task -> Thread.ofVirtual().start(task));
     }
 
-    Gen3Deployments(AmplifyGen3Service gen3, Gen3DeploymentStore deployments, Gen3SourceUploads uploads,
-                    AmplifyJobStore buckets, AmplifySiteFiles siteFiles, RegionResolver regionResolver, Clock clock,
-                    Executor workers) {
+    Gen3Deployments(AmplifyGen3Service gen3, Gen3DeploymentStore deployments, Gen3Aliases aliases,
+                    Gen3Site site, TlsCertificateManager certificates, Gen3SourceUploads uploads,
+                    AmplifyJobStore buckets, AmplifySiteFiles siteFiles,
+                    RegionResolver regionResolver, Clock clock, Executor workers) {
         this.gen3 = gen3;
         this.deployments = deployments;
+        this.aliases = aliases;
+        this.site = site;
+        this.certificates = certificates;
         this.uploads = uploads;
         this.buckets = buckets;
         this.siteFiles = siteFiles;
@@ -101,6 +111,7 @@ public class Gen3Deployments implements Resettable {
                 environment.arn() + "/deployment/" + id, upload.id(), PREBUILT,
                 request.path("Description").stringValue(null), tags, environment.variables(), Gen3Deployment.QUEUED,
                 null, null, now(), null, null, null);
+        certificates.ensureHosts(Gen3Site.LOCAL_HOSTS);
         // Before the locks, since a large zip takes a while.
         deployments.copyZip(Gen3SourceUploads.objectKey(upload.id()), created);
         try {
@@ -167,7 +178,7 @@ public class Gen3Deployments implements Resettable {
                 nextToken);
     }
 
-    /** Deletes a deployment with its site. One that is being deployed is refused. */
+    /** Deletes a deployment with its site. One that is being deployed or serves traffic is refused. */
     public void delete(String appName, String environmentName, String id, String region) {
         AmplifyGen3RequestShapes.check("DeleteDeployment", identified(appName, environmentName, id));
         synchronized (gen3.lock()) {
@@ -175,8 +186,19 @@ public class Gen3Deployments implements Resettable {
             if (Gen3Deployment.IN_PROGRESS.equals(deployment.status())) {
                 throw new AwsException("ConflictException", "Deployment '" + id + "' is in progress.", 409);
             }
+            if (aliases.current(region, appName, environmentName).filter(alias -> alias.serves(id)).isPresent()) {
+                throw new AwsException("ConflictException",
+                        "Deployment '" + id + "' serves traffic. Route its alias to another deployment first.", 409);
+            }
             deployments.delete(deployment);
         }
+    }
+
+    /** Checks a request to reset or revalidate a cache. Floci caches no site, so there is nothing left to do. */
+    public void checkCacheRequest(String operation, JsonNode request, String region) {
+        AmplifyGen3RequestShapes.check(operation, request);
+        require(request.get("AppName").stringValue(), request.get("EnvironmentName").stringValue(),
+                request.get("DeploymentId").stringValue(), region);
     }
 
     // ------------------------------------------------------------- deploying
@@ -210,6 +232,7 @@ public class Gen3Deployments implements Resettable {
             if (siteFiles.exists(bucket, zip)) {
                 siteFiles.deployZip(bucket, zip, Gen3DeploymentStore.siteFolder(deployment), MAX_FILES, MAX_FILE_BYTES,
                         () -> resetFence.isCurrent(generation));
+                site.rules(bucket, Gen3DeploymentStore.siteFolder(deployment), deployment.environmentName());
                 status = Gen3Deployment.SUCCEEDED;
                 reason = null;
                 code = null;
@@ -220,7 +243,11 @@ public class Gen3Deployments implements Resettable {
         } catch (IOException | RuntimeException e) {
             LOG.warnv(e, "Amplify Gen 3 deployment {0} failed", deployment.arn());
             reason = e.getMessage();
-            code = e instanceof IOException ? "SOURCE_DOWNLOAD_FAILED" : "INTERNAL_SERVICE_ERROR";
+            code = switch (e) {
+                case IOException unreadable -> "SOURCE_DOWNLOAD_FAILED";
+                case IllegalArgumentException invalid -> "CONFIG_RETRIEVAL_FAILED";
+                default -> "INTERNAL_SERVICE_ERROR";
+            };
         }
         End end = end(deployment, generation, status, reason, code);
         deployments.deleteZip(deployment);
@@ -246,9 +273,16 @@ public class Gen3Deployments implements Resettable {
             if (current.isEmpty() || !resetFence.isCurrent(generation)) {
                 return new End(false, Optional.empty());
             }
-            deployments.put(current.get().ended(status, reason, code, now()));
+            Gen3Deployment ended = current.get().ended(status, reason, code, now());
+            deployments.put(ended);
+            if (Gen3Deployment.SUCCEEDED.equals(status)) {
+                aliases.deployed(ended);
+            }
+            Optional<Gen3Alias> alias = aliases.current(deployment.region(), deployment.appName(),
+                    deployment.environmentName());
             deployments.ofEnvironment(deployment.region(), deployment.appName(), deployment.environmentName()).stream()
-                    .filter(kept -> Gen3Deployment.SUCCEEDED.equals(kept.status())).skip(RETAINED).forEach(old -> {
+                    .filter(kept -> Gen3Deployment.SUCCEEDED.equals(kept.status())).skip(RETAINED)
+                    .filter(old -> alias.isEmpty() || !alias.get().serves(old.id())).forEach(old -> {
                         deployments.put(old.expired(now()));
                         deployments.deleteSite(old);
                     });
