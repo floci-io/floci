@@ -229,7 +229,7 @@ A workgroup whose `EngineVersion.SelectedEngineVersion` is exactly `DuckDB` runs
 - **Functions.** They are DuckDB's own: `date_diff` counts the unit boundaries between two values, `ts AT TIME ZONE zone` reads a `timestamp` as the wall time of `zone`, and a function only Trino has, such as `json_extract_scalar`, fails the query. The session is in UTC here too.
 - **Results.** A column without an alias has DuckDB's name (`(1 + 1)`, `count_star()`), `Type` is DuckDB's type (`INTEGER`, `DECIMAL(10,2)`, `INTEGER[]`), and values are returned as DuckDB writes them (`2026-12-02 10:00:00`).
 - **Statements.** A statement that starts with `FROM`, `SUMMARIZE`, `TABLE`, `PIVOT`, `UNPIVOT` or a parenthesis returns rows as well, and the query of a `CREATE TABLE AS` can start with `FROM`. A `PIVOT` has to list its values (`ON b IN ('x')`).
-- **Partition projection.** A query that reads a table with `projection.enabled` set to `true` fails. To read the table, set the property to `false` and register its partitions.
+- **Partition projection.** A query that reads a table with `projection.enabled` set to `true` fails (one that needs no row of it, as with `LIMIT 0`, returns none). To read the table, set the property to `false` and register its partitions.
 - **Executions.** `GetQueryExecution` reports `DuckDB` as the selected and effective engine version, and a query keeps the engine it ran on when its workgroup changes.
 
 Where Floci differs from an Athena DuckDB workgroup:

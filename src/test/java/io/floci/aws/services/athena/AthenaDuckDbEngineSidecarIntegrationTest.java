@@ -8,6 +8,8 @@ import io.floci.aws.services.athena.model.ResultSet;
 import io.floci.aws.services.glue.GlueService;
 import io.floci.aws.services.glue.model.Column;
 import io.floci.aws.services.glue.model.Database;
+import io.floci.aws.services.glue.model.StorageDescriptor;
+import io.floci.aws.services.glue.model.Table;
 import io.floci.aws.testing.SidecarContainersProfile;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
@@ -18,6 +20,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
+import java.util.Map;
 
 import static io.floci.aws.services.athena.AthenaResultSets.types;
 import static io.floci.aws.services.athena.AthenaResultSets.values;
@@ -135,6 +138,44 @@ class AthenaDuckDbEngineSidecarIntegrationTest {
 
         run(duckDb, "CREATE TABLE copied AS FROM days");
         assertEquals(List.of(List.of("id", "d"), List.of("1", "1")), values(run(duckDb, "TABLE copied")));
+    }
+
+    /** Athena refuses the query whatever the table's keys are and whatever it filters. */
+    @Test
+    void aTableWithPartitionProjectionIsNotRead() {
+        Table events = new Table();
+        events.setName("events");
+        StorageDescriptor storage = new StorageDescriptor();
+        storage.setLocation("s3://athena-duckdb-engine/events/");
+        storage.setColumns(List.of(new Column("id", "int")));
+        events.setStorageDescriptor(storage);
+        events.setPartitionKeys(List.of(new Column("tenant", "string")));
+        events.setParameters(Map.of("projection.enabled", "true", "projection.tenant.type", "injected"));
+        RequestScopes.runAs(ACCOUNT, REGION, () -> glue.createTable(database, events));
+
+        String error = "Glue table '" + database + ".events' uses Athena partition projection (projection.enabled), "
+                + "which is not supported yet: ";
+        for (String sql : List.of("SELECT id FROM events", "SELECT id FROM events WHERE tenant = 'abc'",
+                "SELECT count(*) FROM events", "FROM events SELECT id WHERE tenant IS NULL", "TABLE events",
+                "SUMMARIZE events", "PIVOT events ON tenant IN ('abc') USING sum(id)", "UNPIVOT events ON id",
+                "SELECT 1 WHERE EXISTS (FROM events)", "CREATE TABLE copied AS SELECT id FROM events")) {
+            assertRefused(error, sql, database);
+        }
+        assertRefused(error, "SELECT id FROM " + database + ".events", "default");
+
+        assertEquals(List.of(List.of("id"), List.of("1")),
+                values(run(duckDb, "WITH events AS (SELECT 1 AS id) SELECT id FROM events")));
+        assertEquals(List.of(List.of("FROM events"), List.of("TABLE events")),
+                values(run(duckDb, "SELECT $$TABLE events$$ AS \"FROM events\"")));
+    }
+
+    private void assertRefused(String error, String sql, String contextDatabase) {
+        QueryExecutionContext context = new QueryExecutionContext();
+        context.setDatabase(contextDatabase);
+        QueryExecution execution = athena.executeIn(duckDb, sql, context);
+        assertEquals(QueryExecutionState.FAILED, execution.getStatus().getState(), sql);
+        assertTrue(execution.getStatus().getStateChangeReason().contains(error),
+                sql + ": " + execution.getStatus().getStateChangeReason());
     }
 
     private ResultSet run(String workGroup, String sql) {

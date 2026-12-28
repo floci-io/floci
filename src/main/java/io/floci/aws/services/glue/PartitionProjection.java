@@ -51,31 +51,6 @@ public final class PartitionProjection {
                     "(?:SELECT|FROM|WHERE|GROUP|HAVING|ORDER|LIMIT|OFFSET|UNION|INTERSECT|EXCEPT|JOIN|ON|USING|WINDOW|QUALIFY|FETCH)"),
             Pattern.CASE_INSENSITIVE);
 
-    private static final String IDENTIFIER = "(?:[A-Za-z_][A-Za-z0-9_$]*|\"(?:\"\"|[^\"])+\"|`[^`]+`)";
-
-    /**
-     * What a table's name follows where a query reads it. DuckDB SQL also reads one without a {@code FROM}, as in
-     * {@code SUMMARIZE t}, {@code PIVOT t ON a IN (1) USING sum(b)} or {@code TABLE t}; a {@code TABLE} is that only
-     * where a query can start, as after {@code INSERT INTO dst}, not in {@code SHOW CREATE TABLE t}.
-     */
-    private static final String SOURCE_KEYWORD = "(?:"
-            + KEYWORD_BOUNDS.formatted("(?:FROM|JOIN|SUMMARIZE|PIVOT|UNPIVOT|PIVOT_WIDER|PIVOT_LONGER)")
-            + "|(?:^|[()]|"
-            + KEYWORD_BOUNDS.formatted("(?:SUMMARIZE|INTERSECT|EXCEPT|(?:UNION|ALL|DISTINCT)(?:\\s+BY\\s+NAME)?)")
-            + "|" + KEYWORD_BOUNDS.formatted("INTO") + "\\s+" + IDENTIFIER + "(?:\\s*\\.\\s*" + IDENTIFIER + ")*"
-            + "(?:\\s+BY\\s+(?:NAME|POSITION))?)\\s*" + KEYWORD_BOUNDS.formatted("TABLE") + ")";
-
-    /** A quoted identifier, in which a keyword is only part of the name; a doubled quote in it makes two matches. */
-    private static final String QUOTED_IDENTIFIER = "\"[^\"]*\"|`[^`]*`";
-
-    /** A string DuckDB SQL writes as {@code $$...$$} or {@code $tag$...$tag$}. */
-    private static final Pattern DOLLAR_QUOTED = Pattern.compile(
-            "(?<![A-Za-z0-9_$])(\\$(?:[A-Za-z_][A-Za-z0-9_]*)?\\$).*?\\1", Pattern.DOTALL);
-
-    /** An {@code IS [NOT] DISTINCT FROM}, whose {@code FROM} starts no clause; group 1 is what precedes that. */
-    private static final Pattern DISTINCT_FROM = Pattern.compile(
-            KEYWORD_BOUNDS.formatted("(IS\\s+(?:NOT\\s+)?DISTINCT\\s+)FROM"), Pattern.CASE_INSENSITIVE);
-
     private static final Set<String> TABLE_ALIAS_KEYWORDS = Set.of("where", "join", "inner", "left", "right",
             "full", "cross", "on", "group", "having", "order", "limit", "offset", "union", "intersect",
             "except", "window", "qualify", "fetch", "using", "natural", "lateral", "tablesample");
@@ -255,7 +230,7 @@ public final class PartitionProjection {
         if (query == null || tables == null) {
             return;
         }
-        String code = sourceCode(query);
+        String code = maskLiteralsAndComments(query);
         for (Table table : tables) {
             if (table == null || table.getName() == null || !hasIncompleteLocationTemplate(table)
                     || tableAliases(code, table.getName()).isEmpty()) {
@@ -265,29 +240,6 @@ public final class PartitionProjection {
                     "INVALID_TABLE_PROPERTY: The '" + LOCATION_TEMPLATE + "' table property must contain "
                             + "templates for all partition columns! Table: " + table.getDatabaseName() + "."
                             + table.getName() + " Template: " + parameter(table, LOCATION_TEMPLATE), 400);
-        }
-    }
-
-    /**
-     * Fails a query in DuckDB SQL that names a table with partition projection, with the error Athena reports for it:
-     * its DuckDB engine reads no such table, whatever the query filters. Tables are matched as
-     * {@link #assertInjectedColumnsFiltered} matches them.
-     */
-    public static void assertNoneProjected(String query, List<Table> tables) {
-        if (query == null || tables == null) {
-            return;
-        }
-        String code = sourceCode(query);
-        for (Table table : tables) {
-            if (table == null || table.getName() == null || !enabled(table)
-                    || tableAliases(code, table.getName()).isEmpty()) {
-                continue;
-            }
-            throw new AwsException("InvalidRequestException", "Glue table '" + table.getDatabaseName() + "."
-                    + table.getName() + "' uses Athena partition projection (projection.enabled), which is not "
-                    + "supported yet: Athena derives its partitions from the projection.* parameters and ignores the "
-                    + "ones registered in Glue, so a scan of the registered ones would read no rows or the wrong "
-                    + "ones. Set projection.enabled to false and register the partitions to read it", 400);
         }
     }
 
@@ -366,7 +318,8 @@ public final class PartitionProjection {
         if (query == null || tables == null) {
             return;
         }
-        String code = sourceCode(query);
+        // Literals and comments are not code: a column name inside either constrains nothing.
+        String code = maskLiteralsAndComments(query);
         List<WhereScope> scopes = null;
         for (Table table : tables) {
             if (!enabled(table) || table.getName() == null || table.getPartitionKeys() == null) {
@@ -581,33 +534,16 @@ public final class PartitionProjection {
     }
 
     /**
-     * The query without what only looks like code or like a clause, every index where it was: a column name inside a
-     * literal or a comment constrains nothing, and the {@code FROM} of an {@code IS DISTINCT FROM} reads no table.
-     */
-    private static String sourceCode(String query) {
-        return DISTINCT_FROM.matcher(maskLiteralsAndComments(query)).replaceAll("$1" + " ".repeat("FROM".length()));
-    }
-
-    /**
-     * Blanks out string literals and comments, leaving everything else - and every index -
+     * Blanks out single-quoted literals and comments, leaving everything else - and every index -
      * where it was. Double-quoted and backquoted identifiers stay: those are references to a column,
-     * not text that happens to spell its name. A dollar-quoted string becomes a single-quoted one.
+     * not text that happens to spell its name.
      */
     private static String maskLiteralsAndComments(String sql) {
         char[] chars = sql.toCharArray();
-        Matcher dollarQuoted = DOLLAR_QUOTED.matcher(sql).useTransparentBounds(true);
         int i = 0;
         while (i < chars.length) {
             int end;
-            if (chars[i] == '"' || chars[i] == '`') {
-                // A quote or a dollar sign in an identifier starts no literal.
-                i = Math.max(i, sql.indexOf(chars[i], i + 1)) + 1;
-                continue;
-            } else if (chars[i] == '$' && dollarQuoted.region(i, chars.length).lookingAt()) {
-                end = dollarQuoted.end();
-                chars[i] = '\'';
-                chars[end - 1] = '\'';
-            } else if (chars[i] == '\'') {
+            if (chars[i] == '\'') {
                 end = i + 1;
                 while (end < chars.length) {
                     if (chars[end] != '\'') {
@@ -657,8 +593,8 @@ public final class PartitionProjection {
     }
 
     /**
-     * The alias, or the table's own name, under which each {@link #SOURCE_KEYWORD} or comma-separated source
-     * naming {@code tableName} appears. The name must end at an identifier boundary, so
+     * The alias, or the table's own name, under which each {@code FROM}, {@code JOIN} or comma-separated
+     * source naming {@code tableName} appears. The name must end at an identifier boundary, so
      * {@code events_daily} is not a reference to {@code events}.
      *
      * <p>TODO: this matches the query's text, not its resolved sources. A qualifier is not compared
@@ -673,17 +609,14 @@ public final class PartitionProjection {
         String identifier = identifierPattern(tableName);
         String qualifiedName = "(?:" + IDENTIFIER + "\\s*\\.\\s*)*" + identifier + "(?![A-Za-z0-9_$])";
         String aliasPart = "(?:\\s+(?:(AS)\\s+)?(" + IDENTIFIER + "))?";
-        // A quoted identifier is matched first, so the search goes on after it and not inside it.
-        Pattern keywordSource = Pattern.compile("(?i)" + QUOTED_IDENTIFIER + "|(?<source>" + SOURCE_KEYWORD + "\\s+"
-                + qualifiedName + ")" + aliasPart);
+        Pattern keywordSource = Pattern.compile("(?i)" + KEYWORD_BOUNDS.formatted("(?:FROM|JOIN)") + "\\s+"
+                + qualifiedName + aliasPart);
         Pattern commaSource = Pattern.compile("(?i),\\s*" + qualifiedName + aliasPart);
         List<String> aliases = new ArrayList<>();
         Matcher matcher = keywordSource.matcher(code);
         while (matcher.find()) {
-            if (matcher.group("source") != null) {
-                boolean hasAs = matcher.group(2) != null;
-                aliases.add(sourceName(matcher.group(3), hasAs, tableName));
-            }
+            boolean hasAs = matcher.group(1) != null;
+            aliases.add(sourceName(matcher.group(2), hasAs, tableName));
         }
         matcher = commaSource.matcher(code);
         while (matcher.find()) {
@@ -755,6 +688,8 @@ public final class PartitionProjection {
         }
         return "FROM".equals(clauseAtDepth.get(depth));
     }
+
+    private static final String IDENTIFIER = "(?:[A-Za-z_][A-Za-z0-9_$]*|\"(?:\"\"|[^\"])+\"|`[^`]+`)";
 
     private static String identifierPattern(String identifier) {
         String unquoted = unquoteIdentifier(identifier);

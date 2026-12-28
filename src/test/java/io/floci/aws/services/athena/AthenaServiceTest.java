@@ -408,7 +408,8 @@ class AthenaServiceTest {
 
     @Test
     void onlyTheDuckDbEngineVersionRunsAStatementAsWritten() {
-        when(ddlBuilder.build(any(), any())).thenReturn("VIEWS");
+        when(ddlBuilder.build(any(), any(), eq(false))).thenReturn("VIEWS");
+        when(ddlBuilder.build(any(), any(), eq(true))).thenReturn("DUCKDB VIEWS");
         String sql = "SELECT 1 + 1, date_parse('2026-12-02', '%Y-%m-%d')";
 
         for (String engineVersion : Arrays.asList(null, "AUTO", "Athena engine version 3", "duckdb")) {
@@ -422,7 +423,7 @@ class AthenaServiceTest {
 
         String id = runIn(workGroup("duck", "DuckDB"), sql);
 
-        verify(duckClient).execute(eq(sql + "\n"), eq("SET TimeZone = 'UTC';\nVIEWS"), any(), any(), any());
+        verify(duckClient).execute(eq(sql + "\n"), eq("SET TimeZone = 'UTC';\nDUCKDB VIEWS"), any(), any(), any());
         QueryExecution.EngineVersion engineVersion = service.getQueryExecution(REGION, id).getEngineVersion();
         assertEquals("DuckDB", engineVersion.getSelectedEngineVersion());
         assertEquals("DuckDB", engineVersion.getEffectiveEngineVersion());
@@ -724,7 +725,15 @@ class AthenaServiceTest {
      */
     @Test
     void anInjectedPartitionColumnIsCheckedAgainstTheBoundValue() throws Exception {
-        when(glueService.getTables("analytics")).thenReturn(List.of(injectedTenantTable()));
+        Table events = new Table();
+        events.setName("audit_events");
+        StorageDescriptor storage = new StorageDescriptor();
+        storage.setLocation("s3://lake/audit_events/");
+        storage.setColumns(List.of(column("id")));
+        events.setStorageDescriptor(storage);
+        events.setPartitionKeys(List.of(column("tenant")));
+        events.setParameters(Map.of("projection.enabled", "true", "projection.tenant.type", "injected"));
+        when(glueService.getTables("analytics")).thenReturn(List.of(events));
         String query = "SELECT id FROM audit_events WHERE tenant = ?";
 
         String unfiltered = service.startQueryExecution(query, "primary", context("analytics"),
@@ -738,37 +747,12 @@ class AthenaServiceTest {
                 new ResultConfiguration("s3://athena-results/"), List.of("'tenant'"));
         awaitState(filtered, QueryExecutionState.SUCCEEDED);
         verify(duckClient).execute(eq("SELECT id FROM audit_events WHERE tenant = 'tenant'\n"), any(), any(), any(), any());
-    }
 
-    /** Athena's DuckDB engine reads no table with partition projection, a filter on its injected key or not. */
-    @Test
-    void aDuckDbWorkGroupRefusesATableWithPartitionProjection() throws Exception {
-        when(glueService.getTables("analytics")).thenReturn(List.of(injectedTenantTable()));
-
-        String id = service.startQueryExecution("SELECT id FROM audit_events WHERE tenant = 'abc'",
-                workGroup("duck", "DuckDB"), context("analytics"), new ResultConfiguration("s3://athena-results/"),
-                List.of());
-        awaitState(id, QueryExecutionState.FAILED);
-
-        assertEquals("Glue table 'analytics.audit_events' uses Athena partition projection (projection.enabled), "
-                + "which is not supported yet: Athena derives its partitions from the projection.* parameters and "
-                + "ignores the ones registered in Glue, so a scan of the registered ones would read no rows or the "
-                + "wrong ones. Set projection.enabled to false and register the partitions to read it",
-                service.getQueryExecution(REGION, id).getStatus().getStateChangeReason());
-        verifyNoInteractions(duckClient);
-    }
-
-    private static Table injectedTenantTable() {
-        Table events = new Table();
-        events.setDatabaseName("analytics");
-        events.setName("audit_events");
-        StorageDescriptor storage = new StorageDescriptor();
-        storage.setLocation("s3://lake/audit_events/");
-        storage.setColumns(List.of(column("id")));
-        events.setStorageDescriptor(storage);
-        events.setPartitionKeys(List.of(column("tenant")));
-        events.setParameters(Map.of("projection.enabled", "true", "projection.tenant.type", "injected"));
-        return events;
+        // In a DuckDB work group the table's view refuses the query, whatever it filters.
+        String duckDb = service.startQueryExecution("TABLE audit_events", workGroup("duck", "DuckDB"),
+                context("analytics"), new ResultConfiguration("s3://athena-results/"), List.of());
+        awaitState(duckDb, QueryExecutionState.SUCCEEDED);
+        verify(duckClient).execute(eq("TABLE audit_events\n"), any(), any(), any(), any());
     }
 
     /** A value bound as an expression can name a table the query doesn't, and its view is set up all the same. */
@@ -779,7 +763,7 @@ class AthenaServiceTest {
         awaitState(id, QueryExecutionState.SUCCEEDED);
 
         String bound = "SELECT ((SELECT count(*) FROM events)) AS n";
-        verify(ddlBuilder).build("analytics", bound);
+        verify(ddlBuilder).build("analytics", bound, false);
         verify(icebergStatements).s3TablesAttachment(eq(bound), any(), eq("analytics"));
         verify(duckClient).execute(eq(bound + "\n"), any(), any(), any(), any());
     }

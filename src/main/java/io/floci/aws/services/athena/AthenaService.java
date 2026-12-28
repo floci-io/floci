@@ -418,10 +418,9 @@ public class AthenaService {
                     if (createTableAs != null && createTableAsExecutor.keepsExisting(createTableAs, database)) {
                         return null;
                     }
-                    List<Table> projectionTables = tablesForProjectionCheck(database);
-                    if (duckDbSql) {
-                        PartitionProjection.assertNoneProjected(statement, projectionTables);
-                    } else {
+                    // A DuckDB work group reads no table with partition projection: its view fails the query.
+                    if (!duckDbSql) {
+                        List<Table> projectionTables = tablesForProjectionCheck(database);
                         PartitionProjection.assertLocationTemplatesComplete(statement, projectionTables);
                         PartitionProjection.assertInjectedColumnsFiltered(statement, projectionTables);
                     }
@@ -436,7 +435,7 @@ public class AthenaService {
                                 + (icebergWrite != null ? icebergWrite.setupSql() : "")
                                 + (duckDbSql ? TrinoSqlCompatibility.SESSION_TIME_ZONE
                                         : TrinoSqlCompatibility.FUNCTION_MACROS)
-                                + ddlBuilder.build(database, statement)
+                                + ddlBuilder.build(database, statement, duckDbSql)
                                 + (s3Tables != null ? s3Tables.searchPathSql() : "");
                         if (createTableAs != null) {
                             ensureOutputBucket(reportedLocation);

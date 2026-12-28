@@ -255,6 +255,34 @@ class GlueViewDdlBuilderTest {
         assertTrue(ddl.contains("CREATE OR REPLACE VIEW \"audit\".\"healthy\""), ddl);
     }
 
+    /**
+     * Athena's DuckDB engine refuses a query that reads a table with partition projection, and no other. The error is
+     * the one it gave in us-west-2 on 2026-12-28.
+     */
+    @Test
+    void aProjectedTablesViewFailsAQueryInDuckDbSql() {
+        Table projected = projectingParquetTable("s3://b/missing/", Map.of("projection.enabled", "true",
+                "storage.location.template", "s3://b/missing/${region}/"));
+        Table healthy = tableWithColumns("healthy", "s3://b/healthy/", List.of(column("id")), null);
+        Database db = createDatabase("audit");
+        when(glueService.getDatabases()).thenReturn(List.of(db));
+        when(glueService.getTables("audit")).thenReturn(List.of(projected, healthy));
+
+        String ddl = builder.build(null, null, true);
+
+        assertEquals("CREATE SCHEMA IF NOT EXISTS \"audit\";\n"
+                + "CREATE OR REPLACE VIEW \"audit\".\"events\" AS SELECT CAST(floci_error AS VARCHAR) AS \"id\", "
+                + "CAST(floci_error AS VARCHAR) AS \"region\", CAST(floci_error AS DATE) AS \"dt\" "
+                + "FROM (SELECT error('Glue table ''audit.events'' uses Athena partition projection "
+                + "(projection.enabled), which is not supported yet: Athena derives its partitions from the "
+                + "projection.* parameters and ignores the ones registered in Glue, so a scan of the registered ones "
+                + "would read no rows or the wrong ones. Set projection.enabled to false and register the partitions "
+                + "to read it') AS floci_error) WHERE CAST(floci_error AS BOOLEAN);\n",
+                ddl.substring(0, ddl.indexOf("CREATE OR REPLACE VIEW \"audit\".\"healthy\"")));
+        projected.setParameters(Map.of("projection.enabled", "false"));
+        assertEquals(builder.build(null, null, false), builder.build(null, null, true));
+    }
+
     /** An Iceberg table reads through its metadata, so a template omitting a key costs it no view. */
     @Test
     void icebergTableWithAnIncompleteTemplateKeepsItsView() {
@@ -271,6 +299,7 @@ class GlueViewDdlBuilderTest {
         assertTrue(ddl.contains("CREATE OR REPLACE VIEW \"audit\".\"orders\" AS SELECT \"region\" AS \"region\", "
                 + "\"dt\" AS \"dt\" FROM iceberg_scan('s3://bucket/warehouse/orders/metadata/00001-abc.metadata.json');\n"),
                 ddl);
+        assertEquals(ddl, builder.build(null, null, true));
     }
 
     /**
