@@ -198,11 +198,11 @@ class AmplifyBuildDockerNightlyIntegrationTest {
         branch("main", "{\"SLOW\":\"1\"}");
         String jobId = start("main");
         await("the build's container").atMost(Duration.ofMinutes(10))
-                .until(() -> containers(AmplifyBuilder.RUN_LABEL) == 1);
+                .until(() -> containers(BuildContainers.RUN_LABEL) == 1);
 
         amplify().when().delete("/apps/" + appId + "/branches/main/jobs/" + jobId + "/stop").then().statusCode(200)
                 .body("jobSummary.status", equalTo("CANCELLED"));
-        await("no container").atMost(Duration.ofMinutes(1)).until(() -> containers(AmplifyBuilder.RUN_LABEL) == 0);
+        await("no container").atMost(Duration.ofMinutes(1)).until(() -> containers(BuildContainers.RUN_LABEL) == 0);
         assertEquals("CANCELLED", finished("main", jobId).extract().path("job.summary.status"));
     }
 

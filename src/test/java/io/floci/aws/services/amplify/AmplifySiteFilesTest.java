@@ -51,7 +51,7 @@ class AmplifySiteFilesTest {
 
     @Test
     void tooManyOrTooLargeFilesAreRefused() throws IOException {
-        assertEquals("The zip has more than 1 files.", assertThrows(IOException.class,
+        assertEquals("The site has more than 1 files.", assertThrows(IOException.class,
                 () -> files.deployZip("bucket", "up.zip", "site/", 1, 10, () -> true)).getMessage());
         storeTheZip();
         assertThrows(IOException.class, () -> files.deployZip("bucket", "up.zip", "site/", 2, 9, () -> true));

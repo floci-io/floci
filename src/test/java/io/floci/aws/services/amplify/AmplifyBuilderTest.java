@@ -42,6 +42,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verifyNoInteractions;
 
@@ -101,7 +102,7 @@ class AmplifyBuilderTest {
     @Test
     void onlyTheFilesThePatternsNameAreTaken() throws IOException {
         Path site = Files.createDirectories(folder.resolve("site"));
-        AmplifyBuilder.extract(tar("output/index.html", "output/css/a.css", "output/notes.txt"), site,
+        BuildContainers.extract(tar("output/index.html", "output/css/a.css", "output/notes.txt"), site,
                 AmplifyBuilder.deployed(List.of("**/*.css", "index.html")), false);
 
         assertTrue(Files.exists(site.resolve("index.html")));
@@ -117,7 +118,7 @@ class AmplifyBuilderTest {
     void fileOutsideTheSiteIsRefused() throws IOException {
         Path site = Files.createDirectories(folder.resolve("site"));
         try (TarArchiveInputStream entries = tar("output/../../escaped.txt")) {
-            assertThrows(IOException.class, () -> AmplifyBuilder.extract(entries, site, path -> true, false));
+            assertThrows(IOException.class, () -> BuildContainers.extract(entries, site, path -> true, false));
         }
         assertFalse(Files.exists(folder.resolve("escaped.txt")));
     }
@@ -141,7 +142,7 @@ class AmplifyBuilderTest {
     @Test
     void discardedPathsPutEveryFileAtTheRoot() throws IOException {
         Path site = Files.createDirectories(folder.resolve("site"));
-        AmplifyBuilder.extract(tar("output/index.html", "output/css/a.css", "output/old/a.css"), site, path -> true,
+        BuildContainers.extract(tar("output/index.html", "output/css/a.css", "output/old/a.css"), site, path -> true,
                 true);
 
         assertEquals("output/old/a.css", Files.readString(site.resolve("a.css")));
@@ -267,8 +268,10 @@ class AmplifyBuilderTest {
     }
 
     private static AmplifyBuilder builder(ContainerLifecycleManager containers) {
-        return new AmplifyBuilder(mock(DockerClient.class), mock(DockerClient.class), mock(ContainerBuilder.class),
-                containers, mock(EmulatorConfig.class));
+        DockerClient docker = mock(DockerClient.class);
+        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        return new AmplifyBuilder(new BuildContainers(docker, docker, mock(ContainerBuilder.class), containers, config),
+                docker, config);
     }
 
     private static Job job() {

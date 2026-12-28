@@ -6,6 +6,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.amplify.AmplifyJobStore;
 import io.floci.aws.services.amplify.AmplifySiteFiles;
+import io.floci.aws.services.amplify.BuildContainers;
 import io.floci.aws.services.amplifygen3.model.Gen3Alias;
 import io.floci.aws.services.amplifygen3.model.Gen3Alias.Rollout;
 import io.floci.aws.services.amplifygen3.model.Gen3Alias.Stage;
@@ -17,11 +18,13 @@ import io.floci.aws.testing.MutableClock;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
+import org.mockito.InOrder;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayDeque;
 import java.util.List;
@@ -40,7 +43,9 @@ import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.endsWith;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -59,9 +64,11 @@ class Gen3DeploymentsTest {
     private final AmplifySiteFiles siteFiles = mock(AmplifySiteFiles.class);
     private final Gen3SourceUploads uploads = mock(Gen3SourceUploads.class);
     private final AmplifyJobStore buckets = mock(AmplifyJobStore.class);
+    private final Gen3Builder builder = mock(Gen3Builder.class);
+    private final BuildContainers containers = mock(BuildContainers.class);
     private final AccountAwareStorageBackend<Gen3Deployment> stored = AccountAwareStorageBackend.inMemory(ACCOUNT);
     private final Gen3DeploymentStore store = new Gen3DeploymentStore(stored,
-            AccountAwareStorageBackend.inMemory(ACCOUNT), s3);
+            AccountAwareStorageBackend.inMemory(ACCOUNT), s3, containers);
     private final RegionResolver regions = new RegionResolver(REGION, ACCOUNT);
     private final AmplifyGen3Service gen3 = new AmplifyGen3Service(AccountAwareStorageBackend.inMemory(ACCOUNT), store,
             mock(CloudWatchLogsService.class), regions, clock);
@@ -136,6 +143,66 @@ class Gen3DeploymentsTest {
         workers.remove().run();
         assertEquals("not a zip", current(broken).reason());
         verify(s3).deleteObjectsWithPrefix(eq(BUCKET), endsWith(broken.id() + "/"), any());
+    }
+
+    @Test
+    void aSourceIsBuiltBeforeItIsDeployed() throws IOException {
+        buildsRun();
+        Gen3Deployment created = createFromSource();
+        when(builder.build(any(), any(), any(), any())).thenAnswer(call -> {
+            assertEquals("IN_PROGRESS", status(created));
+            clock.advance(Duration.ofSeconds(5));
+            return Path.of("built");
+        });
+        workers.remove().run();
+
+        Gen3Deployment done = current(created);
+        assertEquals("SUCCEEDED", done.status());
+        assertTrue(done.builtAt() >= done.startedAt() + 5);
+        InOrder order = inOrder(builder);
+        order.verify(builder).accept(any());
+        order.verify(builder).build(any(), any(), any(), any());
+        order.verify(builder).forget(any());
+    }
+
+    @Test
+    void aFailedBuildGivesItsReason() throws IOException {
+        buildsRun();
+        when(builder.build(any(), any(), any(), any()))
+                .thenThrow(new Gen3Builder.BuildException("BUILD_TIMEOUT", "Too long.", null));
+        Gen3Deployment failed = createFromSource();
+        workers.remove().run();
+
+        assertEquals(List.of("FAILED", "BUILD_TIMEOUT", "Too long."),
+                List.of(status(failed), current(failed).reasonCode(), current(failed).reason()));
+        assertNull(current(failed).builtAt());
+    }
+
+    @Test
+    void theBuildOfADeletedAppIsStopped() throws IOException {
+        buildsRun();
+        Gen3Deployment created = createFromSource();
+        when(builder.build(any(), any(), any(), any())).thenAnswer(call -> {
+            gen3.deleteApp("shop", REGION);
+            throw new IOException("The build was stopped.");
+        });
+        workers.remove().run();
+
+        verify(containers).stop(created.arn());
+        assertTrue(store.ofApp(REGION, "shop").isEmpty());
+    }
+
+    /** Lets the mocked files give a build its source. */
+    private void buildsRun() throws IOException {
+        when(siteFiles.exists(eq(BUCKET), endsWith(".zip"))).thenReturn(true);
+        doAnswer(call -> call.getArgument(6, AmplifySiteFiles.Preparation.class)
+                .siteOf(Path.of("source"), Path.of("work"))).when(siteFiles)
+                .deployZip(anyString(), anyString(), anyString(), anyInt(), anyLong(), any(), any());
+    }
+
+    private Gen3Deployment createFromSource() {
+        return deployments.create("shop", "preview", json("{\"SourceConfig\":{\"ManualUploadSource\":{"
+                + "\"SourceUploadId\":\"up\",\"SourceType\":\"SOURCE_CODE\"}}}"), REGION);
     }
 
     @Test
@@ -223,6 +290,10 @@ class Gen3DeploymentsTest {
         refused("ValidationException", () -> deployments.create("shop", "preview", json("{}"), REGION));
         refused("ValidationException", () -> deployments.create("shop", "preview",
                 json("{\"SourceConfig\":{\"GitSource\":{\"GitRef\":\"main\"}}}"), REGION));
+        for (String type : List.of("", ",\"SourceType\":\"source_code\"")) {
+            refused("ValidationException", () -> deployments.create("shop", "preview", json(
+                    "{\"SourceConfig\":{\"ManualUploadSource\":{\"SourceUploadId\":\"up\"" + type + "}}}"), REGION));
+        }
         refused("ResourceNotFoundException", () -> deployments.create("shop", "preview", request(",\"BranchArn\":\""
                 + "arn:aws:amplifygen3:us-east-1:000000000000:app/shop/environment/preview/branch/b\""), REGION));
         refused("ResourceNotFoundException", () -> deployments.create("shop", "qa", request(""), REGION));
@@ -534,7 +605,7 @@ class Gen3DeploymentsTest {
 
     private Gen3Deployments deployments() {
         return new Gen3Deployments(gen3, store, aliases, site, mock(TlsCertificateManager.class), uploads,
-                buckets, siteFiles, regions, clock, workers::add);
+                builder, containers, buckets, siteFiles, regions, clock, workers::add);
     }
 
     private void createApp(String name) {

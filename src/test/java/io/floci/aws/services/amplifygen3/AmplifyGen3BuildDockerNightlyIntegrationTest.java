@@ -1,0 +1,145 @@
+package io.floci.aws.services.amplifygen3;
+
+import com.github.dockerjava.api.DockerClient;
+import io.floci.aws.testing.DockerAvailability;
+import io.floci.aws.testing.PresignedUploads;
+import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.config.EncoderConfig;
+import io.restassured.config.RestAssuredConfig;
+import io.restassured.http.ContentType;
+import io.restassured.path.json.JsonPath;
+import io.restassured.response.ValidatableResponse;
+import io.restassured.specification.RequestSpecification;
+import jakarta.inject.Inject;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Assumptions;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
+
+import java.io.ByteArrayOutputStream;
+import java.net.URI;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.TimeUnit;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipOutputStream;
+
+import static io.floci.aws.testing.EnforcementFixtures.auth;
+import static io.restassured.RestAssured.given;
+import static org.awaitility.Awaitility.await;
+import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.notNullValue;
+
+/** Builds an uploaded app in a container of the default build image, and serves what it made. */
+@QuarkusTest
+@Timeout(value = 15, unit = TimeUnit.MINUTES)
+@EnabledIfSystemProperty(named = "nightly.checks.enabled", matches = "true")
+class AmplifyGen3BuildDockerNightlyIntegrationTest {
+
+    private static final String CONFIG = """
+            {
+              // The app has no dependencies to install.
+              "deploy": {"install": "node --version", "build": "node build.js", "output_directory": "dist"},
+              "routes": {"/old": {"to": "/index.html", "status": 301}},
+            }
+            """;
+    private static final String BUILD = """
+            const fs = require('node:fs');
+            fs.mkdirSync('dist');
+            fs.writeFileSync('dist/index.html', 'hello ' + process.env.GREETING);
+            """;
+
+    @Inject
+    DockerClient dockerClient;
+
+    private final String app = "gen3-" + UUID.randomUUID().toString().substring(0, 8);
+
+    @BeforeEach
+    void createTheApp() {
+        Assumptions.assumeTrue(DockerAvailability.answers(dockerClient), "Docker daemon must be available");
+        String environment = "{\"EnvironmentType\":\"%s\",\"EnvironmentPermissionsConfig\":{\"ExecutionRoleArn\":"
+                + "\"arn:aws:iam::000000000000:role/site\"}}";
+        gen3().body("{\"AppName\":\"" + app + "\",\"DefaultEnvironmentsConfiguration\":["
+                        + environment.formatted("PRODUCTION") + "," + environment.formatted("PREVIEW") + "]}")
+                .when().post("/apps").then().statusCode(200);
+        gen3().body("{\"EnvironmentVariables\":[{\"Key\":\"GREETING\",\"Value\":\"world\","
+                        + "\"Type\":\"PLAINTEXT\"}]}").when()
+                .put("/apps/" + app + "/environments/preview/environment-variables").then().statusCode(200);
+    }
+
+    @AfterEach
+    void deleteTheApp() {
+        gen3().when().delete("/apps/" + app);
+    }
+
+    @Test
+    void anUploadedSourceIsBuiltAndServed() throws Exception {
+        String id = deploy(Map.of("amplify.jsonc", CONFIG, "build.js", BUILD));
+        ended(id, "SUCCEEDED").body("Steps.Build.Status", equalTo("SUCCEEDED"))
+                .body("Steps.Build.EndedAt", notNullValue()).body("Steps.Deploy.Status", equalTo("SUCCEEDED"));
+
+        String host = id + "--" + app + ".amplify.app";
+        given().header("Host", host).when().get("/").then().statusCode(200).body(equalTo("hello world"));
+        given().header("Host", host).redirects().follow(false).when().get("/old").then().statusCode(301);
+        logOf(id, "v24.");
+    }
+
+    @Test
+    void aFailedBuildSaysWhy() throws Exception {
+        String failed = deploy(Map.of("amplify.jsonc", CONFIG, "build.js", "throw new Error('no luck')"));
+        ended(failed, "FAILED").body("StatusReasonCode", equalTo("BUILD_FAILED"))
+                .body("Steps.Build.Status", equalTo("FAILED")).body("Steps.Deploy.Status", equalTo("NOT_STARTED"));
+        logOf(failed, "no luck");
+
+        ended(deploy(Map.of("amplify.jsonc", CONFIG, "build.js", "")), "FAILED")
+                .body("StatusReasonCode", equalTo("OUTPUT_DIRECTORY_NOT_FOUND"));
+    }
+
+    private String deploy(Map<String, String> files) throws Exception {
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        try (ZipOutputStream zip = new ZipOutputStream(bytes)) {
+            for (Map.Entry<String, String> file : files.entrySet()) {
+                zip.putNextEntry(new ZipEntry(file.getKey()));
+                zip.write(file.getValue().getBytes(StandardCharsets.UTF_8));
+            }
+        }
+        String digest = PresignedUploads.sha256(bytes.toByteArray());
+        JsonPath upload = gen3().body("{\"ZipUpload\":{\"Digest\":\"" + digest + "\"}}").when()
+                .post("/source-uploads").then().statusCode(200).extract().jsonPath();
+        PresignedUploads.put(URI.create(upload.getString("ZipUpload.UploadUrl")), digest, bytes.toByteArray())
+                .statusCode(200);
+        String id = gen3().body("{\"SourceConfig\":{\"ManualUploadSource\":{\"SourceUploadId\":\""
+                        + upload.getString("SourceUploadId") + "\",\"SourceType\":\"SOURCE_CODE\"}}}")
+                .when().post(deployments()).then().statusCode(200).extract().path("DeploymentId");
+        gen3().when().delete("/source-uploads/" + upload.getString("SourceUploadId")).then().statusCode(204);
+        return id;
+    }
+
+    private ValidatableResponse ended(String id, String status) {
+        await("the build").atMost(Duration.ofMinutes(10)).until(() -> gen3().when().get(deployments() + "/" + id)
+                .then().statusCode(200).extract().path("EndedAt") != null);
+        return gen3().when().get(deployments() + "/" + id).then().statusCode(200).body("Status", equalTo(status));
+    }
+
+    private void logOf(String id, String text) {
+        given().header("Authorization", auth("test", "logs")).header("X-Amz-Target", "Logs_20140328.GetLogEvents")
+                .config(RestAssuredConfig.config().encoderConfig(EncoderConfig.encoderConfig()
+                        .encodeContentTypeAs("application/x-amz-json-1.1", ContentType.TEXT)))
+                .contentType("application/x-amz-json-1.1")
+                .body("{\"logGroupName\":\"/aws/amplifygen3/" + app + "/build\",\"logStreamName\":\"" + id + "\"}")
+                .when().post("/").then().statusCode(200).body(containsString(text));
+    }
+
+    private String deployments() {
+        return "/apps/" + app + "/environments/preview/deployments";
+    }
+
+    private static RequestSpecification gen3() {
+        return given().header("Authorization", auth("test", "amplifygen3")).contentType("application/json");
+    }
+}

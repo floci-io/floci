@@ -179,15 +179,28 @@ public class AmplifySiteFiles {
      */
     public void deployZip(String bucket, String zipKey, String folder, int maxFiles, long maxFileBytes,
                           BooleanSupplier wanted) throws IOException {
+        deployZip(bucket, zipKey, folder, maxFiles, maxFileBytes, wanted, (unpacked, work) -> unpacked);
+    }
+
+    /** Makes the folder with the files to deploy from that of an unpacked zip, in the temporary folder {@code work}. */
+    @FunctionalInterface
+    public interface Preparation {
+        Path siteOf(Path unpacked, Path work) throws IOException;
+    }
+
+    /** As above, of what {@code preparation} makes of the zip. The limits are those of the files to deploy. */
+    public void deployZip(String bucket, String zipKey, String folder, int maxFiles, long maxFileBytes,
+                          BooleanSupplier wanted, Preparation preparation) throws IOException {
         Path work = Files.createTempDirectory("floci-amplify-");
         try {
             Path zip = work.resolve(ARTIFACT);
-            Path site = work.resolve("site");
+            Path unpacked = work.resolve("unpacked");
             download(new Download(maxBytes), bucket, zipKey, zip);
-            unpack(zip, site);
+            unpack(zip, unpacked);
+            Path site = preparation.siteOf(unpacked, work);
             List<Path> files = filesOf(site);
             if (files.size() > maxFiles) {
-                throw new IOException("The zip has more than " + maxFiles + " files.");
+                throw new IOException("The site has more than " + maxFiles + " files.");
             }
             for (Path file : files) {
                 if (Files.size(file) > maxFileBytes) {
@@ -358,7 +371,7 @@ public class AmplifySiteFiles {
         }
     }
 
-    private static String nameOf(Path site, Path file) {
+    static String nameOf(Path site, Path file) {
         return site.relativize(file).toString().replace('\\', '/');
     }
 
