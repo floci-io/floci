@@ -28,6 +28,7 @@ import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -203,6 +204,39 @@ class CloudFormationDynamoDbGlobalTableIntegrationTest {
 
         assertGlobalTableState(ddb, tableName, originalStreamArn, Set.of("us-east-1", "us-west-2"),
                 "ENABLED", "expiresAt", "ENABLED", 7);
+    }
+
+    @Test
+    void globalTableWithOneReplicaIsARegionalTable() {
+        String tableName = stack.name();
+        String oneReplica = globalTableTemplate(tableName, """
+                "Replicas": [{"Region": "us-east-1"}]
+                """, "");
+        String twoReplicas = """
+                "Replicas": [{"Region": "us-east-1"}, {"Region": "us-west-2"}]
+                """;
+        DynamoDbClient ddb = stack.client(DynamoDbClient.builder());
+
+        stack.create(oneReplica);
+        assertRegional(ddb, tableName);
+
+        stack.update(globalTableTemplate(tableName, twoReplicas, CfnStackWaits.failingResourceAfter("Orders")),
+                "UPDATE_ROLLBACK_COMPLETE");
+        assertRegional(ddb, tableName);
+
+        stack.update(globalTableTemplate(tableName, twoReplicas, ""), "UPDATE_COMPLETE");
+        assertEquals(Set.of("us-east-1", "us-west-2"), ddb.describeTable(r -> r.tableName(tableName)).table()
+                .replicas().stream().map(ReplicaDescription::regionName).collect(Collectors.toSet()));
+
+        stack.update(oneReplica, "UPDATE_COMPLETE");
+        assertRegional(ddb, tableName);
+    }
+
+    private static void assertRegional(DynamoDbClient ddb, String tableName) {
+        TableDescription table = ddb.describeTable(r -> r.tableName(tableName)).table();
+        assertFalse(table.hasReplicas());
+        assertNull(table.globalTableVersion());
+        assertNull(table.disassociationProtectionEnabled());
     }
 
     private static String globalTableTemplate(String tableName, String mutableProperties, String extraResource) {

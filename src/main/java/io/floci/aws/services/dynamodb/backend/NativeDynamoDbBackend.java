@@ -367,12 +367,6 @@ public class NativeDynamoDbBackend implements DynamoDbBackend {
     }
 
     @Override
-    public TableDefinition ensureGlobalTable(Scope scope, String tableName) {
-        return RequestScopes.callAs(scope.accountId(),
-                () -> dynamoDbService.ensureGlobalTable(tableName, scope.region()));
-    }
-
-    @Override
     public List<ExplorerResource> resources(String accountId) {
         return RequestScopes.callAs(accountId, dynamoDbService::getResources);
     }

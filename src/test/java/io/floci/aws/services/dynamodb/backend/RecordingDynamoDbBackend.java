@@ -239,11 +239,6 @@ public final class RecordingDynamoDbBackend implements DynamoDbItemAccess, Dynam
     }
 
     @Override
-    public TableDefinition ensureGlobalTable(Scope scope, String tableName) {
-        return record("ensureGlobalTable", scope);
-    }
-
-    @Override
     public List<ExplorerResource> resources(String accountId) {
         invocations.add(new Invocation("resources", accountId, null));
         return List.of(RESOURCE);
