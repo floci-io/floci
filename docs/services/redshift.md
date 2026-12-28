@@ -503,10 +503,10 @@ The proxy rewrites Redshift's conditional expressions into PostgreSQL's `COALESC
 | Expression | Rewrite | Notes |
 | --- | --- | --- |
 | `NVL(a, b, ...)` | `COALESCE(a, b, ...)` | Requires at least 2 arguments. |
-| `NVL2(expr, not_null, is_null)` | `(CASE WHEN (expr) IS NOT NULL THEN (not_null) ELSE (is_null) END)` | Requires exactly 3 arguments. |
+| `NVL2(expr, not_null, is_null)` | `(CASE WHEN (expr) IS NOT NULL THEN (not_null) ELSE (is_null) END)` | Requires exactly 3 arguments. When `not_null` is a string literal or an explicit cast to a character type, `is_null` is cast to `VARCHAR`, as Redshift does. A character column mixed with a numeric `is_null` needs an explicit cast. |
 | `DECODE(expr, search, result, ..., [default])` | `(CASE WHEN (expr) IS NOT DISTINCT FROM (search) THEN (result) ... ELSE (default or NULL) END)` | Treats two `NULL` values as equal. Two-argument `decode(text, text)` stays PostgreSQL's built-in binary decoder. |
 
-Calls inside `CREATE PROCEDURE`, `CREATE FUNCTION`, and `DO` dollar-quoted SQL/PL/pgSQL bodies are rewritten recursively. Because `DECODE` emits its first expression in each `WHEN` branch to preserve `IS NOT DISTINCT FROM` NULL equality, volatile expressions in that position may be evaluated more than once.
+Calls inside `CREATE PROCEDURE`, `CREATE FUNCTION`, and `DO` dollar-quoted SQL/PL/pgSQL bodies are rewritten recursively. With more than one search value, `DECODE` becomes a `CASE` over `floci_internal.decode_index(ARRAY[expr, search, ...])`, which evaluates `expr` once. Only the selected result is evaluated, but every search value is. Calls nested more than 100 levels deep are not rewritten.
 
 ## Cross-region snapshot copy
 

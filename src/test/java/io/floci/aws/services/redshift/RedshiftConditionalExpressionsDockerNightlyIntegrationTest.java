@@ -73,6 +73,21 @@ class RedshiftConditionalExpressionsDockerNightlyIntegrationTest {
             assertEquals("one", text(statement, "DECODE(COUNT(*), 1, 'one', 'many')"));
             assertEquals("x", text(statement, "NVL(NVL2(1, DECODE(1, 1, 'x', 'y'), 'z'), 'w')"));
 
+            assertEquals("1234", text(statement, "NVL2(NULL::integer, 'abc', 1234)"));
+            assertEquals("abc", text(statement, "NVL2(1, 'abc', 1234)"));
+            assertEquals("character varying", text(statement, "pg_typeof(NVL2(NULL::integer, '2345', 1234))"));
+            assertEquals("numeric", text(statement, "pg_typeof(NVL2(1, 1, 2.5))"));
+            assertEquals("ok", text(statement, "\"pg_catalog\".nvl(NULL, 'ok')"));
+
+            assertEquals("none", text(statement, "DECODE(NULL::int, 1, 'one', NULL, 'none', 'other')"));
+            assertEquals("first", text(statement, "DECODE(1, 1, 'first', 1, 'second')"));
+            assertEquals("one", text(statement, "DECODE(1, '1', 'one', '2', (1/0)::text)"));
+            assertEquals("June", text(statement, "DECODE('2008-06-01'::date, '2008-05-01', 'May', '2008-06-01', 'June')"));
+            assertEquals("one", text(statement, "DECODE(COUNT(*), 1, 'one', 2, 'two', 'many')"));
+            statement.execute("CREATE TEMP SEQUENCE decode_seq");
+            assertEquals("other", text(statement, "DECODE(nextval('decode_seq'), 7, 'a', 8, 'b', 9, 'c', 'other')"));
+            assertEquals("1", text(statement, "currval('decode_seq')"));
+
             assertEquals("\\x6162", text(statement, "decode('6162', 'hex')"));
             assertEquals("\\x616263", text(statement, "pg_catalog.decode('YWJj', 'base64')"));
 

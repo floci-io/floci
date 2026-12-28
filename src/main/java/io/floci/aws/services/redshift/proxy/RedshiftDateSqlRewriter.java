@@ -531,7 +531,7 @@ public final class RedshiftDateSqlRewriter {
         }
         Token dot = tokens.get(i - 1);
         Token schema = tokens.get(i - 2);
-        if (!isSymbol(dot, ".") || !isWord(schema, "pg_catalog")) {
+        if (!isSymbol(dot, ".") || !isPgCatalogName(schema)) {
             return false;
         }
         return i < 3 || !isSymbol(tokens.get(i - 3), ".");
@@ -549,7 +549,7 @@ public final class RedshiftDateSqlRewriter {
     private static boolean hasPgCatalogTableAlias(List<Token> tokens, int start, int end) {
         for (int i = start; i < end; i++) {
             Token tok = tokens.get(i);
-            if (isWord(tok, "as") && i + 1 < end && isWord(tokens.get(i + 1), "pg_catalog")) {
+            if (isWord(tok, "as") && i + 1 < end && isPgCatalogName(tokens.get(i + 1))) {
                 return true;
             }
             if ((isWord(tok, "from") || isWord(tok, "join")) && i + 1 < end) {
@@ -563,13 +563,17 @@ public final class RedshiftDateSqlRewriter {
                             && isIdentToken(tokens.get(cursor + 1))) {
                         cursor += 2;
                     }
-                    if (cursor < end && isWord(tokens.get(cursor), "pg_catalog")) {
+                    if (cursor < end && isPgCatalogName(tokens.get(cursor))) {
                         return true;
                     }
                 }
             }
         }
         return false;
+    }
+
+    private static boolean isPgCatalogName(Token tok) {
+        return isIdentToken(tok) && "pg_catalog".equals(tok.identifier());
     }
 
     private static boolean isIdentToken(Token tok) {

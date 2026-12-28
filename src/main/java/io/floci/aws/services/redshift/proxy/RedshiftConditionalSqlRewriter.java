@@ -14,12 +14,22 @@ import java.util.Set;
 /**
  * Rewrites Redshift conditional expressions ({@code NVL}, {@code NVL2}, {@code DECODE}) into standard
  * PostgreSQL {@code COALESCE} and {@code CASE} expressions so native type resolution and short-circuit
- * evaluation are preserved, while leaving PostgreSQL's built-in 2-argument {@code decode(text, text)} untouched.
+ * evaluation of the results are preserved, while leaving PostgreSQL's built-in 2-argument
+ * {@code decode(text, text)} untouched.
+ *
+ * <p>A {@code DECODE} with several search values looks up the match with {@code floci_internal.decode_index},
+ * so its first argument is written and evaluated once however deeply calls are nested.
  */
 final class RedshiftConditionalSqlRewriter {
 
     private static final Set<String> OBJECT_NAME_KEYWORDS = Set.of(
             "function", "procedure", "aggregate", "table", "view", "into", "with", "recursive", "as");
+
+    /** Calls nested deeper than this are left as written, so SQL input cannot exhaust the proxy's stack. */
+    private static final int MAX_EXPRESSION_NESTING_DEPTH = 100;
+
+    private static final Set<String> CHARACTER_TYPES = Set.of(
+            "varchar", "char", "character", "nvarchar", "nchar", "bpchar", "text");
 
     private record ParsedCall(int closeParenIndex, List<String> args) {
     }
@@ -28,11 +38,12 @@ final class RedshiftConditionalSqlRewriter {
     }
 
     static String rewrite(String sql) {
-        return rewrite(sql, 0);
+        return rewrite(sql, 0, 0);
     }
 
-    private static String rewrite(String sql, int bodyDepth) {
-        if (sql == null || sql.isEmpty() || !mightContainConditionalSyntax(sql)) {
+    private static String rewrite(String sql, int bodyDepth, int expressionDepth) {
+        if (sql == null || sql.isEmpty() || expressionDepth >= MAX_EXPRESSION_NESTING_DEPTH
+                || !mightContainConditionalSyntax(sql)) {
             return sql;
         }
 
@@ -77,7 +88,7 @@ final class RedshiftConditionalSqlRewriter {
                     if (delimiter != null) {
                         String inner = tok.text().substring(delimiter.length(),
                                 tok.text().length() - delimiter.length());
-                        String rewrittenInner = rewrite(inner, bodyDepth + 1);
+                        String rewrittenInner = rewrite(inner, bodyDepth + 1, expressionDepth);
                         if (!rewrittenInner.equals(inner)) {
                             replacements.add(new Replacement(
                                     tok.start() + delimiter.length(),
@@ -111,7 +122,7 @@ final class RedshiftConditionalSqlRewriter {
                 continue;
             }
 
-            String replacement = rewriteCall(word, call.args(), bodyDepth);
+            String replacement = rewriteCall(word, call.args(), bodyDepth, expressionDepth);
             if (replacement == null) {
                 continue;
             }
@@ -215,49 +226,126 @@ final class RedshiftConditionalSqlRewriter {
         return arg;
     }
 
-    private static String rewriteCall(String name, List<String> rawArgs, int bodyDepth) {
+    private static String rewriteCall(String name, List<String> rawArgs, int bodyDepth, int expressionDepth) {
         return switch (name) {
             case "nvl" -> {
                 if (rawArgs.size() < 2) {
                     yield null;
                 }
-                List<String> args = rewriteArgs(rawArgs, bodyDepth);
+                List<String> args = rewriteArgs(rawArgs, bodyDepth, expressionDepth);
                 yield "COALESCE(" + String.join(", ", args) + ")";
             }
             case "nvl2" -> {
                 if (rawArgs.size() != 3) {
                     yield null;
                 }
-                List<String> args = rewriteArgs(rawArgs, bodyDepth);
+                List<String> args = rewriteArgs(rawArgs, bodyDepth, expressionDepth);
+                String nullArm = needsCharacterCast(rawArgs.get(1), rawArgs.get(2))
+                        ? "(" + args.get(2) + ")::varchar" : args.get(2);
                 yield "(CASE WHEN (" + args.get(0) + ") IS NOT NULL THEN (" + args.get(1)
-                        + ") ELSE (" + args.get(2) + ") END)";
+                        + ") ELSE (" + nullArm + ") END)";
             }
             case "decode" -> {
                 if (rawArgs.size() < 3) {
                     yield null;
                 }
-                List<String> args = rewriteArgs(rawArgs, bodyDepth);
-                String expr = args.get(0);
-                StringBuilder sb = new StringBuilder("(CASE");
-                int idx = 1;
-                while (idx + 1 < args.size()) {
-                    sb.append(" WHEN (").append(expr)
-                            .append(") IS NOT DISTINCT FROM (").append(args.get(idx))
-                            .append(") THEN (").append(args.get(idx + 1)).append(")");
-                    idx += 2;
-                }
-                String defaultValue = idx < args.size() ? args.get(idx) : "NULL";
-                sb.append(" ELSE (").append(defaultValue).append(") END)");
-                yield sb.toString();
+                List<String> args = rewriteArgs(rawArgs, bodyDepth, expressionDepth);
+                String defaultValue = args.size() % 2 == 0 ? args.getLast() : "NULL";
+                yield "(CASE" + decodeBranches(args) + " ELSE (" + defaultValue + ") END)";
             }
             default -> null;
         };
     }
 
-    private static List<String> rewriteArgs(List<String> rawArgs, int bodyDepth) {
+    private static String decodeBranches(List<String> args) {
+        int pairs = (args.size() - 1) / 2;
+        if (pairs == 1) {
+            return " WHEN (" + args.get(0) + ") IS NOT DISTINCT FROM (" + args.get(1) + ") THEN (" + args.get(2) + ")";
+        }
+        StringBuilder candidates = new StringBuilder("(" + args.get(0) + ")");
+        StringBuilder branches = new StringBuilder();
+        for (int pair = 0; pair < pairs; pair++) {
+            candidates.append(", (").append(args.get(pair * 2 + 1)).append(")");
+            // decode_index counts the first argument as element 1, so the first search value is element 2.
+            branches.append(" WHEN ").append(pair + 2)
+                    .append(" THEN (").append(args.get(pair * 2 + 2)).append(")");
+        }
+        return " floci_internal.decode_index(ARRAY[" + candidates + "])" + branches;
+    }
+
+    /**
+     * Redshift gives {@code NVL2} the type of a character not-null arm and casts the null arm to it, where a
+     * PostgreSQL {@code CASE} would convert a literal to the other arm's type. Only literals and explicit casts
+     * reveal their type here; a column's type is unknown.
+     */
+    private static boolean needsCharacterCast(String notNullArm, String nullArm) {
+        List<Token> nullTokens = RedshiftAuditSql.tokens(nullArm);
+        if (nullTokens.size() == 1 && (nullTokens.getFirst().kind() == Kind.STRING
+                || RedshiftDateSqlRewriter.isWord(nullTokens.getFirst(), "null"))) {
+            return false;
+        }
+        return isCharacterExpression(RedshiftAuditSql.tokens(notNullArm));
+    }
+
+    private static boolean isCharacterExpression(List<Token> tokens) {
+        if (tokens.isEmpty()) {
+            return false;
+        }
+        Token first = tokens.getFirst();
+        if (tokens.size() == 1) {
+            return first.kind() == Kind.STRING;
+        }
+        if (RedshiftDateSqlRewriter.isWord(first, "cast") && RedshiftDateSqlRewriter.isSymbol(tokens.get(1), "(")) {
+            return isCastToCharacterType(tokens);
+        }
+        // A literal or a possibly qualified name, directly followed by ::type.
+        int cursor = 1;
+        while (cursor + 1 < tokens.size() && RedshiftDateSqlRewriter.isSymbol(tokens.get(cursor), ".")) {
+            cursor += 2;
+        }
+        return first.kind() != Kind.SYMBOL
+                && cursor + 2 < tokens.size()
+                && RedshiftDateSqlRewriter.isSymbol(tokens.get(cursor), ":")
+                && RedshiftDateSqlRewriter.isSymbol(tokens.get(cursor + 1), ":")
+                && isCharacterType(tokens.subList(cursor + 2, tokens.size()));
+    }
+
+    private static boolean isCastToCharacterType(List<Token> tokens) {
+        int depth = 0;
+        int typeStart = -1;
+        for (int i = 1; i < tokens.size(); i++) {
+            Token token = tokens.get(i);
+            if (RedshiftDateSqlRewriter.isSymbol(token, "(")) {
+                depth++;
+            } else if (RedshiftDateSqlRewriter.isSymbol(token, ")")) {
+                depth--;
+                if (depth == 0) {
+                    return i == tokens.size() - 1 && typeStart > 0 && isCharacterType(tokens.subList(typeStart, i));
+                }
+            } else if (depth == 1 && RedshiftDateSqlRewriter.isWord(token, "as")) {
+                typeStart = i + 1;
+            }
+        }
+        return false;
+    }
+
+    /** Whether the tokens are exactly a character type name with an optional length. */
+    private static boolean isCharacterType(List<Token> tokens) {
+        if (tokens.isEmpty() || tokens.getFirst().kind() != Kind.WORD
+                || !CHARACTER_TYPES.contains(RedshiftDateSqlRewriter.lower(tokens.getFirst()))) {
+            return false;
+        }
+        int cursor = tokens.size() > 1 && RedshiftDateSqlRewriter.isWord(tokens.get(1), "varying") ? 2 : 1;
+        return cursor == tokens.size()
+                || (tokens.size() == cursor + 3
+                        && RedshiftDateSqlRewriter.isSymbol(tokens.get(cursor), "(")
+                        && RedshiftDateSqlRewriter.isSymbol(tokens.get(cursor + 2), ")"));
+    }
+
+    private static List<String> rewriteArgs(List<String> rawArgs, int bodyDepth, int expressionDepth) {
         List<String> rewritten = new ArrayList<>(rawArgs.size());
         for (String arg : rawArgs) {
-            rewritten.add(rewrite(arg, bodyDepth));
+            rewritten.add(rewrite(arg, bodyDepth, expressionDepth + 1));
         }
         return rewritten;
     }

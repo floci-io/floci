@@ -3,6 +3,8 @@ package io.floci.aws.services.redshift.proxy;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class RedshiftConditionalSqlRewriterTest {
 
@@ -28,8 +30,8 @@ class RedshiftConditionalSqlRewriterTest {
         assertEquals("SELECT (CASE WHEN (e) IS NOT DISTINCT FROM (1) THEN ('one') ELSE ('other') END)",
                 RedshiftConditionalSqlRewriter.rewrite("SELECT DECODE(e, 1, 'one', 'other')"));
         assertEquals(
-                "SELECT (CASE WHEN (e) IS NOT DISTINCT FROM (1) THEN ('one')"
-                        + " WHEN (e) IS NOT DISTINCT FROM (2) THEN ('two') ELSE ('other') END)",
+                "SELECT (CASE floci_internal.decode_index(ARRAY[(e), (1), (2)])"
+                        + " WHEN 2 THEN ('one') WHEN 3 THEN ('two') ELSE ('other') END)",
                 RedshiftConditionalSqlRewriter.rewrite("SELECT DECODE(e, 1, 'one', 2, 'two', 'other')"));
         assertEquals("SELECT decode('6162', 'hex')",
                 RedshiftConditionalSqlRewriter.rewrite("SELECT decode('6162', 'hex')"));
@@ -110,8 +112,8 @@ class RedshiftConditionalSqlRewriterTest {
                 "SELECT (CASE WHEN (x) IS NOT DISTINCT FROM (ARRAY[1, 2]) THEN ('yes') ELSE ('no') END)",
                 RedshiftConditionalSqlRewriter.rewrite("SELECT DECODE(x, ARRAY[1, 2], 'yes', 'no')"));
         assertEquals(
-                "SELECT (CASE WHEN (e) IS NOT DISTINCT FROM (1) THEN ('one')"
-                        + " WHEN (e) IS NOT DISTINCT FROM (2) THEN ('two') ELSE (NULL) END)",
+                "SELECT (CASE floci_internal.decode_index(ARRAY[(e), (1), (2)])"
+                        + " WHEN 2 THEN ('one') WHEN 3 THEN ('two') ELSE (NULL) END)",
                 RedshiftConditionalSqlRewriter.rewrite("SELECT DECODE(e, 1, 'one', 2, 'two')"));
         assertEquals("SELECT decode(COALESCE(a, '6162'), 'hex')",
                 RedshiftConditionalSqlRewriter.rewrite("SELECT decode(NVL(a, '6162'), 'hex')"));
@@ -134,6 +136,57 @@ class RedshiftConditionalSqlRewriterTest {
 
         assertEquals("SELECT * FROM t1 JOIN t2 ON COALESCE(t1.a, 0) = t2.a",
                 RedshiftConditionalSqlRewriter.rewrite("SELECT * FROM t1 JOIN t2 ON NVL(t1.a, 0) = t2.a"));
+    }
+
+    @Test
+    void nvl2CastsTheNullArmWhenTheOtherArmIsCharacterData() {
+        for (String arm : new String[] {
+                "'abc'", "'abc'::varchar(10)", "t.c::character varying", "\"C\"::text", "CAST(a + 1 AS char(5))"}) {
+            assertEquals("SELECT (CASE WHEN (e) IS NOT NULL THEN (" + arm + ") ELSE ((1234)::varchar) END)",
+                    RedshiftConditionalSqlRewriter.rewrite("SELECT NVL2(e, " + arm + ", 1234)"), arm);
+        }
+        for (String arm : new String[] {
+                "a", "1", "NULL", "a = b::varchar", "'5'::int", "CAST(a AS int)", "CAST(a AS text) = CAST(b AS text)"}) {
+            assertEquals("SELECT (CASE WHEN (e) IS NOT NULL THEN (" + arm + ") ELSE (1234) END)",
+                    RedshiftConditionalSqlRewriter.rewrite("SELECT NVL2(e, " + arm + ", 1234)"), arm);
+        }
+        assertEquals("SELECT (CASE WHEN (e) IS NOT NULL THEN ('abc') ELSE (NULL) END)",
+                RedshiftConditionalSqlRewriter.rewrite("SELECT NVL2(e, 'abc', NULL)"));
+    }
+
+    @Test
+    void nestedDecodeGrowsLinearlyAndKeepsOneCopyOfItsFirstArgument() {
+        String expression = "nextval('s')";
+        for (int i = 0; i < 40; i++) {
+            expression = "DECODE(" + expression + ", 1, 2, 3, 4)";
+        }
+        String rewritten = RedshiftConditionalSqlRewriter.rewrite("SELECT " + expression);
+        assertEquals(rewritten.indexOf("nextval"), rewritten.lastIndexOf("nextval"));
+        assertTrue(rewritten.length() < 40 * 150, "length " + rewritten.length());
+        assertFalse(rewritten.contains("DECODE("));
+    }
+
+    @Test
+    void stopsRewritingBelowTheExpressionNestingLimit() {
+        assertFalse(RedshiftConditionalSqlRewriter.rewrite("SELECT " + nestedNvl(100)).contains("NVL("));
+
+        String rewritten = RedshiftConditionalSqlRewriter.rewrite("SELECT " + nestedNvl(5000));
+        assertTrue(rewritten.startsWith("SELECT COALESCE(COALESCE("));
+        assertTrue(rewritten.contains("COALESCE(NVL(NVL("));
+    }
+
+    private static String nestedNvl(int depth) {
+        return "NVL(".repeat(depth) + "a" + ", 1)".repeat(depth);
+    }
+
+    @Test
+    void rewritesCallsQualifiedWithQuotedPgCatalogOnly() {
+        assertEquals("SELECT COALESCE(1, 2)",
+                RedshiftConditionalSqlRewriter.rewrite("SELECT \"pg_catalog\".nvl(1, 2)"));
+        for (String sql : new String[] {
+                "SELECT \"PG_CATALOG\".nvl(1, 2)", "SELECT \"other\".nvl(1, 2)", "SELECT db.\"pg_catalog\".nvl(1, 2)"}) {
+            assertEquals(sql, RedshiftConditionalSqlRewriter.rewrite(sql));
+        }
     }
 
     @Test
