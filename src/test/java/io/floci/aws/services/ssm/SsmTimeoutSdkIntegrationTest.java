@@ -2,6 +2,7 @@ package io.floci.aws.services.ssm;
 
 import com.github.dockerjava.api.DockerClient;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.ContainerInfo;
@@ -20,6 +21,7 @@ import software.amazon.awssdk.services.ssm.model.GetCommandInvocationResponse;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 
 import static org.awaitility.Awaitility.await;
@@ -33,6 +35,7 @@ class SsmTimeoutSdkIntegrationTest extends SsmCommandIntegrationFixture {
     @Inject ContainerBuilder builder;
     @Inject ContainerLifecycleManager lifecycle;
     @Inject EmulatorConfig config;
+    @Inject RegionResolver regions;
 
     @ParameterizedTest
     @ValueSource(strings = {"busybox:stable", "public.ecr.aws/lambda/nodejs:20"})
@@ -47,9 +50,10 @@ class SsmTimeoutSdkIntegrationTest extends SsmCommandIntegrationFixture {
             Ec2Service ec2 = mock(Ec2Service.class);
             Instance instance = new Instance();
             instance.setDockerContainerId(container.containerId());
-            when(ec2.findInstanceById(account, instanceId)).thenReturn(instance);
+            when(ec2.findInstanceForAccount(account, Region.US_EAST_1.id(), instanceId))
+                    .thenReturn(Optional.of(instance));
             when(ec2.isInstanceContainerRunning(account, instanceId)).thenReturn(true);
-            SsmDirectCommandExecutor actual = new SsmDirectCommandExecutor(docker, docker, ec2);
+            SsmDirectCommandExecutor actual = new SsmDirectCommandExecutor(docker, docker, ec2, regions);
             when(executor.supports(account, instanceId, "AWS-RunShellScript")).thenReturn(true);
             when(executor.executeIfSupported(eq(account), eq(instanceId), eq("AWS-RunShellScript"), any(), anyInt()))
                     .thenAnswer(call -> actual.executeIfSupported(call.getArgument(0), call.getArgument(1),
