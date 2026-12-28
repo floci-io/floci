@@ -11,10 +11,12 @@ import java.util.Map;
 @ApplicationScoped
 public class SecurityHubTagHandler implements TagHandler {
     private final SecurityHubService service;
+    private final AutomationRuleService automationRules;
 
     @Inject
-    public SecurityHubTagHandler(SecurityHubService service) {
+    public SecurityHubTagHandler(SecurityHubService service, AutomationRuleService automationRules) {
         this.service = service;
+        this.automationRules = automationRules;
     }
 
     @Override
@@ -44,16 +46,25 @@ public class SecurityHubTagHandler implements TagHandler {
 
     @Override
     public Map<String, String> listTags(String region, String arn) {
-        return service.tagsForResource(region, arn);
+        return AutomationRuleService.isRule(arn) ? automationRules.tags(region, arn)
+                : service.tagsForResource(region, arn);
     }
 
     @Override
     public void tagResource(String region, String arn, Map<String, String> tags) {
-        service.tagResource(region, arn, tags);
+        if (AutomationRuleService.isRule(arn)) {
+            automationRules.tag(region, arn, tags);
+        } else {
+            service.tagResource(region, arn, tags);
+        }
     }
 
     @Override
     public void untagResource(String region, String arn, List<String> tagKeys) {
-        service.untagResource(region, arn, tagKeys);
+        if (AutomationRuleService.isRule(arn)) {
+            automationRules.untag(region, arn, tagKeys);
+        } else {
+            service.untagResource(region, arn, tagKeys);
+        }
     }
 }

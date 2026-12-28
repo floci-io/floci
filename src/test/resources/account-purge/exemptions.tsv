@@ -173,6 +173,9 @@ services.sagemaker.SageMakerEndpointManager	to do: endpoint containers
 services.sagemaker.SageMakerTrainingRunner	to do: training containers
 services.scheduler.ScheduleDispatcher	to do: schedule deliveries waiting for a retry
 services.secretsmanager.SecretsManagerEventPublisher	to do: events waiting for delivery
+services.securityhub.ActionTargetService	storage only
+services.securityhub.AutomationRuleService	storage only
+services.securityhub.InsightService	storage only
 services.securityhub.SecurityHubFindingsService	storage only
 services.securityhub.SecurityHubService	storage only
 services.servicequotas.QuotaMonitoringService	storage only

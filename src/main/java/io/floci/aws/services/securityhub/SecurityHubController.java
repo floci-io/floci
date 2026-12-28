@@ -8,10 +8,13 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.securityhub.model.SecurityHubAssociation;
+import io.floci.aws.services.securityhub.model.SecurityHubAutomationRule;
+import io.floci.aws.services.securityhub.model.SecurityHubInsight;
 import io.floci.aws.services.securityhub.model.SecurityHubMember;
 import io.floci.aws.services.securityhub.model.SecurityHubState;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.Consumes;
+import jakarta.ws.rs.DELETE;
 import jakarta.ws.rs.GET;
 import jakarta.ws.rs.PATCH;
 import jakarta.ws.rs.POST;
@@ -32,6 +35,7 @@ import tools.jackson.databind.node.ObjectNode;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Function;
 
 @Path("/")
 @Produces(MediaTypes.APPLICATION_JSON_UTF8)
@@ -39,14 +43,22 @@ import java.util.Map;
 public class SecurityHubController {
     private final SecurityHubService securityHubService;
     private final SecurityHubFindingsService findingsService;
+    private final InsightService insightService;
+    private final ActionTargetService actionTargetService;
+    private final AutomationRuleService automationRuleService;
     private final RegionResolver regionResolver;
     private final ObjectMapper objectMapper;
 
     @Inject
     public SecurityHubController(SecurityHubService securityHubService, SecurityHubFindingsService findingsService,
-                                 RegionResolver regionResolver, ObjectMapper objectMapper) {
+                                 InsightService insightService, ActionTargetService actionTargetService,
+                                 AutomationRuleService automationRuleService, RegionResolver regionResolver,
+                                 ObjectMapper objectMapper) {
         this.securityHubService = securityHubService;
         this.findingsService = findingsService;
+        this.insightService = insightService;
+        this.actionTargetService = actionTargetService;
+        this.automationRuleService = automationRuleService;
         this.regionResolver = regionResolver;
         this.objectMapper = objectMapper;
     }
@@ -264,6 +276,175 @@ public class SecurityHubController {
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode items = response.putArray("Findings");
         page.items().forEach(items::add);
+        if (page.nextToken() != null) {
+            response.put("NextToken", page.nextToken());
+        }
+        return Response.ok(response).build();
+    }
+
+    @POST
+    @Path("/insights")
+    public Response createInsight(@Context HttpHeaders headers, String body) {
+        return named("InsightArn", insightService.create(region(headers), readTree(body)));
+    }
+
+    @POST
+    @Path("/insights/get")
+    public Response getInsights(@Context HttpHeaders headers, String body) {
+        return page("Insights", insightService.insights(region(headers), readTree(body)),
+                insight -> objectMapper.createObjectNode()
+                        .put("InsightArn", insight.arn())
+                        .put("Name", insight.name())
+                        .put("GroupByAttribute", insight.groupByAttribute())
+                        .set("Filters", insight.filters()));
+    }
+
+    @GET
+    @Path("/insights/results/{insightArn: .+}")
+    public Response getInsightResults(@Context HttpHeaders headers, @PathParam("insightArn") String insightArn) {
+        String region = region(headers);
+        SecurityHubInsight insight = insightService.forResults(region, insightArn);
+        ObjectNode response = objectMapper.createObjectNode();
+        ObjectNode results = response.putObject("InsightResults")
+                .put("InsightArn", insight.arn())
+                .put("GroupByAttribute", insight.groupByAttribute());
+        ArrayNode values = results.putArray("ResultValues");
+        insightService.results(region, insight).forEach(count -> values.addObject()
+                .put("GroupByAttributeValue", count.value())
+                .put("Count", count.findings()));
+        return Response.ok(response).build();
+    }
+
+    @PATCH
+    @Path("/insights/{insightArn: .+}")
+    public Response updateInsight(@Context HttpHeaders headers, @PathParam("insightArn") String insightArn,
+                                  String body) {
+        insightService.update(region(headers), insightArn, readTree(body));
+        return emptyObject();
+    }
+
+    @DELETE
+    @Path("/insights/{insightArn: .+}")
+    public Response deleteInsight(@Context HttpHeaders headers, @PathParam("insightArn") String insightArn) {
+        insightService.delete(region(headers), insightArn);
+        return named("InsightArn", insightArn);
+    }
+
+    @POST
+    @Path("/actionTargets")
+    public Response createActionTarget(@Context HttpHeaders headers, String body) {
+        return named("ActionTargetArn", actionTargetService.create(region(headers), readTree(body)));
+    }
+
+    @POST
+    @Path("/actionTargets/get")
+    public Response describeActionTargets(@Context HttpHeaders headers, String body) {
+        return page("ActionTargets", actionTargetService.describe(region(headers), readTree(body)),
+                target -> objectMapper.createObjectNode()
+                        .put("ActionTargetArn", target.arn())
+                        .put("Name", target.name())
+                        .put("Description", target.description()));
+    }
+
+    @PATCH
+    @Path("/actionTargets/{actionTargetArn: .+}")
+    public Response updateActionTarget(@Context HttpHeaders headers,
+                                       @PathParam("actionTargetArn") String actionTargetArn, String body) {
+        actionTargetService.update(region(headers), actionTargetArn, readTree(body));
+        return emptyObject();
+    }
+
+    @DELETE
+    @Path("/actionTargets/{actionTargetArn: .+}")
+    public Response deleteActionTarget(@Context HttpHeaders headers,
+                                       @PathParam("actionTargetArn") String actionTargetArn) {
+        actionTargetService.delete(region(headers), actionTargetArn);
+        return named("ActionTargetArn", actionTargetArn);
+    }
+
+    @POST
+    @Path("/automationrules/create")
+    public Response createAutomationRule(@Context HttpHeaders headers, String body) {
+        return named("RuleArn", automationRuleService.create(region(headers), readTree(body)));
+    }
+
+    @GET
+    @Path("/automationrules/list")
+    public Response listAutomationRules(@Context HttpHeaders headers, @QueryParam("MaxResults") String maxResults,
+                                        @QueryParam("NextToken") String nextToken) {
+        return page("AutomationRulesMetadata", automationRuleService.list(region(headers),
+                Pagination.parseMaxResults(maxResults, "MaxResults", "InvalidInputException"), nextToken),
+                this::automationRuleMetadata);
+    }
+
+    @POST
+    @Path("/automationrules/get")
+    public Response batchGetAutomationRules(@Context HttpHeaders headers, String body) {
+        AutomationRuleService.Batch batch = automationRuleService.get(region(headers), readTree(body));
+        ObjectNode response = objectMapper.createObjectNode();
+        ArrayNode rules = response.putArray("Rules");
+        for (SecurityHubAutomationRule rule : batch.rules()) {
+            ObjectNode item = automationRuleMetadata(rule);
+            item.set("Criteria", rule.criteria());
+            item.set("Actions", rule.actions());
+            rules.add(item);
+        }
+        return unprocessedRules(response, batch);
+    }
+
+    @PATCH
+    @Path("/automationrules/update")
+    public Response batchUpdateAutomationRules(@Context HttpHeaders headers, String body) {
+        return processedRules(automationRuleService.update(region(headers), readTree(body)));
+    }
+
+    @POST
+    @Path("/automationrules/delete")
+    public Response batchDeleteAutomationRules(@Context HttpHeaders headers, String body) {
+        return processedRules(automationRuleService.delete(region(headers), readTree(body)));
+    }
+
+    private ObjectNode automationRuleMetadata(SecurityHubAutomationRule rule) {
+        return objectMapper.createObjectNode()
+                .put("RuleArn", rule.arn())
+                .put("RuleStatus", rule.status())
+                .put("RuleOrder", rule.order())
+                .put("RuleName", rule.name())
+                .put("Description", rule.description())
+                .put("IsTerminal", rule.terminal())
+                .put("CreatedAt", rule.createdAt())
+                .put("UpdatedAt", rule.updatedAt())
+                .put("CreatedBy", rule.createdBy());
+    }
+
+    private Response processedRules(AutomationRuleService.Batch batch) {
+        ObjectNode response = objectMapper.createObjectNode();
+        ArrayNode processed = response.putArray("ProcessedAutomationRules");
+        batch.rules().forEach(rule -> processed.add(rule.arn()));
+        return unprocessedRules(response, batch);
+    }
+
+    private static Response unprocessedRules(ObjectNode response, AutomationRuleService.Batch batch) {
+        ArrayNode unprocessed = response.putArray("UnprocessedAutomationRules");
+        batch.unknown().forEach(arn -> unprocessed.addObject()
+                .put("RuleArn", arn)
+                .put("ErrorCode", 404)
+                .put("ErrorMessage", "ResourceNotFoundException"));
+        return Response.ok(response).build();
+    }
+
+    private Response named(String member, String arn) {
+        return Response.ok(objectMapper.createObjectNode().put(member, arn)).build();
+    }
+
+    private Response emptyObject() {
+        return Response.ok(objectMapper.createObjectNode()).build();
+    }
+
+    private <T> Response page(String member, PaginatedResult<T> page, Function<T, JsonNode> item) {
+        ObjectNode response = objectMapper.createObjectNode();
+        ArrayNode items = response.putArray(member);
+        page.items().forEach(entry -> items.add(item.apply(entry)));
         if (page.nextToken() != null) {
             response.put("NextToken", page.nextToken());
         }
