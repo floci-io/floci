@@ -687,6 +687,12 @@ supply a map value but not the whole `CodeUri`. Floci does not package local pat
 or expand replica Region groups. The transform uses the existing Lambda Web
 resources and does not implement all SAM property validation.
 
+## SAM API permissions
+
+As in SAM, each `Api` or `HttpApi` event of a function creates an `AWS::Lambda::Permission` whose `SourceArn` is the
+method and path of its route on every stage of the API, a path parameter as `*`. The one for an implicit API's Lambda
+authorizer names the API's authorizers.
+
 ## SAM layers
 
 `AWS::Serverless::LayerVersion` expands into `AWS::Lambda::LayerVersion`. Packaged

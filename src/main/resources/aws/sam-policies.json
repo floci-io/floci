@@ -5,7 +5,7 @@
     "license": "Apache-2.0",
     "fetcher": "tools/aws/fetch_sam_policies.py",
     "retrieved": "2026-12-27",
-    "note": "The policies the SAM translator writes, copied from its source: each method of IAMRolePolicies, a value it is given written as its parameter's name; the method it takes for each destination type; and the action and principal of each function permission, by the method that makes it."
+    "note": "The policies the SAM translator writes, copied from its source: each method of IAMRolePolicies, a value it is given written as its parameter's name; the method it takes for each destination type; the action, principal and source ARN of each function permission, by the method that makes it; the principal and source ARN of the one each event type gets; and each method of SQSQueuePolicies."
   },
   "rolePolicies": {
     "cloud_watch_log_assume_role_policy": {
@@ -197,11 +197,17 @@
   "functionPermissions": {
     "ApiGenerator._get_permission": {
       "Action": "lambda:InvokeFunction",
-      "Principal": "apigateway.amazonaws.com"
+      "Principal": "apigateway.amazonaws.com",
+      "SourceArn": [
+        "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${__ApiId__}/authorizers/*"
+      ]
     },
     "ApiV2Generator._get_authorizer_permission": {
       "Action": "lambda:InvokeFunction",
-      "Principal": "apigateway.amazonaws.com"
+      "Principal": "apigateway.amazonaws.com",
+      "SourceArn": [
+        "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${__ApiId__}/authorizers/*"
+      ]
     },
     "PushEventSource._construct_permission": {
       "Action": "lambda:InvokeFunction"
@@ -216,7 +222,92 @@
     },
     "WebSocketApiGenerator._construct_permission": {
       "Action": "lambda:InvokeFunction",
-      "Principal": "apigateway.amazonaws.com"
+      "Principal": "apigateway.amazonaws.com",
+      "SourceArn": [
+        "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${${logical_id}.ApiId}/${stage_name}/${route_key}",
+        "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${${logical_id}.ApiId}/${__StageName__}/${route_key}"
+      ]
+    }
+  },
+  "eventPermissions": {
+    "AlexaSkill": {
+      "Principal": "alexa-appkit.amazon.com"
+    },
+    "Api": {
+      "Principal": "apigateway.amazonaws.com",
+      "SourceArn": [
+        "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${__ApiId__}/*/${method}${path}"
+      ]
+    },
+    "CloudWatchEvent": {
+      "Principal": "events.amazonaws.com"
+    },
+    "CloudWatchLogs": {
+      "Principal": "logs.amazonaws.com"
+    },
+    "Cognito": {
+      "Principal": "cognito-idp.amazonaws.com"
+    },
+    "EventBridgeRule": {
+      "Principal": "events.amazonaws.com"
+    },
+    "HttpApi": {
+      "Principal": "apigateway.amazonaws.com",
+      "SourceArn": [
+        "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${__ApiId__}/*${path}",
+        "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${__ApiId__}/*/${method}${path}"
+      ]
+    },
+    "IoTRule": {
+      "Principal": "iot.amazonaws.com",
+      "SourceArn": [
+        "arn:${AWS::Partition}:iot:${AWS::Region}:${AWS::AccountId}:rule/${RuleName}"
+      ]
+    },
+    "S3": {
+      "Principal": "s3.amazonaws.com"
+    },
+    "SNS": {
+      "Principal": "sns.amazonaws.com"
+    },
+    "Schedule": {
+      "Principal": "events.amazonaws.com"
+    }
+  },
+  "queuePolicies": {
+    "eventbridge_dlq_send_message_resource_based_policy": {
+      "Version": "2012-10-17",
+      "Statement": [
+        {
+          "Action": "sqs:SendMessage",
+          "Effect": "Allow",
+          "Principal": {
+            "Service": "events.amazonaws.com"
+          },
+          "Resource": "${queue_arn}",
+          "Condition": {
+            "ArnEquals": {
+              "aws:SourceArn": "${rule_arn}"
+            }
+          }
+        }
+      ]
+    },
+    "sns_topic_send_message_role_policy": {
+      "Version": "2012-10-17",
+      "Statement": [
+        {
+          "Action": "sqs:SendMessage",
+          "Effect": "Allow",
+          "Principal": "*",
+          "Resource": "${queue_arn}",
+          "Condition": {
+            "ArnEquals": {
+              "aws:SourceArn": "${topic_arn}"
+            }
+          }
+        }
+      ]
     }
   }
 }

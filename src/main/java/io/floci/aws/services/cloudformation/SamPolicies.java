@@ -19,6 +19,13 @@ final class SamPolicies {
     private static final JsonNode TABLE = VendoredResources.read(RESOURCE, "SAM policies",
             input -> JacksonConfig.jsonMapper().readTree(input));
     private static final String LOGICAL_ID = "${logical_id}";
+    private static final String METHOD = "${method}";
+    private static final String PATH = "${path}";
+    private static final String API_ID = "__ApiId__";
+    /** The method of the translator every event's permission is made by. */
+    private static final String EVENT_PERMISSION = "PushEventSource._construct_permission";
+    /** The method and the path of a route the translator grants without its method, HttpApi's {@code /$default}. */
+    private static final String EVERY_METHOD_DEFAULT = "*/$default";
 
     private SamPolicies() {
     }
@@ -37,9 +44,43 @@ final class SamPolicies {
         return filled(given(TABLE, "rolePolicies", method), logicalId, destination);
     }
 
-    /** The action of the function permission the translator's {@code method}, {@code <class>.<method>}, makes. */
-    static String permissionAction(String method) {
-        return given(TABLE, "functionPermissions", method).path("Action").asString();
+    /**
+     * The permission a function's event of {@code type}, on {@code method} and {@code path} of the API {@code apiId},
+     * gives API Gateway on the function, but for the function's name. A type with several source ARNs has one without
+     * the method, for a route that is every method of a path of its own.
+     */
+    static ObjectNode apiEventPermission(String type, JsonNode apiId, String method, String path) {
+        JsonNode event = given(TABLE, "eventPermissions", type);
+        String form = event.path("SourceArn").valueStream().map(JsonNode::asString)
+                .filter(source -> source.contains(METHOD) == !EVERY_METHOD_DEFAULT.equals(method + path))
+                .findFirst().orElseGet(() -> sourceArn(event));
+        return permission(given(TABLE, "functionPermissions", EVENT_PERMISSION).path("Action").asString(),
+                event.path("Principal").asString(), form.replace(METHOD, method).replace(PATH, path), apiId);
+    }
+
+    /**
+     * The permission the translator's {@code maker}, {@code <class>.<method>}, gives the API {@code apiId} on a
+     * function, but for the function's name.
+     */
+    static ObjectNode apiPermission(String maker, JsonNode apiId) {
+        JsonNode made = given(TABLE, "functionPermissions", maker);
+        return permission(made.path("Action").asString(), made.path("Principal").asString(), sourceArn(made), apiId);
+    }
+
+    private static ObjectNode permission(String action, String principal, String sourceArn, JsonNode apiId) {
+        ObjectNode permission = JsonNodeFactory.instance.objectNode();
+        permission.put("Action", action);
+        permission.put("Principal", principal);
+        permission.putObject("SourceArn").putArray("Fn::Sub").add(sourceArn).addObject().set(API_ID, apiId);
+        return permission;
+    }
+
+    private static String sourceArn(JsonNode permission) {
+        String sourceArn = permission.path("SourceArn").path(0).asString("");
+        if (sourceArn.isEmpty()) {
+            throw new IllegalStateException(RESOURCE + " carries no SourceArn of " + permission);
+        }
+        return sourceArn;
     }
 
     /** {@code policy} with the parameters its method takes: the logical id where it is named, else the destination. */
