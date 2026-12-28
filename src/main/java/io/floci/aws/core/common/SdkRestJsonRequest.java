@@ -169,7 +169,7 @@ record SdkRestJsonRequest(String method, String target, Map<String, List<String>
     }
 
     /** The text of a scalar outside the body, where a timestamp takes the format of its place unless its shape names one. */
-    private static String text(JsonNode shapes, String shape, JsonNode value, String timestampFormat) {
+    static String text(JsonNode shapes, String shape, JsonNode value, String timestampFormat) {
         Optional<Instant> time = "timestamp".equals(type(shapes, shape))
                 ? SdkJsonRequest.instant(value) : Optional.empty();
         return time.map(instant -> switch (shapes.path(shape).path("timestampFormat").stringValue(timestampFormat)) {
@@ -179,7 +179,7 @@ record SdkRestJsonRequest(String method, String target, Map<String, List<String>
         }).orElseGet(() -> plain(value));
     }
 
-    private static String plain(JsonNode value) {
+    static String plain(JsonNode value) {
         return value.isString() ? value.stringValue() : value.toString();
     }
 
