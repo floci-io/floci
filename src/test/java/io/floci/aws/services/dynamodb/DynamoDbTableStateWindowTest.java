@@ -408,6 +408,23 @@ class DynamoDbTableStateWindowTest {
     }
 
     @Test
+    void updateTable_updatingWindow_disassociationChangesAnswerUpdating() {
+        useWindows(0, 0, WINDOW_MS);
+        call("CreateTable", createRequest("Tbl", ""));
+        call("UpdateTable", "{\"TableName\": \"Tbl\", \"ReplicaUpdates\": "
+                + "[{\"Create\": {\"RegionName\": \"eu-west-1\"}}]}");
+
+        assertThat(call("UpdateTable", "{\"TableName\": \"Tbl\", \"DisassociationProtectionEnabled\": false}")
+                .path("TableDescription").path("TableStatus").asText(), is("UPDATING"));
+        timer.endWindows();
+        assertThat(call("UpdateTable", "{\"TableName\": \"Tbl\", \"ReplicaUpdates\": [{\"Disassociate\": "
+                + "{\"RegionName\": \"" + REGION + "\", \"DisassociationMode\": \"WAIT_FOR_REPLICATION\"}}]}")
+                .path("TableDescription").path("TableStatus").asText(), is("UPDATING"));
+        timer.endWindows();
+        assertThat(statusOf("Tbl"), is("ACTIVE"));
+    }
+
+    @Test
     void updateTable_updatingWindow_protectionOnlyAndSameClassStayActive() {
         useWindows(0, 0, WINDOW_MS);
         call("CreateTable", createRequest("Tbl", ""));

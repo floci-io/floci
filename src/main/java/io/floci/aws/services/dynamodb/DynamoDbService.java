@@ -3890,6 +3890,45 @@ public class DynamoDbService implements AccountPurgeable {
         return table;
     }
 
+    TableDefinition setDisassociationProtection(String tableName, boolean enabled, String region) {
+        synchronized (tableControlLock(tableName, region)) {
+            TableDefinition table = describeTable(tableName, region);
+            requireNotCreatingOrDeleting(table);
+            if (table.getGlobalTableHomeRegion() == null) {
+                // AWS answers this for a table that is not global.
+                throw new AwsException("InternalFailure", null, 500);
+            }
+            table.setDisassociationProtectionEnabled(enabled);
+            persistTable(tableName, table, region);
+            return table;
+        }
+    }
+
+    // AWS also refuses the source of a replica added in the last 24 hours. A table here is always that source.
+    TableDefinition disassociateReplica(String tableName, String region) {
+        synchronized (tableControlLock(tableName, region)) {
+            TableDefinition table = describeTable(tableName, region);
+            if (table.getGlobalTableHomeRegion() == null) {
+                throw new AwsException("ValidationException",
+                        "Replica specified in the Replica Disassociate action of the request was not found.", 400);
+            }
+            requireNotCreatingOrDeleting(table);
+            if (table.isDisassociationProtectionEnabled()) {
+                throw new AwsException("ValidationException", "Cannot disassociate table " + table.getTableName()
+                        + " in region " + region + " because it has disassociate protection enabled. "
+                        + "Disable disassociate protection first.", 400);
+            }
+            table.setGlobalTableHomeRegion(null);
+            table.setDisassociationProtectionEnabled(true);
+            table.setReplicaRegions(new ArrayList<>());
+            table.getReplicaReadCapacity().clear();
+            table.getReplicaIndexReadCapacity().clear();
+            table.getReplicaTableClasses().clear();
+            persistTable(tableName, table, region);
+            return table;
+        }
+    }
+
     /**
      * CreateGlobalTable, the 2017.11.29 API. It builds a global table out of a table that already
      * exists, so the table is resolved first and an absent one is TableNotFoundException rather
