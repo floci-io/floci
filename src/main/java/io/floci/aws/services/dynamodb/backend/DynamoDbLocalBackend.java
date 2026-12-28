@@ -794,6 +794,16 @@ public class DynamoDbLocalBackend implements DynamoDbBackend {
         throw new AwsException("ValidationException", REPLICAS_UNSUPPORTED, 400);
     }
 
+    @Override
+    public TableDefinition setDisassociationProtection(Scope scope, String tableName, boolean enabled) {
+        throw new AwsException("ValidationException", REPLICAS_UNSUPPORTED, 400);
+    }
+
+    @Override
+    public TableDefinition disassociateReplica(Scope scope, String tableName) {
+        throw new AwsException("ValidationException", REPLICAS_UNSUPPORTED, 400);
+    }
+
     // ponytail: Local cannot list its namespaces, so regions come from the tag store: a region Floci
     // has no table record for (made directly on Local, or lost with memory storage) is not listed.
     @Override

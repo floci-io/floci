@@ -90,6 +90,10 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
     private static final String RESOURCE_POLICY = "ResourcePolicy";
     private static final String POINT_IN_TIME_RECOVERY = "PointInTimeRecoverySpecification";
     private static final String DELETION_PROTECTION = "DeletionProtectionEnabled";
+    private static final String DISASSOCIATION_PROTECTION = "DisassociationProtectionEnabled";
+    private static final String REGIONAL = "Regional";
+    private static final Set<String> TABLE_TYPES = Set.of("GlobalTableReplica", REGIONAL);
+    private static final String DISASSOCIATED = "disassociated";
     /** The document this resource last attached, so a reference that now resolves differently is written again. */
     static final String APPLIED_POLICY_ATTR = "__FlociDynamoDbAppliedResourcePolicy";
     private static final String DESTINATION_ACTIVE = "ACTIVE";
@@ -204,6 +208,7 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
 
         // GlobalTable and the replica resource carry their own throughput settings, which are not read here.
         boolean plainTable = TABLE.equals(r.getResourceType());
+        String tableType = plainTable ? null : declaredTableType(props, ctx);
         // Likewise a global table's policy lives on each replica, so only a plain table's block is read.
         String desiredPolicy = plainTable ? declaredResourcePolicy(props, engine) : null;
         boolean policyManaged = plainTable && (desiredPolicy != null || ctx.previouslyDeclared(RESOURCE_POLICY));
@@ -437,7 +442,7 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
             // rejects. DescribeTable reports the same value, so Fn::GetAtt and the API agree.
             if (GLOBAL_TABLE.equals(r.getResourceType())) {
                 r.getAttributes().put("TableId", table.getTableId());
-                reconcileGlobalTableReplicas(tableName, props, ctx);
+                reconcileGlobalTableReplicas(r, tableName, tableType, props, ctx);
             }
             // Only a live stream has an ARN worth handing to Fn::GetAtt. Publishing one unconditionally
             // resolved to nothing on a streamless table; publishing the retained ARN of a stream that
@@ -745,21 +750,36 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
         if (props == null) {
             return null;
         }
-        JsonNode owner = props;
-        if (!plainTable) {
-            owner = null;
-            JsonNode replicas = engine.resolvePropertyShape(props.get("Replicas"));
-            if (replicas != null && replicas.isArray()) {
-                for (JsonNode entry : replicas) {
-                    JsonNode replica = engine.resolvePropertyShape(entry);
-                    if (replica != null && region.equals(engine.resolve(replica.path("Region")))) {
-                        owner = replica;
-                    }
+        JsonNode owner = plainTable ? props : localReplica(props, engine, region);
+        JsonNode spec = owner != null ? engine.resolvePropertyShape(owner.get(POINT_IN_TIME_RECOVERY)) : null;
+        return spec == null || spec.isNull() || spec.isMissingNode() ? null : spec;
+    }
+
+    /** The replica in the stack's own region, or null when the template declares none. */
+    private static JsonNode localReplica(JsonNode props, CloudFormationTemplateEngine engine, String region) {
+        JsonNode local = null;
+        JsonNode replicas = props != null ? engine.resolvePropertyShape(props.get("Replicas")) : null;
+        if (replicas != null && replicas.isArray()) {
+            for (JsonNode entry : replicas) {
+                JsonNode replica = engine.resolvePropertyShape(entry);
+                if (replica != null && region.equals(engine.resolve(replica.path("Region")))) {
+                    local = replica;
                 }
             }
         }
-        JsonNode spec = owner != null ? engine.resolvePropertyShape(owner.get(POINT_IN_TIME_RECOVERY)) : null;
-        return spec == null || spec.isNull() || spec.isMissingNode() ? null : spec;
+        return local;
+    }
+
+    private static String declaredTableType(JsonNode props, ProvisionContext ctx) {
+        String tableType = ctx.resolveOptional(props, "TableType");
+        if (tableType != null && !TABLE_TYPES.contains(tableType)) {
+            throw CfnPropertyTypes.modelValidation("#/TableType: " + tableType + " is not a valid enum value)");
+        }
+        if (REGIONAL.equals(tableType) && !otherReplicaRegions(props, ctx).isEmpty()) {
+            throw new AwsException("InvalidRequest",
+                    "TableType Regional cannot be used with replicas in other Regions", 400);
+        }
+        return tableType;
     }
 
     private static RecoverySpec declaredRecovery(JsonNode spec, ProvisionContext ctx) {
@@ -999,6 +1019,9 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
             for (String replicaRegion : table.getReplicaRegions()) {
                 replicas.add(replicaRegion);
             }
+            if (table.getGlobalTableHomeRegion() != null) {
+                snapshot.put(DISASSOCIATION_PROTECTION, table.isDisassociationProtectionEnabled());
+            }
         }
         r.getAttributes().put(CfnRollback.DYNAMODB_TABLE_UPDATE_SNAPSHOT_ATTR, snapshot.toString());
     }
@@ -1051,12 +1074,14 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
 
     /**
      * Puts back the tags, capacity, deletion protection, stream setting, TTL setting, recovery
-     * setting, resource policy, Kinesis streaming destinations and replica regions an in-place
-     * {@code AWS::DynamoDB::Table} or {@code AWS::DynamoDB::GlobalTable} update changed. All of
-     * them go back or none is claimed: restoring one alone would report a rollback while the others
-     * stayed changed. A snapshot without destinations or replica regions leaves them as they are. A
-     * replacing update is undone by its recorded replacement. The snapshot is spent only once the
-     * restore succeeded: a restore that throws leaves it in place for the next attempt.
+     * setting, resource policy, Kinesis streaming destinations, replica regions and disassociation
+     * protection an in-place {@code AWS::DynamoDB::Table} or {@code AWS::DynamoDB::GlobalTable}
+     * update changed. All of them go back or none is claimed: restoring one alone would report a
+     * rollback while the others stayed changed. A disassociated table cannot become a replica again,
+     * so its rollback fails, as on AWS. A snapshot without destinations or replica regions leaves
+     * them as they are. A replacing update is undone by its recorded replacement. The snapshot is
+     * spent only once the restore succeeded: a restore that throws leaves it in place for the next
+     * attempt.
      */
     @Override
     public boolean rollbackUpdate(StackResource resource) {
@@ -1141,12 +1166,22 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
                     priorDestinations, false);
         }
 
+        if (snapshot.has(DISASSOCIATED)) {
+            throw new AwsException("InvalidRequest", "Table " + tableName + " was disassociated from its global table "
+                    + "and cannot be restored as a replica", 400);
+        }
         if (snapshot.has("replicaRegions")) {
             List<String> priorReplicas = new ArrayList<>();
             for (JsonNode replicaRegion : snapshot.path("replicaRegions")) {
                 priorReplicas.add(JsonNodes.asText(replicaRegion));
             }
             reconcileReplicaRegions(scope, tableName, currentReplicas, priorReplicas);
+        }
+        if (snapshot.has(DISASSOCIATION_PROTECTION)) {
+            boolean priorProtection = JsonNodes.asBoolean(snapshot.path(DISASSOCIATION_PROTECTION), true);
+            if (priorProtection != dynamoDb.tables().describeTable(scope, tableName).isDisassociationProtectionEnabled()) {
+                dynamoDb.tables().setDisassociationProtection(scope, tableName, priorProtection);
+            }
         }
 
         publishStreamArn(resource, table);
@@ -1161,8 +1196,58 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
      * than only ever growing. The deployment region is served by the table itself and the service
      * rejects a replica there (as the UpdateTable ReplicaUpdates API does), so it is filtered out of
      * the reconcile. A table that declares no other replica is a regional table, as on AWS.
+     * {@code TableType} Regional disassociates the table instead, which its protection can refuse.
      */
-    private void reconcileGlobalTableReplicas(String tableName, JsonNode props, ProvisionContext ctx) {
+    private void reconcileGlobalTableReplicas(StackResource r, String tableName, String tableType, JsonNode props,
+                                              ProvisionContext ctx) {
+        Scope scope = new Scope(ctx.accountId(), ctx.region());
+        TableDefinition table = dynamoDb.tables().describeTable(scope, tableName);
+        if (REGIONAL.equals(tableType) && table.getGlobalTableHomeRegion() != null) {
+            table = dynamoDb.tables().disassociateReplica(scope, tableName);
+            recordDisassociation(r);
+        }
+        reconcileReplicaRegions(scope, tableName, table.getReplicaRegions(), otherReplicaRegions(props, ctx));
+        reconcileDisassociationProtection(scope, tableName, props, ctx);
+    }
+
+    private static void recordDisassociation(StackResource r) {
+        String raw = r.getAttributes().get(CfnRollback.DYNAMODB_TABLE_UPDATE_SNAPSHOT_ATTR);
+        if (raw != null) {
+            ObjectNode snapshot = (ObjectNode) MAPPER.readTree(raw);
+            snapshot.put(DISASSOCIATED, true);
+            r.getAttributes().put(CfnRollback.DYNAMODB_TABLE_UPDATE_SNAPSHOT_ATTR, snapshot.toString());
+        }
+    }
+
+    private void reconcileDisassociationProtection(Scope scope, String tableName, JsonNode props,
+                                                   ProvisionContext ctx) {
+        Boolean declared = ctx.resolveOptionalBoolean(localReplica(props, ctx.engine(), scope.region()),
+                DISASSOCIATION_PROTECTION);
+        if (declared == null) {
+            return;
+        }
+        TableDefinition table = dynamoDb.tables().describeTable(scope, tableName);
+        if (declared == table.isDisassociationProtectionEnabled()) {
+            return;
+        }
+        if (table.getGlobalTableHomeRegion() != null) {
+            dynamoDb.tables().setDisassociationProtection(scope, tableName, declared);
+            return;
+        }
+        // A value the previous template already had stays without effect on a table that is no replica any more.
+        if (!declared.equals(priorDisassociationProtection(scope, ctx))) {
+            throw new AwsException("InternalFailure",
+                    "Service returned error code InternalFailure (Service: DynamoDb, Status Code: 500)", 500);
+        }
+    }
+
+    private static Boolean priorDisassociationProtection(Scope scope, ProvisionContext ctx) {
+        JsonNode replica = ctx.isUpdate() ? localReplica(ctx.priorProperties(), ctx.priorEngine(), scope.region()) : null;
+        return replica == null || !replica.has(DISASSOCIATION_PROTECTION) ? null
+                : parseBooleanOrNull(ctx.priorEngine().resolve(replica.get(DISASSOCIATION_PROTECTION)));
+    }
+
+    private static List<String> otherReplicaRegions(JsonNode props, ProvisionContext ctx) {
         CloudFormationTemplateEngine engine = ctx.engine();
         String localRegion = ctx.region();
         List<String> declared = new ArrayList<>();
@@ -1176,10 +1261,7 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
                 }
             }
         }
-
-        Scope scope = new Scope(ctx.accountId(), localRegion);
-        TableDefinition table = dynamoDb.tables().describeTable(scope, tableName);
-        reconcileReplicaRegions(scope, tableName, table.getReplicaRegions(), declared);
+        return declared;
     }
 
     private void reconcileReplicaRegions(Scope scope, String tableName, List<String> existing,

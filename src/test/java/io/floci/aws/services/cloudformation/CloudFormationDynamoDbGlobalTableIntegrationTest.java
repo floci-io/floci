@@ -11,24 +11,31 @@ import io.restassured.response.Response;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient;
+import software.amazon.awssdk.services.dynamodb.model.AttributeValue;
 import software.amazon.awssdk.services.dynamodb.model.PointInTimeRecoveryDescription;
 import software.amazon.awssdk.services.dynamodb.model.ReplicaDescription;
+import software.amazon.awssdk.services.dynamodb.model.ResourceNotFoundException;
 import software.amazon.awssdk.services.dynamodb.model.TableDescription;
 import software.amazon.awssdk.services.dynamodb.model.TimeToLiveDescription;
 
 import java.time.Duration;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
 
 import static io.floci.aws.services.cloudformation.SsmParameterTestSupport.parameterValue;
 import static io.restassured.RestAssured.given;
+import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -230,6 +237,83 @@ class CloudFormationDynamoDbGlobalTableIntegrationTest {
 
         stack.update(oneReplica, "UPDATE_COMPLETE");
         assertRegional(ddb, tableName);
+    }
+
+    @Test
+    void tableTypeRegionalKeepsTheTableAndLeavesTheGlobalTable() {
+        String tableName = stack.name();
+        String regional = globalTableTemplate(tableName, """
+                "TableType": "Regional",
+                "Replicas": [{"Region": "us-east-1"}]
+                """, "");
+        DynamoDbClient ddb = stack.client(DynamoDbClient.builder());
+        stack.create(globalTableTemplate(tableName, twoReplicas("true"), ""));
+        ddb.putItem(r -> r.tableName(tableName).item(Map.of("pk", AttributeValue.fromS("a"))));
+
+        stack.update(regional, "UPDATE_ROLLBACK_COMPLETE");
+        assertProtection(ddb, tableName, true);
+
+        stack.update(globalTableTemplate(tableName, twoReplicas("false"),
+                CfnStackWaits.failingResourceAfter("Orders")), "UPDATE_ROLLBACK_COMPLETE");
+        assertProtection(ddb, tableName, true);
+
+        stack.update(globalTableTemplate(tableName, twoReplicas("false"), ""), "UPDATE_COMPLETE");
+        assertProtection(ddb, tableName, false);
+
+        stack.update(regional, "UPDATE_COMPLETE");
+        assertRegional(ddb, tableName);
+        assertEquals(1, ddb.scan(r -> r.tableName(tableName)).count());
+    }
+
+    @Test
+    void aRollbackCannotUndoTheDisassociation() {
+        String tableName = stack.name();
+        String regional = """
+                "TableType": "Regional",
+                "Replicas": [{"Region": "us-east-1", "DisassociationProtectionEnabled": false}]
+                """;
+        DynamoDbClient ddb = stack.client(DynamoDbClient.builder());
+        stack.create(globalTableTemplate(tableName, twoReplicas("false"), ""));
+
+        stack.update(globalTableTemplate(tableName, regional, CfnStackWaits.failingResourceAfter("Orders")),
+                "UPDATE_ROLLBACK_FAILED");
+        assertRegional(ddb, tableName);
+
+        CfnStackWaits.continueUpdateRollback(tableName, null, "Orders");
+        CfnStackWaits.awaitStatus(tableName, "UPDATE_ROLLBACK_COMPLETE");
+        stack.update(globalTableTemplate(tableName, regional, ""), "UPDATE_COMPLETE");
+        assertRegional(ddb, tableName);
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+            "Replicas": [{"Region": "us-east-1", "DisassociationProtectionEnabled": false}] | InternalFailure
+            "TableType": "Regional", "Replicas": [{"Region": "us-east-1"}, {"Region": "us-west-2"}] | TableType Regional
+            "TableType": "X", "Replicas": [{"Region": "us-east-1"}] | #/TableType: X is not a valid enum value
+            """)
+    void anInvalidTableTypeOrProtectionLeavesNoTable(String properties, String reason) {
+        String tableName = stack.name();
+        DynamoDbClient ddb = stack.client(DynamoDbClient.builder());
+
+        stack.create(globalTableTemplate(tableName, properties, ""), "ROLLBACK_COMPLETE");
+
+        assertThat(CfnStackWaits.failedResourceReason(tableName), containsString(reason));
+        assertThrows(ResourceNotFoundException.class, () -> ddb.describeTable(r -> r.tableName(tableName)));
+    }
+
+    private static String twoReplicas(String localProtection) {
+        return """
+                "Replicas": [
+                  {"Region": "us-east-1", "DisassociationProtectionEnabled": %s},
+                  {"Region": "us-west-2"}
+                ]
+                """.formatted(localProtection);
+    }
+
+    private static void assertProtection(DynamoDbClient ddb, String tableName, boolean enabled) {
+        TableDescription table = ddb.describeTable(r -> r.tableName(tableName)).table();
+        assertEquals(2, table.replicas().size());
+        assertEquals(enabled, table.disassociationProtectionEnabled());
     }
 
     private static void assertRegional(DynamoDbClient ddb, String tableName) {

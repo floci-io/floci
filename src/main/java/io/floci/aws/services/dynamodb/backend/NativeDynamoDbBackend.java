@@ -367,6 +367,18 @@ public class NativeDynamoDbBackend implements DynamoDbBackend {
     }
 
     @Override
+    public TableDefinition setDisassociationProtection(Scope scope, String tableName, boolean enabled) {
+        return RequestScopes.callAs(scope.accountId(),
+                () -> dynamoDbService.setDisassociationProtection(tableName, enabled, scope.region()));
+    }
+
+    @Override
+    public TableDefinition disassociateReplica(Scope scope, String tableName) {
+        return RequestScopes.callAs(scope.accountId(),
+                () -> dynamoDbService.disassociateReplica(tableName, scope.region()));
+    }
+
+    @Override
     public List<ExplorerResource> resources(String accountId) {
         return RequestScopes.callAs(accountId, dynamoDbService::getResources);
     }

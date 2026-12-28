@@ -3799,7 +3799,7 @@ public class DynamoDbService implements AccountPurgeable {
         return table;
     }
 
-    TableDefinition setDisassociationProtection(String tableName, boolean enabled, String region) {
+    public TableDefinition setDisassociationProtection(String tableName, boolean enabled, String region) {
         synchronized (tableControlLock(tableName, region)) {
             TableDefinition table = describeTable(tableName, region);
             requireNotCreatingOrDeleting(table);
@@ -3814,7 +3814,7 @@ public class DynamoDbService implements AccountPurgeable {
     }
 
     // AWS also refuses the source of a replica added in the last 24 hours. A table here is always that source.
-    TableDefinition disassociateReplica(String tableName, String region) {
+    public TableDefinition disassociateReplica(String tableName, String region) {
         synchronized (tableControlLock(tableName, region)) {
             TableDefinition table = describeTable(tableName, region);
             if (table.getGlobalTableHomeRegion() == null) {
