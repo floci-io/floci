@@ -1312,10 +1312,23 @@
     "ec2:ResetSnapshotAttribute": [
       "ec2:Attribute"
     ],
+    "ecs:CreateCluster": [
+      "ecs:fargate-ephemeral-storage-kms-key"
+    ],
+    "ecs:CreateDaemon": [
+      "ecs:enable-ecs-managed-tags",
+      "ecs:enable-execute-command"
+    ],
     "ecs:CreateExpressGatewayService": [
+      "ecs:enable-ecs-managed-tags",
       "ecs:subnet"
     ],
+    "ecs:CreateGateway": [
+      "ecs:enable-ecs-managed-tags"
+    ],
     "ecs:CreateService": [
+      "ecs:enable-ecs-managed-tags",
+      "ecs:enable-execute-command",
       "ecs:namespace",
       "ecs:subnet"
     ],
@@ -1372,13 +1385,18 @@
       "ecs:privileged"
     ],
     "ecs:RunTask": [
-      "ecs:cluster"
+      "ecs:cluster",
+      "ecs:enable-execute-command"
     ],
     "ecs:StartTask": [
-      "ecs:cluster"
+      "ecs:cluster",
+      "ecs:enable-execute-command"
     ],
     "ecs:StopTask": [
       "ecs:cluster"
+    ],
+    "ecs:UpdateCluster": [
+      "ecs:fargate-ephemeral-storage-kms-key"
     ],
     "ecs:UpdateContainerAgent": [
       "ecs:cluster"
@@ -1386,10 +1404,20 @@
     "ecs:UpdateContainerInstancesState": [
       "ecs:cluster"
     ],
+    "ecs:UpdateDaemon": [
+      "ecs:enable-ecs-managed-tags",
+      "ecs:enable-execute-command"
+    ],
     "ecs:UpdateExpressGatewayService": [
+      "ecs:enable-ecs-managed-tags",
       "ecs:subnet"
     ],
+    "ecs:UpdateGateway": [
+      "ecs:enable-ecs-managed-tags"
+    ],
     "ecs:UpdateService": [
+      "ecs:enable-ecs-managed-tags",
+      "ecs:enable-execute-command",
       "ecs:namespace",
       "ecs:subnet"
     ],
@@ -5730,6 +5758,15 @@
     ],
     "ecs:cluster": [
       "ARN"
+    ],
+    "ecs:enable-ecs-managed-tags": [
+      "Bool"
+    ],
+    "ecs:enable-execute-command": [
+      "String"
+    ],
+    "ecs:fargate-ephemeral-storage-kms-key": [
+      "String"
     ],
     "ecs:namespace": [
       "ARN"
@@ -10505,12 +10542,28 @@
         "Attribute"
       ]
     },
+    "ecs:CreateCluster": {
+      "ecs:fargate-ephemeral-storage-kms-key": [
+        "configuration.managedStorageConfiguration.fargateEphemeralStorageKmsKeyId"
+      ]
+    },
+    "ecs:CreateDaemon": {
+      "ecs:enable-ecs-managed-tags": [
+        "enableECSManagedTags"
+      ]
+    },
     "ecs:CreateExpressGatewayService": {
       "ecs:subnet": [
         "networkConfiguration.subnets.*"
       ]
     },
     "ecs:CreateService": {
+      "ecs:enable-ecs-managed-tags": [
+        "enableECSManagedTags"
+      ],
+      "ecs:enable-execute-command": [
+        "enableExecuteCommand"
+      ],
       "ecs:namespace": [
         "serviceConnectConfiguration.namespace"
       ],
@@ -10613,16 +10666,27 @@
     "ecs:RunTask": {
       "ecs:cluster": [
         "cluster"
+      ],
+      "ecs:enable-execute-command": [
+        "enableExecuteCommand"
       ]
     },
     "ecs:StartTask": {
       "ecs:cluster": [
         "cluster"
+      ],
+      "ecs:enable-execute-command": [
+        "enableExecuteCommand"
       ]
     },
     "ecs:StopTask": {
       "ecs:cluster": [
         "cluster"
+      ]
+    },
+    "ecs:UpdateCluster": {
+      "ecs:fargate-ephemeral-storage-kms-key": [
+        "configuration.managedStorageConfiguration.fargateEphemeralStorageKmsKeyId"
       ]
     },
     "ecs:UpdateContainerAgent": {
@@ -10635,12 +10699,23 @@
         "cluster"
       ]
     },
+    "ecs:UpdateDaemon": {
+      "ecs:enable-ecs-managed-tags": [
+        "enableECSManagedTags"
+      ]
+    },
     "ecs:UpdateExpressGatewayService": {
       "ecs:subnet": [
         "networkConfiguration.subnets.*"
       ]
     },
     "ecs:UpdateService": {
+      "ecs:enable-ecs-managed-tags": [
+        "enableECSManagedTags"
+      ],
+      "ecs:enable-execute-command": [
+        "enableExecuteCommand"
+      ],
       "ecs:namespace": [
         "serviceConnectConfiguration.namespace"
       ],
@@ -16603,10 +16678,18 @@
     "ec2:ResetSnapshotAttribute": {
       "Attribute": "SnapshotAttributeName"
     },
+    "ecs:CreateCluster": {
+      "configuration.managedStorageConfiguration.fargateEphemeralStorageKmsKeyId": "String"
+    },
+    "ecs:CreateDaemon": {
+      "enableECSManagedTags": "Boolean"
+    },
     "ecs:CreateExpressGatewayService": {
       "networkConfiguration.subnets.*": "String"
     },
     "ecs:CreateService": {
+      "enableECSManagedTags": "Boolean",
+      "enableExecuteCommand": "Boolean",
       "networkConfiguration.awsvpcConfiguration.subnets.*": "String",
       "serviceConnectConfiguration.namespace": "String"
     },
@@ -16663,13 +16746,18 @@
       "containerDefinitions.*.privileged": "BoxedBoolean"
     },
     "ecs:RunTask": {
-      "cluster": "String"
+      "cluster": "String",
+      "enableExecuteCommand": "Boolean"
     },
     "ecs:StartTask": {
-      "cluster": "String"
+      "cluster": "String",
+      "enableExecuteCommand": "Boolean"
     },
     "ecs:StopTask": {
       "cluster": "String"
+    },
+    "ecs:UpdateCluster": {
+      "configuration.managedStorageConfiguration.fargateEphemeralStorageKmsKeyId": "String"
     },
     "ecs:UpdateContainerAgent": {
       "cluster": "String"
@@ -16677,10 +16765,15 @@
     "ecs:UpdateContainerInstancesState": {
       "cluster": "String"
     },
+    "ecs:UpdateDaemon": {
+      "enableECSManagedTags": "Boolean"
+    },
     "ecs:UpdateExpressGatewayService": {
       "networkConfiguration.subnets.*": "String"
     },
     "ecs:UpdateService": {
+      "enableECSManagedTags": "BoxedBoolean",
+      "enableExecuteCommand": "BoxedBoolean",
       "networkConfiguration.awsvpcConfiguration.subnets.*": "String",
       "serviceConnectConfiguration.namespace": "String"
     },
@@ -20216,10 +20309,18 @@
     "ec2:ResetSnapshotAttribute": {
       "Attribute": "string"
     },
+    "ecs:CreateCluster": {
+      "configuration.managedStorageConfiguration.fargateEphemeralStorageKmsKeyId": "string"
+    },
+    "ecs:CreateDaemon": {
+      "enableECSManagedTags": "boolean"
+    },
     "ecs:CreateExpressGatewayService": {
       "networkConfiguration.subnets.*": "string"
     },
     "ecs:CreateService": {
+      "enableECSManagedTags": "boolean",
+      "enableExecuteCommand": "boolean",
       "networkConfiguration.awsvpcConfiguration.subnets.*": "string",
       "serviceConnectConfiguration.namespace": "string"
     },
@@ -20276,13 +20377,18 @@
       "containerDefinitions.*.privileged": "boolean"
     },
     "ecs:RunTask": {
-      "cluster": "string"
+      "cluster": "string",
+      "enableExecuteCommand": "boolean"
     },
     "ecs:StartTask": {
-      "cluster": "string"
+      "cluster": "string",
+      "enableExecuteCommand": "boolean"
     },
     "ecs:StopTask": {
       "cluster": "string"
+    },
+    "ecs:UpdateCluster": {
+      "configuration.managedStorageConfiguration.fargateEphemeralStorageKmsKeyId": "string"
     },
     "ecs:UpdateContainerAgent": {
       "cluster": "string"
@@ -20290,10 +20396,15 @@
     "ecs:UpdateContainerInstancesState": {
       "cluster": "string"
     },
+    "ecs:UpdateDaemon": {
+      "enableECSManagedTags": "boolean"
+    },
     "ecs:UpdateExpressGatewayService": {
       "networkConfiguration.subnets.*": "string"
     },
     "ecs:UpdateService": {
+      "enableECSManagedTags": "boolean",
+      "enableExecuteCommand": "boolean",
       "networkConfiguration.awsvpcConfiguration.subnets.*": "string",
       "serviceConnectConfiguration.namespace": "string"
     },
@@ -22950,6 +23061,8 @@
     "ec2:ResetFpgaImageAttribute": "ec2",
     "ec2:ResetImageAttribute": "ec2",
     "ec2:ResetSnapshotAttribute": "ec2",
+    "ecs:CreateCluster": "json",
+    "ecs:CreateDaemon": "json",
     "ecs:CreateExpressGatewayService": "json",
     "ecs:CreateService": "json",
     "ecs:CreateTaskSet": "json",
@@ -22971,8 +23084,10 @@
     "ecs:RunTask": "json",
     "ecs:StartTask": "json",
     "ecs:StopTask": "json",
+    "ecs:UpdateCluster": "json",
     "ecs:UpdateContainerAgent": "json",
     "ecs:UpdateContainerInstancesState": "json",
+    "ecs:UpdateDaemon": "json",
     "ecs:UpdateExpressGatewayService": "json",
     "ecs:UpdateService": "json",
     "ecs:UpdateServicePrimaryTaskSet": "json",
@@ -23520,6 +23635,15 @@
     "kms:CallerAccount"
   ],
   "memberDefaults": {
+    "ecs:CreateService": {
+      "ecs:enable-execute-command": "false"
+    },
+    "ecs:RunTask": {
+      "ecs:enable-execute-command": "false"
+    },
+    "ecs:StartTask": {
+      "ecs:enable-execute-command": "false"
+    },
     "kms:Decrypt": {
       "kms:EncryptionAlgorithm": "SYMMETRIC_DEFAULT"
     },
