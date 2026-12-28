@@ -1086,7 +1086,7 @@ iam:GetAccountPasswordPolicy action", and that it "does not attach a permissions
 user. Rather, IAM applies the permissions at the account-level for all users". So under
 [enforcement](#iam-enforcement-mode) an IAM user carrying no policy at all may change its own
 password and read the policy while the flag is set, and neither call is authorized once it is
-cleared. The grant is assembled for the caller it applies to, naming that user's own ARN, so it
+cleared. The grant is AWS's own `IAMUserChangePassword` policy, held to the account's users, so it
 authorizes `iam:ChangePassword` for them and for nobody else, and it reaches no other action: not
 `UpdateLoginProfile`, not `GetUser`. The flag that answers for a user is their own account's, so a
 `PolicySourceArn` naming another account's user simulates with that account's grant, over that
@@ -2500,18 +2500,20 @@ principals who initiate a delegation request are automatically granted permissio
 specific request. They can associate it with their account, view request details, reject a request,
 forward it to an administrator for approval, release the exchange token to the product provider
 after admin approval, and list delegation requests that they own." So the identity a request records
-as its owner may read it, forward it with `UpdateDelegationRequest`, reject it and release its token
-without a policy naming any of them. Listing is granted the way the note words it, "delegation
+as its owner may associate it, read it, forward it with `UpdateDelegationRequest`, reject it and release
+its token without a policy naming any of them, and read its summary, which the API Reference gives with
+reading it. The actions are vendored in `src/main/resources/aws/iam-delegation-owner-permissions.json` by
+`tools/aws/fetch_iam_delegation_owner_permissions.py`. Listing is granted the way the note words it, "delegation
 requests that they own": the grant allows `ListDelegationRequests` under an `ArnEquals` condition on
 `iam:DelegationRequestOwner`, the key the Service Reference publishes on that action, held to the
 owner's own ARN. An owner therefore names itself in `OwnerId` and is answered with its own requests,
 while naming another owner, or naming none, is refused. The account's whole listing is the separate
 permission the same page's table describes as "List delegation requests for your account", which an
 administrator grants.
-Two things that note leaves out and Floci leaves out with it: approving, because the same page lists
-`iam:AcceptDelegationRequest` among the permissions an administrator grants, and associating, which
-is the one ability nothing here can grant, a request recording no owner until it is claimed and so
-naming nobody to grant it to beforehand. The grant is read where an identity's policies are
+That note leaves out approving, and Floci leaves it out with it: the same page lists
+`iam:AcceptDelegationRequest` among the permissions an administrator grants. The first association
+needs a permission too: a request records no owner until it is claimed, so nobody holds the grant
+beforehand. The grant is read where an identity's policies are
 assembled, so a simulation and an access report see it exactly as a request does, and it names the
 requests that identity owns rather than the family.
 

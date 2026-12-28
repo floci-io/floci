@@ -5152,6 +5152,31 @@ def test_an_explicit_arn_value_sentence_identifies_the_request_resource(document
     assert result == ([{"types": ["thing", "pool"], "arn": "ResourceName"}] if expected else [])
 
 
+@pytest.mark.parametrize("documentation,expected", [
+    ("<p>The client or application. This value is an application ARN that has OAuth grants configured.</p>",
+     ["application"]),
+    ("<p>This value is a pool ARN.</p>", ["pool"]),
+    ("<p>The client or application. This value is a client ARN that has OAuth grants configured.</p>", []),
+    ("<p>The client or application. This value can be an application ARN.</p>", []),
+    ("<p>The client or application. This value is an application ARN or a name.</p>", []),
+])
+def test_an_arn_value_sentence_naming_a_type_identifies_that_type_s_resource(documentation, expected):
+    """botocore's `CreateTokenWithIAM` documents its `clientId` as "This value is an application ARN that has OAuth
+    grants configured": the ARN of the type the sentence names, of those the action acts on, and of no other."""
+    formats = {"application": "arn:${Partition}:sso::${Account}:application/${InstanceId}/${ApplicationId}",
+               "pool": "arn:${Partition}:svc:${Region}:${Account}:pool/${PoolName}"}
+    modeled = model({"CreateTokenWithIAM": {"ClientId": "String"}}, protocol="query")
+    modeled["shapes"]["CreateTokenWithIAMIn"]["members"]["ClientId"]["documentation"] = documentation
+    result = r.with_documented("svc:CreateTokenWithIAM", ["application", "pool"], formats, {"svc": modeled}, [])
+    assert result == ([{"types": expected, "arn": "ClientId"}] if expected else [])
+
+
+def test_the_vendored_table_reads_create_token_with_iam_on_the_application_its_client_id_names():
+    entry = json.loads(r.OUTPUT.read_text(encoding="utf-8"))["operations"]["sso-oauth:CreateTokenWithIAM"]
+    assert [{key: resource[key] for key in ("types", "arn")} for resource in entry["resources"]] == [
+        {"types": ["Application"], "arn": "clientId"}]
+
+
 def test_a_creates_subject_can_be_its_sole_arn_variable_for_an_abbreviated_type():
     formats = {"db": "arn:${Partition}:svc:${Region}:${Account}:db:${DbInstanceName}",
                "pg": "arn:${Partition}:svc:${Region}:${Account}:pg:${ParameterGroupName}"}

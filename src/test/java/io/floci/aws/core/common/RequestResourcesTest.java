@@ -902,6 +902,20 @@ class RequestResourcesTest {
                         "aws-us-gov", "us-gov-west-1", "111122223333"));
     }
 
+    /**
+     * A CreateTokenWithIAM request acts on the application its {@code clientId} names, which botocore documents as
+     * "This value is an application ARN that has OAuth grants configured"; a {@code clientId} that is no ARN names
+     * none.
+     */
+    @Test
+    void aCreateTokenWithIamRequestActsOnTheApplicationItsClientIdNames() {
+        String application = "arn:aws:sso::000000000000:application/ssoins-one/apl-one";
+        assertEquals(List.of(application), of("sso-oauth:CreateTokenWithIAM",
+                json("{\"clientId\":\"" + application + "\",\"grantType\":\"authorization_code\"}")));
+        assertEquals(List.of(), of("sso-oauth:CreateTokenWithIAM",
+                json("{\"clientId\":\"route\",\"grantType\":\"authorization_code\"}")));
+    }
+
     @Test
     void inferredControlArnsIgnoreOtherResourceTypesAndKeepTheCreatedWildcard() {
         String enabled = "arn:aws:controltower:us-east-1:000000000000:enabledcontrol/one";

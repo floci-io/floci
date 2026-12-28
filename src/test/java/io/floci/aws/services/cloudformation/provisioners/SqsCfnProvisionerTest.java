@@ -25,6 +25,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.function.UnaryOperator;
 
+import static io.floci.aws.testing.SqsRedrivePolicies.storedRedrivePolicy;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -221,6 +222,7 @@ class SqsCfnProvisionerTest {
     @ParameterizedTest
     @ValueSource(strings = {
             "{\"deadLetterTargetArn\": \"arn:aws:sqs:us-east-1:000000000000:Dlq\", \"maxReceiveCount\": 5}",
+            "{\"deadLetterTargetArn\": \"arn:aws:sqs:us-east-1:000000000000:Dlq\", \"maxReceiveCount\": \"5\"}",
             "{\"deadLetterTargetArn\": \"arn:aws:sqs:us-east-1:000000000000:Dlq\", \"maxReceiveCount\": {\"Fn::Sub\": \"5\"}}",
             "{\"deadLetterTargetArn\": {\"Fn::Join\": [\":\", [\"arn\", {\"Ref\": \"AWS::Partition\"}, \"sqs\", {\"Ref\": \"AWS::Region\"}, "
                     + "{\"Ref\": \"AWS::AccountId\"}, \"Dlq\"]]}, \"maxReceiveCount\": 5}",
@@ -239,6 +241,8 @@ class SqsCfnProvisionerTest {
 
         assertEquals(List.of(r.getPhysicalId()), realSqs.listDeadLetterSourceQueues(
                 "http://localhost:4566/000000000000/Dlq", "us-east-1"));
+        assertEquals(storedRedrivePolicy("arn:aws:sqs:us-east-1:000000000000:Dlq", 5), realSqs.getQueueAttributes(
+                r.getPhysicalId(), List.of("RedrivePolicy"), "us-east-1").get("RedrivePolicy"));
     }
 
     @Test

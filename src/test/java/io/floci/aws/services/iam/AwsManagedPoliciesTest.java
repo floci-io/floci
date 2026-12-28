@@ -118,6 +118,16 @@ class AwsManagedPoliciesTest {
         assertTrue(viaServiceHosts > 100, "the kms:ViaService hosts were rewritten: " + viaServiceHosts);
     }
 
+    @Test
+    void aPolicyHeldToOneAccountNamesThatAccountsUsersInItsPartition() {
+        String document = AwsManagedPolicies.documentForAccount("IAMUserChangePassword", "aws-cn", "111122223333");
+
+        assertEquals(2, count(document, "\"arn:aws-cn:iam::111122223333:user/"), document);
+        assertEquals(0, count(document, "arn:aws:"), document);
+        assertThrows(IllegalStateException.class,
+                () -> AwsManagedPolicies.documentForAccount("NoSuchPolicy", "aws", "111122223333"));
+    }
+
     private static AwsManagedPolicies.ManagedPolicyDef find(String partition, String name) {
         return AwsManagedPolicies.forPartition(partition).stream()
                 .filter(def -> def.name().equals(name)).findFirst().orElseThrow();

@@ -89,7 +89,7 @@ final class KmsRequestShapes {
     private record Readings(Map<String, PolicyNames> policyNames, Map<String, Map<String, Range>> ranges,
             Map<String, Map<String, Range>> lengths, Map<String, Map<String, String>> patterns,
             Map<String, Map<String, ParameterWindows.Window>> windows, Map<String, Quota> quotas,
-            ManagedKeyPolicy managedKeyPolicy, Map<String, Map<String, List<String>>> enums,
+            String defaultKeyPolicy, ManagedKeyPolicy managedKeyPolicy, Map<String, Map<String, List<String>>> enums,
             Map<String, List<String>> sensitive, Attestation attestation) {
     }
 
@@ -172,11 +172,16 @@ final class KmsRequestShapes {
         return Holder.READINGS.attestation();
     }
 
-    /** The key policy names {@code operation} takes; refused for an operation whose model documents none. */
+    /** The key policy of a key of {@code account} created with none, as botocore's GetKeyPolicy example prints it. */
+    static String defaultKeyPolicy(String partition, String account) {
+        return Holder.READINGS.defaultKeyPolicy().replace("${Partition}", partition).replace("${Account}", account);
+    }
+
     static ManagedKeyPolicy managedKeyPolicy() {
         return Holder.READINGS.managedKeyPolicy();
     }
 
+    /** The key policy names {@code operation} takes; refused for an operation whose model documents none. */
     static PolicyNames policyNames(String operation) {
         return require(Holder.READINGS.policyNames().get(operation), operation + " key policy names");
     }
@@ -301,13 +306,15 @@ final class KmsRequestShapes {
         managed.path("viaServices").properties().forEach(service -> viaServices.put(service.getKey(),
                 JsonNodes.asText(service.getValue())));
         if (names.isEmpty() || ranges.isEmpty() || lengths.isEmpty() || patterns.isEmpty() || quotas.isEmpty()
+                || !root.path("defaultKeyPolicy").isObject()
                 || !managed.path("statement").isObject() || viaServices.isEmpty()
                 || JsonNodes.asText(managed.path("aliasPrefix"), "").isEmpty()) {
             throw new IllegalStateException(RESOURCE + " has no key policy names, ranges, lengths, patterns, "
-                    + "resource quotas or AWS managed key policy");
+                    + "resource quotas, default key policy or AWS managed key policy");
         }
         return new Readings(Map.copyOf(names), ranges, lengths, Map.copyOf(patterns), Map.copyOf(windows),
-                Map.copyOf(quotas), new ManagedKeyPolicy(managed.path("statement"), Map.copyOf(viaServices),
+                Map.copyOf(quotas), root.path("defaultKeyPolicy").toString(),
+                new ManagedKeyPolicy(managed.path("statement"), Map.copyOf(viaServices),
                         JsonNodes.asText(managed.path("aliasPrefix"))),
                 enumsByOperation(root.path("enums")), membersByOperation(root.path("sensitive")),
                 attestation(root.path("attestation")));

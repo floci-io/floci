@@ -283,6 +283,29 @@ def test_load_model_reads_a_gzipped_service_model(tmp_path):
     assert r.load_model(tmp_path, Path("svc/2020-01-01")) == SESV2_MODEL
 
 
+@pytest.mark.parametrize("name, opened", [("examples-1.json", open), ("examples-1.json.gz", gzip.open)])
+def test_main_gives_the_generator_the_examples_plain_or_gzipped(tmp_path, monkeypatch, name, opened):
+    printed = {"GetKeyPolicy": [{"output": {"Policy": "{}"}}]}
+    with opened(tmp_path / name, "wt", encoding="utf-8") as f:
+        json.dump({"version": "1.0", "examples": printed}, f)
+    monkeypatch.setattr(r, "resolve_botocore_data", lambda _: (tmp_path, "botocore test"))
+    monkeypatch.setattr(r, "load_model", lambda data, model: DYNAMODB_MODEL)
+    seen = []
+
+    assert r.main(["--output", str(tmp_path / "out.json")], script=r.__file__, model=Path("."), output=tmp_path,
+                  examples=True, extend=lambda model, document: seen.append(model["examples"])) == 0
+    assert seen == [printed]
+
+
+def test_main_without_the_examples_it_needs_exits(tmp_path, monkeypatch):
+    monkeypatch.setattr(r, "resolve_botocore_data", lambda _: (tmp_path, "botocore test"))
+    monkeypatch.setattr(r, "load_model", lambda data, model: DYNAMODB_MODEL)
+
+    with pytest.raises(SystemExit, match="no examples-1.json"):
+        r.main(["--output", str(tmp_path / "out.json")], script=r.__file__, model=Path("."), output=tmp_path,
+               examples=True)
+
+
 def test_load_model_without_a_service_model_exits(tmp_path):
     with pytest.raises(SystemExit):
         r.load_model(tmp_path, Path("svc/2020-01-01"))
@@ -305,7 +328,7 @@ def test_load_model_without_a_service_model_exits(tmp_path):
     (regen_sqs_shapes, "sqs/2012-11-05", "sqs-request-shapes.json", {}),
     (regen_organizations_shapes, "organizations/2016-11-28", "organizations-request-shapes.json", {}),
     (regen_kms_shapes, "kms/2014-11-01", "kms-request-shapes.json",
-     {"required": True, "extend": regen_kms_shapes.readings}),
+     {"required": True, "extend": regen_kms_shapes.readings, "examples": True}),
 ])
 def test_each_script_runs_the_shared_main_with_its_model_and_output(script, model, output, options, monkeypatch):
     calls = []

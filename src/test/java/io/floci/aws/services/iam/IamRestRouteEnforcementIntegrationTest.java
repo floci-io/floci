@@ -3011,6 +3011,35 @@ class IamRestRouteEnforcementIntegrationTest {
     }
 
     /**
+     * A CreateTokenWithIAM is checked on the application its {@code clientId} names, which botocore documents as "This
+     * value is an application ARN that has OAuth grants configured": a grant on one application reaches the service
+     * for that one and is refused for another, and a Deny on one application refuses that one alone.
+     */
+    @Test
+    void aCreateTokenWithIamIsCheckedOnTheApplicationItsClientIdNames() {
+        String user = user("route-sso-app");
+        String applications = "arn:aws:sso::" + ACCOUNT + ":application/ssoins-route/";
+        policy(user, allow("sso-oauth:CreateTokenWithIAM", applications + "apl-one"));
+        as(user, "sso-oauth").body(iamToken(applications + "apl-one")).post("/token?aws_iam=t").then().statusCode(401)
+                .body("error", equalTo("invalid_client"));
+        as(user, "sso-oauth").body(iamToken(applications + "apl-two")).post("/token?aws_iam=t").then().statusCode(400)
+                .body(containsString("sso-oauth:CreateTokenWithIAM"));
+
+        policy(user, allow("sso-oauth:CreateTokenWithIAM", "*") + ","
+                + deny("sso-oauth:CreateTokenWithIAM", applications + "apl-two"));
+        as(user, "sso-oauth").body(iamToken(applications + "apl-one")).post("/token?aws_iam=t").then().statusCode(401)
+                .body("error", equalTo("invalid_client"));
+        as(user, "sso-oauth").body(iamToken(applications + "apl-two")).post("/token?aws_iam=t").then().statusCode(400)
+                .body(containsString("sso-oauth:CreateTokenWithIAM"));
+    }
+
+    /** A CreateTokenWithIAM request body for the application {@code clientId}, of the Authorization Code grant. */
+    private static String iamToken(String clientId) {
+        return "{\"clientId\":\"" + clientId + "\",\"grantType\":\"authorization_code\",\"code\":\"route\","
+                + "\"redirectUri\":\"http://127.0.0.1/cb\"}";
+    }
+
+    /**
      * SageMaker Runtime's InvokeEndpoint is checked as {@code sagemaker:InvokeEndpoint} on the endpoint its path names,
      * read by the generated tables: refused with no grant and with a grant on another endpoint, and reaching the
      * service with the grant on its own, which answers that no such endpoint exists.
