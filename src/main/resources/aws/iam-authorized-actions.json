@@ -6856,6 +6856,24 @@
           "callerPolicyWhenChained": false
         }
       ],
+      "ListContacts": [
+        {
+          "action": "ses:GetContact",
+          "member": "AttributesToGet.*",
+          "types": [
+            "contact-list"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "ses:GetContact",
+          "member": "Filter.AttributeFilter.*",
+          "types": [
+            "contact-list"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ],
       "SendBulkEmail": [
         {
           "action": "ses:ApplyTrackingConfigurationOverrides",

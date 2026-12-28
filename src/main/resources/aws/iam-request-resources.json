@@ -20871,7 +20871,6 @@
     "securityhub:StartExportJobV2": {"securityhub:GetFindings": "listed"},
     "securityhub:UpdateSecurityControl": {"securityhub:UpdateStandardsControl": "listed"},
     "ses:CreateImportJob": {"ses:GetEmailAddressInsights": "listed", "ses:GetSuppressedDestination": "listed"},
-    "ses:ListContacts": {"ses:GetContact": "listed"},
     "ses:SendBulkEmail": {"ses:SendBulkTemplatedEmail": "listed"},
     "ses:SendEmail": {"ses:SendRawEmail": "listed", "ses:SendTemplatedEmail": "listed"},
     "shield:DescribeAttack": {"shield:DescribeProtectionGroup": "listed"},
