@@ -31,6 +31,7 @@ import regen_athena_shapes
 import regen_bcm_data_exports_shapes
 import regen_bedrock_runtime_shapes
 import regen_bedrock_shapes
+import regen_cloudcontrol_shapes
 import regen_codeartifact_shapes
 import regen_control_catalog_shapes
 import regen_cur_shapes
@@ -546,6 +547,8 @@ def test_build_constraints_output_is_stable():
     (regen_cloudmap_shapes, "servicediscovery/2017-03-14", "cloudmap-request-shapes.json", {}),
     (regen_appintegrations_shapes, "appintegrations/2020-07-29", "appintegrations-request-shapes.json",
      {"prepare": r.widen_partition_and_region}),
+    (regen_cloudcontrol_shapes, "cloudcontrol/2021-09-30", "cloudcontrol-request-shapes.json",
+     {"prepare": regen_cloudcontrol_shapes.prepare}),
     (regen_tagging_shapes, "resourcegroupstaggingapi/2017-01-26", "tagging-request-shapes.json", {}),
     (regen_rum_shapes, "rum/2018-05-10", "rum-request-shapes.json",
      {"prepare": r.drop_blob_and_timestamp_members}),
@@ -687,6 +690,7 @@ def test_the_amplify_enums_take_the_recorded_order_and_refuse_a_stale_one():
     regen_servicequotas_shapes,
     regen_tagging_shapes,
     regen_control_catalog_shapes,
+    regen_cloudcontrol_shapes,
     regen_mwaa_shapes,
     regen_kinesisvideo_shapes,
     regen_eventbridgev2_shapes,
@@ -1080,3 +1084,19 @@ def test_build_refuses_an_input_with_located_members_inside_another_shape():
 
     with pytest.raises(ValueError, match="Outer holds Inner"):
         r.build({"operations": operations, "shapes": shapes}, "botocore", "generator")
+
+
+@pytest.mark.parametrize("order, message", [
+    ({}, "no measured order for the values of Status"),
+    ({"Status": ["DONE", "STOPPED"]}, "not the measured"),
+])
+def test_an_enum_whose_values_were_not_measured_stops_the_generator(order, message):
+    model = {"shapes": {"Status": {"type": "string", "enum": ["DONE", "RUNNING"]}}}
+    with pytest.raises(SystemExit, match=message):
+        r.order_enum_values(model, order, ["Status"])
+
+
+def test_an_enum_takes_the_measured_order():
+    model = {"shapes": {"Status": {"type": "string", "enum": ["DONE", "RUNNING"]}, "Name": {"type": "string"}}}
+    r.order_enum_values(model, {"Status": ["RUNNING", "DONE"]}, ["Name", "Status"])
+    assert model["shapes"]["Status"]["enum"] == ["RUNNING", "DONE"]

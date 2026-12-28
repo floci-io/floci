@@ -66,26 +66,12 @@ def hash_order(members: list[str]) -> list[str]:
     return sorted(members, key=lambda member: (bucket(member), member[0].lower() + member[1:]))
 
 
-def reachable(model: dict, operations: tuple[str, ...]) -> set[str]:
-    """The names of the shapes the input of `operations` reaches."""
-    return set(request_shapes.reached((model["operations"][name]["input"]["shape"] for name in operations),
-                                      lambda name: request_shapes.referred(model["shapes"][name], keys=True)))
-
-
 def prepare(model: dict) -> dict:
     """The model with each vendored enum's values and each structure's members in the order AWS answers in."""
     request_shapes.drop_timestamp_members(model)
     # AWS quotes the metadata map in full in a violation, though the model marks its values sensitive.
     model["shapes"].get("EventMetadataValue", {}).pop("sensitive", None)
-    for name in sorted(reachable(model, OPERATIONS)):
-        shape = model["shapes"][name]
-        if "enum" in shape:
-            if name not in ENUM_ORDER:
-                raise SystemExit(f"error: no measured order for the values of {name}: {shape['enum']}")
-            if sorted(ENUM_ORDER[name]) != sorted(shape["enum"]):
-                raise SystemExit(f"error: the model's values of {name} are {shape['enum']}, "
-                                 f"not the measured {ENUM_ORDER[name]}")
-            shape["enum"] = list(ENUM_ORDER[name])
+    request_shapes.order_enum_values(model, ENUM_ORDER, request_shapes.reachable(model, OPERATIONS))
     for name, shape in model["shapes"].items():
         if shape["type"] != "structure" or not shape.get("members"):
             continue
