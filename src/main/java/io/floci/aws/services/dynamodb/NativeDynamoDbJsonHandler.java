@@ -2300,6 +2300,7 @@ public class NativeDynamoDbJsonHandler {
         }
         DynamoDbUpdateTableChecks.requireAnyChange(request);
         DynamoDbUpdateTableChecks.requireThroughputToFitBilling(request);
+        DynamoDbUpdateTableChecks.requireThroughputInBounds(request);
         requireSupportedSseSpecification(request);
 
         JsonNode replicaUpdates = request.path("ReplicaUpdates");
@@ -2354,7 +2355,7 @@ public class NativeDynamoDbJsonHandler {
                             gsiKeySchema.add(new KeySchemaElement(
                                     JsonNodes.asText(ks.path("AttributeName")),
                                     JsonNodes.asText(ks.path("KeyType")))));
-                    String projectionType = JsonNodes.asText(createNode.path("Projection").path("ProjectionType"), "ALL");
+                    String projectionType = JsonNodes.asText(createNode.path("Projection").path("ProjectionType"), null);
                     JsonNode nonKeyAttrArray = createNode.path("Projection").path("NonKeyAttributes");
                     List<String> nonKeyAttributes = new ArrayList<>();
                     if (!nonKeyAttrArray.isMissingNode() && nonKeyAttrArray.isArray()){
@@ -2365,6 +2366,9 @@ public class NativeDynamoDbJsonHandler {
                     requireValidNewIndexKeys(indexName, gsiKeySchema, request.hasNonNull("AttributeDefinitions"),
                             newAttrDefs);
                     DynamoDbUpdateTableChecks.requireNewIndexToFitBilling(request, createNode);
+                    if (projectionType == null) {
+                        throw invalidParameterValues("Unknown ProjectionType: null");
+                    }
                     validateProjectionSpec(projectionType, nonKeyAttributes);
                     GlobalSecondaryIndex newGsi = new GlobalSecondaryIndex(indexName, gsiKeySchema, null, projectionType, nonKeyAttributes);
                     newGsi.setThroughputGiven(createNode.hasNonNull("ProvisionedThroughput"));
