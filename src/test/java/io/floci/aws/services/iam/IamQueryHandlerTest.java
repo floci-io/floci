@@ -1,10 +1,10 @@
 package io.floci.aws.services.iam;
 
 import io.floci.aws.core.common.RequestContext;
-import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.services.iam.model.IamRole;
 import io.floci.aws.services.iam.model.ServerCertificate;
 import io.floci.aws.services.ssoadmin.SsoAdminService;
+import io.floci.core.xml.XmlParser;
 import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
 import jakarta.ws.rs.core.Response;

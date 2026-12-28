@@ -1,7 +1,7 @@
 package io.floci.aws.services.sqs;
 
-import io.floci.aws.core.common.XmlBuilder;
 import io.floci.aws.services.sqs.SqsService.InvalidParameterValueException;
+import io.floci.core.xml.XmlBuilder;
 
 import java.util.HashMap;
 import java.util.HashSet;

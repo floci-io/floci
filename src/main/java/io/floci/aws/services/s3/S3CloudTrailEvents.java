@@ -1,7 +1,7 @@
 package io.floci.aws.services.s3;
 
 import io.floci.aws.core.common.JacksonConfig;
-import io.floci.aws.core.common.XmlParser;
+import io.floci.core.xml.XmlParser;
 import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;

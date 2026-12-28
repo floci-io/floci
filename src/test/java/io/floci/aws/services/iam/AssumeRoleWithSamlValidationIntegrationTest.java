@@ -1,11 +1,11 @@
 package io.floci.aws.services.iam;
 
-import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.services.iam.model.CallerContext;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.IamTestPolicies;
 import io.floci.aws.testing.SamlMetadata;
 import io.floci.aws.testutil.LogCapture;
+import io.floci.core.xml.XmlParser;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.ValidatableResponse;

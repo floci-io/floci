@@ -1,11 +1,11 @@
 package io.floci.aws.services.cloudformation;
 
-import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.services.redshift.container.RedshiftContainerManager;
 import io.floci.aws.services.redshift.proxy.RedshiftProxyManager;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.RedshiftContainerMocks;
 import io.floci.aws.testing.RestAssuredJsonUtils;
+import io.floci.core.xml.XmlParser;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;

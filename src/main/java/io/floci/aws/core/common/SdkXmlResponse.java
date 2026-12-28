@@ -1,6 +1,7 @@
 package io.floci.aws.core.common;
 
-import io.floci.aws.core.common.XmlParser.XmlElement;
+import io.floci.core.xml.XmlParser;
+import io.floci.core.xml.XmlParser.XmlElement;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.JsonNodeFactory;

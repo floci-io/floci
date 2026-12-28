@@ -1,7 +1,7 @@
 package io.floci.aws.services.cloudwatch.metrics;
 
 import io.floci.aws.core.common.QueryJson;
-import io.floci.aws.core.common.XmlBuilder;
+import io.floci.core.xml.XmlBuilder;
 import jakarta.ws.rs.core.MultivaluedMap;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;

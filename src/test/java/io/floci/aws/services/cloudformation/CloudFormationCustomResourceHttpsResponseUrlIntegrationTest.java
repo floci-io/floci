@@ -2,11 +2,11 @@ package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.config.FlociCertificateAuthority;
 import io.floci.aws.config.SelfSignedTlsProfile;
-import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.InvokeResult;
 import io.floci.aws.testing.CfnStackWaits;
+import io.floci.core.xml.XmlParser;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.QuarkusTestProfile;

@@ -76,7 +76,3 @@ io.floci.aws.core.common.ServiceConfigAccess
 io.floci.aws.core.common.RequestContext
 io.floci.aws.core.common.RequestScopes
 io.floci.aws.core.common.ServiceProtocol
-
-# XML (Tier 2)
-io.floci.aws.core.common.XmlBuilder
-io.floci.aws.core.common.XmlParser

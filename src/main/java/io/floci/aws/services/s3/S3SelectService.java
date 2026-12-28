@@ -2,10 +2,10 @@ package io.floci.aws.services.s3;
 
 import io.floci.aws.core.common.AwsEventStreamEncoder;
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.common.XmlBuilder;
-import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.services.floci.duck.FlociDuckClient;
 import io.floci.aws.services.s3.model.S3Object;
+import io.floci.core.xml.XmlBuilder;
+import io.floci.core.xml.XmlParser;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;

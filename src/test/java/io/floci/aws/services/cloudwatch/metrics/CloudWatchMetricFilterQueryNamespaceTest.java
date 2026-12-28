@@ -2,8 +2,8 @@ package io.floci.aws.services.cloudwatch.metrics;
 
 import io.floci.aws.core.common.AwsNamespaces;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.common.XmlParser;
 import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.xml.XmlParser;
 import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
 import jakarta.ws.rs.core.Response;

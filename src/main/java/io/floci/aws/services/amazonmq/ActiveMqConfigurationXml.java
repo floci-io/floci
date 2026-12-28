@@ -1,7 +1,7 @@
 package io.floci.aws.services.amazonmq;
 
-import io.floci.aws.core.common.XmlBuilder;
-import io.floci.aws.core.common.XmlParser;
+import io.floci.core.xml.XmlBuilder;
+import io.floci.core.xml.XmlParser;
 
 import javax.xml.XMLConstants;
 import javax.xml.stream.XMLStreamConstants;
