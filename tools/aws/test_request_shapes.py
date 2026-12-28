@@ -19,6 +19,7 @@ from pathlib import Path
 
 import pytest
 
+import regen_accessanalyzer_shapes
 import regen_account_shapes
 import regen_acm_shapes
 import regen_amp_shapes
@@ -587,6 +588,7 @@ def test_build_constraints_output_is_stable():
      "marketplace-reporting-request-shapes.json", {}),
     (regen_marketplace_discovery_shapes, "marketplace-discovery/2026-02-05",
      "marketplace-discovery-request-shapes.json", {}),
+    (regen_accessanalyzer_shapes, "accessanalyzer/2019-11-01", "accessanalyzer-request-shapes.json", {}),
     (regen_cloudmap_shapes, "servicediscovery/2017-03-14", "cloudmap-request-shapes.json", {}),
     (regen_globalaccelerator_shapes, "globalaccelerator/2018-08-08", "globalaccelerator-request-shapes.json", {}),
     (regen_sesv2_multi_region_endpoint_shapes, "sesv2/2019-09-27",
@@ -763,6 +765,7 @@ def test_the_amplify_enums_take_the_recorded_order_and_refuse_a_stale_one():
     regen_appconfig_shapes,
     regen_marketplace_reporting_shapes,
     regen_marketplace_discovery_shapes,
+    regen_accessanalyzer_shapes,
     regen_cloudmap_shapes,
     regen_globalaccelerator_shapes,
     regen_sesv2_multi_region_endpoint_shapes,
