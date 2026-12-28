@@ -1081,6 +1081,15 @@ final class TagOnCreate {
     }
 
     /**
+     * The creates, each with its tagging action, whose request's tags the tagging action's check also reads as the tags
+     * of the resource being made, as a grant of that action scoped to a resource tag allows such a create on AWS. Other
+     * creates are left out until AWS is known to do the same for them, as the keys change how a Deny applies too.
+     */
+    private static final Map<String, String> RESOURCE_TAGGED_ON_CREATE = Map.of(
+            "iam:CreateRole", "iam:TagRole",
+            "secretsmanager:CreateSecret", "secretsmanager:TagResource");
+
+    /**
      * {@code tagAction} for each of {@code sets}, as the filter and a state machine's task check it: on the resources
      * each set goes to ({@link #resources}) and with its condition keys ({@link #conditionContext}). A create normally
      * checks tagging on the resources it makes. Use the operation's own resources when AWS checks tagging
@@ -1092,8 +1101,14 @@ final class TagOnCreate {
         List<String> targets = tagging.onOperation() || created.isEmpty() ? resources : created;
         List<TagCheck> checks = new ArrayList<>();
         for (TagSet set : sets) {
-            checks.add(new TagCheck(resources(tagging, operation, set, partition, region, accountId, targets),
-                    conditionContext(tagging, tagAction, set, operation)));
+            List<String> taggedResources = resources(tagging, operation, set, partition, region, accountId, targets);
+            Map<String, List<String>> context = conditionContext(tagging, tagAction, set, operation);
+            if (tagAction.equals(RESOURCE_TAGGED_ON_CREATE.get(operation))) {
+                // Tags the service already holds on the resource replace these where the check reads them.
+                context = IamConditionContextResolver.withResourceTags(context,
+                        IamConditionContextResolver.resourceTagKeys(taggedResources.getFirst(), set.tags()));
+            }
+            checks.add(new TagCheck(taggedResources, context));
         }
         return checks;
     }
