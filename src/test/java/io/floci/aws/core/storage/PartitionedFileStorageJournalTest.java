@@ -236,7 +236,10 @@ class PartitionedFileStorageJournalTest {
                 arguments("a put of a tree", record(EntryJournal.OP_PUT_ENTRY, table, entry, tree)),
                 arguments("a removal of an entry", record(EntryJournal.OP_REMOVE_ENTRY, table, entry)),
                 arguments("a put of a map", record(EntryJournal.OP_PUT, "other".getBytes(), map)),
-                arguments("a delete", record(EntryJournal.OP_DELETE, "other".getBytes())));
+                arguments("a delete", record(EntryJournal.OP_DELETE, "other".getBytes())),
+                // Zero from its last byte, this key is not UTF-8 any more.
+                arguments("a delete of a key that is not ASCII",
+                        record(EntryJournal.OP_DELETE, "caf\u00e9".getBytes())));
     }
 
     /** A power failure: the file has its new size, but its last blocks were not written and read as zero. */
