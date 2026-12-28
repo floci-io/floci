@@ -128,7 +128,6 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     private static final int ROLE_INLINE_POLICY_SIZE_LIMIT = IamQuotas.inlinePolicySize("role");
     private static final Logger LOG = Logger.getLogger(IamService.class);
 
-    private static final String ASSUME_ROLE = IamAuthorizedActions.actionFor("sts", "AssumeRole");
     private static final String SERVICE_ROLE_POLICY_NOT_ATTACHABLE_TO_ROLE =
             "Cannot attach a Service Role Policy to a Customer Role";
     private static final String SERVICE_ROLE_POLICY_NOT_ATTACHABLE = "The request failed because AWS service role "
@@ -1689,9 +1688,8 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
      * else propagates.
      */
     public IamRole provisionAccountAccessRole(String accountId, String roleName, String managementAccountId) {
-        String trustPolicy = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
-                + "\"Principal\":{\"AWS\":\"" + regionResolver.buildGlobalArn("iam", managementAccountId, "root")
-                + "\"},\"Action\":\"" + ASSUME_ROLE + "\"}]}";
+        String trustPolicy = RoleTrustPolicies.managementAccount(
+                regionResolver.buildGlobalArn("iam", managementAccountId, "root"));
         String administratorAccess = AwsManagedPolicies.arnPrefix(regionResolver.getPartition())
                 + "/AdministratorAccess";
         return RequestScopes.callAs(accountId, () -> {
@@ -2101,9 +2099,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
             }
             // A legacy spelling (es.amazonaws.com.cn) names the same role, so its path and trust
             // policy carry the universal principal the name was derived from.
-            String principal = ServicePrincipals.canonical(awsServiceName);
-            String trustPolicy = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
-                    + "\"Principal\":{\"Service\":\"" + principal + "\"},\"Action\":\"" + ASSUME_ROLE + "\"}]}";
+            String trustPolicy = RoleTrustPolicies.serviceLinked(ServicePrincipals.canonical(awsServiceName));
             IamRole role = createRole(roleName, serviceLinkedRolePath(awsServiceName),
                     trustPolicy, description, 0, Map.of(), null, true);
             role.setServiceLinkedRole(true);

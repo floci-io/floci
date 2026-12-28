@@ -29,6 +29,7 @@ import static org.hamcrest.Matchers.emptyIterable;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.hasKey;
+import static org.hamcrest.Matchers.instanceOf;
 import static org.hamcrest.Matchers.matchesPattern;
 import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.nullValue;
@@ -135,7 +136,7 @@ class CognitoIdentityIntegrationTest {
         .when()
             .post("/")
         .then()
-            .statusCode(404)
+            .statusCode(400)
             .body("__type", equalTo("ResourceNotFoundException"));
     }
 
@@ -311,7 +312,7 @@ class CognitoIdentityIntegrationTest {
         .when()
             .post("/")
         .then()
-            .statusCode(404)
+            .statusCode(400)
             .body("__type", equalTo("ResourceNotFoundException"));
     }
 
@@ -474,7 +475,7 @@ class CognitoIdentityIntegrationTest {
         .when()
             .post("/")
         .then()
-            .statusCode(404)
+            .statusCode(400)
             .body("__type", equalTo("ResourceNotFoundException"));
 
         // Blank IdentityId is rejected with InvalidParameterException
@@ -626,7 +627,7 @@ class CognitoIdentityIntegrationTest {
         .when()
             .post("/")
         .then()
-            .statusCode(404)
+            .statusCode(400)
             .body("__type", equalTo("ResourceNotFoundException"));
     }
 
@@ -676,6 +677,73 @@ class CognitoIdentityIntegrationTest {
 
     @Test
     @Order(16)
+    void identitiesAreDescribedListedAndDeleted() {
+        String poolId = action("CreateIdentityPool")
+                .body("{\"IdentityPoolName\": \"identities\", \"AllowUnauthenticatedIdentities\": true, "
+                        + "\"DeveloperProviderName\": \"login.floci.test\"}")
+                .when().post("/").then().statusCode(200).extract().path("IdentityPoolId");
+        try {
+            String guest = action("GetId").body("{\"IdentityPoolId\": \"" + poolId + "\"}")
+                    .when().post("/").then().statusCode(200).extract().path("IdentityId");
+            String guestBody = "{\"IdentityId\": \"" + guest + "\"}";
+            action("DescribeIdentity").body(guestBody).when().post("/").then().statusCode(200)
+                    .body("IdentityId", equalTo(guest))
+                    .body("CreationDate", instanceOf(Number.class))
+                    .body("LastModifiedDate", instanceOf(Number.class))
+                    .body("$", not(hasKey("Logins")));
+
+            action("GetOpenIdTokenForDeveloperIdentity")
+                    .body("{\"IdentityPoolId\": \"" + poolId + "\", \"IdentityId\": \"" + guest
+                            + "\", \"Logins\": {\"login.floci.test\": \"member\"}}")
+                    .when().post("/").then().statusCode(200).body("IdentityId", equalTo(guest));
+            action("ListIdentities").body("{\"IdentityPoolId\": \"" + poolId + "\", \"MaxResults\": 60}")
+                    .when().post("/").then().statusCode(200)
+                    .body("IdentityPoolId", equalTo(poolId))
+                    .body("Identities.IdentityId", equalTo(List.of(guest)))
+                    .body("Identities[0].Logins", equalTo(List.of("login.floci.test")))
+                    .body("$", not(hasKey("NextToken")));
+
+            action("DeleteIdentities").body("{\"IdentityIdsToDelete\": [\"" + guest + "\"]}")
+                    .when().post("/").then().statusCode(200).body("UnprocessedIdentityIds", equalTo(List.of()));
+            action("DescribeIdentity").body(guestBody).when().post("/").then().statusCode(400)
+                    .body("__type", equalTo("ResourceNotFoundException"))
+                    .body("message", equalTo("Identity '" + guest + "' not found."));
+        } finally {
+            action("DeleteIdentityPool").body("{\"IdentityPoolId\": \"" + poolId + "\"}")
+                    .when().post("/").then().statusCode(200);
+        }
+    }
+
+    @Test
+    @Order(17)
+    void identityOperationsRefuseWhatTheServiceModelDoes() {
+        action("DescribeIdentity").body("{\"IdentityId\": \"us-east-1:0000000a-0000-4000-8000-00000000000F\"}")
+                .when().post("/").then().statusCode(400).body("__type", equalTo("ValidationException"))
+                .body("message", equalTo("1 validation error detected: Value "
+                        + "'us-east-1:0000000a-0000-4000-8000-00000000000F' at 'identityId' failed to satisfy "
+                        + "constraint: Member must satisfy regular expression pattern: [\\w-]+:[0-9a-f-]+"));
+        action("DeleteIdentities").body("{\"IdentityIdsToDelete\": []}")
+                .when().post("/").then().statusCode(400)
+                .body("message", equalTo("1 validation error detected: Value '[]' at 'identityIdsToDelete' failed to "
+                        + "satisfy constraint: Member must have length greater than or equal to 1"));
+        action("DeleteIdentities").body("{\"IdentityIdsToDelete\": [\"zz:" + "0".repeat(60) + "\"]}")
+                .when().post("/").then().statusCode(400)
+                .body("message", equalTo("1 validation error detected: Value '[zz:" + "0".repeat(60) + "]' at "
+                        + "'identityIdsToDelete' failed to satisfy constraint: Member must satisfy constraint: "
+                        + "[Member must have length less than or equal to 55, Member must have length greater than or "
+                        + "equal to 1, Member must satisfy regular expression pattern: [\\w-]+:[0-9a-f-]+]"));
+        action("ListIdentities")
+                .body("{\"IdentityPoolId\": \"us-east-1:00000000-0000-0000-0000-000000000000\", \"MaxResults\": 0}")
+                .when().post("/").then().statusCode(400)
+                .body("message", equalTo("1 validation error detected: Value '0' at 'maxResults' failed to satisfy "
+                        + "constraint: Member must have value greater than or equal to 1"));
+        action("ListIdentities")
+                .body("{\"IdentityPoolId\": \"us-east-1:00000000-0000-0000-0000-000000000000\", \"MaxResults\": 1}")
+                .when().post("/").then().statusCode(400).body("__type", equalTo("ResourceNotFoundException"));
+    }
+
+    @Test
+    @Order(18)
     void deleteIdentityPool() {
         action("DeleteIdentityPool")
             .body("{\"IdentityPoolId\": \"" + identityPoolId + "\"}")
@@ -689,12 +757,12 @@ class CognitoIdentityIntegrationTest {
         .when()
             .post("/")
         .then()
-            .statusCode(404)
+            .statusCode(400)
             .body("__type", equalTo("ResourceNotFoundException"));
     }
 
     @Test
-    @Order(17)
+    @Order(19)
     void createIdentityPoolRequiresAllowUnauthenticatedIdentities() {
         action("CreateIdentityPool")
             .body("{\"IdentityPoolName\": \"missing member\"}")
@@ -708,7 +776,7 @@ class CognitoIdentityIntegrationTest {
     }
 
     @Test
-    @Order(18)
+    @Order(20)
     void tagResourceWithCrossRegionArnWritesBackToThePoolRegion() {
         String euPoolId = action("CreateIdentityPool")
             .header("Authorization", EU_WEST_1_AUTHORIZATION)
@@ -744,7 +812,7 @@ class CognitoIdentityIntegrationTest {
         .when()
             .post("/")
         .then()
-            .statusCode(404)
+            .statusCode(400)
             .body("__type", equalTo("ResourceNotFoundException"));
 
         action("ListIdentityPools")
@@ -765,7 +833,7 @@ class CognitoIdentityIntegrationTest {
     }
 
     @Test
-    @Order(19)
+    @Order(21)
     void createIdentityPoolRejectsNonBooleanAllowUnauthenticatedIdentities() {
         action("CreateIdentityPool")
             .body("{\"IdentityPoolName\": \"wrong type\", \"AllowUnauthenticatedIdentities\": \"true\"}")
@@ -778,7 +846,7 @@ class CognitoIdentityIntegrationTest {
     }
 
     @Test
-    @Order(20)
+    @Order(22)
     void getIdWithAUserPoolTokenIsRefusedOnceTheUserPoolNoLongerStandsBehindIt() {
         String userPoolId = userPoolAction("CreateUserPool", "{\"PoolName\": \"get-id-users\"}")
                 .extract().path("UserPool.Id");

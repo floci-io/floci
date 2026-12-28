@@ -45,5 +45,6 @@ public final class EventBridgeV2SdkFixture {
     static void assertDenied(Supplier<?> call) {
         EventBridgeV2Exception exception = assertThrows(EventBridgeV2Exception.class, call::get);
         assertEquals("AccessDeniedException", exception.awsErrorDetails().errorCode());
+        assertEquals("Access denied.", exception.awsErrorDetails().errorMessage());
     }
 }

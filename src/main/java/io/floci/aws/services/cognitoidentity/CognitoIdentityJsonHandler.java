@@ -1,10 +1,12 @@
 package io.floci.aws.services.cognitoidentity;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.EpochSeconds;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.services.cognitoidentity.model.CognitoIdentityProvider;
 import io.floci.aws.services.cognitoidentity.model.IdentityPool;
+import io.floci.aws.services.cognitoidentity.model.PooledIdentity;
 import io.floci.aws.services.cognitoidentity.model.PrincipalTagAttributeMap;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -130,6 +132,36 @@ public class CognitoIdentityJsonHandler {
                 yield Response.ok(response).build();
             }
 
+            case "DescribeIdentity" -> {
+                CognitoIdentityRequestShapes.check(action, request);
+                ObjectNode response = objectMapper.createObjectNode();
+                putIdentity(response, cognitoIdentityService.describeIdentity(text(request, "IdentityId"), region));
+                yield Response.ok(response).build();
+            }
+
+            case "ListIdentities" -> {
+                CognitoIdentityRequestShapes.check(action, request);
+                String identityPoolId = text(request, "IdentityPoolId");
+                CognitoIdentityService.IdentityPage page = cognitoIdentityService.listIdentities(identityPoolId,
+                        integer(request, "MaxResults"), text(request, "NextToken"), region);
+                ObjectNode response = objectMapper.createObjectNode();
+                response.put("IdentityPoolId", identityPoolId);
+                ArrayNode identities = response.putArray("Identities");
+                page.identities().forEach(identity -> putIdentity(identities.addObject(), identity));
+                if (page.nextToken() != null) {
+                    response.put("NextToken", page.nextToken());
+                }
+                yield Response.ok(response).build();
+            }
+
+            case "DeleteIdentities" -> {
+                CognitoIdentityRequestShapes.check(action, request);
+                cognitoIdentityService.deleteIdentities(stringList(request.get("IdentityIdsToDelete")), region);
+                ObjectNode response = objectMapper.createObjectNode();
+                response.putArray("UnprocessedIdentityIds");
+                yield Response.ok(response).build();
+            }
+
             case "GetOpenIdTokenForDeveloperIdentity" -> {
                 CognitoIdentityService.DeveloperOpenIdToken result =
                         cognitoIdentityService.getOpenIdTokenForDeveloperIdentity(
@@ -148,6 +180,16 @@ public class CognitoIdentityJsonHandler {
             default -> throw new AwsException("UnknownOperationException",
                     "Operation " + action + " is not supported by floci", 400);
         };
+    }
+
+    private static void putIdentity(ObjectNode node, PooledIdentity identity) {
+        node.put("IdentityId", identity.identityId());
+        node.put("CreationDate", EpochSeconds.fromInstant(identity.creationDate()));
+        node.put("LastModifiedDate", EpochSeconds.fromInstant(identity.lastModifiedDate()));
+        if (!identity.logins().isEmpty()) {
+            ArrayNode logins = node.putArray("Logins");
+            identity.logins().forEach(logins::add);
+        }
     }
 
     private IdentityPool parsePool(JsonNode request) {

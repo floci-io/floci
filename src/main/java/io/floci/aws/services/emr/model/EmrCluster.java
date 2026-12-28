@@ -52,6 +52,9 @@ public class EmrCluster {
     // The configurations its security configuration gave its nodes as it was created, raw JSON; null where it gave
     // none, or for a cluster stored before Floci kept them.
     private String securityConfigurations;
+    // Where its security configuration's in-transit encryption had its PEM certificates as it was created, an s3://
+    // path or an S3 ARN; null where it had none, or for a cluster stored before Floci kept it.
+    private String tlsCertificates;
     private int normalizedInstanceHours;
     private int stepConcurrencyLevel = 1;
     private int ebsRootVolumeSize;
@@ -377,4 +380,7 @@ public class EmrCluster {
     public void setSecurityConfigurations(String securityConfigurations) {
         this.securityConfigurations = securityConfigurations;
     }
+
+    public String getTlsCertificates() { return tlsCertificates; }
+    public void setTlsCertificates(String tlsCertificates) { this.tlsCertificates = tlsCertificates; }
 }

@@ -1439,7 +1439,8 @@ public class EcsJsonHandler {
         return new EphemeralStorage(JsonNodes.asInt(node.path("sizeInGiB"), 0));
     }
 
-    private List<CapacityProviderStrategyItem> parseCapacityProviderStrategy(JsonNode node) {
+    /** Parses a {@code capacityProviderStrategy} member. Reused by EventBridge's ECS targets. */
+    public static List<CapacityProviderStrategyItem> parseCapacityProviderStrategy(JsonNode node) {
         if (node == null || !node.isArray() || node.isEmpty()) {
             return null;
         }
@@ -1718,14 +1719,19 @@ public class EcsJsonHandler {
      * distinct keys are still rejected.
      */
     private Map<String, String> parseTagMap(JsonNode node) {
+        return parseTagMap(node, "key", "value");
+    }
+
+    /** As above, for a list whose members have other names. Reused by EventBridge's ECS targets. */
+    public static Map<String, String> parseTagMap(JsonNode node, String keyMember, String valueMember) {
         Map<String, String> result = new HashMap<>();
-        if (!node.isArray()) {
+        if (node == null || !node.isArray()) {
             return result;
         }
         requireTagCount(node.size());
         for (JsonNode item : node) {
-            String key = JsonNodes.asText(item.path("key"));
-            String value = JsonNodes.asText(item.path("value"));
+            String key = JsonNodes.asText(item.path(keyMember));
+            String value = JsonNodes.asText(item.path(valueMember));
             requireTag(key, value);
             result.put(key, value);
         }

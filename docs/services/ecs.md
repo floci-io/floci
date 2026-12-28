@@ -370,7 +370,7 @@ With `enableECSManagedTags` on, `RunTask`, `StartTask` and a service tag each ta
 `aws:ecs:clusterName`, and a service with `aws:ecs:serviceName` too. These do not count toward the 50 tags, and
 changing the setting of a service leaves its running tasks as they are. A request that sets a tag whose key
 or value starts with `aws:`, or removes one with such a key, is refused with `InvalidParameterException`, as is an
-`AWS::ECS::Service` that declares one.
+`AWS::ECS::Service` or `AWS::ECS::CapacityProvider` that declares one.
 `StartTask` requires the `containerInstances` it places onto, at most 10 of them.
 
 `RunTask` and `StartTask` answer before the task's images are pulled, as AWS does. An `awsvpc` task

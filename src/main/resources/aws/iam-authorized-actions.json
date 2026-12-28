@@ -6417,6 +6417,20 @@
           },
           "endpoint": "dynamodb"
         }
+      ],
+      "UpdateTable": [
+        {
+          "action": "iam:CreateServiceLinkedRole",
+          "type": "role",
+          "principal": "replication.dynamodb.amazonaws.com",
+          "role": "AWSServiceRoleForDynamoDBReplication",
+          "request": {
+            "AWSServiceName": "replication.dynamodb.amazonaws.com"
+          },
+          "when": {},
+          "member": "ReplicaUpdates.*.Create.RegionName",
+          "endpoint": "dynamodb"
+        }
       ]
     }
   },

@@ -42,10 +42,10 @@ class IamDataVerifyTest(unittest.TestCase):
         self.assertGreater(len(paths), 131072)
         result, calls = self.run_gate(self.changed_file(paths))
         self.assertEqual(0, result.returncode, result.stderr)
-        # The request resources generator reads every namespace of the table, and the global condition keys one reads it
-        # for the gateway endpoint services.
-        self.assertEqual(["iam-namespaces-verify", "iam-request-resources-verify", "iam-global-condition-keys-verify"],
-                         calls)
+        # The passed roles, tag on create and request resources generators read every namespace of the table, and the
+        # global condition keys one reads it for the gateway endpoint services.
+        self.assertEqual(["iam-namespaces-verify", "iam-passed-roles-verify", "iam-tag-on-create-verify",
+                          "iam-request-resources-verify", "iam-global-condition-keys-verify"], calls)
 
     def test_unrelated_diff_runs_no_checks(self):
         result, calls = self.run_gate(self.changed_file("docs/index.md\n"))
@@ -55,12 +55,12 @@ class IamDataVerifyTest(unittest.TestCase):
     def test_empty_diff_keeps_full_verification(self):
         result, calls = self.run_gate(self.changed_file(""))
         self.assertEqual(0, result.returncode, result.stderr)
-        self.assertEqual(48, len(calls))
+        self.assertEqual(50, len(calls))
 
     def test_weekly_run_checks_every_file(self):
         result, calls = self.run_gate()
         self.assertEqual(0, result.returncode, result.stderr)
-        self.assertEqual(48, len(calls))
+        self.assertEqual(50, len(calls))
 
     def test_the_cloudtrail_s3_data_events_check_covers_its_fetcher(self):
         result, calls = self.run_gate(self.changed_file("tools/aws/fetch_cloudtrail_s3_data_events.py\n"))
@@ -318,22 +318,27 @@ class IamDataVerifyTest(unittest.TestCase):
             self.assertEqual(0, result.returncode, result.stderr)
             self.assertIn("iam-authorized-actions-verify", calls, path)
 
-    def test_the_served_namespaces_select_each_check_reading_them_and_start_the_workflow(self):
-        """The namespaces the passed-roles and tag-on-create generators read are those Floci's service catalog serves,
-        so a change to the catalog or its reader selects each check and starts the workflow. The request-resources
-        generator reads those of the vendored index through the same reader."""
+    def test_the_reader_of_the_namespaces_selects_each_check_reading_them_and_starts_the_workflow(self):
+        """The passed-roles, tag-on-create and request-resources generators read every namespace of the vendored index
+        through one reader, so a change to it selects each check and starts the workflow."""
         root = Path(__file__).resolve().parents[2]
         workflow = (root / ".github/workflows/iam-data-drift.yml").read_text(encoding="utf-8")
-        for path in ("tools/aws/served_namespaces.py", "tools/aws/test_served_namespaces.py",
-                     "src/main/java/io/floci/aws/core/common/ResolvedServiceCatalog.java"):
+        for path in ("tools/aws/served_namespaces.py", "tools/aws/test_served_namespaces.py"):
             self.calls.unlink(missing_ok=True)
             result, calls = self.run_gate(self.changed_file(path + "\n"))
             self.assertEqual(0, result.returncode, result.stderr)
-            for check in ("iam-passed-roles", "iam-tag-on-create"):
+            for check in ("iam-passed-roles", "iam-tag-on-create", "iam-request-resources"):
                 self.assertIn(f"{check}-verify", calls, path)
-            if path.endswith("served_namespaces.py"):
-                self.assertIn("iam-request-resources-verify", calls, path)
             self.assertIn(f"      - '{path}'\n", workflow, path)
+
+    def test_the_request_resources_check_covers_each_table_its_generator_reads(self):
+        """The generator leaves what these tables read out of the resources, as the roles an operation passes."""
+        for table in ("iam-passed-roles", "iam-passed-network-connectors", "iam-tag-on-create",
+                      "iam-authorized-actions", "rest-routes"):
+            self.calls.unlink(missing_ok=True)
+            result, calls = self.run_gate(self.changed_file(f"src/main/resources/aws/{table}.json\n"))
+            self.assertEqual(0, result.returncode, result.stderr)
+            self.assertIn("iam-request-resources-verify", calls, table)
 
     def test_the_authorized_actions_check_covers_the_helper_its_dynamodb_fetcher_imports(self):
         result, calls = self.run_gate(self.changed_file("tools/aws/fetch_dynamodb_permissions.py\n"))
@@ -485,6 +490,12 @@ class IamDataVerifyTest(unittest.TestCase):
             self.assertEqual([target], calls, path)
             self.assertIn(f"      - '{path}'\n", workflow, path)
 
+    def test_the_control_catalog_check_covers_its_fetcher(self):
+        self.assert_covers("control-catalog-verify",
+                           "src/main/resources/aws/control-catalog.json",
+                           "tools/aws/fetch_control_catalog.py",
+                           "tools/aws/test_fetch_control_catalog.py")
+
     def test_the_iam_quotas_check_covers_its_fetcher(self):
         self.assert_covers("iam-quotas-verify",
                            "src/main/resources/aws/iam-quotas.json",
@@ -502,6 +513,15 @@ class IamDataVerifyTest(unittest.TestCase):
                            "src/main/resources/aws/sam-policies.json",
                            "tools/aws/fetch_sam_policies.py",
                            "tools/aws/test_fetch_sam_policies.py")
+
+    def test_the_role_trust_policies_check_covers_its_files(self):
+        self.assert_covers("role-trust-policies-verify",
+                           "src/main/resources/aws/role-trust-policies.json",
+                           "tools/aws/sources/role-trust-policies.json",
+                           "tools/aws/fetch_role_trust_policies.py",
+                           "tools/aws/test_fetch_role_trust_policies.py",
+                           "tools/aws/regen_role_trust_policies.py",
+                           "tools/aws/test_regen_role_trust_policies.py")
 
     def test_the_s3_policy_refusals_check_covers_its_fetcher(self):
         self.assert_covers("s3-policy-refusals-verify",

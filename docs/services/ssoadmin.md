@@ -128,8 +128,9 @@ role ID, so cleanup leaves a manually recreated role with the same name untouche
 removing the Identity Center assignment or permission set.
 
 The local access portal issues credentials for this role after checking the user's assignments.
-The generated trust policy permits the SSO service principal; provisioning an AWS SAML identity
-provider and direct SAML federation are not implemented by this flow. Manually changing these
+The role trusts Identity Center's SAML provider, `AWSSSO_<instance-id>_DO_NOT_DELETE`, for
+`sts:AssumeRoleWithSAML`, as AWS's do. The provider itself is not created in the account, and
+signing in through it is not implemented. Manually changing these
 service-managed roles is not an alternative to updating and reprovisioning the permission set.
 State saved before role provisioning was supported must be explicitly reprovisioned before
 the portal can issue credentials for it.

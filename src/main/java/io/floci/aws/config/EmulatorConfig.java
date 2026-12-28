@@ -1004,6 +1004,12 @@ public interface EmulatorConfig extends FlociCoreConfig {
     interface AmplifyUiBuilderServiceConfig {
         @WithDefault("true")
         boolean enabled();
+
+        Optional<String> dockerNetwork();
+
+        /** The image the jobs of StartCodegenJob run in, which needs Node.js and npm. */
+        @WithDefault("node:22-alpine")
+        String codegenImage();
     }
 
     interface AmplifyServiceConfig {

@@ -390,7 +390,7 @@ For operation-level compatibility, see the [Services Overview](https://floci.io/
 | Amazon Data Lifecycle Manager | In-process | Lifecycle policy and tag management; schedules are stored but do not create snapshots or AMIs |
 | AWS Signer | In-process | Signing profiles with versioning, cross-account permissions, the three AWS signing platforms, and signing job records; a job completes as `Succeeded` without producing a signature or writing to S3 |
 | AWS Amplify | In-process, Docker for builds | Hosting apps, branches, builds of a repository, manual deployments, webhooks, backend environments and tags; deployed sites are served by host name, with access logs |
-| AWS Amplify UI Builder | In-process | Components, forms and themes with their exports, feature flags and tags |
+| AWS Amplify UI Builder | In-process, Docker for code generation | Components, forms and themes with their exports, React code generation, feature flags and tags |
 | IAM Roles Anywhere | In-process | Control plane for trust anchors, profiles, attribute mappings, CRLs, subjects, notification settings, and tags; `CreateSession` data plane is out of scope |
 | AWS FIS | In-process | All 26 management APIs for templates, experiments, target accounts, action and target discovery, safety lever, tagging, and pagination; experiment execution is a safe control-plane simulation and does not inject faults into other services |
 | AWS Config | In-process | Config rules, evaluation-driven compliance (PutEvaluations, compliance details and summaries), configuration recorders, delivery channels, retention configuration, conformance packs, organization config rules, tagging |
@@ -429,6 +429,7 @@ Floci runs real Docker containers when in-process emulation would provide insuff
 | DocumentDB | `mongo:7.0` | MongoDB engine; MongoDB wire protocol on port 27017 |
 | MSK | `redpandadata/redpanda:v26.3.1` | Kafka-compatible broker via Redpanda |
 | AWS Amplify | `node:22` | Builds of a connected app; set another image with `FLOCI_SERVICES_AMPLIFY_DEFAULT_BUILD_IMAGE` |
+| AWS Amplify UI Builder | `node:22-alpine` | Code generation jobs; set another image with `FLOCI_SERVICES_AMPLIFYUIBUILDER_CODEGEN_IMAGE` |
 | Amazon MQ | `rabbitmq:3-management` | RabbitMQ broker; AMQP on port 5672, management console on 15672 |
 | Managed Service for Apache Flink | `apache/flink:<version>` | Apache Flink JobManager; image chosen per RuntimeEnvironment (FLINK-1_15 … FLINK-1_20, FLINK-2_0 … FLINK-2_3) |
 | EC2 | AMI-mapped Linux images | Linux containers, SSH key injection, UserData, IMDS, IAM credentials |

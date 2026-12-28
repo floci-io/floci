@@ -95,6 +95,7 @@ quarkus:
         - pricing-snapshots/**
         - ui/*.html
         - appsync/*.mjs
+        - amplifyuibuilder/*.js
         - lambdaweb/*.mjs
         - emr/*.py
         - ec2/*.yaml
@@ -1445,6 +1446,8 @@ floci:
       default-build-image: "node:22"           # FLOCI_SERVICES_AMPLIFY_DEFAULT_BUILD_IMAGE
     amplifyuibuilder:
       enabled: true
+      # docker-network: floci-network
+      codegen-image: "node:22-alpine"          # FLOCI_SERVICES_AMPLIFYUIBUILDER_CODEGEN_IMAGE
     rolesanywhere:
       enabled: true
     xray:

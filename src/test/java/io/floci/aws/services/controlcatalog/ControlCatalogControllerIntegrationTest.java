@@ -13,7 +13,10 @@ import java.util.List;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.everyItem;
+import static org.hamcrest.Matchers.greaterThan;
 import static org.hamcrest.Matchers.hasItem;
+import static org.hamcrest.Matchers.notNullValue;
 import static org.hamcrest.Matchers.nullValue;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
@@ -188,6 +191,70 @@ class ControlCatalogControllerIntegrationTest {
                 .then()
                 .statusCode(400)
                 .body("__type", containsString("ValidationException"));
+    }
+
+    @Test
+    void listsTheOntologyByFilterAndPage() {
+        String domain = given()
+                .contentType("application/json")
+                .header("Authorization", auth("us-east-1"))
+                .when()
+                .post("/domains?maxResults=5")
+                .then()
+                .statusCode(200)
+                .body("Domains.size()", equalTo(5))
+                .body("Domains[0].CreateTime", equalTo(1710288000))
+                .body("NextToken", notNullValue())
+                .extract().path("Domains[0].Arn");
+
+        String objective = given()
+                .contentType("application/json")
+                .header("Authorization", auth("us-east-1"))
+                .body("{\"ObjectiveFilter\":{\"Domains\":[{\"Arn\":\"" + domain + "\"}]}}")
+                .when()
+                .post("/objectives")
+                .then()
+                .statusCode(200)
+                .body("Objectives.Domain.Arn", everyItem(equalTo(domain)))
+                .extract().path("Objectives[0].Arn");
+
+        given()
+                .contentType("application/json")
+                .header("Authorization", auth("us-east-1"))
+                .body("{\"CommonControlFilter\":{\"Objectives\":[{\"Arn\":\"" + objective + "\"}]}}")
+                .when()
+                .post("/common-controls")
+                .then()
+                .statusCode(200)
+                .body("CommonControls.size()", greaterThan(0))
+                .body("CommonControls.Objective.Arn", everyItem(equalTo(objective)));
+
+        given()
+                .contentType("application/json")
+                .header("Authorization", auth("us-east-1"))
+                .body("{}")
+                .when()
+                .post("/common-controls?nextToken=made-up")
+                .then()
+                .statusCode(400)
+                .body("__type", containsString("ValidationException"));
+    }
+
+    @Test
+    void listsRefuseABodyThatIsNotAnObject() {
+        for (String path : List.of("/objectives", "/common-controls", "/list-controls")) {
+            for (String body : List.of("[]", "\"text\"", "null")) {
+                given()
+                        .contentType("application/json")
+                        .header("Authorization", auth("us-east-1"))
+                        .body(body)
+                        .when()
+                        .post(path)
+                        .then()
+                        .statusCode(400)
+                        .body("__type", containsString("SerializationException"));
+            }
+        }
     }
 
     @Test
