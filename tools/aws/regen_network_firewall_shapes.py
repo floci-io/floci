@@ -6,7 +6,9 @@
 the model states them, so the operation refuses an out-of-range value the way AWS's validation layer
 does rather than the way the service words its own refusals.
 
-Two readings are made here rather than left to the walk, and the file keeps nothing of either:
+The operations on resource policies, metadata, summaries and a firewall's encryption are vendored with every member.
+
+For the tag listing, two readings are made here rather than left to the walk, and the file keeps nothing of either:
 
   * `ResourceArn` is dropped, because whether the ARN names a taggable resource of this account is the
     service's question, answered with `InvalidRequestException` as `NetworkFirewallIntegrationTest`
@@ -39,7 +41,16 @@ from request_shapes import REPO_ROOT
 
 OUTPUT = REPO_ROOT / "src/main/resources/aws/network-firewall-request-shapes.json"
 MODEL = Path("network-firewall/2020-11-12")
-OPERATIONS = ("ListTagsForResource",)
+OPERATIONS = (
+    "DeleteResourcePolicy",
+    "DescribeFirewallMetadata",
+    "DescribeResourcePolicy",
+    "DescribeRuleGroupMetadata",
+    "DescribeRuleGroupSummary",
+    "ListTagsForResource",
+    "PutResourcePolicy",
+    "UpdateFirewallEncryptionConfiguration",
+)
 
 # The member of each operation that the service answers for itself, and so is not vendored.
 MEMBERS_BY_HAND = {"ListTagsForResource": ("ResourceArn",)}
