@@ -8,6 +8,7 @@ import io.floci.aws.services.amazonmq.AmazonMqController;
 import io.floci.aws.services.amplify.AmplifyController;
 import io.floci.aws.services.amplify.AmplifySiteController;
 import io.floci.aws.services.amplifybackend.AmplifyBackendController;
+import io.floci.aws.services.amplifygen3.AmplifyGen3Controller;
 import io.floci.aws.services.amplifyuibuilder.AmplifyUiBuilderController;
 import io.floci.aws.services.apigateway.ApiGatewayController;
 import io.floci.aws.services.appconfig.AppConfigController;
@@ -878,6 +879,10 @@ public class ResolvedServiceCatalog implements StorageCatalog {
                         "amplifybackend", config.storage().mode(), 5000L, null, ServiceProtocol.REST_JSON,
                         protocols(ServiceProtocol.REST_JSON),
                         Set.of(), Set.of("amplifybackend"), Set.of(), Set.of(AmplifyBackendController.class)),
+                descriptor("amplifygen3", "amplifygen3", config.services().amplifygen3().enabled(), true,
+                        "amplifygen3", config.storage().mode(), 5000L, null, ServiceProtocol.REST_JSON,
+                        protocols(ServiceProtocol.REST_JSON),
+                        Set.of(), Set.of("amplifygen3"), Set.of(), Set.of(AmplifyGen3Controller.class)),
                 descriptor("amplifyuibuilder", "amplifyuibuilder", config.services().amplifyuibuilder().enabled(), true,
                         "amplifyuibuilder", config.storage().mode(), 5000L, null, ServiceProtocol.REST_JSON,
                         protocols(ServiceProtocol.REST_JSON),

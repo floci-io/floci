@@ -127,6 +127,8 @@
 # generated from botocore's Amplify model by tools/aws/regen_amplify_shapes.py.
 # src/main/resources/aws/amplifybackend-request-shapes.json, the Amplify Backend request constraints for every
 # operation, is generated from botocore's Amplify Backend model by tools/aws/regen_amplifybackend_shapes.py.
+# src/main/resources/aws/amplifygen3-request-shapes.json, the Amplify Gen 3 request constraints for every
+# operation, is generated from botocore's Amplify Gen 3 model by tools/aws/regen_amplifygen3_shapes.py.
 # src/main/resources/aws/amplifyuibuilder-request-shapes.json, the Amplify UI Builder request constraints for every
 # operation, is generated from botocore's UI Builder model by tools/aws/regen_amplifyuibuilder_shapes.py.
 # src/main/resources/aws/kinesisanalytics-request-shapes.json, the Managed Service for Apache Flink request constraints
@@ -707,6 +709,7 @@ aws-data-sync-botocore: ## Regenerate only the AWS data derived from botocore, s
 	$(PYTHON) tools/aws/regen_textract_shapes.py
 	$(PYTHON) tools/aws/regen_amplify_shapes.py
 	$(PYTHON) tools/aws/regen_amplifybackend_shapes.py
+	$(PYTHON) tools/aws/regen_amplifygen3_shapes.py
 	$(PYTHON) tools/aws/regen_amplifyuibuilder_shapes.py
 	$(PYTHON) tools/aws/regen_kinesisanalytics_shapes.py
 	$(PYTHON) tools/aws/regen_kinesisvideo_shapes.py
@@ -985,6 +988,10 @@ aws-data-check-botocore: ## The AWS data derived from botocore must match a fres
 	}
 	@$(PYTHON) tools/aws/regen_amplifybackend_shapes.py --check || { \
 		echo "error: Amplify Backend request shapes are out of date; run 'make aws-data-sync'."; \
+		exit 1; \
+	}
+	@$(PYTHON) tools/aws/regen_amplifygen3_shapes.py --check || { \
+		echo "error: Amplify Gen 3 request shapes are out of date; run 'make aws-data-sync'."; \
 		exit 1; \
 	}
 	@$(PYTHON) tools/aws/regen_amplifyuibuilder_shapes.py --check || { \

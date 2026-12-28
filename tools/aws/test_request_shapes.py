@@ -25,6 +25,7 @@ import regen_acm_shapes
 import regen_amp_shapes
 import regen_amplify_shapes
 import regen_amplifybackend_shapes
+import regen_amplifygen3_shapes
 import regen_amplifyuibuilder_shapes
 import regen_apigateway_documentation_shapes
 import regen_apigateway_shapes
@@ -707,11 +708,12 @@ def test_members_are_named_as_they_are_sent():
             "AppId": {"shape": "Id", "locationName": "id"}, "Id": {"shape": "Id", "locationName": "id"}}}}})
 
 
-@pytest.mark.parametrize("script, model, prepare", [
-    (regen_amplifybackend_shapes, "amplifybackend/2020-08-11", r.name_members_as_sent),
-    (regen_amplifyuibuilder_shapes, "amplifyuibuilder/2021-08-11", r.widen_partition_and_region),
+@pytest.mark.parametrize("script, model, prepare, more", [
+    (regen_amplifybackend_shapes, "amplifybackend/2020-08-11", r.name_members_as_sent, {}),
+    (regen_amplifygen3_shapes, "amplifygen3/2025-09-18", regen_amplifygen3_shapes.prepare, {"union": True}),
+    (regen_amplifyuibuilder_shapes, "amplifyuibuilder/2021-08-11", r.widen_partition_and_region, {}),
 ])
-def test_the_amplify_studio_scripts_run_the_shared_main_with_every_operation(monkeypatch, script, model, prepare):
+def test_the_other_amplify_scripts_run_the_shared_main_with_every_operation(monkeypatch, script, model, prepare, more):
     calls = []
     monkeypatch.setattr(r, "main", lambda argv, **kwargs: calls.append((argv, kwargs)) or 0)
 
@@ -723,6 +725,7 @@ def test_the_amplify_studio_scripts_run_the_shared_main_with_every_operation(mon
         "description": script.__doc__,
         "constraints": True,
         "prepare": prepare,
+        **more,
     })]
 
 
@@ -735,6 +738,15 @@ def test_the_amplify_enums_take_the_recorded_order_and_refuse_a_stale_one():
     shapes["Stage"] = {"type": "string", "enum": ["PRODUCTION", "NEW"]}
     with pytest.raises(SystemExit, match="Stage"):
         regen_amplify_shapes.prepare({"shapes": shapes})
+
+
+def test_amplify_gen3_lists_enum_values_in_the_order_aws_quotes():
+    order = regen_amplifygen3_shapes.ENUM_ORDER
+    model = {"shapes": {name: {"type": "string", "enum": sorted(values)} for name, values in order.items()}}
+
+    prepared = regen_amplifygen3_shapes.prepare(model)
+
+    assert {name: shape["enum"] for name, shape in prepared["shapes"].items()} == order
 
 
 @pytest.mark.parametrize("script", [
