@@ -42,8 +42,8 @@ class CloudWatchMetricDataScanByTest {
     void setUp() {
         CloudWatchMetricsService service = new CloudWatchMetricsService(new InMemoryStorage<>(),
                 new InMemoryStorage<>(), new RegionResolver(REGION, "000000000000"));
-        json = new CloudWatchMetricsJsonHandler(service, null, null, MAPPER, null, null, null);
-        query = new CloudWatchMetricsQueryHandler(service, null, null, null, null, null);
+        json = new CloudWatchMetricsJsonHandler(service, null, null, MAPPER, null, null, null, null, null);
+        query = new CloudWatchMetricsQueryHandler(service, null, null, null, null, null, null, null);
         // Published out of order, so neither order can come from the order of publication.
         service.putMetricData(NAMESPACE, List.of(datum(SECOND, 5), datum(FIRST, 9), datum(THIRD, 1)), REGION);
     }
