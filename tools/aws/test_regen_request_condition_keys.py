@@ -1603,6 +1603,35 @@ def test_a_vendored_key_is_read_where_the_request_carries_its_member_in_the_body
         "eks:DisassociateAccessPolicy": {"eks:policyArn": ["/policyArn"]}}
 
 
+def eks_entry_model(type_documentation: str) -> dict:
+    """EKS's model, its CreateAccessEntry carrying the access entry's type, documented as given, and the Kubernetes
+    username, as botocore documents it."""
+    model = json.loads(json.dumps(EKS))
+    model["shapes"]["Create"]["members"].update({
+        "type": {"shape": "String", "documentation": type_documentation},
+        "username": {"shape": "String", "documentation": "<p>The username to authenticate to Kubernetes with.</p>"}})
+    return model
+
+
+def test_a_member_a_page_names_in_words_is_read_where_botocore_documents_it_as_the_words_say():
+    # The Service Authorization Reference gives eks:accessEntryType as "the access entry type" and eks:username as "the
+    # Kubernetes username" present in the access entry requests: the member the last word names, which botocore
+    # documents as "The type of the new access entry" and "The username to authenticate to Kubernetes with".
+    actions = {"eks:CreateAccessEntry": ["eks:accessEntryType", "eks:username"]}
+    assert request_members("eks", eks_entry_model("<p>The type of the new access entry.</p>"), actions) == {
+        "eks:CreateAccessEntry": {"eks:accessEntryType": ["type"], "eks:username": ["username"]}}
+    # A member of the name botocore documents as something else is not the one the page names.
+    with pytest.raises(ValueError, match="as the access entry type, but botocore documents eks:CreateAccessEntry's "
+                                         "type as no access entry's"):
+        request_members("eks", eks_entry_model("<p>The type of the cluster.</p>"), actions)
+    # Words naming a member no request taking the key has name none.
+    model = eks_entry_model("<p>The type of the new access entry.</p>")
+    del model["shapes"]["Create"]["members"]["type"]
+    with pytest.raises(ValueError, match="after 'access entry', which no request of an action taking "
+                                         "eks:accessEntryType has"):
+        request_members("eks", model, actions)
+
+
 BEDROCK = {"metadata": {"protocol": "rest-json"}, "operations": {
     "InvokeModel": {"input": {"shape": "Invoke"}}, "Converse": {"input": {"shape": "Converse"}},
     "StartAsyncInvoke": {"input": {"shape": "StartAsync"}}}, "shapes": {

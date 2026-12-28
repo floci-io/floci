@@ -5961,7 +5961,9 @@ floci populates:
   `tools/aws/sources/eks-condition-keys.json`, written by `tools/aws/fetch_eks_conditions.py` from the
   [Service Authorization Reference](https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonelastickubernetesservice.html),
   gives each: "the principalArn present in the access entry requests", "the access entry type", "the Kubernetes
-  username". It is read where the Service Reference lists the key on the action itself. `eks:accessScope` is not
+  username". A member the page names in words is the one the last word names, read where botocore's documentation of
+  it has the words before it too ("The type of the new access entry", "The username to authenticate to Kubernetes
+  with"). It is read where the Service Reference lists the key on the action itself. `eks:accessScope` is not
   read: the page names the `accessScope` structure, not which of its values the key holds.
   `DisassociateAccessPolicy` carries its `policyArn` in its path, and `eks:policyArn` is read from that label: the
   generator reads a member of a request's path for the namespaces it grants (`PATH_MEMBER_NAMESPACES`: Bedrock

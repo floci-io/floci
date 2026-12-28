@@ -2,13 +2,14 @@
   "_source": {
     "page": "https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonelastickubernetesservice.html",
     "fetcher": "tools/aws/fetch_eks_conditions.py",
-    "retrieved": "2026-11-28",
-    "note": "Each EKS key whose row of the page's table of condition keys filters on what the access entry or access policy requests carry, with the member the row names and the row, copied as it stands."
+    "retrieved": "2026-12-28",
+    "note": "Each EKS key whose row of the page's table of condition keys filters on what the access entry or access policy requests carry, with the member the row names and the row, copied as it stands; a member the row names in words is the last of them, the words before it in `of`."
   },
   "keys": [
     {
       "key": "eks:accessEntryType",
       "member": "type",
+      "of": "access entry",
       "requests": "access entry requests",
       "row": "Filters access by the access entry type present in the access entry requests the user makes to the EKS service"
     },
@@ -51,6 +52,7 @@
     {
       "key": "eks:username",
       "member": "username",
+      "of": "Kubernetes",
       "requests": "access entry requests",
       "row": "Filters access by the Kubernetes username present in the access entry requests the user makes to the EKS service"
     }
