@@ -39,6 +39,11 @@ final class AthenaTableMetadataFixtures {
         return relayed("Entity Not Found", "EntityNotFoundException");
     }
 
+    /** Glue's refusal of attributes without the name, relayed. */
+    static Matcher<String> relayedMissingName() {
+        return relayed("AttributesToGet must contain NAME.", "InvalidInputException");
+    }
+
     private static Matcher<String> relayed(String message, String errorCode) {
         return matchesPattern(Pattern.quote(message + " (Service: AmazonDataCatalog; Status Code: 400; Error Code: "
                 + errorCode + "; Request ID: ") + "[0-9a-f-]{36}; Proxy: null\\)");

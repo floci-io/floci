@@ -241,6 +241,7 @@ public class AthenaJsonHandler {
                 String database = JsonNodes.asText(request.path("DatabaseName"), JsonNodes.asText(request.path("Database"), ""));
                 PaginatedResult<Map<String, Object>> page = athenaService.listTableMetadata(region, catalog, database,
                         text(request, "Expression"),
+                        strings(request, "AttributesToGet"),
                         Pagination.parseMaxResults(request, "MaxResults", "InvalidRequestException"),
                         Pagination.parseNextToken(request, "NextToken", "InvalidRequestException"));
                 yield listing("TableMetadataList", page.items(), page.nextToken());
