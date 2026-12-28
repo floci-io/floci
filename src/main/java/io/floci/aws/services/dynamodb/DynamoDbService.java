@@ -3469,6 +3469,9 @@ public class DynamoDbService implements AccountPurgeable {
         TableDefinition table = tableStore.get(storageKey)
                 .orElseThrow(() -> resourceNotFoundException(canonicalTableName));
         requireNotCreatingOrDeleting(table);
+        String newBillingMode = billingMode != null ? billingMode : table.getBillingMode();
+        NativeDynamoDbTableService.requireNoThroughputOnDemand(newBillingMode,
+                readCapacity != null || writeCapacity != null);
         settleVectorIndexes(storageKey, table);
         List<VectorIndexCreate> vectorIndexCreates = vectorCreates != null ? vectorCreates : List.of();
         List<String> vectorIndexDeletes = vectorDeletes != null ? vectorDeletes : List.of();
@@ -3512,7 +3515,6 @@ public class DynamoDbService implements AccountPurgeable {
         if (newAttrDefs != null) {
             knownAttrDefs.addAll(newAttrDefs);
         }
-        String newBillingMode = billingMode != null ? billingMode : table.getBillingMode();
         validateVectorIndexUpdates(table, vectorIndexCreates, vectorIndexDeletes, knownAttrDefs, newBillingMode);
         if (!"PAY_PER_REQUEST".equals(newBillingMode)) {
             DynamoDbCapacityQuotas.requireUpdateWithinQuotas(table, readCapacity, writeCapacity, gsiCreates,

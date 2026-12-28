@@ -1912,6 +1912,39 @@ class NativeDynamoDbJsonHandlerTest {
                 expectValidationException("UpdateTable", request).getMessage());
     }
 
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+            {"ProvisionedThroughput":{"ReadCapacityUnits":1,"WriteCapacityUnits":1}} | OMP: Neither ReadCapacityUnits nor WriteCapacityUnits can be specified when BillingMode is PAY_PER_REQUEST
+            {"ProvisionedThroughput":{"ReadCapacityUnits":100000,"WriteCapacityUnits":100000}} | OMP: Neither ReadCapacityUnits nor WriteCapacityUnits can be specified when BillingMode is PAY_PER_REQUEST
+            {"ProvisionedThroughput":{"ReadCapacityUnits":1,"WriteCapacityUnits":1},"GlobalSecondaryIndexUpdates":[{"Update":{"IndexName":"nope","ProvisionedThroughput":{"ReadCapacityUnits":1,"WriteCapacityUnits":1}}}]} | OMP: Neither ReadCapacityUnits nor WriteCapacityUnits can be specified when BillingMode is PAY_PER_REQUEST
+            {"GlobalSecondaryIndexUpdates":[{"Update":{"IndexName":"idx1","ProvisionedThroughput":{"ReadCapacityUnits":1,"WriteCapacityUnits":1}}}]} | OMP: The only Updates for index: idx1 when TableThroughputMode is PAY_PER_REQUEST can be to OnDemandThroughput, WarmThroughput
+            {"GlobalSecondaryIndexUpdates":[{"Update":{"IndexName":"idx1","ProvisionedThroughput":{"ReadCapacityUnits":100000,"WriteCapacityUnits":100000}}}]} | OMP: The only Updates for index: idx1 when TableThroughputMode is PAY_PER_REQUEST can be to OnDemandThroughput, WarmThroughput
+            {"GlobalSecondaryIndexUpdates":[{"Update":{"IndexName":"idx1","ProvisionedThroughput":{"ReadCapacityUnits":1,"WriteCapacityUnits":1},"OnDemandThroughput":{"MaxReadRequestUnits":5}}}]} | OMP: The only Updates for index: idx1 when TableThroughputMode is PAY_PER_REQUEST can be to OnDemandThroughput, WarmThroughput
+            {"GlobalSecondaryIndexUpdates":[{"Update":{"IndexName":"idx1"}}]} | OMP: The only Updates for index: idx1 when TableThroughputMode is PAY_PER_REQUEST can be to OnDemandThroughput, WarmThroughput
+            {"GlobalSecondaryIndexUpdates":[{"Update":{"IndexName":"idx1","OnDemandThroughput":{}}}]} | OMP: The only Updates for index: idx1 when TableThroughputMode is PAY_PER_REQUEST can be to OnDemandThroughput, WarmThroughput
+            {"GlobalSecondaryIndexUpdates":[{"Update":{"IndexName":"idx1","OnDemandThroughput":{"MaxReadRequestUnits":null}}}]} | OMP: The only Updates for index: idx1 when TableThroughputMode is PAY_PER_REQUEST can be to OnDemandThroughput, WarmThroughput
+            {"BillingMode":"PAY_PER_REQUEST","GlobalSecondaryIndexUpdates":[{"Update":{"IndexName":"idx1"}}]} | OMP: The only Updates for index: idx1 when TableThroughputMode is PAY_PER_REQUEST can be to OnDemandThroughput, WarmThroughput
+            {"StreamSpecification":{"StreamEnabled":false},"GlobalSecondaryIndexUpdates":[{"Update":{"IndexName":"idx1","ProvisionedThroughput":{"ReadCapacityUnits":1,"WriteCapacityUnits":1}}}]} | OMP: The only Updates for index: idx1 when TableThroughputMode is PAY_PER_REQUEST can be to OnDemandThroughput, WarmThroughput
+            {"GlobalSecondaryIndexUpdates":[{"Update":{"IndexName":"nope","ProvisionedThroughput":{"ReadCapacityUnits":100000,"WriteCapacityUnits":100000}}}]} | Requested resource not found: Index nope for table Tbl
+            """)
+    void updateTableOfAnOnDemandTableRefusesProvisionedThroughput(String members, String message) throws Exception {
+        handler.handle("CreateTable", json("""
+                {"TableName":"Tbl","BillingMode":"PAY_PER_REQUEST",
+                 "KeySchema":[{"AttributeName":"pk","KeyType":"HASH"}],
+                 "AttributeDefinitions":[{"AttributeName":"pk","AttributeType":"S"},
+                    {"AttributeName":"a","AttributeType":"S"}],
+                 "GlobalSecondaryIndexes":[{"IndexName":"idx1","KeySchema":[{"AttributeName":"a","KeyType":"HASH"}],
+                    "Projection":{"ProjectionType":"ALL"}}]}
+                """), "eu-west-1");
+        ObjectNode request = (ObjectNode) json("{\"TableName\":\"Tbl\"}");
+        request.setAll((ObjectNode) json(members));
+
+        AwsException ex = assertThrows(AwsException.class,
+                () -> handler.handle("UpdateTable", request, "eu-west-1"));
+
+        assertEquals(message.replace("OMP:", "One or more parameter values were invalid:"), ex.getMessage());
+    }
+
     @Test
     void createTableRejectsGsiIncludeProjectionWithoutNonKeyAttributes() {
         AwsException ex = expectValidationException("CreateTable", json("""

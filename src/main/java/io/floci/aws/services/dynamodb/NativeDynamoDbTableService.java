@@ -56,7 +56,11 @@ public class NativeDynamoDbTableService {
     // settings record must not be null.
     record Throughput(Long readCapacityUnits, Long writeCapacityUnits) {}
 
-    record OnDemandThroughput(Integer maxReadRequestUnits, Integer maxWriteRequestUnits) {}
+    record OnDemandThroughput(Integer maxReadRequestUnits, Integer maxWriteRequestUnits) {
+        boolean isEmpty() {
+            return maxReadRequestUnits == null && maxWriteRequestUnits == null;
+        }
+    }
 
     // Both members null is a request that sent WarmThroughput as an empty object.
     record WarmThroughput(Long readUnitsPerSecond, Long writeUnitsPerSecond) {
@@ -66,7 +70,12 @@ public class NativeDynamoDbTableService {
     }
 
     record GsiThroughputUpdate(String indexName, Throughput provisionedThroughput,
-                               OnDemandThroughput onDemandThroughput, WarmThroughput warmThroughput) {}
+                               OnDemandThroughput onDemandThroughput, WarmThroughput warmThroughput) {
+        boolean fitsOnDemandTable() {
+            return provisionedThroughput == null
+                    && (warmThroughput != null || onDemandThroughput != null && !onDemandThroughput.isEmpty());
+        }
+    }
 
     record TableSettings(String billingMode, Boolean deletionProtectionEnabled, String tableClass,
                          OnDemandThroughput onDemandThroughput,

@@ -431,8 +431,8 @@ public class NativeDynamoDbJsonHandler {
         if (!onDemand.isObject()) {
             return null;
         }
-        Integer maxRead = onDemand.has("MaxReadRequestUnits") ? JsonNodes.asInt(onDemand.get("MaxReadRequestUnits"), 0) : null;
-        Integer maxWrite = onDemand.has("MaxWriteRequestUnits") ? JsonNodes.asInt(onDemand.get("MaxWriteRequestUnits"), 0) : null;
+        Integer maxRead = onDemand.hasNonNull("MaxReadRequestUnits") ? JsonNodes.asInt(onDemand.get("MaxReadRequestUnits"), 0) : null;
+        Integer maxWrite = onDemand.hasNonNull("MaxWriteRequestUnits") ? JsonNodes.asInt(onDemand.get("MaxWriteRequestUnits"), 0) : null;
         return new OnDemandThroughput(maxRead, maxWrite);
     }
 
@@ -2425,17 +2425,24 @@ public class NativeDynamoDbJsonHandler {
 
         if (!gsiThroughputUpdates.isEmpty()) {
             TableDefinition currentTable = dynamoDbService.describeTable(tableName, region);
-            // DynamoDB refuses a change during a throughput change before the quota and index checks below.
+            DynamoDbService.requireNotCreatingOrDeleting(currentTable);
+            // DynamoDB refuses a table throughput change before the quota and index checks below.
+            dynamoDbService.requireNoChangeDuringIndexAllocation(tableName, throughput != null,
+                    settings.billingMode(), false, false, null, region);
             dynamoDbService.requireNoChangeDuringIopsUpdate(tableName, throughput != null, settings.billingMode(),
                     settings.streamEnabled() != null, settings.tableClass() != null,
                     !gsiCreates.isEmpty() || !gsiDeletes.isEmpty(), region);
+            String billingMode = settings.billingMode() != null
+                    ? settings.billingMode() : currentTable.getBillingMode();
+            NativeDynamoDbTableService.requireNoThroughputOnDemand(billingMode, throughput != null);
+            boolean onDemand = "PAY_PER_REQUEST".equals(billingMode);
             if (throughput != null) {
                 DynamoDbCapacityQuotas.requireWithinTableQuota(
                         throughput.readCapacityUnits(), throughput.writeCapacityUnits(), region);
             }
             for (GsiThroughputUpdate gsiUpdate : gsiThroughputUpdates) {
                 Throughput gsiThroughput = gsiUpdate.provisionedThroughput();
-                if (gsiThroughput != null) {
+                if (gsiThroughput != null && !onDemand) {
                     DynamoDbCapacityQuotas.requireWithinIndexQuota(gsiUpdate.indexName(),
                             gsiThroughput.readCapacityUnits(), gsiThroughput.writeCapacityUnits(), region);
                 }
@@ -2459,6 +2466,10 @@ public class NativeDynamoDbJsonHandler {
                             DynamoDbService.RESOURCE_IN_USE + "Index is being created but is "
                             + "not backfilling yet.  Table: " + currentTable.getTableName()
                             + " Index: " + indexName, 400);
+                }
+                if (onDemand && !gsiUpdate.fitsOnDemandTable()) {
+                    throw invalidParameterValues("The only Updates for index: " + indexName + " when "
+                            + "TableThroughputMode is PAY_PER_REQUEST can be to OnDemandThroughput, WarmThroughput");
                 }
             }
         }
