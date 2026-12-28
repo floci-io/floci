@@ -737,7 +737,7 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
         if (attributes != null) topic.getAttributes().putAll(attributes);
         if (tags != null) topic.getTags().putAll(tags);
 
-        if (name.endsWith(FIFO_SUFFIX)) {
+        if (isFifoByName(name)) {
             topic.getAttributes().put(FIFO_TOPIC, "true");
             if (attributes != null && attributes.containsKey("ContentBasedDeduplication") && "true".equals(attributes.get("ContentBasedDeduplication"))) {
                 topic.getAttributes().putIfAbsent("ContentBasedDeduplication", "true");
@@ -899,12 +899,17 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
         topicStore.put(key, topic);
     }
 
+    /** Whether a topic's name, or the ARN that ends in it, is one of a FIFO topic. */
+    private static boolean isFifoByName(String nameOrArn) {
+        return nameOrArn.endsWith(FIFO_SUFFIX);
+    }
+
     /**
      * Refuses a change of the topic's type, which its name decides: a FIFO topic takes only
      * {@code FifoTopic=true}, in any case, and a standard one has no such attribute.
      */
     private static void requireSameTopicType(String topicArn, String fifoTopic) {
-        if (!topicArn.endsWith(FIFO_SUFFIX)) {
+        if (!isFifoByName(topicArn)) {
             throw new AwsException("InvalidParameter", "Invalid parameter: AttributeName", 400);
         }
         if (!"true".equalsIgnoreCase(fifoTopic)) {
