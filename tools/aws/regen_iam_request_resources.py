@@ -160,8 +160,9 @@ type's has, which the condition resolver fills from the ARN the action acts on;
 and, for every namespace read, `resourceKeys` the type's other condition keys that name a member of its botocore shape
 (`ec2:Vpc` a network interface's `VpcId`, `ec2:VolumeSize` a volume's `Size` after the type's own name,
 `ram:ResourceShareName` a resource share's `name`), which its service answers from the resource it holds, as an ARN
-where the reference types the key as one; an ARN key no member names is the member named as the key followed by
-`Arn`, holding that ARN (`ecs:cluster`, "the ARN of an Amazon ECS cluster", a service deployment's `clusterArn`). In a
+where the reference types the key as one; an ARN key no member names is the one member botocore documents as the
+ARN of the resource type the key names, holding that ARN (`ecs:cluster`, "the ARN of an Amazon ECS cluster", a service
+deployment's `clusterArn`, "The ARN of the cluster that hosts the service"). In a
 namespace `STRUCTURE_KEYS` opts in, an ARN
 key named as another type with a word before it names the structure of the type's shape that begins with the key's
 name, whose members fill that type's ARN (`ec2:AccepterVpc` a peering connection's `AccepterVpcInfo`, its `VpcId`,
@@ -1641,8 +1642,9 @@ def resource_keys(documents: list[dict], data: Path, namespaces: dict[str, list[
     shape's own name (`ec2:VolumeSize` a `Volume`'s `Size`), holding a scalar. Each is `{"member": <member>}`, with
     `"arn": <type>` where the reference types the key as an ARN and the namespace has a type named as the key (`ec2:Vpc`
     takes a `vpc` ARN); an ARN key with no such type is left out, as are keys with a variable and keys no member names,
-    but an ARN key whose name followed by `Arn` names a member holding a scalar, which is that member, the ARN it holds
-    being the key's (`_arn_member`: `ecs:cluster` a service deployment's `clusterArn`), and in a namespace
+    but an ARN key naming a type of the namespace, where one scalar member is documented as the ARN of that type, which
+    is that member, the ARN it holds being the key's (`_arn_member`: `ecs:cluster` a service deployment's
+    `clusterArn`, "The ARN of the cluster that hosts the service"), and in a namespace
     `STRUCTURE_KEYS` opts in (`structure_key`), where an ARN key named as another type with a word before it is the
     structure member that fills that type's ARN, with `"fill"` its members by the variable each fills,
     or, where the shape has no such structure, the member holding that type's id (`ec2:ParentSnapshot` a volume's
@@ -1709,7 +1711,7 @@ def inferred_keys(namespace: str, resource: dict, shapes: dict, key_types: dict[
             continue
         named = key.split(":", 1)[1].lower()
         member = _member_named(named, members) or _member_after(named, shape_name, members)
-        held = _arn_member(named, members, shapes) \
+        held = _arn_member(named, shape, shapes, by_shape_name) \
             if member is None and "ARN" in key_types.get(key, []) else None
         if held is not None:
             keys[key] = {"member": held}
@@ -1784,12 +1786,30 @@ def _member_named(named: str, members: dict[str, tuple[str, str]]) -> tuple[str,
     return members.get(named) or members.get(named + "id")
 
 
-def _arn_member(named: str, members: dict[str, tuple[str, str]], shapes: dict) -> str | None:
-    """The member, of `members` by lowered name, that holds the ARN a key typed as an ARN gives, named as the key's
-    lowered name followed by `arn` (`ecs:cluster` a service deployment's `clusterArn`), holding a scalar; None for
-    none."""
-    member = members.get(named + "arn")
-    return member[0] if member and shapes.get(member[1], {}).get("type") in SCALAR_SHAPES else None
+def _arn_member(named: str, shape: dict, shapes: dict, by_shape_name: dict[str, str]) -> str | None:
+    """The one scalar member of `shape` that botocore documents as the ARN of the resource type a key typed as an ARN
+    names by its name (`by_shape_name`), where no member is named as the key: one whose documentation's head is the
+    ARN and what it is the ARN of, past a "for" clause, ends with the type's words (`ecs:cluster`, a service
+    deployment's `clusterArn`, "The ARN of the cluster that hosts the service"; `ec2:PlacementGroup`, a Capacity
+    Reservation's `PlacementGroupArn`, "The Amazon Resource Name (ARN) of the cluster placement group in which the
+    Capacity Reservation was created"); None for none, or for more than one."""
+    kind = by_shape_name.get(named)
+    if kind is None:
+        return None
+    words = kind.replace("-", " ")
+    found = []
+    for name, spec in shape.get("members", {}).items():
+        if shapes.get(spec["shape"], {}).get("type") not in SCALAR_SHAPES:
+            continue
+        head, of = doc_head(_lead(spec.get("documentation")))
+        of = (of or "").split(" for ", 1)[0]
+        if ARN_HEAD_RE.search(head) and (of == words or of.endswith(" " + words)):
+            found.append(name)
+    return found[0] if len(found) == 1 else None
+
+
+# The head of a member's documentation naming an ARN: "the ARN", "the Amazon Resource Name (ARN)".
+ARN_HEAD_RE = re.compile(r"(?:^| )\(?arn\)?$")
 
 
 def _member_after(named: str, shape_name: str, members: dict[str, tuple[str, str]]) -> tuple[str, str] | None:
