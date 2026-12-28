@@ -200,7 +200,9 @@ public class EksClusterManager
     static final String EGRESS_SELECTOR_LABEL = "io.floci.eks.egress-selector";
     /**
      * On a node whose API server asks the token webhook's access-entries route and the authorization webhook:
-     * {@code true}. A node from before the label asks neither, so its callers keep the legacy identity.
+     * {@code true}. A node started before access entries were applied asks neither, so its callers keep the legacy
+     * identity; one started after that but before the label asks both without carrying it, and is replaced once on
+     * its volume at its next restore, which changes nothing for its callers.
      */
     static final String ACCESS_ENTRIES_WEBHOOK_LABEL = "io.floci.eks.access-entries-webhook";
     private static final Pattern HOSTNAME = Pattern.compile(
