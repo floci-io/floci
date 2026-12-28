@@ -76,6 +76,7 @@ AWS::CloudWatch::Dashboard	own
 AWS::CloudWatch::OTelEnrichment	own
 AWS::CloudWatch::ResourceMetricsConfiguration	own
 AWS::CodeBuild::Project	none:the update keeps a property the template drops
+AWS::CodeBuild::SourceCredential	replay
 AWS::CodeDeploy::Application	own
 AWS::CodeDeploy::DeploymentConfig	own
 AWS::CodeDeploy::DeploymentGroup	own

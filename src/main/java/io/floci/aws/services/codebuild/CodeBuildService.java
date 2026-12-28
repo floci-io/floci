@@ -15,6 +15,7 @@ import io.floci.aws.services.codebuild.model.ProjectEnvironment;
 import io.floci.aws.services.codebuild.model.ProjectSource;
 import io.floci.aws.services.codebuild.model.ReportGroup;
 import io.floci.aws.services.codebuild.model.SourceCredential;
+import io.floci.aws.services.codebuild.model.Webhook;
 import io.floci.core.storage.StorageBackedMap;
 import io.floci.core.storage.StorageBackend;
 import jakarta.annotation.PostConstruct;
@@ -32,6 +33,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -43,6 +45,11 @@ public class CodeBuildService {
 
     private static final int LIST_PROJECTS_PAGE_SIZE = 100;
     private static final int LIST_BUILDS_PAGE_SIZE = 100;
+    private static final String GITHUB = "GITHUB";
+    private static final String BITBUCKET = "BITBUCKET";
+    private static final String NO_SOURCE = "NO_SOURCE";
+    private static final Set<String> WEBHOOK_SOURCES =
+            Set.of(GITHUB, "GITHUB_ENTERPRISE", BITBUCKET, "GITLAB", "GITLAB_SELF_MANAGED");
 
     // key: region -> name -> project
     private Map<String, Map<String, Project>> projects = new ConcurrentHashMap<>();
@@ -53,6 +60,14 @@ public class CodeBuildService {
     private StorageBackend<String, Map<String, ReportGroup>> reportGroupStorage;
     // key: region -> arn -> source credential (token is stored but never returned)
     private Map<String, Map<String, SourceCredential>> sourceCredentials = new ConcurrentHashMap<>();
+    // key: region -> project name -> the secret of its webhook, which no answer but CreateWebhook's holds
+    private Map<String, Map<String, String>> webhookSecrets = new ConcurrentHashMap<>();
+    private StorageBackend<String, Map<String, String>> webhookSecretStorage;
+    // key: region -> arn of a project or report group -> resource policy
+    private Map<String, Map<String, String>> resourcePolicies = new ConcurrentHashMap<>();
+    private StorageBackend<String, Map<String, String>> resourcePolicyStorage;
+    /** Held while a webhook or a policy is changed, and while the project or report group it belongs to is deleted. */
+    private final Object ownedLock = new Object();
     // key: account:region -> buildId -> build (transient: builds are runtime state)
     private final ConcurrentHashMap<String, ConcurrentHashMap<String, Build>> builds = new ConcurrentHashMap<>();
     // key: account:region -> buildId -> request buildspec override (transient: builds are runtime state)
@@ -88,9 +103,17 @@ public class CodeBuildService {
                 new TypeReference<Map<String, Map<String, SourceCredential>>>() {});
         this.persistedBuildCounters = storageBacked("codebuild-build-counters.json",
                 new TypeReference<Map<String, Long>>() {});
+        this.webhookSecretStorage = storageFactory.create("codebuild", "codebuild-webhook-secrets.json",
+                new TypeReference<Map<String, Map<String, String>>>() {});
+        this.webhookSecrets = new StorageBackedMap<>(webhookSecretStorage);
+        this.resourcePolicyStorage = storageFactory.create("codebuild", "codebuild-resource-policies.json",
+                new TypeReference<Map<String, Map<String, String>>>() {});
+        this.resourcePolicies = new StorageBackedMap<>(resourcePolicyStorage);
         normalizeRegionMaps(projects);
         normalizeRegionMaps(reportGroups);
         normalizeRegionMaps(sourceCredentials);
+        normalizeRegionMaps(webhookSecrets);
+        normalizeRegionMaps(resourcePolicies);
     }
 
     private <V> Map<String, V> storageBacked(String fileName, TypeReference<Map<String, V>> typeReference) {
@@ -281,11 +304,15 @@ public class CodeBuildService {
     }
 
     public void deleteProject(String region, String name) {
-        Map<String, Project> store = projectsFor(region);
-        if (store.remove(name) == null) {
-            throw new AwsException("ResourceNotFoundException", "Project not found: " + name, 400);
+        synchronized (ownedLock) {
+            Project project = projectsFor(region).remove(name);
+            if (project == null) {
+                throw new AwsException("ResourceNotFoundException", "Project not found: " + name, 400);
+            }
+            persistRegion(projects, region);
+            forget(webhookSecrets, region, name);
+            forget(resourcePolicies, region, project.getArn());
         }
-        persistRegion(projects, region);
     }
 
     public List<Project> batchGetProjects(String region, List<String> names) {
@@ -342,6 +369,225 @@ public class CodeBuildService {
                 .toList();
     }
 
+    // ---- Webhooks ----
+
+    /** A webhook as created or changed; {@code secret} is null unless the call made one. */
+    public record WebhookChange(Webhook webhook, String secret) {
+    }
+
+    /** The project a payload URL delivers to, with its webhook's secret. */
+    public record WebhookProject(String account, String region, Project project, String secret) {
+    }
+
+    public WebhookChange createWebhook(String region, String account, String projectName, Webhook requested) {
+        synchronized (ownedLock) {
+            Project project = projectWithWebhooks(region, projectName);
+            if (project.getWebhook() != null) {
+                throw new AwsException("ResourceAlreadyExistsException", "Webhook already exists for this project",
+                        400);
+            }
+            String sourceType = project.getSource().getType();
+            requireWebhookSource(sourceType, requested.buildType());
+            if (!Boolean.TRUE.equals(requested.manualCreation()) && lacksGitHubToken(region, project)) {
+                throw new AwsException("ResourceNotFoundException",
+                        "Could not find access token for server type github", 400);
+            }
+            WebhookFilters.requireValid(requested);
+            String secret = BITBUCKET.equals(sourceType) ? null : WebhookToken.randomHex();
+            String payloadUrl = config.effectiveBaseUrl() + CodeBuildWebhookController.PATH + "?t="
+                    + WebhookToken.create(account, region, projectName).encode() + "&v=1";
+            Webhook created = requested.created(payloadUrl, secret == null ? null : now());
+            if (secret != null) {
+                remember(webhookSecrets, region, projectName, secret);
+            }
+            project.setWebhook(created);
+            persistRegion(projects, region);
+            return new WebhookChange(created, secret);
+        }
+    }
+
+    public WebhookChange updateWebhook(String region, String projectName, Webhook changes, boolean rotateSecret) {
+        synchronized (ownedLock) {
+            Project project = projectWithWebhooks(region, projectName);
+            Webhook webhook = project.getWebhook();
+            if (webhook == null) {
+                throw new AwsException("ResourceNotFoundException", "Webhook does not exist for this project", 400);
+            }
+            if (lacksGitHubToken(region, project)) {
+                throw new AwsException("ResourceNotFoundException",
+                        "Access token not found in CodeBuild project for server type github", 400);
+            }
+            String sourceType = project.getSource().getType();
+            if (changes.buildType() != null) {
+                requireWebhookSource(sourceType, changes.buildType());
+            }
+            WebhookFilters.requireValid(changes);
+            String secret = rotateSecret && !BITBUCKET.equals(sourceType) ? WebhookToken.randomHex() : null;
+            Double lastModifiedSecret = webhook.lastModifiedSecret();
+            if (secret != null) {
+                lastModifiedSecret = now();
+                remember(webhookSecrets, region, projectName, secret);
+            }
+            Webhook updated = webhook.updated(changes, lastModifiedSecret);
+            project.setWebhook(updated);
+            persistRegion(projects, region);
+            return new WebhookChange(updated, secret);
+        }
+    }
+
+    public void deleteWebhook(String region, String projectName) {
+        synchronized (ownedLock) {
+            Project project = projectWithWebhooks(region, projectName);
+            if (project.getWebhook() != null) {
+                project.setWebhook(null);
+                persistRegion(projects, region);
+                forget(webhookSecrets, region, projectName);
+            }
+        }
+    }
+
+    /** The project whose payload URL holds {@code token}, in the account and Region the URL was made in. */
+    Optional<WebhookProject> webhookProject(String token) {
+        return WebhookToken.decode(token).flatMap(named ->
+                inRegion(projectStorage, projects, named.account(), named.region())
+                        .map(byName -> byName.get(named.projectName()))
+                        .filter(project -> project.getWebhook() != null
+                                && project.getWebhook().payloadUrl().contains("?t=" + token + "&"))
+                        .flatMap(project -> inRegion(webhookSecretStorage, webhookSecrets, named.account(),
+                                named.region())
+                                .map(byName -> byName.get(named.projectName()))
+                                .map(secret -> new WebhookProject(named.account(), named.region(), project,
+                                        secret))));
+    }
+
+    private Project projectWithWebhooks(String region, String name) {
+        Project project = projectsFor(region).get(name);
+        if (project == null) {
+            throw new AwsException("ResourceNotFoundException", "Project does not exist", 400);
+        }
+        return project;
+    }
+
+    private static void requireWebhookSource(String sourceType, String buildType) {
+        boolean buildkite = "RUNNER_BUILDKITE_BUILD".equals(buildType);
+        if (NO_SOURCE.equals(sourceType) != buildkite) {
+            throw new AwsException("InvalidInputException",
+                    "Invalid build type provided for " + sourceType + " type webhook", 400);
+        }
+        if (!buildkite && !WEBHOOK_SOURCES.contains(sourceType)) {
+            throw new AwsException("InvalidInputException",
+                    "Webhooks are not supported for source type " + sourceType, 400);
+        }
+    }
+
+    /** Whether CodeBuild has no credential to reach the project's GitHub repository with. */
+    private boolean lacksGitHubToken(String region, Project project) {
+        return GITHUB.equals(project.getSource().getType()) && project.getSource().getAuth() == null
+                && sourceCredentialsFor(region).values().stream()
+                        .noneMatch(credential -> GITHUB.equals(credential.getServerType()));
+    }
+
+    // ---- Resource Policies ----
+
+    public void putResourcePolicy(String region, String arn, String policy) {
+        String type = CodeBuildSharingPolicies.requireShareable(arn).resourceType();
+        CodeBuildSharingPolicies.requireValid(policy, type);
+        synchronized (ownedLock) {
+            requireStored(region, arn);
+            remember(resourcePolicies, region, arn, policy);
+        }
+    }
+
+    public String getResourcePolicy(String region, String arn) {
+        requireStored(region, arn);
+        String policy = resourcePolicies.getOrDefault(region, Map.of()).get(arn);
+        if (policy == null) {
+            throw new AwsException("ResourceNotFoundException", "Resource ARN resource policy does not exist", 400);
+        }
+        return policy;
+    }
+
+    public void deleteResourcePolicy(String region, String arn) {
+        synchronized (ownedLock) {
+            requireStored(region, arn);
+            forget(resourcePolicies, region, arn);
+        }
+    }
+
+    /** The policy stored on {@code arn} in the account and Region it names, read in place. */
+    Optional<String> storedResourcePolicy(String arn) {
+        AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
+        return inRegion(resourcePolicyStorage, resourcePolicies, parsed.accountId(), parsed.region())
+                .map(byArn -> byArn.get(arn));
+    }
+
+    private void requireStored(String region, String arn) {
+        AwsArnUtils.Arn parsed = CodeBuildSharingPolicies.requireShareable(arn);
+        boolean stored;
+        if (CodeBuildSharingPolicies.PROJECT.equals(parsed.resourceType())) {
+            Project project = projectsFor(region).get(parsed.resourceAfterType());
+            stored = project != null && arn.equals(project.getArn());
+        } else {
+            stored = reportGroupsFor(region).containsKey(arn);
+        }
+        if (!stored) {
+            throw new AwsException("ResourceNotFoundException", "Resource ARN does not exist", 400);
+        }
+    }
+
+    private void remember(Map<String, Map<String, String>> resources, String region, String key, String value) {
+        resources.computeIfAbsent(region, r -> new ConcurrentHashMap<>()).put(key, value);
+        persistRegion(resources, region);
+    }
+
+    private void forget(Map<String, Map<String, String>> resources, String region, String key) {
+        Map<String, String> byKey = resources.get(region);
+        if (byKey != null && byKey.remove(key) != null) {
+            persistRegion(resources, region);
+        }
+    }
+
+    // ---- Visibility and cache ----
+
+    public Project updateProjectVisibility(String region, String arn, String visibility, String resourceAccessRole) {
+        synchronized (ownedLock) {
+            Project project = projectsFor(region).values().stream()
+                    .filter(candidate -> arn.equals(candidate.getArn()))
+                    .findFirst()
+                    .orElseThrow(() -> new AwsException("ResourceNotFoundException", "Project does not exist", 400));
+            project.setProjectVisibility(visibility);
+            if (resourceAccessRole != null) {
+                project.setResourceAccessRole(resourceAccessRole);
+            }
+            if ("PUBLIC_READ".equals(visibility) && project.getPublicProjectAlias() == null) {
+                project.setPublicProjectAlias(WebhookToken.randomHex());
+            }
+            persistRegion(projects, region);
+            return project;
+        }
+    }
+
+    /** Takes away the role of the public builds, for which CodeBuild's API has no request. */
+    public void removeResourceAccessRole(String region, String arn) {
+        synchronized (ownedLock) {
+            projectsFor(region).values().stream()
+                    .filter(project -> arn.equals(project.getArn()))
+                    .forEach(project -> project.setResourceAccessRole(null));
+            persistRegion(projects, region);
+        }
+    }
+
+    /** Builds keep no cache between runs, so there is none to reset. */
+    public void invalidateProjectCache(String region, String name) {
+        if (!projectsFor(region).containsKey(name)) {
+            throw new AwsException("ResourceNotFoundException", "Project does not exist: " + name + ".", 400);
+        }
+    }
+
+    private static double now() {
+        return EpochSeconds.fromInstant(Instant.now());
+    }
+
     // ---- Report Groups ----
 
     public ReportGroup createReportGroup(String region, String account,
@@ -393,11 +639,13 @@ public class CodeBuildService {
     }
 
     public void deleteReportGroup(String region, String arn) {
-        Map<String, ReportGroup> store = reportGroupsFor(region);
-        if (store.remove(arn) == null) {
-            throw new AwsException("ResourceNotFoundException", "Report group not found: " + arn, 400);
+        synchronized (ownedLock) {
+            if (reportGroupsFor(region).remove(arn) == null) {
+                throw new AwsException("ResourceNotFoundException", "Report group not found: " + arn, 400);
+            }
+            persistRegion(reportGroups, region);
+            forget(resourcePolicies, region, arn);
         }
-        persistRegion(reportGroups, region);
     }
 
     public List<ReportGroup> batchGetReportGroups(String region, List<String> arns) {
@@ -606,6 +854,20 @@ public class CodeBuildService {
                             Integer timeoutOverride,
                             String imageOverride,
                             String computeTypeOverride) {
+        return startBuild(region, account, projectName, buildspecOverride, environmentOverride, artifactsOverride,
+                sourceVersion, timeoutOverride, imageOverride, computeTypeOverride, BuildTrigger.USER);
+    }
+
+    /** Starts the build of a webhook event, of the version of the source the event names. */
+    Build startWebhookBuild(String region, String account, String projectName, String sourceVersion,
+                            BuildTrigger trigger) {
+        return startBuild(region, account, projectName, null, null, null, sourceVersion, null, null, null, trigger);
+    }
+
+    private Build startBuild(String region, String account, String projectName, String buildspecOverride,
+                             ProjectEnvironment environmentOverride, ProjectArtifacts artifactsOverride,
+                             String sourceVersion, Integer timeoutOverride, String imageOverride,
+                             String computeTypeOverride, BuildTrigger trigger) {
         Project project = projectsFor(region).get(projectName);
         if (project == null) {
             throw new AwsException("ResourceNotFoundException", "Project not found: " + projectName, 400);
@@ -634,7 +896,10 @@ public class CodeBuildService {
         build.setBuildComplete(false);
         build.setCurrentPhase("SUBMITTED");
         build.setProjectName(projectName);
-        build.setInitiator("user");
+        build.setInitiator(trigger.initiator());
+        build.setSourceVersion(sourceVersion != null ? sourceVersion : project.getSourceVersion());
+        build.setResolvedSourceVersion(trigger.resolvedSourceVersion());
+        build.setWebhookVariables(trigger.variables());
         build.setStartTime(EpochSeconds.fromInstant(Instant.now()));
         build.setSource(project.getSource());
         build.setArtifacts(artifactsOverride != null ? artifactsOverride : project.getArtifacts());
@@ -847,6 +1112,36 @@ public class CodeBuildService {
         return sortOrder == null ? defaultDescending : "DESCENDING".equals(sortOrder);
     }
 
+    /** The ARNs of the builds deleted, which AWS gives for an id no build has too, and of those still running. */
+    public record DeletedBuilds(List<String> deleted, List<String> running) {
+    }
+
+    public DeletedBuilds batchDeleteBuilds(String region, String account, List<String> ids) {
+        Map<String, Build> store = buildsFor(account, region);
+        List<String> deleted = new ArrayList<>();
+        List<String> running = new ArrayList<>();
+        String prefix = AwsArnUtils.Arn.of("codebuild", region, account, "build/").toString();
+        for (String given : ids) {
+            if (AwsArnUtils.isArnFor(given, "codebuild", "build") && !given.startsWith(prefix)) {
+                throw new AwsException("InvalidInputException",
+                        "The build is of another account or Region: " + given, 400);
+            }
+        }
+        for (String given : ids) {
+            String id = given.startsWith(prefix) ? given.substring(prefix.length()) : given;
+            Build build = store.get(id);
+            String arn = prefix + id;
+            if (build != null && !Boolean.TRUE.equals(build.getBuildComplete())) {
+                running.add(arn);
+                continue;
+            }
+            store.remove(id);
+            buildspecOverridesFor(account, region).remove(id);
+            deleted.add(arn);
+        }
+        return new DeletedBuilds(deleted, running);
+    }
+
     public void stopBuild(String region, String account, String buildId) {
         Build build = buildsFor(account, region).get(buildId);
         if (build == null) {
@@ -860,7 +1155,9 @@ public class CodeBuildService {
         String buildspecOverride = buildspecOverridesFor(account, region).get(original.getId());
         return startBuild(region, account, original.getProjectName(),
                 buildspecOverride, original.getEnvironment(), original.getArtifacts(),
-                null, original.getTimeoutInMinutes(), null, null);
+                original.getSourceVersion(), original.getTimeoutInMinutes(), null, null,
+                new BuildTrigger(BuildTrigger.USER.initiator(), original.getResolvedSourceVersion(),
+                        original.getWebhookVariables()));
     }
 
     private Build copyBuild(Build source) {
@@ -884,6 +1181,9 @@ public class CodeBuildService {
         copy.setQueuedTimeoutInMinutes(source.getQueuedTimeoutInMinutes());
         copy.setEncryptionKey(source.getEncryptionKey());
         copy.setVpcConfig(source.getVpcConfig());
+        copy.setSourceVersion(source.getSourceVersion());
+        copy.setResolvedSourceVersion(source.getResolvedSourceVersion());
+        copy.setWebhookVariables(source.getWebhookVariables());
         return copy;
     }
 }

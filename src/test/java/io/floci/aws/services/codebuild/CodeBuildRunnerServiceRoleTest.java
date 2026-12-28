@@ -127,6 +127,18 @@ class CodeBuildRunnerServiceRoleTest {
     }
 
     @Test
+    void noVariableOfTheProjectReplacesWhatTheWebhookSaysOfItsEvent() throws Exception {
+        Fixture fixture = fixture(Optional.of(NETWORK), true, List.of(
+                Map.of("name", "CODEBUILD_WEBHOOK_EVENT", "value", "RELEASED")));
+        fixture.build().setWebhookVariables(Map.of("CODEBUILD_WEBHOOK_EVENT", "PUSH"));
+
+        fixture.run();
+
+        List<String> env = fixture.env();
+        assertEquals(Optional.of("PUSH"), value(env, "CODEBUILD_WEBHOOK_EVENT"), env::toString);
+    }
+
+    @Test
     void aBuildWhoseRoleIsNotFoundFailsInProvisioning() throws Exception {
         Fixture fixture = fixture(Optional.of(NETWORK), false, List.of());
 

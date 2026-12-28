@@ -51,6 +51,7 @@ import io.floci.aws.services.cloudformation.provisioners.CloudWatchCompositeAlar
 import io.floci.aws.services.cloudformation.provisioners.CloudWatchDashboardCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.CloudWatchOTelEnrichmentCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.CloudWatchResourceMetricsConfigurationCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.CodeBuildSourceCredentialCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.CodeDeployCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.CodeDeployDeploymentGroupCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.CognitoCfnProvisioner;
@@ -156,6 +157,7 @@ import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
 import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsService;
 import io.floci.aws.services.cloudwatch.metrics.OTelEnrichmentService;
 import io.floci.aws.services.cloudwatch.metrics.ResourceMetricsConfigurationService;
+import io.floci.aws.services.codebuild.CodeBuildService;
 import io.floci.aws.services.codedeploy.CodeDeployService;
 import io.floci.aws.services.cognito.CognitoService;
 import io.floci.aws.services.configservice.AwsConfigService;
@@ -356,6 +358,7 @@ final class CfnProvisionerFixture {
         private RedshiftServerlessService redshiftServerlessService;
         private RedshiftScheduledActionService redshiftScheduledActionService;
         private CloudMapService cloudMapService;
+        private CodeBuildService codeBuildService;
         private EventBridgeV2Service eventBridgeV2Service;
         private GuardDutyService guardDutyService;
         private BedrockService bedrockService;
@@ -685,6 +688,9 @@ final class CfnProvisionerFixture {
             }
             if (redshiftServerlessService != null) {
                 discovered.add(new RedshiftServerlessCfnProvisioner(redshiftServerlessService));
+            }
+            if (codeBuildService != null) {
+                discovered.add(new CodeBuildSourceCredentialCfnProvisioner(codeBuildService));
             }
             if (cloudMapService != null) {
                 discovered.add(new CloudMapCfnProvisioner(cloudMapService));
@@ -1128,6 +1134,11 @@ final class CfnProvisionerFixture {
 
         public Builder redshiftServerlessService(RedshiftServerlessService s) {
             this.redshiftServerlessService = s;
+            return this;
+        }
+
+        public Builder codeBuild(CodeBuildService v) {
+            this.codeBuildService = v;
             return this;
         }
 

@@ -727,6 +727,31 @@ class RequestConstraintCheckViolationsTest {
     }
 
     @Test
+    void listOfListsOfStructuresWordsEachMemberAtItsPositionInBoth() {
+        RequestConstraintCheck check = RequestConstraintCheck.of(json("""
+                {"operations": {"Nested": "NestedInput", "Texts": "TextsInput"},
+                 "shapes": {
+                   "NestedInput": {"type": "structure", "members": {"Groups": "Groups"}},
+                   "Groups": {"type": "list", "member": "Group"},
+                   "Group": {"type": "list", "member": "Filter"},
+                   "Filter": {"type": "structure", "required": ["Type"], "members": {"Type": "Text"}},
+                   "TextsInput": {"type": "structure", "members": {"Rows": "Rows"}},
+                   "Rows": {"type": "list", "member": "Row"},
+                   "Row": {"type": "list", "member": "Text"},
+                   "Text": {"type": "string"}}}
+                """), RequestConstraintCheck.standardMessages("InvalidInputException"));
+
+        assertEquals(List.of(), check.violations("Nested", json("{\"Groups\": [[{\"Type\": \"a\"}], []]}")));
+        assertEquals(List.of(
+                "Value null at 'groups.1.member.2.member.type' failed to satisfy constraint: Member must not be null",
+                "Value null at 'groups.2.member' failed to satisfy constraint: Member must not be null"),
+                check.violations("Nested", json("{\"Groups\": [[{\"Type\": \"a\"}, {}], null]}")));
+        assertThrows(AwsException.class, () -> check.violations("Nested", json("{\"Groups\": [{}]}")));
+        assertEquals("Texts's Rows[] is a list, which this check does not word yet",
+                assertThrows(IllegalStateException.class, () -> check.violations("Texts", json("{}"))).getMessage());
+    }
+
+    @Test
     void listOrMapHoldingASensitiveStringIsRefused() {
         RequestConstraintCheck check = RequestConstraintCheck.of(json("""
                 {"operations": {"Listy": "ListyInput", "Mappy": "MappyInput"},
