@@ -71,7 +71,7 @@ class DynamoDbEngineStressTest {
         service = new DynamoDbService(engine, tables, new InMemoryStorage<>(), regions, streams);
         handler = new DynamoDbJsonHandler(new NativeDynamoDbBackend(
                 new NativeDynamoDbJsonHandler(service, streams, null, JSON), null, null, service, streams, null, JSON),
-                regions, mock(CreatedServiceLinkedRoles.class));
+                regions, mock(CreatedServiceLinkedRoles.class), mock(DynamoDbCallerAccess.class));
     }
 
     @Test
