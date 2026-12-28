@@ -3646,6 +3646,9 @@ public class NativeDynamoDbJsonHandler {
         boolean manyOperations = false;
         for (int i = 0; i < transactItems.size(); i++) {
             JsonNode txItem = transactItems.get(i);
+            if (txItem.isNull()) {
+                continue;
+            }
             List<String> types = ops.stream().filter(txItem::hasNonNull).toList();
             noOperation |= types.isEmpty();
             manyOperations |= types.size() > 1;
@@ -3671,14 +3674,18 @@ public class NativeDynamoDbJsonHandler {
                 addPartiQLReturnValuesError(action.op(), action.path("ReturnValuesOnConditionCheckFailure"), required);
             }
         }
-        boolean older = transactDepth(transactItems, ops) >= OLDER_VALIDATOR_DEPTH
+        boolean nullItem = transactItems.valueStream().anyMatch(JsonNode::isNull);
+        boolean older = nullItem || transactDepth(transactItems, ops) >= OLDER_VALIDATOR_DEPTH
                 || transactItems.valueStream().anyMatch(txItem -> ops.stream().anyMatch(op -> needsOlderValidator(
                         txItem.path(op).get("ExpressionAttributeNames"), txItem.path(op).get("ExpressionAttributeValues"),
                         attributeValues(txItem.path(op), TRANSACT_VALUE_MEMBERS.get(op), List.of()))));
         transactValues(transactItems, ops).forEach(DynamoDbAttributeValueValidator::dropUnknownMembers);
         if (missing || older) {
-            for (TransactAction action : actions) {
-                dynamoDbService.requireTableCallAccount(textOrNull(action.op(), "TableName"));
+            // DynamoDB refuses a null item before it looks at the account of a table.
+            if (!nullItem) {
+                for (TransactAction action : actions) {
+                    dynamoDbService.requireTableCallAccount(textOrNull(action.op(), "TableName"));
+                }
             }
         } else {
             requireTransactLengths(transactItems.size(), actions, token);
@@ -3713,9 +3720,14 @@ public class NativeDynamoDbJsonHandler {
         // A request too deep for the newer validator also gets an older answer for an empty action.
         if (older) {
             throwValidationErrors(memberErrors);
-            if (refuseNoOperation) {
-                throw new AwsException("ValidationException",
-                        "Invalid Request: TransactWriteRequest should contain Delete or Put or Update request", 400);
+            for (JsonNode txItem : transactItems) {
+                if (txItem.isNull()) {
+                    throw new AwsException("ValidationException", "TransactItems can't be null", 400);
+                }
+                if (ops.stream().noneMatch(txItem::hasNonNull)) {
+                    throw new AwsException("ValidationException",
+                            "Invalid Request: TransactWriteRequest should contain Delete or Put or Update request", 400);
+                }
             }
             throwValidationErrors(tableNames);
         } else {
@@ -5207,6 +5219,9 @@ public class NativeDynamoDbJsonHandler {
         }
         for (int i = 0; i < statements.size(); i++) {
             JsonNode member = statements.get(i);
+            if (member.isNull()) {
+                continue;
+            }
             String memberPath = path + "." + (i + 1) + ".member.";
             addPartiQLReturnValuesError(member, memberPath + "returnValuesOnConditionCheckFailure", validationErrors);
             addStatementError(member, memberPath + "statement", validationErrors);
@@ -5261,6 +5276,10 @@ public class NativeDynamoDbJsonHandler {
             List<DynamoDbPartiQLParser.Stmt> statements = new ArrayList<>();
             for (int i = 0; i < stmts.size(); i++) {
                 JsonNode s = stmts.get(i);
+                if (s.isNull()) {
+                    throw new AwsException("ValidationException",
+                            "ExecuteTransaction can not have empty statement.", 400);
+                }
                 List<JsonNode> parameters = toPartiQLParams(s.path("Parameters"));
                 statements.add(inTransactStatement(i,
                         () -> DynamoDbPartiQLParser.parse(JsonNodes.asText(s.path("Statement")), parameters, true,
@@ -5408,6 +5427,10 @@ public class NativeDynamoDbJsonHandler {
         addReturnConsumedCapacityError(request, validationErrors);
         addStatementListErrors(stmts, "statements", validationErrors);
         throwPartiQLValidationErrors(validationErrors);
+        if (stmts.valueStream().anyMatch(JsonNode::isNull)) {
+            // AWS answers a null statement with InternalFailure.
+            throw new AwsException("InternalFailure", null, 500);
+        }
         ArrayNode responses = objectMapper.createArrayNode();
         Map<String, DynamoDbWriteCapacity.Cost> capacity = new LinkedHashMap<>();
         for (JsonNode s : stmts) {

@@ -91,6 +91,27 @@ class DynamoDbNullAttributeValuesTest {
             PutItem | {"TableName":"Missing","Item":{"pk":A},"Expected":{"a":{"ComparisonOperator":"IN","AttributeValueList":[A,null]}}} | The supplied Item contains a null AttributeValue
             UpdateItem | {"TableName":"Missing","Key":{"pk":A},"Expected":{"a":{"ComparisonOperator":"IN","AttributeValueList":[null,{"N":"abc"}]}}} | The supplied Item contains a null AttributeValue
             Scan | {"TableName":"Missing","ScanFilter":{"a":{"ComparisonOperator":"IN","AttributeValueList":[A,null]}}} | The supplied Item contains a null AttributeValue
+            BatchGetItem | {"RequestItems":{"Missing":{"Keys":[{"pk":A},{"pk":A},{"pk":null}]}}} | Provided list of item keys contains duplicates
+            BatchGetItem | {"RequestItems":{"Missing":{"Keys":[{"pk":null},{"pk":A},{"pk":A}]}}} | The supplied Item contains a null AttributeValue: pk is null
+            BatchGetItem | {"RequestItems":{"Missing":{"Keys":[{"pk":{"NULL":true}},{"pk":null}]}}} | The supplied Item contains a null AttributeValue: pk is null
+            BatchGetItem | {"RequestItems":{"Missing":{"Keys":[{"pk":{"S":"a","X":"y"}},{"pk":A},{"pk":{"N":"abc"}}]}}} | Provided list of item keys contains duplicates
+            BatchGetItem | {"RequestItems":{"Missing":{"Keys":[{"pk":{"S":"a","X":"y"}},{"pk":{"N":"abc"}},{"pk":A}]}}} | The parameter cannot be converted to a numeric value: abc
+            BatchGetItem | {"RequestItems":{"Missing":{"Keys":[{"pk":{"N":"abc"}},{"pk":A},{"pk":A}]}}} | Provided list of item keys contains duplicates
+            BatchGetItem | {"RequestItems":{"Missing":{"Keys":[{"pk":{"S":"b","X":"y"}},{"pk":{"NULL":true}},{"pk":{"NULL":true}}]}}} | Provided list of item keys contains duplicates
+            TransactWriteItems | {"TransactItems":[null]} | TransactItems can't be null
+            TransactWriteItems | {"TransactItems":[{"Put":{"TableName":"Missing","Item":{"pk":A}}},null]} | TransactItems can't be null
+            TransactWriteItems | {"TransactItems":[{"Put":{"TableName":"a!","Item":{"pk":A}}},null]} | TransactItems can't be null
+            TransactWriteItems | {"TransactItems":[{"Put":{"TableName":"arn:aws:dynamodb:us-east-1:111122223333:table/x","Item":{"pk":A}}},null]} | TransactItems can't be null
+            TransactWriteItems | {"TransactItems":[null,{}]} | TransactItems can't be null
+            TransactWriteItems | {"TransactItems":[{},null]} | Invalid Request: TransactWriteRequest should contain Delete or Put or Update request
+            TransactWriteItems | {"TransactItems":[null,{"Put":{"Item":{"pk":A}}}]} | 1 validation error detected: Value null at 'transactItems.2.member.put.tableName' failed to satisfy constraint: Member must not be null
+            TransactWriteItems | {"TransactItems":[null],"ReturnConsumedCapacity":"X"} | 1 validation error detected: Value 'X' at 'returnConsumedCapacity' failed to satisfy constraint: Member must satisfy enum value set: [INDEXES, TOTAL, NONE]
+            TransactGetItems | {"TransactItems":[{"Get":{"TableName":"Missing","Key":{"pk":A}}},null]} | TransactItems can't be null
+            TransactGetItems | {"TransactItems":[null,{}]} | 1 validation error detected: Value null at 'transactItems.2.member.get' failed to satisfy constraint: Member must not be null
+            ExecuteTransaction | {"TransactStatements":[{"Statement":"SELECT * FROM \\"Missing\\" WHERE pk = ?","Parameters":[A]},null]} | ExecuteTransaction can not have empty statement.
+            ExecuteTransaction | {"TransactStatements":[null,{}]} | 1 validation error detected: Value null at 'transactStatements.2.member.statement' failed to satisfy constraint: Member must not be null
+            BatchExecuteStatement | {"Statements":[{"Statement":"SELECT * FROM \\"Missing\\" WHERE pk = ?","Parameters":[A]},null]} |
+            BatchExecuteStatement | {"Statements":[null,{}]} | 1 validation error detected: Value null at 'statements.2.member.statement' failed to satisfy constraint: Member must not be null
             """)
     void aNullAttributeValueIsRefused(String action, String body, String message) {
         NativeDynamoDbJsonHandler handler = new NativeDynamoDbJsonHandler(
