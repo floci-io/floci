@@ -287,14 +287,21 @@ def test_the_unsupported_prefixes_are_rendered_in_the_page_order():
 
 
 def test_a_measured_unsupported_action_gives_how_the_refusal_writes_it():
-    doc = one({"sqs": SQS}, prefixes=["get"], unsupported={"sqs:sendMessage": ("SendMessage", "https://example.test")})
-    assert doc["schedulerUnsupported"] == {"sqs:sendMessage": "SendMessage"}
-    assert json.loads(r.render(doc))["schedulerUnsupported"] == {"sqs:sendMessage": "SendMessage"}
+    doc = one({"sqs": SQS}, prefixes=["get"],
+              unsupported={"sqs:sendMessage": ("SendMessage API", "https://example.test")})
+    assert doc["schedulerUnsupported"] == {"sqs:sendMessage": "SendMessage API"}
+    assert json.loads(r.render(doc))["schedulerUnsupported"] == {"sqs:sendMessage": "SendMessage API"}
+
+
+def test_a_measured_unsupported_service_is_named_without_an_action():
+    doc = one({"sqs": SQS}, prefixes=["send"], unsupported={"sqs": ("aws-sdk:sqs service", "https://example.test")})
+    assert doc["schedulerUnsupported"] == {"sqs": "aws-sdk:sqs service"}
 
 
 @pytest.mark.parametrize("target, evidence, refusal", [
     ("sqs:noSuch", "https://example.test", "is not generated"),
     ("sns:sendMessage", "https://example.test", "is not generated"),
+    ("sns", "https://example.test", "is not generated"),
     ("sqs:sendMessage", "measured by hand", "cites no https"),
 ])
 def test_a_measured_unsupported_action_that_is_not_generated_or_not_cited_is_refused(target, evidence, refusal):
