@@ -164,7 +164,7 @@
  },
  "shapes": {
   "AccountRecoverySettingType": {"type": "structure", "members": {"RecoveryMechanisms": {"shape": "RecoveryMechanismsType"}}},
-  "AccountTakeoverActionType": {"type": "structure", "members": {"Notify": {"shape": "boolean"}, "EventAction": {"shape": "string"}}},
+  "AccountTakeoverActionType": {"type": "structure", "members": {"Notify": {"shape": "boolean", "sdkName": "SendNotification"}, "EventAction": {"shape": "string"}}},
   "AccountTakeoverActionsType": {"type": "structure", "members": {"LowAction": {"shape": "AccountTakeoverActionType"}, "MediumAction": {"shape": "AccountTakeoverActionType"}, "HighAction": {"shape": "AccountTakeoverActionType"}}},
   "AccountTakeoverRiskConfigurationType": {"type": "structure", "members": {"NotifyConfiguration": {"shape": "NotifyConfigurationType"}, "Actions": {"shape": "AccountTakeoverActionsType"}}},
   "AcrConfigurationType": {"type": "map", "value": "AcrLevelConfigType"},

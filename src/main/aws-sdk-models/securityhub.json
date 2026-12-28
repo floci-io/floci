@@ -1073,7 +1073,7 @@
   "Page": {"type": "structure", "members": {"PageNumber": {"shape": "long"}, "LineRange": {"shape": "Range"}, "OffsetRange": {"shape": "Range"}}},
   "Pages": {"type": "list", "member": "Page"},
   "ParameterConfiguration": {"type": "structure", "members": {"ValueType": {"shape": "string"}, "Value": {"shape": "ParameterValue"}}},
-  "ParameterValue": {"type": "structure", "members": {"Integer": {"shape": "integer"}, "IntegerList": {"shape": "IntegerList"}, "Double": {"shape": "double"}, "String": {"shape": "string"}, "StringList": {"shape": "StringList"}, "Boolean": {"shape": "boolean"}, "Enum": {"shape": "string"}, "EnumList": {"shape": "StringList"}}},
+  "ParameterValue": {"type": "structure", "members": {"Integer": {"shape": "integer"}, "IntegerList": {"shape": "IntegerList"}, "Double": {"shape": "double", "sdkName": "DoubleValue"}, "String": {"shape": "string"}, "StringList": {"shape": "StringList"}, "Boolean": {"shape": "boolean", "sdkName": "BooleanValue"}, "Enum": {"shape": "string", "sdkName": "EnumValue"}, "EnumList": {"shape": "StringList"}}},
   "Parameters": {"type": "map", "value": "ParameterConfiguration"},
   "PatchSummary": {"type": "structure", "members": {"Id": {"shape": "string"}, "InstalledCount": {"shape": "integer"}, "MissingCount": {"shape": "integer"}, "FailedCount": {"shape": "integer"}, "InstalledOtherCount": {"shape": "integer"}, "InstalledRejectedCount": {"shape": "integer"}, "InstalledPendingReboot": {"shape": "integer"}, "OperationStartTime": {"shape": "string"}, "OperationEndTime": {"shape": "string"}, "RebootOption": {"shape": "string"}, "Operation": {"shape": "string"}}},
   "Policy": {"type": "structure", "members": {"SecurityHub": {"shape": "SecurityHubPolicy"}}},

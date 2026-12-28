@@ -65,7 +65,7 @@
   "ActionCondition": {"type": "structure", "members": {"Action": {"shape": "string"}}},
   "AdvancedEventSelector": {"type": "structure", "members": {"Name": {"shape": "string"}, "FieldSelectors": {"shape": "FieldSelectors"}}},
   "AdvancedEventSelectors": {"type": "list", "member": "AdvancedEventSelector"},
-  "AdvancedFieldSelector": {"type": "structure", "members": {"Field": {"shape": "string"}, "Equals": {"shape": "StringList"}, "StartsWith": {"shape": "StringList"}, "EndsWith": {"shape": "StringList"}, "NotEquals": {"shape": "StringList"}, "NotStartsWith": {"shape": "StringList"}, "NotEndsWith": {"shape": "StringList"}}},
+  "AdvancedFieldSelector": {"type": "structure", "members": {"Field": {"shape": "string"}, "Equals": {"shape": "StringList", "sdkName": "EqualsValue"}, "StartsWith": {"shape": "StringList"}, "EndsWith": {"shape": "StringList"}, "NotEquals": {"shape": "StringList"}, "NotStartsWith": {"shape": "StringList"}, "NotEndsWith": {"shape": "StringList"}}},
   "AllSubscriptions": {"type": "structure", "members": {}},
   "AzureAwsManagedFlowLogs": {"type": "structure", "members": {"RetentionDays": {"shape": "integer"}}},
   "AzureConnectorConfiguration": {"type": "structure", "members": {"TenantIdentifier": {"shape": "string"}, "ClientIdentifier": {"shape": "string"}}},
