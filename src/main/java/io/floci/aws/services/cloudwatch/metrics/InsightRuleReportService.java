@@ -20,7 +20,6 @@ import java.util.NavigableMap;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.function.DoubleBinaryOperator;
-import java.util.regex.Pattern;
 
 /**
  * GetInsightRuleReport over the rules other services created, as measured on AWS on 2026-12-27 with the rules of a
@@ -36,7 +35,6 @@ public class InsightRuleReportService {
     private static final int MAX_FILLED_PERIODS = 21_600;
     private static final int MINUTE_SECONDS = 60;
     private static final BigInteger MAX_PERIOD = BigInteger.valueOf(86_400);
-    private static final Pattern RULE_NAME = Pattern.compile("[A-Za-z0-9][A-Za-z0-9\\-\\_\\.]{0,126}[A-Za-z0-9]");
     private static final String AGGREGATION_STATISTIC = "Sum";
     private static final Set<String> METRICS = Set.of("UniqueContributors", "MaxContributorValue", "SampleCount",
             "Sum", "Minimum", "Maximum", "Average");
@@ -91,10 +89,10 @@ public class InsightRuleReportService {
 
     private static void checkPresent(ReportRequest request) {
         if (request.ruleName() == null) {
-            throw missing("MISSING_RULE_NAME: The RuleName parameter must be present.");
+            throw missing(InsightRuleNames.MISSING);
         }
         if (request.ruleName().isEmpty()) {
-            throw invalid("INVALID_RULE_NAME: RuleName cannot be an empty string.");
+            throw invalid(invalidName(request.ruleName()));
         }
         if (request.startTime() == null) {
             throw missing("MISSING_START_TIME: The StartTime parameter must be present in a GetContributors request.");
@@ -146,8 +144,11 @@ public class InsightRuleReportService {
                 return rule;
             }
         }
-        throw invalid(RULE_NAME.matcher(name).matches() ? "RULE_NAME: " + name
-                : "INVALID_RULE_NAME: RuleName \"" + name + "\" does not match the pattern: " + RULE_NAME.pattern());
+        throw invalid(InsightRuleNames.refusal(name).isPresent() ? invalidName(name) : "RULE_NAME: " + name);
+    }
+
+    private static String invalidName(String name) {
+        return InsightRuleNames.INVALID + ": " + InsightRuleNames.refusal(name).orElseThrow();
     }
 
     private static Report report(InsightRule rule, ReportRequest request, int period, int limit,

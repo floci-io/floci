@@ -15,11 +15,18 @@ Floci emulates Amazon Athena with **real SQL execution** powered by a [floci-duc
 | `CreateNamedQuery` | Saves SQL text in a workgroup and returns its ID |
 | `GetNamedQuery` | Returns a saved query's name, database, SQL text, description and workgroup |
 | `BatchGetNamedQuery` | Returns up to 50 saved queries and per-ID errors for missing queries |
+| `CreatePreparedStatement` | Saves a parameterized statement in a workgroup under a name |
+| `UpdatePreparedStatement` | Replaces a prepared statement's query and, when given, its description |
+| `DeletePreparedStatement` | Deletes a prepared statement |
+| `GetPreparedStatement` | Returns a prepared statement's query, workgroup, description and last change |
+| `BatchGetPreparedStatement` | Returns several prepared statements and an entry for each name not found |
+| `ListPreparedStatements` | Lists a workgroup's prepared statements with pagination |
 | `ListNamedQueries` | Lists saved query IDs in a workgroup with pagination |
 | `UpdateNamedQuery` | Updates a saved query's name, SQL text and description |
 | `DeleteNamedQuery` | Deletes a saved query |
 | `StartQueryExecution` | Submits a SQL query; executed asynchronously via DuckDB |
 | `GetQueryExecution` | Returns query status (`QUEUED`, `RUNNING`, `SUCCEEDED`, `FAILED`) |
+| `BatchGetQueryExecution` | Returns up to 50 query executions and an entry for each ID not found |
 | `GetQueryResults` | Returns the result set for a completed query |
 | `ListQueryExecutions` | Returns a list of past query executions |
 | `StopQueryExecution` | Cancels a running query |
@@ -75,6 +82,20 @@ default nor the behavior of zero. Pass the opaque `NextToken` to continue; final
 pages omit it. Tokens are scoped to the action, account, region, and workgroup,
 and remain resumable after a cursor query is deleted. Invalid sizes or tokens
 return `InvalidRequestException`.
+
+Prepared statements belong to a workgroup, which holds up to 1000 and takes them with
+it when it is deleted. `StartQueryExecution` runs the SQL that manages them:
+`PREPARE name FROM statement` creates one or replaces the query of the one there,
+`EXECUTE name USING value, ...` runs it, and `DEALLOCATE PREPARE name` deletes it.
+`EXECUTE name` without `USING` takes its values from `ExecutionParameters`. The values
+bind as `ExecutionParameters` do, and a count that does not match fails the query. The
+execution keeps the `EXECUTE` as it was written, with `SubstatementType` `EXECUTE`.
+Naming a statement the query's workgroup does not hold returns `InvalidRequestException`
+before an execution exists. AWS documents neither that answer for `DEALLOCATE PREPARE`
+nor the `StatementType` of `PREPARE` and `DEALLOCATE PREPARE`: Floci answers the first
+as it does for `EXECUTE` and reports the second as `UTILITY`.
+
+`BatchGetQueryExecution` refuses a batch that repeats an ID or finds no execution at all.
 
 `ListDataCatalogs` accepts `MaxResults` from 2 to 50. Floci uses 50 when it is
 omitted, since the API reference does not document a default. The built-in

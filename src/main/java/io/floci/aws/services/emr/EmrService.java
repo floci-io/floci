@@ -5631,7 +5631,9 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
     // where the cluster's image has Tez, which one with Hive, Floci's Trino or Floci's Pig has (releaseImage). The
     // daemons of one with Floci's Oozie let its server act for the users whose workflows it runs (EmrOozie.PROXY_USER),
     // those of one whose Hue runs let Hue act for the users signed in to it (EmrHue.PROXY_USER), and those of one that
-    // runs HiveServer2 let it act for the users its clients connect as (EmrHiveServer2.PROXY_USER).
+    // runs HiveServer2 let it act for the users its clients connect as (EmrHiveServer2.PROXY_USER). From emr-6.11.0
+    // the NodeManagers of one with Hive serve Tez's own shuffle too, which its Hive's Tez shuffles through
+    // (EmrClusterStorage.TEZ_SHUFFLE_SERVICE).
     private ClusterStorage.Yarn yarnOf(EmrCluster cluster) {
         List<ClusterStorage.Node> nodes = workerNodes(cluster);
         boolean timeline = EmrSparkSteps.names(cluster.getApplications(), SNAPSHOT_MAPPER, "Hadoop")
@@ -5646,6 +5648,8 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
                 .withSparkHistory(EmrSparkSteps.hasSpark(cluster.getApplications(), SNAPSHOT_MAPPER))
                 .withHistories(timeline, timeline && tezImage
                         && EmrSparkSteps.names(cluster.getApplications(), SNAPSHOT_MAPPER, "Tez"))
+                .withTezShuffle(EmrSparkSteps.installsHive(cluster.getReleaseLabel(), cluster.getApplications(),
+                        SNAPSHOT_MAPPER) && releaseAtLeast(cluster.getReleaseLabel(), 6, 11, 0))
                 .withHbase(hbaseOf(cluster))
                 .withFlinkHistory(withFlink(cluster) ? flinkHistoryOf(cluster) : null)
                 .withSidecars(sidecarsOf(cluster))

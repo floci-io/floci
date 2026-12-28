@@ -44,7 +44,8 @@ class AthenaSidecarQueryRunner {
                              AthenaIcebergStatements icebergStatements) {
         this.s3 = s3;
         this.athena = new AthenaService(storageFactory, duck, glue, s3, AthenaTestConfigs.realQueries(), vertx,
-                ddlBuilder, regionResolver, icebergStatements, mock(IamEnforcementFilter.class));
+                ddlBuilder, regionResolver, icebergStatements, mock(IamEnforcementFilter.class),
+                mock(AthenaPreparedStatements.class));
     }
 
     /** Creates a bucket named {@code prefix} and a unique suffix, where queries write their results. */

@@ -1,0 +1,53 @@
+{
+  "_source": {
+    "pages": [
+      "https://docs.aws.amazon.com/service-authorization/latest/reference/list_memorydb.html",
+      "https://servicereference.us-east-1.amazonaws.com/v1/memorydb/memorydb.json",
+      "https://docs.aws.amazon.com/memorydb/latest/devguide/security_iam_service-with-iam.html"
+    ],
+    "fetcher": "tools/aws/fetch_memorydb_conditions.py",
+    "retrieved": "2026-12-28",
+    "note": "Each MemoryDB key the Service Reference lists, with its row: for a row naming a parameter and the value the key holds where the request gives none, the request member of that name on each operation listing the key whose request botocore gives it, and the value on the others; for a row naming the field of a parameter, the path of that field in the one request member botocore gives every value the developer guide's example policies give the key, with the guide's sentence on the key and those values."
+  },
+  "keys": [
+    {
+      "key": "memorydb:TLSEnabled",
+      "member": "TLSEnabled",
+      "operations": [
+        "CreateCluster",
+        "CreateMultiRegionCluster"
+      ],
+      "default": "true",
+      "row": "Filters access by the TLSEnabled parameter present in the request or defaults to true value if parameter is not present"
+    },
+    {
+      "key": "memorydb:TLSEnabled",
+      "operationValues": {
+        "DeleteCluster": "true",
+        "DeleteMultiRegionCluster": "true",
+        "DescribeMultiRegionClusters": "true",
+        "ListAllowedMultiRegionClusterUpdates": "true",
+        "ListTags": "true",
+        "PauseMultiRegionClusterReplication": "true",
+        "TagResource": "true",
+        "UntagResource": "true",
+        "UpdateMultiRegionCluster": "true"
+      },
+      "row": "Filters access by the TLSEnabled parameter present in the request or defaults to true value if parameter is not present"
+    },
+    {
+      "key": "memorydb:UserAuthenticationMode",
+      "path": "AuthenticationMode.Type",
+      "operations": [
+        "CreateUser",
+        "UpdateUser"
+      ],
+      "row": "Filters access by the UserAuthenticationMode.Type parameter in the request",
+      "sentence": "Specify that the users can be created with a specific type authentication mode (IAM for example).",
+      "values": [
+        "iam",
+        "password"
+      ]
+    }
+  ]
+}

@@ -1716,6 +1716,24 @@ class EmrServerlessSparkRunnerTest {
     }
 
     @Test
+    void aHiveStepsTezShufflesThroughTezsOwnHandlerWhereItsClustersNodeManagersServeIt() {
+        SparkJobRunner.Storage tezShuffle = ON_YARN.withTezShuffle("tez_shuffle");
+        List<String> own = EmrServerlessSparkRunner.hiveArguments(hiveJob(List.of("-e", "select 1"))
+                .onStorage(tezShuffle), ENDPOINT, AWS_ENVIRONMENT);
+        List<String> mapReduce = EmrServerlessSparkRunner.hiveArguments(hiveJob(List.of("-e", "select 1"))
+                .onStorage(ON_YARN), ENDPOINT, AWS_ENVIRONMENT);
+        String command = EmrServerlessSparkRunner.tezSite(stepJob(Map.of()).onStorage(tezShuffle), AWS_ENVIRONMENT);
+
+        // The later setting wins.
+        assertTrue(own.lastIndexOf("tez.am.shuffle.auxiliary-service.id=tez_shuffle")
+                > own.lastIndexOf("tez.am.shuffle.auxiliary-service.id=mapreduce_shuffle"), own.toString());
+        assertFalse(mapReduce.contains("tez.am.shuffle.auxiliary-service.id=tez_shuffle"), mapReduce.toString());
+        // A command's Tez, Pig's, keeps MapReduce's.
+        assertTrue(command.contains("tez.am.shuffle.auxiliary-service.id</name><value>mapreduce_shuffle"), command);
+        assertFalse(command.contains("tez_shuffle"), command);
+    }
+
+    @Test
     void aHiveStepsTezLogsItsDagsToTheTimelineServerOfItsClusterWhereItsPrimaryNodeRunsOne() {
         List<String> logged = EmrServerlessSparkRunner.hiveArguments(hiveJob(List.of("-e", "select 1"))
                 .onStorage(ON_YARN.withTimelineServer("ip-10-0-0-1.ec2.internal")), ENDPOINT, AWS_ENVIRONMENT);

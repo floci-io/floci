@@ -462,9 +462,12 @@ class EmrDockerRunnerNightlyIntegrationTest {
                 "! curl -s -m 20 -o /dev/null \"http://$FLOCI_HDFS_HOST:8088/ws/v1/cluster/info\"");
         assertEquals(0, http.exitCode(), http.summary());
         // A Hive query's Tez application master, on the core node, logs its DAG to the timeline server over TLS,
-        // trusting the certificates as the node's Hadoop configuration says.
-        assertEquals("COMPLETED",
-                runStep("command-runner.jar", "hive", "-e", "CREATE TABLE tls_rows AS SELECT 1 AS x"));
+        // trusting the certificates as the node's Hadoop configuration says. Its second query's reducer fetches its
+        // input from Tez's own shuffle handler on the node over HTTP, as on EMR, beside MapReduce's TLS one; local
+        // fetches turned off, it goes through the handler on one node too.
+        assertEquals("COMPLETED", runStep("command-runner.jar", "hive", "--hiveconf",
+                "tez.runtime.optimize.local.fetch=false", "-e", "CREATE TABLE tls_rows AS SELECT 1 AS x;"
+                        + " CREATE TABLE tls_counts AS SELECT x, count(*) AS n FROM tls_rows GROUP BY x"));
         ContainerExec.Result dags = trustingCertificate(core,
                 CURL_TRUSTING_CERTIFICATE + "\"https://$FLOCI_HDFS_HOST:8188/ws/v1/timeline/TEZ_DAG_ID\"");
         assertEquals(0, dags.exitCode(), dags.summary());

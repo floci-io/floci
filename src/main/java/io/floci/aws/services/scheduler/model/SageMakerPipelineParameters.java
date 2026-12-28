@@ -8,6 +8,10 @@ import java.util.List;
 @RegisterForReflection
 public record SageMakerPipelineParameters(List<Parameter> pipelineParameterList) {
 
+    public SageMakerPipelineParameters {
+        pipelineParameterList = pipelineParameterList == null ? List.of() : pipelineParameterList;
+    }
+
     @RegisterForReflection
     public record Parameter(String name, String value) {
     }

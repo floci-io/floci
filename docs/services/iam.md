@@ -6045,6 +6045,19 @@ floci populates:
   gives each operation the members of its result naming the keys it records its use on (`recordedBy`), each
   operation's `KeyId` and `ReEncrypt`'s `SourceKeyId` too. The value is read from the record of the key the action
   is checked on, at the present time.
+- `memorydb:TLSEnabled` and `memorydb:UserAuthenticationMode`: the
+  [Service Authorization Reference](https://docs.aws.amazon.com/service-authorization/latest/reference/list_memorydb.html)
+  gives the first as "the TLSEnabled parameter present in the request or defaults to true value if parameter is not
+  present". It is read from `TLSEnabled` on `CreateCluster` and `CreateMultiRegionCluster`, `true` where the request
+  gives none, and is `true` on every other action the Service Reference lists it on, whose request has no such
+  parameter (a multi-Region cluster's `DeleteMultiRegionCluster`, or a `DeleteCluster` on the multi-Region cluster it
+  names, as `keyResourceTypes` keeps it to that type). The reference gives the second as "the
+  UserAuthenticationMode.Type parameter in the request", read on `CreateUser` and `UpdateUser` at
+  `AuthenticationMode.Type`. That is the one member whose name ends the parameter's, holding a `Type` to which
+  botocore gives every value the
+  [developer guide](https://docs.aws.amazon.com/memorydb/latest/devguide/security_iam_service-with-iam.html)'s
+  example policies give the key, `iam` and `password`. `tools/aws/fetch_memorydb_conditions.py` vendors both rows,
+  the guide's sentence and those values into `tools/aws/sources/memorydb-condition-keys.json`.
 - `ecs:namespace`: the ARN of the Cloud Map namespace a `CreateService` or `UpdateService` names in its
   `serviceConnectConfiguration.namespace`, or a `ListServicesByNamespace` in its `namespace`, which botocore documents
   as "The namespace name or full Amazon Resource Name (ARN) of the Cloud Map namespace". A request naming the

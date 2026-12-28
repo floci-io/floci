@@ -1273,6 +1273,32 @@ def test_the_vendored_table_reads_the_db_instance_an_rds_request_asks_for():
     assert document["keyResourceTypes"]["rds:AddTagsToResource"] == {"rds:Vpc": ["db"]}
 
 
+def test_the_vendored_table_reads_memorydb_tls_where_a_request_gives_it_and_true_elsewhere():
+    document = json.loads(OUTPUT.read_text())
+    members, defaults = document["members"], document["memberDefaults"]
+    # A create reads the member, or true where it gives none, as the key's row says.
+    for create in ("memorydb:CreateCluster", "memorydb:CreateMultiRegionCluster"):
+        assert members[create]["memorydb:TLSEnabled"] == ["TLSEnabled"]
+        assert defaults[create] == {"memorydb:TLSEnabled": "true"}
+    # An action on a multi-Region cluster, whose request has no such parameter, holds true, on that cluster alone.
+    assert "memorydb:TLSEnabled" not in members.get("memorydb:DeleteMultiRegionCluster", {})
+    assert defaults["memorydb:DeleteMultiRegionCluster"] == {"memorydb:TLSEnabled": "true"}
+    assert document["keyResourceTypes"]["memorydb:DeleteCluster"] == {"memorydb:TLSEnabled": ["multiregioncluster"]}
+    # A user's authentication mode is the type of the request's mode.
+    for action in ("memorydb:CreateUser", "memorydb:UpdateUser"):
+        assert members[action] == {"memorydb:UserAuthenticationMode": ["AuthenticationMode.Type"]}
+
+
+def test_a_key_given_a_value_on_some_operations_is_read_from_its_member_on_the_others(monkeypatch):
+    service = {**r.NO_SERVICE, "request": {"memorydb:TLSEnabled": {"CreateCluster": "TLSEnabled"}},
+               "operations": {"memorydb:TLSEnabled": frozenset({"CreateCluster"})},
+               "operationValues": {"memorydb:TLSEnabled": {"DeleteCluster": "true"}}}
+    monkeypatch.setitem(r.SERVICES, "memorydb", service)
+    assert r.page_reads("memorydb", "memorydb:TLSEnabled", "CreateCluster")
+    assert r.page_reads("memorydb", "memorydb:TLSEnabled", "DeleteCluster")
+    assert not r.page_reads("memorydb", "memorydb:TLSEnabled", "DescribeClusters")
+
+
 def test_an_agentcore_memory_record_has_at_most_one_namespace_of_each_kind():
     """The keys are single-valued and read from lists: each record's holds one value, as botocore bounds them."""
     shapes = r._models(r.resolve_botocore_data(None)[0], "bedrock-agentcore")["bedrock-agentcore"]["shapes"]

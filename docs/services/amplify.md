@@ -64,7 +64,8 @@ runs the builds of connected apps and the deployments of manually deployed ones.
 - The reserved tag `floci:override-id` on `CreateApp` pins the app id, which has to match AWS's form
   (`d[a-z0-9]+`). An ID another account or Region has already is refused, since it is in the host of the app's
   sites. The tag is not kept.
-- `oauthToken` and `accessToken` are accepted and dropped: they are neither stored nor returned.
+- `oauthToken` and `accessToken` are neither stored nor returned. Builds sign in to the repository with the last one
+  given, see [Builds](#builds).
 - An update changes only what it sends. An empty `environmentVariables` map is no change; send a variable named
   with a single space (`{" ": ""}`) to remove them all. An empty description, service role or basic auth
   credentials leaves the stored value as it is.
@@ -104,12 +105,28 @@ runs the builds of connected apps and the deployments of manually deployed ones.
   own, such as `AWS_APP_ID`, `AWS_BRANCH` and `AWS_COMMIT_ID`. `_BUILD_TIMEOUT` is 5 to 120 minutes, and 30 by default.
 - `RELEASE` builds the branch's latest commit, or the `commitId` of the request. `RETRY` builds the commit of an old job
   in a new job.
+- The `cache` paths of the build specification are kept for the branch's next build, once a build and its tests succeed.
+  They go with the job that made them. A path that is absolute or leads out of the project is left out.
+- With `discard-paths: yes`, all files are deployed to the root of the site. Of two with one name the later stays.
+- The `test` phases run after the build, in the same container and in a shell of their own, and a failed test stops the
+  deployment. `postTest` runs after a failed `test` too. They are the step `TEST` of the job. Its `testArtifactsUrl` is
+  a zip of the artifacts, its `testConfigUrl` the file `configFilePath` names, and `ListArtifacts` and `GetArtifactUrl`
+  give each artifact. `USER_DISABLE_TESTS` set to `true` skips the tests. AWS's build image has a browser for Cypress
+  and `node:22` has none, so install one or set another image. AWS does not document the name of the step.
+- A `POST` to the URL of a webhook starts a build of its branch, a job of the type `WEB_HOOK`. The URL names AWS's host,
+  so send that in the `Host` header, or use `webhooks.amplify.<region>.localhost.floci.io`. Nothing is signed: the token
+  in the URL authorizes the call, and a wrong one is answered with `403`. AWS does not document the answer; Floci's is
+  `202` with the `jobId`.
 - The log of the build is at the `logUrl` of its `BUILD` step, also when the build failed.
 - AWS publishes no copy of its build image, so builds run in `node:22`, which has the tools AWS asks of a custom one. It
   is Debian, not Amazon Linux: a command that uses `yum` or `dnf` fails. Set another image with
   `FLOCI_SERVICES_AMPLIFY_DEFAULT_BUILD_IMAGE`.
 - A repository on your own machine is reachable at `host.docker.internal`.
-- Floci keeps no repository token, as `CreateApp` returns none, so only a repository that needs no login can be cloned.
+- A repository at an HTTP URL that needs a login is cloned with the `accessToken` or `oauthToken` of `CreateApp` or
+  `UpdateApp`. Floci keeps the token in memory only, so give it again with `UpdateApp` after a restart. Only Git gets
+  it, for the repository's own host: it is in no log, and no build command sees it. An app that changes to another
+  repository needs a token for that one. AWS keeps no token either, and installs a deploy key in the repository. Floci
+  changes nothing there.
 
 ### The deployed site
 
@@ -220,7 +237,7 @@ ARN of each.
 - Image optimization: a path that a route leads to `ImageOptimization` is answered with `501`.
 - For a server: the credentials of its compute role, the read-only file system outside `/tmp`, the limit of 5.72 MB on
   an answer, and skew protection.
-- In a build: the `test` phases, the `cache` between builds, `discard-paths`, and credentials of the app's service role.
+- In a build: credentials of the app's service role, and a repository that is cloned over SSH with a key.
 - `totalNumberOfJobs` stays `0` for a connected app too.
 - The screenshots and artifact of a job's `VERIFY` step.
 - The bucket policy that lets Amplify read an S3 source is not checked.

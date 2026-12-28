@@ -58,6 +58,14 @@ class CloudWatchMetricsException extends AwsException {
                 message, 400);
     }
 
+    static CloudWatchMetricsException invalidNextToken(String message) {
+        return new CloudWatchMetricsException("InvalidNextToken", "InvalidNextToken", message, 400);
+    }
+
+    static CloudWatchMetricsException limitExceeded(String message) {
+        return new CloudWatchMetricsException("LimitExceededException", "LimitExceededException", message, 400);
+    }
+
     @Override
     public String jsonType() {
         return jsonType;

@@ -84,6 +84,24 @@ class MemoryDbHandlerTest {
     }
 
     /**
+     * A cluster is created with in-transit encryption unless the request turns it off, as the developer guide says of
+     * it, "This is enabled by default", and as IAM reads {@code memorydb:TLSEnabled} where the request gives none: a
+     * policy allowing only TLS clusters then allows only clusters that have it.
+     */
+    @Test
+    void createClusterEncryptsInTransitUnlessTheRequestTurnsItOff() throws Exception {
+        handler.handle("CreateCluster", objectMapper.readTree(
+                "{\"ClusterName\":\"absent\",\"ACLName\":\"open-access\"}"), "us-east-1");
+        handler.handle("CreateCluster", objectMapper.readTree(
+                "{\"ClusterName\":\"null\",\"ACLName\":\"open-access\",\"TLSEnabled\":null}"), "us-east-1");
+        handler.handle("CreateCluster", objectMapper.readTree(
+                "{\"ClusterName\":\"off\",\"ACLName\":\"open-access\",\"TLSEnabled\":false}"), "us-east-1");
+        ArgumentCaptor<Cluster> captor = ArgumentCaptor.forClass(Cluster.class);
+        verify(service, times(3)).createCluster(captor.capture(), eq("us-east-1"));
+        assertEquals(List.of(true, true, false), captor.getAllValues().stream().map(Cluster::isTlsEnabled).toList());
+    }
+
+    /**
      * An operation MemoryDB's model has and Floci does not serve is answered as unknown whatever its body holds, before
      * the body is checked against the model: DescribeEngineVersions with a number for a boolean.
      */

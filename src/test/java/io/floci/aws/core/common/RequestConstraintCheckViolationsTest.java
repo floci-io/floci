@@ -228,6 +228,25 @@ class RequestConstraintCheckViolationsTest {
     }
 
     @Test
+    void nullElementsPassWhereTheServiceSaysSo() {
+        RequestConstraintCheck.ViolationOrder passing =
+                new RequestConstraintCheck.ViolationOrder(false, false, false, true);
+        RequestConstraintCheck check = check(passing, null, null);
+        RequestConstraintCheck quoting = check(passing, (shape, value) -> "Inner", null);
+
+        assertEquals(List.of(), check.violations("Put",
+                json("{" + REQUIRED_OK + ", \"Names\": [\"ab\", null], \"Tags\": {\"a\": null}}")));
+        assertEquals(List.of(), check.violations("Listed", json("{\"Few\": [null]}")));
+        assertEquals(List.of(), quoting.violations("Listed", json("{\"Few\": [null]}")));
+        assertEquals(List.of("Value '{a=null, b=toolong}' at 'tags' failed to satisfy constraint: "
+                + "Map value must satisfy constraint: [Member must have length less than or equal to 4, "
+                + "Member must have length greater than or equal to 0, "
+                + "Member must satisfy regular expression pattern: [a-z]*]"),
+                check.violations("Put",
+                        json("{" + REQUIRED_OK + ", \"Tags\": {\"a\": null, \"b\": \"toolong\"}}")));
+    }
+
+    @Test
     void sensitiveStringLeavesItsValueOut() {
         assertEquals(List.of(
                 "Value at 'secret' failed to satisfy constraint: Member must have length greater than or equal to 6"),
@@ -512,6 +531,17 @@ class RequestConstraintCheckViolationsTest {
                 "Value at 'count' failed to satisfy constraint: Member must have value less than or equal to 900"),
                 WITHOUT_VALUES.violations("Put", json("{\"Name\": \"abcdef\", \"Inner\": {\"Leaf\": \"abc\"}, "
                         + "\"Kind\": \"C\", \"Count\": 901}")));
+    }
+
+    @Test
+    void collectionFormLeavesEveryListAndMapValueOut() {
+        String request = "{" + REQUIRED_OK + ", \"Names\": [\"abc\", \"def\", \"ghi\"], "
+                + "\"Tags\": {\"a\": \"x\", \"b\": \"y\", \"c\": \"z\"}}";
+        assertEquals(List.of(
+                "Value at 'tags' failed to satisfy constraint: Member must have length less than or equal to 2",
+                "Value at 'names' failed to satisfy constraint: Member must have length less than or equal to 2"),
+                WITHOUT_VALUES.withCollectionForm(SmithyValidationErrors.Violations.WITHOUT_VALUES)
+                        .violations("Put", json(request)));
     }
 
     @Test

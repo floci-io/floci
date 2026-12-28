@@ -69,6 +69,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -408,6 +409,17 @@ class ScheduleInvokerTest {
     }
 
     @Test
+    void aNullMetadataValueIsLeftOutOfTheRawEvent() {
+        Target target = v2BusTarget("{}");
+        Map<String, String> metadata = new HashMap<>();
+        metadata.put("app", "shop");
+        metadata.put("none", null);
+        target.setEventBridgePutRawEventsParameters(new EventBridgePutRawEventsParameters(metadata));
+
+        assertTrue(materializeRequest(target, "us-east-1").contains("\"Metadata\":{\"app\":\"shop\"}"));
+    }
+
+    @Test
     void anEntryTheEventBridgeV2BusRefusesFailsTheDelivery() {
         when(eventBridgeV2Service.putEvents(any(), anyString())).thenReturn(List.of(
                 new PutEventsResult(null, null, null, "MalformedDetail", "Detail is malformed.")));
@@ -485,6 +497,21 @@ class ScheduleInvokerTest {
                 + "\"EventBusName\":\"arn:aws:events:us-east-1:000000000000:event-bus/my-bus\","
                 + "\"Source\":\"aws.scheduler\"}]}",
                 materializeRequest(target, "us-east-1"));
+    }
+
+    @Test
+    void sendsANullSubnetToEcsAsStored() {
+        Target target = ecsTarget();
+        AwsVpcConfiguration vpc = new AwsVpcConfiguration();
+        vpc.setSubnets(Arrays.asList(null, "subnet-0a"));
+        NetworkConfiguration network = new NetworkConfiguration();
+        network.setAwsvpcConfiguration(vpc);
+        target.getEcsParameters().setNetworkConfiguration(network);
+
+        assertTrue(materializeRequest(target, "us-east-1").contains("\"Subnets\":[null,\"subnet-0a\"]"));
+        invoke(target, "us-east-1");
+        assertEquals(Arrays.asList(null, "subnet-0a"),
+                deliveredRunTask("us-east-1").getNetworkConfiguration().getAwsvpcConfiguration().getSubnets());
     }
 
     @Test
@@ -1178,6 +1205,15 @@ class ScheduleInvokerTest {
         ArgumentCaptor<List<Map<String, Object>>> captor = ArgumentCaptor.forClass(List.class);
         verify(eventBridgeService).putEvents(captor.capture(), eq("us-east-1"));
         assertEquals(input, captor.getValue().get(0).get("Detail"));
+    }
+
+    @Test
+    void aBlankDetailTypeIsSentAsStored() {
+        Target target = new Target();
+        target.setArn("arn:aws:events:us-east-1:000000000000:event-bus/my-bus");
+        target.setEventBridgeParameters(new EventBridgeParameters(" ", "my.app"));
+
+        assertTrue(materializeRequest(target, "us-east-1").contains("\"DetailType\":\" \""));
     }
 
     @Test

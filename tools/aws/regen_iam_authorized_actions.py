@@ -7968,7 +7968,8 @@ def companions(documents: list[dict], page: dict | None,
     (`documented_companions`), those the operation is not itself checked as, and those a request asks for by a
     boolean member named after them, where it sets it to true (`member_flag_companions`), and those its documentation
     needs for the kind of thing a member's value says it acts on (`kind_companions`) and for the options of the
-    request it lists (`option_companions`). Each request is read in botocore's model of its client (`models` by
+    request it lists (`option_companions`), and those its documentation of a request member says a request giving the
+    member needs (`documented_member_companions`). Each request is read in botocore's model of its client (`models` by
     client, botocore's own unless given)."""
     found = _session_tag_companions(documents, session_tags)
     for namespace, operations in endpoint_operations(documents, endpoints)[1].items():
@@ -7999,7 +8000,8 @@ def companions(documents: list[dict], page: dict | None,
                                   *published_flag_companions(documents, broker, models).items()]:
         for operation, needed in operations.items():
             found.setdefault(namespace, {}).setdefault(operation, []).extend(needed)
-    for reading in (documented_companions, member_flag_companions, kind_companions, option_companions):
+    for reading in (documented_companions, member_flag_companions, kind_companions, option_companions,
+                    documented_member_companions):
         for namespace, operations in reading(documents, models, found).items():
             for operation, needed in operations.items():
                 # An operation checked as another's action (CloudFront's CreateDistributionWithTags, as
@@ -8227,6 +8229,11 @@ OPTIONS_RE = re.compile(r"\b(?:To use (?P<used>[^.:]+?) with this operation|If y
                         r"you must have both (?:the )?(?P<first>[a-z0-9-]+:[A-Za-z]+) and "
                         r"(?P<second>[a-z0-9-]+:[A-Za-z]+) permissions\.")
 OPTION_RE = re.compile(r"^(?:an? |the )?(?P<words>[A-Za-z]+(?: [a-z]+)*?)(?P<true> set to true)?$")
+# A sentence of a request member's saying a request giving it needs an action beside the operation's own ("A request
+# that specifies one or more names also requires permission for ses:GetContact on the contact list, in addition to
+# ses:ListContacts.").
+MEMBER_ALSO_RE = re.compile(r"\balso requires permission for (?P<action>[a-z0-9-]+:[A-Za-z]+) on the "
+                            r"(?P<words>[a-z]+(?: [a-z]+)*), in addition to (?P<own>[a-z0-9-]+:[A-Za-z]+)\.")
 # botocore's documentation of a structure of a request saying what one of its members asks for invokes an action in
 # another Region (`destination_region_companions`: DynamoDB's ReplicationGroupUpdate, "A new replica to be added to an
 # existing regional table or global table. This request invokes the CreateTableReplica action in the destination
@@ -8481,6 +8488,73 @@ def documented_companions(documents: list[dict], models: dict[str, dict] | None 
         if not found.get(namespace):
             found.pop(namespace, None)
     return found
+
+
+def documented_member_companions(documents: list[dict], models: dict[str, dict] | None = None,
+                                 given: dict[str, dict[str, list[dict]]] | None = None
+                                 ) -> dict[str, dict[str, list[dict]]]:
+    """The actions botocore's documentation of a member of an operation's request says a request giving the member needs
+    beside the operation's own: SES's ListContacts, "A request that specifies one or more names also requires permission
+    for ses:GetContact on the contact list, in addition to ses:ListContacts." (`AttributesToGet`), "A ListContacts
+    request that contains this filter therefore also requires permission for ses:GetContact on the contact list, in
+    addition to ses:ListContacts." (`Filter.AttributeFilter`). Each member of the request's body, and of a structure
+    under it, is read, for each action the reference lists for the operation, not tagging, which the tag-on-create table
+    checks, nor given by another reading (`given`). The action is needed where the request gives the member a value, a
+    list an entry and a structure a member (`.*`), on the operation's own resources of the type the sentence names
+    ("the contact list", `contact-list`), one the reference gives both the action and the operation's own (step 3.1). A
+    sentence naming no such type, or an action the reference does not list for the operation, fails the generation, as
+    the check would be lost; one naming another operation's action as the request's own is a shared structure's, and says
+    nothing of this one. Read in botocore's model of each client the reference lists the operation for (`models` by
+    client, botocore's own unless given)."""
+    found: dict[str, dict[str, list[dict]]] = {}
+    loaded: dict[str, dict | None] = {}
+    data = None if models is not None else resolve_botocore_data(None)[0]
+    for document in documents:
+        namespace = document.get("Name")
+        actions = {reference.get("Name"): reference for reference in document.get("Actions") or []}
+        for operation in document.get("Operations") or []:
+            name = operation.get("Name")
+            already = {companion["action"] for companion in ((given or {}).get(namespace) or {}).get(name, [])}
+            listed = {f"{service}:{each}" for service, each in _authorized_actions(namespace, operation)}
+            needed: dict[tuple[str, str], list[str]] = {}
+            for shapes, spec in _client_requests(namespace, operation, models, loaded, data):
+                for path, documentation in _documented_members(shapes, spec["input"]["shape"]):
+                    for sentence in MEMBER_ALSO_RE.finditer(_documentation_text(documentation)):
+                        action = sentence["action"]
+                        if sentence["own"] != f"{namespace}:{name}" or action in already:
+                            continue
+                        said = f"botocore's documentation of {path} of {namespace}:{name} needs {action}"
+                        if action not in listed or action.split(":", 1)[0] != namespace:
+                            raise ValueError(f"{said}, which the reference does not list for the operation")
+                        each = action.split(":", 1)[1]
+                        if _tagging(actions, each):
+                            continue
+                        types = [kind for kind in _own_types(actions, each, name)[1]
+                                 if re.findall(r"[a-z0-9]+", kind.lower()) == sentence["words"].split()]
+                        if not types:
+                            raise ValueError(f"{said} on the {sentence['words']}, which is no type the reference "
+                                             f"gives both it and the operation's own action")
+                        needed[action, path] = types
+            if needed:
+                found.setdefault(namespace, {})[name] = [
+                    {"action": action, "member": path, "types": types, "callerPolicyWhenChained": False}
+                    for (action, path), types in sorted(needed.items())]
+    return found
+
+
+def _documented_members(shapes: dict, name: str, path: str = "", within: tuple[str, ...] = ()):
+    """Each documented member of the body of the request shape `name` and of the structures under it, as a companion's
+    member reads it, `.*` after a structure, a list or a map, with its documentation; a shape holding itself is read
+    once."""
+    for member, spec in sorted((shapes[name].get("members") or {}).items()):
+        if spec.get("location") or spec["shape"] in within:
+            continue
+        held = shapes[spec["shape"]]
+        at = f"{path}{member}"
+        if spec.get("documentation"):
+            yield at + (".*" if held["type"] in ("structure", "list", "map") else ""), spec["documentation"]
+        if held["type"] == "structure":
+            yield from _documented_members(shapes, spec["shape"], at + ".", (*within, name))
 
 
 def kind_companions(documents: list[dict], models: dict[str, dict] | None = None,

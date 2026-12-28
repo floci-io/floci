@@ -16,6 +16,7 @@ import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.RunLabelledContainers;
 import io.floci.aws.core.common.docker.StreamingDocker;
 import io.floci.aws.services.amplify.AmplifyBuildSpec.Phase;
+import io.floci.aws.services.amplify.AmplifyBuildSpec.Tests;
 import io.floci.aws.services.amplify.model.Job;
 import io.floci.core.docker.ContainerTeardown;
 import io.floci.core.docker.FlociLabels;
@@ -29,20 +30,23 @@ import org.jboss.logging.Logger;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.URI;
+import java.net.URISyntaxException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.FileSystems;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.PathMatcher;
+import java.nio.file.StandardCopyOption;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.function.Consumer;
 import java.util.function.Predicate;
 
 /**
@@ -62,22 +66,20 @@ public class AmplifyBuilder implements ContainerTeardown, AccountPurgeable {
     private static final String OUTPUT = FOLDER + "/output";
     private static final String COMMIT = FOLDER + "/commit";
     private static final String SCRIPT = "build.sh";
+    private static final String TEST_SCRIPT = "test.sh";
+    private static final String TESTS_DISABLED = "USER_DISABLE_TESTS";
+
+    // The names of what a build leaves in its working folder.
+    static final String SITE = "site";
+    static final String LOG_FILE = "build.txt";
+    static final String TEST_LOG_FILE = "test.txt";
+    static final String TEST_FILES = "tested";
+    static final String TEST_REPORT = "test-report";
+    static final String CACHE = "cache.tar";
+
+    private static final String TESTED = FOLDER + "/" + TEST_FILES;
     private static final int MAX_SPEC_BYTES = 1024 * 1024;
     private static final long MAX_LOG_BYTES = 64L * 1024 * 1024;
-
-    private static final String CLONE = """
-            mkdir -p %1$s
-            git clone --quiet --branch="$FLOCI_BRANCH" -- "$FLOCI_REPOSITORY" %2$s
-            cd %2$s
-            if [ -n "$FLOCI_COMMIT" ]; then
-              commit=$(git rev-parse --verify --quiet --end-of-options "$FLOCI_COMMIT^{commit}") || {
-                echo "The branch has no commit $FLOCI_COMMIT."
-                exit 1
-              }
-              git checkout --quiet --detach "$commit"
-            fi
-            git log -1 --format='%%H%%n%%ct%%n%%s' > %3$s
-            """.formatted(FOLDER, SOURCE, COMMIT);
 
     private final DockerClient dockerClient;
     /** Carries a build's output, a stream that stays open for as long as the build runs. */
@@ -87,6 +89,8 @@ public class AmplifyBuilder implements ContainerTeardown, AccountPurgeable {
     private final EmulatorConfig config;
     private final RunLabelledContainers runContainers;
     private final Map<String, Running> running = new ConcurrentHashMap<>();
+    /** What the repositories of apps are read with. In memory alone, since AWS stores no such token either. */
+    private final Map<AppKey, RepositoryToken> tokens = new ConcurrentHashMap<>();
 
     @Inject
     public AmplifyBuilder(DockerClient dockerClient, @StreamingDocker DockerClient streamingDockerClient,
@@ -98,6 +102,12 @@ public class AmplifyBuilder implements ContainerTeardown, AccountPurgeable {
         this.lifecycleManager = lifecycleManager;
         this.config = config;
         this.runContainers = new RunLabelledContainers(lifecycleManager, config, "amplify", RUN_LABEL, LOG);
+    }
+
+    private record AppKey(String accountId, String region, String appId) {
+    }
+
+    private record RepositoryToken(String repository, String token) {
     }
 
     /** One build, accepted or in progress. {@code containerId} is null until its container runs. */
@@ -125,6 +135,14 @@ public class AmplifyBuilder implements ContainerTeardown, AccountPurgeable {
                    Map<String, String> variables, Duration timeout) {
     }
 
+    /** Hears how far a build is. */
+    interface Progress {
+        void cloned(Commit commit);
+
+        /** The site is built and its log complete, and the tests start. Not called for a build without tests. */
+        void testing();
+    }
+
     /** The commit a build is of. */
     record Commit(String id, double time, String message) {
     }
@@ -142,15 +160,29 @@ public class AmplifyBuilder implements ContainerTeardown, AccountPurgeable {
     }
 
     /**
-     * Builds {@code request}, whose job was given to {@link #accept}, and puts the files to deploy in {@code site}. The
-     * output of every command goes to {@code log}.
+     * Builds {@code request}, whose job was given to {@link #accept}, in the folder {@code work}: the files to deploy
+     * go to {@link #SITE} and the output of every command to {@link #LOG_FILE}, and those of the tests to
+     * {@link #TEST_FILES}, {@link #TEST_REPORT} and {@link #TEST_LOG_FILE}. A {@link #CACHE} that is there is restored
+     * first, and replaced by what this build keeps.
      *
-     * @param cloned gets the commit once the repository is cloned
-     * @throws IOException when the build failed or was stopped, with the reason
+     * @throws IOException when the build or a test failed or was stopped, with the reason
      */
-    void build(Request request, Path site, Path log, Consumer<Commit> cloned) throws IOException {
+    void build(Request request, Path work, Progress progress) throws IOException {
         Running build = running.get(request.job().filesId());
-        try (BuildLog output = new BuildLog(log)) {
+        try {
+            buildSite(build, request, work, progress);
+        } catch (IllegalArgumentException e) {
+            throw new IOException(e.getMessage(), e);
+        } finally {
+            forget(request.job());
+            remove(build);
+        }
+    }
+
+    private void buildSite(Running build, Request request, Path work, Progress progress) throws IOException {
+        AmplifyBuildSpec spec;
+        Map<String, String> variables;
+        try (BuildLog output = new BuildLog(work.resolve(LOG_FILE))) {
             if (build.stop.get()) {
                 throw stopped();
             }
@@ -160,26 +192,62 @@ public class AmplifyBuilder implements ContainerTeardown, AccountPurgeable {
             build.timeout = request.timeout();
             build.deadline = System.nanoTime() + build.timeout.toNanos();
             output.line("Cloning " + request.repository());
-            run(build, "/", cloneVariables(request), CLONE, output);
+            run(build, "/", cloneVariables(request), cloneScript(FOLDER), output);
             Commit commit = commit(build.containerId);
-            cloned.accept(commit);
+            progress.cloned(commit);
             output.line("Building commit " + commit.id());
-            AmplifyBuildSpec spec = spec(build.containerId, request);
-            if (spec.hasTests()) {
-                output.line("The test phases of the build specification are not run.");
-            }
-            Path script = Files.writeString(log.resolveSibling(SCRIPT), script(spec, OUTPUT));
-            RetryingTarCopier.copyFile(dockerClient, build.containerId, FOLDER, SCRIPT, script, 0644);
-            run(build, SOURCE, buildVariables(request, commit, spec), "exec bash -e " + FOLDER + "/" + SCRIPT,
-                    output);
-            Files.createDirectories(site);
-            copyOutput(build.containerId, site, deployed(spec.files()));
-        } catch (IllegalArgumentException e) {
-            throw new IOException(e.getMessage(), e);
-        } finally {
-            forget(request.job());
-            remove(build);
+            spec = spec(build.containerId, request);
+            variables = buildVariables(request, commit, spec);
+            restoreCache(build.containerId, spec, work);
+            runScript(build, SCRIPT, script(spec, OUTPUT, FOLDER + "/" + CACHE), variables, work, output);
+            copyOutput(build.containerId, OUTPUT, Files.createDirectories(work.resolve(SITE)),
+                    deployed(spec.files()), spec.discardPaths());
+            keepCache(build.containerId, spec, work, output);
         }
+        Optional<Tests> tests = spec.tests()
+                .filter(any -> !"true".equalsIgnoreCase(variables.getOrDefault(TESTS_DISABLED, "").strip()));
+        if (tests.isPresent()) {
+            progress.testing();
+            test(build, spec, tests.get(), variables, work);
+        }
+    }
+
+    /** Runs the tests in a shell of their own, and keeps what they made also when they fail. */
+    private void test(Running build, AmplifyBuildSpec spec, Tests tests, Map<String, String> variables, Path work)
+            throws IOException {
+        try (BuildLog output = new BuildLog(work.resolve(TEST_LOG_FILE))) {
+            try {
+                runScript(build, TEST_SCRIPT, testScript(spec, tests, TESTED), variables, work, output);
+            } finally {
+                if (!build.stop.get()) {
+                    copyTested(build.containerId, tests, work);
+                }
+            }
+        }
+    }
+
+    private void runScript(Running build, String name, String content, Map<String, String> variables, Path work,
+                           BuildLog output) throws IOException {
+        Path script = Files.writeString(work.resolve(name), content);
+        RetryingTarCopier.copyFile(dockerClient, build.containerId, FOLDER, name, script, 0644);
+        run(build, SOURCE, variables, "exec bash -e " + FOLDER + "/" + name, output);
+    }
+
+    /**
+     * Has {@code repository} read with {@code token} from now on in builds of the app, or without one when it is empty.
+     * Another repository that the app gets later is not sent the token.
+     */
+    void useToken(String accountId, String region, String appId, String repository, String token) {
+        AppKey app = new AppKey(accountId, region, appId);
+        if (token.isEmpty()) {
+            tokens.remove(app);
+        } else {
+            tokens.put(app, new RepositoryToken(repository, token));
+        }
+    }
+
+    void forgetTokens() {
+        tokens.clear();
     }
 
     /** Stops the build of the job whose files are {@code filesId}, if it is accepted or running. */
@@ -197,6 +265,7 @@ public class AmplifyBuilder implements ContainerTeardown, AccountPurgeable {
     @Override
     public void purgeAccount(String accountId) {
         running.values().stream().filter(build -> build.accountId.equals(accountId)).forEach(this::stop);
+        tokens.keySet().removeIf(app -> app.accountId().equals(accountId));
     }
 
     @Override
@@ -291,10 +360,77 @@ public class AmplifyBuilder implements ContainerTeardown, AccountPurgeable {
 
     // --------------------------------------------------------------- the repository
 
-    private static Map<String, String> cloneVariables(Request request) {
-        // Git asks for no password, which nothing could answer: Floci keeps no repository token.
-        return Map.of("GIT_TERMINAL_PROMPT", "0", "FLOCI_REPOSITORY", request.repository(), "FLOCI_BRANCH",
-                request.job().branchName(), "FLOCI_COMMIT", request.commitId() == null ? "" : request.commitId());
+    /** The variables of the clone alone, so that no command of the build sees the token. */
+    Map<String, String> cloneVariables(Request request) {
+        Job job = request.job();
+        Map<String, String> variables = new LinkedHashMap<>();
+        // Without a token Git asks for no password, which nothing could answer.
+        variables.put("GIT_TERMINAL_PROMPT", "0");
+        variables.put("FLOCI_REPOSITORY", request.repository());
+        variables.put("FLOCI_BRANCH", job.branchName());
+        variables.put("FLOCI_COMMIT", request.commitId() == null ? "" : request.commitId());
+        RepositoryToken token = tokens.get(new AppKey(job.accountId(), job.region(), job.appId()));
+        if (token != null && request.repository().equals(token.repository())) {
+            variables.putAll(login(request.repository(), token.token()));
+        }
+        return variables;
+    }
+
+    /** What Git signs in to {@code repository} with, and to no other host. Empty for one that is not at an HTTP URL. */
+    static Map<String, String> login(String repository, String token) {
+        URI uri;
+        try {
+            uri = new URI(repository);
+        } catch (URISyntaxException e) {
+            LOG.debugv("The repository of an Amplify app is not at a URL: {0}", e.getMessage());
+            return Map.of();
+        }
+        if (uri.getHost() == null || !AmplifySiteFiles.isHttp(uri.getScheme())) {
+            return Map.of();
+        }
+        String host = uri.getPort() < 0 ? uri.getHost() : uri.getHost() + ":" + uri.getPort();
+        return Map.of("FLOCI_HOST", host, "FLOCI_USER", tokenUser(uri.getHost()), "FLOCI_TOKEN", token);
+    }
+
+    /** The user name each provider documents for Git with an access token. The others take any. */
+    private static String tokenUser(String host) {
+        return switch (host.toLowerCase(Locale.ROOT)) {
+            case "bitbucket.org" -> "x-token-auth";
+            case "gitlab.com" -> "oauth2";
+            default -> "x-access-token";
+        };
+    }
+
+    /** Clones the repository into {@code folder}. Git asks a program there for the login, so no command line has it. */
+    static String cloneScript(String folder) {
+        return """
+                mkdir -p %1$s
+                if [ -n "$FLOCI_TOKEN" ]; then
+                  cat > %1$s/askpass <<'END'
+                #!/bin/sh
+                case "$1" in
+                  *"//$FLOCI_HOST'"*|*"@$FLOCI_HOST'"*) ;;
+                  *) exit 1 ;;
+                esac
+                case "$1" in
+                  Username*) echo "$FLOCI_USER" ;;
+                  *) echo "$FLOCI_TOKEN" ;;
+                esac
+                END
+                  chmod 700 %1$s/askpass
+                  export GIT_ASKPASS=%1$s/askpass
+                fi
+                git clone --quiet --branch="$FLOCI_BRANCH" -- "$FLOCI_REPOSITORY" %2$s
+                cd %2$s
+                if [ -n "$FLOCI_COMMIT" ]; then
+                  commit=$(git rev-parse --verify --quiet --end-of-options "$FLOCI_COMMIT^{commit}") || {
+                    echo "The branch has no commit $FLOCI_COMMIT."
+                    exit 1
+                  }
+                  git checkout --quiet --detach "$commit"
+                fi
+                git log -1 --format='%%H%%n%%ct%%n%%s' > %3$s
+                """.formatted(folder, folder + "/source", folder + "/commit");
     }
 
     private Commit commit(String containerId) throws IOException {
@@ -332,8 +468,17 @@ public class AmplifyBuilder implements ContainerTeardown, AccountPurgeable {
         return variables;
     }
 
-    static String script(AmplifyBuildSpec spec, String output) {
+    static String script(AmplifyBuildSpec spec, String output, String cache) {
         StringBuilder script = new StringBuilder("cd " + quoted(spec.buildPath()) + "\nfloci_root=$PWD\n");
+        if (!spec.cached().isEmpty()) {
+            script.append("""
+                    if [ -f %1$s ]; then
+                      echo '# Restoring the cache'
+                      tar -xf %1$s || echo 'The cache could not be restored.'
+                      rm -f %1$s
+                    fi
+                    """.formatted(quoted(cache)));
+        }
         spec.beforeArtifacts().forEach(phase -> append(script, phase));
         script.append("""
                 (
@@ -352,7 +497,83 @@ public class AmplifyBuilder implements ContainerTeardown, AccountPurgeable {
                 """.formatted(quoted("./" + spec.baseDirectory()),
                 quoted("The baseDirectory " + spec.baseDirectory() + " does not exist."), quoted(output)));
         append(script, spec.postBuild());
+        if (!spec.cached().isEmpty()) {
+            // Unquoted, with no field separator, a pattern becomes the names it matches and nothing else.
+            script.append("""
+                    (
+                      set +e
+                      cd "$floci_root"
+                      shopt -s globstar dotglob nullglob
+                      IFS=
+                      floci_kept=()
+                      for floci_pattern in %1$s; do
+                        for floci_path in $floci_pattern; do
+                          if [ -e "$floci_path" ]; then floci_kept+=("./$floci_path"); fi
+                        done
+                      done
+                      if [ ${#floci_kept[@]} -gt 0 ]; then
+                        echo '# Saving the cache'
+                        printf '%%s\\0' "${floci_kept[@]}" | tar -cf %2$s --null -T - || {
+                          echo 'The cache could not be saved.'
+                          rm -f %2$s
+                        }
+                      fi
+                      exit 0
+                    )
+                    """.formatted(String.join(" ", spec.cached().stream().map(AmplifyBuilder::quoted).toList()),
+                    quoted(cache)));
+        }
         return script.toString();
+    }
+
+    /**
+     * The tests start at the project's root again, and what is in their folder is taken however they end. AWS runs
+     * {@code postTest} also after a failed {@code test}, for its artifacts (aws-amplify/amplify-hosting issue 589), so
+     * it runs as the shell ends, in a shell of its own that starts where the tests stopped.
+     */
+    static String testScript(AmplifyBuildSpec spec, Tests tests, String output) {
+        StringBuilder script = new StringBuilder("""
+                cd %1$s
+                floci_root=$PWD
+                floci_take() {
+                  cd "$floci_root"
+                  if [ -d %2$s ]; then
+                    mkdir -p %3$s
+                    cp -RL %2$s/. %3$s/ || echo 'Not every artifact of the tests could be copied.'
+                  fi
+                }
+                floci_tested=
+                floci_end() {
+                  floci_status=$?
+                  set +e
+                  if [ -n "$floci_tested" ]; then
+                    (
+                      set -e
+                """.formatted(quoted(spec.buildPath()), quoted("./" + tests.baseDirectory()), quoted(output)));
+        append(script, tests, AmplifyBuildSpec.POST_TEST);
+        script.append("""
+                      true
+                    )
+                    floci_post=$?
+                    [ $floci_status -ne 0 ] || floci_status=$floci_post
+                  fi
+                """);
+        if (!tests.files().isEmpty() || tests.report() != null) {
+            script.append("  floci_take\n");
+        }
+        script.append("""
+                  exit $floci_status
+                }
+                trap floci_end EXIT
+                """);
+        append(script, tests, AmplifyBuildSpec.PRE_TEST);
+        script.append("floci_tested=1\n");
+        append(script, tests, AmplifyBuildSpec.TEST);
+        return script.toString();
+    }
+
+    private static void append(StringBuilder script, Tests tests, String phaseName) {
+        tests.phases().stream().filter(phase -> phase.name().equals(phaseName)).forEach(phase -> append(script, phase));
     }
 
     private static void append(StringBuilder script, Phase phase) {
@@ -383,15 +604,71 @@ public class AmplifyBuilder implements ContainerTeardown, AccountPurgeable {
         return path -> matchers.stream().anyMatch(matcher -> matcher.matches(path));
     }
 
-    private void copyOutput(String containerId, Path site, Predicate<Path> wanted) throws IOException {
-        try (InputStream archive = dockerClient.copyArchiveFromContainerCmd(containerId, OUTPUT).exec();
+    private void restoreCache(String containerId, AmplifyBuildSpec spec, Path work) throws IOException {
+        Path cache = work.resolve(CACHE);
+        if (Files.exists(cache) && !spec.cached().isEmpty()) {
+            RetryingTarCopier.copyFile(dockerClient, containerId, FOLDER, CACHE, cache, 0644);
+        }
+        Files.deleteIfExists(cache);
+    }
+
+    /** Fetches what the build keeps. A cache that is too large is left out, since a build works without one. */
+    private void keepCache(String containerId, AmplifyBuildSpec spec, Path work, BuildLog output) throws IOException {
+        if (spec.cached().isEmpty()) {
+            return;
+        }
+        try (InputStream archive = dockerClient
+                .copyArchiveFromContainerCmd(containerId, FOLDER + "/" + CACHE).exec();
              TarArchiveInputStream entries = new TarArchiveInputStream(archive)) {
-            extract(entries, site, wanted);
+            TarArchiveEntry entry = entries.getNextEntry();
+            if (entry != null && entry.getSize() <= AmplifySiteFiles.MAX_BYTES) {
+                Files.copy(entries, work.resolve(CACHE));
+            } else {
+                output.line("The cache is too large to keep.");
+            }
+        } catch (NotFoundException e) {
+            LOG.debugv("An Amplify build has none of the files it asks to cache: {0}", e.getMessage());
         }
     }
 
-    /** Writes the files of {@code entries}, whose names start with the copied folder's own, to {@code site}. */
-    static void extract(TarArchiveInputStream entries, Path site, Predicate<Path> wanted) throws IOException {
+    private void copyTested(String containerId, Tests tests, Path work) throws IOException {
+        Path all = Files.createDirectories(work.resolve(TEST_FILES + "-all"));
+        try {
+            copyOutput(containerId, TESTED, all, path -> true, false);
+        } catch (NotFoundException e) {
+            LOG.debugv("The tests of an Amplify build have no artifacts: {0}", e.getMessage());
+            return;
+        }
+        Path kept = Files.createDirectories(work.resolve(TEST_FILES));
+        Predicate<Path> wanted = deployed(tests.files());
+        Predicate<Path> report = tests.report() == null ? path -> false : deployed(List.of(tests.report()));
+        for (Path file : AmplifySiteFiles.filesOf(all)) {
+            Path name = all.relativize(file);
+            if (report.test(name) && !Files.exists(work.resolve(TEST_REPORT))) {
+                Files.copy(file, work.resolve(TEST_REPORT));
+            }
+            if (wanted.test(name)) {
+                Path target = kept.resolve(name);
+                Files.createDirectories(target.getParent());
+                Files.move(file, target);
+            }
+        }
+    }
+
+    private void copyOutput(String containerId, String folder, Path target, Predicate<Path> wanted,
+                            boolean discardPaths) throws IOException {
+        try (InputStream archive = dockerClient.copyArchiveFromContainerCmd(containerId, folder).exec();
+             TarArchiveInputStream entries = new TarArchiveInputStream(archive)) {
+            extract(entries, target, wanted, discardPaths);
+        }
+    }
+
+    /**
+     * Writes the files of {@code entries}, whose names start with the copied folder's own, to {@code site}. With
+     * {@code discardPaths} all go to its root, where of two with one name the later stays.
+     */
+    static void extract(TarArchiveInputStream entries, Path site, Predicate<Path> wanted, boolean discardPaths)
+            throws IOException {
         long left = AmplifySiteFiles.MAX_BYTES;
         for (TarArchiveEntry entry = entries.getNextEntry(); entry != null; entry = entries.getNextEntry()) {
             Path name = Path.of(entry.getName());
@@ -399,7 +676,8 @@ public class AmplifyBuilder implements ContainerTeardown, AccountPurgeable {
                 continue;
             }
             Path relative = name.subpath(1, name.getNameCount());
-            Path file = AmplifySiteFiles.inside(site, relative.toString());
+            Path file = AmplifySiteFiles.inside(site,
+                    (discardPaths ? relative.getFileName() : relative).toString());
             if (!wanted.test(relative)) {
                 continue;
             }
@@ -408,7 +686,7 @@ public class AmplifyBuilder implements ContainerTeardown, AccountPurgeable {
                 throw new IOException("The files of the build are larger than Amplify allows.");
             }
             Files.createDirectories(file.getParent());
-            Files.copy(entries, file);
+            Files.copy(entries, file, StandardCopyOption.REPLACE_EXISTING);
         }
     }
 

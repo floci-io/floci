@@ -303,7 +303,8 @@ class AthenaIntegrationTest {
         .then()
             .statusCode(400)
             .body("__type", equalTo("InvalidRequestException"))
-            .body("message", containsString("WorkGroup"));
+            .body("message", equalTo("1 validation error detected: Value at 'workGroup' failed to satisfy constraint: Member must "
+                    + "not be null"));
 
         given()
             .header("X-Amz-Target", "AmazonAthena.DeleteWorkGroup")
@@ -314,7 +315,8 @@ class AthenaIntegrationTest {
         .then()
             .statusCode(400)
             .body("__type", equalTo("InvalidRequestException"))
-            .body("message", containsString("WorkGroup"));
+            .body("message", equalTo("1 validation error detected: Value at 'workGroup' failed to satisfy constraint: Member must "
+                    + "satisfy regular expression pattern: [a-zA-Z0-9._-]{1,128}"));
 
         given()
             .header("X-Amz-Target", "AmazonAthena.DeleteWorkGroup")
@@ -325,7 +327,8 @@ class AthenaIntegrationTest {
         .then()
             .statusCode(400)
             .body("__type", equalTo("InvalidRequestException"))
-            .body("message", containsString("WorkGroup"));
+            .body("message", equalTo("1 validation error detected: Value at 'workGroup' failed to satisfy constraint: Member must "
+                    + "satisfy regular expression pattern: [a-zA-Z0-9._-]{1,128}"));
 
         given()
             .header("X-Amz-Target", "AmazonAthena.DeleteWorkGroup")
@@ -336,7 +339,8 @@ class AthenaIntegrationTest {
         .then()
             .statusCode(400)
             .body("__type", equalTo("InvalidRequestException"))
-            .body("message", containsString("WorkGroup"));
+            .body("message", equalTo("1 validation error detected: Value at 'workGroup' failed to satisfy constraint: Member must "
+                    + "satisfy regular expression pattern: [a-zA-Z0-9._-]{1,128}"));
     }
 
     @Test

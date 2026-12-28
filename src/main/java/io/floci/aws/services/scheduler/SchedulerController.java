@@ -2,6 +2,7 @@ package io.floci.aws.services.scheduler;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.EpochSeconds;
+import io.floci.aws.core.common.JsonBooleanCoercion;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.PaginatedResult;
@@ -38,7 +39,9 @@ import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.core.UriInfo;
+import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
+import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
@@ -59,6 +62,8 @@ import java.util.Objects;
 @Produces(MediaTypes.APPLICATION_JSON_UTF8)
 @Consumes(MediaType.APPLICATION_JSON)
 public class SchedulerController {
+
+    private static final Logger LOG = Logger.getLogger(SchedulerController.class);
 
     private final SchedulerService schedulerService;
     private final RegionResolver regionResolver;
@@ -151,19 +156,12 @@ public class SchedulerController {
                                    @PathParam("name") String name,
                                    String body) {
         String region = regionResolver.resolveRegion(headers);
-        try {
-            JsonNode node = objectMapper.readTree(body != null ? body : "{}");
-            ScheduleRequest req = parseScheduleRequest(node);
-            req.setName(name);
-            Schedule schedule = schedulerService.createSchedule(req, region);
-            ObjectNode response = objectMapper.createObjectNode();
-            response.put("ScheduleArn", schedule.getArn());
-            return Response.ok(response).build();
-        } catch (AwsException e) {
-            throw e;
-        } catch (JacksonException e) {
-            throw new AwsException("ValidationException", e.getMessage(), 400);
-        }
+        ScheduleRequest req = parseScheduleRequest(readBody(body));
+        req.setName(name);
+        Schedule schedule = schedulerService.createSchedule(req, region);
+        ObjectNode response = objectMapper.createObjectNode();
+        response.put("ScheduleArn", schedule.getArn());
+        return Response.ok(response).build();
     }
 
     // ──────────────────────────── GetSchedule ────────────────────────────
@@ -186,19 +184,12 @@ public class SchedulerController {
                                    @PathParam("name") String name,
                                    String body) {
         String region = regionResolver.resolveRegion(headers);
-        try {
-            JsonNode node = objectMapper.readTree(body != null ? body : "{}");
-            ScheduleRequest req = parseScheduleRequest(node);
-            req.setName(name);
-            Schedule schedule = schedulerService.updateSchedule(req, region);
-            ObjectNode response = objectMapper.createObjectNode();
-            response.put("ScheduleArn", schedule.getArn());
-            return Response.ok(response).build();
-        } catch (AwsException e) {
-            throw e;
-        } catch (JacksonException e) {
-            throw new AwsException("ValidationException", e.getMessage(), 400);
-        }
+        ScheduleRequest req = parseScheduleRequest(readBody(body));
+        req.setName(name);
+        Schedule schedule = schedulerService.updateSchedule(req, region);
+        ObjectNode response = objectMapper.createObjectNode();
+        response.put("ScheduleArn", schedule.getArn());
+        return Response.ok(response).build();
     }
 
     // ──────────────────────────── DeleteSchedule ────────────────────────────
@@ -374,9 +365,36 @@ public class SchedulerController {
         return r;
     }
 
+    /** AWS gives no message for a body that is not one JSON object or list. */
+    private JsonNode readBody(String body) {
+        if (body == null || body.isEmpty()) {
+            return objectMapper.createObjectNode();
+        }
+        try {
+            JsonNode node = objectMapper.reader().with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).readTree(body);
+            if (node.isContainer()) {
+                return node;
+            }
+        } catch (JacksonException e) {
+            LOG.debugv("A Scheduler request body is not JSON: {0}", e.getOriginalMessage());
+        }
+        throw new AwsException("SerializationException", null, 400);
+    }
+
     private String textField(JsonNode node, String field) {
         JsonNode f = node.get(field);
         return (f != null && !f.isNull()) ? JsonNodes.asText(f) : null;
+    }
+
+    /** AWS drops the fraction of a number and holds it to the range of an integer. */
+    private static Integer integerField(JsonNode node, String field) {
+        return node.hasNonNull(field) ? (Integer) (int) JsonNodes.doubleValue(node.get(field)) : null;
+    }
+
+    private static Boolean booleanField(JsonNode node, String field) {
+        return node.hasNonNull(field)
+                ? (Boolean) JsonBooleanCoercion.fromJson(node.get(field), "NUMBER_VALUE can not be converted to a Boolean")
+                : null;
     }
 
     private Instant instantField(JsonNode node, String field) {
@@ -394,6 +412,7 @@ public class SchedulerController {
      * so they parse it here instead of restating the mapping.
      */
     public ScheduleRequest parseScheduleRequest(JsonNode node) {
+        SchedulerRequestShapes.checkTypes(node);
         ScheduleRequest req = new ScheduleRequest();
         req.setGroupName(textField(node, "GroupName"));
         req.setScheduleExpression(textField(node, "ScheduleExpression"));
@@ -406,6 +425,7 @@ public class SchedulerController {
         req.setStartDate(instantField(node, "StartDate"));
         req.setEndDate(instantField(node, "EndDate"));
         req.setKmsKeyArn(textField(node, "KmsKeyArn"));
+        req.setClientToken(textField(node, "ClientToken"));
         return req;
     }
 
@@ -414,12 +434,8 @@ public class SchedulerController {
             return null;
         }
         FlexibleTimeWindow ftw = new FlexibleTimeWindow();
-        if (node.has("Mode")) {
-            ftw.setMode(JsonNodes.asText(node.get("Mode")));
-        }
-        if (node.has("MaximumWindowInMinutes") && !node.get("MaximumWindowInMinutes").isNull()) {
-            ftw.setMaximumWindowInMinutes(JsonNodes.asInt(node.get("MaximumWindowInMinutes"), 0));
-        }
+        ftw.setMode(textField(node, "Mode"));
+        ftw.setMaximumWindowInMinutes(integerField(node, "MaximumWindowInMinutes"));
         return ftw;
     }
 
@@ -428,25 +444,15 @@ public class SchedulerController {
             return null;
         }
         Target target = new Target();
-        if (node.has("Arn")) {
-            target.setArn(JsonNodes.asText(node.get("Arn")));
-        }
-        if (node.has("RoleArn")) {
-            target.setRoleArn(JsonNodes.asText(node.get("RoleArn")));
-        }
+        target.setArn(textField(node, "Arn"));
+        target.setRoleArn(textField(node, "RoleArn"));
         if (node.has("Input") && !node.get("Input").isNull()) {
             target.setInput(JsonNodes.asText(node.get("Input")));
         }
         if (node.has("RetryPolicy") && !node.get("RetryPolicy").isNull()) {
             JsonNode rpNode = node.get("RetryPolicy");
-            RetryPolicy rp = new RetryPolicy();
-            if (rpNode.has("MaximumEventAgeInSeconds") && !rpNode.get("MaximumEventAgeInSeconds").isNull()) {
-                rp.setMaximumEventAgeInSeconds(JsonNodes.asInt(rpNode.get("MaximumEventAgeInSeconds"), 0));
-            }
-            if (rpNode.has("MaximumRetryAttempts") && !rpNode.get("MaximumRetryAttempts").isNull()) {
-                rp.setMaximumRetryAttempts(JsonNodes.asInt(rpNode.get("MaximumRetryAttempts"), 0));
-            }
-            target.setRetryPolicy(rp);
+            target.setRetryPolicy(new RetryPolicy(integerField(rpNode, "MaximumEventAgeInSeconds"),
+                    integerField(rpNode, "MaximumRetryAttempts")));
         }
         if (node.has("DeadLetterConfig") && !node.get("DeadLetterConfig").isNull()) {
             JsonNode dlcNode = node.get("DeadLetterConfig");
@@ -490,47 +496,13 @@ public class SchedulerController {
         }
         if (node.has("EventBridgeParameters") && !node.get("EventBridgeParameters").isNull()) {
             JsonNode ebNode = node.get("EventBridgeParameters");
-            EventBridgeParameters ebp = new EventBridgeParameters();
-            if (
-                ebNode.has("DetailType") &&
-                !ebNode.get("DetailType").isNull() &&
-                !JsonNodes.asText(ebNode.get("DetailType")).isBlank()
-            ) {
-                ebp.setDetailType(JsonNodes.asText(ebNode.get("DetailType")));
-            }
-            if (
-                ebNode.has("Source") &&
-                !ebNode.get("Source").isNull() &&
-                !JsonNodes.asText(ebNode.get("Source")).isBlank()
-            ) {
-                ebp.setSource(JsonNodes.asText(ebNode.get("Source")));
-            }
-            if (ebp.getDetailType() == null || ebp.getSource() == null) {
-                 throw new AwsException("ValidationException",
-                    "EventBridgeParameters requires both DetailType and Source.", 400);
-            }
-
-            if(ebp.getDetailType().length() > 128) {
-                throw new AwsException("ValidationException",
-                    "EventBridgeParameters DetailType must be less than or equal to 128 characters.", 400);
-            }
-            if(ebp.getSource().length() > 256) {
-                throw new AwsException("ValidationException",
-                    "EventBridgeParameters Source must be less than or equal to 256 characters.", 400);
-            }
-
-            if(ebp.getSource().startsWith("aws.") || ebp.getSource().startsWith("aws:")) {
-                throw new AwsException("ValidationException",
-                    "EventBridgeParameters Source cannot start with 'aws.' or 'aws:'.", 400);
-            }
-
-            target.setEventBridgeParameters(ebp);
+            target.setEventBridgeParameters(
+                    new EventBridgeParameters(textField(ebNode, "DetailType"), textField(ebNode, "Source")));
         }
         return target;
     }
 
     private static SageMakerPipelineParameters parsePipelineParameters(JsonNode node) {
-        SchedulerRequestShapes.checkTypes("SageMakerPipelineParameters", node);
         if (!node.hasNonNull("PipelineParameterList")) {
             return new SageMakerPipelineParameters(null);
         }
@@ -543,9 +515,6 @@ public class SchedulerController {
     }
 
     private static Map<String, Object> buildPipelineParametersResponse(SageMakerPipelineParameters parameters) {
-        if (parameters.pipelineParameterList() == null) {
-            return Map.of();
-        }
         return Map.of("PipelineParameterList", parameters.pipelineParameterList().stream()
                 .map(parameter -> Map.of("Name", parameter.name(), "Value", parameter.value()))
                 .toList());
@@ -554,14 +523,10 @@ public class SchedulerController {
     private EcsParameters parseEcsParameters(JsonNode node) {
         EcsParameters ecs = new EcsParameters();
         if (node.has("CapacityProviderStrategy") && !node.get("CapacityProviderStrategy").isNull()) {
-            ecs.setCapacityProviderStrategy(mapList("CapacityProviderStrategy", node.get("CapacityProviderStrategy")));
+            ecs.setCapacityProviderStrategy(mapList(node.get("CapacityProviderStrategy")));
         }
-        if (node.has("EnableECSManagedTags") && !node.get("EnableECSManagedTags").isNull()) {
-            ecs.setEnableECSManagedTags(JsonNodes.asBoolean(node.get("EnableECSManagedTags"), false));
-        }
-        if (node.has("EnableExecuteCommand") && !node.get("EnableExecuteCommand").isNull()) {
-            ecs.setEnableExecuteCommand(JsonNodes.asBoolean(node.get("EnableExecuteCommand"), false));
-        }
+        ecs.setEnableECSManagedTags(booleanField(node, "EnableECSManagedTags"));
+        ecs.setEnableExecuteCommand(booleanField(node, "EnableExecuteCommand"));
         if (node.has("Group") && !node.get("Group").isNull()) {
             ecs.setGroup(JsonNodes.asText(node.get("Group")));
         }
@@ -572,14 +537,12 @@ public class SchedulerController {
             ecs.setLaunchType(JsonNodes.asText(node.get("LaunchType")));
         }
         if (node.has("PlacementConstraints") && !node.get("PlacementConstraints").isNull()) {
-            ecs.setPlacementConstraints(mapList("PlacementConstraints", node.get("PlacementConstraints")));
+            ecs.setPlacementConstraints(mapList(node.get("PlacementConstraints")));
         }
         if (node.has("PlacementStrategy") && !node.get("PlacementStrategy").isNull()) {
-            ecs.setPlacementStrategy(mapList("PlacementStrategy", node.get("PlacementStrategy")));
+            ecs.setPlacementStrategy(mapList(node.get("PlacementStrategy")));
         }
-        if (node.has("TaskCount") && !node.get("TaskCount").isNull()) {
-            ecs.setTaskCount(JsonNodes.asInt(node.get("TaskCount"), 0));
-        }
+        ecs.setTaskCount(integerField(node, "TaskCount"));
         if (node.has("PlatformVersion") && !node.get("PlatformVersion").isNull()) {
             ecs.setPlatformVersion(JsonNodes.asText(node.get("PlatformVersion")));
         }
@@ -590,7 +553,7 @@ public class SchedulerController {
             ecs.setReferenceId(JsonNodes.asText(node.get("ReferenceId")));
         }
         if (node.has("Tags") && !node.get("Tags").isNull()) {
-            ecs.setTags(mapList("Tags", node.get("Tags")));
+            ecs.setTags(mapList(node.get("Tags")));
         }
         if (node.has("NetworkConfiguration") && !node.get("NetworkConfiguration").isNull()) {
             ecs.setNetworkConfiguration(parseNetworkConfiguration(node.get("NetworkConfiguration")));
@@ -598,49 +561,15 @@ public class SchedulerController {
         return ecs;
     }
 
-    /**
-     * Reads one of the {@code EcsParameters} lists of objects. An element that is not an object is a
-     * malformed body, which AWS answers with 400 {@code SerializationException}, so the conversion
-     * failure is named here instead of escaping as a server error.
-     */
-    private List<Map<String, Object>> mapList(String field, JsonNode node) {
-        if (!node.isArray()) {
-            throw malformedList(field, "objects");
-        }
-        try {
-            return objectMapper.convertValue(node,
-                    objectMapper.getTypeFactory().constructCollectionType(List.class,
-                            objectMapper.getTypeFactory().constructMapType(Map.class, String.class, Object.class)));
-        } catch (IllegalArgumentException | JacksonException e) {
-            throw malformedList(field, "objects");
-        }
+    private List<Map<String, Object>> mapList(JsonNode node) {
+        return objectMapper.convertValue(node,
+                objectMapper.getTypeFactory().constructCollectionType(List.class,
+                        objectMapper.getTypeFactory().constructMapType(Map.class, String.class, Object.class)));
     }
 
-    /**
-     * {@link #mapList(String, JsonNode)} for the {@code awsvpcConfiguration} lists of strings.
-     * A number or a boolean is checked before the conversion because Jackson writes it out as a
-     * string rather than refusing it, which would store a value AWS never accepts.
-     */
-    private List<String> stringList(String field, JsonNode node) {
-        if (!node.isArray()) {
-            throw malformedList(field, "strings");
-        }
-        for (JsonNode element : node) {
-            if (!element.isString()) {
-                throw malformedList(field, "strings");
-            }
-        }
-        try {
-            return objectMapper.convertValue(node,
-                    objectMapper.getTypeFactory().constructCollectionType(List.class, String.class));
-        } catch (IllegalArgumentException | JacksonException e) {
-            throw malformedList(field, "strings");
-        }
-    }
-
-    private AwsException malformedList(String field, String elementType) {
-        return new AwsException("SerializationException",
-                "EcsParameters " + field + " must be a list of " + elementType + ".", 400);
+    private List<String> stringList(JsonNode node) {
+        return objectMapper.convertValue(node,
+                objectMapper.getTypeFactory().constructCollectionType(List.class, String.class));
     }
 
     private NetworkConfiguration parseNetworkConfiguration(JsonNode node) {
@@ -654,10 +583,10 @@ public class SchedulerController {
     private AwsVpcConfiguration parseAwsVpcConfiguration(JsonNode node) {
         AwsVpcConfiguration vpc = new AwsVpcConfiguration();
         if (node.has("Subnets") && !node.get("Subnets").isNull()) {
-            vpc.setSubnets(stringList("Subnets", node.get("Subnets")));
+            vpc.setSubnets(stringList(node.get("Subnets")));
         }
         if (node.has("SecurityGroups") && !node.get("SecurityGroups").isNull()) {
-            vpc.setSecurityGroups(stringList("SecurityGroups", node.get("SecurityGroups")));
+            vpc.setSecurityGroups(stringList(node.get("SecurityGroups")));
         }
         if (node.has("AssignPublicIp") && !node.get("AssignPublicIp").isNull()) {
             vpc.setAssignPublicIp(JsonNodes.asText(node.get("AssignPublicIp")));

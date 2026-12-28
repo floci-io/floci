@@ -332,16 +332,16 @@ public class AmplifyController {
                                   @PathParam("branchName") String branchName, @PathParam("jobId") String jobId,
                                   @QueryParam("maxResults") String maxResults,
                                   @QueryParam("nextToken") String nextToken) {
-        deployments.requireArtifactsJob(appId, branchName, jobId, pageSize(maxResults), nextToken, region(headers));
-        ObjectNode response = objectMapper.createObjectNode();
-        response.putArray("artifacts");
-        return Response.ok(response.putNull("nextToken")).build();
+        return page("artifacts", deployments.listArtifacts(appId, branchName, jobId, pageSize(maxResults), nextToken,
+                region(headers)), artifact -> objectMapper.createObjectNode()
+                .put("artifactFileName", artifact.fileName()).put("artifactId", artifact.id()));
     }
 
     @GET
     @Path("/artifacts/{artifactId}")
-    public Response getArtifactUrl(@PathParam("artifactId") String artifactId) {
-        throw deployments.artifactNotFound(artifactId);
+    public Response getArtifactUrl(@Context HttpHeaders headers, @PathParam("artifactId") String artifactId) {
+        return Response.ok(objectMapper.createObjectNode().put("artifactId", artifactId)
+                .put("artifactUrl", deployments.testArtifactUrl(artifactId, region(headers)))).build();
     }
 
     /** A job's summary. AWS answers null for the commit, and the type, of a job that deployed no repository. */
@@ -362,15 +362,16 @@ public class AmplifyController {
     }
 
     private ObjectNode stepNode(Job job, Job.Step step) {
+        boolean tested = AmplifyDeploymentService.hasTestArtifacts(step);
         return objectMapper.createObjectNode()
                 .put("stepName", step.stepName())
                 .put("startTime", step.startTime())
                 .put("status", step.status())
                 .put("endTime", step.endTime())
                 .put("logUrl", step.hasFiles() || step.hasLog() ? deployments.logUrl(job, step) : null)
-                .put("artifactsUrl", step.hasFiles() ? deployments.artifactUrl(job) : null)
-                .putNull("testArtifactsUrl")
-                .putNull("testConfigUrl")
+                .put("artifactsUrl", step.hasFiles() && !tested ? deployments.artifactUrl(job) : null)
+                .put("testArtifactsUrl", tested ? deployments.testArtifactsUrl(job) : null)
+                .put("testConfigUrl", tested ? deployments.testReportUrl(job).orElse(null) : null)
                 .putNull("screenshots")
                 .put("statusReason", step.statusReason())
                 .putNull("context");
