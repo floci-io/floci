@@ -197,6 +197,41 @@ class EcsIamIntegrationTest {
                 "ecs:DescribeServiceDeployments");
     }
 
+    /**
+     * A service's deployment and revision carry {@code ecs:cluster} and {@code ecs:service}, the ARNs their records
+     * hold, so a grant conditioned on another cluster or service reaches neither.
+     */
+    @Test
+    void aServiceDeploymentOrRevisionCarriesTheClusterAndServiceItsRecordHolds() {
+        String family = family();
+        String cluster = cluster();
+        String name = "svc-" + UUID.randomUUID().toString().substring(0, 8);
+        String service = service(cluster, name, family);
+        String deployment = call(ACCOUNT, "ListServiceDeployments", Map.of("cluster", cluster, "service", name))
+                .statusCode(200).extract().path("serviceDeployments[0].serviceDeploymentArn");
+        String revision = call(ACCOUNT, "DescribeServiceDeployments",
+                Map.of("serviceDeploymentArns", List.of(deployment))).statusCode(200)
+                .extract().path("serviceDeployments[0].targetServiceRevision.arn");
+        String[] actions = {"ecs:DescribeServiceDeployments", "ecs:DescribeServiceRevisions"};
+
+        String mine = user(allowWhere("{\"ArnEquals\":{\"ecs:cluster\":\"" + arn("cluster/" + cluster)
+                + "\",\"ecs:service\":\"" + service + "\"}}", actions));
+        call(mine, "DescribeServiceDeployments", Map.of("serviceDeploymentArns", List.of(deployment))).statusCode(200)
+                .body("serviceDeployments[0].serviceDeploymentArn", equalTo(deployment));
+        call(mine, "DescribeServiceRevisions", Map.of("serviceRevisionArns", List.of(revision))).statusCode(200)
+                .body("serviceRevisions[0].serviceRevisionArn", equalTo(revision));
+        String otherCluster = user(allowWhere("{\"ArnEquals\":{\"ecs:cluster\":\"" + arn("cluster/other") + "\"}}",
+                actions));
+        denied(call(otherCluster, "DescribeServiceDeployments", Map.of("serviceDeploymentArns", List.of(deployment))),
+                "ecs:DescribeServiceDeployments");
+        denied(call(otherCluster, "DescribeServiceRevisions", Map.of("serviceRevisionArns", List.of(revision))),
+                "ecs:DescribeServiceRevisions");
+        String otherService = user(allowWhere("{\"ArnEquals\":{\"ecs:service\":\""
+                + arn("service/" + cluster + "/other") + "\"}}", actions));
+        denied(call(otherService, "DescribeServiceRevisions", Map.of("serviceRevisionArns", List.of(revision))),
+                "ecs:DescribeServiceRevisions");
+    }
+
     @Test
     void aTaskIsCheckedOnTheArnEcsMintsForIt() {
         String family = family();
@@ -305,6 +340,12 @@ class EcsIamIntegrationTest {
     private static String allow(List<String> resources, String... actions) {
         return "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Action\":[\""
                 + String.join("\",\"", actions) + "\"],\"Resource\":[\"" + String.join("\",\"", resources) + "\"]}]}";
+    }
+
+    /** An allow of {@code actions} on every resource, under {@code condition}, a policy's Condition block. */
+    private static String allowWhere(String condition, String... actions) {
+        return "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Action\":[\""
+                + String.join("\",\"", actions) + "\"],\"Resource\":\"*\",\"Condition\":" + condition + "}]}";
     }
 
     private static void denied(ValidatableResponse response, String action) {

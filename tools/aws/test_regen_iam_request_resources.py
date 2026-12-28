@@ -3540,6 +3540,30 @@ def test_resource_keys_are_the_reference_keys_a_member_of_the_types_shape_names(
         "ec2:NetworkInterfaceID": {"member": "NetworkInterfaceId"}, "ec2:Vpc": {"member": "VpcId", "arn": "vpc"}}}}
 
 
+def test_an_arn_key_no_member_names_is_the_member_named_as_the_key_with_arn_after_it(monkeypatch):
+    model = {"shapes": {
+        "ServiceDeployment": {"type": "structure", "members": {
+            "serviceDeploymentArn": {"shape": "String"}, "clusterArn": {"shape": "String"},
+            "serviceArn": {"shape": "String"}, "alarmArn": {"shape": "Names"}}},
+        "String": {"type": "string"}, "Names": {"type": "list", "member": {"shape": "String"}}}}
+    monkeypatch.setattr(r, "load_models", lambda data, clients: {"ecs": model})
+    monkeypatch.setattr(r, "RECORD_KEY_SOURCES", {})
+    document = {"Name": "ecs", "ConditionKeys": [
+        {"Name": "ecs:cluster", "Types": ["ARN"]}, {"Name": "ecs:service", "Types": ["String"]},
+        {"Name": "ecs:alarm", "Types": ["ARN"]}, {"Name": "ecs:gateway", "Types": ["ARN"]}],
+        "Resources": [{"Name": "service-deployment",
+                       "ARNFormats": ["arn:${Partition}:ecs:${Region}:${Account}:service-deployment/${Id}"],
+                       "ConditionKeys": ["aws:ResourceTag/${TagKey}", "ecs:cluster", "ecs:service", "ecs:alarm",
+                                         "ecs:gateway"]}]}
+    # The member holds the ARN the key gives, read as it stands; a key typed as no ARN, a list member and an ARN key
+    # no such member names are left out.
+    expected = {"ecs": {"service-deployment": {"ecs:cluster": {"member": "clusterArn"}}}}
+    assert r.resource_keys([document], Path("."), {"ecs": ["ecs"]}) == expected
+    # In a namespace STRUCTURE_KEYS opts in, the member holding the ARN goes before a structure's reading.
+    monkeypatch.setattr(r, "STRUCTURE_KEYS", ("ecs",))
+    assert r.resource_keys([document], Path("."), {"ecs": ["ecs"]}) == expected
+
+
 def test_a_key_no_member_names_may_name_a_field_of_a_structure_the_types_shape_holds(monkeypatch):
     model = {"shapes": {
         "Instance": {"type": "structure", "members": {
@@ -5175,6 +5199,16 @@ def test_the_vendored_table_reads_create_token_with_iam_on_the_application_its_c
     entry = json.loads(r.OUTPUT.read_text(encoding="utf-8"))["operations"]["sso-oauth:CreateTokenWithIAM"]
     assert [{key: resource[key] for key in ("types", "arn")} for resource in entry["resources"]] == [
         {"types": ["Application"], "arn": "clientId"}]
+
+
+def test_the_vendored_table_reads_the_cluster_service_and_daemon_keys_from_the_arns_ecs_records_hold():
+    keys = json.loads(r.OUTPUT.read_text(encoding="utf-8"))["resourceKeys"]
+    by_service = {"ecs:cluster": {"member": "clusterArn"}, "ecs:service": {"member": "serviceArn"}}
+    assert keys["ecs"] == {
+        "daemon-deployment": {"ecs:cluster": {"member": "clusterArn"}},
+        "daemon-revision": {"ecs:cluster": {"member": "clusterArn"}, "ecs:daemon": {"member": "daemonArn"}},
+        "service-deployment": by_service, "service-revision": by_service}
+    assert keys["ec2"]["capacity-reservation"]["ec2:PlacementGroup"] == {"member": "PlacementGroupArn"}
 
 
 def test_a_creates_subject_can_be_its_sole_arn_variable_for_an_abbreviated_type():
