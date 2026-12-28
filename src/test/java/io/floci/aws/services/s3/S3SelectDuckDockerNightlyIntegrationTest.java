@@ -13,6 +13,8 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -119,6 +121,22 @@ class S3SelectDuckDockerNightlyIntegrationTest {
                 """, records);
     }
 
+    /** DuckDB detects a delimiter, here the comma each line holds, unless the statement names one. */
+    @ParameterizedTest
+    @ValueSource(strings = {"\t", ";", "'", "\\"})
+    void aCsvObjectIsReadWithTheDelimiterTheRequestNames(String delimiter) {
+        String bucket = "select-delimiter-" + suffix;
+        createBucket(null, bucket);
+        put(null, bucket, "rows.csv", String.join(delimiter, "a,b", "c") + "\n" + String.join(delimiter, "1,2", "3")
+                + "\n" + String.join(delimiter, "4,5", "") + "\n");
+
+        String records = select(null, bucket, "rows.csv", "SELECT * FROM S3Object",
+                "<CSV><FileHeaderInfo>USE</FileHeaderInfo><FieldDelimiter>" + delimiter + "</FieldDelimiter></CSV>",
+                "<CSV><FieldDelimiter>|</FieldDelimiter></CSV>");
+
+        assertEquals("1,2|3\n4,5|\n", records);
+    }
+
     @Test
     void duckDbSqlIsRefusedWithTheS3SelectError() {
         String bucket = "select-refused-" + suffix;
@@ -143,16 +161,26 @@ class S3SelectDuckDockerNightlyIntegrationTest {
     }
 
     private String select(String authorization, String bucket, String key, String expression) {
-        byte[] stream = selectRequest(authorization, bucket, key, expression)
+        return select(authorization, bucket, key, expression, JSON, JSON);
+    }
+
+    private String select(String authorization, String bucket, String key, String expression, String input,
+                          String output) {
+        byte[] stream = selectRequest(authorization, bucket, key, expression, input, output)
                 .then().statusCode(200).extract().asByteArray();
         return EventStreamMessages.records(EventStreamMessages.decode(stream));
     }
 
     private Response selectRequest(String authorization, String bucket, String key, String expression) {
+        return selectRequest(authorization, bucket, key, expression, JSON, JSON);
+    }
+
+    private Response selectRequest(String authorization, String bucket, String key, String expression, String input,
+                                   String output) {
         return request(authorization)
                 .queryParam("select", "")
                 .queryParam("select-type", "2")
-                .body(S3SelectRequests.body(expression, JSON, JSON))
+                .body(S3SelectRequests.body(expression, input, output))
                 .post("/" + bucket + "/" + encodedKey(key));
     }
 

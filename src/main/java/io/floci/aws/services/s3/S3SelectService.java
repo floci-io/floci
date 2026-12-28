@@ -38,6 +38,8 @@ public class S3SelectService {
     // Records are written out in events of about this size, so the response never holds them all.
     private static final int RECORDS_EVENT_SIZE = 64 * 1024;
 
+    private static final String INPUT_FIELD_DELIMITER = "InputSerialization.CSV.FieldDelimiter";
+
     private final ObjectMapper objectMapper;
     private final FlociDuckClient duckClient;
 
@@ -84,6 +86,7 @@ public class S3SelectService {
             S3SelectSql.checkLength(expression);
             String fileHeaderInfo = XmlParser.extractFirst(requestXml, "FileHeaderInfo", "NONE");
             String inputType = detectType(requestXml, "InputSerialization");
+            String fieldDelimiter = S3SelectOutput.delimiter(requestXml, INPUT_FIELD_DELIMITER, null);
             String detectedOutput = detectType(requestXml, "OutputSerialization");
             S3SelectOutput output = S3SelectOutput.of(detectedOutput != null ? detectedOutput : "CSV", requestXml);
 
@@ -92,9 +95,9 @@ public class S3SelectService {
                         duckCredential, output);
                 return answered(read, result, output, object.getSize());
             }
-            if (duckClient.isAvailable() && canUseDuck(inputType, fileHeaderInfo)) {
-                String result = selectViaDuck(object, expression, reader(object, inputType), duckCredential,
-                        output);
+            if (duckClient.isAvailable() && canUseDuck(inputType, fileHeaderInfo, fieldDelimiter)) {
+                String result = selectViaDuck(object, expression, reader(object, inputType, fieldDelimiter),
+                        duckCredential, output);
                 return answered(read, result, output, object.getSize());
             }
             boolean evaluated = "CSV".equals(inputType) || "JSON".equals(inputType);
@@ -111,8 +114,9 @@ public class S3SelectService {
                             BufferedReader reader = new BufferedReader(
                                     new InputStreamReader(body, StandardCharsets.UTF_8));
                             if ("CSV".equals(inputType)) {
-                                S3SelectEvaluator.evaluateCsv(reader, query, fileHeaderInfo, objectMapper,
-                                        output, records::record);
+                                S3SelectEvaluator.evaluateCsv(reader, query, fileHeaderInfo,
+                                        fieldDelimiter == null ? "," : fieldDelimiter, objectMapper, output,
+                                        records::record);
                             } else {
                                 S3SelectEvaluator.evaluateJson(reader, query, objectMapper, output,
                                         records::record);
@@ -161,19 +165,24 @@ public class S3SelectService {
     /**
      * Duck handles CSV with USE headers (named columns) and all JSON.
      * CSV NONE/IGNORE use _N positional refs that DuckDB doesn't natively support,
-     * so those fall back to the Java evaluator.
+     * so those fall back to the Java evaluator, as does a FieldDelimiter of several characters: DuckDB
+     * refuses one over 4 bytes and reads a backslash and a t as a tab.
      */
-    private static boolean canUseDuck(String inputType, String fileHeaderInfo) {
+    private static boolean canUseDuck(String inputType, String fileHeaderInfo, String fieldDelimiter) {
         if ("JSON".equals(inputType)) {
             return true;
         }
-        return "CSV".equals(inputType) && "USE".equals(fileHeaderInfo);
+        return "CSV".equals(inputType) && "USE".equals(fileHeaderInfo)
+                && (fieldDelimiter == null || fieldDelimiter.codePointCount(0, fieldDelimiter.length()) == 1);
     }
 
-    private static String reader(S3Object object, String inputType) {
-        return "JSON".equals(inputType)
-                ? "read_json_auto(" + objectPath(object) + ")"
-                : "read_csv(" + objectPath(object) + ", header=true, null_padding=true)";
+    /** The DuckDB table function that reads {@code object}. It detects a CSV delimiter the request does not name. */
+    private static String reader(S3Object object, String inputType, String fieldDelimiter) {
+        if ("JSON".equals(inputType)) {
+            return "read_json_auto(" + objectPath(object) + ")";
+        }
+        String delimiter = fieldDelimiter == null ? "" : ", delim=" + FlociDuckClient.literal(fieldDelimiter);
+        return "read_csv(" + objectPath(object) + ", header=true, null_padding=true" + delimiter + ")";
     }
 
     private static String objectPath(S3Object object) {
