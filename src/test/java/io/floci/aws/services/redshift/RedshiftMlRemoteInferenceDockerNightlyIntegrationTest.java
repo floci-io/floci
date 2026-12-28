@@ -1,15 +1,14 @@
 package io.floci.aws.services.redshift;
 
 import io.floci.aws.core.common.JacksonConfig;
-import io.floci.aws.services.redshift.model.Cluster;
 import io.floci.aws.services.redshiftdata.RedshiftDataService;
 import io.floci.aws.services.sagemaker.SageMakerService;
 import io.floci.aws.testing.DockerAvailability;
 import io.floci.aws.testing.FakeSageMakerContainer;
+import io.floci.aws.testing.RedshiftTestCluster;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
-import org.awaitility.Awaitility;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeAll;
@@ -28,18 +27,15 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.sql.Types;
-import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.Set;
-import java.util.UUID;
 import java.util.stream.Collectors;
 
-import static io.floci.aws.services.redshift.RedshiftConnections.waitForConnection;
+import static io.floci.aws.services.redshift.RedshiftDataStatements.awaitDataStatement;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -60,7 +56,6 @@ class RedshiftMlRemoteInferenceDockerNightlyIntegrationTest {
     private static final String ENDPOINT = "scoring-endpoint";
     private static final String ROLE_ARN = "arn:aws:iam::000000000000:role/MlItRole";
     private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
-    private static final Set<String> FINAL_STATUSES = Set.of("FINISHED", "FAILED", "ABORTED");
 
     @Inject
     RedshiftService redshiftService;
@@ -72,8 +67,7 @@ class RedshiftMlRemoteInferenceDockerNightlyIntegrationTest {
     SageMakerService sageMakerService;
 
     private FakeSageMakerContainer endpoint;
-    private String clusterId;
-    private Cluster cluster;
+    private RedshiftTestCluster cluster;
 
     @BeforeAll
     static void requireDocker() throws InterruptedException {
@@ -85,15 +79,14 @@ class RedshiftMlRemoteInferenceDockerNightlyIntegrationTest {
         endpoint = FakeSageMakerContainer.start();
         when(sageMakerService.endpoint(ACCOUNT, REGION, ENDPOINT))
                 .thenReturn(Optional.of(endpoint.endpoint(ENDPOINT)));
-        clusterId = "it-ml-" + UUID.randomUUID().toString().substring(0, 8);
-        cluster = redshiftService.createCluster(clusterId, "dc2.large", "admin", "Secret123");
+        cluster = RedshiftTestCluster.create(redshiftService, "it-ml");
     }
 
     @AfterEach
     void cleanUp() {
         endpoint.close();
         if (cluster != null) {
-            redshiftService.deleteCluster(clusterId);
+            cluster.close();
         }
     }
 
@@ -146,7 +139,7 @@ class RedshiftMlRemoteInferenceDockerNightlyIntegrationTest {
     @Timeout(120)
     void scoresScalarRowsAsCsvInBatchesAcrossStatementKinds() throws Exception {
         endpoint.respond(RedshiftMlRemoteInferenceDockerNightlyIntegrationTest::doubleLastField);
-        try (Connection connection = waitForConnection(cluster, "admin", "Secret123");
+        try (Connection connection = cluster.connect(RedshiftTestCluster.MASTER_USER);
              Statement statement = connection.createStatement()) {
             statement.execute(createModel("churn", "predict_churn(VARCHAR, INT) RETURNS INT",
                     " SETTINGS (MAX_BATCH_ROWS 2)"));
@@ -187,12 +180,12 @@ class RedshiftMlRemoteInferenceDockerNightlyIntegrationTest {
         }
 
         ObjectNode request = JSON.createObjectNode();
-        request.put("ClusterIdentifier", clusterId);
+        request.put("ClusterIdentifier", cluster.identifier());
         request.put("Database", "dev");
-        request.put("DbUser", "admin");
+        request.put("DbUser", RedshiftTestCluster.MASTER_USER);
         request.put("Sql", "SELECT predict_churn('eve', 30)");
         String statementId = redshiftDataService.executeStatement(request, REGION).get("Id").asString();
-        ObjectNode described = awaitDataStatement(statementId);
+        ObjectNode described = awaitDataStatement(redshiftDataService, statementId);
         assertEquals("FINISHED", described.get("Status").asString(), described.toString());
         ObjectNode result = redshiftDataService.getStatementResult(JSON.createObjectNode().put("Id", statementId));
         assertEquals(60L, result.get("Records").get(0).get(0).get("longValue").asLong());
@@ -202,7 +195,7 @@ class RedshiftMlRemoteInferenceDockerNightlyIntegrationTest {
     @Timeout(120)
     void sendsSuperAsOneJsonDocumentOrAsJsonLines() throws Exception {
         endpoint.respond(RedshiftMlRemoteInferenceDockerNightlyIntegrationTest::incrementDocuments);
-        try (Connection connection = waitForConnection(cluster, "admin", "Secret123");
+        try (Connection connection = cluster.connect(RedshiftTestCluster.MASTER_USER);
              Statement statement = connection.createStatement()) {
             statement.execute(createModel("single", "score_single(SUPER) RETURNS SUPER",
                     " SETTINGS (MAX_BATCH_ROWS 1)"));
@@ -228,7 +221,7 @@ class RedshiftMlRemoteInferenceDockerNightlyIntegrationTest {
     @Test
     @Timeout(120)
     void anEndpointErrorFailsTheStatementAndLeavesTheSessionUsable() throws Exception {
-        try (Connection connection = waitForConnection(cluster, "admin", "Secret123");
+        try (Connection connection = cluster.connect(RedshiftTestCluster.MASTER_USER);
              Statement statement = connection.createStatement()) {
             statement.execute(createModel("churn", "predict_churn(INT) RETURNS INT", ""));
             statement.execute(createModel("orphan", "predict_orphan(INT) RETURNS INT", "")
@@ -257,7 +250,7 @@ class RedshiftMlRemoteInferenceDockerNightlyIntegrationTest {
     @Test
     @Timeout(120)
     void showsAndDropsAModelWithItsFunction() throws Exception {
-        try (Connection connection = waitForConnection(cluster, "admin", "Secret123");
+        try (Connection connection = cluster.connect(RedshiftTestCluster.MASTER_USER);
              Statement statement = connection.createStatement()) {
             statement.execute(createModel("churn", "predict_churn(VARCHAR, INT) RETURNS INT",
                     " SETTINGS (MAX_BATCH_ROWS 50)"));
@@ -304,15 +297,15 @@ class RedshiftMlRemoteInferenceDockerNightlyIntegrationTest {
     @Test
     @Timeout(120)
     void onlyItsOwnerManagesAModelAndDroppingTheSchemaRemovesIt() throws Exception {
-        try (Connection admin = waitForConnection(cluster, "admin", "Secret123");
+        try (Connection admin = cluster.connect(RedshiftTestCluster.MASTER_USER);
              Statement statement = admin.createStatement()) {
-            statement.execute("CREATE ROLE ml_alice LOGIN PASSWORD 'Secret123'");
-            statement.execute("CREATE ROLE ml_bob LOGIN PASSWORD 'Secret123'");
+            statement.execute("CREATE ROLE ml_alice LOGIN PASSWORD '" + RedshiftTestCluster.PASSWORD + "'");
+            statement.execute("CREATE ROLE ml_bob LOGIN PASSWORD '" + RedshiftTestCluster.PASSWORD + "'");
             statement.execute("CREATE SCHEMA ml AUTHORIZATION ml_alice");
 
-            try (Connection aliceConnection = waitForConnection(cluster, "ml_alice", "Secret123");
+            try (Connection aliceConnection = cluster.connect("ml_alice");
                  Statement alice = aliceConnection.createStatement();
-                 Connection bobConnection = waitForConnection(cluster, "ml_bob", "Secret123");
+                 Connection bobConnection = cluster.connect("ml_bob");
                  Statement bob = bobConnection.createStatement()) {
                 alice.execute(createModel("ml.churn", "predict_churn(INT) RETURNS INT", ""));
                 assertEquals(List.of("ml.churn"), modelNames(alice));
@@ -355,13 +348,5 @@ class RedshiftMlRemoteInferenceDockerNightlyIntegrationTest {
             }
         }
         return names;
-    }
-
-    private ObjectNode awaitDataStatement(String statementId) {
-        ObjectNode describe = JSON.createObjectNode().put("Id", statementId);
-        return Awaitility.await().atMost(Duration.ofSeconds(30)).pollDelay(Duration.ZERO)
-                .pollInterval(Duration.ofMillis(50))
-                .until(() -> redshiftDataService.describeStatement(describe),
-                        status -> FINAL_STATUSES.contains(status.get("Status").asString()));
     }
 }
