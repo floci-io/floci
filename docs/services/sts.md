@@ -340,7 +340,7 @@ intersection of the role's identity-based policy and the session policies"
 has to allow a request, and a `Deny` in any of them refuses it. Each is a policy managed by AWS or one of the account
 of the role or user; an ARN of neither, or of something else than a policy, is refused with `ValidationError`. A policy
 is read at its default version when a request is made, so a change to it holds for a session made before, and one
-deleted since allows nothing.
+deleted since allows nothing, also once another policy is created under its ARN.
 
 A session minted with another session's temporary credentials, which AWS does not accept here, with an inactive access
 key or one that belongs to another account, or by an IAM user since deleted and recreated under the same name, is not

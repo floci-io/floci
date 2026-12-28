@@ -14,6 +14,7 @@ import io.floci.aws.services.iam.model.InstanceProfile;
 import io.floci.aws.services.iam.model.OpenIDConnectProvider;
 import io.floci.aws.services.iam.model.SessionCredential;
 import io.floci.aws.services.iam.model.VirtualMfaDevice;
+import io.floci.aws.testing.IamTestPolicies;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.PersistentStorage;
 import io.floci.core.storage.StorageBackend;
@@ -192,6 +193,23 @@ class IamServicePersistenceTest {
         IamService restarted = newService(dir);
 
         assertTrue(restarted.findSecretKey(accessKeyId, "legacy-session-token").isEmpty());
+    }
+
+    /** Floci gives a policy managed by AWS a new unique ID at each start, and an account's policy keeps its own. */
+    @Test
+    void aSessionKeepsItsManagedPoliciesAfterRestart(@TempDir Path dir) {
+        String account = "000000000000";
+        String readOnly = "arn:aws:iam::aws:policy/AmazonSSMReadOnlyAccess";
+        IamService first = newService(dir);
+        String role = first.createRole("R", "/", EMPTY_POLICY_DOCUMENT, null, 0, null).getArn();
+        IamPolicy own = first.createPolicy("own", "/", null, IamTestPolicies.policyDocument("own"), null);
+        first.registerSession("ASIAMANAGED", "secret", "token", role, Instant.now().plusSeconds(3600), null, account);
+        first.recordManagedSessionPolicies("ASIAMANAGED",
+                List.of(first.managedPolicy(account, readOnly).orElseThrow(), own));
+
+        assertEquals(List.of(first.getPolicyVersion(readOnly, first.getPolicy(readOnly).getDefaultVersionId())
+                        .getDocument(), own.getDefaultDocument()),
+                newService(dir).resolveCallerContext("ASIAMANAGED").sessionPolicyDocuments());
     }
 
     @Test

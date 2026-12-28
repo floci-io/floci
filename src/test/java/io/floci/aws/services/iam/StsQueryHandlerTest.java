@@ -473,6 +473,30 @@ class StsQueryHandlerTest {
         assertFalse(StsRequestShapes.hasMember("AssumeRoleWithWebIdentity", "TransitiveTagKeys"));
     }
 
+    @ParameterizedTest
+    @CsvSource({"AssumeRole, policy/missing", "AssumeRole, user/managed",
+            "GetFederationToken, policy/missing", "GetFederationToken, user/managed"})
+    void anArnOfNoManagedPolicyLeavesNoSession(String action, String resource) {
+        IamRole role = new IamRole();
+        role.setRoleName("TestRole");
+        role.setArn("arn:aws:iam::000000000000:role/TestRole");
+        IamService service = mock(IamService.class);
+        when(service.findRole(anyString(), anyString())).thenReturn(Optional.of(role));
+        StsQueryHandler handler = newHandler(service, new RegionResolver(REGION, "000000000000"));
+        setCaller(handler, "AKIAlongterm", "-");
+        MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
+        params.putSingle("RoleArn", role.getArn());
+        params.putSingle("RoleSessionName", "managed");
+        params.putSingle("Name", "managed");
+        params.putSingle("PolicyArns.member.1.arn", "arn:aws:iam::000000000000:" + resource);
+
+        AwsException refused = assertThrows(AwsException.class, () -> handler.handle(action, params));
+
+        assertEquals("ValidationError", refused.getErrorCode());
+        verify(service, never()).registerSession(any(), any(), any(), any(), any(), any(), any(), any(), any());
+        verify(service, never()).registerIssuedSession(any(), any(), any(), any(), any(), any(), any(), any());
+    }
+
     /**
      * The tags the request's own {@code Tags} member carries are recorded on the session the
      * operation mints, which is what its requests then publish as {@code aws:PrincipalTag}. An

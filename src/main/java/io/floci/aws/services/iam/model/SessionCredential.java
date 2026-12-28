@@ -32,6 +32,8 @@ public class SessionCredential {
      * inline one does. Empty for a session made with none and for one stored before Floci recorded them.
      */
     private List<String> managedSessionPolicyArns = List.of();
+    /** The unique IDs those policies had then, so one created again under the same ARN is not it. */
+    private List<String> managedSessionPolicyIds = List.of();
     /**
      * Account of the caller that minted this session, captured at mint time. Used to route
      * temporary credentials that carry no role ARN (e.g. GetSessionToken) back to the caller. A
@@ -218,6 +220,12 @@ public class SessionCredential {
     public void setManagedSessionPolicyArns(List<String> managedSessionPolicyArns) {
         this.managedSessionPolicyArns =
                 managedSessionPolicyArns == null ? List.of() : List.copyOf(managedSessionPolicyArns);
+    }
+
+    public List<String> getManagedSessionPolicyIds() { return managedSessionPolicyIds; }
+    public void setManagedSessionPolicyIds(List<String> managedSessionPolicyIds) {
+        this.managedSessionPolicyIds =
+                managedSessionPolicyIds == null ? List.of() : List.copyOf(managedSessionPolicyIds);
     }
 
     public String getOriginAccountId() { return originAccountId; }

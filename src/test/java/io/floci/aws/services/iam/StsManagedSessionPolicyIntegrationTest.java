@@ -118,6 +118,20 @@ class StsManagedSessionPolicyIntegrationTest {
         assertRefused(session, LIST_DOCUMENTS);
     }
 
+    @Test
+    void aPolicyCreatedAgainUnderTheArnIsNotTheOneTheSessionWasMadeWith() {
+        String policy = policy(ACCOUNT, statement("Allow", "ssm:" + DESCRIBE_PARAMETERS, "*"));
+        Session session = roleSession(ACCOUNT, null, policy);
+        assertServed(session, DESCRIBE_PARAMETERS);
+
+        EnforcementFixtures.removePolicy(baseUri.getPort(), auth(ACCOUNT, "iam"), policy);
+        assertEquals(policy, policy(ACCOUNT, policy.substring(policy.lastIndexOf('/') + 1),
+                statement("Allow", "ssm:*", "*")));
+
+        assertRefused(session, DESCRIBE_PARAMETERS);
+        assertServed(roleSession(ACCOUNT, null, policy), DESCRIBE_PARAMETERS);
+    }
+
     /** A role of {@link #ACCOUNT} that may do everything in Systems Manager and that {@code caller} may assume. */
     private String role(String caller) {
         String trust = policyOf("{\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"" + caller
@@ -155,8 +169,12 @@ class StsManagedSessionPolicyIntegrationTest {
     }
 
     private String policy(String account, String statement) {
+        return policy(account, uniqueName("managed"), statement);
+    }
+
+    private String policy(String account, String name, String statement) {
         String arn = EnforcementFixtures.query(baseUri.getPort(), auth(account, "iam"), "CreatePolicy",
-                        "PolicyName", uniqueName("managed"), "PolicyDocument", policyOf(statement))
+                        "PolicyName", name, "PolicyDocument", policyOf(statement))
                 .statusCode(200).extract().path("CreatePolicyResponse.CreatePolicyResult.Policy.Arn");
         cleanup.register(() -> EnforcementFixtures.removePolicy(baseUri.getPort(), auth(account, "iam"), arn));
         return arn;

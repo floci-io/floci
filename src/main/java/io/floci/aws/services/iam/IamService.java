@@ -5850,13 +5850,14 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         });
     }
 
-    /** Records the managed session policies the request that made the session named, by their ARNs. */
-    public void recordManagedSessionPolicies(String sessionAccessKeyId, List<String> policyArns) {
-        if (sessionAccessKeyId == null || policyArns.isEmpty()) {
+    /** Records the managed session policies the request that made the session named, by their ARNs and unique IDs. */
+    void recordManagedSessionPolicies(String sessionAccessKeyId, List<IamPolicy> managed) {
+        if (sessionAccessKeyId == null || managed.isEmpty()) {
             return;
         }
         sessions.get(sessionAccessKeyId).ifPresent(session -> {
-            session.setManagedSessionPolicyArns(policyArns);
+            session.setManagedSessionPolicyArns(managed.stream().map(IamPolicy::getArn).toList());
+            session.setManagedSessionPolicyIds(managed.stream().map(IamPolicy::getPolicyId).toList());
             sessions.put(sessionAccessKeyId, session);
         });
     }
@@ -7353,21 +7354,21 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     /**
      * The document of each managed session policy {@code session} was made with: the policy's default version now, read
      * in the account of the session's role or user. A policy deleted since allows nothing, and so still restricts the
-     * session.
+     * session, also once another one has its ARN. A policy managed by AWS is known by its ARN alone: it is never
+     * deleted, and Floci gives it a new ID at each start.
      */
     private List<String> managedSessionPolicies(SessionCredential session) {
         String accountId = AwsArnUtils.accountOrDefault(session.getRoleArn(), regionResolver.getAccountId());
         return session.getManagedSessionPolicyArns().stream()
-                .map(arn -> managedPolicy(accountId, arn).map(IamPolicy::getDefaultDocument).orElse(ALLOWS_NOTHING))
+                .map(arn -> managedPolicy(accountId, arn)
+                        .filter(policy -> AwsManagedPolicies.isManagedPolicyArn(arn)
+                                || session.getManagedSessionPolicyIds().contains(policy.getPolicyId()))
+                        .map(IamPolicy::getDefaultDocument).orElse(ALLOWS_NOTHING))
                 .toList();
     }
 
-    /** Whether {@code arn} names a policy managed by AWS or one that {@code accountId} holds. */
-    boolean holdsManagedPolicy(String accountId, String arn) {
-        return managedPolicy(accountId, arn).isPresent();
-    }
-
-    private Optional<IamPolicy> managedPolicy(String accountId, String arn) {
+    /** The policy {@code arn} names, one managed by AWS or one that {@code accountId} holds. */
+    Optional<IamPolicy> managedPolicy(String accountId, String arn) {
         return AwsManagedPolicies.isManagedPolicyArn(arn) ? resolvePolicy(arn)
                 : AccountAwareStorageBackend.readInAccount(policies, accountId, arn);
     }
