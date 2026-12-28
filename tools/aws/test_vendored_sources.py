@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import email.message
+import http.client
 import io
 import json
 import urllib.error
@@ -167,6 +168,33 @@ def test_an_answer_of_a_gateway_is_asked_again_too(status):
     assert asked == [URL, URL]
 
 
+@pytest.mark.parametrize("failure", [
+    ConnectionResetError(104, "Connection reset by peer"),
+    http.client.RemoteDisconnected("Remote end closed connection without response"),
+    urllib.error.URLError(ConnectionRefusedError(111, "Connection refused")),
+])
+def test_a_page_whose_connection_is_refused_or_reset_is_asked_again(failure):
+    opener, asked = _answers(failure, b"the page")
+    slept: list[float] = []
+
+    assert vendored_sources.fetch_bytes(URL, opener=opener, sleep=slept.append) == b"the page"
+    assert slept == [2.0]
+    assert asked == [URL, URL]
+
+
+def test_a_connection_reset_while_the_page_is_read_is_asked_again():
+    class Reset(io.BytesIO):
+        def read(self, *args):
+            raise ConnectionResetError(104, "Connection reset by peer")
+
+    responses = [Reset(), io.BytesIO(b"the page")]
+    slept: list[float] = []
+
+    assert vendored_sources.fetch_bytes(URL, opener=lambda request, timeout: responses.pop(0),
+                                        sleep=slept.append) == b"the page"
+    assert slept == [2.0]
+
+
 def test_without_a_retry_after_each_wait_is_twice_the_last():
     opener, asked = _answers(_refused(429), _refused(503), *[_refused(429)] * 3, b"the page")
     slept: list[float] = []
@@ -210,14 +238,19 @@ def test_a_single_wait_past_the_bound_fails_at_once():
     assert len(asked) == 1
 
 
-def test_any_other_failure_is_raised_at_once_and_not_asked_again():
-    opener, asked = _answers(_refused(404), b"the page")
+@pytest.mark.parametrize("failure", [
+    _refused(404),
+    urllib.error.URLError(OSError(-2, "Name or service not known")),
+    TimeoutError("The read operation timed out"),
+])
+def test_any_other_failure_is_raised_at_once_and_not_asked_again(failure):
+    opener, asked = _answers(failure, b"the page")
     slept: list[float] = []
 
-    with pytest.raises(urllib.error.HTTPError) as failed:
+    with pytest.raises(OSError) as failed:
         vendored_sources.fetch_bytes(URL, opener=opener, sleep=slept.append)
 
-    assert failed.value.code == 404
+    assert failed.value is failure
     assert slept == []
     assert len(asked) == 1
 
