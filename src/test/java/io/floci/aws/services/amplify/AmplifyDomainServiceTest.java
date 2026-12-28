@@ -19,6 +19,7 @@ import io.floci.aws.services.route53.Route53Service;
 import io.floci.aws.services.route53.model.ResourceRecord;
 import io.floci.aws.services.route53.model.ResourceRecordSet;
 import io.floci.aws.services.s3.S3Service;
+import io.floci.aws.services.wafv2.WafV2Service;
 import io.floci.aws.testing.MutableClock;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -100,7 +101,7 @@ class AmplifyDomainServiceTest {
                 AccountAwareStorageBackend.inMemory(ACCOUNT),
                 new AmplifyJobStore(AccountAwareStorageBackend.inMemory(ACCOUNT), mock(S3Service.class), regions,
                         mock(AmplifyBuilder.class), mock(AmplifyCompute.class)),
-                new AmplifyVisits(), domains, regions, certificates);
+                new AmplifyVisits(), domains, regions, certificates, mock(WafV2Service.class));
         service = new AmplifyDomainService(amplify, domains, acm, regions, config);
         appId = app();
     }

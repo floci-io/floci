@@ -10,6 +10,7 @@ import io.floci.aws.services.acm.model.ResourceRecord;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.route53.Route53Service;
 import io.floci.aws.services.s3.S3Service;
+import io.floci.aws.services.wafv2.WafV2Service;
 import io.floci.aws.testing.MutableClock;
 
 import java.util.Optional;
@@ -47,7 +48,7 @@ public record AmplifyTestServices(AmplifyService amplify, AmplifyDomainService d
                 AccountAwareStorageBackend.inMemory(account),
                 new AmplifyJobStore(AccountAwareStorageBackend.inMemory(account), mock(S3Service.class), regions,
                         mock(AmplifyBuilder.class), mock(AmplifyCompute.class)),
-                new AmplifyVisits(), store, regions, mock(TlsCertificateManager.class));
+                new AmplifyVisits(), store, regions, mock(TlsCertificateManager.class), mock(WafV2Service.class));
         return new AmplifyTestServices(amplify, new AmplifyDomainService(amplify, store, acm, regions, config));
     }
 }

@@ -14,6 +14,7 @@ import io.floci.aws.services.lambda.zip.ZipExtractor;
 import io.floci.aws.services.s3.PreSignedUrlGenerator;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.S3Object;
+import io.floci.aws.services.wafv2.WafV2Service;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -78,7 +79,7 @@ class AmplifyStartJobTest {
         amplify = new AmplifyService(AccountAwareStorageBackend.inMemory(ACCOUNT),
                 AccountAwareStorageBackend.inMemory(ACCOUNT), AccountAwareStorageBackend.inMemory(ACCOUNT),
                 AccountAwareStorageBackend.inMemory(ACCOUNT), jobs, new AmplifyVisits(),
-                mock(AmplifyDomainStore.class), regions, mock(TlsCertificateManager.class));
+                mock(AmplifyDomainStore.class), regions, mock(TlsCertificateManager.class), mock(WafV2Service.class));
         deployments = new AmplifyDeploymentService(amplify, jobs, new AmplifySiteFiles(s3, new ZipExtractor()), builder,
                 urls, regions, Clock.systemUTC(), workers::add, "http://floci.example");
         when(s3.ownsBucket(anyString())).thenReturn(true);
