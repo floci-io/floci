@@ -2982,6 +2982,7 @@
     ],
     "payment-cryptography:ExportKey": [
       "payment-cryptography:CertificateAuthorityPublicKeyIdentifier",
+      "payment-cryptography:ExportDukptInitialKey",
       "payment-cryptography:ExportKeyMaterial",
       "payment-cryptography:PrivateKeyIdentifier",
       "payment-cryptography:SigningKeyIdentifier",
@@ -6287,6 +6288,9 @@
     ],
     "payment-cryptography:DeriveKeyUsage": [
       "String"
+    ],
+    "payment-cryptography:ExportDukptInitialKey": [
+      "Bool"
     ],
     "payment-cryptography:ExportKeyMaterial": [
       "String"
@@ -13491,6 +13495,9 @@
         "KeyMaterial.DiffieHellmanTr31KeyBlock.CertificateAuthorityPublicKeyIdentifier",
         "KeyMaterial.KeyCryptogram.CertificateAuthorityPublicKeyIdentifier",
         "KeyMaterial.Tr34KeyBlock.CertificateAuthorityPublicKeyIdentifier"
+      ],
+      "payment-cryptography:ExportDukptInitialKey": [
+        "ExportAttributes.*()"
       ],
       "payment-cryptography:ExportKeyMaterial": [
         "KeyMaterial.*()"
@@ -23702,6 +23709,11 @@
       "kms:MultiRegionKeyType": {
         "true": "PRIMARY"
       }
+    },
+    "payment-cryptography:ExportKey": {
+      "payment-cryptography:ExportDukptInitialKey": {
+        "ExportDukptInitialKey": "true"
+      }
     }
   },
   "apiValues": {
@@ -24789,6 +24801,9 @@
     "kms:GrantConstraintType": [
       "EncryptionContextEquals",
       "EncryptionContextSubset"
+    ],
+    "payment-cryptography:ExportDukptInitialKey": [
+      "ExportDukptInitialKey"
     ],
     "payment-cryptography:ExportKeyMaterial": [
       "Tr34KeyBlock",

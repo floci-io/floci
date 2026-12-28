@@ -67,6 +67,14 @@ public class Gen3Site {
             return alias == null ? deployment.accountId() : alias.accountId();
         }
 
+        String appName() {
+            return alias == null ? deployment.appName() : alias.appName();
+        }
+
+        String environmentName() {
+            return alias == null ? deployment.environmentName() : alias.environmentName();
+        }
+
         String region() {
             return alias == null ? deployment.region() : alias.region();
         }

@@ -333,4 +333,30 @@ class S3SelectTest {
                 .csv(CSVOutput.builder().fieldDelimiter("\t").build()).build();
         assertThat(select(key, expression, in, tabs)).isEqualTo(expected);
     }
+
+    // ── CSV input delimiters ──────────────────────────────────────────────────
+
+    static Stream<Arguments> tabSeparatedObjects() {
+        // Every line holds one comma, so a reader that takes or detects a comma as the delimiter splits it there.
+        String rows = "Smith, John;NY\n\"semi;colon\";tab\there, too\nDoe, Jane;\n";
+        return Stream.of(
+                Arguments.of(FileHeaderInfo.USE, "SELECT * FROM S3Object", rows),
+                Arguments.of(FileHeaderInfo.USE, "SELECT city FROM S3Object WHERE \"name, first\" = 'Smith, John'",
+                        "NY\n"),
+                Arguments.of(FileHeaderInfo.IGNORE, "SELECT _1, _2 FROM S3Object", rows),
+                Arguments.of(FileHeaderInfo.NONE, "SELECT * FROM S3Object", "name, first;city\n" + rows));
+    }
+
+    @ParameterizedTest(name = "{0}: {1}")
+    @MethodSource("tabSeparatedObjects")
+    @Order(21)
+    @DisplayName("CSV input: FieldDelimiter splits the fields")
+    void csvInputFieldDelimiter(FileHeaderInfo fileHeaderInfo, String expression, String expected) {
+        put("input.tsv", "name, first\tcity\nSmith, John\tNY\nsemi;colon\t\"tab\there, too\"\nDoe, Jane\t\n");
+        InputSerialization tabs = InputSerialization.builder()
+                .csv(CSVInput.builder().fileHeaderInfo(fileHeaderInfo).fieldDelimiter("\t").build()).build();
+        OutputSerialization semicolons = OutputSerialization.builder()
+                .csv(CSVOutput.builder().fieldDelimiter(";").build()).build();
+        assertThat(select("input.tsv", expression, tabs, semicolons)).isEqualTo(expected);
+    }
 }

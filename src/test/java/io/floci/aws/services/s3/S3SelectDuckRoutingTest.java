@@ -9,6 +9,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -35,7 +36,7 @@ class S3SelectDuckRoutingTest {
     private static final String OWNER = "111111111111";
     private static final S3SelectService.DuckCredential AS_OWNER = S3SelectService.DuckCredential.account(OWNER);
     private static final String JSON_IN = "<JSON/>";
-    private static final String CSV_USE = "<CSV><FileHeaderInfo>USE</FileHeaderInfo></CSV>";
+    private static final String CSV_USE = csvUse("");
     private static final String JSON_OUT = "<JSON/>";
 
     private FlociDuckClient duck;
@@ -76,6 +77,38 @@ class S3SelectDuckRoutingTest {
                 + " null_padding=true) AS s3object", S3SelectService.KEYS_AS_WRITTEN, OWNER, null, null);
         verify(duck).query("SELECT * FROM read_parquet('s3://bucket/it''s.parquet') AS s3object",
                 S3SelectService.KEYS_AS_WRITTEN, "AKIAEXAMPLE", "secret", "token");
+    }
+
+    /** The delimiter is a DuckDB string literal, so a quote in it cannot end the option. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '~', value = {
+        "~~ | ~~",
+        "<FieldDelimiter/> | ~~",
+        "<FieldDelimiter>&#9;</FieldDelimiter> | ~, delim='\t'~",
+        "<FieldDelimiter>,</FieldDelimiter> | ~, delim=','~",
+        "<FieldDelimiter>'</FieldDelimiter> | ~, delim=''''~",
+        "<FieldDelimiter>\\</FieldDelimiter> | ~, delim='\\'~",
+        "<FieldDelimiter>$</FieldDelimiter> | ~, delim='$'~",
+        "<FieldDelimiter>\uD83D\uDE00</FieldDelimiter> | ~, delim='\uD83D\uDE00'~"
+    })
+    void duckDbReadsACsvObjectWithTheDelimiterTheRequestNames(String delimiter, String option) throws IOException {
+        select("data.csv", "SELECT * FROM S3Object", csvUse(delimiter));
+
+        verify(duck).query("SELECT * FROM read_csv('s3://bucket/data.csv', header=true, null_padding=true" + option
+                + ") AS s3object", S3SelectService.KEYS_AS_WRITTEN, OWNER, null, null);
+    }
+
+    /** DuckDB takes a delimiter of up to 4 bytes, and reads a backslash and a t as a tab. */
+    @ParameterizedTest
+    @ValueSource(strings = {"', header=false) --", "::", "\\t"})
+    void aDelimiterOfSeveralCharactersIsNeverHandedToDuckDb(String delimiter) throws IOException {
+        String input = csvUse("<FieldDelimiter>" + delimiter + "</FieldDelimiter>");
+
+        byte[] stream = select("data.csv", "SELECT s.b FROM S3Object s", input, "<CSV/>", AS_OWNER,
+                "a" + delimiter + "b\n1" + delimiter + "2\n");
+
+        assertEquals("2\n", EventStreamMessages.records(EventStreamMessages.decode(stream)));
+        verify(duck, never()).query(any(), any(), any(), any(), any());
     }
 
     @Test
@@ -148,6 +181,10 @@ class S3SelectDuckRoutingTest {
         assertEquals(expected, EventStreamMessages.records(EventStreamMessages.decode(stream)));
     }
 
+    private static String csvUse(String delimiter) {
+        return "<CSV><FileHeaderInfo>USE</FileHeaderInfo>" + delimiter + "</CSV>";
+    }
+
     private String select(String key, String expression, String input) throws IOException {
         return select(key, expression, input, AS_OWNER);
     }
@@ -159,7 +196,12 @@ class S3SelectDuckRoutingTest {
 
     private byte[] select(String key, String expression, String input, String output,
                           S3SelectService.DuckCredential credential) throws IOException {
-        byte[] body = "{\"name\":\"Bob\"}\n".getBytes(StandardCharsets.UTF_8);
+        return select(key, expression, input, output, credential, "{\"name\":\"Bob\"}\n");
+    }
+
+    private byte[] select(String key, String expression, String input, String output,
+                          S3SelectService.DuckCredential credential, String content) throws IOException {
+        byte[] body = content.getBytes(StandardCharsets.UTF_8);
         S3Object object = new S3Object("bucket", key, body.length, "application/octet-stream", "\"etag\"");
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         service.select(new S3Service.ObjectRead(object, new ByteArrayInputStream(body)), credential,

@@ -537,10 +537,16 @@ def test_the_vendored_table_reads_the_payment_cryptography_keys_a_key_exchange_c
     assert members["payment-cryptography:ExportKey"]["payment-cryptography:ExportKeyMaterial"] == ["KeyMaterial.*()"]
     assert document["memberNames"]["payment-cryptography:ExportKeyMaterial"] == [
         "Tr34KeyBlock", "Tr31KeyBlock", "DiffieHellmanTr31KeyBlock", "As2805KeyCryptogram", "KeyCryptogram"]
-    # Neither row naming a member of the request is read.
+    # The key of whether an export is of a DUKPT initial key is true where it carries the member the user guide's
+    # sample of one does, and holds nothing for another member of its export attributes.
+    assert members["payment-cryptography:ExportKey"]["payment-cryptography:ExportDukptInitialKey"] == [
+        "ExportAttributes.*()"]
+    assert document["memberNames"]["payment-cryptography:ExportDukptInitialKey"] == ["ExportDukptInitialKey"]
+    assert document["memberValues"]["payment-cryptography:ExportKey"]["payment-cryptography:ExportDukptInitialKey"] \
+        == {"ExportDukptInitialKey": "true"}
+    # The row naming no member of the request is not read.
     for action in ("payment-cryptography:EncryptData", "payment-cryptography:ExportKey"):
         assert "payment-cryptography:RequestAlias" not in members.get(action, {})
-    assert "payment-cryptography:ExportDukptInitialKey" not in members["payment-cryptography:ExportKey"]
 
 
 def test_the_vendored_table_gives_each_s3_object_creation_operation_the_value_the_conditional_writes_page_does():
@@ -737,7 +743,9 @@ def test_the_vendored_table_gives_kms_multi_region_key_type_primary_on_a_create_
     document = json.loads(OUTPUT.read_text())
     assert "kms:MultiRegionKeyType" in document["actions"]["kms:CreateKey"]
     assert document["members"]["kms:CreateKey"]["kms:MultiRegionKeyType"] == ["MultiRegion"]
-    assert document["memberValues"] == {"kms:CreateKey": {"kms:MultiRegionKeyType": {"true": "PRIMARY"}}}
+    assert document["memberValues"]["kms:CreateKey"] == {"kms:MultiRegionKeyType": {"true": "PRIMARY"}}
+    assert [action for action, keys in document["memberValues"].items() if "kms:MultiRegionKeyType" in keys] == [
+        "kms:CreateKey"]
     assert not any("kms:MultiRegionKeyType" in keys for action, keys in document["members"].items()
                    if action != "kms:CreateKey")
     assert r.member_value("kms:CreateKey", "kms:MultiRegionKeyType", "True", {"boolean"}) == "true"
@@ -1975,11 +1983,52 @@ def test_the_vendored_table_reads_codebuild_paths_and_kms_encryption_context_pai
 def test_a_table_reading_a_key_typed_as_a_boolean_from_another_member_is_refused():
     document = json.loads(OUTPUT.read_text())
     document["keyTypes"]["codebuild:vpcConfig.vpcId"] = ["Bool"]
-    assert validate(document) == ["a key typed as a boolean is read from a member that holds none: "
+    assert validate(document) == ["a key typed as a boolean is read from a member that holds none, nor takes a "
+                                  "boolean for its value: "
                                   "codebuild:CreateFleet codebuild:vpcConfig.vpcId, "
                                   "codebuild:CreateProject codebuild:vpcConfig.vpcId, "
                                   "codebuild:UpdateFleet codebuild:vpcConfig.vpcId, "
                                   "codebuild:UpdateProject codebuild:vpcConfig.vpcId"]
+
+
+def test_a_key_typed_as_a_boolean_may_take_a_boolean_the_table_gives_for_a_member_holding_none():
+    document = json.loads(OUTPUT.read_text())
+    assert validate(document) == []
+    exported = document["memberValues"]["payment-cryptography:ExportKey"]
+    exported["payment-cryptography:ExportDukptInitialKey"] = {"ExportDukptInitialKey": "yes"}
+    assert validate(document) == ["a key typed as a boolean is read from a member that holds none, nor takes a "
+                                  "boolean for its value: payment-cryptography:ExportKey "
+                                  "payment-cryptography:ExportDukptInitialKey"]
+
+
+@pytest.mark.parametrize("malformed", [[], {"payment-cryptography:ExportKey": None},
+                                       {"payment-cryptography:ExportKey": {
+                                           "payment-cryptography:ExportDukptInitialKey": None}}])
+def test_a_table_whose_member_values_are_malformed_is_refused_not_crashed_on(malformed):
+    document = json.loads(OUTPUT.read_text())
+    document["memberValues"] = malformed
+    problems = validate(document)
+    assert "memberValues is not the value each key read from a member takes for a value of it" in problems
+    # The key read through the malformed mapping is checked by its member's type, which holds no boolean.
+    assert any(problem.startswith("a key typed as a boolean is read from a member that holds none")
+               and "payment-cryptography:ExportDukptInitialKey" in problem for problem in problems)
+
+
+def test_a_page_s_names_may_give_the_key_a_value_where_the_request_has_one_of_them(monkeypatch, tmp_path):
+    import regen_request_condition_keys as r
+    page = tmp_path / "keys.json"
+    entry = {"key": "payment-cryptography:ExportDukptInitialKey", "names": ["ExportDukptInitialKey"],
+             "given": "ExportDukptInitialKey", "value": "true", "operations": ["ExportKey"]}
+    page.write_text(json.dumps({"keys": [entry]}))
+    monkeypatch.setitem(r.CONDITION_SOURCES, "payment-cryptography", [{"model": "payment-cryptography",
+                                                                       "source": page}])
+    service = r.vendored_service("payment-cryptography")
+    assert service["names"] == {"payment-cryptography:ExportDukptInitialKey": ["ExportDukptInitialKey"]}
+    assert service["values"] == {"payment-cryptography:ExportDukptInitialKey": {"given": "ExportDukptInitialKey",
+                                                                               "value": "true"}}
+    page.write_text(json.dumps({"keys": [{**entry, "given": "KeyCheckValueAlgorithm"}]}))
+    with pytest.raises(ValueError, match="KeyCheckValueAlgorithm, which is not one of the names"):
+        r.vendored_service("payment-cryptography")
 
 
 FORMULAS = [{"member": "KeyCreationDate", "used": False, "created": "on or after", "than": "TrackingStartDate"},

@@ -16,16 +16,20 @@ WRAPPING_ROW = ("Filters access by the WrappingKeyIdentifier specified in the re
 IMPORT_ROW = ("Filters access by the type of key material being imported [RootCertificatePublicKey, Tr34KeyBlock, "
               "KeyCryptogram] for the ImportKey operation")
 REQUEST_ALIAS_ROW = "Filters access by aliases in the request for the specified operation"
-ROWS = {"payment-cryptography:ImportKeyMaterial": IMPORT_ROW, "payment-cryptography:KeyUsage": USAGE_ROW,
-        "payment-cryptography:RequestAlias": REQUEST_ALIAS_ROW, "payment-cryptography:ResourceAliases": ALIASES_ROW,
-        "payment-cryptography:WrappingKeyIdentifier": WRAPPING_ROW}
+DUKPT_ROW = "Filters access by whether the request is to export a DUKPT initial key for the ExportKey operation"
+ROWS = {"payment-cryptography:ExportDukptInitialKey": DUKPT_ROW, "payment-cryptography:ImportKeyMaterial": IMPORT_ROW,
+        "payment-cryptography:KeyUsage": USAGE_ROW, "payment-cryptography:RequestAlias": REQUEST_ALIAS_ROW,
+        "payment-cryptography:ResourceAliases": ALIASES_ROW, "payment-cryptography:WrappingKeyIdentifier": WRAPPING_ROW}
 REFERENCE = {
-    "ConditionKeys": [{"Name": "aws:TagKeys"}, {"Name": "payment-cryptography:ImportKeyMaterial"},
+    "ConditionKeys": [{"Name": "aws:TagKeys"},
+                      {"Name": "payment-cryptography:ExportDukptInitialKey", "Types": ["Bool"]},
+                      {"Name": "payment-cryptography:ImportKeyMaterial"},
                       {"Name": "payment-cryptography:KeyUsage"}, {"Name": "payment-cryptography:RequestAlias"},
                       {"Name": "payment-cryptography:ResourceAliases"},
                       {"Name": "payment-cryptography:WrappingKeyIdentifier"}],
     "Actions": [{"Name": "CreateKey", "ActionConditionKeys": ["aws:TagKeys", "payment-cryptography:KeyUsage"]},
-                {"Name": "ExportKey", "ActionConditionKeys": ["payment-cryptography:RequestAlias",
+                {"Name": "ExportKey", "ActionConditionKeys": ["payment-cryptography:ExportDukptInitialKey",
+                                                             "payment-cryptography:RequestAlias",
                                                              "payment-cryptography:WrappingKeyIdentifier"]},
                 {"Name": "ImportKey", "ActionConditionKeys": ["payment-cryptography:ImportKeyMaterial",
                                                              "payment-cryptography:WrappingKeyIdentifier"]},
@@ -41,8 +45,21 @@ ABOUT_PAGE = ("<dl><dt>Each alias has a friendly name</dt><dd><p>When you create
               "prefixed by <code class=\"code\">alias/</code>. For instance <code>alias/test_1234</code></p></dd></dl>")
 
 
+# A sample as the page marks it up: the option's name and the member's in tags of their own.
+DUKPT_SAMPLE = ("<pre class=\"programlisting\"><code class=\"nohighlight\"><code class=\"prompt\">$ </code>"
+                "<code class=\"userinput\">aws payment-cryptography <b>export-key</b> \\\n"
+                "    <code class=\"option\">--export-key-identifier</code> key/tqv5yij6wtxx64pi \\\n"
+                "    <code class=\"option\">--export-attributes</code> '"
+                "<code class=\"code\">ExportDukptInitialKey</code>=<span>{</span>"
+                "<code class=\"code\">KeySerialNumber</code>=12345678901234560001}'</code></code></pre>")
+DUKPT_SECTION = ("<h2 id=\"keys-export-ipek\">Export DUKPT Initial Keys (IPEK/IK)</h2><p>We provide a mechanism to "
+                 "generate and export these initial keys.</p>")
+EXPORT_PAGE = (f"<h1>Export keys</h1><h2 id=\"keys-export-tr31\">Export symmetric keys</h2>{DUKPT_SECTION}"
+               f"{DUKPT_SAMPLE}<h2>Export asymmetric (RSA) keys</h2><p>RSA wrap.</p>")
+
+
 def pages(rows: dict[str, str] = ROWS, aliases: str = ALIASES_PAGE, about: str = ABOUT_PAGE,
-          reference: dict = REFERENCE) -> dict[str, str]:
+          reference: dict = REFERENCE, export: str = EXPORT_PAGE) -> dict[str, str]:
     return {
         # The page's table of actions names other actions in its first cells too.
         f.KEYS_PAGE: "<table><tr><td><a>payment-cryptography:GetKey</a></td><td></td></tr></table><table>"
@@ -50,7 +67,8 @@ def pages(rows: dict[str, str] = ROWS, aliases: str = ALIASES_PAGE, about: str =
                                for key, row in rows.items()) + "</table>",
         f.REFERENCE: json.dumps(reference),
         f.ALIASES_PAGE: aliases,
-        f.ABOUT_PAGE: about}
+        f.ABOUT_PAGE: about,
+        f.EXPORT_PAGE: export}
 
 
 def test_a_key_of_what_is_associated_with_a_key_holds_the_name_of_each():
@@ -85,7 +103,7 @@ def test_a_key_a_request_carries_is_read_from_the_member_its_row_names_or_as_the
     built = f.build(pages())
     # A row naming no member of the request, as RequestAlias's, gives no such key, and is written apart.
     assert built["unread"] == [{"key": "payment-cryptography:RequestAlias", "row": REQUEST_ALIAS_ROW}]
-    assert built["keys"] == [
+    assert built["keys"][1:] == [
         {"key": "payment-cryptography:ImportKeyMaterial",
          "names": ["RootCertificatePublicKey", "Tr34KeyBlock", "KeyCryptogram"], "operations": ["ImportKey"],
          "row": IMPORT_ROW},
@@ -94,10 +112,42 @@ def test_a_key_a_request_carries_is_read_from_the_member_its_row_names_or_as_the
          "operations": ["ExportKey", "ImportKey"], "row": WRAPPING_ROW}]
 
 
-def test_a_row_saying_whether_the_request_is_to_do_something_names_no_member():
-    row = "Filters access by whether the request is to export a DUKPT initial key for the ExportKey operation"
+def test_a_key_of_whether_the_request_does_something_is_true_where_it_has_the_member_the_guide_s_sample_does():
+    assert f.build(pages())["keys"][0] == {
+        "key": "payment-cryptography:ExportDukptInitialKey", "names": ["ExportDukptInitialKey"],
+        "given": "ExportDukptInitialKey", "value": "true", "operations": ["ExportKey"], "row": DUKPT_ROW,
+        "heading": "Export DUKPT Initial Keys (IPEK/IK)",
+        "sample": "--export-attributes 'ExportDukptInitialKey={KeySerialNumber=12345678901234560001}'"}
+
+
+def test_a_row_saying_whether_the_request_does_something_no_section_is_headed_as_names_no_member():
+    row = "Filters access by whether the request is to import a root certificate for the ImportKey operation"
     assert f.build(pages({**ROWS, "payment-cryptography:RequestAlias": row}))["unread"] == [
         {"key": "payment-cryptography:RequestAlias", "row": row}]
+    assert f.build(pages(export=EXPORT_PAGE.replace("Export DUKPT Initial Keys", "Export DUKPT keys")))["unread"][0] \
+        == {"key": "payment-cryptography:ExportDukptInitialKey", "row": DUKPT_ROW}
+
+
+@pytest.mark.parametrize("export, problem", [
+    # The section's sample carries another member, or the member in a sample of another operation.
+    (EXPORT_PAGE.replace("ExportDukptInitialKey</code>", "ExportAttributes</code>"), "has 0 samples of ExportKey"),
+    (EXPORT_PAGE.replace("<b>export-key</b>", "<b>import-key</b>"), "has 0 samples of ExportKey"),
+    (EXPORT_PAGE.replace(DUKPT_SAMPLE, DUKPT_SAMPLE * 2), "has 2 samples of ExportKey"),
+    (EXPORT_PAGE + DUKPT_SECTION, "has 2 sections headed as export dukpt initial keys")])
+def test_a_page_not_showing_the_member_once_in_the_one_section_of_doing_it_is_refused(export, problem):
+    with pytest.raises(ValueError, match=problem):
+        f.build(pages(export=export))
+
+
+def test_a_key_of_whether_the_request_does_something_of_another_type_or_operation_is_refused():
+    typed = {**REFERENCE, "ConditionKeys": [
+        {**entry, "Types": ["String"]} if entry["Name"] == "payment-cryptography:ExportDukptInitialKey" else entry
+        for entry in REFERENCE["ConditionKeys"]]}
+    with pytest.raises(ValueError, match=r"type \['String'\], not Bool"):
+        f.build(pages(reference=typed))
+    with pytest.raises(ValueError, match="gives payment-cryptography:ExportDukptInitialKey on ImportKey, where"):
+        f.build(pages({**ROWS, "payment-cryptography:ExportDukptInitialKey": DUKPT_ROW.replace("ExportKey",
+                                                                                              "ImportKey")}))
 
 
 @pytest.mark.parametrize("row", [

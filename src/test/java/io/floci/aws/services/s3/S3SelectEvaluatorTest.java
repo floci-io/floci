@@ -35,7 +35,7 @@ class S3SelectEvaluatorTest {
             throws IOException {
         List<String> records = new ArrayList<>();
         S3SelectEvaluator.evaluateCsv(new BufferedReader(new StringReader(object)), S3SelectEvaluator.parse(expression),
-                fileHeaderInfo, MAPPER, S3SelectOutput.of(outputFormat), records::add);
+                fileHeaderInfo, ",", MAPPER, S3SelectOutput.of(outputFormat), records::add);
         return String.join("\n", records);
     }
 

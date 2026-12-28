@@ -106,8 +106,10 @@ curl -H "Host: my-app.amplify.app" http://localhost:4566/
 - With skew protection a page sets a cookie that names its deployment, and what the page asks for next comes from that
   one, until it expires. AWS does not document the cookie's name. Floci's is `amplify-deployment`.
 - During a gradual rollout each page load is drawn by the weight of the current stage.
-- Sites are static. Floci does not run the server of a server-side rendered app yet, and writes no access logs to the
-  log group.
+- Sites are static. Floci does not run the server of a server-side rendered app yet.
+- The sample of visits that `SamplingRate` sets goes to the environment's log group as JSON lines, with the fields AWS
+  documents. Those only a CDN has a value for, such as `edge_location`, are left out. The stream is the day of the
+  visit, which is Floci's own choice. Delivery to S3 is stored as a setting and writes nothing.
 - With TLS enabled, `CreateDeployment` adds `*.amplify.localhost.floci.io` and `*.amplify.localhost` to Floci's server
   certificate.
 

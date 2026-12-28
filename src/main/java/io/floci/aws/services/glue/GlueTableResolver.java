@@ -337,6 +337,28 @@ public final class GlueTableResolver {
     }
 
     /**
+     * A query with the table's declared columns that fails when it is read, with the error Athena's DuckDB engine
+     * gives for a table with partition projection; null for a table without. The columns hold the error as well: a
+     * filter on a constant one would let DuckDB answer no rows without raising it.
+     */
+    public static String refusedProjection(String database, Table table) {
+        if (isIcebergTable(table) || !PartitionProjection.enabled(table)) {
+            return null;
+        }
+        String error = "Glue table '" + database + "." + table.getName() + "' uses Athena partition projection "
+                + "(projection.enabled), which is not supported yet: Athena derives its partitions from the "
+                + "projection.* parameters and ignores the ones registered in Glue, so a scan of the registered ones "
+                + "would read no rows or the wrong ones. Set projection.enabled to false and register the partitions "
+                + "to read it";
+        List<Column> declared = declaredColumns(table);
+        String columns = declared.isEmpty() ? "floci_error" : declared.stream()
+                .map(column -> "CAST(floci_error AS " + columnType(column.getType()) + ") AS " + quote(column.getName()))
+                .collect(Collectors.joining(", "));
+        return "SELECT " + columns + " FROM (SELECT error('" + error.replace("'", "''")
+                + "') AS floci_error) WHERE CAST(floci_error AS BOOLEAN)";
+    }
+
+    /**
      * Whether Athena reads the table through the partitions registered for it, each from its own location: a Hive
      * table with partition keys and no partition projection. A folder under its location that no partition names is
      * not read, and a partition's location may lie anywhere.

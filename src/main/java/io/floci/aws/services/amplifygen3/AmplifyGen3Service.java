@@ -304,7 +304,7 @@ public class AmplifyGen3Service implements Resettable, TagHandler {
         }
     }
 
-    private static String logGroup(String appName, String environmentName) {
+    static String logGroup(String appName, String environmentName) {
         return "/aws/amplifygen3/" + appName + "/" + environmentName + "/access-logs";
     }
 

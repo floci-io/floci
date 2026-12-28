@@ -343,8 +343,10 @@
   `CertificateAuthorityPublicKeyIdentifier`, `PrivateKeyIdentifier` and
   `SigningKeyIdentifier`, whichever kind of key block holds them, and with the kind of key
   block it gives as `payment-cryptography:ImportKeyMaterial` or `ExportKeyMaterial`
-  (`Tr31KeyBlock`, `Tr34KeyBlock` and so on). `payment-cryptography:RequestAlias` and
-  `payment-cryptography:ExportDukptInitialKey` hold no value (see
+  (`Tr31KeyBlock`, `Tr34KeyBlock` and so on). An `ExportKey` carrying the
+  `ExportDukptInitialKey` of its `ExportAttributes`, an export of a DUKPT initial key, holds
+  `payment-cryptography:ExportDukptInitialKey` `true`, and another export holds no value for
+  it. `payment-cryptography:RequestAlias` holds no value (see
   [IAM](iam.md#condition-keys-floci-populates)).
 - **Key usage:** `StopKeyUsage` disables the key and records when it stopped, and
   `StartKeyUsage` enables it again and records when it started. The moment recorded is the
