@@ -220,7 +220,7 @@ class AmplifySiteFiles {
         }
     }
 
-    private List<String> namesUnder(String bucket, String prefix) {
+    List<String> namesUnder(String bucket, String prefix) {
         List<String> names = new ArrayList<>();
         String token = null;
         do {
@@ -235,6 +235,13 @@ class AmplifySiteFiles {
             token = page.isTruncated() ? page.nextContinuationToken() : null;
         } while (token != null);
         return names;
+    }
+
+    /** Copies the object to {@code target}, if there is one. */
+    void fetch(String bucket, String key, Path target) throws IOException {
+        if (exists(bucket, key)) {
+            download(new Download(maxBytes), bucket, key, target);
+        }
     }
 
     private void download(Download download, String bucket, String key, Path target) throws IOException {
@@ -256,7 +263,7 @@ class AmplifySiteFiles {
         }
     }
 
-    private static boolean isHttp(String scheme) {
+    static boolean isHttp(String scheme) {
         return "http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme);
     }
 
@@ -311,7 +318,7 @@ class AmplifySiteFiles {
         return site.relativize(file).toString().replace('\\', '/');
     }
 
-    private static List<Path> filesOf(Path site) throws IOException {
+    static List<Path> filesOf(Path site) throws IOException {
         try (Stream<Path> paths = Files.walk(site)) {
             return paths.filter(Files::isRegularFile).sorted().toList();
         } catch (UncheckedIOException e) {

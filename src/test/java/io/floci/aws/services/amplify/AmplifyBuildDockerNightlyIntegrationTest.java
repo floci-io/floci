@@ -20,6 +20,7 @@ import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.net.InetSocketAddress;
+import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -51,13 +52,24 @@ class AmplifyBuildDockerNightlyIntegrationTest {
                     - node --version && npm --version && curl --version && ssh -V
                 build:
                   commands:
-                    - mkdir -p dist
+                    - mkdir -p dist ../kept && echo built >> ../kept/count
                     - node -e 'require("fs").writeFileSync("dist/index.html", process.env.GREETING)'
                     - '[ -z "$SLOW" ] || sleep 600'
                     - '[ -z "$SERVER" ] || cp -R ../server/. dist/'
               artifacts:
                 baseDirectory: site/dist
                 files: ['**/*']
+              cache:
+                paths: ['kept/**/*']
+            test:
+              phases:
+                test:
+                  commands:
+                    - cat kept/count || true
+                    - mkdir -p shots && cp site/dist/index.html shots/page.html
+              artifacts:
+                baseDirectory: shots
+                files: ['*.html']
             """;
     private static final String MANIFEST = """
             {"version": 1, "framework": {"name": "none", "version": "1"},
@@ -132,7 +144,15 @@ class AmplifyBuildDockerNightlyIntegrationTest {
         job.body("job.summary.status", equalTo("SUCCEED"))
                 .body("job.summary.commitMessage", equalTo("Add the page"))
                 .body("job.summary.commitId", notNullValue())
-                .body("job.steps.stepName", equalTo(List.of("BUILD", "DEPLOY", "VERIFY")));
+                .body("job.steps.stepName", equalTo(List.of("BUILD", "TEST", "DEPLOY", "VERIFY")))
+                .body("job.steps[1].testArtifactsUrl", notNullValue());
+        amplify().when().get("/apps/" + appId + "/branches/main/jobs/1/artifacts").then().statusCode(200)
+                .body("artifacts.artifactFileName", equalTo(List.of("page.html")));
+
+        URI testLog = URI.create(finished("main", start("main")).extract().path("job.steps[1].logUrl"));
+        given().urlEncodingEnabled(false).header("Host", testLog.getRawAuthority()).when()
+                .get(testLog.getRawPath() + "?" + testLog.getRawQuery()).then().statusCode(200)
+                .body(containsString("built\nbuilt\n"));
 
         given().header("Host", "main." + appId + ".amplifyapp.com").when().get("/").then().statusCode(200)
                 .body(containsString("hello"));
