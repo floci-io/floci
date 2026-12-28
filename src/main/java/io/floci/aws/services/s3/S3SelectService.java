@@ -72,11 +72,10 @@ public class S3SelectService {
     /**
      * Answers a SelectObjectContent request over {@code read}, an object and an open stream over the
      * body that matches it, and takes over closing {@code read}. A query floci-duck runs (Parquet, and, while
-     * it is available, JSON, or CSV with {@code FileHeaderInfo} USE unless its {@code FieldDelimiter} is longer
-     * than one character, neither of them compressed with BZIP2) reads the object itself, with
-     * {@code duckCredential}, so it is answered here. Its expression must keep to S3 Select's grammar, checked
-     * before the sidecar is called or started, and a GZIP object must decompress to its end. The others are
-     * evaluated as the returned stream is written, a record at a time, so the object is never held in memory.
+     * it is available, what {@link #canUseDuck} accepts) reads the object itself, with {@code duckCredential},
+     * so it is answered here. Its expression must keep to S3 Select's grammar, checked before the sidecar is
+     * called or started, and a GZIP object must decompress to its end. The others are evaluated as the returned
+     * stream is written, a record at a time, so the object is never held in memory.
      * A request that cannot be answered fails here, before any of the response is written; one that fails while
      * it is written, such as on a record over S3 Select's limit, ends the stream with a request-level error
      * message after the records selected so far.
@@ -178,10 +177,11 @@ public class S3SelectService {
     // ── Duck delegation ────────────────────────────────────────────────────
 
     /**
-     * Duck handles CSV with USE headers (named columns) and all JSON.
+     * Duck handles JSON and CSV with USE headers (named columns), unless the object is compressed with BZIP2,
+     * which DuckDB does not read.
      * CSV NONE/IGNORE use _N positional refs that DuckDB doesn't natively support,
      * so those fall back to the Java evaluator, as does a FieldDelimiter of several characters: DuckDB
-     * refuses one over 4 bytes and reads a backslash and a t as a tab. DuckDB does not read bzip2 either.
+     * refuses one over 4 bytes and reads a backslash and a t as a tab.
      */
     private static boolean canUseDuck(String inputType, String fileHeaderInfo, String fieldDelimiter,
                                       S3SelectCompression compression) {

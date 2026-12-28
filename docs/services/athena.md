@@ -442,9 +442,9 @@ aws athena get-query-results --query-execution-id $QUERY_ID
 
 ## Shared sidecar with S3 Select
 
-The floci-duck sidecar is shared between Athena and S3 Select. Once started, such as by the first Athena query, it is also used by `SelectObjectContent` for CSV (with `FileHeaderInfo=USE`, unless its `FieldDelimiter` is longer than one character), JSON, and Parquet inputs. While it is not running, S3 Select falls back to the built-in Java evaluator for CSV and JSON. Parquet always requires the sidecar, and an S3 Select query over Parquet starts it.
+The floci-duck sidecar is shared between Athena and S3 Select. Once started, such as by the first Athena query, it also runs the `SelectObjectContent` queries over CSV and JSON that the [engine table](s3.md#execution-modes) gives it. The built-in Java evaluator runs the others, every query over a BZIP2 object among them, and all CSV and JSON queries while the sidecar is not running. Parquet always requires the sidecar, and an S3 Select query over Parquet starts it.
 
-See [S3 Select](s3.md#s3-select) for details on execution modes and supported SQL operators.
+See [S3 Select](s3.md#s3-select) for the supported SQL.
 
 ## Mock mode
 
@@ -452,4 +452,4 @@ Set `FLOCI_SERVICES_ATHENA_MOCK=true` to skip DuckDB entirely for Athena. In thi
 
 `CREATE DATABASE`, the [Hive DDL](#hive-ddl) statements and an Iceberg `CREATE TABLE` still change the Glue catalog in mock mode, and `SHOW PARTITIONS` still returns its rows, since none of them needs the sidecar. Writes to an Iceberg table and `VACUUM` need it, so they succeed without effect.
 
-When mock mode is enabled the sidecar does **not** start. S3 Select will use the Java evaluator for CSV and JSON. Parquet queries will fail unless `FLOCI_SERVICES_DUCK_URL` points to an already-running floci-duck instance.
+In mock mode Athena queries do **not** start the sidecar. S3 Select is not mocked: it uses the Java evaluator for CSV and JSON while the sidecar is not running, and a query over Parquet still starts it.
