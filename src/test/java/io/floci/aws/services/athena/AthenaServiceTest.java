@@ -28,6 +28,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Clock;
 import java.time.Duration;
 import java.time.ZoneId;
 import java.util.Arrays;
@@ -74,6 +75,7 @@ class AthenaServiceTest {
     private AthenaService service;
     private RegionResolver regionResolver;
     private IamEnforcementFilter iamEnforcementFilter;
+    private AthenaPreparedStatements preparedStatements;
 
     @BeforeEach
     void setUp() {
@@ -99,8 +101,10 @@ class AthenaServiceTest {
 
         regionResolver = mock(RegionResolver.class);
         iamEnforcementFilter = mock(IamEnforcementFilter.class);
+        preparedStatements = new AthenaPreparedStatements(storageFactory, regionResolver, Clock.systemUTC());
         service = new AthenaService(storageFactory, duckClient, glueService, s3Service,
-                config, vertx, ddlBuilder, regionResolver, icebergStatements, iamEnforcementFilter);
+                config, vertx, ddlBuilder, regionResolver, icebergStatements, iamEnforcementFilter,
+                preparedStatements);
     }
 
     @AfterEach
@@ -536,6 +540,82 @@ class AthenaServiceTest {
         assertEquals("INVALID_PARAMETER_USAGE: line 1:1: Incorrect number of parameters: expected 2 but found 1",
                 service.getQueryExecution(REGION, id).getStatus().getStateChangeReason());
         verifyNoInteractions(duckClient);
+    }
+
+    @Test
+    void executeRunsThePreparedStatementWithItsUsingValuesAndIsRecordedAsWritten() throws Exception {
+        prepareInPrimary("SELECT ? AS region, ? AS n;");
+
+        String id = service.startQueryExecution("EXECUTE by_region USING 'eu', 10", "primary", null, null);
+        awaitState(id, QueryExecutionState.SUCCEEDED);
+
+        QueryExecution execution = service.getQueryExecution(REGION, id);
+        assertEquals("EXECUTE by_region USING 'eu', 10", execution.getQuery());
+        assertEquals("DML", execution.getStatementType());
+        assertEquals("EXECUTE", execution.getSubstatementType());
+        verify(duckClient).execute(eq("SELECT 'eu' AS region, 10 AS n\n"), any(), any(), any(), any());
+    }
+
+    @Test
+    void executeWithoutUsingTakesTheExecutionParameters() throws Exception {
+        prepareInPrimary("SELECT ? AS region, ? AS n");
+
+        String id = service.startQueryExecution("EXECUTE by_region", "primary", null, null, List.of("'eu'", "10"));
+        awaitState(id, QueryExecutionState.SUCCEEDED);
+
+        verify(duckClient).execute(eq("SELECT 'eu' AS region, 10 AS n\n"), any(), any(), any(), any());
+    }
+
+    @Test
+    void executeWithTooFewValuesFailsTheQuery() throws Exception {
+        prepareInPrimary("SELECT ? AS region, ? AS n");
+
+        String id = service.startQueryExecution("EXECUTE by_region USING 'eu'", "primary", null, null);
+        awaitState(id, QueryExecutionState.FAILED);
+
+        assertEquals("INVALID_PARAMETER_USAGE: line 1:1: Incorrect number of parameters: expected 2 but found 1",
+                service.getQueryExecution(REGION, id).getStatus().getStateChangeReason());
+        verifyNoInteractions(duckClient);
+    }
+
+    @Test
+    void executeOfAStatementHoldingTwoIsRefused() {
+        prepareInPrimary("SELECT 1; SELECT 2");
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> service.startQueryExecution("EXECUTE by_region", "primary", null, null));
+
+        assertEquals(Map.of("AthenaErrorCode", "MALFORMED_QUERY"), refused.getExtendedData());
+        assertTrue(service.listQueryExecutions().isEmpty());
+        verifyNoInteractions(duckClient);
+    }
+
+    @Test
+    void theRowsOfAnExecutedSelectAreReadWhateverItsStatementHoldsLater() throws Exception {
+        prepareInPrimary("SELECT ? AS region");
+        when(duckClient.query(eq("DESCRIBE SELECT 'eu' AS region"), any(), any())).thenReturn(List.of(
+                Map.of("column_name", "region", "column_type", "VARCHAR")));
+
+        ResultSet results = results("EXECUTE by_region USING 'eu'", "region\neu\n");
+        assertEquals(List.of("varchar"), results.getMetadata().getColumnInfo().stream()
+                .map(ResultSet.ColumnInfo::getType).toList());
+        assertEquals("eu", results.getRows().getLast().getData().getFirst().getVarCharValue());
+
+        String id = service.listQueryExecutions().getFirst().getQueryExecutionId();
+        preparedStatements.update(REGION, "primary", "by_region", "INSERT INTO t VALUES (?)", null);
+        assertEquals(2, service.getQueryResults(REGION, id).getRows().size());
+    }
+
+    @Test
+    void anExecutedWriteHasNoRows() throws Exception {
+        prepareInPrimary("INSERT INTO t VALUES (?)");
+
+        assertEquals(List.of(), results("EXECUTE by_region USING 1", "").getRows());
+    }
+
+    private void prepareInPrimary(String query) {
+        when(regionResolver.getRegion()).thenReturn(REGION);
+        preparedStatements.create(REGION, "primary", "by_region", query, null);
     }
 
     /**

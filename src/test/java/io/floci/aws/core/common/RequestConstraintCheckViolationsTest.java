@@ -515,6 +515,17 @@ class RequestConstraintCheckViolationsTest {
     }
 
     @Test
+    void collectionFormLeavesEveryListAndMapValueOut() {
+        String request = "{" + REQUIRED_OK + ", \"Names\": [\"abc\", \"def\", \"ghi\"], "
+                + "\"Tags\": {\"a\": \"x\", \"b\": \"y\", \"c\": \"z\"}}";
+        assertEquals(List.of(
+                "Value at 'tags' failed to satisfy constraint: Member must have length less than or equal to 2",
+                "Value at 'names' failed to satisfy constraint: Member must have length less than or equal to 2"),
+                WITHOUT_VALUES.withCollectionForm(SmithyValidationErrors.Violations.WITHOUT_VALUES)
+                        .violations("Put", json(request)));
+    }
+
+    @Test
     void fixedFormNamesAMissingRequiredMemberWithoutNull() {
         assertEquals(List.of(
                 "Value at 'name' failed to satisfy constraint: Member must not be null",
