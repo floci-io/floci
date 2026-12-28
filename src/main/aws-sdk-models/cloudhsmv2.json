@@ -1,5 +1,5 @@
 {
- "metadata": {"jsonVersion": "1.1", "targetPrefix": "BaldrApiService", "endpointPrefix": "cloudhsmv2", "signingName": "cloudhsm"},
+ "metadata": {"protocol": "json", "jsonVersion": "1.1", "targetPrefix": "BaldrApiService", "endpointPrefix": "cloudhsmv2", "signingName": "cloudhsm"},
  "operations": {
   "copyBackupToRegion": {"input": "CopyBackupToRegionRequest"},
   "createCluster": {"input": "CreateClusterRequest"},

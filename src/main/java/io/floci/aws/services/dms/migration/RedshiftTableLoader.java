@@ -10,6 +10,7 @@ import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.floci.aws.services.redshift.proxy.RedshiftRoleAccess;
+import io.floci.aws.services.redshift.proxy.RedshiftRoleCaller;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 
@@ -125,7 +126,7 @@ public class RedshiftTableLoader {
                     throw new StageCancelledException();
                 }
                 RedshiftRoleAccess.RoleSession credentials = RedshiftRoleAccess.roleExists(roleArn, iamService)
-                        ? RedshiftRoleAccess.resolveRoleSession(roleArn, iamService, null, null, LOAD_CREDENTIALS_TTL)
+                        ? RedshiftRoleAccess.resolveRoleSession(roleArn, iamService, RedshiftRoleCaller.NO_CLUSTER, LOAD_CREDENTIALS_TTL)
                         : null;
                 try {
                     String sql = RedshiftCopySqlBuilder.build(table.schema(), table.table(), columns,

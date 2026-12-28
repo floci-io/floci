@@ -1,5 +1,5 @@
 {
- "metadata": {"jsonVersion": "1.1", "targetPrefix": "RedshiftData", "endpointPrefix": "redshift-data", "signingName": "redshift-data"},
+ "metadata": {"protocol": "json", "jsonVersion": "1.1", "targetPrefix": "RedshiftData", "endpointPrefix": "redshift-data", "signingName": "redshift-data"},
  "operations": {
   "batchExecuteStatement": {"input": "BatchExecuteStatementInput"},
   "cancelStatement": {"input": "CancelStatementRequest"},

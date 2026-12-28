@@ -1,5 +1,5 @@
 {
- "metadata": {"jsonVersion": "1.1", "targetPrefix": "SageMaker", "endpointPrefix": "api.sagemaker", "signingName": "sagemaker"},
+ "metadata": {"protocol": "json", "jsonVersion": "1.1", "targetPrefix": "SageMaker", "endpointPrefix": "api.sagemaker", "signingName": "sagemaker"},
  "operations": {
   "addAssociation": {"input": "AddAssociationRequest"},
   "addCandidate": {"input": "AddCandidateRequest"},

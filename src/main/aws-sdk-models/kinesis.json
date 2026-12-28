@@ -1,5 +1,5 @@
 {
- "metadata": {"jsonVersion": "1.1", "targetPrefix": "Kinesis_20131202", "endpointPrefix": "kinesis"},
+ "metadata": {"protocol": "json", "jsonVersion": "1.1", "targetPrefix": "Kinesis_20131202", "endpointPrefix": "kinesis"},
  "operations": {
   "acknowledgeDeadLetterQueueRecords": {"input": "AcknowledgeDeadLetterQueueRecordsInput"},
   "acknowledgeQueueRecords": {"input": "AcknowledgeQueueRecordsInput"},

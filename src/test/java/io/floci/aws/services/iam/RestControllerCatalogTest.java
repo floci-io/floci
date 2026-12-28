@@ -30,7 +30,8 @@ import static org.mockito.Mockito.mock;
 /**
  * A controller serving a route of an AWS model is listed by the service's descriptor, which is how IAM enforcement
  * reads an unsigned request, or one signed for another service, as that service's: a controller in none was served
- * without a credential. S3's routes take any path, so they tell nothing here.
+ * without a credential. The routes of a service that takes any path, as S3 and MediaStore's data plane do, tell
+ * nothing here.
  */
 class RestControllerCatalogTest {
 
@@ -114,7 +115,8 @@ class RestControllerCatalogTest {
             models.forEach(model -> scopes.add(
                     IamAuthorizedActions.namespaceOf(model.path("credentialScope").asString(""))));
         }
-        scopes.remove("s3");
+        scopes.removeIf(scope -> IamRestRoutes.vendored().takesRoute(scope, HttpMethod.GET, "/any/path/at/all",
+                new MultivaluedHashMap<>()));
         return scopes;
     }
 

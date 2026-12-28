@@ -55,10 +55,10 @@ class PartitionCrossServiceSmokeIntegrationTest {
             "eventbridge", "eventbridgev2", "firehose", "fis", "glue", "guardduty", "imagebuilder", "iot", "kinesis", "kinesisanalytics", "kinesisvideo", "lambda",
             "lambdamicrovms", "lambdaweb", "memorydb", "msk", "mwaa", "networkfirewall", "oam", "opensearch", "organizations",
             "paymentcryptography", "pipes", "quicksight", "ram", "rds", "redshift", "redshiftserverless",
-            "rekognition", "resourceexplorer2", "resourcegroups", "rolesanywhere", "route53resolver",
+            "rekognition", "resourceexplorer2", "resourcegroups", "rolesanywhere", "route53", "route53resolver",
             "s3tables", "s3vectors", "sagemaker", "scheduler", "secretsmanager", "servicequotas", "ses", "signer", "sns", "sqs",
-            "stepfunctions", "timestreaminfluxdb", "transfer", "verifiedpermissions", "wafv2",
-            "xray");
+            "stepfunctions", "textract", "timestreaminfluxdb", "transfer", "translate", "verifiedpermissions",
+            "wafv2", "xray");
 
     private static final String JSON_1_0 = "application/x-amz-json-1.0";
     private static final String JSON_1_1 = "application/x-amz-json-1.1";
@@ -83,6 +83,42 @@ class PartitionCrossServiceSmokeIntegrationTest {
                 .post("/").then().statusCode(200).extract().path("CollectionArn");
         cleanup.register(() -> signed(region, "rekognition").contentType(JSON_1_1)
                 .header("X-Amz-Target", "RekognitionService.DeleteCollection").body(body).post("/"));
+        PartitionMatrix.assertArnIn(partitionCase, arn);
+    }
+
+    /** No Textract answer holds an adapter's ARN, so its tags are asked for by the one it has in the partition. */
+    @ParameterizedTest
+    @MethodSource(PartitionMatrix.NON_COMMERCIAL_CASES)
+    void textractAdapterArn(PartitionCase partitionCase) {
+        String region = offered(partitionCase, "textract");
+        String id = signed(region, "textract").contentType(JSON_1_1)
+                .header("X-Amz-Target", "Textract.CreateAdapter")
+                .body("{\"AdapterName\":\"" + unique("smoke-adapter", partitionCase)
+                        + "\",\"FeatureTypes\":[\"QUERIES\"]}")
+                .post("/").then().statusCode(200).extract().path("AdapterId");
+        cleanup.register(() -> signed(region, "textract").contentType(JSON_1_1)
+                .header("X-Amz-Target", "Textract.DeleteAdapter").body("{\"AdapterId\":\"" + id + "\"}").post("/"));
+        signed(region, "textract").contentType(JSON_1_1)
+                .header("X-Amz-Target", "Textract.ListTagsForResource")
+                .body("{\"ResourceARN\":\"arn:" + partitionCase.partition() + ":textract:" + region
+                        + ":000000000000:/adapters/" + id + "\"}")
+                .post("/").then().statusCode(200);
+    }
+
+    @ParameterizedTest
+    @MethodSource(PartitionMatrix.NON_COMMERCIAL_CASES)
+    void translateTerminologyArn(PartitionCase partitionCase) {
+        String region = offered(partitionCase, "translate");
+        String name = unique("smoke-terms", partitionCase);
+        String file = Base64.getEncoder().encodeToString("en,de\ncloud,Wolke\n".getBytes(StandardCharsets.UTF_8));
+        String arn = signed(region, "translate").contentType(JSON_1_1)
+                .header("X-Amz-Target", "AWSShineFrontendService_20170701.ImportTerminology")
+                .body("{\"Name\":\"" + name + "\",\"MergeStrategy\":\"OVERWRITE\",\"TerminologyData\":{\"File\":\""
+                        + file + "\",\"Format\":\"CSV\"}}")
+                .post("/").then().statusCode(200).extract().path("TerminologyProperties.Arn");
+        cleanup.register(() -> signed(region, "translate").contentType(JSON_1_1)
+                .header("X-Amz-Target", "AWSShineFrontendService_20170701.DeleteTerminology")
+                .body("{\"Name\":\"" + name + "\"}").post("/"));
         PartitionMatrix.assertArnIn(partitionCase, arn);
     }
 
@@ -877,6 +913,23 @@ class PartitionCrossServiceSmokeIntegrationTest {
         cleanup.register(() -> json11(region, "memorydb", "AmazonMemoryDB.DeleteACL",
                 "{\"ACLName\":\"" + name + "\"}").when().post("/"));
         PartitionMatrix.assertArnIn(partitionCase, arn);
+    }
+
+    @ParameterizedTest
+    @MethodSource(PartitionMatrix.NON_COMMERCIAL_CASES)
+    void route53CidrCollectionArn(PartitionCase partitionCase) {
+        String region = offered(partitionCase, "route53");
+        String name = unique("smoke-cidr", partitionCase);
+        Response created = signed(region, "route53")
+            .contentType("application/xml")
+            .body("<CreateCidrCollectionRequest><Name>" + name + "</Name><CallerReference>" + name
+                    + "</CallerReference></CreateCidrCollectionRequest>")
+        .when().post("/2013-04-01/cidrcollection").then().statusCode(201).extract().response();
+        String path = "CreateCidrCollectionResponse.Collection.";
+        String id = created.xmlPath().getString(path + "Id");
+        cleanup.register(() -> signed(region, "route53").when().delete("/2013-04-01/cidrcollection/" + id));
+        assertEquals("arn:" + partitionCase.partition() + ":route53:::cidrcollection/" + id,
+                created.xmlPath().getString(path + "Arn"));
     }
 
     @ParameterizedTest

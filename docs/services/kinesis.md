@@ -112,6 +112,10 @@ traffic should continue to use the JSON 1.1 Kinesis API on `/`.
 
 Most actions accept either `StreamName` or `StreamARN` to identify a stream. When both are provided, `StreamName` takes precedence. `CreateStream` only accepts `StreamName`.
 
+A stream that does not exist answers `ResourceNotFoundException` with the message
+`Stream <name> under account <account> not found.` on every action but `GetShardIterator`, which names the shard. A
+missing shard or consumer is worded per action, as on AWS.
+
 ```bash
 # By name
 aws kinesis describe-stream --stream-name events --endpoint-url $AWS_ENDPOINT_URL

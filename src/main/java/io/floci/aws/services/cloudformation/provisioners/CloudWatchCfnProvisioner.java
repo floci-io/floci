@@ -8,7 +8,9 @@ import jakarta.enterprise.context.ApplicationScoped;
 import tools.jackson.databind.JsonNode;
 
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
 
@@ -19,6 +21,8 @@ public class CloudWatchCfnProvisioner implements CfnResourceProvisioner {
     private static final int ALARM_NAME_MAX_LENGTH = 255;
     private static final int DEFAULT_PERIOD_SECONDS = 60;
     private static final int DEFAULT_EVALUATION_PERIODS = 1;
+    /** The tag keys the last deployment wrote: the next update removes the ones its template omits. */
+    static final String TAG_KEYS_ATTR = "__FlociCloudWatchAlarmTagKeys";
 
     private final CloudWatchMetricsService cloudWatchMetricsService;
 
@@ -90,11 +94,31 @@ public class CloudWatchCfnProvisioner implements CfnResourceProvisioner {
         // AWS::NoValue by now.
         Set<String> members = CloudWatchMetricsService.PROMQL_EXCLUDED_MEMBERS.stream()
                 .filter(member -> props != null && props.hasNonNull(member)).collect(Collectors.toSet());
-        cloudWatchMetricsService.putMetricAlarm(alarm, ctx.region(), new CloudWatchMetricsService.AlarmEvaluation(
-                ctx.resolveOptionalBigInteger(props, "EvaluationInterval"), promQl, members));
+        CloudWatchMetricsService.AlarmEvaluation evaluation = new CloudWatchMetricsService.AlarmEvaluation(
+                ctx.resolveOptionalBigInteger(props, "EvaluationInterval"), promQl, members);
+        Map<String, String> tags = ctx.resolveTags(props, "Tags");
+        Set<String> ownedTagKeys = ownedTagKeys(r, ctx, name);
+        cloudWatchMetricsService.putMetricAlarm(alarm, ctx.region(), evaluation);
+        CfnRollback.reconcileTags(ownedTagKeys, tags,
+                dropped -> cloudWatchMetricsService.untagResource(alarm.getAlarmArn(), dropped, ctx.region()),
+                desired -> cloudWatchMetricsService.tagResource(alarm.getAlarmArn(), desired, ctx.region()));
+        Ec2Tags.recordKeys(r, TAG_KEYS_ATTR, tags);
         // Ref returns the alarm name; Fn::GetAtt Arn returns the alarm ARN.
         r.setPhysicalId(name);
         r.getAttributes().put("Arn", alarm.getAlarmArn());
+    }
+
+    /**
+     * The tag keys the stack wrote on the alarm. A rollback provisions the previous properties again, where the prior
+     * ones are those of the failed update, so the keys that update added count as the stack's too.
+     */
+    private static Set<String> ownedTagKeys(StackResource r, ProvisionContext ctx, String name) {
+        Set<String> owned = new LinkedHashSet<>();
+        if (name.equals(ctx.priorPhysicalId())) {
+            owned.addAll(Ec2Tags.ownedKeys(r, TAG_KEYS_ATTR, ctx));
+            owned.addAll(ProvisionContext.resolveTags(ctx.priorProperties(), "Tags", ctx.priorEngine()).keySet());
+        }
+        return owned;
     }
 
     private void addAlarmActions(JsonNode props, String field, ProvisionContext ctx, List<String> target) {

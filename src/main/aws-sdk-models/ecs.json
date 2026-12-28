@@ -1,5 +1,5 @@
 {
- "metadata": {"jsonVersion": "1.1", "targetPrefix": "AmazonEC2ContainerServiceV20141113", "endpointPrefix": "ecs", "signingName": "ecs"},
+ "metadata": {"protocol": "json", "jsonVersion": "1.1", "targetPrefix": "AmazonEC2ContainerServiceV20141113", "endpointPrefix": "ecs", "signingName": "ecs"},
  "operations": {
   "associateGatewayWithCluster": {"input": "AssociateGatewayWithClusterRequest"},
   "continueServiceDeployment": {"input": "ContinueServiceDeploymentRequest"},

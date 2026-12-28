@@ -1,0 +1,921 @@
+{
+  "_source": {
+    "generator": "tools/aws/regen_amplifybackend_shapes.py",
+    "botocore": "botocore 1.45.5 (local/aws/botocore)"
+  },
+  "operations": {
+    "CloneBackend": "CloneBackendRequest",
+    "CreateBackend": "CreateBackendRequest",
+    "CreateBackendAPI": "CreateBackendAPIRequest",
+    "CreateBackendAuth": "CreateBackendAuthRequest",
+    "CreateBackendConfig": "CreateBackendConfigRequest",
+    "CreateBackendStorage": "CreateBackendStorageRequest",
+    "CreateToken": "CreateTokenRequest",
+    "DeleteBackend": "DeleteBackendRequest",
+    "DeleteBackendAPI": "DeleteBackendAPIRequest",
+    "DeleteBackendAuth": "DeleteBackendAuthRequest",
+    "DeleteBackendStorage": "DeleteBackendStorageRequest",
+    "DeleteToken": "DeleteTokenRequest",
+    "GenerateBackendAPIModels": "GenerateBackendAPIModelsRequest",
+    "GetBackend": "GetBackendRequest",
+    "GetBackendAPI": "GetBackendAPIRequest",
+    "GetBackendAPIModels": "GetBackendAPIModelsRequest",
+    "GetBackendAuth": "GetBackendAuthRequest",
+    "GetBackendJob": "GetBackendJobRequest",
+    "GetBackendStorage": "GetBackendStorageRequest",
+    "GetToken": "GetTokenRequest",
+    "ImportBackendAuth": "ImportBackendAuthRequest",
+    "ImportBackendStorage": "ImportBackendStorageRequest",
+    "ListBackendJobs": "ListBackendJobsRequest",
+    "ListS3Buckets": "ListS3BucketsRequest",
+    "RemoveAllBackends": "RemoveAllBackendsRequest",
+    "RemoveBackendConfig": "RemoveBackendConfigRequest",
+    "UpdateBackendAPI": "UpdateBackendAPIRequest",
+    "UpdateBackendAuth": "UpdateBackendAuthRequest",
+    "UpdateBackendConfig": "UpdateBackendConfigRequest",
+    "UpdateBackendJob": "UpdateBackendJobRequest",
+    "UpdateBackendStorage": "UpdateBackendStorageRequest"
+  },
+  "shapes": {
+    "AdditionalConstraintsElement": {
+      "type": "string",
+      "enum": [
+        "REQUIRE_DIGIT",
+        "REQUIRE_LOWERCASE",
+        "REQUIRE_SYMBOL",
+        "REQUIRE_UPPERCASE"
+      ]
+    },
+    "AuthResources": {
+      "type": "string",
+      "enum": [
+        "USER_POOL_ONLY",
+        "IDENTITY_POOL_AND_USER_POOL"
+      ]
+    },
+    "AuthenticatedElement": {
+      "type": "string",
+      "enum": [
+        "READ",
+        "CREATE_AND_UPDATE",
+        "DELETE"
+      ]
+    },
+    "BackendAPIAppSyncAuthSettings": {
+      "type": "structure",
+      "members": {
+        "cognitoUserPoolId": "__string",
+        "description": "__string",
+        "expirationTime": "__double",
+        "openIDAuthTTL": "__string",
+        "openIDClientId": "__string",
+        "openIDIatTTL": "__string",
+        "openIDIssueURL": "__string",
+        "openIDProviderName": "__string"
+      }
+    },
+    "BackendAPIAuthType": {
+      "type": "structure",
+      "members": {
+        "mode": "Mode",
+        "settings": "BackendAPIAppSyncAuthSettings"
+      }
+    },
+    "BackendAPIConflictResolution": {
+      "type": "structure",
+      "members": {
+        "resolutionStrategy": "ResolutionStrategy"
+      }
+    },
+    "BackendAPIResourceConfig": {
+      "type": "structure",
+      "members": {
+        "additionalAuthTypes": "ListOfBackendAPIAuthType",
+        "apiName": "__string",
+        "conflictResolution": "BackendAPIConflictResolution",
+        "defaultAuthType": "BackendAPIAuthType",
+        "service": "__string",
+        "transformSchema": "__string"
+      }
+    },
+    "BackendAuthAppleProviderConfig": {
+      "type": "structure",
+      "members": {
+        "client_id": "__string",
+        "key_id": "__string",
+        "private_key": "__string",
+        "team_id": "__string"
+      }
+    },
+    "BackendAuthSocialProviderConfig": {
+      "type": "structure",
+      "members": {
+        "client_id": "__string",
+        "client_secret": "__string"
+      }
+    },
+    "BackendStoragePermissions": {
+      "type": "structure",
+      "required": [
+        "authenticated"
+      ],
+      "members": {
+        "authenticated": "ListOfAuthenticatedElement",
+        "unAuthenticated": "ListOfUnAuthenticatedElement"
+      }
+    },
+    "CloneBackendRequest": {
+      "type": "structure",
+      "required": [
+        "appId",
+        "backendEnvironmentName",
+        "targetEnvironmentName"
+      ],
+      "members": {
+        "appId": "__string",
+        "backendEnvironmentName": "__string",
+        "targetEnvironmentName": "__string"
+      }
+    },
+    "CreateBackendAPIRequest": {
+      "type": "structure",
+      "required": [
+        "appId",
+        "resourceName",
+        "backendEnvironmentName",
+        "resourceConfig"
+      ],
+      "members": {
+        "appId": "__string",
+        "backendEnvironmentName": "__string",
+        "resourceConfig": "BackendAPIResourceConfig",
+        "resourceName": "__string"
+      }
+    },
+    "CreateBackendAuthForgotPasswordConfig": {
+      "type": "structure",
+      "required": [
+        "deliveryMethod"
+      ],
+      "members": {
+        "deliveryMethod": "DeliveryMethod",
+        "emailSettings": "EmailSettings",
+        "smsSettings": "SmsSettings"
+      }
+    },
+    "CreateBackendAuthIdentityPoolConfig": {
+      "type": "structure",
+      "required": [
+        "unauthenticatedLogin",
+        "identityPoolName"
+      ],
+      "members": {
+        "identityPoolName": "__string",
+        "unauthenticatedLogin": "__boolean"
+      }
+    },
+    "CreateBackendAuthMFAConfig": {
+      "type": "structure",
+      "required": [
+        "MFAMode"
+      ],
+      "members": {
+        "MFAMode": "MFAMode",
+        "settings": "Settings"
+      }
+    },
+    "CreateBackendAuthOAuthConfig": {
+      "type": "structure",
+      "required": [
+        "redirectSignOutURIs",
+        "redirectSignInURIs",
+        "oAuthGrantType",
+        "oAuthScopes"
+      ],
+      "members": {
+        "domainPrefix": "__string",
+        "oAuthGrantType": "OAuthGrantType",
+        "oAuthScopes": "ListOfOAuthScopesElement",
+        "redirectSignInURIs": "ListOf__string",
+        "redirectSignOutURIs": "ListOf__string",
+        "socialProviderSettings": "SocialProviderSettings"
+      }
+    },
+    "CreateBackendAuthPasswordPolicyConfig": {
+      "type": "structure",
+      "required": [
+        "minimumLength"
+      ],
+      "members": {
+        "additionalConstraints": "ListOfAdditionalConstraintsElement",
+        "minimumLength": "__double"
+      }
+    },
+    "CreateBackendAuthRequest": {
+      "type": "structure",
+      "required": [
+        "appId",
+        "resourceName",
+        "backendEnvironmentName",
+        "resourceConfig"
+      ],
+      "members": {
+        "appId": "__string",
+        "backendEnvironmentName": "__string",
+        "resourceConfig": "CreateBackendAuthResourceConfig",
+        "resourceName": "__string"
+      }
+    },
+    "CreateBackendAuthResourceConfig": {
+      "type": "structure",
+      "required": [
+        "authResources",
+        "userPoolConfigs",
+        "service"
+      ],
+      "members": {
+        "authResources": "AuthResources",
+        "identityPoolConfigs": "CreateBackendAuthIdentityPoolConfig",
+        "service": "Service",
+        "userPoolConfigs": "CreateBackendAuthUserPoolConfig"
+      }
+    },
+    "CreateBackendAuthUserPoolConfig": {
+      "type": "structure",
+      "required": [
+        "requiredSignUpAttributes",
+        "signInMethod",
+        "userPoolName"
+      ],
+      "members": {
+        "forgotPassword": "CreateBackendAuthForgotPasswordConfig",
+        "mfa": "CreateBackendAuthMFAConfig",
+        "oAuth": "CreateBackendAuthOAuthConfig",
+        "passwordPolicy": "CreateBackendAuthPasswordPolicyConfig",
+        "requiredSignUpAttributes": "ListOfRequiredSignUpAttributesElement",
+        "signInMethod": "SignInMethod",
+        "userPoolName": "__string",
+        "verificationMessage": "CreateBackendAuthVerificationMessageConfig"
+      }
+    },
+    "CreateBackendAuthVerificationMessageConfig": {
+      "type": "structure",
+      "required": [
+        "deliveryMethod"
+      ],
+      "members": {
+        "deliveryMethod": "DeliveryMethod",
+        "emailSettings": "EmailSettings",
+        "smsSettings": "SmsSettings"
+      }
+    },
+    "CreateBackendConfigRequest": {
+      "type": "structure",
+      "required": [
+        "appId"
+      ],
+      "members": {
+        "appId": "__string",
+        "backendManagerAppId": "__string"
+      }
+    },
+    "CreateBackendRequest": {
+      "type": "structure",
+      "required": [
+        "appId",
+        "backendEnvironmentName",
+        "appName"
+      ],
+      "members": {
+        "appId": "__string",
+        "appName": "__string",
+        "backendEnvironmentName": "__string",
+        "resourceConfig": "ResourceConfig",
+        "resourceName": "__string"
+      }
+    },
+    "CreateBackendStorageRequest": {
+      "type": "structure",
+      "required": [
+        "appId",
+        "resourceName",
+        "backendEnvironmentName",
+        "resourceConfig"
+      ],
+      "members": {
+        "appId": "__string",
+        "backendEnvironmentName": "__string",
+        "resourceConfig": "CreateBackendStorageResourceConfig",
+        "resourceName": "__string"
+      }
+    },
+    "CreateBackendStorageResourceConfig": {
+      "type": "structure",
+      "required": [
+        "serviceName",
+        "permissions"
+      ],
+      "members": {
+        "bucketName": "__string",
+        "permissions": "BackendStoragePermissions",
+        "serviceName": "ServiceName"
+      }
+    },
+    "CreateTokenRequest": {
+      "type": "structure",
+      "required": [
+        "appId"
+      ],
+      "members": {
+        "appId": "__string"
+      }
+    },
+    "DeleteBackendAPIRequest": {
+      "type": "structure",
+      "required": [
+        "appId",
+        "backendEnvironmentName",
+        "resourceName"
+      ],
+      "members": {
+        "appId": "__string",
+        "backendEnvironmentName": "__string",
+        "resourceConfig": "BackendAPIResourceConfig",
+        "resourceName": "__string"
+      }
+    },
+    "DeleteBackendAuthRequest": {
+      "type": "structure",
+      "required": [
+        "appId",
+        "backendEnvironmentName",
+        "resourceName"
+      ],
+      "members": {
+        "appId": "__string",
+        "backendEnvironmentName": "__string",
+        "resourceName": "__string"
+      }
+    },
+    "DeleteBackendRequest": {
+      "type": "structure",
+      "required": [
+        "appId",
+        "backendEnvironmentName"
+      ],
+      "members": {
+        "appId": "__string",
+        "backendEnvironmentName": "__string"
+      }
+    },
+    "DeleteBackendStorageRequest": {
+      "type": "structure",
+      "required": [
+        "appId",
+        "backendEnvironmentName",
+        "serviceName",
+        "resourceName"
+      ],
+      "members": {
+        "appId": "__string",
+        "backendEnvironmentName": "__string",
+        "resourceName": "__string",
+        "serviceName": "ServiceName"
+      }
+    },
+    "DeleteTokenRequest": {
+      "type": "structure",
+      "required": [
+        "sessionId",
+        "appId"
+      ],
+      "members": {
+        "appId": "__string",
+        "sessionId": "__string"
+      }
+    },
+    "DeliveryMethod": {
+      "type": "string",
+      "enum": [
+        "EMAIL",
+        "SMS"
+      ]
+    },
+    "EmailSettings": {
+      "type": "structure",
+      "members": {
+        "emailMessage": "__string",
+        "emailSubject": "__string"
+      }
+    },
+    "GenerateBackendAPIModelsRequest": {
+      "type": "structure",
+      "required": [
+        "appId",
+        "backendEnvironmentName",
+        "resourceName"
+      ],
+      "members": {
+        "appId": "__string",
+        "backendEnvironmentName": "__string",
+        "resourceName": "__string"
+      }
+    },
+    "GetBackendAPIModelsRequest": {
+      "type": "structure",
+      "required": [
+        "appId",
+        "backendEnvironmentName",
+        "resourceName"
+      ],
+      "members": {
+        "appId": "__string",
+        "backendEnvironmentName": "__string",
+        "resourceName": "__string"
+      }
+    },
+    "GetBackendAPIRequest": {
+      "type": "structure",
+      "required": [
+        "appId",
+        "backendEnvironmentName",
+        "resourceName"
+      ],
+      "members": {
+        "appId": "__string",
+        "backendEnvironmentName": "__string",
+        "resourceConfig": "BackendAPIResourceConfig",
+        "resourceName": "__string"
+      }
+    },
+    "GetBackendAuthRequest": {
+      "type": "structure",
+      "required": [
+        "appId",
+        "backendEnvironmentName",
+        "resourceName"
+      ],
+      "members": {
+        "appId": "__string",
+        "backendEnvironmentName": "__string",
+        "resourceName": "__string"
+      }
+    },
+    "GetBackendJobRequest": {
+      "type": "structure",
+      "required": [
+        "appId",
+        "backendEnvironmentName",
+        "jobId"
+      ],
+      "members": {
+        "appId": "__string",
+        "backendEnvironmentName": "__string",
+        "jobId": "__string"
+      }
+    },
+    "GetBackendRequest": {
+      "type": "structure",
+      "required": [
+        "appId"
+      ],
+      "members": {
+        "appId": "__string",
+        "backendEnvironmentName": "__string"
+      }
+    },
+    "GetBackendStorageRequest": {
+      "type": "structure",
+      "required": [
+        "appId",
+        "backendEnvironmentName",
+        "resourceName"
+      ],
+      "members": {
+        "appId": "__string",
+        "backendEnvironmentName": "__string",
+        "resourceName": "__string"
+      }
+    },
+    "GetTokenRequest": {
+      "type": "structure",
+      "required": [
+        "sessionId",
+        "appId"
+      ],
+      "members": {
+        "appId": "__string",
+        "sessionId": "__string"
+      }
+    },
+    "ImportBackendAuthRequest": {
+      "type": "structure",
+      "required": [
+        "appId",
+        "backendEnvironmentName",
+        "userPoolId",
+        "nativeClientId",
+        "webClientId"
+      ],
+      "members": {
+        "appId": "__string",
+        "backendEnvironmentName": "__string",
+        "identityPoolId": "__string",
+        "nativeClientId": "__string",
+        "userPoolId": "__string",
+        "webClientId": "__string"
+      }
+    },
+    "ImportBackendStorageRequest": {
+      "type": "structure",
+      "required": [
+        "appId",
+        "backendEnvironmentName",
+        "serviceName"
+      ],
+      "members": {
+        "appId": "__string",
+        "backendEnvironmentName": "__string",
+        "bucketName": "__string",
+        "serviceName": "ServiceName"
+      }
+    },
+    "ListBackendJobsRequest": {
+      "type": "structure",
+      "required": [
+        "appId",
+        "backendEnvironmentName"
+      ],
+      "members": {
+        "appId": "__string",
+        "backendEnvironmentName": "__string",
+        "jobId": "__string",
+        "maxResults": "__integerMin1Max25",
+        "nextToken": "__string",
+        "operation": "__string",
+        "status": "__string"
+      }
+    },
+    "ListOfAdditionalConstraintsElement": {
+      "type": "list",
+      "member": "AdditionalConstraintsElement"
+    },
+    "ListOfAuthenticatedElement": {
+      "type": "list",
+      "member": "AuthenticatedElement"
+    },
+    "ListOfBackendAPIAuthType": {
+      "type": "list",
+      "member": "BackendAPIAuthType"
+    },
+    "ListOfMfaTypesElement": {
+      "type": "list",
+      "member": "MfaTypesElement"
+    },
+    "ListOfOAuthScopesElement": {
+      "type": "list",
+      "member": "OAuthScopesElement"
+    },
+    "ListOfRequiredSignUpAttributesElement": {
+      "type": "list",
+      "member": "RequiredSignUpAttributesElement"
+    },
+    "ListOfUnAuthenticatedElement": {
+      "type": "list",
+      "member": "UnAuthenticatedElement"
+    },
+    "ListOf__string": {
+      "type": "list",
+      "member": "__string"
+    },
+    "ListS3BucketsRequest": {
+      "type": "structure",
+      "members": {
+        "nextToken": "__string"
+      }
+    },
+    "LoginAuthConfigReqObj": {
+      "type": "structure",
+      "members": {
+        "aws_cognito_identity_pool_id": "__string",
+        "aws_cognito_region": "__string",
+        "aws_user_pools_id": "__string",
+        "aws_user_pools_web_client_id": "__string"
+      }
+    },
+    "MFAMode": {
+      "type": "string",
+      "enum": [
+        "ON",
+        "OFF",
+        "OPTIONAL"
+      ]
+    },
+    "MfaTypesElement": {
+      "type": "string",
+      "enum": [
+        "SMS",
+        "TOTP"
+      ]
+    },
+    "Mode": {
+      "type": "string",
+      "enum": [
+        "API_KEY",
+        "AWS_IAM",
+        "AMAZON_COGNITO_USER_POOLS",
+        "OPENID_CONNECT"
+      ]
+    },
+    "OAuthGrantType": {
+      "type": "string",
+      "enum": [
+        "CODE",
+        "IMPLICIT"
+      ]
+    },
+    "OAuthScopesElement": {
+      "type": "string",
+      "enum": [
+        "PHONE",
+        "EMAIL",
+        "OPENID",
+        "PROFILE",
+        "AWS_COGNITO_SIGNIN_USER_ADMIN"
+      ]
+    },
+    "RemoveAllBackendsRequest": {
+      "type": "structure",
+      "required": [
+        "appId"
+      ],
+      "members": {
+        "appId": "__string",
+        "cleanAmplifyApp": "__boolean"
+      }
+    },
+    "RemoveBackendConfigRequest": {
+      "type": "structure",
+      "required": [
+        "appId"
+      ],
+      "members": {
+        "appId": "__string"
+      }
+    },
+    "RequiredSignUpAttributesElement": {
+      "type": "string",
+      "enum": [
+        "ADDRESS",
+        "BIRTHDATE",
+        "EMAIL",
+        "FAMILY_NAME",
+        "GENDER",
+        "GIVEN_NAME",
+        "LOCALE",
+        "MIDDLE_NAME",
+        "NAME",
+        "NICKNAME",
+        "PHONE_NUMBER",
+        "PICTURE",
+        "PREFERRED_USERNAME",
+        "PROFILE",
+        "UPDATED_AT",
+        "WEBSITE",
+        "ZONE_INFO"
+      ]
+    },
+    "ResolutionStrategy": {
+      "type": "string",
+      "enum": [
+        "OPTIMISTIC_CONCURRENCY",
+        "LAMBDA",
+        "AUTOMERGE",
+        "NONE"
+      ]
+    },
+    "ResourceConfig": {
+      "type": "structure",
+      "members": {}
+    },
+    "Service": {
+      "type": "string",
+      "enum": [
+        "COGNITO"
+      ]
+    },
+    "ServiceName": {
+      "type": "string",
+      "enum": [
+        "S3"
+      ]
+    },
+    "Settings": {
+      "type": "structure",
+      "members": {
+        "mfaTypes": "ListOfMfaTypesElement",
+        "smsMessage": "__string"
+      }
+    },
+    "SignInMethod": {
+      "type": "string",
+      "enum": [
+        "EMAIL",
+        "EMAIL_AND_PHONE_NUMBER",
+        "PHONE_NUMBER",
+        "USERNAME"
+      ]
+    },
+    "SmsSettings": {
+      "type": "structure",
+      "members": {
+        "smsMessage": "__string"
+      }
+    },
+    "SocialProviderSettings": {
+      "type": "structure",
+      "members": {
+        "Facebook": "BackendAuthSocialProviderConfig",
+        "Google": "BackendAuthSocialProviderConfig",
+        "LoginWithAmazon": "BackendAuthSocialProviderConfig",
+        "SignInWithApple": "BackendAuthAppleProviderConfig"
+      }
+    },
+    "UnAuthenticatedElement": {
+      "type": "string",
+      "enum": [
+        "READ",
+        "CREATE_AND_UPDATE",
+        "DELETE"
+      ]
+    },
+    "UpdateBackendAPIRequest": {
+      "type": "structure",
+      "required": [
+        "appId",
+        "backendEnvironmentName",
+        "resourceName"
+      ],
+      "members": {
+        "appId": "__string",
+        "backendEnvironmentName": "__string",
+        "resourceConfig": "BackendAPIResourceConfig",
+        "resourceName": "__string"
+      }
+    },
+    "UpdateBackendAuthForgotPasswordConfig": {
+      "type": "structure",
+      "members": {
+        "deliveryMethod": "DeliveryMethod",
+        "emailSettings": "EmailSettings",
+        "smsSettings": "SmsSettings"
+      }
+    },
+    "UpdateBackendAuthIdentityPoolConfig": {
+      "type": "structure",
+      "members": {
+        "unauthenticatedLogin": "__boolean"
+      }
+    },
+    "UpdateBackendAuthMFAConfig": {
+      "type": "structure",
+      "members": {
+        "MFAMode": "MFAMode",
+        "settings": "Settings"
+      }
+    },
+    "UpdateBackendAuthOAuthConfig": {
+      "type": "structure",
+      "members": {
+        "domainPrefix": "__string",
+        "oAuthGrantType": "OAuthGrantType",
+        "oAuthScopes": "ListOfOAuthScopesElement",
+        "redirectSignInURIs": "ListOf__string",
+        "redirectSignOutURIs": "ListOf__string",
+        "socialProviderSettings": "SocialProviderSettings"
+      }
+    },
+    "UpdateBackendAuthPasswordPolicyConfig": {
+      "type": "structure",
+      "members": {
+        "additionalConstraints": "ListOfAdditionalConstraintsElement",
+        "minimumLength": "__double"
+      }
+    },
+    "UpdateBackendAuthRequest": {
+      "type": "structure",
+      "required": [
+        "appId",
+        "backendEnvironmentName",
+        "resourceName",
+        "resourceConfig"
+      ],
+      "members": {
+        "appId": "__string",
+        "backendEnvironmentName": "__string",
+        "resourceConfig": "UpdateBackendAuthResourceConfig",
+        "resourceName": "__string"
+      }
+    },
+    "UpdateBackendAuthResourceConfig": {
+      "type": "structure",
+      "required": [
+        "authResources",
+        "userPoolConfigs",
+        "service"
+      ],
+      "members": {
+        "authResources": "AuthResources",
+        "identityPoolConfigs": "UpdateBackendAuthIdentityPoolConfig",
+        "service": "Service",
+        "userPoolConfigs": "UpdateBackendAuthUserPoolConfig"
+      }
+    },
+    "UpdateBackendAuthUserPoolConfig": {
+      "type": "structure",
+      "members": {
+        "forgotPassword": "UpdateBackendAuthForgotPasswordConfig",
+        "mfa": "UpdateBackendAuthMFAConfig",
+        "oAuth": "UpdateBackendAuthOAuthConfig",
+        "passwordPolicy": "UpdateBackendAuthPasswordPolicyConfig",
+        "verificationMessage": "UpdateBackendAuthVerificationMessageConfig"
+      }
+    },
+    "UpdateBackendAuthVerificationMessageConfig": {
+      "type": "structure",
+      "required": [
+        "deliveryMethod"
+      ],
+      "members": {
+        "deliveryMethod": "DeliveryMethod",
+        "emailSettings": "EmailSettings",
+        "smsSettings": "SmsSettings"
+      }
+    },
+    "UpdateBackendConfigRequest": {
+      "type": "structure",
+      "required": [
+        "appId"
+      ],
+      "members": {
+        "appId": "__string",
+        "loginAuthConfig": "LoginAuthConfigReqObj"
+      }
+    },
+    "UpdateBackendJobRequest": {
+      "type": "structure",
+      "required": [
+        "appId",
+        "backendEnvironmentName",
+        "jobId"
+      ],
+      "members": {
+        "appId": "__string",
+        "backendEnvironmentName": "__string",
+        "jobId": "__string",
+        "operation": "__string",
+        "status": "__string"
+      }
+    },
+    "UpdateBackendStorageRequest": {
+      "type": "structure",
+      "required": [
+        "appId",
+        "backendEnvironmentName",
+        "resourceName",
+        "resourceConfig"
+      ],
+      "members": {
+        "appId": "__string",
+        "backendEnvironmentName": "__string",
+        "resourceConfig": "UpdateBackendStorageResourceConfig",
+        "resourceName": "__string"
+      }
+    },
+    "UpdateBackendStorageResourceConfig": {
+      "type": "structure",
+      "required": [
+        "serviceName",
+        "permissions"
+      ],
+      "members": {
+        "permissions": "BackendStoragePermissions",
+        "serviceName": "ServiceName"
+      }
+    },
+    "__boolean": {
+      "type": "boolean"
+    },
+    "__double": {
+      "type": "double"
+    },
+    "__integerMin1Max25": {
+      "type": "integer",
+      "min": 1,
+      "max": 25
+    },
+    "__string": {
+      "type": "string"
+    }
+  }
+}

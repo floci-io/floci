@@ -39,9 +39,10 @@ import html
 import json
 import re
 import sys
-import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
+
+from vendored_sources import fetch_url
 
 API_REFERENCE = "https://docs.aws.amazon.com/bedrock-agentcore-control/latest/APIReference/"
 SAMPLE = ("https://raw.githubusercontent.com/awslabs/agentcore-samples/main/01-features/02-host-your-agent/01-runtime/"
@@ -188,12 +189,6 @@ def build(fetch) -> dict:
         "members": members,
         "roleMembers": role_members,
     }
-
-
-def fetch_url(url: str) -> str:
-    request = urllib.request.Request(url, headers={"User-Agent": "floci-tools"})
-    with urllib.request.urlopen(request, timeout=60) as response:
-        return response.read().decode("utf-8")
 
 
 def fetch_all(fetch=fetch_url) -> tuple:

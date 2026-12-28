@@ -1,15 +1,20 @@
 package io.floci.aws.services.amplify;
 
+import io.floci.aws.config.TlsCertificateManager;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.amplify.AmplifyBuilder.Commit;
+import io.floci.aws.services.amplify.AmplifyBuilder.Progress;
 import io.floci.aws.services.amplify.AmplifyBuilder.Request;
 import io.floci.aws.services.amplify.AmplifyService.HostedBranch;
 import io.floci.aws.services.amplify.model.Job;
+import io.floci.aws.services.amplify.model.Webhook;
 import io.floci.aws.services.lambda.zip.ZipExtractor;
 import io.floci.aws.services.s3.PreSignedUrlGenerator;
 import io.floci.aws.services.s3.S3Service;
+import io.floci.aws.services.s3.model.S3Object;
+import io.floci.aws.services.wafv2.WafV2Service;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -27,7 +32,6 @@ import java.util.Deque;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -35,14 +39,18 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.endsWith;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.startsWith;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -57,6 +65,7 @@ class AmplifyStartJobTest {
     private final Deque<Runnable> workers = new ArrayDeque<>();
     private final S3Service s3 = mock(S3Service.class);
     private final AmplifyBuilder builder = mock(AmplifyBuilder.class);
+    private final PreSignedUrlGenerator urls = mock(PreSignedUrlGenerator.class);
     private AmplifyService amplify;
     private AmplifyDeploymentService deployments;
     private final AmplifyCompute compute = mock(AmplifyCompute.class);
@@ -70,10 +79,11 @@ class AmplifyStartJobTest {
         amplify = new AmplifyService(AccountAwareStorageBackend.inMemory(ACCOUNT),
                 AccountAwareStorageBackend.inMemory(ACCOUNT), AccountAwareStorageBackend.inMemory(ACCOUNT),
                 AccountAwareStorageBackend.inMemory(ACCOUNT), jobs, new AmplifyVisits(),
-                mock(AmplifyDomainStore.class), regions);
+                mock(AmplifyDomainStore.class), regions, mock(TlsCertificateManager.class), mock(WafV2Service.class));
         deployments = new AmplifyDeploymentService(amplify, jobs, new AmplifySiteFiles(s3, new ZipExtractor()), builder,
-                mock(PreSignedUrlGenerator.class), regions, Clock.systemUTC(), workers::add, "http://floci.example");
+                urls, regions, Clock.systemUTC(), workers::add, "http://floci.example");
         when(s3.ownsBucket(anyString())).thenReturn(true);
+        when(s3.headObject(anyString(), endsWith("/cache.tar"))).thenThrow(new AwsException("NoSuchKey", "none", 404));
         appId = app("{\"name\":\"site\",\"repository\":\"" + REPOSITORY + "\",\"oauthToken\":\"t\","
                 + "\"buildSpec\":\"app\",\"environmentVariables\":{\"A\":\"app\",\"B\":\"app\","
                 + "\"_BUILD_TIMEOUT\":\"200\"}}");
@@ -121,10 +131,10 @@ class AmplifyStartJobTest {
     void serverSideAppWithoutAWorkingManifestFailsToDeploy() throws IOException {
         amplify.updateApp(appId, json("{\"platform\":\"WEB_COMPUTE\"}"), REGION);
         doAnswer(call -> {
-            Path site = Files.createDirectories(call.getArgument(1));
+            Path site = Files.createDirectories(call.<Path>getArgument(1).resolve("site"));
             Files.writeString(site.resolve(AmplifyDeployManifest.FILE), "{\"version\":2}");
             return null;
-        }).when(builder).build(any(), any(), any(), any());
+        }).when(builder).build(any(), any(), any());
         deployments.startJob(appId, MAIN, json("{\"jobType\":\"RELEASE\"}"), REGION);
         workers.remove().run();
 
@@ -223,22 +233,122 @@ class AmplifyStartJobTest {
         refused("ValidationException", appId, "{\"jobType\":\"OTHER\"}");
     }
 
+    @Test
+    void testsAreAStepWithArtifactsWhoseFailureStopsTheDeployment() throws IOException {
+        doAnswer(call -> {
+            Path work = call.getArgument(1);
+            Files.writeString(Files.createDirectories(work.resolve("site")).resolve("index.html"), "<html></html>");
+            Files.writeString(work.resolve("build.txt"), "log");
+            call.<Progress>getArgument(2).testing();
+            Files.writeString(work.resolve("test.txt"), "log");
+            Files.writeString(Files.createDirectories(work.resolve("tested/shots")).resolve("a.png"), "png");
+            Files.writeString(work.resolve("test-report"), "{}");
+            throw new IOException("Exit code 1");
+        }).when(builder).build(any(), any(), any());
+        deployments.startJob(appId, MAIN, json("{\"jobType\":\"RELEASE\"}"), REGION);
+        workers.remove().run();
+
+        Job job = job("1");
+        assertEquals(List.of("BUILD SUCCEED false true", "TEST FAILED true true"), job.steps().stream()
+                .map(step -> step.stepName() + " " + step.status() + " " + step.hasFiles() + " " + step.hasLog())
+                .toList());
+        assertNull(amplify.getBranch(appId, MAIN, REGION).getActiveJobId());
+        for (String file : List.of("test.txt", "files/shots/a.png", "artifacts.zip", "test-report")) {
+            verify(s3).putObjectFromStream(anyString(), endsWith("/TEST/" + file), any(), anyString(), any());
+        }
+
+        S3Object stored = mock(S3Object.class);
+        when(stored.getKey()).thenReturn(AmplifyJobStore.testFolder(job) + "shots/a.png");
+        when(s3.listObjectsWithPrefixes(anyString(), eq(AmplifyJobStore.testFolder(job)), any(), anyInt(), any(),
+                any())).thenReturn(new S3Service.ListObjectsResult(List.of(stored), List.of(), false, null));
+        AmplifyDeploymentService.TestArtifact artifact = deployments.listArtifacts(appId, MAIN, "1", null, null,
+                REGION).items().getFirst();
+        assertEquals("shots/a.png", artifact.fileName());
+        when(urls.generatePresignedUrl(anyString(), anyString(), endsWith("/TEST/files/shots/a.png"), eq("GET"),
+                anyInt(), anyString())).thenReturn("url");
+        assertEquals("url", deployments.testArtifactUrl(artifact.id(), REGION));
+        assertThrows(AwsException.class, () -> deployments.testArtifactUrl(artifact.id() + "1", REGION));
+    }
+
+    @Test
+    void cacheIsKeptForTheNextBuildOfItsBranchAndThenReplaced() throws IOException {
+        doAnswer(call -> {
+            Path work = call.getArgument(1);
+            assertFalse(Files.exists(work.resolve("cache.tar")));
+            Files.writeString(Files.createDirectories(work.resolve("site")).resolve("index.html"), "<html></html>");
+            Files.writeString(work.resolve("cache.tar"), "tar");
+            return null;
+        }).when(builder).build(any(), any(), any());
+        deployments.startJob(appId, MAIN, json("{\"jobType\":\"RELEASE\"}"), REGION);
+        workers.remove().run();
+
+        assertEquals(Job.SUCCEED, job("1").status());
+        ArgumentCaptor<String> key = ArgumentCaptor.forClass(String.class);
+        verify(s3).putObjectFromStream(anyString(), key.capture(), any(), eq("application/x-tar"), any());
+        assertTrue(key.getValue().endsWith("/" + appId + "/main/0000000001/cache.tar"), key.getValue());
+
+        doReturn(new S3Object()).when(s3).headObject(anyString(), eq(key.getValue()));
+        when(s3.openObject(anyString(), eq(key.getValue()), any())).thenThrow(new AwsException("NoSuchKey", "x", 404));
+        deployments.startJob(appId, MAIN, json("{\"jobType\":\"RELEASE\"}"), REGION);
+        workers.remove().run();
+
+        assertEquals(Job.SUCCEED, job("2").status());
+        verify(s3).openObject(anyString(), eq(key.getValue()), any());
+        verify(s3).deleteObject(anyString(), eq(key.getValue()));
+    }
+
+    @Test
+    void cacheOfABuildWhoseBranchIsGoneIsDeletedAlone() throws IOException {
+        doAnswer(call -> {
+            Path work = call.getArgument(1);
+            Files.writeString(work.resolve("cache.tar"), "tar");
+            amplify.deleteBranch(appId, MAIN, REGION);
+            return null;
+        }).when(builder).build(any(), any(), any());
+        deployments.startJob(appId, MAIN, json("{\"jobType\":\"RELEASE\"}"), REGION);
+        workers.remove().run();
+
+        verify(s3).deleteObject(anyString(), endsWith("/" + appId + "/main/0000000001/cache.tar"));
+    }
+
+    @Test
+    void urlOfAWebhookBuildsItsBranchForWhoeverHasTheToken() {
+        Webhook webhook = amplify.createWebhook(appId, json("{\"branchName\":\"main\"}"), REGION);
+        String token = webhook.getWebhookUrl().replaceFirst(".*token=([0-9a-f]+).*", "$1");
+
+        assertEquals("WEB_HOOK", deployments.startByWebhook(webhook.getWebhookId(), token).build().type());
+        assertEquals(403, assertThrows(AwsException.class,
+                () -> deployments.startByWebhook(webhook.getWebhookId(), token + "0")).getHttpStatus());
+        assertEquals(403, assertThrows(AwsException.class,
+                () -> deployments.startByWebhook("other", token)).getHttpStatus());
+    }
+
+    @Test
+    void repositoryTokenGoesToTheBuilderAlone() {
+        verify(builder).useToken(ACCOUNT, REGION, appId, REPOSITORY, "t");
+        amplify.updateApp(appId, json("{\"accessToken\":\"u\"}"), REGION);
+        verify(builder).useToken(ACCOUNT, REGION, appId, REPOSITORY, "u");
+        amplify.updateApp(appId, json("{\"description\":\"d\"}"), REGION);
+        amplify.deleteApp(appId, REGION);
+        verify(builder).useToken(ACCOUNT, REGION, appId, null, "");
+    }
+
     private void builds(IOException failure) throws IOException {
         doAnswer(call -> {
-            Path site = Files.createDirectories(call.<Path>getArgument(1));
-            Files.writeString(call.getArgument(2), "log");
-            call.<Consumer<Commit>>getArgument(3).accept(HEAD);
+            Path site = Files.createDirectories(call.<Path>getArgument(1).resolve("site"));
+            Files.writeString(site.resolveSibling("build.txt"), "log");
+            call.<Progress>getArgument(2).cloned(HEAD);
             if (failure != null) {
                 throw failure;
             }
             Files.writeString(site.resolve("index.html"), "<html></html>");
             return null;
-        }).when(builder).build(any(), any(), any(), any());
+        }).when(builder).build(any(), any(), any());
     }
 
     private Request request() throws IOException {
         ArgumentCaptor<Request> request = ArgumentCaptor.forClass(Request.class);
-        verify(builder, atLeastOnce()).build(request.capture(), any(), any(), any());
+        verify(builder, atLeastOnce()).build(request.capture(), any(), any());
         return request.getValue();
     }
 

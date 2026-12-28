@@ -96,6 +96,9 @@ and is answered `ExpiredTradeInTokenException`, the refusal any token that canno
 where the check it replaces called it absent. Nothing published says what AWS answers an empty
 trade-in token, and the model is what is in hand, so the blank is read as the value it is.
 
+`AssumeRoleWithSAML` is refused with `AccessDenied` on a role IAM Identity Center manages, one whose name starts
+with `AWSReservedSSO_`, whatever its trust policy says.
+
 SAML role sessions reject `DurationSeconds` above the target role maximum. Accepted requests retain the shorter assertion expiration.
 
 A SAML role session is named after the assertion's `https://aws.amazon.com/SAML/Attributes/RoleSessionName`

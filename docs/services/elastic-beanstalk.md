@@ -36,14 +36,28 @@ With IAM enforcement on (`FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED`), each request
 for its operation, on the resources it names, from the generated tables: an application by its name, an application
 version or a configuration template by its application's name and its own, and an environment by its application's
 name and its own. An environment a request names by its name alone is checked under the ARN Floci stores for it,
-which carries its application's name. An `aws:ResourceTag` condition reads the tags Floci keeps on an application, an
-application version or an environment.
+which carries its application's name, and so is one it names by its `EnvironmentId` alone, its name left out
+(`SourceEnvironmentId` for `SwapEnvironmentCNAMEs`); an id no environment of the caller's has is checked on any
+environment. An `aws:ResourceTag` condition reads the tags Floci keeps on an application, an application version or
+an environment, and `elasticbeanstalk:InApplication`, which the developer guide says "Specifies the application that
+contains the resource that the action operates on", holds the ARN of the application an application version, a
+configuration template or an environment is in, read from the resource's ARN. Where names holding a `/` let the ARN
+be read more than one way (version `c/d` of application `a/b`, or `b/c/d` of `a`), it is the application Floci holds
+the resource in or, for one not made yet, the one of those Floci holds; none where Floci holds neither. On an
+`UpdateEnvironment`,
+`elasticbeanstalk:FromApplicationVersion` holds the ARN of the application version its `VersionLabel` names and
+`elasticbeanstalk:FromConfigurationTemplate` that of the configuration template its `TemplateName` names, as the
+developer guide says "The FromApplicationVersion condition constrains the VersionLabel parameter", each in the
+application the request names or, where it names the environment alone, the environment's application, read the
+same way; on a
+`CreateConfigurationTemplate` or a `CreateEnvironment`, `elasticbeanstalk:FromSolutionStack` holds the ARN of the
+solution stack its `SolutionStackName` names. The other `From` keys, and these on the other actions the Service
+Reference lists them on, are not read: no source names the member they are read from (see [IAM](iam.md)).
 
 A request giving an `EnvironmentName` acts on that environment: an `EnvironmentId` of another environment beside it
-is refused with `InvalidParameterValue`, and `DescribeConfigurationSettings` reads an environment's settings only
-under its own `ApplicationName`.
-
-Not checked yet: a request naming an environment by its `EnvironmentId` alone is checked on `*`.
+is refused with `InvalidParameterValue`, as is a name of spaces, which names no environment rather than leaving the
+environment to the id, and `DescribeConfigurationSettings` reads an environment's settings only under its own
+`ApplicationName`.
 
 ## Configuration
 

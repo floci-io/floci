@@ -299,9 +299,9 @@ Floci supports local emulation for application services, data services, eventing
 | Core app services | S3, SQS, SNS, DynamoDB, Lambda, Lambda MicroVMs, Lambda Web Functions, IAM, STS, KMS, Payment Cryptography, Payment Cryptography data plane, Secrets Manager, SSM |
 | Events and workflows | EventBridge, EventBridge V2, EventBridge Pipes, EventBridge Scheduler, Step Functions, SWF, CloudWatch Logs, CloudWatch Metrics, CloudWatch OAM, CloudWatch Observability Admin, CloudWatch RUM, X-Ray, Managed Prometheus (AMP) |
 | API and identity | API Gateway REST, API Gateway v2, AppSync, Cognito, Cognito Identity, ACM, Route53, Route 53 Resolver, Cloud Map, Global Accelerator |
-| Containers and compute | ECS, EC2, EC2 Instance Connect, EC2 Image Builder, Lightsail, AWS Amplify, AWS Amplify UI Builder, EKS, MWAA, ECR, EFS, CodeBuild, CodeDeploy, CodePipeline, CodeGuru Reviewer, CodeArtifact, AWS Batch, Auto Scaling, Application Auto Scaling, Elastic Beanstalk, ELB v2, ELB Classic |
+| Containers and compute | ECS, EC2, EC2 Instance Connect, EC2 Image Builder, Lightsail, AWS Amplify, AWS Amplify Backend, AWS Amplify UI Builder, EKS, MWAA, ECR, EFS, CodeBuild, CodeDeploy, CodePipeline, CodeGuru Reviewer, CodeArtifact, AWS Batch, Auto Scaling, Application Auto Scaling, Elastic Beanstalk, ELB v2, ELB Classic |
 | Data, analytics, and AI | Athena, Glue, Lake Formation, EMR, EMR on EKS, EMR Serverless, Redshift, Redshift Data API, Redshift Serverless, Firehose, Managed Service for Apache Flink, OpenSearch, S3 Tables, S3 Vectors, Textract, Transcribe, Comprehend, Rekognition, Translate, Bedrock, Bedrock Runtime, Bedrock AgentCore, Bedrock AgentCore Control, Amazon SageMaker, QuickSight |
-| Databases and caching | Aurora DSQL, RDS, RDS Data API, Neptune, DocumentDB, DMS, MemoryDB, ElastiCache, Timestream for InfluxDB |
+| Databases and caching | Aurora DSQL, RDS, RDS Data API, [Performance Insights](docs/services/pi.md), Neptune, DocumentDB, DMS, MemoryDB, ElastiCache, Timestream for InfluxDB |
 | Messaging and transfer | SES, Kinesis, Kinesis Video Streams, MSK, Amazon MQ, Transfer Family, DataSync, IoT Core, Amazon Connect, Amazon AppIntegrations |
 | Security and governance | AWS Signer, IAM Roles Anywhere, AWS Network Firewall, AWS RAM, Service Quotas, WAF v2, GuardDuty, Amazon Inspector, CloudTrail, CloudFront, AWS Resource Groups, Resource Groups Tagging API, Resource Explorer 2, CloudHSM v2, Organizations, AWS Account Management, IAM Access Analyzer, IAM Identity Center (SSO Admin, OIDC, Access Portal, SCIM), Identity Store, Amazon Macie, Amazon Detective, Security Hub, Amazon Verified Permissions, Control Catalog, Control Tower, Service Catalog, AWS Marketplace |
 | Cost and billing | AWS Budgets, Pricing, Cost Explorer, Cost and Usage Reports, BCM Pricing Calculator, BCM Data Exports |
@@ -390,7 +390,8 @@ For operation-level compatibility, see the [Services Overview](https://floci.io/
 | Amazon Data Lifecycle Manager | In-process | Lifecycle policy and tag management; schedules are stored but do not create snapshots or AMIs |
 | AWS Signer | In-process | Signing profiles with versioning, cross-account permissions, the three AWS signing platforms, and signing job records; a job completes as `Succeeded` without producing a signature or writing to S3 |
 | AWS Amplify | In-process, Docker for builds | Hosting apps, branches, builds of a repository, manual deployments, webhooks, backend environments and tags; deployed sites are served by host name, with access logs |
-| AWS Amplify UI Builder | In-process | Components, forms and themes with their exports, feature flags and tags |
+| AWS Amplify Backend | In-process | Backend environments shared with AWS Amplify, jobs, Amplify Studio config and challenge codes; AWS refuses the other changes through its API, and so does Floci |
+| AWS Amplify UI Builder | In-process, Docker for code generation | Components, forms and themes with their exports, React code generation, feature flags and tags |
 | EC2 Image Builder | In-process | Infrastructure configurations and resource tags; `CreateImage` and `StartImagePipelineExecution` return `UnsupportedOperation` |
 | IAM Roles Anywhere | In-process | Control plane for trust anchors, profiles, attribute mappings, CRLs, subjects, notification settings, and tags; `CreateSession` data plane is out of scope |
 | AWS FIS | In-process | All 26 management APIs for templates, experiments, target accounts, action and target discovery, safety lever, tagging, and pagination; experiment execution is a safe control-plane simulation and does not inject faults into other services |
@@ -430,6 +431,7 @@ Floci runs real Docker containers when in-process emulation would provide insuff
 | DocumentDB | `mongo:7.0` | MongoDB engine; MongoDB wire protocol on port 27017 |
 | MSK | `redpandadata/redpanda:v26.3.1` | Kafka-compatible broker via Redpanda |
 | AWS Amplify | `node:22` | Builds of a connected app; set another image with `FLOCI_SERVICES_AMPLIFY_DEFAULT_BUILD_IMAGE` |
+| AWS Amplify UI Builder | `node:22-alpine` | Code generation jobs; set another image with `FLOCI_SERVICES_AMPLIFYUIBUILDER_CODEGEN_IMAGE` |
 | Amazon MQ | `rabbitmq:3-management` | RabbitMQ broker; AMQP on port 5672, management console on 15672 |
 | Managed Service for Apache Flink | `apache/flink:<version>` | Apache Flink JobManager; image chosen per RuntimeEnvironment (FLINK-1_15 … FLINK-1_20, FLINK-2_0 … FLINK-2_3) |
 | EC2 | AMI-mapped Linux images | Linux containers, SSH key injection, UserData, IMDS, IAM credentials |

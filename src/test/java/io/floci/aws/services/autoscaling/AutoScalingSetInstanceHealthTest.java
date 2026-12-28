@@ -46,7 +46,7 @@ class AutoScalingSetInstanceHealthTest {
     private final AutoScalingService service =
             AutoScalingGroupFixtures.service(targets, mock(ElbClassicService.class));
     private final Ec2Service ec2 = service.ec2Service;
-    private final AutoScalingReconciler reconciler = new AutoScalingReconciler(service, ec2, targets);
+    private final AutoScalingReconciler reconciler = AutoScalingReconcilers.create(service, ec2, targets);
     private final AutoScalingGroup group = ordinaryGroup(service);
 
     @BeforeEach

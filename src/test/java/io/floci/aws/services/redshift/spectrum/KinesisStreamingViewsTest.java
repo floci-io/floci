@@ -5,6 +5,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
+import io.floci.aws.services.iam.ServiceCaller;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.floci.aws.services.kinesis.KinesisService;
 import io.floci.aws.services.kinesis.model.KinesisRecord;
@@ -70,7 +71,7 @@ class KinesisStreamingViewsTest {
         registry = new KinesisViewRegistry(AccountAwareStorageBackend.<KinesisViewBinding>inMemory(ACCOUNT));
         kinesis = mock(KinesisService.class);
         authorizer = mock(ServiceRoleAuthorizer.class);
-        when(authorizer.refusal(anyString(), anyString(), anyString(), any(), anyList())).thenReturn(Optional.empty());
+        when(authorizer.refusal(anyString(), anyString(), any(ServiceCaller.class), anyList())).thenReturn(Optional.empty());
         roleAccess = mock(RoleResourceAccessAuthorizer.class);
         when(roleAccess.heldUseRefusal(anyString(), any(), anyString())).thenReturn(Optional.empty());
         backend = mock(BackendSql.class);
@@ -151,7 +152,7 @@ class KinesisStreamingViewsTest {
         page("it-1", List.of(record("1", "a"), record("2", "b")), "it-2");
         page("it-2", List.of(), "it-3");
 
-        long loaded = views.refresh(view, SCHEMA, null, backend);
+        long loaded = views.refresh(view, SCHEMA, null, SESSION.roleCaller(), backend);
 
         assertThat(loaded, equalTo(2L));
         ArgumentCaptor<String> sql = ArgumentCaptor.forClass(String.class);
@@ -171,11 +172,11 @@ class KinesisStreamingViewsTest {
                 .thenReturn("it-1");
         page("it-1", List.of(record("1", "a")), "it-2");
         page("it-2", List.of(), "it-3");
-        views.refresh(view, SCHEMA, null, backend);
+        views.refresh(view, SCHEMA, null, SESSION.roleCaller(), backend);
         iteratorAfter("1", "it-4");
         page("it-4", List.of(), "it-5");
 
-        long loaded = views.refresh(views.find(SESSION, null, "events_mv").orElseThrow(), SCHEMA, null, backend);
+        long loaded = views.refresh(views.find(SESSION, null, "events_mv").orElseThrow(), SCHEMA, null, SESSION.roleCaller(), backend);
 
         assertThat(loaded, equalTo(0L));
         verify(backend, times(2)).execute(anyString());
@@ -190,7 +191,7 @@ class KinesisStreamingViewsTest {
         doThrow(new SpectrumReadException("22P02", "bad value")).when(backend)
                 .execute(argThat(statement -> statement.startsWith("INSERT INTO")));
 
-        assertThrows(SpectrumReadException.class, () -> views.refresh(view, SCHEMA, null, backend));
+        assertThrows(SpectrumReadException.class, () -> views.refresh(view, SCHEMA, null, SESSION.roleCaller(), backend));
 
         assertThat(views.find(SESSION, null, "events_mv").orElseThrow().checkpoints().isEmpty(), is(true));
     }
@@ -198,11 +199,11 @@ class KinesisStreamingViewsTest {
     @Test
     void aRoleThatIsRefusedStopsTheRefreshBeforeAnyRecordIsRead() {
         KinesisViewBinding view = createView();
-        when(authorizer.refusal(eq(ROLE), eq(ACCOUNT), eq("redshift.amazonaws.com"), isNull(), anyList()))
+        when(authorizer.refusal(eq(ROLE), eq(ACCOUNT), eq(ServiceCaller.of("redshift.amazonaws.com", null, ACCOUNT)), anyList()))
                 .thenReturn(Optional.of("The role " + ROLE + " does not trust redshift.amazonaws.com."));
 
         SpectrumSqlException error = assertThrows(SpectrumSqlException.class,
-                () -> views.refresh(view, SCHEMA, null, backend));
+                () -> views.refresh(view, SCHEMA, null, SESSION.roleCaller(), backend));
 
         assertThat(error.sqlState(), equalTo("42501"));
         verify(kinesis, never()).getRecordsForAccount(anyString(), anyString(), anyInt(), anyString());
@@ -219,7 +220,7 @@ class KinesisStreamingViewsTest {
         when(authorizer.enforces()).thenReturn(true);
 
         SpectrumSqlException error = assertThrows(SpectrumSqlException.class,
-                () -> views.refresh(view, SCHEMA, null, backend));
+                () -> views.refresh(view, SCHEMA, null, SESSION.roleCaller(), backend));
 
         assertThat(error.sqlState(), equalTo("42501"));
         assertThat(error.getMessage(), equalTo("not authorized to perform: kms:Decrypt"));
@@ -233,7 +234,7 @@ class KinesisStreamingViewsTest {
                 .thenReturn("it-1");
         page("it-1", List.of(), "it-2");
 
-        views.refresh(view, SCHEMA, null, backend);
+        views.refresh(view, SCHEMA, null, SESSION.roleCaller(), backend);
 
         verify(roleAccess, never()).heldUseRefusal(anyString(), any(), anyString());
     }
@@ -245,11 +246,11 @@ class KinesisStreamingViewsTest {
                 .thenReturn("it-1");
         page("it-1", List.of(), "it-2");
 
-        views.refresh(view, SCHEMA, null, backend);
+        views.refresh(view, SCHEMA, null, SESSION.roleCaller(), backend);
 
         @SuppressWarnings("unchecked")
         ArgumentCaptor<List<ServiceRoleAuthorizer.Permission>> permissions = ArgumentCaptor.forClass(List.class);
-        verify(authorizer).refusal(eq(ROLE), eq(ACCOUNT), eq("redshift.amazonaws.com"), isNull(), permissions.capture());
+        verify(authorizer).refusal(eq(ROLE), eq(ACCOUNT), eq(ServiceCaller.of("redshift.amazonaws.com", null, ACCOUNT)), permissions.capture());
         List<String> asked = new ArrayList<>();
         permissions.getValue().forEach(permission -> asked.add(permission.action() + " " + permission.resourceArn()));
         String stream = "arn:aws:kinesis:us-west-2:" + ACCOUNT + ":stream/events";
@@ -265,12 +266,12 @@ class KinesisStreamingViewsTest {
                 .thenReturn("it-1");
         page("it-1", List.of(record("1", "a")), "it-2");
         page("it-2", List.of(), "it-3");
-        views.refresh(stale, SCHEMA, null, backend);
+        views.refresh(stale, SCHEMA, null, SESSION.roleCaller(), backend);
         iteratorAfter("1", "it-4");
         page("it-4", List.of(), "it-5");
 
         // the binding read before the first refresh is stale; the second refresh must use the saved checkpoint
-        long loaded = views.refresh(stale, SCHEMA, null, backend);
+        long loaded = views.refresh(stale, SCHEMA, null, SESSION.roleCaller(), backend);
 
         assertThat(loaded, equalTo(0L));
         verify(kinesis, times(1)).getShardIteratorForAccount(ACCOUNT, "events", SHARD, "TRIM_HORIZON", null, "us-west-2");
@@ -282,7 +283,7 @@ class KinesisStreamingViewsTest {
         views.drop(view, false, false, backend);
 
         SpectrumSqlException error = assertThrows(SpectrumSqlException.class,
-                () -> views.refresh(view, SCHEMA, null, backend));
+                () -> views.refresh(view, SCHEMA, null, SESSION.roleCaller(), backend));
 
         assertThat(error.sqlState(), equalTo("42P01"));
     }

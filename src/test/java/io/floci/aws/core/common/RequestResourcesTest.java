@@ -902,6 +902,20 @@ class RequestResourcesTest {
                         "aws-us-gov", "us-gov-west-1", "111122223333"));
     }
 
+    /**
+     * A CreateTokenWithIAM request acts on the application its {@code clientId} names, which botocore documents as
+     * "This value is an application ARN that has OAuth grants configured"; a {@code clientId} that is no ARN names
+     * none.
+     */
+    @Test
+    void aCreateTokenWithIamRequestActsOnTheApplicationItsClientIdNames() {
+        String application = "arn:aws:sso::000000000000:application/ssoins-one/apl-one";
+        assertEquals(List.of(application), of("sso-oauth:CreateTokenWithIAM",
+                json("{\"clientId\":\"" + application + "\",\"grantType\":\"authorization_code\"}")));
+        assertEquals(List.of(), of("sso-oauth:CreateTokenWithIAM",
+                json("{\"clientId\":\"route\",\"grantType\":\"authorization_code\"}")));
+    }
+
     @Test
     void inferredControlArnsIgnoreOtherResourceTypesAndKeepTheCreatedWildcard() {
         String enabled = "arn:aws:controltower:us-east-1:000000000000:enabledcontrol/one";
@@ -950,11 +964,59 @@ class RequestResourcesTest {
     void aRequestOnAnOlderRouteOfAnOperationTheLatestHasIsReadAsTheLatestReadsIt() {
         String name = "111122223333:function:web";
         for (String version : List.of("2015-03-31", "2014-11-13")) {
-            assertEquals(List.of("arn:aws:lambda:us-east-1:111122223333:function:web",
-                    "arn:aws:lambda:us-east-1:000000000000:function:web"), getFunction(version, name), version);
+            assertEquals(List.of("arn:aws:lambda:us-east-1:111122223333:function:web"), getFunction(version, name),
+                    version);
             assertEquals(List.of("arn:aws:lambda:us-east-1:000000000000:function:web"), getFunction(version, "web"),
                     version);
         }
+    }
+
+    /**
+     * An invocation of another account's function is checked on that function alone, which its own policy decides
+     * beside the caller's: Lambda invokes the function in the account its ARN names, never the caller's of that name.
+     */
+    @Test
+    void anInvocationOfAnotherAccountsFunctionIsCheckedOnThatFunctionAlone() throws Exception {
+        String foreign = "arn:aws:lambda:us-east-1:111122223333:function:worker";
+        assertEquals(List.of(foreign + ":PROD"),
+                invoke("lambda:Invoke", "{\"FunctionName\":\"" + foreign + "\",\"Qualifier\":\"PROD\"}"));
+        assertEquals(List.of(foreign + ":PROD"),
+                invoke("lambda:InvokeWithResponseStream", "{\"FunctionName\":\"" + foreign + ":PROD\"}"));
+        assertEquals(List.of(foreign), invoke("lambda:Invoke", "{\"FunctionName\":\"111122223333:function:worker\"}"));
+        // GetFunction reads that function too; it names it alone.
+        assertEquals(List.of(foreign), getFunction("2015-03-31", "111122223333:function:worker"));
+    }
+
+    /**
+     * A function's ARN naming another partition than the request's is checked as the function of its account and name
+     * in the request's partition too, the one a handler reading those two alone acts on, so a Deny there still applies.
+     */
+    @Test
+    void aFunctionArnOfAnotherPartitionIsCheckedAsTheRequestsPartitionsFunctionToo() throws Exception {
+        String chinese = "arn:aws-cn:lambda:us-east-1:000000000000:function:worker";
+        assertEquals(List.of(chinese, "arn:aws:lambda:us-east-1:000000000000:function:worker"),
+                invoke("lambda:Invoke", "{\"FunctionName\":\"" + chinese + "\"}"));
+        String foreign = "arn:aws-cn:lambda:us-east-1:111122223333:function:worker";
+        assertEquals(List.of(foreign, "arn:aws:lambda:us-east-1:111122223333:function:worker"),
+                invoke("lambda:Invoke", "{\"FunctionName\":\"" + foreign + "\"}"));
+    }
+
+    /**
+     * TagResource takes the ARN of a function or of another Lambda resource in one member: a function's, whose policy
+     * can grant another account the call, is checked alone, and a layer's is checked as the caller's too.
+     */
+    @Test
+    void aTaggedFunctionOfAnotherAccountIsCheckedAloneAndAnotherResourceAsTheCallersToo() throws Exception {
+        String function = "arn:aws:lambda:us-east-1:111122223333:function:worker";
+        assertEquals(List.of(function), invoke("lambda:TagResource", "{\"Resource\":\"" + function + "\"}"));
+        String layer = "arn:aws:lambda:us-east-1:111122223333:layer:shared";
+        assertEquals(List.of(layer, "arn:aws:lambda:us-east-1:000000000000:layer:shared"),
+                invoke("lambda:TagResource", "{\"Resource\":\"" + layer + "\"}"));
+    }
+
+    private static List<String> invoke(String operation, String body) throws Exception {
+        return RequestResources.ofBody(operation, JacksonConfig.jsonMapper().readTree(body), "aws", "us-east-1",
+                "000000000000", null);
     }
 
     private static List<String> getFunction(String pathVersion, String name) {
@@ -991,6 +1053,18 @@ class RequestResourcesTest {
             assertEquals(List.of("*", "*"), of(operation,
                     form("ResourceId.1=vpce-svc-22222222&ResourceId.2=eni-attach-11111111")));
         }
+    }
+
+    @Test
+    void aSentRequestIsReadAsTheServiceItIsSentToReadsIt() throws Exception {
+        String bus = "arn:aws:events:us-east-1:000000000000:event-busv2/orders/a1b2c3d4e5f6g7h8i9j0k1l2m";
+        SentRequest request = SentRequest.json(JacksonConfig.jsonMapper().readTree(
+                "{\"EventBusArn\":\"" + bus + "\",\"Entries\":[{\"Source\":\"my.app\"}]}"));
+
+        assertEquals(List.of(bus), RequestResources.ofRequest("events:PutEvents", request.sentTo("eventsv2"), "aws",
+                "us-east-1", "000000000000", EVENTS));
+        assertEquals(List.of("arn:aws:events:us-east-1:000000000000:event-bus/default"), RequestResources.ofRequest(
+                "events:PutEvents", request.sentTo("events"), "aws", "us-east-1", "000000000000", EVENTS));
     }
 
     @Test
@@ -1183,6 +1257,27 @@ class RequestResourcesTest {
         assertEquals(List.of(sink, own, made), RequestResources.of("oam:CreateLink", json(link), "aws", "us-east-1",
                 "000000000000", reaching("oam", "arn:aws:oam:us-east-1:111122223333:sink/x")));
         assertEquals(List.of(sink, own, made), of("oam:CreateLink", json(link)));
+    }
+
+    /**
+     * A resource the table reads in the account its ARN names ({@code inItsAccount}: an action a resource policy grants
+     * another account, as SNS's topic policy grants {@code sns:GetTopicAttributes}) is that account's alone, in each
+     * Region, never also the caller's of that name; one of its own account is as it was, and an action no resource
+     * policy grants is still checked as the caller's too.
+     */
+    @Test
+    void anArnOfAnotherAccountReadInItsAccountIsThatAccountsAlone() {
+        String other = "arn:aws:sns:eu-west-1:111122223333:orders";
+        assertEquals(List.of(other, "arn:aws:sns:us-east-1:111122223333:orders"), of("sns:GetTopicAttributes",
+                form("Action=GetTopicAttributes&TopicArn=" + other)));
+        assertEquals(List.of(other, "arn:aws:sns:us-east-1:111122223333:orders"), of("sns:Publish",
+                form("Action=Publish&Message=x&TopicArn=" + other)));
+        String own = "arn:aws:sns:us-east-1:000000000000:orders";
+        assertEquals(List.of(own), of("sns:DeleteTopic", form("Action=DeleteTopic&TopicArn=" + own)));
+        // An action no resource policy source grants is still checked as the caller's own too.
+        String machine = "arn:aws:states:us-east-1:111122223333:stateMachine:orders";
+        assertEquals(List.of(machine, MACHINE), of("states:DescribeStateMachine",
+                json("{\"stateMachineArn\":\"" + machine + "\"}")));
     }
 
     /**
@@ -1565,6 +1660,34 @@ class RequestResourcesTest {
         assertEquals(List.of(prefix + "a", prefix + "b"), of("elasticbeanstalk:DescribeApplications", form(
                 "Action=DescribeApplications&ApplicationNames.member.1=a&ApplicationNames.member.2=b"
                         + "&ApplicationNames.member.4=c")));
+    }
+
+    /**
+     * An Elastic Beanstalk environment a request names by its id alone, its name left out, is the one Elastic
+     * Beanstalk finds of that id, or any environment when it finds none; a name given names it, the id beside it read
+     * no more.
+     */
+    @Test
+    void anElasticBeanstalkEnvironmentNamedByItsIdAloneIsTheOneOfThatId() {
+        String prefix = "arn:aws:elasticbeanstalk:us-east-1:000000000000:environment/";
+        StoredResourceArns stored = mock(StoredResourceArns.class);
+        when(stored.findByMembers("environment", List.of("EnvironmentId"), List.of("e-one"), "us-east-1"))
+                .thenReturn(Optional.of(prefix + "shop/prod"));
+        when(stored.findByMembers("environment", List.of("SourceEnvironmentId"), List.of("e-one"), "us-east-1"))
+                .thenReturn(Optional.of(prefix + "shop/prod"));
+        for (String operation : List.of("TerminateEnvironment", "UpdateEnvironment", "RestartAppServer")) {
+            assertEquals(List.of(prefix + "shop/prod"), of("elasticbeanstalk:" + operation,
+                    form("Action=" + operation + "&EnvironmentId=e-one"), stored), operation);
+            assertEquals(List.of(prefix + "*/*"), of("elasticbeanstalk:" + operation,
+                    form("Action=" + operation + "&EnvironmentId=e-none"), stored), operation);
+            assertEquals(List.of(prefix + "*/*"), of("elasticbeanstalk:" + operation,
+                    form("Action=" + operation + "&EnvironmentId=e-one")), operation);
+            assertEquals(List.of(prefix + "*/test"), of("elasticbeanstalk:" + operation,
+                    form("Action=" + operation + "&EnvironmentName=test&EnvironmentId=e-one"), stored), operation);
+        }
+        assertEquals(List.of(prefix + "shop/prod"), of("elasticbeanstalk:SwapEnvironmentCNAMEs",
+                form("Action=SwapEnvironmentCNAMEs&SourceEnvironmentId=e-one&DestinationEnvironmentId=e-two"),
+                stored));
     }
 
     /**
@@ -2958,5 +3081,32 @@ class RequestResourcesTest {
         when(request.getMediaType()).thenReturn(MediaType.valueOf(mediaType));
         when(request.getEntityStream()).thenAnswer(invocation -> new ByteArrayInputStream(bytes));
         return request;
+    }
+
+    @Test
+    void aRequiredArnIsCheckedAloneWithoutEveryResourceOfItsScope() {
+        String acl = "arn:aws:wafv2:us-east-1:000000000000:regional/webacl/site/1a2b";
+        assertEquals(List.of(acl), of("wafv2:GetSampledRequests",
+                json("{\"WebAclArn\":\"" + acl + "\",\"Scope\":\"REGIONAL\",\"RuleMetricName\":\"rule\"}")));
+        assertEquals(List.of(acl), of("wafv2:GetLoggingConfiguration",
+                json("{\"ResourceArn\":\"" + acl + "\",\"LogScope\":\"CUSTOMER\"}")));
+
+        String report = "arn:aws:pi:us-east-1:000000000000:perf-reports/rds/db-EXAMPLE/report-1";
+        for (String operation : List.of("pi:TagResource", "pi:UntagResource")) {
+            assertEquals(List.of(report), of(operation,
+                    json("{\"ServiceType\":\"RDS\",\"ResourceARN\":\"" + report + "\"}")));
+        }
+    }
+
+    @Test
+    void aResponseSelectorValueGivesItsActionAndConditionKeysFromTheTable() {
+        Map<String, RequestResources.ResponseAction> selected =
+                RequestResources.responseActions("pi:ListAvailableResourceDimensions");
+
+        assertEquals(Set.of("DescribeDimensionKeys", "GetDimensionKeyDetails", "GetResourceMetrics"),
+                selected.keySet());
+        selected.forEach((value, response) -> assertEquals(new RequestResources.ResponseAction("pi:" + value,
+                List.of("pi:Dimensions")), response));
+        assertEquals(Map.of(), RequestResources.responseActions("pi:GetResourceMetrics"));
     }
 }

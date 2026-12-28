@@ -5,11 +5,13 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
 import io.floci.aws.services.acm.AcmService;
+import io.floci.aws.services.amplifyuibuilder.AmplifyUiBuilderService;
 import io.floci.aws.services.apigateway.ApiGatewayService;
 import io.floci.aws.services.apigatewayv2.ApiGatewayV2Service;
 import io.floci.aws.services.appconfig.AppConfigService;
 import io.floci.aws.services.applicationautoscaling.ApplicationAutoScalingService;
 import io.floci.aws.services.appsync.AppSyncService;
+import io.floci.aws.services.autoscaling.AutoScalingNotifications;
 import io.floci.aws.services.autoscaling.AutoScalingService;
 import io.floci.aws.services.backup.BackupService;
 import io.floci.aws.services.batch.BatchService;
@@ -17,6 +19,7 @@ import io.floci.aws.services.bedrock.BedrockService;
 import io.floci.aws.services.bedrockagentcorecontrol.BedrockAgentCoreControlService;
 import io.floci.aws.services.bedrockagentcorecontrol.BedrockAgentCoreMemoryService;
 import io.floci.aws.services.cloudformation.provisioners.AcmCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.AmplifyUiBuilderCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.ApiGatewayAccountCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.ApiGatewayApiKeyCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.ApiGatewayDomainCfnProvisioner;
@@ -183,6 +186,7 @@ import io.floci.aws.services.eventbridge.EventBridgeService;
 import io.floci.aws.services.eventbridgev2.EventBridgeV2Service;
 import io.floci.aws.services.firehose.FirehoseService;
 import io.floci.aws.services.guardduty.GuardDutyService;
+import io.floci.aws.services.iam.CreatedServiceLinkedRoles;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iot.IotAuthorizerService;
 import io.floci.aws.services.iot.IotDomainConfigurationService;
@@ -205,6 +209,7 @@ import io.floci.aws.services.redshiftserverless.RedshiftServerlessService;
 import io.floci.aws.services.route53.Route53Service;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3tables.S3TablesService;
+import io.floci.aws.services.s3vectors.S3VectorsAccessLogs;
 import io.floci.aws.services.s3vectors.S3VectorsService;
 import io.floci.aws.services.scheduler.SchedulerService;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
@@ -229,6 +234,8 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Function;
+
+import static org.mockito.Mockito.mock;
 
 /**
  * Builds {@link CfnResourceDispatcher} for tests without a wall of positional nulls.
@@ -343,6 +350,7 @@ final class CfnProvisionerFixture {
         private ElastiCacheService elastiCacheService;
         private ElastiCacheMemcachedService elastiCacheMemcachedService;
         private ElastiCacheServerlessService elastiCacheServerlessService;
+        private AmplifyUiBuilderService amplifyUiBuilderService;
         private MwaaService mwaaService;
         private RedshiftService redshiftService;
         private RedshiftServerlessService redshiftServerlessService;
@@ -411,7 +419,8 @@ final class CfnProvisionerFixture {
                 discovered.add(new WaitConditionCfnProvisioner(waitConditionSignals, reachableEndpoint, objectMapper));
             }
             if (s3VectorsService != null) {
-                discovered.add(new S3VectorsCfnProvisioner(s3VectorsService));
+                discovered.add(new S3VectorsCfnProvisioner(s3VectorsService,
+                        Mockito.mock(S3VectorsAccessLogs.class)));
             }
             if (s3TablesService != null) {
                 discovered.add(new S3TablesCfnProvisioner(s3TablesService));
@@ -434,7 +443,8 @@ final class CfnProvisionerFixture {
             if (dynamoDbService != null) {
                 NativeDynamoDbBackend backend = new NativeDynamoDbBackend(null, null, null, dynamoDbService, null, null, objectMapper);
                 discovered.add(new DynamoDbCfnProvisioner(new DynamoDbFacade(backend, backend,
-                        new RegionResolver("us-east-1", "000000000000"))));
+                        new RegionResolver("us-east-1", "000000000000")),
+                        Mockito.mock(CreatedServiceLinkedRoles.class)));
             }
             if (ssmService != null) {
                 discovered.add(new SsmCfnProvisioner(ssmService));
@@ -531,7 +541,8 @@ final class CfnProvisionerFixture {
                 discovered.add(new ApiGatewayV2CfnProvisioner(apiGatewayV2Service, s3Service, objectMapper));
             }
             if (autoScalingService != null) {
-                discovered.add(new AutoScalingGroupCfnProvisioner(autoScalingService));
+                discovered.add(new AutoScalingGroupCfnProvisioner(autoScalingService,
+                        mock(AutoScalingNotifications.class)));
                 discovered.add(new AutoScalingLifecycleHookCfnProvisioner(autoScalingService));
                 discovered.add(new AutoScalingScalingPolicyCfnProvisioner(autoScalingService));
             }
@@ -658,6 +669,9 @@ final class CfnProvisionerFixture {
             }
             if (elastiCacheServerlessService != null) {
                 discovered.add(new ElastiCacheServerlessCfnProvisioner(elastiCacheServerlessService));
+            }
+            if (amplifyUiBuilderService != null && config != null) {
+                discovered.add(new AmplifyUiBuilderCfnProvisioner(amplifyUiBuilderService, config));
             }
             if (mwaaService != null) {
                 discovered.add(new MwaaCfnProvisioner(mwaaService));
@@ -1085,6 +1099,11 @@ final class CfnProvisionerFixture {
 
         public Builder elastiCacheServerless(ElastiCacheServerlessService s) {
             this.elastiCacheServerlessService = s;
+            return this;
+        }
+
+        public Builder amplifyUiBuilderService(AmplifyUiBuilderService s) {
+            this.amplifyUiBuilderService = s;
             return this;
         }
 

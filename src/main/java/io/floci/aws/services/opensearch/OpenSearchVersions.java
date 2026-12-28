@@ -143,6 +143,15 @@ public final class OpenSearchVersions {
         return Integer.parseInt(version.substring(version.indexOf('.') + 1));
     }
 
+    /** Whether {@code engineVersion} is an OpenSearch version, {@code major.minor} or later. */
+    static boolean isOpenSearchAtLeast(String engineVersion, int major, int minor) {
+        if (!engineVersion.startsWith("OpenSearch_")) {
+            return false;
+        }
+        int own = majorVersion(engineVersion);
+        return own > major || own == major && minorVersion(engineVersion) >= minor;
+    }
+
     /** Versions advertised on {@code ListVersions}, newest-first. */
     public static List<String> supportedVersions() {
         return List.copyOf(VERSION_TO_IMAGE.keySet());

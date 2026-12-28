@@ -1,11 +1,13 @@
 package io.floci.aws.services.dynamodb;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.dynamodb.NativeDynamoDbTableService.GsiThroughputUpdate;
 import io.floci.aws.services.dynamodb.NativeDynamoDbTableService.Throughput;
 import io.floci.aws.services.dynamodb.model.GlobalSecondaryIndex;
 import io.floci.aws.services.dynamodb.model.ProvisionedThroughput;
 import io.floci.aws.services.dynamodb.model.TableDefinition;
+import tools.jackson.databind.JsonNode;
 
 import java.util.List;
 
@@ -25,6 +27,13 @@ final class DynamoDbCapacityQuotas {
             " Refer to the Amazon DynamoDB Developer Guide for current limits and how to request higher limits.";
 
     private DynamoDbCapacityQuotas() {
+    }
+
+    static long capacityUnits(JsonNode units, long defaultValue) {
+        if (units.isNumber() && !JsonNodes.canConvertToLong(units)) {
+            return JsonNodes.doubleValue(units) < 0 ? Long.MIN_VALUE : Long.MAX_VALUE;
+        }
+        return JsonNodes.asLong(units, defaultValue);
     }
 
     /** Capacity units summed over a table and its global secondary indexes. */

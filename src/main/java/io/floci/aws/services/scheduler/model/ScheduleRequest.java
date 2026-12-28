@@ -19,6 +19,7 @@ public class ScheduleRequest {
     private Instant startDate;
     private Instant endDate;
     private String kmsKeyArn;
+    private String clientToken;
 
     public String getName() { return name; }
     public void setName(String name) { this.name = name; }
@@ -55,4 +56,7 @@ public class ScheduleRequest {
 
     public String getKmsKeyArn() { return kmsKeyArn; }
     public void setKmsKeyArn(String kmsKeyArn) { this.kmsKeyArn = kmsKeyArn; }
+
+    public String getClientToken() { return clientToken; }
+    public void setClientToken(String clientToken) { this.clientToken = clientToken; }
 }

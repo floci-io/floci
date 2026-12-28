@@ -1,0 +1,100 @@
+{
+  "_source": {
+    "generator": "tools/aws/regen_control_catalog_shapes.py",
+    "botocore": "botocore 1.45.5 (installed package)"
+  },
+  "operations": {
+    "ListCommonControls": "ListCommonControlsRequest",
+    "ListDomains": "ListDomainsRequest",
+    "ListObjectives": "ListObjectivesRequest"
+  },
+  "shapes": {
+    "CommonControlFilter": {
+      "type": "structure",
+      "members": {
+        "Objectives": "ObjectiveResourceFilterList"
+      }
+    },
+    "DomainArn": {
+      "type": "string",
+      "min": 33,
+      "max": 2048,
+      "pattern": "arn:(aws(?:[-a-z]*)?):controlcatalog:::domain/[0-9a-z]+"
+    },
+    "DomainResourceFilter": {
+      "type": "structure",
+      "members": {
+        "Arn": "DomainArn"
+      }
+    },
+    "DomainResourceFilterList": {
+      "type": "list",
+      "member": "DomainResourceFilter"
+    },
+    "ListCommonControlsRequest": {
+      "type": "structure",
+      "members": {
+        "MaxResults": "MaxListCommonControlsResults",
+        "NextToken": "PaginationToken",
+        "CommonControlFilter": "CommonControlFilter"
+      }
+    },
+    "ListDomainsRequest": {
+      "type": "structure",
+      "members": {
+        "MaxResults": "MaxListDomainsResults",
+        "NextToken": "PaginationToken"
+      }
+    },
+    "ListObjectivesRequest": {
+      "type": "structure",
+      "members": {
+        "MaxResults": "MaxListObjectivesResults",
+        "NextToken": "PaginationToken",
+        "ObjectiveFilter": "ObjectiveFilter"
+      }
+    },
+    "MaxListCommonControlsResults": {
+      "type": "integer",
+      "min": 1,
+      "max": 100
+    },
+    "MaxListDomainsResults": {
+      "type": "integer",
+      "min": 1,
+      "max": 100
+    },
+    "MaxListObjectivesResults": {
+      "type": "integer",
+      "min": 1,
+      "max": 100
+    },
+    "ObjectiveArn": {
+      "type": "string",
+      "min": 36,
+      "max": 2048,
+      "pattern": "arn:(aws(?:[-a-z]*)?):controlcatalog:::objective/[0-9a-z]+"
+    },
+    "ObjectiveFilter": {
+      "type": "structure",
+      "members": {
+        "Domains": "DomainResourceFilterList"
+      }
+    },
+    "ObjectiveResourceFilter": {
+      "type": "structure",
+      "members": {
+        "Arn": "ObjectiveArn"
+      }
+    },
+    "ObjectiveResourceFilterList": {
+      "type": "list",
+      "member": "ObjectiveResourceFilter"
+    },
+    "PaginationToken": {
+      "type": "string",
+      "min": 0,
+      "max": 1024
+    }
+  }
+}

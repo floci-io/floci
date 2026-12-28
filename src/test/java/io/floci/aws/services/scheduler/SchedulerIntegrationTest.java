@@ -2,11 +2,15 @@ package io.floci.aws.services.scheduler;
 
 import io.floci.aws.core.common.JacksonConfig;
 import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.http.Method;
 import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 
 import java.net.URLEncoder;
@@ -1587,5 +1591,198 @@ class SchedulerIntegrationTest {
             .statusCode(400)
             .header("x-amzn-ErrorType", containsString("ValidationException"))
             .body("Message", equalTo("The target ARN provided does not match the current region us-east-1."));
+    }
+
+    @Test
+    @Order(54)
+    void createScheduleWithEventBridgeV2ParametersRoundTrips() {
+        String body = """
+                {"ScheduleExpression":"rate(1 hour)","FlexibleTimeWindow":{"Mode":"OFF"},
+                 "Target":{"Arn":"arn:aws:events:us-east-1:000000000000:event-busv2/b/a1b2c3d4e5f6g7h8i9j0k1l2m",
+                           "RoleArn":"arn:aws:iam::000000000000:role/scheduler-role"%s}}
+                """;
+        try {
+            given().contentType("application/json").body(body.formatted(
+                            ",\"EventBridgePutEventsV2Parameters\":{\"DetailType\":\"run\",\"Source\":\"my.app\"}"))
+                    .when().post("/schedules/v2-bus").then().statusCode(200);
+            given().when().get("/schedules/v2-bus").then().statusCode(200)
+                    .body("Target.EventBridgePutEventsV2Parameters", equalTo(Map.of("DetailType", "run", "Source", "my.app")))
+                    .body("Target.EventBridgePutRawEventsParameters", nullValue());
+
+            given().contentType("application/json").body(body.formatted(
+                            ",\"Input\":\"{}\",\"EventBridgePutRawEventsParameters\":{\"Metadata\":{\"app\":\"shop\"}}"))
+                    .when().put("/schedules/v2-bus").then().statusCode(200);
+            given().when().get("/schedules/v2-bus").then().statusCode(200)
+                    .body("Target.EventBridgePutRawEventsParameters.Metadata", equalTo(Map.of("app", "shop")))
+                    .body("Target.EventBridgePutEventsV2Parameters", nullValue());
+
+            given().contentType("application/json").body(body.formatted(
+                            ",\"Input\":\"{}\",\"EventBridgePutRawEventsParameters\":{}"))
+                    .when().put("/schedules/v2-bus").then().statusCode(200);
+            given().when().get("/schedules/v2-bus").then().statusCode(200)
+                    .body("Target.EventBridgePutRawEventsParameters.Metadata", equalTo(Map.of()));
+        } finally {
+            given().when().delete("/schedules/v2-bus");
+        }
+    }
+
+    @ParameterizedTest
+    @Order(55)
+    @CsvSource(delimiter = '|', value = {
+            "'' | Parameters not valid due to the following reason: Parameters EventBridgePutEventsV2Parameters or "
+                    + "EventBridgePutRawEventsParameters must be specified.",
+            "',\"EventBridgePutRawEventsParameters\":{}' | Parameters not valid due to the following reason: "
+                    + "Parameters Input must be specified.",
+            "',\"EventBridgePutRawEventsParameters\":{},\"EventBridgePutEventsV2Parameters\":{\"DetailType\":\"d\","
+                    + "\"Source\":\"s\"}' | Exactly one set of target API parameters should be provided. 2 targets were "
+                    + "provided.",
+            "',\"EventBridgePutEventsV2Parameters\":{\"DetailType\":\"d\"}' | 1 validation error detected: Value null at "
+                    + "'target.eventBridgePutEventsV2Parameters.source' failed to satisfy constraint: Member must not "
+                    + "be null",
+            "',\"EventBridgePutEventsV2Parameters\":{\"Source\":\"s\"}' | 1 validation error detected: Value null at "
+                    + "'target.eventBridgePutEventsV2Parameters.detailType' failed to satisfy constraint: Member must "
+                    + "not be null",
+            "',\"Input\":\"{}\",\"EventBridgePutRawEventsParameters\":{\"Metadata\":{\"app\":\"\"}}' | 1 validation "
+                    + "error detected: Value '{app=}' at 'target.eventBridgePutRawEventsParameters.metadata' failed to "
+                    + "satisfy constraint: Map value must satisfy constraint: [Member must have length greater than or "
+                    + "equal to 1]"})
+    void createScheduleForAnEventBridgeV2BusWithoutWhatItNeedsReturns400(String parameters, String message) {
+        given().contentType("application/json").body("""
+                {"ScheduleExpression":"rate(1 hour)","FlexibleTimeWindow":{"Mode":"OFF"},
+                 "Target":{"Arn":"arn:aws:events:us-east-1:000000000000:event-busv2/b/a1b2c3d4e5f6g7h8i9j0k1l2m",
+                           "RoleArn":"arn:aws:iam::000000000000:role/scheduler-role"%s}}
+                """.formatted(parameters))
+                .when().post("/schedules/v2-bus-missing").then().statusCode(400)
+                .header("x-amzn-ErrorType", containsString("ValidationException"))
+                .body("Message", equalTo(message));
+        given().when().get("/schedules/v2-bus-missing").then().statusCode(404);
+    }
+
+    @Test
+    @Order(56)
+    void createScheduleWithSageMakerPipelineParametersRoundTrips() {
+        String body = """
+                {"ScheduleExpression":"rate(1 hour)","FlexibleTimeWindow":{"Mode":"OFF"},
+                 "Target":{"Arn":"arn:aws:sagemaker:us-east-1:000000000000:pipeline/p",
+                           "RoleArn":"arn:aws:iam::000000000000:role/scheduler-role"%s}}
+                """;
+        try {
+            given().contentType("application/json").body(body.formatted(""))
+                    .when().post("/schedules/pipeline").then().statusCode(400)
+                    .body("Message", equalTo("Parameters not valid due to the following reason: Parameters "
+                            + "SageMakerPipelineParameters must be specified."));
+            given().contentType("application/json").body(body.formatted(",\"SageMakerPipelineParameters\":"
+                            + "{\"PipelineParameterList\":[{\"Name\":\"day\",\"Value\":\"mon\"}]}"))
+                    .when().post("/schedules/pipeline").then().statusCode(200);
+            given().when().get("/schedules/pipeline").then().statusCode(200)
+                    .body("Target.SageMakerPipelineParameters",
+                            equalTo(Map.of("PipelineParameterList", List.of(Map.of("Name", "day", "Value", "mon")))));
+
+            for (String none : List.of("{}", "{\"PipelineParameterList\":[]}", "{\"PipelineParameterList\":null}")) {
+                given().contentType("application/json").body(body.formatted(",\"SageMakerPipelineParameters\":" + none))
+                        .when().put("/schedules/pipeline").then().statusCode(200);
+                given().when().get("/schedules/pipeline").then().statusCode(200)
+                        .body("Target.SageMakerPipelineParameters", equalTo(Map.of("PipelineParameterList", List.of())));
+            }
+        } finally {
+            given().when().delete("/schedules/pipeline");
+        }
+    }
+
+    @Test
+    @Order(57)
+    void createScheduleWithParametersOfAnotherTargetReturns400() {
+        given().contentType("application/json").body("""
+                {"ScheduleExpression":"rate(1 hour)","FlexibleTimeWindow":{"Mode":"OFF"},
+                 "Target":{"Arn":"arn:aws:sqs:us-east-1:000000000000:q",
+                           "RoleArn":"arn:aws:iam::000000000000:role/scheduler-role",
+                           "SqsParameters":null,"SageMakerPipelineParameters":{}}}
+                """)
+                .when().post("/schedules/other-parameters").then().statusCode(400)
+                .header("x-amzn-ErrorType", containsString("ValidationException"))
+                .body("Message", equalTo("Parameters SageMakerPipelineParameters not supported for the target."));
+        given().when().get("/schedules/other-parameters").then().statusCode(404);
+    }
+
+    @ParameterizedTest
+    @Order(58)
+    @CsvSource(delimiter = '|', quoteCharacter = '`', value = {
+            "\"bad\" | Expected null",
+            "[] | Start of list found where not expected",
+            "{\"PipelineParameterList\":\"bad\"} | Expected list or null",
+            "{\"PipelineParameterList\":{}} | Start of structure or map found where not expected.",
+            "{\"PipelineParameterList\":[\"bad\"]} | Expected null",
+            "{\"PipelineParameterList\":[{\"Name\":\"n\",\"Value\":1}]} | NUMBER_VALUE can not be converted to a String",
+            "{\"PipelineParameterList\":[{\"Name\":true,\"Value\":\"v\"}]} | TRUE_VALUE can not be converted to a String"})
+    void pipelineParametersOfTheWrongTypeReturnSerializationException(String parameters, String message) {
+        String body = """
+                {"ScheduleExpression":"rate(1 hour)","FlexibleTimeWindow":{"Mode":"OFF"},
+                 "Target":{"Arn":"arn:aws:sagemaker:us-east-1:000000000000:pipeline/p",
+                           "RoleArn":"arn:aws:iam::000000000000:role/scheduler-role",
+                           "SageMakerPipelineParameters":%s}}
+                """.formatted(parameters);
+        for (Method method : List.of(Method.POST, Method.PUT)) {
+            given().contentType("application/json").body(body)
+                    .when().request(method, "/schedules/pipeline-types").then().statusCode(400)
+                    .header("x-amzn-ErrorType", containsString("SerializationException"))
+                    .body("Message", equalTo(message));
+        }
+        given().when().get("/schedules/pipeline-types").then().statusCode(404);
+    }
+
+    @ParameterizedTest
+    @Order(59)
+    @ValueSource(strings = {"nope", "{", "{} {}", "null", "1", "\"text\""})
+    void aBodyThatIsNotOneJsonObjectReturnsSerializationExceptionWithoutAMessage(String body) {
+        for (Method method : List.of(Method.POST, Method.PUT)) {
+            given().contentType("application/json").body(body)
+                    .when().request(method, "/schedules/bad-body").then().statusCode(400)
+                    .header("x-amzn-ErrorType", containsString("SerializationException"))
+                    .body("$", hasKey("Message"))
+                    .body("Message", nullValue());
+        }
+    }
+
+    @Test
+    @Order(60)
+    void anEmptyBodyMissesEveryRequiredMember() {
+        given().contentType("application/json")
+                .when().post("/schedules/no-body").then().statusCode(400)
+                .header("x-amzn-ErrorType", containsString("ValidationException"))
+                .body("Message", equalTo("3 validation errors detected: Value null at 'scheduleExpression' failed to "
+                        + "satisfy constraint: Member must not be null; Value null at 'flexibleTimeWindow' failed to "
+                        + "satisfy constraint: Member must not be null; Value null at 'target' failed to satisfy "
+                        + "constraint: Member must not be null"));
+    }
+
+    @Test
+    @Order(61)
+    void numbersAndBooleansAreReadAsAwsReadsThem() {
+        String body = """
+                {"ScheduleExpression":"rate(1 hour)","FlexibleTimeWindow":{"Mode":"FLEXIBLE","MaximumWindowInMinutes":%s},
+                 "Target":{"Arn":"arn:aws:ecs:us-east-1:000000000000:cluster/c",
+                           "RoleArn":"arn:aws:iam::000000000000:role/scheduler-role",
+                           "EcsParameters":{"TaskDefinitionArn":"arn:aws:ecs:us-east-1:000000000000:task-definition/t:1",
+                                            "EnableExecuteCommand":%s}}}
+                """;
+        try {
+            given().contentType("application/json").body(body.formatted("5.9", "\"yes\""))
+                    .when().post("/schedules/coerced").then().statusCode(200);
+            given().when().get("/schedules/coerced").then().statusCode(200)
+                    .body("FlexibleTimeWindow.MaximumWindowInMinutes", equalTo(5))
+                    .body("Target.EcsParameters.EnableExecuteCommand", equalTo(true));
+
+            given().contentType("application/json").body(body.formatted("99999999999", "true"))
+                    .when().put("/schedules/coerced").then().statusCode(400)
+                    .body("Message", equalTo("1 validation error detected: Value '2147483647' at "
+                            + "'flexibleTimeWindow.maximumWindowInMinutes' failed to satisfy constraint: Member must "
+                            + "have value less than or equal to 1440"));
+            given().contentType("application/json").body(body.formatted("5", "1"))
+                    .when().put("/schedules/coerced").then().statusCode(400)
+                    .header("x-amzn-ErrorType", containsString("SerializationException"))
+                    .body("Message", equalTo("NUMBER_VALUE can not be converted to a Boolean"));
+        } finally {
+            given().when().delete("/schedules/coerced");
+        }
     }
 }

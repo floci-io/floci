@@ -1,0 +1,30 @@
+{
+ "metadata": {"protocol": "rest-json", "endpointPrefix": "deployment-marketplace", "signingName": "aws-marketplace"},
+ "operations": {
+  "getDeploymentConfiguration": {"method": "GET", "uri": "/catalogs/{catalog}/products/{productId}/delivery-options/{deliveryOptionType}/deployment-configuration", "input": "GetDeploymentConfigurationRequest"},
+  "getDeploymentConfigurationJob": {"method": "GET", "uri": "/catalogs/{catalog}/products/{productId}/delivery-options/{deliveryOptionType}/deployment-configuration/jobs/{jobId}", "input": "GetDeploymentConfigurationJobRequest"},
+  "listDeploymentConfigurationJobs": {"method": "GET", "uri": "/catalogs/{catalog}/products/{productId}/delivery-options/{deliveryOptionType}/deployment-configuration/jobs", "input": "ListDeploymentConfigurationJobsRequest"},
+  "listTagsForResource": {"method": "GET", "uri": "/tags/{resourceArn}", "input": "ListTagsForResourceRequest"},
+  "putDeploymentParameter": {"method": "POST", "uri": "/catalogs/{catalog}/products/{productId}/deployment-parameters", "input": "PutDeploymentParameterRequest"},
+  "startDeploymentConfigurationJob": {"method": "POST", "uri": "/catalogs/{catalog}/products/{productId}/delivery-options/{deliveryOptionType}/deployment-configuration/jobs", "input": "StartDeploymentConfigurationJobRequest"},
+  "tagResource": {"method": "POST", "uri": "/tags/{resourceArn}", "input": "TagResourceRequest"},
+  "untagResource": {"method": "DELETE", "uri": "/tags/{resourceArn}", "input": "UntagResourceRequest"}
+ },
+ "shapes": {
+  "DataAsAServiceConfigurationDetail": {"type": "structure", "members": {"fulfillmentUrl": {"shape": "string", "sdkName": "FulfillmentUrl"}}},
+  "DeploymentConfigurationDetail": {"type": "structure", "members": {"dataAsAService": {"shape": "DataAsAServiceConfigurationDetail", "sdkName": "DataAsAService"}}},
+  "DeploymentParameterInput": {"type": "structure", "members": {"name": {"shape": "string", "sdkName": "Name"}, "secretString": {"shape": "string", "sdkName": "SecretString"}}},
+  "GetDeploymentConfigurationJobRequest": {"type": "structure", "members": {"catalog": {"shape": "string", "location": "uri", "locationName": "catalog", "sdkName": "Catalog"}, "productId": {"shape": "string", "location": "uri", "locationName": "productId", "sdkName": "ProductId"}, "deliveryOptionType": {"shape": "string", "location": "uri", "locationName": "deliveryOptionType", "sdkName": "DeliveryOptionType"}, "jobId": {"shape": "string", "location": "uri", "locationName": "jobId", "sdkName": "JobId"}}},
+  "GetDeploymentConfigurationRequest": {"type": "structure", "members": {"catalog": {"shape": "string", "location": "uri", "locationName": "catalog", "sdkName": "Catalog"}, "productId": {"shape": "string", "location": "uri", "locationName": "productId", "sdkName": "ProductId"}, "deliveryOptionType": {"shape": "string", "location": "uri", "locationName": "deliveryOptionType", "sdkName": "DeliveryOptionType"}}},
+  "ListDeploymentConfigurationJobsRequest": {"type": "structure", "members": {"catalog": {"shape": "string", "location": "uri", "locationName": "catalog", "sdkName": "Catalog"}, "productId": {"shape": "string", "location": "uri", "locationName": "productId", "sdkName": "ProductId"}, "deliveryOptionType": {"shape": "string", "location": "uri", "locationName": "deliveryOptionType", "sdkName": "DeliveryOptionType"}, "maxResults": {"shape": "integer", "location": "querystring", "locationName": "maxResults", "sdkName": "MaxResults"}, "nextToken": {"shape": "string", "location": "querystring", "locationName": "nextToken", "sdkName": "NextToken"}}},
+  "ListTagsForResourceRequest": {"type": "structure", "members": {"resourceArn": {"shape": "string", "location": "uri", "locationName": "resourceArn", "sdkName": "ResourceArn"}}},
+  "PutDeploymentParameterRequest": {"type": "structure", "members": {"catalog": {"shape": "string", "location": "uri", "locationName": "catalog", "sdkName": "Catalog"}, "productId": {"shape": "string", "location": "uri", "locationName": "productId", "sdkName": "ProductId"}, "agreementId": {"shape": "string", "sdkName": "AgreementId"}, "deploymentParameter": {"shape": "DeploymentParameterInput", "sdkName": "DeploymentParameter"}, "tags": {"shape": "TagsMap", "sdkName": "Tags"}, "expirationDate": {"shape": "SyntheticTimestamp_date_time", "sdkName": "ExpirationDate"}, "clientToken": {"shape": "string", "sdkName": "ClientToken"}}},
+  "StartDeploymentConfigurationJobRequest": {"type": "structure", "members": {"catalog": {"shape": "string", "location": "uri", "locationName": "catalog", "sdkName": "Catalog"}, "productId": {"shape": "string", "location": "uri", "locationName": "productId", "sdkName": "ProductId"}, "deliveryOptionType": {"shape": "string", "location": "uri", "locationName": "deliveryOptionType", "sdkName": "DeliveryOptionType"}, "configuration": {"shape": "DeploymentConfigurationDetail", "sdkName": "Configuration"}, "tags": {"shape": "TagsMap", "sdkName": "Tags"}, "clientToken": {"shape": "string", "sdkName": "ClientToken"}}},
+  "StringList": {"type": "list", "member": "string"},
+  "SyntheticTimestamp_date_time": {"type": "timestamp", "timestampFormat": "iso8601"},
+  "TagResourceRequest": {"type": "structure", "members": {"resourceArn": {"shape": "string", "location": "uri", "locationName": "resourceArn", "sdkName": "ResourceArn"}, "tags": {"shape": "Tags", "sdkName": "Tags"}}},
+  "Tags": {"type": "map", "value": "string"},
+  "TagsMap": {"type": "map", "value": "string"},
+  "UntagResourceRequest": {"type": "structure", "members": {"resourceArn": {"shape": "string", "location": "uri", "locationName": "resourceArn", "sdkName": "ResourceArn"}, "tagKeys": {"shape": "StringList", "location": "querystring", "locationName": "tagKeys", "sdkName": "TagKeys"}}}
+ }
+}

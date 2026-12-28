@@ -31,6 +31,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.UUID;
+import java.util.regex.Pattern;
 
 /**
  * EC2 Image Builder settings service storing infrastructure configurations and resource tags per account and Region.
@@ -44,7 +45,8 @@ public class ImageBuilderService implements Resettable, TagHandler {
     private static final String OP_CREATE_INFRA = "CreateInfrastructureConfiguration";
     private static final String OP_UPDATE_INFRA = "UpdateInfrastructureConfiguration";
     private static final int DEFAULT_MAX_RESULTS = 25;
-    private static final int MAX_RESULTS_LIMIT = 25;
+    private static final int MAX_RESULTS_LIMIT = 100;
+    private static final Pattern NAME_PATTERN = Pattern.compile("^[-_A-Za-z0-9][-_A-Za-z0-9 ]{1,126}[-_A-Za-z0-9]$");
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private final AccountAwareStorageBackend<InfrastructureConfiguration> infraConfigs;
@@ -74,20 +76,34 @@ public class ImageBuilderService implements Resettable, TagHandler {
 
     public ObjectNode createInfrastructureConfiguration(JsonNode body, String region) {
         String name = requireNonBlank(body, "name");
+        validateName(name);
         String instanceProfileName = requireNonBlank(body, "instanceProfileName");
         String clientToken = requireNonBlank(body, "clientToken");
-        String normalizedName = name.toLowerCase(Locale.ROOT);
+        String description = optionalNonEmptyString(body, "description");
+        List<String> instanceTypes = optionalStringList(body, "instanceTypes");
+        List<String> securityGroupIds = optionalStringList(body, "securityGroupIds");
+        String subnetId = optionalString(body, "subnetId");
+        Map<String, Object> logging = optionalObjectMap(body, "logging");
+        String keyPair = optionalString(body, "keyPair");
+        Boolean terminateOnFailure = optionalBoolean(body, "terminateInstanceOnFailure");
+        Boolean terminateOnCompletion = optionalBoolean(body, "terminateInstanceOnCompletion");
+        String parentInstance = optionalString(body, "parentInstance");
+        String snsTopicArn = optionalString(body, "snsTopicArn");
+        Map<String, String> resourceTags = optionalStringMap(body, "resourceTags");
+        Map<String, Object> metadataOptions = optionalObjectMap(body, "instanceMetadataOptions");
+        Map<String, Object> placement = optionalObjectMap(body, "placement");
+        Map<String, String> tags = optionalTags(body);
+        checkDryRun(body);
+
+        String normalizedName = normalizeName(name);
         String arn = regionResolver.buildArn(SERVICE, region, INFRA_CONFIG_RESOURCE_PREFIX + normalizedName);
         String digest = requestDigest(body, "clientToken");
         String tokenKey = tokenKey(region, OP_CREATE_INFRA, clientToken);
 
         synchronized (lock) {
-            IdempotentRecord existingToken = idempotentTokens.get(tokenKey).orElse(null);
-            if (existingToken != null) {
-                if (!existingToken.requestDigest().equals(digest)) {
-                    throw idempotentMismatch(clientToken);
-                }
-                return writeIdempotentResponse(existingToken.clientToken(), existingToken.arn());
+            ObjectNode replay = checkIdempotentReplay(tokenKey, clientToken, digest);
+            if (replay != null) {
+                return replay;
             }
 
             if (infraConfigs.get(arn).isPresent()) {
@@ -99,25 +115,27 @@ public class ImageBuilderService implements Resettable, TagHandler {
             InfrastructureConfiguration created = new InfrastructureConfiguration(
                     arn,
                     name,
-                    optionalString(body, "description"),
-                    optionalStringList(body, "instanceTypes"),
+                    description,
+                    instanceTypes,
                     instanceProfileName,
-                    optionalStringList(body, "securityGroupIds"),
-                    optionalString(body, "subnetId"),
-                    optionalObjectMap(body, "logging"),
-                    optionalString(body, "keyPair"),
-                    optionalBoolean(body, "terminateInstanceOnFailure"),
-                    optionalString(body, "snsTopicArn"),
+                    securityGroupIds,
+                    subnetId,
+                    logging,
+                    keyPair,
+                    terminateOnFailure,
+                    terminateOnCompletion,
+                    parentInstance,
+                    snsTopicArn,
                     now,
                     now,
-                    optionalStringMap(body, "resourceTags"),
-                    optionalObjectMap(body, "instanceMetadataOptions"),
-                    optionalObjectMap(body, "placement"),
-                    optionalTags(body),
+                    resourceTags,
+                    metadataOptions,
+                    placement,
+                    tags,
                     region);
 
             infraConfigs.put(arn, created);
-            idempotentTokens.put(tokenKey, new IdempotentRecord(OP_CREATE_INFRA, digest, arn, clientToken));
+            idempotentTokens.put(tokenKey, new IdempotentRecord(OP_CREATE_INFRA, digest, arn, clientToken, false));
             return writeIdempotentResponse(clientToken, arn);
         }
     }
@@ -155,7 +173,7 @@ public class ImageBuilderService implements Resettable, TagHandler {
 
         PaginatedResult<InfrastructureConfiguration> page = Pagination.paginate(
                 matching, InfrastructureConfiguration::name, maxResults, nextToken,
-                DEFAULT_MAX_RESULTS, MAX_RESULTS_LIMIT, "InvalidPaginationTokenException");
+                DEFAULT_MAX_RESULTS, MAX_RESULTS_LIMIT, "InvalidParameterValueException");
 
         ObjectNode response = MAPPER.createObjectNode();
         response.put("requestId", requestId());
@@ -174,37 +192,51 @@ public class ImageBuilderService implements Resettable, TagHandler {
                 "infrastructureConfigurationArn");
         String instanceProfileName = requireNonBlank(body, "instanceProfileName");
         String clientToken = requireNonBlank(body, "clientToken");
+        String description = optionalNonEmptyString(body, "description");
+        List<String> instanceTypes = optionalStringList(body, "instanceTypes");
+        List<String> securityGroupIds = optionalStringList(body, "securityGroupIds");
+        String subnetId = optionalString(body, "subnetId");
+        Map<String, Object> logging = optionalObjectMap(body, "logging");
+        String keyPair = optionalString(body, "keyPair");
+        Boolean terminateOnFailure = optionalBoolean(body, "terminateInstanceOnFailure");
+        Boolean terminateOnCompletion = optionalBoolean(body, "terminateInstanceOnCompletion");
+        String parentInstance = optionalString(body, "parentInstance");
+        String snsTopicArn = optionalString(body, "snsTopicArn");
+        Map<String, String> resourceTags = optionalStringMap(body, "resourceTags");
+        Map<String, Object> metadataOptions = optionalObjectMap(body, "instanceMetadataOptions");
+        Map<String, Object> placement = optionalObjectMap(body, "placement");
+        checkDryRun(body);
+
         String digest = requestDigest(body, "clientToken");
         String tokenKey = tokenKey(region, OP_UPDATE_INFRA, clientToken);
 
         synchronized (lock) {
-            IdempotentRecord existingToken = idempotentTokens.get(tokenKey).orElse(null);
-            if (existingToken != null) {
-                if (!existingToken.requestDigest().equals(digest)) {
-                    throw idempotentMismatch(clientToken);
-                }
-                return writeIdempotentResponse(existingToken.clientToken(), existingToken.arn());
+            ObjectNode replay = checkIdempotentReplay(tokenKey, clientToken, digest);
+            if (replay != null) {
+                return replay;
             }
 
             InfrastructureConfiguration current = requireConfig(arn, region);
             String now = Instant.now(clock).toString();
             InfrastructureConfiguration updated = current.withUpdatedFields(
-                    optionalString(body, "description"),
-                    optionalStringList(body, "instanceTypes"),
+                    description,
+                    instanceTypes,
                     instanceProfileName,
-                    optionalStringList(body, "securityGroupIds"),
-                    optionalString(body, "subnetId"),
-                    optionalObjectMap(body, "logging"),
-                    optionalString(body, "keyPair"),
-                    optionalBoolean(body, "terminateInstanceOnFailure"),
-                    optionalString(body, "snsTopicArn"),
+                    securityGroupIds,
+                    subnetId,
+                    logging,
+                    keyPair,
+                    terminateOnFailure,
+                    terminateOnCompletion,
+                    parentInstance,
+                    snsTopicArn,
                     now,
-                    optionalStringMap(body, "resourceTags"),
-                    optionalObjectMap(body, "instanceMetadataOptions"),
-                    optionalObjectMap(body, "placement"));
+                    resourceTags,
+                    metadataOptions,
+                    placement);
 
             infraConfigs.put(arn, updated);
-            idempotentTokens.put(tokenKey, new IdempotentRecord(OP_UPDATE_INFRA, digest, arn, clientToken));
+            idempotentTokens.put(tokenKey, new IdempotentRecord(OP_UPDATE_INFRA, digest, arn, clientToken, false));
             return writeIdempotentResponse(clientToken, arn);
         }
     }
@@ -214,6 +246,12 @@ public class ImageBuilderService implements Resettable, TagHandler {
         synchronized (lock) {
             requireConfig(checkedArn, region);
             infraConfigs.delete(checkedArn);
+            for (String key : idempotentTokens.keys()) {
+                IdempotentRecord record = idempotentTokens.get(key).orElse(null);
+                if (record != null && checkedArn.equals(record.arn()) && !record.deleted()) {
+                    idempotentTokens.put(key, record.markDeleted());
+                }
+            }
             ObjectNode response = MAPPER.createObjectNode();
             response.put("requestId", requestId());
             response.put("infrastructureConfigurationArn", checkedArn);
@@ -229,21 +267,6 @@ public class ImageBuilderService implements Resettable, TagHandler {
     @Override
     public String serviceKey() {
         return SERVICE;
-    }
-
-    @Override
-    public int tagResourceSuccessStatus() {
-        return 200;
-    }
-
-    @Override
-    public int untagResourceSuccessStatus() {
-        return 200;
-    }
-
-    @Override
-    public boolean emptyObjectOnSuccess() {
-        return true;
     }
 
     @Override
@@ -304,6 +327,17 @@ public class ImageBuilderService implements Resettable, TagHandler {
         }
     }
 
+    private ObjectNode checkIdempotentReplay(String tokenKey, String clientToken, String digest) {
+        IdempotentRecord existingToken = idempotentTokens.get(tokenKey).orElse(null);
+        if (existingToken == null) {
+            return null;
+        }
+        if (existingToken.deleted() || !existingToken.requestDigest().equals(digest)) {
+            throw idempotentMismatch(clientToken);
+        }
+        return writeIdempotentResponse(existingToken.clientToken(), existingToken.arn());
+    }
+
     private InfrastructureConfiguration requireConfig(String arn, String region) {
         InfrastructureConfiguration config = infraConfigs.get(arn).orElse(null);
         if (config == null || !region.equals(config.region())) {
@@ -335,6 +369,10 @@ public class ImageBuilderService implements Resettable, TagHandler {
         if (config.terminateInstanceOnFailure() != null) {
             node.put("terminateInstanceOnFailure", config.terminateInstanceOnFailure());
         }
+        if (config.terminateInstanceOnCompletion() != null) {
+            node.put("terminateInstanceOnCompletion", config.terminateInstanceOnCompletion());
+        }
+        putIfPresent(node, "parentInstance", config.parentInstance());
         putIfPresent(node, "snsTopicArn", config.snsTopicArn());
         node.put("dateCreated", config.dateCreated());
         node.put("dateUpdated", config.dateUpdated());
@@ -356,6 +394,7 @@ public class ImageBuilderService implements Resettable, TagHandler {
         node.set("tags", MAPPER.valueToTree(config.tags() == null ? Map.of() : config.tags()));
         putValueIfPresent(node, "instanceTypes", config.instanceTypes());
         node.put("instanceProfileName", config.instanceProfileName());
+        putValueIfPresent(node, "placement", config.placement());
         return node;
     }
 
@@ -368,6 +407,26 @@ public class ImageBuilderService implements Resettable, TagHandler {
     private static void putValueIfPresent(ObjectNode node, String field, Object value) {
         if (value != null) {
             node.set(field, MAPPER.valueToTree(value));
+        }
+    }
+
+    private static String normalizeName(String name) {
+        return name.toLowerCase(Locale.ROOT).replace(' ', '-').replace('_', '-');
+    }
+
+    private static void validateName(String name) {
+        if (!NAME_PATTERN.matcher(name).matches()) {
+            throw invalidParameterValue("name",
+                    "The value supplied for parameter 'name' is not valid. It must match pattern "
+                            + NAME_PATTERN.pattern() + ".");
+        }
+    }
+
+    private static void checkDryRun(JsonNode body) {
+        Boolean dryRun = optionalBoolean(body, "dryRun");
+        if (Boolean.TRUE.equals(dryRun)) {
+            throw new AwsException("DryRunOperationException",
+                    "Request would have succeeded, but dryRun flag is set.", 412);
         }
     }
 
@@ -403,29 +462,39 @@ public class ImageBuilderService implements Resettable, TagHandler {
                 "The client token '" + clientToken + "' was already used with different request parameters.", 400);
     }
 
+    private static AwsException invalidRequestMissing(String field) {
+        return new AwsException("InvalidRequestException",
+                "Your request is invalid. Request must contain ['" + field
+                        + "'] properties. Verify your request and try again.", 400);
+    }
+
+    private static AwsException invalidParameterValue(String field, String message) {
+        return new AwsException("InvalidParameterValueException", message, 400);
+    }
+
     private static String requireNonBlank(JsonNode body, String field) {
-        if (body == null || !body.has(field) || !body.get(field).isString()) {
-            throw new AwsException("InvalidParameterException",
-                    "The value supplied for parameter '" + field + "' is not valid. '" + field + "' is required.", 400);
+        if (body == null || !body.has(field) || body.get(field).isNull()) {
+            throw invalidRequestMissing(field);
+        }
+        if (!body.get(field).isString()) {
+            throw invalidParameterValue(field,
+                    "The value supplied for parameter '" + field + "' is not valid. Must be a string.");
         }
         String value = body.get(field).stringValue();
         if (value == null || value.isBlank()) {
-            throw new AwsException("InvalidParameterException",
-                    "The value supplied for parameter '" + field + "' is not valid. '" + field + "' cannot be empty.",
-                    400);
+            throw invalidParameterValue(field,
+                    "The value supplied for parameter '" + field + "' is not valid. '" + field + "' cannot be empty.");
         }
         return value;
     }
 
     private static String requireArn(String arn, String paramName) {
         if (arn == null || arn.isBlank()) {
-            throw new AwsException("InvalidParameterException",
-                    "The value supplied for parameter '" + paramName + "' is not valid. '" + paramName
-                            + "' is required.", 400);
+            throw invalidRequestMissing(paramName);
         }
         if (!AwsArnUtils.isArnFor(arn, SERVICE)) {
-            throw new AwsException("InvalidParameterException",
-                    "The value supplied for parameter '" + paramName + "' is not valid.", 400);
+            throw invalidParameterValue(paramName,
+                    "The value supplied for parameter '" + paramName + "' is not valid.");
         }
         return arn;
     }
@@ -436,10 +505,19 @@ public class ImageBuilderService implements Resettable, TagHandler {
         }
         JsonNode node = body.get(field);
         if (!node.isString()) {
-            throw new AwsException("InvalidParameterException",
-                    "The value supplied for parameter '" + field + "' must be a string.", 400);
+            throw invalidParameterValue(field,
+                    "The value supplied for parameter '" + field + "' is not valid. Must be a string.");
         }
         return node.stringValue();
+    }
+
+    private static String optionalNonEmptyString(JsonNode body, String field) {
+        String value = optionalString(body, field);
+        if (value != null && value.isEmpty()) {
+            throw invalidParameterValue(field,
+                    "The value supplied for parameter '" + field + "' is not valid. '" + field + "' cannot be empty.");
+        }
+        return value;
     }
 
     private static Boolean optionalBoolean(JsonNode body, String field) {
@@ -448,8 +526,8 @@ public class ImageBuilderService implements Resettable, TagHandler {
         }
         JsonNode node = body.get(field);
         if (!node.isBoolean()) {
-            throw new AwsException("InvalidParameterException",
-                    "The value supplied for parameter '" + field + "' must be a boolean.", 400);
+            throw invalidParameterValue(field,
+                    "The value supplied for parameter '" + field + "' is not valid. Must be a boolean.");
         }
         return node.booleanValue();
     }
@@ -460,14 +538,14 @@ public class ImageBuilderService implements Resettable, TagHandler {
         }
         JsonNode node = body.get(field);
         if (!node.isArray()) {
-            throw new AwsException("InvalidParameterException",
-                    "The value supplied for parameter '" + field + "' must be a list.", 400);
+            throw invalidParameterValue(field,
+                    "The value supplied for parameter '" + field + "' is not valid. Must be a list.");
         }
         List<String> values = new ArrayList<>();
         for (JsonNode item : node) {
             if (!item.isString()) {
-                throw new AwsException("InvalidParameterException",
-                        "Each entry in '" + field + "' must be a string.", 400);
+                throw invalidParameterValue(field,
+                        "The value supplied for parameter '" + field + "' is not valid. Each entry must be a string.");
             }
             values.add(item.stringValue());
         }
@@ -480,14 +558,14 @@ public class ImageBuilderService implements Resettable, TagHandler {
         }
         JsonNode node = body.get(field);
         if (!node.isObject()) {
-            throw new AwsException("InvalidParameterException",
-                    "The value supplied for parameter '" + field + "' must be a map.", 400);
+            throw invalidParameterValue(field,
+                    "The value supplied for parameter '" + field + "' is not valid. Must be a map.");
         }
         Map<String, String> result = new TreeMap<>();
         node.properties().forEach(entry -> {
             if (!entry.getValue().isString()) {
-                throw new AwsException("InvalidParameterException",
-                        "Each value in '" + field + "' must be a string.", 400);
+                throw invalidParameterValue(field,
+                        "The value supplied for parameter '" + field + "' is not valid. Each value must be a string.");
             }
             result.put(entry.getKey(), entry.getValue().stringValue());
         });
@@ -505,8 +583,8 @@ public class ImageBuilderService implements Resettable, TagHandler {
         }
         JsonNode node = body.get(field);
         if (!node.isObject()) {
-            throw new AwsException("InvalidParameterException",
-                    "The value supplied for parameter '" + field + "' must be an object.", 400);
+            throw invalidParameterValue(field,
+                    "The value supplied for parameter '" + field + "' is not valid. Must be an object.");
         }
         return MAPPER.convertValue(node, new TypeReference<Map<String, Object>>() { });
     }
@@ -517,14 +595,14 @@ public class ImageBuilderService implements Resettable, TagHandler {
         }
         JsonNode node = body.get("maxResults");
         if (!node.isInt()) {
-            throw new AwsException("InvalidParameterException",
-                    "The value supplied for parameter 'maxResults' must be an integer.", 400);
+            throw invalidParameterValue("maxResults",
+                    "The value supplied for parameter 'maxResults' is not valid. Must be an integer.");
         }
         int value = node.intValue();
         if (value < 1 || value > MAX_RESULTS_LIMIT) {
-            throw new AwsException("InvalidParameterException",
-                    "The value supplied for parameter 'maxResults' must be between 1 and " + MAX_RESULTS_LIMIT + ".",
-                    400);
+            throw invalidParameterValue("maxResults",
+                    "The value supplied for parameter 'maxResults' is not valid. "
+                            + "It must be between 1 and " + MAX_RESULTS_LIMIT + ".");
         }
         return value;
     }
@@ -538,7 +616,9 @@ public class ImageBuilderService implements Resettable, TagHandler {
         for (JsonNode filter : filters) {
             String filterName = optionalString(filter, "name");
             if (!"name".equals(filterName)) {
-                continue;
+                throw invalidParameterValue("filters",
+                        "The value supplied for parameter 'filters' is not valid. "
+                                + "Unknown filter name '" + filterName + "'.");
             }
             JsonNode filterValues = filter.path("values");
             if (filterValues.isArray()) {
@@ -557,11 +637,27 @@ public class ImageBuilderService implements Resettable, TagHandler {
             return true;
         }
         for (String filter : filters) {
-            if (name.equalsIgnoreCase(filter)) {
+            if (matchesWildcard(name, filter)) {
                 return true;
             }
         }
         return false;
+    }
+
+    private static boolean matchesWildcard(String value, String pattern) {
+        if (pattern.indexOf('*') < 0) {
+            return value.equals(pattern);
+        }
+        StringBuilder regex = new StringBuilder();
+        for (int i = 0; i < pattern.length(); i++) {
+            char c = pattern.charAt(i);
+            if (c == '*') {
+                regex.append(".*");
+            } else {
+                regex.append(Pattern.quote(String.valueOf(c)));
+            }
+        }
+        return Pattern.matches(regex.toString(), value);
     }
 
     private static String requestId() {

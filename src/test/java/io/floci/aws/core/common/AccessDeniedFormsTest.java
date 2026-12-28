@@ -2,6 +2,7 @@ package io.floci.aws.core.common;
 
 import org.junit.jupiter.api.Test;
 
+import java.util.List;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -26,7 +27,7 @@ class AccessDeniedFormsTest {
     void sesV1NamesTheCallerTheActionAndTheIdentityQuoted() {
         assertEquals(Optional.of("User '" + CALLER + "' is not authorized to perform 'ses:SendEmail' on resource '"
                         + IDENTITY + "'"),
-                AccessDeniedForms.message("ses", SES_V1, true, CALLER, "ses:SendEmail", IDENTITY, REASON));
+                AccessDeniedForms.message("ses", SES_V1, null, true, CALLER, "ses:SendEmail", IDENTITY, REASON));
     }
 
     /**
@@ -46,10 +47,10 @@ class AccessDeniedFormsTest {
     @Test
     void aQueryRequestNamingAnotherVersionIsAnsweredAsV1() {
         String v1 = "User '" + CALLER + "' is not authorized to perform 'ses:SendEmail' on resource '" + IDENTITY + "'";
-        assertEquals(Optional.of(v1), AccessDeniedForms.message("ses", null, true, CALLER, "ses:SendEmail", IDENTITY,
-                REASON));
+        assertEquals(Optional.of(v1), AccessDeniedForms.message("ses", null, null, true, CALLER, "ses:SendEmail",
+                IDENTITY, REASON));
         assertEquals(Optional.of(v1), AccessDeniedForms.message("ses", new RequestResources.Api("query", "2011-01-01"),
-                true, CALLER, "ses:SendEmail", IDENTITY, REASON));
+                null, true, CALLER, "ses:SendEmail", IDENTITY, REASON));
     }
 
     /**
@@ -62,16 +63,34 @@ class AccessDeniedFormsTest {
     void sesV2WordsEachActionAsItsOwnRefusalsAre() {
         assertEquals(Optional.of("User '" + CALLER + "' is not authorized to perform "
                         + "'ses:ApplyTrackingConfigurationOverrides'"),
-                AccessDeniedForms.message("ses", SES_V2, false, CALLER, "ses:ApplyTrackingConfigurationOverrides",
+                AccessDeniedForms.message("ses", SES_V2, null, false, CALLER, "ses:ApplyTrackingConfigurationOverrides",
                         "*", REASON));
         assertEquals(Optional.of("User '" + CALLER + "' is not authorized to perform 'ses:SendEmail' on resource '"
                         + IDENTITY + "'"),
-                AccessDeniedForms.message("ses", SES_V2, false, CALLER, "ses:SendEmail", IDENTITY, REASON));
+                AccessDeniedForms.message("ses", SES_V2, null, false, CALLER, "ses:SendEmail", IDENTITY, REASON));
         assertEquals(Optional.of("User: " + CALLER + " is not authorized to perform: ses:PutSuppressedDestination "
                         + "on resource: * " + REASON),
-                AccessDeniedForms.message("ses", SES_V2, false, CALLER, "ses:PutSuppressedDestination", "*", REASON));
-        assertEquals(Optional.empty(), AccessDeniedForms.message("ses", SES_V2, false, CALLER, "ses:GetAccount", "*",
-                REASON));
+                AccessDeniedForms.message("ses", SES_V2, null, false, CALLER, "ses:PutSuppressedDestination", "*",
+                        REASON));
+        assertEquals(Optional.empty(), AccessDeniedForms.message("ses", SES_V2, null, false, CALLER, "ses:GetAccount",
+                "*", REASON));
+    }
+
+    /** EventBridge V2 answers every refusal "Access denied."; classic EventBridge, signed alike, names the caller. */
+    @Test
+    void eventBridgeV2AnswersEveryRefusalAlike() {
+        String bus = "arn:aws:events:us-east-1:111111111111:event-bus/default";
+        for (String resource : List.of("*", bus)) {
+            assertEquals(Optional.of("Access denied."),
+                    AccessDeniedForms.message("events", null, "eventsv2", false, CALLER, "events:PutEvents", resource,
+                            REASON));
+        }
+        assertEquals(Optional.of("User: " + CALLER + " is not authorized to perform: events:PutEvents on resource: "
+                        + bus + " " + REASON),
+                AccessDeniedForms.message("events", null, "events", false, CALLER, "events:PutEvents", bus, REASON));
+        assertEquals(Optional.of("Access denied."), AccessDeniedForms.fixedMessage("eventbridgev2"));
+        assertEquals(Optional.empty(), AccessDeniedForms.fixedMessage("events"));
+        assertEquals(Optional.empty(), AccessDeniedForms.fixedMessage("sesv2"));
     }
 
     /** An action is found whatever its case, as IAM reads one: SQS's refusals spell theirs in lower case. */
@@ -79,7 +98,7 @@ class AccessDeniedFormsTest {
     void anActionIsFoundWhateverItsCase() {
         assertEquals(Optional.of("User '" + CALLER + "' is not authorized to perform 'SES:SENDEMAIL' on resource '"
                         + IDENTITY + "'"),
-                AccessDeniedForms.message("ses", SES_V2, false, CALLER, "SES:SENDEMAIL", IDENTITY, REASON));
+                AccessDeniedForms.message("ses", SES_V2, null, false, CALLER, "SES:SENDEMAIL", IDENTITY, REASON));
     }
 
     /**
@@ -91,11 +110,11 @@ class AccessDeniedFormsTest {
         RequestResources.Api microvms = new RequestResources.Api("rest", "2025-09-09");
         String build = "arn:aws:lambda:us-east-1:111111111111:microvm-image/build";
         assertEquals(Optional.of("User: " + CALLER + " is not authorized to perform this operation"),
-                AccessDeniedForms.message("lambda", microvms, false, CALLER, "lambda:ListMicrovmImageBuilds", build,
-                        REASON));
+                AccessDeniedForms.message("lambda", microvms, null, false, CALLER, "lambda:ListMicrovmImageBuilds",
+                        build, REASON));
         assertEquals(Optional.of("User: " + CALLER + " is not authorized to perform: lambda:DeleteMicrovmImage on "
                         + "resource: " + build),
-                AccessDeniedForms.message("lambda", microvms, false, CALLER, "lambda:DeleteMicrovmImage", build,
+                AccessDeniedForms.message("lambda", microvms, null, false, CALLER, "lambda:DeleteMicrovmImage", build,
                         REASON));
     }
 
@@ -106,8 +125,8 @@ class AccessDeniedFormsTest {
     @Test
     void anApiSignedAsAnotherWithNoFormOfItsOwnHasNone() {
         assertEquals(Optional.empty(), AccessDeniedForms.message("ses", new RequestResources.Api("rest", "2018-07-26"),
-                false, CALLER, "ses:SendEmail", IDENTITY, REASON));
-        assertEquals(Optional.empty(), AccessDeniedForms.message("ses", null, false, CALLER, "ses:SendEmail",
+                null, false, CALLER, "ses:SendEmail", IDENTITY, REASON));
+        assertEquals(Optional.empty(), AccessDeniedForms.message("ses", null, null, false, CALLER, "ses:SendEmail",
                 IDENTITY, REASON));
     }
 
@@ -118,9 +137,9 @@ class AccessDeniedFormsTest {
     @Test
     void anApiSignedAsNoOtherIsToldByItsSigningName() {
         String refused = "User: " + CALLER + " is not authorized to perform: secretsmanager:ListSecrets";
-        assertEquals(Optional.of(refused + " " + REASON), AccessDeniedForms.message("secretsmanager", null, false,
+        assertEquals(Optional.of(refused + " " + REASON), AccessDeniedForms.message("secretsmanager", null, null, false,
                 CALLER, "secretsmanager:ListSecrets", "*", REASON));
-        assertEquals(Optional.of(refused), AccessDeniedForms.message("secretsmanager", null, false, CALLER,
+        assertEquals(Optional.of(refused), AccessDeniedForms.message("secretsmanager", null, null, false, CALLER,
                 "secretsmanager:ListSecrets", "*", null));
     }
 
@@ -133,11 +152,11 @@ class AccessDeniedFormsTest {
     @Test
     void aRefusalOfAnAccountIsNoFormOfTheCallers() {
         String group = "arn:aws:logs:us-east-1:111111111111:log-group:app:*";
-        assertEquals(Optional.empty(), AccessDeniedForms.message("logs", null, false, CALLER,
+        assertEquals(Optional.empty(), AccessDeniedForms.message("logs", null, null, false, CALLER,
                 "logs:PutSubscriptionFilter", group, REASON));
         assertEquals(Optional.of("User: " + CALLER + " is not authorized to perform: logs:PutLogEvents on resource: "
                         + group + " " + REASON),
-                AccessDeniedForms.message("logs", null, false, CALLER, "logs:PutLogEvents", group, REASON));
+                AccessDeniedForms.message("logs", null, null, false, CALLER, "logs:PutLogEvents", group, REASON));
     }
 
     /** A value naming a part of the form is put in its place as it is, never read as a part. */

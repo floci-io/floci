@@ -13,7 +13,7 @@ Floci emulates SageMaker control-plane APIs and runs real Docker containers for 
 | Studio domains | `CreateDomain`, `DescribeDomain`, `ListDomains`, `UpdateDomain`, `DeleteDomain` |
 | User profiles | `CreateUserProfile`, `DescribeUserProfile`, `ListUserProfiles`, `UpdateUserProfile`, `DeleteUserProfile` |
 | Tags | `AddTags`, `ListTags`, `DeleteTags` |
-| Runtime | `InvokeEndpoint` (`POST /endpoints/{EndpointName}/invocations`), `InvokeEndpointWithResponseStream` (`POST /endpoints/{EndpointName}/invocations-response-stream`) |
+| Runtime | `InvokeEndpoint` (`POST /endpoints/{EndpointName}/invocations`), `InvokeEndpointWithResponseStream` (`POST /endpoints/{EndpointName}/invocations-response-stream`), `InvokeEndpointAsync` (`POST /endpoints/{EndpointName}/async-invocations`) |
 
 With IAM enforcement on, each action is checked on the resources the AWS Service Authorization
 Reference lists for it, read from the request: a model, an endpoint configuration, an endpoint or a
@@ -24,7 +24,8 @@ endpoint their `EndpointName` names and the configuration their `EndpointConfigN
 checked on `*`. A create carrying `Tags` also needs `sagemaker:AddTags`. A runtime invocation is
 checked as `sagemaker:InvokeEndpoint` on the endpoint its path names, by the route botocore's
 SageMaker Runtime model gives it, and on the inference component its
-`X-Amzn-SageMaker-Inference-Component` header names. The model of a multi-model endpoint its
+`X-Amzn-SageMaker-Inference-Component` header names, and an asynchronous one as
+`sagemaker:InvokeEndpointAsync` on the endpoint. The model of a multi-model endpoint its
 `X-Amzn-SageMaker-Target-Model` header names is its `sagemaker:TargetModel` condition key, so a
 policy can allow `company_a/*` alone, as the SageMaker guide's example does.
 
@@ -117,6 +118,16 @@ Only the accelerator is substituted. An instance type also implies vCPU and memo
 `CreateEndpoint` starts the model image as a long-lived Docker container with command `serve`, port `8080`, `/ping` health checks, and `/invocations` runtime proxying. `ModelDataUrl` artifacts are downloaded from S3 and placed in `/opt/ml/model`. An invocation passes its `Content-Type`, `Accept` and `X-Amzn-SageMaker-Target-Model` headers on to the container; Floci does not load the models of a multi-model endpoint itself.
 
 `InvokeEndpointWithResponseStream` calls the same `/invocations` and sends each piece of the container's answer as a `PayloadPart` event as it arrives, so a container that streams its answer is seen streaming. It passes on `Content-Type`, `X-Amzn-SageMaker-Accept` (as `Accept`) and `X-Amzn-SageMaker-Custom-Attributes`, and returns the container's content type and custom attributes and the variant that answered. A container that answers 4xx or 5xx gives `ModelError` (424). Once the stream has started, an answer that breaks off ends it with `ModelStreamError` `StreamBroken`, and one that is not finished within 8 minutes with `ModelInvocationTimeExceeded`. An endpoint runs its first production variant only, so a `TargetVariant` naming another one is refused. The inference component, session, target container, inference ID and prefix-aware ID headers are accepted and have no effect.
+
+### Asynchronous inference
+
+An endpoint whose configuration has an `AsyncInferenceConfig` takes `InvokeEndpointAsync` only, and the other two runtime operations refuse it. The call answers 202 with the inference ID and where the outcome will be. The request then waits in the endpoint's queue, goes to the container's `/invocations`, and the answer is written to `S3OutputPath`. The input is either `Body`, up to 128,000 bytes, or an object of up to 1 GB that `InputLocation` names.
+
+- `S3OutputPathExtension` and `Filename` shape the output's key, which is `<inference ID>.out` without them. A failure goes to `S3FailurePath` as `<inference ID>-error.out`: the container's answer when it was 4xx or 5xx, otherwise the reason. Outputs are encrypted with `KmsKeyId` when it is set.
+- `SuccessTopic` and `ErrorTopic` get an `InferenceResult` message for each outcome, with the response in it when `IncludeInferenceResponseIn` asks for it and it is at most 128 KB. `CreateEndpoint` and `UpdateEndpoint` send both topics a `TestNotification`.
+- `MaxConcurrentInvocationsPerInstance` limits how many invocations run at once, 4 when it is not set. An invocation that waits longer than `RequestTTLSeconds` or runs longer than `InvocationTimeoutSeconds` fails. A failed invocation is not retried.
+- An endpoint keeps the `AsyncInferenceConfig` it was created or last updated with, whatever happens to its endpoint configuration afterwards. A request that waits while `UpdateEndpoint` restarts the container is sent once the endpoint is `InService` again, under the new limit, and fails when the endpoint is no longer asynchronous. Requests still waiting are lost when the endpoint is deleted or Floci restarts.
+- S3 locations are read as `s3://` only. Floci does not publish the CloudWatch metrics or the data log of an asynchronous endpoint.
 
 Endpoint containers are CPU-only for now; the `gpu` settings above apply to training jobs.
 

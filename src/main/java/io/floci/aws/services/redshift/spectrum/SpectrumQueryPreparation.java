@@ -1567,7 +1567,7 @@ public class SpectrumQueryPreparation {
         if (schema == null) {
             throw new SpectrumSqlException("42P01", "external schema \"" + view.streamSchema() + "\" does not exist");
         }
-        views.refresh(view, schema, catalogRegion(session), backend);
+        views.refresh(view, schema, catalogRegion(session), session.roleCaller(), backend);
     }
 
     private void refreshMskStreamingView(MskViewBinding view, Map<String, MskSchemaBinding> msk,
@@ -1580,7 +1580,7 @@ public class SpectrumQueryPreparation {
         if (schema == null) {
             throw new SpectrumSqlException("42P01", "external schema \"" + view.topicSchema() + "\" does not exist");
         }
-        mskViews.refresh(view, schema, backend);
+        mskViews.refresh(view, schema, session.roleCaller(), backend);
     }
 
     private <B extends SchemaBinding> Map<String, B> bindingsOf(SchemaBindingRegistry<B> schemaRegistry,

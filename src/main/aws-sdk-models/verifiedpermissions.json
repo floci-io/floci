@@ -1,5 +1,5 @@
 {
- "metadata": {"jsonVersion": "1.0", "targetPrefix": "VerifiedPermissions", "endpointPrefix": "verifiedpermissions", "signingName": "verifiedpermissions"},
+ "metadata": {"protocol": "json", "jsonVersion": "1.0", "targetPrefix": "VerifiedPermissions", "endpointPrefix": "verifiedpermissions", "signingName": "verifiedpermissions"},
  "operations": {
   "batchGetPolicy": {"input": "BatchGetPolicyInput"},
   "batchIsAuthorized": {"input": "BatchIsAuthorizedInput"},

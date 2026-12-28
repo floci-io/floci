@@ -220,7 +220,7 @@ class CloudControlIntegrationTest {
                 .contentType(ct).header("Authorization", ACCOUNT_B_AUTH)
                 .header("X-Amz-Target", "CloudApiService.GetResourceRequestStatus")
                 .body("{\"RequestToken\":\"" + tokenA + "\"}")
-                .when().post("/").then().statusCode(404)
+                .when().post("/").then().statusCode(400)
                 .body("__type", containsString("RequestTokenNotFoundException"));
 
         deleteThroughCloudControl(ct, ACCOUNT_B_AUTH, vpcA, "FAILED");
@@ -232,7 +232,7 @@ class CloudControlIntegrationTest {
     @Test
     void malformedRequestsReportInvalidRequestException() {
         // InvalidRequestException is the code Cloud Control declares, so an SDK can map it onto a
-        // typed exception. ValidationException is not in the service model.
+        // typed exception.
         String ct = "application/x-amz-json-1.0";
 
         assertErrorCode(ct, "CloudApiService.CreateResource",
@@ -243,10 +243,9 @@ class CloudControlIntegrationTest {
                 "{\"TypeName\":\"AWS::EC2::VPC\"}");
         assertErrorCode(ct, "CloudApiService.ListResources", "{}");
 
-        // GetResourceRequestStatus does not declare InvalidRequestException. Its only declared
-        // error is RequestTokenNotFoundException, which is what an absent token reports.
-        assertErrorCode(ct, "CloudApiService.GetResourceRequestStatus", "{}",
-                404, "RequestTokenNotFoundException");
+        // The operations that take a request token check it against the service model first.
+        assertErrorCode(ct, "CloudApiService.GetResourceRequestStatus", "{}", 400, "ValidationException");
+        assertErrorCode(ct, "CloudApiService.CancelResourceRequest", "{}", 400, "ValidationException");
 
         // DesiredState is a required member of CreateResourceInput. An absent one used to become
         // an empty object and provision anyway.
@@ -256,6 +255,78 @@ class CloudControlIntegrationTest {
                 "{\"TypeName\":\"AWS::EC2::VPC\",\"DesiredState\":\"\"}");
         assertErrorCode(ct, "CloudApiService.CreateResource",
                 "{\"TypeName\":\"AWS::EC2::VPC\",\"DesiredState\":\"not json\"}");
+    }
+
+    @Test
+    void aFinishedCreateIsListedInItsAccountAndRegionAndCannotBeCancelled() {
+        String ct = "application/x-amz-json-1.0";
+        String token = createVpcThroughCloudControl(ct, ACCOUNT_A_AUTH, "10.83.0.0/16");
+        String vpc = awaitIdentifier(token, ct, ACCOUNT_A_AUTH);
+        try {
+            JsonNode listed = listedRequest(token, ACCOUNT_A_AUTH, "SUCCESS");
+            assertEquals("CREATE", listed.path("Operation").asString());
+            assertEquals("AWS::EC2::VPC", listed.path("TypeName").asString());
+            assertEquals(vpc, listed.path("Identifier").asString());
+            assertTrue(listed.path("EventTime").isNumber(), listed::toString);
+            assertTrue(listedRequest(token, ACCOUNT_A_AUTH, "FAILED").isMissingNode());
+            assertTrue(listedRequest(token, ACCOUNT_B_AUTH, "SUCCESS").isMissingNode());
+            assertTrue(listedRequest(token, ACCOUNT_A_AUTH.replace("us-east-1", "eu-west-1"), "SUCCESS")
+                    .isMissingNode());
+
+            trackRequest("CancelResourceRequest", "{\"RequestToken\":\"" + token + "\"}", ACCOUNT_A_AUTH)
+                    .statusCode(400).body("__type", containsString("ValidationException"))
+                    .body("message", equalTo("Request " + token + " is already in status SUCCESS"));
+        } finally {
+            deleteThroughCloudControl(ct, ACCOUNT_A_AUTH, vpc, "SUCCESS");
+        }
+    }
+
+    @Test
+    void requestTrackingAnswersWhatItCannotTakeAsAwsDoes() {
+        trackRequest("CancelResourceRequest", "{\"RequestToken\":\"edge-token+with/slash=\"}", ACCOUNT_A_AUTH)
+                .statusCode(400).body("__type", containsString("RequestTokenNotFoundException"))
+                .body("message", equalTo("Request with token edge-token+with/slash= was not found"));
+        trackRequest("CancelResourceRequest", "{\"RequestToken\":\"\"}", ACCOUNT_A_AUTH).statusCode(400)
+                .body("message", equalTo("2 validation errors detected: Value '' at 'requestToken' failed to satisfy "
+                        + "constraint: Member must satisfy regular expression pattern: [-A-Za-z0-9+/=]+; Value '' at "
+                        + "'requestToken' failed to satisfy constraint: Member must have length greater than or equal "
+                        + "to 1"));
+        trackRequest("ListResourceRequests",
+                "{\"ResourceRequestStatusFilter\":{\"OperationStatuses\":[\"SUCCEEDED\"]}}", ACCOUNT_A_AUTH)
+                .statusCode(400).body("message", equalTo("1 validation error detected: Value '[SUCCEEDED]' at "
+                        + "'resourceRequestStatusFilter.operationStatuses' failed to satisfy constraint: Member must "
+                        + "satisfy constraint: [Member must satisfy enum value set: [CANCEL_IN_PROGRESS, SUCCESS, "
+                        + "IN_PROGRESS, PENDING, FAILED, CANCEL_COMPLETE]]"));
+        trackRequest("ListResourceRequests", "{\"NextToken\":\"c2ltMnJlYWwcHJvYmU\"}", ACCOUNT_A_AUTH)
+                .statusCode(400).body("__type", containsString("ValidationException"))
+                .body("message", equalTo("Invalid NextToken"));
+    }
+
+    private static ValidatableResponse trackRequest(String operation, String body, String auth) {
+        String ct = "application/x-amz-json-1.0";
+        return given().config(config().encoderConfig(encoderConfig().encodeContentTypeAs(ct, TEXT)))
+                .contentType(ct).header("Authorization", auth).header("X-Amz-Target", "CloudApiService." + operation)
+                .body(body).when().post("/").then();
+    }
+
+    /** The summary of the create {@code token} among those in {@code status}, read a page of one at a time. */
+    private static JsonNode listedRequest(String token, String auth, String status) {
+        String next = null;
+        do {
+            String page = trackRequest("ListResourceRequests",
+                    "{\"MaxResults\":1,\"ResourceRequestStatusFilter\":{\"Operations\":[\"CREATE\"],"
+                            + "\"OperationStatuses\":[\"" + status + "\"]}"
+                            + (next == null ? "" : ",\"NextToken\":\"" + next + "\"") + "}", auth)
+                    .statusCode(200).extract().asString();
+            JsonNode answer = MAPPER.readTree(page);
+            for (JsonNode summary : answer.path("ResourceRequestStatusSummaries")) {
+                if (token.equals(summary.path("RequestToken").asString())) {
+                    return summary;
+                }
+            }
+            next = answer.path("NextToken").asString(null);
+        } while (next != null);
+        return MAPPER.missingNode();
     }
 
     @Test

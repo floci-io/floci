@@ -6,6 +6,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonBooleanCoercion;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RequestResources;
+import io.floci.aws.core.common.TaggingApiActions;
 import io.floci.aws.core.common.VendoredResources;
 import jakarta.ws.rs.core.MultivaluedMap;
 import tools.jackson.databind.JsonNode;
@@ -132,7 +133,9 @@ public final class IamAuthorizedActions {
      * policy of what it reads to allow the scraper's service-linked role, keyed by the request member naming the
      * exporter, the clusters whose policy may not allow actions of a namespace, keyed by the clusters' namespace, the
      * requests an operation's service makes as its caller while it runs, by namespace, operation and member, and the
-     * service-linked roles an operation has its service create as the caller, keyed by {@code <namespace>:<Operation>}.
+     * service-linked roles an operation has its service create as the caller, keyed by {@code <namespace>:<Operation>},
+     * and the action whose operation's effect each property of a CloudFormation resource type puts into force, by type
+     * and property.
      */
     record Table(Map<String, String> actions, Set<String> withoutResourceTypes, Set<String> byMethod,
                  Map<String, String> byModel, Map<String, Versioned> versioned, Map<String, String> spellings,
@@ -151,7 +154,8 @@ public final class IamAuthorizedActions {
                  Map<String, List<HeldUse>> heldForwarded, Map<String, List<CreatedRole>> createdRoles,
                  Map<String, List<RoleAction>> executionRole,
                  Map<String, PackageEndpoints> packageEndpoints, Map<String, Reference> references,
-                 LoadBalancerLogDelivery loadBalancerLogDelivery, CognitoSesSenders cognitoSesSenders,
+                 LoadBalancerLogDelivery loadBalancerLogDelivery,
+                 ServiceDelivery vectorBucketLogDelivery, CognitoSesSenders cognitoSesSenders,
                  SubscriberDelivery subscriberDelivery, Map<String, List<RegistryRead>> schemaRegistryReads,
                  RuleTargets ruleTargets, Set<String> withoutPermissions,
                  Map<String, Map<String, List<String>>> neededOn,
@@ -170,13 +174,16 @@ public final class IamAuthorizedActions {
                  Map<String, Map<BrokerCheck, BrokerAction>> brokerActions,
                  String graphqlAction,
                  Map<String, Map<String, List<CredentialChoice>>> credentialOperations,
+                 Map<String, Map<String, String>> clientActions,
                  Map<String, Map<String, String>> regionalServicePrincipals,
                  Map<String, Map<String, Map<String, String>>> optInServicePrincipals,
                  Map<String, List<GuideRole>> guideRoleGrants,
                  Map<String, List<ServiceKeyUse>> serviceKeyUses,
+                 Map<String, CrossAccountReplication> crossAccountReplication,
                  Map<String, Map<String, Map<String, List<RunRequest>>>> callerRunRequests,
                  Map<String, Map<String, List<RunCheck>>> callerRunChecks,
-                 Map<String, Map<String, List<RunRequest>>> callerRequests) {
+                 Map<String, Map<String, List<RunRequest>>> callerRequests,
+                 Map<String, Map<String, String>> stackProperties) {
     }
 
     /**
@@ -429,6 +436,23 @@ public final class IamAuthorizedActions {
         return delivery;
     }
 
+    /** What a bucket policy grants a service principal for it to deliver to the bucket. */
+    public record ServiceDelivery(String service, String action) {
+    }
+
+    /**
+     * What a bucket policy grants for the server access logs of a vector bucket to be written to the bucket, as the S3
+     * User Guide gives it ("Add a bucket policy to the destination bucket that grants s3:PutObject to the logging
+     * service principal").
+     */
+    public static ServiceDelivery vectorBucketLogDelivery() {
+        ServiceDelivery delivery = Holder.TABLE.vectorBucketLogDelivery();
+        if (delivery == null) {
+            throw new IllegalStateException(RESOURCE_NAME + " gives no vector bucket log delivery");
+        }
+        return delivery;
+    }
+
     /**
      * What the policy of the SES identity a user pool sends from must allow Amazon Cognito, as the Amazon Cognito
      * developer guide gives it: the member of the {@code configuration} structure and its {@code value} a user pool
@@ -618,6 +642,45 @@ public final class IamAuthorizedActions {
     }
 
     /**
+     * What a service's {@code operation} associating a replica in another account makes on its caller's behalf, as the
+     * Secrets Manager user guide gives it: the action {@code accept}ing the replication on the replica, the
+     * {@code keyUses}, one on the key each of the two is encrypted with, and the {@code policy} the service attaches to
+     * a replica, which allows the accept.
+     */
+    public record CrossAccountReplication(String operation, ReplicaAccept accept, List<ReplicaKeyUse> keyUses,
+                                          ReplicaPolicy policy) {
+    }
+
+    /**
+     * The action accepting a replication, on the replica {@code on}, a member of the request, names, with each
+     * condition key it carries, from the request's member or as its one value.
+     */
+    public record ReplicaAccept(Forwarded use, String on, Map<String, CompanionKey> keys) {
+    }
+
+    /** A use of the key of the secret {@code of}, a member of the request, names. */
+    public record ReplicaKeyUse(Forwarded use, String of) {
+    }
+
+    /**
+     * The resource policy a service attaches under {@code name} to a replica its {@code operation} creates by
+     * {@code member}, the primary's ARN, its account and the partition written as placeholders.
+     */
+    public record ReplicaPolicy(String operation, String member, String name, JsonNode document) {
+
+        /** The policy of a replica of {@code primary}. */
+        public JsonNode of(AwsArnUtils.Arn primary) {
+            return Forwarded.filled(document, variable -> switch (variable) {
+                case "Partition" -> primary.partition();
+                case "PrimaryAccount" -> primary.accountId();
+                case "PrimaryArn" -> primary.toString();
+                default -> throw new IllegalStateException(RESOURCE_NAME + " writes ${" + variable
+                        + "} in the policy " + name);
+            });
+        }
+    }
+
+    /**
      * A request a service makes to AWS KMS as itself ({@code action}, on a resource of {@code type}, the key), on the
      * key a resource of its own of type {@code of} is encrypted with: AMP's GenerateDataKey and Decrypt on a
      * workspace's customer managed key, under the grant AMP created on it. {@code request} holds the members it sends,
@@ -678,11 +741,14 @@ public final class IamAuthorizedActions {
      * makes to IAM, {@code action} on the resource type {@code type} with the members {@code request} holding the
      * role's service principal ({@code AWSServiceName}), for the role of {@code principal} named {@code role}, made
      * when the operation's request holds each value of {@code when} in its member ("When you enable Contributor
-     * Insights": {@code ContributorInsightsAction} {@code ENABLE}), whatever it holds where {@code when} is empty.
-     * {@code endpoint} is botocore's endpoint of the service creating it, which the request to IAM is called via.
+     * Insights": {@code ContributorInsightsAction} {@code ENABLE}), whatever it holds where {@code when} is empty,
+     * and gives {@code member} a value, a path into the request as a companion's member is, where it is given (a
+     * DynamoDB UpdateTable adding a replica, {@code ReplicaUpdates.*.Create.RegionName}: "The following permission
+     * allows DynamoDB to create this role automatically when you create a global table for the first time"). {@code
+     * endpoint} is botocore's endpoint of the service creating it, which the request to IAM is called via.
      */
     public record CreatedRole(String action, String type, String principal, String role, Map<String, String> request,
-                              Map<String, String> when, String endpoint) {
+                              Map<String, String> when, String member, String endpoint) {
     }
 
     /**
@@ -1017,18 +1083,40 @@ public final class IamAuthorizedActions {
      * must have secretsmanager:GetSecretValue for each secret"). An entry naming {@code versionMember}, where the file
      * gives one, needs {@code versionAction} instead, as the S3 user guide's version choice says: a DeleteObjects entry
      * naming a {@code VersionId} is checked as {@code s3:DeleteObjectVersion}, one naming none as
-     * {@code s3:DeleteObject}.
+     * {@code s3:DeleteObject}. An action that varies with the entry's resource names none: {@code byResourceType}
+     * names the side of the tagging API action table ({@code io.floci.aws.core.common.TaggingApiActions}) its handler
+     * reads for each entry's type, as each resource a Resource Groups Tagging API write names needs the tagging
+     * permission of the service that owns it ("you must also have the tagging permission defined by the service that
+     * created the resource"), with the members of the request that check reads ({@link TaggingWrite}).
      */
-    public record PerEntry(String action, String type, String versionMember, String versionAction) {
+    public record PerEntry(String action, String type, String versionMember, String versionAction,
+                           TaggingWrite byResourceType) {
 
         public PerEntry(String action, String type) {
-            this(action, type, null, null);
+            this(action, type, null, null, null);
+        }
+
+        public PerEntry(String action, String type, String versionMember, String versionAction) {
+            this(action, type, versionMember, versionAction, null);
+        }
+
+        /** An action chosen by each entry's resource type from a side of the tagging API action table. */
+        public static PerEntry byResourceType(TaggingWrite write) {
+            return new PerEntry(null, null, null, null, write);
         }
 
         /** The action an entry needs, by whether it names {@link #versionMember}. */
         public String actionFor(boolean namesVersion) {
             return namesVersion && versionAction != null ? versionAction : action;
         }
+    }
+
+    /**
+     * What a Resource Groups Tagging API write checks on each resource it names: the {@code side} of the tagging API
+     * action table, on each ARN of its request's {@code resources} member, with the tags of its {@code tags} member or
+     * the keys of its {@code tagKeys} member, whichever botocore's model gives it; the other is null.
+     */
+    public record TaggingWrite(TaggingApiActions.Side side, String resources, String tags, String tagKeys) {
     }
 
     /**
@@ -1356,6 +1444,9 @@ public final class IamAuthorizedActions {
         if (table.callerRequests().isEmpty()) {
             throw new IllegalStateException(RESOURCE_NAME + " carries no callerRequests");
         }
+        if (table.stackProperties().isEmpty()) {
+            throw new IllegalStateException(RESOURCE_NAME + " carries no stackProperties");
+        }
         if (table.clusterPolicyRefusals().isEmpty()) {
             throw new IllegalStateException(RESOURCE_NAME + " carries no clusterPolicyRefusals");
         }
@@ -1370,6 +1461,9 @@ public final class IamAuthorizedActions {
         }
         if (table.credentialOperations().isEmpty()) {
             throw new IllegalStateException(RESOURCE_NAME + " carries no credentialOperations");
+        }
+        if (table.clientActions().isEmpty()) {
+            throw new IllegalStateException(RESOURCE_NAME + " carries no clientActions");
         }
         if (table.regionalServicePrincipals().isEmpty()) {
             throw new IllegalStateException(RESOURCE_NAME + " carries no regionalServicePrincipals");
@@ -1751,6 +1845,19 @@ public final class IamAuthorizedActions {
     }
 
     /**
+     * What {@code service} makes on its caller's behalf when a replica in another account is associated, and the policy
+     * it attaches to the replica. A table giving the service none was generated without its guide: refused, rather than
+     * let a secret be replicated with nothing checked.
+     */
+    public static CrossAccountReplication crossAccountReplication(String service) {
+        CrossAccountReplication replication = Holder.TABLE.crossAccountReplication().get(service);
+        if (replication == null) {
+            throw new IllegalStateException(RESOURCE_NAME + " gives " + service + " no crossAccountReplication");
+        }
+        return replication;
+    }
+
+    /**
      * The requests {@code service} makes to AWS KMS as itself on the key a resource of its own is encrypted with, which
      * no caller makes, so the key's policy and the grant the service created on it decide them: AMP's GenerateDataKey
      * and Decrypt, the "internal operations" for which "Amazon Managed Service for Prometheus requires the grants to
@@ -1967,6 +2074,15 @@ public final class IamAuthorizedActions {
     }
 
     /**
+     * The action of the operation whose effect a stack's resource of {@code type} declaring {@code property} puts into
+     * force, as AWS was recorded doing it: dynamodb:EnableKinesisStreamingDestination for an AWS::DynamoDB::Table's
+     * KinesisStreamSpecification; null for a property the file gives none.
+     */
+    public static String stackPropertyAction(String type, String property) {
+        return Holder.TABLE.stackProperties().getOrDefault(type, Map.of()).get(property);
+    }
+
+    /**
      * What the role of an execution of {@code namespace} needs on the key its data is encrypted with, for the kind of
      * execution or task its guide names, such as {@code Synchronous Express}; none for a kind the file does not give.
      */
@@ -2112,6 +2228,35 @@ public final class IamAuthorizedActions {
     }
 
     /**
+     * The sides of the tagging API action table a Resource Groups Tagging API write {@code operation} checks on each
+     * resource, the ones its per-entry rows name ({@link PerEntry#byResourceType}); none for an operation the file
+     * gives no such row. The write's handler and the role path both read them here, so they cannot drift apart.
+     */
+    public static List<TaggingApiActions.Side> taggingSides(String operation) {
+        return taggingWritesOf(perEntry(operation)).stream().map(TaggingWrite::side).toList();
+    }
+
+    private static List<TaggingWrite> taggingWritesOf(List<PerEntry> entries) {
+        return entries.stream().map(PerEntry::byResourceType).filter(Objects::nonNull).toList();
+    }
+
+    /**
+     * Every Resource Groups Tagging API write the per-entry rows check through the tagging API action table, keyed
+     * {@code <namespace>:<Operation>}, with the sides it checks and the members of its request the check reads: the
+     * operations whose per-entry rows name a side ({@link PerEntry#byResourceType}), and no other.
+     */
+    public static Map<String, List<TaggingWrite>> taggingWrites() {
+        Map<String, List<TaggingWrite>> found = new LinkedHashMap<>();
+        Holder.TABLE.perEntry().forEach((operation, entries) -> {
+            List<TaggingWrite> writes = taggingWritesOf(entries);
+            if (!writes.isEmpty()) {
+                found.put(operation, writes);
+            }
+        });
+        return Map.copyOf(found);
+    }
+
+    /**
      * The actions {@code operation}, as {@code <namespace>:<Operation>}, needs beside its own when its request sets a
      * precondition; none for an operation the file gives none.
      */
@@ -2218,7 +2363,8 @@ public final class IamAuthorizedActions {
      * The requests {@code operation} of {@code namespace} has its service make to other services with its caller's
      * credentials, in the order its guide's example policy allows them: for ImportTable, the DynamoDB developer guide's
      * policy of a caller starting an import, its Amazon S3 reads and its CloudWatch Logs actions; for
-     * ExportTableToPointInTime, the export's Amazon S3 writes. None where the file gives none.
+     * ExportTableToPointInTime, the export's Amazon S3 writes; for PutVectorBucketLogging, the reads of the bucket the
+     * logs go to that S3 Vectors checks it with. None where the file gives none.
      */
     public static List<RunRequest> callerRequests(String namespace, String operation) {
         return Holder.TABLE.callerRequests().getOrDefault(namespace, Map.of()).getOrDefault(operation, List.of());
@@ -2301,6 +2447,22 @@ public final class IamAuthorizedActions {
      */
     public static String graphqlAction() {
         return Holder.TABLE.graphqlAction();
+    }
+
+    /**
+     * The action a client of a {@code type} of {@code namespace}'s resources is checked for where it calls no operation
+     * of an API: the only one the Service Reference puts on the type that no operation needs, such as
+     * lambda:InvokeWebFunctionEndpoint for a request to a web function's endpoint.
+     *
+     * @throws IllegalStateException where the reference gives the type no such action, or several
+     */
+    public static String clientAction(String namespace, String type) {
+        String action = Holder.TABLE.clientActions().getOrDefault(namespace, Map.of()).get(type);
+        if (action == null) {
+            throw new IllegalStateException(RESOURCE_NAME + " gives a client of a " + namespace + " " + type
+                    + " no one action");
+        }
+        return action;
     }
 
     /** What a message broker checks a client's policies for: a request, a published message's flag, or a delivery. */
@@ -2550,6 +2712,7 @@ public final class IamAuthorizedActions {
                 executionRole(document.path("executionRole")), packageEndpoints(document.path("packageEndpoints")),
                 references(document.path("secretReferences")),
                 loadBalancerLogDelivery(document.path("loadBalancerLogDelivery")),
+                serviceDelivery("vectorBucketLogDelivery", document.path("vectorBucketLogDelivery")),
                 cognitoSesSenders(document.path("cognitoSesSenders")),
                 subscriberDelivery(document.path("subscriberDelivery")),
                 schemaRegistryReads(document.path("schemaRegistryReads")), ruleTargets(document.path("ruleTargets")),
@@ -2570,13 +2733,16 @@ public final class IamAuthorizedActions {
                 brokerActions(document.path("brokerActions")),
                 graphqlAction(document.path("graphqlInvocation")),
                 credentialOperations(document.path("credentialOperations")),
+                clientActions(document.path("clientActions")),
                 regionalServicePrincipals(document.path("regionalServicePrincipals")),
                 optInServicePrincipals(document.path("optInServicePrincipals")),
                 guideRoleGrants(document.path("guideRoleGrants")),
                 serviceKeyUses(document.path("serviceKeyUses")),
+                crossAccountReplication(document.path("crossAccountReplication")),
                 callerRunRequests(document.path("callerRunRequests")),
                 callerRunChecks(document.path("callerRunChecks")),
-                callerRequests(document.path("callerRequests")));
+                callerRequests(document.path("callerRequests")),
+                stackProperties(document.path("stackProperties")));
     }
 
     /**
@@ -2843,6 +3009,56 @@ public final class IamAuthorizedActions {
                         + List.of(BrokerCheck.values()));
             }
             found.put(namespace.getKey(), Collections.unmodifiableMap(checks));
+        });
+        return Map.copyOf(found);
+    }
+
+    /** The one action of its namespace a client of each resource type is checked for. */
+    private static Map<String, Map<String, String>> clientActions(JsonNode namespaces) {
+        Map<String, Map<String, String>> found = new LinkedHashMap<>();
+        namespaces.properties().forEach(namespace -> {
+            Map<String, String> types = new LinkedHashMap<>();
+            namespace.getValue().properties().forEach(type -> {
+                String action = JsonNodes.asText(type.getValue(), "");
+                if (!action.startsWith(namespace.getKey() + ":")) {
+                    throw new IllegalStateException(RESOURCE_NAME + " gives clientActions." + namespace.getKey() + "."
+                            + type.getKey() + " " + type.getValue() + ", not an action of its namespace");
+                }
+                types.put(type.getKey(), action);
+            });
+            found.put(namespace.getKey(), Map.copyOf(types));
+        });
+        return Map.copyOf(found);
+    }
+
+    /**
+     * The action whose operation's effect each property of a CloudFormation resource type puts into force. A section or
+     * a type's entry that is no map, or a type with no property, is a defect of the file rather than a type the file
+     * records nothing for.
+     */
+    private static Map<String, Map<String, String>> stackProperties(JsonNode types) {
+        if (types.isMissingNode()) {
+            return Map.of();
+        }
+        if (!types.isObject()) {
+            throw new IllegalStateException(RESOURCE_NAME + " has stackProperties as something other than a map");
+        }
+        Map<String, Map<String, String>> found = new LinkedHashMap<>();
+        types.properties().forEach(type -> {
+            if (!type.getValue().isObject() || type.getValue().isEmpty()) {
+                throw new IllegalStateException(RESOURCE_NAME + " gives stackProperties." + type.getKey() + " "
+                        + type.getValue() + ", not a map of its properties");
+            }
+            Map<String, String> properties = new LinkedHashMap<>();
+            type.getValue().properties().forEach(property -> {
+                String action = JsonNodes.asText(property.getValue(), "");
+                if (!ACTION.matcher(action).matches()) {
+                    throw new IllegalStateException(RESOURCE_NAME + " gives stackProperties." + type.getKey() + "."
+                            + property.getKey() + " " + property.getValue() + ", not an action");
+                }
+                properties.put(property.getKey(), action);
+            });
+            found.put(type.getKey(), Map.copyOf(properties));
         });
         return Map.copyOf(found);
     }
@@ -3300,6 +3516,20 @@ public final class IamAuthorizedActions {
         return new LoadBalancerLogDelivery(service, action, Map.copyOf(accounts));
     }
 
+    /** What the section {@code name} has a bucket policy grant a service principal; null where the file gives none. */
+    private static ServiceDelivery serviceDelivery(String name, JsonNode delivery) {
+        if (delivery.isMissingNode()) {
+            return null;
+        }
+        String service = JsonNodes.asText(delivery.path("service"), "");
+        String action = JsonNodes.asText(delivery.path("action"), "");
+        if (service.isEmpty() || action.indexOf(':') <= 0) {
+            throw new IllegalStateException(RESOURCE_NAME + " gives " + name + " " + delivery
+                    + " that is not a service principal and an action");
+        }
+        return new ServiceDelivery(service, action);
+    }
+
     /** What the SES identity a user pool sends from must allow Amazon Cognito; null where the file gives none. */
     private static CognitoSesSenders cognitoSesSenders(JsonNode senders) {
         if (senders.isMissingNode()) {
@@ -3447,6 +3677,7 @@ public final class IamAuthorizedActions {
         String principal = JsonNodes.asText(role.path("principal"), null);
         String name = JsonNodes.asText(role.path("role"), null);
         String endpoint = JsonNodes.asText(role.path("endpoint"), null);
+        String given = JsonNodes.asText(role.path("member"), null);
         Map<String, String> request = new LinkedHashMap<>();
         role.path("request").properties()
                 .forEach(member -> request.put(member.getKey(), JsonNodes.asText(member.getValue(), "")));
@@ -3456,14 +3687,16 @@ public final class IamAuthorizedActions {
         if (!role.isObject() || action.indexOf(':') <= 0 || action.startsWith(namespace + ":") || type == null
                 || principal == null || name == null || endpoint == null || request.isEmpty()
                 || request.values().stream().anyMatch(value -> !value.equals(principal))
-                || !role.path("when").isObject() || when.containsValue("")) {
+                || !role.path("when").isObject() || when.containsValue("")
+                || role.has("member") && (given == null || given.isBlank())) {
             throw new IllegalStateException(RESOURCE_NAME + " gives " + namespace + ":" + operation
                     + " a created role " + role + " that is not another service's action on a type, the service "
                     + "principal and name of the role, the members of its request holding the principal, the values "
-                    + "the operation's request holds when it creates it, and the endpoint of the service creating it");
+                    + "the operation's request holds when it creates it, the member whose value makes it create it "
+                    + "where one does, and the endpoint of the service creating it");
         }
         return new CreatedRole(action, type, principal, name, Collections.unmodifiableMap(request),
-                Collections.unmodifiableMap(when), endpoint);
+                Collections.unmodifiableMap(when), given, endpoint);
     }
 
     /** The request on what a record holds {@code use} gives, which the operation has its service make to another. */
@@ -3709,6 +3942,41 @@ public final class IamAuthorizedActions {
             byRegion.put(region.getKey(), principal);
         });
         return Map.copyOf(byRegion);
+    }
+
+    /**
+     * What each service's cross-account replication makes on its caller's behalf; one without the accept, the use of a
+     * key or the replica's policy fails the load.
+     */
+    private static Map<String, CrossAccountReplication> crossAccountReplication(JsonNode services) {
+        Map<String, CrossAccountReplication> found = new LinkedHashMap<>();
+        services.properties().forEach(service -> {
+            String namespace = service.getKey();
+            JsonNode entry = service.getValue();
+            String operation = JsonNodes.asText(entry.path("operation"), "");
+            JsonNode accept = entry.path("accept");
+            JsonNode policy = entry.path("policy");
+            List<ReplicaKeyUse> uses = new ArrayList<>();
+            entry.path("keyUses").forEach(use -> uses.add(new ReplicaKeyUse(forwardedUse(namespace, operation, use),
+                    JsonNodes.asText(use.path("of"), null))));
+            String on = JsonNodes.asText(accept.path("on"), null);
+            String type = JsonNodes.asText(accept.path("type"), null);
+            String endpoint = JsonNodes.asText(accept.path("endpoint"), null);
+            if (operation.isEmpty() || on == null || type == null || endpoint == null || uses.isEmpty()
+                    || uses.stream().anyMatch(use -> use.of() == null || use.use().context() == null)
+                    || !policy.path("document").isObject() || !policy.path("name").isString()) {
+                throw new IllegalStateException(RESOURCE_NAME + " has crossAccountReplication." + namespace
+                        + " without an accept, the use of a key or the replica's policy");
+            }
+            found.put(namespace, new CrossAccountReplication(operation, new ReplicaAccept(
+                    new Forwarded(actionOf(namespace, operation, accept.path("action")), type, null, endpoint, false,
+                            null, null, null, null), on,
+                    companionKeys(namespace + ":" + operation, accept.path("keys"))), List.copyOf(uses),
+                    new ReplicaPolicy(JsonNodes.asText(policy.path("operation"), ""),
+                            JsonNodes.asText(policy.path("member"), ""), policy.path("name").asString(),
+                            policy.path("document"))));
+        });
+        return Map.copyOf(found);
     }
 
     /**
@@ -4191,6 +4459,11 @@ public final class IamAuthorizedActions {
         namespaces.properties().forEach(namespace -> namespace.getValue().properties().forEach(operation -> {
             List<PerEntry> needed = new ArrayList<>();
             for (JsonNode each : operation.getValue()) {
+                if (each.has("byResourceType")) {
+                    needed.add(PerEntry.byResourceType(taggingWrite(namespace.getKey() + ":" + operation.getKey(),
+                            each)));
+                    continue;
+                }
                 String type = JsonNodes.asText(each.path("type"), "");
                 if (type.isEmpty()) {
                     throw new IllegalStateException(RESOURCE_NAME + " gives " + namespace.getKey() + ":"
@@ -4209,6 +4482,21 @@ public final class IamAuthorizedActions {
             found.put(namespace.getKey() + ":" + operation.getKey(), List.copyOf(needed));
         }));
         return Map.copyOf(found);
+    }
+
+    /** A row of {@code operation} choosing its action by each entry's type: its side and the members it reads. */
+    private static TaggingWrite taggingWrite(String operation, JsonNode row) {
+        TaggingWrite write = new TaggingWrite(
+                TaggingApiActions.Side.of(JsonNodes.asText(row.path("byResourceType"), "")),
+                JsonNodes.asText(row.path("resources"), null), JsonNodes.asText(row.path("tags"), null),
+                JsonNodes.asText(row.path("tagKeys"), null));
+        if (row.size() != 3 || write.side() == null || write.resources() == null
+                || (write.tags() == null) == (write.tagKeys() == null)) {
+            throw new IllegalStateException(RESOURCE_NAME + " gives " + operation + " an action on each entry chosen"
+                    + " from no side of the tagging API action table, or without the members of its request naming the"
+                    + " resources and the tags or tag keys");
+        }
+        return write;
     }
 
     /**
@@ -4282,7 +4570,7 @@ public final class IamAuthorizedActions {
                             || carried != null || always || anyResource || companion.has("header")
                             || (member == null) != values.isEmpty() || member != null && (member.indexOf('.') >= 0
                             || member.startsWith("/") || member.startsWith("?") || !companion.has("types"))
-                            || companion.has("on") || companion.has("keys")
+                            || companion.has("on")
                             || companion.has("types") && texts(companion.path("types")).isEmpty()) {
                         throw new IllegalStateException(RESOURCE_NAME + " gives " + namespace.getKey() + ":"
                                 + operation.getKey() + " a companion a resource's record calls for that names "
@@ -4291,7 +4579,9 @@ public final class IamAuthorizedActions {
                     needed.add(new Companion(actionOf(namespace.getKey(), operation.getKey(), companion.path("action")),
                             member, null, null, null, null,
                             JsonNodes.asBoolean(companion.path("callerPolicyWhenChained"), false), false,
-                            texts(companion.path("types")), null, values, false, null, false, false, Map.of(),
+                            texts(companion.path("types")), null, values, false, null, false, false,
+                            companion.has("keys") ? companionKeys(namespace.getKey() + ":" + operation.getKey(),
+                                    companion.path("keys")) : Map.of(),
                             List.of(), held, null));
                     continue;
                 }
@@ -4355,9 +4645,14 @@ public final class IamAuthorizedActions {
                             + operation.getKey(), companion.path("keys")), List.of(), null, null));
                     continue;
                 }
-                if (companion.has("keys")) {
+                // One a member calls for on the operation's own resource carries a key only as a value of its own: the
+                // name of the policy a CreateSecret making a cross-account replica attaches.
+                Map<String, CompanionKey> keys = companion.has("keys")
+                        ? companionKeys(namespace.getKey() + ":" + operation.getKey(), companion.path("keys"))
+                        : Map.of();
+                if (companion.has("keys") && (keys.isEmpty() || member == null || companion.has("on"))) {
                     throw new IllegalStateException(RESOURCE_NAME + " gives " + namespace.getKey() + ":"
-                            + operation.getKey() + " a companion with keys that is not checked on *");
+                            + operation.getKey() + " a companion with keys that no member calls for");
                 }
                 boolean fromMember = member != null && attribute == null && claim == null;
                 boolean fromProvider = member == null && key != null && (attribute == null) != (claim == null);
@@ -4389,7 +4684,7 @@ public final class IamAuthorizedActions {
                         JsonNodes.asBoolean(companion.path("callerPolicyWhenChained"), false), false,
                         texts(companion.path("types")),
                         header, List.copyOf(values), JsonNodes.asBoolean(companion.path("source"), false),
-                        defaultValue, JsonNodes.asBoolean(companion.path("copied"), false), false, Map.of(), on,
+                        defaultValue, JsonNodes.asBoolean(companion.path("copied"), false), false, keys, on,
                         null, null, Map.of(), false, heldForwarded(action, companion.path("forwarded"), on)));
             }
             found.put(namespace.getKey() + ":" + operation.getKey(), List.copyOf(needed));

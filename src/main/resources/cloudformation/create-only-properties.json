@@ -11,6 +11,18 @@
   "AWS::Amplify::Webhook": [
     "AppId"
   ],
+  "AWS::AmplifyUIBuilder::Component": [
+    "AppId",
+    "EnvironmentName"
+  ],
+  "AWS::AmplifyUIBuilder::Form": [
+    "AppId",
+    "EnvironmentName"
+  ],
+  "AWS::AmplifyUIBuilder::Theme": [
+    "AppId",
+    "EnvironmentName"
+  ],
   "AWS::ApiGateway::Account": [],
   "AWS::ApiGateway::ApiKey": [
     "GenerateDistinctId",

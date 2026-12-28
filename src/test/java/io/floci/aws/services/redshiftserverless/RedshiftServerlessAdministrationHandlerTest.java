@@ -73,7 +73,7 @@ class RedshiftServerlessAdministrationHandlerTest {
         RedshiftServerlessRuntime runtime = mock(RedshiftServerlessRuntime.class);
         when(runtime.generatePassword()).thenReturn("Generated123");
         when(runtime.start(any(String.class), any(String.class), any(String.class), any(String.class),
-                any(String.class), any(String.class), any(Endpoint.class), anyBoolean(), any()))
+                any(String.class), any(String.class), any(Endpoint.class), anyBoolean(), any(), any()))
                 .thenReturn(new RedshiftServerlessRuntime.Backend("127.0.0.1", 55432));
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.storage().persistentPath()).thenReturn(System.getProperty("java.io.tmpdir"));

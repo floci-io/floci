@@ -43,12 +43,17 @@ final class CloudWatchLogsRequestShapes {
 
     /** Bounds for an event read, StartQuery or Describe limit, from the generated model. */
     static LimitBounds limitBounds(String operation) {
+        return memberBounds(operation, "limit");
+    }
+
+    /** Bounds for an input member, from its generated shape. */
+    static LimitBounds memberBounds(String operation, String memberName) {
         JsonNode shapes = MODEL.path("shapes");
         String input = JsonNodes.asText(MODEL.path("operations").path(operation), "");
-        String member = JsonNodes.asText(shapes.path(input).path("members").path("limit"), "");
+        String member = JsonNodes.asText(shapes.path(input).path("members").path(memberName), "");
         JsonNode shape = shapes.path(member);
         if (!shape.path("min").isIntegralNumber() || !shape.path("max").isIntegralNumber()) {
-            throw new IllegalStateException("No modeled limit bounds for Logs " + operation);
+            throw new IllegalStateException("No modeled " + memberName + " bounds for Logs " + operation);
         }
         return new LimitBounds(JsonNodes.intValue(shape.path("min")), JsonNodes.intValue(shape.path("max")));
     }

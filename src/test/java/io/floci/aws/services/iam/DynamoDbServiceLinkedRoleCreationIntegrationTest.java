@@ -18,15 +18,21 @@ import software.amazon.awssdk.services.dynamodb.model.ContributorInsightsAction;
 import software.amazon.awssdk.services.dynamodb.model.ContributorInsightsStatus;
 import software.amazon.awssdk.services.dynamodb.model.DestinationStatus;
 import software.amazon.awssdk.services.dynamodb.model.KeyType;
+import software.amazon.awssdk.services.dynamodb.model.ReplicaDescription;
+import software.amazon.awssdk.services.dynamodb.model.ReplicationGroupUpdate;
 import software.amazon.awssdk.services.dynamodb.model.ResourceNotFoundException;
 import software.amazon.awssdk.services.dynamodb.model.ScalarAttributeType;
 import software.amazon.awssdk.services.kinesis.KinesisClient;
 
 import java.net.URI;
+import java.util.List;
 
 import static io.floci.aws.testing.DynamoDbEnforcementFixtures.ACCOUNT_ID;
 import static io.floci.aws.testing.DynamoDbEnforcementFixtures.CONTRIBUTOR_INSIGHTS;
 import static io.floci.aws.testing.DynamoDbEnforcementFixtures.CONTRIBUTOR_INSIGHTS_ROLE;
+import static io.floci.aws.testing.DynamoDbEnforcementFixtures.REPLICATION;
+import static io.floci.aws.testing.DynamoDbEnforcementFixtures.REPLICATION_ROLE;
+import static io.floci.aws.testing.DynamoDbEnforcementFixtures.REPLICA_ACTIONS;
 import static io.floci.aws.testing.DynamoDbEnforcementFixtures.admin;
 import static io.floci.aws.testing.DynamoDbEnforcementFixtures.assertDenied;
 import static io.floci.aws.testing.DynamoDbEnforcementFixtures.createsServiceLinkedRole;
@@ -45,7 +51,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * guide's example policies allow {@code iam:CreateServiceLinkedRole} on the role beside the operation, and "You must
  * configure permissions to allow an IAM entity (such as a user, group, or role) to create, edit, or delete a
  * service-linked role". A caller IAM does not allow it is refused, and neither the role nor the feature is made; once
- * the account has the role, the operation asks nothing of IAM's.
+ * the account has the role, the operation asks nothing of IAM's. The first replica added in an account has DynamoDB
+ * create its replication role the same way.
  */
 @QuarkusTest
 @TestProfile(IamEnforcementProfile.class)
@@ -146,6 +153,38 @@ class DynamoDbServiceLinkedRoleCreationIntegrationTest {
         }
     }
 
+    /**
+     * The global tables security page: "The following permission allows DynamoDB to create this role automatically
+     * when you create a global table for the first time", the replication role, and an UpdateTable adding a replica is
+     * how a table becomes one.
+     */
+    @Test
+    void theFirstReplicaAddedHasDynamoDbCreateTheReplicationRoleAsTheCaller() {
+        removeRole(REPLICATION_ROLE);
+        String first = table();
+        String second = table();
+        String adds = replicaAdds(first) + "," + replicaAdds(second);
+        User refused = userWith(adds);
+        try (DynamoDbClient adding = refused.client()) {
+            assertDenied(refused, "iam:CreateServiceLinkedRole", serviceLinkedRoleArn(REPLICATION, REPLICATION_ROLE),
+                    () -> addReplica(adding, first));
+        }
+        assertEquals(404, roleStatus(REPLICATION_ROLE));
+        assertEquals(List.of(), replicaRegions(first));
+
+        User allowed = userWith(adds + "," + createsServiceLinkedRole(REPLICATION, REPLICATION_ROLE));
+        try (DynamoDbClient adding = allowed.client()) {
+            addReplica(adding, first);
+        }
+        assertEquals("/aws-service-role/" + REPLICATION + "/", rolePath(REPLICATION_ROLE));
+        assertEquals(List.of("eu-west-1", "us-east-1"), replicaRegions(first));
+
+        try (DynamoDbClient adding = refused.client()) {
+            addReplica(adding, second);
+        }
+        assertEquals(List.of("eu-west-1", "us-east-1"), replicaRegions(second));
+    }
+
     private static ContributorInsightsStatus enableInsights(DynamoDbClient client, String table) {
         return client.updateContributorInsights(r -> r.tableName(table)
                 .contributorInsightsAction(ContributorInsightsAction.ENABLE)).contributorInsightsStatus();
@@ -154,6 +193,25 @@ class DynamoDbServiceLinkedRoleCreationIntegrationTest {
     private static ContributorInsightsStatus insights(String table) {
         try (DynamoDbClient admin = admin(baseUri)) {
             return admin.describeContributorInsights(r -> r.tableName(table)).contributorInsightsStatus();
+        }
+    }
+
+    /** UpdateTable on {@code table} where the requests are sent, and what adding its replica in eu-west-1 needs. */
+    private static String replicaAdds(String table) {
+        return statement("Allow", "dynamodb:UpdateTable", tableArn(table)) + ","
+                + statement("Allow", REPLICA_ACTIONS, tableArn("eu-west-1", table));
+    }
+
+    private static void addReplica(DynamoDbClient client, String table) {
+        client.updateTable(r -> r.tableName(table).replicaUpdates(
+                ReplicationGroupUpdate.builder().create(c -> c.regionName("eu-west-1")).build()));
+    }
+
+    /** The Regions of {@code table}'s replicas, its own among them once it has another, sorted. */
+    private static List<String> replicaRegions(String table) {
+        try (DynamoDbClient admin = admin(baseUri)) {
+            return admin.describeTable(r -> r.tableName(table)).table().replicas().stream()
+                    .map(ReplicaDescription::regionName).sorted().toList();
         }
     }
 

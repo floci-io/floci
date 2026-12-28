@@ -25,8 +25,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 /**
  * The condition keys the request-resources table reads from the record of an EC2 resource a request names, which hold
  * what EC2 holds for that resource: the EC2 user guide's policy changing the rules of the security groups of one VPC
- * alone, the EBS user guide's snapshotting only an encrypted volume under 20 GiB, and the type of an instance a
- * request stops.
+ * alone, the EBS user guide's snapshotting only an encrypted volume under 20 GiB, the type of an instance a request
+ * stops, and the placement group of a Capacity Reservation a request cancels.
  */
 @QuarkusTest
 @TestProfile(SignedIamEnforcementProfile.class)
@@ -124,6 +124,31 @@ class Ec2RecordKeysIamIntegrationTest {
         }
     }
 
+    /**
+     * A Capacity Reservation's {@code ec2:PlacementGroup}, "the ARN of the placement group" in the Service
+     * Authorization Reference, is the {@code PlacementGroupArn} it was created in: a grant on one placement group
+     * cancels a reservation in it and refuses one in another.
+     */
+    @Test
+    void aCancelIsCheckedOnThePlacementGroupOfTheReservationItCancels() throws Exception {
+        String group = ARN + "placement-group/held-a";
+        String policy = """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"ec2:CancelCapacityReservation",
+                "Resource":"%scapacity-reservation/*","Condition":{"ArnEquals":{"ec2:PlacementGroup":"%s"}}}]}
+                """.formatted(ARN, group);
+        Ec2Client admin = admin();
+        String inGroup = reservation(admin, group);
+        String inOther = reservation(admin, ARN + "placement-group/held-b");
+        try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "held-reservation-", "held", policy);
+                Ec2Client caller = AwsTestClients.create(Ec2Client.builder(), user.accessKeyId(),
+                        user.secretAccessKey(), Region.US_EAST_1, endpoint)) {
+            assertAwsError("DryRunOperation", 412,
+                    () -> caller.cancelCapacityReservation(r -> r.capacityReservationId(inGroup).dryRun(true)));
+            assertAwsError("UnauthorizedOperation", 403,
+                    () -> caller.cancelCapacityReservation(r -> r.capacityReservationId(inOther).dryRun(true)));
+        }
+    }
+
     /** The administrator's client, closed after everything the test made with it is deleted. */
     private Ec2Client admin() {
         Ec2Client admin = AwsTestClients.create(Ec2Client.builder(), "test", Region.US_EAST_1, endpoint);
@@ -149,6 +174,15 @@ class Ec2RecordKeysIamIntegrationTest {
                 .volumeId();
         cleanup.register(() -> admin.deleteVolume(r -> r.volumeId(volume)));
         return volume;
+    }
+
+    /** A Capacity Reservation in the placement group, cancelled after the test. */
+    private String reservation(Ec2Client admin, String placementGroup) {
+        String reservation = admin.createCapacityReservation(r -> r.instanceType("t3.micro")
+                .instancePlatform("Linux/UNIX").instanceCount(1).availabilityZone("us-east-1a")
+                .placementGroupArn(placementGroup)).capacityReservation().capacityReservationId();
+        cleanup.register(() -> admin.cancelCapacityReservation(r -> r.capacityReservationId(reservation)));
+        return reservation;
     }
 
     /** An instance of the type, running, terminated after the test. */

@@ -23,6 +23,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -47,17 +48,19 @@ public class RumDataService {
     private final AccountAwareStorageBackend<RumEvent> events;
     private final StorageBackend<String, RumResourcePolicy> policies;
     private final RumService monitors;
+    private final RumMetricsService metrics;
     private final ObjectMapper objectMapper;
     private final Clock clock;
 
     @Inject
-    public RumDataService(StorageFactory storageFactory, RumService monitors, ObjectMapper objectMapper,
-                          Clock clock) {
+    public RumDataService(StorageFactory storageFactory, RumService monitors, RumMetricsService metrics,
+                          ObjectMapper objectMapper, Clock clock) {
         this.events = storageFactory.create("rum", "rum-events.json",
                 new TypeReference<Map<String, RumEvent>>() {});
         this.policies = storageFactory.create("rum", "rum-resource-policies.json",
                 new TypeReference<Map<String, RumResourcePolicy>>() {});
         this.monitors = monitors;
+        this.metrics = metrics;
         this.objectMapper = objectMapper;
         this.clock = clock;
     }
@@ -90,9 +93,16 @@ public class RumDataService {
                 collected.add(new RumEvent(monitorId, millis, event));
             }
         }
+        Map<String, JsonNode> added = new LinkedHashMap<>();
         for (RumEvent event : collected) {
-            events.put(eventKey(region, event), event);
+            String key = eventKey(region, event);
+            if (events.get(key).isEmpty()) {
+                added.put(key, event.event());
+            }
         }
+        // Before the events are kept, so that a batch sent again after a failure here is still counted in full.
+        metrics.publish(region, monitor, added);
+        collected.forEach(event -> events.put(eventKey(region, event), event));
     }
 
     public PaginatedResult<RumEvent> getAppMonitorData(String region, String name, ObjectNode request) {
@@ -110,7 +120,7 @@ public class RumDataService {
             }
         }
         long oldest = oldestKept();
-        String prefix = region + "::" + monitor.getId() + "::";
+        String prefix = RumKeys.prefix(region, monitor.getId());
         List<RumEvent> matching = events.scan(key -> key.startsWith(prefix)).stream()
                 .filter(event -> event.timestampMillis() >= Math.max(after, oldest)
                         && event.timestampMillis() <= until)
@@ -176,13 +186,13 @@ public class RumDataService {
         return policy;
     }
 
-    /** Deletes the app monitor with its events and its policy. */
+    /** Deletes the app monitor with its events, its policy and its metrics destinations. */
     public synchronized void deleteAppMonitor(String region, String name) {
         AppMonitor monitor = monitors.getAppMonitor(region, name);
         monitors.deleteAppMonitor(region, name);
         policies.delete(key(region, monitor));
-        String prefix = key(region, monitor) + "::";
-        List.copyOf(events.keys()).stream().filter(key -> key.startsWith(prefix)).forEach(events::delete);
+        metrics.deleteAll(region, monitor);
+        RumKeys.deleteAll(events, region, monitor.getId());
     }
 
     private RumResourcePolicy requirePolicy(String region, AppMonitor monitor) {
@@ -235,12 +245,12 @@ public class RumDataService {
     }
 
     private static String key(String region, AppMonitor monitor) {
-        return region + "::" + monitor.getId();
+        return RumKeys.monitor(region, monitor.getId());
     }
 
     /** Ordered by the event's time, so a listing follows the key; a batch sent again replaces its own events. */
     private static String eventKey(String region, RumEvent event) {
-        return region + "::" + event.monitorId() + "::" + "%019d".formatted(event.timestampMillis()) + "::"
+        return RumKeys.prefix(region, event.monitorId()) + "%019d".formatted(event.timestampMillis()) + "::"
                 + JsonNodes.asText(event.event().get("event_id")) + "::"
                 + JsonNodes.asText(event.event().get("batch_id"));
     }

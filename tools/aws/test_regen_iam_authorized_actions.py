@@ -1220,6 +1220,124 @@ def test_an_each_clause_naming_no_type_of_its_action_or_an_action_not_authorizin
     assert r.per_entry_actions([unlisted], REQUIRED) == {}
 
 
+def tagging_service(namespace: str, operations: dict[str, list[str]]) -> dict:
+    """The tagging API's reference document, each operation listed for its one SDK client."""
+    document = service(namespace, operations, [name for name in operations])
+    for operation in document["Operations"]:
+        operation["SDK"] = [{"Name": "resourcegroupstaggingapi", "Package": "Boto3"}]
+    return document
+
+
+def tagging_model(resources: str = "ResourceARNList", tags: str = "Tags", keys: str = "TagKeys") -> dict:
+    """botocore's model of the tagging API's two writes, with the names given for their members."""
+    return {"metadata": {"protocol": "json", "protocols": ["json"]},
+            "operations": {name: {"input": {"shape": f"{name}Input"}, "output": {"shape": "WriteOutput"}}
+                           for name in ("TagResources", "UntagResources")},
+            "shapes": {
+                "TagResourcesInput": {"type": "structure", "members": {
+                    resources: {"shape": "Arns"}, tags: {"shape": "TagMap"}}},
+                "UntagResourcesInput": {"type": "structure", "members": {
+                    resources: {"shape": "Arns"}, keys: {"shape": "Keys"}}},
+                "WriteOutput": {"type": "structure", "members": {"FailedResourcesMap": {"shape": "Failed"}}},
+                "Failed": {"type": "map", "key": {"shape": "ResourceARN"}, "value": {"shape": "String"}},
+                "Arns": {"type": "list", "member": {"shape": "ResourceARN"}},
+                "TagMap": {"type": "map", "key": {"shape": "TagKey"}, "value": {"shape": "String"}},
+                "Keys": {"type": "list", "member": {"shape": "TagKey"}},
+                "ResourceARN": {"type": "string"}, "TagKey": {"type": "string"}, "String": {"type": "string"}}}
+
+
+TAGGING_API = tagging_service("tag", {"TagResources": ["tag:TagResources"], "UntagResources": ["tag:UntagResources"],
+                                      "GetResources": ["tag:GetResources"]})
+TAGGING_MODELS = {"resourcegroupstaggingapi": tagging_model()}
+TAGGING_ROWS = {"TagResources": [{"byResourceType": "tag", "resources": "ResourceARNList", "tags": "Tags"}],
+                "UntagResources": [{"byResourceType": "untag", "resources": "ResourceARNList", "tagKeys": "TagKeys"}]}
+TAGGING_API_PERMISSIONS = {"operations": [
+    {"operation": "TagResources", "action": "tag:TagResources",
+     "sentence": "In addition to the tag:TagResources permission required by this operation, you must also have the "
+                 "tagging permission defined by the service that created the resource."},
+    {"operation": "UntagResources", "action": "tag:UntagResources",
+     "sentence": "In addition to the tag:UntagResources permission required by this operation, you must also have the "
+                 "remove tags permission defined by the service that created the resource."}]}
+
+
+def test_each_tagging_api_write_needs_on_each_entry_the_owning_service_s_action_chosen_by_its_resource_type():
+    # "you must also have the tagging permission defined by the service that created the resource"
+    assert r.tagging_api_per_entry([TAGGING_API], TAGGING_API_PERMISSIONS, TAGGING_MODELS) == {"tag": TAGGING_ROWS}
+    assert r.tagging_api_per_entry([TAGGING_API], None) == {}
+    assert r.tagging_api_per_entry([SECRETS], TAGGING_API_PERMISSIONS, TAGGING_MODELS) == {}
+
+
+def test_a_tagging_api_write_s_side_is_the_one_of_the_tags_or_tag_keys_its_request_carries():
+    # No name of an operation gives it: with the requests of the two in the model exchanged, so are their sides.
+    model = tagging_model()
+    model["operations"] = {"TagResources": model["operations"]["UntagResources"],
+                           "UntagResources": model["operations"]["TagResources"]}
+    assert r.tagging_api_per_entry([TAGGING_API], TAGGING_API_PERMISSIONS, {"resourcegroupstaggingapi": model}) == {
+        "tag": {"TagResources": TAGGING_ROWS["UntagResources"], "UntagResources": TAGGING_ROWS["TagResources"]}}
+
+
+def test_a_tagging_api_write_has_a_row_where_the_reference_links_it_to_the_action_its_page_gives():
+    # `AuthorizedActions` links the two, whatever the action is called.
+    renamed = copy.deepcopy(TAGGING_API_PERMISSIONS)
+    renamed["operations"][0]["action"] = "tag:WriteTags"
+    reference = tagging_service("tag", {"TagResources": ["tag:WriteTags"], "UntagResources": ["tag:UntagResources"]})
+    assert r.tagging_api_per_entry([reference], renamed, TAGGING_MODELS) == {"tag": TAGGING_ROWS}
+    # A page whose operation the reference does not list, or authorizes by another action, stops the sync: leaving its
+    # row out would check less.
+    unlisted = tagging_service("tag", {"UntagResources": ["tag:UntagResources"]})
+    for documents, permissions, action in (([TAGGING_API], renamed, "tag:WriteTags"),
+                                           ([reference], TAGGING_API_PERMISSIONS, "tag:TagResources"),
+                                           ([unlisted], TAGGING_API_PERMISSIONS, "tag:TagResources")):
+        with pytest.raises(ValueError, match=f"does not authorize TagResources by {action}, which its page gives"):
+            r.tagging_api_per_entry(documents, permissions, TAGGING_MODELS)
+
+
+def test_a_tagging_api_write_s_row_has_the_namespace_of_the_action_its_page_names():
+    renamed = json.loads(json.dumps(TAGGING_API_PERMISSIONS).replace("tag:", "tagging:"))
+    reference = tagging_service("tagging", {"TagResources": ["tagging:TagResources"],
+                                            "UntagResources": ["tagging:UntagResources"]})
+    assert r.tagging_api_per_entry([reference], renamed, TAGGING_MODELS) == {"tagging": TAGGING_ROWS}
+    assert r.tagging_api_per_entry([TAGGING_API], renamed, TAGGING_MODELS) == {}
+
+
+def test_a_tagging_api_write_s_members_are_the_ones_botocores_model_gives_it():
+    models = {"resourcegroupstaggingapi": tagging_model("Arns", "NewTags", "KeysToRemove")}
+    assert r.tagging_api_per_entry([TAGGING_API], TAGGING_API_PERMISSIONS, models) == {"tag": {
+        "TagResources": [{"byResourceType": "tag", "resources": "Arns", "tags": "NewTags"}],
+        "UntagResources": [{"byResourceType": "untag", "resources": "Arns", "tagKeys": "KeysToRemove"}]}}
+    # Neither is guessed: a list the failed resources are not keyed as, or no tags, stops the sync.
+    for shape, changed in (("Failed", {"type": "map", "key": {"shape": "TagKey"}, "value": {"shape": "String"}}),
+                           ("TagMap", {"type": "string"})):
+        model = tagging_model()
+        model["shapes"][shape] = changed
+        with pytest.raises(ValueError, match="gives TagResources no one list of resources"):
+            r.tagging_api_per_entry([TAGGING_API], TAGGING_API_PERMISSIONS, {"resourcegroupstaggingapi": model})
+    unlisted = copy.deepcopy(TAGGING_API)
+    unlisted["Operations"][0]["SDK"] = []
+    with pytest.raises(ValueError, match="not for one"):
+        r.tagging_api_per_entry([unlisted], TAGGING_API_PERMISSIONS, TAGGING_MODELS)
+
+
+def test_a_per_entry_row_chosen_by_resource_type_validates_only_with_a_side_and_the_members_it_is_read_with():
+    vendored = json.loads(r.OUTPUT.read_text(encoding="utf-8"))
+    baseline = r.validate(vendored, [])
+    assert not any(problem.startswith("perEntry tag:") for problem in baseline)
+    row = TAGGING_ROWS["TagResources"][0]
+    for malformed in ({**row, "byResourceType": "both"}, {**row, "action": "tag:TagResources"},
+                      {"byResourceType": "tag"}, {**row, "tagKeys": "TagKeys"}, {**row, "resources": "Resource ARNs"},
+                      {**row, "byResourceType": "untag"},
+                      {"byResourceType": "tag", "resources": "ResourceARNList"}):
+        edited = copy.deepcopy(vendored)
+        edited["perEntry"]["tag"]["TagResources"] = [malformed]
+        assert any("perEntry tag:TagResources chooses its action by resource type" in problem
+                   for problem in r.validate(edited, []) if problem not in baseline)
+
+
+def test_the_vendored_table_gives_each_tagging_api_write_its_per_entry_row():
+    vendored = json.loads(r.OUTPUT.read_text(encoding="utf-8"))
+    assert vendored["perEntry"]["tag"] == TAGGING_ROWS
+
+
 RETURNED = {"returnedOnlyIf": [{"operation": "GetFunction", "element": "Tags", "action": "lambda:ListTags",
                                 "sentence": "Lambda returns tag data only if you have explicit allow permissions for "
                                             "lambda:ListTags."}]}
@@ -3516,6 +3634,50 @@ def test_the_load_balancer_log_delivery_is_the_regional_policys_statement_and_th
     assert r.validate(document, []) == []
     document["loadBalancerLogDelivery"] = {**delivery, "legacyAccounts": {"N. Virginia": "127311923021"}}
     assert any("loadBalancerLogDelivery" in problem for problem in r.validate(document, []))
+
+
+VECTOR_LOGS_SOURCE = {
+    "permissions": [
+        {"bucket": "vector", "sentence": "On the vector bucket, you need s3vectors:PutVectorBucketLogging to turn "
+                                         "logging on or off, and s3vectors:GetVectorBucketLogging to view it.",
+         "actions": ["s3vectors:PutVectorBucketLogging", "s3vectors:GetVectorBucketLogging"]},
+        {"bucket": "destination", "sentence": "On the destination bucket, you need s3:ListBucket.",
+         "actions": ["s3:ListBucket"]},
+        {"bucket": "destination", "sentence": "If you use the Amazon S3 console to turn on logging, you also need "
+                                              "s3:PutBucketPolicy on the destination bucket.",
+         "actions": ["s3:PutBucketPolicy"]}],
+    "policies": [{"sentence": "...", "service": "logging.s3.amazonaws.com", "action": "s3:PutObject"}]}
+VECTOR_LOGS_REFERENCE = [
+    {"Name": "s3vectors", "Actions": [{"Name": "PutVectorBucketLogging"}]},
+    {"Name": "s3", "Actions": [{"Name": "ListBucket", "Resources": [{"Name": "bucket"}]}, {"Name": "PutObject"}],
+     "Resources": [{"Name": "bucket", "ARNFormats": ["arn:${Partition}:s3:::${BucketName}"]}]}]
+
+
+def test_turning_on_a_vector_buckets_logging_needs_the_callers_access_to_the_destination_bucket():
+    found = r.vector_bucket_logging_requests(VECTOR_LOGS_REFERENCE, VECTOR_LOGS_SOURCE)
+    assert found == {"s3vectors": {"PutVectorBucketLogging": {"s3": [
+        {"action": "s3:ListBucket", "arnFormats": ["arn:${Partition}:s3:::${BucketName}"], "endpoint": "s3vectors"}]}}}
+    assert r._caller_requests_hold(found)
+    assert r.vector_bucket_logging_requests(VECTOR_LOGS_REFERENCE[:1], VECTOR_LOGS_SOURCE) == {}
+    assert r.vector_bucket_logging_requests(VECTOR_LOGS_REFERENCE[1:], VECTOR_LOGS_SOURCE) == {}
+    with pytest.raises(ValueError, match="does not say what turning on"):
+        r.vector_bucket_logging_requests(VECTOR_LOGS_REFERENCE, {"permissions": VECTOR_LOGS_SOURCE["permissions"][:1]})
+    with pytest.raises(ValueError, match="needs s3:ListBucket"):
+        r.vector_bucket_logging_requests([VECTOR_LOGS_REFERENCE[0], {"Name": "s3"}], VECTOR_LOGS_SOURCE)
+
+
+def test_a_vector_buckets_logs_are_delivered_as_the_one_statement_of_the_guides_policy():
+    delivery = r.vector_bucket_log_delivery(VECTOR_LOGS_REFERENCE, VECTOR_LOGS_SOURCE)
+    assert delivery == {"service": "logging.s3.amazonaws.com", "action": "s3:PutObject"}
+    document = anchored()
+    document["vectorBucketLogDelivery"] = delivery
+    assert r.validate(document, []) == []
+    document["vectorBucketLogDelivery"] = {"service": "logging"}
+    assert any("vectorBucketLogDelivery" in problem for problem in r.validate(document, []))
+    with pytest.raises(ValueError, match="gives 2 policy statements"):
+        r.vector_bucket_log_delivery([], {"policies": VECTOR_LOGS_SOURCE["policies"] * 2})
+    with pytest.raises(ValueError, match="Service Reference does not list"):
+        r.vector_bucket_log_delivery([{"Name": "s3", "Actions": []}], VECTOR_LOGS_SOURCE)
 
 
 def test_a_load_balancer_log_delivery_the_tables_cannot_read_is_refused():
@@ -6157,6 +6319,70 @@ def test_words_after_the_verb_of_a_required_permission_name_the_member_it_is_nee
          "callerPolicyWhenChained": False}]}}
 
 
+NAMES_DOCUMENTATION = (
+    "<p>The names of the contact attributes to return.</p> <p>A request that specifies one or more names also requires "
+    "permission for <code>ses:GetContact</code> on the contact list, in addition to <code>ses:ListContacts</code>. "
+    "Without that permission, the request fails with an <code>AccessDeniedException</code>.</p>")
+FILTER_DOCUMENTATION = (
+    "<p>This filter selects contacts by their attribute values. A <code>ListContacts</code> request that contains this "
+    "filter therefore also requires permission for <code>ses:GetContact</code> on the contact list, in addition to "
+    "<code>ses:ListContacts</code>.</p>")
+
+
+def contacts_document(names: str = NAMES_DOCUMENTATION, listed: tuple[str, ...] = ("ListContacts", "GetContact"),
+                      kind: str = "contact-list") -> tuple[dict, dict]:
+    """SES's reference listing ListContacts as authorized by `listed`, its other action on `kind`, and botocore's v2
+    model of its request, whose names are documented as `names` says, holding a filter that holds itself."""
+    document = {"Name": "ses", "Operations": [{"Name": "ListContacts", "SDK": [{"Name": "sesv2"}],
+                                               "AuthorizedActions": [{"Service": "ses", "Name": name}
+                                                                     for name in listed]}],
+                "Actions": [{"Name": "ListContacts", "Resources": [{"Name": "contact-list"}]},
+                            {"Name": "GetContact", "Resources": [{"Name": kind}]}]}
+    model = {"operations": {"ListContacts": {"input": {"shape": "ListContactsRequest"}}}, "shapes": {
+        "String": {"type": "string"}, "Names": {"type": "list", "member": {"shape": "String"}},
+        "ListContactsRequest": {"type": "structure", "members": {
+            "ContactListName": {"shape": "String", "location": "uri", "documentation": names},
+            "Filter": {"shape": "ListContactsFilter", "documentation": "<p>A filter.</p>"},
+            "AttributesToGet": {"shape": "Names", "documentation": names}}},
+        "ListContactsFilter": {"type": "structure", "members": {
+            "FilteredStatus": {"shape": "String"},
+            "AttributeFilter": {"shape": "AttributeFilter", "documentation": FILTER_DOCUMENTATION}}},
+        "AttributeFilter": {"type": "structure", "members": {
+            "LogicalOperator": {"shape": "String"}, "Nested": {"shape": "AttributeFilter"}}}}}
+    return document, {"sesv2": model}
+
+
+def test_a_member_documented_as_also_requiring_a_permission_needs_it_where_the_request_gives_the_member():
+    document, models = contacts_document()
+    needed = [{"action": "ses:GetContact", "member": member, "types": ["contact-list"],
+               "callerPolicyWhenChained": False} for member in ("AttributesToGet.*", "Filter.AttributeFilter.*")]
+    assert r.documented_member_companions([document], models) == {"ses": {"ListContacts": needed}}
+    assert r.companions([document], None, models=models) == {"ses": {"ListContacts": needed}}
+    built = anchored()
+    built["companions"] = {"ses": {"ListContacts": needed}}
+    assert r.validate(built, []) == []
+    assert json.loads(r.OUTPUT.read_text())["companions"]["ses"]["ListContacts"] == needed
+    # One another reading gives the operation is left to it.
+    assert r.documented_member_companions([document], models, {"ses": {"ListContacts": [
+        {"action": "ses:GetContact"}]}}) == {}
+
+
+def test_a_member_documented_for_another_operation_gives_this_one_nothing():
+    document, models = contacts_document(NAMES_DOCUMENTATION.replace("ses:ListContacts", "ses:ListContactLists"))
+    assert [companion["member"] for companion in r.documented_member_companions([document], models)["ses"][
+        "ListContacts"]] == ["Filter.AttributeFilter.*"]
+
+
+@pytest.mark.parametrize("changed, message", [
+    ({"listed": ("ListContacts",)}, "which the reference does not list for the operation"),
+    ({"kind": "identity"}, "on the contact list, which is no type the reference gives both"),
+])
+def test_a_member_documented_as_requiring_what_the_reference_does_not_give_fails_the_generation(changed, message):
+    document, models = contacts_document(**changed)
+    with pytest.raises(ValueError, match=message):
+        r.documented_member_companions([document], models)
+
+
 def copy_document(operation: str = "CopyDistribution", items: tuple[str, ...] = (
         "GetDistribution", "CreateDistribution", "CopyDistribution")) -> tuple[dict, dict]:
     """CloudFront's reference listing `operation` for the `cloudfront` client as authorized by its own action and each
@@ -8027,6 +8253,63 @@ def test_an_operation_an_example_allows_beside_creating_a_service_linked_role_ha
     assert created_roles(led=_role_led({**ROLE_STATEMENT, "condition": {}}, ROLE_UPDATE)) == {}
 
 
+
+STACK_REFERENCE = [service("dynamodb", {}, ["GetItem"])]
+STACK_MODEL = {"operations": {"EnableKinesisStreamingDestination": {}, "DisableKinesisStreamingDestination": {}}}
+STACK_HANDLERS = {"AWS::DynamoDB::Table": {"handlers": {
+    "create": ["dynamodb:CreateTable", "dynamodb:EnableKinesisStreamingDestination"],
+    "update": ["dynamodb:DisableKinesisStreamingDestination"]}}}
+STACK_EVIDENCE = "recorded against AWS at https://github.com/aws/aws-emulator-evaluation-suite/blob/main/check.py"
+
+
+def _stack_properties(monkeypatch, action="dynamodb:EnableKinesisStreamingDestination", evidence=STACK_EVIDENCE,
+                      documents=STACK_REFERENCE, handlers=STACK_HANDLERS):
+    monkeypatch.setattr(r, "MEASURED_STACK_PROPERTIES", {
+        ("AWS::DynamoDB::Table", "KinesisStreamSpecification"): (action, evidence)})
+    return r.stack_properties(documents, handlers, {"dynamodb": STACK_MODEL})
+
+
+def test_a_stack_property_puts_into_force_what_its_measured_operation_does(monkeypatch):
+    assert _stack_properties(monkeypatch) == {
+        "AWS::DynamoDB::Table": {"KinesisStreamSpecification": "dynamodb:EnableKinesisStreamingDestination"}}
+    # A reference without the action's namespace reads nothing.
+    assert _stack_properties(monkeypatch, documents=[service("s3", {}, ["GetObject"])]) == {}
+
+
+@pytest.mark.parametrize("change, refusal", [
+    ({"evidence": "recorded against AWS"}, "no link to its evidence"),
+    ({"action": "dynamodb:EnableKinesisStreaming"}, "botocore's dynamodb model has no operation"),
+    ({"action": "dynamodb:DisableKinesisStreamingDestination"}, "does not give its create handler"),
+    ({"handlers": {}}, "does not give its create handler"),
+])
+def test_a_measured_stack_property_the_sources_do_not_bear_out_fails(monkeypatch, change, refusal):
+    with pytest.raises(ValueError, match=refusal):
+        _stack_properties(monkeypatch, **change)
+
+
+def test_a_stack_property_that_is_no_action_of_a_resource_type_fails_validation():
+    document = anchored()
+    assert not [problem for problem in r.validate({**document, "stackProperties": {"AWS::DynamoDB::Table": {
+        "KinesisStreamSpecification": "dynamodb:EnableKinesisStreamingDestination"}}}, [])
+                if "stackProperties" in problem]
+    for properties in ({"AWS::DynamoDB::Table": {"KinesisStreamSpecification": "EnableKinesisStreamingDestination"}},
+                       {"AWS::DynamoDB::Table": {}}, {"DynamoDB::Table": {"KinesisStreamSpecification": "dynamodb:X"}},
+                       {"AWS::DynamoDB::Table": {"kinesisStreamSpecification": "dynamodb:X"}}):
+        assert any(problem.startswith("stackProperties ")
+                   for problem in r.validate({**document, "stackProperties": properties}, [])), properties
+
+
+def test_the_vendored_file_has_a_stack_table_declaring_kinesis_streaming_enable_it():
+    vendored = json.loads(r.OUTPUT.read_text())["stackProperties"]
+    assert vendored["AWS::DynamoDB::Table"]["KinesisStreamSpecification"] == \
+        "dynamodb:EnableKinesisStreamingDestination"
+
+
+def test_the_measured_stack_properties_hold_on_the_vendored_handler_permissions():
+    assert r.stack_properties(STACK_REFERENCE, None, {"dynamodb": STACK_MODEL}) == {
+        "AWS::DynamoDB::Table": {"KinesisStreamSpecification": "dynamodb:EnableKinesisStreamingDestination"}}
+
+
 def test_an_operation_named_for_the_deed_creating_the_role_creates_it_whatever_its_request_holds():
     enabling = {**ROLE_UPDATE, "actions": ["dynamodb:EnableKinesisStreamingDestination"]}
     assert created_roles(led=_role_led(ROLE_STATEMENT, enabling)) == {
@@ -8080,13 +8363,114 @@ def test_a_created_role_naming_no_principal_or_request_fails_validation():
 
 def test_the_vendored_file_has_enabling_contributor_insights_and_kinesis_streaming_create_their_roles():
     vendored = json.loads(r.OUTPUT.read_text())["createdRoles"]["dynamodb"]
-    assert sorted(vendored) == ["EnableKinesisStreamingDestination", "UpdateContributorInsights"]
+    assert sorted(vendored) == ["EnableKinesisStreamingDestination", "UpdateContributorInsights", "UpdateTable"]
     assert [(role["principal"], role["role"]) for role in vendored["UpdateContributorInsights"]] == [
         (ROLE_PRINCIPAL, ROLE_NAME)]
     assert [(role["principal"], role["role"]) for role in vendored["EnableKinesisStreamingDestination"]] == [
         ("kinesisreplication.dynamodb.amazonaws.com", "AWSServiceRoleForDynamoDBKinesisDataStreamsReplication")]
     assert [role["when"] for role in vendored["UpdateContributorInsights"]] == [{"ContributorInsightsAction": "ENABLE"}]
     assert [role["when"] for role in vendored["EnableKinesisStreamingDestination"]] == [{}]
+
+
+REPLICATION_PRINCIPAL = "replication.dynamodb.amazonaws.com"
+REPLICATION_ROLE = "AWSServiceRoleForDynamoDBReplication"
+REPLICATION_LEAD = ("Global tables require cross-Region replication, which DynamoDB manages through the "
+                    "AWSServiceRoleForDynamoDBReplication service-linked role (SLR).")
+REPLICATION_CREATED = {"action": "iam:CreateServiceLinkedRole", "type": "role", "principal": REPLICATION_PRINCIPAL,
+                       "role": REPLICATION_ROLE, "request": {"AWSServiceName": REPLICATION_PRINCIPAL}, "when": {},
+                       "member": "ReplicaUpdates.*.Create.RegionName", "endpoint": "dynamodb"}
+# botocore's iam CreateServiceLinkedRole, documenting its one required member as the service principal.
+REPLICATION_IAM_MODEL = {
+    "operations": {"CreateServiceLinkedRole": {"input": {"shape": "CreateServiceLinkedRoleRequest"}}},
+    "shapes": {"CreateServiceLinkedRoleRequest": {"type": "structure", "required": ["AWSServiceName"], "members": {
+                   "AWSServiceName": {"shape": "S", "documentation": "<p>The service principal for the Amazon Web "
+                                                                     "Services service to which this role is "
+                                                                     "attached.</p>"},
+                   "Description": {"shape": "S", "documentation": "<p>The description of the role.</p>"}}},
+               "S": {"type": "string"}}}
+
+
+def replication_source(lead=(REPLICATION_LEAD,), beside=("CreateTable", "CreateTableReplica", "Query")) -> dict:
+    """The global tables page's section on creating one, as tools/aws/fetch_dynamodb_global_tables_permissions.py
+    copies it: the role's paragraph ending with iam:CreateServiceLinkedRole, then the actions in the replicas'
+    Regions."""
+    role = {"section": "Permissions for creating global tables",
+            "text": "The following permission allows DynamoDB to create this role automatically when you create a "
+                    "global table for the first time:", "code": [], "actions": ["iam:CreateServiceLinkedRole"],
+            **({"lead": list(lead)} if lead else {})}
+    replicas = {"section": "Permissions for creating global tables",
+                "text": "You must have the following permissions on the table resource in the Regions for the replicas "
+                        "to be added:", "code": [], "actions": [f"dynamodb:{name}" for name in beside]}
+    return {"pages": [{"page": "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/"
+                               "globaltables-security.html", "requirements": [role, replicas]}]}
+
+
+def replication_roles(source=None, roles=None, iam_model=REPLICATION_IAM_MODEL, documentation=None):
+    models = replica_models(**({"documentation": documentation} if documentation else {}))
+    models = {"dynamodb": {**models["dynamodb"], "metadata": {"endpointPrefix": "dynamodb"}}, "iam": iam_model}
+    return r.replica_created_roles([DYNAMODB_TABLES, ROLE_REFERENCE[-1]],
+                                   replication_source() if source is None else source,
+                                   {REPLICATION_ROLE: [REPLICATION_PRINCIPAL]} if roles is None else roles, models)
+
+
+def test_a_role_the_pages_say_a_replica_to_be_added_has_created_is_created_by_the_operation_adding_it():
+    found = replication_roles()
+    assert found == {"dynamodb": {"UpdateTable": [REPLICATION_CREATED]}}
+    document = anchored()
+    document["createdRoles"] = found
+    assert r.validate(document, []) == []
+    # A section without the action on a role alone, or without the pages, creates nothing.
+    assert replication_roles(source=global_tables_source(["CreateTable", "CreateTableReplica"])) == {}
+    assert r.replica_created_roles([DYNAMODB_TABLES, ROLE_REFERENCE[-1]], None, {}) == {}
+    assert r._with_roles(created_roles(), found, found) == {
+        "dynamodb": {"UpdateContributorInsights": [CREATED_ROLE], "UpdateTable": [REPLICATION_CREATED]}}
+
+
+@pytest.mark.parametrize("change, message", [
+    ({"source": replication_source(lead=())}, r"naming \[\], not the one role"),
+    ({"source": replication_source(lead=(REPLICATION_LEAD, "It also uses AWSServiceRoleForDynamoDBSettings."))},
+     "not the one role it creates"),
+    ({"roles": {}}, "gives 0 principals"),
+    ({"roles": {REPLICATION_ROLE: [REPLICATION_PRINCIPAL, "other.dynamodb.amazonaws.com"]}}, "gives 2 principals"),
+    ({"iam_model": {**REPLICATION_IAM_MODEL, "shapes": {**REPLICATION_IAM_MODEL["shapes"],
+                                                         "CreateServiceLinkedRoleRequest": {
+                                                             **REPLICATION_IAM_MODEL["shapes"][
+                                                                 "CreateServiceLinkedRoleRequest"],
+                                                             "required": []}}}},
+     "member holding a service principal"),
+    ({"source": replication_source(beside=("DescribeTable",))}, "beside no action"),
+    ({"documentation": REPLICA_UPDATE_DOCUMENTATION.replace("invokes the <code>CreateTableReplica</code>",
+                                                             "adds a replica with")}, "beside no action"),
+])
+def test_a_replica_role_the_pages_or_botocore_no_longer_tie_to_one_principal_and_member_fails_the_generation(
+        change, message):
+    with pytest.raises(ValueError, match=message):
+        replication_roles(**change)
+
+
+def test_a_created_role_with_a_member_that_is_no_path_fails_validation():
+    document = anchored()
+    for member in ("", "ReplicaUpdates..Create", "Replica Updates", 3):
+        document["createdRoles"] = {"dynamodb": {"UpdateTable": [{**REPLICATION_CREATED, "member": member}]}}
+        assert any("createdRoles dynamodb:UpdateTable" in problem for problem in r.validate(document, [])), member
+
+
+def test_the_service_linked_role_table_gives_each_role_its_principals(tmp_path):
+    table = tmp_path / "service-linked-roles.tsv"
+    table.write_text("# Columns: principal, role name, suffix support, source, policies.\n"
+                     f"{REPLICATION_PRINCIPAL}\t{REPLICATION_ROLE}\tunknown\tdocs\t-\n"
+                     "elasticbeanstalk.amazonaws.com\tAWSServiceRoleForElasticBeanstalk\tunknown\tdocs\t-\n")
+    assert r.load_service_linked_roles(table) == {REPLICATION_ROLE: [REPLICATION_PRINCIPAL],
+                                                  "AWSServiceRoleForElasticBeanstalk":
+                                                      ["elasticbeanstalk.amazonaws.com"]}
+    assert r.load_service_linked_roles()[REPLICATION_ROLE] == [REPLICATION_PRINCIPAL]
+    with pytest.raises(FileNotFoundError):
+        r.load_service_linked_roles(tmp_path / "absent.tsv")
+
+
+def test_the_vendored_file_has_an_update_of_a_table_adding_a_replica_create_the_replication_role():
+    vendored = json.loads(r.OUTPUT.read_text())["createdRoles"]["dynamodb"]
+    assert vendored["UpdateTable"] == [REPLICATION_CREATED]
 
 
 ACCESS_PAGE = "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/S3DataImport.Requesting.html"
@@ -8581,6 +8965,64 @@ def test_a_sentence_naming_no_kind_or_no_second_action_of_the_service_is_left_un
     assert r.kind_companions([document], models) == {}
 
 
+def option_document(sentence: str, types: tuple[str, ...] = ("Index",)) -> tuple[dict, dict]:
+    """S3 Vectors' reference, listing QueryVectors as authorized by nothing, and botocore's model of its request, whose
+    documentation says `sentence`."""
+    document = {"Name": "s3vectors", "Operations": [{"Name": "QueryVectors", "SDK": [{"Name": "s3vectors"}]}],
+                "Actions": [{"Name": "QueryVectors", "Resources": [{"Name": "Index"}]},
+                            {"Name": "GetVectors", "Resources": [{"Name": name} for name in types]}]}
+    model = {"operations": {"QueryVectors": {
+        "input": {"shape": "In"}, "documentation": f"<p>Queries them.</p> <ul> <li> <p>{sentence}</p> </li> </ul>"}},
+        "shapes": {"Any": {"type": "structure"},
+                   "In": {"type": "structure", "members": {name: {"shape": "Any"} for name in (
+                       "queryTexts", "filter", "returnMetadata", "returnDistance")}}}}
+    return document, {"s3vectors": model}
+
+
+BOTH = ("you must have both the <code>s3vectors:QueryVectors</code> and <code>s3vectors:GetVectors</code> "
+        "permissions. If you use any of these options without it, it answers an error.")
+USES = ("To use <code>queryTexts</code>, a metadata filter, or <code>returnMetadata</code> set to <code>true</code> "
+        "with this operation, " + BOTH)
+
+
+def option_companion(member: str, flag: bool = False) -> dict:
+    return {"action": "s3vectors:GetVectors", "member": member, **({"values": ["true"]} if flag else {}),
+            "types": ["Index"], "callerPolicyWhenChained": False}
+
+
+def test_each_option_a_sentence_lists_needs_its_second_action():
+    document, models = option_document(USES)
+    assert r.option_companions([document], models) == {"s3vectors": {"QueryVectors": [
+        option_companion("filter"), option_companion("queryTexts"), option_companion("returnMetadata", True)]}}
+    assert r.option_companions([document], models, {"s3vectors": {"QueryVectors": [
+        {"action": "s3vectors:GetVectors"}]}}) == {}
+
+
+def test_the_options_a_sentence_says_are_set_to_true_need_it_only_then():
+    document, models = option_document("If you set <code>returnDistance</code> or <code>returnMetadata</code> to true, "
+                                       + BOTH.replace("both the", "both"))
+    assert r.option_companions([document], models) == {"s3vectors": {"QueryVectors": [
+        option_companion("returnDistance", True), option_companion("returnMetadata", True)]}}
+
+
+@pytest.mark.parametrize("sentence", [
+    USES.replace("s3vectors:QueryVectors", "s3vectors:ListVectors"), USES.replace("s3vectors:GetVectors", "s3:GetObject"),
+    "You must have the <code>s3vectors:QueryVectors</code> permission to use this operation."])
+def test_a_sentence_on_options_giving_no_second_action_of_the_service_is_left_unread(sentence):
+    document, models = option_document(sentence)
+    assert r.option_companions([document], models) == {}
+
+
+@pytest.mark.parametrize("sentence, types, message", [
+    (USES.replace("a metadata filter", "a query plan"), ("Index",), "'query plan', which names none"),
+    (USES.replace("a metadata filter", "2 filters"), ("Index",), "names no option as it did"),
+    (USES, (), "none of the operation's resource types")])
+def test_an_option_the_generator_cannot_place_fails_rather_than_dropping_the_check(sentence, types, message):
+    document, models = option_document(sentence, types)
+    with pytest.raises(ValueError, match=message):
+        r.option_companions([document], models)
+
+
 def test_a_kind_two_members_name_fails_the_generation():
     document, models = kind_document(SEES.format("data protection policies"),
                                      {"policyType": {"shape": "PolicyType"}, "otherType": {"shape": "PolicyType"}})
@@ -8700,6 +9142,28 @@ def test_a_graphql_query_is_checked_for_one_action_on_an_api_or_its_fields():
         r.graphql_invocation([policy_reference("appsync", {"GraphQL": ["field"]}, types)], policies)
 
 
+def test_a_client_of_a_resource_is_checked_for_the_one_action_no_operation_needs():
+    actions = {"InvokeEndpoint": ["endpoint"], "GetEndpoint": ["endpoint"], "Connect": ["cluster"],
+               "Interrupt": ["cluster"], "ListThings": []}
+    reference = {"Name": "svc", "Actions": [{"Name": name, "Resources": [{"Name": kind} for kind in kinds]}
+                                            for name, kinds in actions.items()],
+                 "Operations": [{"Name": "GetEndpoint",
+                                 "AuthorizedActions": [{"Service": "svc", "Name": "GetEndpoint"}]}]}
+
+    found = r.client_actions([reference, {"Name": "none", "Actions": reference["Actions"]}])
+
+    assert found == {"svc": {"endpoint": "svc:InvokeEndpoint"}}
+    assert r._client_actions_hold(found) and r._client_actions_hold({})
+    assert not r._client_actions_hold({"svc": {"endpoint": "other:InvokeEndpoint"}})
+    assert not r._client_actions_hold({"svc": {}})
+    document = anchored()
+    del document["clientActions"]
+    assert any(problem.startswith("clientActions") for problem in r.validate(document, []))
+    elsewhere = {"Name": "caller", "Operations": [
+        {"Name": "Call", "AuthorizedActions": [{"Service": "svc", "Name": "InvokeEndpoint"}]}]}
+    assert r.client_actions([reference, elsewhere]) == {}
+
+
 def test_a_request_setting_the_flag_a_broker_checks_needs_its_action():
     assert r.published_flag_companions([IOT_REFERENCE], BROKER, publish_model(retain=RETAIN)) == {
         "iot": {"Publish": [{"action": "iot:RetainPublish", "member": "?retain", "values": ["true"],
@@ -8711,3 +9175,74 @@ def test_a_request_setting_the_flag_a_broker_checks_needs_its_action():
             **RETAIN, "locationName": "again"}}):
         with pytest.raises(ValueError, match="for the RETAIN flag"):
             r.published_flag_companions([IOT_REFERENCE], BROKER, publish_model(**members))
+
+
+def _replication_reference() -> dict:
+    """A Service Reference document of the operations of cross-account replication, as the vendored steps name them."""
+    def operation(name: str, *actions: str) -> dict:
+        return {"Name": name, "AuthorizedActions": [{"Service": "secretsmanager", "Name": action}
+                                                    for action in (name, *actions)],
+                "SDK": [{"Name": "secretsmanager"}]}
+
+    def action(name: str, *keys: str) -> dict:
+        return {"Name": name, "Resources": [{"Name": "Secret"}], "ActionConditionKeys": list(keys)}
+
+    policy_name = "secretsmanager:PolicyName"
+    return {"Name": "secretsmanager", "Operations": [
+        operation("CreateSecret", "PutResourcePolicy"), operation("StopReplicationToReplica", "DeleteResourcePolicy"),
+        operation("AssociateCrossAccountReplica", "GetSecretValue"), operation("DisassociateCrossAccountReplica")],
+        "Actions": [action("PutResourcePolicy", policy_name), action("DeleteResourcePolicy", policy_name),
+                    action("GetSecretValue"), action("AcceptCrossAccountReplication", "secretsmanager:SecretId",
+                                                     "secretsmanager:CrossAccountReplicaARN",
+                                                     "secretsmanager:ReplicaRestriction",
+                                                     "secretsmanager:ReplicationRoleARN")],
+        "Resources": [{"Name": "Secret", "ARNFormats": [SECRET_FORMAT]}]}
+
+
+KMS_REFERENCE = {"Name": "kms", "Operations": [], "Actions": [
+    {"Name": name, "Resources": [{"Name": "key"}], "ActionConditionKeys": ["kms:ViaService"]}
+    for name in ("Decrypt", "Encrypt")], "Resources": [
+        {"Name": "key", "ARNFormats": ["arn:${Partition}:kms:${Region}:${Account}:key/${KeyId}"]}]}
+
+
+def test_cross_account_replication_is_read_from_the_guides_steps():
+    source = r.load_secretsmanager_cross_account()
+    companions, section = r.cross_account_replication([_replication_reference(), KMS_REFERENCE], source)
+    named = {"secretsmanager:PolicyName": {"value": "cross-account-replication"}}
+    assert companions == {"secretsmanager": {
+        "CreateSecret": [{"action": "secretsmanager:PutResourcePolicy", "member": "CrossAccountPrimaryARN",
+                          "keys": named, "callerPolicyWhenChained": False}],
+        "StopReplicationToReplica": [{"action": "secretsmanager:DeleteResourcePolicy", "held": "CrossAccountPrimary",
+                                      "keys": named, "callerPolicyWhenChained": False}],
+        "AssociateCrossAccountReplica": [{"action": "secretsmanager:GetSecretValue", "always": True,
+                                          "callerPolicyWhenChained": False}]}}
+    replication = section["secretsmanager"]
+    assert replication["accept"] == {
+        "action": "secretsmanager:AcceptCrossAccountReplication", "type": "Secret", "endpoint": "secretsmanager",
+        "on": "CrossAccountReplicaARN", "keys": {
+            "aws:InvokedBy": {"value": "secretsmanager.amazonaws.com"},
+            "secretsmanager:CrossAccountPrimaryARN": {"member": "SecretId"},
+            "secretsmanager:CrossAccountReplicaARN": {"member": "CrossAccountReplicaARN"},
+            "secretsmanager:ReplicaRestriction": {"member": "ReplicaRestriction"},
+            "secretsmanager:ReplicationRoleARN": {"member": "ReplicationRoleARN"}}}
+    assert [(use["action"], use["of"], use["context"]["key"]) for use in replication["keyUses"]] == [
+        ("kms:Decrypt", "SecretId", "SecretARN"), ("kms:Encrypt", "CrossAccountReplicaARN", "SecretARN")]
+    statement = replication["policy"]["document"]["Statement"][0]
+    assert statement["Principal"] == {"AWS": "arn:${Partition}:iam::${PrimaryAccount}:root"}
+    assert statement["Condition"]["ArnEquals"] == {"secretsmanager:CrossAccountPrimaryARN": "${PrimaryArn}"}
+    assert r._cross_account_replication_holds(section)
+    assert not r._cross_account_replication_holds({"secretsmanager": {**replication, "keyUses": []}})
+
+
+def test_a_step_the_reference_does_not_list_or_a_policy_of_another_primary_is_refused():
+    documents = [_replication_reference(), KMS_REFERENCE]
+    source = r.load_secretsmanager_cross_account()
+    unlisted = json.loads(json.dumps(documents))
+    unlisted[0]["Operations"].pop()
+    with pytest.raises(ValueError, match="names no operation"):
+        r.cross_account_replication(unlisted, source)
+    other_root = json.loads(json.dumps(source).replace("iam::111122223333:root", "iam::444455556666:root"))
+    with pytest.raises(ValueError, match="does not name the primary secret"):
+        r.cross_account_replication(documents, other_root)
+    # A document of other operations of the service asks for nothing.
+    assert r.cross_account_replication([SECRETS_OPERATIONS], source) == ({}, {})

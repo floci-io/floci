@@ -1,5 +1,5 @@
 {
- "metadata": {"jsonVersion": "1.1", "targetPrefix": "AnyScaleFrontendService", "endpointPrefix": "application-autoscaling", "signingName": "application-autoscaling"},
+ "metadata": {"protocol": "json", "jsonVersion": "1.1", "targetPrefix": "AnyScaleFrontendService", "endpointPrefix": "application-autoscaling", "signingName": "application-autoscaling"},
  "operations": {
   "deleteScalingPolicy": {"input": "DeleteScalingPolicyRequest"},
   "deleteScheduledAction": {"input": "DeleteScheduledActionRequest"},

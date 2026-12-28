@@ -42,8 +42,7 @@ public class AwsRestJsonErrorHeaderFilter implements ContainerResponseFilter {
             return;
         }
 
-        errorType(response.getEntity()).ifPresent(type ->
-                response.getHeaders().putSingle(ERROR_TYPE_HEADER, normalize(type)));
+        errorType(response.getEntity()).ifPresent(type -> response.getHeaders().putSingle(ERROR_TYPE_HEADER, type));
     }
 
     private Optional<ServiceDescriptor> resolveDescriptor(ContainerRequestContext request) {
@@ -62,17 +61,18 @@ public class AwsRestJsonErrorHeaderFilter implements ContainerResponseFilter {
                 .flatMap(catalog::byCredentialScope);
     }
 
-    private Optional<String> errorType(Object entity) {
+    /** The error type an error response's {@code entity} gives, without a namespace or a documentation link. */
+    public static Optional<String> errorType(Object entity) {
         if (entity instanceof AwsErrorResponse error) {
-            return Optional.ofNullable(error.type());
+            return Optional.ofNullable(error.type()).map(AwsRestJsonErrorHeaderFilter::normalize);
         }
         if (entity instanceof JsonNode node && node.hasNonNull("__type")) {
-            return Optional.of(JsonNodes.asText(node.path("__type")));
+            return Optional.of(normalize(JsonNodes.asText(node.path("__type"))));
         }
         return Optional.empty();
     }
 
-    private String normalize(String type) {
+    private static String normalize(String type) {
         int hash = type.lastIndexOf('#');
         String normalized = hash >= 0 ? type.substring(hash + 1) : type;
         int colon = normalized.indexOf(':');

@@ -1,0 +1,29 @@
+{
+  "_source": {
+    "pages": [
+      "https://raw.githubusercontent.com/boto/botocore/1.45.5/botocore/data/organizations/2016-11-28/examples-1.json",
+      "https://docs.aws.amazon.com/organizations/latest/userguide/orgs_manage_policies_scps_evaluation.html",
+      "https://docs.aws.amazon.com/organizations/latest/userguide/orgs_manage_policies_scps_syntax.html"
+    ],
+    "fetcher": "tools/aws/fetch_organizations_full_aws_access.py",
+    "retrieved": "2026-12-27",
+    "note": "The policy AWS manages in every organization: `policy`, as botocore's example of ListPolicies answers it, and `document`, the statement the guide prints for allowing all actions, which it says this policy does, with the version it gives every SCP."
+  },
+  "policy": {
+    "Arn": "arn:aws:organizations::aws:policy/service_control_policy/p-FullAWSAccess",
+    "Description": "Allows access to every operation",
+    "Id": "p-FullAWSAccess",
+    "Name": "FullAWSAccess",
+    "Type": "SERVICE_CONTROL_POLICY"
+  },
+  "document": {
+    "Version": "2012-10-17",
+    "Statement": [
+      {
+        "Effect": "Allow",
+        "Action": "*",
+        "Resource": "*"
+      }
+    ]
+  }
+}

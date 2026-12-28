@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudcontrol;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.EpochSeconds;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.CfnHandlerPermissions.Handler;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -11,8 +12,13 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.util.Set;
+import java.util.TreeSet;
+
 @ApplicationScoped
 public class CloudControlJsonHandler {
+
+    private static final int DEFAULT_REQUEST_PAGE_SIZE = 20;
 
     private final CloudControlService service;
     private final ObjectMapper mapper;
@@ -33,7 +39,10 @@ public class CloudControlJsonHandler {
             case "CreateResource" -> createResource(request, region, accountId);
             case "DeleteResource" -> deleteResource(request, region, accountId);
             case "GetResourceRequestStatus" -> progressResponse(
-                    service.requestStatus(accountId, requestToken(request)));
+                    service.requestStatus(region, accountId, requestToken(action, request)));
+            case "CancelResourceRequest" -> progressResponse(
+                    service.cancelRequest(region, accountId, requestToken(action, request)));
+            case "ListResourceRequests" -> listResourceRequests(request, region, accountId);
             default -> throw new AwsException("UnsupportedOperation",
                     "Operation " + action + " is not supported.", 400);
         };
@@ -78,12 +87,21 @@ public class CloudControlJsonHandler {
 
     private Response progressResponse(CloudControlService.ProgressEvent event) {
         ObjectNode response = mapper.createObjectNode();
-        ObjectNode pe = response.putObject("ProgressEvent");
+        putProgress(response.putObject("ProgressEvent"), event);
+        return Response.ok(response).build();
+    }
+
+    private static void putProgress(ObjectNode pe, CloudControlService.ProgressEvent event) {
         pe.put("TypeName", event.typeName());
-        pe.put("Identifier", event.identifier());
+        if (event.identifier() != null) {
+            pe.put("Identifier", event.identifier());
+        }
         pe.put("RequestToken", event.requestToken());
         pe.put("Operation", event.operation());
         pe.put("OperationStatus", event.operationStatus());
+        if (event.eventTime() != null) {
+            pe.put("EventTime", EpochSeconds.fromMillis(event.eventTime()));
+        }
         if (event.errorCode() != null) {
             pe.put("ErrorCode", event.errorCode());
         }
@@ -93,7 +111,28 @@ public class CloudControlJsonHandler {
         if (event.resourceModel() != null) {
             pe.put("ResourceModel", event.resourceModel());
         }
+    }
+
+    private Response listResourceRequests(JsonNode request, String region, String accountId) {
+        CloudControlRequestShapes.check("ListResourceRequests", request);
+        JsonNode filter = request.path("ResourceRequestStatusFilter");
+        CloudControlService.RequestPage page = service.listRequests(region, accountId,
+                values(filter.path("Operations")), values(filter.path("OperationStatuses")),
+                JsonNodes.asInt(request.path("MaxResults"), DEFAULT_REQUEST_PAGE_SIZE),
+                JsonNodes.asText(request.path("NextToken"), null));
+        ObjectNode response = mapper.createObjectNode();
+        ArrayNode summaries = response.putArray("ResourceRequestStatusSummaries");
+        page.requests().forEach(event -> putProgress(summaries.addObject(), event));
+        if (page.nextToken() != null) {
+            response.put("NextToken", page.nextToken());
+        }
         return Response.ok(response).build();
+    }
+
+    private static Set<String> values(JsonNode list) {
+        Set<String> values = new TreeSet<>();
+        list.forEach(value -> values.add(JsonNodes.asText(value)));
+        return values;
     }
 
     /**
@@ -115,16 +154,9 @@ public class CloudControlJsonHandler {
         return value;
     }
 
-    /**
-     * GetResourceRequestStatus declares only RequestTokenNotFoundException, so an absent token
-     * reports that rather than the InvalidRequestException the other operations declare.
-     */
-    private String requestToken(JsonNode request) {
-        String value = JsonNodes.asText(request.path("RequestToken"), null);
-        if (value == null || value.isBlank()) {
-            throw new AwsException("RequestTokenNotFoundException", "RequestToken is required.", 404);
-        }
-        return value;
+    private static String requestToken(String action, JsonNode request) {
+        CloudControlRequestShapes.check(action, request);
+        return JsonNodes.asText(request.path("RequestToken"));
     }
 
     private Response listResources(JsonNode request, String region, String accountId) {

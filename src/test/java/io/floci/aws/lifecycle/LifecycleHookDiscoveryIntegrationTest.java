@@ -60,6 +60,7 @@ class LifecycleHookDiscoveryIntegrationTest {
                 "DynamoDB Streams pollers",
                 "DynamoDB backend",
                 "EC2 metadata server",
+                "EC2 runtime",
                 "ECS runtime",
                 "ECS task-role credentials server",
                 "ELB runtime",
@@ -118,6 +119,7 @@ class LifecycleHookDiscoveryIntegrationTest {
                 "RDS proxy",
                 "RabbitMQ",
                 "Redshift zero-ETL consumer",
+                "S3 Vectors server access logs",
                 "S3 server access logs")),
                 names(shutdownHooks, ShutdownHook::shutdownHookName));
     }

@@ -129,6 +129,28 @@ final class IamRestRoutes {
     }
 
     /**
+     * A route's path as a pattern, compiled when a request is first matched against it: the vendored file has the
+     * routes of every REST service, and only those of the services Floci serves are ever matched.
+     */
+    private static final class PathPattern {
+        private final String regex;
+        private volatile Pattern compiled;
+
+        PathPattern(String regex) {
+            this.regex = regex;
+        }
+
+        Pattern compiled() {
+            Pattern pattern = compiled;
+            if (pattern == null) {
+                pattern = Pattern.compile(regex);
+                compiled = pattern;
+            }
+            return pattern;
+        }
+    }
+
+    /**
      * A route: its operation, its path as a pattern capturing each label in turn, the labels' names, each segment's
      * rank, the query it names, the members it locates elsewhere than its model does, whether its model is a
      * documented one, the actions every request of it needs besides its operation's, the query parameters and headers
@@ -136,7 +158,7 @@ final class IamRestRoutes {
      * botocore marks the operation deprecated, its model, the API version of the model it is of, and the key the
      * generated tables give that API version under.
      */
-    private record Route(String operation, String template, Pattern path, Pattern spanning, List<String> labels,
+    private record Route(String operation, String template, PathPattern path, PathPattern spanning, List<String> labels,
                          int[] ranks, Map<String, String> query, Map<String, String> located, boolean documented,
                          List<IamAuthorizedActions.Companion> companions, Set<String> requiredQuery,
                          Set<String> requiredHeaders, boolean deprecated, String model, String apiVersion,
@@ -144,7 +166,7 @@ final class IamRestRoutes {
 
         /** The route's pattern: each label taking one segment, or, spanning, the segments its value spans. */
         Pattern pattern(boolean spanned) {
-            return spanned ? spanning : path;
+            return (spanned ? spanning : path).compiled();
         }
 
         boolean matches(String requestPath, MultivaluedMap<String, String> parameters, boolean spanned) {
@@ -281,7 +303,10 @@ final class IamRestRoutes {
 
     /** Each credential scope's routes, by method. */
     private final Map<String, Map<String, List<Route>>> routes;
+    /** The HTTP status each model that declares its access denied error refuses a request with, by model. */
     private final Map<String, Integer> accessDeniedStatuses;
+    /** The same by credential scope: what its models agree on, or else the status of the model named as it. */
+    private final Map<String, Integer> scopeDeniedStatuses;
     /** The credential scopes a documented model routes. */
     private final Set<String> documentedScopes;
     /** How each documented model that gives one refuses a request its routes take, by model. */
@@ -302,6 +327,17 @@ final class IamRestRoutes {
                           Map<String, String> modelScopes, Map<String, Map<String, Spelling>> spellings) {
         this.routes = routes;
         this.accessDeniedStatuses = accessDeniedStatuses;
+        Map<String, Set<Integer>> declared = new HashMap<>();
+        accessDeniedStatuses.forEach((model, status) -> declared
+                .computeIfAbsent(modelScopes.get(model), key -> new HashSet<>()).add(status));
+        Map<String, Integer> agreed = new HashMap<>();
+        declared.forEach((scope, statuses) -> {
+            Integer status = statuses.size() == 1 ? statuses.iterator().next() : accessDeniedStatuses.get(scope);
+            if (status != null) {
+                agreed.put(scope, status);
+            }
+        });
+        this.scopeDeniedStatuses = Map.copyOf(agreed);
         this.documentedScopes = documentedScopes;
         this.documentedRefusals = documentedRefusals;
         this.modelScopes = modelScopes;
@@ -508,7 +544,16 @@ final class IamRestRoutes {
 
     /** The modelled denial status, or the existing protocol default when the model declares none. */
     int accessDeniedStatus(String scope, int fallback) {
-        return scope == null ? fallback : accessDeniedStatuses.getOrDefault(scope, fallback);
+        return scope == null ? fallback : scopeDeniedStatuses.getOrDefault(scope, fallback);
+    }
+
+    /**
+     * As {@link #accessDeniedStatus(String, int)}, for a request {@code match} routes: its model's own status where it
+     * declares one. Kinesis Video Streams' models share a scope, and one answers 401 where another answers 403.
+     */
+    int accessDeniedStatus(String scope, Match match, int fallback) {
+        Integer status = accessDeniedStatuses.get(match.model());
+        return status != null ? status : accessDeniedStatus(scope, fallback);
     }
 
     /** Whether the file routes any request of the credential scope. */
@@ -593,11 +638,7 @@ final class IamRestRoutes {
                     throw new IllegalStateException(RESOURCE_NAME + " gives model " + model.getKey()
                             + " an invalid access-denied HTTP status");
                 }
-                Integer previous = denialStatuses.putIfAbsent(scope, JsonNodes.asInt(status, 0));
-                if (previous != null && previous.intValue() != JsonNodes.asInt(status, 0)) {
-                    throw new IllegalStateException(RESOURCE_NAME + " gives scope " + scope
-                            + " conflicting access-denied HTTP statuses");
-                }
+                denialStatuses.put(model.getKey(), JsonNodes.asInt(status, 0));
             }
             JsonNode documentation = model.getValue().path("documented");
             if (!documentation.isMissingNode() && !documentation.isObject()) {
@@ -833,8 +874,8 @@ final class IamRestRoutes {
                         equals < 0 ? "" : parameter.substring(equals + 1));
             }
         }
-        return new Route(operation, path, Pattern.compile(pattern.isEmpty() ? "/" : pattern.toString()),
-                Pattern.compile(spanning.isEmpty() ? "/" : spanning.toString()), List.copyOf(labels), ranks,
+        return new Route(operation, path, new PathPattern(pattern.isEmpty() ? "/" : pattern.toString()),
+                new PathPattern(spanning.isEmpty() ? "/" : spanning.toString()), List.copyOf(labels), ranks,
                 Map.copyOf(query), located, documented, companions, requiredQuery, requiredHeaders, deprecated, model,
                 apiVersion, modelKey);
     }

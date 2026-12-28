@@ -51,12 +51,12 @@ string. Two things the model does not say come from vendored sources, never from
 - A member whose name in the model differs from the one the request sends beyond its case carries its path under the
   model's names as `modelPath` (EC2's `TagSpecifications` for `TagSpecification`), as a handler may read either.
 
-Only the namespaces in `NAMESPACES` are read, and in them every operation the reference lists with a
-tagging action, whether Floci serves it or not, so an operation Floci adds is checked from the start.
+Every namespace the reference has is read (`NAMESPACES`), and in it every operation the reference lists with a
+tagging action, whether Floci serves it or not, so an operation or a service Floci adds is checked from the start.
 The reference lists the operations of one SDK client of a namespace, though: OpenSearch Service's are
 the `es` client's alone, while the `opensearch` client's are named after `es` actions all the same. So a
-namespace also takes the operations of each botocore model Floci reads REST routes for under it
-(`regen_rest_routes.MODELS`) that the reference lists for none of its clients, each read as the action
+namespace also takes the operations of each botocore model whose REST routes are read under it
+(`regen_rest_routes.model_names`) that the reference lists for none of its clients, each read as the action
 of its own name: it needs the tagging actions the reference lists for the operations of its namespace
 that need that action, and is marked `requestTags` when that action takes the request's tags. The
 `opensearch` client's `CreateDomain` is `es:CreateDomain`, which the reference lists for
@@ -71,7 +71,8 @@ Each of those operations is read for its tags, the keys of the tags it removes, 
   `TagsToRemove`. A list of structures each holding nothing but its key gives that member as `key`: Elastic Load
   Balancing's 2012-06-01 `RemoveTags` sends `Tags.member.N.Key`.
 - `notRead`: the model has no tag member nor list of tag keys, the model lacks the operation, or its tags are nested deeper than this file
-  reads (`RequestSpotFleet`'s are in its `SpotFleetRequestConfig`). An unreadable protocol or opaque payload gets its
+  reads (`RequestSpotFleet`'s are in its `SpotFleetRequestConfig`), or no AWS page says which of its tagging actions they need
+  (`NOT_READ`). An unreadable protocol or opaque payload gets its
   reason from the model as well.
 
 An operation the reference lists with several tagging actions is read only where a vendored source says which of them
@@ -174,22 +175,28 @@ from regen_iam_passed_roles import (BODY_LOCATIONS, MEMBER_PATH_RE, NAMESPACE_RE
 from regen_partitions import resolve_botocore_data
 from regen_query_services import SERVICES as QUERY_SERVICES
 from regen_query_services import client_of
-from regen_rest_routes import MODELS as REST_CLIENTS
 from regen_rest_routes import scopes as rest_scopes
 from request_shapes import reached, referred
-from served_namespaces import served_namespaces
+from served_namespaces import reference_namespaces
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "src/main/resources/aws/iam-tag-on-create.json"
 
-# Namespaces Floci serves whose operations list a tagging action but are not read here yet, each with why.
+# Namespaces whose operations list a tagging action but are not read here yet, each with why.
 # `TagOnCreateNamespacesIntegrationTest` fails for a namespace Floci serves that the file neither reads nor names here,
 # one added since the file was generated.
 NOT_COVERED: dict[str, str] = {}
 
-# The IAM namespaces whose operations this file reads: every one Floci serves (`served_namespaces`, from its service
-# catalog), but those `NOT_COVERED` names, so a service Floci adds is read once the file is regenerated.
-NAMESPACES = tuple(namespace for namespace in served_namespaces() if namespace not in NOT_COVERED)
+# The IAM namespaces whose operations this file reads: every one AWS's Service Reference lists
+# (`reference_namespaces`), whether Floci serves it or not, but those `NOT_COVERED` names, so a service Floci adds finds
+# its operations already here.
+NAMESPACES = tuple(namespace for namespace in reference_namespaces() if namespace not in NOT_COVERED)
+
+# Operations carrying tags this file cannot check, each with why.
+NOT_READ: dict[str, str] = {
+    "chime:CreateMeeting": "not read yet: the Service Reference lists both chime:TagMeeting and chime:TagResource for "
+                           "it, and no AWS page says whether its tags need both or either of them",
+}
 
 # An action that adds tags, among those the reference marks as only tagging.
 ADDING_ACTION_RE = re.compile(r"^(Tag|Add|Create|Put|Set|Replicate)")
@@ -450,6 +457,19 @@ def _request_tag_names(namespace: str, name: str, authorized: list[dict], taggin
     return {"tag": typed[0], "keys": typed[1]} if typed is not None else None
 
 
+def of_own_prefix(namespace: str, name: str, authorized: list[dict]) -> list[dict]:
+    """The actions `authorized` gives an operation, less those of a namespace that is a second prefix of the same
+    service: one it gives the operation's own action under too. CodeConnections' CreateConnection lists its actions
+    once as `codeconnections` and once as `codestar-connections`, and a request needs those of the prefix it is made
+    under: "To add tags when you create the connection, you also need codeconnections:TagResource"
+    (https://docs.aws.amazon.com/dtconsole/latest/userguide/security_iam_id-based-policy-examples-connections.html)."""
+    given = {(entry.get("Service"), entry.get("Name")) for entry in authorized}
+    if (namespace, name) not in given:
+        return authorized
+    return [entry for entry in authorized if entry.get("Service") == namespace
+            or (entry.get("Service"), name) not in given or (namespace, entry.get("Name")) not in given]
+
+
 def tag_on_create_operations(documents: list[dict]) -> dict[str, dict]:
     """Every operation of every namespace that lists an action adding tags beside its own, or whose own action takes
     the request's tags, with those actions, whether one takes its namespace's CreateAction key, whether the
@@ -468,7 +488,7 @@ def tag_on_create_operations(documents: list[dict]) -> dict[str, dict]:
             if not isinstance(authorized, list) or not all(isinstance(entry, dict) for entry in authorized):
                 raise ValueError(f"{namespace}:{name}: 'AuthorizedActions' is not a list of objects")
             tagging = [] if _tagging_only(lowered.get(f"{namespace}:{name}".lower())) else sorted(
-                {f"{entry.get('Service')}:{entry.get('Name')}" for entry in authorized
+                {f"{entry.get('Service')}:{entry.get('Name')}" for entry in of_own_prefix(namespace, name, authorized)
                  if isinstance(entry.get("Name"), str) and ADDING_ACTION_RE.match(entry["Name"])
                  and _tagging_only(actions.get(f"{entry.get('Service')}:{entry.get('Name')}"))})
             request_tags = _takes_request_tags(namespace, name, authorized, actions, lowered, resource_keys)
@@ -495,7 +515,7 @@ def tag_on_create_operations(documents: list[dict]) -> dict[str, dict]:
 
 def with_rest_operations(upstream: dict[str, dict], documents: list[dict], given: dict[str, set[str]],
                          scopes: dict[str, str]) -> dict[str, dict]:
-    """`upstream` with the operations of the models Floci reads REST routes for (`regen_rest_routes.MODELS`), each given
+    """`upstream` with the operations of the models whose REST routes are read (`regen_rest_routes.model_names`), each given
     as its operation names and read under the namespace `scopes` gives it: an operation `upstream` has gets the model
     among its clients, and one the reference lists for none of its clients is read as the action of its own name,
     needing the tagging actions `upstream` gives the operations of its namespace that the reference lists that action
@@ -655,8 +675,11 @@ def tag_members(model: dict, operation: str) -> tuple[list[dict], str | None]:
         wrapped = _wrapped(model, payload["shape"])
         if wrapped is not None:
             _xml_readable(model, operation, wrapped, payload["shape"])
-            return [{"member": wrapped.pop("step")[1:], **wrapped,
-                     "named": serialized_name(payload["name"], payload, model)}], None
+            step = wrapped.pop("step")[1:]
+            # A payload's own name is not sent, so tags going by a bare name below it are named by that: Pinpoint's
+            # `TagsModel` sends `tags`.
+            named = {} if not named_otherwise(step) else {"named": serialized_name(payload["name"], payload, model)}
+            return [{"member": step, **wrapped, **named}], None
     found = []
     for name, member in members:
         if not names_tags(name):
@@ -965,6 +988,8 @@ def entry_for(operation: str, upstream: dict, models: dict[str, dict],
         head["requestTagNames"] = dict(upstream["requestTagNames"])
     if upstream.get("sharedKeys"):
         head["sharedKeys"] = {action: list(keys) for action, keys in upstream["sharedKeys"].items()}
+    if operation in NOT_READ:
+        return {**head, "notRead": NOT_READ[operation]}
     name = operation.split(":", 1)[1]
     readings = {client: tag_members(model, name) for client, model in models.items()}
     members: dict[str, dict] = {}
@@ -1506,8 +1531,8 @@ def _check_scoped(covered: dict[str, dict]) -> None:
 
 
 def _check_overrides(covered: dict[str, dict]) -> None:
-    """Every operation a source in `TAG_ACTION_SOURCES` gives is one the reference lists with several tagging actions,
-    so none outlives it."""
+    """Every operation a source in `TAG_ACTION_SOURCES` gives, or `NOT_READ` names, is one the reference lists with
+    several tagging actions, so none outlives it."""
     stale = []
     for namespace, path in sorted(TAG_ACTION_SOURCES.items()):
         for entry in json.loads(path.read_text(encoding="utf-8")).get("operations", []):
@@ -1515,6 +1540,9 @@ def _check_overrides(covered: dict[str, dict]) -> None:
             if len(covered.get(operation, {}).get("tagging", [])) < 2:
                 stale.append(f"TAG_ACTION_SOURCES gives {operation}, which the reference does not list with several "
                              f"tagging actions")
+    for operation in NOT_READ:
+        if namespace_of(operation) in NAMESPACES and len(covered.get(operation, {}).get("tagging", [])) < 2:
+            stale.append(f"NOT_READ names {operation}, which the reference does not list with several tagging actions")
     if stale:
         raise ValueError("; ".join(stale))
 
@@ -1910,7 +1938,8 @@ def verify_against(vendored: dict, upstream: dict[str, dict], arns: dict[str, di
                 untrue.append(f"AWS no longer lists {through['action']} for {operation} and for "
                               f"{through['operation']}")
     added = sorted(operation for operation in upstream
-                   if namespace_of(operation) in vendored["namespaces"] and operation not in vendored["operations"])
+                   if namespace_of(operation) not in vendored.get("notCovered", {})
+                   and operation not in vendored["operations"])
     return untrue, added
 
 

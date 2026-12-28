@@ -46,7 +46,7 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-import vendored_sources
+from vendored_sources import fetch_url
 
 PAGE = "https://docs.aws.amazon.com/dms/latest/userguide/CHAP_Introduction.AWS.ARN.html"
 REFERENCE = "https://servicereference.us-east-1.amazonaws.com/v1/dms/dms.json"
@@ -236,10 +236,6 @@ def build(page: str, reference: str, examples: str = "", *recordings: str) -> di
         "arnFormats": arn_formats(said, document),
         "creates": create_answers(types, list(zip(wire_urls(), recordings)), (examples_url(), examples or "{}")),
     }
-
-
-def fetch_url(url: str) -> str:
-    return vendored_sources.fetch_bytes(url).decode("utf-8")
 
 
 def examples_url() -> str:

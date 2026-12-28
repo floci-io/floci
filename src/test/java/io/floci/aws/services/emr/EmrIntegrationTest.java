@@ -413,6 +413,34 @@ class EmrIntegrationTest {
             }
             emr("DeleteSecurityConfiguration", "{\"Name\":\"floci-emr-cluster-sec\"}").then().statusCode(200);
         }
+
+        // Kerberos settings need KerberosAttributes, and a cross-realm trust's principal password a security
+        // configuration with a cross-realm trust.
+        emr("CreateSecurityConfiguration", objectMapper.createObjectNode().put("Name", "floci-emr-kerberos")
+                .put("SecurityConfiguration", "{\"AuthenticationConfiguration\": {\"KerberosConfiguration\": "
+                        + "{\"Provider\": \"ClusterDedicatedKdc\", \"ClusterDedicatedKdcConfiguration\": "
+                        + "{\"TicketLifetimeInHours\": 24}}}}").toString())
+                .then().statusCode(200);
+        try {
+            emr("RunJobFlow", "{\"Name\":\"kerberized\",\"SecurityConfiguration\":\"floci-emr-kerberos\","
+                    + instances + "}")
+                    .then().statusCode(400)
+                    .body("__type", equalTo("ValidationException"))
+                    .body("message", equalTo("A security configuration with Kerberos settings can only be used by a "
+                            + "cluster created with KerberosAttributes."));
+            emr("RunJobFlow", "{\"Name\":\"kerberized\",\"SecurityConfiguration\":\"floci-emr-kerberos\","
+                    + "\"KerberosAttributes\":{\"Realm\":\"EC2.INTERNAL\",\"KdcAdminPassword\":\"admin\","
+                    + "\"CrossRealmTrustPrincipalPassword\":\"trust\"}," + instances + "}")
+                    .then().statusCode(400)
+                    .body("__type", equalTo("ValidationException"))
+                    .body("message", equalTo("A CrossRealmTrustPrincipalPassword can only be used with a security "
+                            + "configuration that has a CrossRealmTrustConfiguration."));
+            emr("ListClusters", "{}")
+                    .then().statusCode(200)
+                    .body("Clusters.findAll { it.Name == 'kerberized' }", hasSize(0));
+        } finally {
+            emr("DeleteSecurityConfiguration", "{\"Name\":\"floci-emr-kerberos\"}").then().statusCode(200);
+        }
     }
 
     @Test
@@ -769,10 +797,19 @@ class EmrIntegrationTest {
                 "InstanceGroups": [
                   {"InstanceRole": "MASTER", "InstanceType": "m5.xlarge", "InstanceCount": 3},
                   {"InstanceRole": "CORE", "InstanceType": "m5.xlarge", "InstanceCount": 1}]""";
+        // A cross-realm trust's principal password needs a security configuration with a cross-realm trust.
+        emr("CreateSecurityConfiguration", objectMapper.createObjectNode().put("Name", "floci-emr-settings-trust")
+                .put("SecurityConfiguration", """
+                    {"AuthenticationConfiguration": {"KerberosConfiguration": {"Provider": "ClusterDedicatedKdc",
+                      "ClusterDedicatedKdcConfiguration": {"TicketLifetimeInHours": 24,
+                        "CrossRealmTrustConfiguration": {"Realm": "AD.EXAMPLE.COM", "Domain": "ad.example.com",
+                          "AdminServer": "ad.example.com", "KdcServer": "ad.example.com"}}}}}""").toString())
+                .then().statusCode(200);
         List<String> launched = new ArrayList<>();
         try {
             String set = emr("RunJobFlow", """
                     {"Name": "settings-set", "ReleaseLabel": "emr-7.13.0", "CustomAmiId": "ami-0abc",
+                     "SecurityConfiguration": "floci-emr-settings-trust",
                      "EbsRootVolumeIops": 4000, "EbsRootVolumeThroughput": 250,
                      "LogEncryptionKmsKeyId": "arn:aws:kms:us-east-1:000000000000:key/logs",
                      "KerberosAttributes": {"Realm": "EC2.INTERNAL", "KdcAdminPassword": "kdc-secret",
@@ -817,6 +854,7 @@ class EmrIntegrationTest {
                 emr("TerminateJobFlows", "{\"JobFlowIds\":[\"" + String.join("\",\"", launched) + "\"]}")
                         .then().statusCode(200);
             }
+            emr("DeleteSecurityConfiguration", "{\"Name\":\"floci-emr-settings-trust\"}").then().statusCode(200);
         }
 
         String refused = "{\"Name\": \"settings-refused\", \"Instances\": {\"KeepJobFlowAliveWhenNoSteps\": true%s}%s}";

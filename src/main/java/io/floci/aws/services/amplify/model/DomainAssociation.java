@@ -14,6 +14,7 @@ import java.util.List;
  * @param target       the host every subdomain's record points at
  * @param records      the records Amplify wrote for it, each its type and full name, which it removes again
  * @param since        when the current certificate was asked for, in seconds
+ * @param issuance     what became of the certificate Amplify manages: {@link #ISSUED} or why it failed, null until then
  */
 @RegisterForReflection
 @JsonIgnoreProperties(ignoreUnknown = true)
@@ -21,7 +22,9 @@ public record DomainAssociation(String accountId, String region, String appId, S
                                 boolean enableAutoSubDomain, List<String> autoSubDomainCreationPatterns,
                                 String autoSubDomainIAMRole, String certificateType, String customCertificateArn,
                                 Verification verification, String target, List<SubDomain> subDomains,
-                                List<String> records, double since, boolean updated) {
+                                List<String> records, double since, boolean updated, String issuance) {
+
+    public static final String ISSUED = "ISSUED";
 
     /** A subdomain: an empty prefix is the domain itself, and {@code *} every other name in it. */
     @RegisterForReflection
@@ -42,12 +45,23 @@ public record DomainAssociation(String accountId, String region, String appId, S
     public DomainAssociation withSubDomains(List<SubDomain> changed) {
         return new DomainAssociation(accountId, region, appId, arn, domainName, enableAutoSubDomain,
                 autoSubDomainCreationPatterns, autoSubDomainIAMRole, certificateType, customCertificateArn,
-                verification, target, changed, records, since, updated);
+                verification, target, changed, records, since, updated, issuance);
     }
 
     public DomainAssociation withRecords(List<String> written) {
         return new DomainAssociation(accountId, region, appId, arn, domainName, enableAutoSubDomain,
                 autoSubDomainCreationPatterns, autoSubDomainIAMRole, certificateType, customCertificateArn,
-                verification, target, subDomains, written, since, updated);
+                verification, target, subDomains, written, since, updated, issuance);
+    }
+
+    public DomainAssociation withIssuance(String settled) {
+        return new DomainAssociation(accountId, region, appId, arn, domainName, enableAutoSubDomain,
+                autoSubDomainCreationPatterns, autoSubDomainIAMRole, certificateType, customCertificateArn,
+                verification, target, subDomains, records, since, updated, settled);
+    }
+
+    /** Why the certificate could not be issued, or null. */
+    public String failure() {
+        return ISSUED.equals(issuance) ? null : issuance;
     }
 }

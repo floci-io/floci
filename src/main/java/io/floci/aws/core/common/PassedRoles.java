@@ -1,5 +1,6 @@
 package io.floci.aws.core.common;
 
+import io.floci.aws.services.iam.IamActionRegistry;
 import io.floci.aws.services.iam.ServiceLinkedRoles;
 import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.core.HttpHeaders;
@@ -269,7 +270,42 @@ final class PassedRoles {
      * passes none or the request names none.
      */
     static List<PassedRole> of(String operation, ContainerRequestContext ctx, Lookups lookups) {
-        return fromTable(operation, PassedRoleMembers.of(operation), ctx, lookups);
+        List<PassedRoleMembers.Member> members = PassedRoleMembers.of(operation);
+        if (members == null) {
+            return List.of();
+        }
+        List<PassedRoleMembers.Member> located = members.stream().filter(member -> member.in() != null).toList();
+        if (located.isEmpty()) {
+            return fromTable(operation, members, ctx, lookups);
+        }
+        List<PassedRole> passed = new ArrayList<>(fromLocation(located, ctx, pathLabels(operation, located, ctx), lookups));
+        passed.addAll(fromTable(operation, members.stream().filter(member -> member.in() == null).toList(), ctx, lookups));
+        return new ArrayList<>(new LinkedHashSet<>(passed));
+    }
+
+    /** The labels of the request's path, by the route it matched, where one of {@code members} is read from one. */
+    private static Map<String, String> pathLabels(String operation, List<PassedRoleMembers.Member> members,
+                                                  ContainerRequestContext ctx) {
+        return members.stream().anyMatch(member -> member.in().startsWith("{"))
+                ? IamActionRegistry.pathLabels(operation.substring(0, operation.indexOf(':')), ctx) : Map.of();
+    }
+
+    /**
+     * The roles a REST request names outside its body, in its path, its query or a header, as DataZone's
+     * {@code AssociateEnvironmentRole} names its {@code environmentRoleArn} in the path. Another member of the body by
+     * that name is none of the operation's, so it is not read. A path label's value is the one {@code labels} gives.
+     */
+    static List<PassedRole> fromLocation(List<PassedRoleMembers.Member> members, ContainerRequestContext ctx,
+                                         Map<String, String> labels, Lookups lookups) {
+        UnaryOperator<String> named = named(lookups);
+        BiFunction<PassedRoleMembers.Member, String, List<String>> held = (member, value) -> heldRoles(lookups, member,
+                value, named);
+        List<PassedRole> passed = new ArrayList<>();
+        for (PassedRoleMembers.Member member : members) {
+            Map<String, String> values = RequestResources.locatedValues(Map.of(member.path(), member.in()), ctx, labels);
+            passed.addAll(memberRoles(member, List.copyOf(values.values()), false, named, held));
+        }
+        return passed;
     }
 
     /**

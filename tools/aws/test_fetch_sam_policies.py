@@ -49,6 +49,84 @@ class SamFunction:
     def _something_else(self):
         self.Action = "not:APermission"
 '''
+EVENTS = '''
+class ArnGenerator:
+    @classmethod
+    def generate_arn(cls, partition, service, resource, include_account_id=True, region=None):
+        if region is None:
+            region = "${AWS::Region}"
+        arn = "arn:{0}:{1}:{region}:"
+        if include_account_id:
+            arn += "${{AWS::AccountId}}:"
+        arn += "{2}"
+        return arn.format(partition, service, resource, region=region)
+
+
+class PushEventSource(ResourceMacro):
+    principal: str = None
+
+    def _construct_permission(self, function, source_arn=None):
+        lambda_permission = LambdaPermission("x")
+        lambda_permission.Action = "lambda:InvokeFunction"
+        lambda_permission.Principal = self.principal
+        lambda_permission.SourceArn = source_arn
+        return lambda_permission
+
+
+class Rule(PushEventSource):
+    resource_type = "CloudWatchEvent"
+    principal = "events.amazonaws.com"
+
+    def to_cloudformation(self, function):
+        source_arn = rule.get_runtime_attr("arn")
+        return self._construct_permission(function, source_arn=source_arn)
+
+
+class BusRule(Rule):
+    resource_type = "EventBridgeRule"
+
+
+class Api(PushEventSource):
+    resource_type = "Api"
+    principal = "apigateway.amazonaws.com"
+
+    def _get_permissions(self, function):
+        permitted_stage = "*"
+        return [self._get_permission(function, permitted_stage, self.suffix)]
+
+    def _get_permission(self, function, stage, suffix):
+        resource = "${__ApiId__}/${__Stage__}"
+        if self.whole:
+            resource += path
+        else:
+            resource += f"/{method}{path}"
+        source_arn = fnSub(
+            ArnGenerator.generate_arn(partition=partition, service="execute-api", resource=resource),
+            {"__ApiId__": self.api, "__Stage__": stage},
+        )
+        return self._construct_permission(function, source_arn=source_arn)
+
+
+class ApiGenerator:
+    def _get_permission(self, name):
+        lambda_permission = LambdaPermission(name)
+        lambda_permission.Action = "lambda:InvokeFunction"
+        lambda_permission.Principal = "apigateway.amazonaws.com"
+        lambda_permission.SourceArn = fnSub("arn:${AWS::Partition}:execute-api:" + self.api_id + "/authorizers/*")
+        return lambda_permission
+
+
+class SQSQueuePolicies:
+    @staticmethod
+    def rule_policy(rule_arn, queue_arn):
+        return {"Resource": queue_arn, "Condition": {"ArnEquals": {"aws:SourceArn": rule_arn}}}
+'''
+# A state machine's events have the types of a function's, and invoke none.
+STATE_MACHINE_EVENTS = '''
+class Api(EventSource):
+    resource_type = "Api"
+    principal = "states.amazonaws.com"
+'''
 
 
 def archive(**modules: str) -> bytes:
@@ -62,9 +140,11 @@ def archive(**modules: str) -> bytes:
     return held.getvalue()
 
 
-def translator(policies: str = POLICIES, resources: str = RESOURCES) -> bytes:
+def translator(policies: str = POLICIES, resources: str = RESOURCES, events: str = EVENTS) -> bytes:
     return archive(**{"aws_sam_translator-1.0.0/samtranslator/model/iam.py": policies,
                       "aws_sam_translator-1.0.0/samtranslator/model/sam_resources.py": resources,
+                      "aws_sam_translator-1.0.0/samtranslator/model/eventsources/push.py": events,
+                      "aws_sam_translator-1.0.0/samtranslator/model/stepfunctions/events.py": STATE_MACHINE_EVENTS,
                       "aws_sam_translator-1.0.0/tests/model/test_iam.py": "not python ("})
 
 
@@ -89,7 +169,49 @@ def test_copies_each_policy_the_destinations_taking_them_and_each_permission():
     }
     assert built["destinationPolicies"] == {"S3Bucket": "s3_role_policy"}
     assert built["functionPermissions"] == {
+        "ApiGenerator._get_permission": {
+            "Action": "lambda:InvokeFunction", "Principal": "apigateway.amazonaws.com",
+            "SourceArn": ["arn:${AWS::Partition}:execute-api:${api_id}/authorizers/*"]},
+        "PushEventSource._construct_permission": {"Action": "lambda:InvokeFunction"},
         "SamFunction._construct_url_permission": {"Action": "lambda:InvokeFunctionUrl", "Principal": "*"}}
+    assert built["queuePolicies"] == {"rule_policy": {
+        "Resource": "${queue_arn}", "Condition": {"ArnEquals": {"aws:SourceArn": "${rule_arn}"}}}}
+
+
+def test_copies_who_each_event_lets_in_and_every_form_of_the_source_arn_it_writes():
+    api = "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${__ApiId__}/*"
+
+    assert f.build(pypi(translator()))["eventPermissions"] == {
+        "Api": {"Principal": "apigateway.amazonaws.com", "SourceArn": [api + "${path}", api + "/${method}${path}"]},
+        "CloudWatchEvent": {"Principal": "events.amazonaws.com"},
+        "EventBridgeRule": {"Principal": "events.amazonaws.com"},
+    }
+
+
+@pytest.mark.parametrize("old, new, message", [
+    ('    principal = "events.amazonaws.com"\n', "", "the event Rule gives no principal or type"),
+    ('"EventBridgeRule"', '"CloudWatchEvent"', "two classes give the permission of an event of type CloudWatchEvent"),
+    ("{method}{path}", "{method.upper()}{path}", "is no text this script reads"),
+    ("resource=resource),", "resource=resource, region=region),", "makes a source ARN by"),
+    ("resource=resource),", "resource=other),", "of a resource this script does not read"),
+    ("return arn.format(partition, service, resource, region=region)", "return arn", "makes an ARN some way"),
+    ("class ArnGenerator", "class Arns", "0 ArnGenerator.generate_arn, not one"),
+    ("class SQSQueuePolicies", "class Queues", "0 queue policies"),
+])
+def test_refuses_an_event_or_a_source_arn_it_does_not_read(old, new, message):
+    assert EVENTS.count(old) == 1
+    with pytest.raises(ValueError, match=message):
+        f.build(pypi(translator(events=EVENTS.replace(old, new))))
+
+
+def test_keeps_the_stage_a_name_where_the_calls_do_not_agree_on_it():
+    events = EVENTS.replace("    def _get_permission(self, function, stage",
+                            "    def other(self, function):\n"
+                            "        return self._get_permission(function, \"Prod\", None)\n\n"
+                            "    def _get_permission(self, function, stage")
+
+    assert all("${__ApiId__}/${__Stage__}" in source
+               for source in f.build(pypi(translator(events=events)))["eventPermissions"]["Api"]["SourceArn"])
 
 
 @pytest.mark.parametrize("policies, message", [

@@ -89,8 +89,11 @@ class AppConfigRegionPersistenceTest {
                 AppConfigDataService.ConfigurationData latest = data.getLatestConfiguration(selection.token());
                 assertEquals("release-" + region, latest.versionLabel());
                 assertArrayEquals(content(region), latest.content());
-                service.deleteEnvironment(selection.app(), selection.env());
-                service.deleteConfigurationProfile(selection.app(), selection.profile());
+                service.deleteEnvironment(selection.app(), selection.env(), null);
+                service.deleteHostedConfigurationVersion(selection.app(), selection.profile(),
+                        service.listHostedConfigurationVersions(selection.app(), selection.profile()).getFirst()
+                                .getVersionNumber());
+                service.deleteConfigurationProfile(selection.app(), selection.profile(), null);
                 service.deleteDeploymentStrategy(selection.strategy());
                 service.deleteApplication(selection.app());
                 assertEquals(List.of(), service.listApplications());

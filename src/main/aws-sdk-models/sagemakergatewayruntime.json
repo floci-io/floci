@@ -1,0 +1,11 @@
+{
+ "metadata": {"protocol": "rest-json", "endpointPrefix": "gateway-runtime.sagemaker", "signingName": "sagemaker"},
+ "operations": {
+  "invokeGlobalInferenceGateway": {"method": "POST", "uri": "/global-inference-gateway/{GatewayId}/invocations", "input": "InvokeGlobalInferenceGatewayInput"},
+  "invokeGlobalInferenceGatewayWithResponseStream": {"method": "POST", "uri": "/global-inference-gateway/{GatewayId}/invocations-response-stream", "input": "InvokeGlobalInferenceGatewayWithResponseStreamInput"}
+ },
+ "shapes": {
+  "InvokeGlobalInferenceGatewayInput": {"type": "structure", "members": {"GatewayId": {"shape": "string", "location": "uri", "locationName": "GatewayId"}, "Accept": {"shape": "string", "location": "header", "locationName": "Accept"}, "ContentType": {"shape": "string", "location": "header", "locationName": "Content-Type"}, "CustomerIdentityToken": {"shape": "string", "location": "header", "locationName": "X-Amzn-SageMaker-Customer-Identity-Token"}, "Body": {"shape": "blob", "jsonvalue": true}}, "payload": "Body"},
+  "InvokeGlobalInferenceGatewayWithResponseStreamInput": {"type": "structure", "members": {"GatewayId": {"shape": "string", "location": "uri", "locationName": "GatewayId"}, "Accept": {"shape": "string", "location": "header", "locationName": "Accept"}, "ContentType": {"shape": "string", "location": "header", "locationName": "Content-Type"}, "CustomerIdentityToken": {"shape": "string", "location": "header", "locationName": "X-Amzn-SageMaker-Customer-Identity-Token"}, "Body": {"shape": "blob", "jsonvalue": true}}, "payload": "Body"}
+ }
+}

@@ -104,7 +104,7 @@ public class ImageBuilderController {
         try {
             return objectMapper.readTree(body == null || body.isBlank() ? "{}" : body);
         } catch (JacksonException e) {
-            throw new AwsException("InvalidParameterException", "The request body is not valid JSON.", 400);
+            throw new AwsException("InvalidParameterValueException", "The request body is not valid JSON.", 400);
         }
     }
 }

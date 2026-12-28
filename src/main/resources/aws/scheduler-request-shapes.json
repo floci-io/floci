@@ -1,0 +1,699 @@
+{
+  "_source": {
+    "generator": "tools/aws/regen_scheduler_shapes.py",
+    "botocore": "botocore 1.45.5 (local/aws/botocore)"
+  },
+  "operations": {
+    "CreateSchedule": "CreateScheduleInput",
+    "CreateScheduleGroup": "CreateScheduleGroupInput",
+    "DeleteSchedule": "DeleteScheduleInput",
+    "DeleteScheduleGroup": "DeleteScheduleGroupInput",
+    "GetSchedule": "GetScheduleInput",
+    "GetScheduleGroup": "GetScheduleGroupInput",
+    "ListScheduleGroups": "ListScheduleGroupsInput",
+    "ListSchedules": "ListSchedulesInput",
+    "ListTagsForResource": "ListTagsForResourceInput",
+    "TagResource": "TagResourceInput",
+    "UntagResource": "UntagResourceInput",
+    "UpdateSchedule": "UpdateScheduleInput"
+  },
+  "shapes": {
+    "ActionAfterCompletion": {
+      "type": "string",
+      "enum": [
+        "DELETE",
+        "NONE"
+      ]
+    },
+    "AssignPublicIp": {
+      "type": "string",
+      "enum": [
+        "ENABLED",
+        "DISABLED"
+      ]
+    },
+    "AwsVpcConfiguration": {
+      "type": "structure",
+      "required": [
+        "Subnets"
+      ],
+      "members": {
+        "AssignPublicIp": "AssignPublicIp",
+        "SecurityGroups": "SecurityGroups",
+        "Subnets": "Subnets"
+      }
+    },
+    "CapacityProvider": {
+      "type": "string",
+      "min": 1,
+      "max": 255
+    },
+    "CapacityProviderStrategy": {
+      "type": "list",
+      "min": 0,
+      "max": 6,
+      "member": "CapacityProviderStrategyItem"
+    },
+    "CapacityProviderStrategyItem": {
+      "type": "structure",
+      "required": [
+        "capacityProvider"
+      ],
+      "members": {
+        "capacityProvider": "CapacityProvider",
+        "weight": "CapacityProviderStrategyItemWeight",
+        "base": "CapacityProviderStrategyItemBase"
+      }
+    },
+    "CapacityProviderStrategyItemBase": {
+      "type": "integer",
+      "min": 0,
+      "max": 100000
+    },
+    "CapacityProviderStrategyItemWeight": {
+      "type": "integer",
+      "min": 0,
+      "max": 1000
+    },
+    "ClientToken": {
+      "type": "string",
+      "min": 1,
+      "max": 64,
+      "pattern": "[a-zA-Z0-9-_]+"
+    },
+    "CreateScheduleGroupInput": {
+      "type": "structure",
+      "required": [
+        "Name"
+      ],
+      "members": {
+        "ClientToken": "ClientToken",
+        "Name": "ScheduleGroupName",
+        "Tags": "TagList"
+      }
+    },
+    "CreateScheduleInput": {
+      "type": "structure",
+      "required": [
+        "Name",
+        "ScheduleExpression",
+        "Target",
+        "FlexibleTimeWindow"
+      ],
+      "members": {
+        "ScheduleExpression": "ScheduleExpression",
+        "EndDate": "EndDate",
+        "FlexibleTimeWindow": "FlexibleTimeWindow",
+        "ScheduleExpressionTimezone": "ScheduleExpressionTimezone",
+        "ClientToken": "ClientToken",
+        "KmsKeyArn": "KmsKeyArn",
+        "Description": "Description",
+        "Target": "Target",
+        "GroupName": "ScheduleGroupName",
+        "ActionAfterCompletion": "ActionAfterCompletion",
+        "Name": "Name",
+        "State": "ScheduleState",
+        "StartDate": "StartDate"
+      }
+    },
+    "DeadLetterConfig": {
+      "type": "structure",
+      "members": {
+        "Arn": "DeadLetterConfigArnString"
+      }
+    },
+    "DeadLetterConfigArnString": {
+      "type": "string",
+      "min": 1,
+      "max": 1600,
+      "pattern": "arn:aws[a-z-]*:sqs:[a-z0-9\\-]+:\\d{12}:[a-zA-Z0-9\\-_]+"
+    },
+    "DeleteScheduleGroupInput": {
+      "type": "structure",
+      "required": [
+        "Name"
+      ],
+      "members": {
+        "ClientToken": "ClientToken",
+        "Name": "ScheduleGroupName"
+      }
+    },
+    "DeleteScheduleInput": {
+      "type": "structure",
+      "required": [
+        "Name"
+      ],
+      "members": {
+        "GroupName": "ScheduleGroupName",
+        "ClientToken": "ClientToken",
+        "Name": "Name"
+      }
+    },
+    "Description": {
+      "type": "string",
+      "min": 0,
+      "max": 512
+    },
+    "DetailType": {
+      "type": "string",
+      "min": 1,
+      "max": 128
+    },
+    "EcsParameters": {
+      "type": "structure",
+      "required": [
+        "TaskDefinitionArn"
+      ],
+      "members": {
+        "EnableExecuteCommand": "EnableExecuteCommand",
+        "PlacementConstraints": "PlacementConstraints",
+        "PropagateTags": "PropagateTags",
+        "NetworkConfiguration": "NetworkConfiguration",
+        "ReferenceId": "ReferenceId",
+        "Tags": "Tags",
+        "TaskCount": "TaskCount",
+        "TaskDefinitionArn": "TaskDefinitionArn",
+        "PlacementStrategy": "PlacementStrategies",
+        "PlatformVersion": "PlatformVersion",
+        "EnableECSManagedTags": "EnableECSManagedTags",
+        "CapacityProviderStrategy": "CapacityProviderStrategy",
+        "Group": "Group",
+        "LaunchType": "LaunchType"
+      }
+    },
+    "EnableECSManagedTags": {
+      "type": "boolean"
+    },
+    "EnableExecuteCommand": {
+      "type": "boolean"
+    },
+    "EndDate": {
+      "type": "timestamp"
+    },
+    "EventBridgeMetadataKey": {
+      "type": "string",
+      "min": 1,
+      "max": 128,
+      "pattern": "[^/]+"
+    },
+    "EventBridgeMetadataMap": {
+      "type": "map",
+      "min": 0,
+      "max": 100,
+      "key": "EventBridgeMetadataKey",
+      "value": "EventBridgeMetadataValue"
+    },
+    "EventBridgeMetadataValue": {
+      "type": "string",
+      "min": 1
+    },
+    "EventBridgeParameters": {
+      "type": "structure",
+      "required": [
+        "DetailType",
+        "Source"
+      ],
+      "members": {
+        "DetailType": "DetailType",
+        "Source": "Source"
+      }
+    },
+    "EventBridgePutEventsV2Parameters": {
+      "type": "structure",
+      "required": [
+        "DetailType",
+        "Source"
+      ],
+      "members": {
+        "DetailType": "DetailType",
+        "Source": "Source"
+      }
+    },
+    "EventBridgePutRawEventsParameters": {
+      "type": "structure",
+      "members": {
+        "Metadata": "EventBridgeMetadataMap"
+      }
+    },
+    "FlexibleTimeWindow": {
+      "type": "structure",
+      "required": [
+        "Mode"
+      ],
+      "members": {
+        "Mode": "FlexibleTimeWindowMode",
+        "MaximumWindowInMinutes": "MaximumWindowInMinutes"
+      }
+    },
+    "FlexibleTimeWindowMode": {
+      "type": "string",
+      "enum": [
+        "FLEXIBLE",
+        "OFF"
+      ]
+    },
+    "GetScheduleGroupInput": {
+      "type": "structure",
+      "required": [
+        "Name"
+      ],
+      "members": {
+        "Name": "ScheduleGroupName"
+      }
+    },
+    "GetScheduleInput": {
+      "type": "structure",
+      "required": [
+        "Name"
+      ],
+      "members": {
+        "GroupName": "ScheduleGroupName",
+        "Name": "Name"
+      }
+    },
+    "Group": {
+      "type": "string",
+      "min": 1,
+      "max": 255
+    },
+    "KinesisParameters": {
+      "type": "structure",
+      "required": [
+        "PartitionKey"
+      ],
+      "members": {
+        "PartitionKey": "TargetPartitionKey"
+      }
+    },
+    "KmsKeyArn": {
+      "type": "string",
+      "min": 1,
+      "max": 2048,
+      "pattern": "arn:aws[a-z-]*:kms:[a-z0-9\\-]+:\\d{12}:(key|alias)\\/[0-9a-zA-Z-_]*"
+    },
+    "LaunchType": {
+      "type": "string",
+      "enum": [
+        "FARGATE",
+        "EXTERNAL",
+        "EC2"
+      ]
+    },
+    "ListScheduleGroupsInput": {
+      "type": "structure",
+      "members": {
+        "MaxResults": "MaxResults",
+        "NamePrefix": "ScheduleGroupNamePrefix",
+        "NextToken": "NextToken"
+      }
+    },
+    "ListSchedulesInput": {
+      "type": "structure",
+      "members": {
+        "GroupName": "ScheduleGroupName",
+        "MaxResults": "MaxResults",
+        "NamePrefix": "NamePrefix",
+        "NextToken": "NextToken",
+        "State": "ScheduleState"
+      }
+    },
+    "ListTagsForResourceInput": {
+      "type": "structure",
+      "required": [
+        "ResourceArn"
+      ],
+      "members": {
+        "ResourceArn": "TagResourceArn"
+      }
+    },
+    "MaxResults": {
+      "type": "integer",
+      "min": 1,
+      "max": 100
+    },
+    "MaximumEventAgeInSeconds": {
+      "type": "integer",
+      "min": 60,
+      "max": 86400
+    },
+    "MaximumRetryAttempts": {
+      "type": "integer",
+      "min": 0,
+      "max": 185
+    },
+    "MaximumWindowInMinutes": {
+      "type": "integer",
+      "min": 1,
+      "max": 1440
+    },
+    "MessageGroupId": {
+      "type": "string",
+      "min": 1,
+      "max": 128
+    },
+    "Name": {
+      "type": "string",
+      "min": 1,
+      "max": 64,
+      "pattern": "[0-9a-zA-Z-_.]+"
+    },
+    "NamePrefix": {
+      "type": "string",
+      "min": 1,
+      "max": 64,
+      "pattern": "[0-9a-zA-Z-_.]+"
+    },
+    "NetworkConfiguration": {
+      "type": "structure",
+      "members": {
+        "awsvpcConfiguration": "AwsVpcConfiguration"
+      }
+    },
+    "NextToken": {
+      "type": "string",
+      "min": 1,
+      "max": 2048
+    },
+    "PlacementConstraint": {
+      "type": "structure",
+      "members": {
+        "expression": "PlacementConstraintExpression",
+        "type": "PlacementConstraintType"
+      }
+    },
+    "PlacementConstraintExpression": {
+      "type": "string",
+      "min": 0,
+      "max": 2000
+    },
+    "PlacementConstraintType": {
+      "type": "string",
+      "enum": [
+        "memberOf",
+        "distinctInstance"
+      ]
+    },
+    "PlacementConstraints": {
+      "type": "list",
+      "min": 0,
+      "max": 10,
+      "member": "PlacementConstraint"
+    },
+    "PlacementStrategies": {
+      "type": "list",
+      "min": 0,
+      "max": 5,
+      "member": "PlacementStrategy"
+    },
+    "PlacementStrategy": {
+      "type": "structure",
+      "members": {
+        "field": "PlacementStrategyField",
+        "type": "PlacementStrategyType"
+      }
+    },
+    "PlacementStrategyField": {
+      "type": "string",
+      "min": 0,
+      "max": 255
+    },
+    "PlacementStrategyType": {
+      "type": "string",
+      "enum": [
+        "binpack",
+        "random",
+        "spread"
+      ]
+    },
+    "PlatformVersion": {
+      "type": "string",
+      "min": 1,
+      "max": 64
+    },
+    "PropagateTags": {
+      "type": "string",
+      "enum": [
+        "TASK_DEFINITION"
+      ]
+    },
+    "ReferenceId": {
+      "type": "string",
+      "min": 0,
+      "max": 1024
+    },
+    "RetryPolicy": {
+      "type": "structure",
+      "members": {
+        "MaximumRetryAttempts": "MaximumRetryAttempts",
+        "MaximumEventAgeInSeconds": "MaximumEventAgeInSeconds"
+      }
+    },
+    "RoleArn": {
+      "type": "string",
+      "min": 1,
+      "max": 1600,
+      "pattern": "arn:aws[a-z-]*:iam::\\d{12}:role\\/[\\w+=,.@\\/-]+"
+    },
+    "SageMakerPipelineParameter": {
+      "type": "structure",
+      "required": [
+        "Name",
+        "Value"
+      ],
+      "members": {
+        "Name": "SageMakerPipelineParameterName",
+        "Value": "SageMakerPipelineParameterValue"
+      }
+    },
+    "SageMakerPipelineParameterList": {
+      "type": "list",
+      "min": 0,
+      "max": 200,
+      "member": "SageMakerPipelineParameter"
+    },
+    "SageMakerPipelineParameterName": {
+      "type": "string",
+      "min": 1,
+      "max": 256,
+      "pattern": "[A-Za-z0-9\\-_]*"
+    },
+    "SageMakerPipelineParameterValue": {
+      "type": "string",
+      "min": 1,
+      "max": 1024
+    },
+    "SageMakerPipelineParameters": {
+      "type": "structure",
+      "members": {
+        "PipelineParameterList": "SageMakerPipelineParameterList"
+      }
+    },
+    "ScheduleExpression": {
+      "type": "string",
+      "min": 1,
+      "max": 256
+    },
+    "ScheduleExpressionTimezone": {
+      "type": "string",
+      "min": 1,
+      "max": 50
+    },
+    "ScheduleGroupName": {
+      "type": "string",
+      "min": 1,
+      "max": 64,
+      "pattern": "[0-9a-zA-Z-_.]+"
+    },
+    "ScheduleGroupNamePrefix": {
+      "type": "string",
+      "min": 1,
+      "max": 64,
+      "pattern": "[0-9a-zA-Z-_.]+"
+    },
+    "ScheduleState": {
+      "type": "string",
+      "enum": [
+        "ENABLED",
+        "DISABLED"
+      ]
+    },
+    "SecurityGroup": {
+      "type": "string",
+      "min": 1,
+      "max": 1000
+    },
+    "SecurityGroups": {
+      "type": "list",
+      "min": 1,
+      "max": 5,
+      "member": "SecurityGroup"
+    },
+    "Source": {
+      "type": "string",
+      "min": 1,
+      "max": 256,
+      "pattern": "(?=[/\\.\\-_A-Za-z0-9]+)((?!aws\\.).*)|(\\$(\\.[\\w_-]+(\\[(\\d+|\\*)\\])*)*)"
+    },
+    "SqsParameters": {
+      "type": "structure",
+      "members": {
+        "MessageGroupId": "MessageGroupId"
+      }
+    },
+    "StartDate": {
+      "type": "timestamp"
+    },
+    "Subnet": {
+      "type": "string",
+      "min": 1,
+      "max": 1000
+    },
+    "Subnets": {
+      "type": "list",
+      "min": 1,
+      "max": 16,
+      "member": "Subnet"
+    },
+    "Tag": {
+      "type": "structure",
+      "required": [
+        "Key",
+        "Value"
+      ],
+      "members": {
+        "Value": "TagValue",
+        "Key": "TagKey"
+      }
+    },
+    "TagKey": {
+      "type": "string",
+      "min": 1,
+      "max": 128
+    },
+    "TagKeyList": {
+      "type": "list",
+      "min": 0,
+      "max": 200,
+      "member": "TagKey"
+    },
+    "TagList": {
+      "type": "list",
+      "min": 0,
+      "max": 200,
+      "member": "Tag"
+    },
+    "TagMap": {
+      "type": "map",
+      "key": "TagKey",
+      "value": "TagValue"
+    },
+    "TagResourceArn": {
+      "type": "string",
+      "min": 1,
+      "max": 1011,
+      "pattern": "arn:aws[a-z-]*:scheduler:[a-z0-9\\-]+:\\d{12}:schedule-group\\/[0-9a-zA-Z-_.]+"
+    },
+    "TagResourceInput": {
+      "type": "structure",
+      "required": [
+        "ResourceArn",
+        "Tags"
+      ],
+      "members": {
+        "ResourceArn": "TagResourceArn",
+        "Tags": "TagList"
+      }
+    },
+    "TagValue": {
+      "type": "string",
+      "min": 1,
+      "max": 256
+    },
+    "Tags": {
+      "type": "list",
+      "min": 0,
+      "max": 50,
+      "member": "TagMap"
+    },
+    "Target": {
+      "type": "structure",
+      "required": [
+        "Arn",
+        "RoleArn"
+      ],
+      "members": {
+        "Input": "TargetInput",
+        "EventBridgePutEventsV2Parameters": "EventBridgePutEventsV2Parameters",
+        "SqsParameters": "SqsParameters",
+        "RetryPolicy": "RetryPolicy",
+        "EcsParameters": "EcsParameters",
+        "RoleArn": "RoleArn",
+        "KinesisParameters": "KinesisParameters",
+        "DeadLetterConfig": "DeadLetterConfig",
+        "EventBridgePutRawEventsParameters": "EventBridgePutRawEventsParameters",
+        "EventBridgeParameters": "EventBridgeParameters",
+        "Arn": "TargetArn",
+        "SageMakerPipelineParameters": "SageMakerPipelineParameters"
+      }
+    },
+    "TargetArn": {
+      "type": "string",
+      "min": 1,
+      "max": 1600
+    },
+    "TargetInput": {
+      "type": "string",
+      "min": 1
+    },
+    "TargetPartitionKey": {
+      "type": "string",
+      "min": 1,
+      "max": 256
+    },
+    "TaskCount": {
+      "type": "integer",
+      "min": 1,
+      "max": 10
+    },
+    "TaskDefinitionArn": {
+      "type": "string",
+      "min": 1,
+      "max": 1600
+    },
+    "UntagResourceInput": {
+      "type": "structure",
+      "required": [
+        "ResourceArn",
+        "TagKeys"
+      ],
+      "members": {
+        "TagKeys": "TagKeyList",
+        "ResourceArn": "TagResourceArn"
+      }
+    },
+    "UpdateScheduleInput": {
+      "type": "structure",
+      "required": [
+        "Name",
+        "ScheduleExpression",
+        "Target",
+        "FlexibleTimeWindow"
+      ],
+      "members": {
+        "ScheduleExpression": "ScheduleExpression",
+        "EndDate": "EndDate",
+        "FlexibleTimeWindow": "FlexibleTimeWindow",
+        "ScheduleExpressionTimezone": "ScheduleExpressionTimezone",
+        "ClientToken": "ClientToken",
+        "KmsKeyArn": "KmsKeyArn",
+        "Description": "Description",
+        "Target": "Target",
+        "GroupName": "ScheduleGroupName",
+        "ActionAfterCompletion": "ActionAfterCompletion",
+        "Name": "Name",
+        "State": "ScheduleState",
+        "StartDate": "StartDate"
+      }
+    }
+  }
+}

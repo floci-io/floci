@@ -1086,7 +1086,7 @@ iam:GetAccountPasswordPolicy action", and that it "does not attach a permissions
 user. Rather, IAM applies the permissions at the account-level for all users". So under
 [enforcement](#iam-enforcement-mode) an IAM user carrying no policy at all may change its own
 password and read the policy while the flag is set, and neither call is authorized once it is
-cleared. The grant is assembled for the caller it applies to, naming that user's own ARN, so it
+cleared. The grant is AWS's own `IAMUserChangePassword` policy, held to the account's users, so it
 authorizes `iam:ChangePassword` for them and for nobody else, and it reaches no other action: not
 `UpdateLoginProfile`, not `GetUser`. The flag that answers for a user is their own account's, so a
 `PolicySourceArn` naming another account's user simulates with that account's grant, over that
@@ -2500,18 +2500,20 @@ principals who initiate a delegation request are automatically granted permissio
 specific request. They can associate it with their account, view request details, reject a request,
 forward it to an administrator for approval, release the exchange token to the product provider
 after admin approval, and list delegation requests that they own." So the identity a request records
-as its owner may read it, forward it with `UpdateDelegationRequest`, reject it and release its token
-without a policy naming any of them. Listing is granted the way the note words it, "delegation
+as its owner may associate it, read it, forward it with `UpdateDelegationRequest`, reject it and release
+its token without a policy naming any of them, and read its summary, which the API Reference gives with
+reading it. The actions are vendored in `src/main/resources/aws/iam-delegation-owner-permissions.json` by
+`tools/aws/fetch_iam_delegation_owner_permissions.py`. Listing is granted the way the note words it, "delegation
 requests that they own": the grant allows `ListDelegationRequests` under an `ArnEquals` condition on
 `iam:DelegationRequestOwner`, the key the Service Reference publishes on that action, held to the
 owner's own ARN. An owner therefore names itself in `OwnerId` and is answered with its own requests,
 while naming another owner, or naming none, is refused. The account's whole listing is the separate
 permission the same page's table describes as "List delegation requests for your account", which an
 administrator grants.
-Two things that note leaves out and Floci leaves out with it: approving, because the same page lists
-`iam:AcceptDelegationRequest` among the permissions an administrator grants, and associating, which
-is the one ability nothing here can grant, a request recording no owner until it is claimed and so
-naming nobody to grant it to beforehand. The grant is read where an identity's policies are
+That note leaves out approving, and Floci leaves it out with it: the same page lists
+`iam:AcceptDelegationRequest` among the permissions an administrator grants. The first association
+needs a permission too: a request records no owner until it is claimed, so nobody holds the grant
+beforehand. The grant is read where an identity's policies are
 assembled, so a simulation and an access report see it exactly as a request does, and it names the
 requests that identity owns rather than the family.
 
@@ -2744,21 +2746,15 @@ access policy refusing the account), which no refusal of the caller is. `tools/a
 every message the suite's checks compare an answer with into `tools/aws/sources/access-denied-forms.json`, with the
 check it is read from, the API that answered it and the action of the call whose answer it is compared with, and
 `tools/aws/regen_iam_access_denied_forms.py` gives each API, and each action of it, the forms it agrees on in
-`src/main/resources/aws/iam-access-denied-forms.json`. Every other API is answered in this format,
+`src/main/resources/aws/iam-access-denied-forms.json`. EventBridge V2 answers every refusal `Access denied.`, as
+measured on AWS, naming neither the caller nor the action. Every other API is answered in this format,
 except that S3 answers `Access Denied` alone to a caller outside the bucket owner's organization and EC2's
 `UnauthorizedOperation` puts `You are not authorized to perform this operation.` before it. A refusal no policy made, such as a presigned URL used for another
 object, keeps `User is not authorized to perform: <action>`.
 
-A request is checked against the resources it names. For S3, DynamoDB, SSM, KMS, IAM, API Gateway,
-Secrets Manager, Elastic Load Balancing, ECR,
-Step Functions, EventBridge, EventBridge Scheduler, Amazon Cognito user pools and identity pools, Amazon Data Firehose, Cloud
-Map, ACM, CodePipeline, CodeBuild, Amazon Managed Service for Apache Flink (Kinesis Data Analytics v2),
-Application Auto Scaling, AWS Budgets, Cost and Usage Reports, Service Quotas, Amazon Textract, Amazon Translate, Amazon Athena,
-AWS Data Exports, AWS Pricing Calculator, Cost Explorer, CloudTrail, Global Accelerator, Amazon
-Timestream for InfluxDB, Amazon Redshift, the Amazon Redshift Data API, AWS Payment Cryptography, AWS DataSync, Amazon EMR,
-Amazon Rekognition, IAM Identity Center, Amazon Inspector, Amazon Macie, AWS Fault Injection Service, AWS Resource
-Access Manager, CloudWatch Observability Access Manager, AWS Resource Explorer, AWS Account Management, AWS Control
-Catalog, Amazon OpenSearch Service, IAM Access Analyzer, AWS Security Hub, Amazon GuardDuty, Lambda, AWS Glue, Amazon SQS, Amazon SNS, Amazon Kinesis Data Streams, Amazon EventBridge Pipes, Aurora DSQL, STS, Amazon EKS, AWS Batch, AWS AppSync, AWS Backup, AWS Resource Groups, Amazon CloudWatch Logs, Amazon CloudWatch, Amazon Comprehend, AWS Config, AWS DMS, Amazon ElastiCache, AWS Identity Store, Amazon MemoryDB, Amazon Route 53 Resolver, Amazon SageMaker, Amazon Transcribe, AWS Transfer Family, Amazon EFS, Amazon SES, AWS AppConfig, AWS CodeArtifact, Amazon CodeGuru Reviewer, AWS Network Firewall, AWS Organizations, AWS WAF, Amazon Lightsail and AWS Elastic Beanstalk they come from a table generated from AWS's Service Reference and botocore, `src/main/resources/aws/iam-request-resources.json`, which gives each
+A request is checked against the resources it names. They come from a table generated from AWS's Service
+Reference and botocore, `src/main/resources/aws/iam-request-resources.json`, which reads every service the
+Service Reference has, served by Floci or not, but those it lists as not read yet with their reason, and gives each
 operation's action, the resource types that action acts on with their ARN formats, and the request
 members that name them: a member holding a resource's ARN, which counts when it matches the format
 of a type the action acts on, or members filling the variables of a type's format. Nothing in it is
@@ -2916,7 +2912,11 @@ on instead, in the ARN's account or the caller's and in the ARN's Region or the 
 tag handlers keep the ARN's account in the request's Region), and the request is refused if any is
 denied; one of a type AWS owns, whose ARN's account is `aws` (an IAM Identity Center application
 provider), is checked in that account alone, and so is one its service acts on in the account the ARN names
-(the sink an OAM `CreateLink` links to, a RAM invitation sent to the caller or a share another account owns). A
+(the sink an OAM `CreateLink` links to, a RAM invitation sent to the caller or a share another account owns), and
+one of an action the owner's resource policy grants another account, which a vendored source of its service lists
+(`RESOURCE_POLICY_SOURCES`; SNS's topic actions and Lambda's operations on a function, each from its developer
+guide): the generated request resources mark
+those resources as read in their own account (`inItsAccount`), in each Region, never also the caller's. A
 request leaving out an optional member holding the ARN of a resource its service then uses one of its own for
 is checked on the one the service finds: Resource Explorer's `Search` and `ListResources` with no `ViewArn`
 on the Region's default view. An action whose row the Service Authorization Reference splits into scenarios, one
@@ -3085,7 +3085,8 @@ is checked against `cluster/<id>`, `cluster/<id>/stream/<id>` for a stream, or t
 is checked on what the table reads from it, as for the other services it reads. A function named by its
 name, its ARN, a partial ARN (`123456789012:function:my-function`, its Region optional) or its resource
 part (`function:my-function`) is the function of that name, an ARN keeping its account and Region beside
-the caller's function of that name. A version or alias written into the name is part of the function
+the caller's function of that name, or alone for the operations the Lambda guide lists as what a function's
+policy can grant another account (see [Lambda](lambda.md#function-policies-under-iam-enforcement)). A version or alias written into the name is part of the function
 checked, `function:<name>:<qualifier>`. `Qualifier` names a version or alias for the provisioned
 concurrency operations, which the Service Reference gives the function's version and alias, and for
 the operations the Lambda Developer Guide's table restricts to one ("Fine-tuning the Resources and
@@ -3188,8 +3189,11 @@ its `Name` names, "the workflow being run".
 
 A route no rule maps is the operation whose route it matches in botocore's model of its service,
 vendored in `src/main/resources/aws/rest-routes.json` (`make aws-data-sync` regenerates it), in every API
-version botocore ships of it, since an SDK built on an older one still sends its routes: of the
-routes it matches, the most specific, segment by segment from the left a literal before a label and a
+version botocore ships of it, since an SDK built on an older one still sends its routes. The file has the
+routes of every service botocore gives a REST protocol, whether Floci serves it or not, and says why where it
+leaves one out: Amazon Bedrock's `InvokeInlineAgent`, and Lex V1's `GetImport` and `StartImport`, share a path with
+another operation signed for the same name, which AWS tells apart by its endpoint alone. Of the
+routes a request matches, the most specific, segment by segment from the left a literal before a label and a
 label before a greedy one, then the route naming more of the query. It is checked as that operation's
 action, the way a request naming its operation is, when Floci checks it on the resources AWS does:
 those its request names, which Floci reads from the request, or none, when the Service Reference
@@ -3320,7 +3324,23 @@ you must also have secretsmanager:ListSecrets") when it carries the member the w
 always needs ("secretsmanager:ValidateResourcePolicy and secretsmanager:PutResourcePolicy") on what it names; one it
 needs for each thing ("you must have secretsmanager:GetSecretValue for each secret") is an action the authorized-actions
 table gives the operation on each entry of the type the words name (`perEntry`), which its handler checks on each
-secret it reads, answering a denied one in the response's `Errors`. An operation the Service Reference lists as
+secret it reads, answering a denied one in the response's `Errors`. What Secrets Manager's cross-account replication
+needs is given by its user guide's permissions, which another script vendors
+(`tools/aws/fetch_secretsmanager_cross_account_replication.py`): an action on the operation's own secret is one of its
+companions, carrying the name of the policy it attaches or removes as `secretsmanager:PolicyName`, and the accept on
+the replica and the use of each secret's key are requests Secrets Manager makes as the caller
+(`crossAccountReplication`).
+The Resource Groups Tagging API's `TagResources`
+and `UntagResources` are checked as `tag:TagResources` and `tag:UntagResources` on `*`, as the Service Reference
+gives them, and their `perEntry` rows name no action: each ARN they name needs the tagging permission of the service
+that owns it ("you must also have the tagging permission defined by the service that created the resource", copied by
+`tools/aws/fetch_tagging_api_permissions.py`), which `src/main/resources/aws/iam-tagging-api-actions.json` gives for
+the ARN's resource type (`byResourceType`) where an example on the tagging API's pages says which action it is, with
+any other action those pages say the type also needs. The rows name the members of each request that botocore's model
+gives the ARNs and the tags or tag keys in, and the handler answers a refused ARN in `FailedResourcesMap`, as
+[the tagging API's page](resource-groups-tagging.md#iam-enforcement) describes, with the types it checks for `tag:`
+alone.
+An operation the Service Reference lists as
 authorized by another action of its namespace is also checked as that action where botocore says when. A member of its
 request named after the action, by its name or by its name past the operation's, calls for it when the request sets
 it. A structure so named is checked as the action on what it names, read as the action's own operation reads its
@@ -3936,12 +3956,13 @@ Every other operation the Service Reference lists with `iam:PassRole`, in the se
 over the JSON and Query protocols and Smithy RPC v2 CBOR, in the REST services whose routes are
 authorized as operations, and in Lex V2 ahead of its service, is checked from a table generated from the Service Reference and
 botocore's models, every API version botocore ships of each (Lambda's 2014-11-11 `AddEventSource`
-passes the invocation role its `Role` names), `src/main/resources/aws/iam-passed-roles.json`. A
+passes the invocation role its `Role` names), `src/main/resources/aws/iam-passed-roles.json`. The
+table holds the operations of every AWS service, including the services Floci does not serve yet. A
 request member names a role when its name ends in `Role`, `RoleArn` or `RoleName` (or a plural, or
 one of those followed by `Update` or `Override`) and it holds a string, or a list or map of them; it
 is read from a JSON or CBOR body, from Query form parameters, in either list form, or from a REST-XML
-body by the elements botocore names, and its role is passed to the service the Service Reference
-names. In a JSON body a
+body by the elements botocore names, or from the path, query or header a REST request carries it in,
+and its role is passed to the service the Service Reference names. In a JSON body a
 member is also read through a list or map whose values are lists or maps, as an AppConfig extension's
 `Actions` maps each action point to a list of actions, each passing the role its `RoleArn` names. A JSON number or
 Boolean in such a member is read as the text a handler reads it as, so `"JobFlowRole":123456` names
@@ -4055,7 +4076,7 @@ when the caller may not pass the role.
   which member of an update names the role.
 - Not read: an operation whose request names no role (CloudWatch Logs `StartQuery`, for one); and
   one the botocore models Floci is pinned to do not have yet (SSM `RegisterDefaultHostManagementConfiguration`,
-  Kinesis Analytics `ImportSnapshot`, Secrets Manager `AssociateCrossAccountReplica`), whose role
+  Kinesis Analytics `ImportSnapshot`), whose role
   the generator reads as soon as a release that has it is pinned. A REST service is read once
   Floci routes its requests by operation, as Access Analyzer, AppConfig, Bedrock, Bedrock AgentCore, CloudFront (its XML body,
   the `RoleARN` of each realtime log endpoint), FIS, GuardDuty and Macie are; one it does not route
@@ -4092,7 +4113,8 @@ tags and adds tags (`TagResource`, `CreateTags`, `AddTags`, `AddTagsToResource`,
 IAM's `TagRole`, STS's `TagSession` and the like), in the services Floci serves over the JSON and
 Query protocols and Smithy RPC v2 CBOR and in the REST services whose routes are authorized as
 operations, is checked from a second table generated the same way,
-`src/main/resources/aws/iam-tag-on-create.json`. The Service Reference lists OpenSearch Service's
+`src/main/resources/aws/iam-tag-on-create.json`. The table holds the operations of every AWS service,
+including the services Floci does not serve yet. The Service Reference lists OpenSearch Service's
 operations for the `es` client alone, so a REST operation it lists for no client is read as the action
 of its own name, needing the tagging actions of the operations it lists that action for: the
 `opensearch` client's `CreateDomain` needs `es:AddTags`, as `CreateElasticsearchDomain`, listed with
@@ -5145,6 +5167,14 @@ floci populates:
   `aws:RequestTag/<key>`: the S3 User Guide says "When you create a table bucket with tags, this condition key acts on
   the tags in the request". `requestTagKeys` in `iam-tag-on-create.json` gives it, from the guide's page vendored by
   `tools/aws/fetch_s3tables_tag_keys.py`.
+- A key a service's guide says holds the resource containing the one an action operates on holds the ARN of that
+  resource, read from the ARN of the one the action acts on (`containerKeys`): Elastic Beanstalk's
+  `elasticbeanstalk:InApplication`, which the developer guide says "Specifies the application that contains the
+  resource that the action operates on", vendored by `tools/aws/fetch_elasticbeanstalk_conditions.py`, holds the ARN
+  of the application an application version, a configuration template or an environment is in; where names holding a
+  `/` let the resource's ARN be read more than one way, the one Floci holds the resource in or, for one not made yet,
+  the one of those Floci holds, and none where it holds neither (`StoredResourceArns.holds`). The guide's keys
+  constraining an input parameter are read from the request (`elasticbeanstalk:FromApplicationVersion`, below).
 - EC2 resource keys such as a network interface's `ec2:Vpc`, `ec2:Subnet`, `ec2:AvailabilityZone` and
   `ec2:NetworkInterfaceID`: for every action on a resource EC2 holds, the members of the resource the key names, an ARN
   for a key the Service Reference types as one. `resourceKeys` in `iam-request-resources.json` gives each type's keys
@@ -5166,9 +5196,14 @@ floci populates:
   and refuses one of an image the account registers.
 - The same keys of other services' types, wherever the type's botocore shape names them, as `resourceKeys` gives them:
   a resource share's `ram:ResourceShareName`, its `name`, and a resource share invitation's, its `resourceShareName`;
-  an IAM Identity Center application's `sso:ApplicationAccount`, its `ApplicationAccount`. Each is read from the record
-  the service answers the caller with (`StoredResourceArns.heldRecord`), without changing it: a share the caller may
-  see, an invitation sent to it, an application of its account. A key whose member the record does not hold stays
+  an IAM Identity Center application's `sso:ApplicationAccount`, its `ApplicationAccount`. A key the Service
+  Reference types as an ARN that no member names is the member named as the key followed by `Arn`, which holds that
+  ARN: an ECS service deployment's or service revision's `ecs:cluster` and `ecs:service`, its `clusterArn` and
+  `serviceArn` (the Service Authorization Reference's "the ARN of an Amazon ECS cluster" and "the ARN of an Amazon ECS
+  service"), and an EC2 Capacity Reservation's `ec2:PlacementGroup`, its `PlacementGroupArn`. Each is read from the
+  record the service answers the caller with (`StoredResourceArns.heldRecord`), without changing it: a share the
+  caller may see, an invitation sent to it, an application of its account, a deployment or revision of its account
+  and the request's Region. A key whose member the record does not hold stays
   absent: Floci's resource shares hold no `resourceShareConfiguration`, so their
   `ram:RetainSharingOnAccountLeaveOrganization` is absent, and its ElastiCache snapshots no `KmsKeyId`, so their
   `elasticache:KmsKeyId` is absent.
@@ -5234,6 +5269,13 @@ floci populates:
   a config naming its template by its name is checked on that template where that config gives no id, past configs
   naming theirs by id, and one giving both is read by its id, as Floci's handler reads it. The rows are generated by
   `tools/aws/regen_iam_request_resources.py` from botocore's documentation of the two members.
+- A resource named by its id where its ARN holds its name: an optional member named as the one filling the type's name
+  but as an id, whose botocore documentation calls it an ID, names the resource its service finds by that id when the
+  request leaves the name out. Elastic Beanstalk's `TerminateEnvironment` naming its environment by `EnvironmentId`
+  ("The ID of the environment to terminate") is checked on `environment/<application>/<name>` of the environment of
+  that id, and so are the other requests taking an `EnvironmentId` beside an `EnvironmentName`. A name given names the
+  environment, the id beside it read no more. Kinesis's `StreamId`, "Not Implemented. Reserved for future use", names
+  nothing.
 - A fleet's launch templates and overrides: botocore documents the `Overrides` of each of CreateFleet's
   `LaunchTemplateConfigs` as "Any parameters that you specify override the same parameters in the launch template.", so
   `CreateFleet` is checked on each config's launch template, by its `LaunchTemplateId`, and on each override's subnet,
@@ -6016,6 +6058,19 @@ floci populates:
   gives each operation the members of its result naming the keys it records its use on (`recordedBy`), each
   operation's `KeyId` and `ReEncrypt`'s `SourceKeyId` too. The value is read from the record of the key the action
   is checked on, at the present time.
+- `memorydb:TLSEnabled` and `memorydb:UserAuthenticationMode`: the
+  [Service Authorization Reference](https://docs.aws.amazon.com/service-authorization/latest/reference/list_memorydb.html)
+  gives the first as "the TLSEnabled parameter present in the request or defaults to true value if parameter is not
+  present". It is read from `TLSEnabled` on `CreateCluster` and `CreateMultiRegionCluster`, `true` where the request
+  gives none, and is `true` on every other action the Service Reference lists it on, whose request has no such
+  parameter (a multi-Region cluster's `DeleteMultiRegionCluster`, or a `DeleteCluster` on the multi-Region cluster it
+  names, as `keyResourceTypes` keeps it to that type). The reference gives the second as "the
+  UserAuthenticationMode.Type parameter in the request", read on `CreateUser` and `UpdateUser` at
+  `AuthenticationMode.Type`. That is the one member whose name ends the parameter's, holding a `Type` to which
+  botocore gives every value the
+  [developer guide](https://docs.aws.amazon.com/memorydb/latest/devguide/security_iam_service-with-iam.html)'s
+  example policies give the key, `iam` and `password`. `tools/aws/fetch_memorydb_conditions.py` vendors both rows,
+  the guide's sentence and those values into `tools/aws/sources/memorydb-condition-keys.json`.
 - `ecs:namespace`: the ARN of the Cloud Map namespace a `CreateService` or `UpdateService` names in its
   `serviceConnectConfiguration.namespace`, or a `ListServicesByNamespace` in its `namespace`, which botocore documents
   as "The namespace name or full Amazon Resource Name (ARN) of the Cloud Map namespace". A request naming the
@@ -6095,6 +6150,30 @@ floci populates:
   it: "the job template arn present in the request", the resource type `jobTemplate` whose ARN ends in
   `${JobTemplateId}`, and `jobTemplateId` ("The job template ID to be used to start the job run."). The resource is
   in the `arnKeyResources` section of `request-condition-keys.json`, as for the keys above whose member takes a name.
+- `elasticbeanstalk:FromApplicationVersion`, `elasticbeanstalk:FromConfigurationTemplate` and
+  `elasticbeanstalk:FromSolutionStack`: the ARN of the application version, the configuration template and the
+  solution stack a request names. The
+  [developer guide](https://docs.aws.amazon.com/elasticbeanstalk/latest/dg/AWSHowTo.iam.policies.actions.html) says
+  the first "Specifies an application version as a dependency or a constraint on an input parameter", and its examples
+  that "The FromApplicationVersion condition constrains the VersionLabel parameter" and "The FromConfigurationTemplate
+  condition constrains the TemplateName parameter" of the `UpdateEnvironment` they allow. On an `UpdateEnvironment`
+  they hold the version its `VersionLabel` names and the template its `TemplateName` names, in the application its
+  `ApplicationName` names or, where it names the environment alone, in the application of the environment checked,
+  read from that environment's ARN; where names holding a `/` let it be read more than one way, the application is
+  the one Floci holds the environment in. AWS's evaluation suite, its checks run against AWS, allows a
+  `CreateConfigurationTemplate` under `elasticbeanstalk:FromSolutionStack` holding the ARN of the stack its
+  `SolutionStackName` names, `arn:aws:elasticbeanstalk:us-east-1::solutionstack/` followed by the name. AWS's
+  [emulator of Elastic Beanstalk](https://github.com/aws/aws-emulator/tree/main/services/service-com-amazonaws-elasticbeanstalk-awselasticbeanstalkservice)
+  gives a `CreateEnvironment` the same key from the same member: its condition context's `from_solution_stack`
+  formats `arn:aws:{ACTION_PREFIX}:{region}::solutionstack/{solution_stack_name}`, and its `CreateEnvironment` handler
+  passes it `input.solution_stack_name`. `tools/aws/fetch_elasticbeanstalk_conditions.py` vendors all three, with each
+  key's resource type and its ARN from the Service Reference, into
+  `tools/aws/sources/elasticbeanstalk-condition-keys.json`, and the resource is in the `arnKeyResources` section of
+  `request-condition-keys.json`. These are known gaps, each needing a source naming its member: the Service Reference
+  lists `FromApplicationVersion` and `FromConfigurationTemplate` on `CreateEnvironment` and
+  `CreateConfigurationTemplate`, the three keys on `UpdateConfigurationTemplate` (whose request has no member naming
+  a version, a template or a stack), and three more `From` keys (`FromApplication`, `FromEnvironment`,
+  `FromPlatform`); no vendored source names the member any of those is read from, so a request carries none of them.
 - `bedrock-agentcore:actorId` and `bedrock-agentcore:sessionId`: the actor and the session an AgentCore memory request
   names, in its body (`CreateEvent`, `IngestData`) or in the labels of its path (`GetEvent`, `DeleteEvent`,
   `ListEvents`, and `ListSessions`' actor). `bedrock-agentcore:namespace` on a `BatchCreateMemoryRecords` or

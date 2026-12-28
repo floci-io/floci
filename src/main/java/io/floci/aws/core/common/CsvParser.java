@@ -33,6 +33,23 @@ public class CsvParser {
         return records.stream().map(Record::fields).toList();
     }
 
+    /**
+     * Parses a whole text delimited document with the rules of {@link #parseLine}: a quoted field may hold line breaks,
+     * and backslashes stay literal. A line carrying no fields at all is skipped.
+     *
+     * @throws IllegalArgumentException when the document ends inside a quoted field
+     */
+    public static List<List<String>> parseRecords(String content, char delimiter) {
+        List<Record> records = scan(content, delimiter, false, false);
+        if (records.getLast().unclosed()) {
+            throw new IllegalArgumentException("A quoted field is not closed.");
+        }
+        return records.stream()
+                .filter(record -> !record.blank())
+                .map(Record::fields)
+                .toList();
+    }
+
     public static List<List<String>> parseAll(String content) {
         return parseAll(content, ',');
     }
@@ -54,7 +71,8 @@ public class CsvParser {
         return rows;
     }
 
-    private record Record(List<String> fields, boolean quoted) {
+    /** {@code unclosed} is a last record that ended inside a quoted field. */
+    private record Record(List<String> fields, boolean quoted, boolean unclosed) {
         boolean blank() {
             return !quoted && fields.size() == 1 && fields.get(0).isBlank();
         }
@@ -126,7 +144,7 @@ public class CsvParser {
                 }
                 fields.add(fieldValue(field, fieldQuoted, unquotedEmptyIsNull));
                 field.setLength(0);
-                records.add(new Record(fields, quoted));
+                records.add(new Record(fields, quoted, false));
                 fields = new ArrayList<>();
                 quoted = false;
                 fieldQuoted = false;
@@ -138,7 +156,7 @@ public class CsvParser {
         }
 
         fields.add(fieldValue(field, fieldQuoted, unquotedEmptyIsNull));
-        records.add(new Record(fields, quoted));
+        records.add(new Record(fields, quoted, inQuotes));
         return records;
     }
 

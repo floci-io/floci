@@ -300,8 +300,7 @@ public class Ec2ContainerManager {
         if (Boolean.TRUE.equals(helper.getState().getRunning())) {
             return;
         }
-        LOG.infov("Starting again the firewall helper of EC2 instance {0}, stopped while Floci was down",
-                instance.getInstanceId());
+        LOG.infov("Starting again the stopped firewall helper of EC2 instance {0}", instance.getInstanceId());
         firewallManager.restartNamespace(helperId);
     }
 
@@ -1518,24 +1517,43 @@ public class Ec2ContainerManager {
         }
         InstanceState stopping = InstanceState.stopping();
         instance.setState(stopping);
+        submitLifecycleOperation(containerId, () -> stopContainer(instance, containerId, stopping));
+    }
+
+    /**
+     * Stops an instance left in the state {@code stopping} by a stop that may have ended without settling it. Does
+     * nothing once the instance has left that state, such as for a termination or another start.
+     */
+    void settleStop(Instance instance, InstanceState stopping) {
+        String containerId = instance.getDockerContainerId();
+        if (containerId == null) {
+            instance.compareAndSetState(stopping, InstanceState.stopped());
+            return;
+        }
         submitLifecycleOperation(containerId, () -> {
-            // Sidecars forward to the container's current IP, which Docker reassigns on the
-            // next start; tear them down so no forward is left pointing at a stale address.
-            portForwardManager.unpublishAll(instance);
-            try {
-                dockerClient.stopContainerCmd(containerId).withTimeout(30).exec();
-                metadataServer.suspendDns(instance);
-            } catch (NotFoundException | NotModifiedException ignored) {
-                // The workload is confirmed absent or already stopped.
-                metadataServer.suspendDns(instance);
-            } catch (Exception e) {
-                LOG.warnv("Error stopping EC2 container {0}: {1}", containerId, e.getMessage());
-            }
-            if (instance.compareAndSetState(stopping, InstanceState.stopped())) {
-                persist(instance);
-                networkGone(instance);
+            if (instance.getState() == stopping) {
+                stopContainer(instance, containerId, stopping);
             }
         });
+    }
+
+    private void stopContainer(Instance instance, String containerId, InstanceState stopping) {
+        // Sidecars forward to the container's current IP, which Docker reassigns on the
+        // next start; tear them down so no forward is left pointing at a stale address.
+        portForwardManager.unpublishAll(instance);
+        try {
+            dockerClient.stopContainerCmd(containerId).withTimeout(30).exec();
+            metadataServer.suspendDns(instance);
+        } catch (NotFoundException | NotModifiedException ignored) {
+            // The workload is confirmed absent or already stopped.
+            metadataServer.suspendDns(instance);
+        } catch (Exception e) {
+            LOG.warnv("Error stopping EC2 container {0}: {1}", containerId, e.getMessage());
+        }
+        if (instance.compareAndSetState(stopping, InstanceState.stopped())) {
+            persist(instance);
+            networkGone(instance);
+        }
     }
 
     /**

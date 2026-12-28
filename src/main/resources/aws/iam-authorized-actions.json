@@ -2,7 +2,7 @@
   "_source": {
     "generator": "tools/aws/regen_iam_authorized_actions.py",
     "reference": "https://servicereference.us-east-1.amazonaws.com/",
-    "retrieved": "2026-12-27",
+    "retrieved": "2026-12-28",
     "note": "make iam-authorized-actions-verify checks every entry against AWS."
   },
   "authorizedActions": {
@@ -508,6 +508,11 @@
     }
   },
   "actionsWithoutResourceTypes": {
+    "abuse": [
+      "CreateAbuseReport",
+      "GetAbuseReportStatus",
+      "ListAbuseReportStatuses"
+    ],
     "access-analyzer": [
       "CancelPolicyGeneration",
       "CheckAccessNotGranted",
@@ -520,6 +525,37 @@
       "ValidatePolicy"
     ],
     "account": [],
+    "account-access": [
+      "CreateApplication",
+      "ListApplications"
+    ],
+    "agent-discovery": [
+      "SearchPublicRecords"
+    ],
+    "agent-registry": [
+      "CreateRegistry",
+      "ListPublishers",
+      "ListRegistries"
+    ],
+    "aidevops": [
+      "AllowVendedLogDeliveryForResource",
+      "GetAccountUsage",
+      "GetCatalogCapability",
+      "InitiateServiceRegistration",
+      "ListAgentSpaces",
+      "ListAssetTypes",
+      "ListCatalogCapabilities",
+      "ListCatalogCapabilityFiles",
+      "ListCatalogCapabilityTypes",
+      "ListPrivateConnections",
+      "ListServices",
+      "SearchServiceAccessibleResource"
+    ],
+    "aiops": [
+      "CreateInvestigationGroup",
+      "GetEphemeralInvestigationResults",
+      "ListInvestigationGroups"
+    ],
     "airflow": [
       "ListEnvironments"
     ],
@@ -527,6 +563,32 @@
       "CreateApp",
       "ListApps",
       "ListResourcesForWebACL"
+    ],
+    "amplifybackend": [
+      "ListS3Buckets"
+    ],
+    "amplifygen3": [
+      "CreateSourceUpload",
+      "DeleteGitConnection",
+      "DeleteIntegrationConnection",
+      "DeleteSourceUpload",
+      "GetFile",
+      "GetFolder",
+      "GetIntegrationConnection",
+      "GetSourceUpload",
+      "ListApps",
+      "ListDomainAssociationsForAccount",
+      "ListGitBranches",
+      "ListGitConnections",
+      "ListIntegrationConfigurations",
+      "ListIntegrationConnections",
+      "ListIntegrationTypes",
+      "ListNetworkConnectors",
+      "ListPlanViolations",
+      "ListRepositories",
+      "ListResourcesForWebACL",
+      "ListSourceUploads",
+      "StartAuthorizationFlow"
     ],
     "amplifyuibuilder": [
       "CreateComponent",
@@ -547,6 +609,14 @@
       "StartCodegenJob"
     ],
     "apigateway": [],
+    "apiportal": [
+      "GetApiInventoryItem",
+      "ListApiInventoryItems",
+      "ListDiscoveryStatuses",
+      "ListManagedApis",
+      "ListPortals",
+      "ListProducts"
+    ],
     "app-integrations": [
       "ListApplicationAssociations",
       "ListApplications",
@@ -567,6 +637,46 @@
       "ListExtensionAssociations",
       "ListExtensions",
       "UpdateAccountSettings"
+    ],
+    "appfabric": [
+      "CreateAppBundle",
+      "ListAppBundles"
+    ],
+    "appflow": [
+      "CreateConnectorProfile",
+      "CreateFlow",
+      "DescribeConnectorProfiles",
+      "DescribeConnectors",
+      "DescribeFlows",
+      "RegisterConnector"
+    ],
+    "application-signals": [
+      "CreateInstrumentationConfiguration",
+      "CreateServiceLevelObjective",
+      "DeleteGroupingConfiguration",
+      "GetService",
+      "Link",
+      "ListAuditFindings",
+      "ListEntityEvents",
+      "ListGroupingAttributeDefinitions",
+      "ListInstrumentationConfigurations",
+      "ListObservedEntities",
+      "ListServiceDependencies",
+      "ListServiceDependents",
+      "ListServiceLevelObjectives",
+      "ListServiceOperations",
+      "ListServiceStates",
+      "ListServices",
+      "PutGroupingConfiguration",
+      "StartDiscovery"
+    ],
+    "appmesh": [
+      "ListMeshes"
+    ],
+    "appmonetization": [
+      "CreateApp",
+      "GetPlanRecommendation",
+      "ListApps"
     ],
     "appsync": [
       "CreateApi",
@@ -592,6 +702,22 @@
       "ListScrapers",
       "ListWorkspaces"
     ],
+    "arc-zonal-shift": [
+      "GetAutoshiftObserverNotificationStatus",
+      "ListAutoshifts",
+      "ListManagedResources",
+      "ListZonalShifts",
+      "UpdateAutoshiftObserverNotificationStatus"
+    ],
+    "artifact": [
+      "GetAccountSettings",
+      "ListAgreements",
+      "ListComplianceInquiries",
+      "ListCustomerAgreements",
+      "ListReportVersions",
+      "ListReports",
+      "PutAccountSettings"
+    ],
     "athena": [
       "GetCatalogs",
       "GetExecutionEngine",
@@ -609,6 +735,36 @@
       "ListSystemTableStatuses",
       "ListWorkGroups",
       "RunQuery"
+    ],
+    "auditmanager": [
+      "CreateAssessment",
+      "CreateControl",
+      "DeleteAssessmentFrameworkShare",
+      "DeregisterAccount",
+      "DeregisterOrganizationAdminAccount",
+      "GetAccountStatus",
+      "GetDelegations",
+      "GetEvidenceFileUploadUrl",
+      "GetInsights",
+      "GetInsightsByAssessment",
+      "GetOrganizationAdminAccount",
+      "GetServicesInScope",
+      "GetSettings",
+      "ListAssessmentControlInsightsByControlDomain",
+      "ListAssessmentFrameworkShareRequests",
+      "ListAssessmentFrameworks",
+      "ListAssessmentReports",
+      "ListAssessments",
+      "ListControlDomainInsights",
+      "ListControlDomainInsightsByAssessment",
+      "ListControlInsightsByControlDomain",
+      "ListControls",
+      "ListKeywordsForDataSource",
+      "ListNotifications",
+      "RegisterAccount",
+      "RegisterOrganizationAdminAccount",
+      "UpdateSettings",
+      "ValidateAssessmentReportIntegrity"
     ],
     "aws-marketplace": [
       "AcceptAgreementApproval",
@@ -731,6 +887,20 @@
       "StopBackupJob",
       "UpdateGlobalSettings",
       "UpdateRegionSettings"
+    ],
+    "backup-external": [
+      "AppliancePlatform",
+      "GetApplianceSizingRecommendation",
+      "ListAppliances",
+      "ListResourceProviders",
+      "ListResourceTargets",
+      "StartCopyJob",
+      "StartRestoreJob"
+    ],
+    "backup-search": [
+      "ListSearchJobs",
+      "ListSearchResultExportJobs",
+      "StartSearchJob"
     ],
     "batch": [
       "DescribeComputeEnvironments",
@@ -873,6 +1043,245 @@
       "StartRecommendation",
       "UpdateAgentInsight"
     ],
+    "billingconductor": [
+      "CreatePricingRule",
+      "GetBillingTransferPreference",
+      "ListAccountAssociations",
+      "ListBillingGroupCostReports",
+      "ListBillingGroups",
+      "ListCustomLineItems",
+      "ListPricingPlans",
+      "ListPricingRules",
+      "UpdateBillingTransferPreference"
+    ],
+    "braket": [
+      "AcceptUserAgreement",
+      "GetServiceLinkedRoleStatus",
+      "GetUserAgreementStatus",
+      "SearchDevices",
+      "SearchJobs",
+      "SearchQuantumTasks",
+      "SearchSpendingLimits"
+    ],
+    "cases": [
+      "CreateDomain",
+      "ListDomains",
+      "ListTagsForResource"
+    ],
+    "chatbot": [
+      "CreateChimeWebhookConfiguration",
+      "CreateCustomAction",
+      "CreateMicrosoftTeamsChannelConfiguration",
+      "CreateSlackChannelConfiguration",
+      "DeleteMicrosoftTeamsConfiguredTeam",
+      "DeleteMicrosoftTeamsUserIdentity",
+      "DeleteSlackUserIdentity",
+      "DeleteSlackWorkspaceAuthorization",
+      "DescribeChimeWebhookConfigurations",
+      "DescribeSlackChannelConfigurations",
+      "DescribeSlackChannels",
+      "DescribeSlackUserIdentities",
+      "DescribeSlackWorkspaces",
+      "GetAccountPreferences",
+      "GetMicrosoftTeamsChannelConfiguration",
+      "GetMicrosoftTeamsOauthParameters",
+      "GetSlackOauthParameters",
+      "ListCustomActions",
+      "ListMicrosoftTeamsChannelConfigurations",
+      "ListMicrosoftTeamsConfiguredTeams",
+      "ListMicrosoftTeamsUserIdentities",
+      "ListTagsForResource",
+      "RedeemMicrosoftTeamsOauthCode",
+      "RedeemSlackOauthCode",
+      "UpdateAccountPreferences"
+    ],
+    "chime": [
+      "AcceptDelegate",
+      "ActivateUsers",
+      "AddDomain",
+      "AddOrUpdateGroups",
+      "AssociatePhoneNumberWithUser",
+      "AssociatePhoneNumbersWithVoiceConnectorGroup",
+      "AssociateSigninDelegateGroupsWithAccount",
+      "AssociateVoiceConnectorConnect",
+      "AuthorizeDirectory",
+      "BatchCreateRoomMembership",
+      "BatchDeletePhoneNumber",
+      "BatchSuspendUser",
+      "BatchUnsuspendUser",
+      "BatchUpdatePhoneNumber",
+      "BatchUpdateUser",
+      "ConnectDirectory",
+      "CreateAccount",
+      "CreateApiKey",
+      "CreateAppInstance",
+      "CreateAppInstanceBot",
+      "CreateAppInstanceUser",
+      "CreateBot",
+      "CreateCDRBucket",
+      "CreateConnectAnalyticsConnector",
+      "CreateConnectCallTransferConnector",
+      "CreateMediaCapturePipeline",
+      "CreateMediaConcatenationPipeline",
+      "CreateMediaInsightsPipelineConfiguration",
+      "CreateMediaLiveConnectorPipeline",
+      "CreateMediaPipelineKinesisVideoStreamPool",
+      "CreateMeeting",
+      "CreateMeetingWithAttendees",
+      "CreatePhoneNumberOrder",
+      "CreateRoom",
+      "CreateRoomMembership",
+      "CreateSipMediaApplication",
+      "CreateUser",
+      "CreateVoiceConnector",
+      "CreateVoiceProfile",
+      "CreateVoiceProfileDomain",
+      "DeleteAccount",
+      "DeleteAccountOpenIdConfig",
+      "DeleteApiKey",
+      "DeleteCDRBucket",
+      "DeleteDelegate",
+      "DeleteDomain",
+      "DeleteEventsConfiguration",
+      "DeleteGroups",
+      "DeletePhoneNumber",
+      "DeleteRoom",
+      "DeleteRoomMembership",
+      "DeleteSipRule",
+      "DeleteVoiceConnectorGroup",
+      "DisassociatePhoneNumberFromUser",
+      "DisassociatePhoneNumbersFromVoiceConnectorGroup",
+      "DisassociateSigninDelegateGroupsFromAccount",
+      "DisassociateVoiceConnectorConnect",
+      "DisconnectDirectory",
+      "GetAccount",
+      "GetAccountResource",
+      "GetAccountSettings",
+      "GetAccountWithOpenIdConfig",
+      "GetBot",
+      "GetCDRBucket",
+      "GetDomain",
+      "GetEventsConfiguration",
+      "GetGlobalSettings",
+      "GetMeetingDetail",
+      "GetMessagingSessionEndpoint",
+      "GetPhoneNumber",
+      "GetPhoneNumberOrder",
+      "GetPhoneNumberSettings",
+      "GetRetentionSettings",
+      "GetRoom",
+      "GetSipRule",
+      "GetTelephonyLimits",
+      "GetUser",
+      "GetUserActivityReportData",
+      "GetUserByEmail",
+      "GetUserSettings",
+      "GetVoiceConnectorGroup",
+      "InviteDelegate",
+      "InviteUsers",
+      "InviteUsersFromProvider",
+      "ListAccountUsageReportData",
+      "ListAccounts",
+      "ListApiKeys",
+      "ListAvailableVoiceConnectorRegions",
+      "ListBots",
+      "ListCDRBucket",
+      "ListCallingRegions",
+      "ListDelegates",
+      "ListDirectories",
+      "ListDomains",
+      "ListGroups",
+      "ListMediaCapturePipelines",
+      "ListMediaInsightsPipelineConfigurations",
+      "ListMediaPipelineKinesisVideoStreamPools",
+      "ListMediaPipelines",
+      "ListMeetingEvents",
+      "ListMeetings",
+      "ListMeetingsReportData",
+      "ListPhoneNumberOrders",
+      "ListPhoneNumbers",
+      "ListRoomMemberships",
+      "ListRooms",
+      "ListSipMediaApplications",
+      "ListSupportedPhoneNumberCountries",
+      "ListUsers",
+      "ListVoiceConnectorGroups",
+      "ListVoiceConnectors",
+      "ListVoiceProfileDomains",
+      "LogoutUser",
+      "PutEventsConfiguration",
+      "PutRetentionSettings",
+      "RedactConversationMessage",
+      "RedactRoomMessage",
+      "RegenerateSecurityToken",
+      "RenameAccount",
+      "RenewDelegate",
+      "ResetAccountResource",
+      "ResetPersonalPIN",
+      "RestorePhoneNumber",
+      "RetrieveDataExports",
+      "SearchAvailablePhoneNumbers",
+      "StartDataExport",
+      "StartMeetingTranscription",
+      "StopMeetingTranscription",
+      "SubmitSupportRequest",
+      "SuspendUsers",
+      "UnauthorizeDirectory",
+      "UpdateAccount",
+      "UpdateAccountOpenIdConfig",
+      "UpdateAccountResource",
+      "UpdateAccountSettings",
+      "UpdateBot",
+      "UpdateCDRSettings",
+      "UpdateGlobalSettings",
+      "UpdatePhoneNumber",
+      "UpdatePhoneNumberSettings",
+      "UpdateRoom",
+      "UpdateRoomMembership",
+      "UpdateSupportedLicenses",
+      "UpdateUser",
+      "UpdateUserLicenses",
+      "UpdateUserSettings",
+      "ValidateAccountResource",
+      "ValidateE911Address"
+    ],
+    "cleanrooms": [
+      "ListCollaborations",
+      "ListConfiguredTables",
+      "ListMemberships"
+    ],
+    "cleanrooms-ml": [
+      "CreateConfiguredModelAlgorithm",
+      "CreateTrainingDataset",
+      "DeleteMLConfiguration",
+      "GetMLConfiguration",
+      "ListAudienceModels",
+      "ListCollaborationConfiguredModelAlgorithmAssociations",
+      "ListCollaborationMLInputChannels",
+      "ListCollaborationTrainedModelInferenceJobs",
+      "ListCollaborationTrainedModels",
+      "ListConfiguredAudienceModels",
+      "ListConfiguredModelAlgorithmAssociations",
+      "ListConfiguredModelAlgorithms",
+      "ListMLInputChannels",
+      "ListTrainedModelInferenceJobs",
+      "ListTrainedModelVersions",
+      "ListTrainedModels",
+      "ListTrainingDatasets",
+      "PutMLConfiguration"
+    ],
+    "clouddirectory": [
+      "CreateSchema",
+      "ListDevelopmentSchemaArns",
+      "ListDirectories",
+      "ListManagedSchemaArns",
+      "ListPublishedSchemaArns",
+      "PutSchemaFromJson"
+    ],
+    "cloudextensions": [
+      "ListExtensions",
+      "ListProfiles"
+    ],
     "cloudfront": [
       "CreateAnycastIpList",
       "CreateCachePolicy",
@@ -948,12 +1357,29 @@
       "UpdateSavingsPlan"
     ],
     "cloudfront-keyvaluestore": [],
+    "cloudsearch": [],
+    "cloudtrail-data": [],
     "codeartifact": [
       "CreateDomain",
       "CreatePackageGroup",
       "CreateRepository",
       "ListDomains",
       "ListRepositories"
+    ],
+    "codecatalyst": [
+      "AcceptConnection",
+      "CreateIdentityCenterApplication",
+      "CreateSpace",
+      "GetPendingConnection",
+      "ListConnections",
+      "ListIdentityCenterApplications",
+      "ListIdentityCenterApplicationsForSpace",
+      "RejectConnection"
+    ],
+    "codeguru-profiler": [
+      "CreateProfilingGroup",
+      "GetFindingsReportAccountSummary",
+      "ListProfilingGroups"
     ],
     "codeguru-reviewer": [
       "AssociateRepository",
@@ -963,6 +1389,24 @@
       "ListRepositoryAssociations",
       "ListThirdPartyRepositories"
     ],
+    "codeguru-security": [
+      "DeleteScansByCategory",
+      "GetAccountConfiguration",
+      "GetMetricsSummary",
+      "ListFindings",
+      "ListFindingsMetrics",
+      "ListScans",
+      "UpdateAccountConfiguration"
+    ],
+    "codestar-notifications": [
+      "DeleteTarget",
+      "ListEventTypes",
+      "ListNotificationRules",
+      "ListTargets"
+    ],
+    "cognito-sync": [
+      "QueryRecords"
+    ],
     "connect": [
       "CreateInstance",
       "ListInstances",
@@ -970,6 +1414,26 @@
       "SendIntegrationEvent",
       "SendOutboundEmail",
       "StartOutboundVoiceContact"
+    ],
+    "connect-campaigns": [
+      "DeleteConnectInstanceConfig",
+      "DeleteConnectInstanceIntegration",
+      "DeleteInstanceOnboardingJob",
+      "GetConnectInstanceConfig",
+      "GetInstanceCommunicationLimits",
+      "GetInstanceOnboardingJobStatus",
+      "ListCampaigns",
+      "ListConnectInstanceIntegrations",
+      "PutConnectInstanceIntegration",
+      "PutInstanceCommunicationLimits",
+      "StartInstanceOnboardingJob"
+    ],
+    "continuum": [
+      "CreatePackageDecision",
+      "GetPackageDecision",
+      "GetVulnerability",
+      "ListDecisionEvidence",
+      "ListPackageDecisions"
     ],
     "controlcatalog": [
       "ListCommonControls",
@@ -1027,6 +1491,308 @@
       "SetupLandingZone",
       "UpdateAccountFactoryConfig"
     ],
+    "credentialbroker": [
+      "Authorize",
+      "Callback",
+      "ListCredentialProviderPools"
+    ],
+    "databrew": [
+      "CreateDataset",
+      "CreateProfileJob",
+      "CreateProject",
+      "CreateRecipe",
+      "CreateRecipeJob",
+      "CreateRuleset",
+      "CreateSchedule",
+      "ListDatasets",
+      "ListJobs",
+      "ListProjects",
+      "ListRecipes",
+      "ListRulesets",
+      "ListSchedules"
+    ],
+    "dataexchange": [
+      "ListDataGrants",
+      "ListDataSets",
+      "ListEventActions",
+      "ListJobs",
+      "ListReceivedDataGrants"
+    ],
+    "datazone": [
+      "AcceptPredictions",
+      "AcceptSubscriptionRequest",
+      "AddEntityOwner",
+      "AddPolicyGrant",
+      "AssociateEnvironmentRole",
+      "AssociateGovernedTerms",
+      "BatchGetAttributesMetadata",
+      "BatchGetCell",
+      "BatchGetCellRun",
+      "BatchPutAttributesMetadata",
+      "BatchUpdateNotifications",
+      "CancelMessage",
+      "CancelMetadataGenerationRun",
+      "CancelSubscription",
+      "CreateAccountPool",
+      "CreateAsset",
+      "CreateAssetFilter",
+      "CreateAssetRevision",
+      "CreateAssetType",
+      "CreateCell",
+      "CreateCellRun",
+      "CreateConnection",
+      "CreateDataApp",
+      "CreateDataProduct",
+      "CreateDataProductRevision",
+      "CreateDataSource",
+      "CreateDesignation",
+      "CreateDomain",
+      "CreateDomainUnit",
+      "CreateEnvironment",
+      "CreateEnvironmentAction",
+      "CreateEnvironmentBlueprint",
+      "CreateEnvironmentProfile",
+      "CreateFormType",
+      "CreateGlossary",
+      "CreateGlossaryTerm",
+      "CreateGroupProfile",
+      "CreateListingChangeSet",
+      "CreateNotebook",
+      "CreateNotificationPreference",
+      "CreateProject",
+      "CreateProjectMembership",
+      "CreateProjectProfile",
+      "CreateRule",
+      "CreateSubscriptionGrant",
+      "CreateSubscriptionRequest",
+      "CreateSubscriptionTarget",
+      "CreateUIConfiguration",
+      "CreateUserProfile",
+      "DeleteAccountPool",
+      "DeleteAgentApprovalPolicy",
+      "DeleteAsset",
+      "DeleteAssetFilter",
+      "DeleteAssetType",
+      "DeleteCell",
+      "DeleteCellRun",
+      "DeleteConnection",
+      "DeleteConversation",
+      "DeleteDataApp",
+      "DeleteDataExportConfiguration",
+      "DeleteDataProduct",
+      "DeleteDataSource",
+      "DeleteDesignation",
+      "DeleteDomainSharingPolicy",
+      "DeleteDomainUnit",
+      "DeleteEnvironment",
+      "DeleteEnvironmentAction",
+      "DeleteEnvironmentBlueprint",
+      "DeleteEnvironmentBlueprintConfiguration",
+      "DeleteEnvironmentProfile",
+      "DeleteFormType",
+      "DeleteGlossary",
+      "DeleteGlossaryTerm",
+      "DeleteLineageEvent",
+      "DeleteListing",
+      "DeleteNotebook",
+      "DeleteNotificationPreference",
+      "DeleteProject",
+      "DeleteProjectMembership",
+      "DeleteProjectProfile",
+      "DeleteRule",
+      "DeleteSubscriptionGrant",
+      "DeleteSubscriptionRequest",
+      "DeleteSubscriptionTarget",
+      "DeleteTimeSeriesDataPoints",
+      "DeleteUIConfiguration",
+      "DeregisterAgentArtifact",
+      "DisassociateEnvironmentRole",
+      "DisassociateGovernedTerms",
+      "GenerateCode",
+      "GetAccountPool",
+      "GetAgentApprovalPolicy",
+      "GetAsset",
+      "GetAssetFilter",
+      "GetAssetType",
+      "GetCell",
+      "GetCellRun",
+      "GetCellRunResult",
+      "GetCompute",
+      "GetConnection",
+      "GetConversation",
+      "GetCurrentEffectivePolicy",
+      "GetDataApp",
+      "GetDataExportConfiguration",
+      "GetDataProduct",
+      "GetDataSource",
+      "GetDataSourceRun",
+      "GetDesignation",
+      "GetDomainExecutionRoleCredentials",
+      "GetDomainSharingPolicy",
+      "GetDomainUnit",
+      "GetEffectiveUICustomization",
+      "GetEnvironment",
+      "GetEnvironmentAction",
+      "GetEnvironmentActionLink",
+      "GetEnvironmentBlueprint",
+      "GetEnvironmentBlueprintConfiguration",
+      "GetEnvironmentCredentials",
+      "GetEnvironmentProfile",
+      "GetFormType",
+      "GetGlossary",
+      "GetGlossaryTerm",
+      "GetGroupProfile",
+      "GetIamPortalLoginUrl",
+      "GetJobRun",
+      "GetLineageEvent",
+      "GetLineageNode",
+      "GetListing",
+      "GetMetadataGenerationRun",
+      "GetNotebook",
+      "GetNotebookCompute",
+      "GetNotebookExport",
+      "GetNotebookRun",
+      "GetNotificationPreference",
+      "GetProject",
+      "GetProjectProfile",
+      "GetRule",
+      "GetSubscription",
+      "GetSubscriptionEligibility",
+      "GetSubscriptionGrant",
+      "GetSubscriptionRequestDetails",
+      "GetSubscriptionTarget",
+      "GetSystemTableExportConfiguration",
+      "GetTimeSeriesDataPoint",
+      "GetUIConfiguration",
+      "GetUpdateEligibility",
+      "GetUserProfile",
+      "InvokeAgent",
+      "ListAccountEnvironments",
+      "ListAccountPools",
+      "ListAccountsInAccountPool",
+      "ListAgentArtifacts",
+      "ListAgentSessionRecords",
+      "ListAssetFilters",
+      "ListAssetRevisions",
+      "ListCellRuns",
+      "ListConnections",
+      "ListConversations",
+      "ListDataApps",
+      "ListDataProductRevisions",
+      "ListDataSourceRunActivities",
+      "ListDataSourceRuns",
+      "ListDataSources",
+      "ListDeployableEnvironmentBlueprints",
+      "ListDesignations",
+      "ListDomainUnitsForParent",
+      "ListDomains",
+      "ListEntityOwners",
+      "ListEnvironmentActions",
+      "ListEnvironmentBlueprintConfigurationSummaries",
+      "ListEnvironmentBlueprintConfigurations",
+      "ListEnvironmentBlueprints",
+      "ListEnvironmentProfiles",
+      "ListEnvironments",
+      "ListGroupsForUser",
+      "ListJobRuns",
+      "ListLineageEvents",
+      "ListLineageNodeHistory",
+      "ListMetadataGenerationRuns",
+      "ListNotebookRuns",
+      "ListNotebooks",
+      "ListNotifications",
+      "ListPolicyGrants",
+      "ListProjectMemberships",
+      "ListProjectProfiles",
+      "ListProjects",
+      "ListRules",
+      "ListSharedDataApps",
+      "ListSubscriptionGrants",
+      "ListSubscriptionRequests",
+      "ListSubscriptionTargets",
+      "ListSubscriptions",
+      "ListTimeSeriesDataPoints",
+      "ListUIConfigurations",
+      "ListWarehouseMetadata",
+      "PostLineageEvent",
+      "PostTimeSeriesDataPoints",
+      "ProvisionDomain",
+      "PutAgentApprovalPolicy",
+      "PutCellRunResult",
+      "PutDataExportConfiguration",
+      "PutDomainSharingPolicy",
+      "PutEnvironmentBlueprintConfiguration",
+      "PutSystemTableExportConfiguration",
+      "QueryGraph",
+      "RefreshToken",
+      "RegisterAgentArtifact",
+      "RejectPredictions",
+      "RejectSubscriptionRequest",
+      "RemoveEntityOwner",
+      "RemovePolicyGrant",
+      "RevokeSubscription",
+      "Search",
+      "SearchGroupProfiles",
+      "SearchListings",
+      "SearchRules",
+      "SearchTypes",
+      "SearchUserProfiles",
+      "SendMessage",
+      "SsoLogin",
+      "SsoLogout",
+      "StartCompute",
+      "StartConversation",
+      "StartDataSourceRun",
+      "StartMetadataGenerationRun",
+      "StartNotebookCompute",
+      "StartNotebookExport",
+      "StartNotebookImport",
+      "StartNotebookRun",
+      "StartNotebookSync",
+      "StopAgent",
+      "StopCompute",
+      "StopMetadataGenerationRun",
+      "StopNotebookCompute",
+      "StopNotebookRun",
+      "UpdateAccountPool",
+      "UpdateAssetFilter",
+      "UpdateAssetOwner",
+      "UpdateCell",
+      "UpdateCellRun",
+      "UpdateConnection",
+      "UpdateConversation",
+      "UpdateDataApp",
+      "UpdateDataSource",
+      "UpdateDataSourceRunActivities",
+      "UpdateDesignation",
+      "UpdateDomainUnit",
+      "UpdateEnvironment",
+      "UpdateEnvironmentAction",
+      "UpdateEnvironmentBlueprint",
+      "UpdateEnvironmentConfiguration",
+      "UpdateEnvironmentDeploymentStatus",
+      "UpdateEnvironmentProfile",
+      "UpdateGlossary",
+      "UpdateGlossaryTerm",
+      "UpdateGroupProfile",
+      "UpdateNotebook",
+      "UpdateNotificationPreference",
+      "UpdateProject",
+      "UpdateProjectProfile",
+      "UpdateRule",
+      "UpdateSubscriptionGrantStatus",
+      "UpdateSubscriptionRequest",
+      "UpdateSubscriptionTarget",
+      "UpdateUIConfiguration",
+      "UpdateUserProfile",
+      "ValidatePassRole",
+      "ValidatePolicy"
+    ],
+    "deadline": [
+      "ListAvailableMeteredProducts",
+      "ListMemberships",
+      "SearchWorkers"
+    ],
     "detective": [
       "BatchGetMembershipDatasources",
       "CreateGraph",
@@ -1037,14 +1803,80 @@
       "ListInvitations",
       "ListOrganizationAdminAccount"
     ],
+    "devops-guru": [
+      "DeleteInsight",
+      "DescribeAccountHealth",
+      "DescribeAccountOverview",
+      "DescribeAnomaly",
+      "DescribeEventSourcesConfig",
+      "DescribeFeedback",
+      "DescribeInsight",
+      "DescribeOrganizationHealth",
+      "DescribeOrganizationOverview",
+      "DescribeOrganizationResourceCollectionHealth",
+      "DescribeResourceCollectionHealth",
+      "DescribeServiceIntegration",
+      "GetCostEstimation",
+      "GetResourceCollection",
+      "ListAnomaliesForInsight",
+      "ListAnomalousLogGroups",
+      "ListEvents",
+      "ListInsights",
+      "ListMonitoredResources",
+      "ListNotificationChannels",
+      "ListOrganizationInsights",
+      "ListRecommendations",
+      "PutFeedback",
+      "SearchInsights",
+      "SearchOrganizationInsights",
+      "StartCostEstimation",
+      "UpdateEventSourcesConfig",
+      "UpdateResourceCollection",
+      "UpdateServiceIntegration"
+    ],
     "dlm": [
       "CreateLifecyclePolicy",
       "GetLifecyclePolicies"
     ],
+    "docdb-elastic": [
+      "CreateCluster",
+      "ListClusterSnapshots",
+      "ListClusters",
+      "ListPendingMaintenanceActions"
+    ],
+    "drs": [
+      "BatchDeleteSnapshotRequestForDrs",
+      "CreateExtendedSourceServer",
+      "CreateLaunchConfigurationTemplate",
+      "CreateRecoveryPlan",
+      "CreateReplicationConfigurationTemplate",
+      "CreateSourceNetwork",
+      "CreateSourceServerForDrs",
+      "DescribeJobs",
+      "DescribeLaunchConfigurationTemplates",
+      "DescribeRecoveryInstances",
+      "DescribeReplicationConfigurationTemplates",
+      "DescribeReplicationServerAssociationsForDrs",
+      "DescribeSnapshotRequestsForDrs",
+      "DescribeSourceNetworks",
+      "DescribeSourceServers",
+      "GetAgentInstallationAssetsForDrs",
+      "GetChannelCommandsForDrs",
+      "InitializeService",
+      "ListExtensibleSourceServers",
+      "ListRecoveryPlans",
+      "ListStagingAccounts",
+      "ListTagsForResource",
+      "SendChannelCommandResultForDrs",
+      "SendClientLogsForDrs",
+      "SendClientMetricsForDrs"
+    ],
+    "ds-data": [],
     "dsql": [
       "InjectError",
       "ListClusters"
     ],
+    "ebs": [],
     "eks": [
       "CreateCluster",
       "CreateEksAnywhereSubscription",
@@ -1056,10 +1888,22 @@
       "ListEksAnywhereSubscriptions",
       "RegisterCluster"
     ],
+    "eks-auth": [],
     "elasticfilesystem": [
       "CreateFileSystem",
       "DescribeAccountPreferences",
       "PutAccountPreferences"
+    ],
+    "elemental-inference": [
+      "CreateDictionary",
+      "CreateFeed",
+      "CreateFunction",
+      "CreateQuestionSet",
+      "ListDictionaries",
+      "ListFeeds",
+      "ListFunctions",
+      "ListQuestionSets",
+      "ListTagsForResource"
     ],
     "emr-containers": [
       "CreateCertificate",
@@ -1073,6 +1917,38 @@
     "emr-serverless": [
       "CreateApplication",
       "ListApplications"
+    ],
+    "end-user-messaging": [
+      "CreateAgreementAcceptance",
+      "CreateBrandProfile",
+      "CreateBrandProfileFromRegistration",
+      "CreateNotifyCodeConfiguration",
+      "GetAgreement",
+      "GetJob",
+      "ListAgreementAcceptances",
+      "ListAgreements",
+      "ListBrandProfiles",
+      "ListJobs",
+      "ListNotifyCodeConfigurations",
+      "ValidateNotifyCodeVerification"
+    ],
+    "entityresolution": [
+      "AddPolicyStatement",
+      "CreateIdMappingWorkflow",
+      "CreateIdNamespace",
+      "CreateMatchingWorkflow",
+      "CreateSchemaMapping",
+      "DeletePolicyStatement",
+      "GetPolicy",
+      "ListIdMappingWorkflows",
+      "ListIdNamespaces",
+      "ListMatchingWorkflows",
+      "ListProviderServices",
+      "ListSchemaMappings",
+      "ListTagsForResource",
+      "PutPolicy",
+      "UseIdNamespace",
+      "UseWorkflow"
     ],
     "es": [
       "AcceptInboundConnection",
@@ -1122,12 +1998,32 @@
       "UpdatePackageScope",
       "UpdateVpcEndpoint"
     ],
+    "execute-api": [],
     "fis": [
       "GetTargetResourceType",
       "ListActions",
       "ListExperimentTemplates",
       "ListExperiments",
       "ListTargetResourceTypes"
+    ],
+    "gameliftstreams": [
+      "CreateApplication",
+      "CreateStreamGroup",
+      "ListApplications",
+      "ListStreamGroups",
+      "ListStreamSessionsByAccount",
+      "ListStreamUrls"
+    ],
+    "geo": [],
+    "geo-maps": [],
+    "geo-places": [],
+    "geo-routes": [],
+    "glacier": [
+      "GetDataRetrievalPolicy",
+      "ListProvisionedCapacity",
+      "ListVaults",
+      "PurchaseProvisionedCapacity",
+      "SetDataRetrievalPolicy"
     ],
     "glue": [
       "AccessDataQualityRuntimeConfiguration",
@@ -1254,6 +2150,53 @@
       "UpdateSystemTable",
       "UseGlueStudio"
     ],
+    "grafana": [
+      "CreateWorkspace",
+      "ListWorkspaces"
+    ],
+    "greengrass": [
+      "AssociateServiceRoleToAccount",
+      "CreateConnectorDefinition",
+      "CreateCoreDefinition",
+      "CreateDeviceDefinition",
+      "CreateFunctionDefinition",
+      "CreateGroup",
+      "CreateLoggerDefinition",
+      "CreateResourceDefinition",
+      "CreateSoftwareUpdateJob",
+      "CreateSubscriptionDefinition",
+      "DisassociateServiceRoleFromAccount",
+      "GetServiceRoleForAccount",
+      "ListBulkDeployments",
+      "ListComponents",
+      "ListConnectorDefinitions",
+      "ListCoreDefinitions",
+      "ListCoreDevices",
+      "ListDeviceDefinitions",
+      "ListFunctionDefinitions",
+      "ListGroups",
+      "ListLoggerDefinitions",
+      "ListResourceDefinitions",
+      "ListSubscriptionDefinitions",
+      "StartBulkDeployment"
+    ],
+    "groundstation": [
+      "CreateConfig",
+      "CreateDataflowEndpointGroup",
+      "CreateDataflowEndpointGroupV2",
+      "CreateEphemeris",
+      "CreateMissionProfile",
+      "GetMinuteUsage",
+      "ListConfigs",
+      "ListContacts",
+      "ListDataflowEndpointGroups",
+      "ListEphemerides",
+      "ListGroundStations",
+      "ListMissionProfiles",
+      "ListSatellites",
+      "RegisterAgent",
+      "ReserveContact"
+    ],
     "guardduty": [
       "AcceptAdministratorInvitation",
       "AcceptInvitation",
@@ -1327,6 +2270,80 @@
       "UpdateMemberDetectors",
       "UpdateOrganizationConfiguration"
     ],
+    "health-agent": [
+      "CreateDomain",
+      "ListDomains"
+    ],
+    "iam": [
+      "CreateAccountAlias",
+      "DeleteAccountAlias",
+      "DeleteAccountPasswordPolicy",
+      "DeleteCloudFrontPublicKey",
+      "DisableOrganizationLevelResources",
+      "DisableOrganizationsRootCredentialsManagement",
+      "DisableOrganizationsRootSessions",
+      "DisableOutboundWebIdentityFederation",
+      "EnableOrganizationLevelResources",
+      "EnableOrganizationsRootCredentialsManagement",
+      "EnableOrganizationsRootSessions",
+      "EnableOutboundWebIdentityFederation",
+      "GenerateCredentialReport",
+      "GetAccountAuthorizationDetails",
+      "GetAccountEmailAddress",
+      "GetAccountName",
+      "GetAccountPasswordPolicy",
+      "GetAccountProperties",
+      "GetAccountSummary",
+      "GetCloudFrontPublicKey",
+      "GetContextKeysForCustomPolicy",
+      "GetCredentialReport",
+      "GetOrganizationsAccessReport",
+      "GetOutboundWebIdentityFederationInfo",
+      "GetRequestAuthorizationDetails",
+      "GetRequestAuthorizationPolicy",
+      "GetServiceLastAccessedDetails",
+      "GetServiceLastAccessedDetailsWithEntities",
+      "ListAccountAliases",
+      "ListCloudFrontPublicKeys",
+      "ListDelegationRequests",
+      "ListGroups",
+      "ListInstanceProfiles",
+      "ListOpenIDConnectProviders",
+      "ListOrganizationsFeatures",
+      "ListPolicies",
+      "ListRoles",
+      "ListSAMLProviders",
+      "ListSTSRegionalEndpointsStatus",
+      "ListServerCertificates",
+      "ListUsers",
+      "ListVirtualMFADevices",
+      "ListWorkloadIdentityProviders",
+      "PutAccountProperties",
+      "SetSTSRegionalEndpointStatus",
+      "SetSecurityTokenServicePreferences",
+      "SimulateCustomPolicy",
+      "TestRequestAuthorizationPolicies",
+      "UpdateAccountEmailAddress",
+      "UpdateAccountName",
+      "UpdateAccountPasswordPolicy",
+      "UpdateCloudFrontPublicKey",
+      "UploadCloudFrontPublicKey"
+    ],
+    "imagebuilder": [
+      "ListComponents",
+      "ListContainerRecipes",
+      "ListDistributionConfigurations",
+      "ListImagePipelines",
+      "ListImageRecipes",
+      "ListImages",
+      "ListInfrastructureConfigurations",
+      "ListLifecyclePolicies",
+      "ListWaitingWorkflowSteps",
+      "ListWorkflows"
+    ],
+    "inspector-scan": [
+      "ScanSbom"
+    ],
     "inspector2": [
       "AssociateMember",
       "BatchAssociateCodeSecurityScanConfiguration",
@@ -1395,6 +2412,11 @@
       "UpdateEncryptionKey",
       "UpdateOrgEc2DeepInspectionConfiguration",
       "UpdateOrganizationConfiguration"
+    ],
+    "internetmonitor": [
+      "Link",
+      "ListInternetEvents",
+      "ListMonitors"
     ],
     "iot": [
       "CancelAuditMitigationActionsTask",
@@ -1491,7 +2513,150 @@
       "UpdatePackageConfiguration",
       "ValidateSecurityProfileBehaviors"
     ],
+    "iotdeviceadvisor": [
+      "CreateSuiteDefinition",
+      "GetEndpoint",
+      "ListSuiteDefinitions",
+      "StartSuiteRun"
+    ],
     "iotjobsdata": [],
+    "iotmanagedintegrations": [
+      "CreateAccountAssociation",
+      "CreateCloudConnector",
+      "CreateConnectorDestination",
+      "CreateCredentialLocker",
+      "CreateDestination",
+      "CreateEventLogConfiguration",
+      "CreateNotificationConfiguration",
+      "CreateOtaTask",
+      "CreateOtaTaskConfiguration",
+      "CreateProvisioningProfile",
+      "DeleteCloudConnector",
+      "DeleteConnectorDestination",
+      "DeleteDestination",
+      "DeleteEventLogConfiguration",
+      "DeleteNotificationConfiguration",
+      "DeleteOtaTaskConfiguration",
+      "GetCloudConnector",
+      "GetConnectorDestination",
+      "GetCustomEndpoint",
+      "GetDefaultEncryptionConfiguration",
+      "GetDestination",
+      "GetDeviceDiscovery",
+      "GetEventLogConfiguration",
+      "GetHubConfiguration",
+      "GetNotificationConfiguration",
+      "GetOtaTaskConfiguration",
+      "GetRuntimeLogConfiguration",
+      "GetSchemaVersion",
+      "ListAccountAssociations",
+      "ListCloudConnectors",
+      "ListConnectorDestinations",
+      "ListCredentialLockers",
+      "ListDestinations",
+      "ListDeviceDiscoveries",
+      "ListDiscoveredDevices",
+      "ListEventLogConfigurations",
+      "ListManagedThingAccountAssociations",
+      "ListManagedThings",
+      "ListNotificationConfigurations",
+      "ListOtaTaskConfigurations",
+      "ListOtaTasks",
+      "ListProvisioningProfiles",
+      "ListSchemaVersions",
+      "PutDefaultEncryptionConfiguration",
+      "PutHubConfiguration",
+      "PutRuntimeLogConfiguration",
+      "RegisterCustomEndpoint",
+      "ResetRuntimeLogConfiguration",
+      "SendConnectorEvent",
+      "UpdateCloudConnector",
+      "UpdateConnectorDestination",
+      "UpdateDestination",
+      "UpdateEventLogConfiguration",
+      "UpdateNotificationConfiguration"
+    ],
+    "iotsitewise": [
+      "CreateApplication",
+      "CreateAssetModel",
+      "CreateGateway",
+      "CreatePipeline",
+      "CreatePortal",
+      "CreateTask",
+      "CreateWorkspace",
+      "DescribeDefaultEncryptionConfiguration",
+      "DescribeExecution",
+      "DescribeLoggingOptions",
+      "DescribeStorageConfiguration",
+      "EnableSiteWiseIntegration",
+      "ExecuteQuery",
+      "InvokeAssistant",
+      "ListApplications",
+      "ListAssetModels",
+      "ListComputationModels",
+      "ListGateways",
+      "ListPipelines",
+      "ListPortals",
+      "ListTasks",
+      "ListWorkspaces",
+      "PutDefaultEncryptionConfiguration",
+      "PutLoggingOptions",
+      "PutStorageConfiguration"
+    ],
+    "iottwinmaker": [
+      "CreateMetadataTransferJob",
+      "CreateWorkspace",
+      "GetPricingPlan",
+      "ListMetadataTransferJobs",
+      "ListWorkspaces",
+      "UpdatePricingPlan"
+    ],
+    "iotwireless": [
+      "AssociateAwsAccountWithPartnerAccount",
+      "CreateDestination",
+      "CreateDeviceProfile",
+      "CreateFuotaTask",
+      "CreateMulticastGroup",
+      "CreateServiceProfile",
+      "CreateWirelessGateway",
+      "CreateWirelessGatewayTaskDefinition",
+      "DeleteQueuedMessages",
+      "GetEventConfigurationByResourceTypes",
+      "GetLogLevelsByResourceTypes",
+      "GetMetricConfiguration",
+      "GetMetrics",
+      "GetPositionEstimate",
+      "GetServiceEndpoint",
+      "ListDestinations",
+      "ListDeviceProfiles",
+      "ListEventConfigurations",
+      "ListFuotaTasks",
+      "ListMulticastGroups",
+      "ListNetworkAnalyzerConfigurations",
+      "ListPartnerAccounts",
+      "ListPositionConfigurations",
+      "ListQueuedMessages",
+      "ListServiceProfiles",
+      "ListWirelessDeviceImportTasks",
+      "ListWirelessDevices",
+      "ListWirelessGatewayTaskDefinitions",
+      "ListWirelessGateways",
+      "ResetAllResourceLogLevels",
+      "UpdateEventConfigurationByResourceTypes",
+      "UpdateLogLevelsByResourceTypes",
+      "UpdateMetricConfiguration"
+    ],
+    "ivs": [
+      "ListAdConfigurations",
+      "ListEncoderConfigurations",
+      "ListIngestConfigurations",
+      "ListPlaybackRestrictionPolicies",
+      "ListPublicKeys",
+      "ListStorageConfigurations",
+      "RevokeConnectionToken",
+      "UpdateAdConfiguration"
+    ],
+    "ivschat": [],
     "kafka": [
       "DescribeClusterOperation",
       "DescribeClusterOperationV2",
@@ -1503,6 +2668,14 @@
       "ListKafkaVersions",
       "ListReplicators",
       "ListVpcConnections"
+    ],
+    "kafkaconnect": [
+      "CreateConnector",
+      "CreateCustomPlugin",
+      "CreateWorkerConfiguration",
+      "ListConnectors",
+      "ListCustomPlugins",
+      "ListWorkerConfigurations"
     ],
     "kinesisvideo": [
       "ListEdgeAgentConfigurations",
@@ -1602,6 +2775,41 @@
       "ListWebFunctions",
       "PassNetworkConnector"
     ],
+    "launchwizard": [
+      "CreateAdditionalNode",
+      "CreateSettingsSet",
+      "DeleteAdditionalNode",
+      "DeleteApp",
+      "DeleteSettingsSet",
+      "DescribeAdditionalNode",
+      "DescribeProvisionedApp",
+      "DescribeProvisioningEvents",
+      "DescribeSettingsSet",
+      "GetDeploymentPatternVersion",
+      "GetInfrastructureSuggestion",
+      "GetIpAddress",
+      "GetResourceCostEstimate",
+      "GetResourceRecommendation",
+      "GetSettingsSet",
+      "GetWorkload",
+      "GetWorkloadAsset",
+      "GetWorkloadAssets",
+      "GetWorkloadDeploymentPattern",
+      "ListAdditionalNodes",
+      "ListAllowedResources",
+      "ListDeploymentEvents",
+      "ListDeploymentPatternVersions",
+      "ListDeployments",
+      "ListProvisionedApps",
+      "ListResourceCostEstimates",
+      "ListSettingsSets",
+      "ListWorkloadDeploymentOptions",
+      "ListWorkloadDeploymentPatterns",
+      "ListWorkloads",
+      "PutSettingsSet",
+      "StartProvisioning",
+      "UpdateSettingsSet"
+    ],
     "lex": [
       "CreateTestSet",
       "CreateUploadUrl",
@@ -1622,6 +2830,29 @@
       "ListImports",
       "ListTestExecutions",
       "ListTestSets"
+    ],
+    "license-manager-linux-subscriptions": [
+      "GetServiceSettings",
+      "ListLinuxSubscriptionInstances",
+      "ListLinuxSubscriptions",
+      "ListRegisteredSubscriptionProviders",
+      "RegisterSubscriptionProvider",
+      "UpdateServiceSettings"
+    ],
+    "license-manager-user-subscriptions": [
+      "ListIdentityProviders",
+      "ListInstances",
+      "ListLicenseServerEndpoints",
+      "RegisterIdentityProvider"
+    ],
+    "m2": [
+      "CreateApplication",
+      "CreateEnvironment",
+      "GetSignedBluinsightsUrl",
+      "ListApplications",
+      "ListEngineVersions",
+      "ListEnvironments",
+      "ListTagsForResource"
     ],
     "macie2": [
       "AcceptInvitation",
@@ -1685,6 +2916,244 @@
       "UpdateRevealConfiguration",
       "UpdateSensitivityInspectionTemplate"
     ],
+    "managedblockchain": [
+      "CreateAccessor",
+      "CreateNetwork",
+      "GET",
+      "Invoke",
+      "InvokeRpcBitcoinMainnet",
+      "InvokeRpcBitcoinTestnet",
+      "InvokeRpcPolygonMainnet",
+      "InvokeRpcPolygonMumbaiTestnet",
+      "ListAccessors",
+      "ListInvitations",
+      "ListNetworks",
+      "POST"
+    ],
+    "managedblockchain-query": [
+      "BatchGetTokenBalance",
+      "GetAssetContract",
+      "GetTokenBalance",
+      "GetTransaction",
+      "ListAssetContracts",
+      "ListFilteredTransactionEvents",
+      "ListTokenBalances",
+      "ListTransactionEvents",
+      "ListTransactions"
+    ],
+    "mediaconnect": [
+      "AssociateRouterNetworkInterface",
+      "DeleteResourcePolicy",
+      "GetResourcePolicy",
+      "ListBridges",
+      "ListDestinationEndpoints",
+      "ListEntitlements",
+      "ListFlows",
+      "ListGatewayInstances",
+      "ListGateways",
+      "ListOfferings",
+      "ListReservations",
+      "ListRouterInputs",
+      "ListRouterNetworkInterfaces",
+      "ListRouterOutputs",
+      "ListSourceEndpoints",
+      "ListTagsForResource",
+      "PollGateway",
+      "PutResourcePolicy",
+      "SubmitGatewayStateChange"
+    ],
+    "mediaconvert": [
+      "AssociateCertificate",
+      "CreatePreset",
+      "CreateQueue",
+      "DeletePolicy",
+      "DescribeEndpoints",
+      "DisassociateCertificate",
+      "GetJobsQueryResults",
+      "GetPolicy",
+      "ListJobTemplates",
+      "ListPresets",
+      "ListQueues",
+      "ListVersions",
+      "Probe",
+      "PutPolicy"
+    ],
+    "medialive": [
+      "BatchDelete",
+      "BatchStart",
+      "BatchStop",
+      "DescribeAccountConfiguration",
+      "ListAlerts",
+      "ListChannelPlacementGroups",
+      "ListChannels",
+      "ListCloudWatchAlarmTemplateGroups",
+      "ListCloudWatchAlarmTemplates",
+      "ListClusterAlerts",
+      "ListClusters",
+      "ListEventBridgeRuleTemplateGroups",
+      "ListEventBridgeRuleTemplates",
+      "ListInputDeviceTransfers",
+      "ListInputDevices",
+      "ListInputSecurityGroups",
+      "ListInputs",
+      "ListMultiplexAlerts",
+      "ListMultiplexPrograms",
+      "ListMultiplexes",
+      "ListNetworks",
+      "ListNodes",
+      "ListOfferings",
+      "ListReservations",
+      "ListSdiSources",
+      "ListSignalMaps",
+      "ListVersions",
+      "PollAnywhere",
+      "SubmitAnywhereStateChange",
+      "UpdateAccountConfiguration"
+    ],
+    "mediapackage": [
+      "CreateChannel",
+      "CreateHarvestJob",
+      "CreateOriginEndpoint",
+      "ListChannels",
+      "ListHarvestJobs",
+      "ListOriginEndpoints"
+    ],
+    "mediapackage-vod": [
+      "CreateAsset",
+      "CreatePackagingConfiguration",
+      "CreatePackagingGroup",
+      "ListAssets",
+      "ListPackagingConfigurations",
+      "ListPackagingGroups"
+    ],
+    "mediapackagev2": [
+      "ListChannelGroups"
+    ],
+    "mediastore": [
+      "CreateContainer",
+      "ListContainers"
+    ],
+    "mediatailor": [
+      "CreateChannel",
+      "CreateLiveSource",
+      "CreateProgram",
+      "CreateSourceLocation",
+      "CreateVodSource",
+      "ListAlerts",
+      "ListChannels",
+      "ListFunctions",
+      "ListLiveSources",
+      "ListPlaybackConfigurations",
+      "ListSourceLocations",
+      "ListVodSources",
+      "PutFunction",
+      "PutPlaybackConfiguration"
+    ],
+    "medical-imaging": [
+      "CreateDatastore",
+      "ListDatastores"
+    ],
+    "mgn": [
+      "BatchDeleteSnapshotRequestForMgn",
+      "CreateApplication",
+      "CreateConnector",
+      "CreateLaunchConfigurationTemplate",
+      "CreateNetworkMigrationDefinition",
+      "CreateRemoteSourceAction",
+      "CreateReplicationConfigurationTemplate",
+      "CreateVcenterClientForMgn",
+      "CreateWave",
+      "DescribeJobs",
+      "DescribeLaunchConfigurationTemplates",
+      "DescribeReplicationConfigurationTemplates",
+      "DescribeReplicationServerAssociationsForMgn",
+      "DescribeSnapshotRequestsForMgn",
+      "DescribeSourceServers",
+      "DescribeVcenterClients",
+      "GetAccountSettings",
+      "GetAgentInstallationAssetsForMgn",
+      "GetChannelCommandsForMgn",
+      "InitializeService",
+      "ListApplications",
+      "ListConnectors",
+      "ListExports",
+      "ListImportFileEnrichments",
+      "ListImports",
+      "ListManagedAccounts",
+      "ListNetworkMigrationDefinitions",
+      "ListRemoteSourceActionJobs",
+      "ListRemoteSourceActions",
+      "ListTagsForResource",
+      "ListWaves",
+      "RegisterAgentForMgn",
+      "SendChannelCommandResultForMgn",
+      "SendClientLogsForMgn",
+      "SendClientMetricsForMgn",
+      "StartExport",
+      "StartImport",
+      "StartImportFileEnrichment",
+      "StartSnapshotGroupForMgn",
+      "UpdateAccountSettings",
+      "VerifyClientRoleForMgn"
+    ],
+    "migrationhub-orchestrator": [
+      "CreateTemplate",
+      "GetMessage",
+      "ListPlugins",
+      "ListTemplates",
+      "ListWorkflows",
+      "RegisterPlugin",
+      "SendMessage"
+    ],
+    "migrationhub-strategy": [
+      "GetAntiPattern",
+      "GetApplicationComponentDetails",
+      "GetApplicationComponentStrategies",
+      "GetAssessment",
+      "GetImportFileTask",
+      "GetLatestAssessmentId",
+      "GetMessage",
+      "GetPortfolioPreferences",
+      "GetPortfolioSummary",
+      "GetRecommendationReportDetails",
+      "GetServerDetails",
+      "GetServerStrategies",
+      "ListAnalyzableServers",
+      "ListAntiPatterns",
+      "ListApplicationComponents",
+      "ListCollectors",
+      "ListImportFileTask",
+      "ListJarArtifacts",
+      "ListServers",
+      "PutLogData",
+      "PutMetricData",
+      "PutPortfolioPreferences",
+      "RegisterCollector",
+      "SendMessage",
+      "StartAssessment",
+      "StartImportFileTask",
+      "StartRecommendationReportGeneration",
+      "StopAssessment",
+      "UpdateApplicationComponentConfig",
+      "UpdateCollectorConfiguration",
+      "UpdateServerConfig"
+    ],
+    "mobiletargeting": [],
+    "mpa": [
+      "DeleteResourcePolicy",
+      "GetPolicyVersion",
+      "GetResourcePolicy",
+      "ListApprovalTeams",
+      "ListIdentitySources",
+      "ListPolicies",
+      "ListPolicyVersions",
+      "ListResourcePolicies",
+      "ListSessions",
+      "ListTagsForResource",
+      "PutResourcePolicy",
+      "TagResource",
+      "UntagResource"
+    ],
     "mq": [
       "CreateBroker",
       "CreateConfiguration",
@@ -1692,6 +3161,77 @@
       "DescribeBrokerInstanceOptions",
       "ListBrokers",
       "ListConfigurations"
+    ],
+    "neptune-db": [],
+    "neptune-graph": [],
+    "network-security-manager": [
+      "CreateRule",
+      "CreateScope",
+      "DeleteAdminAccount",
+      "GenerateRuleConfiguration",
+      "GetAdminAccount",
+      "ListAdminAccounts",
+      "ListAggregateResourceSynchronizationStatuses",
+      "ListDeployments",
+      "ListPolicies",
+      "ListProtectedResourceCoverages",
+      "ListRules",
+      "ListScopes",
+      "ListTemplates",
+      "PutAdminAccount"
+    ],
+    "networkflowmonitor": [
+      "CreateScope",
+      "ListMonitors",
+      "ListPerformanceMonitors",
+      "ListScopes",
+      "Publish"
+    ],
+    "networkmanager": [
+      "CreateGlobalNetwork",
+      "CreateNetworkScope",
+      "CreateSseConnect",
+      "ListCoreNetworkDryRunRoutes",
+      "ListCoreNetworks",
+      "ListOrganizationServiceAccessStatus",
+      "ListPeerings",
+      "ListSSERegions",
+      "ListSseConnectTransitGatewayAttachments",
+      "ListSseConnects",
+      "StartOrganizationServiceAccessUpdate"
+    ],
+    "networkmonitor": [
+      "CreateProbe",
+      "ListMonitors"
+    ],
+    "notifications": [
+      "AccessSensitiveEvents",
+      "CreateEventRule",
+      "CreateNotificationConfiguration",
+      "DeregisterNotificationHub",
+      "DisableNotificationsAccessForOrganization",
+      "EnableNotificationsAccessForOrganization",
+      "GetFeatureOptInStatus",
+      "GetNotificationsAccessForOrganization",
+      "ListEventRules",
+      "ListManagedNotificationChildEvents",
+      "ListManagedNotificationConfigurations",
+      "ListManagedNotificationEvents",
+      "ListNotificationConfigurations",
+      "ListNotificationEvents",
+      "ListNotificationHubs",
+      "ListTagsForResource",
+      "PutFeatureOptInStatus",
+      "RegisterNotificationHub"
+    ],
+    "notifications-contacts": [
+      "CreateEmailContact",
+      "ListEmailContacts",
+      "ListTagsForResource"
+    ],
+    "nova-act": [
+      "ListModels",
+      "ListWorkflowDefinitions"
     ],
     "oam": [
       "CreateSink",
@@ -1721,6 +3261,131 @@
       "TestTelemetryPipeline",
       "ValidateTelemetryPipelineConfiguration"
     ],
+    "omics": [
+      "AcceptShare",
+      "CancelAnnotationImportJob",
+      "CancelVariantImportJob",
+      "CreateAnnotationStore",
+      "CreateConfiguration",
+      "CreateReferenceStore",
+      "CreateRunCache",
+      "CreateRunGroup",
+      "CreateSequenceStore",
+      "CreateShare",
+      "CreateVariantStore",
+      "CreateWorkflow",
+      "DeleteShare",
+      "GetAnnotationImportJob",
+      "GetShare",
+      "GetVariantImportJob",
+      "ListAnnotationImportJobs",
+      "ListAnnotationStores",
+      "ListBatch",
+      "ListConfigurations",
+      "ListReferenceStores",
+      "ListRunCaches",
+      "ListRunGroups",
+      "ListRuns",
+      "ListSequenceStores",
+      "ListShares",
+      "ListTagsForResource",
+      "ListVariantImportJobs",
+      "ListVariantStores",
+      "ListWorkflows"
+    ],
+    "osis": [
+      "CreatePipeline",
+      "ListPipelineBlueprints",
+      "ListPipelineEndpointConnections",
+      "ListPipelineEndpoints",
+      "ListPipelines",
+      "ValidatePipeline"
+    ],
+    "outposts": [
+      "CancelOrder",
+      "CreateQuote",
+      "CreateSite",
+      "DeleteQuote",
+      "GetCatalogItem",
+      "GetConnection",
+      "GetOrder",
+      "GetQuote",
+      "ListCapacityTasks",
+      "ListCatalogItems",
+      "ListOrderableInstanceTypes",
+      "ListOrders",
+      "ListOutposts",
+      "ListQuotes",
+      "ListSites",
+      "ListTagsForResource",
+      "UpdateQuote"
+    ],
+    "partnercentral": [
+      "CreateBenefitApplication",
+      "CreateBusinessPlan",
+      "CreateCollaborationChannelMembers",
+      "CreateCollaborationChannelRequest",
+      "CreateConnectionInvitation",
+      "CreateMarketplaceRevenueShare",
+      "CreatePartner",
+      "CreateProgramManagementAccount",
+      "CreateRevenueAttribution",
+      "CreateSocialConnectionAuthorizationUrl",
+      "EnrollInPartnerPath",
+      "GetBusinessPlanItemSchema",
+      "GetBusinessPlanSettings",
+      "GetCampaignTemplate",
+      "GetCollaborationChannel",
+      "GetConnectionPreferences",
+      "GetCustomerAccountStatistics",
+      "GetPartnerCentralContentDocument",
+      "GetPartnerCentralContentMetadata",
+      "GetPartnerProfile",
+      "GetProgramManagementAccount",
+      "GetSellingSystemSettings",
+      "GetVerification",
+      "ListBusinessPlans",
+      "ListCampaigns",
+      "ListChannelContracts",
+      "ListCollaborationChannels",
+      "ListConnectionInvitations",
+      "ListConnections",
+      "ListCustomerAccountBulkJobs",
+      "ListDataSubscriptions",
+      "ListEngagementByAcceptingInvitationTasks",
+      "ListEngagementFromOpportunityTasks",
+      "ListEngagementGroups",
+      "ListEngagementInvitations",
+      "ListEngagements",
+      "ListMarketplaceRevenueShares",
+      "ListOpportunities",
+      "ListOpportunityBulkJobs",
+      "ListOpportunityFromEngagementTasks",
+      "ListPartnerCentralContent",
+      "ListPartnerPaths",
+      "ListPartners",
+      "ListProspectingFromEngagementTasks",
+      "ListResourceSnapshotJobs",
+      "ListRevenueAttributions",
+      "ListSocialConnections",
+      "ListSolutions",
+      "ListTagsForResource",
+      "PutBusinessPlan",
+      "PutBusinessPlanSettings",
+      "PutSellingSystemSettings",
+      "SearchCampaignTemplates",
+      "SearchCustomerAccounts",
+      "SearchEngagements",
+      "SearchOpportunities",
+      "SearchPartnerCentralContent",
+      "SearchPartnerProfiles",
+      "SendEmailVerificationCode",
+      "StartCustomerAccountBulkJob",
+      "StartOpportunityBulkJob",
+      "StartVerification",
+      "UpdateConnectionPreferences",
+      "UseSession"
+    ],
     "payment-cryptography": [
       "CreateKey",
       "DisableDefaultKeyReplicationRegions",
@@ -1732,8 +3397,75 @@
       "ListAliases",
       "ListKeys"
     ],
+    "pca-connector-ad": [
+      "CreateConnector",
+      "CreateDirectoryRegistration",
+      "ListConnectors",
+      "ListDirectoryRegistrations",
+      "ListTagsForResource"
+    ],
+    "pca-connector-scep": [
+      "CreateConnector",
+      "ListChallengeMetadata",
+      "ListConnectors",
+      "ListTagsForResource"
+    ],
+    "personalize": [
+      "ListBatchInferenceJobs",
+      "ListBatchSegmentJobs",
+      "ListCampaigns",
+      "ListDataDeletionJobs",
+      "ListDataInsightsJobs",
+      "ListDatasetExportJobs",
+      "ListDatasetGroups",
+      "ListDatasetImportJobs",
+      "ListDatasets",
+      "ListEventTrackers",
+      "ListFilters",
+      "ListMetricAttributionMetrics",
+      "ListMetricAttributions",
+      "ListRecipes",
+      "ListRecommenders",
+      "ListSchemas",
+      "ListSolutionVersions",
+      "ListSolutions",
+      "PutActionInteractions",
+      "PutEvents"
+    ],
     "pipes": [
       "ListPipes"
+    ],
+    "polly": [
+      "DescribeVoices",
+      "GetSpeechSynthesisTask",
+      "ListLexicons",
+      "ListSpeechSynthesisTasks"
+    ],
+    "pricingplanmanager": [
+      "ApprovePaidSubscription",
+      "AssociateResourcesToSubscription",
+      "CancelSubscription",
+      "CancelSubscriptionChange",
+      "CreateSubscription",
+      "DisassociateResourcesFromSubscription",
+      "GetSubscription",
+      "ListSubscriptions",
+      "UpdateSubscription"
+    ],
+    "profile": [
+      "GetProfileObjectTypeTemplate",
+      "ListAccountIntegrations",
+      "ListDomains",
+      "ListIntentTypes",
+      "ListProfileObjectTypeTemplates",
+      "ListRecommenderRecipes"
+    ],
+    "qapps": [],
+    "qbusiness": [
+      "CreateApplication",
+      "ListApplications",
+      "ListPluginTypeActions",
+      "ListPluginTypeMetadata"
     ],
     "quicksight": [
       "AccountConfigurations",
@@ -1848,7 +3580,41 @@
       "ListResources",
       "ListSourceAssociations"
     ],
+    "rbin": [
+      "ListRules"
+    ],
     "rds-data": [],
+    "refactor-spaces": [
+      "CreateApplication",
+      "CreateEnvironment",
+      "CreateRoute",
+      "CreateService",
+      "DeleteResourcePolicy",
+      "GetResourcePolicy",
+      "ListEnvironments",
+      "ListTagsForResource",
+      "PutResourcePolicy"
+    ],
+    "repostspace": [
+      "CreateSpace",
+      "ListSpaces"
+    ],
+    "resiliencehub": [
+      "DescribeMetricsExport",
+      "GetScoringConfiguration",
+      "ListAppAssessments",
+      "ListApps",
+      "ListDependencies",
+      "ListMetrics",
+      "ListPolicies",
+      "ListResiliencyPolicies",
+      "ListServices",
+      "ListSuggestedResiliencyPolicies",
+      "ListSystems",
+      "ListTestTemplates",
+      "PutScoringConfiguration",
+      "StartMetricsExport"
+    ],
     "resource-explorer-2": [
       "AssociateDefaultView",
       "BatchGetView",
@@ -1922,6 +3688,75 @@
       "TestDNSAnswer",
       "UpdateIpGuardrailPolicy"
     ],
+    "route53-recovery-control-config": [
+      "CreateCluster",
+      "ListClusters",
+      "ListControlPanels"
+    ],
+    "route53-recovery-readiness": [
+      "CreateCrossAccountAuthorization",
+      "DeleteCrossAccountAuthorization",
+      "ListCells",
+      "ListCrossAccountAuthorizations",
+      "ListReadinessChecks",
+      "ListRecoveryGroups",
+      "ListResourceSets",
+      "ListRules",
+      "ListTagsForResources"
+    ],
+    "route53globalresolver": [
+      "AssociateHostedZone",
+      "BatchCreateFirewallRule",
+      "BatchDeleteFirewallRule",
+      "BatchUpdateFirewallRule",
+      "DeleteFirewallRule",
+      "DisassociateHostedZone",
+      "GetFirewallRule",
+      "GetHostedZoneAssociation",
+      "GetManagedFirewallDomainList",
+      "ListAccessSources",
+      "ListAccessTokens",
+      "ListCoreNetworkEndpoints",
+      "ListDNSViews",
+      "ListFirewallDomainLists",
+      "ListGlobalResolvers",
+      "ListHostedZoneAssociations",
+      "ListManagedFirewallDomainLists",
+      "ListSharedDNSViews",
+      "UpdateFirewallRule",
+      "UpdateHostedZoneAssociation"
+    ],
+    "route53profiles": [
+      "AssociateProfile",
+      "AssociateResourceToProfile",
+      "CreateProfile",
+      "DeleteProfile",
+      "DisassociateProfile",
+      "DisassociateResourceFromProfile",
+      "GetProfile",
+      "GetProfileAssociation",
+      "GetProfileResourceAssociation",
+      "ListProfileAssociations",
+      "ListProfileResourceAssociations",
+      "ListProfiles",
+      "ListTagsForResource",
+      "UpdateProfileAssociation",
+      "UpdateProfileResourceAssociation"
+    ],
+    "rtbfabric": [
+      "CreateLink",
+      "CreateRequesterGateway",
+      "CreateResponderGateway",
+      "GetAvailableModule",
+      "GetAvailableModuleVersion",
+      "GetUpdate",
+      "ListAvailableModuleVersions",
+      "ListAvailableModules",
+      "ListLinks",
+      "ListRequesterGateways",
+      "ListResponderGateways",
+      "ListUpdates"
+    ],
     "rum": [
       "ListAppMonitors",
       "ListTagsForResource"
@@ -1942,6 +3777,17 @@
       "PutAccessPointPublicAccessBlock",
       "PutAccountPublicAccessBlock",
       "PutStorageLensConfiguration"
+    ],
+    "s3-outposts": [
+      "GetAccessPoint",
+      "ListAccessPoints",
+      "ListEndpoints",
+      "ListOutpostsWithS3",
+      "ListRegionalBuckets",
+      "ListSharedEndpoints"
+    ],
+    "s3files": [
+      "CreateFileSystem"
     ],
     "s3tables": [
       "ListStorageLensConfigurations",
@@ -2056,10 +3902,51 @@
       "SearchTrainingPlanOfferings",
       "UpdateTrainingPlan"
     ],
+    "sagemaker-geospatial": [
+      "ListEarthObservationJobs",
+      "ListRasterDataCollections",
+      "ListVectorEnrichmentJobs",
+      "SearchRasterDataCollection"
+    ],
+    "savingsplans": [
+      "CreateSavingsPlan",
+      "DescribeSavingsPlansOfferingRates",
+      "DescribeSavingsPlansOfferings"
+    ],
     "scheduler": [
       "ListScheduleGroups",
       "ListSchedules",
       "ListSchedulesByTarget"
+    ],
+    "schemas": [
+      "CreateDiscoverer",
+      "GetDiscoveredSchema"
+    ],
+    "scn": [],
+    "sdb": [
+      "ListDomains"
+    ],
+    "security-ir": [
+      "ListCases",
+      "ListMemberships"
+    ],
+    "securityagent": [
+      "CreateAgentSpace",
+      "CreateApplication",
+      "CreateIntegration",
+      "CreatePrivateConnection",
+      "CreateSecurityRequirementPack",
+      "CreateTargetDomain",
+      "GetProviderRegistrationManifest",
+      "HandleProviderCallback",
+      "HandleProviderRegistrationCallback",
+      "InitiateProviderRegistration",
+      "ListAgentSpaces",
+      "ListApplications",
+      "ListIntegrations",
+      "ListPrivateConnections",
+      "ListSecurityRequirementPacks",
+      "ListTargetDomains"
     ],
     "securityhub": [
       "BatchGetConfigurationPolicyAssociations",
@@ -2098,6 +3985,86 @@
       "ListStandardsControlAssociations",
       "PutProviderParameters",
       "UpdateSecurityControl"
+    ],
+    "securitylake": [
+      "CreateDataLakeExceptionSubscription",
+      "CreateSubscriber",
+      "DeleteDataLakeExceptionSubscription",
+      "DeregisterDataLakeDelegatedAdministrator",
+      "GetDataLakeExceptionSubscription",
+      "ListDataLakeExceptions",
+      "ListDataLakes",
+      "ListLogSources",
+      "ListSubscribers",
+      "RegisterDataLakeDelegatedAdministrator",
+      "UpdateDataLakeExceptionSubscription"
+    ],
+    "serverlessrepo": [
+      "CreateApplication",
+      "ListApplications",
+      "SearchApplications"
+    ],
+    "servicecatalog": [
+      "AssociateBudgetWithResource",
+      "AssociateProductWithPortfolio",
+      "BatchAssociateServiceActionWithProvisioningArtifact",
+      "BatchDisassociateServiceActionFromProvisioningArtifact",
+      "CopyProduct",
+      "CreateProvisionedProductPlan",
+      "CreateServiceAction",
+      "CreateTagOption",
+      "DeleteConstraint",
+      "DeleteProvisionedProductPlan",
+      "DeleteServiceAction",
+      "DeleteTagOption",
+      "DescribeConstraint",
+      "DescribeCopyProductStatus",
+      "DescribePortfolioShareStatus",
+      "DescribeProductView",
+      "DescribeProvisionedProduct",
+      "DescribeProvisionedProductPlan",
+      "DescribeRecord",
+      "DescribeServiceAction",
+      "DescribeServiceActionExecutionParameters",
+      "DescribeTagOption",
+      "DisableAWSOrganizationsAccess",
+      "DisassociateBudgetFromResource",
+      "DisassociateProductFromPortfolio",
+      "EnableAWSOrganizationsAccess",
+      "ExecuteProvisionedProductPlan",
+      "ExecuteProvisionedProductServiceAction",
+      "GetAWSOrganizationsAccessStatus",
+      "GetConfiguration",
+      "GetProvisionedProductOutputs",
+      "ListAcceptedPortfolioShares",
+      "ListApplications",
+      "ListAttributeGroups",
+      "ListBudgetsForResource",
+      "ListConstraintsForPortfolio",
+      "ListOrganizationPortfolioAccess",
+      "ListPortfolios",
+      "ListProvisionedProductPlans",
+      "ListProvisioningArtifactsForServiceAction",
+      "ListRecordHistory",
+      "ListResourcesForTagOption",
+      "ListServiceActions",
+      "ListStackInstancesForProvisionedProduct",
+      "ListTagOptions",
+      "NotifyProvisionProductEngineWorkflowResult",
+      "NotifyTerminateProvisionedProductEngineWorkflowResult",
+      "NotifyUpdateProvisionedProductEngineWorkflowResult",
+      "PutConfiguration",
+      "ScanProvisionedProducts",
+      "SearchProducts",
+      "SearchProductsAsAdmin",
+      "SearchProvisionedProducts",
+      "SyncResource",
+      "TerminateProvisionedProduct",
+      "UpdateConstraint",
+      "UpdateProvisionedProduct",
+      "UpdateProvisionedProductProperties",
+      "UpdateServiceAction",
+      "UpdateTagOption"
     ],
     "ses": [
       "ApplyTrackingConfigurationOverrides",
@@ -2218,7 +4185,424 @@
       "PutConsoleAuthorizationConfiguration",
       "PutResourcePermissionStatement"
     ],
+    "sms-voice": [
+      "CarrierLookup",
+      "CreateConfigurationSet",
+      "CreateConfigurationSetEventDestination",
+      "CreateNotifyConfiguration",
+      "CreateOptOutList",
+      "CreateProtectConfiguration",
+      "CreateRcsAgent",
+      "CreateRegistration",
+      "CreateRegistrationAttachment",
+      "CreateVerifiedDestinationNumber",
+      "DeleteAccountDefaultProtectConfiguration",
+      "DeleteConfigurationSetEventDestination",
+      "DeleteMediaMessageSpendLimitOverride",
+      "DeleteNotifyMessageSpendLimitOverride",
+      "DeleteRcsMessageSpendLimitOverride",
+      "DeleteTextMessageSpendLimitOverride",
+      "DeleteVoiceMessageSpendLimitOverride",
+      "DescribeAccountAttributes",
+      "DescribeAccountLimits",
+      "DescribeNotifyTemplates",
+      "DescribeRegistrationFieldDefinitions",
+      "DescribeRegistrationSectionDefinitions",
+      "DescribeRegistrationTypeDefinitions",
+      "DescribeSpendLimits",
+      "GetConfigurationSetEventDestinations",
+      "ListAvailablePhoneNumbers",
+      "ListConfigurationSets",
+      "ListNotifyCountries",
+      "RequestSenderId",
+      "SetMediaMessageSpendLimitOverride",
+      "SetNotifyMessageSpendLimitOverride",
+      "SetRcsMessageSpendLimitOverride",
+      "SetTextMessageSpendLimitOverride",
+      "SetVoiceMessageSpendLimitOverride",
+      "UpdateConfigurationSetEventDestination"
+    ],
+    "snow-device-management": [
+      "CreateTask",
+      "DescribeExecution",
+      "ListDevices",
+      "ListExecutions",
+      "ListTagsForResource",
+      "ListTasks"
+    ],
+    "social-messaging": [
+      "AssociateWhatsAppBusinessAccount",
+      "ListLinkedWhatsAppBusinessAccounts"
+    ],
+    "ssm-guiconnect": [
+      "CancelConnection",
+      "DeleteConnectionRecordingPreferences",
+      "GetConnection",
+      "GetConnectionRecordingPreferences",
+      "ListConnections",
+      "StartConnection",
+      "UpdateConnectionRecordingPreferences"
+    ],
+    "ssm-incidents": [
+      "CreateReplicationSet",
+      "CreateResponsePlan",
+      "ListIncidentRecords",
+      "ListReplicationSets",
+      "ListResponsePlans"
+    ],
+    "ssm-quicksetup": [
+      "GetServiceSettings",
+      "ListConfigurationManagers",
+      "ListQuickSetupTypes",
+      "UpdateServiceSettings"
+    ],
+    "ssm-sap": [
+      "BackupDatabase",
+      "DeleteResourcePermission",
+      "GetApplication",
+      "GetConfigurationCheckOperation",
+      "GetDatabase",
+      "GetOperation",
+      "GetResourcePermission",
+      "ListApplications",
+      "ListConfigurationCheckDefinitions",
+      "ListConfigurationCheckOperations",
+      "ListDatabases",
+      "ListOperationEvents",
+      "ListOperations",
+      "ListSubCheckResults",
+      "ListSubCheckRuleResults",
+      "ListTagsForResource",
+      "PutResourcePermission",
+      "RegisterApplication",
+      "RestoreDatabase",
+      "StartConfigurationChecks",
+      "UpdateHANABackupSettings"
+    ],
+    "sso": [
+      "AssociateDirectory",
+      "AssociateProfile",
+      "CreateApplicationInstance",
+      "CreateApplicationInstanceCertificate",
+      "CreateManagedApplicationInstance",
+      "CreateProfile",
+      "CreateTrust",
+      "DeleteApplicationInstance",
+      "DeleteApplicationInstanceCertificate",
+      "DeleteManagedApplicationInstance",
+      "DeleteProfile",
+      "DescribeRegisteredRegions",
+      "DisassociateDirectory",
+      "DisassociateProfile",
+      "GetApplicationInstance",
+      "GetApplicationTemplate",
+      "GetManagedApplicationInstance",
+      "GetMfaDeviceManagementForDirectory",
+      "GetPermissionSet",
+      "GetProfile",
+      "GetSSOStatus",
+      "GetSharedSsoConfiguration",
+      "GetSsoConfiguration",
+      "GetTrust",
+      "ImportApplicationInstanceServiceProviderMetadata",
+      "ListApplicationInstanceCertificates",
+      "ListApplicationInstances",
+      "ListApplicationTemplates",
+      "ListApplications",
+      "ListDirectoryAssociations",
+      "ListInstances",
+      "ListProfileAssociations",
+      "ListProfiles",
+      "PutMfaDeviceManagementForDirectory",
+      "PutPermissionsPolicy",
+      "SearchGroups",
+      "SearchUsers",
+      "StartSSO",
+      "UpdateApplicationInstanceActiveCertificate",
+      "UpdateApplicationInstanceDisplayData",
+      "UpdateApplicationInstanceResponseConfiguration",
+      "UpdateApplicationInstanceResponseSchemaConfiguration",
+      "UpdateApplicationInstanceSecurityConfiguration",
+      "UpdateApplicationInstanceServiceProviderConfiguration",
+      "UpdateApplicationInstanceStatus",
+      "UpdateManagedApplicationInstanceStatus",
+      "UpdateProfile",
+      "UpdateSSOConfiguration",
+      "UpdateTrust"
+    ],
     "sso-oauth": [],
+    "supportapp": [
+      "CreateSlackChannelConfiguration",
+      "DeleteAccountAlias",
+      "DeleteSlackChannelConfiguration",
+      "DeleteSlackWorkspaceConfiguration",
+      "DescribeSlackChannels",
+      "GetAccountAlias",
+      "GetSlackOauthParameters",
+      "ListSlackChannelConfigurations",
+      "ListSlackWorkspaceConfigurations",
+      "PutAccountAlias",
+      "RedeemSlackOauthCode",
+      "RegisterSlackWorkspaceForOrganization",
+      "UpdateSlackChannelConfiguration"
+    ],
+    "supportauthz": [
+      "CreateSupportPermit",
+      "GetAction",
+      "ListActions",
+      "ListSupportPermitRequests",
+      "ListSupportPermits",
+      "RegisterKey"
+    ],
+    "sustainability": [
+      "GetCarbonFootprintSummary",
+      "GetEstimatedCarbonEmissions",
+      "GetEstimatedCarbonEmissionsDimensionValues",
+      "GetEstimatedWaterAllocation",
+      "GetEstimatedWaterAllocationDimensionValues"
+    ],
+    "synthetics": [
+      "CreateCanary",
+      "CreateGroup",
+      "DescribeCanaries",
+      "DescribeCanariesLastRun",
+      "DescribeRuntimeVersions",
+      "ListGroups"
+    ],
+    "tax": [
+      "BatchDeleteTaxRegistration",
+      "BatchPutTaxRegistration",
+      "CancelDocument",
+      "CreateDocument",
+      "DeleteSupplementalTaxRegistration",
+      "DeleteTaxRegistration",
+      "GetDocument",
+      "GetDocumentUploadUrl",
+      "GetExemptions",
+      "GetTaxInfoReportingDocument",
+      "GetTaxInheritance",
+      "GetTaxInterview",
+      "GetTaxRegistration",
+      "GetTaxRegistrationDocument",
+      "ListDocuments",
+      "ListSupplementalTaxRegistrations",
+      "ListTaxRegistrations",
+      "ListWithholdingEligibleInvoices",
+      "PutSupplementalTaxRegistration",
+      "PutTaxInheritance",
+      "PutTaxInterview",
+      "PutTaxRegistration",
+      "UpdateExemptions"
+    ],
+    "thinclient": [
+      "CreateEnvironment",
+      "ListDevices",
+      "ListEnvironments",
+      "ListSoftwareSets"
+    ],
+    "trustedadvisor": [
+      "BatchUpdateRecommendationResourceExclusion",
+      "DeleteNotificationConfigurationForDelegatedAdmin",
+      "DescribeAccount",
+      "DescribeAccountAccess",
+      "DescribeChecks",
+      "DescribeNotificationConfigurations",
+      "DescribeNotificationPreferences",
+      "DescribeOrganization",
+      "DescribeOrganizationAccounts",
+      "DescribeReports",
+      "DescribeRisk",
+      "DescribeRiskResources",
+      "DescribeRisks",
+      "DescribeServiceMetadata",
+      "DownloadRisk",
+      "GenerateReport",
+      "GetOrganizationRecommendation",
+      "GetRecommendation",
+      "ListAccountsForParent",
+      "ListChecks",
+      "ListOrganizationRecommendationAccounts",
+      "ListOrganizationRecommendationResources",
+      "ListOrganizationRecommendations",
+      "ListOrganizationalUnitsForParent",
+      "ListRecommendationResources",
+      "ListRecommendations",
+      "ListRecommendationsForResource",
+      "ListRoots",
+      "SetAccountAccess",
+      "SetOrganizationAccess",
+      "UpdateNotificationConfigurations",
+      "UpdateNotificationPreferences",
+      "UpdateOrganizationRecommendationLifecycle",
+      "UpdateRecommendationLifecycle",
+      "UpdateRiskStatus"
+    ],
+    "uxc": [
+      "DeleteAccountColor",
+      "GetAccountColor",
+      "GetAccountCustomizations",
+      "ListServices",
+      "PutAccountColor",
+      "UpdateAccountCustomizations"
+    ],
+    "vpc-lattice": [
+      "AssociateViaAWSService",
+      "AssociateViaAWSService-EventsAndStates",
+      "CreateServiceNetworkVpcEndpointAssociation",
+      "ListAccessLogSubscriptions",
+      "ListDomainVerifications",
+      "ListListeners",
+      "ListResourceConfigurations",
+      "ListResourceEndpointAssociations",
+      "ListResourceGateways",
+      "ListRules",
+      "ListServiceNetworkResourceAssociations",
+      "ListServiceNetworkServiceAssociations",
+      "ListServiceNetworkVpcAssociations",
+      "ListServiceNetworkVpcEndpointAssociations",
+      "ListServiceNetworks",
+      "ListServices",
+      "ListTagsForResource",
+      "ListTargetGroups"
+    ],
+    "wellarchitected": [
+      "ConfigureIntegration",
+      "CreateAgentBasicProfile",
+      "CreateAgentOrganizationalProfile",
+      "CreateAgentOrganizationalReport",
+      "CreateAgentProfile",
+      "CreateProfile",
+      "CreateReviewTemplate",
+      "CreateWorkload",
+      "DeleteAgentOrganizationalReport",
+      "GetAgentOrganizationalReport",
+      "GetAgentOrganizationalReportData",
+      "GetAgentPreferences",
+      "GetConsolidatedReport",
+      "GetGlobalSettings",
+      "GetProfileTemplate",
+      "ImportLens",
+      "ListAgentContextSuggestions",
+      "ListAgentOrganizationalReports",
+      "ListAgentProfiles",
+      "ListLenses",
+      "ListNotifications",
+      "ListProfileNotifications",
+      "ListProfiles",
+      "ListReviewTemplates",
+      "ListShareInvitations",
+      "ListWorkloads",
+      "PutAgentPreferences",
+      "SendAgentOrganizationalReportDataToS3",
+      "UpdateGlobalSettings",
+      "UpdateShareInvitation"
+    ],
+    "wickr": [
+      "ListNetworks"
+    ],
+    "wisdom": [
+      "CreateAIAgent",
+      "CreateAIGuardrail",
+      "CreateAIPrompt",
+      "CreateAssistant",
+      "CreateAssistantAssociation",
+      "CreateKnowledgeBase",
+      "CreateQuickResponse",
+      "CreateSession",
+      "ListAIAgents",
+      "ListAIGuardrails",
+      "ListAIPrompts",
+      "ListAssistantAssociations",
+      "ListAssistants",
+      "ListKnowledgeBases",
+      "ListTagsForResource",
+      "SearchSessions"
+    ],
+    "workdocs": [
+      "AbortDocumentVersionUpload",
+      "ActivateUser",
+      "AddNotificationPermissions",
+      "AddResourcePermissions",
+      "AddUserToGroup",
+      "CheckAlias",
+      "CreateComment",
+      "CreateCustomMetadata",
+      "CreateFolder",
+      "CreateInstance",
+      "CreateLabels",
+      "CreateNotificationSubscription",
+      "CreateUser",
+      "DeactivateUser",
+      "DeleteComment",
+      "DeleteCustomMetadata",
+      "DeleteDocument",
+      "DeleteDocumentVersion",
+      "DeleteFolder",
+      "DeleteFolderContents",
+      "DeleteInstance",
+      "DeleteLabels",
+      "DeleteNotificationPermissions",
+      "DeleteNotificationSubscription",
+      "DeleteUser",
+      "DeregisterDirectory",
+      "DescribeActivities",
+      "DescribeAvailableDirectories",
+      "DescribeComments",
+      "DescribeDocumentVersions",
+      "DescribeFolderContents",
+      "DescribeGroups",
+      "DescribeInstanceExports",
+      "DescribeInstances",
+      "DescribeNotificationPermissions",
+      "DescribeNotificationSubscriptions",
+      "DescribeResourcePermissions",
+      "DescribeRootFolders",
+      "DescribeUsers",
+      "DownloadDocumentVersion",
+      "GetCurrentUser",
+      "GetDocument",
+      "GetDocumentPath",
+      "GetDocumentVersion",
+      "GetFolder",
+      "GetFolderPath",
+      "GetGroup",
+      "GetResources",
+      "InitiateDocumentVersionUpload",
+      "RegisterDirectory",
+      "RemoveAllResourcePermissions",
+      "RemoveResourcePermission",
+      "RestoreDocumentVersions",
+      "SearchResources",
+      "UpdateDocument",
+      "UpdateDocumentVersion",
+      "UpdateFolder",
+      "UpdateInstanceAlias",
+      "UpdateUser",
+      "UpdateUserAdministrativeSettings"
+    ],
+    "workmailmessageflow": [],
+    "workspaces-web": [
+      "CreateBrowserSettings",
+      "CreateDataProtectionSettings",
+      "CreateIpAccessSettings",
+      "CreateNetworkSettings",
+      "CreatePortal",
+      "CreateSessionLogger",
+      "CreateTrustStore",
+      "CreateUserAccessLoggingSettings",
+      "CreateUserSettings",
+      "ListBrowserSettings",
+      "ListDataProtectionSettings",
+      "ListIpAccessSettings",
+      "ListNetworkSettings",
+      "ListPortals",
+      "ListSessionLoggers",
+      "ListTagsForResource",
+      "ListTrustStoreCertificates",
+      "ListTrustStores",
+      "ListUserAccessLoggingSettings",
+      "ListUserSettings"
+    ],
     "xray": [
       "BatchGetTraceSummaryById",
       "BatchGetTraces",
@@ -3664,6 +6048,28 @@
       ],
       "PutDeliverySource": [
         {
+          "action": "amplifygen3:AllowVendedLogDeliveryForResource",
+          "member": "resourceArn",
+          "on": [
+            "resourceArn"
+          ],
+          "types": [
+            "Environment"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "appmonetization:AllowVendedLogDeliveryForResource",
+          "member": "resourceArn",
+          "on": [
+            "resourceArn"
+          ],
+          "types": [
+            "apps"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
           "action": "bedrock:AllowVendedLogDeliveryForResource",
           "member": "resourceArn",
           "on": [
@@ -3699,6 +6105,17 @@
           "callerPolicyWhenChained": false
         },
         {
+          "action": "codewhisperer:AllowVendedLogDeliveryForResource",
+          "member": "resourceArn",
+          "on": [
+            "resourceArn"
+          ],
+          "types": [
+            "customization"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
           "action": "config:AllowVendedLogDeliveryForResource",
           "member": "resourceArn",
           "on": [
@@ -3706,6 +6123,17 @@
           ],
           "types": [
             "ConfigurationRecorder"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "context:AllowVendedLogDeliveryForResource",
+          "member": "resourceArn",
+          "on": [
+            "resourceArn"
+          ],
+          "types": [
+            "agent-context"
           ],
           "callerPolicyWhenChained": false
         },
@@ -3744,6 +6172,61 @@
           "callerPolicyWhenChained": false
         },
         {
+          "action": "gamelift:AllowVendedLogDeliveryForResource",
+          "member": "resourceArn",
+          "on": [
+            "resourceArn"
+          ],
+          "types": [
+            "gameSessionQueue"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "identity-sync:AllowVendedLogDeliveryForResource",
+          "member": "resourceArn",
+          "on": [
+            "resourceArn"
+          ],
+          "types": [
+            "SyncProfileResource"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "pcs:AllowVendedLogDeliveryForResource",
+          "member": "resourceArn",
+          "on": [
+            "resourceArn"
+          ],
+          "types": [
+            "cluster"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "qbusiness:AllowVendedLogDeliveryForResource",
+          "member": "resourceArn",
+          "on": [
+            "resourceArn"
+          ],
+          "types": [
+            "application"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "route53globalresolver:AllowVendedLogDeliveryForResource",
+          "member": "resourceArn",
+          "on": [
+            "resourceArn"
+          ],
+          "types": [
+            "global-resolver"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
           "action": "s3:AllowVendedLogDeliveryForResource",
           "member": "resourceArn",
           "on": [
@@ -3775,6 +6258,51 @@
           "types": [
             "mailmanager-ingress-point",
             "mailmanager-rule-set"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "shield:AllowVendedLogDeliveryForResource",
+          "member": "resourceArn",
+          "on": [
+            "resourceArn"
+          ],
+          "types": [
+            "protection"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "wisdom:AllowVendedLogDeliveryForResource",
+          "member": "resourceArn",
+          "on": [
+            "resourceArn"
+          ],
+          "types": [
+            "Assistant"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "workmail:AllowVendedLogDeliveryForResource",
+          "member": "resourceArn",
+          "on": [
+            "resourceArn"
+          ],
+          "types": [
+            "organization"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "workspaces:AllowVendedLogDeliveryForResource",
+          "member": "resourceArn",
+          "on": [
+            "resourceArn"
+          ],
+          "types": [
+            "account",
+            "workspaceimage"
           ],
           "callerPolicyWhenChained": false
         }
@@ -4181,7 +6709,69 @@
         }
       ]
     },
+    "s3vectors": {
+      "ListVectors": [
+        {
+          "action": "s3vectors:GetVectors",
+          "member": "returnData",
+          "values": [
+            "true"
+          ],
+          "types": [
+            "Index"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "s3vectors:GetVectors",
+          "member": "returnMetadata",
+          "values": [
+            "true"
+          ],
+          "types": [
+            "Index"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "QueryVectors": [
+        {
+          "action": "s3vectors:GetVectors",
+          "member": "filter",
+          "types": [
+            "Index"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "s3vectors:GetVectors",
+          "member": "queryTexts",
+          "types": [
+            "Index"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "s3vectors:GetVectors",
+          "member": "returnMetadata",
+          "values": [
+            "true"
+          ],
+          "types": [
+            "Index"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ]
+    },
     "secretsmanager": {
+      "AssociateCrossAccountReplica": [
+        {
+          "action": "secretsmanager:GetSecretValue",
+          "always": true,
+          "callerPolicyWhenChained": false
+        }
+      ],
       "BatchGetSecretValue": [
         {
           "action": "secretsmanager:ListSecrets",
@@ -4193,6 +6783,28 @@
         {
           "action": "secretsmanager:ReplicateSecretToRegions",
           "member": "AddReplicaRegions",
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "secretsmanager:PutResourcePolicy",
+          "member": "CrossAccountPrimaryARN",
+          "keys": {
+            "secretsmanager:PolicyName": {
+              "value": "cross-account-replication"
+            }
+          },
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "StopReplicationToReplica": [
+        {
+          "action": "secretsmanager:DeleteResourcePolicy",
+          "held": "CrossAccountPrimary",
+          "keys": {
+            "secretsmanager:PolicyName": {
+              "value": "cross-account-replication"
+            }
+          },
           "callerPolicyWhenChained": false
         }
       ]
@@ -4241,6 +6853,24 @@
               "region": true
             }
           },
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "ListContacts": [
+        {
+          "action": "ses:GetContact",
+          "member": "AttributesToGet.*",
+          "types": [
+            "contact-list"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "ses:GetContact",
+          "member": "Filter.AttributeFilter.*",
+          "types": [
+            "contact-list"
+          ],
           "callerPolicyWhenChained": false
         }
       ],
@@ -4387,6 +7017,22 @@
         {
           "action": "secretsmanager:GetSecretValue",
           "type": "Secret"
+        }
+      ]
+    },
+    "tag": {
+      "TagResources": [
+        {
+          "byResourceType": "tag",
+          "resources": "ResourceARNList",
+          "tags": "Tags"
+        }
+      ],
+      "UntagResources": [
+        {
+          "byResourceType": "untag",
+          "resources": "ResourceARNList",
+          "tagKeys": "TagKeys"
         }
       ]
     }
@@ -6002,7 +8648,26 @@
           },
           "endpoint": "dynamodb"
         }
+      ],
+      "UpdateTable": [
+        {
+          "action": "iam:CreateServiceLinkedRole",
+          "type": "role",
+          "principal": "replication.dynamodb.amazonaws.com",
+          "role": "AWSServiceRoleForDynamoDBReplication",
+          "request": {
+            "AWSServiceName": "replication.dynamodb.amazonaws.com"
+          },
+          "when": {},
+          "member": "ReplicaUpdates.*.Create.RegionName",
+          "endpoint": "dynamodb"
+        }
       ]
+    }
+  },
+  "stackProperties": {
+    "AWS::DynamoDB::Table": {
+      "KinesisStreamSpecification": "dynamodb:EnableKinesisStreamingDestination"
     }
   },
   "secretReferences": {
@@ -7241,6 +9906,87 @@
       }
     ]
   },
+  "crossAccountReplication": {
+    "secretsmanager": {
+      "operation": "AssociateCrossAccountReplica",
+      "accept": {
+        "action": "secretsmanager:AcceptCrossAccountReplication",
+        "type": "Secret",
+        "endpoint": "secretsmanager",
+        "on": "CrossAccountReplicaARN",
+        "keys": {
+          "aws:InvokedBy": {
+            "value": "secretsmanager.amazonaws.com"
+          },
+          "secretsmanager:CrossAccountPrimaryARN": {
+            "member": "SecretId"
+          },
+          "secretsmanager:CrossAccountReplicaARN": {
+            "member": "CrossAccountReplicaARN"
+          },
+          "secretsmanager:ReplicaRestriction": {
+            "member": "ReplicaRestriction"
+          },
+          "secretsmanager:ReplicationRoleARN": {
+            "member": "ReplicationRoleARN"
+          }
+        }
+      },
+      "keyUses": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "secretsmanager",
+          "of": "SecretId",
+          "context": {
+            "member": "EncryptionContext",
+            "key": "SecretARN",
+            "arn": "resource"
+          }
+        },
+        {
+          "action": "kms:Encrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "secretsmanager",
+          "of": "CrossAccountReplicaARN",
+          "context": {
+            "member": "EncryptionContext",
+            "key": "SecretARN",
+            "arn": "resource"
+          }
+        }
+      ],
+      "policy": {
+        "operation": "CreateSecret",
+        "member": "CrossAccountPrimaryARN",
+        "name": "cross-account-replication",
+        "document": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Sid": "CrossAccountReplication",
+              "Effect": "Allow",
+              "Principal": {
+                "AWS": "arn:${Partition}:iam::${PrimaryAccount}:root"
+              },
+              "Action": "secretsmanager:AcceptCrossAccountReplication",
+              "Resource": "*",
+              "Condition": {
+                "ForAnyValue:StringEquals": {
+                  "aws:InvokedBy": "secretsmanager.amazonaws.com"
+                },
+                "ArnEquals": {
+                  "secretsmanager:CrossAccountPrimaryARN": "${PrimaryArn}"
+                }
+              }
+            }
+          ]
+        }
+      }
+    }
+  },
   "resourceRequests": {
     "aps": {
       "scraper": {
@@ -7291,6 +10037,10 @@
       "us-west-1": "027434742980",
       "us-west-2": "797873946194"
     }
+  },
+  "vectorBucketLogDelivery": {
+    "service": "logging.s3.amazonaws.com",
+    "action": "s3:PutObject"
   },
   "cognitoSesSenders": {
     "member": "EmailSendingAccount",
@@ -8619,6 +11369,42 @@
           }
         ]
       }
+    },
+    "s3vectors": {
+      "PutVectorBucketLogging": {
+        "s3": [
+          {
+            "action": "s3:ListBucket",
+            "arnFormats": [
+              "arn:${Partition}:s3:${Region}:${Account}:accesspoint/${AccessPointName}",
+              "arn:${Partition}:s3:::${BucketName}"
+            ],
+            "endpoint": "s3vectors"
+          },
+          {
+            "action": "s3:GetBucketLocation",
+            "arnFormats": [
+              "arn:${Partition}:s3:${Region}:${Account}:accesspoint/${AccessPointName}",
+              "arn:${Partition}:s3:::${BucketName}"
+            ],
+            "endpoint": "s3vectors"
+          },
+          {
+            "action": "s3:GetEncryptionConfiguration",
+            "arnFormats": [
+              "arn:${Partition}:s3:::${BucketName}"
+            ],
+            "endpoint": "s3vectors"
+          },
+          {
+            "action": "s3:GetBucketObjectLockConfiguration",
+            "arnFormats": [
+              "arn:${Partition}:s3:::${BucketName}"
+            ],
+            "endpoint": "s3vectors"
+          }
+        ]
+      }
     }
   },
   "exporterGrants": {
@@ -8828,6 +11614,330 @@
           "operation": "redshift-serverless:GetCredentials"
         }
       ]
+    }
+  },
+  "clientActions": {
+    "acm": {
+      "certificate": "acm:UpdateCertificate"
+    },
+    "airflow": {
+      "environment": "airflow:AccessAirflowResource"
+    },
+    "amplifygen3": {
+      "Branch": "amplifygen3:Connect",
+      "Environment": "amplifygen3:AllowVendedLogDeliveryForResource"
+    },
+    "aoss": {
+      "Collection": "aoss:APIAccessAll",
+      "Dashboards": "aoss:DashboardsAccessAll"
+    },
+    "app-integrations": {
+      "application": "app-integrations:CreateApplicationAssociation",
+      "application-association": "app-integrations:DeleteApplicationAssociation",
+      "data-integration-association": "app-integrations:DeleteDataIntegrationAssociation",
+      "event-integration": "app-integrations:CreateEventIntegrationAssociation",
+      "event-integration-association": "app-integrations:DeleteEventIntegrationAssociation"
+    },
+    "appmesh": {
+      "virtualGateway": "appmesh:StreamAggregatedResources",
+      "virtualNode": "appmesh:StreamAggregatedResources"
+    },
+    "appmonetization": {
+      "apps": "appmonetization:AllowVendedLogDeliveryForResource"
+    },
+    "appstream": {
+      "stack": "appstream:Stream"
+    },
+    "appsync": {
+      "api": "appsync:EventConnect"
+    },
+    "arc-region-switch": {
+      "plan": "arc-region-switch:GetResourcePolicy"
+    },
+    "aws-marketplace": {
+      "IssuedTaxInvoice": "aws-marketplace:GetIssuedTaxInvoice",
+      "SellerDashboard": "aws-marketplace:GetSellerDashboard",
+      "TaxComplianceProfile": "aws-marketplace:GetTaxComplianceProfile",
+      "TaxComplianceProfileChangeTask": "aws-marketplace:StartTaxComplianceProfileChangeTask"
+    },
+    "backup-external": {
+      "ResourceTarget": "backup-external:StartBackupJob"
+    },
+    "backup-gateway": {
+      "hypervisor": "backup-gateway:Restore",
+      "virtualmachine": "backup-gateway:Backup"
+    },
+    "bedrock": {
+      "agentcore-runtime": "bedrock:CreateAnthropicSession",
+      "anthropic-self-hosted": "bedrock:CreateAnthropicSession",
+      "custom-model": "bedrock:CreateModelEvaluationJob",
+      "data-automation-profile": "bedrock:InvokeBlueprintRecommendationAsync",
+      "model-evaluation-job": "bedrock:GetModelEvaluationJob",
+      "prompt": "bedrock:RenderPrompt",
+      "prompt-version": "bedrock:RenderPrompt"
+    },
+    "bedrock-agentcore": {
+      "capacity-provider": "bedrock-agentcore:PutSystemLogEvents",
+      "dataset": "bedrock-agentcore:StartDatasetGeneration",
+      "harness": "bedrock-agentcore:InvokeAgentRuntimeCommandShell",
+      "harness-endpoint": "bedrock-agentcore:InvokeAgentRuntimeCommandShell",
+      "memory": "bedrock-agentcore:AllowVendedLogDeliveryForResource",
+      "payment-manager": "bedrock-agentcore:AllowVendedLogDeliveryForResource",
+      "registry": "bedrock-agentcore:InvokeRegistryMcp",
+      "web-answer": "bedrock-agentcore:InvokeWebAnswer",
+      "web-search": "bedrock-agentcore:InvokeWebSearch"
+    },
+    "cassandra": {
+      "table": "cassandra:UpdatePartitioner"
+    },
+    "chime": {
+      "app-instance-user": "chime:Connect"
+    },
+    "cleanrooms": {
+      "collaboration": "cleanrooms:PassCollaboration",
+      "membership": "cleanrooms:PassMembership"
+    },
+    "cloudextensions": {
+      "profile": "cloudextensions:SyncState"
+    },
+    "cloudfront": {
+      "streaming-distribution": "cloudfront:UpdateStreamingDistribution"
+    },
+    "cloudwatch": {
+      "integration": "cloudwatch:ListIntegrationTargets"
+    },
+    "cognito-sync": {
+      "dataset": "cognito-sync:SetDatasetConfiguration"
+    },
+    "config": {
+      "ConfigurationRecorder": "config:AllowVendedLogDeliveryForResource"
+    },
+    "connect": {
+      "authentication-profile": "connect:CreateAuthenticationProfile",
+      "phone-number": "connect:SendOutboundChatMessage"
+    },
+    "context": {
+      "ontology": "context:UpdateOntology"
+    },
+    "datasync": {
+      "agent": "datasync:AddStorageSystem"
+    },
+    "deadline": {
+      "monitor": "deadline:GetApplicationVersion"
+    },
+    "dsql": {
+      "Stream": "dsql:UpdateStream"
+    },
+    "dynamodb": {
+      "global-table": "dynamodb:UpdateGlobalTableVersion",
+      "index": "dynamodb:SearchVectors"
+    },
+    "ecr-public": {
+      "entitled-repository": "ecr-public:GetPremiumImage",
+      "premium-repository": "ecr-public:GetPremiumImage"
+    },
+    "elasticache": {
+      "serverlesscache": "elasticache:Connect",
+      "user": "elasticache:Connect"
+    },
+    "elasticmapreduce": {
+      "studio": "elasticmapreduce:CreateStudioPresignedUrl"
+    },
+    "events": {
+      "api-destination": "events:InvokeApiDestination",
+      "connection": "events:RetrieveConnectionCredentials",
+      "event-bus": "events:AllowVendedLogDeliveryForResource",
+      "event-busv2": "events:PutWebhookEvents",
+      "subscriber": "events:AllowVendedLogDeliveryForResource"
+    },
+    "execute-api": {
+      "execute-api-domain": "execute-api:Invoke"
+    },
+    "forecast": {
+      "predictor": "forecast:CreateForecastEndpoint",
+      "whatIfAnalysis": "forecast:CreateWhatIfForecast",
+      "whatIfForecastExport": "forecast:DeleteWhatIfForecastExport"
+    },
+    "frauddetector": {
+      "batch-import": "frauddetector:GetBatchImportJobValidationReport",
+      "model": "frauddetector:UpdateModelVersion"
+    },
+    "fsx": {
+      "backup": "fsx:ManageBackupPrincipalAssociations"
+    },
+    "gamelift": {
+      "gameSessionQueue": "gamelift:AllowVendedLogDeliveryForResource"
+    },
+    "glue": {
+      "completion": "glue:GetCompletion",
+      "connection": "glue:RefreshOAuth2Tokens",
+      "connectionType": "glue:RefreshOAuth2Tokens",
+      "integration": "glue:AuthorizeInboundIntegration",
+      "mlTransform": "glue:UseMLTransforms",
+      "workflow": "glue:NotifyEvent"
+    },
+    "greengrass": {
+      "componentVersion": "greengrass:ResolveComponentCandidates",
+      "thing": "greengrass:Discover"
+    },
+    "healthlake": {
+      "dataTransformationProfile": "healthlake:TransformData"
+    },
+    "iot": {
+      "destination": "iot:ConfirmTopicRuleDestination",
+      "topicfilter": "iot:Subscribe"
+    },
+    "iotfleetwise": {
+      "statetemplate": "iotfleetwise:GenerateCommandPayload",
+      "vehicle": "iotfleetwise:GenerateCommandPayload"
+    },
+    "iotmanagedintegrations": {
+      "managed-thing": "iotmanagedintegrations:GetManagedThingCertificate"
+    },
+    "iotsitewise": {
+      "asset-model": "iotsitewise:UpdateAssetModelPropertyRouting"
+    },
+    "iotwireless": {
+      "NetworkAnalyzerConfiguration": "iotwireless:StartNetworkAnalyzerStream"
+    },
+    "kafka": {
+      "cluster": "kafka:ListTopics"
+    },
+    "kinesisanalytics": {
+      "snapshot": "kinesisanalytics:RestoreFromSnapshot"
+    },
+    "kinesisvideo": {
+      "stream": "kinesisvideo:PutMedia"
+    },
+    "kms": {
+      "key": "kms:SynchronizeMultiRegionKey"
+    },
+    "lambda": {
+      "code signing config": "lambda:UpdateFunctionCodeSigningConfig",
+      "webFunctionEndpoint": "lambda:InvokeWebFunctionEndpoint"
+    },
+    "lex": {
+      "bot version": "lex:StartMigration",
+      "intent version": "lex:CreateIntentVersion"
+    },
+    "mediaconnect": {
+      "Gateway": "mediaconnect:DiscoverGatewayPollEndpoint"
+    },
+    "mediapackage": {
+      "channels": "mediapackage:ConfigureLogs"
+    },
+    "mediapackagev2": {
+      "Channel": "mediapackagev2:PutObject"
+    },
+    "memorydb": {
+      "cluster": "memorydb:Connect",
+      "multiregioncluster": "memorydb:PauseMultiRegionClusterReplication",
+      "user": "memorydb:Connect"
+    },
+    "migrationhub-orchestrator": {
+      "template": "migrationhub-orchestrator:UpdateTemplate"
+    },
+    "mobiletargeting": {
+      "reports": "mobiletargeting:GetReports"
+    },
+    "mpa": {
+      "session": "mpa:StartSession"
+    },
+    "mq": {
+      "brokers": "mq:CreateReplicaBroker"
+    },
+    "networkmanager": {
+      "core-network": "networkmanager:CreateSseConnectAttachment",
+      "sse-connect": "networkmanager:CreateSseConnectAttachment"
+    },
+    "observabilityadmin": {
+      "telemetry-enrichment": "observabilityadmin:StartThirdPartyTelemetryEnrichment"
+    },
+    "omics": {
+      "configuration": "omics:UseConfiguration",
+      "run": "omics:AuthorizeRunProcessing"
+    },
+    "osis": {
+      "pipeline": "osis:Ingest"
+    },
+    "partnercentral": {
+      "Benefit": "partnercentral:GetBenefitQualification",
+      "Dashboard": "partnercentral:GetPartnerDashboard",
+      "Dataset": "partnercentral:GetPartnerReportingData"
+    },
+    "pcs": {
+      "cluster": "pcs:AllowVendedLogDeliveryForResource"
+    },
+    "profile": {
+      "domain-object-types": "profile:ListDomainObjects"
+    },
+    "quicksight": {
+      "flow": "quicksight:UnpublishFlow"
+    },
+    "rds": {
+      "cluster-group": "rds:RestoreDBClusterGroupFromSnapshot",
+      "cluster-group-snapshot": "rds:RestoreDBClusterGroupFromSnapshot",
+      "cluster-snapshot": "rds:CrossRegionCommunication",
+      "snapshot": "rds:CrossRegionCommunication"
+    },
+    "redshift-data": {
+      "managed-workgroup": "redshift-data:GetStagingBucketLocation"
+    },
+    "redshift-serverless": {
+      "expressConfiguration": "redshift-serverless:DbConnect",
+      "managed-workgroup": "redshift-serverless:GetManagedWorkgroup"
+    },
+    "route53globalresolver": {
+      "global-resolver": "route53globalresolver:AllowVendedLogDeliveryForResource"
+    },
+    "s3": {
+      "storagelensconfiguration": "s3:GetStorageLensDashboard"
+    },
+    "s3tables": {
+      "StorageLens": "s3tables:GetStorageLensDashboard"
+    },
+    "sagemaker": {
+      "endpoint": "sagemaker:InvokeEndpointWithResponseStream",
+      "inference-component": "sagemaker:InvokeEndpointWithResponseStream",
+      "mlflow-app": "sagemaker:CallMlflowAppApi",
+      "model-package": "sagemaker:AccessModelPackage",
+      "partner-app": "sagemaker:CallPartnerAppApi",
+      "shared-model-event": "sagemaker:SendSharedModelEvent"
+    },
+    "secretsmanager": {
+      "Secret": "secretsmanager:AcceptCrossAccountReplication"
+    },
+    "securityagent": {
+      "Integration": "securityagent:ListResourcesFromIntegration"
+    },
+    "ses": {
+      "mailmanager-ingress-point": "ses:AllowVendedLogDeliveryForResource",
+      "mailmanager-rule-set": "ses:AllowVendedLogDeliveryForResource"
+    },
+    "shield": {
+      "protection": "shield:AllowVendedLogDeliveryForResource",
+      "protection-group": "shield:DescribeAttackContributors"
+    },
+    "signin": {
+      "oauth2-public-client-localhost": "signin:AuthorizeOAuth2Access",
+      "oauth2-public-client-registration": "signin:CreateOAuth2PublicClient",
+      "oauth2-public-client-remote": "signin:AuthorizeOAuth2Access"
+    },
+    "ssm": {
+      "association": "ssm:UpdateInstanceAssociationStatus"
+    },
+    "waf-regional": {
+      "loadbalancer/app/": "waf-regional:DisassociateWebACL"
+    },
+    "wisdom": {
+      "Assistant": "wisdom:AllowVendedLogDeliveryForResource"
+    },
+    "workdocs": {
+      "organization": "workdocs:StartInstanceExport"
+    },
+    "workspaces": {
+      "account": "workspaces:AllowVendedLogDeliveryForResource",
+      "workspaceimage": "workspaces:AllowVendedLogDeliveryForResource"
     }
   },
   "authTokens": {

@@ -1,5 +1,5 @@
 {
- "metadata": {"jsonVersion": "1.1", "targetPrefix": "AWSBudgetServiceGateway", "endpointPrefix": "budgets"},
+ "metadata": {"protocol": "json", "jsonVersion": "1.1", "targetPrefix": "AWSBudgetServiceGateway", "endpointPrefix": "budgets"},
  "operations": {
   "createBudget": {"input": "CreateBudgetRequest"},
   "createBudgetAction": {"input": "CreateBudgetActionRequest"},

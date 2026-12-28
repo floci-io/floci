@@ -36,6 +36,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
+import java.util.function.UnaryOperator;
 import java.util.stream.Stream;
 
 /**
@@ -392,6 +393,13 @@ public class StorageFactory {
     public synchronized <E> AccountAwareStorageBackend<Map<String, E>> createPartitioned(
             String serviceName, String fileName, TypeReference<Map<String, Map<String, E>>> typeReference,
             Class<E> entryType, int shardCount) {
+        return createPartitioned(serviceName, fileName, typeReference, entryType, UnaryOperator.identity(), shardCount);
+    }
+
+    /** @param loadedAs what to keep in memory of an entry that was read from a file */
+    public synchronized <E> AccountAwareStorageBackend<Map<String, E>> createPartitioned(
+            String serviceName, String fileName, TypeReference<Map<String, Map<String, E>>> typeReference,
+            Class<E> entryType, UnaryOperator<E> loadedAs, int shardCount) {
         io.floci.core.storage.StorageFactory factory = base();
         String mode = factory.mode(serviceName);
         if (StorageSettings.MEMORY.equals(mode)) {
@@ -418,7 +426,7 @@ public class StorageFactory {
                 default -> throw new IllegalArgumentException("Unknown storage mode: " + mode);
             }
             PartitionedFileStorage<E> created = new PartitionedFileStorage<>(directory,
-                    legacyStore(basePath, fileName, typeReference, entryType), entryType, shardCount, writeMode,
+                    legacyStore(basePath, fileName, typeReference, entryType), entryType, loadedAs, shardCount, writeMode,
                     interval);
             LOG.infov("Storing {0} for service {1} in {2}, {3} file(s) per key", fileName, serviceName, directory,
                     shardCount);

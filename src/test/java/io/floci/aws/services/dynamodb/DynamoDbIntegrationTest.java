@@ -724,9 +724,9 @@ class DynamoDbIntegrationTest {
                     }}]
                 }
                 """, "2 validation errors detected: Value '' at 'globalSecondaryIndexUpdates.1.member.create.indexName' "
-                + "failed to satisfy constraint: Member must satisfy regular expression pattern: [a-zA-Z0-9_.-]+; "
+                + "failed to satisfy constraint: Member must have length greater than or equal to 3; "
                 + "Value '' at 'globalSecondaryIndexUpdates.1.member.create.indexName' "
-                + "failed to satisfy constraint: Member must have length greater than or equal to 3");
+                + "failed to satisfy constraint: Member must satisfy regular expression pattern: [a-zA-Z0-9_.-]+");
 
         assertIndexNameRejected("UpdateTable", """
                 {
@@ -6301,7 +6301,8 @@ given()
         .then()
             .statusCode(400)
             .body("__type", equalTo("ValidationException"))
-            .body("message", equalTo("You cannot create or delete index while updating table IOPS"));
+            .body("message", equalTo("One or more parameter values were invalid: You cannot create or delete index "
+                    + "while updating table IOPS"));
 
         given()
             .header("X-Amz-Target", "DynamoDB_20120810.DescribeTable")
@@ -6473,8 +6474,7 @@ given()
     }
 
     @Test
-    void gsiCreationWithTableOnDemandThroughputFailsAndLeavesLimitsUnchanged() {
-        // Catches: an index create applied together with new table-level OnDemandThroughput limits
+    void gsiCreationWithTableOnDemandThroughputAppliesBoth() {
         String tableName = "GsiCreateOnDemandTable";
         createOnDemandTableForGsiUpdates(tableName);
 
@@ -6494,9 +6494,7 @@ given()
         .when()
             .post("/")
         .then()
-            .statusCode(400)
-            .body("__type", equalTo("ValidationException"))
-            .body("message", equalTo("You cannot create or delete index while updating table IOPS"));
+            .statusCode(200);
 
         given()
             .header("X-Amz-Target", "DynamoDB_20120810.DescribeTable")
@@ -6508,8 +6506,9 @@ given()
             .post("/")
         .then()
             .statusCode(200)
-            .body("Table.GlobalSecondaryIndexes", nullValue())
-            .body("Table.OnDemandThroughput", nullValue());
+            .body("Table.GlobalSecondaryIndexes.IndexName", equalTo(List.of("GsiOne")))
+            .body("Table.OnDemandThroughput.MaxReadRequestUnits", equalTo(100))
+            .body("Table.OnDemandThroughput.MaxWriteRequestUnits", equalTo(100));
 
         deleteTable(tableName);
     }
@@ -6538,7 +6537,8 @@ given()
         .then()
             .statusCode(400)
             .body("__type", equalTo("ValidationException"))
-            .body("message", equalTo("You cannot create or delete index while updating table IOPS"));
+            .body("message", equalTo("One or more parameter values were invalid: You cannot create or delete index "
+                    + "while updating table IOPS"));
 
         deleteTable(tableName);
     }

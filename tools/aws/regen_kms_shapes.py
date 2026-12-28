@@ -39,6 +39,14 @@ what it applies to, from the page `tools/aws/fetch_kms_resource_quotas.py` vendo
 An operation the model does not have, or gives no `LimitExceededException`, which KMS answers a request over a quota
 with, is refused, as is one the page says meets two quotas.
 
+`defaultKeyPolicy` gives the key policy of a key created with none, as botocore's example of GetKeyPolicy prints it, the
+partition and account of its ARNs written `${Partition}` and `${Account}`:
+
+    "Id": "key-default-1", "Statement": [{"Sid": "Enable IAM User Permissions", ...
+    "AWS": "arn:aws:iam::111122223333:root" ... "Action": "kms:*", "Resource": "*"}]
+
+The developer guide prints that one statement as "the entire default key policy for KMS keys created programmatically".
+
 `managedKeyPolicy` gives the statement the developer guide says is in the key policy of an AWS managed key, from the
 page `tools/aws/fetch_kms_conditions.py` vendors, with its values made any such key's:
 
@@ -102,6 +110,8 @@ SETTABLE_NAME_RE = re.compile(r"you can set only the <code>(\w+)</code> key poli
 MANAGED_VIA_KEY_RE = re.compile(r"^All AWS managed keys use a (?P<key>kms:\w+) condition key\b")
 VIA_NAME_RE = re.compile(r"\b(?P<service>[a-z0-9-]+)\.AWS_region\.amazonaws\.com\b(?: \((?P<only>\w+) only\))?")
 ALIAS_SERVICE = "service-name"
+# The account principal of an example's policy: its partition and account.
+ACCOUNT_ROOT_RE = re.compile(r"\barn:aws:iam::\d{12}:root\b")
 
 
 def key_identifiers(model: dict, document: dict) -> None:
@@ -275,6 +285,21 @@ def resource_quotas(model: dict, document: dict, quotas: list[dict]) -> None:
     document["resourceQuotas"] = dict(sorted(found.items()))
 
 
+def default_key_policy(model: dict, document: dict) -> None:
+    """Adds `defaultKeyPolicy` to `document`: the one policy botocore's GetKeyPolicy examples print, its account's ARN
+    any account's. Refused when they print none or several, or one that is no single statement for the account."""
+    printed = {example["output"]["Policy"] for example in model["examples"].get("GetKeyPolicy", [])
+               if "Policy" in example.get("output", {})}
+    if len(printed) != 1:
+        raise ValueError(f"botocore's GetKeyPolicy examples print {len(printed)} key policies, not one")
+    text, roots = ACCOUNT_ROOT_RE.subn("arn:${Partition}:iam::${Account}:root", printed.pop())
+    policy = json.loads(text)
+    if roots != 1 or len(policy["Statement"]) != 1:
+        raise ValueError(f"botocore's GetKeyPolicy example is not the default key policy, one statement for the "
+                         f"account: {policy}")
+    document["defaultKeyPolicy"] = policy
+
+
 def managed_key_policy(document: dict, vendored: dict) -> None:
     """Adds `managedKeyPolicy` to `document`: the vendored statement of an AWS managed key's policy, the caller's
     account it names `${Account}` and its service's ViaService name `${ViaService}`, the service each ViaService name
@@ -331,7 +356,7 @@ def attestation(model: dict, document: dict, vendored: dict) -> None:
 def readings(model: dict, document: dict) -> None:
     """Adds KMS's own readings of its model to `document`: `keyIdentifiers`, `keyPolicyNames`, `ranges`, `lengths`,
     `patterns`, `enums`, `sensitive`, the `parameterWindows` of the vendored API reference, the `resourceQuotas` and
-    `managedKeyPolicy` of the vendored developer guide, and the `attestation` document of the vendored guides."""
+    `managedKeyPolicy` of the vendored developer guide, the `defaultKeyPolicy` of its examples, and the `attestation` document of the vendored guides."""
     key_identifiers(model, document)
     key_policy_names(model, document)
     ranges(model, document)
@@ -343,13 +368,14 @@ def readings(model: dict, document: dict) -> None:
     parameter_windows(model, document, vendored["windows"])
     quotas = json.loads(fetch_kms_resource_quotas.OUTPUT.read_text(encoding="utf-8"))
     resource_quotas(model, document, quotas["quotas"])
+    default_key_policy(model, document)
     managed_key_policy(document, json.loads(fetch_kms_conditions.OUTPUT.read_text(encoding="utf-8")))
     attestation(model, document, json.loads(fetch_kms_attestation.OUTPUT.read_text(encoding="utf-8")))
 
 
 def main(argv: list[str] | None = None) -> int:
     return request_shapes.main(argv, script=__file__, model=MODEL, output=OUTPUT, description=__doc__,
-                               required=True, extend=readings)
+                               required=True, extend=readings, examples=True)
 
 
 if __name__ == "__main__":

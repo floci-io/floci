@@ -64,7 +64,8 @@ runs the builds of connected apps and the deployments of manually deployed ones.
 - The reserved tag `floci:override-id` on `CreateApp` pins the app id, which has to match AWS's form
   (`d[a-z0-9]+`). An ID another account or Region has already is refused, since it is in the host of the app's
   sites. The tag is not kept.
-- `oauthToken` and `accessToken` are accepted and dropped: they are neither stored nor returned.
+- `oauthToken` and `accessToken` are neither stored nor returned. Builds sign in to the repository with the last one
+  given, see [Builds](#builds).
 - An update changes only what it sends. An empty `environmentVariables` map is no change; send a variable named
   with a single space (`{" ": ""}`) to remove them all. An empty description, service role or basic auth
   credentials leaves the stored value as it is.
@@ -78,6 +79,9 @@ runs the builds of connected apps and the deployments of manually deployed ones.
 - A backend environment is a record: no CloudFormation stack is created, deleted or checked. Its name is 2 to 10
   lowercase letters. One created without a stack name or deployment artifacts gets names derived from the app and the
   environment.
+- `wafConfiguration` reports the web ACL that WAF v2's `AssociateWebACL` put on the app, at once as
+  `ASSOCIATION_SUCCESS`. The web ACL has to be of the `CLOUDFRONT` scope; a regional one is refused with
+  `WAFInvalidParameterException`. Deleting the app ends the association.
 
 ### Deployments
 
@@ -104,12 +108,28 @@ runs the builds of connected apps and the deployments of manually deployed ones.
   own, such as `AWS_APP_ID`, `AWS_BRANCH` and `AWS_COMMIT_ID`. `_BUILD_TIMEOUT` is 5 to 120 minutes, and 30 by default.
 - `RELEASE` builds the branch's latest commit, or the `commitId` of the request. `RETRY` builds the commit of an old job
   in a new job.
+- The `cache` paths of the build specification are kept for the branch's next build, once a build and its tests succeed.
+  They go with the job that made them. A path that is absolute or leads out of the project is left out.
+- With `discard-paths: yes`, all files are deployed to the root of the site. Of two with one name the later stays.
+- The `test` phases run after the build, in the same container and in a shell of their own, and a failed test stops the
+  deployment. `postTest` runs after a failed `test` too. They are the step `TEST` of the job. Its `testArtifactsUrl` is
+  a zip of the artifacts, its `testConfigUrl` the file `configFilePath` names, and `ListArtifacts` and `GetArtifactUrl`
+  give each artifact. `USER_DISABLE_TESTS` set to `true` skips the tests. AWS's build image has a browser for Cypress
+  and `node:22` has none, so install one or set another image. AWS does not document the name of the step.
+- A `POST` to the URL of a webhook starts a build of its branch, a job of the type `WEB_HOOK`. The URL names AWS's host,
+  so send that in the `Host` header, or use `webhooks.amplify.<region>.localhost.floci.io`. Nothing is signed: the token
+  in the URL authorizes the call, and a wrong one is answered with `403`. AWS does not document the answer; Floci's is
+  `202` with the `jobId`.
 - The log of the build is at the `logUrl` of its `BUILD` step, also when the build failed.
 - AWS publishes no copy of its build image, so builds run in `node:22`, which has the tools AWS asks of a custom one. It
   is Debian, not Amazon Linux: a command that uses `yum` or `dnf` fails. Set another image with
   `FLOCI_SERVICES_AMPLIFY_DEFAULT_BUILD_IMAGE`.
 - A repository on your own machine is reachable at `host.docker.internal`.
-- Floci keeps no repository token, as `CreateApp` returns none, so only a repository that needs no login can be cloned.
+- A repository at an HTTP URL that needs a login is cloned with the `accessToken` or `oauthToken` of `CreateApp` or
+  `UpdateApp`. Floci keeps the token in memory only, so give it again with `UpdateApp` after a restart. Only Git gets
+  it, for the repository's own host: it is in no log, and no build command sees it. An app that changes to another
+  repository needs a token for that one. AWS keeps no token either, and installs a deploy key in the repository. Floci
+  changes nothing there.
 
 ### The deployed site
 
@@ -137,7 +157,8 @@ curl -H "Host: main.d1a2b3c4d5e6f7.amplifyapp.com" http://localhost:4566/
   row with their names. `sc-bytes` counts the body only, and fields Floci has no value for are `-`.
 - The latest 10,000 visits of an app are kept, in memory, so a restart empties its logs. A request can span two weeks at
   most, and covers the last two when it names no times.
-- The two-label host names are not covered by Floci's own certificate, so use HTTP for them.
+- With TLS enabled, `CreateBranch` adds `*.<appId>.amplifyapp.localhost.floci.io` and `*.<appId>.amplifyapp.localhost`
+  to Floci's server certificate, so `https://` works for a client that trusts [Floci's CA](../configuration/tls.md).
 
 ### Server-side rendered apps
 
@@ -180,9 +201,22 @@ curl -H "Host: www.example.org" http://localhost:4566/
 - For a domain that no public zone in Floci's Route 53 has, `FLOCI_SERVICES_ACM_VALIDATION_WAIT_SECONDS` stands in for
   the records, as it does for ACM's certificates. Its default of `0` makes such a domain `AVAILABLE` at once, and `-1`
   leaves it to Route 53 alone.
+- With TLS enabled, the hosts of a domain are added to Floci's server certificate when it is created or updated, and
+  that of an automatic subdomain with its branch. This is only for names under a local suffix or one in
+  `FLOCI_DNS_EXTRA_SUFFIXES`; see [TLS](../configuration/tls.md).
+- A domain with a certificate Amplify manages can end as `FAILED`, with the reason in its `statusReason`. Delete it and
+  create it again to start over.
+    - The CAA records closest to the domain, in a public zone of Floci's Route 53, have to allow Amazon a certificate for
+      the domain and its wildcard.
+    - The certificate's record has to be found within 48 hours, as Amplify's team
+      [gives the time](https://github.com/aws-amplify/amplify-hosting/issues/3593). Floci looks for it when the domain
+      is read or visited, so a later record still counts if neither happened between the 48 hours and the record.
+    - `example.com` and the names in it need a review by ACM first. AWS holds back other well-known names too, which
+      Floci does not.
 - With `enableAutoSubDomain`, a new branch that matches a pattern gets a subdomain.
 - Deleting a branch removes its subdomains.
-- A `CUSTOM` certificate has to be an issued one in ACM in `us-east-1` that covers every subdomain.
+- A `CUSTOM` certificate has to be an issued one in ACM in `us-east-1` that covers every subdomain. ACM lists
+  the domain under its `InUseBy`, and refuses to delete it meanwhile. Floci serves the hosts with its own certificate.
 - An app has at most 5 domains, and a domain at most 50 subdomains. A host belongs to one app at a time.
 
 ### CloudFormation
@@ -206,14 +240,13 @@ ARN of each.
 - Image optimization: a path that a route leads to `ImageOptimization` is answered with `501`.
 - For a server: the credentials of its compute role, the read-only file system outside `/tmp`, the limit of 5.72 MB on
   an answer, and skew protection.
-- In a build: the `test` phases, the `cache` between builds, `discard-paths`, and credentials of the app's service role.
+- In a build: credentials of the app's service role, and a repository that is cloned over SSH with a key.
 - `totalNumberOfJobs` stays `0` for a connected app too.
 - The screenshots and artifact of a job's `VERIFY` step.
 - The bucket policy that lets Amplify read an S3 source is not checked.
 - The MD5 hashes of a `fileMap` are not compared with the uploaded files.
-- For a custom domain: an HTTPS certificate for its hosts, the `autoSubDomainIAMRole`, and the `FAILED` status, such as
-  AWS answers for `example.com`. Its `cloudfront.net` name leads nowhere.
-- A web ACL on an app.
+- For a custom domain: the `autoSubDomainIAMRole`. Its `cloudfront.net` name leads nowhere.
+- A web ACL on an app filters no request, and does not get the resource policy that Amplify adds to it on AWS.
 - CloudFormation does not add its `aws:cloudformation:` tags to an app or a branch.
 
 ## Configuration

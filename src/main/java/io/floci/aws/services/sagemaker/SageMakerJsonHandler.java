@@ -4,16 +4,20 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ObjectNode;
 
 @ApplicationScoped
 public class SageMakerJsonHandler {
     private final SageMakerService service;
     private final SageMakerDomainService domainService;
+    private final SageMakerAsyncInference asyncInference;
 
     @Inject
-    public SageMakerJsonHandler(SageMakerService service, SageMakerDomainService domainService) {
+    public SageMakerJsonHandler(SageMakerService service, SageMakerDomainService domainService,
+                                SageMakerAsyncInference asyncInference) {
         this.service = service;
         this.domainService = domainService;
+        this.asyncInference = asyncInference;
     }
 
     public Response handle(String action, JsonNode request, String region) {
@@ -26,11 +30,11 @@ public class SageMakerJsonHandler {
             case "DescribeEndpointConfig" -> service.describeEndpointConfig(request, region);
             case "DeleteEndpointConfig" -> service.deleteEndpointConfig(request, region);
             case "ListEndpointConfigs" -> service.listEndpointConfigs(request, region);
-            case "CreateEndpoint" -> service.createEndpoint(request, region);
+            case "CreateEndpoint" -> started(service.createEndpoint(request, region), request, region);
             case "DescribeEndpoint" -> service.describeEndpoint(request, region);
             case "DeleteEndpoint" -> service.deleteEndpoint(request, region);
             case "ListEndpoints" -> service.listEndpoints(request, region);
-            case "UpdateEndpoint" -> service.updateEndpoint(request, region);
+            case "UpdateEndpoint" -> started(service.updateEndpoint(request, region), request, region);
             case "CreateTrainingJob" -> service.createTrainingJob(request, region);
             case "DescribeTrainingJob" -> service.describeTrainingJob(request, region);
             case "ListTrainingJobs" -> service.listTrainingJobs(request, region);
@@ -54,5 +58,10 @@ public class SageMakerJsonHandler {
             default -> throw SageMakerService.validation("Action " + action + " is not supported");
         };
         return Response.ok(entity).build();
+    }
+
+    private ObjectNode started(ObjectNode answer, JsonNode request, String region) {
+        asyncInference.sendTestNotifications(region, SageMakerService.text(request, "EndpointName"));
+        return answer;
     }
 }

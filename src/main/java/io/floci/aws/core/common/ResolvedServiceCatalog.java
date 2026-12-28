@@ -7,6 +7,7 @@ import io.floci.aws.services.account.AccountController;
 import io.floci.aws.services.amazonmq.AmazonMqController;
 import io.floci.aws.services.amplify.AmplifyController;
 import io.floci.aws.services.amplify.AmplifySiteController;
+import io.floci.aws.services.amplifybackend.AmplifyBackendController;
 import io.floci.aws.services.amplifyuibuilder.AmplifyUiBuilderController;
 import io.floci.aws.services.apigateway.ApiGatewayController;
 import io.floci.aws.services.appconfig.AppConfigController;
@@ -138,6 +139,7 @@ import io.floci.aws.services.ses.SesIdentityController;
 import io.floci.aws.services.ses.SesImportJobController;
 import io.floci.aws.services.ses.SesInsightsController;
 import io.floci.aws.services.ses.SesMetricsController;
+import io.floci.aws.services.ses.SesMultiRegionEndpointController;
 import io.floci.aws.services.ses.SesRecommendationController;
 import io.floci.aws.services.ses.SesReputationEntityController;
 import io.floci.aws.services.ses.SesSendController;
@@ -260,6 +262,9 @@ public class ResolvedServiceCatalog implements StorageCatalog {
                         5000L, AwsNamespaces.RDS, ServiceProtocol.QUERY,
                         protocols(ServiceProtocol.QUERY),
                         Set.of(), Set.of("rds"), Set.of(), Set.of()),
+                descriptor("pi", "pi", config.services().pi().enabled() && config.services().rds().enabled(), false,
+                        null, null, 5000L, null, ServiceProtocol.JSON, protocols(ServiceProtocol.JSON),
+                        Set.of("PerformanceInsightsv20180227."), Set.of("pi"), Set.of(), Set.of()),
                 descriptor("rds-data", "rds-data",
                         config.services().rds().enabled() && config.services().rdsData().enabled(), true,
                         null, null, 5000L, null, ServiceProtocol.REST_JSON,
@@ -444,7 +449,7 @@ public class ResolvedServiceCatalog implements StorageCatalog {
                                 SesSendController.class,
                                 SesSuppressionController.class, SesTagController.class,
                                 SesTemplateController.class, SesImportJobController.class,
-                                SesTenantController.class)),
+                                SesTenantController.class, SesMultiRegionEndpointController.class)),
                 descriptor("es", "opensearch", config.services().opensearch().enabled(), true,
                         "opensearch", storageMode(config.storage().services().opensearch().mode(), config.storage().mode()),
                         config.storage().services().opensearch().flushIntervalMs(), null, ServiceProtocol.REST_JSON,
@@ -870,6 +875,10 @@ public class ResolvedServiceCatalog implements StorageCatalog {
                         protocols(ServiceProtocol.REST_JSON),
                         Set.of(), Set.of("amplify"), Set.of(),
                         Set.of(AmplifyController.class, AmplifySiteController.class)),
+                descriptor("amplifybackend", "amplifybackend", config.services().amplifybackend().enabled(), true,
+                        "amplifybackend", config.storage().mode(), 5000L, null, ServiceProtocol.REST_JSON,
+                        protocols(ServiceProtocol.REST_JSON),
+                        Set.of(), Set.of("amplifybackend"), Set.of(), Set.of(AmplifyBackendController.class)),
                 descriptor("amplifyuibuilder", "amplifyuibuilder", config.services().amplifyuibuilder().enabled(), true,
                         "amplifyuibuilder", config.storage().mode(), 5000L, null, ServiceProtocol.REST_JSON,
                         protocols(ServiceProtocol.REST_JSON),

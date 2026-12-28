@@ -1083,6 +1083,19 @@ class EmrServerlessSparkRunnerTest {
     }
 
     @Test
+    void aStepOnAClusterWhoseHdfsEncryptsItsBlockTransfersTakesTheCipherItsNodesTake() {
+        SparkJobRunner.Job job = stepJob(Map.of()).onStorage(STORAGE.withHdfsSite(Map.of(
+                "dfs.encrypt.data.transfer", "true", "dfs.encrypt.data.transfer.cipher.suites", "AES/CTR/NoPadding")));
+
+        List<String> spark = EmrServerlessSparkRunner.sparkSubmitArguments(job, "http://floci:4566", List.of());
+        assertTrue(spark.contains("spark.hadoop.dfs.encrypt.data.transfer=true"));
+        assertTrue(spark.contains("spark.hadoop.dfs.encrypt.data.transfer.cipher.suites=AES/CTR/NoPadding"));
+        List<String> hive = EmrServerlessSparkRunner.hiveArguments(job, "http://floci:4566", List.of());
+        assertTrue(hive.contains("dfs.encrypt.data.transfer=true"));
+        assertTrue(hive.contains("dfs.encrypt.data.transfer.cipher.suites=AES/CTR/NoPadding"));
+    }
+
+    @Test
     void aStepOnAClusterWhoseHdfsIsOnItsPrimaryNodeLeavesTheCopiesOfABlockAlone() {
         SparkJobRunner.Job job = stepJob(Map.of()).onStorage(STORAGE);
 
@@ -1431,6 +1444,9 @@ class EmrServerlessSparkRunnerTest {
                 + "<value>ip-10-0-0-1.ec2.internal:10020</value>"), site);
         assertTrue(site.contains("<name>mapreduce.jobhistory.webapp.address</name>"
                 + "<value>ip-10-0-0-1.ec2.internal:19888</value>"), site);
+        // And its HTTPS address, which the job's links take where it serves HTTPS.
+        assertTrue(site.contains("<name>mapreduce.jobhistory.webapp.https.address</name>"
+                + "<value>ip-10-0-0-1.ec2.internal:19890</value>"), site);
     }
 
     @Test
@@ -1624,8 +1640,13 @@ class EmrServerlessSparkRunnerTest {
         runner(builder).run(commandJob(List.of("bash", "-c", "hadoop version"), Map.of(), ON_YARN), progress);
 
         verify(spec).withEnv("FLOCI_HADOOP_ROOT", "/usr/lib");
-        verify(spec).withEnv("FLOCI_YARN_SITE",
-                "<property><name>yarn.resourcemanager.hostname</name><value>ip-10-0-0-1.ec2.internal</value></property>");
+        // Its ResourceManager, with its HTTPS address as the nodes have it, which a job's application master gives as
+        // its web proxy's where the cluster's YARN serves HTTPS.
+        verify(spec).withEnv("FLOCI_YARN_SITE", String.join("\n",
+                "<property><name>yarn.resourcemanager.hostname</name>"
+                        + "<value>ip-10-0-0-1.ec2.internal</value></property>",
+                "<property><name>yarn.resourcemanager.webapp.https.address</name>"
+                        + "<value>ip-10-0-0-1.ec2.internal:8088</value></property>"));
         verify(spec).withEntrypoint(argThat(entrypoint -> entrypoint.get(2).contains(String.join("\n",
                 "  if [ -n \"${FLOCI_YARN_SITE:-}\" ]; then",
                 "    site yarn-site.xml \"$FLOCI_YARN_SITE\"",
@@ -1670,6 +1691,49 @@ class EmrServerlessSparkRunnerTest {
     }
 
     @Test
+    void aStepsYarnClientsTakeThePoliciesItsClustersSecurityConfigurationGaveItsYarn() {
+        String site = EmrServerlessSparkRunner.yarnSite(stepJob(Map.of()).onStorage(ON_YARN.withYarnSite(
+                Map.of("yarn.http.policy", "HTTPS_ONLY"))));
+
+        assertEquals(String.join("\n",
+                "<property><name>yarn.resourcemanager.hostname</name>"
+                        + "<value>ip-10-0-0-1.ec2.internal</value></property>",
+                "<property><name>yarn.resourcemanager.webapp.https.address</name>"
+                        + "<value>ip-10-0-0-1.ec2.internal:8088</value></property>",
+                "<property><name>yarn.http.policy</name><value>HTTPS_ONLY</value></property>"), site);
+    }
+
+    @Test
+    void aHiveStepsYarnClientsTakeThePoliciesItsClustersSecurityConfigurationGaveItsYarnAsSettingsOfTheirOwn() {
+        List<String> arguments = EmrServerlessSparkRunner.hiveArguments(hiveJob(List.of("-e", "select 1"))
+                .onStorage(ON_YARN.withYarnSite(Map.of("yarn.http.policy", "HTTPS_ONLY"))), ENDPOINT, AWS_ENVIRONMENT);
+
+        // Its Tez application master runs on them, so it reaches the timeline server over HTTPS.
+        for (String setting : List.of("yarn.resourcemanager.webapp.https.address=ip-10-0-0-1.ec2.internal:8088",
+                "yarn.http.policy=HTTPS_ONLY")) {
+            assertTrue(arguments.contains(setting), setting + " in " + arguments);
+        }
+    }
+
+    @Test
+    void aHiveStepsTezShufflesThroughTezsOwnHandlerWhereItsClustersNodeManagersServeIt() {
+        SparkJobRunner.Storage tezShuffle = ON_YARN.withTezShuffle("tez_shuffle");
+        List<String> own = EmrServerlessSparkRunner.hiveArguments(hiveJob(List.of("-e", "select 1"))
+                .onStorage(tezShuffle), ENDPOINT, AWS_ENVIRONMENT);
+        List<String> mapReduce = EmrServerlessSparkRunner.hiveArguments(hiveJob(List.of("-e", "select 1"))
+                .onStorage(ON_YARN), ENDPOINT, AWS_ENVIRONMENT);
+        String command = EmrServerlessSparkRunner.tezSite(stepJob(Map.of()).onStorage(tezShuffle), AWS_ENVIRONMENT);
+
+        // The later setting wins.
+        assertTrue(own.lastIndexOf("tez.am.shuffle.auxiliary-service.id=tez_shuffle")
+                > own.lastIndexOf("tez.am.shuffle.auxiliary-service.id=mapreduce_shuffle"), own.toString());
+        assertFalse(mapReduce.contains("tez.am.shuffle.auxiliary-service.id=tez_shuffle"), mapReduce.toString());
+        // A command's Tez, Pig's, keeps MapReduce's.
+        assertTrue(command.contains("tez.am.shuffle.auxiliary-service.id</name><value>mapreduce_shuffle"), command);
+        assertFalse(command.contains("tez_shuffle"), command);
+    }
+
+    @Test
     void aHiveStepsTezLogsItsDagsToTheTimelineServerOfItsClusterWhereItsPrimaryNodeRunsOne() {
         List<String> logged = EmrServerlessSparkRunner.hiveArguments(hiveJob(List.of("-e", "select 1"))
                 .onStorage(ON_YARN.withTimelineServer("ip-10-0-0-1.ec2.internal")), ENDPOINT, AWS_ENVIRONMENT);
@@ -1679,7 +1743,9 @@ class EmrServerlessSparkRunnerTest {
         for (String setting : List.of(
                 "tez.history.logging.service.class=org.apache.tez.dag.history.logging.ats.ATSHistoryLoggingService",
                 "yarn.timeline-service.enabled=true",
-                "yarn.timeline-service.hostname=ip-10-0-0-1.ec2.internal")) {
+                "yarn.timeline-service.hostname=ip-10-0-0-1.ec2.internal",
+                // Its HTTPS address, where the cluster's YARN serves HTTPS, as the nodes have it.
+                "yarn.timeline-service.webapp.https.address=ip-10-0-0-1.ec2.internal:8188")) {
             assertTrue(logged.contains(setting), setting + " in " + logged);
             assertFalse(notLogged.contains(setting), setting + " in " + notLogged);
         }
@@ -1711,6 +1777,8 @@ class EmrServerlessSparkRunnerTest {
                 "tez.shuffle.bind-host=0.0.0.0",
                 "tez.lib.uris=file:///usr/lib/tez/,file:///usr/lib/tez/lib/",
                 "tez.use.cluster.hadoop-libs=false",
+                // The node's Hadoop configuration, whose ssl-client.xml trusts the cluster's certificates.
+                "tez.classpath.add-hadoop-conf=true",
                 "tez.am.resource.memory.mb=1024",
                 "hive.tez.container.size=768",
                 // A task's two would never match the one YARN's default scheduler grants.
@@ -1721,7 +1789,8 @@ class EmrServerlessSparkRunnerTest {
                 "tez.dag.recovery.path=",
                 // The cluster's JobHistory server, for a query whose hive.execution.engine is mr.
                 "mapreduce.jobhistory.address=ip-10-0-0-1.ec2.internal:10020",
-                "mapreduce.jobhistory.webapp.address=ip-10-0-0-1.ec2.internal:19888")) {
+                "mapreduce.jobhistory.webapp.address=ip-10-0-0-1.ec2.internal:19888",
+                "mapreduce.jobhistory.webapp.https.address=ip-10-0-0-1.ec2.internal:19890")) {
             assertTrue(arguments.contains(setting), setting + " in " + arguments);
         }
         assertTrue(arguments.contains("tez.cluster.additional.classpath.prefix=$PWD/*:/usr/lib/hive/lib/hive-exec.jar:"
@@ -1799,6 +1868,26 @@ class EmrServerlessSparkRunnerTest {
                 "  if [ -n \"${FLOCI_HDFS_SITE:-}\" ]; then",
                 "    site hdfs-site.xml \"$FLOCI_HDFS_SITE\"",
                 "  fi"))));
+    }
+
+    @Test
+    void aHadoopCommandOnAClusterWhoseHdfsEncryptsItsBlockTransfersWritesTheCipherInItsHdfsSite() {
+        ContainerBuilder builder = mock(ContainerBuilder.class);
+        ContainerBuilder.Builder spec = mock(ContainerBuilder.Builder.class, RETURNS_SELF);
+        when(builder.newContainer(anyString())).thenReturn(spec);
+        Map<String, String> cipher = Map.of("dfs.encrypt.data.transfer.cipher.suites", "AES/CTR/NoPadding");
+
+        runner(builder).run(commandJob(List.of("bash", "-c", "true"), Map.of(),
+                STORAGE.withReplication(2).withHdfsSite(cipher)), progress);
+        runner(builder).run(commandJob(List.of("bash", "-c", "true"), Map.of(), STORAGE.withHdfsSite(cipher)),
+                progress);
+
+        // After the copies, and on a cluster whose primary node holds its HDFS too.
+        verify(spec).withEnv("FLOCI_HDFS_SITE", "<property><name>dfs.replication</name><value>2</value></property>\n"
+                + "<property><name>dfs.encrypt.data.transfer.cipher.suites</name><value>AES/CTR/NoPadding</value>"
+                + "</property>");
+        verify(spec).withEnv("FLOCI_HDFS_SITE", "<property><name>dfs.encrypt.data.transfer.cipher.suites</name>"
+                + "<value>AES/CTR/NoPadding</value></property>");
     }
 
     @Test

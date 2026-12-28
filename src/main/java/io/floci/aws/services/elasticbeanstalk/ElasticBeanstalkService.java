@@ -387,13 +387,15 @@ public class ElasticBeanstalkService implements Resettable {
     }
 
     private BeanstalkEnvironment requireEnvironment(String region, String environmentName, String environmentId) {
-        if ((environmentName == null || environmentName.isBlank()) && (environmentId == null || environmentId.isBlank())) {
+        if ((environmentName == null || environmentName.isEmpty())
+                && (environmentId == null || environmentId.isBlank())) {
             throw new AwsException("MissingParameter",
                     "Either EnvironmentName or EnvironmentId must be specified.", 400);
         }
         // A name given names the environment, and an id given beside it must be that environment's: IAM checks the
-        // environment the name names, so the id never selects another.
-        if (environmentName != null && !environmentName.isBlank()) {
+        // environment the name names, so the id never selects another. A name of spaces is a name, which no
+        // environment has, as IAM finds the environment by its id only where the name is absent or empty.
+        if (environmentName != null && !environmentName.isEmpty()) {
             BeanstalkEnvironment env = environments.get(envKey(region, environmentName));
             if (env == null) {
                 throw new AwsException("InvalidParameterValue",
@@ -406,15 +408,29 @@ public class ElasticBeanstalkService implements Resettable {
             return env;
         }
         if (environmentId != null && !environmentId.isBlank()) {
-            return environments.entrySet().stream()
-                    .filter(e -> e.getKey().startsWith(region + "::"))
-                    .map(Map.Entry::getValue)
-                    .filter(env -> environmentId.equals(env.getEnvironmentId()))
-                    .findFirst()
+            return environmentById(region, environmentId)
                     .orElseThrow(() -> new AwsException("InvalidParameterValue",
                             "No Environment found for id " + environmentId + ".", 400));
         }
         throw new AwsException("MissingParameter", "Either EnvironmentName or EnvironmentId must be specified.", 400);
+    }
+
+    private Optional<BeanstalkEnvironment> environmentById(String region, String environmentId) {
+        return environments.entrySet().stream()
+                .filter(e -> e.getKey().startsWith(region + "::"))
+                .map(Map.Entry::getValue)
+                .filter(env -> environmentId.equals(env.getEnvironmentId()))
+                .findFirst();
+    }
+
+    /**
+     * The ARN Elastic Beanstalk stores for the caller's environment of the id in the Region, as
+     * {@link #requireEnvironment} finds one a request names by its id alone; empty when no environment has it.
+     */
+    public Optional<String> storedEnvironmentArnById(String region, String environmentId) {
+        return environmentById(region, environmentId)
+                .map(BeanstalkEnvironment::getEnvironmentArn)
+                .filter(stored -> !stored.isBlank());
     }
 
     /**
@@ -437,6 +453,35 @@ public class ElasticBeanstalkService implements Resettable {
                 .map(BeanstalkEnvironment::getEnvironmentArn)
                 .filter(stored -> !stored.isBlank() && AwsArnUtils.isArn(stored)
                         && AwsArnUtils.parse(stored).partition().equals(parsed.partition()));
+    }
+
+    /**
+     * Whether Elastic Beanstalk holds the application, application version or environment of the names
+     * {@code values} gives an ARN of that type's variables, in the account and Region they name and the Region's
+     * partition: the one an ARN naming an application or a version whose names hold a {@code /} names, which the ARN
+     * alone does not tell. An environment is held under its application's name; Elastic Beanstalk holds no
+     * configuration template.
+     */
+    public boolean holds(String type, Map<String, String> values) {
+        String region = values.get("Region");
+        String account = values.get("Account");
+        String application = values.get("ApplicationName");
+        if (region == null || account == null || application == null
+                || !regionResolver.partitionForRegion(region).equals(values.get("Partition"))) {
+            return false;
+        }
+        String version = values.get("VersionLabel");
+        String environment = values.get("EnvironmentName");
+        return switch (type) {
+            case "application" -> readInAccount(applicationsStore, applications, account, appKey(region, application))
+                    .isPresent();
+            case "applicationversion" -> version != null && readInAccount(versionsStore, versions, account,
+                    versionKey(region, application, version)).isPresent();
+            case "environment" -> environment != null && readInAccount(environmentsStore, environments, account,
+                    envKey(region, environment)).filter(env -> application.equals(env.getApplicationName()))
+                    .isPresent();
+            default -> false;
+        };
     }
 
     /**

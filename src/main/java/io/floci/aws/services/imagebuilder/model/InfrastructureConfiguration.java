@@ -2,11 +2,13 @@ package io.floci.aws.services.imagebuilder.model;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonInclude;
+import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.util.List;
 import java.util.Map;
 
 /** Stored EC2 Image Builder infrastructure configuration. */
+@RegisterForReflection
 @JsonIgnoreProperties(ignoreUnknown = true)
 @JsonInclude(JsonInclude.Include.NON_NULL)
 public record InfrastructureConfiguration(
@@ -20,6 +22,8 @@ public record InfrastructureConfiguration(
         Map<String, Object> logging,
         String keyPair,
         Boolean terminateInstanceOnFailure,
+        Boolean terminateInstanceOnCompletion,
+        String parentInstance,
         String snsTopicArn,
         String dateCreated,
         String dateUpdated,
@@ -32,8 +36,9 @@ public record InfrastructureConfiguration(
     public InfrastructureConfiguration withTags(Map<String, String> updatedTags) {
         return new InfrastructureConfiguration(
                 arn, name, description, instanceTypes, instanceProfileName, securityGroupIds, subnetId,
-                logging, keyPair, terminateInstanceOnFailure, snsTopicArn, dateCreated, dateUpdated,
-                resourceTags, instanceMetadataOptions, placement, updatedTags, region);
+                logging, keyPair, terminateInstanceOnFailure, terminateInstanceOnCompletion, parentInstance,
+                snsTopicArn, dateCreated, dateUpdated, resourceTags, instanceMetadataOptions, placement,
+                updatedTags, region);
     }
 
     public InfrastructureConfiguration withUpdatedFields(
@@ -45,6 +50,8 @@ public record InfrastructureConfiguration(
             Map<String, Object> newLogging,
             String newKeyPair,
             Boolean newTerminateInstanceOnFailure,
+            Boolean newTerminateInstanceOnCompletion,
+            String newParentInstance,
             String newSnsTopicArn,
             String newDateUpdated,
             Map<String, String> newResourceTags,
@@ -52,8 +59,8 @@ public record InfrastructureConfiguration(
             Map<String, Object> newPlacement) {
         return new InfrastructureConfiguration(
                 arn, name, newDescription, newInstanceTypes, newInstanceProfileName, newSecurityGroupIds,
-                newSubnetId, newLogging, newKeyPair, newTerminateInstanceOnFailure, newSnsTopicArn,
-                dateCreated, newDateUpdated, newResourceTags, newInstanceMetadataOptions, newPlacement,
-                tags, region);
+                newSubnetId, newLogging, newKeyPair, newTerminateInstanceOnFailure,
+                newTerminateInstanceOnCompletion, newParentInstance, newSnsTopicArn, dateCreated,
+                newDateUpdated, newResourceTags, newInstanceMetadataOptions, newPlacement, tags, region);
     }
 }

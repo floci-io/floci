@@ -227,6 +227,8 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
     public static final String PROPAGATE_TAGS_NONE = "NONE";
     /** The most tags ECS lets a resource carry, the limit a request's own tag list is held to as well. */
     static final int MAX_TAGS_PER_RESOURCE = 50;
+    private static final String CLUSTER_NAME_TAG = "aws:ecs:clusterName";
+    private static final String SERVICE_NAME_TAG = "aws:ecs:serviceName";
     /** A service deployment whose target revision's tasks are not all up yet. */
     public static final String DEPLOYMENT_STATUS_IN_PROGRESS = "IN_PROGRESS";
     /** A service deployment whose target revision is running at its requested task count. */
@@ -1646,6 +1648,18 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     /**
+     * The tags {@code enableECSManagedTags} puts on a task: its cluster's name and, for a service's task, the
+     * service's. They come on top of the {@link #taskTags} that {@link #checkTaskTagCount} counts, as AWS does not
+     * count a tag whose key starts with {@code aws:} toward the limit of a resource.
+     */
+    private static Map<String, String> managedTags(EcsCluster cluster, EcsServiceModel owningService) {
+        return owningService == null
+                ? Map.of(CLUSTER_NAME_TAG, cluster.getClusterName())
+                : Map.of(CLUSTER_NAME_TAG, cluster.getClusterName(),
+                        SERVICE_NAME_TAG, owningService.getServiceName());
+    }
+
+    /**
      * Refuses a request whose tasks would carry more tags than a resource takes, before any is launched: the tags it
      * names and the task definition's it propagates, a key in both counted once, as {@link #taskTags} merges them.
      * Every key counts, as the handler counts a request's own list, with the same refusal.
@@ -1715,15 +1729,16 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     /**
-     * @param owningServiceArn ARN of the service this task is being launched for, or {@code null}
-     *                         for a caller-driven {@code RunTask}/{@code StartTask}. Only the
-     *                         service reconciler supplies it; it is what later identifies the
-     *                         task as service-owned, since the caller-supplied {@code group}
-     *                         cannot be trusted for that.
+     * @param owningService the service this task is being launched for, or {@code null} for a
+     *                      caller-driven {@code RunTask}/{@code StartTask}. Only the service
+     *                      reconciler supplies it; its ARN is what later identifies the task as
+     *                      service-owned, since the caller-supplied {@code group} cannot be
+     *                      trusted for that.
      */
     private List<EcsTask> launchTasks(EcsCluster cluster, TaskDefinition taskDef, RunTaskRequest request,
                                        String containerInstanceArn,
-                                       String owningServiceArn, String region) {
+                                       EcsServiceModel owningService, String region) {
+        String owningServiceArn = owningService == null ? null : owningService.getServiceArn();
         // Fail loudly instead of silently launching zero containers and leaving
         // a task that looks RUNNING with nothing behind it.
         if (taskDef.getContainerDefinitions() == null || taskDef.getContainerDefinitions().isEmpty()) {
@@ -1783,6 +1798,9 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
                     null, null)));
             applyPlatform(task, taskDef, request);
             Map<String, String> taskTags = taskTags(taskDef, request);
+            if (request.isEnableECSManagedTags()) {
+                taskTags.putAll(managedTags(cluster, owningService));
+            }
             if (!taskTags.isEmpty()) {
                 task.setTags(taskTags);
             }
@@ -2058,6 +2076,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         request.setNetworkConfiguration(networkConfiguration);
         request.setPlatformVersion(platformVersion);
         request.setEnableExecuteCommand(svc.isEnableExecuteCommand());
+        request.setEnableECSManagedTags(svc.isEnableECSManagedTags());
         if (placement.capacityProviderName() != null) {
             request.setCapacityProviderStrategy(List.of(
                     new CapacityProviderStrategyItem(placement.capacityProviderName(), 1, 0)));
@@ -2071,7 +2090,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
             request.setPropagateTags(PROPAGATE_TAGS_TASK_DEFINITION);
         }
         EcsTask task = launchTasks(cluster, taskDef, request, containerInstanceArn,
-                svc.getServiceArn(), region).getFirst();
+                svc, region).getFirst();
         task.setDeploymentId(deploymentId);
         return task;
     }
@@ -2316,6 +2335,14 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         if (!hasSubnets) {
             throw new AwsException("InvalidParameterException",
                     "Network Configuration must be provided when networkMode 'awsvpc' is specified.", 400);
+        }
+        AwsVpcConfiguration vpc = networkConfiguration.getAwsvpcConfiguration();
+        if (vpc.getSubnets().stream().anyMatch(Objects::isNull)) {
+            throw new AwsException("InvalidParameterException",
+                    "subnets can not be null or have null elements.", 400);
+        }
+        if (vpc.getSecurityGroups() != null && vpc.getSecurityGroups().stream().anyMatch(Objects::isNull)) {
+            throw new AwsException("InvalidParameterException", "security group cannot be blank.", 400);
         }
     }
 
@@ -7187,6 +7214,24 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         return Stream.of(td.getTaskRoleArn(), td.getExecutionRoleArn())
                 .filter(Objects::nonNull)
                 .toList();
+    }
+
+    /**
+     * The service deployment or service revision whose ARN is {@code arn}, as {@code DescribeServiceDeployments} and
+     * {@code DescribeServiceRevisions} find it, whose members the request-resources table reads its keys from (its
+     * {@code clusterArn} and {@code serviceArn}). Only one of the caller's account and the request's Region, as ECS
+     * refuses an ARN of another ({@code AccountIDs mismatch}, {@code Invalid Region in ARN}). Reads only; empty for any
+     * other ARN.
+     */
+    @Override
+    public Optional<Object> heldRecord(String arn) {
+        if (arn == null || !AwsArnUtils.isArn(arn)
+                || !regionResolver.getAccountId().equals(AwsArnUtils.parse(arn).accountId())
+                || !regionResolver.inRequestRegion(arn)) {
+            return Optional.empty();
+        }
+        ServiceDeployment deployment = serviceDeployments.get(arn);
+        return deployment != null ? Optional.of(deployment) : Optional.ofNullable(serviceRevisionByArn(arn));
     }
 
     /**

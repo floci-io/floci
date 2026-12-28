@@ -107,7 +107,7 @@ class ImageBuilderIntegrationTest {
                 .body("{\"tags\":{\"env\":\"test\"}}")
                 .when().post("/tags/" + encodedArn)
                 .then()
-                .statusCode(200);
+                .statusCode(204);
 
         signed()
                 .urlEncodingEnabled(false)
@@ -122,7 +122,7 @@ class ImageBuilderIntegrationTest {
                 .queryParam("tagKeys", "team")
                 .when().delete("/tags/" + encodedArn)
                 .then()
-                .statusCode(200);
+                .statusCode(204);
 
         signed()
                 .urlEncodingEnabled(false)

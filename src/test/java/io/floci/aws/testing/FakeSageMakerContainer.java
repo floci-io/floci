@@ -8,8 +8,10 @@ import java.io.IOException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
-import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.function.UnaryOperator;
 
 /**
@@ -19,15 +21,18 @@ import java.util.function.UnaryOperator;
 public final class FakeSageMakerContainer implements AutoCloseable {
 
     private final HttpServer server;
-    private final List<String> requests = new ArrayList<>();
-    private final List<Headers> requestHeaders = new ArrayList<>();
-    private int status = 200;
-    private String responseType;
-    private String customAttributes;
-    private UnaryOperator<String> responder = body -> "1";
+    /** A container answers several invocations at once. */
+    private final ExecutorService workers = Executors.newVirtualThreadPerTaskExecutor();
+    private final List<String> requests = new CopyOnWriteArrayList<>();
+    private final List<Headers> requestHeaders = new CopyOnWriteArrayList<>();
+    private volatile int status = 200;
+    private volatile String responseType;
+    private volatile String customAttributes;
+    private volatile UnaryOperator<String> responder = body -> "1";
 
     private FakeSageMakerContainer(HttpServer server) {
         this.server = server;
+        server.setExecutor(workers);
         server.createContext("/invocations", exchange -> {
             String request = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
             requests.add(request);
@@ -110,5 +115,6 @@ public final class FakeSageMakerContainer implements AutoCloseable {
     @Override
     public void close() {
         server.stop(0);
+        workers.shutdownNow();
     }
 }

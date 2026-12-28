@@ -14,6 +14,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -21,6 +22,9 @@ class CreatedServiceLinkedRolesTest {
 
     private static final String UPDATE = "dynamodb:UpdateContributorInsights";
     private static final String ENABLE_STREAMING = "dynamodb:EnableKinesisStreamingDestination";
+    private static final String UPDATE_TABLE = "dynamodb:UpdateTable";
+    private static final String REPLICATION_ARN = "arn:aws:iam::111122223333:role/aws-service-role/"
+            + "replication.dynamodb.amazonaws.com/AWSServiceRoleForDynamoDBReplication";
     private static final String ROLE_ARN = "arn:aws:iam::111122223333:role/aws-service-role/"
             + "contributorinsights.dynamodb.amazonaws.com/AWSServiceRoleForDynamoDBCloudWatchContributorInsights";
 
@@ -88,6 +92,32 @@ class CreatedServiceLinkedRolesTest {
         assertEquals(Optional.of("refused"), roles.refusal(ENABLE_STREAMING, json("{\"TableName\":\"orders\"}")));
     }
 
+    /**
+     * "When you create a global table for the first time": an update adding a replica asks for the replication role,
+     * one adding none (an update or a delete of a replica, a change of throughput) asks nothing.
+     */
+    @Test
+    void anUpdateOfATableAsksForTheReplicationRoleOnlyWhenItAddsAReplica() {
+        IamAuthorizedActions.CreatedRole replication = IamAuthorizedActions.createdRoles(UPDATE_TABLE).getFirst();
+        when(iamService.serviceLinkedRole(replication.principal())).thenReturn(Optional.empty());
+        when(iamService.serviceLinkedRoleArn(replication.principal())).thenReturn(REPLICATION_ARN);
+        when(iamEnforcement.createdRoleRefusal(replication, REPLICATION_ARN)).thenReturn(Optional.of("refused"));
+
+        assertEquals(Optional.of("refused"), roles.refusal(UPDATE_TABLE, replicas("{\"Create\":{\"RegionName\":"
+                + "\"eu-west-1\"}}")));
+        assertEquals(Optional.of("refused"), roles.refusal(UPDATE_TABLE, replicas("{\"Delete\":{\"RegionName\":"
+                + "\"us-west-2\"}},{\"Create\":{\"RegionName\":\"eu-west-1\"}}")));
+        assertEquals(Optional.empty(), roles.refusal(UPDATE_TABLE, replicas("{\"Delete\":{\"RegionName\":"
+                + "\"us-west-2\"}}")));
+        assertEquals(Optional.empty(), roles.refusal(UPDATE_TABLE, replicas("{\"Update\":{\"RegionName\":"
+                + "\"us-west-2\"}}")));
+        assertEquals(Optional.empty(), roles.refusal(UPDATE_TABLE, replicas("{\"Create\":{\"RegionName\":\"\"}}")));
+        assertEquals(Optional.empty(), roles.refusal(UPDATE_TABLE, json("{\"TableName\":\"orders\","
+                + "\"BillingMode\":\"PAY_PER_REQUEST\"}")));
+        assertEquals(Optional.empty(), roles.refusal(UPDATE_TABLE, null));
+        verify(iamEnforcement, times(2)).createdRoleRefusal(replication, REPLICATION_ARN);
+    }
+
     @Test
     void anOperationCreatingNoRoleAsksNothing() {
         assertEquals(List.of(), IamAuthorizedActions.createdRoles("dynamodb:DescribeContributorInsights"));
@@ -105,6 +135,10 @@ class CreatedServiceLinkedRolesTest {
 
     private static JsonNode insights(String action) {
         return json("{\"TableName\":\"orders\",\"ContributorInsightsAction\":\"" + action + "\"}");
+    }
+
+    private static JsonNode replicas(String updates) {
+        return json("{\"TableName\":\"orders\",\"ReplicaUpdates\":[" + updates + "]}");
     }
 
     private static JsonNode json(String body) {

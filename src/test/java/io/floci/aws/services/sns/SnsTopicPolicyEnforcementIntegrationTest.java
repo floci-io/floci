@@ -108,6 +108,30 @@ class SnsTopicPolicyEnforcementIntegrationTest {
                 .statusCode(allOf(greaterThanOrEqualTo(400), lessThan(500)));
     }
 
+    /**
+     * SNS developer guide, "Grant AWS account access to a topic": once the owner's topic policy grants another account
+     * {@code sns:Publish}, "the AWS account 1111-2222-3333 will have permission to publish messages to the topic". The
+     * request acts on the owner's topic alone, so a caller whose own policy names only that topic is let through: the
+     * caller's own topic of that name, which its policy does not name, is not checked.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"json", "query"})
+    void aPublishToAnotherAccountsTopicItsPolicyGrantsActsOnThatTopicAlone(String protocol) {
+        String name = "granted-foreign-" + suffix();
+        String topicArn = createTopic(OWNER, name);
+        createTopic(OTHER, name);
+        String userName = "foreign-publisher-" + suffix();
+        String publisher = createUser(OTHER, userName, """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":"sns:Publish","Resource":"%s"}]}""".formatted(topicArn));
+        setTopicPolicy(OWNER, topicArn, """
+                {"Version":"2012-10-17","Statement":[{
+                  "Effect":"Allow","Principal":{"AWS":"arn:aws:iam::%s:user/%s"},"Action":"sns:Publish",
+                  "Resource":"%s"}]}""".formatted(OTHER, userName, topicArn));
+
+        publish(protocol, publisher, topicArn).statusCode(200);
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"json", "query"})
     void aSameAccountTopicPolicyGrantsOnItsOwn(String protocol) {

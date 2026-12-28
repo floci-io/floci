@@ -28,13 +28,15 @@ public class AthenaJsonHandler {
 
     private final AthenaService athenaService;
     private final AthenaNamedQueryService namedQueryService;
+    private final AthenaPreparedStatements preparedStatements;
     private final ObjectMapper mapper;
 
     @Inject
     public AthenaJsonHandler(AthenaService athenaService, AthenaNamedQueryService namedQueryService,
-                              ObjectMapper mapper) {
+                             AthenaPreparedStatements preparedStatements, ObjectMapper mapper) {
         this.athenaService = athenaService;
         this.namedQueryService = namedQueryService;
+        this.preparedStatements = preparedStatements;
         this.mapper = mapper;
     }
 
@@ -58,6 +60,34 @@ public class AthenaJsonHandler {
                 }
                 yield Response.ok(namedQueryService.batchGetNamedQuery(region, queryIds)).build();
             }
+            case "CreatePreparedStatement" -> {
+                String group = text(request, "WorkGroup");
+                athenaService.changeInWorkGroup(region, group, () -> preparedStatements.create(region, group,
+                        text(request, "StatementName"), text(request, "QueryStatement"),
+                        text(request, "Description")));
+                yield Response.ok(Map.of()).build();
+            }
+            case "UpdatePreparedStatement" -> {
+                String group = text(request, "WorkGroup");
+                athenaService.changeInWorkGroup(region, group, () -> preparedStatements.update(region, group,
+                        text(request, "StatementName"), text(request, "QueryStatement"),
+                        text(request, "Description")));
+                yield Response.ok(Map.of()).build();
+            }
+            case "DeletePreparedStatement" -> {
+                String group = text(request, "WorkGroup");
+                athenaService.changeInWorkGroup(region, group,
+                        () -> preparedStatements.delete(region, group, text(request, "StatementName")));
+                yield Response.ok(Map.of()).build();
+            }
+            case "GetPreparedStatement" -> Response.ok(Map.of("PreparedStatement", preparedStatements.get(region,
+                    preparedStatementGroup(request, region), text(request, "StatementName")))).build();
+            case "BatchGetPreparedStatement" -> Response.ok(preparedStatements.batchGet(region,
+                    preparedStatementGroup(request, region), strings(request, "PreparedStatementNames"))).build();
+            case "ListPreparedStatements" -> Response.ok(preparedStatements.list(region,
+                    preparedStatementGroup(request, region),
+                    Pagination.parseMaxResults(request, "MaxResults", "InvalidRequestException"),
+                    text(request, "NextToken"))).build();
             case "ListNamedQueries" -> {
                 PaginatedResult<NamedQuery> page = namedQueryService.listNamedQueries(region,
                         text(request, "WorkGroup"),
@@ -102,12 +132,17 @@ public class AthenaJsonHandler {
             case "GetQueryExecution" -> {
                 String id = JsonNodes.asText(request.get("QueryExecutionId"));
                 QueryExecution execution = athenaService.getQueryExecution(region, id);
-                JsonNode snapshot;
-                synchronized (execution) {
-                    // Completion, failure and cancellation update the status under this lock.
-                    snapshot = mapper.valueToTree(execution);
-                }
-                yield Response.ok(Map.of("QueryExecution", snapshot)).build();
+                yield Response.ok(Map.of("QueryExecution", snapshot(execution))).build();
+            }
+            case "BatchGetQueryExecution" -> {
+                AthenaService.BatchedQueryExecutions batch = athenaService.batchGetQueryExecution(region,
+                        strings(request, "QueryExecutionIds"));
+                yield Response.ok(Map.of(
+                        "QueryExecutions", batch.found().stream().map(this::snapshot).toList(),
+                        "UnprocessedQueryExecutionIds", batch.missing().stream()
+                                .map(id -> Map.of("QueryExecutionId", id, "ErrorCode", "QUERY_EXECUTION_NOT_FOUND",
+                                        "ErrorMessage", "QueryExecution " + id + " was not found"))
+                                .toList())).build();
             }
             case "GetQueryResults" -> {
                 String id = JsonNodes.asText(request.get("QueryExecutionId"));
@@ -144,7 +179,7 @@ public class AthenaJsonHandler {
                 if (maxResults != null && (!maxResults.isIntegralNumber() || !JsonNodes.canConvertToInt(maxResults))) {
                     throw new AwsException("InvalidRequestException", "Invalid MaxResults", 400);
                 }
-                int pageSize = maxResults == null ? 50 : JsonNodes.asInt(maxResults, 0);
+                int pageSize = maxResults == null ? AthenaService.DEFAULT_PAGE_SIZE : JsonNodes.asInt(maxResults, 0);
                 String nextToken = request.hasNonNull("NextToken") ? JsonNodes.asText(request.get("NextToken")) : null;
                 PaginatedResult<Map<String, Object>> page = athenaService.listWorkGroupsPage(region, pageSize, nextToken);
                 Map<String, Object> response = new LinkedHashMap<>();
@@ -213,8 +248,16 @@ public class AthenaJsonHandler {
                 String catalog = catalogName(request);
                 athenaService.requireGlueCatalog(region, catalog);
                 String database = JsonNodes.asText(request.path("DatabaseName"), JsonNodes.asText(request.path("Database"), ""));
-                yield Response.ok(Map.of("TableMetadataList",
-                        athenaService.listTableMetadata(catalog, database, text(request, "Expression")))).build();
+                PaginatedResult<Map<String, Object>> page = athenaService.listTableMetadata(region, catalog, database,
+                        text(request, "Expression"),
+                        Pagination.parseMaxResults(request, "MaxResults", "InvalidRequestException"),
+                        Pagination.parseNextToken(request, "NextToken", "InvalidRequestException"));
+                Map<String, Object> response = new LinkedHashMap<>();
+                response.put("TableMetadataList", page.items());
+                if (page.nextToken() != null) {
+                    response.put("NextToken", page.nextToken());
+                }
+                yield Response.ok(response).build();
             }
             case "GetTableMetadata" -> {
                 String catalog = catalogName(request);
@@ -234,6 +277,18 @@ public class AthenaJsonHandler {
             }
             default -> throw new AwsException("InvalidAction", "Action " + action + " is not supported", 400);
         };
+    }
+
+    private JsonNode snapshot(QueryExecution execution) {
+        // Completion, failure and cancellation update the status under this lock.
+        synchronized (execution) {
+            return mapper.valueToTree(execution);
+        }
+    }
+
+    /** The workgroup whose prepared statements a request reads, refused when it does not exist. */
+    private String preparedStatementGroup(JsonNode request, String region) {
+        return athenaService.requireStoredWorkGroup(region, text(request, "WorkGroup")).getName();
     }
 
     private static String text(JsonNode request, String field) {

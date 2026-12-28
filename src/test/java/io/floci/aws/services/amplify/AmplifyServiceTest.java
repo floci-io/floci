@@ -1,5 +1,6 @@
 package io.floci.aws.services.amplify;
 
+import io.floci.aws.config.TlsCertificateManager;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
@@ -10,6 +11,7 @@ import io.floci.aws.services.amplify.model.BackendEnvironment;
 import io.floci.aws.services.amplify.model.Branch;
 import io.floci.aws.services.amplify.model.Webhook;
 import io.floci.aws.services.s3.S3Service;
+import io.floci.aws.services.wafv2.WafV2Service;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -30,6 +32,8 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 class AmplifyServiceTest {
 
@@ -37,6 +41,8 @@ class AmplifyServiceTest {
     private static final String ACCOUNT = "000000000000";
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
+    private final TlsCertificateManager certificates = mock(TlsCertificateManager.class);
+    private final WafV2Service waf = mock(WafV2Service.class);
     private AmplifyService service;
 
     @BeforeEach
@@ -48,7 +54,25 @@ class AmplifyServiceTest {
                         new RegionResolver(REGION, ACCOUNT), mock(AmplifyBuilder.class),
                         mock(AmplifyCompute.class)),
                 new AmplifyVisits(),
-                mock(AmplifyDomainStore.class), new RegionResolver(REGION, ACCOUNT));
+                mock(AmplifyDomainStore.class), new RegionResolver(REGION, ACCOUNT), certificates, waf);
+    }
+
+    @Test
+    void siteOfABranchIsInTheServerCertificate() {
+        String appId = app("{\"name\":\"site\"}").getAppId();
+        service.createBranch(appId, json("{\"branchName\":\"main\"}"), REGION);
+
+        verify(certificates).ensureHosts(List.of("*." + appId + ".amplifyapp.localhost.floci.io",
+                "*." + appId + ".amplifyapp.localhost"));
+    }
+
+    @Test
+    void deletedAppReportsItsWebAclAndGivesItUp() {
+        App app = app("{\"name\":\"site\"}");
+        when(waf.associatedWebAclArn(app.getAppArn())).thenReturn(Optional.of("web-acl"));
+
+        assertEquals(Optional.of("web-acl"), service.deleteApp(app.getAppId(), REGION).webAclArn());
+        verify(waf).releaseResource(app.getAppArn());
     }
 
     @Test

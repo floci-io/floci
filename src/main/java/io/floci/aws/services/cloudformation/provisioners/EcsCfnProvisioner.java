@@ -66,6 +66,10 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
             Set.of(EcsService.PROPAGATE_TAGS_SERVICE, EcsService.PROPAGATE_TAGS_TASK_DEFINITION);
     /** The service tag keys the last deployment wrote: the next update removes the ones its template omits. */
     static final String SERVICE_TAG_KEYS_ATTR = "__FlociEcsServiceTagKeys";
+    /** The same for a task definition. */
+    static final String TASK_DEFINITION_TAG_KEYS_ATTR = "__FlociEcsTaskDefinitionTagKeys";
+    /** The task definition tags an update changed in place, for its rollback. */
+    static final String TASK_DEFINITION_TAGS_SNAPSHOT_ATTR = "__FlociEcsTaskDefinitionTagsSnapshot";
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final TypeReference<List<ClusterSetting>> SETTINGS = new TypeReference<>() { };
     private static final ApiShapeConverter.Rules API_SHAPE = new ApiShapeConverter.Rules(
@@ -131,11 +135,13 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
     @Override
     public UpdateCleanupResult completeUpdate(StackResource resource) {
         resource.getAttributes().remove(CfnRollback.ECS_CLUSTER_SETTINGS_SNAPSHOT_ATTR);
+        resource.getAttributes().remove(TASK_DEFINITION_TAGS_SNAPSHOT_ATTR);
         return ReplacementCleanup.complete(resource, this::delete);
     }
 
     @Override
     public void clearUpdate(StackResource resource) {
+        resource.getAttributes().remove(TASK_DEFINITION_TAGS_SNAPSHOT_ATTR);
         ReplacementCleanup.clear(resource);
     }
 
@@ -151,12 +157,14 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
         if (snapshot != null) {
             previous.getAttributes().put(CfnRollback.ECS_CLUSTER_SETTINGS_SNAPSHOT_ATTR, snapshot);
         }
+        CfnRollback.carryFailedUndoSnapshot(previous, attempted, TASK_DEFINITION_TAGS_SNAPSHOT_ATTR);
     }
 
     /**
      * A replacement is undone through the cleanup record. Without one, a cluster puts back the
      * settings snapshot its update took; with no snapshot the update changed no settings, and the
-     * name is create-only, so the idempotent create changed nothing. A service without a record was
+     * name is create-only, so the idempotent create changed nothing. A task definition without a
+     * record kept its revision, and gets back the tags the update changed. A service without one was
      * updated in place, and putting that back needs a snapshot this provisioner does not keep, so the
      * engine reports it as not rolled back, as it did for the switch.
      */
@@ -164,6 +172,9 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
     public boolean rollbackUpdate(StackResource resource) {
         if (ReplacementCleanup.rollback(resource, this::delete)) {
             return true;
+        }
+        if (TASK_DEFINITION.equals(resource.getResourceType())) {
+            return restoreTaskDefinitionTags(resource);
         }
         restoreSettingsSnapshot(resource);
         return CLUSTER.equals(resource.getResourceType());
@@ -265,14 +276,70 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /**
-     * Every property of a task definition is create-only, so an update registers a fresh revision
-     * under the same family, as CloudFormation does on AWS; the physical id is the new revision's
-     * ARN, and the displaced revision is deregistered once the stack update commits. CloudFormation
-     * hands the properties to the ECS handler without template validation, and they are read as it
-     * reads them, failing the resource where its model validation does.
+     * An update that changes no create-only property keeps the revision and applies {@code Tags} to
+     * it. Any other registers a fresh revision under the same family, as CloudFormation does on AWS;
+     * the physical id is the new revision's ARN, and the displaced revision is deregistered once the
+     * stack update commits. CloudFormation hands the properties to the ECS handler without template
+     * validation, and they are read as it reads them, failing the resource where its model
+     * validation does.
      */
     private void provisionTaskDefinition(StackResource r, JsonNode template, ProvisionContext ctx) {
+        r.getAttributes().remove(TASK_DEFINITION_TAGS_SNAPSHOT_ATTR);
         JsonNode props = new CfnPropertyTypes.HandlerReader(ctx.engine()).read(TASK_DEFINITION, template);
+        Map<String, String> tags = EcsJsonHandler.requireTags(ctx.resolveTags(props, "Tags"));
+        TaskDefinition prior = ctx.changes(TASK_DEFINITION, template).requiresReplacement()
+                ? null : priorTaskDefinition(ctx);
+        if (prior != null) {
+            r.setPhysicalId(prior.getTaskDefinitionArn());
+            updateTaskDefinitionTags(r, prior, tags, ctx);
+        } else {
+            registerTaskDefinition(r, props, tags, ctx);
+        }
+        r.getAttributes().put("TaskDefinitionArn", r.getPhysicalId());
+        Ec2Tags.recordKeys(r, TASK_DEFINITION_TAG_KEYS_ATTR, tags);
+    }
+
+    /** The active revision an update starts from, or null when there is none to keep. */
+    private TaskDefinition priorTaskDefinition(ProvisionContext ctx) {
+        if (!ctx.isUpdate()) {
+            return null;
+        }
+        try {
+            TaskDefinition prior = ecsService.describeTaskDefinition(ctx.priorPhysicalId(), ctx.region());
+            return prior != null && EcsService.STATUS_ACTIVE.equals(prior.getStatus()) ? prior : null;
+        } catch (AwsException e) {
+            if ("ClientException".equals(e.getErrorCode())) {
+                return null;
+            }
+            throw e;
+        }
+    }
+
+    /** Snapshots the tags it changes first, so its own failure or a later resource's puts them back. */
+    private void updateTaskDefinitionTags(StackResource r, TaskDefinition prior, Map<String, String> tags,
+                                          ProvisionContext ctx) {
+        Set<String> owned = Ec2Tags.ownedKeys(r, TASK_DEFINITION_TAG_KEYS_ATTR, ctx);
+        ObjectNode snapshot = MAPPER.createObjectNode();
+        Ec2Tags.snapshotOwned(snapshot, owned, tags, Objects.requireNonNullElse(prior.getTags(), Map.of()),
+                r.getAttributes().get(TASK_DEFINITION_TAG_KEYS_ATTR));
+        r.getAttributes().put(TASK_DEFINITION_TAGS_SNAPSHOT_ATTR, snapshot.toString());
+        CfnRollback.guarded(r, ctx, false, () -> { }, () -> restoreTaskDefinitionTags(r),
+                () -> reconcileTags(prior.getTaskDefinitionArn(), owned, tags));
+    }
+
+    private boolean restoreTaskDefinitionTags(StackResource resource) {
+        JsonNode snapshot = CfnRollback.updateSnapshot(resource, TASK_DEFINITION_TAGS_SNAPSHOT_ATTR);
+        if (snapshot == null) {
+            return false;
+        }
+        reconcileTags(resource.getPhysicalId(), Ec2Tags.touchedKeys(snapshot), CfnRollback.snapshotTags(snapshot));
+        Ec2Tags.restoreRecord(resource, TASK_DEFINITION_TAG_KEYS_ATTR, snapshot);
+        resource.getAttributes().remove(TASK_DEFINITION_TAGS_SNAPSHOT_ATTR);
+        return true;
+    }
+
+    private void registerTaskDefinition(StackResource r, JsonNode props, Map<String, String> tags,
+                                        ProvisionContext ctx) {
         String family = ctx.resolveOptional(props, "Family");
         if (family == null || family.isBlank()) {
             family = ctx.generatePhysicalName(r.getLogicalId(), 255, false);
@@ -290,11 +357,9 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
         request.setExecutionRoleArn(ctx.resolveOptional(props, "ExecutionRoleArn"));
         request.setRequiresCompatibilities(ctx.resolveStringList(props, "RequiresCompatibilities"));
         request.setRuntimePlatform(parseRuntimePlatform(props.path("RuntimePlatform")));
+        request.setTags(tags);
 
-        TaskDefinition td = ecsService.registerTaskDefinition(request, ctx.region());
-
-        r.setPhysicalId(td.getTaskDefinitionArn());
-        r.getAttributes().put("TaskDefinitionArn", td.getTaskDefinitionArn());
+        r.setPhysicalId(ecsService.registerTaskDefinition(request, ctx.region()).getTaskDefinitionArn());
     }
 
     /**
@@ -461,11 +526,11 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
         Set<String> touched = Ec2Tags.touched(owned, tags);
         Map<String, String> priorTags =
                 CfnRollback.valuesOf(Objects.requireNonNullElse(prior.getTags(), Map.of()), touched);
-        reconcileServiceTags(arn, owned, tags);
-        return () -> reconcileServiceTags(arn, touched, priorTags);
+        reconcileTags(arn, owned, tags);
+        return () -> reconcileTags(arn, touched, priorTags);
     }
 
-    private void reconcileServiceTags(String arn, Set<String> managedKeys, Map<String, String> desired) {
+    private void reconcileTags(String arn, Set<String> managedKeys, Map<String, String> desired) {
         CfnRollback.reconcileTags(managedKeys, desired, dropped -> ecsService.untagResource(arn, dropped),
                 declared -> ecsService.tagResource(arn, declared));
     }
@@ -517,7 +582,8 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
     /**
      * Puts a service updated in place back on the configuration {@link #restoreRequest} captured
      * when the update does not stabilize, and waits for the restored configuration to stabilize,
-     * as CloudFormation's rollback does. CloudFormationService restores the prior resource record
+     * as CloudFormation's rollback does. An update ECS refuses changed only the service's tags, so
+     * {@code restore} puts just those back. CloudFormationService restores the prior resource record
      * and reports the rollback complete unless told otherwise, so without this the stack would
      * claim a rollback while ECS still runs the failed configuration. A restore that fails or does
      * not stabilize is attached to the original failure and recorded as a rollback failure.

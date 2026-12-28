@@ -190,6 +190,7 @@ action_count_sources:
   cloudwatch: services/cloudwatch/logs/CloudWatchLogsHandler.java  # the CloudWatch Logs row; it routes the nested handlers by name
   cloudwatch#metrics:
     sources:
+      - services/cloudwatch/metrics/CloudWatchDetectorsAndRulesHandler.java
       - services/cloudwatch/metrics/CloudWatchMetricsJsonHandler.java
       - services/cloudwatch/metrics/CloudWatchMetricsQueryHandler.java
   codebuild: services/codebuild/CodeBuildJsonHandler.java
@@ -411,6 +412,7 @@ action_count_sources:
       - { path: services/ses/SesImportJobController.java, mode: rest }
       - { path: services/ses/SesInsightsController.java, mode: rest }
       - { path: services/ses/SesMetricsController.java, mode: rest }
+      - { path: services/ses/SesMultiRegionEndpointController.java, mode: rest }
       - { path: services/ses/SesRecommendationController.java, mode: rest }
       - { path: services/ses/SesReputationEntityController.java, mode: rest }
       - { path: services/ses/SesSendController.java, mode: rest }

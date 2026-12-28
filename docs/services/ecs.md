@@ -366,6 +366,11 @@ service-only option; `TASK_DEFINITION` copies the task definition's tags onto ea
 request's own `tags`, the request's value winning on a key in both; a request whose tasks would carry more than
 50 tags that way is refused with `InvalidParameterException` before any task is launched. Under IAM enforcement only the request's
 `tags` are checked (`aws:RequestTag`, `aws:TagKeys` and `ecs:TagResource`), not the propagated ones.
+With `enableECSManagedTags` on, `RunTask`, `StartTask` and a service tag each task they start with
+`aws:ecs:clusterName`, and a service with `aws:ecs:serviceName` too. These do not count toward the 50 tags, and
+changing the setting of a service leaves its running tasks as they are. A request that sets a tag whose key
+or value starts with `aws:`, or removes one with such a key, is refused with `InvalidParameterException`, as is an
+`AWS::ECS::Service` or `AWS::ECS::CapacityProvider` that declares one.
 `StartTask` requires the `containerInstances` it places onto, at most 10 of them.
 
 `RunTask` and `StartTask` answer before the task's images are pulled, as AWS does. An `awsvpc` task
@@ -1144,7 +1149,11 @@ that cluster too, which `UpdateService` acts on. A task definition ECS does not 
 `task-definition/*:*`. An operation whose action has no
 resource type in the Service Authorization Reference (`ListClusters`, `ListServices`, `DescribeTaskDefinition`,
 `DeregisterTaskDefinition`, the account settings) is checked on `*`. The roles a request passes are checked as
-`iam:PassRole` and the tags it sets as `ecs:TagResource`.
+`iam:PassRole` and the tags it sets as `ecs:TagResource`. A service deployment or revision carries `ecs:cluster` and
+`ecs:service`, the ARNs of the cluster and the service it belongs to, as its record holds them in `clusterArn` and
+`serviceArn`, so a grant conditioned on another cluster or service reaches none of its deployments or revisions. The
+same keys of a daemon's deployments and revisions, `ecs:cluster` and `ecs:daemon`, are in the generated table, but
+Floci serves no daemons.
 
 ## Configuration
 

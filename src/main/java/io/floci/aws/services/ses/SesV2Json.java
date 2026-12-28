@@ -181,6 +181,20 @@ final class SesV2Json {
         }
     }
 
+    /**
+     * The multi-region endpoint a send's body names ({@code EndpointId}), null for none. Read before the body is
+     * checked, since it decides the Region the send runs in: a body that does not parse, or names it by another JSON
+     * type, names none and is refused by the send's own checks.
+     */
+    static String endpointId(ObjectMapper objectMapper, String body) {
+        try {
+            return readOptionBody(objectMapper, body).path("EndpointId").stringValue(null);
+        } catch (AwsException ignored) {
+            // The send reads the same body again and answers what is wrong with it.
+            return null;
+        }
+    }
+
     /** The raw message a SendEmail body's Raw content carries ({@code Content.Raw.Data}), null for none. */
     static String rawMessageData(JsonNode request) {
         return request == null ? null : JsonNodes.asText(request.path("Content").path("Raw").path("Data"), null);

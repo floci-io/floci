@@ -107,7 +107,7 @@ class LaunchConfigurationUserDataStorageTest {
                 isNull(), anyList(), isNull(), isNull(), anyList(), eq(text), isNull(), eq(publicIp),
                 isNull(), eq(0), eq("us-east-1a"), isNull(), isNull(), eq(encoded),
                 anyBoolean(), isNull(), isNull(), any(), eq(false), isNull(), isNull())).thenReturn(result);
-        AutoScalingReconciler reconciler = new AutoScalingReconciler(service, ec2, mock(ElbV2Service.class));
+        AutoScalingReconciler reconciler = AutoScalingReconcilers.create(service, ec2, mock(ElbV2Service.class));
         try {
             reconciler.reconcile(group);
             assertEquals(List.of("i-created"), group.getInstances().stream().map(i -> i.getInstanceId()).toList());

@@ -1,5 +1,5 @@
 {
- "metadata": {"jsonVersion": "1.1", "targetPrefix": "ResourceGroupsTaggingAPI_20170126", "endpointPrefix": "tagging"},
+ "metadata": {"protocol": "json", "jsonVersion": "1.1", "targetPrefix": "ResourceGroupsTaggingAPI_20170126", "endpointPrefix": "tagging"},
  "operations": {
   "describeReportCreation": {"input": "DescribeReportCreationInput"},
   "getComplianceSummary": {"input": "GetComplianceSummaryInput"},

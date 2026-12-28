@@ -58,6 +58,7 @@ public class RedshiftAuthProxy {
     private final RedshiftCredentialBroker credentialBroker;
     private final RedshiftDbIdentityProvisioner identityProvisioner;
     private final String clusterAccountId;
+    private final String resourceArn;
     private volatile RoleConfiguration roleConfiguration;
 
     record RoleConfiguration(List<String> iamRoleArns, String defaultIamRoleArn) {
@@ -128,7 +129,7 @@ public class RedshiftAuthProxy {
         this(clusterKey, backendHost, backendPort, masterUsername, masterPassword, dbName, sigV4,
                 tlsCertificates, passwordValidator, s3Service, iamService, clusterAccountId, iamRoleArns,
                 handshakeTimeoutMillis, backendConnectTimeoutMillis, maxConnections, spectrumInterceptor,
-                auditLogPublisher, parquetWriter, null, null);
+                auditLogPublisher, parquetWriter, null, null, null);
     }
 
     public RedshiftAuthProxy(String clusterKey, String backendHost, int backendPort,
@@ -142,7 +143,7 @@ public class RedshiftAuthProxy {
                              int maxConnections, SpectrumInterceptor spectrumInterceptor,
                              RedshiftAuditLogPublisher auditLogPublisher, RedshiftParquetWriter parquetWriter,
                              RedshiftCredentialBroker credentialBroker,
-                             RedshiftDbIdentityProvisioner identityProvisioner) {
+                             RedshiftDbIdentityProvisioner identityProvisioner, String resourceArn) {
         this.clusterKey = clusterKey;
         this.backendHost = backendHost;
         this.backendPort = backendPort;
@@ -160,6 +161,7 @@ public class RedshiftAuthProxy {
         this.credentialBroker = credentialBroker;
         this.identityProvisioner = identityProvisioner;
         this.clusterAccountId = clusterAccountId;
+        this.resourceArn = resourceArn;
         this.roleConfiguration = new RoleConfiguration(iamRoleArns, null);
         this.handshakeTimeoutMillis = handshakeTimeoutMillis;
         this.backendConnectTimeoutMillis = backendConnectTimeoutMillis;
@@ -298,7 +300,7 @@ public class RedshiftAuthProxy {
                 backendSocket.setTcpNoDelay(true);
                 return backendSocket;
             };
-            PostgresProtocolHandler.SessionRoleHandover roleHandover = buildRoleHandover(leaseCloser);
+            PostgresProtocolHandler.SessionRoleHandover roleHandover = buildRoleHandover(leaseCloser, login);
             // iamEnabled = false: the SigV4 branch inside authenticate is never taken, so no
             // token binding is needed.
             session = PostgresProtocolHandler.authenticate(
@@ -307,6 +309,7 @@ public class RedshiftAuthProxy {
                             forLogin(passwordValidator, masterUsername, () -> login.dataApi),
                             handshakeTimeoutMillis, false, true, (user, database, params) -> {
                                 login.username = user;
+                                login.databaseUser = user;
                                 login.database = database;
                                 login.dataApi = RedshiftInternalAuth.consumeDataApiToken(params.get("application_name"));
                             }, roleHandover);
@@ -319,7 +322,7 @@ public class RedshiftAuthProxy {
                 SpectrumInterceptor bridgeSpectrum = login.dataApi ? null : spectrumInterceptor;
                 RedshiftInterceptingBridge bridge = new RedshiftInterceptingBridge(session.client(), session.backend(), s3Service, iamService,
                         clusterAccountId, roles.iamRoleArns(), bridgeSpectrum, clusterKey, login.database,
-                        roles.defaultIamRoleArn(), bridgeAudit, login.username, parquetWriter);
+                        roles.defaultIamRoleArn(), bridgeAudit, login.databaseUser, resourceArn, parquetWriter);
                 try (CopyLoadErrorLog loadErrors = new CopyLoadErrorLog(() -> openAdminConnection(login.database))) {
                     bridge.loadErrorSink(loadErrors);
                     bridge.run();
@@ -349,7 +352,8 @@ public class RedshiftAuthProxy {
         }
     }
 
-    private PostgresProtocolHandler.SessionRoleHandover buildRoleHandover(AtomicReference<Runnable> leaseCloser) {
+    private PostgresProtocolHandler.SessionRoleHandover buildRoleHandover(AtomicReference<Runnable> leaseCloser,
+                                                                          LoginAttempt login) {
         if (credentialBroker == null || identityProvisioner == null) {
             return null;
         }
@@ -372,6 +376,7 @@ public class RedshiftAuthProxy {
                         admin, clusterKey, cred.databaseRole(), cred.autoCreate(), cred.dbGroups(),
                         () -> openAdminConnection(database));
                 leaseCloser.set(prepared.releaseLease());
+                login.databaseUser = prepared.databaseRole();
                 return new PostgresProtocolHandler.HandoverOutcome(
                         prepared.databaseRole(), prepared.backendPassword(),
                         prepared.restorePassword(), prepared.releaseLease());
@@ -411,6 +416,8 @@ public class RedshiftAuthProxy {
 
     private static final class LoginAttempt {
         private String username;
+        /** The database role the session runs as, which temporary credentials name apart from the login. */
+        private String databaseUser;
         private String database;
         private boolean backendUnavailable;
         private boolean dataApi;

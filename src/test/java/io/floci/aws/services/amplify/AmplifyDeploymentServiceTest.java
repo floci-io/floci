@@ -1,6 +1,7 @@
 package io.floci.aws.services.amplify;
 
 import com.sun.net.httpserver.HttpServer;
+import io.floci.aws.config.TlsCertificateManager;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -9,6 +10,7 @@ import io.floci.aws.services.lambda.zip.ZipExtractor;
 import io.floci.aws.services.s3.PreSignedUrlGenerator;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.S3Object;
+import io.floci.aws.services.wafv2.WafV2Service;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testing.ZipFixtures;
 import org.junit.jupiter.api.BeforeEach;
@@ -75,7 +77,8 @@ class AmplifyDeploymentServiceTest {
         amplify = new AmplifyService(AccountAwareStorageBackend.inMemory(ACCOUNT),
                 AccountAwareStorageBackend.inMemory(ACCOUNT), AccountAwareStorageBackend.inMemory(ACCOUNT),
                 AccountAwareStorageBackend.inMemory(ACCOUNT), jobs, new AmplifyVisits(),
-                mock(AmplifyDomainStore.class), new RegionResolver(REGION, ACCOUNT));
+                mock(AmplifyDomainStore.class), new RegionResolver(REGION, ACCOUNT),
+                mock(TlsCertificateManager.class), mock(WafV2Service.class));
         deployments = deploymentsAt(START);
         when(s3.ownsBucket(anyString())).thenReturn(true);
         appId = amplify.createApp(json("{\"name\":\"site\"}"), REGION).getAppId();

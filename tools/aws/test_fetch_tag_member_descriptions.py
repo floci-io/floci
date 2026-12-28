@@ -47,6 +47,10 @@ def test_a_member_whose_description_gives_its_tags_to_what_the_operation_makes_a
     "A list of tag key-value pairs to be added to the resource.",
     "Tags to add to this resource.",
     "A list of tags to add or update.",
+    # Billing's, Invoicing's and Billing and Cost Management Dashboards' TagResource.
+    "A list of tag key value pairs that are associated with the resource.",
+    "Adds a tag to a resource.",
+    "The tags to add to the dashboard resource.",
 ])
 def test_a_tagging_operation_s_member_giving_its_tags_to_the_resource_it_tags_attaches(sentence):
     found = f.answer(request("ResourceTags", "attaches", "svc:TagResource"),
@@ -66,11 +70,33 @@ def test_a_member_whose_description_gives_the_tags_to_add_attaches():
     "The list of tags that a security profile uses to restrict access to resources in Amazon Connect.",
     "Tags to apply to certificates issued through this ACME endpoint.",
     "The Amazon EC2 tags on which to filter.",
+    "The tags to apply when the resource provider's resource targets are created.",
+    "The tags to apply to the IAM roles provisioned in linked accounts.",
+    "A set of tags to be associated with all resources created in the replication staging area: EC2 replication server, "
+    "EBS volumes, EBS snapshots, etc.",
+    "Request to configure Staging Area tags during Replication Settings template creation.",
+    "The tags that Image Builder applies to the Image Builder image resource that this pipeline's scheduled executions "
+    "create.",
+    "Tags that are applied to the AMI that Image Builder creates during the Build phase prior to image distribution.",
+    "The metadata tags to assign to the Amazon EC2 instance that Image Builder launches during the build process.",
+    "A map of the key-value pairs of the tag or tags to assign to the newly created devices for this environment.",
+    "Scope tags for the network migration definition to control access and organization.",
 ])
 def test_a_member_holding_tags_of_something_else_does_not_attach(sentence):
     found = f.answer(request("AllowedTags", "attaches"), page(parameter("AllowedTags", sentence)))
     assert found["attaches"] is False
     assert found["sentence"] == sentence
+
+
+@pytest.mark.parametrize("sentence", [
+    "The tags to apply to the dashboard resource for organization and management.",
+    "The tags to apply to this procurement portal preference resource.",
+    "A list of key value map specifying tags associated to the billing view being created.",
+    "The key-value pairs that can be used to tag and organize the flow.",
+])
+def test_a_create_s_member_giving_its_tags_to_the_resource_it_makes_attaches(sentence):
+    found = f.answer(request("ResourceTags", "attaches"), page(parameter("ResourceTags", sentence)))
+    assert found["attaches"] is True and found["sentence"] == sentence
 
 
 def test_a_member_saying_neither_is_refused():
@@ -135,6 +161,9 @@ def test_a_member_saying_its_tags_need_no_tagging_action_answers_nothing_and_bui
     "Tags to remove from this resource.",
     "The tags to remove.",
     "The tags to remove from the product.",
+    "The keys of the tags to remove from the dashboard resource.",
+    "Keys for the tags to be removed.",
+    "Tag keys that you remove from a resource.",
 ])
 def test_a_list_whose_description_names_the_keys_of_the_tags_removed_lists_tag_keys(sentence):
     found = f.answer(request("Keys", "keys", "svc:UntagThing"),
@@ -151,9 +180,27 @@ def test_a_list_whose_description_names_the_keys_of_the_tags_removed_lists_tag_k
     "A list of public keys to be used by the development endpoints for authentication.",
     "A list of tags keys that Redshift Identity Center applications copy to IAM Identity Center.",
     "A list of keys for session tags that you want to set as transitive.",
+    "Enter the existing custom tag keys for custom applications in your system.",
+    "The tag keys whose values are synchronized from external resources to their resource targets.",
+    "The public key portion of one or more key pairs used for SSH access to the VM cluster.",
+    "The tags keys to propagate to the S3 objects associated with read sets in the sequence store.",
+    "To have the tags that you apply to this canary also be applied to the Lambda function that the canary uses, "
+    "specify this parameter with the value lambda-function.",
 ])
 def test_a_list_of_keys_of_something_other_than_tags_removed_lists_no_tag_keys(sentence):
     assert f.answer(request("Keys", "keys", "svc:CreateThing"), page(parameter("Keys", sentence)))["keys"] is False
+
+
+def test_a_list_of_tag_keys_described_as_the_tags_themselves_lists_them_only_where_it_is_named_so_and_untags():
+    pairs = "A list of tag key value pairs that are associated with the resource."
+
+    def asked(name: str, operation: str) -> dict:
+        return f.answer(request(name, "keys", f"svc:{operation}"), page(parameter(name, pairs), operation=operation))
+
+    assert asked("resourceTagKeys", "UntagResource")["keys"] is True
+    for name, operation in (("resourceTags", "UntagResource"), ("resourceTagKeys", "UpdateThing")):
+        with pytest.raises(ValueError, match="says neither that"):
+            asked(name, operation)
 
 
 def test_a_list_of_something_else_lists_no_tag_keys_and_one_saying_neither_is_refused():
@@ -266,6 +313,28 @@ def test_a_guide_sentence_on_the_operation_answers_what_its_api_reference_does_n
         f.answer(request("ResourceTags", "attaches"), reference, guide(ADDS.replace("CreateThing", "DeleteThing")))
     built = f.build([request("ResourceTags", "attaches")], {URL: reference, GUIDE: guide(ADDS)}.__getitem__, ())
     assert built["members"] == [found]
+
+
+SCHEMA = "https://schema.cloudformation.us-east-1.amazonaws.com/aws-svc-thing.json"
+
+
+def schema(tag_property: str = "/properties/ResourceTags", on_create: bool = True, creates: str = "svc:CreateThing"):
+    return json.dumps({"typeName": "AWS::Svc::Thing", "tagging": {"tagOnCreate": on_create, "tagProperty": tag_property},
+                       "handlers": {"create": {"permissions": [creates, "svc:TagResource"]}}})
+
+
+def test_the_schema_of_what_the_operation_creates_answers_what_its_api_reference_does_not(monkeypatch):
+    monkeypatch.setitem(f.SCHEMAS, "svc:CreateThing", SCHEMA)
+    reference = page(parameter("ResourceTags", "The tag structure that contains a tag key and value."))
+    found = f.answer(request("ResourceTags", "attaches"), reference, schema())
+    assert found == {"operation": "svc:CreateThing", "parameter": "ResourceTags", "page": SCHEMA, "attaches": True,
+                     "tagProperty": "/properties/ResourceTags"}
+    # Another property, tags not given on creation, or a resource another operation creates says nothing of it.
+    for other in (schema("/properties/Tags"), schema(on_create=False), schema(creates="svc:PutThing")):
+        with pytest.raises(ValueError, match="says neither that ResourceTags holds"):
+            f.answer(request("ResourceTags", "attaches"), reference, other)
+    built = f.build([request("ResourceTags", "attaches")], {URL: reference, SCHEMA: schema()}.__getitem__, ())
+    assert built["members"] == [found] and SCHEMA in built["_source"]["pages"]
 
 
 PERMISSION_ONLY = ("<code>svc:SetThingTags</code> is a permission-only action. It is not a standalone API operation. "

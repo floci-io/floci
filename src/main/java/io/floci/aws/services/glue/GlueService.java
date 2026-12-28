@@ -498,8 +498,11 @@ public class GlueService {
         return getTableOrElse(databaseName, tableName, () -> GlueErrors.tableNotFound(tableName));
     }
 
-    /** As {@link #getTable}, but a miss is GetTable's constant "Entity Not Found", which the table-version and statistics operations share. */
-    Table getTableEntity(String databaseName, String tableName) {
+    /**
+     * As {@link #getTable}, but a miss is GetTable's constant "Entity Not Found", which the table-version and
+     * statistics operations and Athena's GetTableMetadata share.
+     */
+    public Table getTableEntity(String databaseName, String tableName) {
         return getTableOrElse(databaseName, tableName, GlueErrors::tableEntityNotFound);
     }
 

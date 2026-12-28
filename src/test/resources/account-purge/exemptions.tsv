@@ -7,11 +7,13 @@
 # Only shrink the "to do" rows: a new class that keeps account state outside its stores implements AccountPurgeable.
 config.TlsCertificateManager	no account state: the hostnames of Floci's own server certificate
 core.common.kafka.KarapaceManager	to do: REST proxy containers for the Kafka clusters of its pipes
-services.accessanalyzer.AccessAnalyzerService	storage only
 services.account.AccountRegions	storage only
 services.account.AccountService	storage only
 services.amplify.AmplifyDeploymentService	storage only
+services.amplifybackend.AmplifyBackendService	storage only
 services.amplifyuibuilder.AmplifyUiBuilderService	storage only
+services.amplifyuibuilder.AmplifyUiCodegenService	storage only
+services.amplifyuibuilder.AmplifyUiTokenService	storage only
 services.apigateway.ApiGatewayService	to do: throttle buckets and cached stage responses
 services.apigatewayv2.websocket.WebSocketConnectionManager	to do: open WebSocket connections
 services.applicationautoscaling.ApplicationAutoScalingScheduledActionScheduler	no account state: a sweep over stored records
@@ -132,6 +134,7 @@ services.redshift.RedshiftScheduledActionService	storage only
 services.redshift.RedshiftSnapshotCopyScheduler	no account state: a sweep over stored records
 services.redshift.RedshiftSnapshotScheduler	no account state: a sweep over stored records
 services.redshift.RedshiftTableRestoreService	storage only
+services.redshift.RedshiftUsageLimitService	storage only
 services.redshift.TempGroupGrantTracker	to do: temporary group grants
 services.redshift.TempRolePasswordTracker	to do: temporary role passwords
 services.redshift.spectrum.ExternalCatalogRegistry	storage only
@@ -161,6 +164,8 @@ services.resourcegroupstagging.ResourceGroupsTaggingService	storage only
 services.rolesanywhere.RolesAnywhereService	storage only
 services.route53.Route53Service	to do: zone name counts
 services.s3.S3AccessLogs	to do: access log records waiting for delivery
+services.s3vectors.S3VectorsAccessLogs	to do: access log records waiting for delivery
+services.sagemaker.SageMakerAsyncInference	to do: inferences waiting in a queue
 services.sagemaker.SageMakerEndpointManager	to do: endpoint containers
 services.sagemaker.SageMakerTrainingRunner	to do: training containers
 services.scheduler.ScheduleDispatcher	to do: schedule deliveries waiting for a retry

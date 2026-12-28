@@ -41,36 +41,44 @@ class ImageBuilderServiceTest {
     @Test
     void createGetUpdateDeleteLifecycle() {
         ObjectNode createBody = MAPPER.createObjectNode()
-                .put("name", "MyInfra-Config")
+                .put("name", "MyInfra_Config Test")
                 .put("instanceProfileName", "EC2InstanceProfileForImageBuilder")
                 .put("description", "Initial description")
                 .put("clientToken", "tok-create-1")
                 .put("subnetId", "subnet-12345")
-                .put("terminateInstanceOnFailure", true);
+                .put("terminateInstanceOnFailure", true)
+                .put("terminateInstanceOnCompletion", false)
+                .put("parentInstance", "i-0123456789abcdef0");
         createBody.putArray("instanceTypes").add("t3.medium").add("m5.large");
+        createBody.putObject("placement").put("availabilityZone", "us-east-1a");
         createBody.putObject("tags").put("env", "dev");
         createBody.putObject("resourceTags").put("owner", "platform");
 
         ObjectNode created = service.createInfrastructureConfiguration(createBody, REGION);
         String arn = created.get("infrastructureConfigurationArn").stringValue();
-        assertTrue(arn.endsWith(":imagebuilder:us-east-1:000000000000:infrastructure-configuration/myinfra-config"));
+        assertTrue(arn.endsWith(":imagebuilder:us-east-1:000000000000:infrastructure-configuration/myinfra-config-test"));
         assertEquals("tok-create-1", created.get("clientToken").stringValue());
         assertNotNull(created.get("requestId").stringValue());
 
         ObjectNode fetched = service.getInfrastructureConfiguration(arn, REGION)
                 .withObject("infrastructureConfiguration");
-        assertEquals("MyInfra-Config", fetched.get("name").stringValue());
+        assertEquals("MyInfra_Config Test", fetched.get("name").stringValue());
         assertEquals("Initial description", fetched.get("description").stringValue());
         assertEquals("EC2InstanceProfileForImageBuilder", fetched.get("instanceProfileName").stringValue());
         assertEquals("dev", fetched.path("tags").get("env").stringValue());
         assertEquals("platform", fetched.path("resourceTags").get("owner").stringValue());
         assertTrue(fetched.get("terminateInstanceOnFailure").booleanValue());
+        assertEquals(false, fetched.get("terminateInstanceOnCompletion").booleanValue());
+        assertEquals("i-0123456789abcdef0", fetched.get("parentInstance").stringValue());
+        assertEquals("us-east-1a", fetched.path("placement").get("availabilityZone").stringValue());
 
         ObjectNode updateBody = MAPPER.createObjectNode()
                 .put("infrastructureConfigurationArn", arn)
                 .put("instanceProfileName", "UpdatedProfile")
                 .put("description", "Updated description")
-                .put("clientToken", "tok-update-1");
+                .put("clientToken", "tok-update-1")
+                .put("terminateInstanceOnCompletion", true)
+                .put("parentInstance", "i-fedcba9876543210");
         ObjectNode updated = service.updateInfrastructureConfiguration(updateBody, REGION);
         assertEquals(arn, updated.get("infrastructureConfigurationArn").stringValue());
 
@@ -78,6 +86,8 @@ class ImageBuilderServiceTest {
                 .withObject("infrastructureConfiguration");
         assertEquals("UpdatedProfile", afterUpdate.get("instanceProfileName").stringValue());
         assertEquals("Updated description", afterUpdate.get("description").stringValue());
+        assertEquals(true, afterUpdate.get("terminateInstanceOnCompletion").booleanValue());
+        assertEquals("i-fedcba9876543210", afterUpdate.get("parentInstance").stringValue());
         assertEquals("dev", afterUpdate.path("tags").get("env").stringValue());
 
         ObjectNode deleted = service.deleteInfrastructureConfiguration(arn, REGION);
@@ -87,6 +97,11 @@ class ImageBuilderServiceTest {
                 () -> service.getInfrastructureConfiguration(arn, REGION));
         assertEquals("ResourceNotFoundException", notFound.getErrorCode());
         assertEquals(404, notFound.getHttpStatus());
+
+        AwsException reuseAfterDelete = assertThrows(AwsException.class,
+                () -> service.createInfrastructureConfiguration(createBody, REGION));
+        assertEquals("IdempotentParameterMismatchException", reuseAfterDelete.getErrorCode());
+        assertEquals(400, reuseAfterDelete.getHttpStatus());
     }
 
     @Test
@@ -110,15 +125,41 @@ class ImageBuilderServiceTest {
     }
 
     @Test
-    void duplicateNameWithDifferentTokenFails() {
+    void dryRunValidatesFirstThenRefusesWithoutPersisting() {
+        ObjectNode badDryRun = MAPPER.createObjectNode()
+                .put("name", "bad/name")
+                .put("instanceProfileName", "profile-a")
+                .put("clientToken", "tok-dry-bad")
+                .put("dryRun", true);
+        AwsException badValue = assertThrows(AwsException.class,
+                () -> service.createInfrastructureConfiguration(badDryRun, REGION));
+        assertEquals("InvalidParameterValueException", badValue.getErrorCode());
+        assertEquals(400, badValue.getHttpStatus());
+
+        ObjectNode dryRun = MAPPER.createObjectNode()
+                .put("name", "dry-run-infra")
+                .put("instanceProfileName", "profile-a")
+                .put("clientToken", "tok-dry")
+                .put("dryRun", true);
+        AwsException dry = assertThrows(AwsException.class,
+                () -> service.createInfrastructureConfiguration(dryRun, REGION));
+        assertEquals("DryRunOperationException", dry.getErrorCode());
+        assertEquals(412, dry.getHttpStatus());
+
+        ObjectNode list = service.listInfrastructureConfigurations(MAPPER.createObjectNode(), REGION);
+        assertEquals(0, list.path("infrastructureConfigurationSummaryList").size());
+    }
+
+    @Test
+    void duplicateNameNormalizingCaseSpaceAndUnderscoreFails() {
         ObjectNode first = MAPPER.createObjectNode()
-                .put("name", "DupConfig")
+                .put("name", "Dup Config")
                 .put("instanceProfileName", "profile-a")
                 .put("clientToken", "tok-1");
         service.createInfrastructureConfiguration(first, REGION);
 
         ObjectNode second = MAPPER.createObjectNode()
-                .put("name", "dupconfig")
+                .put("name", "dup_config")
                 .put("instanceProfileName", "profile-a")
                 .put("clientToken", "tok-2");
         AwsException ex = assertThrows(AwsException.class,
@@ -127,34 +168,55 @@ class ImageBuilderServiceTest {
     }
 
     @Test
-    void listSupportsNameFilterAndPagination() {
+    void listSupportsCaseSensitiveWildcardFilterPlacementAndMax100() {
         for (int i = 1; i <= 3; i++) {
             ObjectNode body = MAPPER.createObjectNode()
-                    .put("name", "infra-" + i)
+                    .put("name", "Infra-" + i)
                     .put("instanceProfileName", "profile-" + i)
                     .put("clientToken", "tok-" + i);
+            body.putObject("placement").put("availabilityZone", "us-east-1a");
             service.createInfrastructureConfiguration(body, REGION);
         }
 
         ObjectNode page1Req = MAPPER.createObjectNode().put("maxResults", 2);
         ObjectNode page1 = service.listInfrastructureConfigurations(page1Req, REGION);
         assertEquals(2, page1.path("infrastructureConfigurationSummaryList").size());
+        assertEquals("us-east-1a",
+                page1.path("infrastructureConfigurationSummaryList").get(0)
+                        .path("placement").get("availabilityZone").stringValue());
         assertNotNull(page1.get("nextToken"));
 
-        ObjectNode page2Req = MAPPER.createObjectNode()
-                .put("maxResults", 2)
-                .put("nextToken", page1.get("nextToken").stringValue());
-        ObjectNode page2 = service.listInfrastructureConfigurations(page2Req, REGION);
-        assertEquals(1, page2.path("infrastructureConfigurationSummaryList").size());
+        ObjectNode max100 = MAPPER.createObjectNode().put("maxResults", 100);
+        assertEquals(3, service.listInfrastructureConfigurations(max100, REGION)
+                .path("infrastructureConfigurationSummaryList").size());
+
+        ObjectNode max101 = MAPPER.createObjectNode().put("maxResults", 101);
+        assertEquals("InvalidParameterValueException",
+                assertThrows(AwsException.class,
+                        () -> service.listInfrastructureConfigurations(max101, REGION)).getErrorCode());
+
+        ObjectNode unknownFilterReq = MAPPER.createObjectNode();
+        unknownFilterReq.putArray("filters").addObject().put("name", "unknown")
+                .putArray("values").add("foo");
+        assertEquals("InvalidParameterValueException",
+                assertThrows(AwsException.class,
+                        () -> service.listInfrastructureConfigurations(unknownFilterReq, REGION)).getErrorCode());
 
         ObjectNode filterReq = MAPPER.createObjectNode();
         ArrayNode filters = filterReq.putArray("filters");
-        ObjectNode nameFilter = filters.addObject().put("name", "name");
-        nameFilter.putArray("values").add("infra-2");
-        ObjectNode filtered = service.listInfrastructureConfigurations(filterReq, REGION);
-        assertEquals(1, filtered.path("infrastructureConfigurationSummaryList").size());
-        assertEquals("infra-2",
-                filtered.path("infrastructureConfigurationSummaryList").get(0).get("name").stringValue());
+        filters.addObject().put("name", "name").putArray("values").add("Infra-*");
+        assertEquals(3, service.listInfrastructureConfigurations(filterReq, REGION)
+                .path("infrastructureConfigurationSummaryList").size());
+
+        ObjectNode wrongCase = MAPPER.createObjectNode();
+        wrongCase.putArray("filters").addObject().put("name", "name").putArray("values").add("infra-2");
+        assertEquals(0, service.listInfrastructureConfigurations(wrongCase, REGION)
+                .path("infrastructureConfigurationSummaryList").size());
+
+        ObjectNode containsFilter = MAPPER.createObjectNode();
+        containsFilter.putArray("filters").addObject().put("name", "name").putArray("values").add("*fra-2*");
+        assertEquals(1, service.listInfrastructureConfigurations(containsFilter, REGION)
+                .path("infrastructureConfigurationSummaryList").size());
     }
 
     @Test
@@ -178,26 +240,36 @@ class ImageBuilderServiceTest {
     }
 
     @Test
-    void missingRequiredParametersRejected() {
+    void missingRequiredAndBadValuesReturnAwsErrorCodes() {
         ObjectNode missingName = MAPPER.createObjectNode()
                 .put("instanceProfileName", "profile-a")
                 .put("clientToken", "tok");
-        assertEquals("InvalidParameterException",
-                assertThrows(AwsException.class,
-                        () -> service.createInfrastructureConfiguration(missingName, REGION)).getErrorCode());
+        AwsException exName = assertThrows(AwsException.class,
+                () -> service.createInfrastructureConfiguration(missingName, REGION));
+        assertEquals("InvalidRequestException", exName.getErrorCode());
+        assertTrue(exName.getMessage().contains("['name']"));
 
         ObjectNode missingProfile = MAPPER.createObjectNode()
                 .put("name", "no-profile")
                 .put("clientToken", "tok");
-        assertEquals("InvalidParameterException",
+        assertEquals("InvalidRequestException",
                 assertThrows(AwsException.class,
                         () -> service.createInfrastructureConfiguration(missingProfile, REGION)).getErrorCode());
 
         ObjectNode missingToken = MAPPER.createObjectNode()
                 .put("name", "no-token")
                 .put("instanceProfileName", "profile-a");
-        assertEquals("InvalidParameterException",
+        assertEquals("InvalidRequestException",
                 assertThrows(AwsException.class,
                         () -> service.createInfrastructureConfiguration(missingToken, REGION)).getErrorCode());
+
+        ObjectNode emptyDesc = MAPPER.createObjectNode()
+                .put("name", "valid-name")
+                .put("instanceProfileName", "profile-a")
+                .put("clientToken", "tok-desc")
+                .put("description", "");
+        assertEquals("InvalidParameterValueException",
+                assertThrows(AwsException.class,
+                        () -> service.createInfrastructureConfiguration(emptyDesc, REGION)).getErrorCode());
     }
 }

@@ -240,6 +240,7 @@ def build(documents: list[dict], provenance: str, data: Path, botocore: str) -> 
             "note": "make iam-passed-network-connectors-check re-derives every member from botocore; "
                     "make iam-passed-network-connectors-verify checks every operation against AWS.",
         },
+        "action": ":".join(ACTION),
         "namespaces": {namespace: sorted(clients) for namespace, clients in sorted(namespaces.items())},
         "operations": operations,
     }
@@ -248,7 +249,7 @@ def build(documents: list[dict], provenance: str, data: Path, botocore: str) -> 
 def render(document: dict) -> str:
     """The document with one operation to a line and one connector to a line under it."""
     lines = ["{"]
-    for key in ("_source", "namespaces"):
+    for key in ("_source", "action", "namespaces"):
         lines.append(f'  "{key}": {json.dumps(document[key])},')
     lines.append('  "operations": {')
     operations = list(document["operations"].items())
@@ -277,6 +278,8 @@ def validate(document: dict) -> list[str]:
         return ["namespaces is missing or empty"]
     if not isinstance(operations, dict) or not operations:
         return ["operations is missing or empty"]
+    if document.get("action") != ":".join(ACTION):
+        problems.append(f"action is not {':'.join(ACTION)}, which the file lists the operations of")
     if list(namespaces) != sorted(namespaces):
         problems.append("namespaces is not sorted")
     if list(operations) != sorted(operations):

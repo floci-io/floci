@@ -23,8 +23,11 @@ Configuration key: `floci.services.imagebuilder.enabled` (default `true`, enviro
 
 ## Notes
 
-- Infrastructure configuration ARNs use the lowercase-normalized `name`, scoped to the request's account, Region, and partition: `arn:<partition>:imagebuilder:<region>:<account>:infrastructure-configuration/<normalized-name>`.
-- `CreateInfrastructureConfiguration` and `UpdateInfrastructureConfiguration` require `clientToken` and enforce idempotency: retrying with the same token and identical parameters returns the original response, while reusing a token with different parameters fails with `IdempotentParameterMismatchException`.
+- Infrastructure configuration ARNs normalize `name` (lowercase, spaces and underscores replaced with `-`) while keeping the original `name` spelling on the stored record: `arn:<partition>:imagebuilder:<region>:<account>:infrastructure-configuration/<normalized-name>`.
+- `CreateInfrastructureConfiguration` and `UpdateInfrastructureConfiguration` require `clientToken` and enforce idempotency: retrying with the same token and identical parameters returns the original response, while reusing a token with different parameters or after the resource is deleted fails with `IdempotentParameterMismatchException`.
+- `dryRun: true` validates all parameters first and then returns `DryRunOperationException` (`412`) without modifying state.
+- Missing required fields return `InvalidRequestException` (`400`), and invalid values (including invalid `name` pattern, empty `description`, `maxResults` outside `1..100`, unknown filter names, and bad `nextToken`) return `InvalidParameterValueException` (`400`).
+- `ListInfrastructureConfigurations` defaults `maxResults` to `25` (max `100`), supports case-sensitive `name` filters with `*` wildcards, and includes `placement` in each summary.
 - `GetInfrastructureConfiguration` returns `ResourceNotFoundException` (`404`) for an unknown ARN (matching what Terraform expects when detecting deleted resources).
-- `TagResource`, `UntagResource`, and `ListTagsForResource` are served through the shared `/tags/{resourceArn}` endpoint.
+- `TagResource`, `UntagResource`, and `ListTagsForResource` are served through the shared `/tags/{resourceArn}` endpoint; tag and untag return `204` with an empty body.
 - Image builds are not yet supported: `CreateImage` and `StartImagePipelineExecution` fail with `UnsupportedOperation` (`400`).

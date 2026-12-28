@@ -70,8 +70,43 @@ def test_metadata_keeps_what_a_request_is_written_and_signed_with():
                              endpointPrefix="api.svc", uid="svc-2020", apiVersion="2020-01-01",
                              protocols=["smithy-rpc-v2-cbor", "json"]))
 
-    assert reduced["metadata"] == {"jsonVersion": "1.0", "targetPrefix": "Svc_1", "endpointPrefix": "api.svc",
-                                   "signingName": "svc"}
+    assert reduced["metadata"] == {"protocol": "json", "jsonVersion": "1.0", "targetPrefix": "Svc_1",
+                                   "endpointPrefix": "api.svc", "signingName": "svc"}
+
+
+def test_a_rest_json_model_keeps_where_each_part_of_a_request_goes():
+    shapes = {
+        "PutRequest": {"type": "structure", "payload": "Body", "members": {
+            "Name": {"shape": "Name", "location": "uri", "locationName": "name"},
+            "Tags": {"shape": "Name", "location": "header", "locationName": "x-tags", "jsonvalue": True},
+            "Body": {"shape": "Body", "locationName": "body"}}},
+        "Name": {"type": "string"},
+        "Body": {"type": "structure", "members": {"Size": {"shape": "Size", "locationName": "size"}}},
+        "Size": {"type": "integer"}}
+    put = operation("PutRequest", "PUT", "/things/{name}")
+    reduced = r.reduce(model({"PutThing": put, "ListThings": operation(method="GET", uri="/things")}, shapes,
+                             protocol="rest-json", jsonVersion="1.1", endpointPrefix="svc"))
+
+    assert reduced["metadata"] == {"protocol": "rest-json", "endpointPrefix": "svc"}
+    assert reduced["operations"] == {"listThings": {"method": "GET", "uri": "/things"},
+                                     "putThing": {"method": "PUT", "uri": "/things/{name}", "input": "PutRequest"}}
+    assert reduced["shapes"]["PutRequest"] == {"type": "structure", "payload": "Body", "members": {
+        "Name": {"shape": "string", "location": "uri", "locationName": "name"},
+        "Tags": {"shape": "string", "location": "header", "locationName": "x-tags", "jsonvalue": True},
+        "Body": {"shape": "Body", "locationName": "body"}}}
+    assert reduced["shapes"]["Body"]["members"] == {"Size": {"shape": "integer", "locationName": "size"}}
+
+
+def test_an_operation_that_takes_an_event_stream_is_left_out():
+    shapes = {
+        "TalkRequest": {"type": "structure", "payload": "Body", "members": {"Body": {"shape": "Talk"}}},
+        "Talk": {"type": "structure", "members": {"Chunk": {"shape": "Chunk"}}, "eventstream": True},
+        "Chunk": {"type": "structure", "members": {}, "event": True}}
+    operations = {"Talk": operation("TalkRequest"), "Listen": operation()}
+    reduced = r.reduce(model(operations, shapes, protocol="rest-json", endpointPrefix="svc"))
+
+    assert list(reduced["operations"]) == ["listen"]
+    assert reduced["shapes"] == {}
 
 
 def test_an_operation_that_does_not_start_with_a_capital_is_refused():
@@ -100,7 +135,7 @@ def test_check_names_a_stale_file_and_a_file_of_no_model(tmp_path, monkeypatch):
     monkeypatch.setattr(r, "load_models", lambda data: {
         "svc": model({"PutThing": operation("PutRequest")}, SHAPES, endpointPrefix="svc"),
         "other": model({}, {}, endpointPrefix="other"),
-        "rest": model({}, {}, endpointPrefix="svc", protocol="rest-json")})
+        "query": model({}, {}, endpointPrefix="svc", protocol="query")})
     monkeypatch.setattr(r, "served_scopes", lambda: {"svc"})
     output = tmp_path / "out"
 
@@ -134,10 +169,12 @@ def test_a_model_is_kept_when_floci_serves_the_scope_its_requests_are_signed_wit
     assert sorted(r.served(models, {"a", "b", "c"})) == ["byPrefix", "bySigningName"]
 
 
-@pytest.mark.parametrize("metadata, speaks", [
-    ({"protocol": "json"}, True), ({"protocol": "query", "protocols": ["query", "json"]}, True),
-    ({"protocol": "rest-json"}, False), ({"protocol": "query", "protocols": ["query"]}, False)])
-def test_a_model_is_written_when_its_service_speaks_an_aws_json_protocol(metadata, speaks):
+@pytest.mark.parametrize("metadata, protocol", [
+    ({"protocol": "json"}, "json"), ({"protocol": "query", "protocols": ["query", "json"]}, "json"),
+    ({"protocol": "rest-json"}, "rest-json"), ({"protocol": "rest-json", "protocols": ["rest-json", "json"]}, "json"),
+    ({"protocol": "query", "protocols": ["query"]}, None), ({"protocol": "rest-xml"}, None)])
+def test_a_model_is_written_in_an_aws_json_protocol_else_in_rest_json(metadata, protocol):
     models = {"svc": model({}, {}, endpointPrefix="svc", **metadata)}
 
-    assert list(r.written(models, {"svc"})) == (["svc"] if speaks else [])
+    assert r.protocol_of(models["svc"]) == protocol
+    assert list(r.written(models, {"svc"})) == (["svc"] if protocol else [])

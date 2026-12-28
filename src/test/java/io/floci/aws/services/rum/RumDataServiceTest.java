@@ -4,14 +4,13 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsService;
 import io.floci.aws.services.rum.model.RumEvent;
 import io.floci.aws.testing.ManualClock;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
-import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
@@ -43,9 +42,11 @@ class RumDataServiceTest {
 
     @BeforeEach
     void setUp() {
-        StorageFactory storage = new InMemoryFactory();
-        monitors = new RumService(storage, new RegionResolver(REGION, ACCOUNT));
-        data = new RumDataService(storage, monitors, mapper, clock);
+        StorageFactory storage = new InMemoryStorageFactory(ACCOUNT);
+        RegionResolver regions = new RegionResolver(REGION, ACCOUNT);
+        monitors = new RumService(storage, regions);
+        data = new RumDataService(storage, monitors, new RumMetricsService(storage, monitors,
+                new CloudWatchMetricsService(storage, regions)), mapper, clock);
         monitorId = monitors.createAppMonitor(REGION, mapper.createObjectNode().put("Name", NAME)
                 .put("Domain", "example.com")).getId();
     }
@@ -221,17 +222,5 @@ class RumDataServiceTest {
 
     private static void assertCode(String code, Executable call) {
         assertEquals(code, assertThrows(AwsException.class, call).getErrorCode());
-    }
-
-    private static final class InMemoryFactory extends StorageFactory {
-        private InMemoryFactory() {
-            super(null, null);
-        }
-
-        @Override
-        public <V> AccountAwareStorageBackend<V> create(String serviceName, String fileName,
-                                                       TypeReference<Map<String, V>> typeReference) {
-            return AccountAwareStorageBackend.inMemory(ACCOUNT);
-        }
     }
 }

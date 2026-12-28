@@ -10,6 +10,7 @@ import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.RequestShapeCheck;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.common.StarWildcard;
 import io.floci.aws.core.common.StoredResourceArns;
@@ -823,8 +824,42 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
                         + "' at 'targets." + (i + 1) + ".member." + field
                         + "' failed to satisfy constraint: Member must have " + constraint);
             }
+            if (target.getEcsParameters() != null) {
+                requireList(target.getEcsParameters().getCapacityProviderStrategy());
+                requireList(target.getEcsParameters().getTags());
+                validateEcsTags(target.getEcsParameters().getTags(), "targets." + (i + 1) + ".member.");
+            }
             validateTargetArn(target.getRoleArn(), "iam");
             validateTargetArn(arn, "sqs");
+        }
+    }
+
+    /** Refuses a value the API models as a list when it has another shape, which {@code RunTask} would never see. */
+    private static void requireList(JsonNode value) {
+        if (value == null || value.isNull() || value.isArray()) {
+            return;
+        }
+        RequestShapeCheck.Messages wording = RequestShapeCheck.UNMEASURED_WORDING;
+        throw new AwsException(wording.errorCode(),
+                value.isObject() ? wording.objectNotExpected() : wording.scalarForList().member(), 400);
+    }
+
+    /** Holds an ECS target's tags to the lengths the API model gives {@code TagKey} and {@code TagValue}. */
+    private static void validateEcsTags(JsonNode tags, String path) {
+        if (tags == null) {
+            return;
+        }
+        for (int i = 0; i < tags.size(); i++) {
+            String member = path + "ecsParameters.tags." + (i + 1) + ".member.";
+            String violation = SmithyValidationErrors.lengthOutOfRange(
+                    member + "key", JsonNodes.asText(tags.path(i).path("Key")), 1, 128);
+            if (violation == null) {
+                violation = SmithyValidationErrors.lengthOutOfRange(
+                        member + "value", JsonNodes.asText(tags.path(i).path("Value")), 0, 256);
+            }
+            if (violation != null) {
+                throw SmithyValidationErrors.validationException(violation);
+            }
         }
     }
 

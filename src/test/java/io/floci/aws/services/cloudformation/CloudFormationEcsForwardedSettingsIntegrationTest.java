@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.services.ec2.Ec2Service;
+import io.floci.aws.testing.CfnRequests;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.RestAssuredJsonUtils;
@@ -363,7 +364,8 @@ class CloudFormationEcsForwardedSettingsIntegrationTest {
                 {"cluster": "%s", "tasks": ["%s"], "include": ["TAGS"]}
                 """.formatted(name, task))
             .body("tasks[0].enableExecuteCommand", equalTo(true))
-            .body("tasks[0].tags", containsInAnyOrder(tag("team", "core"), tag("env", "dev")));
+            .body("tasks[0].tags", containsInAnyOrder(tag("team", "core"), tag("env", "dev"),
+                    tag("aws:ecs:clusterName", name), tag("aws:ecs:serviceName", name + "-svc")));
     }
 
     @Test
@@ -376,13 +378,60 @@ class CloudFormationEcsForwardedSettingsIntegrationTest {
                 """.formatted(arn));
 
         updateServiceStack(name, 1, TEAM_TAG);
-        serviceTags(arn).body("tags", containsInAnyOrder(tag("team", "platform"), tag("owner", "ops")));
+        tagsOf(arn).body("tags", containsInAnyOrder(tag("team", "platform"), tag("owner", "ops")));
 
         updateServiceStack(name, 1);
-        serviceTags(arn).body("tags", contains(tag("owner", "ops")));
+        tagsOf(arn).body("tags", contains(tag("owner", "ops")));
     }
 
-    private static ValidatableResponse serviceTags(String arn) {
+    @Test
+    void updateStack_taskDefinitionTags_changeInPlaceAndAnyOtherChangeRegistersATaggedRevision() {
+        String name = stackName();
+        submitTaskDefinition("CreateStack", name, "256", TEAM_AND_ENV_TAGS, "", "CREATE_COMPLETE");
+        String first = taskDefinitionArn(name);
+        tagsOf(first).body("tags", containsInAnyOrder(tag("team", "core"), tag("env", "dev")));
+        ecs("TagResource", """
+                {"resourceArn": "%s", "tags": [{"key": "owner", "value": "ops"}]}
+                """.formatted(first));
+
+        submitTaskDefinition("UpdateStack", name, "256", TEAM_TAG, "", "UPDATE_COMPLETE");
+        assertEquals(first, taskDefinitionArn(name));
+        tagsOf(first).body("tags", containsInAnyOrder(tag("team", "platform"), tag("owner", "ops")));
+
+        submitTaskDefinition("UpdateStack", name, "512", TEAM_TAG, "", "UPDATE_COMPLETE");
+        String second = taskDefinitionArn(name);
+        assertEquals(first.replaceAll(":1$", ":2"), second);
+        tagsOf(second).body("tags", contains(tag("team", "platform")));
+    }
+
+    @Test
+    void updateStack_thatFailsLater_putsTheTaskDefinitionTagsBack() {
+        String name = stackName();
+        submitTaskDefinition("CreateStack", name, "256", TEAM_AND_ENV_TAGS, "", "CREATE_COMPLETE");
+
+        submitTaskDefinition("UpdateStack", name, "256", TEAM_TAG, CfnStackWaits.failingResourceAfter("TaskDef"),
+                "UPDATE_ROLLBACK_COMPLETE");
+
+        tagsOf(taskDefinitionArn(name))
+            .body("tags", containsInAnyOrder(tag("team", "core"), tag("env", "dev")));
+    }
+
+    private static void submitTaskDefinition(String action, String stackName, String cpu, String tags, String later,
+                                             String status) {
+        submitTemplate(action, stackName, """
+                {"Resources": {"TaskDef": {"Type": "AWS::ECS::TaskDefinition", "Properties": {
+                  "Family": "%s-td", "Cpu": "%s", "Memory": "1024", %s,
+                  "ContainerDefinitions": [{"Name": "app", "Image": "app:v1"}]
+                }}%s}}
+                """.formatted(stackName, cpu, tags, later));
+        assertEquals(status, CfnStackWaits.awaitTerminal(stackName).status());
+    }
+
+    private static String taskDefinitionArn(String stackName) {
+        return CfnRequests.physicalIdUnauthenticated(stackName, "TaskDef");
+    }
+
+    private static ValidatableResponse tagsOf(String arn) {
         return ecs("ListTagsForResource", "{\"resourceArn\": \"%s\"}".formatted(arn));
     }
 
