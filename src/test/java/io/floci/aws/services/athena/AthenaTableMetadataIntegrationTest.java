@@ -12,6 +12,7 @@ import org.junit.jupiter.api.function.Executable;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.athena.AthenaClient;
 import software.amazon.awssdk.services.athena.model.Database;
+import software.amazon.awssdk.services.athena.model.DatabaseAttributes;
 import software.amazon.awssdk.services.athena.model.InvalidRequestException;
 import software.amazon.awssdk.services.athena.model.ListTableMetadataRequest;
 import software.amazon.awssdk.services.athena.model.ListTableMetadataResponse;
@@ -36,6 +37,7 @@ import static io.floci.aws.services.athena.AthenaTableMetadataFixtures.relayedRe
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.contains;
+import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasKey;
 import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -72,14 +74,24 @@ class AthenaTableMetadataIntegrationTest {
     }
 
     @Test
-    void sdkReadsADatabase() {
-        GlueCatalogFixtures.withCatalog(ACCOUNT, "get_database_", (glue, database) -> {
-            glue.updateDatabase(request -> request.name(database).databaseInput(input -> input.name(database)
-                    .description("Returned orders").locationUri("s3://bucket/returns/")
-                    .parameters(Map.of("owner", "Alice"))));
+    void sdkReadsAndListsADatabase() {
+        withDescribedDatabase((client, database) -> {
+            assertEquals(database, readDatabase(client, database.name()));
+            assertEquals(database, listedDatabase(client, database.name()));
+            assertEquals(Database.builder().name(database.name()).build(),
+                    listedDatabase(client, database.name(), DatabaseAttributes.NAME));
+        });
+    }
 
-            withAthena(client -> assertEquals(Database.builder().name(database).description("Returned orders")
-                    .parameters(Map.of("owner", "Alice")).build(), readDatabase(client, database)));
+    @Test
+    void theRestRouteListsADatabaseWithTheAttributesAskedFor() {
+        withDescribedDatabase((client, database) -> {
+            String listed = "DatabaseList.find { it.Name == '" + database.name() + "' }";
+
+            restRead("", Map.of()).body(listed, equalTo(Map.of("Name", database.name(),
+                    "Description", database.description(), "Parameters", database.parameters())));
+            restRead("", Map.of("AttributesToGet", "NAME"))
+                    .body(listed, equalTo(Map.of("Name", database.name())));
         });
     }
 
@@ -158,12 +170,17 @@ class AthenaTableMetadataIntegrationTest {
     }
 
     private static ValidatableResponse restListing(String database, Map<String, ?> query) {
+        return restRead("/" + database + "/tables", query);
+    }
+
+    /** Reads the route {@code path} below the databases of the default catalog. */
+    private static ValidatableResponse restRead(String path, Map<String, ?> query) {
         return given()
                 .header("Authorization", "AWS4-HMAC-SHA256 Credential=" + ACCOUNT
                         + "/20260101/us-east-1/athena/aws4_request")
                 .queryParams(query)
             .when()
-                .get("/data-catalogs/AwsDataCatalog/databases/" + database + "/tables")
+                .get("/data-catalogs/AwsDataCatalog/databases" + path)
             .then()
                 .statusCode(200);
     }
@@ -173,6 +190,12 @@ class AthenaTableMetadataIntegrationTest {
                 .databaseName(database)).database();
     }
 
+    private static Database listedDatabase(AthenaClient client, String database, DatabaseAttributes... attributes) {
+        return client.listDatabases(request -> request.catalogName(AthenaService.DEFAULT_CATALOG)
+                .attributesToGet(attributes)).databaseList().stream()
+                .filter(listed -> listed.name().equals(database)).findFirst().orElseThrow();
+    }
+
     private static List<String> tableNames(AthenaClient client, String database, String expression) {
         return tableNames(client.listTableMetadata(request -> request.catalogName(AthenaService.DEFAULT_CATALOG)
                 .databaseName(database).expression(expression)));
@@ -180,6 +203,19 @@ class AthenaTableMetadataIntegrationTest {
 
     private static List<String> tableNames(ListTableMetadataResponse page) {
         return page.tableMetadataList().stream().map(TableMetadata::name).toList();
+    }
+
+    /** Runs {@code action} with a database as Athena returns it. Glue also holds a location for it. */
+    private static void withDescribedDatabase(BiConsumer<AthenaClient, Database> action) {
+        GlueCatalogFixtures.withCatalog(ACCOUNT, "described_database_", (glue, name) -> {
+            Database database = Database.builder().name(name).description("Returned orders")
+                    .parameters(Map.of("owner", "Alice")).build();
+            glue.updateDatabase(request -> request.name(name).databaseInput(input -> input.name(name)
+                    .description(database.description()).locationUri("s3://bucket/returns/")
+                    .parameters(database.parameters())));
+
+            withAthena(client -> action.accept(client, database));
+        });
     }
 
     private static void withTables(BiConsumer<AthenaClient, String> action) {

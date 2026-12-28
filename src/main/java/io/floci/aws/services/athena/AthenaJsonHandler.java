@@ -242,7 +242,8 @@ public class AthenaJsonHandler {
             case "ListDatabases" -> {
                 String catalog = catalogName(request);
                 athenaService.requireGlueCatalog(region, catalog);
-                yield Response.ok(Map.of("DatabaseList", athenaService.listDatabases(catalog))).build();
+                yield Response.ok(Map.of("DatabaseList",
+                        athenaService.listDatabases(strings(request, "AttributesToGet")))).build();
             }
             case "GetDatabase" -> {
                 String catalog = catalogName(request);
