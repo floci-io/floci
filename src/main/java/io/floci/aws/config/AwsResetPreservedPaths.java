@@ -25,9 +25,15 @@ public class AwsResetPreservedPaths implements ResetPreservedPaths {
     public Set<Path> paths() {
         Set<Path> paths = new HashSet<>();
         paths.add(Path.of(config.storage().persistentPath(), PricingService.AWS_PRICE_LIST_DIRECTORY));
-        Stream.of(config.aiMockConfigFile(), config.services().stepfunctions().mockConfigFile(),
-                        config.services().pricing().snapshotPath())
+        Stream.of(config.aiMockConfigFile(),
+                        config.services().stepfunctions().mockConfigFile(),
+                        config.services().pricing().snapshotPath(),
+                        config.services().iam().partnerPermissionBoundariesPath(),
+                        config.services().ec2().managedPrefixListCatalogPath(),
+                        config.services().appsync().trustedCognitoPoolsFile(),
+                        config.storage().regionMigrationFile())
                 .flatMap(Optional::stream)
+                .filter(value -> !value.isBlank())
                 .map(Path::of)
                 .forEach(paths::add);
         return paths;

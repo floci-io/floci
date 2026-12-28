@@ -329,11 +329,22 @@ class EmulatorInfoControllerTest {
         Path aiFixture = Files.writeString(tempDir.resolve("ai-mock-config.json"), "{}");
         Path sfnFixture = Files.writeString(tempDir.resolve("sfn-mock-config.json"), "{}");
         Path pricingSnapshot = Files.writeString(tempDir.resolve("pricing-snapshot.json"), "{}");
+        Path partnerBoundaries = Files.writeString(tempDir.resolve("partner-boundaries.json"), "{}");
+        Path prefixLists = Files.writeString(tempDir.resolve("managed-prefix-lists.json"), "{}");
+        Path cognitoPools = Files.writeString(tempDir.resolve("trusted-cognito-pools.json"), "{}");
+        Path regionMigration = Files.writeString(tempDir.resolve("region-migration.json"), "{}");
         EmulatorConfig resetConfig = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(resetConfig.storage().persistentPath()).thenReturn(tempDir.toString());
         when(resetConfig.aiMockConfigFile()).thenReturn(Optional.of(aiFixture.toString()));
         when(resetConfig.services().stepfunctions().mockConfigFile()).thenReturn(Optional.of(sfnFixture.toString()));
         when(resetConfig.services().pricing().snapshotPath()).thenReturn(Optional.of(pricingSnapshot.toString()));
+        when(resetConfig.services().iam().partnerPermissionBoundariesPath())
+                .thenReturn(Optional.of(partnerBoundaries.toString()));
+        when(resetConfig.services().ec2().managedPrefixListCatalogPath())
+                .thenReturn(Optional.of(prefixLists.toString()));
+        when(resetConfig.services().appsync().trustedCognitoPoolsFile())
+                .thenReturn(Optional.of(cognitoPools.toString()));
+        when(resetConfig.storage().regionMigrationFile()).thenReturn(Optional.of(regionMigration.toString()));
         when(resettables.iterator()).thenReturn(List.<Resettable>of().iterator());
         when(containerTeardowns.iterator()).thenReturn(List.<ContainerTeardown>of().iterator());
 
@@ -351,6 +362,10 @@ class EmulatorInfoControllerTest {
         assertTrue(Files.exists(aiFixture));
         assertTrue(Files.exists(sfnFixture));
         assertTrue(Files.exists(pricingSnapshot));
+        assertTrue(Files.exists(partnerBoundaries));
+        assertTrue(Files.exists(prefixLists));
+        assertTrue(Files.exists(cognitoPools));
+        assertTrue(Files.exists(regionMigration));
     }
 
     private StorageSettings persistentSettings() {
