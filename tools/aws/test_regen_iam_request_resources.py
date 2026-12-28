@@ -2728,21 +2728,30 @@ def test_the_vendored_file_is_well_formed():
     # Lambda is read whole: a partial ARN names a function, a provisioned concurrency config acts on the version or
     # alias its Qualifier names, the action the reference gives it, and AddPermission's SourceAccount is its source's.
     # An invoke acts on the version or alias its Qualifier names, which the guide's page on policies says, and on the
-    # function when it gives none.
+    # function when it gives none, each in the account its ARN names, as the guide lists what other accounts are granted.
     assert "lambda" in document["namespaces"]
     assert without_apis(operations["lambda:Invoke"]["resources"]) == [
         {"type": "function", "fill": {"FunctionName": "FunctionName"}, "partialArn": True,
-         "when": {"Qualifier": [None]}},
+         "when": {"Qualifier": [None]}, "inItsAccount": True},
         *({"type": kind, "fill": {"FunctionName": "FunctionName", variable: "Qualifier"},
-           "arnOf": {"FunctionName": "function"}, "partialArn": True, "unless": {"Qualifier": [None]}}
+           "arnOf": {"FunctionName": "function"}, "partialArn": True, "unless": {"Qualifier": [None]},
+           "inItsAccount": True}
           for kind, variable in (("function alias", "Alias"), ("function version", "Version")))]
     assert without_apis(operations["lambda:PublishVersion"]["resources"]) == [
-        {"type": "function", "fill": {"FunctionName": "FunctionName"}, "partialArn": True}]
+        {"type": "function", "fill": {"FunctionName": "FunctionName"}, "partialArn": True, "inItsAccount": True}]
     assert without_apis(operations["lambda:GetProvisionedConcurrencyConfig"]["resources"]) == [
         {"type": kind, "fill": {"FunctionName": "FunctionName", variable: "Qualifier"},
-         "arnOf": {"FunctionName": "function"}, "partialArn": True}
+         "arnOf": {"FunctionName": "function"}, "partialArn": True, "inItsAccount": True}
         for kind, variable in (("function alias", "Alias"), ("function version", "Version"))]
     assert not any("account" in resource for resource in operations["lambda:AddPermission"]["resources"])
+    # Every operation of the guide's list is read in the account the ARN names alone; the others are not.
+    for operation in ("lambda:GetFunction", "lambda:ListAliases"):
+        assert without_apis(operations[operation]["resources"]) == [
+            {"type": "function", "fill": {"FunctionName": "FunctionName"}, "partialArn": True,
+             "inItsAccount": True}], operation
+    assert not any("inItsAccount" in resource for resource in operations["lambda:AddPermission"]["resources"])
+    assert without_apis(operations["lambda:InvokeWithResponseStream"]["resources"]) == without_apis(
+        operations["lambda:Invoke"]["resources"])
     assert without_apis(operations["lambda:GetMicrovm"]["resources"]) == [{"types": ["microvmImage"], "through": "microvmIdentifier"}]
     assert without_apis(operations["lambda:SendDurableExecutionCallbackSuccess"]["resources"]) == [
         {"types": ["durable execution"], "through": "CallbackId"}]
@@ -9366,6 +9375,16 @@ def test_a_vendored_source_is_verified_with_its_pages_in_order_or_by_url(tmp_pat
         "fetch_a.py"]
     assert seen == [("A", "B"), {"https://c": "C", "https://d": "D"}]
 
+
+def test_every_fetcher_has_what_verify_calls():
+    # --verify calls both online, so nothing else fails offline when a fetcher lacks one.
+    lacking = [f"{name}: {fetcher.__name__}.{function}"
+               for name, fetchers in vars(r).items() if name.endswith("_FETCHERS")
+               for fetcher in fetchers.values() for function in ("fetch_all", "stale")
+               if not callable(getattr(fetcher, function, None))]
+    assert lacking == []
+
+
 RECORD_STATEMENTS = [
     {"page": "p", "actions": ["fn:Invoke"], "resource": "arn:aws:fn:us-east-1:111122223333:function:Shape:1",
      "calledVia": ["view.amazonaws.com"]},
@@ -9500,14 +9519,14 @@ def test_a_policy_action_source_no_longer_saying_what_the_reference_does_not_is_
 def test_a_resource_of_an_action_a_resource_policy_grants_another_account_is_read_in_its_account(monkeypatch,
                                                                                                 tmp_path):
     policy_action_source(monkeypatch, tmp_path, "svc", granted=("Get", "Tag"))
-    granted = r.granted_in_its_account()
-    assert granted == frozenset({"svc:Get", "svc:Tag"})
     by_arn = {"types": ["thing"], "arn": "ThingArn", "apis": ["json/1"]}
     by_members = {"type": "thing", "fill": {"Name": "Name"}, "apis": ["json/1"]}
     by_default = {"type": "thing", "fill": {}, "when": {"ThingArn": [None]}, "default": True}
     of_another_type = {"types": ["group"], "arn": "GroupArn"}
     entry = {"action": "svc:Get", "types": ["thing"],
              "resources": [by_arn, by_members, by_default, of_another_type]}
+    granted = r.granted_in_its_account({"svc:Get": entry})
+    assert granted == {"svc:Get": {"thing"}, "svc:Tag": {"thing"}}
     assert r.with_in_its_account(entry, granted) == {**entry, "resources": [
         {**by_arn, "inItsAccount": True}, {**by_members, "inItsAccount": True}, by_default, of_another_type]}
     # An operation of an action no source grants, and one with no entry, are as they were.
@@ -9524,11 +9543,44 @@ def test_a_resource_of_an_action_a_resource_policy_grants_another_account_is_rea
                    for problem in r._resource_problems("svc:Get", marked, {"thing"}, formats))
 
 
+def test_a_source_listing_operations_grants_the_action_each_is_authorized_as(monkeypatch, tmp_path):
+    path = tmp_path / "svc-policy-operations.json"
+    path.write_text(json.dumps({"namespace": "svc", "operations": ["Call", "Read", "Gone"]}), encoding="utf-8")
+    monkeypatch.setattr(r, "RESOURCE_POLICY_SOURCES", {"svc": path})
+    entries = {"svc:Call": {"action": "svc:CallThing", "types": ["thing"],
+                            "resources": [{"type": "thing", "fill": {"Name": "Name"}}]},
+               "svc:Read": {"action": "svc:Read", "types": ["thing alias"],
+                            "resources": [{"type": "thing alias", "fill": {"Name": "Name", "Alias": "Qualifier"}}]},
+               "svc:Write": {"action": "svc:Write", "types": ["group"],
+                             "resources": [{"types": ["group"], "arn": "GroupArn"}]}}
+    granted = r.granted_in_its_account(entries)
+    assert granted == {"svc:CallThing": {"thing", "thing alias"}, "svc:Read": {"thing", "thing alias"}}
+    # Another operation authorized as a granted action is read so too, its alias with the thing.
+    stream = {"action": "svc:CallThing", "types": ["thing"],
+              "resources": [{"type": "thing alias", "fill": {"Name": "Name", "Alias": "Qualifier"}}]}
+    assert r.with_in_its_account(stream, granted)["resources"] == [{**stream["resources"][0], "inItsAccount": True}]
+
+
+def test_an_arn_of_a_resource_a_policy_is_attached_to_or_of_others_is_read_apart_as_each(monkeypatch, tmp_path):
+    policy_action_source(monkeypatch, tmp_path, "svc", granted=("Get", "Tag"))
+    get = {"action": "svc:Get", "types": ["thing"], "resources": [{"type": "thing", "fill": {"Name": "Name"}}]}
+    tag = {"action": "svc:Tag", "types": ["group", "thing"],
+           "resources": [{"types": ["group", "thing"], "arn": "Resource", "apis": ["json/1"]}]}
+    granted = r.granted_in_its_account({"svc:Get": get, "svc:Tag": tag})
+    assert granted["svc:Tag"] == {"thing"}
+    read = r.with_in_its_account(tag, granted)
+    assert read["resources"] == [
+        {"types": ["thing"], "arn": "Resource", "apis": ["json/1"], "inItsAccount": True},
+        {"types": ["group"], "arn": "Resource", "apis": ["json/1"]}]
+    # The table's own rows, read apart, give the same types.
+    assert r.granted_in_its_account({"svc:Get": get, "svc:Tag": read}) == granted
+
+
 def test_the_sns_topic_rows_of_the_actions_a_topic_policy_grants_are_read_in_their_account():
     source = json.loads(r.RESOURCE_POLICY_SOURCES["sns"].read_text(encoding="utf-8"))
     operations = json.loads(r.OUTPUT.read_text(encoding="utf-8"))["operations"]
-    marked = {operation for operation, entry in operations.items()
-              if any(resource.get("inItsAccount") for resource in entry.get("resources") or [])}
+    marked = {operation for operation, entry in operations.items() if operation.startswith("sns:")
+              and any(resource.get("inItsAccount") for resource in entry.get("resources") or [])}
     assert marked == {operation for operation, entry in operations.items()
                       if entry["action"] in {f"sns:{action}" for action in source["actions"]}}
     # Publish's default topic, which no member names, is the caller's.
@@ -9614,3 +9666,48 @@ def test_an_operation_of_a_namespace_the_file_does_not_have_is_added_unless_it_s
                 for operation in ("left:Get", "new:Get", "svc:Get")}
 
     assert r.verify_against(vendored, upstream, {}) == ([], ["new:Get", "svc:Get"])
+
+
+# Each Lambda operation the generated table reads in the account its function's ARN names (`inItsAccount`), with the
+# test showing its handler serves that account: an ARN of another account acts on that account's function, never on the
+# caller's of that name. The other operations of the Lambda guide's list are tested as one, each by its name in
+# LambdaCrossAccountOperations (`operations_tested_together`).
+FOREIGN_ARN_PINS = {
+    "lambda:GetFunction":
+        "LambdaCrossAccountInvokeIntegrationTest#anUnqualifiedReadOfAnotherAccountsFunctionReadsThatFunction",
+    "lambda:Invoke": "LambdaCrossAccountInvokeIntegrationTest#aGrantToTheCallersAccountLetsItInvoke",
+    "lambda:InvokeWithResponseStream":
+        "LambdaCrossAccountInvokeIntegrationTest#aResponseStreamOfAnotherAccountsFunctionRunsThatFunction",
+    "lambda:ListAliases":
+        "LambdaCrossAccountInvokeIntegrationTest#aListOfAnotherAccountsAliasesIsThatFunctionsAndNeedsItsGrant",
+}
+
+
+def operations_tested_together():
+    """The operations LambdaCrossAccountOperationsIntegrationTest grants another account, each on its own."""
+    tests = r.REPO_ROOT / "src/test/java/io/floci/aws/services/lambda"
+    assert "LambdaCrossAccountOperations#operations" in (
+        tests / "LambdaCrossAccountOperationsIntegrationTest.java").read_text(encoding="utf-8")
+    table = (tests / "LambdaCrossAccountOperations.java").read_text(encoding="utf-8")
+    return {f"lambda:{name}" for name in re.findall(r'new Operation\("(\w+)"', table)}
+
+
+def test_each_operation_read_in_its_functions_account_has_a_test_of_its_handler_serving_that_account():
+    document = json.loads(r.OUTPUT.read_text(encoding="utf-8"))
+    marked = {operation for operation, entry in document["operations"].items() if operation.startswith("lambda:")
+              and any(resource.get("inItsAccount") for resource in entry.get("resources") or [])}
+    listed = json.loads(r.RESOURCE_POLICY_SOURCES["lambda"].read_text(encoding="utf-8"))["operations"]
+    assert not set(FOREIGN_ARN_PINS) & operations_tested_together()
+    assert marked == set(FOREIGN_ARN_PINS) | operations_tested_together()
+    assert {f"lambda:{operation}" for operation in listed} <= marked
+    tests = r.REPO_ROOT / "src/test/java"
+    for operation, pin in FOREIGN_ARN_PINS.items():
+        name, method = pin.split("#")
+        found = sorted(tests.rglob(f"{name}.java"))
+        assert len(found) == 1, (operation, found)
+        declared = re.compile(rf"@(?:Test|ParameterizedTest)\b[^\n]*\n(?:[ \t]*@[^\n]*\n)*[ \t]*void {method}\(")
+        assert declared.search(found[0].read_text(encoding="utf-8")), (operation, pin)
+
+
+def test_no_two_operations_share_a_foreign_arn_pin():
+    assert len(set(FOREIGN_ARN_PINS.values())) == len(FOREIGN_ARN_PINS)
