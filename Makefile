@@ -95,6 +95,8 @@
 # src/main/resources/aws/appintegrations-request-shapes.json, the AppIntegrations request constraints of the
 # application and data integration association operations, is generated from botocore's AppIntegrations model by
 # tools/aws/regen_appintegrations_shapes.py.
+# src/main/resources/aws/ce-request-shapes.json, the Cost Explorer request constraints of the cost category and cost
+# allocation tag operations, is generated from botocore's model by tools/aws/regen_ce_shapes.py.
 # src/main/resources/aws/rum-request-shapes.json, the CloudWatch RUM request constraints of the event and resource
 # policy operations, is generated from botocore's RUM model by tools/aws/regen_rum_shapes.py.
 # src/main/resources/aws/servicequotas-request-shapes.json, the Service Quotas request constraints of the template,
@@ -696,6 +698,7 @@ aws-data-sync-botocore: ## Regenerate only the AWS data derived from botocore, s
 	$(PYTHON) tools/aws/regen_accessanalyzer_shapes.py
 	$(PYTHON) tools/aws/regen_detective_shapes.py
 	$(PYTHON) tools/aws/regen_appintegrations_shapes.py
+	$(PYTHON) tools/aws/regen_ce_shapes.py
 	$(PYTHON) tools/aws/regen_rum_shapes.py
 	$(PYTHON) tools/aws/regen_servicequotas_shapes.py
 	$(PYTHON) tools/aws/regen_autoscaling_shapes.py
@@ -941,6 +944,10 @@ aws-data-check-botocore: ## The AWS data derived from botocore must match a fres
 	}
 	@$(PYTHON) tools/aws/regen_appintegrations_shapes.py --check || { \
 		echo "error: AppIntegrations request shapes are out of date; run 'make aws-data-sync'."; \
+		exit 1; \
+	}
+	@$(PYTHON) tools/aws/regen_ce_shapes.py --check || { \
+		echo "error: Cost Explorer request shapes are out of date; run 'make aws-data-sync'."; \
 		exit 1; \
 	}
 	@$(PYTHON) tools/aws/regen_rum_shapes.py --check || { \
