@@ -24,7 +24,6 @@ import static io.floci.aws.testing.EnforcementFixtures.policyOf;
 import static io.floci.aws.testing.EnforcementFixtures.statement;
 import static io.floci.aws.testing.EnforcementFixtures.uniqueName;
 import static io.restassured.RestAssured.given;
-import static org.hamcrest.Matchers.equalTo;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
@@ -83,21 +82,35 @@ class StsManagedSessionPolicyIntegrationTest {
     }
 
     /** "The policies must exist in the same account as the role", which the caller's account is not here. */
-    @ParameterizedTest
-    @ValueSource(booleans = {true, false})
-    void anArnOfNoPolicyInTheRolesAccountIsRefused(boolean heldByTheCallersAccount) {
-        String arn = heldByTheCallersAccount
-                ? policy(OTHER_ACCOUNT, statement("Allow", "ssm:" + DESCRIBE_PARAMETERS, "*"))
-                : "arn:aws:iam::" + ACCOUNT + ":policy/" + uniqueName("missing");
+    @Test
+    void aPolicyOfTheCallersAccountAllowsTheSessionNothing() {
+        String policy = policy(OTHER_ACCOUNT, statement("Allow", "ssm:" + DESCRIBE_PARAMETERS, "*"));
 
-        assertArnRefused(arn, "At least one Policy ARN in the PolicyArns parameter does not match an existing IAM "
-                + "Managed Policy ARN.");
+        assertRefused(roleSession(OTHER_ACCOUNT, null, policy), DESCRIBE_PARAMETERS);
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"arn:aws:iam::aws:pol", "arn:aws:iam::" + ACCOUNT + ":user/managed"})
-    void anArnOfSomethingElseThanAPolicyIsRefused(String arn) {
-        assertArnRefused(arn, "At least one ARN in the request is not an IAM Managed Policy ARN.");
+    @ValueSource(strings = {"arn:aws:iam::" + ACCOUNT + ":policy/missing", "arn:aws:iam::aws:policy/missing",
+            "arn:aws:iam::" + ACCOUNT + ":user/managed"})
+    void anArnOfNoPolicyAllowsTheSessionNothing(String arn) {
+        assertRefused(roleSession(ACCOUNT, null, arn), DESCRIBE_PARAMETERS);
+        assertRefused(federatedSession(arn), DESCRIBE_PARAMETERS);
+    }
+
+    @Test
+    void aPolicyCreatedAfterTheSessionUnderAnArnItNamesAllowsItNothing() {
+        String name = uniqueName("later");
+        String later = "arn:aws:iam::" + ACCOUNT + ":policy/" + name;
+        Session session = roleSession(ACCOUNT, null, later,
+                policy(ACCOUNT, statement("Allow", "ssm:" + DESCRIBE_PARAMETERS, "*")));
+        assertServed(session, DESCRIBE_PARAMETERS);
+        assertRefused(session, LIST_DOCUMENTS);
+
+        assertEquals(later, policy(ACCOUNT, name, statement("Allow", "ssm:*", "*")));
+
+        assertServed(session, DESCRIBE_PARAMETERS);
+        assertRefused(session, LIST_DOCUMENTS);
+        assertServed(roleSession(ACCOUNT, null, later), LIST_DOCUMENTS);
     }
 
     @Test
@@ -178,14 +191,6 @@ class StsManagedSessionPolicyIntegrationTest {
                 .statusCode(200).extract().path("CreatePolicyResponse.CreatePolicyResult.Policy.Arn");
         cleanup.register(() -> EnforcementFixtures.removePolicy(baseUri.getPort(), auth(account, "iam"), arn));
         return arn;
-    }
-
-    private void assertArnRefused(String arn, String message) {
-        EnforcementFixtures.query(baseUri.getPort(), auth(OTHER_ACCOUNT, "sts"), "AssumeRole",
-                        "RoleArn", role(OTHER_ACCOUNT), "RoleSessionName", "managed", "PolicyArns.member.1.arn", arn)
-                .statusCode(400)
-                .body("ErrorResponse.Error.Code", equalTo("ValidationError"))
-                .body("ErrorResponse.Error.Message", equalTo(message));
     }
 
     private void assertServed(Session session, String operation) {

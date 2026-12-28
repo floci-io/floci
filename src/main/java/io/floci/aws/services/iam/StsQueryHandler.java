@@ -275,11 +275,10 @@ public class StsQueryHandler {
         // role's own ARN, path included: it is the session's aws:PrincipalArn, and it keeps naming
         // the role that issued the session even if a role of the same name replaces it later.
         String sessionPolicy = getParam(params, "Policy");
-        List<IamPolicy> managedPolicies = managedSessionPolicies(params, accountId);
         iamService.registerSession(
                 accessKeyId, secretKey, sessionToken, sessionRoleArn, expiration, sessionPolicy, callerAccountId,
                 sessionName, assumedRoleId);
-        iamService.recordManagedSessionPolicies(accessKeyId, managedPolicies);
+        iamService.recordManagedSessionPolicies(accessKeyId, managedSessionPolicyArns(params));
         // The tags inherited from the calling session are this session's own from here on, under
         // the ones the request passes, and the keys they came in under stay transitive so the next
         // session in the chain inherits them too: in the guide's chain the second session's
@@ -1031,11 +1030,10 @@ public class StsQueryHandler {
         String subject = verified != null ? verified.subject() : "web-identity-subject";
 
         String sessionPolicy = getParam(params, "Policy");
-        List<IamPolicy> managedPolicies = managedSessionPolicies(params, accountId);
         iamService.registerSession(
                 accessKeyId, secretKey, sessionToken, sessionRoleArn, expiration, sessionPolicy, callerAccountId,
                 sessionName, assumedRoleId);
-        iamService.recordManagedSessionPolicies(accessKeyId, managedPolicies);
+        iamService.recordManagedSessionPolicies(accessKeyId, managedSessionPolicyArns(params));
         // The token's own claims, this operation declaring no Tags member: a session tag reaches it
         // "in the JSON Web Token (JWT) when you submit the AssumeRoleWithWebIdentity request", and
         // the keys to set as transitive arrive in the same namespace.
@@ -1567,10 +1565,9 @@ public class StsQueryHandler {
         String assumedRoleArn = assumedRoleArn(sessionRoleArn, accountId, roleName, sessionName);
         String assumedRoleId = assumedRoleId(role, sessionName);
 
-        List<IamPolicy> managedPolicies = managedSessionPolicies(params, accountId);
         iamService.registerSession(accessKeyId, secretKey, sessionToken, sessionRoleArn, expiration,
                 getParam(params, "Policy"), callerAccountId, sessionName, assumedRoleId);
-        iamService.recordManagedSessionPolicies(accessKeyId, managedPolicies);
+        iamService.recordManagedSessionPolicies(accessKeyId, managedSessionPolicyArns(params));
         // The assertion's own attributes, this operation declaring no Tags member either, the
         // keys to set as transitive arriving as an attribute of their own beside the tags.
         iamService.recordSessionTags(accessKeyId, verified.principalTags(),
@@ -1631,12 +1628,11 @@ public class StsQueryHandler {
         String federatedUserArn = regionResolver.buildGlobalArn("sts", accountId, "federated-user/" + name);
 
         String sessionPolicy = getParam(params, "Policy");
-        List<IamPolicy> managedPolicies = managedSessionPolicies(params, accountId);
         // The session is scoped by its session policy within the permissions of the caller that
         // minted it, so the caller is recorded with it.
         iamService.registerIssuedSession(accessKeyId, secretKey, sessionToken, federatedUserArn, expiration,
                 sessionPolicy, accountId, callerAccessKeyId());
-        iamService.recordManagedSessionPolicies(accessKeyId, managedPolicies);
+        iamService.recordManagedSessionPolicies(accessKeyId, managedSessionPolicyArns(params));
         // None of them is transitive: this operation declares no TransitiveTagKeys member, and the
         // guide says why, that "you can't set session tags as transitive when you use
         // GetFederationToken, because you can't use the temporary credentials" it returns to
@@ -2057,26 +2053,6 @@ public class StsQueryHandler {
         return AwsQueryLists.members(params, "Audience", null).stream()
                 .map(member -> Objects.requireNonNullElse(params.getFirst(member.prefix()), ""))
                 .toList();
-    }
-
-    /**
-     * The managed session policies the request names, each held in {@code accountId}, the account of the role or user
-     * the session acts as, or managed by AWS: "The policies must exist in the same account as the role". AWS answers an
-     * ARN of something else than a policy and one of no existing policy with these two errors.
-     */
-    private List<IamPolicy> managedSessionPolicies(MultivaluedMap<String, String> params, String accountId) {
-        List<String> arns = managedSessionPolicyArns(params);
-        if (!arns.stream().allMatch(arn -> AwsArnUtils.isArnFor(arn, "iam", "policy"))) {
-            throw new AwsException("ValidationError",
-                    "At least one ARN in the request is not an IAM Managed Policy ARN.", 400);
-        }
-        List<IamPolicy> policies = arns.stream().map(arn -> iamService.managedPolicy(accountId, arn))
-                .flatMap(Optional::stream).toList();
-        if (policies.size() < arns.size()) {
-            throw new AwsException("ValidationError", "At least one Policy ARN in the PolicyArns parameter does not "
-                    + "match an existing IAM Managed Policy ARN.", 400);
-        }
-        return policies;
     }
 
     /** The ARNs of the managed session policies the request names, whether or not a policy has them. */

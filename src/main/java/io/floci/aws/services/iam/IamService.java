@@ -5850,14 +5850,18 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         });
     }
 
-    /** Records the managed session policies the request that made the session named, by their ARNs and unique IDs. */
-    void recordManagedSessionPolicies(String sessionAccessKeyId, List<IamPolicy> managed) {
-        if (sessionAccessKeyId == null || managed.isEmpty()) {
+    /**
+     * Records every ARN the request that made the session named in {@code PolicyArns}, and the unique IDs of the
+     * policies they name now. An ARN of no policy is kept without an ID, so it still restricts the session.
+     */
+    void recordManagedSessionPolicies(String sessionAccessKeyId, List<String> policyArns) {
+        if (sessionAccessKeyId == null || policyArns.isEmpty()) {
             return;
         }
         sessions.get(sessionAccessKeyId).ifPresent(session -> {
-            session.setManagedSessionPolicyArns(managed.stream().map(IamPolicy::getArn).toList());
-            session.setManagedSessionPolicyIds(managed.stream().map(IamPolicy::getPolicyId).toList());
+            session.setManagedSessionPolicyArns(policyArns);
+            session.setManagedSessionPolicyIds(policyArns.stream()
+                    .flatMap(arn -> managedSessionPolicy(session, arn).stream()).map(IamPolicy::getPolicyId).toList());
             sessions.put(sessionAccessKeyId, session);
         });
     }
@@ -7352,25 +7356,25 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     }
 
     /**
-     * The document of each managed session policy {@code session} was made with: the policy's default version now, read
-     * in the account of the session's role or user. A policy deleted since allows nothing, and so still restricts the
-     * session, also once another one has its ARN. A policy managed by AWS is known by its ARN alone: it is never
-     * deleted, and Floci gives it a new ID at each start.
+     * The document of each managed session policy {@code session} was made with: the policy's default version now. An
+     * ARN that named no policy then, or one deleted since, allows nothing, and so still restricts the session, also
+     * once another policy has the ARN. A policy managed by AWS is known by its ARN alone: it is never deleted, and
+     * Floci gives it a new ID at each start.
      */
     private List<String> managedSessionPolicies(SessionCredential session) {
-        String accountId = AwsArnUtils.accountOrDefault(session.getRoleArn(), regionResolver.getAccountId());
         return session.getManagedSessionPolicyArns().stream()
-                .map(arn -> managedPolicy(accountId, arn)
+                .map(arn -> managedSessionPolicy(session, arn)
                         .filter(policy -> AwsManagedPolicies.isManagedPolicyArn(arn)
                                 || session.getManagedSessionPolicyIds().contains(policy.getPolicyId()))
                         .map(IamPolicy::getDefaultDocument).orElse(ALLOWS_NOTHING))
                 .toList();
     }
 
-    /** The policy {@code arn} names, one managed by AWS or one that {@code accountId} holds. */
-    Optional<IamPolicy> managedPolicy(String accountId, String arn) {
+    /** The policy {@code arn} names, one managed by AWS or one of the account of the session's role or user. */
+    private Optional<IamPolicy> managedSessionPolicy(SessionCredential session, String arn) {
         return AwsManagedPolicies.isManagedPolicyArn(arn) ? resolvePolicy(arn)
-                : AccountAwareStorageBackend.readInAccount(policies, accountId, arn);
+                : AccountAwareStorageBackend.readInAccount(policies,
+                        AwsArnUtils.accountOrDefault(session.getRoleArn(), regionResolver.getAccountId()), arn);
     }
 
     /** The policy of {@link FederatedUserLimits}. */

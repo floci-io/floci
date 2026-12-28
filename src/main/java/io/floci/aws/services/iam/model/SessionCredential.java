@@ -28,11 +28,12 @@ public class SessionCredential {
     /** Inline session policy passed to AssumeRole/GetFederationToken — further restricts role policies. */
     private String sessionPolicyDocument;
     /**
-     * The ARNs of the managed session policies the request that made this session named, which restrict it as the
-     * inline one does. Empty for a session made with none and for one stored before Floci recorded them.
+     * The ARNs the request that made this session named in {@code PolicyArns}, whether or not a policy had them: the
+     * managed session policies, which restrict the session as the inline one does. Empty for a session made with none
+     * and for one stored before Floci recorded them.
      */
     private List<String> managedSessionPolicyArns = List.of();
-    /** The unique IDs those policies had then, so one created again under the same ARN is not it. */
+    /** The unique IDs of the policies that had those ARNs then, so one created under an ARN later is not it. */
     private List<String> managedSessionPolicyIds = List.of();
     /**
      * Account of the caller that minted this session, captured at mint time. Used to route

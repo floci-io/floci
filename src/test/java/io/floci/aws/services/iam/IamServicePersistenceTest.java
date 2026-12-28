@@ -195,7 +195,10 @@ class IamServicePersistenceTest {
         assertTrue(restarted.findSecretKey(accessKeyId, "legacy-session-token").isEmpty());
     }
 
-    /** Floci gives a policy managed by AWS a new unique ID at each start, and an account's policy keeps its own. */
+    /**
+     * Floci gives a policy managed by AWS a new unique ID at each start, and an account's policy keeps its own. An ARN
+     * that named no policy allows nothing, also once one is created under it.
+     */
     @Test
     void aSessionKeepsItsManagedPoliciesAfterRestart(@TempDir Path dir) {
         String account = "000000000000";
@@ -205,11 +208,13 @@ class IamServicePersistenceTest {
         IamPolicy own = first.createPolicy("own", "/", null, IamTestPolicies.policyDocument("own"), null);
         first.registerSession("ASIAMANAGED", "secret", "token", role, Instant.now().plusSeconds(3600), null, account);
         first.recordManagedSessionPolicies("ASIAMANAGED",
-                List.of(first.managedPolicy(account, readOnly).orElseThrow(), own));
+                List.of(readOnly, "arn:aws:iam::" + account + ":policy/later", own.getArn()));
 
+        IamService restarted = newService(dir);
+        restarted.createPolicy("later", "/", null, IamTestPolicies.policyDocument("later"), null);
         assertEquals(List.of(first.getPolicyVersion(readOnly, first.getPolicy(readOnly).getDefaultVersionId())
-                        .getDocument(), own.getDefaultDocument()),
-                newService(dir).resolveCallerContext("ASIAMANAGED").sessionPolicyDocuments());
+                        .getDocument(), "{\"Version\":\"2012-10-17\",\"Statement\":[]}", own.getDefaultDocument()),
+                restarted.resolveCallerContext("ASIAMANAGED").sessionPolicyDocuments());
     }
 
     @Test
