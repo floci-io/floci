@@ -78,10 +78,7 @@ class AthenaTableMetadataServiceTest {
 
     @Test
     void anExpressionOver256CharactersIsRefused() {
-        AwsException refused = assertThrows(AwsException.class, () -> tableNames(TOO_LONG_PATTERN));
-
-        assertEquals("InvalidRequestException", refused.getErrorCode());
-        assertEquals(400, refused.getHttpStatus());
+        assertInvalidRequest(request("sales").put("Expression", TOO_LONG_PATTERN), GlueServiceFixtures.REGION);
     }
 
     @Test
@@ -137,9 +134,7 @@ class AthenaTableMetadataServiceTest {
     void anUnknownCatalogIsRefusedBeforeItsMissingDatabase() {
         for (String action : List.of("ListTableMetadata", "GetTableMetadata")) {
             ObjectNode request = request("absent").put("CatalogName", "absent_catalog").put("TableName", TABLE);
-            AwsException refused = assertThrows(AwsException.class,
-                    () -> call(action, request, GlueServiceFixtures.REGION), action);
-            assertEquals("InvalidRequestException", refused.getErrorCode());
+            assertRefused("InvalidRequestException", action, request, GlueServiceFixtures.REGION);
         }
     }
 
@@ -273,16 +268,18 @@ class AthenaTableMetadataServiceTest {
     }
 
     private void assertMetadataRefused(String action, ObjectNode request, Matcher<String> message) {
-        AwsException refused = assertThrows(AwsException.class,
-                () -> call(action, request, GlueServiceFixtures.REGION), request::toString);
-        assertEquals("MetadataException", refused.getErrorCode());
-        assertEquals(400, refused.getHttpStatus());
+        AwsException refused = assertRefused("MetadataException", action, request, GlueServiceFixtures.REGION);
         assertThat(refused.getMessage(), message);
     }
 
     private AwsException assertInvalidRequest(ObjectNode request, String region) {
-        AwsException refused = assertThrows(AwsException.class, () -> list(request, region), request::toString);
-        assertEquals("InvalidRequestException", refused.getErrorCode());
+        return assertRefused("InvalidRequestException", "ListTableMetadata", request, region);
+    }
+
+    private AwsException assertRefused(String code, String action, ObjectNode request, String region) {
+        AwsException refused = assertThrows(AwsException.class, () -> call(action, request, region),
+                () -> action + " " + request);
+        assertEquals(code, refused.getErrorCode());
         assertEquals(400, refused.getHttpStatus());
         return refused;
     }

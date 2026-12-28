@@ -5,8 +5,10 @@ import io.floci.aws.testing.GlueCatalogFixtures;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.ValidatableResponse;
+import org.hamcrest.Matcher;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.athena.AthenaClient;
 import software.amazon.awssdk.services.athena.model.InvalidRequestException;
@@ -63,9 +65,7 @@ class AthenaTableMetadataIntegrationTest {
         withTables((client, database) -> {
             assertThrows(InvalidRequestException.class, () -> tableNames(client, database, TOO_LONG_PATTERN));
 
-            MetadataException malformed = assertThrows(MetadataException.class,
-                    () -> tableNames(client, database, MALFORMED_PATTERN));
-            assertThat(malformed.awsErrorDetails().errorMessage(), relayedRefusal());
+            assertMetadataRefused(() -> tableNames(client, database, MALFORMED_PATTERN), relayedRefusal());
         });
     }
 
@@ -74,14 +74,11 @@ class AthenaTableMetadataIntegrationTest {
         withTables((client, database) -> {
             String missing = database + "_absent";
 
-            MetadataException listed = assertThrows(MetadataException.class, () -> tableNames(client, missing, null));
-            assertThat(listed.awsErrorDetails().errorMessage(), relayedMissingDatabase(missing));
-
+            assertMetadataRefused(() -> tableNames(client, missing, null), relayedMissingDatabase(missing));
             for (String name : List.of(database, missing)) {
-                MetadataException read = assertThrows(MetadataException.class, () -> client.getTableMetadata(
-                        request -> request.catalogName(AthenaService.DEFAULT_CATALOG).databaseName(name)
-                                .tableName("absent_table")));
-                assertThat(read.awsErrorDetails().errorMessage(), relayedMissingTable());
+                assertMetadataRefused(() -> client.getTableMetadata(request -> request
+                        .catalogName(AthenaService.DEFAULT_CATALOG).databaseName(name).tableName("absent_table")),
+                        relayedMissingTable());
             }
         });
     }
@@ -131,6 +128,10 @@ class AthenaTableMetadataIntegrationTest {
                     .body("TableMetadataList.Name", contains(NAMES.get(2)))
                     .body("$", not(hasKey("NextToken")));
         });
+    }
+
+    private static void assertMetadataRefused(Executable call, Matcher<String> message) {
+        assertThat(assertThrows(MetadataException.class, call).awsErrorDetails().errorMessage(), message);
     }
 
     private static ValidatableResponse restListing(String database, Map<String, ?> query) {
