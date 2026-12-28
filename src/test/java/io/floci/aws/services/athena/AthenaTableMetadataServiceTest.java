@@ -15,10 +15,13 @@ import jakarta.ws.rs.core.Response;
 import org.hamcrest.Matcher;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.IntStream;
@@ -40,7 +43,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 
-/** ListTableMetadata and GetTableMetadata over a real Glue catalog. */
+/** GetDatabase, ListTableMetadata and GetTableMetadata over a real Glue catalog. */
 class AthenaTableMetadataServiceTest {
 
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
@@ -132,10 +135,38 @@ class AthenaTableMetadataServiceTest {
 
     @Test
     void anUnknownCatalogIsRefusedBeforeItsMissingDatabase() {
-        for (String action : List.of("ListTableMetadata", "GetTableMetadata")) {
+        for (String action : List.of("GetDatabase", "ListTableMetadata", "GetTableMetadata")) {
             ObjectNode request = request("absent").put("CatalogName", "absent_catalog").put("TableName", TABLE);
-            assertRefused("InvalidRequestException", action, request, GlueServiceFixtures.REGION);
+            AwsException refused = assertRefused("InvalidRequestException", action, request, GlueServiceFixtures.REGION);
+            assertEquals("Cannot find catalog absent_catalog.", refused.getMessage());
         }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "{\"Name\":\"returns\",\"Description\":\"Returned orders\",\"Parameters\":{\"owner\":\"Alice\"}}",
+            "{\"Name\":\"returns\",\"Description\":\"Returned orders\"}",
+            "{\"Name\":\"returns\"}"
+    })
+    void readingADatabaseReturnsWhatGlueHoldsOfTheMembersAthenaHas(String held) throws Exception {
+        Database database = MAPPER.readValue(held, Database.class);
+        database.setLocationUri("s3://bucket/returns/");
+        database.setCreateTime(Instant.EPOCH);
+        glue.createDatabase(database);
+        athena.createDataCatalog(GlueServiceFixtures.REGION, "own_glue", "GLUE", null,
+                Map.of("catalog-id", GlueServiceFixtures.ACCOUNT), List.of());
+
+        JsonNode expected = MAPPER.createObjectNode().set("Database", MAPPER.readTree(held));
+        for (ObjectNode request : List.of(request("returns"), request("RETURNS"),
+                request("returns").put("CatalogName", "own_glue"))) {
+            assertEquals(expected, call("GetDatabase", request, GlueServiceFixtures.REGION));
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"absent", "default"})
+    void readingAMissingDatabaseRelaysGluesRefusal(String database) {
+        assertMetadataRefused("GetDatabase", request(database), relayedMissingDatabase(database));
     }
 
     @Test

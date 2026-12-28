@@ -808,6 +808,25 @@ public class AthenaService {
                 .toList();
     }
 
+    /** A database with the members Athena has for one, each left out where Glue holds none. */
+    public Map<String, Object> getDatabase(String name) {
+        Database database;
+        try {
+            database = glueService.getDatabase(name);
+        } catch (AwsException e) {
+            throw relayedFromGlue(e);
+        }
+        Map<String, Object> metadata = new LinkedHashMap<>();
+        metadata.put("Name", database.getName());
+        if (database.getDescription() != null) {
+            metadata.put("Description", database.getDescription());
+        }
+        if (database.getParameters() != null) {
+            metadata.put("Parameters", database.getParameters());
+        }
+        return metadata;
+    }
+
     /**
      * A page of the tables whose name {@code expression} finds, of all of them without one. AWS relays Glue's
      * refusals on this call, from which Floci infers that the pattern is read as Glue's GetTables reads its own.
@@ -1481,7 +1500,8 @@ public class AthenaService {
         if (DEFAULT_CATALOG.equals(name)) {
             return;
         }
-        DataCatalog catalog = requireDataCatalog(region, name);
+        DataCatalog catalog = dataCatalogStore.get(catalogKey(region, name))
+                .orElseThrow(() -> new AwsException("InvalidRequestException", "Cannot find catalog " + name + ".", 400));
         String catalogId = catalog.getParameters() == null ? null : catalog.getParameters().get("catalog-id");
         if (!"GLUE".equals(catalog.getType()) || (catalogId != null && !catalogId.equals(regionResolver.getAccountId()))) {
             throw new AwsException("MetadataException", "Unable to read the metadata of data catalog " + name + ".", 400);

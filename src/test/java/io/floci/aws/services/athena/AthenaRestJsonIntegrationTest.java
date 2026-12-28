@@ -247,10 +247,12 @@ class AthenaRestJsonIntegrationTest {
         athena().when().get("/data-catalogs/AwsDataCatalog/databases")
                 .then().statusCode(200)
                 .body("DatabaseList", notNullValue());
-        athena().when().get("/data-catalogs/AwsDataCatalog/databases/rest_missing/tables")
-                .then().statusCode(400)
-                .body("__type", equalTo("MetadataException"))
-                .body("message", relayedMissingDatabase("rest_missing"));
+        for (String route : List.of("rest_missing", "rest_missing/tables")) {
+            athena().when().get("/data-catalogs/AwsDataCatalog/databases/" + route)
+                    .then().statusCode(400)
+                    .body("__type", equalTo("MetadataException"))
+                    .body("message", relayedMissingDatabase("rest_missing"));
+        }
         athena().when().get("/data-catalogs/AwsDataCatalog/databases/rest_missing/tables/rest_table")
                 .then().statusCode(400)
                 .body("__type", equalTo("MetadataException"))

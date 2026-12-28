@@ -244,6 +244,8 @@ class AthenaTest {
 
                 assertThat(glue.getDatabase(r -> r.name(dbName)).database().locationUri())
                         .isEqualTo(location);
+                assertThat(athena.getDatabase(r -> r.catalogName("AwsDataCatalog").databaseName(dbName))
+                        .database().name()).isEqualTo(dbName);
             } finally {
                 try {
                     glue.deleteDatabase(r -> r.name(dbName));

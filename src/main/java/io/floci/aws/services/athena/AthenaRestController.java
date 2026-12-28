@@ -201,6 +201,12 @@ public class AthenaRestController {
     }
 
     @GET
+    @Path("/data-catalogs/{CatalogName}/databases/{DatabaseName}")
+    public Response getDatabase(@Context UriInfo uriInfo) {
+        return dispatch("GetDatabase", uriInfo, mapper.createObjectNode());
+    }
+
+    @GET
     @Path("/data-catalogs/{CatalogName}/databases/{DatabaseName}/tables")
     public Response listTableMetadata(@Context UriInfo uriInfo) {
         return dispatch("ListTableMetadata", uriInfo, mapper.createObjectNode());
