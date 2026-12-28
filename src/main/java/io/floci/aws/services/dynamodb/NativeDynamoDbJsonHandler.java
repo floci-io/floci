@@ -2115,8 +2115,10 @@ public class NativeDynamoDbJsonHandler {
     private Response handleBatchGetItem(JsonNode request, String region) {
         JsonNode requestItems = request.get("RequestItems");
         DynamoDbBatchRequestItems.requireValid(request, region, dynamoDbService.partitionOf(region), false);
-        requestItems.valueStream().flatMap(table -> table.path("Keys").valueStream())
-                .flatMap(JsonNode::valueStream).forEach(DynamoDbAttributeValueValidator::dropUnknownMembers);
+        List<JsonNode> keyValues = requestItems.valueStream().flatMap(table -> table.path("Keys").valueStream())
+                .flatMap(JsonNode::valueStream).toList();
+        boolean older = keyValues.stream().anyMatch(DynamoDbAttributeValueValidator::needsOlderValidator);
+        keyValues.forEach(DynamoDbAttributeValueValidator::dropUnknownMembers);
         Map<String, JsonNode> items = new HashMap<>();
         Iterator<Map.Entry<String, JsonNode>> tables = requestItems.properties().iterator();
         while (tables.hasNext()) {
@@ -2155,21 +2157,23 @@ public class NativeDynamoDbJsonHandler {
                         extractHashTokens(JsonNodes.asText(projection)));
             }
 
-            // DynamoDB looks at each key as sent before it reads the values in the keys.
+            // The older validator reads the values of a key before it compares that key with the ones before it.
+            // The newer one compares all keys as sent before it reads a value, and refuses NULL while it does.
             Set<JsonNode> sent = new HashSet<>();
             for (JsonNode key : tableRequest.path("Keys")) {
-                for (JsonNode value : key) {
-                    if (value.has("NULL")) {
-                        throw new AwsException("ValidationException",
-                                DynamoDbAttributeValueValidator.NULL_VALUE, 400);
-                    }
+                if (older) {
+                    DynamoDbAttributeValueValidator.requireAttributesInReadOrder(key);
+                } else if (key.valueStream().anyMatch(value -> value.has("NULL"))) {
+                    throw new AwsException("ValidationException", DynamoDbAttributeValueValidator.NULL_VALUE, 400);
                 }
                 if (!sent.add(key)) {
                     throw new AwsException("ValidationException",
                             "Provided list of item keys contains duplicates", 400);
                 }
             }
-            tableRequest.path("Keys").forEach(DynamoDbAttributeValueValidator::requireAttributesInReadOrder);
+            if (!older) {
+                tableRequest.path("Keys").forEach(DynamoDbAttributeValueValidator::requireAttributesInReadOrder);
+            }
         }
 
         DynamoDbBatchRequestItems.requireCount(
