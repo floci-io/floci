@@ -54,6 +54,7 @@ import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -172,7 +173,7 @@ public class NativeDynamoDbJsonHandler {
             case "SearchVectors" -> handleSearchVectors(request, region);
             case "BatchWriteItem" -> handleBatchWriteItem(request, region);
             case "BatchGetItem" -> handleBatchGetItem(request, region);
-            case "UpdateTable" -> handleUpdateTable(request, region);
+            case "UpdateTable" -> handleUpdateTable(request, true, region);
             case "DescribeTimeToLive" -> handleDescribeTimeToLive(request, region);
             case "UpdateTimeToLive" -> handleUpdateTimeToLive(request, region);
             case "DescribeContinuousBackups" -> handleDescribeContinuousBackups(request, region);
@@ -631,7 +632,7 @@ public class NativeDynamoDbJsonHandler {
             if (tableUpdate != null) {
                 dynamoDbService.updateReplicaSettings(name, region,
                         stored -> globalTableSettings.seedReplicaValues(request, stored));
-                handleUpdateTable(tableUpdate, region);
+                handleUpdateTable(tableUpdate, false, region);
             }
             updated = dynamoDbService.updateReplicaSettings(name, region,
                     stored -> globalTableSettings.keepReplicaValues(request, stored));
@@ -2288,22 +2289,19 @@ public class NativeDynamoDbJsonHandler {
         return charges;
     }
 
-    private Response handleUpdateTable(JsonNode request, String region) {
+    private Response handleUpdateTable(JsonNode request, boolean fromApi, String region) {
+        requireMember(request, "TableName", "tableName");
         String tableName = JsonNodes.asText(request.path("TableName"));
+        DynamoDbTableNames.resolveWithRegion(tableName, region);
         requireKnownTableClass(textOrNull(request, "TableClass"));
         throwValidationErrors(updateTableViolations(request));
+        requireIndexUpdateMembers(request);
         Throughput throughput = null;
         if (request.hasNonNull("ProvisionedThroughput")) {
             throughput = parseThroughput(request.get("ProvisionedThroughput"));
         }
-        String billingModeCheck = textOrNull(request, "BillingMode");
-        if ("PROVISIONED".equals(billingModeCheck) && throughput == null) {
-            throw invalidParameterValues("ProvisionedThroughput must be specified when BillingMode is PROVISIONED");
-        }
-        if ("PAY_PER_REQUEST".equals(billingModeCheck) && throughput != null) {
-            throw invalidParameterValues(
-                    "ProvisionedThroughput cannot be specified when BillingMode is PAY_PER_REQUEST");
-        }
+        DynamoDbUpdateTableChecks.requireAnyChange(request);
+        DynamoDbUpdateTableChecks.requireThroughputToFitBilling(request);
         requireSupportedSseSpecification(request);
 
         JsonNode replicaUpdates = request.path("ReplicaUpdates");
@@ -2346,14 +2344,14 @@ public class NativeDynamoDbJsonHandler {
         List<GlobalSecondaryIndex> gsiCreates = new ArrayList<>();
         List<String> gsiDeletes = new ArrayList<>();
         List<GsiThroughputUpdate> gsiThroughputUpdates = new ArrayList<>();
-        List<String> gsiUpdateNames = new ArrayList<>();
         JsonNode gsiUpdates = request.path("GlobalSecondaryIndexUpdates");
         if (!gsiUpdates.isMissingNode() && gsiUpdates.isArray()) {
+            DynamoDbUpdateTableChecks.requireOneActionPerIndex(request);
             int updatePosition = 0;
             for (JsonNode update : gsiUpdates) {
                 updatePosition++;
                 JsonNode createNode = update.path("Create");
-                if (!createNode.isMissingNode()) {
+                if (createNode.isObject()) {
                     String indexName = requireIndexName(createNode,
                             "globalSecondaryIndexUpdates." + updatePosition + ".member.create");
                     List<KeySchemaElement> gsiKeySchema = new ArrayList<>();
@@ -2369,10 +2367,9 @@ public class NativeDynamoDbJsonHandler {
                             nonKeyAttributes.add(JsonNodes.asText(nonKeyAttr));
                         }
                     }
-                    rejectEmptyNonKeyAttributes(nonKeyAttrArray,
-                            "globalSecondaryIndexUpdates." + updatePosition + ".member.create");
                     requireValidNewIndexKeys(indexName, gsiKeySchema, request.hasNonNull("AttributeDefinitions"),
                             newAttrDefs);
+                    DynamoDbUpdateTableChecks.requireNewIndexToFitBilling(request, createNode);
                     validateProjectionSpec(projectionType, nonKeyAttributes);
                     GlobalSecondaryIndex newGsi = new GlobalSecondaryIndex(indexName, gsiKeySchema, null, projectionType, nonKeyAttributes);
                     newGsi.setThroughputGiven(createNode.hasNonNull("ProvisionedThroughput"));
@@ -2392,43 +2389,38 @@ public class NativeDynamoDbJsonHandler {
                     }
                     setWarmThroughput(newGsi, parseWarmThroughput(createNode.path("WarmThroughput")));
                     gsiCreates.add(newGsi);
-                    gsiUpdateNames.add(indexName);
                 }
                 JsonNode deleteNode = update.path("Delete");
-                if (!deleteNode.isMissingNode()) {
+                if (deleteNode.isObject()) {
                     String indexName = requireIndexName(deleteNode,
                             "globalSecondaryIndexUpdates." + updatePosition + ".member.delete");
                     gsiDeletes.add(indexName);
-                    gsiUpdateNames.add(indexName);
                 }
                 JsonNode updateNode = update.path("Update");
                 if (updateNode.isObject()) {
                     JsonNode gsiPt = updateNode.path("ProvisionedThroughput");
                     String indexName = requireIndexName(updateNode,
                             "globalSecondaryIndexUpdates." + updatePosition + ".member.update");
+                    DynamoDbUpdateTableChecks.requireIndexUpdateToFitBilling(request, updateNode);
                     gsiThroughputUpdates.add(new GsiThroughputUpdate(indexName,
                             gsiPt.isObject() ? parseThroughput(gsiPt) : null,
                             parseOnDemandThroughput(updateNode.path("OnDemandThroughput")),
                             parseWarmThroughput(updateNode.path("WarmThroughput"))));
-                    gsiUpdateNames.add(indexName);
                 }
             }
         }
-        Set<String> updatedIndexes = new HashSet<>();
-        for (String indexName : gsiUpdateNames) {
-            if (!updatedIndexes.add(indexName)) {
-                throw new AwsException("ValidationException", "One or more parameter values were invalid: Only one "
-                        + "global secondary index update per index is allowed simultaneously. Index: " + indexName, 400);
-            }
-        }
 
+        DynamoDbUpdateTableChecks.requireSeparateGlobalTableChange(request);
         TableSettings settings = parseTableSettings(request);
         requireStreamViewTypeToMatchStatus(settings);
 
-        if ((gsiCreates.size() + gsiDeletes.size() > 0) && (request.has("BillingMode")
-                || request.has("ProvisionedThroughput") || request.has("OnDemandThroughput"))) {
-            throw new AwsException("ValidationException",
-                    "You cannot create or delete index while updating table IOPS", 400);
+        if (fromApi) {
+            DynamoDbUpdateTableChecks.requireChangesToCombine(request);
+        }
+        if (!(gsiCreates.isEmpty() && gsiDeletes.isEmpty()) && "PAY_PER_REQUEST".equals(settings.billingMode())
+                && dynamoDbService.findTable(tableName, region)
+                        .filter(table -> !"PAY_PER_REQUEST".equals(table.getBillingMode())).isPresent()) {
+            throw invalidParameterValues(DynamoDbUpdateTableChecks.INDEX_CHANGE_DURING_IOPS_UPDATE);
         }
 
         if (!gsiThroughputUpdates.isEmpty()) {
@@ -2519,6 +2511,18 @@ public class NativeDynamoDbJsonHandler {
         ObjectNode response = objectMapper.createObjectNode();
         response.set("TableDescription", tableNode);
         return Response.ok(response).build();
+    }
+
+    private static void requireIndexUpdateMembers(JsonNode request) {
+        forEachMember(request.path("GlobalSecondaryIndexUpdates"), "globalSecondaryIndexUpdates", (update, member) -> {
+            for (String action : List.of("Create", "Delete", "Update")) {
+                if (update.path(action).isObject()) {
+                    requireIndexName(update.get(action), member + "." + action.toLowerCase(Locale.ROOT));
+                }
+            }
+            rejectEmptyNonKeyAttributes(update.path("Create").path("Projection").path("NonKeyAttributes"),
+                    member + ".create");
+        });
     }
 
     private static boolean changesTableState(TableDefinition before, Throughput throughput, TableSettings settings) {
