@@ -5,8 +5,10 @@ import io.floci.aws.testing.GlueCatalogFixtures;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.ValidatableResponse;
+import org.hamcrest.Matcher;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.athena.AthenaClient;
 import software.amazon.awssdk.services.athena.model.InvalidRequestException;
@@ -26,6 +28,8 @@ import static io.floci.aws.services.athena.AthenaTableMetadataFixtures.TABLE;
 import static io.floci.aws.services.athena.AthenaTableMetadataFixtures.TOO_LONG_PATTERN;
 import static io.floci.aws.services.athena.AthenaTableMetadataFixtures.VIEW;
 import static io.floci.aws.services.athena.AthenaTableMetadataFixtures.VIEW_PATTERN;
+import static io.floci.aws.services.athena.AthenaTableMetadataFixtures.relayedMissingDatabase;
+import static io.floci.aws.services.athena.AthenaTableMetadataFixtures.relayedMissingTable;
 import static io.floci.aws.services.athena.AthenaTableMetadataFixtures.relayedRefusal;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.MatcherAssert.assertThat;
@@ -61,9 +65,21 @@ class AthenaTableMetadataIntegrationTest {
         withTables((client, database) -> {
             assertThrows(InvalidRequestException.class, () -> tableNames(client, database, TOO_LONG_PATTERN));
 
-            MetadataException malformed = assertThrows(MetadataException.class,
-                    () -> tableNames(client, database, MALFORMED_PATTERN));
-            assertThat(malformed.awsErrorDetails().errorMessage(), relayedRefusal());
+            assertMetadataRefused(() -> tableNames(client, database, MALFORMED_PATTERN), relayedRefusal());
+        });
+    }
+
+    @Test
+    void sdkReceivesTheRefusalOfAMissingDatabaseOrTable() {
+        withTables((client, database) -> {
+            String missing = database + "_absent";
+
+            assertMetadataRefused(() -> tableNames(client, missing, null), relayedMissingDatabase(missing));
+            for (String name : List.of(database, missing)) {
+                assertMetadataRefused(() -> client.getTableMetadata(request -> request
+                        .catalogName(AthenaService.DEFAULT_CATALOG).databaseName(name).tableName("absent_table")),
+                        relayedMissingTable());
+            }
         });
     }
 
@@ -93,10 +109,18 @@ class AthenaTableMetadataIntegrationTest {
                     .nextToken(client.listTableMetadata(firstPage).nextToken()).build();
             assertEquals(NAMES.subList(2, 3), tableNames(client.listTableMetadata(nextPage)));
 
-            try (AthenaClient account = AwsTestClients.create(AthenaClient.builder(), OTHER_ACCOUNT, Region.US_EAST_1);
-                 AthenaClient region = AwsTestClients.create(AthenaClient.builder(), ACCOUNT, Region.EU_WEST_1)) {
-                assertThrows(InvalidRequestException.class, () -> account.listTableMetadata(nextPage));
-                assertThrows(InvalidRequestException.class, () -> region.listTableMetadata(nextPage));
+            assertTokenRefused(OTHER_ACCOUNT, Region.US_EAST_1, nextPage);
+            assertTokenRefused(ACCOUNT, Region.EU_WEST_1, nextPage);
+        });
+    }
+
+    /** Asserts that the account and Region refuse the token of {@code page}, for a database they hold too. */
+    private static void assertTokenRefused(String account, Region region, ListTableMetadataRequest page) {
+        GlueCatalogFixtures.withDatabase(account, region, page.databaseName(), glue -> {
+            try (AthenaClient client = AwsTestClients.create(AthenaClient.builder(), account, region)) {
+                InvalidRequestException refused = assertThrows(InvalidRequestException.class,
+                        () -> client.listTableMetadata(page));
+                assertEquals("Invalid NextToken.", refused.awsErrorDetails().errorMessage());
             }
         });
     }
@@ -112,6 +136,10 @@ class AthenaTableMetadataIntegrationTest {
                     .body("TableMetadataList.Name", contains(NAMES.get(2)))
                     .body("$", not(hasKey("NextToken")));
         });
+    }
+
+    private static void assertMetadataRefused(Executable call, Matcher<String> message) {
+        assertThat(assertThrows(MetadataException.class, call).awsErrorDetails().errorMessage(), message);
     }
 
     private static ValidatableResponse restListing(String database, Map<String, ?> query) {

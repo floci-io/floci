@@ -85,6 +85,8 @@ public class AthenaService {
     private static final String DUCKDB_UTC_OFFSET = "+00";
     private static final DateTimeFormatter DUCKDB_SECONDS = DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm:ss");
     public static final String DEFAULT_CATALOG = "AwsDataCatalog";
+    /** The database of a query that names none, which nobody need have created in Glue. */
+    private static final String DEFAULT_DATABASE = "default";
     private static final String DEFAULT_OUTPUT_BUCKET = "floci-athena-results";
     private static final String DEFAULT_WORKGROUP = "primary";
     /** The page size of a list request without MaxResults, for which AWS documents no default. */
@@ -221,7 +223,7 @@ public class AthenaService {
         // Read when the query runs, on another thread, so a caller changing its list later changes nothing.
         List<String> parameters = executionParameters == null ? List.of() : List.copyOf(executionParameters);
         String id = UUID.randomUUID().toString();
-        String database = context != null && context.getDatabase() != null ? context.getDatabase() : "default";
+        String database = context != null && context.getDatabase() != null ? context.getDatabase() : DEFAULT_DATABASE;
         QueryExecutionContext resolvedContext = context != null ? context : new QueryExecutionContext();
         resolvedContext.setDatabase(database);
         if (resolvedContext.getCatalog() == null || resolvedContext.getCatalog().isBlank()) {
@@ -809,16 +811,19 @@ public class AthenaService {
     /**
      * A page of the tables whose name {@code expression} finds, of all of them without one. AWS relays Glue's
      * refusals on this call, from which Floci infers that the pattern is read as Glue's GetTables reads its own.
+     * A database Glue does not hold is refused, except {@link #DEFAULT_DATABASE}, which lists no tables.
      */
     public PaginatedResult<Map<String, Object>> listTableMetadata(String region, String catalog, String database,
                                                                   String expression, Integer maxResults,
                                                                   String nextToken) {
         List<Table> tables;
         try {
+            if (!DEFAULT_DATABASE.equals(GlueService.normalizeName(database))) {
+                glueService.getDatabase(database);
+            }
             tables = glueService.getTables(database, expression);
         } catch (AwsException e) {
-            throw new AwsException("MetadataException", AwsErrorMessages.relayedBySdkV1(
-                    e.getMessage(), "AmazonDataCatalog", e.getHttpStatus(), e.getErrorCode()), 400);
+            throw relayedFromGlue(e);
         }
         PaginatedResult<Table> page = Pagination.slice(tables, Table::getName,
                 maxResults == null ? DEFAULT_PAGE_SIZE : maxResults, nextToken, tableListingMarkers,
@@ -840,7 +845,19 @@ public class AthenaService {
     }
 
     public Map<String, Object> getTableMetadata(String catalog, String database, String tableName) {
-        return tableMetadata(catalog, database, glueService.getTable(database, tableName));
+        Table table;
+        try {
+            table = glueService.getTableEntity(database, tableName);
+        } catch (AwsException e) {
+            throw relayedFromGlue(e);
+        }
+        return tableMetadata(catalog, database, table);
+    }
+
+    /** Glue's refusal of a metadata read, as Athena relays it. */
+    private static AwsException relayedFromGlue(AwsException e) {
+        return new AwsException("MetadataException", AwsErrorMessages.relayedBySdkV1(
+                e.getMessage(), "AmazonDataCatalog", e.getHttpStatus(), e.getErrorCode()), 400);
     }
 
     public ResultSet getQueryResults(String region, String id) {
