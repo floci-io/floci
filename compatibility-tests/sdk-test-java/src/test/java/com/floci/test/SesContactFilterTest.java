@@ -107,7 +107,7 @@ class SesContactFilterTest {
                 .contacts();
 
         assertThat(contacts).extracting(Contact::emailAddress).containsExactly("no-preference@example.com");
-        assertThat(contacts.getFirst().attributesData()).isEqualTo("{\"age\":30}");
+        assertThat(contacts.get(0).attributesData()).isEqualTo("{\"age\":30}");
     }
 
     private static List<String> optedIn(boolean useDefault) {
