@@ -329,10 +329,15 @@
   condition is taken to be narrowed by it, so a condition that narrows nothing is not read.
   The resource a policy names must be every resource or the ARN of the key the policy is
   on, so a policy that names another key is refused. The reference attaches a policy to the
-  primary key alone, so a replica takes none and a request that names one is refused. The
-  access the policy grants is not enforced: the service's operations are not among the ones
-  IAM checks. A key that is pending deletion keeps its policy, because the key is still
-  there.
+  primary key alone, so a replica takes none and a request that names one is refused. IAM
+  reads the policy beside the caller's own when it checks a request on the key, so a call on
+  another account's key is judged by it. A key that is pending deletion keeps its policy,
+  because the key is still there.
+- **Aliases in IAM:** a request on a key is checked with
+  `payment-cryptography:ResourceAliases`, the name of each alias pointing at the key in its
+  Region, as `ListAliases` answers for it, however the request names the key. An action
+  checked on an alias holds no value for it (see
+  [IAM](iam.md#condition-keys-floci-populates)).
 - **Key usage:** `StopKeyUsage` disables the key and records when it stopped, and
   `StartKeyUsage` enables it again and records when it started. The moment recorded is the
   moment the key changed state, so a request that names a key that is already in the state
