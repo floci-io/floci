@@ -1997,7 +1997,7 @@ public final class RequestResources {
      * {@code labels}, a query parameter's first value, a header's value, the value at a position of its JSON body
      * ({@link #bodyValue}); none for one the request does not give, or gives an empty header.
      */
-    private static Map<String, String> locatedValues(Map<String, String> located, ContainerRequestContext ctx,
+    static Map<String, String> locatedValues(Map<String, String> located, ContainerRequestContext ctx,
                                                      Map<String, String> labels) {
         MultivaluedMap<String, String> query = ctx.getUriInfo() == null ? null : ctx.getUriInfo().getQueryParameters();
         Map<String, String> values = new HashMap<>();

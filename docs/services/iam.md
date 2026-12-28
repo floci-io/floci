@@ -3937,12 +3937,13 @@ Every other operation the Service Reference lists with `iam:PassRole`, in the se
 over the JSON and Query protocols and Smithy RPC v2 CBOR, in the REST services whose routes are
 authorized as operations, and in Lex V2 ahead of its service, is checked from a table generated from the Service Reference and
 botocore's models, every API version botocore ships of each (Lambda's 2014-11-11 `AddEventSource`
-passes the invocation role its `Role` names), `src/main/resources/aws/iam-passed-roles.json`. A
+passes the invocation role its `Role` names), `src/main/resources/aws/iam-passed-roles.json`. The
+table holds the operations of every AWS service, so those of one Floci does not serve yet are there when it does. A
 request member names a role when its name ends in `Role`, `RoleArn` or `RoleName` (or a plural, or
 one of those followed by `Update` or `Override`) and it holds a string, or a list or map of them; it
 is read from a JSON or CBOR body, from Query form parameters, in either list form, or from a REST-XML
-body by the elements botocore names, and its role is passed to the service the Service Reference
-names. In a JSON body a
+body by the elements botocore names, or from the path, query or header a REST request carries it in,
+and its role is passed to the service the Service Reference names. In a JSON body a
 member is also read through a list or map whose values are lists or maps, as an AppConfig extension's
 `Actions` maps each action point to a list of actions, each passing the role its `RoleArn` names. A JSON number or
 Boolean in such a member is read as the text a handler reads it as, so `"JobFlowRole":123456` names

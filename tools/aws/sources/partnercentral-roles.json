@@ -1,0 +1,21 @@
+{
+  "_source": {
+    "namespace": "partnercentral",
+    "pages": [
+      "https://docs.aws.amazon.com/partner-central/latest/APIReference/API_PutSellingSystemSettings.html"
+    ],
+    "fetcher": "tools/aws/fetch_member_roles.py",
+    "retrieved": "2026-12-27",
+    "note": "Each member's description on its API reference page, copied as it stands, and the sentence of it saying what the member names (sentence), with the sentence of another page or entry it joins (guideSentence): a member naming no role the request passes (passesNone), one naming a role the rule does not read (namesRole), or one whose role goes to the services the trust policies on its role's page name (trustedBy), with that page's title and its sentence joining the description."
+  },
+  "members": [
+    {
+      "operation": "PutSellingSystemSettings",
+      "member": "ResourceSnapshotJobRoleIdentifier",
+      "page": "https://docs.aws.amazon.com/partner-central/latest/APIReference/API_PutSellingSystemSettings.html",
+      "description": "Specifies the ARN of the IAM Role used for resource snapshot job executions.",
+      "sentence": "Specifies the ARN of the IAM Role used for resource snapshot job executions.",
+      "namesRole": true
+    }
+  ]
+}
