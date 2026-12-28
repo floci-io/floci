@@ -6026,7 +6026,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         String architecture = architectureFor(region, imageId, effectiveInstanceType);
         List<LaunchTemplateData.BlockDeviceMapping> launchMappings =
                 blockDeviceMappings == null ? List.of() : blockDeviceMappings;
-        launchEbs(launchMappings).map(LaunchTemplateData.Ebs::getVolumeType).filter(Objects::nonNull)
+        ebsDevices(launchMappings).map(m -> m.getEbs().getVolumeType()).filter(Objects::nonNull)
                 .forEach(Ec2Service::requireLaunchableVolumeType);
         List<Instance> launched = new ArrayList<>();
         // Resolving the AMI, building the instances that depend on it and publishing them is one
@@ -21045,31 +21045,38 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     /**
-     * The EBS blocks of the launch mappings that make a device: an entry with {@code NoDevice} set makes none, so it is
-     * not checked.
+     * The launch mappings that make an EBS volume: an entry with {@code NoDevice} set makes no device, and one with no
+     * {@code Ebs} block no volume, so neither is checked.
      */
-    private static Stream<LaunchTemplateData.Ebs> launchEbs(List<LaunchTemplateData.BlockDeviceMapping> mappings) {
+    private static Stream<LaunchTemplateData.BlockDeviceMapping> ebsDevices(
+            List<LaunchTemplateData.BlockDeviceMapping> mappings) {
         return mappings == null ? Stream.empty() : mappings.stream()
-                .filter(m -> m.getNoDevice() == null && m.getEbs() != null)
-                .map(LaunchTemplateData.BlockDeviceMapping::getEbs);
+                .filter(m -> m.getNoDevice() == null && m.getEbs() != null);
     }
 
     /**
      * Refuses {@code Iops} in launch mappings as a launch does, with CreateVolume's check (measured with dry-run
-     * launches, from the request and from a launch template alike): io1, io2 and io2a need it, and the other types
-     * refuse it, a mapping naming no type as a {@code standard} one. The IOPS range is not checked, as a launch's dry
-     * run checks none (measured). The caller passes the request's mappings and a template's each on their own, and
-     * with {@code untyped} false the request's entries naming no type go unchecked: such an entry, or one that changes
-     * a template device's type, merges into the template's device, and what AWS answers for that merge is
-     * unmeasured, so it still launches as before. A type unknown or not in lower case is left to
+     * launches, from the request and from a launch template alike): io1, io2 and io2a need it, gp2, st1, sc1 and
+     * standard refuse it, and a mapping naming no type is refused it as a {@code standard} one; gp3 and gp3a take it
+     * or not. The IOPS range is not checked, as a launch's dry run checks none (measured).
+     *
+     * <p>The caller passes the request's mappings and a template's each on their own, before the merge, with the
+     * template's as {@code templateMappings} for the request's. A request entry naming no type for an EBS device the
+     * template maps isn't checked: it takes the template's type, and what AWS answers for that merge is unmeasured. A
+     * request entry that names a type is checked on its own: one switching a template's gp3 device with {@code Iops}
+     * to gp2 launches without them, as the template's {@code Iops} aren't the entry's, and one switching it to io1
+     * without {@code Iops} of its own is refused. A type unknown or not in lower case is left to
      * {@link #requireLaunchableVolumeType(String)}.
      */
-    public static void requireLaunchableIops(List<LaunchTemplateData.BlockDeviceMapping> mappings, boolean untyped) {
-        launchEbs(mappings)
-                .filter(ebs -> ebs.getVolumeType() != null ? VOLUME_SIZE_RANGES_GIB.containsKey(ebs.getVolumeType())
-                        : untyped)
-                .forEach(ebs -> requireIopsCombination(
-                        ebs.getVolumeType() != null ? ebs.getVolumeType() : "standard", ebs.getIops()));
+    public static void requireLaunchableIops(List<LaunchTemplateData.BlockDeviceMapping> mappings,
+                                             List<LaunchTemplateData.BlockDeviceMapping> templateMappings) {
+        ebsDevices(mappings)
+                .filter(m -> m.getEbs().getVolumeType() != null
+                        ? VOLUME_SIZE_RANGES_GIB.containsKey(m.getEbs().getVolumeType())
+                        : ebsDevices(templateMappings)
+                                .noneMatch(t -> isSameDevice(t.getDeviceName(), m.getDeviceName())))
+                .forEach(m -> requireIopsCombination(m.getEbs().getVolumeType() != null
+                        ? m.getEbs().getVolumeType() : "standard", m.getEbs().getIops()));
     }
 
     public VolumeModification modifyVolume(String region, String volumeId, Integer size,

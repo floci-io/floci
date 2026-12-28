@@ -655,6 +655,29 @@ class Ec2LaunchBlockDeviceMappingsIntegrationTest {
     }
 
     @Test
+    void aRequestEntryNamingNoTypeForADeviceTheTemplateDoesNotMapIsRefusedItsIops() {
+        String account = account();
+        String template = ec2(account, "CreateLaunchTemplate",
+                "LaunchTemplateName", "new-device-" + account,
+                "LaunchTemplateData.ImageId", "ami-0abcdef1234567890",
+                "LaunchTemplateData.BlockDeviceMapping.1.DeviceName", "/dev/sdh",
+                "LaunchTemplateData.BlockDeviceMapping.1.Ebs.VolumeSize", "10",
+                "LaunchTemplateData.BlockDeviceMapping.1.Ebs.VolumeType", "io1",
+                "LaunchTemplateData.BlockDeviceMapping.1.Ebs.Iops", "100")
+                .getString("CreateLaunchTemplateResponse.launchTemplate.launchTemplateId");
+
+        // The entry merges into no template device, so it is checked as it would be without a template.
+        refused(account, null, "LaunchTemplate.LaunchTemplateId", template,
+                "BlockDeviceMapping.1.DeviceName", "/dev/sdz",
+                "BlockDeviceMapping.1.Ebs.VolumeSize", "10",
+                "BlockDeviceMapping.1.Ebs.Iops", "300")
+                .body("Response.Errors.Error.Code", equalTo("InvalidParameterCombination"))
+                .body("Response.Errors.Error.Message",
+                        equalTo("The parameter iops is not supported for standard volumes."));
+        assertNothingLaunched(account);
+    }
+
+    @Test
     void aDeviceNameAttachVolumeWouldRefuseIsRefused() {
         String account = account();
 
