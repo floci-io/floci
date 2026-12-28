@@ -334,6 +334,14 @@ minutes. Set `ContentBasedDeduplication` on the topic to derive that id from the
 `PublishBatch` refuses the whole request for a bad message attribute. For another error in an entry, such as a
 bad `Subject`, it refuses the whole request on a FIFO topic and only that entry on a standard topic.
 
+`SetTopicAttributes` cannot change a topic's type. On a FIFO topic, any `FifoTopic` value other than
+`true` fails with `InvalidParameter` (`Invalid parameter: FifoTopic: Modifying topic type is not
+supported`), and `FifoTopic=true` is accepted. On a standard topic, `FifoTopic` fails with
+`InvalidParameter` (`Invalid parameter: AttributeName`) whatever its value. Earlier Floci versions
+stored the value: a `.fifo` topic saved with `FifoTopic=false` reports `false` and takes a publish
+without a `MessageGroupId` until you set `FifoTopic=true` on it. A standard topic saved with
+`FifoTopic=true` keeps demanding a `MessageGroupId`; delete and recreate it.
+
 The `FifoThroughputScope` attribute decides how wide that deduplication reaches:
 
 | Value | Deduplication scope |
