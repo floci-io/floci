@@ -15,6 +15,7 @@ import tools.jackson.core.JsonToken;
 import tools.jackson.core.TokenStreamLocation;
 import tools.jackson.core.json.JsonFactory;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -40,6 +41,7 @@ public final class DynamoDbRequestShapes {
 
     private static final String UNKNOWN_ERROR = "UnknownError";
     private static final String SEARCH_VECTORS = "SearchVectors";
+    private static final String ATTRIBUTE_VALUE = "AttributeValue";
     // How the SearchVectors frontend names the type a null required member should have had.
     private static final Map<String, String> SEARCH_VECTORS_TYPE_NAMES = Map.of(
             "string", "a string", "list", "a sequence", "integer", "i32");
@@ -130,6 +132,60 @@ public final class DynamoDbRequestShapes {
             return true;
         } catch (AwsException alsoRefused) {
             return false;
+        }
+    }
+
+    /**
+     * The request without the null members of its structures, which DynamoDB reads as absent. It keeps a null
+     * list element, map value or attribute value type, and SearchVectors, which names the null member it refuses.
+     */
+    static JsonNode withoutNullMembers(String action, JsonNode request) {
+        String input = Holder.MODEL.operations().get(action);
+        if (input == null || SEARCH_VECTORS.equals(action) || !holdsNullMember(input, request)) {
+            return request;
+        }
+        JsonNode copy = request.deepCopy();
+        dropNullMembers(input, copy);
+        return copy;
+    }
+
+    private static boolean holdsNullMember(String shapeName, JsonNode node) {
+        if (!node.isContainer() || ATTRIBUTE_VALUE.equals(shapeName)) {
+            return false;
+        }
+        Shape shape = Holder.MODEL.shapes().get(shapeName);
+        if (shape.element() != null) {
+            for (JsonNode element : node) {
+                if (holdsNullMember(shape.element(), element)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+        for (Map.Entry<String, JsonNode> member : node.properties()) {
+            String memberShape = shape.members().get(member.getKey());
+            if (member.getValue().isNull() || memberShape != null && holdsNullMember(memberShape, member.getValue())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static void dropNullMembers(String shapeName, JsonNode node) {
+        if (!node.isContainer() || ATTRIBUTE_VALUE.equals(shapeName)) {
+            return;
+        }
+        Shape shape = Holder.MODEL.shapes().get(shapeName);
+        if (shape.element() != null) {
+            node.forEach(element -> dropNullMembers(shape.element(), element));
+        } else if (node instanceof ObjectNode structure) {
+            structure.properties().removeIf(member -> member.getValue().isNull());
+            structure.properties().forEach(member -> {
+                String memberShape = shape.members().get(member.getKey());
+                if (memberShape != null) {
+                    dropNullMembers(memberShape, member.getValue());
+                }
+            });
         }
     }
 
