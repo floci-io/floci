@@ -18,7 +18,10 @@ final class KinesisNotFound {
                 + ".");
     }
 
-    /** What GetShardIterator and SubscribeToShard answer, for a missing stream as well. */
+    /**
+     * What GetShardIterator and SubscribeToShard answer for a missing shard. GetShardIterator answers it for a
+     * missing stream too.
+     */
     static AwsException iteratorShard(String shardId, String streamName, String accountId) {
         if (!KinesisShardId.isNumbered(shardId)) {
             return shard(shardId, streamName, accountId);
