@@ -624,7 +624,7 @@ public class KinesisService implements ResourceProvider {
         if (!arn.resource().startsWith("stream/")) {
             throw new AwsException("InvalidArgumentException", "ResourceARN must name a stream or consumer", 400);
         }
-        return arn.resource().contains("/consumer/");
+        return arn.resourceAfterType().contains("/");
     }
 
     private String streamNameFromResourceArn(String resourceArn) {

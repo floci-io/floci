@@ -12,7 +12,6 @@ import software.amazon.awssdk.core.SdkBytes;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.kinesis.KinesisClient;
 import software.amazon.awssdk.services.kinesis.model.EncryptionType;
-import software.amazon.awssdk.services.kinesis.model.InvalidArgumentException;
 import software.amazon.awssdk.services.kinesis.model.MetricsName;
 import software.amazon.awssdk.services.kinesis.model.ScalingType;
 import software.amazon.awssdk.services.kinesis.model.ShardIteratorType;
@@ -25,7 +24,6 @@ import java.util.function.Consumer;
 
 import static io.floci.aws.testing.AwsSdkErrors.assertAwsError;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /** What each operation answers for a stream, a shard or a consumer that does not exist, as measured on AWS. */
 @QuarkusTest
@@ -54,8 +52,11 @@ class KinesisMissingResourceIntegrationTest {
 
     @AfterEach
     void closeClient() {
-        streams.close();
-        kinesis.close();
+        try {
+            streams.close();
+        } finally {
+            kinesis.close();
+        }
     }
 
     /** A call on a missing resource, named by its operation. */
@@ -210,17 +211,30 @@ class KinesisMissingResourceIntegrationTest {
         assertRefused(MISMATCH, describe, null, "d", GONE_ARN + "/consumer/c:1");
     }
 
+    @Test
+    void aBadlyFormedConsumerArnIsRefused() {
+        String noTimestamp = GONE_ARN + "/consumer/c";
+        String timestamp = GONE_ARN + "/consumer/c:99999999999999999999";
+
+        assertInvalid("The input ARN \"" + noTimestamp + "\" is invalid",
+                k -> k.listTagsForResource(r -> r.resourceARN(noTimestamp)));
+        assertInvalid("The input ARN \"" + noTimestamp + "\" is invalid",
+                k -> k.getResourcePolicy(r -> r.resourceARN(noTimestamp)));
+        assertInvalid("The creation timestamp \"99999999999999999999\" in the ARN \"" + timestamp + "\" is invalid",
+                k -> k.describeStreamConsumer(r -> r.consumerARN(timestamp)));
+    }
+
+    private void assertInvalid(String message, Consumer<KinesisClient> call) {
+        assertEquals(message, assertAwsError("InvalidArgumentException", 400, () -> call.accept(kinesis))
+                .awsErrorDetails().errorMessage());
+    }
+
     private void assertRefused(String message, boolean describe, String streamArn, String name, String consumerArn) {
-        InvalidArgumentException refused = assertThrows(InvalidArgumentException.class, () -> {
-            if (describe) {
-                kinesis.describeStreamConsumer(
-                        r -> r.streamARN(streamArn).consumerName(name).consumerARN(consumerArn));
-            } else {
-                kinesis.deregisterStreamConsumer(
-                        r -> r.streamARN(streamArn).consumerName(name).consumerARN(consumerArn));
-            }
-        });
-        assertEquals(message, refused.awsErrorDetails().errorMessage());
+        assertInvalid(message, describe
+                ? k -> k.describeStreamConsumer(
+                        r -> r.streamARN(streamArn).consumerName(name).consumerARN(consumerArn))
+                : k -> k.deregisterStreamConsumer(
+                        r -> r.streamARN(streamArn).consumerName(name).consumerARN(consumerArn)));
     }
 
     private static Consumer<KinesisClient> iteratorOf(String stream, String shardId) {
