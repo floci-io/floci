@@ -10,7 +10,7 @@ import org.mockito.invocation.Invocation;
 import tools.jackson.databind.ObjectMapper;
 
 import java.util.Arrays;
-import java.util.Collection;
+import java.util.List;
 import java.util.Map;
 import java.util.stream.Stream;
 
@@ -35,9 +35,11 @@ class CognitoClientMetadataTest {
 
         handler.handle(action, mapper.readTree(body), "us-east-1");
 
-        Collection<Invocation> invocations = mockingDetails(service).getInvocations();
+        List<Invocation> invocations = mockingDetails(service).getInvocations().stream()
+                .filter(invocation -> !"refuseBlockedUserContext".equals(invocation.getMethod().getName()))
+                .toList();
         assertEquals(1, invocations.size());
-        Object[] arguments = invocations.iterator().next().getArguments();
+        Object[] arguments = invocations.getFirst().getArguments();
         assertEquals(expected, arguments[arguments.length - 1]);
     }
 

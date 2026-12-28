@@ -42,6 +42,7 @@ import regen_ce_shapes
 import regen_cloudcontrol_shapes
 import regen_codeartifact_shapes
 import regen_cognito_identity_shapes
+import regen_cognito_shapes
 import regen_control_catalog_shapes
 import regen_cur_shapes
 import regen_detective_shapes
@@ -585,6 +586,8 @@ def test_build_constraints_output_is_stable():
     (regen_translate_shapes, "translate/2017-07-01", "translate-request-shapes.json",
      {"prepare": r.drop_blob_and_timestamp_members}),
     (regen_identitystore_shapes, "identitystore/2020-06-15", "identitystore-request-shapes.json", {}),
+    (regen_cognito_shapes, "cognito-idp/2016-04-18", "cognito-request-shapes.json",
+     {"prepare": regen_cognito_shapes.prepare}),
     (regen_cognito_identity_shapes, "cognito-identity/2014-06-30", "cognito-identity-request-shapes.json", {}),
     (regen_appconfig_shapes, "appconfig/2019-10-09", "appconfig-request-shapes.json",
      {"prepare": regen_appconfig_shapes.prepare, "sensitive": True}),
@@ -766,6 +769,7 @@ def test_amplify_gen3_lists_enum_values_in_the_order_aws_quotes():
     regen_rekognition_shapes,
     regen_athena_shapes,
     regen_amp_shapes,
+    regen_cognito_shapes,
     regen_cur_shapes,
     regen_stepfunctions_shapes,
     regen_scheduler_shapes,

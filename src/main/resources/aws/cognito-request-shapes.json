@@ -1,0 +1,347 @@
+{
+  "_source": {
+    "generator": "tools/aws/regen_cognito_shapes.py",
+    "botocore": "botocore 1.45.5 (installed package)"
+  },
+  "operations": {
+    "CreateTerms": "CreateTermsRequest",
+    "DeleteTerms": "DeleteTermsRequest",
+    "DescribeRiskConfiguration": "DescribeRiskConfigurationRequest",
+    "DescribeTerms": "DescribeTermsRequest",
+    "DescribeTermsByClient": "DescribeTermsByClientRequest",
+    "GetUICustomization": "GetUICustomizationRequest",
+    "ListTerms": "ListTermsRequest",
+    "SetRiskConfiguration": "SetRiskConfigurationRequest",
+    "SetUICustomization": "SetUICustomizationRequest",
+    "UpdateTerms": "UpdateTermsRequest"
+  },
+  "shapes": {
+    "AccountTakeoverActionNotifyType": {
+      "type": "boolean"
+    },
+    "AccountTakeoverActionType": {
+      "type": "structure",
+      "required": [
+        "Notify",
+        "EventAction"
+      ],
+      "members": {
+        "Notify": "AccountTakeoverActionNotifyType",
+        "EventAction": "AccountTakeoverEventActionType"
+      }
+    },
+    "AccountTakeoverActionsType": {
+      "type": "structure",
+      "members": {
+        "LowAction": "AccountTakeoverActionType",
+        "MediumAction": "AccountTakeoverActionType",
+        "HighAction": "AccountTakeoverActionType"
+      }
+    },
+    "AccountTakeoverEventActionType": {
+      "type": "string",
+      "enum": [
+        "BLOCK",
+        "MFA_IF_CONFIGURED",
+        "MFA_REQUIRED",
+        "NO_ACTION"
+      ]
+    },
+    "AccountTakeoverRiskConfigurationType": {
+      "type": "structure",
+      "required": [
+        "Actions"
+      ],
+      "members": {
+        "NotifyConfiguration": "NotifyConfigurationType",
+        "Actions": "AccountTakeoverActionsType"
+      }
+    },
+    "ArnType": {
+      "type": "string",
+      "min": 20,
+      "max": 2048,
+      "pattern": "arn:[\\w+=/,.@-]+:[\\w+=/,.@-]+:([\\w+=/,.@-]*)?:[0-9]+:[\\w+=/,.@-]+(:[\\w+=/,.@-]+)?(:[\\w+=/,.@-]+)?"
+    },
+    "BlockedIPRangeListType": {
+      "type": "list",
+      "max": 200,
+      "member": "StringType"
+    },
+    "CSSType": {
+      "type": "string",
+      "min": 0,
+      "max": 131072
+    },
+    "ClientIdType": {
+      "type": "string",
+      "min": 1,
+      "max": 128,
+      "pattern": "[\\w+]+"
+    },
+    "CompromisedCredentialsActionsType": {
+      "type": "structure",
+      "required": [
+        "EventAction"
+      ],
+      "members": {
+        "EventAction": "CompromisedCredentialsEventActionType"
+      }
+    },
+    "CompromisedCredentialsEventActionType": {
+      "type": "string",
+      "enum": [
+        "BLOCK",
+        "NO_ACTION"
+      ]
+    },
+    "CompromisedCredentialsRiskConfigurationType": {
+      "type": "structure",
+      "required": [
+        "Actions"
+      ],
+      "members": {
+        "EventFilter": "EventFiltersType",
+        "Actions": "CompromisedCredentialsActionsType"
+      }
+    },
+    "CreateTermsRequest": {
+      "type": "structure",
+      "required": [
+        "UserPoolId",
+        "ClientId",
+        "TermsName",
+        "TermsSource",
+        "Enforcement"
+      ],
+      "members": {
+        "UserPoolId": "UserPoolIdType",
+        "ClientId": "ClientIdType",
+        "TermsName": "TermsNameType",
+        "TermsSource": "TermsSourceType",
+        "Enforcement": "TermsEnforcementType",
+        "Links": "LinksType"
+      }
+    },
+    "DeleteTermsRequest": {
+      "type": "structure",
+      "required": [
+        "TermsId",
+        "UserPoolId"
+      ],
+      "members": {
+        "TermsId": "TermsIdType",
+        "UserPoolId": "UserPoolIdType"
+      }
+    },
+    "DescribeRiskConfigurationRequest": {
+      "type": "structure",
+      "required": [
+        "UserPoolId"
+      ],
+      "members": {
+        "UserPoolId": "UserPoolIdType",
+        "ClientId": "ClientIdType"
+      }
+    },
+    "DescribeTermsByClientRequest": {
+      "type": "structure",
+      "required": [
+        "ClientId",
+        "UserPoolId",
+        "TermsName"
+      ],
+      "members": {
+        "ClientId": "ClientIdType",
+        "UserPoolId": "UserPoolIdType",
+        "TermsName": "TermsNameType"
+      }
+    },
+    "DescribeTermsRequest": {
+      "type": "structure",
+      "required": [
+        "TermsId",
+        "UserPoolId"
+      ],
+      "members": {
+        "TermsId": "TermsIdType",
+        "UserPoolId": "UserPoolIdType"
+      }
+    },
+    "EmailNotificationBodyType": {
+      "type": "string",
+      "min": 6,
+      "max": 20000,
+      "pattern": "[\\p{L}\\p{M}\\p{S}\\p{N}\\p{P}\\s*]+"
+    },
+    "EmailNotificationSubjectType": {
+      "type": "string",
+      "min": 1,
+      "max": 140,
+      "pattern": "[\\p{L}\\p{M}\\p{S}\\p{N}\\p{P}\\s]+"
+    },
+    "EventFilterType": {
+      "type": "string",
+      "enum": [
+        "SIGN_IN",
+        "PASSWORD_CHANGE",
+        "SIGN_UP"
+      ]
+    },
+    "EventFiltersType": {
+      "type": "list",
+      "member": "EventFilterType"
+    },
+    "GetUICustomizationRequest": {
+      "type": "structure",
+      "required": [
+        "UserPoolId"
+      ],
+      "members": {
+        "UserPoolId": "UserPoolIdType",
+        "ClientId": "ClientIdType"
+      }
+    },
+    "LanguageIdType": {
+      "type": "string",
+      "pattern": "^cognito:(default|dutch|english|french|spanish|german|bahasa-indonesia|italian|japanese|korean|portuguese-brazil|chinese-(simplified|traditional))$",
+      "quotedPattern": "^cognito:(default|english|french|spanish|german|bahasa-indonesia|italian|japanese|korean|portuguese-brazil|chinese-(simplified|traditional)|dutch)$"
+    },
+    "LinkUrlType": {
+      "type": "string",
+      "min": 1,
+      "max": 1024,
+      "pattern": "^[\\p{L}\\p{M}\\p{S}\\p{N}\\p{P}]+$"
+    },
+    "LinksType": {
+      "type": "map",
+      "min": 1,
+      "max": 13,
+      "key": "LanguageIdType",
+      "value": "LinkUrlType"
+    },
+    "ListTermsRequest": {
+      "type": "structure",
+      "required": [
+        "UserPoolId"
+      ],
+      "members": {
+        "UserPoolId": "UserPoolIdType",
+        "MaxResults": "ListTermsRequestMaxResultsInteger",
+        "NextToken": "StringType"
+      }
+    },
+    "ListTermsRequestMaxResultsInteger": {
+      "type": "integer",
+      "min": 1,
+      "max": 60
+    },
+    "NotifyConfigurationType": {
+      "type": "structure",
+      "required": [
+        "SourceArn"
+      ],
+      "members": {
+        "From": "StringType",
+        "ReplyTo": "StringType",
+        "SourceArn": "ArnType",
+        "BlockEmail": "NotifyEmailType",
+        "NoActionEmail": "NotifyEmailType",
+        "MfaEmail": "NotifyEmailType"
+      }
+    },
+    "NotifyEmailType": {
+      "type": "structure",
+      "required": [
+        "Subject"
+      ],
+      "members": {
+        "Subject": "EmailNotificationSubjectType",
+        "HtmlBody": "EmailNotificationBodyType",
+        "TextBody": "EmailNotificationBodyType"
+      }
+    },
+    "RiskExceptionConfigurationType": {
+      "type": "structure",
+      "members": {
+        "BlockedIPRangeList": "BlockedIPRangeListType",
+        "SkippedIPRangeList": "SkippedIPRangeListType"
+      }
+    },
+    "SetRiskConfigurationRequest": {
+      "type": "structure",
+      "required": [
+        "UserPoolId"
+      ],
+      "members": {
+        "UserPoolId": "UserPoolIdType",
+        "ClientId": "ClientIdType",
+        "CompromisedCredentialsRiskConfiguration": "CompromisedCredentialsRiskConfigurationType",
+        "AccountTakeoverRiskConfiguration": "AccountTakeoverRiskConfigurationType",
+        "RiskExceptionConfiguration": "RiskExceptionConfigurationType"
+      }
+    },
+    "SetUICustomizationRequest": {
+      "type": "structure",
+      "required": [
+        "UserPoolId"
+      ],
+      "members": {
+        "UserPoolId": "UserPoolIdType",
+        "ClientId": "ClientIdType",
+        "CSS": "CSSType"
+      }
+    },
+    "SkippedIPRangeListType": {
+      "type": "list",
+      "max": 200,
+      "member": "StringType"
+    },
+    "StringType": {
+      "type": "string",
+      "min": 0,
+      "max": 131072
+    },
+    "TermsEnforcementType": {
+      "type": "string",
+      "enum": [
+        "NONE"
+      ]
+    },
+    "TermsIdType": {
+      "type": "string",
+      "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[4][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$"
+    },
+    "TermsNameType": {
+      "type": "string",
+      "pattern": "^(terms-of-use|privacy-policy)$"
+    },
+    "TermsSourceType": {
+      "type": "string",
+      "enum": [
+        "LINK"
+      ]
+    },
+    "UpdateTermsRequest": {
+      "type": "structure",
+      "required": [
+        "TermsId",
+        "UserPoolId"
+      ],
+      "members": {
+        "TermsId": "TermsIdType",
+        "UserPoolId": "UserPoolIdType",
+        "TermsName": "TermsNameType",
+        "TermsSource": "TermsSourceType",
+        "Enforcement": "TermsEnforcementType",
+        "Links": "LinksType"
+      }
+    },
+    "UserPoolIdType": {
+      "type": "string",
+      "min": 1,
+      "max": 55,
+      "pattern": "[\\w-]+_[0-9a-zA-Z]+"
+    }
+  }
+}

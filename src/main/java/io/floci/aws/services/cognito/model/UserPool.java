@@ -1,6 +1,7 @@
 package io.floci.aws.services.cognito.model;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.util.ArrayList;
@@ -58,6 +59,12 @@ public class UserPool {
 
     /** Empty until SetLogDeliveryConfiguration sets it; GetLogDeliveryConfiguration always returns it. */
     private List<Map<String, Object>> logConfigurations = new ArrayList<>();
+    /** Classic hosted UI branding of every client without its own, or null when none was set. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private UiCustomization uiCustomization;
+    /** Threat protection settings of every client without its own, or null when none were set. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private RiskConfiguration riskConfiguration;
 
     public UserPool() {
         long now = System.currentTimeMillis() / 1000L;
@@ -201,5 +208,13 @@ public class UserPool {
     public List<Map<String, Object>> getLogConfigurations() { return logConfigurations; }
     public void setLogConfigurations(List<Map<String, Object>> logConfigurations) {
         this.logConfigurations = logConfigurations;
+    }
+
+    public UiCustomization getUiCustomization() { return uiCustomization; }
+    public void setUiCustomization(UiCustomization uiCustomization) { this.uiCustomization = uiCustomization; }
+
+    public RiskConfiguration getRiskConfiguration() { return riskConfiguration; }
+    public void setRiskConfiguration(RiskConfiguration riskConfiguration) {
+        this.riskConfiguration = riskConfiguration;
     }
 }
