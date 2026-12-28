@@ -186,8 +186,10 @@ Beyond the members' names, botocore's shapes and documentation say what a member
   member named as that one but as an id, whose documentation calls it an ID, when the request leaves the name out
   (`with_id_beside_name`: Elastic Beanstalk's `EnvironmentId`, "The ID of the environment to terminate");
   one whose documentation's head noun is an ARN ("The Amazon Resource Name (ARN) to which you want to add the tag")
-  holds an ARN, as does a member documented with "This value is an Amazon Resource Name (ARN).",
-  and so does one whose name ends in `ArnList`;
+  holds an ARN, as does a member documented with "This value is an Amazon Resource Name (ARN).", one documented as
+  the ARN of a type the action acts on by the same sentence naming it (`CreateTokenWithIAM`'s `clientId`, "This value
+  is an application ARN that has OAuth grants configured", the ARN of that type alone), and one whose name ends in
+  `ArnList`;
 - a field of a top-level structure is a member too (`Budget.BudgetName`, `pipeline.name`, a bare field taking the
   structure's name), and so is a field of each element of a list or value of a map of structures named after a type
   (`PutEvents`' `Entries[].EventBusName`); a nested field named as an optional top-level member filling the same
@@ -2754,6 +2756,23 @@ def holds_arns(element: dict, lead: str) -> bool:
                 or re.search(r"\b(?:arns?|amazon resource names?)\b", doc_head(lead)[0]))
 
 
+# A member's documentation saying its value is an ARN, "This value is an Amazon Resource Name (ARN).", or the ARN of a
+# thing it names: `CreateTokenWithIAM`'s `clientId`, "This value is an application ARN that has OAuth grants
+# configured".
+ARN_VALUE_RE = re.compile(r"(?:^|\. )this value is an? (?:amazon resource name \(arn\)\."
+                          r"|(?P<thing>[a-z][a-z0-9-]*(?: [a-z][a-z0-9-]*){0,3}) arn(?: that\b| which\b|\.|$))")
+
+
+def arn_value_sentence(text: str) -> tuple[bool, str | None]:
+    """Whether a member's documentation says its value is an Amazon Resource Name, of no thing it names, and the thing
+    it says its value is the ARN of, word for word ("application" for "This value is an application ARN that has OAuth
+    grants configured"); (False, None) where it says neither."""
+    found = ARN_VALUE_RE.search(text)
+    if found is None:
+        return False, None
+    return found.group("thing") is None, found.group("thing")
+
+
 def documented_members(models: dict[str, dict], operation: str) -> dict[str, dict]:
     """The request's members holding a string or a list of strings, top-level, fields of a top-level structure and
     of a structure it holds, and those a launch takes from each structure of a top-level list overriding a thing's parameters
@@ -2805,14 +2824,14 @@ def documented_members(models: dict[str, dict], operation: str) -> dict[str, dic
                     and not holds_arns(element, lead)
                 if "." in path and strings and not deep and not one_down:
                     continue
+                text = _lead_text(item.get("documentation") or item_shape.get("documentation"))
+                arn_value, arn_value_of = arn_value_sentence(text)
                 found.setdefault(path, {"path": path + strings, "nested": "." in path, "launch": path in launched,
                                         "deep": deep,
                                         "lead": lead,
-                                        "text": _lead_text(item.get("documentation")
-                                                           or item_shape.get("documentation")),
-                                        "arnValue": bool(re.search(
-                                            r"(?:^|\. )this value is an amazon resource name \(arn\)\.",
-                                            _lead_text(item.get("documentation") or item_shape.get("documentation")))),
+                                        "text": text,
+                                        "arnValue": arn_value,
+                                        "arnValueOf": arn_value_of,
                                         "pattern": element.get("pattern") or ""})
     return found
 
@@ -2979,6 +2998,12 @@ def with_documented(operation: str, types: list[str], formats: dict[str, str], m
             continue
         if fact["arnValue"]:
             resources.insert(0, {"types": kinds, "arn": fact["path"]})
+            documented_arns.add(fact["path"])
+            continue
+        named = [kind for kind in kinds if fact["arnValueOf"]
+                 and doc_names("the name of the " + fact["arnValueOf"], kind, formats)]
+        if named:
+            resources.insert(0, {"types": named, "arn": fact["path"]})
             documented_arns.add(fact["path"])
             continue
         head, of = doc_head(fact["lead"])

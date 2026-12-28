@@ -18753,7 +18753,7 @@
     "ssm:UpdateServiceSetting": {"action": "ssm:UpdateServiceSetting", "types": ["servicesetting"], "resources": [{"types": ["servicesetting"], "arn": "SettingId", "apis": ["json/2014-11-06"]}, {"type": "servicesetting", "fill": {"ResourceId": "SettingId"}, "apis": ["json/2014-11-06"]}]},
     "ssm:ValidateCloudConnector": {"action": "ssm:ValidateCloudConnector", "types": ["cloud-connector"], "resources": [{"type": "cloud-connector", "fill": {"CloudConnectorId": "CloudConnectorId"}, "apis": ["json/2014-11-06"]}]},
     "sso-oauth:CreateToken": {"action": "sso-oauth:CreateTokenWithIAM", "types": ["Application"], "resources": []},
-    "sso-oauth:CreateTokenWithIAM": {"action": "sso-oauth:CreateTokenWithIAM", "types": ["Application"], "resources": []},
+    "sso-oauth:CreateTokenWithIAM": {"action": "sso-oauth:CreateTokenWithIAM", "types": ["Application"], "resources": [{"types": ["Application"], "arn": "clientId", "apis": ["rest-json/2019-06-10"]}]},
     "sso-oauth:RegisterClient": {"action": "sso-oauth:RegisterClient", "types": [], "resources": []},
     "sso-oauth:StartDeviceAuthorization": {"action": "sso-oauth:StartDeviceAuthorization", "types": [], "resources": []},
     "sso:AddRegion": {"action": "sso:AddRegion", "types": ["Instance"], "resources": [{"types": ["Instance"], "arn": "InstanceArn", "apis": ["json/2020-07-20"]}]},
