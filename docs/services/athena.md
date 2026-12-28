@@ -119,6 +119,14 @@ What AWS answers for `default` was not measured on any of these calls.
 `Description` and `Parameters` when Glue holds them. `ListDatabases` returns
 names alone when `AttributesToGet` is `["NAME"]`.
 
+`ListDatabases` returns at most `MaxResults` databases, 1 to 50, in name order.
+Floci uses 50 when it is omitted, as for its other Athena lists; AWS's default is
+not documented and was not measured. Pass the opaque `NextToken` to continue; the
+final page omits it. Tokens are scoped to the action, account, region and
+catalog, and remain resumable after the database that ended a page is deleted,
+but not after Floci restarts. Invalid sizes or tokens return
+`InvalidRequestException`.
+
 `ListDataCatalogs` pages: pass the opaque `NextToken` to continue; final pages
 omit it. Tokens are scoped to the action, caller account, and request region and remain resumable after a
 cursor catalog is deleted. Malformed tokens, tokens outside the 1-to-1024
