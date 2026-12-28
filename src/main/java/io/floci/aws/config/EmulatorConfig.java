@@ -3957,11 +3957,26 @@ public interface EmulatorConfig extends FlociCoreConfig {
         @WithDefault("stub")
         String backend();
 
+        /**
+         * Optional ordered list of model-prefix to backend routes. First matching prefix wins;
+         * unmatched model IDs fall back to {@link #backend()}.
+         */
+        @WithDefault("")
+        List<BedrockBackendRouteConfig> backendRoutes();
+
         BedrockProxyConfig proxy();
 
         BedrockCliConfig cli();
 
         BedrockGuardrailsConfig guardrails();
+    }
+
+    interface BedrockBackendRouteConfig {
+        /** Non-blank literal prefix matched against the incoming Bedrock model ID. */
+        Optional<String> modelPrefix();
+
+        /** Target backend for matching model IDs: {@code stub}, {@code proxy}, or {@code cli}. */
+        Optional<String> backend();
     }
 
     interface BedrockGuardrailsConfig {
