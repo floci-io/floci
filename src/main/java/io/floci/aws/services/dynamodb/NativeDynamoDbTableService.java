@@ -494,9 +494,6 @@ public class NativeDynamoDbTableService {
     /**
      * Updates the table, applies the request's settings and replica changes to it and persists
      * the result.
-     *
-     * <p>Wire-shape checks, the PAY_PER_REQUEST throughput check and the GSI update index checks
-     * stay with the caller, which runs them while it parses so their error precedence holds.
      */
     TableDefinition updateTable(UpdateTableRequest request, String region) {
         synchronized (dynamoDbService.tableControlLock(request.tableName(), region)) {
