@@ -232,6 +232,7 @@ AWS::Lambda::Alias	FunctionVersion	keep:the update skips a null, so the stored v
 AWS::Lambda::Alias	Name	create-only	a drop fails: the provisioner requires it
 AWS::Lambda::Alias	ProvisionedConcurrencyConfig	clear	the alias's allocation is deleted; one set outside a stack that never declared it stays
 AWS::Lambda::Alias	RoutingConfig	clear	an empty map removes the weights, also when the template never declared it, so weights set outside the stack go
+AWS::Logs::LogGroup	DeletionProtectionEnabled	clear	the protection is turned off; one the stack never declared is kept
 AWS::Logs::LogGroup	KmsKeyId	clear	disassociates the key; a key the stack never declared is kept
 AWS::Logs::LogGroup	LogGroupClass	keep:a class change is refused, an omitted class is STANDARD
 AWS::Logs::LogGroup	LogGroupName	default:generated name
