@@ -16,6 +16,9 @@ import tools.jackson.databind.ObjectMapper;
  * Jackson 2 the body was escaped ASCII. This gives RestAssured Floci's mapper with Jackson 2's defaults (and
  * the parameter-name detection its Jackson 2 mapper found), so the tests send the bytes they always sent.
  *
+ * <p>It also applies {@link RestAssuredJsonUtils#configureAwsContentTypes()}, so a test class that sends or reads
+ * {@code application/x-amz-json-1.0} or {@code 1.1} without calling it does not depend on one that ran before it.
+ *
  * <p>Registered like {@link AwaitilityDefaults}, for plain test classes and for each Quarkus test application.
  */
 public class RestAssuredJacksonDefaults implements LauncherSessionListener, QuarkusTestBeforeClassCallback {
@@ -34,5 +37,6 @@ public class RestAssuredJacksonDefaults implements LauncherSessionListener, Quar
         ObjectMapper mapper = JacksonConfig.jsonMapperBuilder().enable(MapperFeature.DETECT_PARAMETER_NAMES).build();
         RestAssured.config = RestAssured.config().objectMapperConfig(
                 ObjectMapperConfig.objectMapperConfig().jackson3ObjectMapperFactory((type, charset) -> mapper));
+        RestAssuredJsonUtils.configureAwsContentTypes();
     }
 }
