@@ -55,12 +55,12 @@ class IamDataVerifyTest(unittest.TestCase):
     def test_empty_diff_keeps_full_verification(self):
         result, calls = self.run_gate(self.changed_file(""))
         self.assertEqual(0, result.returncode, result.stderr)
-        self.assertEqual(57, len(calls))
+        self.assertEqual(59, len(calls))
 
     def test_weekly_run_checks_every_file(self):
         result, calls = self.run_gate()
         self.assertEqual(0, result.returncode, result.stderr)
-        self.assertEqual(57, len(calls))
+        self.assertEqual(59, len(calls))
 
     def test_the_cloudtrail_s3_data_events_check_covers_its_fetcher(self):
         result, calls = self.run_gate(self.changed_file("tools/aws/fetch_cloudtrail_s3_data_events.py\n"))
@@ -506,6 +506,18 @@ class IamDataVerifyTest(unittest.TestCase):
             self.assertEqual(0, result.returncode, result.stderr)
             self.assertEqual([target], calls, path)
             self.assertIn(f"      - '{path}'\n", workflow, path)
+
+    def test_the_amazonmq_configurations_check_covers_its_fetcher(self):
+        self.assert_covers("amazonmq-configurations-verify",
+                           "src/main/resources/aws/amazonmq-configurations.json",
+                           "tools/aws/fetch_amazonmq_configurations.py",
+                           "tools/aws/test_fetch_amazonmq_configurations.py")
+
+    def test_the_memorydb_parameters_check_covers_its_fetcher(self):
+        self.assert_covers("memorydb-parameters-verify",
+                           "src/main/resources/aws/memorydb-parameters.json",
+                           "tools/aws/fetch_memorydb_parameters.py",
+                           "tools/aws/test_fetch_memorydb_parameters.py")
 
     def test_the_control_catalog_check_covers_its_fetcher(self):
         self.assert_covers("control-catalog-verify",

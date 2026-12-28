@@ -72,6 +72,7 @@ import software.amazon.awssdk.services.glue.model.ResourceUri;
 import software.amazon.awssdk.services.glue.model.SerDeInfo;
 import software.amazon.awssdk.services.glue.model.StorageDescriptor;
 import software.amazon.awssdk.services.glue.model.Table;
+import software.amazon.awssdk.services.glue.model.TableAttributes;
 import software.amazon.awssdk.services.glue.model.TableInput;
 import software.amazon.awssdk.services.glue.model.UpdateColumnStatisticsForPartitionRequest;
 import software.amazon.awssdk.services.glue.model.UpdateColumnStatisticsForTableRequest;
@@ -206,6 +207,17 @@ class GlueCatalogTest {
                 .build()).tableList())
                 .extracting(table -> table.name())
                 .contains(TABLE_NAME);
+        assertThat(glue.getTables(GetTablesRequest.builder()
+                .databaseName(DATABASE_NAME)
+                .attributesToGet(TableAttributes.NAME)
+                .build()).tableList())
+                .singleElement()
+                .satisfies(table -> {
+                    assertThat(table.name()).isEqualTo(TABLE_NAME);
+                    assertThat(table.databaseName()).isEqualTo(DATABASE_NAME);
+                    assertThat(table.description()).isNull();
+                    assertThat(table.storageDescriptor()).isNull();
+                });
         glue.updateColumnStatisticsForTable(UpdateColumnStatisticsForTableRequest.builder()
                 .databaseName(DATABASE_NAME)
                 .tableName(TABLE_NAME)

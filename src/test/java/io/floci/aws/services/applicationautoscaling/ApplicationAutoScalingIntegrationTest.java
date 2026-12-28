@@ -12,6 +12,7 @@ import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.api.TestMethodOrder;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.applicationautoscaling.ApplicationAutoScalingClient;
+import software.amazon.awssdk.services.applicationautoscaling.model.Alarm;
 import software.amazon.awssdk.services.applicationautoscaling.model.DescribeScheduledActionsResponse;
 import software.amazon.awssdk.services.applicationautoscaling.model.InvalidNextTokenException;
 import software.amazon.awssdk.services.applicationautoscaling.model.ObjectNotFoundException;
@@ -602,6 +603,35 @@ class ApplicationAutoScalingIntegrationTest {
                 """.formatted(ALARM_RESOURCE_ID, DIMENSION))
         .when().post("/").then().statusCode(200);
     }
+    @Test
+    void longResourceNamesFitBothTargetTrackingAlarms() {
+        String resource = "service/" + "c".repeat(120) + "/" + "s".repeat(120);
+        try (ApplicationAutoScalingClient client = AwsTestClients.create(ApplicationAutoScalingClient.builder(),
+                "000000000000", Region.US_EAST_1)) {
+            client.registerScalableTarget(r -> r.serviceNamespace("ecs").resourceId(resource)
+                    .scalableDimension(DIMENSION).minCapacity(1).maxCapacity(10));
+            try {
+                List<Alarm> alarms = client.putScalingPolicy(r -> r.serviceNamespace("ecs").resourceId(resource)
+                        .scalableDimension(DIMENSION).policyName("long-resource").policyType("TargetTrackingScaling")
+                        .targetTrackingScalingPolicyConfiguration(c -> c.targetValue(65.0)
+                                .predefinedMetricSpecification(m -> m.predefinedMetricType("ECSServiceAverageCPUUtilization"))))
+                        .alarms();
+                assertEquals(2, alarms.size());
+                List<String> names = alarms.stream().map(Alarm::alarmName).toList();
+                for (String name : names) {
+                    assertEquals(255, name.length());
+                }
+                for (String kind : List.of("AlarmHigh", "AlarmLow")) {
+                    String pattern = "TargetTracking-service/c{120}/s+-" + kind + "-" + UUID_PATTERN;
+                    assertTrue(names.stream().anyMatch(name -> name.matches(pattern)), names.toString());
+                }
+            } finally {
+                client.deregisterScalableTarget(r -> r.serviceNamespace("ecs").resourceId(resource)
+                        .scalableDimension(DIMENSION));
+            }
+        }
+    }
+
     @Test
     void scheduledActionSdkLifecycle() {
         String resource = "service/scheduled-sdk/service";

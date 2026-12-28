@@ -20609,14 +20609,20 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     /**
-     * Refuses a volume type CreateVolume does not know, with its own error (measured: {@code UnknownVolumeType}, where
-     * other calls answer {@code InvalidParameterValue}). Type names are matched ignoring case, as AWS matches them.
+     * Refuses a volume type CreateVolume and ModifyVolume do not know, with {@link #unknownVolumeType} (measured).
+     * Type names are matched ignoring case, as both calls match them; a launch matches them exactly
+     * ({@link #requireLaunchableVolumeType}).
      */
     public static void requireCreatableVolumeType(String volumeType) {
         if (volumeType != null && !VOLUME_SIZE_RANGES_GIB.containsKey(volumeType.toLowerCase(Locale.ROOT))) {
-            throw new AwsException("UnknownVolumeType",
-                    "Unsupported volume type '" + volumeType + "' for volume creation.", 400);
+            throw unknownVolumeType(volumeType);
         }
+    }
+
+    /** The error CreateVolume, ModifyVolume and launches answer for a volume type they don't take (measured). */
+    private static AwsException unknownVolumeType(String volumeType) {
+        return new AwsException("UnknownVolumeType", "Unsupported volume type '" + volumeType + "' for volume creation.",
+                400);
     }
 
     /**
@@ -21039,8 +21045,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      */
     private static void requireLaunchableVolumeType(String volumeType) {
         if (!VOLUME_SIZE_RANGES_GIB.containsKey(volumeType)) {
-            throw new AwsException("UnknownVolumeType",
-                    "Unsupported volume type '" + volumeType + "' for volume creation.", 400);
+            throw unknownVolumeType(volumeType);
         }
     }
 

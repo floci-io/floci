@@ -2,9 +2,12 @@ package io.floci.aws.services.paymentcryptography;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.paymentcryptography.PaymentCryptographyEmvKeys.SessionDerivation;
+import io.floci.aws.services.paymentcryptography.crypto.AesDukptCrypto;
 import io.floci.aws.services.paymentcryptography.crypto.BlockMode;
 import io.floci.aws.services.paymentcryptography.crypto.Ciphers;
 import io.floci.aws.services.paymentcryptography.crypto.DukptCrypto;
+import io.floci.aws.services.paymentcryptography.crypto.EmvCrypto;
 import io.floci.aws.services.paymentcryptography.model.PaymentCryptographyKey;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -19,6 +22,9 @@ import java.util.Map;
 
 import static io.floci.aws.services.paymentcryptography.PaymentCryptographyAttributes.soleVariant;
 import static io.floci.aws.services.paymentcryptography.PaymentCryptographyAttributes.text;
+import static io.floci.aws.services.paymentcryptography.PaymentCryptographyEmvKeys.INTEGRITY_USAGES;
+import static io.floci.aws.services.paymentcryptography.PaymentCryptographyEmvKeys.requireIssuerKey;
+import static io.floci.aws.services.paymentcryptography.PaymentCryptographyEmvKeys.sessionKey;
 import static io.floci.aws.services.paymentcryptography.PaymentCryptographyKeyRules.material;
 import static io.floci.aws.services.paymentcryptography.PaymentCryptographyKeyRules.materialHex;
 import static io.floci.aws.services.paymentcryptography.PaymentCryptographyKeyRules.requireEitherFamily;
@@ -503,16 +509,16 @@ public class PaymentCryptographyCryptoHandler {
         Digest digest = Ciphers.digestOf(hash);
         int size = digest.getDigestSize();
         return new MacLeg((keyBytes, message) -> Ciphers.hmac(keyBytes, message, digest),
-                material(key), size, true);
+                material(key), size, LengthUnit.IGNORED);
     }
 
     /**
      * The MAC a request asks for, and the key it is computed under.
      *
      * <p>The attributes name the algorithm: the ISO 9797-1 algorithms 1 and 3 for the
-     * {@code Algorithm} variant, and the DUKPT derivations of the same two for the DUKPT
-     * variants. A DUKPT MAC key is derived from the base derivation key, so that is what the
-     * key has to allow.
+     * {@code Algorithm} variant, the DUKPT derivations of the same two and of the CMAC for the
+     * DUKPT variants, and the EMV secure messaging MAC for the EMV one. A DUKPT MAC key is
+     * derived from the base derivation key, so that is what the key has to allow.
      */
     private MacLeg resolveMacLeg(JsonNode attributes, PaymentCryptographyKey key, String mode,
                                  String what) {
@@ -592,8 +598,111 @@ public class PaymentCryptographyCryptoHandler {
             return new MacLeg("DukptIso9797Algorithm1".equals(variant)
                     ? Ciphers::iso9797Alg1 : Ciphers::iso9797Alg3, derived, LONGEST_MAC);
         }
+        if ("DukptCmac".equals(variant)) {
+            return dukptCmacLeg(attributes.get(variant), key);
+        }
+        if ("EmvMac".equals(variant)) {
+            return emvMacLeg(attributes.get(variant), key);
+        }
         throw new AwsException("ValidationException",
                 "MacAttributes." + variant + " not supported by this service", 400);
+    }
+
+    /**
+     * The CMAC under a DUKPT working key.
+     *
+     * <p>The base derivation key's family picks the derivation: ANSI X9.24-1 for Triple DES and
+     * X9.24-3 for AES. The working key's own type then picks the cipher of the CMAC, because an
+     * AES base derivation key may derive a Triple DES working key. A request that names no type
+     * gets the base derivation key's own.
+     */
+    private static MacLeg dukptCmacLeg(JsonNode attributes, PaymentCryptographyKey key) {
+        requireMode(key, "DeriveKey", "deriving a MAC key");
+        requireUsage(key, DERIVATION_USAGES, "deriving a MAC key");
+        requireEitherFamily(key, "deriving a MAC key");
+        String ksn = text(attributes, "KeySerialNumber");
+        String keyVariant = text(attributes, "DukptKeyVariant");
+        String named = text(attributes, "DukptDerivationType");
+        String type = named.isEmpty() ? key.getKeyAlgorithm() : named;
+        if (!PaymentCryptographyKeyStrength.mayProtect(key.getKeyAlgorithm(), type)) {
+            throw new AwsException("ValidationException",
+                    "DukptCmac.DukptDerivationType '" + type + "' is stronger than the "
+                            + key.getKeyAlgorithm() + " base derivation key", 400);
+        }
+        boolean aesBase = isAes(key);
+        if (!aesBase && "BIDIRECTIONAL".equals(keyVariant)) {
+            throw new AwsException("ValidationException",
+                    "DukptCmac.DukptKeyVariant 'BIDIRECTIONAL' needs an AES base derivation key "
+                            + "(REQUEST, RESPONSE)", 400);
+        }
+        if (!aesBase && !"TDES_2KEY".equals(type)) {
+            throw new AwsException("ValidationException",
+                    "DukptCmac.DukptDerivationType '" + type + "' not supported by this service for "
+                            + "a Triple DES base derivation key (TDES_2KEY)", 400);
+        }
+        byte[] derived;
+        try {
+            if (aesBase) {
+                derived = AesDukptCrypto.macKey(material(key), ksn, macUsage(keyVariant),
+                        AesDukptCrypto.KeyType.valueOf(type));
+            } else if ("RESPONSE".equals(keyVariant)) {
+                derived = DukptCrypto.macResponseKey(materialHex(key), ksn);
+            } else {
+                derived = DukptCrypto.macKey(materialHex(key), ksn);
+            }
+        } catch (IllegalArgumentException e) {
+            throw new AwsException("ValidationException",
+                    "DUKPT derivation failed: " + e.getMessage(), 400);
+        }
+        return type.startsWith("AES_")
+                ? new MacLeg(PaymentCryptographyCrypto::cmac, derived, LONGEST_CMAC)
+                : new MacLeg(PaymentCryptographyCrypto::cmacTdes, derived, LONGEST_CMAC_TDES);
+    }
+
+    /** The usage X9.24-3 gives the working key of a key variant. */
+    private static AesDukptCrypto.MacUsage macUsage(String keyVariant) {
+        return switch (keyVariant) {
+            case "REQUEST" -> AesDukptCrypto.MacUsage.GENERATION;
+            case "RESPONSE" -> AesDukptCrypto.MacUsage.VERIFICATION;
+            default -> AesDukptCrypto.MacUsage.BOTH;
+        };
+    }
+
+    /**
+     * The MAC of EMV secure messaging: the ISO 9797-1 algorithm 3 MAC under a session key of the
+     * card's integrity key.
+     *
+     * <p>The guide's page on the EMV MAC says the service pads the message, by ISO 9797-1 method
+     * 2, so the caller sends the script unpadded.
+     */
+    private static MacLeg emvMacLeg(JsonNode attributes, PaymentCryptographyKey key) {
+        requireIssuerKey(key, INTEGRITY_USAGES);
+        String mode = text(attributes, "SessionKeyDerivationMode");
+        SessionDerivation derivation = switch (mode) {
+            case "EMV_COMMON_SESSION_KEY", "MASTERCARD_SESSION_KEY" -> SessionDerivation.COMMON;
+            case "EMV2000" -> SessionDerivation.EMV2000;
+            case "VISA", "AMEX" -> SessionDerivation.VISA;
+            default -> throw new AwsException("ValidationException",
+                    "EmvMac.SessionKeyDerivationMode '" + mode + "' not supported by this service "
+                            + "(EMV_COMMON_SESSION_KEY, MASTERCARD_SESSION_KEY, EMV2000, VISA, AMEX)", 400);
+        };
+        JsonNode value = attributes.get("SessionKeyDerivationValue");
+        if (!derivation.member.equals(soleVariant(value))) {
+            throw new AwsException("ValidationException",
+                    "EmvMac.SessionKeyDerivationValue must specify " + derivation.member + " alone for "
+                            + mode, 400);
+        }
+        return new MacLeg((sessionKey, message) -> EmvCrypto.retailMac(sessionKey, message, EmvCrypto.Padding.METHOD2),
+                sessionKey(derivation, attributes, key, blob(value, derivation.member)),
+                LONGEST_MAC, LengthUnit.BYTES);
+    }
+
+    /** What the MacLength of a request counts, which depends on the algorithm. */
+    private enum LengthUnit {
+        HEX_CHARACTERS,
+        BYTES,
+        /** The keyed hash is always whole, whatever length the request asks for. */
+        IGNORED
     }
 
     /** The MAC a request asks for, and the key it is computed under. */
@@ -602,18 +711,18 @@ public class PaymentCryptographyCryptoHandler {
         final byte[] keyBytes;
         /** The longest MAC this algorithm gives, in bytes. */
         final int longest;
-        /** Whether the length the request asks for is ignored, as it is for the keyed hash. */
-        final boolean ignoresLength;
+        /** What the length the request asks for counts. */
+        final LengthUnit lengthUnit;
 
         MacLeg(MacFunction mac, byte[] keyBytes, int longest) {
-            this(mac, keyBytes, longest, false);
+            this(mac, keyBytes, longest, LengthUnit.HEX_CHARACTERS);
         }
 
-        MacLeg(MacFunction mac, byte[] keyBytes, int longest, boolean ignoresLength) {
+        MacLeg(MacFunction mac, byte[] keyBytes, int longest, LengthUnit lengthUnit) {
             this.mac = mac;
             this.keyBytes = keyBytes;
             this.longest = longest;
-            this.ignoresLength = ignoresLength;
+            this.lengthUnit = lengthUnit;
         }
     }
 
@@ -642,7 +751,7 @@ public class PaymentCryptographyCryptoHandler {
      * reference names the lengths that hold for each algorithm: eight or sixteen characters
      * for the Triple DES macs, and eight, sixteen or thirty-two for the cmac of an aes key,
      * so the length is a whole number of four, eight or sixteen bytes and no longer than
-     * what the algorithm gives.
+     * what the algorithm gives. The EMV mac alone counts it in bytes, four or eight.
      *
      * <p>The keyed hash ignores the length: "The mac-length parameter has no effect for
      * HMAC. The output MAC is always the full hash output".
@@ -659,12 +768,15 @@ public class PaymentCryptographyCryptoHandler {
      */
     private static int macLength(JsonNode request, MacLeg leg, int fallback) {
         JsonNode declared = request.get("MacLength");
-        if (declared == null || declared.isNull() || leg.ignoresLength) {
+        if (declared == null || declared.isNull() || leg.lengthUnit == LengthUnit.IGNORED) {
             return macLengthOf(leg, fallback);
         }
         int characters = JsonNodes.asInt(declared, -1);
         if (characters < 0) {
             throw new AwsException("ValidationException", "MacLength must be a number", 400);
+        }
+        if (leg.lengthUnit == LengthUnit.BYTES) {
+            return macLengthOf(leg, characters);
         }
         if (characters % 2 != 0) {
             throw new AwsException("ValidationException",
@@ -682,7 +794,14 @@ public class PaymentCryptographyCryptoHandler {
      * @return the length of the mac, in bytes
      */
     private static int macLengthOf(MacLeg leg, int bytes) {
-        if (leg.ignoresLength) {
+        if (leg.lengthUnit == LengthUnit.BYTES) {
+            if (bytes != SHORTEST_MAC && bytes != leg.longest) {
+                throw new AwsException("ValidationException",
+                        "The EMV mac must be " + SHORTEST_MAC + " or " + leg.longest + " bytes", 400);
+            }
+            return bytes;
+        }
+        if (leg.lengthUnit == LengthUnit.IGNORED) {
             // The keyed hash gives the whole hash, so the mac of one is the whole hash.
             if (bytes != leg.longest) {
                 throw new AwsException("ValidationException",

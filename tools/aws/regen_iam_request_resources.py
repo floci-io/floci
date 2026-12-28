@@ -1637,14 +1637,17 @@ SCALAR_SHAPES = ("string", "boolean", "integer", "long")
 
 def resource_keys(documents: list[dict], data: Path, namespaces: dict[str, list[str]]) -> dict[str, dict[str, dict]]:
     """The condition keys the Service Reference gives each resource type of the namespaces read that name a member of
-    the type's botocore shape (`network-interface` is `NetworkInterface`): a key named as a member, or as the member
-    without its `Id` (`ec2:Vpc` its `VpcId`, `ec2:NetworkInterfaceID` its `NetworkInterfaceId`), either after the
-    shape's own name (`ec2:VolumeSize` a `Volume`'s `Size`), holding a scalar. Each is `{"member": <member>}`, with
-    `"arn": <type>` where the reference types the key as an ARN and the namespace has a type named as the key (`ec2:Vpc`
-    takes a `vpc` ARN); an ARN key with no such type is left out, as are keys with a variable and keys no member names,
-    but an ARN key naming a type of the namespace, where one scalar member is documented as the ARN of that type, which
-    is that member, the ARN it holds being the key's (`_arn_member`: `ecs:cluster` a service deployment's
-    `clusterArn`, "The ARN of the cluster that hosts the service"), and in a namespace
+    the type's botocore shape (`network-interface` is `NetworkInterface`): a key named as a member
+    (`ec2:NetworkInterfaceID` its `NetworkInterfaceId`), either after the shape's own name (`ec2:VolumeSize` a
+    `Volume`'s `Size`), holding a scalar. Each is `{"member": <member>}`, with `"arn": <type>` where the reference types
+    the key as an ARN and the namespace has a type named as the key; an ARN key with no such type is left out, as are
+    keys with a variable and keys no member names, but an ARN key naming a type of the namespace, where one scalar
+    member is documented as the ARN of that type, which is that member, the ARN it holds being the key's
+    (`_documented_member`: `ecs:cluster` a service deployment's `clusterArn`, "The ARN of the cluster that hosts the
+    service"), or else as its ID, which is that member with the type's ARN (`ec2:Vpc` a subnet's `VpcId`, "The ID of
+    the VPC the subnet is in", taking a `vpc` ARN); a key the namespace's `ALIAS_KEY_SOURCES` row gives an AWS account's
+    ID as the owner of the resource, the one member documented as the ID of an account (`_account_member`: `ec2:Owner`
+    an image's `OwnerId`, "The ID of the Amazon Web Services account that owns the image"); and in a namespace
     `STRUCTURE_KEYS` opts in (`structure_key`), where an ARN key named as another type with a word before it is the
     structure member that fills that type's ARN, with `"fill"` its members by the variable each fills,
     or, where the shape has no such structure, the member holding that type's id (`ec2:ParentSnapshot` a volume's
@@ -1672,12 +1675,13 @@ def resource_keys(documents: list[dict], data: Path, namespaces: dict[str, list[
                    if resource.get("ARNFormats")}
         by_shape_name = {_shape_name(kind).lower(): kind for kind in formats}
         aliased = alias_keys(namespace)
+        accounts = account_keys(namespace)
         found = {}
         for resource in document.get("Resources", []):
             # A namespace whose record source gives its keys reads those alone; any other reads what botocore names.
             keys = recorded_keys(namespace, resource["Name"], resource.get("ConditionKeys", []), shapes, outputs) \
                 if namespace in RECORD_KEY_SOURCES \
-                else inferred_keys(namespace, resource, shapes, key_types, by_shape_name, formats, aliased)
+                else inferred_keys(namespace, resource, shapes, key_types, by_shape_name, formats, aliased, accounts)
             if namespace in ASSOCIATION_KEY_SOURCES:
                 associated = associated_keys(namespace, resource["Name"], resource.get("ConditionKeys", []), shapes,
                                              operations)
@@ -1697,9 +1701,13 @@ def resource_keys(documents: list[dict], data: Path, namespaces: dict[str, list[
 
 
 def inferred_keys(namespace: str, resource: dict, shapes: dict, key_types: dict[str, list[str]],
-                  by_shape_name: dict[str, str], formats: dict[str, str], aliased: dict[str, list[str]]) -> dict:
+                  by_shape_name: dict[str, str], formats: dict[str, str], aliased: dict[str, list[str]],
+                  accounts: frozenset[str] = frozenset()) -> dict:
     """The keys of `resource`, a resource type of `namespace`'s Service Reference document, that botocore's shape of
-    the type names a member of (`resource_keys`), by key; empty where botocore has no such structure."""
+    the type names a member of (`resource_keys`), by key; empty where botocore has no such structure. A key typed as
+    an ARN that no member is named as is the member botocore documents as the ARN of the type the key names, or as its
+    ID, from which the ARN is made (`_documented_member`); one of `accounts` is the member documented as the ID of an
+    account (`_account_member`)."""
     shape_name = _shape_name(resource["Name"])
     shape = shapes.get(shape_name)
     if not shape or shape.get("type") != "structure":
@@ -1711,11 +1719,16 @@ def inferred_keys(namespace: str, resource: dict, shapes: dict, key_types: dict[
             continue
         named = key.split(":", 1)[1].lower()
         member = _member_named(named, members) or _member_after(named, shape_name, members)
-        held = _arn_member(named, shape, shapes, by_shape_name) \
+        held = _documented_member(named, shape, shapes, by_shape_name, ARN_HEAD_RE) \
             if member is None and "ARN" in key_types.get(key, []) else None
         if held is not None:
             keys[key] = {"member": held}
             continue
+        if member is None and "ARN" in key_types.get(key, []):
+            held = _documented_member(named, shape, shapes, by_shape_name, ID_HEAD_RE)
+            member = (held, shape["members"][held]["shape"]) if held is not None else None
+        if member is None and key in accounts:
+            member = _account_member(shape, shapes)
         if member is None and namespace in STRUCTURE_KEYS and "ARN" in key_types.get(key, []):
             structured = structure_key(named, shape, shapes, by_shape_name, formats, resource["Name"])
             if structured is not None:
@@ -1735,6 +1748,21 @@ def inferred_keys(namespace: str, resource: dict, shapes: dict, key_types: dict[
             spec["alias"] = alias
         keys[key] = spec
     return keys
+
+
+def account_keys(namespace: str) -> frozenset[str]:
+    """The keys of `namespace` whose row, as its `ALIAS_KEY_SOURCES` file gives it, says the key is the owner of the
+    resource and holds an AWS account's ID (`ec2:Owner`, "the owner of the resource (amazon, aws-marketplace, or an AWS
+    account ID)"), and not the owner of another (`ec2:VpceServiceOwner`, "the service owner of the VPC endpoint service
+    (...)", which a VPC endpoint's `OwnerId`, the endpoint's own, is not); empty for a namespace with no such file."""
+    if namespace not in ALIAS_KEY_SOURCES:
+        return frozenset()
+    rows = json.loads(ALIAS_KEY_SOURCES[namespace].read_text(encoding="utf-8"))["keys"]
+    return frozenset(row["key"] for row in rows if ACCOUNT_VALUE_RE.search(row.get("row", "")))
+
+
+# A row giving its key as the owner of the resource, an AWS account's ID among its values.
+ACCOUNT_VALUE_RE = re.compile(r"\bby the owner of the resource \([^)]*\ban AWS account ID\)")
 
 
 def alias_keys(namespace: str) -> dict[str, list[str]]:
@@ -1781,35 +1809,59 @@ def _member_held(named: str, shape: dict, shapes: dict, shape_name: str) -> tupl
 
 
 def _member_named(named: str, members: dict[str, tuple[str, str]]) -> tuple[str, str] | None:
-    """The member, of `members` by lowered name, that a lowered name names, as itself or without its `Id` (`vpc` a
-    `VpcId`); None for neither."""
-    return members.get(named) or members.get(named + "id")
+    """The member, of `members` by lowered name, that a lowered name names; None for none."""
+    return members.get(named)
 
 
-def _arn_member(named: str, shape: dict, shapes: dict, by_shape_name: dict[str, str]) -> str | None:
-    """The one scalar member of `shape` that botocore documents as the ARN of the resource type a key typed as an ARN
-    names by its name (`by_shape_name`), where no member is named as the key: one whose documentation's head is the
-    ARN and what it is the ARN of, past a "for" clause, ends with the type's words (`ecs:cluster`, a service
-    deployment's `clusterArn`, "The ARN of the cluster that hosts the service"; `ec2:PlacementGroup`, a Capacity
-    Reservation's `PlacementGroupArn`, "The Amazon Resource Name (ARN) of the cluster placement group in which the
-    Capacity Reservation was created"); None for none, or for more than one."""
+def _documented_member(named: str, shape: dict, shapes: dict, by_shape_name: dict[str, str],
+                       head_re: re.Pattern) -> str | None:
+    """The one scalar member of `shape` that botocore documents as what `head_re` names, the ARN or the ID, of the
+    resource type a key typed as an ARN names by its name (`by_shape_name`), where no member is named as the key: one
+    whose documentation's head is that and what it is of, past a "for" clause or a clause of its own, ends with the
+    type's words (`ecs:cluster`, a service deployment's `clusterArn`, "The ARN of the cluster that hosts the service";
+    `ec2:PlacementGroup`, a Capacity Reservation's `PlacementGroupArn`, "The Amazon Resource Name (ARN) of the cluster
+    placement group in which the Capacity Reservation was created"; `ec2:Vpc`, a subnet's `VpcId`, "The ID of the VPC
+    the subnet is in"); None for none, or for more than one."""
     kind = by_shape_name.get(named)
     if kind is None:
         return None
     words = kind.replace("-", " ")
+
+    def reads(head: str, of: str) -> bool:
+        of = OF_CLAUSE_RE.split(of, maxsplit=1)[0]
+        return bool(head_re.search(head)) and (of == words or of.endswith(" " + words))
+
+    found = _one_documented(shape, shapes, reads)
+    return found[0] if found is not None else None
+
+
+def _account_member(shape: dict, shapes: dict) -> tuple[str, str] | None:
+    """The one scalar member of `shape` that botocore documents as the ID of an account, with its shape: an image's
+    `OwnerId`, "The ID of the Amazon Web Services account that owns the image"; None for none, or for more than one."""
+    return _one_documented(shape, shapes,
+                           lambda head, of: bool(ID_HEAD_RE.search(head) and re.search(r"(?:^| )account$", of)))
+
+
+def _one_documented(shape: dict, shapes: dict, reads: Callable[[str, str], bool]) -> tuple[str, str] | None:
+    """The one scalar member of `shape`, with its shape, whose documentation's head and what that is of (`doc_head`,
+    empty for nothing) `reads` takes; None for none, or for more than one."""
     found = []
     for name, spec in shape.get("members", {}).items():
         if shapes.get(spec["shape"], {}).get("type") not in SCALAR_SHAPES:
             continue
         head, of = doc_head(_lead(spec.get("documentation")))
-        of = (of or "").split(" for ", 1)[0]
-        if ARN_HEAD_RE.search(head) and (of == words or of.endswith(" " + words)):
-            found.append(name)
+        if reads(head, of or ""):
+            found.append((name, spec["shape"]))
     return found[0] if len(found) == 1 else None
 
 
 # The head of a member's documentation naming an ARN: "the ARN", "the Amazon Resource Name (ARN)".
 ARN_HEAD_RE = re.compile(r"(?:^| )\(?arn\)?$")
+# The head of a member's documentation naming an ID: "the ID".
+ID_HEAD_RE = re.compile(r"(?:^| )id$")
+# Where what a documentation's head is of ends: a "for" clause ("the VPC for the network ACL"), or a clause of its own
+# beginning with its subject ("the VPC the subnet is in").
+OF_CLAUSE_RE = re.compile(r" (?:for|the) ")
 
 
 def _member_after(named: str, shape_name: str, members: dict[str, tuple[str, str]]) -> tuple[str, str] | None:

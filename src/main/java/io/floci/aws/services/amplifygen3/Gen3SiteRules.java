@@ -11,7 +11,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
-import java.util.regex.Matcher;
+import java.util.function.UnaryOperator;
 import java.util.regex.Pattern;
 
 /**
@@ -88,15 +88,18 @@ record Gen3SiteRules(List<Route> routes, Optional<String> fallback) {
     }
 
     private static Pattern compiled(String pattern) {
+        return Pattern.compile(regexOf(pattern, WILDCARD, wildcard -> wildcard.equals("*") ? ".*" : "[^/]+"),
+                Pattern.DOTALL);
+    }
+
+    /** The regular expression of a text with wildcards, each of which {@code meaning} gives one for. */
+    static String regexOf(String text, Pattern wildcards, UnaryOperator<String> meaning) {
         StringBuilder regex = new StringBuilder();
-        Matcher wildcard = WILDCARD.matcher(pattern);
-        int from = 0;
-        while (wildcard.find()) {
-            regex.append(Pattern.quote(pattern.substring(from, wildcard.start())))
-                    .append(wildcard.group().equals("*") ? ".*" : "[^/]+");
-            from = wildcard.end();
+        String[] parts = wildcards.splitWithDelimiters(text, 0);
+        for (int i = 0; i < parts.length; i++) {
+            regex.append(i % 2 == 0 ? Pattern.quote(parts[i]) : meaning.apply(parts[i]));
         }
-        return Pattern.compile(regex.append(Pattern.quote(pattern.substring(from))).toString(), Pattern.DOTALL);
+        return regex.toString();
     }
 
     /** The first route that matches the whole path. */

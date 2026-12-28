@@ -1014,7 +1014,7 @@ public interface EmulatorConfig extends FlociCoreConfig {
         @WithDefault("true")
         boolean enabled();
 
-        /** The image builds from source run in. AWS builds on Node.js 24, and publishes no copy of its own image. */
+        /** The image builds and servers run in. AWS has both on Node.js 24, and publishes no copy of its own image. */
         @WithDefault("node:24")
         String buildImage();
     }

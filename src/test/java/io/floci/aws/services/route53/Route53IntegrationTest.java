@@ -795,6 +795,26 @@ class Route53IntegrationTest {
         }
     }
 
+    @Test
+    @Order(28)
+    void changeTagsRejectsABodyCutOffAfterATag() {
+        String zoneId = createZoneForCommentTest("ref-cut-off-tags", "cut-off tags");
+
+        given()
+                .contentType(XML)
+                .body("<ChangeTagsForResourceRequest><AddTags><Tag><Key>env</Key><Value>test</Value></Tag><Tag><Key>own")
+                .when().post("/2013-04-01/tags/hostedzone/" + zoneId)
+                .then().statusCode(400)
+                .body(containsString("<Code>InvalidInput</Code>"));
+
+        given()
+                .when().get("/2013-04-01/tags/hostedzone/" + zoneId)
+                .then().statusCode(200)
+                .body(not(containsString("<Key>env</Key>")));
+
+        given().delete("/2013-04-01/hostedzone/" + zoneId).then().statusCode(200);
+    }
+
     private String createZoneForCommentTest(String callerReference, String comment) {
         String location = given()
                 .contentType(XML)

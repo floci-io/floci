@@ -541,4 +541,23 @@ class AwsArnUtilsTest {
         assertEquals(Optional.empty(), AwsArnUtils.resourceIfArnFor("orders", "events", "event-bus"));
         assertEquals(Optional.empty(), AwsArnUtils.resourceIfArnFor(null, "events", "event-bus"));
     }
+
+    @Test
+    void isArnForComparesTheWholeService() {
+        String directoryBucket = "arn:aws:s3express:us-east-1:000000000000:bucket/b--use1-az4--x-s3";
+        assertTrue(AwsArnUtils.isArnFor(directoryBucket, "s3express"));
+        assertFalse(AwsArnUtils.isArnFor(directoryBucket, "s3"));
+        assertFalse(AwsArnUtils.isArnFor("arn:aws:s3:::bucket", "s3express"));
+        assertFalse(AwsArnUtils.isArnFor("arn:aws:s3:::bucket", "s3:::bucket"));
+        assertFalse(AwsArnUtils.isArnFor("arn:aws:s3:::bucket", ""));
+        assertFalse(AwsArnUtils.isArnFor("arn:aws:s3:::bucket", null));
+    }
+
+    @Test
+    void resourceLookupAcceptsEmptyFieldsAndKeepsResourceColons() {
+        assertFalse(AwsArnUtils.isArnFor("arn:aws:s3::", "s3"));
+        assertTrue(AwsArnUtils.isArnFor("arn:::::", ""));
+        assertEquals(Optional.of(""), AwsArnUtils.resourceIfArnFor("arn:aws:s3:::", "s3"));
+        assertEquals(Optional.of("name:alias"), AwsArnUtils.resourceIfArnFor("arn:aws:s3:::name:alias", "s3"));
+    }
 }

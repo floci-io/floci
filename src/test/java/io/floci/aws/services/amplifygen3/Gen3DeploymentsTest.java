@@ -41,12 +41,16 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.endsWith;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.atLeastOnce;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -66,9 +70,10 @@ class Gen3DeploymentsTest {
     private final AmplifyJobStore buckets = mock(AmplifyJobStore.class);
     private final Gen3Builder builder = mock(Gen3Builder.class);
     private final BuildContainers containers = mock(BuildContainers.class);
+    private final Gen3Servers servers = mock(Gen3Servers.class);
     private final AccountAwareStorageBackend<Gen3Deployment> stored = AccountAwareStorageBackend.inMemory(ACCOUNT);
     private final Gen3DeploymentStore store = new Gen3DeploymentStore(stored,
-            AccountAwareStorageBackend.inMemory(ACCOUNT), s3, containers);
+            AccountAwareStorageBackend.inMemory(ACCOUNT), s3, containers, servers);
     private final RegionResolver regions = new RegionResolver(REGION, ACCOUNT);
     private final AmplifyGen3Service gen3 = new AmplifyGen3Service(AccountAwareStorageBackend.inMemory(ACCOUNT), store,
             mock(CloudWatchLogsService.class), regions, clock);
@@ -105,7 +110,7 @@ class Gen3DeploymentsTest {
         verify(s3).copyObject(BUCKET, "gen3/source-uploads/up.zip", BUCKET, zip);
         verify(s3).deleteObjectsWithPrefix(eq(BUCKET), eq(zip), any());
         verify(siteFiles).deployZip(eq(BUCKET), eq(zip),
-                eq("gen3/sites/shop/preview/" + created.id() + "/"), eq(10_000), eq(104_857_600L), any());
+                eq("gen3/sites/shop/preview/" + created.id() + "/"), eq(10_000), eq(104_857_600L), any(), any());
     }
 
     @Test
@@ -138,7 +143,7 @@ class Gen3DeploymentsTest {
 
         when(siteFiles.exists(eq(BUCKET), endsWith(".zip"))).thenReturn(true);
         doThrow(new IOException("not a zip")).when(siteFiles)
-                .deployZip(anyString(), anyString(), anyString(), anyInt(), anyLong(), any());
+                .deployZip(anyString(), anyString(), anyString(), anyInt(), anyLong(), any(), any());
         Gen3Deployment broken = create("preview");
         workers.remove().run();
         assertEquals("not a zip", current(broken).reason());
@@ -263,7 +268,7 @@ class Gen3DeploymentsTest {
     void filesThatCannotBeDeletedStopNothing() throws IOException {
         when(s3.deleteObjectsWithPrefix(anyString(), anyString(), any())).thenThrow(new IllegalStateException("disk"));
         doThrow(new IOException("not a zip")).when(siteFiles)
-                .deployZip(anyString(), anyString(), anyString(), anyInt(), anyLong(), any());
+                .deployZip(anyString(), anyString(), anyString(), anyInt(), anyLong(), any(), any());
         Gen3Deployment broken = create("preview");
         Gen3Deployment waiting = create("preview");
         workers.remove().run();
@@ -311,6 +316,34 @@ class Gen3DeploymentsTest {
     }
 
     // --------------------------------------------------------------- aliases
+
+    @Test
+    void theServersOfADeploymentNothingRoutesToAreStopped() {
+        Gen3Deployment first = create("preview");
+        workers.remove().run();
+        verify(servers, never()).stop(argThat(stopped -> stopped.id().equals(first.id())));
+
+        create("preview");
+        workers.remove().run();
+        verify(servers, atLeastOnce()).stop(argThat(stopped -> stopped.id().equals(first.id())));
+
+        deployments.beforeReset();
+        verify(servers).stopAll();
+    }
+
+    @Test
+    void theServersOfADeploymentAnAliasLeavesAreStopped() {
+        Gen3Deployment first = succeeded("production");
+        Gen3Deployment second = succeeded("production");
+        clearInvocations(servers);
+
+        route(first.id(), 100);
+        verify(servers).stop(argThat(stopped -> stopped.id().equals(second.id())));
+        verify(servers, never()).stop(argThat(stopped -> stopped.id().equals(first.id())));
+
+        aliases.delete("shop", "production", "production", REGION);
+        verify(servers).stop(argThat(stopped -> stopped.id().equals(first.id())));
+    }
 
     @Test
     void theAliasFollowsTheLatestDeployment() {
@@ -605,7 +638,7 @@ class Gen3DeploymentsTest {
 
     private Gen3Deployments deployments() {
         return new Gen3Deployments(gen3, store, aliases, site, mock(TlsCertificateManager.class), uploads,
-                builder, containers, buckets, siteFiles, regions, clock, workers::add);
+                builder, containers, servers, buckets, siteFiles, regions, clock, workers::add);
     }
 
     private void createApp(String name) {

@@ -224,6 +224,7 @@ AWS::KMS::Key	KeySpec	keep:a drop names the create default, so a key holding ano
 AWS::KMS::Key	KeyUsage	keep:a drop names the create default, so a key holding another value fails the update, as a change does
 AWS::KMS::Key	MultiRegion	keep:a drop names the create default, so a key holding another value fails the update, as a change does
 AWS::KMS::Key	Origin	keep:a drop names the create default, so a key holding another value fails the update, as a change does
+AWS::KMS::Key	PendingWindowInDays	default:30	the CloudFormation page: PendingWindowInDays defaults to 30
 AWS::KMS::Key	RotationPeriodInDays	default:365	the CloudFormation page: RotationPeriodInDays defaults to 365
 AWS::KMS::Key	Tags	clear	every update drives the stack's own tag keys to the template; tags added outside the stack stay
 AWS::Lambda::Alias	Description	clear
@@ -232,6 +233,7 @@ AWS::Lambda::Alias	FunctionVersion	keep:the update skips a null, so the stored v
 AWS::Lambda::Alias	Name	create-only	a drop fails: the provisioner requires it
 AWS::Lambda::Alias	ProvisionedConcurrencyConfig	clear	the alias's allocation is deleted; one set outside a stack that never declared it stays
 AWS::Lambda::Alias	RoutingConfig	clear	an empty map removes the weights, also when the template never declared it, so weights set outside the stack go
+AWS::Logs::LogGroup	DeletionProtectionEnabled	clear	the protection is turned off; one the stack never declared is kept
 AWS::Logs::LogGroup	KmsKeyId	clear	disassociates the key; a key the stack never declared is kept
 AWS::Logs::LogGroup	LogGroupClass	keep:a class change is refused, an omitted class is STANDARD
 AWS::Logs::LogGroup	LogGroupName	default:generated name

@@ -408,6 +408,9 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         String description = firstNonBlank(resolveOptional(props, "Description", engine),
                 "Managed by CloudFormation");
         Map<String, String> parameters = resolveParameters(props, ctx);
+        if (parameters == null) {
+            throw CfnPropertyTypes.modelValidation("#: required key [Parameters] not found)");
+        }
 
         // Same immutability rationale as provisionDbParameterGroup above.
         DbClusterParameterGroup existing = sameNameExistingResource(priorPhysicalId, name,
@@ -457,13 +460,13 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         boolean cluster = DB_CLUSTER_PARAMETER_GROUP.equals(r.getResourceType());
         JsonNode deployed = CfnRollback.updateSnapshot(r, DEPLOYED_PARAMETERS_ATTR);
         Set<String> dropped = new LinkedHashSet<>();
-        if (deployed == null || declared == null && !cluster) {
+        if (deployed == null || declared == null) {
             return dropped;
         }
         deployed.properties().forEach(parameter -> {
             String name = parameter.getKey();
-            boolean omitted = declared == null || !declared.containsKey(name);
-            if (omitted && (!cluster || JsonNodes.asText(parameter.getValue()).equals(current.get(name)))) {
+            if (!declared.containsKey(name)
+                    && (!cluster || JsonNodes.asText(parameter.getValue()).equals(current.get(name)))) {
                 dropped.add(name);
             }
         });
