@@ -2981,11 +2981,17 @@
       "payment-cryptography:KeyUsage"
     ],
     "payment-cryptography:ExportKey": [
+      "payment-cryptography:CertificateAuthorityPublicKeyIdentifier",
+      "payment-cryptography:ExportKeyMaterial",
       "payment-cryptography:PrivateKeyIdentifier",
-      "payment-cryptography:SigningKeyIdentifier"
+      "payment-cryptography:SigningKeyIdentifier",
+      "payment-cryptography:WrappingKeyIdentifier"
     ],
     "payment-cryptography:ImportKey": [
-      "payment-cryptography:PrivateKeyIdentifier"
+      "payment-cryptography:CertificateAuthorityPublicKeyIdentifier",
+      "payment-cryptography:ImportKeyMaterial",
+      "payment-cryptography:PrivateKeyIdentifier",
+      "payment-cryptography:WrappingKeyIdentifier"
     ],
     "pi:GetResourceMetrics": [
       "pi:Dimensions"
@@ -6276,7 +6282,16 @@
     "partnercentral:VerificationType": [
       "String"
     ],
+    "payment-cryptography:CertificateAuthorityPublicKeyIdentifier": [
+      "String"
+    ],
     "payment-cryptography:DeriveKeyUsage": [
+      "String"
+    ],
+    "payment-cryptography:ExportKeyMaterial": [
+      "String"
+    ],
+    "payment-cryptography:ImportKeyMaterial": [
       "String"
     ],
     "payment-cryptography:KeyAlgorithm": [
@@ -6292,6 +6307,9 @@
       "String"
     ],
     "payment-cryptography:SigningKeyIdentifier": [
+      "String"
+    ],
+    "payment-cryptography:WrappingKeyIdentifier": [
       "String"
     ],
     "pi:Dimensions": [
@@ -13469,16 +13487,41 @@
       ]
     },
     "payment-cryptography:ExportKey": {
+      "payment-cryptography:CertificateAuthorityPublicKeyIdentifier": [
+        "KeyMaterial.DiffieHellmanTr31KeyBlock.CertificateAuthorityPublicKeyIdentifier",
+        "KeyMaterial.KeyCryptogram.CertificateAuthorityPublicKeyIdentifier",
+        "KeyMaterial.Tr34KeyBlock.CertificateAuthorityPublicKeyIdentifier"
+      ],
+      "payment-cryptography:ExportKeyMaterial": [
+        "KeyMaterial.*()"
+      ],
       "payment-cryptography:PrivateKeyIdentifier": [
         "KeyMaterial.DiffieHellmanTr31KeyBlock.PrivateKeyIdentifier"
       ],
       "payment-cryptography:SigningKeyIdentifier": [
         "KeyMaterial.Tr34KeyBlock.SigningKeyIdentifier"
+      ],
+      "payment-cryptography:WrappingKeyIdentifier": [
+        "KeyMaterial.As2805KeyCryptogram.WrappingKeyIdentifier",
+        "KeyMaterial.Tr31KeyBlock.WrappingKeyIdentifier"
       ]
     },
     "payment-cryptography:ImportKey": {
+      "payment-cryptography:CertificateAuthorityPublicKeyIdentifier": [
+        "KeyMaterial.DiffieHellmanTr31KeyBlock.CertificateAuthorityPublicKeyIdentifier",
+        "KeyMaterial.Tr34KeyBlock.CertificateAuthorityPublicKeyIdentifier",
+        "KeyMaterial.TrustedCertificatePublicKey.CertificateAuthorityPublicKeyIdentifier"
+      ],
+      "payment-cryptography:ImportKeyMaterial": [
+        "KeyMaterial.*()"
+      ],
       "payment-cryptography:PrivateKeyIdentifier": [
         "KeyMaterial.DiffieHellmanTr31KeyBlock.PrivateKeyIdentifier"
+      ],
+      "payment-cryptography:WrappingKeyIdentifier": [
+        "KeyMaterial.As2805KeyCryptogram.WrappingKeyIdentifier",
+        "KeyMaterial.Tr31KeyBlock.WrappingKeyIdentifier",
+        "KeyMaterial.Tr34KeyBlock.WrappingKeyIdentifier"
       ]
     },
     "pi:GetResourceMetrics": {
@@ -17982,11 +18025,22 @@
       "KeyAttributes.KeyUsage": "KeyUsage"
     },
     "payment-cryptography:ExportKey": {
+      "KeyMaterial.As2805KeyCryptogram.WrappingKeyIdentifier": "KeyArnOrKeyAliasType",
+      "KeyMaterial.DiffieHellmanTr31KeyBlock.CertificateAuthorityPublicKeyIdentifier": "KeyArnOrKeyAliasType",
       "KeyMaterial.DiffieHellmanTr31KeyBlock.PrivateKeyIdentifier": "KeyArnOrKeyAliasType",
+      "KeyMaterial.KeyCryptogram.CertificateAuthorityPublicKeyIdentifier": "KeyArnOrKeyAliasType",
+      "KeyMaterial.Tr31KeyBlock.WrappingKeyIdentifier": "KeyArnOrKeyAliasType",
+      "KeyMaterial.Tr34KeyBlock.CertificateAuthorityPublicKeyIdentifier": "KeyArnOrKeyAliasType",
       "KeyMaterial.Tr34KeyBlock.SigningKeyIdentifier": "KeyArnOrKeyAliasType"
     },
     "payment-cryptography:ImportKey": {
-      "KeyMaterial.DiffieHellmanTr31KeyBlock.PrivateKeyIdentifier": "KeyArnOrKeyAliasType"
+      "KeyMaterial.As2805KeyCryptogram.WrappingKeyIdentifier": "KeyArnOrKeyAliasType",
+      "KeyMaterial.DiffieHellmanTr31KeyBlock.CertificateAuthorityPublicKeyIdentifier": "KeyArnOrKeyAliasType",
+      "KeyMaterial.DiffieHellmanTr31KeyBlock.PrivateKeyIdentifier": "KeyArnOrKeyAliasType",
+      "KeyMaterial.Tr31KeyBlock.WrappingKeyIdentifier": "KeyArnOrKeyAliasType",
+      "KeyMaterial.Tr34KeyBlock.CertificateAuthorityPublicKeyIdentifier": "KeyArnOrKeyAliasType",
+      "KeyMaterial.Tr34KeyBlock.WrappingKeyIdentifier": "KeyArnOrKeyAliasType",
+      "KeyMaterial.TrustedCertificatePublicKey.CertificateAuthorityPublicKeyIdentifier": "KeyArnOrKeyAliasType"
     },
     "pi:GetResourceMetrics": {
       "MetricQueries.*.GroupBy.Dimensions.*": "SanitizedString"
@@ -21584,11 +21638,22 @@
       "KeyAttributes.KeyUsage": "string"
     },
     "payment-cryptography:ExportKey": {
+      "KeyMaterial.As2805KeyCryptogram.WrappingKeyIdentifier": "string",
+      "KeyMaterial.DiffieHellmanTr31KeyBlock.CertificateAuthorityPublicKeyIdentifier": "string",
       "KeyMaterial.DiffieHellmanTr31KeyBlock.PrivateKeyIdentifier": "string",
+      "KeyMaterial.KeyCryptogram.CertificateAuthorityPublicKeyIdentifier": "string",
+      "KeyMaterial.Tr31KeyBlock.WrappingKeyIdentifier": "string",
+      "KeyMaterial.Tr34KeyBlock.CertificateAuthorityPublicKeyIdentifier": "string",
       "KeyMaterial.Tr34KeyBlock.SigningKeyIdentifier": "string"
     },
     "payment-cryptography:ImportKey": {
-      "KeyMaterial.DiffieHellmanTr31KeyBlock.PrivateKeyIdentifier": "string"
+      "KeyMaterial.As2805KeyCryptogram.WrappingKeyIdentifier": "string",
+      "KeyMaterial.DiffieHellmanTr31KeyBlock.CertificateAuthorityPublicKeyIdentifier": "string",
+      "KeyMaterial.DiffieHellmanTr31KeyBlock.PrivateKeyIdentifier": "string",
+      "KeyMaterial.Tr31KeyBlock.WrappingKeyIdentifier": "string",
+      "KeyMaterial.Tr34KeyBlock.CertificateAuthorityPublicKeyIdentifier": "string",
+      "KeyMaterial.Tr34KeyBlock.WrappingKeyIdentifier": "string",
+      "KeyMaterial.TrustedCertificatePublicKey.CertificateAuthorityPublicKeyIdentifier": "string"
     },
     "pi:GetResourceMetrics": {
       "MetricQueries.*.GroupBy.Dimensions.*": "string"
@@ -24724,6 +24789,22 @@
     "kms:GrantConstraintType": [
       "EncryptionContextEquals",
       "EncryptionContextSubset"
+    ],
+    "payment-cryptography:ExportKeyMaterial": [
+      "Tr34KeyBlock",
+      "Tr31KeyBlock",
+      "DiffieHellmanTr31KeyBlock",
+      "As2805KeyCryptogram",
+      "KeyCryptogram"
+    ],
+    "payment-cryptography:ImportKeyMaterial": [
+      "RootCertificatePublicKey",
+      "TrustedCertificatePublicKey",
+      "Tr34KeyBlock",
+      "Tr31KeyBlock",
+      "DiffieHellmanTr31KeyBlock",
+      "As2805KeyCryptogram",
+      "KeyCryptogram"
     ]
   },
   "namePrefixes": {

@@ -248,6 +248,7 @@ import fetch_lambda_conditions
 import fetch_lambda_function_url_permissions
 import fetch_memorydb_conditions
 import fetch_mwaa_airflow_access
+import fetch_payment_cryptography_conditions
 import fetch_rds_conditions
 import fetch_route53_conditions
 import fetch_s3_conditions
@@ -400,7 +401,13 @@ EITHER_RE = re.compile(r"\bYou must specify either (?P<one>[a-z ]+?) or (?P<othe
 # defaults to true value if parameter is not present", read at that member where a request has it and true on the other
 # operations listing the key (`operationValues`), and that of `memorydb:UserAuthenticationMode` "the
 # UserAuthenticationMode.Type parameter", read at the field of the member holding every value its developer guide's
-# policies give the key; tools/aws/fetch_memorydb_conditions.py vendors both.
+# policies give the key; tools/aws/fetch_memorydb_conditions.py vendors both. And for AWS Payment Cryptography: the
+# Service Authorization Reference's rows give each key a request carries as the member of its name "specified in the
+# request", read wherever the request holds a member of that name (`payment-cryptography:WrappingKeyIdentifier`, in
+# each member of the request's key material that holds one), or as "the type of key material being imported" followed
+# by a bracketed list of names, read as the name of each of those members the request gives (`names`), each on the
+# operations its row names;
+# tools/aws/fetch_payment_cryptography_conditions.py vendors them.
 # Each file is written by its own script from the page, unchanged, and nothing about an operation is stated here.
 CONDITION_SOURCES: dict[str, list[dict]] = {
     "eks": [{"model": "eks", "source": REPO_ROOT / "tools/aws/sources/eks-condition-keys.json",
@@ -441,6 +448,8 @@ CONDITION_SOURCES: dict[str, list[dict]] = {
              "fetcher": fetch_rds_conditions}],
     "memorydb": [{"model": "memorydb", "source": fetch_memorydb_conditions.OUTPUT,
                   "fetcher": fetch_memorydb_conditions}],
+    "payment-cryptography": [{"model": "payment-cryptography", "source": fetch_payment_cryptography_conditions.OUTPUT,
+                              "fetcher": fetch_payment_cryptography_conditions}],
     "bedrock-agentcore": [{"model": "bedrock-agentcore",
                            "source": REPO_ROOT / "tools/aws/sources/bedrock-agentcore-condition-keys.json",
                            "fetcher": fetch_bedrock_agentcore_conditions}],

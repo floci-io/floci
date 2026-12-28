@@ -574,6 +574,38 @@ class IamConditionContextResolverTest {
     }
 
     /**
+     * Payment Cryptography's keys a key exchange carries hold what the Service Authorization Reference's rows say:
+     * {@code payment-cryptography:WrappingKeyIdentifier} and the other identifiers "the <member> specified in the
+     * request", read in whichever member of the request's key material holds one, and
+     * {@code payment-cryptography:ImportKeyMaterial} and {@code ExportKeyMaterial} "the type of key material being
+     * imported [RootCertificatePublicKey, ...]", the name of the member of the key material the request gives.
+     */
+    @Test
+    void paymentCryptographyReadsAKeyExchangesIdentifiersAndTheTypeOfItsKeyMaterial() {
+        ContainerRequestContext request = mock(ContainerRequestContext.class);
+        when(request.getProperty("floci.bufferedJsonBody")).thenReturn(json("""
+                {"ExportKeyIdentifier":"alias/data",\
+                "KeyMaterial":{"Tr31KeyBlock":{"WrappingKeyIdentifier":"alias/kek"}}}"""));
+        assertEquals(Map.of("payment-cryptography:ExportKeyMaterial", List.of("Tr31KeyBlock"),
+                        "payment-cryptography:WrappingKeyIdentifier", List.of("alias/kek")),
+                resolver.resolve("payment-cryptography", "payment-cryptography:ExportKey", request));
+        when(request.getProperty("floci.bufferedJsonBody")).thenReturn(json("""
+                {"KeyMaterial":{"Tr34KeyBlock":{"CertificateAuthorityPublicKeyIdentifier":"alias/ca",\
+                "WrappingKeyIdentifier":"alias/kek","ImportToken":"t","KeyBlockFormat":"X9_TR34_2012"}}}"""));
+        assertEquals(Map.of("payment-cryptography:CertificateAuthorityPublicKeyIdentifier", List.of("alias/ca"),
+                        "payment-cryptography:ImportKeyMaterial", List.of("Tr34KeyBlock"),
+                        "payment-cryptography:WrappingKeyIdentifier", List.of("alias/kek")),
+                resolver.resolve("payment-cryptography", "payment-cryptography:ImportKey", request));
+        when(request.getProperty("floci.bufferedJsonBody")).thenReturn(json("""
+                {"KeyMaterial":{"DiffieHellmanTr31KeyBlock":{"PrivateKeyIdentifier":"alias/ecdh",\
+                "CertificateAuthorityPublicKeyIdentifier":"alias/ca"}}}"""));
+        assertEquals(Map.of("payment-cryptography:CertificateAuthorityPublicKeyIdentifier", List.of("alias/ca"),
+                        "payment-cryptography:ImportKeyMaterial", List.of("DiffieHellmanTr31KeyBlock"),
+                        "payment-cryptography:PrivateKeyIdentifier", List.of("alias/ecdh")),
+                resolver.resolve("payment-cryptography", "payment-cryptography:ImportKey", request));
+    }
+
+    /**
      * A key the KMS developer guide says "only applies for Forward access sessions" holds the value its example allows
      * the services integrated with AWS KMS with on the request a service makes for its caller, and none on the caller's
      * own: {@code kms:GrantIsForAWSResource} is true on the CreateGrant AMP makes for a workspace's key, beside the
