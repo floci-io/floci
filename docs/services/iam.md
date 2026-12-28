@@ -5194,22 +5194,26 @@ floci populates:
 - EC2 resource keys such as a network interface's `ec2:Vpc`, `ec2:Subnet`, `ec2:AvailabilityZone` and
   `ec2:NetworkInterfaceID`: for every action on a resource EC2 holds, the members of the resource the key names, an ARN
   for a key the Service Reference types as one. `resourceKeys` in `iam-request-resources.json` gives each type's keys
-  and members, generated from the Service Reference and botocore by `tools/aws/regen_iam_request_resources.py`. EC2
-  answers for every type it keeps a record of, listed on the [EC2 page](ec2.md); a key of a type EC2 keeps no record
-  of, or of a member its record does not hold, stays absent. A key no member of the type's shape names may name a
-  field of a structure it holds, by the field's name, or
-  after the structure's or the type's: an instance's `ec2:AvailabilityZone` and `ec2:Tenancy` are its
-  `Placement.AvailabilityZone` and `Placement.Tenancy`, and its `ec2:CpuOptionsAmdSevSnp` its `CpuOptions.AmdSevSnp`. A
-  key one of the shape's own members ends as, or one two structures hold, names none. Floci's instances hold no CPU,
-  maintenance or network performance options yet, so their `ec2:CpuOptionsAmdSevSnp`, `ec2:InstanceAutoRecovery` and
-  `ec2:InstanceBandwidthWeighting` stay absent, and Floci makes no interruptible Capacity Reservation allocation, so a
-  reservation's `ec2:InterruptibleCapacityReservationId` and `ec2:TargetInstanceCount` are absent, as for a reservation
-  with none. A batch is evaluated once per resource, each with its own keys. An image's `ec2:Owner`, which the Service
-  Authorization Reference gives as "the owner of the resource (amazon, aws-marketplace, or an AWS account ID)", is its
-  `ImageOwnerAlias` where it has one and its `OwnerId` where it has none (the key's `alias`, generated from that row,
-  which `tools/aws/fetch_ec2_conditions.py` vendors, and the member botocore documents as holding those aliases), so the
-  EC2 User Guide's policy that "tests whether ec2:Owner is amazon" lets a launch of the catalog's Amazon images through
-  and refuses one of an image the account registers.
+  and members, generated from the Service Reference and botocore by `tools/aws/regen_iam_request_resources.py`. A key
+  the Service Reference types as an ARN that no member is named as, naming a type of EC2, is the one member botocore
+  documents as the ID of that type, from which the type's ARN is made: a network interface's `ec2:Vpc` and `ec2:Subnet`
+  its `VpcId` ("The ID of the VPC") and `SubnetId`, a subnet's `ec2:Vpc` its `VpcId` ("The ID of the VPC the subnet is
+  in"). EC2 answers for every type it keeps a record of, listed on the [EC2 page](ec2.md); a key of a type EC2 keeps no
+  record of, or of a member its record does not hold, stays absent. A key no member of the type's shape names may name a
+  field of a structure it holds, by the field's name, or after the structure's or the type's: an instance's
+  `ec2:AvailabilityZone` and `ec2:Tenancy` are its `Placement.AvailabilityZone` and `Placement.Tenancy`, and its
+  `ec2:CpuOptionsAmdSevSnp` its `CpuOptions.AmdSevSnp`. A key one of the shape's own members ends as, or one two
+  structures hold, names none. Floci's instances hold no CPU, maintenance or network performance options yet, so their
+  `ec2:CpuOptionsAmdSevSnp`, `ec2:InstanceAutoRecovery` and `ec2:InstanceBandwidthWeighting` stay absent, and Floci
+  makes no interruptible Capacity Reservation allocation, so a reservation's `ec2:InterruptibleCapacityReservationId`
+  and `ec2:TargetInstanceCount` are absent, as for a reservation with none. A batch is evaluated once per resource, each
+  with its own keys. An image's `ec2:Owner`, which the Service Authorization Reference gives as "the owner of the
+  resource (amazon, aws-marketplace, or an AWS account ID)", is its `ImageOwnerAlias` where it has one and its `OwnerId`
+  where it has none (the key's `alias`, generated from that row, which `tools/aws/fetch_ec2_conditions.py` vendors, and
+  the member botocore documents as holding those aliases; the `OwnerId` the one member documented as an account's ID,
+  "The ID of the Amazon Web Services account that owns the image", as the row gives the key as the owner of the
+  resource), so the EC2 User Guide's policy that "tests whether ec2:Owner is amazon" lets a launch of the catalog's
+  Amazon images through and refuses one of an image the account registers.
 - The same keys of other services' types, wherever the type's botocore shape names them, as `resourceKeys` gives them:
   a resource share's `ram:ResourceShareName`, its `name`, and a resource share invitation's, its `resourceShareName`;
   an IAM Identity Center application's `sso:ApplicationAccount`, its `ApplicationAccount`. A key the Service
