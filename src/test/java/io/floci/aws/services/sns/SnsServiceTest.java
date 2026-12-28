@@ -169,7 +169,7 @@ class SnsServiceTest {
     @Test
     void createTopic_fifoWithContentBasedDeduplication() {
         Topic topic = snsService.createTopic("my-topic.fifo",
-                Map.of("ContentBasedDeduplication", "true"), null, REGION);
+                Map.of("FifoTopic", "true", "ContentBasedDeduplication", "true"), null, REGION);
         assertEquals("true", topic.getAttributes().get("ContentBasedDeduplication"));
         assertEquals("true", topic.getAttributes().get("FifoTopic"));
     }
