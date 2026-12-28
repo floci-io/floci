@@ -233,8 +233,9 @@ class ApsWorkspaceKeysTest {
         when(spellings.isUnsatisfied()).thenReturn(true);
         IamConditionContextResolver resolver = new IamConditionContextResolver(mock(Instance.class),
                 mock(Instance.class), mock(Instance.class), mock(Instance.class), mock(Instance.class), spellings,
-                mock(Instance.class), new RequestContext(), new RegionResolver(REGION, "111122223333"),
-                mock(EmulatorConfig.class), null, mock(ResolvedServiceCatalog.class));
+                mock(Instance.class), mock(Instance.class), new RequestContext(),
+                new RegionResolver(REGION, "111122223333"), mock(EmulatorConfig.class), null,
+                mock(ResolvedServiceCatalog.class));
         ApsWorkspaceKeys deciding = new ApsWorkspaceKeys(new CallerKeyRequests(iam, kms, handler), kms, cortex,
                 new ServiceCallAuthorizer(config, new IamPolicyEvaluator(JacksonConfig.jsonMapper()), providers),
                 resolver);
