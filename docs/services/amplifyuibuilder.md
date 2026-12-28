@@ -30,6 +30,9 @@ UI Builder keeps the components, forms and themes of Amplify Studio for an envir
 | `ExportThemes` | Returns the whole themes of an environment, in pages. |
 | `GetMetadata` | Returns the feature flags of an environment. |
 | `PutMetadataFlag` | Changes one feature flag of an environment. |
+| `StartCodegenJob` | Starts rendering the components, forms and themes of an environment as React code. |
+| `ListCodegenJobs` | Lists summaries of the code generation jobs of an environment, in pages. |
+| `GetCodegenJob` | Returns one code generation job, with the URL of its files once it is done. |
 | `ListTagsForResource` | Lists the tags of a component, form or theme. |
 | `TagResource` | Adds or replaces tags on a component, form or theme. |
 | `UntagResource` | Removes tags from a component, form or theme. |
@@ -56,6 +59,14 @@ aws amplifyuibuilder list-themes --app-id "$APP_ID" --environment-name staging
 - A value outside an enum is answered with an `errors` document that names the member.
 - A form's name cannot start in lower case. A theme's can.
 - The feature flags are `true` until `PutMetadataFlag` changes them, and only the five that `GetMetadata` lists exist.
+- A code generation job renders the components, forms and themes the environment has when it starts, with
+  `autoGenerateForms` also a create and an update form for each data model. It runs the generator AWS publishes,
+  [`@aws-amplify/codegen-ui-react`](https://github.com/aws-amplify/amplify-codegen-ui), in a Node container, which
+  installs it from the npm registry. Without Docker or the registry the job ends `failed`.
+- The `asset` of a job is a manifest: a JSON document whose `Output` has a `downloadUrl` for every rendered file. A
+  schema that cannot be rendered has an `error` there and in the job's `statusMessage`, and the job still succeeds.
+  The URLs of the manifest and of its files expire together, seven days after the job is done.
+- Four jobs render at once; the others wait with the status `in_progress`.
 - Lists are in the order of creation, with at most 100 entities a page.
 
 ## CloudFormation
@@ -70,7 +81,6 @@ aws amplifyuibuilder list-themes --app-id "$APP_ID" --environment-name staging
 
 ## Not Implemented
 
-- `StartCodegenJob`, `GetCodegenJob` and `ListCodegenJobs`.
 - `ExchangeCodeForToken` and `RefreshToken`, which AWS marks as for internal use.
 - The app and the environment are not looked up, so one that does not exist is accepted.
 - The `clientToken` of a create or update is ignored.
@@ -81,3 +91,5 @@ aws amplifyuibuilder list-themes --app-id "$APP_ID" --environment-name staging
 | Variable | Default | Description |
 | --- | --- | --- |
 | `FLOCI_SERVICES_AMPLIFYUIBUILDER_ENABLED` | `true` | Enable or disable the service |
+| `FLOCI_SERVICES_AMPLIFYUIBUILDER_CODEGEN_IMAGE` | `node:22-alpine` | Image the code generation jobs run in; it needs Node.js and npm |
+| `FLOCI_SERVICES_AMPLIFYUIBUILDER_DOCKER_NETWORK` | _(none)_ | Docker network for the containers of code generation jobs |

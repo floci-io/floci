@@ -76,6 +76,23 @@ class AmplifyUiBuilderIntegrationTest {
     }
 
     @Test
+    void codegenJobOfAnotherDataSourceIsRefusedAsAWhole() {
+        String jobs = "/app/duibuildercodegen/environment/staging/codegen-jobs";
+        uiBuilder().body("""
+                        {"renderConfig":{"react":{}},"genericDataSchema":{"dataSourceType":"Relational","models":{},
+                         "enums":{},"nonModels":{}}}""")
+                .when().post(jobs)
+                .then().statusCode(400)
+                .body("message", nullValue())
+                .body("errors.fields.codegenJobToCreate.message",
+                        containsString("Could not match the intersection against every type."))
+                .body("errors.fields.codegenJobToCreate.value.genericDataSchema.dataSourceType",
+                        equalTo("Relational"));
+        uiBuilder().when().get(jobs).then().statusCode(200).body("entities", hasSize(0));
+        refused(uiBuilder().when().get(jobs + "/unknown").then(), 404, "The item specified was not found");
+    }
+
+    @Test
     void bucketNamedExportStaysInS3() {
         given().header("Authorization", auth(ACCOUNT, "s3")).when().put("/export").then().statusCode(200);
         given().header("Authorization", auth(ACCOUNT, "s3")).when().get("/export").then().statusCode(200)
