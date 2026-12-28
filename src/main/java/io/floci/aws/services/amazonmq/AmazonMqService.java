@@ -40,6 +40,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.function.UnaryOperator;
 
 @ApplicationScoped
 public class AmazonMqService implements ResourceProvider {
@@ -52,11 +53,15 @@ public class AmazonMqService implements ResourceProvider {
     /** The start of a broker's ARN resource, {@code broker:<name>:<id>}. */
     private static final String BROKER_RESOURCE = "broker:";
 
+    /** The tags a broker can have, a quota of the developer guide. */
+    private static final int MAX_TAGS = 50;
+
     /** Brokers by {@code region::brokerId}, in their owner's account partition: brokers are Regional. */
     private final AccountAwareStorageBackend<Broker> storage;
     private final EmulatorConfig config;
     private final RegionResolver regionResolver;
     private final RabbitMqManager rabbitMqManager;
+    private final AmazonMqConfigurationService configurations;
     private final StripedLocks brokerLocks = new StripedLocks(256);
     /**
      * The stored brokers' locks, apart from the name locks a create holds while its container starts, so the
@@ -73,12 +78,14 @@ public class AmazonMqService implements ResourceProvider {
 
     @Inject
     public AmazonMqService(StorageFactory storageFactory, EmulatorConfig config,
-                           RegionResolver regionResolver, RabbitMqManager rabbitMqManager) {
+                           RegionResolver regionResolver, RabbitMqManager rabbitMqManager,
+                           AmazonMqConfigurationService configurations) {
         this.storage = storageFactory.create("amazonmq", "amazonmq-brokers.json",
                 new TypeReference<Map<String, Broker>>() {});
         this.config = config;
         this.regionResolver = regionResolver;
         this.rabbitMqManager = rabbitMqManager;
+        this.configurations = configurations;
     }
 
     @PostConstruct
@@ -120,9 +127,6 @@ public class AmazonMqService implements ResourceProvider {
             throw new AwsException("BadRequestException",
                     "Only SINGLE_INSTANCE DeploymentMode is supported", 400);
         }
-        // Store the canonical wire casing, not the caller's, so DescribeBroker reads back the
-        // enum value the SDKs expect however the request happened to be spelled.
-        deploymentMode = DEPLOYMENT_SINGLE_INSTANCE;
         // RabbitMQ brokers require exactly one user at creation; that user becomes the
         // broker's RabbitMQ administrator (seeded into the container). This mirrors AWS,
         // which rejects CreateBroker for RabbitMQ unless exactly one user is supplied.
@@ -136,7 +140,24 @@ public class AmazonMqService implements ResourceProvider {
             throw new AwsException("BadRequestException", "Broker user username is required", 400);
         }
         validateUserPassword(admin.getPassword());
+        if (params.tags() != null) {
+            requireTagsWithinLimit(params.tags());
+        }
 
+        String engineVersion = (params.engineVersion() == null || params.engineVersion().isBlank())
+                ? DEFAULT_ENGINE_VERSION : params.engineVersion();
+        if (params.configuration() == null) {
+            return provisionBroker(params, engineVersion, null);
+        }
+        try (AmazonMqConfigurationService.Reservation configuration =
+                     configurations.reserve(params.configuration(), engineVersion)) {
+            return provisionBroker(params, engineVersion, configuration.reference());
+        }
+    }
+
+    private Broker provisionBroker(CreateBrokerParams params, String engineVersion,
+                                   Map<String, Object> configuration) {
+        String name = params.brokerName();
         String region = regionResolver.getRegion();
         String accountId = regionResolver.getAccountId();
         // A broker name is unique in the account, across its Regions, as the CreateBroker reference documents.
@@ -150,11 +171,11 @@ public class AmazonMqService implements ResourceProvider {
             String brokerId = "b-" + UUID.randomUUID();
             String brokerArn = AwsArnUtils.Arn.of("mq", region, accountId,
                     BROKER_RESOURCE + name + ":" + brokerId).toString();
-            String engineVersion = (params.engineVersion() == null || params.engineVersion().isBlank())
-                    ? DEFAULT_ENGINE_VERSION : params.engineVersion();
 
+            // The canonical wire casing of the deployment mode, not the caller's, so DescribeBroker reads back the
+            // enum value the SDKs expect however the request happened to be spelled.
             Broker broker = new Broker(brokerId, brokerArn, name, ENGINE_RABBITMQ,
-                    engineVersion, deploymentMode, params.hostInstanceType());
+                    engineVersion, DEPLOYMENT_SINGLE_INSTANCE, params.hostInstanceType());
             broker.setAccountId(accountId);
             broker.setVolumeId(String.format("%06x", new SecureRandom().nextInt(0xFFFFFF)));
             // Stamp the volume name now, with the current prefix, so it is persisted rather than
@@ -176,7 +197,7 @@ public class AmazonMqService implements ResourceProvider {
             broker.setStorageType(params.storageType());
             broker.setAuthenticationStrategy(params.authenticationStrategy());
             broker.setEncryptionOptions(params.encryptionOptions());
-            broker.setConfiguration(params.configuration());
+            broker.setConfiguration(configuration);
 
             if (config.services().amazonmq().mock()) {
                 // No backing container: come up immediately with synthetic endpoints.
@@ -245,6 +266,43 @@ public class AmazonMqService implements ResourceProvider {
                 .map(Broker::getTags)
                 .<Map<String, String>>map(LinkedHashMap::new)
                 .orElse(Map.of());
+    }
+
+    /** Deletes a configuration none of the calling account's brokers in the request's Region holds. */
+    public void deleteConfiguration(String configurationId) {
+        configurations.delete(configurationId, id -> listBrokers().stream()
+                .anyMatch(broker -> broker.getConfiguration() != null
+                        && id.equals(broker.getConfiguration().get("id"))));
+    }
+
+    /** The tags of the calling account's broker in the request's Region an ARN names. */
+    Map<String, String> tags(String arn) {
+        Map<String, String> tags = named(arn).getTags();
+        return tags == null ? Map.of() : tags;
+    }
+
+    void changeTags(String arn, UnaryOperator<Map<String, String>> change) {
+        String key = brokerKey(regionResolver.getRegion(), named(arn).getBrokerId());
+        synchronized (storedBrokerLock(regionResolver.getAccountId(), key)) {
+            Broker broker = named(arn);
+            Map<String, String> tags = change.apply(tags(arn));
+            requireTagsWithinLimit(tags);
+            broker.setTags(tags);
+            storage.put(key, broker);
+        }
+    }
+
+    private static void requireTagsWithinLimit(Map<String, String> tags) {
+        if (tags.size() > MAX_TAGS) {
+            throw AmazonMqErrors.badRequest("A broker can have at most " + MAX_TAGS + " tags.", "tags");
+        }
+    }
+
+    private Broker named(String arn) {
+        String resource = AwsArnUtils.parse(arn).resource();
+        return storage.get(brokerKey(regionResolver.getRegion(), resource.substring(resource.lastIndexOf(':') + 1)))
+                .filter(broker -> arn.equals(broker.getBrokerArn()))
+                .orElseThrow(AmazonMqErrors::resourceNotFound);
     }
 
     @Override
