@@ -11,6 +11,7 @@ import org.junit.jupiter.api.Test;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.StringReader;
 import java.nio.charset.StandardCharsets;
 import java.security.KeyStore;
 import java.security.cert.Certificate;
@@ -19,6 +20,7 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Properties;
 
 import static io.floci.aws.services.emr.EmrCertificateFixtures.CERTIFICATE;
 import static io.floci.aws.services.emr.EmrCertificateFixtures.certificateFiles;
@@ -157,8 +159,12 @@ class EmrTlsCertificatesTest {
         }
         assertEquals(List.of("usr/share/aws/emr/security/", "usr/share/aws/emr/security/conf/",
                 "usr/share/aws/emr/security/conf/keystore.jks", "usr/share/aws/emr/security/conf/truststore.jks",
-                "usr/share/aws/emr/security/conf/ssl-server.xml", "usr/share/aws/emr/security/conf/ssl-client.xml"),
-                new ArrayList<>(entries.keySet()));
+                "usr/share/aws/emr/security/conf/ssl-server.xml", "usr/share/aws/emr/security/conf/ssl-client.xml",
+                "usr/share/aws/emr/security/conf/spark-history-ssl.conf"), new ArrayList<>(entries.keySet()));
+        Properties history = new Properties();
+        history.load(new StringReader(new String(entries.get("usr/share/aws/emr/security/conf/spark-history-ssl.conf"),
+                StandardCharsets.UTF_8)));
+        assertEquals(EmrTlsCertificates.sparkHistory(stores.sslServer()), history);
         assertArrayEquals(stores.keyStore(), entries.get("usr/share/aws/emr/security/conf/keystore.jks"));
         String server = new String(entries.get("usr/share/aws/emr/security/conf/ssl-server.xml"),
                 StandardCharsets.UTF_8);
@@ -167,6 +173,31 @@ class EmrTlsCertificatesTest {
         assertTrue(server.startsWith("<?xml version=\"1.0\"?>\n<configuration>\n"), server);
         assertFalse(new String(entries.get("usr/share/aws/emr/security/conf/ssl-client.xml"), StandardCharsets.UTF_8)
                 .contains("ssl.server."));
+    }
+
+    @Test
+    void aNodesSparkHistoryServerServesTlsWithTheKeyStoresItsSslServerXmlNamesTheClustersOwnAmongThem() {
+        byte[] zip = certificatesZip();
+        EmrTlsCertificates.Stores stores = EmrTlsCertificates.stores(LOCATION, zip,
+                Map.of("ssl.server.keystore.type", "PKCS12", "ssl.server.exclude.cipher.list", "TLS_RSA"), Map.of());
+
+        Map<String, String> history = EmrTlsCertificates.sparkHistory(stores.sslServer());
+
+        Map<String, String> server = stores.sslServer();
+        assertEquals(Map.of("spark.ssl.historyServer.enabled", "true",
+                "spark.ssl.historyServer.keyStore", EmrTlsCertificates.KEY_STORE,
+                "spark.ssl.historyServer.keyStorePassword", server.get("ssl.server.keystore.password"),
+                "spark.ssl.historyServer.keyPassword", server.get("ssl.server.keystore.keypassword"),
+                "spark.ssl.historyServer.keyStoreType", "PKCS12",
+                "spark.ssl.historyServer.trustStore", EmrTlsCertificates.TRUST_STORE,
+                "spark.ssl.historyServer.trustStorePassword", server.get("ssl.server.truststore.password"),
+                "spark.ssl.historyServer.trustStoreType", "jks"), history);
+        // Without trusted certificates, no trust store, as the node's Hadoop has none.
+        Map<String, String> files = certificateFiles();
+        files.remove(EmrTlsCertificates.TRUSTED_CERTIFICATES);
+        Map<String, String> untrusting = EmrTlsCertificates.sparkHistory(EmrTlsCertificates.stores(LOCATION,
+                ZipFixtures.zipOf(files), Map.of(), Map.of()).sslServer());
+        assertFalse(untrusting.containsKey("spark.ssl.historyServer.trustStore"), untrusting.toString());
     }
 
     private static String refused(byte[] zip) {
