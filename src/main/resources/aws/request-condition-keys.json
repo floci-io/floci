@@ -1426,6 +1426,9 @@
       "eks:deletionProtection",
       "eks:endpointPrivateAccess",
       "eks:endpointPublicAccess",
+      "eks:kubeApiServerConfig",
+      "eks:kubeControllerManagerConfig",
+      "eks:kubeSchedulerConfig",
       "eks:supportType"
     ],
     "eks:DisassociateAccessPolicy": [
@@ -1439,6 +1442,9 @@
       "eks:deletionProtection",
       "eks:endpointPrivateAccess",
       "eks:endpointPublicAccess",
+      "eks:kubeApiServerConfig",
+      "eks:kubeControllerManagerConfig",
+      "eks:kubeSchedulerConfig",
       "eks:supportType"
     ],
     "elasticache:CopySnapshot": [
@@ -5772,6 +5778,15 @@
     ],
     "eks:issuerUrl": [
       "String"
+    ],
+    "eks:kubeApiServerConfig": [
+      "Bool"
+    ],
+    "eks:kubeControllerManagerConfig": [
+      "Bool"
+    ],
+    "eks:kubeSchedulerConfig": [
+      "Bool"
     ],
     "eks:kubernetesGroups": [
       "ArrayOfString"
@@ -10703,6 +10718,15 @@
       "eks:endpointPublicAccess": [
         "resourcesVpcConfig.endpointPublicAccess"
       ],
+      "eks:kubeApiServerConfig": [
+        "*()"
+      ],
+      "eks:kubeControllerManagerConfig": [
+        "*()"
+      ],
+      "eks:kubeSchedulerConfig": [
+        "*()"
+      ],
       "eks:supportType": [
         "upgradePolicy.supportType"
       ]
@@ -10727,6 +10751,15 @@
       ],
       "eks:endpointPublicAccess": [
         "resourcesVpcConfig.endpointPublicAccess"
+      ],
+      "eks:kubeApiServerConfig": [
+        "*()"
+      ],
+      "eks:kubeControllerManagerConfig": [
+        "*()"
+      ],
+      "eks:kubeSchedulerConfig": [
+        "*()"
       ],
       "eks:supportType": [
         "upgradePolicy.supportType"
@@ -23705,6 +23738,28 @@
     }
   },
   "memberValues": {
+    "eks:CreateCluster": {
+      "eks:kubeApiServerConfig": {
+        "kubeApiServerConfig": "true"
+      },
+      "eks:kubeControllerManagerConfig": {
+        "kubeControllerManagerConfig": "true"
+      },
+      "eks:kubeSchedulerConfig": {
+        "kubeSchedulerConfig": "true"
+      }
+    },
+    "eks:UpdateClusterConfig": {
+      "eks:kubeApiServerConfig": {
+        "kubeApiServerConfig": "true"
+      },
+      "eks:kubeControllerManagerConfig": {
+        "kubeControllerManagerConfig": "true"
+      },
+      "eks:kubeSchedulerConfig": {
+        "kubeSchedulerConfig": "true"
+      }
+    },
     "kms:CreateKey": {
       "kms:MultiRegionKeyType": {
         "true": "PRIMARY"
@@ -24798,6 +24853,15 @@
     }
   },
   "memberNames": {
+    "eks:kubeApiServerConfig": [
+      "kubeApiServerConfig"
+    ],
+    "eks:kubeControllerManagerConfig": [
+      "kubeControllerManagerConfig"
+    ],
+    "eks:kubeSchedulerConfig": [
+      "kubeSchedulerConfig"
+    ],
     "kms:GrantConstraintType": [
       "EncryptionContextEquals",
       "EncryptionContextSubset"

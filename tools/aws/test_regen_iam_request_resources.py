@@ -3621,7 +3621,9 @@ def test_a_record_key_namespace_reads_each_key_at_the_member_its_vendored_source
     source.write_text(json.dumps({"keys": [
         {"key": "svc:entryType", "member": "type"}, {"key": "svc:groups", "member": "groups"},
         {"key": "svc:name", "member": "name"}, {"key": "svc:scope", "member": "scope"},
-        {"key": "svc:absent", "member": "absent"}]}), encoding="utf-8")
+        {"key": "svc:absent", "member": "absent"},
+        {"key": "svc:configured", "names": ["configured"], "given": "configured", "value": "true"}]}),
+        encoding="utf-8")
     monkeypatch.setattr(r, "RECORD_KEY_SOURCES", {"svc": (source, "keys", "member")})
     monkeypatch.setattr(r, "load_models", lambda data, clients: {"svc": {"shapes": {
         "AccessEntry": {"type": "structure", "members": {
@@ -3632,9 +3634,10 @@ def test_a_record_key_namespace_reads_each_key_at_the_member_its_vendored_source
     document = {"Name": "svc", "ConditionKeys": [], "Resources": [
         {"Name": "access-entry", "ARNFormats": ["arn:${Partition}:svc:${Region}:${Account}:access-entry/${Id}"],
          "ConditionKeys": ["aws:ResourceTag/${TagKey}", "svc:entryType", "svc:groups", "svc:scope", "svc:absent",
-                           "svc:other"]}]}
+                           "svc:other", "svc:configured"]}]}
     # A key at the member its source names, a scalar or a list of scalars, whatever the key is called; not a key the
-    # type's resource does not list (svc:name), a structure member, a member the shape lacks or a key it names none for.
+    # type's resource does not list (svc:name), a structure member, a member the shape lacks or a key it names none for,
+    # one its source reads from a request's names (svc:configured) included.
     assert r.resource_keys([document], Path("."), {"svc": ["svc"]}) == {"svc": {"access-entry": {
         "svc:entryType": {"member": "type"}, "svc:groups": {"member": "groups"}}}}
     monkeypatch.setattr(r, "RECORD_KEY_SOURCES", {})

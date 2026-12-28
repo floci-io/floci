@@ -1491,7 +1491,15 @@ def test_eks_cluster_request_members_and_create_only_bootstrap_key():
         "eks:endpointPrivateAccess": ["resourcesVpcConfig.endpointPrivateAccess"],
         "eks:endpointPublicAccess": ["resourcesVpcConfig.endpointPublicAccess"],
         "eks:supportType": ["upgradePolicy.supportType"],
+        # Whether the request has the control plane configuration of the key's name, read from the request's own
+        # members (`*()`), true where it has it.
+        "eks:kubeApiServerConfig": ["*()"],
+        "eks:kubeControllerManagerConfig": ["*()"],
+        "eks:kubeSchedulerConfig": ["*()"],
     }
+    assert document["memberNames"]["eks:kubeSchedulerConfig"] == ["kubeSchedulerConfig"]
+    assert document["memberValues"]["eks:CreateCluster"]["eks:kubeApiServerConfig"] == {"kubeApiServerConfig": "true"}
+    assert document["keyTypes"]["eks:kubeControllerManagerConfig"] == ["Bool"]
     assert document["members"]["eks:UpdateClusterConfig"] == {
         key: paths for key, paths in create.items()
         if key not in ("eks:bootstrapClusterCreatorAdminPermissions", "eks:bootstrapSelfManagedAddons")
@@ -2030,17 +2038,20 @@ def test_a_key_typed_as_a_boolean_may_take_a_boolean_the_table_gives_for_a_membe
                                   "payment-cryptography:ExportDukptInitialKey"]
 
 
-@pytest.mark.parametrize("malformed", [[], {"payment-cryptography:ExportKey": None},
-                                       {"payment-cryptography:ExportKey": {
-                                           "payment-cryptography:ExportDukptInitialKey": None}}])
-def test_a_table_whose_member_values_are_malformed_is_refused_not_crashed_on(malformed):
+@pytest.mark.parametrize("malformed, key", [
+    ([], "eks:CreateCluster eks:kubeApiServerConfig"),
+    ({"payment-cryptography:ExportKey": None}, "payment-cryptography:ExportDukptInitialKey"),
+    ({"payment-cryptography:ExportKey": {"payment-cryptography:ExportDukptInitialKey": None}},
+     "payment-cryptography:ExportDukptInitialKey")])
+def test_a_table_whose_member_values_are_malformed_is_refused_not_crashed_on(malformed, key):
     document = json.loads(OUTPUT.read_text())
-    document["memberValues"] = malformed
+    # A malformed table, or one malformed for one action, the other actions' mappings kept.
+    document["memberValues"] = malformed if isinstance(malformed, list) else {**document["memberValues"], **malformed}
     problems = validate(document)
     assert "memberValues is not the value each key read from a member takes for a value of it" in problems
     # The key read through the malformed mapping is checked by its member's type, which holds no boolean.
     assert any(problem.startswith("a key typed as a boolean is read from a member that holds none")
-               and "payment-cryptography:ExportDukptInitialKey" in problem for problem in problems)
+               and key in problem for problem in problems)
 
 
 def test_a_page_s_names_may_give_the_key_a_value_where_the_request_has_one_of_them(monkeypatch, tmp_path):
@@ -2058,6 +2069,24 @@ def test_a_page_s_names_may_give_the_key_a_value_where_the_request_has_one_of_th
     page.write_text(json.dumps({"keys": [{**entry, "given": "KeyCheckValueAlgorithm"}]}))
     with pytest.raises(ValueError, match="KeyCheckValueAlgorithm, which is not one of the names"):
         r.vendored_service("payment-cryptography")
+
+
+def test_the_names_a_request_holds_itself_are_read_from_its_own_members():
+    import regen_request_condition_keys as r
+    model = {"operations": {"CreateCluster": {"input": {"shape": "Create"}},
+                            "ExportKey": {"input": {"shape": "Export"}}},
+             "metadata": {"protocol": "rest-json"},
+             "shapes": {"Create": {"type": "structure", "members": {"name": {"shape": "String"},
+                                                                    "kubeApiServerConfig": {"shape": "Config"}}},
+                        "Export": {"type": "structure", "members": {"ExportAttributes": {"shape": "Attributes"}}},
+                        "Attributes": {"type": "structure", "members": {"ExportDukptInitialKey": {"shape": "Config"}}},
+                        "Config": {"type": "structure", "members": {}}, "String": {"type": "string"}}}
+    # EKS's CreateCluster holds the kubeApiServerConfig eks:kubeApiServerConfig is whether it has, read at the top.
+    assert r.names_member("eks:CreateCluster", model, ["kubeApiServerConfig"]) == ""
+    # Payment Cryptography's ExportKey holds ExportDukptInitialKey in its ExportAttributes.
+    assert r.names_member("payment-cryptography:ExportKey", model, ["ExportDukptInitialKey"]) == "ExportAttributes"
+    with pytest.raises(ValueError, match="has 0 members holding kubeSchedulerConfig, not one"):
+        r.names_member("eks:CreateCluster", model, ["kubeSchedulerConfig"])
 
 
 FORMULAS = [{"member": "KeyCreationDate", "used": False, "created": "on or after", "than": "TrackingStartDate"},

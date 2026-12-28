@@ -5957,6 +5957,14 @@ floci populates:
   `eks:bootstrapSelfManagedAddons`, `eks:controlPlaneEgressMode`, `eks:deletionProtection` and `eks:supportType`. The
   actions, members and protocol come from the same `request-condition-keys.json`. A boolean member given anything but a boolean or its text is refused
   before it is read (see [EKS](eks.md)), so the key never misses a value the cluster takes.
+- `eks:kubeApiServerConfig`, `eks:kubeControllerManagerConfig` and `eks:kubeSchedulerConfig` on `CreateCluster` and
+  `UpdateClusterConfig`: `true` where the request carries the `kubeApiServerConfig`, `kubeControllerManagerConfig` or
+  `kubeSchedulerConfig` of the key's own name, and absent where it carries none or a JSON null. The
+  [Service Authorization Reference](https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonelastickubernetesservice.html)
+  gives each as "whether the kube-api-server configuration is present in the create / update cluster request" and
+  the like; `tools/aws/fetch_eks_conditions.py` vendors those rows into `tools/aws/sources/eks-condition-keys.json`
+  with the operations the Service Reference lists each key on, and the generator reads the request's own members
+  (`*()`) for the one of the key's name.
 - `eks:principalArn`, `eks:accessEntryType`, `eks:kubernetesGroups` and `eks:username`: the `principalArn`,
   `type`, each of the `kubernetesGroups` and the `username` a `CreateAccessEntry` request names; `eks:policyArn`
   and `eks:namespaces`: the `policyArn` and each namespace of the `accessScope` an `AssociateAccessPolicy` request
