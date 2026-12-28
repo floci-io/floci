@@ -110,8 +110,8 @@ public class DynamoDbService implements AccountPurgeable {
 
     static final String RESOURCE_IN_USE = "Attempt to change a resource which is still in use: ";
 
-    private static final String LOCAL_REPLICA_UPDATE_ERROR =
-            "Cannot add, delete, or update the local region through ReplicaUpdates. "
+    static final String LOCAL_REPLICA_UPDATE_ERROR =
+            "Cannot add or delete the local region through ReplicaUpdates. "
                     + "Use CreateTable, DeleteTable, or UpdateTable as required.";
 
     private static final Logger LOG = Logger.getLogger(DynamoDbService.class);
@@ -3967,7 +3967,8 @@ public class DynamoDbService implements AccountPurgeable {
 
     public void validateReplicaUpdates(String tableName, List<String> addRegions,
                                        List<String> removeRegions, List<String> updateRegions, String region) {
-        validateReplicaUpdatesAndGetTable(tableName, addRegions, removeRegions, updateRegions, region);
+        requireReplicas(removeRegions,
+                validateReplicaUpdatesAndGetTable(tableName, addRegions, removeRegions, updateRegions, region));
     }
 
     private TableDefinition validateReplicaUpdatesAndGetTable(
@@ -3975,20 +3976,19 @@ public class DynamoDbService implements AccountPurgeable {
             List<String> updateRegions, String region) {
         validateReplicaRegions(addRegions, region);
         validateReplicaRegions(removeRegions, region);
-        validateReplicaRegions(updateRegions, region);
         String canonicalTableName = canonicalTableName(region, tableName);
         String storageKey = regionKey(region, canonicalTableName);
         TableDefinition table = tableStore.get(storageKey)
                 .orElseThrow(() -> resourceNotFoundException(canonicalTableName));
-        if (updateRegions != null) {
-            for (String replicaRegion : updateRegions) {
-                if (!table.getReplicaRegions().contains(replicaRegion)) {
-                    throw new AwsException("ValidationException",
-                            "Replica " + replicaRegion + " does not exist", 400);
-                }
-            }
-        }
+        requireReplicas(updateRegions, table);
         return table;
+    }
+
+    private static void requireReplicas(List<String> regions, TableDefinition table) {
+        if (regions != null && !currentReplicaRegions(table).containsAll(regions)) {
+            throw new AwsException("ValidationException", "Replica specified in the Replica Update or Replica Delete "
+                    + "action of the request was not found.", 400);
+        }
     }
 
     private static void validateReplicaRegions(List<String> replicaRegions, String localRegion) {

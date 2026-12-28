@@ -54,6 +54,7 @@ import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -92,6 +93,7 @@ public class NativeDynamoDbJsonHandler {
     private static final List<String> ATTRIBUTE_TYPES = List.of("B", "N", "S");
     private static final List<String> PROJECTION_TYPES = List.of("ALL", "INCLUDE", "KEYS_ONLY");
     private static final List<String> TABLE_CLASSES = List.of("STANDARD", "STANDARD_INFREQUENT_ACCESS");
+    private static final List<String> REPLICA_SETTING_ACTIONS = List.of("Create", "Update");
 
     private final DynamoDbService dynamoDbService;
     private final NativeDynamoDbTableService tableService;
@@ -2262,6 +2264,7 @@ public class NativeDynamoDbJsonHandler {
         requireMember(request, "TableName", "tableName");
         String tableName = JsonNodes.asText(request.path("TableName"));
         DynamoDbTableNames.resolveWithRegion(tableName, region);
+        requireReplicaUpdateValues(request);
         requireKnownTableClass(textOrNull(request, "TableClass"));
         throwValidationErrors(updateTableViolations(request));
         Throughput throughput = null;
@@ -2281,21 +2284,15 @@ public class NativeDynamoDbJsonHandler {
             for (JsonNode update : replicaUpdates) {
                 JsonNode create = update.path("Create");
                 if (create.isObject()) {
-                    String replicaRegion = JsonNodes.asText(create.path("RegionName"), null);
-                    validateReplicaRegion(replicaRegion);
-                    addRegions.add(replicaRegion);
+                    addRegions.add(JsonNodes.asText(create.get("RegionName")));
                 }
                 JsonNode delete = update.path("Delete");
                 if (delete.isObject()) {
-                    String replicaRegion = JsonNodes.asText(delete.path("RegionName"), null);
-                    validateReplicaRegion(replicaRegion);
-                    removeRegions.add(replicaRegion);
+                    removeRegions.add(JsonNodes.asText(delete.get("RegionName")));
                 }
                 JsonNode updateNode = update.path("Update");
                 if (updateNode.isObject()) {
-                    String replicaRegion = JsonNodes.asText(updateNode.path("RegionName"), null);
-                    validateReplicaRegion(replicaRegion);
-                    updateRegions.add(replicaRegion);
+                    updateRegions.add(JsonNodes.asText(updateNode.get("RegionName")));
                 }
             }
         }
@@ -2528,12 +2525,6 @@ public class NativeDynamoDbJsonHandler {
         Long readCapacity = pt.has("ReadCapacityUnits") ? capacityUnits(pt.get("ReadCapacityUnits"), 0L) : null;
         Long writeCapacity = pt.has("WriteCapacityUnits") ? capacityUnits(pt.get("WriteCapacityUnits"), 0L) : null;
         return new Throughput(readCapacity, writeCapacity);
-    }
-
-    private static void validateReplicaRegion(String replicaRegion) {
-        if (replicaRegion == null || replicaRegion.isBlank()) {
-            throw new AwsException("ValidationException", "Replica RegionName must not be empty", 400);
-        }
     }
 
     private Response handleDescribeTimeToLive(JsonNode request, String region) {
@@ -2932,9 +2923,34 @@ public class NativeDynamoDbJsonHandler {
     }
 
     static void requireKnownTableClass(String tableClass) {
+        requireKnownTableClass(tableClass, "table-class");
+    }
+
+    private static void requireKnownTableClass(String tableClass, String parameter) {
         if (tableClass != null && !TABLE_CLASSES.contains(tableClass)) {
-            throw new AwsException("ValidationException", "Invalid table-class parameter provided. Please try again "
-                    + "with a valid table-class value: [" + String.join(", ", TABLE_CLASSES) + "].", 400);
+            throw new AwsException("ValidationException", "Invalid " + parameter + " parameter provided. Please try "
+                    + "again with a valid " + parameter + " value: [" + String.join(", ", TABLE_CLASSES) + "].", 400);
+        }
+    }
+
+    // DynamoDB answers these before the violations it lists together.
+    private static void requireReplicaUpdateValues(JsonNode request) {
+        for (String list : List.of("ReplicaUpdates", "GlobalSecondaryIndexUpdates")) {
+            for (JsonNode update : request.path(list)) {
+                if (update.isNull()) {
+                    throw new AwsException("InternalFailure", null, 500);
+                }
+            }
+        }
+        for (JsonNode update : request.path("ReplicaUpdates")) {
+            if (update.hasNonNull("Create") && !update.get("Create").hasNonNull("RegionName")) {
+                throw new AwsException("ValidationException", "One or more parameter values were invalid", 400);
+            }
+        }
+        for (JsonNode update : request.path("ReplicaUpdates")) {
+            for (String action : REPLICA_SETTING_ACTIONS) {
+                requireKnownTableClass(textOrNull(update.path(action), "TableClassOverride"), "table-class-override");
+            }
         }
     }
 
@@ -2983,24 +2999,29 @@ public class NativeDynamoDbJsonHandler {
 
     private static List<String> updateTableViolations(JsonNode request) {
         List<String> violations = new ArrayList<>();
-        JsonNode replicaUpdates = request.path("ReplicaUpdates");
-        if (replicaUpdates.isArray() && replicaUpdates.isEmpty()) {
-            violations.add(SmithyValidationErrors.lengthTooShort("replicaUpdates", "[]", 1));
-        }
-        forEachMember(replicaUpdates, "replicaUpdates", (update, member) -> {
-            if (update.hasNonNull("Disassociate")) {
-                JsonNode disassociate = update.get("Disassociate");
-                if (!disassociate.hasNonNull("RegionName")) {
-                    violations.add(SmithyValidationErrors.notNull(member + ".disassociate.regionName"));
-                }
-                addOlderEnumError(disassociate, "DisassociationMode", member + ".disassociate.disassociationMode",
-                        List.of("WAIT_FOR_REPLICATION"), violations);
+        addOlderEnumError(request, "GlobalTableSettingsReplicationMode", "globalTableSettingsReplicationMode",
+                List.of("ENABLED", "ENABLED_WITH_OVERRIDES", "DISABLED"), violations);
+        addEmptyListError(request, "ReplicaUpdates", "replicaUpdates", violations);
+        forEachMember(request.path("ReplicaUpdates"), "replicaUpdates", (update, member) -> {
+            for (String action : REPLICA_SETTING_ACTIONS) {
+                addReplicaSettingViolations(update.path(action), member + "." + action.toLowerCase(Locale.ROOT),
+                        violations);
             }
+            addMissingRegionError(update, "Delete", member + ".delete", violations);
+            addMissingRegionError(update, "Disassociate", member + ".disassociate", violations);
+            addOlderEnumError(update.path("Disassociate"), "DisassociationMode",
+                    member + ".disassociate.disassociationMode", List.of("WAIT_FOR_REPLICATION"), violations);
         });
         if (request.path("BillingMode").isString()) {
             addOlderEnumError(request, "BillingMode", "billingMode", DynamoDbService.BILLING_MODES, violations);
         }
         violations.addAll(sseSpecificationViolations(request.path("SSESpecification")));
+        forEachMember(request.path("GlobalTableWitnessUpdates"), "globalTableWitnessUpdates", (update, member) -> {
+            addMissingRegionError(update, "Create", member + ".create", violations);
+            addMissingRegionError(update, "Delete", member + ".delete", violations);
+        });
+        addOlderEnumError(request, "MultiRegionConsistency", "multiRegionConsistency", List.of("EVENTUAL", "STRONG"),
+                violations);
         violations.addAll(throughputViolations(request.path("ProvisionedThroughput"), "provisionedThroughput"));
         forEachMember(request.path("GlobalSecondaryIndexUpdates"), "globalSecondaryIndexUpdates", (update, member) -> {
             if (update.hasNonNull("Create")) {
@@ -3020,6 +3041,46 @@ public class NativeDynamoDbJsonHandler {
         addStreamSpecificationViolations(request.path("StreamSpecification"), violations);
         addAttributeDefinitionViolations(request, violations);
         return violations.subList(0, Math.min(violations.size(), 10));
+    }
+
+    private static void addReplicaSettingViolations(JsonNode replica, String path, List<String> violations) {
+        if (!replica.isObject()) {
+            return;
+        }
+        addEmptyListError(replica, "GlobalSecondaryIndexes", path + ".globalSecondaryIndexes", violations);
+        forEachMember(replica.path("GlobalSecondaryIndexes"), path + ".globalSecondaryIndexes", (index, member) -> {
+            addReadCapacityOverrideError(index, member, violations);
+            violations.addAll(indexNameViolations(index.path("IndexName"), member + ".indexName"));
+        });
+        if ("".equals(textOrNull(replica, "KMSMasterKeyId"))) {
+            violations.add(SmithyValidationErrors.lengthTooShort(path + ".kMSMasterKeyId", "", 1));
+        }
+        addReadCapacityOverrideError(replica, path, violations);
+        if (!replica.hasNonNull("RegionName")) {
+            violations.add(SmithyValidationErrors.notNull(path + ".regionName"));
+        }
+    }
+
+    private static void addReadCapacityOverrideError(JsonNode owner, String path, List<String> violations) {
+        JsonNode units = owner.path("ProvisionedThroughputOverride").path("ReadCapacityUnits");
+        if (!units.isMissingNode() && !units.isNull() && capacityUnits(units, 0) < 1) {
+            violations.add("Value '" + capacityUnits(units, 0) + "' at '" + path
+                    + ".provisionedThroughputOverride.readCapacityUnits' failed to satisfy constraint: "
+                    + "Member must have value greater than or equal to 1");
+        }
+    }
+
+    private static void addMissingRegionError(JsonNode update, String action, String path, List<String> violations) {
+        if (update.hasNonNull(action) && !update.get(action).hasNonNull("RegionName")) {
+            violations.add(SmithyValidationErrors.notNull(path + ".regionName"));
+        }
+    }
+
+    private static void addEmptyListError(JsonNode owner, String member, String path, List<String> violations) {
+        JsonNode list = owner.path(member);
+        if (list.isArray() && list.isEmpty()) {
+            violations.add(SmithyValidationErrors.lengthTooShort(path, "[]", 1));
+        }
     }
 
     private static void addAttributeDefinitionViolations(JsonNode request, List<String> violations) {

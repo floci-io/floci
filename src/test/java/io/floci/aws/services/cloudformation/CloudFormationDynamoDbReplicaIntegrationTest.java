@@ -142,7 +142,7 @@ class CloudFormationDynamoDbReplicaIntegrationTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"Create", "Delete", "Update"})
+    @ValueSource(strings = {"Create", "Delete"})
     void updateTableRejectsLocalRegion(String action) {
         String tableName = "gt-local-region-" + Long.toString(System.nanoTime(), 36);
         createTable(tableName);
@@ -155,7 +155,7 @@ class CloudFormationDynamoDbReplicaIntegrationTest {
                     + "\"ReplicaUpdates\":[{\"" + action + "\":{\"RegionName\":\"us-east-1\"}}]}")
         .when().post("/").then().statusCode(400)
             .body("__type", containsString("ValidationException"))
-            .body("message", equalTo("Cannot add, delete, or update the local region through ReplicaUpdates. "
+            .body("message", equalTo("Cannot add or delete the local region through ReplicaUpdates. "
                     + "Use CreateTable, DeleteTable, or UpdateTable as required."));
 
         String table = ddb("DescribeTable", "{\"TableName\":\"" + tableName + "\"}");
@@ -173,7 +173,7 @@ class CloudFormationDynamoDbReplicaIntegrationTest {
             .header("Authorization", DDB_AUTH)
             .header("X-Amz-Target", "DynamoDB_20120810.UpdateTable")
             .body("{\"TableName\":\"" + tableName + "\","
-                    + "\"ReplicaUpdates\":[{\"Update\":{\"RegionName\":\"eu-west-1\"}}]}")
+                    + "\"ReplicaUpdates\":[{\"Update\":{\"RegionName\":\"eu-west-1\",\"TableClassOverride\":\"STANDARD\"}}]}")
         .when().post("/").then().statusCode(400)
             .body("__type", containsString("ValidationException"));
 
@@ -194,7 +194,7 @@ class CloudFormationDynamoDbReplicaIntegrationTest {
             .header("Authorization", DDB_AUTH)
             .header("X-Amz-Target", "DynamoDB_20120810.UpdateTable")
             .body("{\"TableName\":\"" + tableName + "\","
-                    + "\"ReplicaUpdates\":[{\"Update\":{\"RegionName\":\"us-west-2\"}}]}")
+                    + "\"ReplicaUpdates\":[{\"Update\":{\"RegionName\":\"us-west-2\",\"TableClassOverride\":\"STANDARD\"}}]}")
         .when().post("/").then().statusCode(200)
             .body("TableDescription.Replicas[0].RegionName", containsString("us-west-2"));
 
