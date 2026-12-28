@@ -420,7 +420,8 @@ class S3SelectIntegrationTest {
         } else {
             selectExpectingStatus(bucket, "d.csv", "SELECT * FROM S3Object", input, CSV_OUT, 400)
                     .body(containsString("<Code>InvalidCompressionFormat</Code>"))
-                    .body(containsString(compressionType + " is not applicable to the queried object."));
+                    .body(containsString("<Message>" + compressionType + " is not applicable to the queried object. "
+                            + "Please correct the request and try again.</Message>"));
         }
     }
 
