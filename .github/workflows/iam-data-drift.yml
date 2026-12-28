@@ -55,7 +55,6 @@ on:
       - 'tools/aws/test_regen_iam_passed_roles.py'
       - 'tools/aws/served_namespaces.py'
       - 'tools/aws/test_served_namespaces.py'
-      - 'src/main/java/io/floci/aws/core/common/ResolvedServiceCatalog.java'
       - 'tools/aws/sources/eks-roles.json'
       - 'tools/aws/fetch_eks_roles.py'
       - 'tools/aws/test_fetch_eks_roles.py'
