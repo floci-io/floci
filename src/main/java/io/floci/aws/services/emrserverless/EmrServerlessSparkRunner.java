@@ -1673,13 +1673,18 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
     // match the one YARN's default scheduler grants, so Tez would give each container back. Its YARN clients take the
     // properties a Spark step's yarn-site.xml has (yarnSite), its cluster's YARN's HTTP policy among them, as does its
     // Tez application master, which runs on its client's settings, so that it logs its DAGs to the timeline server
-    // over HTTPS where that serves HTTPS alone. A query that runs MapReduce instead, its hive.execution.engine set to
-    // mr, asks the cluster's JobHistory server about its jobs.
+    // over HTTPS where that serves HTTPS alone. Its Tez shuffles through Tez's own handler where the cluster's
+    // NodeManagers serve it (Storage#tezShuffle), as Hive's does on EMR from emr-6.11.0, over HTTP, rather than through
+    // MapReduce's, which serves its shuffle over TLS alone on a cluster that encrypts it. A query that runs MapReduce
+    // instead, its hive.execution.engine set to mr, asks the cluster's JobHistory server about its jobs.
     private static List<SparkSetting> hiveOnYarnSettings(Job job, List<String> executorEnvironment) {
         String root = hadoopRoot(job);
         List<SparkSetting> settings = new ArrayList<>(tezOnYarnSettings(job, executorEnvironment,
                 List.of(root + "/hive/lib/hive-exec.jar"), "HIVE_HOME=" + root + "/hive"));
         yarnProperties(job).forEach((name, value) -> settings.add(new SparkSetting(name, value)));
+        if (job.storage().tezShuffle() != null) {
+            settings.add(new SparkSetting("tez.am.shuffle.auxiliary-service.id", job.storage().tezShuffle()));
+        }
         settings.add(new SparkSetting("hive.tez.container.size", "768"));
         settings.add(new SparkSetting("hive.tez.cpu.vcores", "1"));
         settings.add(jobHistory(job));

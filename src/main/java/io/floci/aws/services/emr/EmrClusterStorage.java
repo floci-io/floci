@@ -275,6 +275,18 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
     // reads, names the timeline server and the ResourceManager by the node's name, whose links Floci makes the
     // browser's.
     private static final String TIMELINE_VARIABLE = "FLOCI_YARN_TIMELINE";
+    /**
+     * The auxiliary service a cluster's NodeManagers serve Tez's own shuffle as, beside MapReduce's, where Hive's Tez
+     * shuffles through it ("Enabled Tez Shuffle Handler by default for Hive on Tez jobs", Release Guide, "Amazon EMR
+     * 6.11.0 - Hive changes"), by the name EMR Serverless's tez-site.xml gives it. Its handler, from the image's Tez,
+     * in a class loader of its own, listens on Tez's default port, 13563, over HTTP whatever the cluster's in-transit
+     * encryption, as EMR's Tez endpoints have none and MapReduce's shuffle port "is only used by Hadoop MapReduce"
+     * (Management Guide, "Understanding in-transit encryption").
+     */
+    static final String TEZ_SHUFFLE_SERVICE = "tez_shuffle";
+    private static final String TEZ_SHUFFLE_HANDLER = "org.apache.tez.auxservices.ShuffleHandler";
+    private static final String TEZ_SHUFFLE_JAR = "/usr/lib/tez/tez-aux-services.jar";
+    private static final String TEZ_SHUFFLE_VARIABLE = "FLOCI_TEZ_SHUFFLE";
     private static final String TEZ_UI_VARIABLE = "FLOCI_TEZ_UI";
     private static final String TIMELINE_ABOUT = yarnWeb(BIND, TIMELINE_WEB_PORT) + "/ws/v1/timeline";
     private static final String TEZ_UI_PAGE = "http://" + BIND + ":" + TEZ_UI_PORT + TEZ_UI_PATH;
@@ -409,6 +421,10 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
                     + " || exit",
             "  timeline_store=" + HISTORY_TIMELINE,
             "fi",
+            "tez_shuffle=; [ -z \"$" + TEZ_SHUFFLE_VARIABLE + "\" ] || tez_shuffle=\"" + String.join("", List.of(
+                    property("yarn.nodemanager.aux-services." + TEZ_SHUFFLE_SERVICE + ".class", TEZ_SHUFFLE_HANDLER),
+                    property("yarn.nodemanager.aux-services." + TEZ_SHUFFLE_SERVICE + ".classpath", TEZ_SHUFFLE_JAR)))
+                    + "\"",
             "timeline=; [ -z \"$" + TIMELINE_VARIABLE + "\" ] || timeline=\"" + String.join("", List.of(
                     property("yarn.timeline-service.enabled", "true"),
                     property("yarn.timeline-service.hostname", "$FLOCI_HDFS_HOST"),
@@ -444,11 +460,12 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
                     "yarn.nodemanager.local-dirs", "/mnt/yarn/local",
                     "yarn.nodemanager.log-dirs", "/mnt/yarn/logs",
                     "yarn.nodemanager.disk-health-checker.max-disk-utilization-per-disk-percentage", "100",
-                    "yarn.nodemanager.aux-services", "mapreduce_shuffle",
+                    "yarn.nodemanager.aux-services",
+                    "mapreduce_shuffle${" + TEZ_SHUFFLE_VARIABLE + ":+," + TEZ_SHUFFLE_SERVICE + "}",
                     "yarn.resourcemanager.nodes.exclude-path", YARN_EXCLUDE,
                     "yarn.resourcemanager.decommissioning-nodes-watcher.poll-interval-secs", "3"))
-                    + " \"$timeline\" \"$" + YARN_SITE_VARIABLE + "\" '</configuration>' > " + HDFS_CONF
-                    + "/yarn-site.xml || exit",
+                    + " \"$tez_shuffle\" \"$timeline\" \"$" + YARN_SITE_VARIABLE + "\" '</configuration>' > "
+                    + HDFS_CONF + "/yarn-site.xml || exit",
             "  printf '%s\\n' '<configuration>'" + yarnProperties(List.of(
                     "yarn.scheduler.capacity.root.queues", "default",
                     "yarn.scheduler.capacity.root.default.capacity", "100",
@@ -1254,6 +1271,9 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
             if (yarn.timelineServer()) {
                 storage = storage.withTimelineServer(host);
             }
+            if (yarn.tezShuffle()) {
+                storage = storage.withTezShuffle(TEZ_SHUFFLE_SERVICE);
+            }
             return yarn.nodes().stream().anyMatch(Node::core) ? storage.withReplication(yarn.replication()) : storage;
         }
     }
@@ -1950,6 +1970,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
         specPart(spec, "hdfsSite", yarn.hdfsSite());
         specPart(spec, "mapredSite", yarn.mapredSite());
         specPart(spec, "yarnSite", yarn.yarnSite());
+        specPart(spec, "tezShuffle", yarn.tezShuffle());
         if (yarn.tls() != null) {
             specPart(spec, "tlsLocation", yarn.tls().location());
             specPart(spec, "sslServer", yarn.tls().sslServer());
@@ -2039,8 +2060,11 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
     }
 
     // The variables NODE_SETUP writes a node's daemons' core-site.xml and hdfs-site.xml properties from, as yarn, the
-    // cluster's YARN as the node runs it, has any.
+    // cluster's YARN as the node runs it, has any, and the one that has its NodeManager run Tez's shuffle handler too.
     private static void siteVariables(ContainerBuilder.Builder spec, Yarn yarn) {
+        if (yarn.tezShuffle()) {
+            spec.withEnv(TEZ_SHUFFLE_VARIABLE, "1");
+        }
         if (!yarn.coreSite().isEmpty()) {
             spec.withEnv(CORE_SITE_VARIABLE, EmrServerlessSparkRunner.siteProperties(yarn.coreSite()));
         }
