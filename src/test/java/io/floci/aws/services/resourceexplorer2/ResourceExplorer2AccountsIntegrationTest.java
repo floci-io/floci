@@ -12,7 +12,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
-/** What one account does with Resource Explorer leaves every other account's indexes and views as they are. */
+/** An account that deletes its last index leaves the default views of other accounts as they are. */
 @QuarkusTest
 class ResourceExplorer2AccountsIntegrationTest {
 
