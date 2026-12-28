@@ -1473,17 +1473,87 @@ class SqsServiceTest {
 
     @Test
     void aFifoQueueStoredWithoutTheAttributeKeepsWorking() {
-        String region = "us-east-1";
-        InMemoryStorage<String, Queue> store = new InMemoryStorage<>();
-        String queueUrl = SqsFifoQueues.create(new SqsService(store, 30, 1048576, BASE_URL, clock),
-                "legacy.fifo", region).getQueueUrl();
-        SqsService service = reopenWithStoredAttributes(store, "legacy.fifo",
-                attributes -> attributes.remove("FifoQueue"));
+        SqsService service = reopenWithLegacyFifoQueue(attributes -> attributes.remove("FifoQueue"));
 
-        assertEquals(queueUrl, service.getQueueUrl("legacy.fifo", region));
+        String queueUrl = assertLegacyFifoQueueWorks(service);
+
+        assertEquals(queueUrl, SqsFifoQueues.create(service, "legacy.fifo", "us-east-1").getQueueUrl());
+    }
+
+    @Test
+    void aFifoQueueStoredWithFifoQueueFalseKeepsWorkingAndTakesFifoQueueTrue() {
+        SqsService service = reopenWithLegacyFifoQueue(attributes -> attributes.put("FifoQueue", "false"));
+
+        String queueUrl = assertLegacyFifoQueueWorks(service);
+        assertEquals("false", fifoQueueAttribute(service, queueUrl));
+
+        service.setQueueAttributes(queueUrl, Map.of("FifoQueue", "true"), "us-east-1");
+        assertEquals("true", fifoQueueAttribute(service, queueUrl));
+        assertEquals(queueUrl, SqsFifoQueues.create(service, "legacy.fifo", "us-east-1").getQueueUrl());
+    }
+
+    private SqsService reopenWithLegacyFifoQueue(Consumer<Map<String, String>> edit) {
+        InMemoryStorage<String, Queue> store = new InMemoryStorage<>();
+        SqsFifoQueues.create(new SqsService(store, 30, 1048576, BASE_URL, clock), "legacy.fifo", "us-east-1");
+        return reopenWithStoredAttributes(store, "legacy.fifo", edit);
+    }
+
+    /** The queue is found, and sends and receives as a FIFO queue. Returns its URL. */
+    private static String assertLegacyFifoQueueWorks(SqsService service) {
+        String region = "us-east-1";
+        String queueUrl = service.getQueueUrl("legacy.fifo", region);
         assertNotNull(service.sendMessage(queueUrl, "body", 0, "group", "dedup", region).getSequenceNumber());
         assertEquals("body", service.receiveMessage(queueUrl, 1, 30, 0, region).getFirst().getBody());
-        assertEquals(queueUrl, SqsFifoQueues.create(service, "legacy.fifo", region).getQueueUrl());
+        return queueUrl;
+    }
+
+    private static String fifoQueueAttribute(SqsService service, String queueUrl) {
+        return service.getQueueAttributes(queueUrl, List.of("FifoQueue"), "us-east-1").get("FifoQueue");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"false", "maybe", ""})
+    void setQueueAttributesRefusesToMakeAFifoQueueStandard(String fifoQueue) {
+        assertSetRefusedAndNothingStored("orders.fifo", Map.of("FifoQueue", fifoQueue, "VisibilityTimeout", "7"),
+                "InvalidAttributeValue",
+                "Invalid value for the parameter FifoQueue. Reason: Modifying queue type is not supported.");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"true", "false", ""})
+    void setQueueAttributesRefusesFifoQueueOnAStandardQueue(String fifoQueue) {
+        assertSetRefusedAndNothingStored("orders", Map.of("FifoQueue", fifoQueue, "VisibilityTimeout", "7"),
+                "InvalidAttributeName", "Unknown Attribute FifoQueue.");
+    }
+
+    @Test
+    void setQueueAttributesChecksDelaySecondsBeforeTheQueueType() {
+        assertSetRefusedAndNothingStored("orders.fifo", Map.of("FifoQueue", "false", "DelaySeconds", "901"),
+                "InvalidAttributeValue", "Invalid value for the parameter DelaySeconds.");
+    }
+
+    @Test
+    void setQueueAttributesTakesFifoQueueTrueOnAFifoQueue() {
+        String queueUrl = SqsFifoQueues.create(sqsService, "orders.fifo", "us-east-1").getQueueUrl();
+
+        sqsService.setQueueAttributes(queueUrl, Map.of("FifoQueue", "true", "VisibilityTimeout", "7"), "us-east-1");
+
+        assertEquals(Map.of("FifoQueue", "true", "VisibilityTimeout", "7"), sqsService.getQueueAttributes(queueUrl,
+                List.of("FifoQueue", "VisibilityTimeout"), "us-east-1"));
+    }
+
+    private void assertSetRefusedAndNothingStored(String queueName, Map<String, String> attributes, String code,
+                                                  String message) {
+        String queueUrl = createQueueOfNamedType(queueName, Map.of()).getQueueUrl();
+        Map<String, String> before = sqsService.getQueueAttributes(queueUrl, List.of("All"), "us-east-1");
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> sqsService.setQueueAttributes(queueUrl, attributes, "us-east-1"));
+
+        assertEquals(code, refused.getErrorCode());
+        assertEquals(message, refused.getMessage());
+        assertEquals(400, refused.getHttpStatus());
+        assertEquals(before, sqsService.getQueueAttributes(queueUrl, List.of("All"), "us-east-1"));
     }
 
     @Test
@@ -2377,18 +2447,10 @@ class SqsServiceTest {
 
     @Test
     void setQueueAttributes_redrivePolicyNamingAMissingQueueIsRejectedAndChangesNothing() {
-        Queue source = sqsService.createQueue("orders", null, "us-east-1");
-
         String policy = redrivePolicy(queueArn("no-such-dlq"));
 
-        AwsException ex = assertThrows(AwsException.class, () -> sqsService.setQueueAttributes(source.getQueueUrl(),
-                Map.of("VisibilityTimeout", "7", "RedrivePolicy", policy), "us-east-1"));
-
-        assertEquals("InvalidParameterValue", ex.getErrorCode());
-        assertEquals(redrivePolicyRefusal(policy, MISSING_TARGET), ex.getMessage());
-        Map<String, String> stored = sqsService.getQueueAttributes(source.getQueueUrl(), List.of("All"), "us-east-1");
-        assertFalse(stored.containsKey("RedrivePolicy"));
-        assertEquals("30", stored.get("VisibilityTimeout"));
+        assertSetRefusedAndNothingStored("orders", Map.of("VisibilityTimeout", "7", "RedrivePolicy", policy),
+                "InvalidParameterValue", redrivePolicyRefusal(policy, MISSING_TARGET));
     }
 
     @ParameterizedTest
