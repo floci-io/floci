@@ -28,14 +28,17 @@ import tools.jackson.databind.ObjectMapper;
 public class ImageBuilderController {
 
     private final ImageBuilderService service;
+    private final ImageBuilderComponentService components;
     private final RegionResolver regionResolver;
     private final ObjectMapper objectMapper;
 
     @Inject
     public ImageBuilderController(ImageBuilderService service,
+                                  ImageBuilderComponentService components,
                                   RegionResolver regionResolver,
                                   ObjectMapper objectMapper) {
         this.service = service;
+        this.components = components;
         this.regionResolver = regionResolver;
         this.objectMapper = objectMapper;
     }
@@ -78,6 +81,39 @@ public class ImageBuilderController {
             @Context HttpHeaders headers,
             @QueryParam("infrastructureConfigurationArn") String arn) {
         return Response.ok(service.deleteInfrastructureConfiguration(arn, region(headers)).toString()).build();
+    }
+
+    @PUT
+    @Path("/CreateComponent")
+    @Consumes(MediaType.APPLICATION_JSON)
+    public Response createComponent(@Context HttpHeaders headers, String body) {
+        return Response.ok(components.createComponent(readTree(body), region(headers)).toString()).build();
+    }
+
+    @GET
+    @Path("/GetComponent")
+    public Response getComponent(@Context HttpHeaders headers, @QueryParam("componentBuildVersionArn") String arn) {
+        return Response.ok(components.getComponent(arn, region(headers)).toString()).build();
+    }
+
+    @POST
+    @Path("/ListComponents")
+    @Consumes(MediaType.APPLICATION_JSON)
+    public Response listComponents(@Context HttpHeaders headers, String body) {
+        return Response.ok(components.listComponents(readTree(body), region(headers)).toString()).build();
+    }
+
+    @POST
+    @Path("/ListComponentBuildVersions")
+    @Consumes(MediaType.APPLICATION_JSON)
+    public Response listComponentBuildVersions(@Context HttpHeaders headers, String body) {
+        return Response.ok(components.listComponentBuildVersions(readTree(body), region(headers)).toString()).build();
+    }
+
+    @DELETE
+    @Path("/DeleteComponent")
+    public Response deleteComponent(@Context HttpHeaders headers, @QueryParam("componentBuildVersionArn") String arn) {
+        return Response.ok(components.deleteComponent(arn, region(headers)).toString()).build();
     }
 
     @PUT

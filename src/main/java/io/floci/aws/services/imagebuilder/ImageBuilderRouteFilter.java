@@ -25,6 +25,11 @@ public class ImageBuilderRouteFilter implements ContainerRequestFilter {
             "/ListInfrastructureConfigurations",
             "/UpdateInfrastructureConfiguration",
             "/DeleteInfrastructureConfiguration",
+            "/CreateComponent",
+            "/GetComponent",
+            "/ListComponents",
+            "/ListComponentBuildVersions",
+            "/DeleteComponent",
             "/CreateImage",
             "/StartImagePipelineExecution");
 

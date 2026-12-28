@@ -14,10 +14,12 @@ import java.util.Optional;
 public class ImageBuilderStoredResourceArns implements StoredResourceArns {
 
     private final ImageBuilderService service;
+    private final ImageBuilderComponentService components;
 
     @Inject
-    public ImageBuilderStoredResourceArns(ImageBuilderService service) {
+    public ImageBuilderStoredResourceArns(ImageBuilderService service, ImageBuilderComponentService components) {
         this.service = service;
+        this.components = components;
     }
 
     @Override
@@ -32,6 +34,9 @@ public class ImageBuilderStoredResourceArns implements StoredResourceArns {
 
     @Override
     public Map<String, String> storedTags(String arn) {
+        if (ImageBuilderComponentService.isComponentArn(arn)) {
+            return StoredResourceArns.withEmptyValues(components.storedTags(arn));
+        }
         return AwsArnUtils.isArnFor(arn, ImageBuilderService.SERVICE)
                 ? StoredResourceArns.withEmptyValues(service.storedTags(arn)) : Map.of();
     }

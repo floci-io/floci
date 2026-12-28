@@ -49,25 +49,29 @@ public class ImageBuilderService implements Resettable, TagHandler {
 
     private final AccountAwareStorageBackend<InfrastructureConfiguration> infraConfigs;
     private final AccountAwareStorageBackend<IdempotentRecord> idempotentTokens;
+    private final ImageBuilderComponentService components;
     private final RegionResolver regionResolver;
     private final Clock clock;
     private final Object lock = new Object();
 
     @Inject
-    public ImageBuilderService(StorageFactory storageFactory, RegionResolver regionResolver, Clock clock) {
+    public ImageBuilderService(StorageFactory storageFactory, ImageBuilderComponentService components,
+                               RegionResolver regionResolver, Clock clock) {
         this(storageFactory.create(SERVICE, "imagebuilder-infra-configs.json",
                         new TypeReference<Map<String, InfrastructureConfiguration>>() { }),
                 storageFactory.create(SERVICE, "imagebuilder-idempotent-tokens.json",
                         new TypeReference<Map<String, IdempotentRecord>>() { }),
-                regionResolver, clock);
+                components, regionResolver, clock);
     }
 
     ImageBuilderService(AccountAwareStorageBackend<InfrastructureConfiguration> infraConfigs,
                         AccountAwareStorageBackend<IdempotentRecord> idempotentTokens,
+                        ImageBuilderComponentService components,
                         RegionResolver regionResolver,
                         Clock clock) {
         this.infraConfigs = infraConfigs;
         this.idempotentTokens = idempotentTokens;
+        this.components = components;
         this.regionResolver = regionResolver;
         this.clock = clock;
     }
@@ -232,22 +236,10 @@ public class ImageBuilderService implements Resettable, TagHandler {
     }
 
     @Override
-    public int tagResourceSuccessStatus() {
-        return 200;
-    }
-
-    @Override
-    public int untagResourceSuccessStatus() {
-        return 200;
-    }
-
-    @Override
-    public boolean emptyObjectOnSuccess() {
-        return true;
-    }
-
-    @Override
     public Map<String, String> listTags(String region, String resourceArn) {
+        if (ImageBuilderComponentService.isComponentArn(resourceArn)) {
+            return components.listTags(region, resourceArn);
+        }
         synchronized (lock) {
             InfrastructureConfiguration config = requireConfig(resourceArn, region);
             return config.tags() == null ? Map.of() : new TreeMap<>(config.tags());
@@ -256,6 +248,10 @@ public class ImageBuilderService implements Resettable, TagHandler {
 
     @Override
     public void tagResource(String region, String resourceArn, Map<String, String> tags) {
+        if (ImageBuilderComponentService.isComponentArn(resourceArn)) {
+            components.tagResource(region, resourceArn, tags);
+            return;
+        }
         synchronized (lock) {
             InfrastructureConfiguration config = requireConfig(resourceArn, region);
             Map<String, String> merged = new TreeMap<>();
@@ -271,6 +267,10 @@ public class ImageBuilderService implements Resettable, TagHandler {
 
     @Override
     public void untagResource(String region, String resourceArn, List<String> tagKeys) {
+        if (ImageBuilderComponentService.isComponentArn(resourceArn)) {
+            components.untagResource(region, resourceArn, tagKeys);
+            return;
+        }
         synchronized (lock) {
             InfrastructureConfiguration config = requireConfig(resourceArn, region);
             Map<String, String> remaining = new TreeMap<>();

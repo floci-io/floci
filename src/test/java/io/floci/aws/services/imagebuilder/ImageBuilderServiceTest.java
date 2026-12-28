@@ -34,6 +34,7 @@ class ImageBuilderServiceTest {
         service = new ImageBuilderService(
                 AccountAwareStorageBackend.inMemory("000000000000"),
                 AccountAwareStorageBackend.inMemory("000000000000"),
+                null,
                 regionResolver,
                 clock);
     }
