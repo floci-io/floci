@@ -4,6 +4,8 @@ import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.ValidatableResponse;
 import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
@@ -93,11 +95,35 @@ class AmplifyUiBuilderIntegrationTest {
     }
 
     @Test
-    void bucketNamedExportStaysInS3() {
-        given().header("Authorization", auth(ACCOUNT, "s3")).when().put("/export").then().statusCode(200);
-        given().header("Authorization", auth(ACCOUNT, "s3")).when().get("/export").then().statusCode(200)
-                .body(containsString("ListBucketResult"));
-        given().header("Authorization", auth(ACCOUNT, "s3")).when().delete("/export").then().statusCode(204);
+    void codeIsExchangedForTokensThatRefresh() {
+        String refreshToken = uiBuilder().body("""
+                        {"code":"abc","redirectUri":"https://studio.example.com/figma"}""")
+                .when().post("/tokens/figma")
+                .then().statusCode(200)
+                .body("accessToken", notNullValue())
+                .extract().path("refreshToken");
+        uiBuilder().body("{\"token\":\"" + refreshToken + "\"}").when().post("/tokens/figma/refresh")
+                .then().statusCode(200)
+                .body("accessToken", notNullValue())
+                .body("refreshToken", nullValue());
+        refused(uiBuilder().body("{\"token\":\"unknown\"}").when().post("/tokens/figma/refresh").then(), 400,
+                "The refresh token is not valid.");
+    }
+
+    /** The service's paths are still those of a bucket and its objects for a request signed for S3. */
+    @ParameterizedTest
+    @ValueSource(strings = {"/export", "/tokens"})
+    void bucketNamedLikeAPathStaysInS3(String bucket) {
+        s3().when().put(bucket).then().statusCode(200);
+        s3().body("in S3").when().put(bucket + "/figma").then().statusCode(200);
+        s3().when().get(bucket + "/figma").then().statusCode(200).body(equalTo("in S3"));
+        s3().when().get(bucket).then().statusCode(200).body(containsString("ListBucketResult"));
+        s3().when().delete(bucket + "/figma").then().statusCode(204);
+        s3().when().delete(bucket).then().statusCode(204);
+    }
+
+    private static RequestSpecification s3() {
+        return given().header("Authorization", auth(ACCOUNT, "s3"));
     }
 
     private static void refused(ValidatableResponse response, int status, String message) {
