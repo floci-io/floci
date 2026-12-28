@@ -4,6 +4,7 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.ResolvedServiceCatalog;
 import io.floci.aws.services.lambda.model.LambdaUrlConfig;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.UriInfo;
@@ -14,6 +15,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
@@ -65,7 +67,9 @@ class LambdaUrlAuthorizerTest {
     }
 
     private static LambdaUrlAuthorizer.Decision decide(IamEnforcementFilter enforcement, LambdaUrlConfig url) {
-        return new LambdaUrlAuthorizer(enforcement, JacksonConfig.jsonMapper(), mock(EmulatorConfig.class))
+        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        return new LambdaUrlAuthorizer(enforcement, JacksonConfig.jsonMapper(), config,
+                new ResolvedServiceCatalog(config))
                 .decide(url, mock(HttpHeaders.class), mock(UriInfo.class));
     }
 }

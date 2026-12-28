@@ -4,6 +4,7 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.ResolvedServiceCatalog;
 import io.floci.aws.core.common.SigV4CredentialScope;
 import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.IamAuthorizedActions.UrlInvocationAction;
@@ -19,6 +20,7 @@ import tools.jackson.databind.ObjectMapper;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * The check a function URL makes before it invokes its function, as the Lambda developer guide gives it for each auth
@@ -38,7 +40,6 @@ public class LambdaUrlAuthorizer {
     private static final Logger LOG = Logger.getLogger(LambdaUrlAuthorizer.class);
     private static final String AWS_IAM = "AWS_IAM";
     private static final String NONE = "NONE";
-    static final String SIGNING_NAME = "lambda";
 
     /** What a function URL does with a request before its function runs. */
     enum Decision { INVOKE, SIGNED_FOR_ANOTHER_SERVICE, FORBIDDEN }
@@ -46,12 +47,20 @@ public class LambdaUrlAuthorizer {
     private final IamEnforcementFilter iamEnforcement;
     private final ObjectMapper objectMapper;
     private final EmulatorConfig config;
+    private final Set<String> signingNames;
 
     @Inject
-    public LambdaUrlAuthorizer(IamEnforcementFilter iamEnforcement, ObjectMapper objectMapper, EmulatorConfig config) {
+    public LambdaUrlAuthorizer(IamEnforcementFilter iamEnforcement, ObjectMapper objectMapper, EmulatorConfig config,
+                               ResolvedServiceCatalog catalog) {
         this.iamEnforcement = iamEnforcement;
         this.objectMapper = objectMapper;
         this.config = config;
+        this.signingNames = catalog.signingNames(catalog.byResourceClass(LambdaController.class).orElseThrow());
+    }
+
+    /** The names a request to Lambda, and so to a function URL, may be signed under. */
+    Set<String> signingNames() {
+        return signingNames;
     }
 
     /**
@@ -78,9 +87,9 @@ public class LambdaUrlAuthorizer {
         return !enforced || allows(stored, signed, authorization) ? Decision.INVOKE : Decision.FORBIDDEN;
     }
 
-    private static boolean isSignedForAnotherService(String authorization) {
+    private boolean isSignedForAnotherService(String authorization) {
         return SigV4CredentialScope.serviceName(IamEnforcementFilter.signedCredential(authorization))
-                .filter(name -> !SIGNING_NAME.equals(name)).isPresent();
+                .filter(name -> !signingNames.contains(name)).isPresent();
     }
 
     /** Whether IAM lets the request invoke the function behind {@code stored}, the copy of its URL. */

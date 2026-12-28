@@ -424,7 +424,7 @@ public class LambdaUrlInvocationController {
         return Response.status(403).type(MediaType.APPLICATION_JSON)
                 .header("x-amzn-ErrorType", "InvalidSignatureException")
                 .entity(jsonMessage("Credential should be scoped to correct service: '"
-                        + LambdaUrlAuthorizer.SIGNING_NAME + "'. "))
+                        + String.join("' or '", urlAuthorizer.signingNames()) + "'. "))
                 .build();
     }
 
