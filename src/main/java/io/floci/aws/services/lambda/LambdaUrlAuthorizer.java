@@ -27,7 +27,7 @@ import java.util.Map;
  * signing caller's policies and the function's decide together, both having to allow across accounts; under
  * {@code NONE} "Lambda doesn't use IAM to authenticate requests", and the function's policy alone has to allow each
  * action to anyone. A URL with neither auth type invokes nothing. With IAM enforcement off only the service a request
- * is signed for is checked, where signatures are validated ({@link #isSignedForAnotherService}).
+ * is signed for is checked, where signatures are validated.
  *
  * <p>Everything the check reads comes from one copy of the URL taken at its start, so an update to the URL while a
  * request is checked never mixes the old auth type with the new.
@@ -39,6 +39,9 @@ public class LambdaUrlAuthorizer {
     private static final String AWS_IAM = "AWS_IAM";
     private static final String NONE = "NONE";
     static final String SIGNING_NAME = "lambda";
+
+    /** What a function URL does with a request before its function runs. */
+    enum Decision { INVOKE, SIGNED_FOR_ANOTHER_SERVICE, FORBIDDEN }
 
     private final IamEnforcementFilter iamEnforcement;
     private final ObjectMapper objectMapper;
@@ -52,43 +55,40 @@ public class LambdaUrlAuthorizer {
     }
 
     /**
-     * Whether a request to a URL of the auth type {@code AWS_IAM} is signed for another service than Lambda, which is
-     * asked wherever its signature or its caller is checked, of the credential both checks read. Under {@code NONE} a
-     * signature is the function's to read, whatever service it names.
+     * What {@code urlConfig}, the stored function URL the request was sent to, does with it. Under {@code AWS_IAM} the
+     * service it is signed for is checked wherever its signature or its caller is, of the credential both checks read;
+     * under {@code NONE} a signature is the function's to read, whatever service it names. A failure inside Floci is
+     * thrown rather than taken for a refusal.
      */
-    boolean isSignedForAnotherService(LambdaUrlConfig urlConfig, HttpHeaders headers, UriInfo uriInfo) {
-        if (!config.auth().validateSignatures() && !iamEnforcement.enforces()) {
-            return false;
+    Decision decide(LambdaUrlConfig urlConfig, HttpHeaders headers, UriInfo uriInfo) {
+        boolean enforced = iamEnforcement.enforces();
+        if (!enforced && !config.auth().validateSignatures()) {
+            return Decision.INVOKE;
         }
-        if (urlConfig == null || !AWS_IAM.equals(urlConfig.getAuthType())) {
-            return false;
+        if (urlConfig == null) {
+            return enforced ? Decision.FORBIDDEN : Decision.INVOKE;
         }
-        String authorization = IamEnforcementFilter.requestAuthorization(
-                headers.getHeaderString(HttpHeaders.AUTHORIZATION), uriInfo.getQueryParameters());
+        JsonNode stored = objectMapper.valueToTree(urlConfig);
+        boolean signed = AWS_IAM.equals(JsonNodes.asText(stored.path("AuthType"), null));
+        String authorization = signed ? IamEnforcementFilter.requestAuthorization(
+                headers.getHeaderString(HttpHeaders.AUTHORIZATION), uriInfo.getQueryParameters()) : null;
+        if (signed && isSignedForAnotherService(authorization)) {
+            return Decision.SIGNED_FOR_ANOTHER_SERVICE;
+        }
+        return !enforced || allows(stored, signed, authorization) ? Decision.INVOKE : Decision.FORBIDDEN;
+    }
+
+    private static boolean isSignedForAnotherService(String authorization) {
         return SigV4CredentialScope.serviceName(IamEnforcementFilter.signedCredential(authorization))
                 .filter(name -> !SIGNING_NAME.equals(name)).isPresent();
     }
 
-    /**
-     * Whether the request may invoke the function behind {@code urlConfig}, the stored function URL it was sent to. A
-     * failure inside Floci is thrown rather than taken for a refusal.
-     */
-    public boolean allows(LambdaUrlConfig urlConfig, HttpHeaders headers, UriInfo uriInfo) {
-        if (!iamEnforcement.enforces()) {
-            return true;
-        }
-        if (urlConfig == null) {
-            return false;
-        }
-        JsonNode stored = objectMapper.valueToTree(urlConfig);
+    /** Whether IAM lets the request invoke the function behind {@code stored}, the copy of its URL. */
+    private boolean allows(JsonNode stored, boolean signed, String authorization) {
         String function = JsonNodes.asText(stored.path("FunctionArn"), null);
-        String authType = JsonNodes.asText(stored.path("AuthType"), null);
-        boolean signed = AWS_IAM.equals(authType);
-        if (function == null || (!signed && !NONE.equals(authType))) {
+        if (function == null || (!signed && !NONE.equals(JsonNodes.asText(stored.path("AuthType"), null)))) {
             return false;
         }
-        String authorization = signed ? IamEnforcementFilter.requestAuthorization(
-                headers.getHeaderString(HttpHeaders.AUTHORIZATION), uriInfo.getQueryParameters()) : null;
         for (UrlInvocationAction needed : IamAuthorizedActions.functionUrlInvocation()) {
             Map<String, List<String>> conditions = conditions(needed, stored);
             if (!signed) {

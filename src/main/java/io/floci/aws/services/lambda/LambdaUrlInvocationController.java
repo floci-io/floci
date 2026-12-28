@@ -166,10 +166,11 @@ public class LambdaUrlInvocationController {
                 && headers.getHeaderString("Access-Control-Request-Method") != null) {
             return withCors(Response.ok().build(), cors, headers);
         }
-        if (urlAuthorizer.isSignedForAnotherService(urlConfig, headers, uriInfo)) {
+        LambdaUrlAuthorizer.Decision decision = urlAuthorizer.decide(urlConfig, headers, uriInfo);
+        if (decision == LambdaUrlAuthorizer.Decision.SIGNED_FOR_ANOTHER_SERVICE) {
             return withCors(signedForAnotherService(), cors, headers);
         }
-        if (!urlAuthorizer.allows(urlConfig, headers, uriInfo)) {
+        if (decision != LambdaUrlAuthorizer.Decision.INVOKE) {
             return withCors(forbidden(), cors, headers);
         }
 
