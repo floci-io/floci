@@ -1548,13 +1548,16 @@ class SqsServiceTest {
         String queueUrl = createQueueOfNamedType(queueName, Map.of()).getQueueUrl();
         Map<String, String> before = sqsService.getQueueAttributes(queueUrl, List.of("All"), "us-east-1");
 
-        AwsException refused = assertThrows(AwsException.class,
-                () -> sqsService.setQueueAttributes(queueUrl, attributes, "us-east-1"));
+        assertRefused(code, message, () -> sqsService.setQueueAttributes(queueUrl, attributes, "us-east-1"));
 
+        assertEquals(before, sqsService.getQueueAttributes(queueUrl, List.of("All"), "us-east-1"));
+    }
+
+    private static void assertRefused(String code, String message, Executable call) {
+        AwsException refused = assertThrows(AwsException.class, call);
         assertEquals(code, refused.getErrorCode());
         assertEquals(message, refused.getMessage());
         assertEquals(400, refused.getHttpStatus());
-        assertEquals(before, sqsService.getQueueAttributes(queueUrl, List.of("All"), "us-east-1"));
     }
 
     @Test
@@ -1584,11 +1587,8 @@ class SqsServiceTest {
 
     private void assertQueueNameRefused(String queueName, Map<String, String> attributes, String message) {
         int before = sqsService.listQueues(null, "eu-west-1").size();
-        AwsException refused = assertThrows(AwsException.class,
+        assertRefused("InvalidParameterValue", message,
                 () -> sqsService.createQueue(queueName, attributes, "eu-west-1"));
-        assertEquals("InvalidParameterValue", refused.getErrorCode());
-        assertEquals(message, refused.getMessage());
-        assertEquals(400, refused.getHttpStatus());
         assertEquals(before, sqsService.listQueues(null, "eu-west-1").size());
     }
 
@@ -2598,14 +2598,9 @@ class SqsServiceTest {
         String queueUrl = createQueueOfNamedType(queueName, Map.of("RedrivePolicy", kept)).getQueueUrl();
         String createdName = "created-" + queueName;
 
-        for (Executable call : List.<Executable>of(
-                () -> sqsService.setQueueAttributes(queueUrl, Map.of("RedrivePolicy", policy), "us-east-1"),
-                () -> createQueueOfNamedType(createdName, Map.of("RedrivePolicy", policy)))) {
-            AwsException refused = assertThrows(AwsException.class, call);
-            assertEquals(code, refused.getErrorCode());
-            assertEquals(message, refused.getMessage());
-            assertEquals(400, refused.getHttpStatus());
-        }
+        assertRefused(code, message,
+                () -> sqsService.setQueueAttributes(queueUrl, Map.of("RedrivePolicy", policy), "us-east-1"));
+        assertRefused(code, message, () -> createQueueOfNamedType(createdName, Map.of("RedrivePolicy", policy)));
         assertEquals(storedRedrivePolicy(queueArn("kept-dlq" + suffix), 1), sqsService.getQueueAttributes(queueUrl,
                 List.of("RedrivePolicy"), "us-east-1").get("RedrivePolicy"));
         assertThrows(AwsException.class, () -> sqsService.getQueueUrl(createdName, "us-east-1"));
