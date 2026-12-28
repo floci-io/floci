@@ -6,10 +6,6 @@ import jakarta.ws.rs.container.ContainerResponseFilter;
 import jakarta.ws.rs.ext.Provider;
 
 import java.time.Instant;
-import java.time.ZoneId;
-import java.time.ZonedDateTime;
-import java.time.format.DateTimeFormatter;
-import java.util.Locale;
 
 /**
  * Sets the Date response header in RFC 822 format as expected by AWS SDKs.
@@ -17,10 +13,6 @@ import java.util.Locale;
  */
 @Provider
 public class AwsDateHeaderFilter implements ContainerResponseFilter {
-
-    private static final ZoneId GMT = ZoneId.of("GMT");
-    private static final DateTimeFormatter RFC_822 = DateTimeFormatter
-            .ofPattern("EEE, dd MMM yyyy HH:mm:ss z", Locale.US);
 
     private record DateHeader(long second, String text) { }
 
@@ -32,8 +24,7 @@ public class AwsDateHeaderFilter implements ContainerResponseFilter {
         long now = System.currentTimeMillis() / 1000;
         DateHeader header = cached;
         if (header == null || header.second() != now) {
-            header = new DateHeader(now,
-                    ZonedDateTime.ofInstant(Instant.ofEpochSecond(now), GMT).format(RFC_822));
+            header = new DateHeader(now, HttpDates.FORMAT.format(Instant.ofEpochSecond(now)));
             cached = header;
         }
         responseContext.getHeaders().putSingle("Date", header.text());

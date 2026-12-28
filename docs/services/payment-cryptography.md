@@ -338,6 +338,14 @@
   Region, as `ListAliases` answers for it, however the request names the key. An action
   checked on an alias holds no value for it (see
   [IAM](iam.md#condition-keys-floci-populates)).
+- **Key exchanges in IAM:** an `ImportKey` or `ExportKey` is checked with the identifiers
+  its key material names, as `payment-cryptography:WrappingKeyIdentifier`,
+  `CertificateAuthorityPublicKeyIdentifier`, `PrivateKeyIdentifier` and
+  `SigningKeyIdentifier`, whichever kind of key block holds them, and with the kind of key
+  block it gives as `payment-cryptography:ImportKeyMaterial` or `ExportKeyMaterial`
+  (`Tr31KeyBlock`, `Tr34KeyBlock` and so on). `payment-cryptography:RequestAlias` and
+  `payment-cryptography:ExportDukptInitialKey` hold no value (see
+  [IAM](iam.md#condition-keys-floci-populates)).
 - **Key usage:** `StopKeyUsage` disables the key and records when it stopped, and
   `StartKeyUsage` enables it again and records when it started. The moment recorded is the
   moment the key changed state, so a request that names a key that is already in the state

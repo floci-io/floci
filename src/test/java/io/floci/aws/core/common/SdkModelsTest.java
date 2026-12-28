@@ -33,9 +33,22 @@ class SdkModelsTest {
     }
 
     @Test
+    void aQueryServiceGivesTheNamesOfItsFormFields() {
+        JsonNode sns = SdkModels.service("sns").orElseThrow();
+        JsonNode ec2 = SdkModels.service("ec2").orElseThrow();
+
+        assertEquals("query", sns.path("metadata").path("protocol").stringValue());
+        assertEquals("2010-03-31", sns.path("metadata").path("apiVersion").stringValue());
+        assertEquals("Name", sns.path("shapes").path("MessageAttributeMap").path("keyName").stringValue());
+        assertEquals("ec2", ec2.path("metadata").path("protocol").stringValue());
+        assertEquals("InstanceId", ec2.path("shapes").path("StartInstancesRequest").path("members")
+                .path("InstanceIds").path("locationName").stringValue());
+    }
+
+    @Test
     void aServiceWithNoModelIsEmpty() {
         assertTrue(SdkModels.service("nosuchservice").isEmpty());
         assertTrue(SdkModels.service("braket").isEmpty());
-        assertTrue(SdkModels.service("sns").isEmpty());
+        assertTrue(SdkModels.service("s3").isEmpty());
     }
 }

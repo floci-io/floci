@@ -472,8 +472,7 @@ def test_the_vendored_table_reads_the_kms_keys_the_developer_guide_names_the_par
     assert members["kms:CreateGrant"]["kms:GrantOperations"] == ["Operations.*"]
     assert members["kms:CreateGrant"]["kms:GrantConstraintSourceArn"] == ["Constraints.SourceArn"]
     assert members["kms:CreateGrant"]["kms:GrantConstraintType"] == ["Constraints.*()"]
-    assert document["memberNames"] == {"kms:GrantConstraintType": ["EncryptionContextEquals",
-                                                                   "EncryptionContextSubset"]}
+    assert document["memberNames"]["kms:GrantConstraintType"] == ["EncryptionContextEquals", "EncryptionContextSubset"]
     assert document["namePrefixes"] == {"kms:RequestAlias": "alias/"}
     for operation in ("Decrypt", "DescribeKey", "GetPublicKey", "Sign"):
         assert members[f"kms:{operation}"]["kms:RequestAlias"] == ["KeyId"]
@@ -515,6 +514,33 @@ def test_a_page_s_value_on_each_of_some_operations_is_read_from_no_member_on_tho
     reference = {"Actions": [{"Name": "PutObject", "ActionConditionKeys": ["s3:ObjectCreationOperation"]},
                              {"Name": "GetObject", "ActionConditionKeys": []}]}
     assert r.action_keys("s3", reference) == {"s3:PutObject": ["s3:ObjectCreationOperation"]}
+
+
+def test_the_vendored_table_reads_the_payment_cryptography_keys_a_key_exchange_carries():
+    document = json.loads(OUTPUT.read_text())
+    members = document["members"]
+    # A member the row names is read in each member of the request's key material holding one, a request giving one.
+    assert members["payment-cryptography:ImportKey"]["payment-cryptography:WrappingKeyIdentifier"] == [
+        "KeyMaterial.As2805KeyCryptogram.WrappingKeyIdentifier", "KeyMaterial.Tr31KeyBlock.WrappingKeyIdentifier",
+        "KeyMaterial.Tr34KeyBlock.WrappingKeyIdentifier"]
+    assert members["payment-cryptography:ExportKey"]["payment-cryptography:WrappingKeyIdentifier"] == [
+        "KeyMaterial.As2805KeyCryptogram.WrappingKeyIdentifier", "KeyMaterial.Tr31KeyBlock.WrappingKeyIdentifier"]
+    assert members["payment-cryptography:ExportKey"]["payment-cryptography:CertificateAuthorityPublicKeyIdentifier"] \
+        == ["KeyMaterial.DiffieHellmanTr31KeyBlock.CertificateAuthorityPublicKeyIdentifier",
+            "KeyMaterial.KeyCryptogram.CertificateAuthorityPublicKeyIdentifier",
+            "KeyMaterial.Tr34KeyBlock.CertificateAuthorityPublicKeyIdentifier"]
+    assert members["payment-cryptography:ExportKey"]["payment-cryptography:SigningKeyIdentifier"] == [
+        "KeyMaterial.Tr34KeyBlock.SigningKeyIdentifier"]
+    assert members["payment-cryptography:CreateKey"]["payment-cryptography:KeyUsage"] == ["KeyAttributes.KeyUsage"]
+    # A row bracketing the names of the key material's members gives the name of the one a request gives.
+    assert members["payment-cryptography:ImportKey"]["payment-cryptography:ImportKeyMaterial"] == ["KeyMaterial.*()"]
+    assert members["payment-cryptography:ExportKey"]["payment-cryptography:ExportKeyMaterial"] == ["KeyMaterial.*()"]
+    assert document["memberNames"]["payment-cryptography:ExportKeyMaterial"] == [
+        "Tr34KeyBlock", "Tr31KeyBlock", "DiffieHellmanTr31KeyBlock", "As2805KeyCryptogram", "KeyCryptogram"]
+    # Neither row naming a member of the request is read.
+    for action in ("payment-cryptography:EncryptData", "payment-cryptography:ExportKey"):
+        assert "payment-cryptography:RequestAlias" not in members.get(action, {})
+    assert "payment-cryptography:ExportDukptInitialKey" not in members["payment-cryptography:ExportKey"]
 
 
 def test_the_vendored_table_gives_each_s3_object_creation_operation_the_value_the_conditional_writes_page_does():

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Vendor what AWS says the AWS Payment Cryptography condition keys holding what is associated with a key hold into
-tools/aws/sources/payment-cryptography-condition-keys.json, a source of the request resources table.
+"""Vendor what AWS says the AWS Payment Cryptography condition keys hold into
+tools/aws/sources/payment-cryptography-condition-keys.json, a source of the request resources table and of the request
+condition keys table.
 
 AWS's Service Reference gives the key and alias resource types `payment-cryptography:ResourceAliases`. It does not say
 what the key holds. The Service Authorization Reference's row does:
@@ -28,9 +29,28 @@ row names it (`plural`, "aliases"), the kind (`kind`, "alias") and what of each 
 sentence (`sentence`): what the request resources generator reads as the key holding, for the key an operation acts
 on, the names of the aliases ListAliases answers for it (`ASSOCIATION_KEY_SOURCES`).
 
+The rows of the keys a request carries say which of its members holds each. A row giving the member of its key's
+name "specified in the request" for the operations it names:
+
+    payment-cryptography:WrappingKeyIdentifier  Filters access by the WrappingKeyIdentifier specified in the request
+                                                for the ImportKey, and ExportKey operations
+
+is written with the member (`member`) and the operations (`operations`), the key read wherever the request holds a
+member of that name: botocore holds the wrapping key's identifier in several members of the request's key material, of
+which a request gives one. Two rows read "or the" where the others read "for the", and `KeyUsage`'s adds "or
+associated with a key" for CreateKey, which makes the key: each is read as written. A row giving "the type of key
+material being exported [Tr34KeyBlock, Tr31KeyBlock, ...]" for an operation is written with the names in brackets
+(`names`) and the operation, the key holding the name of each the request gives: the request condition keys generator
+reads it from the one structure of the request holding every name (`memberNames`). Each row names the operations the
+Service Reference lists its key on, or the build is refused.
+
 Every Payment Cryptography key the Service Reference lists has a row, or the build is refused. A row naming things
 associated with something in other words is refused, as are a plural the pages do not say once that access is decided
-on or what each is named by, and no such row at all. Nothing in the output is written by hand.
+on or what each is named by, and no association row at all. A row of a key the Service Reference lists on an action is
+read as a member or as names, or else names no member at all, as `payment-cryptography:RequestAlias`'s ("aliases in
+the request") and `payment-cryptography:ExportDukptInitialKey`'s ("whether the request is to export a DUKPT initial
+key") do: those are written apart (`unread`), so a change to them shows, and are read by nothing. Any other row of such
+a key is refused. Nothing in the output is written by hand.
 
 Run from anywhere in the repo:
     python3 tools/aws/fetch_payment_cryptography_conditions.py           # rewrite the vendored file from the pages
@@ -62,6 +82,18 @@ KEY_RE = re.compile(r"^payment-cryptography:\S+$")
 ASSOCIATED_RE = re.compile(r"^Filters access by (?P<plural>[a-z]+) associated with a key for the specified operation$")
 # A row naming things associated with something, in any words.
 ASSOCIATED_MENTION_RE = re.compile(r"\b[a-z]+s associated with\b")
+# A row giving its key the member of its name the request carries, on the operations it names, "for the" or, in two
+# rows, "or the".
+SPECIFIED_RE = re.compile(r"^Filters access by (?:the )?(?P<member>[A-Z][A-Za-z]+) specified in the request"
+                          r"(?: or associated with a key)? (?:for|or) the (?P<operations>[A-Z][A-Za-z]+"
+                          r"(?:(?:,| and|, and) [A-Z][A-Za-z]+)*) operations?$")
+# A row giving its key the name of each member, of those in brackets, the request gives, on the one operation it names.
+NAMES_RE = re.compile(r"^Filters access by the type of [a-z ]+ being [a-z]+ \[(?P<names>[A-Z][A-Za-z0-9]+"
+                      r"(?:, [A-Z][A-Za-z0-9]+)*)\] for the (?P<operation>[A-Z][A-Za-z]+) operation$")
+# A row of a key a request carries that names no member: things of a kind in the request, or whether the request is
+# to do something.
+NO_MEMBER_RE = re.compile(r"^Filters access by (?:[a-z]+ in the request|whether the request is to [A-Za-z ]+?) for the "
+                          r"(?:specified operation|[A-Z][A-Za-z]+ operations?)$")
 # The page on aliases' sentence saying access is decided on the things of a kind.
 ACCESS_RE = re.compile(r"You can also allow and deny access to [^.]*? based on their (?P<plural>[a-z]+) [^.]*\.")
 # The about page's sentence saying what one of a kind is named by.
@@ -113,10 +145,44 @@ def associations(rows: Mapping[str, str], keys: list[str], aliases: str, about: 
     return entries
 
 
+def request_keys(rows: Mapping[str, str], actions: Mapping[str, list[str]]) -> tuple[list[dict], list[dict]]:
+    """Each key of `actions`, by key the actions the Service Reference lists it on, whose row gives it the member of
+    its name the request carries (`member`) or the name of each member in brackets the request gives (`names`), with
+    the operations the row names, which must be the key's actions, and the row; and apart, each key whose row names no
+    member (`NO_MEMBER_RE`), with its row. Any other row is refused."""
+    entries, unread = [], []
+    for key, listed in sorted(actions.items()):
+        row = rows.get(key)
+        if row is None:
+            raise ValueError(f"{KEYS_PAGE} has no row for {key}, which the Service Reference lists")
+        specified, named = SPECIFIED_RE.match(row), NAMES_RE.match(row)
+        if specified is None and named is None:
+            if NO_MEMBER_RE.match(row) is None:
+                raise ValueError(f"{KEYS_PAGE} gives {key} what the request carries in words it does not read: its "
+                                 f"wording changed")
+            unread.append({"key": key, "row": row})
+            continue
+        operations = re.split(r",? and |, ", specified.group("operations")) if specified \
+            else [named.group("operation")]
+        if sorted(operations) != sorted(listed):
+            raise ValueError(f"{KEYS_PAGE} gives {key} on {', '.join(operations)}, where the Service Reference lists "
+                             f"it on {', '.join(sorted(listed))}")
+        read = {"member": specified.group("member")} if specified else {"names": named.group("names").split(", ")}
+        entries.append({"key": key, **read, "operations": sorted(operations), "row": row})
+    if not entries:
+        raise ValueError(f"{KEYS_PAGE} gives no key a member of the request: its wording changed")
+    return entries, unread
+
+
 def build(pages: Mapping[str, str]) -> dict:
     rows = dict(key_rows(pages[KEYS_PAGE], KEY_RE, KEYS_PAGE))
     reference = json.loads(pages[REFERENCE])
     keys = sorted(entry["Name"] for entry in reference["ConditionKeys"] if KEY_RE.match(entry["Name"]))
+    actions: dict[str, list[str]] = {}
+    for action in reference.get("Actions", []):
+        for key in action.get("ActionConditionKeys", []):
+            if KEY_RE.match(key):
+                actions.setdefault(key, []).append(action["Name"])
     return {
         "_source": {
             "pages": list(PAGES),
@@ -124,9 +190,13 @@ def build(pages: Mapping[str, str]) -> dict:
             "retrieved": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
             "note": "Each Payment Cryptography key the Service Reference lists whose row says it holds the things of "
                     "a kind associated with a key, with the kind's plural, the kind and what of each one is named by, "
-                    "the row, and the user guide's sentences on deciding access on them and on naming one.",
+                    "the row, and the user guide's sentences on deciding access on them and on naming one; and each "
+                    "key whose row gives it the member of its name the request carries, or the name of each member in "
+                    "brackets the request gives, with the operations the row names and the row; and apart, each key a "
+                    "request carries whose row names no member, with the row.",
         },
         "associations": associations(rows, keys, pages[ALIASES_PAGE], pages[ABOUT_PAGE]),
+        **dict(zip(("keys", "unread"), request_keys(rows, actions), strict=True)),
     }
 
 
@@ -162,7 +232,8 @@ def main(argv: list[str] | None = None, fetch: Callable[[str], str] = fetch_url)
         return 0
     built = build(dict(zip(PAGES, pages, strict=True)))
     OUTPUT.write_text(json.dumps(built, indent=2) + "\n", encoding="utf-8")
-    print(f"wrote {OUTPUT.relative_to(REPO_ROOT)} ({len(built['associations'])} entries)")
+    print(f"wrote {OUTPUT.relative_to(REPO_ROOT)} ({len(built['associations'])} associations, "
+          f"{len(built['keys'])} request keys)")
     return 0
 
 

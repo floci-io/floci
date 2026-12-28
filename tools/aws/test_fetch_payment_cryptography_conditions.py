@@ -10,9 +10,26 @@ import fetch_payment_cryptography_conditions as f
 
 ALIASES_ROW = "Filters access by aliases associated with a key for the specified operation"
 USAGE_ROW = "Filters access by KeyUsage specified in the request or associated with a key for the CreateKey operation"
-ROWS = {"payment-cryptography:KeyUsage": USAGE_ROW, "payment-cryptography:ResourceAliases": ALIASES_ROW}
-REFERENCE = {"ConditionKeys": [{"Name": "aws:TagKeys"}, {"Name": "payment-cryptography:KeyUsage"},
-                               {"Name": "payment-cryptography:ResourceAliases"}]}
+# The row reads "or the" where others read "for the", as the page has it.
+WRAPPING_ROW = ("Filters access by the WrappingKeyIdentifier specified in the request or the ImportKey, and ExportKey "
+                "operations")
+IMPORT_ROW = ("Filters access by the type of key material being imported [RootCertificatePublicKey, Tr34KeyBlock, "
+              "KeyCryptogram] for the ImportKey operation")
+REQUEST_ALIAS_ROW = "Filters access by aliases in the request for the specified operation"
+ROWS = {"payment-cryptography:ImportKeyMaterial": IMPORT_ROW, "payment-cryptography:KeyUsage": USAGE_ROW,
+        "payment-cryptography:RequestAlias": REQUEST_ALIAS_ROW, "payment-cryptography:ResourceAliases": ALIASES_ROW,
+        "payment-cryptography:WrappingKeyIdentifier": WRAPPING_ROW}
+REFERENCE = {
+    "ConditionKeys": [{"Name": "aws:TagKeys"}, {"Name": "payment-cryptography:ImportKeyMaterial"},
+                      {"Name": "payment-cryptography:KeyUsage"}, {"Name": "payment-cryptography:RequestAlias"},
+                      {"Name": "payment-cryptography:ResourceAliases"},
+                      {"Name": "payment-cryptography:WrappingKeyIdentifier"}],
+    "Actions": [{"Name": "CreateKey", "ActionConditionKeys": ["aws:TagKeys", "payment-cryptography:KeyUsage"]},
+                {"Name": "ExportKey", "ActionConditionKeys": ["payment-cryptography:RequestAlias",
+                                                             "payment-cryptography:WrappingKeyIdentifier"]},
+                {"Name": "ImportKey", "ActionConditionKeys": ["payment-cryptography:ImportKeyMaterial",
+                                                             "payment-cryptography:WrappingKeyIdentifier"]},
+                {"Name": "ListAliases"}]}
 ACCESS = ("You can also allow and deny access to AWS Payment Cryptography key based on their aliases without editing "
           "policies or managing grants.")
 # The page breaks its lines inside the sentence.
@@ -24,13 +41,14 @@ ABOUT_PAGE = ("<dl><dt>Each alias has a friendly name</dt><dd><p>When you create
               "prefixed by <code class=\"code\">alias/</code>. For instance <code>alias/test_1234</code></p></dd></dl>")
 
 
-def pages(rows: dict[str, str] = ROWS, aliases: str = ALIASES_PAGE, about: str = ABOUT_PAGE) -> dict[str, str]:
+def pages(rows: dict[str, str] = ROWS, aliases: str = ALIASES_PAGE, about: str = ABOUT_PAGE,
+          reference: dict = REFERENCE) -> dict[str, str]:
     return {
         # The page's table of actions names other actions in its first cells too.
         f.KEYS_PAGE: "<table><tr><td><a>payment-cryptography:GetKey</a></td><td></td></tr></table><table>"
                      + "".join(f"<tr><td><a>{key}</a></td><td>{row}</td><td>String</td></tr>"
                                for key, row in rows.items()) + "</table>",
-        f.REFERENCE: json.dumps(REFERENCE),
+        f.REFERENCE: json.dumps(reference),
         f.ALIASES_PAGE: aliases,
         f.ABOUT_PAGE: about}
 
@@ -58,7 +76,51 @@ def test_no_key_of_what_is_associated_with_a_key_is_refused():
 
 def test_a_key_the_reference_lists_with_no_row_is_refused():
     with pytest.raises(ValueError, match="has no row for payment-cryptography:ResourceAliases"):
-        f.build(pages({"payment-cryptography:KeyUsage": USAGE_ROW}))
+        f.build(pages({key: row for key, row in ROWS.items() if key != "payment-cryptography:ResourceAliases"}))
+    with pytest.raises(ValueError, match="has no row for payment-cryptography:WrappingKeyIdentifier"):
+        f.build(pages({key: row for key, row in ROWS.items() if key != "payment-cryptography:WrappingKeyIdentifier"}))
+
+
+def test_a_key_a_request_carries_is_read_from_the_member_its_row_names_or_as_the_names_it_brackets():
+    built = f.build(pages())
+    # A row naming no member of the request, as RequestAlias's, gives no such key, and is written apart.
+    assert built["unread"] == [{"key": "payment-cryptography:RequestAlias", "row": REQUEST_ALIAS_ROW}]
+    assert built["keys"] == [
+        {"key": "payment-cryptography:ImportKeyMaterial",
+         "names": ["RootCertificatePublicKey", "Tr34KeyBlock", "KeyCryptogram"], "operations": ["ImportKey"],
+         "row": IMPORT_ROW},
+        {"key": "payment-cryptography:KeyUsage", "member": "KeyUsage", "operations": ["CreateKey"], "row": USAGE_ROW},
+        {"key": "payment-cryptography:WrappingKeyIdentifier", "member": "WrappingKeyIdentifier",
+         "operations": ["ExportKey", "ImportKey"], "row": WRAPPING_ROW}]
+
+
+def test_a_row_saying_whether_the_request_is_to_do_something_names_no_member():
+    row = "Filters access by whether the request is to export a DUKPT initial key for the ExportKey operation"
+    assert f.build(pages({**ROWS, "payment-cryptography:RequestAlias": row}))["unread"] == [
+        {"key": "payment-cryptography:RequestAlias", "row": row}]
+
+
+@pytest.mark.parametrize("row", [
+    "Filters access by the WrappingKeyIdentifier specified in the request",
+    "Filters access by the WrappingKeyIdentifier specified in the request on the ImportKey operation",
+    "Filters access by the WrappingKeyIdentifier supplied in the request for the ImportKey, and ExportKey operations",
+    "Filters access by the type of key material being imported [Tr34KeyBlock] for ImportKey"])
+def test_a_row_naming_what_a_request_carries_in_other_words_is_refused(row):
+    with pytest.raises(ValueError, match="what the request carries in words it does not read"):
+        f.build(pages({**ROWS, "payment-cryptography:WrappingKeyIdentifier": row}))
+
+
+def test_a_row_naming_operations_other_than_the_references_is_refused():
+    row = "Filters access by the WrappingKeyIdentifier specified in the request for the ImportKey operation"
+    with pytest.raises(ValueError, match="on ImportKey, where the Service Reference lists it on ExportKey, ImportKey"):
+        f.build(pages({**ROWS, "payment-cryptography:WrappingKeyIdentifier": row}))
+
+
+def test_no_key_a_request_carries_is_refused():
+    reference = {**REFERENCE, "Actions": [{"Name": "ExportKey",
+                                           "ActionConditionKeys": ["payment-cryptography:RequestAlias"]}]}
+    with pytest.raises(ValueError, match="gives no key a member of the request"):
+        f.build(pages(reference=reference))
 
 
 def test_pages_not_saying_once_that_access_is_decided_on_them_or_what_one_is_named_by_are_refused():
@@ -76,7 +138,7 @@ def test_main_writes_the_file_and_verify_refuses_a_page_that_moved(tmp_path, mon
     output = tmp_path / "payment-cryptography-condition-keys.json"
     monkeypatch.setattr(f, "REPO_ROOT", tmp_path)
     monkeypatch.setattr(f, "OUTPUT", output)
-    monkeypatch.setattr(f, "build", lambda given: {"_source": {}, "associations": given[f.KEYS_PAGE]})
+    monkeypatch.setattr(f, "build", lambda given: {"_source": {}, "associations": given[f.KEYS_PAGE], "keys": []})
     assert f.main([], lambda url: "a") == 0
     assert f.main(["--verify"], lambda url: "a") == 0
     assert f.main(["--verify"], lambda url: "b") == 1
@@ -95,3 +157,5 @@ def test_the_pages_are_taken_one_by_one_as_the_generator_gives_them():
     assert f.fetch_all(given.__getitem__) == tuple(given[page] for page in f.PAGES)
     assert not f.stale(vendored, *(given[page] for page in f.PAGES))
     assert f.stale({**vendored, "associations": []}, *(given[page] for page in f.PAGES))
+    assert f.stale({**vendored, "keys": vendored["keys"][1:]}, *(given[page] for page in f.PAGES))
+    assert f.stale({**vendored, "unread": []}, *(given[page] for page in f.PAGES))

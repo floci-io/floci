@@ -308,9 +308,15 @@ class SqsTest {
         ReceiveMessageResponse r3 = sqs.receiveMessage(b -> b.queueUrl(queueUrl).maxNumberOfMessages(1));
         assertThat(r3.messages()).isEmpty();
 
-        ReceiveMessageResponse dlqRcv = sqs.receiveMessage(b -> b.queueUrl(dlqUrl).maxNumberOfMessages(1));
+        ReceiveMessageResponse dlqRcv = sqs.receiveMessage(b -> b.queueUrl(dlqUrl).maxNumberOfMessages(1)
+                .messageSystemAttributeNames(MessageSystemAttributeName.ALL));
         assertThat(dlqRcv.messages()).isNotEmpty();
         assertThat(dlqRcv.messages().get(0).body()).isEqualTo("dlq-test");
+        // Two receives from the source and this one: the receive that moved the message does not count
+        assertThat(dlqRcv.messages().get(0).attributes())
+                .containsEntry(MessageSystemAttributeName.APPROXIMATE_RECEIVE_COUNT, "3")
+                .containsEntry(MessageSystemAttributeName.DEAD_LETTER_QUEUE_SOURCE_ARN,
+                        dlqArn.replace("sdk-test-dlq", queueUrl.substring(queueUrl.lastIndexOf('/') + 1)));
 
         // Cleanup
         sqs.deleteMessage(b -> b.queueUrl(dlqUrl).receiptHandle(dlqRcv.messages().get(0).receiptHandle()));
