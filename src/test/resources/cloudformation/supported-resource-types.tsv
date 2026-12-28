@@ -213,6 +213,7 @@ AWS::Redshift::ClusterSubnetGroup	RedshiftClusterCfnProvisioner
 AWS::Redshift::EventSubscription	RedshiftEventSubscriptionCfnProvisioner
 AWS::Redshift::ScheduledAction	RedshiftScheduledActionCfnProvisioner
 AWS::RedshiftServerless::Namespace	RedshiftServerlessCfnProvisioner
+AWS::RedshiftServerless::Snapshot	RedshiftServerlessCfnProvisioner
 AWS::RedshiftServerless::Workgroup	RedshiftServerlessCfnProvisioner
 AWS::Route53::HealthCheck	Route53CfnProvisioner
 AWS::Route53::HostedZone	Route53CfnProvisioner

@@ -11,6 +11,7 @@ import io.floci.aws.services.redshiftserverless.WorkgroupSettings;
 import io.floci.aws.services.redshiftserverless.model.ConfigParameter;
 import io.floci.aws.services.redshiftserverless.model.Namespace;
 import io.floci.aws.services.redshiftserverless.model.PricePerformanceTarget;
+import io.floci.aws.services.redshiftserverless.model.RedshiftServerlessSnapshot;
 import io.floci.aws.services.redshiftserverless.model.Workgroup;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -31,8 +32,9 @@ import java.util.function.UnaryOperator;
 import static io.floci.aws.services.cloudformation.provisioners.CfnRollback.REDSHIFT_SERVERLESS_NAMESPACE_UPDATE_SNAPSHOT_ATTR;
 
 /**
- * Provisions {@code AWS::RedshiftServerless::Namespace} and {@code AWS::RedshiftServerless::Workgroup}.
- * Both types use their name as the physical id, which is what {@code Ref} returns.
+ * Provisions {@code AWS::RedshiftServerless::Namespace}, {@code AWS::RedshiftServerless::Workgroup},
+ * and {@code AWS::RedshiftServerless::Snapshot}.
+ * Each type uses its name as the physical id, which is what {@code Ref} returns.
  *
  * <p>The CloudFormation engine treats {@code NamespaceName} as create-only for namespaces.
  * For workgroups, the create-only properties are {@code WorkgroupName} and {@code NamespaceName}.
@@ -56,6 +58,7 @@ public class RedshiftServerlessCfnProvisioner implements CfnResourceProvisioner 
             .build();
     private static final String NAMESPACE = "AWS::RedshiftServerless::Namespace";
     private static final String WORKGROUP = "AWS::RedshiftServerless::Workgroup";
+    private static final String SNAPSHOT = "AWS::RedshiftServerless::Snapshot";
     private static final int NAME_MAX_LENGTH = 64;
     private static final List<String> UNSUPPORTED_WORKGROUP_PROPERTIES =
             List.of("SnapshotArn", "SnapshotName", "SnapshotOwnerAccount", "RecoveryPointId");
@@ -69,7 +72,7 @@ public class RedshiftServerlessCfnProvisioner implements CfnResourceProvisioner 
 
     @Override
     public Set<String> resourceTypes() {
-        return Set.of(NAMESPACE, WORKGROUP);
+        return Set.of(NAMESPACE, WORKGROUP, SNAPSHOT);
     }
 
     @Override
@@ -79,6 +82,7 @@ public class RedshiftServerlessCfnProvisioner implements CfnResourceProvisioner 
         NamedChange change = switch (r.getResourceType()) {
             case NAMESPACE -> provisionNamespace(r, props, ctx, priorIsStub);
             case WORKGROUP -> provisionWorkgroup(r, props, ctx, priorIsStub);
+            case SNAPSHOT -> provisionSnapshot(r, props, ctx, priorIsStub);
             default -> throw new IllegalStateException(
                     "RedshiftServerlessCfnProvisioner cannot provision " + r.getResourceType());
         };
@@ -92,6 +96,8 @@ public class RedshiftServerlessCfnProvisioner implements CfnResourceProvisioner 
                     () -> service.deleteNamespace(physicalId, region), "ResourceNotFoundException");
             case WORKGROUP -> CfnDeletes.safeDelete("Redshift Serverless workgroup", physicalId,
                     () -> service.deleteWorkgroup(physicalId, region), "ResourceNotFoundException");
+            case SNAPSHOT -> CfnDeletes.safeDelete("Redshift Serverless snapshot", physicalId,
+                    () -> service.deleteSnapshot(physicalId, region), "ResourceNotFoundException");
             default -> throw new IllegalStateException(
                     "RedshiftServerlessCfnProvisioner cannot delete " + resourceType);
         }
@@ -256,6 +262,86 @@ public class RedshiftServerlessCfnProvisioner implements CfnResourceProvisioner 
             r.getAttributes().put("Workgroup.MaxCapacity", String.valueOf(workgroup.getMaxCapacity()));
         } else {
             r.getAttributes().remove("Workgroup.MaxCapacity");
+        }
+        return change;
+    }
+
+    private NamedChange provisionSnapshot(StackResource r, JsonNode props, ProvisionContext ctx, boolean priorIsStub) {
+        NamedChange change = ctx.changes(SNAPSHOT, props, ctx.resolveOptional(props, "SnapshotName"),
+                r.getLogicalId(), NAME_MAX_LENGTH, true, UnaryOperator.identity(), priorIsStub);
+        String name = change.name();
+        boolean inPlace = ctx.isUpdate() && !change.replaces() && !priorIsStub;
+        Integer retentionPeriod = integer(props, "RetentionPeriod", ctx);
+        Map<String, String> tags = ctx.resolveTags(props, "Tags");
+
+        RedshiftServerlessSnapshot snapshot;
+        if (inPlace) {
+            boolean hadRetention = r.getAttributes().containsKey("Snapshot.RetentionPeriod");
+            Integer effectiveRetention = retentionPeriod == null && hadRetention
+                    ? Integer.valueOf(-1) : retentionPeriod;
+            snapshot = service.updateSnapshot(name, effectiveRetention, ctx.region());
+            reconcileTags(snapshot.getSnapshotArn(), tags, ctx);
+        } else {
+            String namespaceName = ctx.resolveOptional(props, "NamespaceName");
+            if (namespaceName == null || namespaceName.isBlank()) {
+                throw new AwsException("ValidationException",
+                        "NamespaceName is required for AWS::RedshiftServerless::Snapshot", 400);
+            }
+            snapshot = service.createSnapshot(name, namespaceName, retentionPeriod, tags, ctx.region());
+        }
+
+        r.setPhysicalId(name);
+        if (snapshot.getOwnerAccount() != null) {
+            r.getAttributes().put("OwnerAccount", snapshot.getOwnerAccount());
+            r.getAttributes().put("Snapshot.OwnerAccount", snapshot.getOwnerAccount());
+        } else {
+            r.getAttributes().remove("OwnerAccount");
+            r.getAttributes().remove("Snapshot.OwnerAccount");
+        }
+        if (snapshot.getAdminUsername() != null) {
+            r.getAttributes().put("Snapshot.AdminUsername", snapshot.getAdminUsername());
+        } else {
+            r.getAttributes().remove("Snapshot.AdminUsername");
+        }
+        if (snapshot.getKmsKeyId() != null) {
+            r.getAttributes().put("Snapshot.KmsKeyId", snapshot.getKmsKeyId());
+        } else {
+            r.getAttributes().remove("Snapshot.KmsKeyId");
+        }
+        if (snapshot.getNamespaceArn() != null) {
+            r.getAttributes().put("Snapshot.NamespaceArn", snapshot.getNamespaceArn());
+        } else {
+            r.getAttributes().remove("Snapshot.NamespaceArn");
+        }
+        if (snapshot.getNamespaceName() != null) {
+            r.getAttributes().put("Snapshot.NamespaceName", snapshot.getNamespaceName());
+        } else {
+            r.getAttributes().remove("Snapshot.NamespaceName");
+        }
+        if (snapshot.getRetentionPeriod() != null) {
+            r.getAttributes().put("Snapshot.RetentionPeriod", String.valueOf(snapshot.getRetentionPeriod()));
+        } else {
+            r.getAttributes().remove("Snapshot.RetentionPeriod");
+        }
+        if (snapshot.getSnapshotArn() != null) {
+            r.getAttributes().put("Snapshot.SnapshotArn", snapshot.getSnapshotArn());
+        } else {
+            r.getAttributes().remove("Snapshot.SnapshotArn");
+        }
+        if (snapshot.getSnapshotCreateTime() != null) {
+            r.getAttributes().put("Snapshot.SnapshotCreateTime", snapshot.getSnapshotCreateTime().toString());
+        } else {
+            r.getAttributes().remove("Snapshot.SnapshotCreateTime");
+        }
+        if (snapshot.getSnapshotName() != null) {
+            r.getAttributes().put("Snapshot.SnapshotName", snapshot.getSnapshotName());
+        } else {
+            r.getAttributes().remove("Snapshot.SnapshotName");
+        }
+        if (snapshot.getStatus() != null) {
+            r.getAttributes().put("Snapshot.Status", snapshot.getStatus());
+        } else {
+            r.getAttributes().remove("Snapshot.Status");
         }
         return change;
     }

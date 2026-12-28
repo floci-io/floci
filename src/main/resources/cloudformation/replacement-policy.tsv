@@ -213,6 +213,7 @@ AWS::Redshift::ClusterSubnetGroup	unchecked:not read yet
 AWS::Redshift::EventSubscription	provisioner
 AWS::Redshift::ScheduledAction	engine
 AWS::RedshiftServerless::Namespace	provisioner
+AWS::RedshiftServerless::Snapshot	engine
 AWS::RedshiftServerless::Workgroup	provisioner
 AWS::Route53::HealthCheck	provisioner
 AWS::Route53::HostedZone	own:Recreating a missing zone changes its id without displacing a zone.
