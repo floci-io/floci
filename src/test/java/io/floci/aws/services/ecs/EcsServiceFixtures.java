@@ -60,6 +60,7 @@ final class EcsServiceFixtures {
         private boolean dockerMode;
         private ExecutorService taskLauncher;
         private ExecutorService taskStopper;
+        private RegionResolver resolver;
 
         private Builder() {
         }
@@ -114,11 +115,17 @@ final class EcsServiceFixtures {
             return this;
         }
 
+        /** The account and Region of the request, in place of the fixture's own. */
+        Builder regionResolver(RegionResolver resolver) {
+            this.resolver = resolver;
+            return this;
+        }
+
         EcsService build() {
             EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
             when(config.services().ecs().mock()).thenReturn(!dockerMode);
             when(config.effectiveBaseUrl()).thenReturn("http://localhost:4566");
-            RegionResolver regionResolver = new RegionResolver(REGION, ACCOUNT);
+            RegionResolver regionResolver = resolver != null ? resolver : new RegionResolver(REGION, ACCOUNT);
             StorageFactory storage = storageFactory != null ? storageFactory : new InMemoryStorageFactory(ACCOUNT);
             EcsExecSessionRegistry execSessions = new EcsExecSessionRegistry();
             EcsService service = taskLauncher == null

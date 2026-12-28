@@ -63,8 +63,8 @@ public class AppUiProxy {
     // its route gives no bound of its own.
     private static final Duration IDLE_TIMEOUT = Duration.ofMinutes(1);
     // How a route's interface that serves HTTPS is reached: its certificate taken as it is, one of its own making that
-    // nothing could check, as the interfaces are in containers Floci started, at addresses Floci gives
-    // (AppUiRoute#tls).
+    // nothing could check, or its cluster's own, which need not name the address Floci reaches it at, as the interfaces
+    // are in containers Floci started, at addresses Floci gives (AppUiRoute#tls).
     private static final ClientSSLOptions INTERFACE_TLS = new ClientSSLOptions().setTrustAll(true)
             .setHostnameVerificationAlgorithm("");
 

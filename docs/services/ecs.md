@@ -1149,7 +1149,11 @@ that cluster too, which `UpdateService` acts on. A task definition ECS does not 
 `task-definition/*:*`. An operation whose action has no
 resource type in the Service Authorization Reference (`ListClusters`, `ListServices`, `DescribeTaskDefinition`,
 `DeregisterTaskDefinition`, the account settings) is checked on `*`. The roles a request passes are checked as
-`iam:PassRole` and the tags it sets as `ecs:TagResource`.
+`iam:PassRole` and the tags it sets as `ecs:TagResource`. A service deployment or revision carries `ecs:cluster` and
+`ecs:service`, the ARNs of the cluster and the service it belongs to, as its record holds them in `clusterArn` and
+`serviceArn`, so a grant conditioned on another cluster or service reaches none of its deployments or revisions. The
+same keys of a daemon's deployments and revisions, `ecs:cluster` and `ecs:daemon`, are in the generated table, but
+Floci serves no daemons.
 
 ## Configuration
 

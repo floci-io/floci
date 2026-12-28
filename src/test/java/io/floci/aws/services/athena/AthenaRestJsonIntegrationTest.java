@@ -18,6 +18,8 @@ import java.util.List;
 import java.util.UUID;
 import java.util.zip.GZIPOutputStream;
 
+import static io.floci.aws.services.athena.AthenaTableMetadataFixtures.relayedMissingDatabase;
+import static io.floci.aws.services.athena.AthenaTableMetadataFixtures.relayedMissingTable;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
@@ -25,7 +27,6 @@ import static org.hamcrest.Matchers.empty;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.hasSize;
-import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.notNullValue;
 
 /**
@@ -247,12 +248,13 @@ class AthenaRestJsonIntegrationTest {
                 .then().statusCode(200)
                 .body("DatabaseList", notNullValue());
         athena().when().get("/data-catalogs/AwsDataCatalog/databases/rest_missing/tables")
-                .then().body("__type", not(equalTo("UnknownOperationException")))
-                .body("TableMetadataList", notNullValue());
+                .then().statusCode(400)
+                .body("__type", equalTo("MetadataException"))
+                .body("message", relayedMissingDatabase("rest_missing"));
         athena().when().get("/data-catalogs/AwsDataCatalog/databases/rest_missing/tables/rest_table")
                 .then().statusCode(400)
-                .body("__type", not(equalTo("UnknownOperationException")))
-                .body("message", containsString("rest_table"));
+                .body("__type", equalTo("MetadataException"))
+                .body("message", relayedMissingTable());
     }
 
     @Test
@@ -262,7 +264,8 @@ class AthenaRestJsonIntegrationTest {
         athena().body("{}").when().post("/query-executions")
                 .then().statusCode(400)
                 .body("__type", equalTo("InvalidRequestException"))
-                .body("message", containsString("QueryString"));
+                .body("message", equalTo("1 validation error detected: Value at 'queryString' failed to satisfy constraint: Member must "
+                        + "not be null"));
         String missing = UUID.randomUUID().toString();
         athena().when().get("/query-executions/" + missing)
                 .then().statusCode(400)
@@ -358,7 +361,7 @@ class AthenaRestJsonIntegrationTest {
         athena().when().get("/query-executions/rest-execution/runtime-statistics")
                 .then().statusCode(404)
                 .body("__type", equalTo("UnknownOperationException"));
-        athena().body("{}").when().post("/workgroups/primary/prepared-statements")
+        athena().body("{}").when().post("/workgroups/primary/sessions")
                 .then().statusCode(404)
                 .body("__type", equalTo("UnknownOperationException"));
         athena().body("{}").when().put("/workgroups/primary")

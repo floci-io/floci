@@ -1,6 +1,7 @@
 package io.floci.aws.services.autoscaling.model;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.time.Instant;
@@ -59,6 +60,9 @@ public class AutoScalingGroup {
     // Set only by EnableMetricsCollection/DisableMetricsCollection. 1Minute is the only granularity
     // the model allows, so the metric names are all that needs storing.
     private List<String> enabledMetrics = new ArrayList<>();
+    // SNS topic ARN -> the notification types it is told of. Replaced whole, so a reader needs no lock.
+    @JsonInclude(JsonInclude.Include.NON_EMPTY)
+    private volatile Map<String, List<String>> notificationTypesByTopic = Map.of();
     // The group EKS keeps for a managed node group. EKS owns its capacity: Auto Scaling never launches,
     // terminates or replaces its instances, which are the cluster's node.
     private boolean eksManaged;
@@ -189,6 +193,11 @@ public class AutoScalingGroup {
 
     public List<String> getEnabledMetrics() { return enabledMetrics; }
     public void setEnabledMetrics(List<String> v) { this.enabledMetrics = v != null ? new ArrayList<>(v) : new ArrayList<>(); }
+
+    public Map<String, List<String>> getNotificationTypesByTopic() { return notificationTypesByTopic; }
+    public void setNotificationTypesByTopic(Map<String, List<String>> v) {
+        this.notificationTypesByTopic = v == null ? Map.of() : Collections.unmodifiableMap(new LinkedHashMap<>(v));
+    }
 
     public boolean isEksManaged() { return eksManaged; }
     public void setEksManaged(boolean v) { this.eksManaged = v; }

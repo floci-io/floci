@@ -687,6 +687,22 @@ class SchedulerScheduleCfnProvisionerTest {
     }
 
     @Test
+    void aSnapshotOfAnEarlierVersionIsRestored() throws Exception {
+        StackResource resource = resource();
+        provisioner.provision(resource, properties("same", "a"), context(null));
+        resource.getAttributes().put("__FlociSchedulerUpdateSnapshot", """
+                {"region":"us-east-1","request":{"name":"same","groupName":"a","scheduleExpressionTimezone":" ",
+                 "target":{"ecsParameters":{"networkConfiguration":{"awsvpcConfiguration":{"securityGroups":[]}}}}}}
+                """);
+
+        assertTrue(provisioner.rollbackUpdate(resource));
+
+        verify(scheduler).updateSchedule(argThat(r -> r.getScheduleExpressionTimezone() == null
+                && r.getTarget().getEcsParameters().getNetworkConfiguration().getAwsvpcConfiguration()
+                        .getSecurityGroups() == null), eq(REGION));
+    }
+
+    @Test
     void failedGroupRollbackDeleteRestoresOriginalAndKeepsDisabledOrphanForCleanup() throws Exception {
         StackResource resource = resource();
         provisioner.provision(resource, properties("same", "a"), context(null));

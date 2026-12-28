@@ -105,6 +105,11 @@ def read_pages(pages: dict[str, str]) -> dict:
     detail_fields = fields(pages["GetDimensionKeyDetails"])
     selector, _ = field(detail_fields, r"(?m)^The name of the dimension group\.")
     requested, detail = field(detail_fields, r"returns all dimension data within the specified dimension group")
+    _, identifiers = field(detail_fields, r"(?m)^The ID of the dimension group")
+    group_ids = {group: member for member, group in re.findall(
+        r"(?m)^\+\s+`([\w.]+)` for dimension group `([\w.]+)`", identifiers)}
+    if not group_ids or any(member != f"{group}.id" for group, member in group_ids.items()):
+        raise ValueError("the details request no longer lists the ID of each dimension group")
     detail_names = {}
     for line in detail.splitlines():
         if not line.startswith("+"):
@@ -115,6 +120,8 @@ def read_pages(pages: dict[str, str]) -> dict:
         detail_names[names[0]] = names[1:]
     if not detail_names:
         raise ValueError("the details request no longer lists its groups and dimensions")
+    if not group_ids.keys() <= detail_names.keys():
+        raise ValueError("the details request gives the ID of a dimension group it does not list")
 
     discovery_page = "ListAvailableResourceDimensions"
     selection, text = field(fields(pages[discovery_page]), r"dimensions common for all the actions")
@@ -138,6 +145,9 @@ def read_pages(pages: dict[str, str]) -> dict:
     if not all({entry["type"] for entry in rows} == {"group", "keys"} for rows in paths.values()):
         raise ValueError("the API reference no longer documents grouping and filtering for each read")
     members_by_group = dimension_memberships(reference, groups, dimensions, pages[discovery_page], policy)
+    for name, member in group_ids.items():
+        members_by_group[name] = sorted({*members_by_group.get(name, []), member})
+    members_by_group = dict(sorted(members_by_group.items()))
     return {
         "condition": key[1],
         "arnExample": {"arn": arn[1], "request": example_members},

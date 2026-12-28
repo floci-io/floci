@@ -46,8 +46,17 @@ def pages():
         "GetDimensionKeyDetails": api_fields(
             "GetDimensionKeyDetails-request",
             Group="The name of the dimension group.",
+            GroupIdentifier="The ID of the dimension group from which to retrieve dimension details.\n"
+                            "+ `db.sql.id` for dimension group `db.sql` (Aurora and RDS only)\n"
+                            "+ `db.execution_plan.id` for dimension group `db.execution_plan` (Aurora and RDS only)\n"
+                            "+ `db.query.id` for dimension group `db.query` (DocumentDB only)\n"
+                            "+ For the dimension group `db.lock_snapshot`, the `GroupIdentifier` is the epoch "
+                            "timestamp.",
             RequestedDimensions="If absent, Performance Insights returns all dimension data within the specified "
-                                "dimension group.\n+ `db.sql` - Use `db.sql.statement` or `statement`.",
+                                "dimension group.\n+ `db.sql` - Use `db.sql.statement` or `statement`.\n"
+                                "+ `db.execution_plan` - Use `db.execution_plan.raw_plan` or `raw_plan`.\n"
+                                "+ `db.lock_snapshot` - Use `db.lock_snapshot.lock_trees` or `lock_trees`.\n"
+                                "+ `db.query` - Use `db.query.statement` or `statement`.",
         ),
         "ListAvailableResourceDimensions": api_fields(
             "ListAvailableResourceDimensions-request",
@@ -92,18 +101,35 @@ def test_reads_documented_members_for_groups_filters_and_discovery():
         {"at": ["Queries", "*", "Scope"], "type": "group"},
         {"at": ["Queries", "*", "Filters"], "type": "keys"},
     ]
-    assert documented["details"]["dimensions"] == {"db.sql": ["db.sql.statement", "statement"]}
+    assert documented["details"]["dimensions"] == {
+        "db.sql": ["db.sql.statement", "statement"], "db.query": ["db.query.statement", "statement"],
+        "db.execution_plan": ["db.execution_plan.raw_plan", "raw_plan"],
+        "db.lock_snapshot": ["db.lock_snapshot.lock_trees", "lock_trees"]}
     assert documented["discovery"]["member"] == "Scope"
     assert documented["arnExample"]["request"] == {"ServiceType": "RDS", "Identifier": "db-EXAMPLE"}
 
 
 def test_uses_only_explicit_memberships_from_the_discovery_examples_and_api_prose():
     documented = pi.read_pages(pages())
+    # The details page describes a `db.lock_snapshot` ID as a timestamp and names no dimension for it.
     assert documented["dimensions"]["membersByGroup"] == {
         "db.application": ["db.application.name"],
+        "db.execution_plan": ["db.execution_plan.id"],
+        "db.query": ["db.query.id"],
         "db.sql": ["db.sql.db_id", "db.sql.id", "db.sql.statement", "db.sql.tokenized_id", "db.sql_tokenized.id"],
         "db.user": ["db.user.id", "db.user.name"],
     }
+
+
+def test_the_details_page_gives_the_id_of_each_group_it_lists():
+    source = pages()
+    source["GetDimensionKeyDetails"] = source["GetDimensionKeyDetails"].replace(
+        "+ `db.execution_plan` - Use `db.execution_plan.raw_plan` or `raw_plan`.\n", "")
+    with pytest.raises(ValueError, match="a dimension group it does not list"):
+        pi.read_pages(source)
+    source["GetDimensionKeyDetails"] = source["GetDimensionKeyDetails"].replace(" for dimension group ", " of ")
+    with pytest.raises(ValueError, match="no longer lists the ID of each dimension group"):
+        pi.read_pages(source)
 
 
 def test_refuses_a_disagreement_between_the_example_policy_and_the_api():

@@ -2336,6 +2336,14 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
             throw new AwsException("InvalidParameterException",
                     "Network Configuration must be provided when networkMode 'awsvpc' is specified.", 400);
         }
+        AwsVpcConfiguration vpc = networkConfiguration.getAwsvpcConfiguration();
+        if (vpc.getSubnets().stream().anyMatch(Objects::isNull)) {
+            throw new AwsException("InvalidParameterException",
+                    "subnets can not be null or have null elements.", 400);
+        }
+        if (vpc.getSecurityGroups() != null && vpc.getSecurityGroups().stream().anyMatch(Objects::isNull)) {
+            throw new AwsException("InvalidParameterException", "security group cannot be blank.", 400);
+        }
     }
 
     private static String effectiveCpu(TaskDefinition taskDef, RunTaskRequest request) {
@@ -7206,6 +7214,24 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         return Stream.of(td.getTaskRoleArn(), td.getExecutionRoleArn())
                 .filter(Objects::nonNull)
                 .toList();
+    }
+
+    /**
+     * The service deployment or service revision whose ARN is {@code arn}, as {@code DescribeServiceDeployments} and
+     * {@code DescribeServiceRevisions} find it, whose members the request-resources table reads its keys from (its
+     * {@code clusterArn} and {@code serviceArn}). Only one of the caller's account and the request's Region, as ECS
+     * refuses an ARN of another ({@code AccountIDs mismatch}, {@code Invalid Region in ARN}). Reads only; empty for any
+     * other ARN.
+     */
+    @Override
+    public Optional<Object> heldRecord(String arn) {
+        if (arn == null || !AwsArnUtils.isArn(arn)
+                || !regionResolver.getAccountId().equals(AwsArnUtils.parse(arn).accountId())
+                || !regionResolver.inRequestRegion(arn)) {
+            return Optional.empty();
+        }
+        ServiceDeployment deployment = serviceDeployments.get(arn);
+        return deployment != null ? Optional.of(deployment) : Optional.ofNullable(serviceRevisionByArn(arn));
     }
 
     /**

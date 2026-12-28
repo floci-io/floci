@@ -17,6 +17,7 @@ import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.services.common.container.LaunchedContainerAwsEnv;
 import io.floci.aws.services.kinesisanalytics.model.FlinkApplication;
+import io.floci.aws.services.kinesisanalytics.model.LoggingOption;
 import io.floci.aws.services.kinesisanalytics.model.Snapshot;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.S3Object;
@@ -284,7 +285,7 @@ class FlinkContainerManagerTest {
     void removingItsOwnClusterLeavesAReplacementAlone() {
         Closeable restoredLogs = mock(Closeable.class);
         Closeable replacementLogs = mock(Closeable.class);
-        when(logStreamer.attachPolled(anyString(), anyString(), any(), anyString(), anyString()))
+        when(logStreamer.attachPolledForAccount(any(), anyString(), anyString(), any(), anyString(), anyString()))
                 .thenReturn(restoredLogs, replacementLogs);
         when(flinkRest.isRestUp("http://jm:8081")).thenReturn(true);
         when(flinkRest.jobState("http://jm:8081", "job-1")).thenReturn("RUNNING");
@@ -329,7 +330,7 @@ class FlinkContainerManagerTest {
                 .thenReturn(new ContainerInfo("jm-id", Map.of(8081, new EndpointInfo("localhost", 49152))))
                 .thenReturn(new ContainerInfo("tm-id", Map.of()));
         Closeable logs = mock(Closeable.class);
-        when(logStreamer.attachPolled(anyString(), anyString(), any(), anyString(), anyString())).thenReturn(logs);
+        when(logStreamer.attachPolledForAccount(any(), anyString(), anyString(), any(), anyString(), anyString())).thenReturn(logs);
         manager.startCluster(restored);
 
         manager.removeOwnCluster(restored);
@@ -350,7 +351,7 @@ class FlinkContainerManagerTest {
         when(lifecycleManager.startCreated(any(), any()))
                 .thenReturn(new ContainerInfo("jm-2", Map.of(8081, new EndpointInfo("localhost", 49153))))
                 .thenReturn(new ContainerInfo("tm-2", Map.of()));
-        when(logStreamer.attachPolled(anyString(), anyString(), any(), anyString(), anyString())).thenReturn(null);
+        when(logStreamer.attachPolledForAccount(any(), anyString(), anyString(), any(), anyString(), anyString())).thenReturn(null);
         manager.startCluster(restored);
         manager.stopAll();
         verify(lifecycleManager).stopAndRemove("jm-2", null);
@@ -459,6 +460,30 @@ class FlinkContainerManagerTest {
     }
 
     /** An application with code whose record names the cluster it ran on: its REST endpoint and job. */
+    @Test
+    void aLoggingOptionTakesTheLogsAndANewOneMovesThem() throws IOException {
+        Closeable first = mock(Closeable.class);
+        when(logStreamer.attachPolledForAccount(any(), anyString(), anyString(), any(), anyString(), anyString()))
+                .thenReturn(first);
+        when(flinkRest.isRestUp("http://jm:8081")).thenReturn(true);
+        when(flinkRest.jobState("http://jm:8081", "job-1")).thenReturn("RUNNING");
+        survivingContainers("floci-aws-", "running");
+        FlinkApplication app = codeApplication("logged");
+        app.setLoggingOptions(List.of(new LoggingOption("1.1",
+                "arn:aws:logs:eu-west-1:111111111111:log-group:/apps/flink:log-stream:one")));
+
+        assertTrue(manager.adoptRunningCluster(app));
+        app.setLoggingOptions(List.of(new LoggingOption("1.1",
+                "arn:aws:logs:eu-west-1:111111111111:log-group:/apps/flink:log-stream:two")));
+        manager.redirectLogs(app);
+
+        verify(logStreamer).attachPolledForAccount(eq("111111111111"), eq("jm-survivor"), eq("/apps/flink"),
+                eq("one"), eq("eu-west-1"), anyString());
+        verify(first).close();
+        verify(logStreamer).attachPolledFromNowForAccount(eq("111111111111"), eq("jm-survivor"), eq("/apps/flink"),
+                eq("two"), eq("eu-west-1"), anyString());
+    }
+
     private FlinkApplication codeApplication(String name) {
         FlinkApplication app = application(name);
         app.setCodeS3Bucket("code");

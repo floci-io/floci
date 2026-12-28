@@ -45,7 +45,11 @@ call `LeaveOrganization`. An account in no organization gets
   is not validated against a per-type schema, and these policies do not configure the backing AWS services.
 - The AWS-managed `p-FullAWSAccess` SCP is created with the organization and attached to the
   root, every new OU and every new account. Detaching the last service control policy from a
-  target is rejected with `ConstraintViolationException`, as on AWS.
+  target is rejected with `ConstraintViolationException`, as on AWS. Its ARN is AWS's own,
+  `arn:aws:organizations::aws:policy/service_control_policy/p-FullAWSAccess`, which names no
+  organization: with IAM enforcement on, a member account's request on it needs the delegation
+  policy of its own organization to allow it, as for the organization's own policies. An
+  organization stored by an earlier version keeps the ARN it was stored with.
 - A new root has no policy types enabled, whatever the feature set; `ListRoots` reports an
   empty `PolicyTypes` until `EnablePolicyType` is called, and `CreatePolicy` / `AttachPolicy`
   for a type that is not enabled fail with `PolicyTypeNotEnabledException`. SCPs only apply to

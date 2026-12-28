@@ -21,8 +21,8 @@
     "ActionAfterCompletion": {
       "type": "string",
       "enum": [
-        "NONE",
-        "DELETE"
+        "DELETE",
+        "NONE"
       ]
     },
     "AssignPublicIp": {
@@ -38,9 +38,9 @@
         "Subnets"
       ],
       "members": {
-        "Subnets": "Subnets",
+        "AssignPublicIp": "AssignPublicIp",
         "SecurityGroups": "SecurityGroups",
-        "AssignPublicIp": "AssignPublicIp"
+        "Subnets": "Subnets"
       }
     },
     "CapacityProvider": {
@@ -87,9 +87,9 @@
         "Name"
       ],
       "members": {
+        "ClientToken": "ClientToken",
         "Name": "ScheduleGroupName",
-        "Tags": "TagList",
-        "ClientToken": "ClientToken"
+        "Tags": "TagList"
       }
     },
     "CreateScheduleInput": {
@@ -101,19 +101,19 @@
         "FlexibleTimeWindow"
       ],
       "members": {
-        "Name": "Name",
-        "GroupName": "ScheduleGroupName",
         "ScheduleExpression": "ScheduleExpression",
-        "StartDate": "StartDate",
         "EndDate": "EndDate",
-        "Description": "Description",
-        "ScheduleExpressionTimezone": "ScheduleExpressionTimezone",
-        "State": "ScheduleState",
-        "KmsKeyArn": "KmsKeyArn",
-        "Target": "Target",
         "FlexibleTimeWindow": "FlexibleTimeWindow",
+        "ScheduleExpressionTimezone": "ScheduleExpressionTimezone",
         "ClientToken": "ClientToken",
-        "ActionAfterCompletion": "ActionAfterCompletion"
+        "KmsKeyArn": "KmsKeyArn",
+        "Description": "Description",
+        "Target": "Target",
+        "GroupName": "ScheduleGroupName",
+        "ActionAfterCompletion": "ActionAfterCompletion",
+        "Name": "Name",
+        "State": "ScheduleState",
+        "StartDate": "StartDate"
       }
     },
     "DeadLetterConfig": {
@@ -134,8 +134,8 @@
         "Name"
       ],
       "members": {
-        "Name": "ScheduleGroupName",
-        "ClientToken": "ClientToken"
+        "ClientToken": "ClientToken",
+        "Name": "ScheduleGroupName"
       }
     },
     "DeleteScheduleInput": {
@@ -144,9 +144,9 @@
         "Name"
       ],
       "members": {
-        "Name": "Name",
         "GroupName": "ScheduleGroupName",
-        "ClientToken": "ClientToken"
+        "ClientToken": "ClientToken",
+        "Name": "Name"
       }
     },
     "Description": {
@@ -165,20 +165,20 @@
         "TaskDefinitionArn"
       ],
       "members": {
-        "TaskDefinitionArn": "TaskDefinitionArn",
-        "TaskCount": "TaskCount",
-        "LaunchType": "LaunchType",
-        "NetworkConfiguration": "NetworkConfiguration",
-        "PlatformVersion": "PlatformVersion",
-        "Group": "Group",
-        "CapacityProviderStrategy": "CapacityProviderStrategy",
-        "EnableECSManagedTags": "EnableECSManagedTags",
         "EnableExecuteCommand": "EnableExecuteCommand",
         "PlacementConstraints": "PlacementConstraints",
-        "PlacementStrategy": "PlacementStrategies",
         "PropagateTags": "PropagateTags",
+        "NetworkConfiguration": "NetworkConfiguration",
         "ReferenceId": "ReferenceId",
-        "Tags": "Tags"
+        "Tags": "Tags",
+        "TaskCount": "TaskCount",
+        "TaskDefinitionArn": "TaskDefinitionArn",
+        "PlacementStrategy": "PlacementStrategies",
+        "PlatformVersion": "PlatformVersion",
+        "EnableECSManagedTags": "EnableECSManagedTags",
+        "CapacityProviderStrategy": "CapacityProviderStrategy",
+        "Group": "Group",
+        "LaunchType": "LaunchType"
       }
     },
     "EnableECSManagedTags": {
@@ -248,8 +248,8 @@
     "FlexibleTimeWindowMode": {
       "type": "string",
       "enum": [
-        "OFF",
-        "FLEXIBLE"
+        "FLEXIBLE",
+        "OFF"
       ]
     },
     "GetScheduleGroupInput": {
@@ -267,8 +267,8 @@
         "Name"
       ],
       "members": {
-        "Name": "Name",
-        "GroupName": "ScheduleGroupName"
+        "GroupName": "ScheduleGroupName",
+        "Name": "Name"
       }
     },
     "Group": {
@@ -294,27 +294,27 @@
     "LaunchType": {
       "type": "string",
       "enum": [
-        "EC2",
         "FARGATE",
-        "EXTERNAL"
+        "EXTERNAL",
+        "EC2"
       ]
     },
     "ListScheduleGroupsInput": {
       "type": "structure",
       "members": {
+        "MaxResults": "MaxResults",
         "NamePrefix": "ScheduleGroupNamePrefix",
-        "NextToken": "NextToken",
-        "MaxResults": "MaxResults"
+        "NextToken": "NextToken"
       }
     },
     "ListSchedulesInput": {
       "type": "structure",
       "members": {
         "GroupName": "ScheduleGroupName",
+        "MaxResults": "MaxResults",
         "NamePrefix": "NamePrefix",
-        "State": "ScheduleState",
         "NextToken": "NextToken",
-        "MaxResults": "MaxResults"
+        "State": "ScheduleState"
       }
     },
     "ListTagsForResourceInput": {
@@ -377,8 +377,8 @@
     "PlacementConstraint": {
       "type": "structure",
       "members": {
-        "type": "PlacementConstraintType",
-        "expression": "PlacementConstraintExpression"
+        "expression": "PlacementConstraintExpression",
+        "type": "PlacementConstraintType"
       }
     },
     "PlacementConstraintExpression": {
@@ -389,8 +389,8 @@
     "PlacementConstraintType": {
       "type": "string",
       "enum": [
-        "distinctInstance",
-        "memberOf"
+        "memberOf",
+        "distinctInstance"
       ]
     },
     "PlacementConstraints": {
@@ -408,8 +408,8 @@
     "PlacementStrategy": {
       "type": "structure",
       "members": {
-        "type": "PlacementStrategyType",
-        "field": "PlacementStrategyField"
+        "field": "PlacementStrategyField",
+        "type": "PlacementStrategyType"
       }
     },
     "PlacementStrategyField": {
@@ -420,9 +420,9 @@
     "PlacementStrategyType": {
       "type": "string",
       "enum": [
+        "binpack",
         "random",
-        "spread",
-        "binpack"
+        "spread"
       ]
     },
     "PlatformVersion": {
@@ -444,8 +444,8 @@
     "RetryPolicy": {
       "type": "structure",
       "members": {
-        "MaximumEventAgeInSeconds": "MaximumEventAgeInSeconds",
-        "MaximumRetryAttempts": "MaximumRetryAttempts"
+        "MaximumRetryAttempts": "MaximumRetryAttempts",
+        "MaximumEventAgeInSeconds": "MaximumEventAgeInSeconds"
       }
     },
     "RoleArn": {
@@ -561,8 +561,8 @@
         "Value"
       ],
       "members": {
-        "Key": "TagKey",
-        "Value": "TagValue"
+        "Value": "TagValue",
+        "Key": "TagKey"
       }
     },
     "TagKey": {
@@ -622,18 +622,18 @@
         "RoleArn"
       ],
       "members": {
-        "Arn": "TargetArn",
-        "RoleArn": "RoleArn",
-        "DeadLetterConfig": "DeadLetterConfig",
-        "RetryPolicy": "RetryPolicy",
         "Input": "TargetInput",
-        "EcsParameters": "EcsParameters",
-        "EventBridgeParameters": "EventBridgeParameters",
         "EventBridgePutEventsV2Parameters": "EventBridgePutEventsV2Parameters",
-        "EventBridgePutRawEventsParameters": "EventBridgePutRawEventsParameters",
+        "SqsParameters": "SqsParameters",
+        "RetryPolicy": "RetryPolicy",
+        "EcsParameters": "EcsParameters",
+        "RoleArn": "RoleArn",
         "KinesisParameters": "KinesisParameters",
-        "SageMakerPipelineParameters": "SageMakerPipelineParameters",
-        "SqsParameters": "SqsParameters"
+        "DeadLetterConfig": "DeadLetterConfig",
+        "EventBridgePutRawEventsParameters": "EventBridgePutRawEventsParameters",
+        "EventBridgeParameters": "EventBridgeParameters",
+        "Arn": "TargetArn",
+        "SageMakerPipelineParameters": "SageMakerPipelineParameters"
       }
     },
     "TargetArn": {
@@ -667,8 +667,8 @@
         "TagKeys"
       ],
       "members": {
-        "ResourceArn": "TagResourceArn",
-        "TagKeys": "TagKeyList"
+        "TagKeys": "TagKeyList",
+        "ResourceArn": "TagResourceArn"
       }
     },
     "UpdateScheduleInput": {
@@ -680,19 +680,19 @@
         "FlexibleTimeWindow"
       ],
       "members": {
-        "Name": "Name",
-        "GroupName": "ScheduleGroupName",
         "ScheduleExpression": "ScheduleExpression",
-        "StartDate": "StartDate",
         "EndDate": "EndDate",
-        "Description": "Description",
-        "ScheduleExpressionTimezone": "ScheduleExpressionTimezone",
-        "State": "ScheduleState",
-        "KmsKeyArn": "KmsKeyArn",
-        "Target": "Target",
         "FlexibleTimeWindow": "FlexibleTimeWindow",
+        "ScheduleExpressionTimezone": "ScheduleExpressionTimezone",
         "ClientToken": "ClientToken",
-        "ActionAfterCompletion": "ActionAfterCompletion"
+        "KmsKeyArn": "KmsKeyArn",
+        "Description": "Description",
+        "Target": "Target",
+        "GroupName": "ScheduleGroupName",
+        "ActionAfterCompletion": "ActionAfterCompletion",
+        "Name": "Name",
+        "State": "ScheduleState",
+        "StartDate": "StartDate"
       }
     }
   }

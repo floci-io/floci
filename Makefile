@@ -80,6 +80,8 @@
 # resource tag operations, is generated from botocore's ACM model by tools/aws/regen_acm_shapes.py.
 # src/main/resources/aws/bcm-data-exports-request-shapes.json, the BCM Data Exports request constraints of the tag
 # and table operations, is generated from botocore's model by tools/aws/regen_bcm_data_exports_shapes.py.
+# src/main/resources/aws/translate-request-shapes.json, the Translate request constraints of the terminology and
+# tag operations, is generated from botocore's model by tools/aws/regen_translate_shapes.py.
 # src/main/resources/aws/marketplace-reporting-request-shapes.json, the Marketplace Reporting request constraints of the
 # data subscription operations, is generated from botocore's model by tools/aws/regen_marketplace_reporting_shapes.py.
 # src/main/resources/aws/marketplace-discovery-request-shapes.json, the Marketplace Discovery request constraints of the
@@ -95,12 +97,18 @@
 # src/main/resources/aws/servicequotas-request-shapes.json, the Service Quotas request constraints of the template,
 # tag, history, automatic management and utilization report operations, is generated from botocore's Service Quotas
 # model by tools/aws/regen_servicequotas_shapes.py.
+# src/main/resources/aws/autoscaling-request-shapes.json, the Auto Scaling request constraints of the notification,
+# batch scheduled action and account setting operations, is generated from botocore's Auto Scaling service model by
+# tools/aws/regen_autoscaling_shapes.py.
 # src/main/resources/aws/rum-request-shapes.json, the CloudWatch RUM request constraints of the event, resource
 # policy and metric operations, is generated from botocore's RUM model by tools/aws/regen_rum_shapes.py.
 # src/main/resources/aws/wafv2-api-key-request-shapes.json, the WAFv2 request constraints of the API key operations, is
 # generated from botocore's WAFv2 model by tools/aws/regen_wafv2_api_key_shapes.py.
 # src/main/resources/aws/tagging-request-shapes.json, the Resource Groups Tagging API request constraints of the tag
 # policy operations, is generated from botocore's model by tools/aws/regen_tagging_shapes.py.
+# src/main/resources/aws/route53-request-shapes.json, the Route 53 request constraints of the CIDR collection operations
+# and the elements their XML bodies name list items by, is generated from botocore's Route 53 model by
+# tools/aws/regen_route53_shapes.py.
 # src/main/resources/aws/control-catalog-request-shapes.json, the AWS Control Catalog request constraints of the
 # operations listing its domains, objectives and common controls, is generated from botocore's Control Catalog model by
 # tools/aws/regen_control_catalog_shapes.py. src/main/resources/aws/control-catalog.json, what those operations list,
@@ -112,14 +120,23 @@
 # create, update and list operations, is generated from botocore's MWAA model by tools/aws/regen_mwaa_shapes.py.
 # src/main/resources/aws/amplify-request-shapes.json, the AWS Amplify request constraints for every operation, is
 # generated from botocore's Amplify model by tools/aws/regen_amplify_shapes.py.
+# src/main/resources/aws/amplifybackend-request-shapes.json, the Amplify Backend request constraints for every
+# operation, is generated from botocore's Amplify Backend model by tools/aws/regen_amplifybackend_shapes.py.
 # src/main/resources/aws/amplifyuibuilder-request-shapes.json, the Amplify UI Builder request constraints for every
 # operation, is generated from botocore's UI Builder model by tools/aws/regen_amplifyuibuilder_shapes.py.
+# src/main/resources/aws/kinesisanalytics-request-shapes.json, the Managed Service for Apache Flink request constraints
+# of the version, logging option, VPC and maintenance operations, is generated from botocore's model by
+# tools/aws/regen_kinesisanalytics_shapes.py. src/main/resources/aws/kinesisanalytics-maintenance-windows.json, the
+# window each Region starts with, is read from the developer guide by
+# tools/aws/fetch_kinesisanalytics_maintenance_windows.py (make kinesisanalytics-maintenance-windows-fetch).
 # src/main/resources/aws/kinesisvideo-request-shapes.json, the Kinesis Video Streams request constraints of the
 # stream lifecycle operations, is generated from botocore's Kinesis Video model by
 # tools/aws/regen_kinesisvideo_shapes.py.
 # src/main/resources/aws/s3vectors-request-shapes.json, the S3 Vectors request constraints of the operations taking
 # an encryption configuration, an index mode, a logging status, a metadata configuration or a query, is generated from
 # botocore's S3 Vectors model by tools/aws/regen_s3vectors_shapes.py.
+# src/main/resources/aws/cloudwatch-request-shapes.json, the CloudWatch request constraints of the anomaly detector and
+# Contributor Insights rule operations, is generated from botocore's model by tools/aws/regen_cloudwatch_shapes.py.
 # src/main/resources/aws/sagemaker-runtime-request-shapes.json and sagemaker-endpoint-config-request-shapes.json, the
 # request constraints of InvokeEndpointAsync and of an endpoint configuration's AsyncInferenceConfig, are generated from
 # botocore's models by tools/aws/regen_sagemaker_runtime_shapes.py and regen_sagemaker_endpoint_config_shapes.py.
@@ -134,8 +151,12 @@
 # src/main/resources/aws/cognito-identity-request-shapes.json, the Cognito Identity request constraints of the
 # operations that describe, list and delete identities, is generated from botocore's model by
 # tools/aws/regen_cognito_identity_shapes.py.
+# src/main/resources/aws/appconfig-request-shapes.json, the AppConfig request constraints of the operations
+# AppConfigRequestShapes checks, is generated from botocore's service model by tools/aws/regen_appconfig_shapes.py.
 # src/main/resources/aws/cloudmap-request-shapes.json, the Cloud Map request constraints of the operations it lists,
 # is generated from botocore's servicediscovery model by tools/aws/regen_cloudmap_shapes.py.
+# src/main/resources/aws/globalaccelerator-request-shapes.json, the Global Accelerator request constraints of the
+# cross-account operations, is generated from botocore's model by tools/aws/regen_globalaccelerator_shapes.py.
 # src/main/resources/aws/cloudfront-keyvaluestore-request-shapes.json, the CloudFront KeyValueStore data plane
 # request constraints, is generated from botocore's model by tools/aws/regen_cloudfront_keyvaluestore_shapes.py.
 # src/main/resources/aws/rds-ca-certificates.json, each Region's RDS certificate authorities, is
@@ -288,7 +309,7 @@ PREFIX ?= $(HOME)/.local
 .DEFAULT_GOAL := help
 .PHONY: help dev build test native native-host run-native native-install native-image compat-image native-up native-down native-logs clean-sidecars clean-volumes compat docker-tests \
         docs-sync docs-check docs-test partition-check partition-baseline partition-audit partition-test rename-test \
-        slr-check slr-table slr-fetch slr-verify slr-docs-fetch slr-docs-verify slr-refusals-fetch slr-refusals-verify resource-policy-requirements-fetch resource-policy-requirements-verify iam-access-denied-messages-fetch iam-access-denied-messages-verify iam-quotas-fetch iam-quotas-verify control-catalog-fetch control-catalog-verify tag-policy-resource-types-fetch tag-policy-resource-types-verify sam-policies-fetch sam-policies-verify s3-policy-refusals-fetch s3-policy-refusals-verify stepfunctions-sdk-integrations-fetch stepfunctions-sdk-integrations-verify scheduler-templated-targets-fetch scheduler-templated-targets-verify scheduler-unsupported-actions-fetch scheduler-unsupported-actions-verify slr-audit slr-test snapshot-mine snapshot-mine-test dynamodb-stream-view-type-fetch dynamodb-stream-view-type-verify iam-delegation-owner-permissions-fetch iam-delegation-owner-permissions-verify \
+        slr-check slr-table slr-fetch slr-verify slr-docs-fetch slr-docs-verify slr-refusals-fetch slr-refusals-verify resource-policy-requirements-fetch resource-policy-requirements-verify iam-access-denied-messages-fetch iam-access-denied-messages-verify iam-quotas-fetch iam-quotas-verify control-catalog-fetch control-catalog-verify tag-policy-resource-types-fetch tag-policy-resource-types-verify sam-policies-fetch sam-policies-verify s3-policy-refusals-fetch s3-policy-refusals-verify stepfunctions-sdk-integrations-fetch stepfunctions-sdk-integrations-verify scheduler-templated-targets-fetch scheduler-templated-targets-verify scheduler-unsupported-actions-fetch scheduler-unsupported-actions-verify slr-audit slr-test snapshot-mine snapshot-mine-test dynamodb-stream-view-type-fetch dynamodb-stream-view-type-verify iam-delegation-owner-permissions-fetch iam-delegation-owner-permissions-verify kinesisanalytics-maintenance-windows-fetch kinesisanalytics-maintenance-windows-verify organizations-full-aws-access-fetch organizations-full-aws-access-verify scheduler-role-trust-fetch scheduler-role-trust-verify \
         aws-data-sync aws-data-sync-botocore aws-data-check aws-data-check-botocore aws-data-test aws-capture-test botocore-bump eks-addons-sync \
         iam-namespaces-sync iam-namespaces-check iam-namespaces-verify iam-namespaces-test \
         iam-action-resources-sync iam-action-resources-check iam-action-resources-verify \
@@ -522,6 +543,12 @@ control-catalog-fetch: ## Read the domains, objectives and common controls of AW
 control-catalog-verify: ## Fail when the recorded answers src/main/resources/aws/control-catalog.json vendors no longer say what the file does (network)
 	$(PYTHON) tools/aws/fetch_control_catalog.py --verify
 
+kinesisanalytics-maintenance-windows-fetch: ## Read the maintenance window of each Region from the Managed Service for Apache Flink guide into src/main/resources/aws/kinesisanalytics-maintenance-windows.json (network; commit the result)
+	$(PYTHON) tools/aws/fetch_kinesisanalytics_maintenance_windows.py
+
+kinesisanalytics-maintenance-windows-verify: ## Fail when the page src/main/resources/aws/kinesisanalytics-maintenance-windows.json vendors no longer says what the file does (network)
+	$(PYTHON) tools/aws/fetch_kinesisanalytics_maintenance_windows.py --verify
+
 iam-quotas-verify: ## Fail when the pages src/main/resources/aws/iam-quotas.json vendors no longer say what the file does (network)
 	$(PYTHON) tools/aws/fetch_iam_quotas.py --verify
 
@@ -542,6 +569,18 @@ iam-delegation-owner-permissions-fetch: ## Read what IAM lets the owner of a del
 
 iam-delegation-owner-permissions-verify: ## Fail when AWS no longer says what src/main/resources/aws/iam-delegation-owner-permissions.json vendors (network)
 	$(PYTHON) tools/aws/fetch_iam_delegation_owner_permissions.py --verify
+
+organizations-full-aws-access-fetch: ## Read the policy AWS manages in every organization, from botocore's example and the guide, into src/main/resources/aws/organizations-full-aws-access.json (network; commit the result)
+	$(PYTHON) tools/aws/fetch_organizations_full_aws_access.py
+
+organizations-full-aws-access-verify: ## Fail when AWS no longer gives what src/main/resources/aws/organizations-full-aws-access.json vendors (network)
+	$(PYTHON) tools/aws/fetch_organizations_full_aws_access.py --verify
+
+scheduler-role-trust-fetch: ## Read what EventBridge Scheduler assumes a schedule's role with, from its user guide, into src/main/resources/aws/scheduler-role-trust.json (network; commit the result)
+	$(PYTHON) tools/aws/fetch_scheduler_role_trust.py
+
+scheduler-role-trust-verify: ## Fail when the guide no longer says what src/main/resources/aws/scheduler-role-trust.json vendors (network)
+	$(PYTHON) tools/aws/fetch_scheduler_role_trust.py --verify
 
 sam-policies-fetch: ## Read the policies AWS's SAM translator writes into the template it generates, from its source, into src/main/resources/aws/sam-policies.json (network; commit the result)
 	$(PYTHON) tools/aws/fetch_sam_policies.py
@@ -642,28 +681,36 @@ aws-data-sync-botocore: ## Regenerate only the AWS data derived from botocore, s
 	$(PYTHON) tools/aws/regen_account_shapes.py
 	$(PYTHON) tools/aws/regen_acm_shapes.py
 	$(PYTHON) tools/aws/regen_bcm_data_exports_shapes.py
+	$(PYTHON) tools/aws/regen_translate_shapes.py
 	$(PYTHON) tools/aws/regen_marketplace_reporting_shapes.py
 	$(PYTHON) tools/aws/regen_marketplace_discovery_shapes.py
 	$(PYTHON) tools/aws/regen_detective_shapes.py
 	$(PYTHON) tools/aws/regen_appintegrations_shapes.py
 	$(PYTHON) tools/aws/regen_rum_shapes.py
 	$(PYTHON) tools/aws/regen_servicequotas_shapes.py
+	$(PYTHON) tools/aws/regen_autoscaling_shapes.py
 	$(PYTHON) tools/aws/regen_tagging_shapes.py
+	$(PYTHON) tools/aws/regen_route53_shapes.py
 	$(PYTHON) tools/aws/regen_control_catalog_shapes.py
 	$(PYTHON) tools/aws/regen_cloudcontrol_shapes.py
 	$(PYTHON) tools/aws/regen_mwaa_shapes.py
 	$(PYTHON) tools/aws/regen_amplify_shapes.py
+	$(PYTHON) tools/aws/regen_amplifybackend_shapes.py
 	$(PYTHON) tools/aws/regen_amplifyuibuilder_shapes.py
+	$(PYTHON) tools/aws/regen_kinesisanalytics_shapes.py
 	$(PYTHON) tools/aws/regen_kinesisvideo_shapes.py
 	$(PYTHON) tools/aws/regen_s3vectors_shapes.py
+	$(PYTHON) tools/aws/regen_cloudwatch_shapes.py
 	$(PYTHON) tools/aws/regen_sagemaker_endpoint_config_shapes.py
 	$(PYTHON) tools/aws/regen_sagemaker_runtime_shapes.py
 	$(PYTHON) tools/aws/regen_payment_cryptography_shapes.py
 	$(PYTHON) tools/aws/regen_payment_cryptography_data_shapes.py
 	$(PYTHON) tools/aws/regen_identitystore_shapes.py
 	$(PYTHON) tools/aws/regen_cognito_identity_shapes.py
+	$(PYTHON) tools/aws/regen_appconfig_shapes.py
 	$(PYTHON) tools/aws/regen_cloudfront_keyvaluestore_shapes.py
 	$(PYTHON) tools/aws/regen_cloudmap_shapes.py
+	$(PYTHON) tools/aws/regen_globalaccelerator_shapes.py
 	$(PYTHON) tools/aws/regen_securityhub_shapes.py
 	$(PYTHON) tools/aws/regen_rekognition_shapes.py
 	$(PYTHON) tools/aws/regen_kinesis_shapes.py
@@ -861,6 +908,10 @@ aws-data-check-botocore: ## The AWS data derived from botocore must match a fres
 		echo "error: BCM Data Exports request shapes are out of date; run 'make aws-data-sync'."; \
 		exit 1; \
 	}
+	@$(PYTHON) tools/aws/regen_translate_shapes.py --check || { \
+		echo "error: Translate request shapes are out of date; run 'make aws-data-sync'."; \
+		exit 1; \
+	}
 	@$(PYTHON) tools/aws/regen_marketplace_reporting_shapes.py --check || { \
 		echo "error: Marketplace Reporting request shapes are out of date; run 'make aws-data-sync'."; \
 		exit 1; \
@@ -885,8 +936,16 @@ aws-data-check-botocore: ## The AWS data derived from botocore must match a fres
 		echo "error: Service Quotas request shapes are out of date; run 'make aws-data-sync'."; \
 		exit 1; \
 	}
+	@$(PYTHON) tools/aws/regen_autoscaling_shapes.py --check || { \
+		echo "error: Auto Scaling request shapes are out of date; run 'make aws-data-sync'."; \
+		exit 1; \
+	}
 	@$(PYTHON) tools/aws/regen_tagging_shapes.py --check || { \
 		echo "error: Resource Groups Tagging API request shapes are out of date; run 'make aws-data-sync'."; \
+		exit 1; \
+	}
+	@$(PYTHON) tools/aws/regen_route53_shapes.py --check || { \
+		echo "error: Route 53 request shapes are out of date; run 'make aws-data-sync'."; \
 		exit 1; \
 	}
 	@$(PYTHON) tools/aws/regen_control_catalog_shapes.py --check || { \
@@ -905,8 +964,16 @@ aws-data-check-botocore: ## The AWS data derived from botocore must match a fres
 		echo "error: AWS Amplify request shapes are out of date; run 'make aws-data-sync'."; \
 		exit 1; \
 	}
+	@$(PYTHON) tools/aws/regen_amplifybackend_shapes.py --check || { \
+		echo "error: Amplify Backend request shapes are out of date; run 'make aws-data-sync'."; \
+		exit 1; \
+	}
 	@$(PYTHON) tools/aws/regen_amplifyuibuilder_shapes.py --check || { \
 		echo "error: Amplify UI Builder request shapes are out of date; run 'make aws-data-sync'."; \
+		exit 1; \
+	}
+	@$(PYTHON) tools/aws/regen_kinesisanalytics_shapes.py --check || { \
+		echo "error: Managed Service for Apache Flink request shapes are out of date; run 'make aws-data-sync'."; \
 		exit 1; \
 	}
 	@$(PYTHON) tools/aws/regen_kinesisvideo_shapes.py --check || { \
@@ -915,6 +982,10 @@ aws-data-check-botocore: ## The AWS data derived from botocore must match a fres
 	}
 	@$(PYTHON) tools/aws/regen_s3vectors_shapes.py --check || { \
 		echo "error: S3 Vectors request shapes are out of date; run 'make aws-data-sync'."; \
+		exit 1; \
+	}
+	@$(PYTHON) tools/aws/regen_cloudwatch_shapes.py --check || { \
+		echo "error: CloudWatch request shapes are out of date; run 'make aws-data-sync'."; \
 		exit 1; \
 	}
 	@$(PYTHON) tools/aws/regen_sagemaker_endpoint_config_shapes.py --check || { \
@@ -943,6 +1014,14 @@ aws-data-check-botocore: ## The AWS data derived from botocore must match a fres
 	}
 	@$(PYTHON) tools/aws/regen_cognito_identity_shapes.py --check || { \
 		echo "error: Cognito Identity request shapes are out of date; run 'make aws-data-sync'."; \
+		exit 1; \
+	}
+	@$(PYTHON) tools/aws/regen_appconfig_shapes.py --check || { \
+		echo "error: AppConfig request shapes are out of date; run 'make aws-data-sync'."; \
+		exit 1; \
+	}
+	@$(PYTHON) tools/aws/regen_globalaccelerator_shapes.py --check || { \
+		echo "error: Global Accelerator request shapes are out of date; run 'make aws-data-sync'."; \
 		exit 1; \
 	}
 	@$(PYTHON) tools/aws/regen_cloudmap_shapes.py --check || { \
@@ -1482,6 +1561,8 @@ REQUEST_CONDITION_KEYS_PATHS := src/main/resources/aws/request-condition-keys.js
 	tools/aws/sources/emr-containers-condition-keys.json tools/aws/fetch_emr_containers_conditions.py \
 	tools/aws/test_fetch_emr_containers_conditions.py \
 	tools/aws/sources/ecs-condition-keys.json tools/aws/fetch_ecs_conditions.py tools/aws/test_fetch_ecs_conditions.py \
+	tools/aws/sources/memorydb-condition-keys.json tools/aws/fetch_memorydb_conditions.py \
+	tools/aws/test_fetch_memorydb_conditions.py \
 	tools/aws/sources/elasticbeanstalk-condition-keys.json tools/aws/fetch_elasticbeanstalk_conditions.py \
 	tools/aws/test_fetch_elasticbeanstalk_conditions.py \
 	tools/aws/sources/s3-condition-keys.json tools/aws/fetch_s3_conditions.py tools/aws/test_fetch_s3_conditions.py \
@@ -1727,6 +1808,10 @@ IAM_ACCESS_DENIED_MESSAGES_PATHS := src/main/resources/aws/iam-access-denied-mes
 	tools/aws/vendored_sources.py tools/aws/fetch_eks_conditions.py
 CONTROL_CATALOG_PATHS := src/main/resources/aws/control-catalog.json tools/aws/fetch_control_catalog.py \
 	tools/aws/test_fetch_control_catalog.py tools/aws/vendored_sources.py tools/aws/fetch_eks_conditions.py
+KINESISANALYTICS_MAINTENANCE_WINDOWS_PATHS := src/main/resources/aws/kinesisanalytics-maintenance-windows.json \
+	tools/aws/fetch_kinesisanalytics_maintenance_windows.py \
+	tools/aws/test_fetch_kinesisanalytics_maintenance_windows.py tools/aws/fetch_sqs_redrive_permissions.py \
+	tools/aws/regen_partitions.py tools/aws/requirements.txt
 IAM_QUOTAS_PATHS := src/main/resources/aws/iam-quotas.json tools/aws/fetch_iam_quotas.py \
 	tools/aws/test_fetch_iam_quotas.py tools/aws/vendored_sources.py tools/aws/fetch_eks_conditions.py \
 	tools/aws/fetch_glue_catalog_arns.py tools/aws/fetch_iam_identifiers.py
@@ -1742,6 +1827,12 @@ REDSHIFT_ROLE_TRUST_PATHS := src/main/resources/aws/redshift-role-trust.json too
 	tools/aws/test_fetch_redshift_role_trust.py tools/aws/vendored_sources.py
 IAM_DELEGATION_OWNER_PATHS := src/main/resources/aws/iam-delegation-owner-permissions.json \
 	tools/aws/fetch_iam_delegation_owner_permissions.py tools/aws/test_fetch_iam_delegation_owner_permissions.py \
+	tools/aws/vendored_sources.py
+ORGANIZATIONS_FULL_AWS_ACCESS_PATHS := src/main/resources/aws/organizations-full-aws-access.json \
+	tools/aws/fetch_organizations_full_aws_access.py tools/aws/test_fetch_organizations_full_aws_access.py \
+	tools/aws/vendored_sources.py tools/aws/requirements.txt
+SCHEDULER_ROLE_TRUST_PATHS := src/main/resources/aws/scheduler-role-trust.json \
+	tools/aws/fetch_scheduler_role_trust.py tools/aws/test_fetch_scheduler_role_trust.py \
 	tools/aws/vendored_sources.py
 SAM_POLICIES_PATHS := src/main/resources/aws/sam-policies.json tools/aws/fetch_sam_policies.py \
 	tools/aws/test_fetch_sam_policies.py tools/aws/vendored_sources.py
@@ -1772,7 +1863,7 @@ iam-data-verify: ## CI gate (online): every vendored IAM file must still match A
 	@# Every check runs even when an earlier one fails, so one file's drift cannot hide another's
 	@# state. Sequential steps in CI stop at the first failure, which once left the action
 	@# resource gate unexercised while the namespace list was stale.
-	@roletrust=0; redshifttrust=0; delegationowner=0; namespaces=0; actions=0; authorized=0; passed=0; connectors=0; tagged=0; requested=0; dynamodb=0; conditionkeys=0; s3control=0; requestkeys=0; routes=0; cloudtrail=0; cloudtrailreadonly=0; otelenrichment=0; elasticacheotel=0; bcmtables=0; apsapis=0; apsquotas=0; apsscraperconfig=0; apseksaccess=0; eksaccesspolicies=0; apsscraperlimits=0; apscwmetrics=0; publicaccess=0; iotvariables=0; globalkeys=0; kmswindows=0; catokens=0; stslimits=0; slrrecordings=0; slrdocs=0; slrrefusals=0; resourcepolicies=0; accessdenied=0; iamquotas=0; tagpolicytypes=0; streamviewtype=0; s3policyrefusals=0; sampolicies=0; principaltypes=0; deniedforms=0; sfnintegrations=0; schedulertargets=0; schedulerunsupported=0; snssourceowner=0; lambdaconditions=0; snsdefaultpolicy=0; controlcatalog=0; \
+	@roletrust=0; redshifttrust=0; delegationowner=0; fullawsaccess=0; schedulertrust=0; namespaces=0; actions=0; authorized=0; passed=0; connectors=0; tagged=0; requested=0; dynamodb=0; conditionkeys=0; s3control=0; requestkeys=0; routes=0; cloudtrail=0; cloudtrailreadonly=0; otelenrichment=0; elasticacheotel=0; bcmtables=0; apsapis=0; apsquotas=0; apsscraperconfig=0; apseksaccess=0; eksaccesspolicies=0; apsscraperlimits=0; apscwmetrics=0; publicaccess=0; iotvariables=0; globalkeys=0; kmswindows=0; catokens=0; stslimits=0; slrrecordings=0; slrdocs=0; slrrefusals=0; resourcepolicies=0; accessdenied=0; iamquotas=0; tagpolicytypes=0; streamviewtype=0; s3policyrefusals=0; sampolicies=0; principaltypes=0; deniedforms=0; sfnintegrations=0; schedulertargets=0; schedulerunsupported=0; snssourceowner=0; lambdaconditions=0; snsdefaultpolicy=0; controlcatalog=0; flinkwindows=0; \
 	changed="$(strip $(CHANGED))"; \
 	if [ -n "$(CHANGED_FILE)" ]; then changed=$$(cat "$(CHANGED_FILE)") || exit 1; fi; \
 	modules=$$(for path in $$changed; do case "$$path" in */test_*.py) ;; tools/*.py) echo "$$path";; esac; done); \
@@ -1896,6 +1987,9 @@ iam-data-verify: ## CI gate (online): every vendored IAM file must still match A
 	if covers "$(CONTROL_CATALOG_PATHS)" "the domains, objectives and common controls of AWS Control Catalog"; then \
 		$(MAKE) --no-print-directory control-catalog-verify || controlcatalog=$$?; \
 	fi; \
+	if covers "$(KINESISANALYTICS_MAINTENANCE_WINDOWS_PATHS)" "the maintenance windows of Managed Service for Apache Flink"; then \
+		$(MAKE) --no-print-directory kinesisanalytics-maintenance-windows-verify || flinkwindows=$$?; \
+	fi; \
 	if covers "$(IAM_QUOTAS_PATHS)" "IAM's quotas and character limits"; then \
 		$(MAKE) --no-print-directory iam-quotas-verify || iamquotas=$$?; \
 	fi; \
@@ -1907,6 +2001,12 @@ iam-data-verify: ## CI gate (online): every vendored IAM file must still match A
 	fi; \
 	if covers "$(IAM_DELEGATION_OWNER_PATHS)" "what the owner of a delegation request can do"; then \
 		$(MAKE) --no-print-directory iam-delegation-owner-permissions-verify || delegationowner=$$?; \
+	fi; \
+	if covers "$(ORGANIZATIONS_FULL_AWS_ACCESS_PATHS)" "the policy AWS manages in every organization"; then \
+		$(MAKE) --no-print-directory organizations-full-aws-access-verify || fullawsaccess=$$?; \
+	fi; \
+	if covers "$(SCHEDULER_ROLE_TRUST_PATHS)" "what EventBridge Scheduler assumes a role with"; then \
+		$(MAKE) --no-print-directory scheduler-role-trust-verify || schedulertrust=$$?; \
 	fi; \
 	if covers "$(SAM_POLICIES_PATHS)" "the policies the SAM translator writes"; then \
 		$(MAKE) --no-print-directory sam-policies-verify || sampolicies=$$?; \
@@ -1954,7 +2054,7 @@ iam-data-verify: ## CI gate (online): every vendored IAM file must still match A
 			|| [ $$kmswindows -ne 0 ] || [ $$catokens -ne 0 ] || [ $$stslimits -ne 0 ] \
 			|| [ $$slrrecordings -ne 0 ] || [ $$slrdocs -ne 0 ] \
 			|| [ $$slrrefusals -ne 0 ] || [ $$resourcepolicies -ne 0 ] || [ $$accessdenied -ne 0 ] || [ $$iamquotas -ne 0 ] \
-			|| [ $$tagpolicytypes -ne 0 ] || [ $$controlcatalog -ne 0 ] || [ $$redshifttrust -ne 0 ] || [ $$delegationowner -ne 0 ] \
+			|| [ $$tagpolicytypes -ne 0 ] || [ $$controlcatalog -ne 0 ] || [ $$redshifttrust -ne 0 ] || [ $$delegationowner -ne 0 ] || [ $$flinkwindows -ne 0 ] || [ $$fullawsaccess -ne 0 ] || [ $$schedulertrust -ne 0 ] \
 			|| [ $$s3policyrefusals -ne 0 ] || [ $$sampolicies -ne 0 ] || [ $$streamviewtype -ne 0 ] \
 			|| [ $$principaltypes -ne 0 ] || [ $$deniedforms -ne 0 ] \
 			|| [ $$sfnintegrations -ne 0 ] || [ $$schedulertargets -ne 0 ] || [ $$schedulerunsupported -ne 0 ] || [ $$snssourceowner -ne 0 ] || [ $$lambdaconditions -ne 0 ] \
@@ -2010,11 +2110,14 @@ iam-data-verify: ## CI gate (online): every vendored IAM file must still match A
 		if [ $$slrrefusals -ne 0 ]; then echo "       the refusals around service-linked roles AWS's evaluation suite records, see its message above"; fi; \
 		if [ $$resourcepolicies -ne 0 ]; then echo "       the resources whose own policy must allow a request, see its message above"; fi; \
 		if [ $$accessdenied -ne 0 ]; then echo "       the policy types an access denied message names, see its message above"; fi; \
+		if [ $$flinkwindows -ne 0 ]; then echo "       the maintenance windows of Managed Service for Apache Flink, see its message above"; fi; \
 		if [ $$controlcatalog -ne 0 ]; then echo "       the ontology of AWS Control Catalog, see its message above"; fi; \
 		if [ $$iamquotas -ne 0 ]; then echo "       IAM's quotas and character limits, see its message above"; fi; \
 		if [ $$tagpolicytypes -ne 0 ]; then echo "       the resource types tag policies take, see its message above"; fi; \
 		if [ $$redshifttrust -ne 0 ]; then echo "       what Amazon Redshift assumes a role with, see its message above"; fi; \
 		if [ $$delegationowner -ne 0 ]; then echo "       what the owner of a delegation request can do, see its message above"; fi; \
+		if [ $$fullawsaccess -ne 0 ]; then echo "       the policy AWS manages in every organization, see its message above"; fi; \
+		if [ $$schedulertrust -ne 0 ]; then echo "       what EventBridge Scheduler assumes a role with, see its message above"; fi; \
 		if [ $$sampolicies -ne 0 ]; then echo "       the policies the SAM translator writes, see its message above"; fi; \
 		if [ $$s3policyrefusals -ne 0 ]; then echo "       what S3 answers a policy it refuses, see its message above"; fi; \
 		if [ $$streamviewtype -ne 0 ]; then echo "       what a DynamoDB stream allows of its view type, see its message above"; fi; \

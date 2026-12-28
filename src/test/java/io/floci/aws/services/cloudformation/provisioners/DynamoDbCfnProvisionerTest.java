@@ -14,6 +14,7 @@ import io.floci.aws.services.dynamodb.model.GlobalSecondaryIndex;
 import io.floci.aws.services.dynamodb.model.KeySchemaElement;
 import io.floci.aws.services.dynamodb.model.ProvisionedThroughput;
 import io.floci.aws.services.dynamodb.model.TableDefinition;
+import io.floci.aws.services.iam.CreatedServiceLinkedRoles;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -66,7 +67,8 @@ class DynamoDbCfnProvisionerTest {
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final NativeDynamoDbBackend backend = new NativeDynamoDbBackend(null, null, null, dynamoDb, null, null, mapper);
     private final DynamoDbCfnProvisioner provisioner = new DynamoDbCfnProvisioner(
-            new DynamoDbFacade(backend, backend, new RegionResolver("us-east-1", "000000000000")));
+            new DynamoDbFacade(backend, backend, new RegionResolver("us-east-1", "000000000000")),
+            mock(CreatedServiceLinkedRoles.class));
 
     private ProvisionContext ctx() {
         CloudFormationTemplateEngine engine = mock(CloudFormationTemplateEngine.class);

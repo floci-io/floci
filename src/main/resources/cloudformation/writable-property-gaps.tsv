@@ -49,10 +49,7 @@ AWS::ApiGatewayV2::Stage	DeploymentId	accepted and ignored
 AWS::ApiGatewayV2::Stage	Description	accepted and ignored
 AWS::ApiGatewayV2::Stage	RouteSettings	accepted and ignored
 AWS::ApiGatewayV2::Stage	Tags	accepted and ignored
-AWS::AppConfig::ConfigurationProfile	KmsKeyIdentifier	accepted and not stored, as the AppConfigCfnProvisioner javadoc records
-AWS::AppConfig::ConfigurationProfile	RetrievalRoleArn	accepted and not stored, as the AppConfigCfnProvisioner javadoc records
 AWS::AppConfig::ConfigurationProfile	Tags	accepted and not stored, as the AppConfigCfnProvisioner javadoc records
-AWS::AppConfig::ConfigurationProfile	Validators	accepted and not stored, as the AppConfigCfnProvisioner javadoc records
 AWS::AppConfig::DeploymentStrategy	Tags	accepted and not stored, as the AppConfigCfnProvisioner javadoc records
 AWS::AppConfig::Environment	Tags	accepted and not stored, as the AppConfigCfnProvisioner javadoc records
 AWS::AutoScaling::AutoScalingGroup	AvailabilityZoneIds	accepted and ignored
@@ -63,7 +60,6 @@ AWS::AutoScaling::AutoScalingGroup	InstanceId	accepted and ignored
 AWS::AutoScaling::AutoScalingGroup	InstanceLifecyclePolicy	accepted and ignored
 AWS::AutoScaling::AutoScalingGroup	LifecycleHookSpecificationList	accepted and ignored
 AWS::AutoScaling::AutoScalingGroup	NewInstancesProtectedFromScaleIn	accepted and ignored
-AWS::AutoScaling::AutoScalingGroup	NotificationConfigurations	accepted and ignored
 AWS::AutoScaling::AutoScalingGroup	PlacementGroup	accepted and ignored
 AWS::AutoScaling::AutoScalingGroup	SkipZonalShiftValidation	accepted and ignored
 AWS::AutoScaling::AutoScalingGroup	TrafficSources	accepted and ignored
@@ -256,7 +252,6 @@ AWS::ECS::TaskDefinition	IpcMode	accepted and ignored
 AWS::ECS::TaskDefinition	PidMode	accepted and ignored
 AWS::ECS::TaskDefinition	PlacementConstraints	accepted and ignored
 AWS::ECS::TaskDefinition	ProxyConfiguration	accepted and ignored
-AWS::ECS::TaskDefinition	Tags	accepted and ignored
 AWS::ECS::TaskDefinition	TrustedExecutionConfiguration	accepted and ignored
 AWS::EFS::FileSystem	BypassPolicyLockoutSafetyCheck	Floci's EFS service applies a file system policy without a lockout check, so there is nothing to bypass
 AWS::EFS::FileSystem	ReplicationConfiguration	not modeled: Floci has no EFS replication, so the destination file system is not created
@@ -556,7 +551,6 @@ AWS::RedshiftServerless::Workgroup	Workgroup	accepted and ignored
 AWS::Route53::HostedZone	HostedZoneFeatures	accepted and ignored
 AWS::Route53::HostedZone	QueryLoggingConfig	accepted and ignored
 AWS::Route53::RecordSet	AZAffinity	accepted and ignored
-AWS::Route53::RecordSet	CidrRoutingConfig	accepted and ignored
 AWS::Route53::RecordSet	Comment	accepted and ignored
 AWS::Route53::RecordSet	GeoLocation	accepted and ignored
 AWS::S3::Bucket	AbacStatus	accepted and ignored

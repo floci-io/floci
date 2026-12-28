@@ -140,9 +140,21 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
     // The port of a cluster's NameNode, HDFS's own default, which hdfs:// paths and those without a scheme
     // ("hdfs:// (or no prefix)") reach through the cluster's primary node.
     private static final int HDFS_PORT = 8020;
-    /** The ports of a cluster's MapReduce JobHistory server on its primary node, Hadoop's own defaults. */
+    /**
+     * The ports of a cluster's MapReduce JobHistory server on its primary node, Hadoop's own defaults: its RPC one, its
+     * web server's HTTP one, and its HTTPS one, where it serves HTTPS, "19890" (Management Guide, "Understanding
+     * in-transit encryption").
+     */
     public static final int JOB_HISTORY_PORT = 10020;
     public static final int JOB_HISTORY_WEB_PORT = 19888;
+    public static final int JOB_HISTORY_HTTPS_PORT = 19890;
+    /**
+     * The web ports of a cluster's ResourceManager and YARN timeline server on its primary node, Hadoop's own HTTP
+     * ones, which their HTTPS addresses take where they serve HTTPS, as "Understanding in-transit encryption" lists
+     * them for TLS (EmrService#YARN_HTTP_POLICY).
+     */
+    public static final int RESOURCE_MANAGER_WEB_PORT = 8088;
+    public static final int TIMELINE_WEB_PORT = 8188;
     /** A cluster's Spark History Server's port, "Spark HistoryServer | http://master-public-dns-name:18080/". */
     public static final int SPARK_HISTORY_WEB_PORT = 18080;
     /**
@@ -758,8 +770,7 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
                         .withEnv(MAPRED_SITE_VARIABLE, mapredSite(job, executorEnvironment));
                 if (onYarn) {
                     container.withEnv(HADOOP_ROOT_VARIABLE, hadoopRoot(job))
-                            .withEnv(YARN_SITE_VARIABLE, siteProperty("yarn.resourcemanager.hostname",
-                                    job.storage().resourceManager()));
+                            .withEnv(YARN_SITE_VARIABLE, yarnSite(job));
                 }
                 if (job.command() != null) {
                     container.withEnv(TEZ_SITE_VARIABLE, tezSite(job, executorEnvironment));
@@ -1599,7 +1610,27 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
                 new SparkSetting("yarn.app.mapreduce.am.resource.mb", "1024"),
                 new SparkSetting("mapreduce.map.memory.mb", "768"),
                 new SparkSetting("mapreduce.reduce.memory.mb", "768"),
-                jobHistory(job), jobHistoryWeb(job));
+                jobHistory(job), jobHistoryWeb(job), jobHistoryHttps(job));
+    }
+
+    /**
+     * The {@code yarn-site.xml} properties a step's YARN clients get on its cluster: its ResourceManager, on the
+     * primary node, with its web server's HTTPS address as the nodes have it, which a job's application master gives
+     * as its web proxy's where the cluster's YARN serves HTTPS, then those its security configuration gave the
+     * cluster ({@link Storage#yarnSite}), which its jobs' application masters take as the nodes' daemons do.
+     */
+    static String yarnSite(Job job) {
+        return siteProperties(yarnProperties(job));
+    }
+
+    // The properties of yarnSite, which a Hive query's client gets as settings of its own.
+    private static Map<String, String> yarnProperties(Job job) {
+        String resourceManager = job.storage().resourceManager();
+        Map<String, String> site = new LinkedHashMap<>();
+        site.put("yarn.resourcemanager.hostname", resourceManager);
+        site.put(HttpsAddress.RESOURCE_MANAGER.property(), HttpsAddress.RESOURCE_MANAGER.on(resourceManager));
+        site.putAll(job.storage().yarnSite());
+        return site;
     }
 
     // The cluster's MapReduce JobHistory server on its primary node, which a MapReduce job's client asks about it once
@@ -1612,6 +1643,12 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
     private static SparkSetting jobHistoryWeb(Job job) {
         return new SparkSetting("mapreduce.jobhistory.webapp.address",
                 job.storage().resourceManager() + ":" + JOB_HISTORY_WEB_PORT);
+    }
+
+    // The HTTPS address of its web pages, which a job's links take where it serves HTTPS.
+    private static SparkSetting jobHistoryHttps(Job job) {
+        return new SparkSetting(HttpsAddress.JOB_HISTORY.property(),
+                HttpsAddress.JOB_HISTORY.on(job.storage().resourceManager()));
     }
 
     /**
@@ -1633,16 +1670,26 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
     }
 
     // Hive's Tez on the cluster's YARN, sized as its tasks are by Hive's own settings: a task's two virtual cores never
-    // match the one YARN's default scheduler grants, so Tez would give each container back. A query that runs MapReduce
+    // match the one YARN's default scheduler grants, so Tez would give each container back. Its YARN clients take the
+    // properties a Spark step's yarn-site.xml has (yarnSite), its cluster's YARN's HTTP policy among them, as does its
+    // Tez application master, which runs on its client's settings, so that it logs its DAGs to the timeline server
+    // over HTTPS where that serves HTTPS alone. Its Tez shuffles through Tez's own handler where the cluster's
+    // NodeManagers serve it (Storage#tezShuffle), as Hive's does on EMR from emr-6.11.0, over HTTP, rather than through
+    // MapReduce's, which serves its shuffle over TLS alone on a cluster that encrypts it. A query that runs MapReduce
     // instead, its hive.execution.engine set to mr, asks the cluster's JobHistory server about its jobs.
     private static List<SparkSetting> hiveOnYarnSettings(Job job, List<String> executorEnvironment) {
         String root = hadoopRoot(job);
         List<SparkSetting> settings = new ArrayList<>(tezOnYarnSettings(job, executorEnvironment,
                 List.of(root + "/hive/lib/hive-exec.jar"), "HIVE_HOME=" + root + "/hive"));
+        yarnProperties(job).forEach((name, value) -> settings.add(new SparkSetting(name, value)));
+        if (job.storage().tezShuffle() != null) {
+            settings.add(new SparkSetting("tez.am.shuffle.auxiliary-service.id", job.storage().tezShuffle()));
+        }
         settings.add(new SparkSetting("hive.tez.container.size", "768"));
         settings.add(new SparkSetting("hive.tez.cpu.vcores", "1"));
         settings.add(jobHistory(job));
         settings.add(jobHistoryWeb(job));
+        settings.add(jobHistoryHttps(job));
         return settings;
     }
 
@@ -1655,9 +1702,13 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
     // already exists") and ending its session once its DAG ends; the image's Tez reads an empty one as Tez's own, a
     // folder in the application's staging folder. An application master says where it is by
     // ${env.NM_HOST}, which is left for its own node to fill in: the settings are read on the step's side first, and
-    // $NM_HOST or an env of the step's would be filled in there. Where the cluster's primary node runs the YARN
-    // timeline server, the application master logs its DAGs there, through the timeline server's REST interface, which
-    // the Tez UI reads.
+    // $NM_HOST or an env of the step's would be filled in there. Its containers read the node's Hadoop configuration
+    // too, as the image's tez-site.xml has them take the cluster's Hadoop libraries (tez.use.cluster.hadoop-libs),
+    // whose class path, yarn.application.classpath, starts with it; the jars are named here, so the configuration
+    // alone.
+    // Where the cluster's primary node runs the YARN timeline server, the application master logs its DAGs there,
+    // through the timeline server's REST interface, which the Tez UI reads, at its HTTPS address where the cluster's
+    // YARN serves HTTPS, trusting the cluster's certificates as the configuration's ssl-client.xml says.
     private static List<SparkSetting> tezOnYarnSettings(Job job, List<String> executorEnvironment,
                                                         List<String> classPath, String... variables) {
         String root = hadoopRoot(job);
@@ -1688,6 +1739,7 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
                 new SparkSetting("tez.shuffle.bind-host", "0.0.0.0"),
                 new SparkSetting("tez.lib.uris", "file://" + root + "/tez/,file://" + root + "/tez/lib/"),
                 new SparkSetting("tez.use.cluster.hadoop-libs", "false"),
+                new SparkSetting("tez.classpath.add-hadoop-conf", "true"),
                 new SparkSetting("tez.cluster.additional.classpath.prefix", String.join(":", containerClassPath)),
                 new SparkSetting("tez.am.launch.env", environment),
                 new SparkSetting("tez.task.launch.env", environment),
@@ -1701,6 +1753,7 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
                     "org.apache.tez.dag.history.logging.ats.ATSHistoryLoggingService"));
             settings.add(new SparkSetting("yarn.timeline-service.enabled", "true"));
             settings.add(new SparkSetting("yarn.timeline-service.hostname", timeline));
+            settings.add(new SparkSetting(HttpsAddress.TIMELINE.property(), HttpsAddress.TIMELINE.on(timeline)));
         }
         return settings;
     }
@@ -2128,6 +2181,36 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
     }
 
     private record SparkSetting(String key, String value) {
+    }
+
+    /**
+     * The HTTPS address of a web server of a cluster's YARN on its primary node, which the nodes' daemons serve at and
+     * its steps' clients reach it at where the cluster's YARN serves HTTPS: the property both read it from, and its
+     * port, the ResourceManager's and the timeline server's that of their HTTP addresses, as "Understanding in-transit
+     * encryption" lists them for TLS, and the JobHistory server's Hadoop's own.
+     */
+    public enum HttpsAddress {
+        RESOURCE_MANAGER("yarn.resourcemanager.webapp.https.address", RESOURCE_MANAGER_WEB_PORT),
+        TIMELINE("yarn.timeline-service.webapp.https.address", TIMELINE_WEB_PORT),
+        JOB_HISTORY("mapreduce.jobhistory.webapp.https.address", JOB_HISTORY_HTTPS_PORT);
+
+        private final String property;
+        private final int port;
+
+        HttpsAddress(String property, int port) {
+            this.property = property;
+            this.port = port;
+        }
+
+        /** The property the address is read from. */
+        public String property() {
+            return property;
+        }
+
+        /** The address on {@code host}, the primary node's name, or a shell variable that holds it. */
+        public String on(String host) {
+            return host + ":" + port;
+        }
     }
 
     /**

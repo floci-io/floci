@@ -5,14 +5,14 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
-import io.floci.aws.services.scheduler.model.KinesisParameters;
+import io.floci.aws.services.scheduler.model.SageMakerPipelineParameters;
 import io.floci.aws.services.scheduler.model.Schedule;
 import io.floci.aws.services.scheduler.model.ScheduleGroup;
 import io.floci.aws.services.scheduler.model.ScheduleRequest;
+import io.floci.aws.services.scheduler.model.Target;
 import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -22,6 +22,7 @@ import tools.jackson.core.type.TypeReference;
 import java.time.Clock;
 import java.time.DateTimeException;
 import java.time.Instant;
+import java.time.ZoneId;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -37,9 +38,6 @@ public class SchedulerService implements StoredResourceArns {
 
     // AWS EventBridge Scheduler name constraints: [0-9a-zA-Z-_.]+, 1-64 chars.
     private static final Pattern NAME_PATTERN = Pattern.compile("[0-9a-zA-Z\\-_.]{1,64}");
-    private static final Pattern ROLE_ARN_PATTERN = Pattern.compile(
-            "arn:(?:" + AwsArnUtils.PARTITION_REGEX + "):iam::\\d{12}:role/[\\w+=,.@/-]+");
-    private static final String ROLE_ARN_MODEL_PATTERN = "^arn:aws(-[a-z]+)?:iam::\\d{12}:role\\/[\\w+=,.@\\/-]+$"; // partition-literal: the Scheduler model's RoleArn pattern, quoted verbatim in the error message
     static final String DEFAULT_GROUP = "default";
     private static final String GROUP_RESOURCE = "schedule-group/";
     // ListScheduleGroups and ListSchedules model MaxResults as 1-100 and NextToken as 1-2048 chars.
@@ -272,10 +270,10 @@ public class SchedulerService implements StoredResourceArns {
     // ──────────────────────────── Schedules ────────────────────────────
 
     public synchronized Schedule createSchedule(ScheduleRequest req, String region) {
-        validateName(req.getName());
-        String effectiveGroup = resolveAndValidateGroup(req.getGroupName());
         validateScheduleRequest(req, region);
+        String effectiveGroup = Objects.requireNonNullElse(req.getGroupName(), DEFAULT_GROUP);
         getScheduleGroup(effectiveGroup, region); // verify group exists
+        requireNoNullPipelineParameter(req.getTarget());
         validateExpression(req);
 
         Schedule schedule = new Schedule();
@@ -314,10 +312,10 @@ public class SchedulerService implements StoredResourceArns {
     }
 
     public synchronized Schedule updateSchedule(ScheduleRequest req, String region) {
-        validateName(req.getName());
-        String effectiveGroup = resolveAndValidateGroup(req.getGroupName());
         validateScheduleRequest(req, region);
+        String effectiveGroup = Objects.requireNonNullElse(req.getGroupName(), DEFAULT_GROUP);
         Schedule existing = requireSchedule(req.getName(), effectiveGroup, region);
+        requireNoNullPipelineParameter(req.getTarget());
         validateExpression(req);
 
         Instant now = clock.instant();
@@ -479,75 +477,20 @@ public class SchedulerService implements StoredResourceArns {
     }
 
     private void validateScheduleRequest(ScheduleRequest req, String region) {
-        if (req.getScheduleExpression() == null || req.getScheduleExpression().isBlank()) {
-            throw SmithyValidationErrors.validationException(
-                    SmithyValidationErrors.notNull("scheduleExpression"));
-        }
-        if (req.getScheduleExpression().length() > 256) {
-            throw SmithyValidationErrors.validationException(
-                    "Value '" + req.getScheduleExpression()
-                            + "' at 'scheduleExpression' failed to satisfy constraint: Member must have length less than or equal to 256");
-        }
-        if (req.getFlexibleTimeWindow() == null) {
-            throw SmithyValidationErrors.validationException(
-                    SmithyValidationErrors.notNull("flexibleTimeWindow"));
-        }
-        String flexibleTimeWindowMode = req.getFlexibleTimeWindow().getMode();
-        if (flexibleTimeWindowMode == null || flexibleTimeWindowMode.isBlank()) {
-            throw SmithyValidationErrors.validationException(
-                    SmithyValidationErrors.notNull("flexibleTimeWindow.mode"));
-        }
-        flexibleTimeWindowMode = flexibleTimeWindowMode.trim();
-        if (!"OFF".equals(flexibleTimeWindowMode) && !"FLEXIBLE".equals(flexibleTimeWindowMode)) {
-            throw SmithyValidationErrors.validationException(
-                    "Value '" + flexibleTimeWindowMode + "' at 'flexibleTimeWindow.mode' failed to satisfy constraint: Member must satisfy enum value set: [OFF, FLEXIBLE]");
-        }
-        if (req.getTarget() == null) {
-            throw SmithyValidationErrors.validationException(
-                    SmithyValidationErrors.notNull("target"));
-        }
-        if (req.getTarget().getArn() == null || req.getTarget().getArn().isBlank()) {
-            throw SmithyValidationErrors.validationException(
-                    SmithyValidationErrors.notNull("target.arn"));
-        }
-        if (req.getTarget().getRoleArn() == null || req.getTarget().getRoleArn().isBlank()) {
-            throw SmithyValidationErrors.validationException(
-                    SmithyValidationErrors.notNull("target.roleArn"));
-        }
-        if (req.getTarget().getRoleArn().length() > 1600) {
-            throw SmithyValidationErrors.validationException(
-                    "Value '" + req.getTarget().getRoleArn()
-                            + "' at 'target.roleArn' failed to satisfy constraint: Member must have length less than or equal to 1600");
-        }
-        if (!ROLE_ARN_PATTERN.matcher(req.getTarget().getRoleArn()).matches()) {
-            throw SmithyValidationErrors.validationException(
-                    "Value '" + req.getTarget().getRoleArn()
-                            + "' at 'target.roleArn' failed to satisfy constraint: Member must satisfy regular expression pattern: "
-                            + ROLE_ARN_MODEL_PATTERN);
-        }
-        if (req.getTarget().getDeadLetterConfig() != null
-                && (req.getTarget().getDeadLetterConfig().getArn() == null
-                || req.getTarget().getDeadLetterConfig().getArn().isBlank())) {
-            throw SmithyValidationErrors.validationException(
-                    SmithyValidationErrors.notNull("target.deadLetterConfig.arn"));
-        }
-        requireValidPartitionKey(req.getTarget().getKinesisParameters());
-        SchedulerRequestShapes.checkParameters(req.getTarget());
-        String input = req.getTarget().getInput();
-        if (input != null && input.isEmpty()) {
-            throw SmithyValidationErrors.validationException(
-                    SmithyValidationErrors.lengthTooShort("target.input", input, 1));
-        }
+        SchedulerRequestShapes.checkConstraints(req);
         if (!regionResolver.getAccountId().equals(AwsArnUtils.parse(req.getTarget().getRoleArn()).accountId())) {
             throw new AwsException("AccessDeniedException", "Cross-account pass role is not allowed.", 403);
         }
+        String timezone = req.getScheduleExpressionTimezone();
         try {
-            SchedulerExpressionParser.resolveZone(req.getScheduleExpressionTimezone());
+            if (timezone != null) {
+                ZoneId.of(timezone);
+            }
         } catch (DateTimeException e) {
-            throw new AwsException("ValidationException",
-                    "Invalid timezone " + req.getScheduleExpressionTimezone() + ".", 400);
+            throw new AwsException("ValidationException", "Invalid timezone " + timezone + ".", 400);
         }
         String targetArn = req.getTarget().getArn();
+        String input = req.getTarget().getInput();
         if (AwsArnUtils.isArnFor(targetArn, "scheduler")) {
             UniversalTargetInput.requireValid(req.getTarget());
         } else {
@@ -556,6 +499,10 @@ public class SchedulerService implements StoredResourceArns {
             TemplatedTargetParameters.requireValid(req.getTarget());
             TemplatedTargetInput.requireTaskOverride(targetArn, input);
         }
+        if (req.getTarget().getDeadLetterConfig() != null && req.getTarget().getDeadLetterConfig().getArn() == null) {
+            throw TargetErrors.validation("'null' is not a valid dead-letter resource.");
+        }
+        String flexibleTimeWindowMode = req.getFlexibleTimeWindow().getMode();
         if ("FLEXIBLE".equals(flexibleTimeWindowMode)
                 && req.getFlexibleTimeWindow().getMaximumWindowInMinutes() == null) {
             throw new AwsException("ValidationException",
@@ -568,6 +515,15 @@ public class SchedulerService implements StoredResourceArns {
         }
     }
 
+    /** The model lets a null item pass, and AWS fails on it once it has looked up the group and the schedule. */
+    private static void requireNoNullPipelineParameter(Target target) {
+        SageMakerPipelineParameters parameters = target.getSageMakerPipelineParameters();
+        if (parameters != null && parameters.pipelineParameterList().stream().anyMatch(Objects::isNull)) {
+            throw new AwsException("InternalServerException",
+                    "Unexpected error occurred while processing the request. Please try again.", 500);
+        }
+    }
+
     /** AWS looks up the group and the schedule before it reads the expression. */
     private static void validateExpression(ScheduleRequest req) {
         try {
@@ -575,19 +531,6 @@ public class SchedulerService implements StoredResourceArns {
         } catch (IllegalArgumentException | DateTimeException | ArithmeticException e) {
             throw new AwsException("ValidationException",
                     "Invalid Schedule Expression " + req.getScheduleExpression() + ".", 400);
-        }
-    }
-
-    private static void requireValidPartitionKey(KinesisParameters kinesis) {
-        if (kinesis == null) {
-            return;
-        }
-        String path = "target.kinesisParameters.partitionKey";
-        String partitionKey = kinesis.getPartitionKey();
-        String violation = partitionKey == null ? SmithyValidationErrors.notNull(path)
-                : SmithyValidationErrors.lengthOutOfRange(path, partitionKey, 1, 256);
-        if (violation != null) {
-            throw SmithyValidationErrors.validationException(violation);
         }
     }
 

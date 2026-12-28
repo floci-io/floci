@@ -3146,7 +3146,7 @@ final class TrinoSqlCompatibility {
     }
 
     /** {@code text} with each comment outside literals and quoted identifiers turned into a space. */
-    private static String withoutComments(String text) {
+    static String withoutComments(String text) {
         StringBuilder out = new StringBuilder(text.length());
         int i = 0;
         while (i < text.length()) {
@@ -3268,7 +3268,7 @@ final class TrinoSqlCompatibility {
      * {@code parameters} split at its top-level commas, outside parentheses and brackets, skipping quoted
      * identifiers and, for function arguments, string literals and comments too.
      */
-    private static List<String> splitTopLevel(String parameters, boolean sql) {
+    static List<String> splitTopLevel(String parameters, boolean sql) {
         List<String> parts = new ArrayList<>();
         int depth = 0;
         int start = 0;

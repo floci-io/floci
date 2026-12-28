@@ -66,9 +66,14 @@ def only(url: str, found: list, what: str):
     return found[0]
 
 
+def marked(markup: str) -> str:
+    """A page's markup with each value it marks as replaceable written ${value}."""
+    return REPLACEABLE_RE.sub(lambda value: "${" + text(value.group(1)) + "}", markup)
+
+
 def formats(page: str) -> list[str]:
     """Each paragraph of a page as its text reads, a value the page marks as replaceable written ${value}."""
-    return [text(REPLACEABLE_RE.sub(lambda value: "${" + text(value.group(1)) + "}", paragraph)
+    return [text(marked(paragraph)
                  # A code element inside a word would leave a space where its markup was.
                  .replace('<code class="code">', "").replace("</code>", ""))
             for paragraph in PARAGRAPH_RE.findall(page)]

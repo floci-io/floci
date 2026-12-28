@@ -127,6 +127,72 @@ class CloudFormationRoute53RecordSetIntegrationTest {
     }
 
     @Test
+    void recordSetRoutesByTheCidrLocationItsTemplateNames() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String stackName = "r53-recordset-cidr-" + suffix;
+        String collectionId = given().header("Authorization", ROUTE53_AUTH).contentType("application/xml")
+                .body("<CreateCidrCollectionRequest><Name>%1$s</Name><CallerReference>%1$s</CallerReference>"
+                        .formatted(stackName) + "</CreateCidrCollectionRequest>")
+                .when().post("/2013-04-01/cidrcollection")
+                .then().statusCode(201)
+                .extract().path("CreateCidrCollectionResponse.Collection.Id");
+        String template = """
+                {
+                  "Conditions": {"Never": {"Fn::Equals": ["a", "b"]}},
+                  "Resources": {
+                    "Zone": {
+                      "Type": "AWS::Route53::HostedZone",
+                      "Properties": {"Name": "%1$s.cidr-it.example.com"}
+                    },
+                    "Plain": {
+                      "Type": "AWS::Route53::RecordSet",
+                      "Properties": {
+                        "HostedZoneId": {"Ref": "Zone"},
+                        "Name": "plain.%1$s.cidr-it.example.com",
+                        "Type": "A",
+                        "TTL": "300",
+                        "CidrRoutingConfig": {"Fn::If": ["Never", {"CollectionId": "%2$s", "LocationName": "*"},
+                          {"Ref": "AWS::NoValue"}]},
+                        "ResourceRecords": ["10.0.0.2"]
+                      }
+                    },
+                    "Www": {
+                      "Type": "AWS::Route53::RecordSet",
+                      "Properties": {
+                        "HostedZoneId": {"Ref": "Zone"},
+                        "Name": "www.%1$s.cidr-it.example.com",
+                        "Type": "A",
+                        "TTL": "300",
+                        "SetIdentifier": "default",
+                        "CidrRoutingConfig": {"CollectionId": "%2$s", "LocationName": "*"},
+                        "ResourceRecords": ["10.0.0.1"]
+                      }
+                    },
+                    "ZoneParam": {
+                      "Type": "AWS::SSM::Parameter",
+                      "Properties": {"Name": "/r53-recordset/%1$s/zone", "Type": "String", "Value": {"Ref": "Zone"}}
+                    }
+                  }
+                }
+                """.formatted(suffix, collectionId);
+
+        try {
+            createStack(stackName, template);
+            assertStackStatus(stackName, "CREATE_COMPLETE");
+            String records = listResourceRecordSets(parameterValue("/r53-recordset/" + suffix + "/zone"));
+            assertTrue(records.contains("plain." + suffix), records);
+            assertTrue(records.contains("<CidrRoutingConfig><CollectionId>" + collectionId
+                    + "</CollectionId><LocationName>*</LocationName></CidrRoutingConfig>"), records);
+        } finally {
+            deleteStack(stackName);
+            CfnStackWaits.awaitStackDeleted(stackName);
+            given().header("Authorization", ROUTE53_AUTH)
+                    .when().delete("/2013-04-01/cidrcollection/" + collectionId)
+                    .then().statusCode(200);
+        }
+    }
+
+    @Test
     void recordSetNameIsStoredFullyQualifiedAcrossCreateUpdateAndDelete() {
         String suffix = Long.toString(System.nanoTime(), 36);
         String stackName = "r53-recordset-fqdn-" + suffix;

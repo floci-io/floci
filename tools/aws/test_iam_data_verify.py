@@ -55,12 +55,12 @@ class IamDataVerifyTest(unittest.TestCase):
     def test_empty_diff_keeps_full_verification(self):
         result, calls = self.run_gate(self.changed_file(""))
         self.assertEqual(0, result.returncode, result.stderr)
-        self.assertEqual(52, len(calls))
+        self.assertEqual(55, len(calls))
 
     def test_weekly_run_checks_every_file(self):
         result, calls = self.run_gate()
         self.assertEqual(0, result.returncode, result.stderr)
-        self.assertEqual(52, len(calls))
+        self.assertEqual(55, len(calls))
 
     def test_the_cloudtrail_s3_data_events_check_covers_its_fetcher(self):
         result, calls = self.run_gate(self.changed_file("tools/aws/fetch_cloudtrail_s3_data_events.py\n"))
@@ -496,6 +496,20 @@ class IamDataVerifyTest(unittest.TestCase):
                            "tools/aws/fetch_control_catalog.py",
                            "tools/aws/test_fetch_control_catalog.py")
 
+    def test_the_flink_maintenance_windows_check_covers_its_fetcher(self):
+        self.assert_covers("kinesisanalytics-maintenance-windows-verify",
+                           "src/main/resources/aws/kinesisanalytics-maintenance-windows.json",
+                           "tools/aws/fetch_kinesisanalytics_maintenance_windows.py",
+                           "tools/aws/test_fetch_kinesisanalytics_maintenance_windows.py")
+
+    def test_the_flink_maintenance_windows_check_covers_the_helpers_and_the_botocore_its_fetcher_reads(self):
+        for path in ("tools/aws/fetch_sqs_redrive_permissions.py", "tools/aws/regen_partitions.py",
+                     "tools/aws/requirements.txt"):
+            self.calls.unlink(missing_ok=True)
+            result, calls = self.run_gate(self.changed_file(path + "\n"))
+            self.assertEqual(0, result.returncode, result.stderr)
+            self.assertIn("kinesisanalytics-maintenance-windows-verify", calls, path)
+
     def test_the_iam_quotas_check_covers_its_fetcher(self):
         self.assert_covers("iam-quotas-verify",
                            "src/main/resources/aws/iam-quotas.json",
@@ -508,11 +522,31 @@ class IamDataVerifyTest(unittest.TestCase):
                            "tools/aws/fetch_tag_policy_resource_types.py",
                            "tools/aws/test_fetch_tag_policy_resource_types.py")
 
-    def test_the_redshift_role_trust_check_covers_its_fetcher(self):
+    def test_the_redshift_role_trust_check_covers_its_files(self):
         self.assert_covers("redshift-role-trust-verify",
                            "src/main/resources/aws/redshift-role-trust.json",
-                           "tools/aws/fetch_redshift_role_trust.py",
                            "tools/aws/test_fetch_redshift_role_trust.py")
+
+    def test_the_fetcher_reading_trust_policies_selects_both_checks_that_use_it(self):
+        path = "tools/aws/fetch_redshift_role_trust.py"
+        result, calls = self.run_gate(self.changed_file(path + "\n"))
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual(["redshift-role-trust-verify", "scheduler-role-trust-verify"], calls)
+        workflow = (Path(__file__).resolve().parents[2] / ".github/workflows/iam-data-drift.yml").read_text(
+            encoding="utf-8")
+        self.assertIn(f"      - '{path}'\n", workflow)
+
+    def test_the_full_aws_access_check_covers_its_fetcher(self):
+        self.assert_covers("organizations-full-aws-access-verify",
+                           "src/main/resources/aws/organizations-full-aws-access.json",
+                           "tools/aws/fetch_organizations_full_aws_access.py",
+                           "tools/aws/test_fetch_organizations_full_aws_access.py")
+
+    def test_the_scheduler_role_trust_check_covers_its_fetcher(self):
+        self.assert_covers("scheduler-role-trust-verify",
+                           "src/main/resources/aws/scheduler-role-trust.json",
+                           "tools/aws/fetch_scheduler_role_trust.py",
+                           "tools/aws/test_fetch_scheduler_role_trust.py")
 
     def test_the_delegation_owner_check_covers_its_fetcher(self):
         self.assert_covers("iam-delegation-owner-permissions-verify",

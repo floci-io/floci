@@ -12,6 +12,7 @@ import io.floci.aws.testing.GlueServiceFixtures;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import io.vertx.core.Vertx;
 import jakarta.ws.rs.core.Response;
+import org.hamcrest.Matcher;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
@@ -29,6 +30,8 @@ import static io.floci.aws.services.athena.AthenaTableMetadataFixtures.TABLE;
 import static io.floci.aws.services.athena.AthenaTableMetadataFixtures.TOO_LONG_PATTERN;
 import static io.floci.aws.services.athena.AthenaTableMetadataFixtures.VIEW;
 import static io.floci.aws.services.athena.AthenaTableMetadataFixtures.VIEW_PATTERN;
+import static io.floci.aws.services.athena.AthenaTableMetadataFixtures.relayedMissingDatabase;
+import static io.floci.aws.services.athena.AthenaTableMetadataFixtures.relayedMissingTable;
 import static io.floci.aws.services.athena.AthenaTableMetadataFixtures.relayedRefusal;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -37,7 +40,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 
-/** ListTableMetadata over a real Glue catalog. */
+/** ListTableMetadata and GetTableMetadata over a real Glue catalog. */
 class AthenaTableMetadataServiceTest {
 
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
@@ -55,8 +58,10 @@ class AthenaTableMetadataServiceTest {
         athena = new AthenaService(new InMemoryStorageFactory(GlueServiceFixtures.ACCOUNT),
                 mock(FlociDuckClient.class), glue, mock(S3Service.class), AthenaTestConfigs.realQueries(),
                 mock(Vertx.class), mock(GlueViewDdlBuilder.class), wiring.regions(),
-                mock(AthenaIcebergStatements.class), mock(IamEnforcementFilter.class));
-        handler = new AthenaJsonHandler(athena, mock(AthenaNamedQueryService.class), MAPPER);
+                mock(AthenaIcebergStatements.class), mock(IamEnforcementFilter.class),
+                mock(AthenaPreparedStatements.class));
+        handler = new AthenaJsonHandler(athena, mock(AthenaNamedQueryService.class),
+                mock(AthenaPreparedStatements.class), MAPPER);
     }
 
     @Test
@@ -75,19 +80,80 @@ class AthenaTableMetadataServiceTest {
 
     @Test
     void anExpressionOver256CharactersIsRefused() {
-        AwsException refused = assertThrows(AwsException.class, () -> tableNames(TOO_LONG_PATTERN));
-
-        assertEquals("InvalidRequestException", refused.getErrorCode());
-        assertEquals(400, refused.getHttpStatus());
+        assertInvalidRequest(request("sales").put("Expression", TOO_LONG_PATTERN), GlueServiceFixtures.REGION);
     }
 
     @Test
     void aMalformedExpressionRelaysGluesRefusal() {
-        AwsException refused = assertThrows(AwsException.class, () -> tableNames(MALFORMED_PATTERN));
+        assertMetadataRefused("ListTableMetadata", request("sales").put("Expression", MALFORMED_PATTERN),
+                relayedRefusal());
+    }
 
-        assertEquals("MetadataException", refused.getErrorCode());
-        assertEquals(400, refused.getHttpStatus());
-        assertThat(refused.getMessage(), relayedRefusal());
+    @Test
+    void listingAMissingDatabaseRelaysGluesRefusal() {
+        assertMetadataRefused("ListTableMetadata", request("absent"), relayedMissingDatabase("absent"));
+    }
+
+    @Test
+    void aDatabaseWithoutTablesListsNone() throws Exception {
+        glue.createDatabase(new Database("bare"));
+
+        JsonNode page = list(request("bare"));
+        assertTrue(page.path("TableMetadataList").isArray());
+        assertEquals(List.of(), names(page));
+        assertFalse(page.has("NextToken"));
+    }
+
+    @Test
+    void theDefaultDatabaseListsNoTablesUntilItIsCreated() throws Exception {
+        for (String name : List.of("default", "DEFAULT")) {
+            assertEquals(List.of(), names(list(request(name))));
+        }
+
+        createTables("default", List.of(TABLE));
+        assertEquals(List.of(TABLE), names(list(request("default"))));
+    }
+
+    @Test
+    void aMissingDatabaseIsRefusedBeforeItsExpressionOrToken() throws Exception {
+        String token = token(list(request("sales").put("MaxResults", 1)));
+
+        for (ObjectNode request : List.of(request("absent").put("Expression", MALFORMED_PATTERN),
+                request("absent").put("NextToken", "not-a-token"), request("absent").put("NextToken", token))) {
+            assertMetadataRefused("ListTableMetadata", request, relayedMissingDatabase("absent"));
+        }
+    }
+
+    @Test
+    void aRequestOutsideTheModelIsRefusedBeforeItsMissingDatabase() {
+        for (ObjectNode request : List.of(request("absent").put("MaxResults", 51),
+                request("absent").put("NextToken", ""), request("absent").put("Expression", TOO_LONG_PATTERN))) {
+            assertInvalidRequest(request, GlueServiceFixtures.REGION);
+        }
+    }
+
+    @Test
+    void anUnknownCatalogIsRefusedBeforeItsMissingDatabase() {
+        for (String action : List.of("ListTableMetadata", "GetTableMetadata")) {
+            ObjectNode request = request("absent").put("CatalogName", "absent_catalog").put("TableName", TABLE);
+            assertRefused("InvalidRequestException", action, request, GlueServiceFixtures.REGION);
+        }
+    }
+
+    @Test
+    void readingATableReturnsItInAnyLetterCase() throws Exception {
+        JsonNode table = call("GetTableMetadata", request("SALES").put("TableName", "Orders"),
+                GlueServiceFixtures.REGION);
+
+        assertEquals(TABLE, table.path("TableMetadata").path("Name").stringValue());
+    }
+
+    @Test
+    void readingAMissingTableRelaysGluesRefusal() {
+        for (String database : List.of("sales", "absent", "default")) {
+            assertMetadataRefused("GetTableMetadata", request(database).put("TableName", "absent_table"),
+                    relayedMissingTable());
+        }
     }
 
     @Test
@@ -203,9 +269,19 @@ class AthenaTableMetadataServiceTest {
         assertEquals("Invalid NextToken.", assertInvalidRequest(request, region).getMessage());
     }
 
+    private void assertMetadataRefused(String action, ObjectNode request, Matcher<String> message) {
+        AwsException refused = assertRefused("MetadataException", action, request, GlueServiceFixtures.REGION);
+        assertThat(refused.getMessage(), message);
+    }
+
     private AwsException assertInvalidRequest(ObjectNode request, String region) {
-        AwsException refused = assertThrows(AwsException.class, () -> list(request, region), request::toString);
-        assertEquals("InvalidRequestException", refused.getErrorCode());
+        return assertRefused("InvalidRequestException", "ListTableMetadata", request, region);
+    }
+
+    private AwsException assertRefused(String code, String action, ObjectNode request, String region) {
+        AwsException refused = assertThrows(AwsException.class, () -> call(action, request, region),
+                () -> action + " " + request);
+        assertEquals(code, refused.getErrorCode());
         assertEquals(400, refused.getHttpStatus());
         return refused;
     }
@@ -228,7 +304,11 @@ class AthenaTableMetadataServiceTest {
     }
 
     private JsonNode list(ObjectNode request, String region) throws Exception {
-        try (Response response = handler.handle("ListTableMetadata", request, region)) {
+        return call("ListTableMetadata", request, region);
+    }
+
+    private JsonNode call(String action, ObjectNode request, String region) throws Exception {
+        try (Response response = handler.handle(action, request, region)) {
             return MAPPER.valueToTree(response.getEntity());
         }
     }

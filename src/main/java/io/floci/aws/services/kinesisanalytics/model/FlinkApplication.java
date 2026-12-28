@@ -1,11 +1,14 @@
 package io.floci.aws.services.kinesisanalytics.model;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -111,6 +114,25 @@ public class FlinkApplication {
     // ListApplicationSnapshots, never embedded in ApplicationDetail.
     private Map<String, Snapshot> snapshots = new LinkedHashMap<>();
 
+    // CloudWatchLoggingOptions and ApplicationConfiguration.VpcConfigurations. The lists are replaced, never changed.
+    @JsonInclude(JsonInclude.Include.NON_EMPTY)
+    private List<LoggingOption> loggingOptions = List.of();
+    @JsonInclude(JsonInclude.Include.NON_EMPTY)
+    private List<VpcConfiguration> vpcConfigurations = List.of();
+
+    // The start of the 8 hour maintenance window, HH:mm in UTC. Null until UpdateApplicationMaintenanceConfiguration
+    // sets it.
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String maintenanceWindowStartTime;
+
+    // What the application was in each version a later one replaced, oldest first. The list is replaced, never changed.
+    @JsonInclude(JsonInclude.Include.NON_EMPTY)
+    private List<ApplicationVersion> previousVersions = List.of();
+
+    // When the current version was made. Null on a record written before Floci kept it.
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private Instant versionCreateTimestamp;
+
     public FlinkApplication() {}
 
     public FlinkApplication(String applicationName, String applicationArn,
@@ -198,6 +220,76 @@ public class FlinkApplication {
     public Map<String, Snapshot> getSnapshots() { return snapshots; }
     public void setSnapshots(Map<String, Snapshot> snapshots) {
         this.snapshots = snapshots != null ? snapshots : new LinkedHashMap<>();
+    }
+
+    public List<LoggingOption> getLoggingOptions() { return loggingOptions; }
+    public void setLoggingOptions(List<LoggingOption> loggingOptions) {
+        this.loggingOptions = loggingOptions != null ? loggingOptions : List.of();
+    }
+
+    public List<VpcConfiguration> getVpcConfigurations() { return vpcConfigurations; }
+    public void setVpcConfigurations(List<VpcConfiguration> vpcConfigurations) {
+        this.vpcConfigurations = vpcConfigurations != null ? vpcConfigurations : List.of();
+    }
+
+    public String getMaintenanceWindowStartTime() { return maintenanceWindowStartTime; }
+    public void setMaintenanceWindowStartTime(String maintenanceWindowStartTime) {
+        this.maintenanceWindowStartTime = maintenanceWindowStartTime;
+    }
+
+    public List<ApplicationVersion> getPreviousVersions() { return previousVersions; }
+    public void setPreviousVersions(List<ApplicationVersion> previousVersions) {
+        this.previousVersions = previousVersions != null ? previousVersions : List.of();
+    }
+
+    public Instant getVersionCreateTimestamp() { return versionCreateTimestamp; }
+    public void setVersionCreateTimestamp(Instant versionCreateTimestamp) {
+        this.versionCreateTimestamp = versionCreateTimestamp;
+    }
+
+    /** What the application is in its current version. */
+    public ApplicationVersion currentVersion() {
+        return new ApplicationVersion(applicationVersionId, applicationStatus, serviceExecutionRole, codeS3Bucket,
+                codeS3Key, codeS3ObjectVersion, parallelism, snapshotsEnabled, environmentProperties, loggingOptions,
+                vpcConfigurations, versionCreateTimestamp, lastUpdateTimestamp);
+    }
+
+    /** Makes what was changed since {@code replaced} was taken the application's next version. */
+    public void startNextVersion(ApplicationVersion replaced, Instant now) {
+        List<ApplicationVersion> versions = new ArrayList<>(previousVersions);
+        versions.add(replaced);
+        previousVersions = List.copyOf(versions);
+        applicationVersionId = replaced.applicationVersionId() + 1;
+        versionCreateTimestamp = now;
+        lastUpdateTimestamp = now;
+    }
+
+    /** The application as it was in {@code version}. The record it is read from is left alone. */
+    public FlinkApplication inVersion(ApplicationVersion version) {
+        FlinkApplication past = new FlinkApplication(applicationName, applicationArn, runtimeEnvironment,
+                version.serviceExecutionRole(), applicationMode);
+        past.applicationDescription = applicationDescription;
+        past.createTimestamp = createTimestamp;
+        past.maintenanceWindowStartTime = maintenanceWindowStartTime;
+        past.restore(version);
+        return past;
+    }
+
+    /** Puts back what {@code version} holds, as when a change made since it was taken is refused. */
+    public void restore(ApplicationVersion version) {
+        serviceExecutionRole = version.serviceExecutionRole();
+        applicationStatus = version.applicationStatus();
+        applicationVersionId = version.applicationVersionId();
+        codeS3Bucket = version.codeS3Bucket();
+        codeS3Key = version.codeS3Key();
+        codeS3ObjectVersion = version.codeS3ObjectVersion();
+        parallelism = version.parallelism();
+        snapshotsEnabled = version.snapshotsEnabled();
+        setEnvironmentProperties(version.environmentProperties());
+        setLoggingOptions(version.loggingOptions());
+        setVpcConfigurations(version.vpcConfigurations());
+        versionCreateTimestamp = version.createTimestamp();
+        lastUpdateTimestamp = version.lastUpdateTimestamp();
     }
 
     /** True when the application has a code artifact to deploy (S3 JAR), i.e. a job should run. */

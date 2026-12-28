@@ -3540,6 +3540,30 @@ def test_resource_keys_are_the_reference_keys_a_member_of_the_types_shape_names(
         "ec2:NetworkInterfaceID": {"member": "NetworkInterfaceId"}, "ec2:Vpc": {"member": "VpcId", "arn": "vpc"}}}}
 
 
+def test_an_arn_key_no_member_names_is_the_member_named_as_the_key_with_arn_after_it(monkeypatch):
+    model = {"shapes": {
+        "ServiceDeployment": {"type": "structure", "members": {
+            "serviceDeploymentArn": {"shape": "String"}, "clusterArn": {"shape": "String"},
+            "serviceArn": {"shape": "String"}, "alarmArn": {"shape": "Names"}}},
+        "String": {"type": "string"}, "Names": {"type": "list", "member": {"shape": "String"}}}}
+    monkeypatch.setattr(r, "load_models", lambda data, clients: {"ecs": model})
+    monkeypatch.setattr(r, "RECORD_KEY_SOURCES", {})
+    document = {"Name": "ecs", "ConditionKeys": [
+        {"Name": "ecs:cluster", "Types": ["ARN"]}, {"Name": "ecs:service", "Types": ["String"]},
+        {"Name": "ecs:alarm", "Types": ["ARN"]}, {"Name": "ecs:gateway", "Types": ["ARN"]}],
+        "Resources": [{"Name": "service-deployment",
+                       "ARNFormats": ["arn:${Partition}:ecs:${Region}:${Account}:service-deployment/${Id}"],
+                       "ConditionKeys": ["aws:ResourceTag/${TagKey}", "ecs:cluster", "ecs:service", "ecs:alarm",
+                                         "ecs:gateway"]}]}
+    # The member holds the ARN the key gives, read as it stands; a key typed as no ARN, a list member and an ARN key
+    # no such member names are left out.
+    expected = {"ecs": {"service-deployment": {"ecs:cluster": {"member": "clusterArn"}}}}
+    assert r.resource_keys([document], Path("."), {"ecs": ["ecs"]}) == expected
+    # In a namespace STRUCTURE_KEYS opts in, the member holding the ARN goes before a structure's reading.
+    monkeypatch.setattr(r, "STRUCTURE_KEYS", ("ecs",))
+    assert r.resource_keys([document], Path("."), {"ecs": ["ecs"]}) == expected
+
+
 def test_a_key_no_member_names_may_name_a_field_of_a_structure_the_types_shape_holds(monkeypatch):
     model = {"shapes": {
         "Instance": {"type": "structure", "members": {
@@ -5177,6 +5201,16 @@ def test_the_vendored_table_reads_create_token_with_iam_on_the_application_its_c
         {"types": ["Application"], "arn": "clientId"}]
 
 
+def test_the_vendored_table_reads_the_cluster_service_and_daemon_keys_from_the_arns_ecs_records_hold():
+    keys = json.loads(r.OUTPUT.read_text(encoding="utf-8"))["resourceKeys"]
+    by_service = {"ecs:cluster": {"member": "clusterArn"}, "ecs:service": {"member": "serviceArn"}}
+    assert keys["ecs"] == {
+        "daemon-deployment": {"ecs:cluster": {"member": "clusterArn"}},
+        "daemon-revision": {"ecs:cluster": {"member": "clusterArn"}, "ecs:daemon": {"member": "daemonArn"}},
+        "service-deployment": by_service, "service-revision": by_service}
+    assert keys["ec2"]["capacity-reservation"]["ec2:PlacementGroup"] == {"member": "PlacementGroupArn"}
+
+
 def test_a_creates_subject_can_be_its_sole_arn_variable_for_an_abbreviated_type():
     formats = {"db": "arn:${Partition}:svc:${Region}:${Account}:db:${DbInstanceName}",
                "pg": "arn:${Partition}:svc:${Region}:${Account}:pg:${ParameterGroupName}"}
@@ -6007,6 +6041,39 @@ def test_paired_added_and_removed_id_lists_both_name_acted_on_resources():
         {"type": "security-group", "fill": {"SecurityGroupId": "RemoveSecurityGroupIds[]"}}]
     shapes["RemoveSecurityGroupIds"] = "UnrelatedList"
     assert len(r.resources_for("ec2:ModifyVpcEndpoint", ["security-group"], formats, named, shapes=shapes)) == 1
+
+
+def test_a_required_arn_of_the_type_leaves_no_open_row_of_it_beside_it():
+    # WAF's GetSampledRequests gives a WebAclArn and a Scope: the scope alone would be every web ACL under it.
+    formats = {"acl": "arn:${Partition}:svc:${Region}:${Account}:${Scope}/acl/${Name}/${Id}",
+               "topic": "arn:${Partition}:svc:${Region}:${Account}:topic/${ClusterName}/${TopicName}"}
+
+    def read(kind: str, required: list[str], **fields: str) -> list[dict]:
+        service = model({"GetThing": fields})
+        service["shapes"]["GetThingIn"]["required"] = required
+        return r.read_resources("svc:GetThing", [kind], formats, {"svc": service})
+
+    by_arn = [{"types": ["acl"], "arn": "AclArn"}]
+    open_row = {"type": "acl", "fill": {"Scope": "Scope"}}
+    assert read("acl", ["AclArn", "Scope"], AclArn="String", Scope="String") == by_arn
+    assert read("acl", ["ResourceArn"], ResourceArn="String", Scope="String") == [
+        {"types": ["acl"], "arn": "ResourceArn"}]
+    # A request that may leave the ARN out is still checked by what else it gives.
+    assert open_row in read("acl", ["Scope"], AclArn="String", Scope="String")
+
+    # The row naming the resource itself, one with a condition, one of another type and one beside another thing's ARN
+    # stay.
+    for row in ({"type": "acl", "fill": {"Scope": "Scope", "Id": "Id"}}, {**open_row, "when": {"Kind": "ACL"}},
+                {"type": "topic", "fill": {"ClusterName": "ClusterName"}}):
+        assert r.without_open_beside_arn([*by_arn, row], formats, {"AclArn"}, set()) == [*by_arn, row]
+    beside = [{"types": ["topic"], "arn": "ClusterArn"}, {"type": "topic", "fill": {"ClusterName": "ClusterName"}}]
+    assert r.without_open_beside_arn(beside, formats, {"ClusterArn"}, set()) == beside
+
+    # An identifier botocore's pattern makes an ARN is one; one that may be a name is not.
+    identified = [{"types": ["acl"], "arn": "AclIdentifier"}]
+    given, required = [*identified, open_row], {"AclIdentifier"}
+    assert r.without_open_beside_arn(given, formats, required, {"AclIdentifier"}) == identified
+    assert r.without_open_beside_arn(given, formats, required, set()) == given
 
 
 def test_nested_record_id_finds_only_containing_and_adjacent_resource_types():

@@ -1301,15 +1301,18 @@ class EmrServiceContainerStepsTest {
         fixture.runLastStepThread();
 
         // Its nodes hold its certificates, with its own ssl-server.xml and ssl-client.xml properties, and their
-        // NodeManagers serve the shuffle over TLS, but where a node's group says otherwise.
+        // NodeManagers serve the shuffle over TLS, but where a node's group says otherwise; its emr-7.5.0's JobHistory
+        // server serves HTTPS too.
         ClusterStorage.Yarn yarn = fixture.clusterStorage.yarns.get(0);
         assertEquals(new ClusterStorage.Tls("arn:aws:s3:::certificates/artifacts/certs.zip",
                 Map.of("ssl.server.exclude.cipher.list", "TLS_RSA_WITH_AES_128_CBC_SHA"),
                 Map.of("ssl.client.truststore.reload.interval", "5000")), yarn.tls());
-        assertEquals(Map.of(EmrService.SHUFFLE_SSL, "true"), yarn.mapredSite());
+        assertEquals(Map.of(EmrService.SHUFFLE_SSL, "true", EmrService.JOB_HISTORY_HTTP_POLICY, EmrService.HTTPS_ONLY),
+                yarn.mapredSite());
         ClusterStorage.Node coreNode = yarn.nodes().stream().filter(ClusterStorage.Node::core).findFirst()
                 .orElseThrow();
-        assertEquals(Map.of(EmrService.SHUFFLE_SSL, "false"), coreNode.mapredSite());
+        assertEquals(Map.of(EmrService.SHUFFLE_SSL, "false", EmrService.JOB_HISTORY_HTTP_POLICY,
+                EmrService.HTTPS_ONLY), coreNode.mapredSite());
         assertEquals(new ClusterStorage.Tls("arn:aws:s3:::certificates/artifacts/certs.zip",
                 Map.of("ssl.server.exclude.cipher.list", "TLS_RSA_WITH_AES_256_CBC_SHA"),
                 Map.of("ssl.client.truststore.reload.interval", "5000")), coreNode.tls());
@@ -1376,6 +1379,73 @@ class EmrServiceContainerStepsTest {
         assertEquals(Map.of(), fixture.clusterStorage.yarns.get(2).hdfsSite());
         assertEquals(Map.of("dfs.http.policy", "HTTP_ONLY"), fixture.clusterStorage.yarns.get(3).hdfsSite());
         assertEquals(4, fixture.clusterStorage.yarns.size());
+    }
+
+    @Test
+    void aClustersYarnAndJobHistoryServeTheirWebInterfacesOverTlsFromEmr730WithItsPemCertificates() {
+        fixture.clusterStorage.ownNetwork = true;
+        service.createSecurityConfiguration("pem", """
+                {"EncryptionConfiguration": {"EnableInTransitEncryption": true, "EnableAtRestEncryption": false,
+                  "InTransitEncryptionConfiguration": {"TLSCertificateConfiguration": {
+                    "CertificateProviderType": "PEM", "S3Object": "s3://certificates/certs.zip"}}}}""", REGION);
+        List<EmrCluster> released = new ArrayList<>();
+        for (String release : List.of("emr-7.3.0", "emr-7.2.0")) {
+            EmrCluster requested = cluster(release, true, sparkStep(release, "CONTINUE"));
+            requested.setReleaseLabel(release);
+            requested.setSecurityConfiguration("pem");
+            released.add(service.runJobFlow(requested, REGION));
+            fixture.runLastStepThread();
+        }
+        // A cluster whose own yarn-site and mapred-site keep HTTP, and one whose core group's own yarn-site does.
+        EmrCluster own = cluster("own", true, sparkStep("own", "CONTINUE"));
+        own.setSecurityConfiguration("pem");
+        own.setConfigurations("""
+                [{"Classification": "yarn-site", "Properties": {"yarn.http.policy": "HTTP_ONLY"}},
+                 {"Classification": "mapred-site", "Properties": {
+                   "mapreduce.jobhistory.http.policy": "HTTP_ONLY"}}]""");
+        service.runJobFlow(own, REGION);
+        fixture.runLastStepThread();
+        EmrCluster group = cluster("group", true, sparkStep("group", "CONTINUE"));
+        group.setSecurityConfiguration("pem");
+        EmrInstanceGroup core = group("CORE", 1);
+        core.setConfigurations(
+                "[{\"Classification\": \"yarn-site\", \"Properties\": {\"yarn.http.policy\": \"HTTP_ONLY\"}}]");
+        group.setInstanceGroups(new ArrayList<>(List.of(group("MASTER", 1), core)));
+        service.runJobFlow(group, REGION);
+        fixture.runLastStepThread();
+
+        // From emr-7.3.0, its YARN daemons and JobHistory server serve HTTPS alone, and its steps' jobs know it.
+        Map<String, String> https = Map.of(EmrService.YARN_HTTP_POLICY, EmrService.HTTPS_ONLY);
+        ClusterStorage.Yarn tls = fixture.clusterStorage.yarns.get(0);
+        assertEquals(https, tls.yarnSite());
+        assertEquals(EmrService.HTTPS_ONLY, tls.mapredSite().get(EmrService.JOB_HISTORY_HTTP_POLICY));
+        assertTrue(EmrClusterStorage.yarnHttps(tls));
+        assertTrue(EmrClusterStorage.jobHistoryHttps(tls));
+        assertEquals(EmrService.HTTPS_ONLY, runner.jobs.get(0).mapredSite().get(EmrService.JOB_HISTORY_HTTP_POLICY));
+        // Before it, they serve HTTP, as its shuffle and HDFS take TLS all the same.
+        ClusterStorage.Yarn before = fixture.clusterStorage.yarns.get(1);
+        assertEquals(Map.of(), before.yarnSite());
+        assertEquals(Map.of(EmrService.SHUFFLE_SSL, "true"), before.mapredSite());
+        assertNull(runner.jobs.get(1).mapredSite().get(EmrService.JOB_HISTORY_HTTP_POLICY));
+        // The cluster's own policies take the place of the configuration's.
+        ClusterStorage.Yarn kept = fixture.clusterStorage.yarns.get(2);
+        assertEquals(Map.of(EmrService.YARN_HTTP_POLICY, "HTTP_ONLY"), kept.yarnSite());
+        assertFalse(EmrClusterStorage.yarnHttps(kept));
+        assertFalse(EmrClusterStorage.jobHistoryHttps(kept));
+        // A core node whose group keeps HTTP runs its NodeManager so, as the primary node's YARN serves HTTPS.
+        ClusterStorage.Yarn grouped = fixture.clusterStorage.yarns.get(3);
+        assertEquals(https, grouped.yarnSite());
+        ClusterStorage.Node coreNode = grouped.nodes().stream().filter(ClusterStorage.Node::core).findFirst()
+                .orElseThrow();
+        assertEquals(Map.of(EmrService.YARN_HTTP_POLICY, "HTTP_ONLY"), coreNode.yarnSite());
+        assertEquals(4, fixture.clusterStorage.yarns.size());
+        // Its interfaces on the primary node, on their HTTPS ports, those of YARN and the JobHistory server over HTTPS.
+        EmrService.WebInterfaces interfaces = service.webInterfaces(released.get(0)).orElseThrow();
+        assertTrue(interfaces.ports().contains(EmrServerlessSparkRunner.JOB_HISTORY_HTTPS_PORT), interfaces.toString());
+        assertFalse(interfaces.ports().contains(EmrServerlessSparkRunner.JOB_HISTORY_WEB_PORT), interfaces.toString());
+        assertTrue(interfaces.tlsPorts().containsAll(List.of(EmrClusterStorage.RESOURCE_MANAGER_WEB_PORT,
+                EmrServerlessSparkRunner.JOB_HISTORY_HTTPS_PORT)), interfaces.toString());
+        assertFalse(interfaces.tlsPorts().contains(EmrServerlessSparkRunner.SPARK_HISTORY_WEB_PORT));
     }
 
     @Test
@@ -1532,6 +1602,30 @@ class EmrServiceContainerStepsTest {
                 fixture.clusterStorage.yarns);
         assertEquals(hdfsStorage(cluster).withYarn("ip-10-0-0-1.ec2.internal",
                 EmrServiceFixture.RecordingStorage.FLOCI_ON_NETWORK), job.storage());
+    }
+
+    @Test
+    void theNodeManagersOfAClusterWithHiveServeTezsOwnShuffleFromEmr6110() {
+        fixture.clusterStorage.ownNetwork = true;
+        Map<String, Boolean> tezShuffle = new LinkedHashMap<>();
+        for (String release : List.of("emr-6.11.0", "emr-6.10.0", "pig")) {
+            EmrCluster requested = cluster(release, true, sparkStep(release, "CONTINUE"));
+            if (release.equals("pig")) {
+                requested.setApplications(PIG);
+            } else {
+                requested.setReleaseLabel(release);
+                requested.setApplications("[{\"Name\": \"Hive\"}, {\"Name\": \"Spark\"}]");
+            }
+            service.runJobFlow(requested, REGION);
+            while (fixture.stepThreadsWaiting() > 0) {
+                fixture.runStepThread();
+            }
+            tezShuffle.put(release, fixture.clusterStorage.yarns.getLast().tezShuffle());
+        }
+
+        // "Enabled Tez Shuffle Handler by default for Hive on Tez jobs", from emr-6.11.0; Pig's Tez alone keeps
+        // MapReduce's.
+        assertEquals(Map.of("emr-6.11.0", true, "emr-6.10.0", false, "pig", false), tezShuffle);
     }
 
     @Test

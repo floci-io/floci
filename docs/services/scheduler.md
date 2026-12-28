@@ -35,9 +35,11 @@ background dispatcher fires schedule targets on time. Supported expressions:
   honors `ScheduleExpressionTimezone`. Day-of-week is `1-7` or `SUN-SAT`, so
   `2` is Monday and `cron(30 2 ? * 2#1 *)` is the first Monday of the month.
 
-`CreateSchedule` and `UpdateSchedule` validate expression syntax and require
-`Target.RoleArn` to be an IAM role ARN. Invalid values return HTTP 400 with
-`ValidationException`, including when a Step Functions task calls Scheduler.
+`CreateSchedule` and `UpdateSchedule` check the whole request against the API model, including when a Step
+Functions task calls Scheduler. A value of the wrong JSON type returns a `SerializationException`. A missing member
+or a value outside the model's limits returns a `ValidationException` that names up to ten of them. Of
+`EcsParameters`, only the limits of `TaskDefinitionArn` and `NetworkConfiguration` are checked. An expression that
+Scheduler cannot read returns a `ValidationException` too.
 A `Target.RoleArn` of another account returns HTTP 403 with `AccessDeniedException`.
 A `Target.RoleArn` of another partition than the schedule's Region returns a `ValidationException`. With IAM
 enforcement on, so does a role that does not exist or that does not trust `scheduler.amazonaws.com`. An

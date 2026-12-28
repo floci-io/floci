@@ -4,7 +4,7 @@
 **Endpoint:** `http://localhost:4566/` (SigV4 service `globalaccelerator`)
 
 Floci emulates the Global Accelerator management plane: standard accelerators, listeners,
-endpoint groups, accelerator attributes and resource tags. The anycast data plane is not
+endpoint groups, accelerator attributes, cross-account attachments and resource tags. The anycast data plane is not
 emulated, so the static IP addresses and DNS names Floci hands out route no traffic.
 
 ## Supported Actions
@@ -31,9 +31,16 @@ emulated, so the static IP addresses and DNS names Floci hands out route no traf
 | `ListEndpointGroups` | List a listener's endpoint groups |
 | `AddEndpoints` | Add endpoints to an endpoint group |
 | `RemoveEndpoints` | Remove endpoints from an endpoint group |
-| `TagResource` | Tag an accelerator, listener or endpoint group |
-| `UntagResource` | Remove tags from an accelerator, listener or endpoint group |
-| `ListTagsForResource` | List the tags on an accelerator, listener or endpoint group |
+| `CreateCrossAccountAttachment` | Share endpoints or address ranges with other accounts or accelerators |
+| `DescribeCrossAccountAttachment` | Read a cross-account attachment |
+| `UpdateCrossAccountAttachment` | Rename an attachment or change its principals and resources |
+| `DeleteCrossAccountAttachment` | Delete an attachment and the endpoints only it permitted |
+| `ListCrossAccountAttachments` | List the calling account's attachments |
+| `ListCrossAccountResources` | List the resources an account shares with the caller |
+| `ListCrossAccountResourceAccounts` | List the accounts that share resources with the caller |
+| `TagResource` | Tag an accelerator, listener, endpoint group or attachment |
+| `UntagResource` | Remove tags from an accelerator, listener, endpoint group or attachment |
+| `ListTagsForResource` | List the tags on an accelerator, listener, endpoint group or attachment |
 <!-- floci:actions:end -->
 
 ## ARNs and Regions
@@ -66,6 +73,20 @@ advertises, exposed in `IpSets`, plus a `DnsName` of the documented form
 `a{16 hex}.awsglobalaccelerator.com`. A `DUAL_STACK` accelerator additionally carries an IPv6
 `IpSet` and a `DualStackDnsName`. Passing `IpAddresses` on `CreateAccelerator` (the BYOIP
 case) pins those addresses instead.
+
+## Cross-Account Attachments
+
+An attachment lists resources of its owner's account and the principals, account IDs or accelerator ARNs of
+other accounts, that may use them. An endpoint whose ARN names another account needs the `AttachmentArn` of an
+attachment that lists it and the caller's account or accelerator. Without one, `AddEndpoints`,
+`CreateEndpointGroup` and `UpdateEndpointGroup` return `AccessDeniedException`.
+
+Removing a principal or a resource, or deleting the attachment, also removes the endpoints it permitted from
+the accelerators of other accounts, unless another attachment still permits them. An attachment holds up to 10
+principals and 500 resources.
+
+Floci has no BYOIP address pools, so a `Cidr` is stored and listed as given, and nothing checks that its owner
+provisioned it.
 
 ## Constraints
 
@@ -123,7 +144,6 @@ These operations return `UnknownOperationException` rather than a stub success:
 - BYOIP address pools (`ProvisionByoipCidr`, `AdvertiseByoipCidr`, `DeprovisionByoipCidr`,
   `WithdrawByoipCidr`, `ListByoipCidrs`). `CreateAccelerator` still honours an `IpAddresses`
   list, so a BYOIP address can be pinned without provisioning a pool.
-- Cross-account attachments (`CreateCrossAccountAttachment` and friends)
 
 `ListAccelerators`, `ListListeners` and `ListEndpointGroups` support `MaxResults` (1–100, default
 10) and `NextToken`. Each token is opaque and scoped to its operation and parent, so a token minted
@@ -133,7 +153,8 @@ no minimum, so an omitted or empty `NextToken` reads as the first page rather th
 
 Other gaps are worth calling out:
 
-- `IdempotencyToken` is accepted but not deduplicated, so repeating a create produces a
+- `CreateCrossAccountAttachment` returns the attachment its `IdempotencyToken` already created. For the other
+  resources the token is accepted but not deduplicated, so repeating a create produces a
   second resource.
 - `AddEndpoints` returns the endpoint group's whole endpoint list rather than only the
   endpoints the call added.

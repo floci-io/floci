@@ -55,7 +55,7 @@ class AutoScalingCapacitySuspensionTest {
         service.saveAutoScalingGroupIfPresent(group);
         ec2 = mock(Ec2Service.class);
         service.ec2Service = ec2;
-        reconciler = new AutoScalingReconciler(service, ec2, mock(ElbV2Service.class));
+        reconciler = AutoScalingReconcilers.create(service, ec2, mock(ElbV2Service.class));
         when(ec2.instanceContainerLiveness(anyString())).thenReturn(ContainerLiveness.RUNNING);
         when(ec2.describeInstances(eq(REGION), anyList(), isNull()))
                 .thenReturn(List.of(reservation("i-original")));

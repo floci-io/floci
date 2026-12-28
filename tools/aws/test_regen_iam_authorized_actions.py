@@ -6201,6 +6201,70 @@ def test_words_after_the_verb_of_a_required_permission_name_the_member_it_is_nee
          "callerPolicyWhenChained": False}]}}
 
 
+NAMES_DOCUMENTATION = (
+    "<p>The names of the contact attributes to return.</p> <p>A request that specifies one or more names also requires "
+    "permission for <code>ses:GetContact</code> on the contact list, in addition to <code>ses:ListContacts</code>. "
+    "Without that permission, the request fails with an <code>AccessDeniedException</code>.</p>")
+FILTER_DOCUMENTATION = (
+    "<p>This filter selects contacts by their attribute values. A <code>ListContacts</code> request that contains this "
+    "filter therefore also requires permission for <code>ses:GetContact</code> on the contact list, in addition to "
+    "<code>ses:ListContacts</code>.</p>")
+
+
+def contacts_document(names: str = NAMES_DOCUMENTATION, listed: tuple[str, ...] = ("ListContacts", "GetContact"),
+                      kind: str = "contact-list") -> tuple[dict, dict]:
+    """SES's reference listing ListContacts as authorized by `listed`, its other action on `kind`, and botocore's v2
+    model of its request, whose names are documented as `names` says, holding a filter that holds itself."""
+    document = {"Name": "ses", "Operations": [{"Name": "ListContacts", "SDK": [{"Name": "sesv2"}],
+                                               "AuthorizedActions": [{"Service": "ses", "Name": name}
+                                                                     for name in listed]}],
+                "Actions": [{"Name": "ListContacts", "Resources": [{"Name": "contact-list"}]},
+                            {"Name": "GetContact", "Resources": [{"Name": kind}]}]}
+    model = {"operations": {"ListContacts": {"input": {"shape": "ListContactsRequest"}}}, "shapes": {
+        "String": {"type": "string"}, "Names": {"type": "list", "member": {"shape": "String"}},
+        "ListContactsRequest": {"type": "structure", "members": {
+            "ContactListName": {"shape": "String", "location": "uri", "documentation": names},
+            "Filter": {"shape": "ListContactsFilter", "documentation": "<p>A filter.</p>"},
+            "AttributesToGet": {"shape": "Names", "documentation": names}}},
+        "ListContactsFilter": {"type": "structure", "members": {
+            "FilteredStatus": {"shape": "String"},
+            "AttributeFilter": {"shape": "AttributeFilter", "documentation": FILTER_DOCUMENTATION}}},
+        "AttributeFilter": {"type": "structure", "members": {
+            "LogicalOperator": {"shape": "String"}, "Nested": {"shape": "AttributeFilter"}}}}}
+    return document, {"sesv2": model}
+
+
+def test_a_member_documented_as_also_requiring_a_permission_needs_it_where_the_request_gives_the_member():
+    document, models = contacts_document()
+    needed = [{"action": "ses:GetContact", "member": member, "types": ["contact-list"],
+               "callerPolicyWhenChained": False} for member in ("AttributesToGet.*", "Filter.AttributeFilter.*")]
+    assert r.documented_member_companions([document], models) == {"ses": {"ListContacts": needed}}
+    assert r.companions([document], None, models=models) == {"ses": {"ListContacts": needed}}
+    built = anchored()
+    built["companions"] = {"ses": {"ListContacts": needed}}
+    assert r.validate(built, []) == []
+    assert json.loads(r.OUTPUT.read_text())["companions"]["ses"]["ListContacts"] == needed
+    # One another reading gives the operation is left to it.
+    assert r.documented_member_companions([document], models, {"ses": {"ListContacts": [
+        {"action": "ses:GetContact"}]}}) == {}
+
+
+def test_a_member_documented_for_another_operation_gives_this_one_nothing():
+    document, models = contacts_document(NAMES_DOCUMENTATION.replace("ses:ListContacts", "ses:ListContactLists"))
+    assert [companion["member"] for companion in r.documented_member_companions([document], models)["ses"][
+        "ListContacts"]] == ["Filter.AttributeFilter.*"]
+
+
+@pytest.mark.parametrize("changed, message", [
+    ({"listed": ("ListContacts",)}, "which the reference does not list for the operation"),
+    ({"kind": "identity"}, "on the contact list, which is no type the reference gives both"),
+])
+def test_a_member_documented_as_requiring_what_the_reference_does_not_give_fails_the_generation(changed, message):
+    document, models = contacts_document(**changed)
+    with pytest.raises(ValueError, match=message):
+        r.documented_member_companions([document], models)
+
+
 def copy_document(operation: str = "CopyDistribution", items: tuple[str, ...] = (
         "GetDistribution", "CreateDistribution", "CopyDistribution")) -> tuple[dict, dict]:
     """CloudFront's reference listing `operation` for the `cloudfront` client as authorized by its own action and each
@@ -8069,6 +8133,63 @@ def test_an_operation_an_example_allows_beside_creating_a_service_linked_role_ha
     # A role creation allowed on any role, under no condition naming its service, names no role an operation creates.
     assert created_roles(led=[{"page": ROLE_PAGE, "examples": KEY_USE_LED}]) == {}
     assert created_roles(led=_role_led({**ROLE_STATEMENT, "condition": {}}, ROLE_UPDATE)) == {}
+
+
+
+STACK_REFERENCE = [service("dynamodb", {}, ["GetItem"])]
+STACK_MODEL = {"operations": {"EnableKinesisStreamingDestination": {}, "DisableKinesisStreamingDestination": {}}}
+STACK_HANDLERS = {"AWS::DynamoDB::Table": {"handlers": {
+    "create": ["dynamodb:CreateTable", "dynamodb:EnableKinesisStreamingDestination"],
+    "update": ["dynamodb:DisableKinesisStreamingDestination"]}}}
+STACK_EVIDENCE = "recorded against AWS at https://github.com/aws/aws-emulator-evaluation-suite/blob/main/check.py"
+
+
+def _stack_properties(monkeypatch, action="dynamodb:EnableKinesisStreamingDestination", evidence=STACK_EVIDENCE,
+                      documents=STACK_REFERENCE, handlers=STACK_HANDLERS):
+    monkeypatch.setattr(r, "MEASURED_STACK_PROPERTIES", {
+        ("AWS::DynamoDB::Table", "KinesisStreamSpecification"): (action, evidence)})
+    return r.stack_properties(documents, handlers, {"dynamodb": STACK_MODEL})
+
+
+def test_a_stack_property_puts_into_force_what_its_measured_operation_does(monkeypatch):
+    assert _stack_properties(monkeypatch) == {
+        "AWS::DynamoDB::Table": {"KinesisStreamSpecification": "dynamodb:EnableKinesisStreamingDestination"}}
+    # A reference without the action's namespace reads nothing.
+    assert _stack_properties(monkeypatch, documents=[service("s3", {}, ["GetObject"])]) == {}
+
+
+@pytest.mark.parametrize("change, refusal", [
+    ({"evidence": "recorded against AWS"}, "no link to its evidence"),
+    ({"action": "dynamodb:EnableKinesisStreaming"}, "botocore's dynamodb model has no operation"),
+    ({"action": "dynamodb:DisableKinesisStreamingDestination"}, "does not give its create handler"),
+    ({"handlers": {}}, "does not give its create handler"),
+])
+def test_a_measured_stack_property_the_sources_do_not_bear_out_fails(monkeypatch, change, refusal):
+    with pytest.raises(ValueError, match=refusal):
+        _stack_properties(monkeypatch, **change)
+
+
+def test_a_stack_property_that_is_no_action_of_a_resource_type_fails_validation():
+    document = anchored()
+    assert not [problem for problem in r.validate({**document, "stackProperties": {"AWS::DynamoDB::Table": {
+        "KinesisStreamSpecification": "dynamodb:EnableKinesisStreamingDestination"}}}, [])
+                if "stackProperties" in problem]
+    for properties in ({"AWS::DynamoDB::Table": {"KinesisStreamSpecification": "EnableKinesisStreamingDestination"}},
+                       {"AWS::DynamoDB::Table": {}}, {"DynamoDB::Table": {"KinesisStreamSpecification": "dynamodb:X"}},
+                       {"AWS::DynamoDB::Table": {"kinesisStreamSpecification": "dynamodb:X"}}):
+        assert any(problem.startswith("stackProperties ")
+                   for problem in r.validate({**document, "stackProperties": properties}, [])), properties
+
+
+def test_the_vendored_file_has_a_stack_table_declaring_kinesis_streaming_enable_it():
+    vendored = json.loads(r.OUTPUT.read_text())["stackProperties"]
+    assert vendored["AWS::DynamoDB::Table"]["KinesisStreamSpecification"] == \
+        "dynamodb:EnableKinesisStreamingDestination"
+
+
+def test_the_measured_stack_properties_hold_on_the_vendored_handler_permissions():
+    assert r.stack_properties(STACK_REFERENCE, None, {"dynamodb": STACK_MODEL}) == {
+        "AWS::DynamoDB::Table": {"KinesisStreamSpecification": "dynamodb:EnableKinesisStreamingDestination"}}
 
 
 def test_an_operation_named_for_the_deed_creating_the_role_creates_it_whatever_its_request_holds():

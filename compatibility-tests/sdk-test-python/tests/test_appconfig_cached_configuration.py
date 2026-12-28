@@ -36,6 +36,10 @@ def test_cached_configuration_response(aws_config, client_config, unique_name,
             ApplicationId=app, ConfigurationProfileId=profile,
             Content=content, ContentType=content_type,
         )["VersionNumber"]
+        cleanup.callback(
+            client.delete_hosted_configuration_version, ApplicationId=app,
+            ConfigurationProfileId=profile, VersionNumber=version,
+        )
         client.start_deployment(
             ApplicationId=app, EnvironmentId=env, ConfigurationProfileId=profile,
             ConfigurationVersion=str(version), DeploymentStrategyId="AppConfig.AllAtOnce",
@@ -67,6 +71,10 @@ def test_cached_configuration_response(aws_config, client_config, unique_name,
             ApplicationId=app, ConfigurationProfileId=profile,
             Content=b"changed", ContentType="text/plain",
         )["VersionNumber"]
+        cleanup.callback(
+            client.delete_hosted_configuration_version, ApplicationId=app,
+            ConfigurationProfileId=profile, VersionNumber=next_version,
+        )
         client.start_deployment(
             ApplicationId=app, EnvironmentId=env, ConfigurationProfileId=profile,
             ConfigurationVersion=str(next_version), DeploymentStrategyId="AppConfig.AllAtOnce",

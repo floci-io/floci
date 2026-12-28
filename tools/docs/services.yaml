@@ -229,6 +229,10 @@ services:
       - TagResourceByBody
       - TagResourcePut
       - UntagResourceByQuery
+  - service: amplifybackend
+    doc: docs/services/amplifybackend.md
+    sources:
+      - { path: services/amplifybackend/AmplifyBackendController.java, mode: rest }
   - service: amplifyuibuilder
     doc: docs/services/amplifyuibuilder.md
     sources:
@@ -546,6 +550,7 @@ deferred_handlers:
   - { path: services/cloudwatch/logs/CloudWatchLogsMetricFilterHandler.java }  # multi-table doc (nested handler, reached through CloudWatchLogsHandler)
   - { path: services/cloudwatch/logs/CloudWatchLogsDeliveryHandler.java }  # multi-table doc (nested handler, reached through CloudWatchLogsHandler)
   - { path: services/cloudwatch/logs/CloudWatchLogsQueryDefinitionHandler.java }  # multi-table doc (nested handler, reached through CloudWatchLogsHandler)
+  - { path: services/cloudwatch/metrics/CloudWatchDetectorsAndRulesHandler.java }  # multi-table doc (nested handler, reached through the two below)
   - { path: services/cloudwatch/metrics/CloudWatchMetricsJsonHandler.java }  # multi-table doc (nested handler)
   - { path: services/cloudwatch/metrics/CloudWatchMetricsQueryHandler.java }  # multi-table doc (nested handler)
   - { path: services/codebuild/CodeBuildJsonHandler.java }  # non-tabular doc (grouped/inline)
