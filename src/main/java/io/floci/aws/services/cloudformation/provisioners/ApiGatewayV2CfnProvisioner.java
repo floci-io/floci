@@ -941,12 +941,22 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
         // AuthorizationScopes from the template clears the route's scopes instead of keeping them.
         req.put("authorizationScopes", resolveStringListOrEmpty(props, "AuthorizationScopes", ctx.engine()));
         req.put("target", ctx.resolveOptional(props, "Target"));
+        Map<String, Object> requestParameters = routeParameters(props, ctx.engine());
+        req.put("requestParameters", requestParameters);
 
         Route route;
         if (r.getPhysicalId() == null) {
             route = apiGatewayV2Service.createRoute(region, apiId, req);
         } else {
             route = apiGatewayV2Service.updateRoute(region, apiId, r.getPhysicalId(), req);
+            // UpdateRoute only adds to and changes the parameters, so each one the template dropped is deleted.
+            for (String key : routeParameters(ctx.priorProperties(), ctx.priorEngine()).keySet()) {
+                if (!requestParameters.containsKey(key) && route.getRequestParameters() != null
+                        && route.getRequestParameters().containsKey(key)) {
+                    apiGatewayV2Service.deleteRouteRequestParameter(region, apiId, r.getPhysicalId(), key);
+                    route = apiGatewayV2Service.getRoute(region, apiId, r.getPhysicalId());
+                }
+            }
             Set<String> dropped = ctx.changes(ROUTE, props).dropped();
             if (dropped.contains("AuthorizerId") || dropped.contains("Target")) {
                 // UpdateRoute keeps a field it is not given, so a dropped one is cleared here and the
@@ -1174,6 +1184,29 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
     }
 
     // ── Stage ────────────────────────────────────────────────────────────────
+
+    /** A route's {@code RequestParameters} as CreateRoute takes them, empty when the template declares none. */
+    private static Map<String, Object> routeParameters(JsonNode props, CloudFormationTemplateEngine engine) {
+        Map<String, Object> parameters = new LinkedHashMap<>();
+        if (props == null || !props.hasNonNull("RequestParameters")) {
+            return parameters;
+        }
+        JsonNode declared = engine.resolveNodeOmittingNoValue(props.get("RequestParameters"));
+        if (declared == null) {
+            return parameters;
+        }
+        for (Map.Entry<String, JsonNode> parameter : declared.properties()) {
+            Map<String, Object> constraints = new HashMap<>();
+            JsonNode required = parameter.getValue().path("Required");
+            if (!required.isMissingNode() && !required.isNull()) {
+                String text = JsonNodes.asText(required);
+                // CloudFormation takes a boolean written as a string, and API Gateway refuses anything else.
+                constraints.put("required", "true".equals(text) || "false".equals(text) ? Boolean.valueOf(text) : text);
+            }
+            parameters.put(parameter.getKey(), constraints);
+        }
+        return parameters;
+    }
 
     private void provisionStage(StackResource r, JsonNode props, ProvisionContext ctx) {
         CloudFormationTemplateEngine engine = ctx.engine();
