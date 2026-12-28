@@ -1794,7 +1794,12 @@ public class IamConditionContextResolver {
                         names.retainAll(named);
                         names.removeIf(name -> pairs.get(name) == null);
                     }
-                    addConditions(conditions, key, names, arns, null, null, true);
+                    // A key the table gives a value for a name takes that value where the request has the member of
+                    // that name, and nothing for another: Payment Cryptography's ExportDukptInitialKey, true where an
+                    // export carries the ExportDukptInitialKey of its ExportAttributes.
+                    Map<String, String> taken = RequestConditionKeys.memberValues(action, key);
+                    addConditions(conditions, key, taken.isEmpty() ? names
+                            : names.stream().map(taken::get).filter(Objects::nonNull).toList(), arns, null, null, true);
                     continue;
                 }
                 pairs.forEach((variable, found) -> {

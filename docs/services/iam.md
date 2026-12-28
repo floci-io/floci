@@ -6102,13 +6102,20 @@ floci populates:
   [RootCertificatePublicKey, TrustedCertificatePublicKey, Tr34KeyBlock, ...]", read as the name of the member of
   `KeyMaterial` the request gives (`memberNames`). Each row's operations must be the ones the Service Reference lists
   its key on. `tools/aws/fetch_payment_cryptography_conditions.py` vendors the rows into `keys`, and
-  `tools/aws/regen_request_condition_keys.py` reads them (`CONDITION_SOURCES`). Two keys stay unread, for want of a
-  source naming a member: `payment-cryptography:RequestAlias`, "aliases in the request", whose user guide says only that
-  an alias identifies a key "in most key management (control plane) operations, and in cryptographic (data plane)
-  operations"; and `payment-cryptography:ExportDukptInitialKey`, "whether the request is to export a DUKPT initial key",
-  which the guide's `export-key` example gives as `--export-attributes 'ExportDukptInitialKey={...}'`, and which no
-  reading of the request takes as true for a member it carries. The fetcher writes both rows apart (`unread`), so the
-  drift check sees a change to either.
+  `tools/aws/regen_request_condition_keys.py` reads them (`CONDITION_SOURCES`). It gives
+  `payment-cryptography:ExportDukptInitialKey` on `ExportKey` as "whether the request is to export a DUKPT initial key",
+  and the user guide's [page on exporting
+  keys](https://docs.aws.amazon.com/payment-cryptography/latest/userguide/keys-export.html) shows one under "Export
+  DUKPT Initial Keys (IPEK/IK)", whose `export-key` sample carries `--export-attributes
+  'ExportDukptInitialKey={KeySerialNumber=12345678901234560001}'`, botocore's `ExportAttributes.ExportDukptInitialKey`,
+  "Parameter information for IPEK export". The key is `true` on an export carrying that member, read as the name of a
+  member of its `ExportAttributes` (`memberNames`) for which the table gives the value `true` (`memberValues`), and
+  holds no value on one carrying other attributes or none, as no page says what such a request holds, the way Secrets
+  Manager's "whether" keys hold none where their member is absent. One key stays unread, for want of a source naming a
+  member: `payment-cryptography:RequestAlias`, "aliases in the request", whose user guide says only that an alias
+  identifies a key "in most key management (control plane) operations, and in cryptographic (data plane) operations",
+  and which neither AWS's emulator nor its evaluation suite reads. The fetcher writes its row apart (`unread`), so the
+  drift check sees a change to it.
 - `ecs:namespace`: the ARN of the Cloud Map namespace a `CreateService` or `UpdateService` names in its
   `serviceConnectConfiguration.namespace`, or a `ListServicesByNamespace` in its `namespace`, which botocore documents
   as "The namespace name or full Amazon Resource Name (ARN) of the Cloud Map namespace". A request naming the

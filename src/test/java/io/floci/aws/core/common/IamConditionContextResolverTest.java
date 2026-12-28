@@ -606,6 +606,31 @@ class IamConditionContextResolverTest {
     }
 
     /**
+     * Payment Cryptography's ExportDukptInitialKey, "whether the request is to export a DUKPT initial key", is true on
+     * an export carrying the ExportDukptInitialKey of its ExportAttributes, as the user guide's sample of exporting one
+     * does, and holds nothing on an export carrying other attributes, or none.
+     */
+    @Test
+    void paymentCryptographyExportIsOfADukptInitialKeyWhereItCarriesTheAttributesOfOne() {
+        ContainerRequestContext request = mock(ContainerRequestContext.class);
+        when(request.getProperty("floci.bufferedJsonBody")).thenReturn(json("""
+                {"ExportKeyIdentifier":"alias/bdk",\
+                "KeyMaterial":{"Tr31KeyBlock":{"WrappingKeyIdentifier":"alias/kek"}},\
+                "ExportAttributes":{"ExportDukptInitialKey":{"KeySerialNumber":"12345678901234560001"}}}"""));
+        assertEquals(List.of("true"), resolver.resolve("payment-cryptography", "payment-cryptography:ExportKey",
+                request).get("payment-cryptography:ExportDukptInitialKey"));
+        for (String attributes : List.of(",\"ExportAttributes\":{\"KeyCheckValueAlgorithm\":\"ANSI_X9_24\"}", "")) {
+            when(request.getProperty("floci.bufferedJsonBody")).thenReturn(json("""
+                    {"ExportKeyIdentifier":"alias/data",\
+                    "KeyMaterial":{"Tr31KeyBlock":{"WrappingKeyIdentifier":"alias/kek"}}%s}""".formatted(attributes)));
+            Map<String, List<String>> context = resolver.resolve("payment-cryptography",
+                    "payment-cryptography:ExportKey", request);
+            assertFalse(context.containsKey("payment-cryptography:ExportDukptInitialKey"), String.valueOf(context));
+            assertEquals(List.of("alias/kek"), context.get("payment-cryptography:WrappingKeyIdentifier"));
+        }
+    }
+
+    /**
      * A key the KMS developer guide says "only applies for Forward access sessions" holds the value its example allows
      * the services integrated with AWS KMS with on the request a service makes for its caller, and none on the caller's
      * own: {@code kms:GrantIsForAWSResource} is true on the CreateGrant AMP makes for a workspace's key, beside the
