@@ -9375,6 +9375,16 @@ def test_a_vendored_source_is_verified_with_its_pages_in_order_or_by_url(tmp_pat
         "fetch_a.py"]
     assert seen == [("A", "B"), {"https://c": "C", "https://d": "D"}]
 
+
+def test_every_fetcher_has_what_verify_calls():
+    # --verify calls both online, so nothing else fails offline when a fetcher lacks one.
+    lacking = [f"{name}: {fetcher.__name__}.{function}"
+               for name, fetchers in vars(r).items() if name.endswith("_FETCHERS")
+               for fetcher in fetchers.values() for function in ("fetch_all", "stale")
+               if not callable(getattr(fetcher, function, None))]
+    assert lacking == []
+
+
 RECORD_STATEMENTS = [
     {"page": "p", "actions": ["fn:Invoke"], "resource": "arn:aws:fn:us-east-1:111122223333:function:Shape:1",
      "calledVia": ["view.amazonaws.com"]},

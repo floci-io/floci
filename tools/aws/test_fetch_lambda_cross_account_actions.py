@@ -7,7 +7,6 @@ import json
 import pytest
 
 import fetch_lambda_cross_account_actions as f
-import vendored_sources
 
 PAGE = '''# Working with resource-based policies in Lambda
 
@@ -99,8 +98,8 @@ def test_a_page_worded_or_laid_out_otherwise_is_refused(changed, refusal):
 ])
 def test_the_vendored_file_is_stale_once_the_page_says_something_else(changed) -> None:
     built = f.build(fetch())
-    assert not vendored_sources.stale(built, f.build(fetch()), f.FIELDS)
-    assert vendored_sources.stale(built, f.build(fetch(changed(PAGE))), f.FIELDS)
+    assert not f.stale(built, f.fetch_all(fetch()))
+    assert f.stale(built, f.fetch_all(fetch(changed(PAGE))))
 
 
 def test_verify_compares_the_vendored_file_with_a_stub_page(capsys):

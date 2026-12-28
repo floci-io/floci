@@ -125,6 +125,16 @@ def build(fetch) -> dict:
     }
 
 
+def fetch_all(fetch=fetch_url) -> dict[str, str]:
+    """Each of the sources, by URL."""
+    return {url: fetch(url) for url in SOURCES}
+
+
+def stale(vendored: dict, pages: dict[str, str]) -> bool:
+    """Whether the page now gives something other than the vendored file, its date aside."""
+    return vendored_sources.stale(vendored, build(pages.__getitem__), FIELDS)
+
+
 def main(argv: list[str] | None = None, fetch=fetch_url) -> int:
     return vendored_sources.run(argv, __doc__, __file__, OUTPUT, SOURCES, FIELDS, fetch, build,
                                 "the AWS Lambda Developer Guide", "iam-request-resources-sync",
