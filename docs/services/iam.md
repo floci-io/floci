@@ -4806,7 +4806,7 @@ account key carries no identity policies of its own.
 ### Supported policy features
 
 - **Identity-based policies**: inline user/group/role policies and managed attached policies.
-- **Session policies**: inline policies passed during `sts:AssumeRole`.
+- **Session policies**: the inline policy and the managed policies passed to STS with the request for a session.
 - **Permission boundaries**: managed policies used to cap maximum permissions.
 - **Action/Resource patterns**: literal matches, wildcards (`*`, `?`), and `NotAction`/`NotResource` blocks.
   Action names match without regard to case, resource ARNs match case-sensitively, as on AWS. Each
@@ -6227,7 +6227,8 @@ A permission on a foreign account table cannot grant access to a same-named loca
 
 When a caller uses `sts:AssumeRole` the returned session credentials are registered internally. Subsequent requests signed with those session credentials are evaluated against:
 1. The **role's** attached and inline policies.
-2. The **session policy** (if provided during `AssumeRole`), acting as an intersection filter.
+2. The **session policies** (if provided during `AssumeRole`, inline or by `PolicyArns`), acting as an intersection
+   filter.
 
 A resource-based policy in the same account that names the session itself, by its ARN
 (`arn:aws:sts::<account>:assumed-role/<role>/<session>`) or by a wildcard `Principal` whose `aws:PrincipalArn` condition

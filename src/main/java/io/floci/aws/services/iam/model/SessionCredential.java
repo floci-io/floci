@@ -28,6 +28,11 @@ public class SessionCredential {
     /** Inline session policy passed to AssumeRole/GetFederationToken — further restricts role policies. */
     private String sessionPolicyDocument;
     /**
+     * The ARNs of the managed session policies the request that made this session named, which restrict it as the
+     * inline one does. Empty for a session made with none and for one stored before Floci recorded them.
+     */
+    private List<String> managedSessionPolicyArns = List.of();
+    /**
      * Account of the caller that minted this session, captured at mint time. Used to route
      * temporary credentials that carry no role ARN (e.g. GetSessionToken) back to the caller. A
      * delegated session holds the customer's account here instead of the partner's that redeemed
@@ -208,6 +213,12 @@ public class SessionCredential {
 
     public String getSessionPolicyDocument() { return sessionPolicyDocument; }
     public void setSessionPolicyDocument(String sessionPolicyDocument) { this.sessionPolicyDocument = sessionPolicyDocument; }
+
+    public List<String> getManagedSessionPolicyArns() { return managedSessionPolicyArns; }
+    public void setManagedSessionPolicyArns(List<String> managedSessionPolicyArns) {
+        this.managedSessionPolicyArns =
+                managedSessionPolicyArns == null ? List.of() : List.copyOf(managedSessionPolicyArns);
+    }
 
     public String getOriginAccountId() { return originAccountId; }
     public void setOriginAccountId(String originAccountId) { this.originAccountId = originAccountId; }

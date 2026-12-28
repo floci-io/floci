@@ -1333,8 +1333,7 @@ public class EmrServerlessJobRunService implements Resettable {
     /**
      * The inline policy of a run's executionIamPolicy, which scopes its credentials: "The resulting job IAM role
      * permissions will be an intersection of this policy and the policy associated with your job execution role".
-     * Null where it has none. Its policyArns are not applied, as Floci's IAM applies no managed session policy, an
-     * assumed role's included.
+     * Null where it has none. Its policyArns are not applied.
      */
     private synchronized String inlinePolicy(String jobRunId) {
         return store.get(jobRunId).map(record -> record.getJobRun().getExecutionIamPolicy())

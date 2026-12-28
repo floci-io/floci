@@ -275,9 +275,11 @@ public class StsQueryHandler {
         // role's own ARN, path included: it is the session's aws:PrincipalArn, and it keeps naming
         // the role that issued the session even if a role of the same name replaces it later.
         String sessionPolicy = getParam(params, "Policy");
+        List<String> managedPolicies = managedSessionPolicies(params, accountId);
         iamService.registerSession(
                 accessKeyId, secretKey, sessionToken, sessionRoleArn, expiration, sessionPolicy, callerAccountId,
                 sessionName, assumedRoleId);
+        iamService.recordManagedSessionPolicies(accessKeyId, managedPolicies);
         // The tags inherited from the calling session are this session's own from here on, under
         // the ones the request passes, and the keys they came in under stay transitive so the next
         // session in the chain inherits them too: in the guide's chain the second session's
@@ -519,12 +521,7 @@ public class StsQueryHandler {
             }
         }
         if (StsRequestShapes.hasMember(action, "PolicyArns")) {
-            for (AwsQueryLists.IndexedMember arn : AwsQueryLists.members(params, "PolicyArns", null)) {
-                String value = params.getFirst(arn.prefix() + ".arn");
-                if (value != null) {
-                    state.append(value);
-                }
-            }
+            managedSessionPolicyArns(params).forEach(state::append);
         }
         if (StsRequestShapes.hasMember(action, "Tags")) {
             requestTags(params).forEach((key, value) -> state.append(key).append(value));
@@ -1034,9 +1031,11 @@ public class StsQueryHandler {
         String subject = verified != null ? verified.subject() : "web-identity-subject";
 
         String sessionPolicy = getParam(params, "Policy");
+        List<String> managedPolicies = managedSessionPolicies(params, accountId);
         iamService.registerSession(
                 accessKeyId, secretKey, sessionToken, sessionRoleArn, expiration, sessionPolicy, callerAccountId,
                 sessionName, assumedRoleId);
+        iamService.recordManagedSessionPolicies(accessKeyId, managedPolicies);
         // The token's own claims, this operation declaring no Tags member: a session tag reaches it
         // "in the JSON Web Token (JWT) when you submit the AssumeRoleWithWebIdentity request", and
         // the keys to set as transitive arrive in the same namespace.
@@ -1568,8 +1567,10 @@ public class StsQueryHandler {
         String assumedRoleArn = assumedRoleArn(sessionRoleArn, accountId, roleName, sessionName);
         String assumedRoleId = assumedRoleId(role, sessionName);
 
-        iamService.registerSession(accessKeyId, secretKey, sessionToken, sessionRoleArn, expiration, null,
-                callerAccountId, sessionName, assumedRoleId);
+        List<String> managedPolicies = managedSessionPolicies(params, accountId);
+        iamService.registerSession(accessKeyId, secretKey, sessionToken, sessionRoleArn, expiration,
+                getParam(params, "Policy"), callerAccountId, sessionName, assumedRoleId);
+        iamService.recordManagedSessionPolicies(accessKeyId, managedPolicies);
         // The assertion's own attributes, this operation declaring no Tags member either, the
         // keys to set as transitive arriving as an attribute of their own beside the tags.
         iamService.recordSessionTags(accessKeyId, verified.principalTags(),
@@ -1630,10 +1631,12 @@ public class StsQueryHandler {
         String federatedUserArn = regionResolver.buildGlobalArn("sts", accountId, "federated-user/" + name);
 
         String sessionPolicy = getParam(params, "Policy");
+        List<String> managedPolicies = managedSessionPolicies(params, accountId);
         // The session is scoped by its session policy within the permissions of the caller that
         // minted it, so the caller is recorded with it.
         iamService.registerIssuedSession(accessKeyId, secretKey, sessionToken, federatedUserArn, expiration,
                 sessionPolicy, accountId, callerAccessKeyId());
+        iamService.recordManagedSessionPolicies(accessKeyId, managedPolicies);
         // None of them is transitive: this operation declares no TransitiveTagKeys member, and the
         // guide says why, that "you can't set session tags as transitive when you use
         // GetFederationToken, because you can't use the temporary credentials" it returns to
@@ -2057,6 +2060,37 @@ public class StsQueryHandler {
     }
 
     /**
+     * The managed session policies the request names, each held in {@code accountId}, the account of the role or user
+     * the session acts as, or managed by AWS: "The policies must exist in the same account as the role". AWS answers an
+     * ARN of something else than a policy and one of no existing policy with these two errors.
+     */
+    private List<String> managedSessionPolicies(MultivaluedMap<String, String> params, String accountId) {
+        List<String> arns = managedSessionPolicyArns(params);
+        if (!arns.stream().allMatch(arn -> AwsArnUtils.isArnFor(arn, "iam", "policy"))) {
+            throw new AwsException("ValidationError",
+                    "At least one ARN in the request is not an IAM Managed Policy ARN.", 400);
+        }
+        if (!arns.stream().allMatch(arn -> iamService.holdsManagedPolicy(accountId, arn))) {
+            throw new AwsException("ValidationError", "At least one Policy ARN in the PolicyArns parameter does not "
+                    + "match an existing IAM Managed Policy ARN.", 400);
+        }
+        return arns;
+    }
+
+    /** The ARNs of the managed session policies the request names, whether or not a policy has them. */
+    private static List<String> managedSessionPolicyArns(MultivaluedMap<String, String> params) {
+        return memberValues(params, "PolicyArns", ".arn");
+    }
+
+    /** What each member of {@code list} gives under {@code field}, "" for the member itself, in their order. */
+    private static List<String> memberValues(MultivaluedMap<String, String> params, String list, String field) {
+        return AwsQueryLists.members(params, list, null).stream()
+                .map(member -> params.getFirst(member.prefix() + field))
+                .filter(Objects::nonNull)
+                .toList();
+    }
+
+    /**
      * The tags the request's own {@code Tags} member carries, the last value winning for a key
      * sent twice, which is how a Query map's duplicate key resolves elsewhere in this package.
      * {@code Tag} declares both its fields required, so a member reaching here carries them. They
@@ -2084,10 +2118,7 @@ public class StsQueryHandler {
      * later session to inherit, and nothing published says AWS refuses it.
      */
     private static List<String> transitiveTagKeys(MultivaluedMap<String, String> params) {
-        return AwsQueryLists.members(params, "TransitiveTagKeys", null).stream()
-                .map(member -> params.getFirst(member.prefix()))
-                .filter(Objects::nonNull)
-                .toList();
+        return memberValues(params, "TransitiveTagKeys", "");
     }
 
     /**
