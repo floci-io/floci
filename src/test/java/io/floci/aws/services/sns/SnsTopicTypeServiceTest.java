@@ -16,8 +16,10 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Collectors;
 
 import static io.floci.aws.testing.AwsRefusals.assertRefused;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -142,24 +144,27 @@ class SnsTopicTypeServiceTest {
     private static void assertCreateRefusedAndNothingStored(SnsService service, String name, String fifoTopic,
                                                             String message) {
         Map<String, String> attributes = fifoTopic == null ? Map.of() : Map.of("FifoTopic", fifoTopic);
-        List<String> before = topicArns(service);
-
-        assertInvalidParameter(message, () -> service.createTopic(name, attributes, null, REGION));
-
-        assertEquals(before, topicArns(service));
-    }
-
-    private static List<String> topicArns(SnsService service) {
-        return service.listTopics(REGION).stream().map(Topic::getTopicArn).toList();
+        assertRefusedAndNothingStored(service, message, () -> service.createTopic(name, attributes, null, REGION));
     }
 
     private static void assertSetRefusedAndNothingStored(SnsService service, String topicArn, String fifoTopic,
                                                          String message) {
-        Map<String, String> before = service.getTopicAttributes(topicArn, REGION);
+        assertRefusedAndNothingStored(service, message,
+                () -> service.setTopicAttributes(topicArn, "FifoTopic", fifoTopic, REGION));
+    }
 
-        assertInvalidParameter(message, () -> service.setTopicAttributes(topicArn, "FifoTopic", fifoTopic, REGION));
+    private static void assertRefusedAndNothingStored(SnsService service, String message, Executable call) {
+        Map<String, Map<String, String>> before = storedAttributes(service);
 
-        assertEquals(before, service.getTopicAttributes(topicArn, REGION));
+        assertInvalidParameter(message, call);
+
+        assertEquals(before, storedAttributes(service));
+    }
+
+    /** A copy of every stored topic's attributes, by topic ARN. */
+    private static Map<String, Map<String, String>> storedAttributes(SnsService service) {
+        return service.listTopics(REGION).stream()
+                .collect(Collectors.toMap(Topic::getTopicArn, topic -> new HashMap<>(topic.getAttributes())));
     }
 
     /** The topic reports FifoTopic=true, demands a MessageGroupId and delivers a grouped message to a FIFO queue. */
