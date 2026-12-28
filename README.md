@@ -391,7 +391,7 @@ For operation-level compatibility, see the [Services Overview](https://floci.io/
 | AWS Signer | In-process | Signing profiles with versioning, cross-account permissions, the three AWS signing platforms, and signing job records; a job completes as `Succeeded` without producing a signature or writing to S3 |
 | AWS Amplify | In-process, Docker for builds | Hosting apps, branches, builds of a repository, manual deployments, webhooks, backend environments and tags; deployed sites are served by host name, with access logs |
 | AWS Amplify UI Builder | In-process | Components, forms and themes with their exports, feature flags and tags |
-| EC2 Image Builder | In-process | Infrastructure configurations and resource tags; `CreateImage` and `StartImagePipelineExecution` return `UnsupportedOperation` |
+| EC2 Image Builder | In-process | Infrastructure configurations, components and resource tags; `CreateImage` and `StartImagePipelineExecution` return `UnsupportedOperation` |
 | IAM Roles Anywhere | In-process | Control plane for trust anchors, profiles, attribute mappings, CRLs, subjects, notification settings, and tags; `CreateSession` data plane is out of scope |
 | AWS FIS | In-process | All 26 management APIs for templates, experiments, target accounts, action and target discovery, safety lever, tagging, and pagination; experiment execution is a safe control-plane simulation and does not inject faults into other services |
 | AWS Config | In-process | Config rules, evaluation-driven compliance (PutEvaluations, compliance details and summaries), configuration recorders, delivery channels, retention configuration, conformance packs, organization config rules, tagging |
