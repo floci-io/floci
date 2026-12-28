@@ -54,7 +54,6 @@ import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -2295,7 +2294,6 @@ public class NativeDynamoDbJsonHandler {
         DynamoDbTableNames.resolveWithRegion(tableName, region);
         requireKnownTableClass(textOrNull(request, "TableClass"));
         throwValidationErrors(updateTableViolations(request));
-        requireIndexUpdateMembers(request);
         Throughput throughput = null;
         if (request.hasNonNull("ProvisionedThroughput")) {
             throughput = parseThroughput(request.get("ProvisionedThroughput"));
@@ -2347,13 +2345,10 @@ public class NativeDynamoDbJsonHandler {
         JsonNode gsiUpdates = request.path("GlobalSecondaryIndexUpdates");
         if (!gsiUpdates.isMissingNode() && gsiUpdates.isArray()) {
             DynamoDbUpdateTableChecks.requireOneActionPerIndex(request);
-            int updatePosition = 0;
             for (JsonNode update : gsiUpdates) {
-                updatePosition++;
                 JsonNode createNode = update.path("Create");
                 if (createNode.isObject()) {
-                    String indexName = requireIndexName(createNode,
-                            "globalSecondaryIndexUpdates." + updatePosition + ".member.create");
+                    String indexName = JsonNodes.asText(createNode.get("IndexName"));
                     List<KeySchemaElement> gsiKeySchema = new ArrayList<>();
                     createNode.path("KeySchema").forEach(ks ->
                             gsiKeySchema.add(new KeySchemaElement(
@@ -2392,15 +2387,12 @@ public class NativeDynamoDbJsonHandler {
                 }
                 JsonNode deleteNode = update.path("Delete");
                 if (deleteNode.isObject()) {
-                    String indexName = requireIndexName(deleteNode,
-                            "globalSecondaryIndexUpdates." + updatePosition + ".member.delete");
-                    gsiDeletes.add(indexName);
+                    gsiDeletes.add(JsonNodes.asText(deleteNode.get("IndexName")));
                 }
                 JsonNode updateNode = update.path("Update");
                 if (updateNode.isObject()) {
                     JsonNode gsiPt = updateNode.path("ProvisionedThroughput");
-                    String indexName = requireIndexName(updateNode,
-                            "globalSecondaryIndexUpdates." + updatePosition + ".member.update");
+                    String indexName = JsonNodes.asText(updateNode.get("IndexName"));
                     DynamoDbUpdateTableChecks.requireIndexUpdateToFitBilling(request, updateNode);
                     gsiThroughputUpdates.add(new GsiThroughputUpdate(indexName,
                             gsiPt.isObject() ? parseThroughput(gsiPt) : null,
@@ -2472,18 +2464,6 @@ public class NativeDynamoDbJsonHandler {
         ObjectNode response = objectMapper.createObjectNode();
         response.set("TableDescription", tableNode);
         return Response.ok(response).build();
-    }
-
-    private static void requireIndexUpdateMembers(JsonNode request) {
-        forEachMember(request.path("GlobalSecondaryIndexUpdates"), "globalSecondaryIndexUpdates", (update, member) -> {
-            for (String action : List.of("Create", "Delete", "Update")) {
-                if (update.path(action).isObject()) {
-                    requireIndexName(update.get(action), member + "." + action.toLowerCase(Locale.ROOT));
-                }
-            }
-            rejectEmptyNonKeyAttributes(update.path("Create").path("Projection").path("NonKeyAttributes"),
-                    member + ".create");
-        });
     }
 
     private void requireIndexUpdatesToFitTable(UpdateTableRequest update, String region) {
@@ -2994,28 +2974,55 @@ public class NativeDynamoDbJsonHandler {
     // DynamoDB lists the members in this order, whatever order the request gives them, and reports the first 10.
     private static List<String> createTableViolations(JsonNode request) {
         List<String> violations = new ArrayList<>();
-        addIndexViolations(request.path("GlobalSecondaryIndexes"), "globalSecondaryIndexes", true, violations);
+        forEachMember(request.path("GlobalSecondaryIndexes"), "globalSecondaryIndexes",
+                (index, member) -> addIndexViolations(index, member, true, violations));
         addOlderEnumError(request, "BillingMode", "billingMode", DynamoDbService.BILLING_MODES, violations);
         violations.addAll(sseSpecificationViolations(request.path("SSESpecification")));
         addKeySchemaViolations(request.path("KeySchema"), "keySchema", violations);
         violations.addAll(throughputViolations(request.path("ProvisionedThroughput"), "provisionedThroughput"));
         addStreamSpecificationViolations(request.path("StreamSpecification"), violations);
-        forEachMember(request.path("AttributeDefinitions"), "attributeDefinitions", (definition, member) -> {
-            addRequiredEnumError(definition, "AttributeType", member + ".attributeType", ATTRIBUTE_TYPES, violations);
-            addAttributeNameError(definition, member + ".attributeName", violations);
-        });
-        addIndexViolations(request.path("LocalSecondaryIndexes"), "localSecondaryIndexes", false, violations);
+        addAttributeDefinitionViolations(request, violations);
+        forEachMember(request.path("LocalSecondaryIndexes"), "localSecondaryIndexes",
+                (index, member) -> addIndexViolations(index, member, false, violations));
         return violations.subList(0, Math.min(violations.size(), 10));
     }
 
     private static List<String> updateTableViolations(JsonNode request) {
         List<String> violations = new ArrayList<>();
+        JsonNode replicaUpdates = request.path("ReplicaUpdates");
+        if (replicaUpdates.isArray() && replicaUpdates.isEmpty()) {
+            violations.add(SmithyValidationErrors.lengthTooShort("replicaUpdates", "[]", 1));
+        }
         if (request.path("BillingMode").isString()) {
             addOlderEnumError(request, "BillingMode", "billingMode", DynamoDbService.BILLING_MODES, violations);
         }
         violations.addAll(sseSpecificationViolations(request.path("SSESpecification")));
+        violations.addAll(throughputViolations(request.path("ProvisionedThroughput"), "provisionedThroughput"));
+        forEachMember(request.path("GlobalSecondaryIndexUpdates"), "globalSecondaryIndexUpdates", (update, member) -> {
+            if (update.hasNonNull("Create")) {
+                addIndexViolations(update.get("Create"), member + ".create", true, violations);
+            }
+            if (update.hasNonNull("Update")) {
+                JsonNode index = update.get("Update");
+                violations.addAll(indexNameViolations(index.path("IndexName"), member + ".update.indexName"));
+                violations.addAll(throughputViolations(index.path("ProvisionedThroughput"),
+                        member + ".update.provisionedThroughput"));
+            }
+            if (update.hasNonNull("Delete")) {
+                violations.addAll(indexNameViolations(update.get("Delete").path("IndexName"),
+                        member + ".delete.indexName"));
+            }
+        });
         addStreamSpecificationViolations(request.path("StreamSpecification"), violations);
-        return violations;
+        addAttributeDefinitionViolations(request, violations);
+        return violations.subList(0, Math.min(violations.size(), 10));
+    }
+
+    private static void addAttributeDefinitionViolations(JsonNode request, List<String> violations) {
+        forEachMember(request.path("AttributeDefinitions"), "attributeDefinitions", (definition, member) -> {
+            addRequiredEnumError(definition, "AttributeType", member + ".attributeType", ATTRIBUTE_TYPES, violations);
+            addAttributeNameError(definition, member + ".attributeName", violations);
+        });
     }
 
     private static List<String> sseSpecificationViolations(JsonNode sse) {
@@ -3043,24 +3050,22 @@ public class NativeDynamoDbJsonHandler {
     }
 
     // A local secondary index has no ProvisionedThroughput member, so DynamoDB ignores one there.
-    private static void addIndexViolations(JsonNode indexes, String path, boolean global, List<String> violations) {
-        forEachMember(indexes, path, (index, member) -> {
-            violations.addAll(indexNameViolations(index.path("IndexName"), member + ".indexName"));
-            if (index.hasNonNull("KeySchema")) {
-                addKeySchemaViolations(index.get("KeySchema"), member + ".keySchema", violations);
-            } else {
-                violations.add(SmithyValidationErrors.notNull(member + ".keySchema"));
-            }
-            if (index.hasNonNull("Projection")) {
-                addProjectionViolations(index.get("Projection"), member + ".projection", violations);
-            } else {
-                violations.add(SmithyValidationErrors.notNull(member + ".projection"));
-            }
-            if (global) {
-                violations.addAll(throughputViolations(index.path("ProvisionedThroughput"),
-                        member + ".provisionedThroughput"));
-            }
-        });
+    private static void addIndexViolations(JsonNode index, String path, boolean global, List<String> violations) {
+        violations.addAll(indexNameViolations(index.path("IndexName"), path + ".indexName"));
+        if (index.hasNonNull("KeySchema")) {
+            addKeySchemaViolations(index.get("KeySchema"), path + ".keySchema", violations);
+        } else {
+            violations.add(SmithyValidationErrors.notNull(path + ".keySchema"));
+        }
+        if (index.hasNonNull("Projection")) {
+            addProjectionViolations(index.get("Projection"), path + ".projection", violations);
+        } else {
+            violations.add(SmithyValidationErrors.notNull(path + ".projection"));
+        }
+        if (global) {
+            violations.addAll(throughputViolations(index.path("ProvisionedThroughput"),
+                    path + ".provisionedThroughput"));
+        }
     }
 
     // A table key schema over two elements is refused later, with its own message.
