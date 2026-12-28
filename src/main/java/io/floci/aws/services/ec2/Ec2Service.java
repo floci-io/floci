@@ -6030,7 +6030,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         launchMappings.stream()
                 .filter(m -> m.getNoDevice() == null)
                 .filter(m -> m.getEbs() != null && m.getEbs().getVolumeType() != null)
-                .forEach(m -> requireLaunchableVolume(m.getEbs()));
+                .forEach(m -> requireLaunchableVolumeType(m.getEbs().getVolumeType()));
         List<Instance> launched = new ArrayList<>();
         // Resolving the AMI, building the instances that depend on it and publishing them is one
         // step. A DeregisterImage releases the captured layer only when no live instance resolves
@@ -21036,18 +21036,34 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     /**
-     * Refuses a launch mapping's volume as a launch does, from the request or a launch template alike (measured with
-     * dry-run launches): a type unknown or not in lower case is {@code UnknownVolumeType}, though CreateVolume takes
-     * one in any case; io1, io2 and io2a need {@code Iops}, and the other types refuse it. A launch's dry run checks
-     * no IOPS range (measured), so neither does this.
+     * Refuses a launch mapping's volume type as a launch does, from the request or a launch template alike (measured
+     * with dry-run launches): one unknown or not in lower case is {@code UnknownVolumeType}, though CreateVolume takes
+     * a type in any case.
      */
-    private static void requireLaunchableVolume(LaunchTemplateData.Ebs ebs) {
-        String volumeType = ebs.getVolumeType();
+    private static void requireLaunchableVolumeType(String volumeType) {
         if (!VOLUME_SIZE_RANGES_GIB.containsKey(volumeType)) {
             throw new AwsException("UnknownVolumeType",
                     "Unsupported volume type '" + volumeType + "' for volume creation.", 400);
         }
-        requireIopsCombination(volumeType, ebs.getIops());
+    }
+
+    /**
+     * Refuses {@code Iops} in launch mappings as a launch does, with CreateVolume's check (measured with dry-run
+     * launches, from the request and from a launch template alike): io1, io2 and io2a need it, and the other types
+     * refuse it. The IOPS range is not checked, as a launch's dry run checks none (measured). The caller passes the
+     * request's mappings and a template's each on their own: a request entry that changes a template device's type
+     * still launches, dropping what the new type doesn't take, as AWS's answer to that merge is unmeasured.
+     * A type unknown or not in lower case is left to {@link #requireLaunchableVolumeType(String)}.
+     */
+    public static void requireLaunchableIops(List<LaunchTemplateData.BlockDeviceMapping> mappings) {
+        if (mappings == null) {
+            return;
+        }
+        mappings.stream()
+                .filter(m -> m.getNoDevice() == null)
+                .filter(m -> m.getEbs() != null && m.getEbs().getVolumeType() != null)
+                .filter(m -> VOLUME_SIZE_RANGES_GIB.containsKey(m.getEbs().getVolumeType()))
+                .forEach(m -> requireIopsCombination(m.getEbs().getVolumeType(), m.getEbs().getIops()));
     }
 
     public VolumeModification modifyVolume(String region, String volumeId, Integer size,

@@ -6807,7 +6807,8 @@ class Ec2IntegrationTest {
         assertEquals("io1", rootVolumeType(launch(Map.of(
             "LaunchTemplate.LaunchTemplateId", templateId,
             "BlockDeviceMapping.1.DeviceName", "/dev/xvda",
-            "BlockDeviceMapping.1.Ebs.VolumeType", "io1"))));
+            "BlockDeviceMapping.1.Ebs.VolumeType", "io1",
+            "BlockDeviceMapping.1.Ebs.Iops", "100"))));
     }
 
     @Test
@@ -6826,8 +6827,8 @@ class Ec2IntegrationTest {
             .post("/")
         .then()
             .statusCode(400)
-            .body(containsString("<Code>UnknownVolumeType</Code>"))
-            .body(containsString("Unsupported volume type 'gp9' for volume creation."));
+            .body("Response.Errors.Error.Code", equalTo("UnknownVolumeType"))
+            .body("Response.Errors.Error.Message", equalTo("Unsupported volume type 'gp9' for volume creation."));
     }
 
     @Test
@@ -6850,7 +6851,8 @@ class Ec2IntegrationTest {
             "LaunchTemplate.LaunchTemplateId", templateId,
             "BlockDeviceMapping.1.DeviceName", "/dev/xvdb",
             "BlockDeviceMapping.1.Ebs.VolumeSize", "10",
-            "BlockDeviceMapping.1.Ebs.VolumeType", "io1"))));
+            "BlockDeviceMapping.1.Ebs.VolumeType", "io1",
+            "BlockDeviceMapping.1.Ebs.Iops", "100"))));
     }
 
     @Test
@@ -6902,8 +6904,8 @@ class Ec2IntegrationTest {
             .post("/")
         .then()
             .statusCode(400)
-            .body(containsString("<Code>UnknownVolumeType</Code>"))
-            .body(containsString("Unsupported volume type 'gp9' for volume creation."));
+            .body("Response.Errors.Error.Code", equalTo("UnknownVolumeType"))
+            .body("Response.Errors.Error.Message", equalTo("Unsupported volume type 'gp9' for volume creation."));
     }
 
     @Test
