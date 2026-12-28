@@ -4,6 +4,7 @@
 # without a reason.
 account	the one ARN it builds is the member account an IAM check names, in the partition of the caller's organization's own ARN, and it never reaches the wire, so a case has nothing to assert
 amplify	no non-commercial partition publishes the service, so a case would be skipped in every partition
+amplifygen3	no non-commercial partition publishes the service, so a case would be skipped in every partition
 amplifyuibuilder	no non-commercial partition publishes the service, so a case would be skipped in every partition
 appconfig	the only ARNs it builds are the application an id or a name finds and the configuration a session's token is on, which an IAM check names, in the request Region's partition, and they never reach the wire, so a case has nothing to assert
 appintegrations	no non-commercial partition publishes the service, so a case would be skipped in every partition

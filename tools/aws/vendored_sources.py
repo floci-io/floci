@@ -26,16 +26,19 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 
 # A page that answers 429 (too many requests), 502, 503 or 504 (its server, or one behind it, has no answer now) is
 # asked for again after the wait its Retry-After header names, or after 2, 4, 8, 16 and 32 seconds when it names none.
-# Five repeats and two minutes of waiting at most for one page: past either bound the page fails, as one that cannot be
-# read does.
+# So is a page whose connection is refused or breaks. Five repeats and two minutes of waiting at most for one page: past
+# either bound the page fails, as one that cannot be read does.
 RETRY_STATUSES = (429, 502, 503, 504)
 ATTEMPTS = 6
 WAIT_LIMIT_SECONDS = 120.0
 
 
 def asked_again_when_refused(error: OSError) -> bool:
-    """Whether a failure is one a page is asked for again after: an answer with one of RETRY_STATUSES."""
-    return isinstance(error, urllib.error.HTTPError) and error.code in RETRY_STATUSES
+    """Whether a failure is one a page is asked for again after: an answer with one of RETRY_STATUSES, or a connection
+    that is refused or breaks, which urlopen wraps when it happens before the request is sent."""
+    if isinstance(error, urllib.error.HTTPError):
+        return error.code in RETRY_STATUSES
+    return isinstance(error.reason if isinstance(error, urllib.error.URLError) else error, ConnectionError)
 
 
 def fetch_bytes(url: str, agent: str = "floci-tools", *, headers: dict[str, str] | None = None,

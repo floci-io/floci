@@ -851,7 +851,7 @@ public class AthenaService {
                     DEFAULT_CATALOG + " is a reserved data catalog name.", 400);
         }
         validateCatalogType(type);
-        if (dataCatalogStore.get(catalogKey(region, name)).isPresent()) {
+        if (findDataCatalog(region, name).isPresent()) {
             throw new AwsException("InvalidRequestException",
                     "DataCatalog " + name + " already exists.", 400);
         }
@@ -911,6 +911,25 @@ public class AthenaService {
                 .sorted()
                 .map(name -> Map.<String, Object>of("Name", name))
                 .toList();
+    }
+
+    /** A database with the members Athena has for one, each left out where Glue holds none. */
+    public Map<String, Object> getDatabase(String name) {
+        Database database;
+        try {
+            database = glueService.getDatabase(name);
+        } catch (AwsException e) {
+            throw relayedFromGlue(e);
+        }
+        Map<String, Object> metadata = new LinkedHashMap<>();
+        metadata.put("Name", database.getName());
+        if (database.getDescription() != null) {
+            metadata.put("Description", database.getDescription());
+        }
+        if (database.getParameters() != null) {
+            metadata.put("Parameters", database.getParameters());
+        }
+        return metadata;
     }
 
     /**
@@ -1598,15 +1617,20 @@ public class AthenaService {
         if (DEFAULT_CATALOG.equals(name)) {
             return;
         }
-        DataCatalog catalog = requireDataCatalog(region, name);
+        DataCatalog catalog = findDataCatalog(region, name)
+                .orElseThrow(() -> AthenaErrors.invalidInput("Cannot find catalog " + name + "."));
         String catalogId = catalog.getParameters() == null ? null : catalog.getParameters().get("catalog-id");
         if (!"GLUE".equals(catalog.getType()) || (catalogId != null && !catalogId.equals(regionResolver.getAccountId()))) {
             throw new AwsException("MetadataException", "Unable to read the metadata of data catalog " + name + ".", 400);
         }
     }
 
+    private Optional<DataCatalog> findDataCatalog(String region, String name) {
+        return dataCatalogStore.get(catalogKey(region, name));
+    }
+
     private DataCatalog requireDataCatalog(String region, String name) {
-        return dataCatalogStore.get(catalogKey(region, name))
+        return findDataCatalog(region, name)
                 .orElseThrow(() -> new AwsException("InvalidRequestException",
                         "DataCatalog " + name + " was not found.", 400));
     }
@@ -1617,7 +1641,7 @@ public class AthenaService {
      * only InvalidRequestException, so they keep {@link #requireDataCatalog}.
      */
     private DataCatalog requireTaggedDataCatalog(String region, String name, String resourceArn) {
-        return dataCatalogStore.get(catalogKey(region, name))
+        return findDataCatalog(region, name)
                 .orElseThrow(() -> new AwsException("ResourceNotFoundException",
                         "Resource " + resourceArn + " was not found.", 400));
     }

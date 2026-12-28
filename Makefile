@@ -16,6 +16,9 @@
 # model by tools/aws/regen_dynamodb_shapes.py.
 # src/main/resources/aws/dynamodbstreams-request-shapes.json is generated from botocore's DynamoDB Streams
 # model by tools/aws/regen_dynamodbstreams_shapes.py.
+# src/main/resources/aws/elasticbeanstalk-request-shapes.json, the Elastic Beanstalk request constraints of the
+# configuration template, tag, version and lifecycle operations, is generated from botocore's Elastic Beanstalk model
+# by tools/aws/regen_elasticbeanstalk_shapes.py.
 # src/main/resources/aws/redshift-serverless-request-shapes.json is generated from botocore's Redshift
 # Serverless model by tools/aws/regen_redshift_serverless_shapes.py.
 # API Gateway integration types come from the public service model via tools/aws/regen_apigateway_types.py.
@@ -84,6 +87,8 @@
 # tag operations, is generated from botocore's model by tools/aws/regen_translate_shapes.py.
 # src/main/resources/aws/marketplace-reporting-request-shapes.json, the Marketplace Reporting request constraints of the
 # data subscription operations, is generated from botocore's model by tools/aws/regen_marketplace_reporting_shapes.py.
+# src/main/resources/aws/bcm-pricing-calculator-request-shapes.json, the BCM Pricing Calculator request constraints, is
+# generated from botocore's model by tools/aws/regen_bcm_pricing_calculator_shapes.py.
 # src/main/resources/aws/marketplace-discovery-request-shapes.json, the Marketplace Discovery request constraints of the
 # batch, listing attribute and principal offer operations, is generated from botocore's model by
 # tools/aws/regen_marketplace_discovery_shapes.py.
@@ -95,6 +100,8 @@
 # src/main/resources/aws/appintegrations-request-shapes.json, the AppIntegrations request constraints of the
 # application and data integration association operations, is generated from botocore's AppIntegrations model by
 # tools/aws/regen_appintegrations_shapes.py.
+# src/main/resources/aws/ce-request-shapes.json, the Cost Explorer request constraints of the cost category and cost
+# allocation tag operations, is generated from botocore's model by tools/aws/regen_ce_shapes.py.
 # src/main/resources/aws/rum-request-shapes.json, the CloudWatch RUM request constraints of the event and resource
 # policy operations, is generated from botocore's RUM model by tools/aws/regen_rum_shapes.py.
 # src/main/resources/aws/servicequotas-request-shapes.json, the Service Quotas request constraints of the template,
@@ -127,6 +134,8 @@
 # generated from botocore's Amplify model by tools/aws/regen_amplify_shapes.py.
 # src/main/resources/aws/amplifybackend-request-shapes.json, the Amplify Backend request constraints for every
 # operation, is generated from botocore's Amplify Backend model by tools/aws/regen_amplifybackend_shapes.py.
+# src/main/resources/aws/amplifygen3-request-shapes.json, the Amplify Gen 3 request constraints for every
+# operation, is generated from botocore's Amplify Gen 3 model by tools/aws/regen_amplifygen3_shapes.py.
 # src/main/resources/aws/amplifyuibuilder-request-shapes.json, the Amplify UI Builder request constraints for every
 # operation, is generated from botocore's UI Builder model by tools/aws/regen_amplifyuibuilder_shapes.py.
 # src/main/resources/aws/kinesisanalytics-request-shapes.json, the Managed Service for Apache Flink request constraints
@@ -667,6 +676,7 @@ aws-data-sync-botocore: ## Regenerate only the AWS data derived from botocore, s
 	$(PYTHON) tools/aws/regen_partitions.py --carry-region-flags
 	$(PYTHON) tools/aws/regen_dynamodb_shapes.py
 	$(PYTHON) tools/aws/regen_dynamodbstreams_shapes.py
+	$(PYTHON) tools/aws/regen_elasticbeanstalk_shapes.py
 	$(PYTHON) tools/aws/regen_redshift_serverless_shapes.py
 	$(PYTHON) tools/aws/regen_resource_groups_shapes.py
 	$(PYTHON) tools/aws/regen_logs_delivery_shapes.py
@@ -692,10 +702,12 @@ aws-data-sync-botocore: ## Regenerate only the AWS data derived from botocore, s
 	$(PYTHON) tools/aws/regen_bcm_data_exports_shapes.py
 	$(PYTHON) tools/aws/regen_translate_shapes.py
 	$(PYTHON) tools/aws/regen_marketplace_reporting_shapes.py
+	$(PYTHON) tools/aws/regen_bcm_pricing_calculator_shapes.py
 	$(PYTHON) tools/aws/regen_marketplace_discovery_shapes.py
 	$(PYTHON) tools/aws/regen_accessanalyzer_shapes.py
 	$(PYTHON) tools/aws/regen_detective_shapes.py
 	$(PYTHON) tools/aws/regen_appintegrations_shapes.py
+	$(PYTHON) tools/aws/regen_ce_shapes.py
 	$(PYTHON) tools/aws/regen_rum_shapes.py
 	$(PYTHON) tools/aws/regen_servicequotas_shapes.py
 	$(PYTHON) tools/aws/regen_autoscaling_shapes.py
@@ -707,6 +719,7 @@ aws-data-sync-botocore: ## Regenerate only the AWS data derived from botocore, s
 	$(PYTHON) tools/aws/regen_textract_shapes.py
 	$(PYTHON) tools/aws/regen_amplify_shapes.py
 	$(PYTHON) tools/aws/regen_amplifybackend_shapes.py
+	$(PYTHON) tools/aws/regen_amplifygen3_shapes.py
 	$(PYTHON) tools/aws/regen_amplifyuibuilder_shapes.py
 	$(PYTHON) tools/aws/regen_kinesisanalytics_shapes.py
 	$(PYTHON) tools/aws/regen_kinesisvideo_shapes.py
@@ -805,6 +818,10 @@ aws-data-check-botocore: ## The AWS data derived from botocore must match a fres
 		echo ""; \
 		echo "error: src/main/resources/aws/dynamodbstreams-request-shapes.json is out of date."; \
 		echo "       Run 'make aws-data-sync' and commit the result."; \
+		exit 1; \
+	}
+	@$(PYTHON) tools/aws/regen_elasticbeanstalk_shapes.py --check || { \
+		echo "error: Elastic Beanstalk request shapes are out of date; run 'make aws-data-sync'."; \
 		exit 1; \
 	}
 	@$(PYTHON) tools/aws/regen_iam_shapes.py --check || { \
@@ -927,6 +944,10 @@ aws-data-check-botocore: ## The AWS data derived from botocore must match a fres
 		echo "error: Marketplace Reporting request shapes are out of date; run 'make aws-data-sync'."; \
 		exit 1; \
 	}
+	@$(PYTHON) tools/aws/regen_bcm_pricing_calculator_shapes.py --check || { \
+		echo "error: BCM Pricing Calculator request shapes are out of date; run 'make aws-data-sync'."; \
+		exit 1; \
+	}
 	@$(PYTHON) tools/aws/regen_marketplace_discovery_shapes.py --check || { \
 		echo "error: Marketplace Discovery request shapes are out of date; run 'make aws-data-sync'."; \
 		exit 1; \
@@ -941,6 +962,10 @@ aws-data-check-botocore: ## The AWS data derived from botocore must match a fres
 	}
 	@$(PYTHON) tools/aws/regen_appintegrations_shapes.py --check || { \
 		echo "error: AppIntegrations request shapes are out of date; run 'make aws-data-sync'."; \
+		exit 1; \
+	}
+	@$(PYTHON) tools/aws/regen_ce_shapes.py --check || { \
+		echo "error: Cost Explorer request shapes are out of date; run 'make aws-data-sync'."; \
 		exit 1; \
 	}
 	@$(PYTHON) tools/aws/regen_rum_shapes.py --check || { \
@@ -985,6 +1010,10 @@ aws-data-check-botocore: ## The AWS data derived from botocore must match a fres
 	}
 	@$(PYTHON) tools/aws/regen_amplifybackend_shapes.py --check || { \
 		echo "error: Amplify Backend request shapes are out of date; run 'make aws-data-sync'."; \
+		exit 1; \
+	}
+	@$(PYTHON) tools/aws/regen_amplifygen3_shapes.py --check || { \
+		echo "error: Amplify Gen 3 request shapes are out of date; run 'make aws-data-sync'."; \
 		exit 1; \
 	}
 	@$(PYTHON) tools/aws/regen_amplifyuibuilder_shapes.py --check || { \

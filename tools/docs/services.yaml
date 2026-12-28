@@ -234,6 +234,10 @@ services:
     doc: docs/services/amplifybackend.md
     sources:
       - { path: services/amplifybackend/AmplifyBackendController.java, mode: rest }
+  - service: amplifygen3
+    doc: docs/services/amplifygen3.md
+    sources:
+      - { path: services/amplifygen3/AmplifyGen3Controller.java, mode: rest }
   - service: amplifyuibuilder
     doc: docs/services/amplifyuibuilder.md
     sources:

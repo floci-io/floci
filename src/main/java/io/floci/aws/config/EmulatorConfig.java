@@ -898,6 +898,8 @@ public interface EmulatorConfig extends FlociCoreConfig {
 
         AmplifyBackendServiceConfig amplifybackend();
 
+        AmplifyGen3ServiceConfig amplifygen3();
+
         AmplifyUiBuilderServiceConfig amplifyuibuilder();
         ImageBuilderServiceConfig imagebuilder();
         CognitoIdentityServiceConfig cognitoidentity();
@@ -1005,6 +1007,11 @@ public interface EmulatorConfig extends FlociCoreConfig {
     }
 
     interface AmplifyBackendServiceConfig {
+        @WithDefault("true")
+        boolean enabled();
+    }
+
+    interface AmplifyGen3ServiceConfig {
         @WithDefault("true")
         boolean enabled();
     }

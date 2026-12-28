@@ -546,6 +546,49 @@ class EmrClusterStorageTest {
         verify(spec, never()).withLoopbackPortBinding(EmrServerlessSparkRunner.SPARK_HISTORY_HTTPS_PORT, 0);
     }
 
+    @Test
+    void aPrimaryNodeWhoseTezUiServesHttpsServesItsFilesOverTlsWithItsPemFilesAsTheDaemonsUser() {
+        nodesStart();
+        certificatesCopiedBeforeStart();
+        ClusterStorage.Yarn yarn = new ClusterStorage.Yarn(4096, 4).withHistories(true, true)
+                .withTls(new ClusterStorage.Tls("arn:aws:s3:::certificates/artifacts/certs.zip", Map.of(), Map.of()))
+                .withTezUiHttps(true);
+
+        storage.hdfs("j-1", "123456789012", "us-east-1", HOST, IMAGE, "floci-network", null, () -> yarn,
+                NOT_STOPPED);
+
+        verify(spec).withEnv("FLOCI_TEZ_UI_HTTPS", "1");
+        verify(spec).withLoopbackPortBinding(EmrClusterStorage.TEZ_UI_PORT, 0);
+        // Root makes the key the daemons' user's and writes the server, which that user runs with the PEM files on the
+        // Tez UI's port, and Floci waits for it over HTTPS.
+        verify(spec, atLeastOnce()).withEntrypoint(argThat(entrypoint -> {
+            String script = entrypoint.get(2);
+            int root = script.indexOf("  if [ -n \"$FLOCI_TEZ_UI_HTTPS\" ]; then\n"
+                    + "    chown hadoop:hadoop /emr/instance-controller/emr-encryption/privateKey.pem || exit\n"
+                    + "    printf '%s\\n' 'import functools, http.server, ssl, sys'");
+            return root >= 0 && root < script.indexOf("exec setpriv --reuid=hadoop")
+                    && script.contains("'server.serve_forever()' > /tmp/floci-tez-ui.py || exit\n  fi\n")
+                    && script.contains("if [ -n \"$FLOCI_TEZ_UI_HTTPS\" ]; then python3 /tmp/floci-tez-ui.py"
+                            + " $FLOCI_HDFS_BIND 8080 /emr/instance-controller/emr-encryption/certificateChain.pem"
+                            + " /emr/instance-controller/emr-encryption/privateKey.pem /usr/lib/tez > /dev/null 2>&1 &"
+                            + " else python3 -m http.server 8080")
+                    && script.contains("until curl -sfk -m 5 http${FLOCI_TEZ_UI_HTTPS:+s}://"
+                            + "$(cat /tmp/floci-hdfs-bind):8080/tez-ui/ > /dev/null;");
+        }));
+        // A primary node made before it serves HTTPS is made anew.
+        assertNotEquals(EmrClusterStorage.primarySpec(false, null, yarn.withTezUiHttps(false)),
+                EmrClusterStorage.primarySpec(false, null, yarn));
+    }
+
+    @Test
+    void aPrimaryNodeWhoseTezUiServesHttpLeavesItsServerAsItWas() {
+        nodesStart();
+        storage.hdfs("j-1", "123456789012", "us-east-1", HOST, IMAGE, "floci-network", null,
+                () -> new ClusterStorage.Yarn(4096, 4).withHistories(true, true), NOT_STOPPED);
+
+        verify(spec, never()).withEnv(eq("FLOCI_TEZ_UI_HTTPS"), anyString());
+    }
+
     // The archives copied into each node's container before it starts, its certificates being the zip file of
     // EmrCertificateFixtures at s3://certificates/artifacts/certs.zip, all its containers c-1.
     private List<byte[]> certificatesCopiedBeforeStart() {
@@ -2098,7 +2141,7 @@ class EmrClusterStorageTest {
         Set<String> readByNoNode = Set.of("logFolder");
         Set<String> inSpec = Set.of("memoryMb", "vcores", "hadoopFolder", "sparkHistory", "timelineServer", "tezUi",
                 "hbase", "flinkHistory", "sidecars", "coreSite", "hdfsSite", "mapredSite", "yarnSite", "tls",
-                "serverPorts", "tezShuffle", "sparkHistoryHttps");
+                "serverPorts", "tezShuffle", "sparkHistoryHttps", "tezUiHttps");
         Set<String> all = new HashSet<>(resized);
         all.addAll(readByNoNode);
         all.addAll(inSpec);
@@ -2659,8 +2702,8 @@ class EmrClusterStorageTest {
                             + "<value>true</value></property>")
                     && script.indexOf("http${FLOCI_YARN_HTTPS:+s}://$(cat /tmp/floci-hdfs-bind):8188/ws/v1/timeline")
                             < script.indexOf("touch /tmp/floci-hdfs-ready")
-                    && script.indexOf("http://$(cat /tmp/floci-hdfs-bind):8080/tez-ui/")
-                            < script.indexOf("touch /tmp/floci-hdfs-ready");
+                    && script.indexOf("curl -sfk -m 5 http${FLOCI_TEZ_UI_HTTPS:+s}://$(cat /tmp/floci-hdfs-bind)"
+                            + ":8080/tez-ui/") < script.indexOf("touch /tmp/floci-hdfs-ready");
         }));
     }
 
