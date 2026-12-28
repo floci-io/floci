@@ -265,17 +265,22 @@ public class ResourceExplorer2Service implements StoredResourceArns {
         Index index = indexStore.get(indexArn)
                 .orElseThrow(() -> new AwsException("ResourceNotFoundException",
                         "Index not found: " + indexArn, 404));
+        if (index.state() == IndexState.DELETED) {
+            throw new AwsException("ValidationException",
+                    "The index " + indexArn + " is in the DELETED state.", 400);
+        }
         Index deleted = index.withState(IndexState.DELETED).withLastUpdatedAt(Instant.now());
         indexStore.put(indexArn, deleted);
-
-        boolean hasOtherIndexes = indexStore.scan(_ -> true).stream()
-                .anyMatch(i -> !indexArn.equals(i.arn()) && i.state() != IndexState.DELETED);
-        if (!hasOtherIndexes) {
-            viewStore.scan(_ -> true).forEach(v -> viewStore.delete(v.viewArn()));
-            // Not clear(), which would take those of every account.
-            Set.copyOf(defaultViewStore.keys()).forEach(defaultViewStore::delete);
-        }
+        deleteViewsOf(index.region());
         return deleted;
+    }
+
+    private void deleteViewsOf(String region) {
+        for (View view : viewStore.scan(_ -> true)) {
+            if (region.equals(regionOf(view))) {
+                deleteView(view.viewArn());
+            }
+        }
     }
 
     public Index updateIndexType(String indexArn, IndexType type) {
@@ -1022,11 +1027,7 @@ public class ResourceExplorer2Service implements StoredResourceArns {
 
     private SetupTask.RegionOutcome tearDownRegion(String region) {
         SetupOutcome viewOutcome = SetupOutcome.succeeded(null);
-        for (View view : viewStore.scan(_ -> true)) {
-            if (region.equals(regionOf(view))) {
-                deleteView(view.viewArn());
-            }
-        }
+        deleteViewsOf(region);
         Optional<Index> index = activeIndex(region);
         if (index.isEmpty()) {
             return new SetupTask.RegionOutcome(region,

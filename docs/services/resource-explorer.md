@@ -51,7 +51,8 @@ the shared port 4566.
 An index turns Resource Explorer on in a Region; a view decides which resources a search can
 return and whether tag data comes back with them. floci auto-provisions an `AGGREGATOR` index
 and a `default-view` in the default Region at startup, so `Search` works with no setup. Other
-Regions need `CreateIndex` (or `CreateResourceExplorerSetup`) first.
+Regions need `CreateIndex` (or `CreateResourceExplorerSetup`) first. `DeleteIndex` deletes the
+views of its Region with the index, [as on AWS](https://docs.aws.amazon.com/resource-explorer/latest/apireference/API_DeleteIndex.html).
 
 `CreateResourceExplorerSetup` configures several Regions in one call — an index and a view per
 Region, optionally promoting one Region to aggregator — and returns a `TaskId` that
