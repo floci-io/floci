@@ -97,6 +97,8 @@ public class AthenaService {
     private static final String DEFAULT_ENGINE_VERSION = "Athena engine version 3";
     /** The engine version a workgroup selects when its request names none: AWS picks the version. */
     private static final String AUTO_ENGINE_VERSION = "AUTO";
+    /** The engine version whose queries are DuckDB SQL, spelled as {@code ListEngineVersions} returns it. */
+    private static final String DUCKDB_ENGINE_VERSION = "DuckDB";
     private static final long MIN_BYTES_SCANNED_CUTOFF_PER_QUERY = 10_000_000L;
     private static final String WORKGROUP_RESOURCE = "workgroup/";
     private static final String DATA_CATALOG_RESOURCE = "datacatalog/";
@@ -122,6 +124,10 @@ public class AthenaService {
     private static final Pattern RESULT_STATEMENT_PATTERN = Pattern.compile(
             "^(?:SELECT|WITH|SHOW|DESCRIBE|DESC|EXPLAIN|VALUES)\\b",
             Pattern.CASE_INSENSITIVE | Pattern.DOTALL);
+    /** The other starts of a statement that returns rows in DuckDB SQL. */
+    private static final Pattern DUCKDB_RESULT_STATEMENT_PATTERN = Pattern.compile(
+            "^(?:\\(|(?:FROM|SUMMARIZE|TABLE|PIVOT|UNPIVOT|PIVOT_WIDER|PIVOT_LONGER)\\b)", Pattern.CASE_INSENSITIVE);
+    private static final Pattern SUMMARIZE_PATTERN = Pattern.compile("^SUMMARIZE\\b", Pattern.CASE_INSENSITIVE);
     /**
      * The writes to an Iceberg table the engine runs, by their first word, with the type floci-duck admits each as.
      * The C API names no type for {@code MERGE INTO}, so floci-duck calls it {@code MERGE_INTO}. A {@code CREATE} is
@@ -215,6 +221,9 @@ public class AthenaService {
         // Athena looks the work group up before it reads the statement: a query with two statements in a work
         // group that does not exist is refused for the work group.
         WorkGroup queryWorkGroup = enabledWorkGroup(workGroup);
+        // Read once, so an update of the work group while the query runs does not change what it is run as.
+        boolean duckDbSql = queryWorkGroup.getConfiguration() != null
+                && isDuckDb(queryWorkGroup.getConfiguration().getEngineVersion());
         // Athena takes one statement per query and rejects any other before an execution exists, with the
         // AthenaErrorCode its InvalidRequestException carries for malformed SQL. The engine would otherwise run
         // every statement of one that returns no rows, so a query that failed could still have written a table.
@@ -242,7 +251,7 @@ public class AthenaService {
         AthenaHiveDdl.Statement hiveDdl = null;
         AwsException invalidHiveDdl = null;
         try {
-            hiveDdl = AthenaHiveDdl.parse(query);
+            hiveDdl = AthenaHiveDdl.parse(query, duckDbSql);
         } catch (AwsException e) {
             invalidHiveDdl = e;
         }
@@ -253,7 +262,7 @@ public class AthenaService {
                 ? statement : null;
         boolean hiveDdlStatement = (hiveDdl != null && vacuum == null) || invalidHiveDdl != null;
         boolean ddl = createDatabaseStatement || hiveDdlStatement;
-        boolean producesRows = producesResultRows(query);
+        boolean producesRows = producesResultRows(query, duckDbSql);
         // AWS reports the result object itself as the OutputLocation, not a directory prefix, for every statement:
         // the same key is written and returned to the client.
         ConfiguredLocation configured = configuredOutputLocation(queryWorkGroup, resultConfiguration);
@@ -265,6 +274,12 @@ public class AthenaService {
 
         QueryExecution execution = new QueryExecution(id, recorded, workGroup, new ResultConfiguration(reportedLocation),
                 resolvedContext);
+        if (duckDbSql) {
+            QueryExecution.EngineVersion engineVersion = new QueryExecution.EngineVersion();
+            engineVersion.setSelectedEngineVersion(DUCKDB_ENGINE_VERSION);
+            engineVersion.setEffectiveEngineVersion(DUCKDB_ENGINE_VERSION);
+            execution.setEngineVersion(engineVersion);
+        }
         if (ddl) {
             execution.setStatementType("DDL");
         } else if (managesPrepared) {
@@ -357,7 +372,8 @@ public class AthenaService {
                             resolvedContext.getCatalog())
                     : null;
             createTarget = createTableAs == null ? null : new AthenaCreateTableAsExecutor.Target(id, database,
-                    reportedLocation, configured.enforced(), tableWriteCheck(createTableAs, configuredLocation));
+                    reportedLocation, configured.enforced(), duckDbSql,
+                    tableWriteCheck(createTableAs, configuredLocation));
             if (createTableAs != null) {
                 requireResultWrite(configuredLocation, reportedLocation);
                 if (createTableAs.properties().location() != null) {
@@ -414,17 +430,24 @@ public class AthenaService {
                         icebergWrite = icebergStatements.write(statement, resolvedContext.getCatalog(), database);
                         String setupDdl = (s3Tables != null ? s3Tables.attachSql() : "")
                                 + (icebergWrite != null ? icebergWrite.setupSql() : "")
-                                + TrinoSqlCompatibility.FUNCTION_MACROS + ddlBuilder.build(database, statement)
+                                + (duckDbSql ? TrinoSqlCompatibility.SESSION_TIME_ZONE
+                                        : TrinoSqlCompatibility.FUNCTION_MACROS)
+                                + ddlBuilder.build(database, statement)
                                 + (s3Tables != null ? s3Tables.searchPathSql() : "");
                         if (createTableAs != null) {
                             ensureOutputBucket(reportedLocation);
                             createTableAsExecutor.execute(createTableAs, createTarget, setupDdl, accountId);
                             return null;
                         }
-                        String duckQuery = outputLocation != null
-                                ? withColumnNames(statement, setupDdl, accountId)
-                                : TrinoSqlCompatibility.translate(
-                                        icebergWrite != null ? icebergWrite.query() : statement);
+                        String engineStatement = icebergWrite != null ? icebergWrite.query() : statement;
+                        String duckQuery;
+                        if (duckDbSql) {
+                            duckQuery = describable(engineStatement);
+                        } else if (outputLocation != null) {
+                            duckQuery = withColumnNames(statement, setupDdl, accountId);
+                        } else {
+                            duckQuery = TrinoSqlCompatibility.translate(engineStatement);
+                        }
                         if (outputLocation != null) {
                             ensureOutputBucket(outputLocation);
                         }
@@ -1001,7 +1024,8 @@ public class AthenaService {
         }
 
         List<String> columnTypes = resultColumnTypeStore.get(id).orElse(List.of());
-        return readResultsFromS3(execution.getResultConfiguration().getOutputLocation(), id, columnTypes);
+        return readResultsFromS3(execution.getResultConfiguration().getOutputLocation(), id, columnTypes,
+                isDuckDb(execution.getEngineVersion()));
     }
 
     /**
@@ -1011,7 +1035,12 @@ public class AthenaService {
     private boolean producedRows(QueryExecution execution) {
         return "EXECUTE".equals(execution.getSubstatementType())
                 ? resultColumnTypeStore.get(execution.getQueryExecutionId()).isPresent()
-                : producesResultRows(execution.getQuery());
+                : producesResultRows(execution.getQuery(), isDuckDb(execution.getEngineVersion()));
+    }
+
+    /** Whether queries of the engine version are DuckDB SQL, which Athena runs as written. */
+    private static boolean isDuckDb(QueryExecution.EngineVersion engineVersion) {
+        return engineVersion != null && DUCKDB_ENGINE_VERSION.equals(engineVersion.getEffectiveEngineVersion());
     }
 
     /**
@@ -1085,8 +1114,16 @@ public class AthenaService {
         return properties;
     }
 
-    private static boolean producesResultRows(String query) {
-        return RESULT_STATEMENT_PATTERN.matcher(statementText(query)).find();
+    private static boolean producesResultRows(String query, boolean duckDbSql) {
+        String statement = statementText(query);
+        return RESULT_STATEMENT_PATTERN.matcher(statement).find()
+                || duckDbSql && DUCKDB_RESULT_STATEMENT_PATTERN.matcher(statement).find();
+    }
+
+    /** {@code statement}, in DuckDB SQL, in a form DuckDB describes: it takes a {@code SUMMARIZE} only in a query. */
+    private static String describable(String statement) {
+        return SUMMARIZE_PATTERN.matcher(statementText(statement)).find()
+                ? "SELECT * FROM (" + statement + "\n)" : statement;
     }
 
     /**
@@ -1834,8 +1871,9 @@ public class AthenaService {
         }
     }
 
-    private static ResultSet.ColumnInfo columnInfo(String name, String duckType) {
-        ResultSet.ColumnInfo column = new ResultSet.ColumnInfo(DEFAULT_CATALOG, "", "", name, athenaType(duckType));
+    private static ResultSet.ColumnInfo columnInfo(String name, String duckType, boolean duckDbSql) {
+        ResultSet.ColumnInfo column = new ResultSet.ColumnInfo(DEFAULT_CATALOG, "", "", name,
+                duckDbSql ? duckType : athenaType(duckType));
         Matcher decimal = DECIMAL_TYPE.matcher(duckType.trim());
         if (decimal.matches()) {
             column.setPrecision(Integer.parseInt(decimal.group(1)));
@@ -1879,7 +1917,8 @@ public class AthenaService {
         };
     }
 
-    private ResultSet readResultsFromS3(String outputLocation, String queryId, List<String> columnTypes) {
+    private ResultSet readResultsFromS3(String outputLocation, String queryId, List<String> columnTypes,
+                                        boolean duckDbSql) {
         try {
             String bucket = extractBucket(outputLocation);
             String prefix = extractKey(outputLocation);
@@ -1897,14 +1936,18 @@ public class AthenaService {
                 return emptyResultSet();
             }
 
-            return parseCsv(csv.get().getData(), columnTypes);
+            return parseCsv(csv.get().getData(), columnTypes, duckDbSql);
         } catch (Exception e) {
             LOG.warnv("Could not read query results for {0}: {1}", queryId, e.getMessage());
             return emptyResultSet();
         }
     }
 
-    private ResultSet parseCsv(byte[] data, List<String> columnTypes) {
+    /**
+     * The result set of a result CSV. A DuckDB work group's results keep DuckDB's type names and the text it writes
+     * for each value; any other's are given Athena engine version 3's.
+     */
+    private ResultSet parseCsv(byte[] data, List<String> columnTypes, boolean duckDbSql) {
         List<List<String>> records = CsvParser.parseRecordsWithNulls(new String(data, StandardCharsets.UTF_8));
         if (records.isEmpty()) {
             return emptyResultSet();
@@ -1917,10 +1960,12 @@ public class AthenaService {
         List<ZoneId> zones = new ArrayList<>();
         for (int i = 0; i < headers.length; i++) {
             String duckType = i < columnTypes.size() ? columnTypes.get(i) : "VARCHAR";
-            ResultSet.ColumnInfo column = columnInfo(headers[i], duckType);
+            ResultSet.ColumnInfo column = columnInfo(headers[i], duckType, duckDbSql);
             columns.add(column);
-            athenaTypes.add(column.getType());
-            zones.add(displayZone(duckType));
+            if (!duckDbSql) {
+                athenaTypes.add(column.getType());
+                zones.add(displayZone(duckType));
+            }
         }
 
         // Header row is included in GetQueryResults per AWS spec

@@ -382,6 +382,88 @@ class PartitionProjectionTest {
                 List.of(injectedTenantTable())));
     }
 
+    /** In DuckDB SQL the {@code FROM} clause can stand before the {@code SELECT}. */
+    @Test
+    void aFromClauseBeforeItsSelectIsTheOneTheWhereClauseFilters() {
+        Table orders = table("orders", Map.of(), List.of());
+        for (String sql : List.of("FROM audit_events WHERE tenant = 'abc'",
+                "FROM audit_events SELECT id WHERE tenant = 'abc'",
+                "FROM audit_events a SELECT a.id WHERE a.tenant = 'abc'",
+                "FROM orders o, audit_events a SELECT o.id, a.id WHERE a.tenant = 'abc'",
+                "SELECT * FROM (FROM audit_events SELECT id WHERE tenant = 'abc') AS t WHERE id = 1")) {
+            assertDoesNotThrow(() -> PartitionProjection.assertInjectedColumnsFiltered(sql,
+                    List.of(injectedTenantTable(), orders)), sql);
+        }
+        for (String sql : List.of("FROM audit_events", "FROM audit_events SELECT id",
+                "FROM audit_events SELECT tenant WHERE id = 1",
+                "FROM audit_events SELECT id UNION ALL SELECT 1 WHERE tenant = 'abc'",
+                "SELECT * FROM audit_events WHERE id IN (FROM orders SELECT id WHERE tenant = 'abc')")) {
+            assertThrows(AwsException.class, () -> PartitionProjection.assertInjectedColumnsFiltered(sql,
+                    List.of(injectedTenantTable(), orders)), sql);
+        }
+    }
+
+    /** DuckDB SQL reads a table without a {@code FROM} in these. */
+    @Test
+    void aTableReadWithoutAFromClauseIsChecked() {
+        Table missing = templated(BUCKET + "/missing/${tenant}/", "tenant", "dt");
+        for (String sql : List.of("TABLE audit_events", "-- all\ntable audit_events LIMIT 1", "SUMMARIZE audit_events",
+                "SUMMARIZE TABLE audit_events", "UNPIVOT audit_events ON id", "PIVOT_LONGER audit_events ON id",
+                "PIVOT db.audit_events ON id IN ('a') USING count(*)", "SELECT * FROM (TABLE audit_events) AS t",
+                "SELECT 1 UNION ALL TABLE audit_events", "SELECT 1 AS id UNION BY NAME TABLE audit_events",
+                "SELECT 1 AS id UNION ALL BY NAME TABLE audit_events", "WITH a AS (SELECT 1) TABLE audit_events",
+                "TABLE \"audit_events\"", "SELECT 1 AS \"a\" UNION ALL SUMMARIZE \"audit_events\"")) {
+            assertThrows(AwsException.class, () -> PartitionProjection.assertInjectedColumnsFiltered(sql,
+                    List.of(injectedTenantTable())), sql);
+            assertThrows(AwsException.class, () -> PartitionProjection.assertLocationTemplatesComplete(sql,
+                    List.of(missing)), sql);
+        }
+        for (String sql : List.of("TABLE orders", "SUMMARIZE audit_events_daily", "SHOW CREATE TABLE audit_events",
+                "SUMMARIZE FROM audit_events WHERE tenant = 'abc'",
+                "PIVOT (FROM audit_events WHERE tenant = 'abc') ON id IN ('a') USING count(*)",
+                "SELECT * FROM (TABLE audit_events) AS t WHERE tenant = 'abc'")) {
+            assertDoesNotThrow(() -> PartitionProjection.assertInjectedColumnsFiltered(sql,
+                    List.of(injectedTenantTable())), sql);
+        }
+    }
+
+    @Test
+    void aKeywordInAQuotedNameReadsNoTable() {
+        Table missing = templated(BUCKET + "/missing/${tenant}/", "tenant", "dt");
+        for (String name : List.of("monthly PIVOT audit_events", "monthly (TABLE audit_events)",
+                "monthly FROM audit_events", "a \"\" SUMMARIZE audit_events")) {
+            for (String sql : List.of("SELECT 1 AS \"" + name + "\"", "SELECT `" + name + "` FROM orders")) {
+                assertDoesNotThrow(() -> PartitionProjection.assertInjectedColumnsFiltered(sql,
+                        List.of(injectedTenantTable())), sql);
+                assertDoesNotThrow(() -> PartitionProjection.assertLocationTemplatesComplete(sql,
+                        List.of(missing)), sql);
+            }
+        }
+        String quotedAlias = "SELECT \"a\".id FROM \"audit_events\" AS \"a\"";
+        assertThrows(AwsException.class, () -> PartitionProjection.assertInjectedColumnsFiltered(quotedAlias,
+                List.of(injectedTenantTable())));
+        assertDoesNotThrow(() -> PartitionProjection.assertInjectedColumnsFiltered(
+                quotedAlias + " WHERE \"a\".\"tenant\" = 'abc'", List.of(injectedTenantTable())));
+    }
+
+    @Test
+    void theFromOfAnIsDistinctFromStartsNoClause() {
+        Table orders = table("orders", Map.of(), List.of());
+        for (String sql : List.of("FROM audit_events SELECT id, id IS DISTINCT FROM other WHERE tenant = 'abc'",
+                "FROM audit_events SELECT CASE WHEN id is not  distinct from other THEN 1 END WHERE tenant = 'abc'",
+                "SELECT * FROM audit_events a JOIN orders o ON a.id IS DISTINCT FROM o.id WHERE a.tenant = 'abc'",
+                "SELECT id IS DISTINCT FROM audit_events FROM orders",
+                "SELECT id IS DISTINCT FROM other, audit_events FROM orders")) {
+            assertDoesNotThrow(() -> PartitionProjection.assertInjectedColumnsFiltered(sql,
+                    List.of(injectedTenantTable(), orders)), sql);
+        }
+        for (String sql : List.of("SELECT * FROM audit_events WHERE tenant IS NOT DISTINCT FROM 'abc'",
+                "SELECT * FROM orders UNION DISTINCT FROM audit_events")) {
+            assertThrows(AwsException.class, () -> PartitionProjection.assertInjectedColumnsFiltered(sql,
+                    List.of(injectedTenantTable(), orders)), sql);
+        }
+    }
+
     /** A table the query never names must not fail it. */
     @Test
     void unrelatedQueryAgainstAnotherTableIsUnaffected() {

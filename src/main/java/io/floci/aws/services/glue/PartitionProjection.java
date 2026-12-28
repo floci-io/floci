@@ -51,7 +51,25 @@ public final class PartitionProjection {
                     "(?:SELECT|FROM|WHERE|GROUP|HAVING|ORDER|LIMIT|OFFSET|UNION|INTERSECT|EXCEPT|JOIN|ON|USING|WINDOW|QUALIFY|FETCH)"),
             Pattern.CASE_INSENSITIVE);
 
-    private static final Set<String> TABLE_ALIAS_KEYWORDS = Set.of("where", "join", "inner", "left", "right",
+    /**
+     * What a table's name follows where a query reads it. DuckDB SQL also reads one without a {@code FROM}, as in
+     * {@code SUMMARIZE t}, {@code PIVOT t ON a IN (1) USING sum(b)} or {@code TABLE t}; a {@code TABLE} is that only
+     * where a query can start, not in {@code SHOW CREATE TABLE t}.
+     */
+    private static final String SOURCE_KEYWORD = "(?:"
+            + KEYWORD_BOUNDS.formatted("(?:FROM|JOIN|SUMMARIZE|PIVOT|UNPIVOT|PIVOT_WIDER|PIVOT_LONGER)")
+            + "|(?:^|[()]|"
+            + KEYWORD_BOUNDS.formatted("(?:SUMMARIZE|INTERSECT|EXCEPT|(?:UNION|ALL|DISTINCT)(?:\\s+BY\\s+NAME)?)")
+            + ")\\s*" + KEYWORD_BOUNDS.formatted("TABLE") + ")";
+
+    /** A quoted identifier, in which a keyword is only part of the name; a doubled quote in it makes two matches. */
+    private static final String QUOTED_IDENTIFIER = "\"[^\"]*\"|`[^`]*`";
+
+    /** An {@code IS [NOT] DISTINCT FROM}, whose {@code FROM} starts no clause; group 1 is what precedes that. */
+    private static final Pattern DISTINCT_FROM = Pattern.compile(
+            KEYWORD_BOUNDS.formatted("(IS\\s+(?:NOT\\s+)?DISTINCT\\s+)FROM"), Pattern.CASE_INSENSITIVE);
+
+    private static final Set<String> TABLE_ALIAS_KEYWORDS = Set.of("select", "where", "join", "inner", "left", "right",
             "full", "cross", "on", "group", "having", "order", "limit", "offset", "union", "intersect",
             "except", "window", "qualify", "fetch", "using", "natural", "lateral", "tablesample");
 
@@ -230,7 +248,7 @@ public final class PartitionProjection {
         if (query == null || tables == null) {
             return;
         }
-        String code = maskLiteralsAndComments(query);
+        String code = sourceCode(query);
         for (Table table : tables) {
             if (table == null || table.getName() == null || !hasIncompleteLocationTemplate(table)
                     || tableAliases(code, table.getName()).isEmpty()) {
@@ -318,8 +336,7 @@ public final class PartitionProjection {
         if (query == null || tables == null) {
             return;
         }
-        // Literals and comments are not code: a column name inside either constrains nothing.
-        String code = maskLiteralsAndComments(query);
+        String code = sourceCode(query);
         List<WhereScope> scopes = null;
         for (Table table : tables) {
             if (!enabled(table) || table.getName() == null || table.getPartitionKeys() == null) {
@@ -475,8 +492,8 @@ public final class PartitionProjection {
                 }
                 boolean isSubquery = (k + 6 <= chars.length && clause.regionMatches(true, k, "SELECT", 0, 6)
                         && isWordBoundary(clause, k, 6))
-                        || (k + 4 <= chars.length && clause.regionMatches(true, k, "WITH", 0, 4)
-                        && isWordBoundary(clause, k, 4));
+                        || (k + 4 <= chars.length && (clause.regionMatches(true, k, "WITH", 0, 4)
+                        || clause.regionMatches(true, k, "FROM", 0, 4)) && isWordBoundary(clause, k, 4));
                 if (isSubquery) {
                     int depth = 1;
                     int subStart = i + 1;
@@ -504,8 +521,13 @@ public final class PartitionProjection {
         return new String(chars);
     }
 
+    /**
+     * The {@code FROM} clause a {@code WHERE} filters, which in DuckDB SQL can also stand before the {@code SELECT}:
+     * {@code FROM t SELECT a WHERE b}.
+     */
     private static String findPrecedingFromClause(String code, int whereStart) {
         int depth = 0;
+        int end = whereStart;
         for (int i = whereStart - 1; i >= 0; i--) {
             char c = code.charAt(i);
             if (c == ')') {
@@ -520,7 +542,11 @@ public final class PartitionProjection {
                     break;
                 }
                 if (code.regionMatches(true, i, "FROM", 0, 4) && isWordBoundary(code, i, 4)) {
-                    return code.substring(i, whereStart);
+                    return code.substring(i, end);
+                }
+                if (end == whereStart && code.regionMatches(true, i, "SELECT", 0, 6) && isWordBoundary(code, i, 6)) {
+                    end = i;
+                    continue;
                 }
                 if ((code.regionMatches(true, i, "SELECT", 0, 6) && isWordBoundary(code, i, 6))
                         || (code.regionMatches(true, i, "UNION", 0, 5) && isWordBoundary(code, i, 5))
@@ -531,6 +557,14 @@ public final class PartitionProjection {
             }
         }
         return "";
+    }
+
+    /**
+     * The query without what only looks like code or like a clause, every index where it was: a column name inside a
+     * literal or a comment constrains nothing, and the {@code FROM} of an {@code IS DISTINCT FROM} reads no table.
+     */
+    private static String sourceCode(String query) {
+        return DISTINCT_FROM.matcher(maskLiteralsAndComments(query)).replaceAll("$1" + " ".repeat("FROM".length()));
     }
 
     /**
@@ -593,8 +627,8 @@ public final class PartitionProjection {
     }
 
     /**
-     * The alias, or the table's own name, under which each {@code FROM}, {@code JOIN} or comma-separated
-     * source naming {@code tableName} appears. The name must end at an identifier boundary, so
+     * The alias, or the table's own name, under which each {@link #SOURCE_KEYWORD} or comma-separated source
+     * naming {@code tableName} appears. The name must end at an identifier boundary, so
      * {@code events_daily} is not a reference to {@code events}.
      *
      * <p>TODO: this matches the query's text, not its resolved sources. A qualifier is not compared
@@ -609,14 +643,17 @@ public final class PartitionProjection {
         String identifier = identifierPattern(tableName);
         String qualifiedName = "(?:" + IDENTIFIER + "\\s*\\.\\s*)*" + identifier + "(?![A-Za-z0-9_$])";
         String aliasPart = "(?:\\s+(?:(AS)\\s+)?(" + IDENTIFIER + "))?";
-        Pattern keywordSource = Pattern.compile("(?i)" + KEYWORD_BOUNDS.formatted("(?:FROM|JOIN)") + "\\s+"
-                + qualifiedName + aliasPart);
+        // A quoted identifier is matched first, so the search goes on after it and not inside it.
+        Pattern keywordSource = Pattern.compile("(?i)" + QUOTED_IDENTIFIER + "|(?<source>" + SOURCE_KEYWORD + "\\s+"
+                + qualifiedName + ")" + aliasPart);
         Pattern commaSource = Pattern.compile("(?i),\\s*" + qualifiedName + aliasPart);
         List<String> aliases = new ArrayList<>();
         Matcher matcher = keywordSource.matcher(code);
         while (matcher.find()) {
-            boolean hasAs = matcher.group(1) != null;
-            aliases.add(sourceName(matcher.group(2), hasAs, tableName));
+            if (matcher.group("source") != null) {
+                boolean hasAs = matcher.group(2) != null;
+                aliases.add(sourceName(matcher.group(3), hasAs, tableName));
+            }
         }
         matcher = commaSource.matcher(code);
         while (matcher.find()) {
