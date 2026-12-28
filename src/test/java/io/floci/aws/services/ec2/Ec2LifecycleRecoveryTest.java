@@ -395,6 +395,24 @@ class Ec2LifecycleRecoveryTest {
         verify(node.docker, never()).startContainerCmd(anyString());
     }
 
+    /** An instance that left the state a stop was to settle, for a termination say, is neither stopped nor changed. */
+    @Test
+    void settlingAStopLeavesAnInstanceThatMovedOnAlone() {
+        Node node = startNodeWithStoppedHelper("i-moved-on");
+        Instance movedOn = node.service.findInstanceById("i-moved-on");
+        InstanceState overtaken = InstanceState.stopping();
+        InstanceState current = InstanceState.stopping();
+        movedOn.setState(current);
+
+        node.manager.settleStop(movedOn, overtaken);
+        // One container's operations run in order, so the first has run once the second has settled the instance.
+        node.manager.settleStop(movedOn, current);
+
+        await().atMost(Duration.ofSeconds(WAIT_SECONDS)).pollInterval(Duration.ofMillis(10))
+                .until(() -> "stopped".equals(movedOn.getState().getName()));
+        verify(node.docker).stopContainerCmd("container-moved-on");
+    }
+
     @Test
     void withoutEnforcementAStartLeavesTheFirewallHelperAlone() throws Exception {
         seed(config(dir, false, true), ACCOUNT, instance("i-open", InstanceState.stopped(), "container-open"));

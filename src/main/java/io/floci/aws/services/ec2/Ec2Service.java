@@ -8149,9 +8149,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             undoStart.run();
             reconcileCapacityMembership(region);
         }
-        if (instance.getState() == previous && "stopping".equals(previous.getName())) {
-            // The stop this start overtook no longer settles the instance, so it is stopped again.
-            containerManager.stop(instance);
+        if ("stopping".equals(previous.getName())) {
+            // The stop this start overtook may have ended meanwhile without settling the instance.
+            containerManager.settleStop(instance, previous);
         }
     }
 
