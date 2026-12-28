@@ -5,8 +5,13 @@ import io.floci.aws.testing.EventStreamMessages.Message;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.Locale;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
@@ -20,8 +25,13 @@ class S3SelectIntegrationTest {
     // ── helpers ───────────────────────────────────────────────────────────
 
     private static void createBucketAndPut(String bucket, String key, String body) {
+        createBucketAndPut(bucket, key, body.getBytes(StandardCharsets.UTF_8));
+    }
+
+    private static void createBucketAndPut(String bucket, String key, byte[] body) {
         given().header("Host", bucket + ".localhost").when().put("/").then().statusCode(200);
-        given().header("Host", bucket + ".localhost").body(body).when().put("/" + key).then().statusCode(200);
+        given().header("Host", bucket + ".localhost").contentType("application/octet-stream").body(body)
+                .when().put("/" + key).then().statusCode(200);
     }
 
     private static ValidatableResponse select(
@@ -392,6 +402,26 @@ class S3SelectIntegrationTest {
         assertEquals("Smith, John\t35;\"tab\there\"\t22;", records(select(bucket, "d.csv", "SELECT * FROM S3Object",
                 "<CSV><FileHeaderInfo>NONE</FileHeaderInfo><FieldDelimiter>,</FieldDelimiter></CSV>",
                 "<CSV><FieldDelimiter>&#9;</FieldDelimiter><RecordDelimiter>;</RecordDelimiter></CSV>")));
+    }
+
+    // ── Compressed objects ────────────────────────────────────────────────
+
+    @ParameterizedTest
+    @CsvSource({"GZIP, GZIP", "BZIP2, BZIP2", "GZIP, BZIP2", "BZIP2, GZIP"})
+    void select_compressionTypeSaysHowTheObjectIsCompressed(String compressionType, String actual)
+            throws IOException {
+        String bucket = "sel-" + compressionType.toLowerCase(Locale.ROOT) + "-" + actual.toLowerCase(Locale.ROOT);
+        createBucketAndPut(bucket, "d.csv", S3SelectRequests.compress(actual, "Alice,30\n", "Bob,25\n"));
+        String input = S3SelectRequests.compressed(compressionType, CSV_NONE);
+
+        if (compressionType.equals(actual)) {
+            assertEquals("Alice,30\nBob,25\n",
+                    records(select(bucket, "d.csv", "SELECT * FROM S3Object", input, CSV_OUT)));
+        } else {
+            selectExpectingStatus(bucket, "d.csv", "SELECT * FROM S3Object", input, CSV_OUT, 400)
+                    .body(containsString("<Code>InvalidCompressionFormat</Code>"))
+                    .body(containsString(compressionType + " is not applicable to the queried object."));
+        }
     }
 
     // ── G: Real stats bytes ───────────────────────────────────────────────

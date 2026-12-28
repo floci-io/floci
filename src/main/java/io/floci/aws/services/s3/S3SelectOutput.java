@@ -23,15 +23,15 @@ record S3SelectOutput(String format, String fieldDelimiter, String recordDelimit
     /** A {@code format} result with the delimiters {@code requestXml} names; one left out or empty is the default. */
     static S3SelectOutput of(String format, String requestXml) {
         S3SelectOutput defaults = of(format);
-        return new S3SelectOutput(format, delimiter(requestXml, FIELD_DELIMITER, defaults.fieldDelimiter()),
-                delimiter(requestXml, RECORD_DELIMITER, defaults.recordDelimiter()));
+        return new S3SelectOutput(format, valueAt(requestXml, FIELD_DELIMITER, defaults.fieldDelimiter()),
+                valueAt(requestXml, RECORD_DELIMITER, defaults.recordDelimiter()));
     }
 
     /**
-     * The delimiter {@code requestXml} names at {@code path}, or {@code defaultValue} when it is left out or empty.
+     * The setting {@code requestXml} names at {@code path}, or {@code defaultValue} when it is left out or empty.
      * Read by path: InputSerialization and OutputSerialization name their delimiters with the same elements.
      */
-    static String delimiter(String requestXml, String path, String defaultValue) {
+    static String valueAt(String requestXml, String path, String defaultValue) {
         Map<String, List<String>> values = XmlParser.valuesAt(requestXml, List.of(path));
         List<String> found = values == null ? null : values.get(path);
         return found == null || found.getFirst().isEmpty() ? defaultValue : found.getFirst();

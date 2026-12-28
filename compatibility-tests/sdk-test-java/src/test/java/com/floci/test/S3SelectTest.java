@@ -4,6 +4,7 @@ import org.junit.jupiter.api.*;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
@@ -17,9 +18,12 @@ import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.model.*;
 
 import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.util.Base64;
 import java.util.concurrent.CompletableFuture;
 import java.util.stream.Stream;
+import java.util.zip.GZIPOutputStream;
 
 import static org.assertj.core.api.Assertions.*;
 
@@ -67,8 +71,11 @@ class S3SelectTest {
     // ── helpers ───────────────────────────────────────────────────────────────
 
     private void put(String key, String body) {
-        s3.putObject(PutObjectRequest.builder().bucket(BUCKET).key(key).build(),
-                RequestBody.fromString(body));
+        put(key, body.getBytes(StandardCharsets.UTF_8));
+    }
+
+    private void put(String key, byte[] body) {
+        s3.putObject(PutObjectRequest.builder().bucket(BUCKET).key(key).build(), RequestBody.fromBytes(body));
     }
 
     private static final InputSerialization CSV_USE = InputSerialization.builder()
@@ -358,5 +365,64 @@ class S3SelectTest {
         OutputSerialization semicolons = OutputSerialization.builder()
                 .csv(CSVOutput.builder().fieldDelimiter(";").build()).build();
         assertThat(select("input.tsv", expression, tabs, semicolons)).isEqualTo(expected);
+    }
+
+    // ── Compressed input ──────────────────────────────────────────────────────
+
+    private static final String COMPRESSED_ROWS = "name,city\nAlice,NY\nBob,LA\n";
+    // COMPRESSED_ROWS as bzip2, which the JDK does not write.
+    private static final byte[] BZIP2_ROWS = Base64.getDecoder().decode("QlpoOTFBWSZTWUnTlskAAAtXgAAQAAQwBQAgOieEICAA"
+            + "Iag0Yg09IU0yMTExJVH2GyFD+MJBNuHRafi7kinChIJOnLZI");
+
+    private static byte[] gzipRows() throws IOException {
+        ByteArrayOutputStream object = new ByteArrayOutputStream();
+        try (GZIPOutputStream gzip = new GZIPOutputStream(object)) {
+            gzip.write(COMPRESSED_ROWS.getBytes(StandardCharsets.UTF_8));
+        }
+        return object.toByteArray();
+    }
+
+    private static InputSerialization compressed(CompressionType compressionType, FileHeaderInfo fileHeaderInfo) {
+        return InputSerialization.builder().compressionType(compressionType)
+                .csv(CSVInput.builder().fileHeaderInfo(fileHeaderInfo).build()).build();
+    }
+
+    static Stream<Arguments> compressedObjects() throws IOException {
+        byte[] gzip = gzipRows();
+        byte[] plain = COMPRESSED_ROWS.getBytes(StandardCharsets.UTF_8);
+        return Stream.of(
+                Arguments.of("gzip.csv", gzip, CompressionType.GZIP, FileHeaderInfo.USE),
+                Arguments.of("gzip.csv.gz", gzip, CompressionType.GZIP, FileHeaderInfo.IGNORE),
+                Arguments.of("bzip2.csv", BZIP2_ROWS, CompressionType.BZIP2, FileHeaderInfo.USE),
+                Arguments.of("bzip2.csv.bz2", BZIP2_ROWS, CompressionType.BZIP2, FileHeaderInfo.IGNORE),
+                Arguments.of("plain.csv.gz", plain, CompressionType.NONE, FileHeaderInfo.USE),
+                Arguments.of("plain.csv.gz", plain, null, FileHeaderInfo.USE));
+    }
+
+    @ParameterizedTest(name = "{0}: {2}, {3}")
+    @MethodSource("compressedObjects")
+    @Order(22)
+    @DisplayName("Input: CompressionType, not the key, says how the object is compressed")
+    void inputCompressionType(String key, byte[] object, CompressionType compressionType,
+                              FileHeaderInfo fileHeaderInfo) {
+        put(key, object);
+        assertThat(select(key, "SELECT * FROM S3Object", compressed(compressionType, fileHeaderInfo), CSV_OUT))
+                .isEqualTo("Alice,NY\nBob,LA\n");
+    }
+
+    @ParameterizedTest(name = "{0}: {1}")
+    @CsvSource({"BZIP2, InvalidCompressionFormat", "NONE, InvalidTextEncoding"})
+    @Order(23)
+    @DisplayName("Input: a gzip object is refused under another CompressionType")
+    void inputCompressionTypeMismatch(CompressionType compressionType, String code) throws IOException {
+        put("mismatch.csv.gz", gzipRows());
+        assertThatThrownBy(() -> select("mismatch.csv.gz", "SELECT * FROM S3Object",
+                compressed(compressionType, FileHeaderInfo.USE), CSV_OUT))
+                .hasCauseInstanceOf(S3Exception.class)
+                .satisfies(error -> {
+                    S3Exception refusal = (S3Exception) error.getCause();
+                    assertThat(refusal.statusCode()).isEqualTo(400);
+                    assertThat(refusal.awsErrorDetails().errorCode()).isEqualTo(code);
+                });
     }
 }
