@@ -22,8 +22,9 @@ from __future__ import annotations
 
 import argparse
 import sys
-import urllib.request
 from pathlib import Path
+
+from vendored_sources import fetch_url
 
 ALGORITHMS = "https://raw.githubusercontent.com/snowballstem/snowball/v3.2.1/"
 STOPWORDS = ("https://raw.githubusercontent.com/apache/lucene/releases/lucene/10.6.1/lucene/analysis/common/src/"
@@ -35,12 +36,6 @@ EVERY = 50
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "src/main/resources/text/snowball"
 TEST_OUTPUT = REPO_ROOT / "src/test/resources/text/snowball"
-
-
-def fetch_url(url: str) -> str:
-    request = urllib.request.Request(url, headers={"User-Agent": "floci-tools"})
-    with urllib.request.urlopen(request, timeout=60) as response:
-        return response.read().decode("utf-8")
 
 
 def sample(words: str, stems: str) -> str:

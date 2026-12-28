@@ -40,9 +40,10 @@ import html
 import json
 import re
 import sys
-import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
+
+from vendored_sources import fetch_url
 
 PAGE = "https://docs.aws.amazon.com/dms/latest/userguide/CHAP_Security.FineGrainedAccess.html"
 SECTION = "CHAP_Security.FineGrainedAccess.Tags"
@@ -113,12 +114,6 @@ def build(page: str) -> dict:
         "matches": MATCHES,
         "request": {"type": request.group("request"), "sentences": [REQUEST_LIMITS, request.group(0)]},
     }
-
-
-def fetch_url(url: str) -> str:
-    request = urllib.request.Request(url, headers={"User-Agent": "floci-tools"})
-    with urllib.request.urlopen(request, timeout=60) as response:
-        return response.read().decode("utf-8")
 
 
 def fetch_all(fetch=fetch_url) -> tuple[str]:

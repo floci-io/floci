@@ -35,9 +35,10 @@ import html
 import json
 import re
 import sys
-import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
+
+from vendored_sources import fetch_url
 
 IAM_PAGE = "https://docs.aws.amazon.com/apigateway/latest/developerguide/security_iam_service-with-iam.html"
 ARN_PAGE = "https://docs.aws.amazon.com/apigateway/latest/developerguide/arn-format-reference.html"
@@ -114,12 +115,6 @@ def build(iam_page: str, arn_page: str) -> dict:
         **read_iam_page(iam_page),
         "tables": tables,
     }
-
-
-def fetch_url(url: str) -> str:
-    request = urllib.request.Request(url, headers={"User-Agent": "floci-tools"})
-    with urllib.request.urlopen(request, timeout=60) as response:
-        return response.read().decode("utf-8")
 
 
 def stale(vendored: dict, iam_page: str, arn_page: str) -> bool:

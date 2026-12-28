@@ -41,7 +41,6 @@ import io
 import json
 import re
 import tarfile
-import urllib.request
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
@@ -106,9 +105,7 @@ def caller(before: str) -> str:
 
 
 def fetch_archive(url: str) -> bytes:
-    request = urllib.request.Request(url, headers={"User-Agent": "floci-tools"})
-    with urllib.request.urlopen(request, timeout=FETCH_TIMEOUT_SECONDS) as response:
-        return response.read()
+    return vendored_sources.fetch_bytes(url, timeout=FETCH_TIMEOUT_SECONDS)
 
 
 def says(source: str) -> bool:

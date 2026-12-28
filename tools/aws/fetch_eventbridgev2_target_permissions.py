@@ -42,12 +42,12 @@ import html
 import json
 import re
 import sys
-import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
 
 import vendored_sources
+from vendored_sources import fetch_url
 
 GUIDE = "https://docs.aws.amazon.com/eventbridge/latest/userguide/"
 TARGETS = GUIDE + "eb-custom-bus-targets.html"
@@ -189,12 +189,6 @@ def build(fetch: Callable[[str], str]) -> dict:
         "deadLetter": dead_letter(fetch(SUBSCRIBERS)),
         "schemaRegistries": schema_registries(fetch(OPEN_FORMATS)),
     }
-
-
-def fetch_url(url: str) -> str:
-    request = urllib.request.Request(url, headers={"User-Agent": "floci-tools"})
-    with urllib.request.urlopen(request, timeout=60) as response:
-        return response.read().decode("utf-8")
 
 
 def stale(vendored: dict, fetch: Callable[[str], str] = fetch_url) -> bool:

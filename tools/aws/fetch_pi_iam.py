@@ -6,8 +6,9 @@ from __future__ import annotations
 import argparse
 import json
 import re
-import urllib.request
 from pathlib import Path
+
+from vendored_sources import fetch_url
 
 API = "https://docs.aws.amazon.com/performance-insights/latest/APIReference/API_"
 PAGES = {name: f"{API}{name}.md" for name in (
@@ -157,12 +158,6 @@ def read_pages(pages: dict[str, str]) -> dict:
                     "select": requested, "dimensions": detail_names},
         "discovery": {"operation": discovery_page, "member": selection, "actions": allowed[1].split(" | ")},
     }
-
-
-def fetch_url(url: str) -> str:
-    request = urllib.request.Request(url, headers={"User-Agent": "floci-tools"})
-    with urllib.request.urlopen(request, timeout=60) as response:
-        return response.read().decode("utf-8")
 
 
 def fetch_all(fetch=fetch_url) -> tuple[dict[str, str]]:

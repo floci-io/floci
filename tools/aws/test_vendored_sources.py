@@ -10,6 +10,8 @@ import urllib.error
 
 import pytest
 
+import fetch_apigateway_roles
+import fetch_batch_roles
 import fetch_bedrock_guardrail_permissions
 import fetch_bedrock_managed_agents_routes
 import fetch_bedrock_prompt_permissions
@@ -153,13 +155,23 @@ def test_a_503_is_asked_again_after_the_wait_to_the_http_date_its_retry_after_na
     assert slept == [10.0]
 
 
-def test_without_a_retry_after_each_wait_is_twice_the_last():
-    opener, asked = _answers(_refused(429), _refused(503), _refused(429), b"the page")
+@pytest.mark.parametrize("status", [502, 504])
+def test_an_answer_of_a_gateway_is_asked_again_too(status):
+    opener, asked = _answers(_refused(status), b"the page")
     slept: list[float] = []
 
     assert vendored_sources.fetch_bytes(URL, opener=opener, sleep=slept.append) == b"the page"
-    assert slept == [2.0, 4.0, 8.0]
-    assert len(asked) == 4
+    assert slept == [2.0]
+    assert asked == [URL, URL]
+
+
+def test_without_a_retry_after_each_wait_is_twice_the_last():
+    opener, asked = _answers(_refused(429), _refused(503), *[_refused(429)] * 3, b"the page")
+    slept: list[float] = []
+
+    assert vendored_sources.fetch_bytes(URL, opener=opener, sleep=slept.append) == b"the page"
+    assert slept == [2.0, 4.0, 8.0, 16.0, 32.0]
+    assert len(asked) == 6
 
 
 def test_a_page_that_stays_refused_fails_once_its_attempts_are_spent():
@@ -218,13 +230,26 @@ def test_a_retry_policy_asks_again_for_any_failure_in_the_given_number_of_tries(
     assert len(asked) == 3
 
 
-def test_a_retry_after_is_read_only_for_a_429_or_503():
+def test_a_retry_after_is_read_only_for_an_answer_asked_again_by_itself():
     opener, _ = _answers(_refused(404, "30"), _refused(429, "30"), b"the page")
     slept: list[float] = []
 
     assert vendored_sources.fetch_bytes(URL, opener=opener, sleep=slept.append,
                                         retry=lambda error: True) == b"the page"
     assert slept == [2.0, 30.0]
+
+
+@pytest.mark.parametrize("fetch", [vendored_sources.fetch_url, fetch_apigateway_roles.fetch_url,
+                                   fetch_batch_roles.fetch_url])
+def test_a_fetcher_reading_a_page_as_text_asks_again_for_a_refused_one(fetch, monkeypatch):
+    opener, asked = _answers(_refused(503), "the page\u2019s text".encode("utf-8"))
+    slept: list[float] = []
+    monkeypatch.setattr(vendored_sources.urllib.request, "urlopen", opener)
+    monkeypatch.setattr(vendored_sources.time, "sleep", slept.append)
+
+    assert fetch(URL) == "the page\u2019s text"
+    assert slept == [2.0]
+    assert asked == [URL, URL]
 
 
 def test_the_request_carries_the_agent_and_the_headers_given():

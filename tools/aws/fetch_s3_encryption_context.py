@@ -57,9 +57,10 @@ import html
 import json
 import re
 import sys
-import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
+
+from vendored_sources import fetch_url
 
 CONTEXT_PAGE = "https://docs.aws.amazon.com/AmazonS3/latest/userguide/UsingKMSEncryption.html"
 BUCKET_KEY_PAGE = "https://docs.aws.amazon.com/AmazonS3/latest/userguide/bucket-key.html"
@@ -152,12 +153,6 @@ def build(pages: dict[str, str]) -> dict:
         "defaultKey": {"alias": default_key.group("alias"), "account": default_key.group("account"),
                        "sentence": default_key.group(0)},
     }
-
-
-def fetch_url(url: str) -> str:
-    request = urllib.request.Request(url, headers={"User-Agent": "floci-tools"})
-    with urllib.request.urlopen(request, timeout=60) as response:
-        return response.read().decode("utf-8")
 
 
 def fetch_all(fetch=fetch_url) -> tuple[dict[str, str]]:
