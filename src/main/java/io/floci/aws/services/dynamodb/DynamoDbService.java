@@ -3469,7 +3469,7 @@ public class DynamoDbService implements AccountPurgeable {
         TableDefinition table = tableStore.get(storageKey)
                 .orElseThrow(() -> resourceNotFoundException(canonicalTableName));
         requireNotCreatingOrDeleting(table);
-        String newBillingMode = billingMode != null ? billingMode : table.getBillingMode();
+        String newBillingMode = NativeDynamoDbTableService.billingModeAfter(billingMode, table);
         NativeDynamoDbTableService.requireNoThroughputOnDemand(newBillingMode,
                 readCapacity != null || writeCapacity != null);
         settleVectorIndexes(storageKey, table);

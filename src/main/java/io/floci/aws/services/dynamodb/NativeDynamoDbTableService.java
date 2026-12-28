@@ -954,6 +954,10 @@ public class NativeDynamoDbTableService {
         }
     }
 
+    static String billingModeAfter(String requested, TableDefinition table) {
+        return requested != null ? requested : table.getBillingMode();
+    }
+
     static void requireNoThroughputOnDemand(String billingMode, boolean throughputGiven) {
         if ("PAY_PER_REQUEST".equals(billingMode) && throughputGiven) {
             throw new AwsException("ValidationException",

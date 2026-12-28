@@ -37,9 +37,12 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.*;
 
 class NativeDynamoDbJsonHandlerTest {
@@ -1943,6 +1946,36 @@ class NativeDynamoDbJsonHandlerTest {
                 () -> handler.handle("UpdateTable", request, "eu-west-1"));
 
         assertEquals(message.replace("OMP:", "One or more parameter values were invalid:"), ex.getMessage());
+    }
+
+    @Test
+    void indexUpdateWaitingForASwitchToOnDemandIsRefused() throws Exception {
+        handler.handle("CreateTable", json("""
+                {"TableName":"Tbl","ProvisionedThroughput":{"ReadCapacityUnits":1,"WriteCapacityUnits":1},
+                 "KeySchema":[{"AttributeName":"pk","KeyType":"HASH"}],
+                 "AttributeDefinitions":[{"AttributeName":"pk","AttributeType":"S"},
+                    {"AttributeName":"a","AttributeType":"S"}],
+                 "GlobalSecondaryIndexes":[{"IndexName":"idx1","KeySchema":[{"AttributeName":"a","KeyType":"HASH"}],
+                    "Projection":{"ProjectionType":"ALL"},
+                    "ProvisionedThroughput":{"ReadCapacityUnits":1,"WriteCapacityUnits":1}}]}
+                """), "eu-west-1");
+        FutureTask<Response> indexUpdate = new FutureTask<>(() -> handler.handle("UpdateTable", json("""
+                {"TableName":"Tbl","GlobalSecondaryIndexUpdates":[{"Update":{"IndexName":"idx1",
+                    "ProvisionedThroughput":{"ReadCapacityUnits":2,"WriteCapacityUnits":2}}}]}
+                """), "eu-west-1"));
+        Thread caller = new Thread(indexUpdate);
+
+        synchronized (service.tableControlLock("Tbl", "eu-west-1")) {
+            caller.start();
+            await().until(() -> caller.getState() == Thread.State.BLOCKED);
+            handler.handle("UpdateTable", json("{\"TableName\":\"Tbl\",\"BillingMode\":\"PAY_PER_REQUEST\"}"),
+                    "eu-west-1");
+        }
+
+        ExecutionException ex = assertThrows(ExecutionException.class, () -> indexUpdate.get(10, TimeUnit.SECONDS));
+        assertEquals("One or more parameter values were invalid: The only Updates for index: idx1 when "
+                + "TableThroughputMode is PAY_PER_REQUEST can be to OnDemandThroughput, WarmThroughput",
+                ex.getCause().getMessage());
     }
 
     @Test

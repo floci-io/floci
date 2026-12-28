@@ -2423,57 +2423,6 @@ public class NativeDynamoDbJsonHandler {
             throw invalidParameterValues(DynamoDbUpdateTableChecks.INDEX_CHANGE_DURING_IOPS_UPDATE);
         }
 
-        if (!gsiThroughputUpdates.isEmpty()) {
-            TableDefinition currentTable = dynamoDbService.describeTable(tableName, region);
-            DynamoDbService.requireNotCreatingOrDeleting(currentTable);
-            // DynamoDB refuses a table throughput change before the quota and index checks below.
-            dynamoDbService.requireNoChangeDuringIndexAllocation(tableName, throughput != null,
-                    settings.billingMode(), false, false, null, region);
-            dynamoDbService.requireNoChangeDuringIopsUpdate(tableName, throughput != null, settings.billingMode(),
-                    settings.streamEnabled() != null, settings.tableClass() != null,
-                    !gsiCreates.isEmpty() || !gsiDeletes.isEmpty(), region);
-            String billingMode = settings.billingMode() != null
-                    ? settings.billingMode() : currentTable.getBillingMode();
-            NativeDynamoDbTableService.requireNoThroughputOnDemand(billingMode, throughput != null);
-            boolean onDemand = "PAY_PER_REQUEST".equals(billingMode);
-            if (throughput != null) {
-                DynamoDbCapacityQuotas.requireWithinTableQuota(
-                        throughput.readCapacityUnits(), throughput.writeCapacityUnits(), region);
-            }
-            for (GsiThroughputUpdate gsiUpdate : gsiThroughputUpdates) {
-                Throughput gsiThroughput = gsiUpdate.provisionedThroughput();
-                if (gsiThroughput != null && !onDemand) {
-                    DynamoDbCapacityQuotas.requireWithinIndexQuota(gsiUpdate.indexName(),
-                            gsiThroughput.readCapacityUnits(), gsiThroughput.writeCapacityUnits(), region);
-                }
-            }
-            for (GsiThroughputUpdate gsiUpdate : gsiThroughputUpdates) {
-                String indexName = gsiUpdate.indexName();
-                if (gsiDeletes.contains(indexName)) {
-                    throw new AwsException("ValidationException",
-                            "Cannot delete and update the same index: " + indexName, 400);
-                }
-                if (currentTable.findGsi(indexName).isEmpty()) {
-                    if (gsiUpdate.warmThroughput() != null && gsiUpdate.provisionedThroughput() == null
-                            && gsiUpdate.onDemandThroughput() == null) {
-                        // AWS answers a warm-only update of a missing index with InternalFailure.
-                        throw new AwsException("InternalFailure", null, 500);
-                    }
-                    throw DynamoDbService.missingGsi(indexName, currentTable.getTableName());
-                }
-                if (currentTable.findGsi(indexName).filter(GlobalSecondaryIndex::inAllocation).isPresent()) {
-                    throw new AwsException("ResourceInUseException",
-                            DynamoDbService.RESOURCE_IN_USE + "Index is being created but is "
-                            + "not backfilling yet.  Table: " + currentTable.getTableName()
-                            + " Index: " + indexName, 400);
-                }
-                if (onDemand && !gsiUpdate.fitsOnDemandTable()) {
-                    throw invalidParameterValues("The only Updates for index: " + indexName + " when "
-                            + "TableThroughputMode is PAY_PER_REQUEST can be to OnDemandThroughput, WarmThroughput");
-                }
-            }
-        }
-
         List<DynamoDbService.VectorIndexCreate> vectorCreates = new ArrayList<>();
         List<String> vectorDeletes = new ArrayList<>();
         JsonNode vectorIndexUpdates = request.path("VectorIndexUpdates");
@@ -2496,16 +2445,17 @@ public class NativeDynamoDbJsonHandler {
             }
         }
 
+        UpdateTableRequest update = new UpdateTableRequest(tableName, throughput, newAttrDefs, gsiCreates, gsiDeletes,
+                gsiThroughputUpdates, vectorCreates, vectorDeletes, addRegions, removeRegions, updateRegions, settings,
+                parseWarmThroughput(request.path("WarmThroughput")), true);
         TableDefinition before = dynamoDbService.findTable(tableName, region).orElse(null);
         boolean startsWindow = before != null && changesTableState(before, throughput, settings);
         ObjectNode tableNode;
         // The windows' timers take this lock too, so none can end a window before the answer is built.
         synchronized (dynamoDbService.tableControlLock(tableName, region)) {
+            requireIndexUpdatesToFitTable(update, region);
             try {
-                TableDefinition table = tableService.updateTable(new UpdateTableRequest(tableName,
-                        throughput, newAttrDefs, gsiCreates, gsiDeletes, gsiThroughputUpdates, vectorCreates,
-                        vectorDeletes, addRegions, removeRegions, updateRegions, settings,
-                        parseWarmThroughput(request.path("WarmThroughput")), true), region);
+                TableDefinition table = tableService.updateTable(update, region);
                 if (startsWindow) {
                     table = dynamoDbService.startUpdatingWindow(table, region);
                 }
@@ -2534,6 +2484,61 @@ public class NativeDynamoDbJsonHandler {
             rejectEmptyNonKeyAttributes(update.path("Create").path("Projection").path("NonKeyAttributes"),
                     member + ".create");
         });
+    }
+
+    private void requireIndexUpdatesToFitTable(UpdateTableRequest update, String region) {
+        if (update.gsiUpdates().isEmpty()) {
+            return;
+        }
+        Throughput throughput = update.provisionedThroughput();
+        TableSettings settings = update.settings();
+        TableDefinition currentTable = dynamoDbService.describeTable(update.tableName(), region);
+        DynamoDbService.requireNotCreatingOrDeleting(currentTable);
+        // DynamoDB refuses a table throughput change before the quota and index checks below.
+        dynamoDbService.requireNoChangeDuringIndexAllocation(update.tableName(), throughput != null,
+                settings.billingMode(), false, false, null, region);
+        dynamoDbService.requireNoChangeDuringIopsUpdate(update.tableName(), throughput != null, settings.billingMode(),
+                settings.streamEnabled() != null, settings.tableClass() != null,
+                !update.gsiCreates().isEmpty() || !update.gsiDeletes().isEmpty(), region);
+        String billingMode = NativeDynamoDbTableService.billingModeAfter(settings.billingMode(), currentTable);
+        NativeDynamoDbTableService.requireNoThroughputOnDemand(billingMode, throughput != null);
+        boolean onDemand = "PAY_PER_REQUEST".equals(billingMode);
+        if (throughput != null) {
+            DynamoDbCapacityQuotas.requireWithinTableQuota(
+                    throughput.readCapacityUnits(), throughput.writeCapacityUnits(), region);
+        }
+        for (GsiThroughputUpdate gsiUpdate : update.gsiUpdates()) {
+            Throughput gsiThroughput = gsiUpdate.provisionedThroughput();
+            if (gsiThroughput != null && !onDemand) {
+                DynamoDbCapacityQuotas.requireWithinIndexQuota(gsiUpdate.indexName(),
+                        gsiThroughput.readCapacityUnits(), gsiThroughput.writeCapacityUnits(), region);
+            }
+        }
+        for (GsiThroughputUpdate gsiUpdate : update.gsiUpdates()) {
+            String indexName = gsiUpdate.indexName();
+            if (update.gsiDeletes().contains(indexName)) {
+                throw new AwsException("ValidationException",
+                        "Cannot delete and update the same index: " + indexName, 400);
+            }
+            if (currentTable.findGsi(indexName).isEmpty()) {
+                if (gsiUpdate.warmThroughput() != null && gsiUpdate.provisionedThroughput() == null
+                        && gsiUpdate.onDemandThroughput() == null) {
+                    // AWS answers a warm-only update of a missing index with InternalFailure.
+                    throw new AwsException("InternalFailure", null, 500);
+                }
+                throw DynamoDbService.missingGsi(indexName, currentTable.getTableName());
+            }
+            if (currentTable.findGsi(indexName).filter(GlobalSecondaryIndex::inAllocation).isPresent()) {
+                throw new AwsException("ResourceInUseException",
+                        DynamoDbService.RESOURCE_IN_USE + "Index is being created but is "
+                        + "not backfilling yet.  Table: " + currentTable.getTableName()
+                        + " Index: " + indexName, 400);
+            }
+            if (onDemand && !gsiUpdate.fitsOnDemandTable()) {
+                throw invalidParameterValues("The only Updates for index: " + indexName + " when "
+                        + "TableThroughputMode is PAY_PER_REQUEST can be to OnDemandThroughput, WarmThroughput");
+            }
+        }
     }
 
     private static boolean changesTableState(TableDefinition before, Throughput throughput, TableSettings settings) {
