@@ -289,7 +289,21 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
     private static final String TEZ_SHUFFLE_VARIABLE = "FLOCI_TEZ_SHUFFLE";
     private static final String TEZ_UI_VARIABLE = "FLOCI_TEZ_UI";
     private static final String TIMELINE_ABOUT = yarnWeb(BIND, TIMELINE_WEB_PORT) + "/ws/v1/timeline";
-    private static final String TEZ_UI_PAGE = "http://" + BIND + ":" + TEZ_UI_PORT + TEZ_UI_PATH;
+    // Set on such a node whose Tez UI serves HTTPS (Yarn#tezUiHttps): its files are served over TLS with the node's PEM
+    // files (EmrTlsCertificates.PEM_FOLDER) by TEZ_UI_SERVER, which the node writes, its key made the daemons' user's,
+    // each connection's handshake in its own thread, so one that sends nothing holds up no other.
+    private static final String TEZ_UI_HTTPS_VARIABLE = "FLOCI_TEZ_UI_HTTPS";
+    private static final String TEZ_UI_SERVER = "/tmp/floci-tez-ui.py";
+    private static final List<String> TEZ_UI_SERVER_PROGRAM = List.of(
+            "import functools, http.server, ssl, sys",
+            "context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)",
+            "context.load_cert_chain(sys.argv[3], sys.argv[4])",
+            "server = http.server.ThreadingHTTPServer((sys.argv[1], int(sys.argv[2])),",
+            "    functools.partial(http.server.SimpleHTTPRequestHandler, directory=sys.argv[5]))",
+            "server.socket = context.wrap_socket(server.socket, server_side=True, do_handshake_on_connect=False)",
+            "server.serve_forever()");
+    private static final String TEZ_UI_PAGE = "http${" + TEZ_UI_HTTPS_VARIABLE + ":+s}://" + BIND + ":" + TEZ_UI_PORT
+            + TEZ_UI_PATH;
     private static final String TEZ_UI_CONFIG = "/etc/tez-ui/conf/configs.js";
     // The Tez UI's files, which an image with Tez has, one with Hive or Floci's Pig.
     private static final String TEZ_UI_FILES = "/usr/lib/tez/tez-ui";
@@ -450,6 +464,11 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
                     + " '  hosts: {' \"    timeline: '" + yarnWeb("$FLOCI_HDFS_HOST", TIMELINE_WEB_PORT) + "',\""
                     + " \"    rm: '" + yarnWeb("$FLOCI_HDFS_HOST", RESOURCE_MANAGER_WEB_PORT) + "',\" '  },' '};'"
                     + " > " + TEZ_UI_CONFIG + " || exit",
+            "  if [ -n \"$" + TEZ_UI_HTTPS_VARIABLE + "\" ]; then",
+            "    chown hadoop:hadoop " + EmrTlsCertificates.PEM_PRIVATE_KEY + " || exit",
+            "    printf '%s\\n'" + TEZ_UI_SERVER_PROGRAM.stream().map(line -> " '" + line + "'")
+                    .collect(Collectors.joining()) + " > " + TEZ_UI_SERVER + " || exit",
+            "  fi",
             "fi",
             "if [ -n \"$" + YARN_MEMORY_VARIABLE + "\" ]; then",
             "  printf '%s\\n' '<configuration>'" + yarnProperties(List.of(
@@ -637,8 +656,12 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
                     + "if [ -d " + TEZ_UI_FILES + " ]; then tez_ui=1; "
                     + "else echo \"Floci: no Tez UI in this image, at " + TEZ_UI_FILES + "\" >&2; fi; fi; "
                     + "if [ -n \"$tez_ui\" ]; then "
-                    + "python3 -m http.server " + TEZ_UI_PORT + " --bind $FLOCI_HDFS_BIND --directory /usr/lib/tez"
-                    + " > /dev/null 2>&1 & n=$((n + 1)); fi; "
+                    + "if [ -n \"$" + TEZ_UI_HTTPS_VARIABLE + "\" ]; then "
+                    + "python3 " + TEZ_UI_SERVER + " $FLOCI_HDFS_BIND " + TEZ_UI_PORT + " "
+                    + EmrTlsCertificates.PEM_CERTIFICATE_CHAIN + " "
+                    + EmrTlsCertificates.PEM_PRIVATE_KEY + " /usr/lib/tez > /dev/null 2>&1 & "
+                    + "else python3 -m http.server " + TEZ_UI_PORT + " --bind $FLOCI_HDFS_BIND --directory /usr/lib/tez"
+                    + " > /dev/null 2>&1 & fi; n=$((n + 1)); fi; "
                     + "JDK_JAVA_OPTIONS=\"" + hadoopOpens() + "\" yarn resourcemanager & n=$((n + 1)); "
                     + "if [ -z \"$" + NODE_WORKERS_VARIABLE + "\" ]; then "
                     + "JDK_JAVA_OPTIONS=\"" + hadoopOpens() + "\" yarn nodemanager & n=$((n + 1)); fi; "
@@ -701,7 +724,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
                     + untilReady(WEB_READ + TIMELINE_ABOUT + " > /dev/null")
                     + "fi; "
                     + "if [ -n \"$tez_ui\" ]; then "
-                    + untilReady("curl -sf -m 5 " + TEZ_UI_PAGE + " > /dev/null")
+                    + untilReady("curl -sfk -m 5 " + TEZ_UI_PAGE + " > /dev/null")
                     + "fi; "
                     + "if [ -n \"$" + EmrHbase.DAEMONS_VARIABLE + "\" ]; then "
                     + untilReady(EmrHbase.masterReady(BIND))
@@ -1930,6 +1953,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
             specPart(spec, "sparkHistoryHttps", yarn.sparkHistoryHttps());
             specPart(spec, "timelineServer", yarn.timelineServer());
             specPart(spec, "tezUi", yarn.tezUi());
+            specPart(spec, "tezUiHttps", yarn.tezUiHttps());
             specPart(spec, "flinkHistory", yarn.flinkHistory() == null ? null : yarn.flinkHistory().webPort());
             specPart(spec, "flinkHistoryEnvironment",
                     yarn.flinkHistory() == null ? null : yarn.flinkHistory().environment());
@@ -2315,6 +2339,9 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
             }
             if (yarn.tezUi()) {
                 spec.withEnv(TEZ_UI_VARIABLE, "1");
+            }
+            if (yarn.tezUiHttps()) {
+                spec.withEnv(TEZ_UI_HTTPS_VARIABLE, "1");
             }
             if (yarn.hbase() != null && !shared) {
                 // ZooKeeper and HBase's master, and a region server where the node works, named after the node, as the

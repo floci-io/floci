@@ -143,7 +143,8 @@ class EmrTlsCertificatesTest {
     }
 
     @Test
-    void aNodesStoresAreWrittenInEmrsFolderOfThemWithItsSslFilesBeside() throws Exception {
+    void aNodesStoresAreWrittenInEmrsFolderOfThemWithItsSslFilesBesideAndTheZipsPemFilesInEmrsFolderOfThem()
+            throws Exception {
         byte[] zip = certificatesZip();
         EmrTlsCertificates.Stores stores = EmrTlsCertificates.stores(LOCATION, zip, Map.of(), Map.of());
         ByteArrayOutputStream out = new ByteArrayOutputStream();
@@ -154,13 +155,25 @@ class EmrTlsCertificatesTest {
         try (TarArchiveInputStream tar = new TarArchiveInputStream(new ByteArrayInputStream(out.toByteArray()))) {
             for (TarArchiveEntry entry = tar.getNextEntry(); entry != null; entry = tar.getNextEntry()) {
                 entries.put(entry.getName(), tar.readAllBytes());
-                assertEquals(entry.isDirectory() ? 0755 : 0644, entry.getMode() & 0777, entry.getName());
+                // The private key for the user the node makes its owner alone.
+                int mode = entry.isDirectory() ? 0755 : entry.getName().endsWith("privateKey.pem") ? 0600 : 0644;
+                assertEquals(mode, entry.getMode() & 0777, entry.getName());
             }
         }
-        assertEquals(List.of("usr/share/aws/emr/security/", "usr/share/aws/emr/security/conf/",
+        assertEquals(List.of("usr/share/aws/emr/security/", "usr/share/aws/emr/security/conf/", "emr/",
+                "emr/instance-controller/", "emr/instance-controller/emr-encryption/",
                 "usr/share/aws/emr/security/conf/keystore.jks", "usr/share/aws/emr/security/conf/truststore.jks",
                 "usr/share/aws/emr/security/conf/ssl-server.xml", "usr/share/aws/emr/security/conf/ssl-client.xml",
-                "usr/share/aws/emr/security/conf/spark-history-ssl.conf"), new ArrayList<>(entries.keySet()));
+                "usr/share/aws/emr/security/conf/spark-history-ssl.conf",
+                "emr/instance-controller/emr-encryption/privateKey.pem",
+                "emr/instance-controller/emr-encryption/certificateChain.pem"), new ArrayList<>(entries.keySet()));
+        Map<String, String> files = certificateFiles();
+        assertEquals(List.of(files.get(EmrTlsCertificates.PRIVATE_KEY),
+                files.get(EmrTlsCertificates.CERTIFICATE_CHAIN)),
+                List.of(new String(entries.get("emr/instance-controller/emr-encryption/privateKey.pem"),
+                                StandardCharsets.UTF_8),
+                        new String(entries.get("emr/instance-controller/emr-encryption/certificateChain.pem"),
+                                StandardCharsets.UTF_8)));
         Properties history = new Properties();
         history.load(new StringReader(new String(entries.get("usr/share/aws/emr/security/conf/spark-history-ssl.conf"),
                 StandardCharsets.UTF_8)));
