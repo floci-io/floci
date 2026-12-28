@@ -37,15 +37,16 @@ public final class AwsSdkActions {
     }
 
     /**
-     * How EventBridge Scheduler's refusal writes {@code action} when it does not accept it as a target: an action
-     * that only reads as it is written, and one it was measured to refuse as the measurement gives it.
+     * What EventBridge Scheduler's refusal says is not supported when it does not accept {@code action} as a target:
+     * a service or an action it was measured to refuse as the measurement gives it, and an action that only reads.
      */
     public static Optional<String> refusedByScheduler(String service, String action) {
-        String measured = DATA.schedulerUnsupported().get(service + ":" + action);
-        if (measured != null) {
-            return Optional.of(measured);
+        Map<String, String> measured = DATA.schedulerUnsupported();
+        String refused = measured.getOrDefault(service, measured.get(service + ":" + action));
+        if (refused != null) {
+            return Optional.of(refused);
         }
-        return isRead(action) ? Optional.of(action) : Optional.empty();
+        return isRead(action) ? Optional.of(action + " API") : Optional.empty();
     }
 
     private static Data data(JsonNode document) {

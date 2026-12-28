@@ -21,6 +21,7 @@ final class DynamoDbCapacityQuotas {
     static final long ACCOUNT_MAX_CAPACITY_UNITS = 80_000;
     static final long TABLE_MAX_CAPACITY_UNITS = 40_000;
 
+    private static final long MAX_CAPACITY_UNITS = 1_000_000_000_000L;
     private static final String READ = "ReadCapacityUnits";
     private static final String WRITE = "WriteCapacityUnits";
     private static final String SEE_GUIDE =
@@ -34,6 +35,16 @@ final class DynamoDbCapacityQuotas {
             return JsonNodes.doubleValue(units) < 0 ? Long.MIN_VALUE : Long.MAX_VALUE;
         }
         return JsonNodes.asLong(units, defaultValue);
+    }
+
+    static void requireThroughputInBounds(JsonNode request) {
+        for (String member : List.of(READ, WRITE)) {
+            long units = capacityUnits(request.path("ProvisionedThroughput").path(member), 0);
+            if (units > MAX_CAPACITY_UNITS) {
+                throw new AwsException("ValidationException",
+                        "Given value " + units + " for " + member + " is out of bounds", 400);
+            }
+        }
     }
 
     /** Capacity units summed over a table and its global secondary indexes. */
