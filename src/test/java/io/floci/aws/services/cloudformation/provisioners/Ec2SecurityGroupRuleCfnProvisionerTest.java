@@ -55,9 +55,17 @@ class Ec2SecurityGroupRuleCfnProvisionerTest {
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     private ProvisionContext ctx() {
+        return ctx(Map.of());
+    }
+
+    /** A context whose engine resolves a {@code Ref} to {@code parameters}, and any other name to blank. */
+    private ProvisionContext ctx(Map<String, String> parameters) {
         CloudFormationTemplateEngine engine = mock(CloudFormationTemplateEngine.class);
         when(engine.resolve(any())).thenAnswer(inv -> {
             JsonNode node = inv.getArgument(0);
+            if (node != null && node.has("Ref")) {
+                return parameters.getOrDefault(JsonNodes.asText(node.get("Ref")), "");
+            }
             return node == null ? null : JsonNodes.asText(node);
         });
         return new ProvisionContext(engine, "us-east-1", "000000000000", "my-stack");
@@ -108,6 +116,110 @@ class Ec2SecurityGroupRuleCfnProvisionerTest {
         assertEquals("10.0.0.0/16", perm.getIpRanges().get(0).getCidrIp());
         assertEquals("https from vpc", perm.getIpRanges().get(0).getDescription());
         verify(ec2, never()).authorizeSecurityGroupEgress(anyString(), anyString(), anyList());
+    }
+
+    private ObjectNode ingressWithPortRefs(String from, String to) {
+        ObjectNode props = mapper.createObjectNode()
+                .put("GroupId", "sg-123")
+                .put("IpProtocol", "tcp")
+                .put("CidrIp", "10.0.0.0/16");
+        props.putObject("FromPort").put("Ref", from);
+        props.putObject("ToPort").put("Ref", to);
+        return props;
+    }
+
+    @Test
+    void portsGivenAsARefTakeTheParameterValues() {
+        when(ec2.authorizeSecurityGroupIngress(eq("us-east-1"), eq("sg-123"), anyList()))
+                .thenReturn(List.of(rule("sgr-abc")));
+
+        provisioner.provision(resource(INGRESS, "WebIngress"), ingressWithPortRefs("From", "To"),
+                ctx(Map.of("From", "8000", "To", "8010")));
+
+        IpPermission perm = authorizedIngress();
+        assertEquals(8000, perm.getFromPort());
+        assertEquals(8010, perm.getToPort());
+    }
+
+    @Test
+    void aPortThatResolvesToMinusOneIsKept() {
+        when(ec2.authorizeSecurityGroupIngress(eq("us-east-1"), eq("sg-123"), anyList()))
+                .thenReturn(List.of(rule("sgr-abc")));
+
+        provisioner.provision(resource(INGRESS, "PingIngress"),
+                ingressWithPortRefs("Type", "Code").put("IpProtocol", "icmp"),
+                ctx(Map.of("Type", "8", "Code", "-1")));
+
+        assertEquals("8 -1", ports(authorizedIngress()));
+    }
+
+    @Test
+    void portsThatResolveToNoValueStayUnset() {
+        when(ec2.authorizeSecurityGroupIngress(eq("us-east-1"), eq("sg-123"), anyList()))
+                .thenReturn(List.of(rule("sgr-abc")));
+
+        provisioner.provision(resource(INGRESS, "WebIngress"),
+                ingressWithPortRefs("AWS::NoValue", "AWS::NoValue"), ctx());
+
+        IpPermission perm = authorizedIngress();
+        assertNull(perm.getFromPort());
+        assertNull(perm.getToPort());
+    }
+
+    @Test
+    void aPortThatIsNoIntegerIsRefused() {
+        AwsException failure = assertThrows(AwsException.class, () -> provisioner.provision(
+                resource(INGRESS, "WebIngress"), ingressWithPortRefs("From", "To"),
+                ctx(Map.of("From", "https", "To", "443"))));
+
+        assertEquals("ValidationError", failure.getErrorCode());
+        assertEquals("Value of property FromPort must be an integer.", failure.getMessage());
+        verifyNoInteractions(ec2);
+    }
+
+    @Test
+    void anUpdateToAPortThatIsNoIntegerKeepsThePreviousRule() {
+        StackResource r = resource(EGRESS, "WebEgress");
+        r.setPhysicalId("sgr-old");
+
+        AwsException failure = assertThrows(AwsException.class, () -> provisioner.provision(
+                r, ingressWithPortRefs("From", "To"), ctx(Map.of("From", "443", "To", "https"))));
+
+        assertEquals("Value of property ToPort must be an integer.", failure.getMessage());
+        assertEquals("sgr-old", r.getPhysicalId());
+        verifyNoInteractions(ec2);
+    }
+
+    @Test
+    void anUpdateReplacesARuleStoredWithPortZero() {
+        when(ec2.authorizeSecurityGroupIngress(eq("us-east-1"), eq("sg-123"), anyList()))
+                .thenReturn(List.of(rule("sgr-new")));
+        StackResource r = resource(INGRESS, "WebIngress");
+        r.setPhysicalId("sgr-old");
+
+        provisioner.provision(r, ingressWithPortRefs("From", "To"), ctx(Map.of("From", "8000", "To", "8010")));
+
+        assertEquals("sgr-new", r.getPhysicalId());
+        assertEquals(8000, authorizedIngress().getFromPort());
+        verify(ec2).deleteSecurityGroupRule("us-east-1", "sgr-old");
+    }
+
+    @Test
+    void literalPortsAreKeptAsWritten() {
+        CloudFormationTemplateEngine engine = ctx().engine();
+        ObjectNode range = mapper.createObjectNode().put("IpProtocol", "tcp").put("CidrIp", "10.0.0.0/16")
+                .put("FromPort", 0).put("ToPort", "65535");
+        ObjectNode icmp = mapper.createObjectNode().put("IpProtocol", "icmp").put("CidrIp", "10.0.0.0/16")
+                .put("FromPort", 8).put("ToPort", -1);
+        ObjectNode allTraffic = mapper.createObjectNode().put("IpProtocol", "-1").put("CidrIp", "10.0.0.0/16");
+
+        assertEquals("0 65535", ports(Ec2SecurityGroupRuleCfnProvisioner.toIpPermission(range, engine)));
+        assertEquals("8 -1", ports(Ec2SecurityGroupRuleCfnProvisioner.toIpPermission(icmp, engine)));
+        assertEquals("null null", ports(Ec2SecurityGroupRuleCfnProvisioner.toIpPermission(allTraffic, engine)));
+    }
+
+    private static String ports(IpPermission permission) {
+        return permission.getFromPort() + " " + permission.getToPort();
     }
 
     @Test
