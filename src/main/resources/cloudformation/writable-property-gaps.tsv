@@ -229,7 +229,6 @@ AWS::ECS::Cluster	CapacityProviders	accepted and ignored
 AWS::ECS::Cluster	Configuration	accepted and ignored
 AWS::ECS::Cluster	DefaultCapacityProviderStrategy	accepted and ignored
 AWS::ECS::Cluster	ServiceConnectDefaults	accepted and ignored
-AWS::ECS::Cluster	Tags	accepted and ignored
 AWS::ECS::Service	AvailabilityZoneRebalancing	accepted and ignored
 AWS::ECS::Service	DeploymentController	accepted and ignored
 AWS::ECS::Service	ForceNewDeployment	accepted and ignored

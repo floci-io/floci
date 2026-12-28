@@ -416,6 +416,59 @@ class CloudFormationEcsForwardedSettingsIntegrationTest {
             .body("tags", containsInAnyOrder(tag("team", "core"), tag("env", "dev")));
     }
 
+    @Test
+    void updateStack_clusterTags_changeInPlaceKeepingTheOnesAddedOutside() {
+        String name = stackName();
+        submitCluster("CreateStack", name, TEAM_AND_ENV_TAGS, "", "CREATE_COMPLETE");
+        String arn = clusterArn(name);
+        tagsOf(arn).body("tags", containsInAnyOrder(tag("team", "core"), tag("env", "dev")));
+        ecs("TagResource", """
+                {"resourceArn": "%s", "tags": [{"key": "owner", "value": "ops"}]}
+                """.formatted(arn));
+
+        submitCluster("UpdateStack", name, TEAM_TAG, "", "UPDATE_COMPLETE");
+        tagsOf(arn).body("tags", containsInAnyOrder(tag("team", "platform"), tag("owner", "ops")));
+    }
+
+    @Test
+    void updateStack_thatFailsLater_putsTheClusterTagsBack() {
+        String name = stackName();
+        submitCluster("CreateStack", name, TEAM_AND_ENV_TAGS, "", "CREATE_COMPLETE");
+
+        submitCluster("UpdateStack", name, TEAM_TAG, CfnStackWaits.failingResourceAfter("Cluster"),
+                "UPDATE_ROLLBACK_COMPLETE");
+
+        tagsOf(clusterArn(name)).body("tags", containsInAnyOrder(tag("team", "core"), tag("env", "dev")));
+    }
+
+    @Test
+    void createStack_withAClusterNameThatIsTaken_failsAndLeavesTheClusterAlone() {
+        String name = stackName();
+        ecs("CreateCluster", """
+                {"clusterName": "%s", "tags": [{"key": "owner", "value": "ops"}]}
+                """.formatted(name));
+        cleanup.register(() -> ecs("DeleteCluster", "{\"cluster\": \"%s\"}".formatted(name)));
+
+        submitCluster("CreateStack", name, TEAM_TAG, "", "ROLLBACK_COMPLETE");
+
+        assertEquals("Resource of type 'AWS::ECS::Cluster' with identifier '%s' already exists.".formatted(name),
+                CfnStackWaits.failedResourceReason(name));
+        tagsOf(clusterArn(name)).body("tags", contains(tag("owner", "ops")));
+    }
+
+    private static void submitCluster(String action, String stackName, String tags, String later, String status) {
+        submitTemplate(action, stackName, """
+                {"Resources": {"Cluster": {"Type": "AWS::ECS::Cluster", "Properties": {
+                  "ClusterName": "%1$s", %2$s}}%3$s}}
+                """.formatted(stackName, tags, later));
+        assertEquals(status, CfnStackWaits.awaitTerminal(stackName).status());
+    }
+
+    private static String clusterArn(String name) {
+        return ecs("DescribeClusters", "{\"clusters\": [\"%s\"]}".formatted(name))
+                .extract().path("clusters[0].clusterArn");
+    }
+
     private static void submitTaskDefinition(String action, String stackName, String cpu, String tags, String later,
                                              String status) {
         submitTemplate(action, stackName, """
