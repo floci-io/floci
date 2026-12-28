@@ -203,9 +203,9 @@ AWS::Organizations::Policy	none:the update cannot clear every property
 AWS::Organizations::ResourcePolicy	none:the update cannot clear every property
 AWS::Pipes::Pipe	own
 AWS::RDS::DBCluster	unchecked:replaying the previous properties is not checked yet
-AWS::RDS::DBClusterParameterGroup	none:an update changes nothing
+AWS::RDS::DBClusterParameterGroup	own
 AWS::RDS::DBInstance	own
-AWS::RDS::DBParameterGroup	none:an update changes nothing
+AWS::RDS::DBParameterGroup	own
 AWS::RDS::DBProxy	unchecked:replaying the previous properties is not checked yet
 AWS::RDS::DBProxyTargetGroup	unchecked:replaying the previous properties is not checked yet
 AWS::RDS::DBSubnetGroup	unchecked:replaying the previous properties is not checked yet
