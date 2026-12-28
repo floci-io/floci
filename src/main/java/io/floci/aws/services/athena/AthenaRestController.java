@@ -63,7 +63,6 @@ public class AthenaRestController {
         this.handler = handler;
         this.regionResolver = regionResolver;
         this.mapper = mapper;
-        // The mapper IAM reads a body with, limits included: a body past them is one IAM saw no member of.
         this.strictBodyReader = JacksonConfig.jsonMapper().reader()
                 .with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
     }
@@ -287,10 +286,9 @@ public class AthenaRestController {
 
     /**
      * The members a request's body carries, read as {@code AwsJson11Controller} reads a body: none
-     * without one, as an operation with no body member is sent. The body is taken as IAM took it
-     * when it looked for the resource the request names: one labelled gzip is decompressed first,
-     * one labelled CBOR is refused, and the JSON is parsed within the limits IAM's mapper has.
-     * Reading it any other way here would act on members IAM never saw.
+     * without one, as an operation with no body member is sent. One labelled gzip is decompressed
+     * first. One labelled CBOR is refused, and so is one that is not a single JSON object within the
+     * limits of {@link JacksonConfig#jsonMapper()}.
      */
     private ObjectNode bodyMembers(HttpHeaders headers, byte[] body) {
         byte[] content = body;
