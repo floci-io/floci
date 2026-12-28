@@ -406,7 +406,8 @@ EITHER_RE = re.compile(r"\bYou must specify either (?P<one>[a-z ]+?) or (?P<othe
 # request", read wherever the request holds a member of that name (`payment-cryptography:WrappingKeyIdentifier`, in
 # each member of the request's key material that holds one), or as "the type of key material being imported" followed
 # by a bracketed list of names, read as the name of each of those members the request gives (`names`), each on the
-# operations its row names;
+# operations its row names, or as "whether the request is to" do something, read as true where the request has the
+# member of the key's name the user guide's sample of doing it carries (`names`, with `given` and `value`);
 # tools/aws/fetch_payment_cryptography_conditions.py vendors them.
 # Each file is written by its own script from the page, unchanged, and nothing about an operation is stated here.
 CONDITION_SOURCES: dict[str, list[dict]] = {
@@ -551,7 +552,8 @@ def vendored_service(namespace: str) -> dict:
     SES's guide gives CreateIngressPoint the type it selects, a key the reference lists on the ingress point. A key the page gives the caller's account is read from
     no member (`caller`), nor is one it gives the key of each pair another key holds the key and value of (`keysOf`),
     which is read from that key's members, its variable's name in place of its value. A key the page gives the name of
-    each of some members the request has (`names`) is read from the structure holding them; one holding a name a member
+    each of some members the request has (`names`) is read from the structure holding them, and one the page gives a
+    value where the request has one of them (`given` and `value`) takes that value there; one holding a name a member
     gives by name or by ARN takes the start of the name (`prefixes`); and one the page gives a value when the request
     has no value for it, or on the operations that always use it (`defaults`), takes that value there; one the page
     gives a value where its member holds another (`values`, the member's `given` value and the key's `value`) takes it
@@ -689,6 +691,13 @@ def _vendored_entries(document: dict, request: dict, operations: dict, stored: l
         if "names" in entry:
             readings["names"][entry["key"]] = list(entry["names"])
             operations[entry["key"]] = frozenset(entry["operations"])
+            if "given" in entry:
+                # The value the key takes where the request has the member of the name the page gives, and none for
+                # another: a Bool key of whether the request does what that member asks, true where it has it.
+                if entry["given"] not in entry["names"]:
+                    raise ValueError(f"a vendored page gives {entry['key']} a value for {entry['given']}, which is "
+                                     f"not one of the names it reads it from")
+                readings["values"][entry["key"]] = {"given": entry["given"], "value": entry["value"]}
             continue
         if "prefix" in entry:
             readings["prefixes"][entry["key"]] = entry["prefix"]
@@ -1830,11 +1839,18 @@ def validate(document: dict) -> list[str]:
         if untyped:
             problems.append(f"keyTypes gives no types for {', '.join(untyped[:5])}")
         member_types = document.get("memberTypes", {})
+        # A key the table gives a value for each value of its member holds that value, not the member's. A mapping
+        # of another shape is left to the check of memberValues below.
+        mapped = document.get("memberValues")
+        mapped = mapped if isinstance(mapped, dict) else {}
         boolean = sorted(f"{action} {key}" for action, keys in members.items() for key, paths in keys.items()
                          if key_types.get(key) and set(key_types[key]) <= BOOLEAN_KEY_TYPES
-                         and any(member_types.get(action, {}).get(path) != "boolean" for path in paths))
+                         and (not all(value in ("true", "false") for value in mapped[action][key].values())
+                              if isinstance(mapped.get(action), dict) and isinstance(mapped[action].get(key), dict)
+                              else any(member_types.get(action, {}).get(path) != "boolean" for path in paths)))
         if boolean:
-            problems.append(f"a key typed as a boolean is read from a member that holds none: {', '.join(boolean[:5])}")
+            problems.append(f"a key typed as a boolean is read from a member that holds none, nor takes a boolean for "
+                            f"its value: {', '.join(boolean[:5])}")
     if members.get("codebuild:CreateProject", {}).get("codebuild:vpcConfig.vpcId") != ["vpcConfig.vpcId"]:
         problems.append("codebuild:CreateProject does not read codebuild:vpcConfig.vpcId from vpcConfig.vpcId")
     if members.get("kms:Encrypt", {}).get("kms:EncryptionContext:${EncryptionContextKey}") != ["EncryptionContext.*()"]:
@@ -2894,13 +2910,16 @@ def _members(actions: dict[str, list[str]], botocore_data: Path | None,
         service = SERVICES.get(namespace, NO_SERVICE)
         for key in keys:
             valued = service["values"].get(key)
-            if valued is not None and key in members.get(action, {}):
-                given = member_value(action, key, valued["given"],
-                                     {types.get(action, {}).get(path) for path in members[action][key]})
-                taken.setdefault(action, {})[key] = {given: valued["value"]}
             if key in service["names"]:
                 model = _model(data, service["models"][key])
                 members.setdefault(action, {})[key] = [names_member(action, model, service["names"][key]) + ".*()"]
+                if valued is not None:
+                    # A name the request has takes the page's value in its place.
+                    taken.setdefault(action, {})[key] = {valued["given"]: valued["value"]}
+            elif valued is not None and key in members.get(action, {}):
+                given = member_value(action, key, valued["given"],
+                                     {types.get(action, {}).get(path) for path in members[action][key]})
+                taken.setdefault(action, {})[key] = {given: valued["value"]}
             if operation in service["operationValues"].get(key, {}):
                 # A key the page gives a value on the operation holds it there, read from no member.
                 defaults.setdefault(action, {})[key] = service["operationValues"][key][operation]
