@@ -183,10 +183,24 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         this.tags = new StorageBackedMap<>(tagStore);
         normalizeRegionMaps(loadBalancers);
         normalizeRegionMaps(targetGroups);
+        dropMissingTargets();
         normalizeRegionMaps(listeners);
         normalizeRegionMaps(rules);
         normalizeRegionMaps(tags);
         rebuildIndexes();
+    }
+
+    /** Drops the holes the unlocked in-place edits of an earlier version left in a saved list (issue #12642). */
+    private void dropMissingTargets() {
+        for (Map<String, TargetGroup> regionTargetGroups : allAccounts(targetGroups, targetGroupStore)) {
+            for (TargetGroup targetGroup : regionTargetGroups.values()) {
+                List<TargetDescription> registered = targetGroup.getTargets();
+                if (registered != null && registered.contains(null)) {
+                    targetGroup.setTargets(registered.stream().filter(Objects::nonNull)
+                            .collect(Collectors.toCollection(ArrayList::new)));
+                }
+            }
+        }
     }
 
     private <V> void normalizeRegionMaps(Map<String, Map<String, V>> resources) {
@@ -1566,6 +1580,10 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
 
     // ── Targets ───────────────────────────────────────────────────────────────
 
+    /**
+     * Gives the group a new list holding its registrations and {@code targets}, replacing any registration of
+     * the same target. Target calls run one at a time per group, so none loses another's and a read is whole.
+     */
     public void registerTargets(String region, String tgArn, List<TargetDescription> targets) {
         validateTargetPorts(targets);
         TargetGroup tg = requireTargetGroup(region, tgArn);
@@ -1575,17 +1593,20 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
                 requireNotMetadataAddress(t.getId());
             }
         }
-        List<TargetDescription> existing = tg.getTargets();
-        for (TargetDescription t : targets) {
-            if (!"lambda".equals(tg.getTargetType()) && t.getPort() == null && tg.getPort() != null) {
-                t.setPort(tg.getPort());
+        synchronized (tg) {
+            List<TargetDescription> registered = new ArrayList<>(tg.getTargets());
+            for (TargetDescription t : targets) {
+                if (!"lambda".equals(tg.getTargetType()) && t.getPort() == null && tg.getPort() != null) {
+                    t.setPort(tg.getPort());
+                }
+                // replace if same id+port already registered
+                registered.removeIf(e -> ElbV2HealthChecker.sameTarget(e, t, tg));
+                registered.add(t);
             }
-            // replace if same id+port already registered
-            existing.removeIf(e -> ElbV2HealthChecker.sameTarget(e, t, tg));
-            existing.add(t);
+            tg.setTargets(registered);
+            persistRegion(targetGroups, region);
+            healthChecker.addTargets(tgArn, targets, tg);
         }
-        persistRegion(targetGroups, region);
-        healthChecker.addTargets(tgArn, targets, tg);
     }
 
     private static void requireNotMetadataAddress(String targetId) {
@@ -1600,15 +1621,20 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         }
     }
 
+    /** Gives the group a new list without {@code targets}, under the lock {@link #registerTargets} takes. */
     public void deregisterTargets(String region, String tgArn, List<TargetDescription> targets) {
         validateTargetPorts(targets);
         TargetGroup tg = requireTargetGroup(region, tgArn);
         validateLambdaTargetPorts(tg, targets);
-        for (TargetDescription t : targets) {
-            tg.getTargets().removeIf(e -> ElbV2HealthChecker.sameTarget(e, t, tg));
+        synchronized (tg) {
+            List<TargetDescription> registered = new ArrayList<>(tg.getTargets());
+            for (TargetDescription t : targets) {
+                registered.removeIf(e -> ElbV2HealthChecker.sameTarget(e, t, tg));
+            }
+            tg.setTargets(registered);
+            persistRegion(targetGroups, region);
+            healthChecker.removeTargets(tgArn, targets, tg);
         }
-        persistRegion(targetGroups, region);
-        healthChecker.removeTargets(tgArn, targets, tg);
     }
 
     public List<TargetHealth> describeTargetHealth(String region, String tgArn,
