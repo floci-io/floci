@@ -1,6 +1,7 @@
 package io.floci.aws.services.sns;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.MessagingIds;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.common.XmlCharacters;
 import io.floci.aws.services.sqs.model.MessageAttributeValue;
@@ -272,7 +273,7 @@ final class SnsPublishChecks {
                 throw invalidParameter("MessageDeduplicationId Reason: The request includes MessageDeduplicationId"
                         + " parameter that is not valid for this topic type");
             }
-            if (groupId != null && !isValidId(groupId)) {
+            if (groupId != null && !MessagingIds.isValid(groupId)) {
                 throw invalidIdPattern("MessageGroupId");
             }
             return;
@@ -281,10 +282,10 @@ final class SnsPublishChecks {
             throw invalidParameter("The MessageGroupId parameter is required for FIFO topics");
         }
         boolean explicitDeduplication = deduplicationId != null && !(deduplicationId.isEmpty() && contentBased);
-        if (explicitDeduplication && !isValidId(deduplicationId)) {
+        if (explicitDeduplication && !MessagingIds.isValid(deduplicationId)) {
             throw invalidIdPattern("MessageDeduplicationId");
         }
-        if (!isValidId(groupId)) {
+        if (!MessagingIds.isValid(groupId)) {
             throw invalidIdPattern("MessageGroupId");
         }
         if (!explicitDeduplication && !contentBased) {
@@ -300,13 +301,6 @@ final class SnsPublishChecks {
     private static AwsException invalidIdPattern(String name) {
         return invalidParameter("The " + name + " parameter can only include alphanumeric and punctuation"
                 + " characters. 1 to 128 in length");
-    }
-
-    private static boolean isValidId(String id) {
-        if (id.isEmpty() || id.length() > 128) {
-            return false;
-        }
-        return id.chars().allMatch(c -> 0x21 <= c && c <= 0x7E);
     }
 
     static void checkBatchShape(List<Map<String, Object>> entries) {
