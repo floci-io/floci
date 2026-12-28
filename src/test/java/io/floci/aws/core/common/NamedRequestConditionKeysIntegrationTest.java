@@ -1337,9 +1337,54 @@ class NamedRequestConditionKeysIntegrationTest {
         return user;
     }
 
+    /**
+     * A Payment Cryptography export is checked with {@code payment-cryptography:WrappingKeyIdentifier}, "the
+     * WrappingKeyIdentifier specified in the request", in whichever member of its key material holds one, and with
+     * {@code payment-cryptography:ExportKeyMaterial}, "the type of key material being exported [Tr34KeyBlock,
+     * Tr31KeyBlock, ...]", the name of the member it gives: a deny on either refuses the export it names, and lets an
+     * export naming another past IAM to the service.
+     */
+    @Test
+    void aPaymentCryptographyExportIsCheckedOnItsWrappingKeyAndTheTypeOfItsKeyMaterial() {
+        String export = "{\"ExportKeyIdentifier\":\"alias/named-keys-" + suffix() + "\",\"KeyMaterial\":%s}";
+        String tr31 = "{\"Tr31KeyBlock\":{\"WrappingKeyIdentifier\":\"%s\"}}";
+        String tr34 = "{\"Tr34KeyBlock\":{\"CertificateAuthorityPublicKeyIdentifier\":\"alias/named-keys-ca\","
+                + "\"WrappingKeyCertificate\":\"Y2VydA==\",\"ExportToken\":\"export-token\","
+                + "\"KeyBlockFormat\":\"X9_TR34_2012\"}}";
+        UserCredentials wrapping = deniedWhen("payment-cryptography:ExportKey",
+                "{\"StringEquals\":{\"payment-cryptography:WrappingKeyIdentifier\":\"alias/named-keys-kek\"}}");
+
+        paymentCryptographyExport(wrapping.accessKeyId(),
+                export.formatted(tr31.formatted("alias/named-keys-kek")))
+                .body(containsString("AccessDenied"));
+        paymentCryptographyExport(wrapping.accessKeyId(),
+                export.formatted(tr31.formatted("alias/named-keys-other")))
+                .body(not(containsString("AccessDenied")));
+
+        UserCredentials material = deniedWhen("payment-cryptography:ExportKey",
+                "{\"StringEquals\":{\"payment-cryptography:ExportKeyMaterial\":\"Tr34KeyBlock\"}}");
+        paymentCryptographyExport(material.accessKeyId(), export.formatted(tr34))
+                .body(containsString("AccessDenied"));
+        paymentCryptographyExport(material.accessKeyId(),
+                export.formatted(tr31.formatted("alias/named-keys-kek")))
+                .body(not(containsString("AccessDenied")));
+    }
+
+    /** A Payment Cryptography export, to its control plane, an awsJson 1.0 API, signed as {@code accessKeyId}. */
+    private ValidatableResponse paymentCryptographyExport(String accessKeyId, String body) {
+        return json("payment-cryptography", "PaymentCryptographyControlPlane.ExportKey", accessKeyId, body,
+                "application/x-amz-json-1.0");
+    }
+
     /** A JSON request to {@code target}, as {@code <prefix>.<Operation>}, signed as {@code accessKeyId}. */
     private ValidatableResponse json(String service, String target, String accessKeyId, String body) {
-        return given().port(endpoint.getPort()).contentType("application/x-amz-json-1.1").header("X-Amz-Target", target)
+        return json(service, target, accessKeyId, body, "application/x-amz-json-1.1");
+    }
+
+    /** As {@link #json(String, String, String, String)}, in the awsJson version {@code contentType} names. */
+    private ValidatableResponse json(String service, String target, String accessKeyId, String body,
+                                     String contentType) {
+        return given().port(endpoint.getPort()).contentType(contentType).header("X-Amz-Target", target)
                 .header("Authorization", auth(accessKeyId, service)).body(body.getBytes(StandardCharsets.UTF_8))
                 .post("/").then();
     }
