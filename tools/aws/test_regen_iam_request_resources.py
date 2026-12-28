@@ -934,7 +934,7 @@ def isolated(monkeypatch):
 
 
 def rest_models(monkeypatch, scopes: dict[str, str]):
-    """The REST models Floci routes, each under the namespace its model signs for, as a test's botocore holds them."""
+    """The REST models whose routes are read, each under the namespace its model signs for, as a test's botocore holds them."""
     monkeypatch.setattr(r, "REST_CLIENTS", tuple(scopes))
     monkeypatch.setattr(r, "rest_scopes", lambda data: dict(scopes))
 

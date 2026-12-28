@@ -613,6 +613,8 @@ NAMESPACE_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
 SERVICE_PRINCIPAL_RE = re.compile(r"^[a-z0-9-]+(?:\.[a-z0-9-]+)*$")
 # An operation or action name.
 NAME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9]{0,127}$")
+# An action's own name, which may hold a hyphen (VPC Lattice's `AssociateViaAWSService-EventsAndStates`).
+ACTION_NAME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9]*(-[A-Za-z0-9]+)*$")
 # A name a client signs or is routed under: its own, its signing name or its endpoint prefix, which may hold dots
 # (`runtime.sagemaker`) or capitals (`IoTSecuredTunneling`).
 SCOPE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.-]{0,63}$")
@@ -10286,7 +10288,7 @@ def _unscoped_problems(unscoped: object, routed: list[str]) -> list[str]:
         problems.append(f"actionsWithoutResourceTypes lists {list(unscoped)}, not the scopes rest-routes.json reads "
                         f"routes for, {routed}")
     for namespace, actions in unscoped.items():
-        if not isinstance(actions, list) or not all(isinstance(action, str) and NAME_RE.match(action)
+        if not isinstance(actions, list) or not all(isinstance(action, str) and ACTION_NAME_RE.match(action)
                                                     for action in actions):
             problems.append(f"actionsWithoutResourceTypes.{namespace} is not a list of action names")
         elif actions != sorted(set(actions)):

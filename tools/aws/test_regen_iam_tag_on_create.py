@@ -109,8 +109,7 @@ def query_names(monkeypatch, tmp_path, clients: dict[str, dict[str, dict[str, st
 
 
 def rest_models(monkeypatch, scopes: dict[str, str]):
-    """The REST models Floci routes, each under the namespace its model signs for, as a test's botocore holds them."""
-    monkeypatch.setattr(r, "REST_CLIENTS", tuple(scopes))
+    """The REST models whose routes are read, each under the namespace its model signs for, as a test's botocore holds them."""
     monkeypatch.setattr(r, "rest_scopes", lambda data: dict(scopes))
 
 

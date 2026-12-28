@@ -121,11 +121,11 @@ by and its query. A member the clients of an operation carry in different places
 vendored route telling its client. A REST-XML request's body is not read, so an operation naming what it acts on there
 by a shape named as the type and `Key` (S3's DeleteObjects, `Delete.Objects[].Key`) is recorded `unread`, and the
 reader leaves it to its service, as checked on the rest of its request it would be checked on none of what it names.
-A namespace read this way also takes the operations of each botocore model Floci reads REST routes
-for under it (`regen_rest_routes.MODELS`) that the reference lists for none of its clients, each checked as the action
-of its own name with that action's resource types when the reference has that action, and left out when it does not:
-the reference lists one client's operations per namespace, and
-OpenSearch Service's are the `es` client's alone, while the `opensearch` client's are named after `es` actions.
+A namespace read this way also takes the operations of each botocore model whose REST routes are read under it
+(`regen_rest_routes.model_names`) that the reference lists for none of its clients, each checked as the action of its
+own name with that action's resource types when the reference has that action, and left out when it does not: the
+reference lists one client's operations per namespace, and OpenSearch Service's are the `es` client's alone, while the
+`opensearch` client's are named after `es` actions.
 
 Every operation of every namespace the Service Reference has (`NAMESPACES`) is read, whether Floci serves it or not, so
 a service Floci adds finds its data here, and `NOT_COVERED` are the namespaces that are not read yet, each with its
@@ -526,10 +526,10 @@ from regen_iam_passed_roles import (
 from regen_partitions import load_model as load_json_file
 from regen_partitions import resolve_botocore_data
 from regen_query_services import VERSION_MARK, client_of, latest_model_dir
-from regen_rest_routes import MODELS as REST_CLIENTS
 from regen_rest_routes import ROUTED_LABEL_RE
 from regen_rest_routes import catalog_id_members
 from regen_rest_routes import routed_located
+from regen_rest_routes import routed_models
 from regen_rest_routes import routed_routes
 from regen_rest_routes import routed_sources
 from regen_rest_routes import scopes as rest_scopes
@@ -538,6 +538,8 @@ from request_shapes import load_model as load_service_model
 from request_shapes import reached, referred
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+# The botocore models whose routes tell a request's operation apart.
+REST_CLIENTS = routed_models()
 OUTPUT = REPO_ROOT / "src/main/resources/aws/iam-request-resources.json"
 DIMENSION_SOURCES = {"pi": fetch_pi_iam.OUTPUT}
 DIMENSION_FETCHERS = {"pi": fetch_pi_iam}
@@ -1121,9 +1123,6 @@ ONE_VARIABLE_SEGMENT_RE = re.compile(r"\$\{(?P<variable>\w+)}")
 # The guide's variables for the partition, Region and account, which the Service Reference writes as its own.
 GUIDE_VARIABLES = {"partition": "Partition", "region": "Region", "account-id": "Account"}
 
-_REST = ("REST: its requests name their resources in the path, which RequestResources reads from the route a request "
-         "matched in the vendored REST routes (regen_rest_routes.MODELS), which do not have its model yet")
-
 # Namespaces whose resources are not read yet, and why.
 NOT_COVERED: dict[str, str] = {
     "autoscaling": "not read yet: a group's ARN, `autoScalingGroup:${GroupId}:autoScalingGroupName/${GroupFriendlyName}`, "
@@ -1138,12 +1137,13 @@ NOT_COVERED: dict[str, str] = {
                   "arn:aws:codedeploy:region:account-id:instance/instance-ID and AWS's GetOnPremisesInstance example "
                   "answers instance/<name>_<id>, an id the service mints after the name; reading it needs that format "
                   "corrected",
-    "execute-api": _REST,
+    "execute-api": "its requests are calls to an API: an @connections call is authorized as "
+                   "execute-api:ManageConnections on the call's own ARN, which iam-authorized-actions.json gives "
+                   "(executeApiInvocation), and the Service Reference gives its three operations no action",
     "servicecatalog": "not read yet: CreatePortfolioShare, UpdatePortfolioShare and DeletePortfolioShare give in "
                       "AccountId the account a portfolio is shared with, which the rule reads as the portfolio's; a "
                       "portfolio or product imported from another account keeps its owner's account in its ARN while "
-                      "requests name it by its id alone; and AppRegistry's applications and attribute groups are "
-                      "named in the path",
+                      "requests name it by its id alone",
     "ssmmessages": "channel routes authorise agent and client resources directly rather than through generated request mappings",
     "swf": "not read yet: the Service Reference gives a domain's ARN no Region, `swf::<account>:/domain/<name>`, "
            "while the SWF Developer Guide gives it as arn:aws:swf:Region:AccountID:/domain/DomainName, as Floci mints "
@@ -10261,7 +10261,7 @@ def with_routed(entry: dict | None, routed: dict) -> dict:
 
 def with_rest_operations(upstream: dict[str, dict], documents: list[dict], given: dict[str, set[str]],
                          scopes: dict[str, str]) -> dict[str, dict]:
-    """`upstream` with the operations of the models Floci reads REST routes for (`regen_rest_routes.MODELS`), each given
+    """`upstream` with the operations of the models whose REST routes are read (`regen_rest_routes.model_names`), each given
     as its operation names and read under the namespace `scopes` gives it: an operation the reference lists gets the
     model among its clients, and one it lists for none of them is checked as the action of its own name, or the one the
     reference maps it to, with that action's resource types, when the reference has that action; one it does not have is

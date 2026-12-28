@@ -3881,7 +3881,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         }
         boolean restXml = servesRestXml(credentialScope);
         return accessDeniedResponse(credentialScope, ResteasyRequests.mediaType(ctx), resourceArn, protocol, restXml,
-                message);
+                message, IamActionRegistry.accessDeniedStatus(credentialScope, ctx, 403));
     }
 
     /**
@@ -3908,7 +3908,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
     private static Response accessDeniedResponse(String action, String credentialScope, MediaType requestMediaType,
                                                  String resourceArn, WireProtocol protocol, boolean restXml) {
         return accessDeniedResponse(credentialScope, requestMediaType, resourceArn, protocol, restXml,
-                accessDeniedMessage(action));
+                accessDeniedMessage(action), IamActionRegistry.accessDeniedStatus(credentialScope, 403));
     }
 
     /**
@@ -3919,12 +3919,13 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
     public static Response accessDeniedAnswer(String credentialScope, WireProtocol protocol, String message) {
         MediaType mediaType = protocol == WireProtocol.AWS_QUERY
                 ? MediaType.APPLICATION_FORM_URLENCODED_TYPE : MediaType.APPLICATION_JSON_TYPE;
-        return accessDeniedResponse(credentialScope, mediaType, null, protocol, false, message);
+        return accessDeniedResponse(credentialScope, mediaType, null, protocol, false, message,
+                IamActionRegistry.accessDeniedStatus(credentialScope, 403));
     }
 
     private static Response accessDeniedResponse(String credentialScope, MediaType requestMediaType,
                                                  String resourceArn, WireProtocol protocol, boolean restXml,
-                                                 String message) {
+                                                 String message, int restStatus) {
         if ("ec2".equals(credentialScope)) {
             return Ec2ErrorResponses.of("UnauthorizedOperation",
                     "You are not authorized to perform this operation. " + message, 403);
@@ -3938,7 +3939,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
             return queryXmlError(queryAccessDeniedCode(credentialScope), message);
         }
         int status = protocol == WireProtocol.AWS_JSON_1_0 || protocol == WireProtocol.AWS_JSON_1_1
-                ? 400 : IamActionRegistry.accessDeniedStatus(credentialScope, 403);
+                ? 400 : restStatus;
         return jsonAccessDenied(message, status);
     }
 

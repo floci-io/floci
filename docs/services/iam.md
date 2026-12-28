@@ -3185,8 +3185,11 @@ its `Name` names, "the workflow being run".
 
 A route no rule maps is the operation whose route it matches in botocore's model of its service,
 vendored in `src/main/resources/aws/rest-routes.json` (`make aws-data-sync` regenerates it), in every API
-version botocore ships of it, since an SDK built on an older one still sends its routes: of the
-routes it matches, the most specific, segment by segment from the left a literal before a label and a
+version botocore ships of it, since an SDK built on an older one still sends its routes. The file has the
+routes of every service botocore gives a REST protocol, whether Floci serves it or not, and says why where it
+leaves one out: Amazon Bedrock's `InvokeInlineAgent`, and Lex V1's `GetImport` and `StartImport`, share a path with
+another operation signed for the same name, which AWS tells apart by its endpoint alone. Of the
+routes a request matches, the most specific, segment by segment from the left a literal before a label and a
 label before a greedy one, then the route naming more of the query. It is checked as that operation's
 action, the way a request naming its operation is, when Floci checks it on the resources AWS does:
 those its request names, which Floci reads from the request, or none, when the Service Reference
