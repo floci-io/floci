@@ -104,6 +104,7 @@ import java.util.regex.Pattern;
 import java.util.zip.GZIPInputStream;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -140,6 +141,8 @@ class EmrClusterStorageTest {
 
     private static final String IMAGE = "public.ecr.aws/emr-serverless/hive/emr-7.5.0:latest";
     private static final String HOST = "ip-10-0-0-1.ec2.internal";
+    // Where a node's key store is in the certificate files copied into its container.
+    private static final String KEY_STORE_ENTRY = "usr/share/aws/emr/security/conf/keystore.jks";
     // A cluster's Hue, its hue-ini setting its time zone, the cluster's Livy and Oozie servers and HiveServer2 at their
     // ports, and the role of its instance profile.
     private static final ClusterStorage.Hue HUE = new ClusterStorage.Hue("gethue/hue:4.11.0", 1024, 8888,
@@ -469,7 +472,7 @@ class EmrClusterStorageTest {
                 "usr/share/aws/emr/security/conf/ssl-server.xml", "usr/share/aws/emr/security/conf/ssl-client.xml")),
                 entries.keySet()::toString);
         assertTrue(new String(entries.get("usr/share/aws/emr/security/conf/ssl-server.xml"), UTF_8).contains(
-                "<name>ssl.server.exclude.cipher.list</name><value>TLS_RSA_WITH_AES_128_CBC_SHA</value>"));
+                "<name>ssl.server.exclude.cipher.list</name>\n  <value>TLS_RSA_WITH_AES_128_CBC_SHA</value>"));
         // Its Hadoop configuration takes the files that name them, and MapReduce's settings.
         verify(spec, times(3)).withEntrypoint(argThat(entrypoint -> entrypoint.get(2).contains(
                 "[ ! -f /usr/share/aws/emr/security/conf/ssl-server.xml ] || cp"
@@ -477,6 +480,78 @@ class EmrClusterStorageTest {
                         + " /usr/share/aws/emr/security/conf/ssl-client.xml /tmp/floci-hdfs-conf || exit")));
         verify(spec, times(3)).withEnv("FLOCI_HDFS_MAPRED_SITE",
                 "<property><name>mapreduce.shuffle.ssl.enabled</name><value>true</value></property>");
+    }
+
+    @Test
+    void aRunOnAClusterWithCertificatesHoldsItsPrimaryNodesFilesWithTheSslFilesInItsHadoopConfiguration()
+            throws Exception {
+        nodesStart(coreName, taskName);
+        List<byte[]> archives = certificatesCopiedBeforeStart();
+        ClusterStorage.Yarn yarn = TWO_NODES.withTls(new ClusterStorage.Tls(
+                "arn:aws:s3:::certificates/artifacts/certs.zip",
+                Map.of("ssl.server.exclude.cipher.list", "TLS_RSA_WITH_AES_128_CBC_SHA"), Map.of()));
+
+        SparkJobRunner.Storage onCluster = storage.hdfs("j-1", "123456789012", "us-east-1", HOST, IMAGE,
+                "floci-network", null, () -> yarn, NOT_STOPPED);
+
+        ByteArrayOutputStream files = new ByteArrayOutputStream();
+        onCluster.certificates().write(files);
+        Map<String, byte[]> entries = untar(files.toByteArray());
+        assertTrue(entries.keySet().containsAll(List.of("usr/share/aws/emr/security/conf/keystore.jks",
+                "usr/share/aws/emr/security/conf/truststore.jks", "etc/hadoop/conf/ssl-server.xml",
+                "etc/hadoop/conf/ssl-client.xml")), entries.keySet()::toString);
+        assertTrue(new String(entries.get("etc/hadoop/conf/ssl-server.xml"), UTF_8).contains(
+                "<value>TLS_RSA_WITH_AES_128_CBC_SHA</value>"));
+        // The key stores the primary node, started first, holds, the zip file read once for each node and no more.
+        assertArrayEquals(untar(archives.get(0)).get(KEY_STORE_ENTRY), entries.get(KEY_STORE_ENTRY));
+        verify(s3, times(3)).getObject("certificates", "artifacts/certs.zip");
+    }
+
+    @Test
+    void aRunInANamespaceTheStepsShareHoldsTheClustersCertificateFilesToo() throws Exception {
+        when(containerBuilder.resolveDockerNetwork(Optional.of("host"))).thenReturn(Optional.of("host"));
+        nodesStart();
+        certificatesCopiedBeforeStart();
+        ClusterStorage.Yarn yarn = new ClusterStorage.Yarn(4096, 4).withTls(new ClusterStorage.Tls(
+                "arn:aws:s3:::certificates/artifacts/certs.zip", Map.of(), Map.of()));
+
+        SparkJobRunner.Storage onCluster = storage.hdfs("j-1", "123456789012", "us-east-1", HOST, IMAGE, "host", null,
+                () -> yarn, NOT_STOPPED);
+
+        // Its primary node there runs HDFS alone, without them, so they are made from the zip file for its runs.
+        assertEquals("127.0.0.1", onCluster.hdfsAddress());
+        assertNotNull(keyStoreOf(onCluster));
+        verify(s3).getObject("certificates", "artifacts/certs.zip");
+    }
+
+    @Test
+    void aRunOnAClusterWhosePrimaryNodeFlociFoundRunningHoldsCertificateFilesMadeOnceForItsRuns() throws Exception {
+        when(containerBuilder.resolveDockerNetwork(Optional.of("host"))).thenReturn(Optional.of("host"));
+        when(lifecycle.probeContainer(hdfsName)).thenReturn(ContainerLiveness.RUNNING);
+        ClusterStorage.Yarn yarn = new ClusterStorage.Yarn(4096, 4).withTls(new ClusterStorage.Tls(
+                "arn:aws:s3:::certificates/artifacts/certs.zip", Map.of(), Map.of()));
+        runningOn(hdfsName, "host", EmrClusterStorage.primarySpec(true, null, yarn));
+        ContainerExecStubs.completeEveryExec(docker, hdfsName, 0L, "", "");
+        certificatesCopiedBeforeStart();
+
+        SparkJobRunner.Storage first = storage.hdfs("j-1", "123456789012", "us-east-1", HOST, IMAGE, "host", null,
+                () -> yarn, NOT_STOPPED);
+        SparkJobRunner.Storage second = storage.hdfs("j-1", "123456789012", "us-east-1", HOST, IMAGE, "host", null,
+                () -> yarn, NOT_STOPPED);
+
+        verify(lifecycle, never()).createAndStart(any(), any(Consumer.class));
+        verify(s3).getObject("certificates", "artifacts/certs.zip");
+        assertArrayEquals(keyStoreOf(first), keyStoreOf(second));
+    }
+
+    @Test
+    void aRunOnAClusterWithoutCertificatesHoldsNone() {
+        nodesStart(coreName, taskName);
+
+        SparkJobRunner.Storage onCluster = storage.hdfs("j-1", "123456789012", "us-east-1", HOST, IMAGE,
+                "floci-network", null, () -> TWO_NODES, NOT_STOPPED);
+
+        assertNull(onCluster.certificates());
     }
 
     @Test
@@ -587,6 +662,13 @@ class EmrClusterStorageTest {
                 () -> new ClusterStorage.Yarn(4096, 4).withHistories(true, true), NOT_STOPPED);
 
         verify(spec, never()).withEnv(eq("FLOCI_TEZ_UI_HTTPS"), anyString());
+    }
+
+    // The key store a run on the cluster holds (SparkJobRunner.Storage#certificates).
+    private static byte[] keyStoreOf(SparkJobRunner.Storage onCluster) throws Exception {
+        ByteArrayOutputStream files = new ByteArrayOutputStream();
+        onCluster.certificates().write(files);
+        return untar(files.toByteArray()).get(KEY_STORE_ENTRY);
     }
 
     // The archives copied into each node's container before it starts, its certificates being the zip file of
