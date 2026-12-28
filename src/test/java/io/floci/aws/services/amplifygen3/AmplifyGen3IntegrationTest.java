@@ -26,6 +26,7 @@ import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.notNullValue;
 import static org.hamcrest.Matchers.nullValue;
+import static org.hamcrest.Matchers.startsWith;
 
 @QuarkusTest
 class AmplifyGen3IntegrationTest {
@@ -136,6 +137,22 @@ class AmplifyGen3IntegrationTest {
                     .body("Steps.Deploy.Status", equalTo("SUCCEEDED"));
             gen3().when().get("/apps/" + name + "/deployments").then().statusCode(200)
                     .body("Deployments.DeploymentId", contains(id));
+            String aliases = "/apps/" + name + "/environments/preview/aliases";
+            gen3().when().get(aliases + "/preview").then().statusCode(200)
+                    .body("RoutingConfig[0].DeploymentId", equalTo(id)).body("Type", equalTo("ENVIRONMENT"));
+            String host = id + "--" + name + ".amplify.app";
+            given().header("Host", host).when().get("/").then().statusCode(200).body(equalTo("<h1>hi</h1>"))
+                    .header("Content-Type", startsWith("text/html"));
+            given().header("Host", host).when().get("/missing.js").then().statusCode(404);
+            String site = URI.create(gen3().when().get(aliases + "/preview").then().extract().path("Url")).getHost();
+            given().header("Host", site.replace(".amplify.app", ".amplify.localhost.floci.io"))
+                    .header("Accept", "text/html").when().get("/").then().statusCode(200)
+                    .cookie("amplify-deployment", id);
+            given().when().get("/_amplifygen3-site").then().statusCode(404);
+            gen3().body("{\"AppName\":\"" + name + "\",\"EnvironmentName\":\"preview\",\"DeploymentId\":\"" + id
+                    + "\",\"CacheTags\":[\"a\"]}").when().post("/runtime/reset-cache").then().statusCode(202);
+            gen3().when().delete(path + "/" + id).then().statusCode(409);
+            gen3().when().delete(aliases + "/preview").then().statusCode(200);
             gen3().when().delete(path + "/" + id).then().statusCode(200);
             gen3().when().get(path + "/" + id).then().statusCode(404);
         } finally {

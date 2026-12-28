@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.amplify.AmplifyJobStore;
+import io.floci.aws.services.amplifygen3.model.Gen3Alias;
 import io.floci.aws.services.amplifygen3.model.Gen3Deployment;
 import io.floci.aws.services.s3.S3Service;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -16,23 +17,28 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
-/** The deployments of every environment, with the site of each in the bucket Floci keeps for Amplify's files. */
+/** The deployments and the alias of every environment, and the sites in the bucket Floci keeps for Amplify's files. */
 @ApplicationScoped
 public class Gen3DeploymentStore {
 
     private static final Logger LOG = Logger.getLogger(Gen3DeploymentStore.class);
 
     private final AccountAwareStorageBackend<Gen3Deployment> deployments;
+    private final AccountAwareStorageBackend<Gen3Alias> aliases;
     private final S3Service s3Service;
 
     @Inject
     public Gen3DeploymentStore(StorageFactory storageFactory, S3Service s3Service) {
         this(storageFactory.create(AmplifyGen3Service.SERVICE, "amplifygen3-deployments.json",
-                new TypeReference<Map<String, Gen3Deployment>>() {}), s3Service);
+                new TypeReference<Map<String, Gen3Deployment>>() {}),
+                storageFactory.create(AmplifyGen3Service.SERVICE, "amplifygen3-aliases.json",
+                        new TypeReference<Map<String, Gen3Alias>>() {}), s3Service);
     }
 
-    Gen3DeploymentStore(AccountAwareStorageBackend<Gen3Deployment> deployments, S3Service s3Service) {
+    Gen3DeploymentStore(AccountAwareStorageBackend<Gen3Deployment> deployments,
+                        AccountAwareStorageBackend<Gen3Alias> aliases, S3Service s3Service) {
         this.deployments = deployments;
+        this.aliases = aliases;
         this.s3Service = s3Service;
     }
 
@@ -54,6 +60,13 @@ public class Gen3DeploymentStore {
 
     Optional<Gen3Deployment> find(String region, String appName, String environmentName, String id) {
         return deployments.get(key(region, appName, environmentName, id));
+    }
+
+    /** The deployment of a host name, which has the name of its app in any case. */
+    Optional<Gen3Deployment> inAnyAccount(String appName, String id) {
+        return deployments.scanAllAccountEntries(key -> key.endsWith("/" + id)).stream()
+                .map(AccountAwareStorageBackend.AccountEntry::value)
+                .filter(deployment -> deployment.appName().equalsIgnoreCase(appName)).findFirst();
     }
 
     void put(Gen3Deployment deployment) {
@@ -125,7 +138,43 @@ public class Gen3DeploymentStore {
         }
     }
 
+    /** Deletes what the environments of an app have. */
+    void deleteOfApp(String region, String appName) {
+        ofApp(region, appName).forEach(this::delete);
+        String prefix = region + "/" + appName + "/";
+        aliases.scan(key -> key.startsWith(prefix)).forEach(this::deleteAlias);
+    }
+
+    void deleteOfEnvironment(String region, String appName, String environmentName) {
+        ofEnvironment(region, appName, environmentName).forEach(this::delete);
+        alias(region, appName, environmentName).ifPresent(this::deleteAlias);
+    }
+
+    /** The alias of an environment as it was last written. {@link Gen3Aliases#current} brings it up to date. */
+    Optional<Gen3Alias> alias(String region, String appName, String environmentName) {
+        return aliases.get(region + "/" + appName + "/" + environmentName);
+    }
+
+    /** The alias of a host name, which is one in all accounts and Regions. */
+    Optional<Gen3Alias> aliasOfHost(String host) {
+        return aliases.scanAllAccountEntries(key -> true).stream().map(AccountAwareStorageBackend.AccountEntry::value)
+                .filter(alias -> alias.host().equals(host)).findFirst();
+    }
+
+    void putAlias(Gen3Alias alias) {
+        aliases.put(aliasKey(alias), alias);
+    }
+
+    void deleteAlias(Gen3Alias alias) {
+        aliases.delete(aliasKey(alias));
+    }
+
+    private static String aliasKey(Gen3Alias alias) {
+        return alias.region() + "/" + alias.appName() + "/" + alias.environmentName();
+    }
+
     void clear() {
+        aliases.clear();
         deployments.clear();
     }
 

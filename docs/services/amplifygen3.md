@@ -34,6 +34,13 @@ Amplify Gen 3 hosts web apps by environment. An app starts with the environments
 | `ListDeploymentsForApp` | Lists the deployments of an app, the newest first. |
 | `GetDeployment` | Returns a deployment. |
 | `DeleteDeployment` | Deletes a deployment and its site. |
+| `ListAliases` | Lists the alias of an environment. |
+| `GetAlias` | Returns the alias of an environment, with its last rollout. |
+| `UpdateAliasRouting` | Routes an alias to another deployment, at once or gradually. |
+| `DeleteAlias` | Deletes an alias. The next deployment that succeeds gets a new one. |
+| `CancelGradualRollout` | Returns all traffic to the deployment before a rollout. |
+| `ResetCache` | Checks the request. Floci caches no site, so nothing is left to remove. |
+| `StartCacheRevalidation` | Checks the request. Floci caches no site, so nothing is left to revalidate. |
 <!-- floci:actions:end -->
 
 `TagResource`, `UntagResource` and `ListTagsForResource` work on apps and environments.
@@ -70,9 +77,39 @@ aws amplifygen3 get-environment --app-name shop --environment-name production
   It does not build `SOURCE_CODE` or a `GitSource`, and refuses them. A zip can have 10,000 files of 100 MB each.
 - The uploads to one environment are deployed one at a time. Of those that wait only the newest runs, and the older ones
   end as `CANCELLED`. The last 50 that succeeded are kept, and older ones become `EXPIRED`.
-- A deployment names its host as `DomainName`, and Floci does not serve the site there yet.
+- An environment gets its alias with its first deployment that succeeds: `preview`, `production` or `env-<name>`. With
+  `AUTO_ROUTE_TO_LATEST` the alias follows the latest one, and with `MANUAL` it stays on the first until
+  `UpdateAliasRouting`.
+- A gradual preset moves the traffic in stages at the times AWS documents. One rollout runs at a time, and the newest
+  deployment that succeeded meanwhile is rolled out next. The `preview` environment has none.
+- A deployment that an alias routes to does not expire and cannot be deleted.
 - Floci has no plan to choose, so it refuses nothing for a plan's quota. `ListPlanViolations` compares the account with
   the plan it names.
+
+### The deployed site
+
+An environment is served at the host of its alias's `Url`, and each deployment at its `DomainName`. Both also have a
+local name, which needs no DNS setup:
+
+```bash
+curl http://my-app.amplify.localhost.floci.io:4566/
+curl -H "Host: my-app.amplify.app" http://localhost:4566/
+```
+
+- Production has the host `<app>.amplify.app`, with a suffix when another app has that name. Another environment has
+  `<environment>-<suffix>--<app>.amplify.app`, and a deployment `<id>--<app>.amplify.app`.
+- `/` and a path that ends in `/` serve `index.html`. Another path serves only the file of its name.
+- The `routes` of an `amplify.jsonc` at the root of the zip redirect and rewrite, and those under `env.<name>` replace
+  them. A route Amplify cannot apply fails the deployment with the reason. `spa_fallback` serves its page for a path
+  without a file or an extension. `cache_key` has no effect. The file can have 1 MB, which is Floci's own limit.
+- `amplify.jsonc`, `migrations/` and `email-templates/` are not served, which is Floci's own choice.
+- With skew protection a page sets a cookie that names its deployment, and what the page asks for next comes from that
+  one, until it expires. AWS does not document the cookie's name. Floci's is `amplify-deployment`.
+- During a gradual rollout each page load is drawn by the weight of the current stage.
+- Sites are static. Floci does not run the server of a server-side rendered app yet, and writes no access logs to the
+  log group.
+- With TLS enabled, `CreateDeployment` adds `*.amplify.localhost.floci.io` and `*.amplify.localhost` to Floci's server
+  certificate.
 
 ## CloudFormation
 

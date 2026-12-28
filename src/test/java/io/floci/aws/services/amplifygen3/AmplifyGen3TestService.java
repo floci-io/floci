@@ -17,7 +17,8 @@ public final class AmplifyGen3TestService {
 
     public static AmplifyGen3Service create(String account, String region, CloudWatchLogsService logs, Clock clock) {
         return new AmplifyGen3Service(AccountAwareStorageBackend.inMemory(account),
-                new Gen3DeploymentStore(AccountAwareStorageBackend.inMemory(account), mock(S3Service.class)), logs,
+                new Gen3DeploymentStore(AccountAwareStorageBackend.inMemory(account),
+                        AccountAwareStorageBackend.inMemory(account), mock(S3Service.class)), logs,
                 new RegionResolver(region, account), clock);
     }
 }
