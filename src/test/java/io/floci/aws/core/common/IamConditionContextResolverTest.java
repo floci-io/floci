@@ -541,6 +541,37 @@ class IamConditionContextResolverTest {
     }
 
     /**
+     * MemoryDB's keys hold what the Service Authorization Reference's rows say: {@code memorydb:TLSEnabled} "the
+     * TLSEnabled parameter present in the request or defaults to true value if parameter is not present", so true on
+     * a create giving none and on a multi-Region cluster's delete, whose request has no such parameter, but nothing on
+     * a create giving a number, which is present and names no boolean, and
+     * {@code memorydb:UserAuthenticationMode} "the UserAuthenticationMode.Type parameter in the request", the
+     * {@code Type} of a user's {@code AuthenticationMode}.
+     */
+    @Test
+    void memoryDbReadsTlsOrTrueAndTheTypeOfAUsersAuthenticationMode() {
+        ContainerRequestContext request = mock(ContainerRequestContext.class);
+        when(request.getProperty("floci.bufferedJsonBody"))
+                .thenReturn(json("{\"ClusterName\":\"c\",\"TLSEnabled\":false}"));
+        assertEquals(Map.of("memorydb:TLSEnabled", List.of("false")),
+                resolver.resolve("memorydb", "memorydb:CreateCluster", request));
+        when(request.getProperty("floci.bufferedJsonBody")).thenReturn(json("{\"ClusterName\":\"c\"}"));
+        assertEquals(Map.of("memorydb:TLSEnabled", List.of("true")),
+                resolver.resolve("memorydb", "memorydb:CreateCluster", request));
+        // A number is present, and names no boolean: the key holds nothing, neither true nor the default.
+        when(request.getProperty("floci.bufferedJsonBody"))
+                .thenReturn(json("{\"ClusterName\":\"c\",\"TLSEnabled\":1}"));
+        assertNull(resolver.resolve("memorydb", "memorydb:CreateCluster", request));
+        when(request.getProperty("floci.bufferedJsonBody")).thenReturn(json("{\"MultiRegionClusterName\":\"m\"}"));
+        assertEquals(Map.of("memorydb:TLSEnabled", List.of("true")),
+                resolver.resolve("memorydb", "memorydb:DeleteMultiRegionCluster", request));
+        when(request.getProperty("floci.bufferedJsonBody")).thenReturn(json("""
+                {"UserName":"u","AccessString":"on ~* +@all","AuthenticationMode":{"Type":"iam"}}"""));
+        assertEquals(Map.of("memorydb:UserAuthenticationMode", List.of("iam")),
+                resolver.resolve("memorydb", "memorydb:CreateUser", request));
+    }
+
+    /**
      * A key the KMS developer guide says "only applies for Forward access sessions" holds the value its example allows
      * the services integrated with AWS KMS with on the request a service makes for its caller, and none on the caller's
      * own: {@code kms:GrantIsForAWSResource} is true on the CreateGrant AMP makes for a workspace's key, beside the
