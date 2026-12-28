@@ -48,6 +48,10 @@ public final class RedshiftTestCluster implements AutoCloseable {
         }
     }
 
+    public String identifier() {
+        return cluster.getClusterIdentifier();
+    }
+
     public String jdbcUrl() {
         return RedshiftConnections.jdbcUrl(cluster);
     }
@@ -70,6 +74,6 @@ public final class RedshiftTestCluster implements AutoCloseable {
 
     @Override
     public void close() {
-        service.deleteCluster(cluster.getClusterIdentifier());
+        service.deleteCluster(identifier());
     }
 }

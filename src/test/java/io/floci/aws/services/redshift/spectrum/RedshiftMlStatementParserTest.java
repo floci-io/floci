@@ -113,15 +113,39 @@ class RedshiftMlStatementParserTest {
 
     @Test
     void rejectsOutOfRangeMaxBatchRows() {
-        SpectrumSqlException error = assertThrows(SpectrumSqlException.class, () -> parser.parse("""
-                CREATE MODEL bad_batch
-                FUNCTION bad_fn (int)
-                RETURNS int
-                SAGEMAKER 'ep'
-                IAM_ROLE default
-                SETTINGS (MAX_BATCH_ROWS 0)
-                """));
-        assertEquals("22023", error.sqlState());
+        for (String rows : List.of("0", "2147483648")) {
+            SpectrumSqlException error = assertThrows(SpectrumSqlException.class, () -> parser.parse("""
+                    CREATE MODEL bad_batch
+                    FUNCTION bad_fn (int)
+                    RETURNS int
+                    SAGEMAKER 'ep'
+                    IAM_ROLE default
+                    SETTINGS (MAX_BATCH_ROWS %s)
+                    """.formatted(rows)));
+            assertEquals("22023", error.sqlState(), rows);
+        }
+    }
+
+    @Test
+    void rejectsMissingRepeatedAndUnknownClauses() {
+        for (String sql : List.of(
+                "CREATE MODEL m SAGEMAKER 'ep' IAM_ROLE default",
+                "CREATE MODEL m FUNCTION f(int) SAGEMAKER 'ep' IAM_ROLE default",
+                "CREATE MODEL m FUNCTION f(int) RETURNS SAGEMAKER 'ep' IAM_ROLE default",
+                "CREATE MODEL m FUNCTION f(int) RETURNS int IAM_ROLE default",
+                "CREATE MODEL m FUNCTION f(int) RETURNS int SAGEMAKER 'ep'",
+                "CREATE MODEL m FUNCTION f(int) RETURNS int SAGEMAKER 'ep' SAGEMAKER 'ep2' IAM_ROLE default",
+                "CREATE MODEL m FUNCTION f(int) RETURNS int SAGEMAKER 'ep' IAM_ROLE default IAM_ROLE default",
+                "CREATE MODEL m FUNCTION f(int) RETURNS int SAGEMAKER 'ep' IAM_ROLE default"
+                        + " SETTINGS (MAX_BATCH_ROWS 1, MAX_BATCH_ROWS 2)",
+                "CREATE MODEL m FUNCTION f(int) RETURNS int SAGEMAKER 'ep' IAM_ROLE default LIMIT 5")) {
+            SpectrumSqlException error = assertThrows(SpectrumSqlException.class, () -> parser.parse(sql), sql);
+            assertEquals("42601", error.sqlState(), sql);
+        }
+
+        SpectrumSqlException setting = assertThrows(SpectrumSqlException.class, () -> parser.parse(
+                "CREATE MODEL m FUNCTION f(int) RETURNS int SAGEMAKER 'ep' IAM_ROLE default SETTINGS (MAX_CELLS 5)"));
+        assertEquals("0A000", setting.sqlState());
     }
 
     @Test

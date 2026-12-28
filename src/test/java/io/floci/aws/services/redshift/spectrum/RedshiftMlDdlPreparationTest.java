@@ -128,6 +128,41 @@ class RedshiftMlDdlPreparationTest {
     }
 
     @Test
+    void refusesModelDdlInsideATransaction() {
+        preparation.prepare("CREATE MODEL analytics.churn FUNCTION predict_churn (int) RETURNS int "
+                + "SAGEMAKER 'churn-ep' IAM_ROLE default", session, backend);
+        SpectrumSession inTransaction = new SpectrumSession("000000000000", "c1", "dev", List.of(), true);
+        executedSql.clear();
+
+        for (String sql : List.of(
+                "CREATE MODEL other FUNCTION predict_other (int) RETURNS int SAGEMAKER 'ep' IAM_ROLE default",
+                "DROP MODEL analytics.churn",
+                "DROP SCHEMA analytics CASCADE")) {
+            SpectrumSqlException error = assertThrows(SpectrumSqlException.class,
+                    () -> preparation.prepare(sql, inTransaction, backend), sql);
+            assertEquals("25001", error.sqlState(), sql);
+        }
+
+        assertEquals(List.of(), executedSql);
+        assertTrue(models.findModel(session, "analytics", "churn").isPresent());
+        assertTrue(models.findModel(session, "public", "other").isEmpty());
+    }
+
+    @Test
+    void forgetsTheModelsOfADeletedClusterOnly() {
+        SpectrumSession other = new SpectrumSession("000000000000", "c2", "dev", List.of(), false);
+        for (SpectrumSession cluster : List.of(session, other)) {
+            preparation.prepare("CREATE MODEL churn FUNCTION predict_churn (int) RETURNS int SAGEMAKER 'churn-ep' "
+                    + "IAM_ROLE default", cluster, backend);
+        }
+
+        preparation.forgetRuntime("000000000000", "c1");
+
+        assertTrue(models.findModel(session, "public", "churn").isEmpty());
+        assertTrue(models.findModel(other, "public", "churn").isPresent());
+    }
+
+    @Test
     void createShowAndDropModelLifecycle() {
         String createSql = """
                 CREATE MODEL churn
