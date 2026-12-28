@@ -11,6 +11,13 @@
 | `TranslateText` | Translate a UTF-8 text string between two languages |
 | `TranslateDocument` | Translate a document (≤100 KB) supplied as a base64 blob |
 | `ListLanguages` | List the language codes and names Floci recognizes |
+| `ImportTerminology` | Create a custom terminology from a CSV, TSV or TMX file, or replace its terms |
+| `GetTerminology` | Describe a terminology, with a presigned URL of its file |
+| `ListTerminologies` | List the terminologies of a Region |
+| `DeleteTerminology` | Delete a terminology |
+| `TagResource` | Add tags to a terminology |
+| `UntagResource` | Remove tags from a terminology |
+| `ListTagsForResource` | List a terminology's tags |
 <!-- floci:actions:end -->
 
 ## Emulation Behavior
@@ -40,8 +47,19 @@
   `DisplayLanguageCode` is validated against the AWS enum
   (`de`, `en`, `es`, `fr`, `it`, `ja`, `ko`, `pt`, `zh`, `zh-TW`) but every `LanguageName`
   is returned in English regardless.
-- **Out of scope:** custom terminology, parallel data, asynchronous batch translation jobs
-  (`StartTextTranslationJob` and friends), and tagging, all needing persistent state.
+- **Custom terminology:** `TranslateText` and `TranslateDocument` replace the terms of the terminology in
+  `TerminologyNames` and list them in `AppliedTerminologies`; the rest of the text is still echoed.
+  - A term matches as whole words whatever its letter case, and the case of the text decides the case of the
+    translation, as AWS documents: `CONSOLE` gives the translation in upper case and `Console` capitalizes its words.
+  - A file with an unclosed quoted field, or an XML file that is not built as TMX, is refused. A character XML
+    cannot hold becomes U+FFFD when a file is converted to TMX.
+  - In HTML only the text between the tags changes, and elements with `translate="no"` are left alone. A Word document
+    comes back unchanged.
+  - A terminology translates from the first language of its file, or between any two of them when its `Directionality`
+    is `MULTI`. A term with no source text, no translation or a text over 200 bytes is counted in `SkippedTermCount`.
+  - `GetTerminology` writes the file to the bucket `floci-<account>-<region>-translate-terminologies` and presigns it for
+    30 minutes. The `EncryptionKey` of an import is returned, and nothing is encrypted with it.
+- **Out of scope:** parallel data and the asynchronous batch translation jobs (`StartTextTranslationJob` and friends).
 - **Deviation:** `ListLanguages` always returns `LanguageName`s in English regardless of
   `DisplayLanguageCode` (real Translate localizes them), and the `Formality` /
   `Profanity` / `Brevity` translation settings are accepted but ignored.

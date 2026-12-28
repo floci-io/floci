@@ -11,6 +11,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -600,7 +601,7 @@ public final class RequestConstraintCheck {
                 throw messages.union(errorPath);
             }
         }
-        Set<String> required = new HashSet<>();
+        Set<String> required = new LinkedHashSet<>();
         shape.path("required").forEach(member -> required.add(JsonNodes.asText(member)));
         for (Map.Entry<String, JsonNode> member : shape.path("members").properties()) {
             String field = member.getKey();
@@ -614,6 +615,12 @@ public final class RequestConstraintCheck {
                 continue;
             }
             collectValue(JsonNodes.asText(member.getValue()), child, memberPath, errorPath + "." + field, found);
+        }
+        // A required member the generated model leaves out, a blob say, is still refused when it is missing.
+        for (String field : required) {
+            if (!shape.path("members").has(field) && !value.hasNonNull(field)) {
+                found.add(formOf(shape).notNull((path.isEmpty() ? "" : path + ".") + VendoredShapes.memberName(field)));
+            }
         }
     }
 
