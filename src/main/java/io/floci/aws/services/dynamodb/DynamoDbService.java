@@ -3860,7 +3860,7 @@ public class DynamoDbService implements AccountPurgeable {
             }
         }
         // Adding a replica turns the table into a global table, whose home region is the one the
-        // update runs in. Once set it stays, matching AWS keeping the table a global table. This is
+        // update runs in. Removing the last replica keeps it, only a disassociation clears it. This is
         // what lets DescribeTable list the home region as an ACTIVE replica alongside the others.
         if (table.getGlobalTableHomeRegion() == null && !replicas.isEmpty()) {
             table.setGlobalTableHomeRegion(region);
