@@ -4,11 +4,14 @@ import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.athena.model.CreateWorkGroupConfigurationRequest;
+import io.floci.aws.services.athena.model.CreateWorkGroupRequest;
 import io.floci.aws.services.athena.model.QueryExecution;
 import io.floci.aws.services.athena.model.QueryExecutionContext;
 import io.floci.aws.services.athena.model.QueryExecutionState;
 import io.floci.aws.services.athena.model.ResultConfiguration;
 import io.floci.aws.services.athena.model.ResultSet;
+import io.floci.aws.services.athena.model.WorkGroupEngineVersionRequest;
 import io.floci.aws.services.floci.duck.FlociDuckClient;
 import io.floci.aws.services.glue.GlueService;
 import io.floci.aws.services.s3.S3Service;
@@ -72,7 +75,44 @@ class AthenaSidecarQueryRunner {
 
     /** As {@link #execute(String, QueryExecutionContext, List)}, for a caller in {@code region}. */
     QueryExecution execute(String region, String sql, QueryExecutionContext context, List<String> parameters) {
-        String id = RequestScopes.callAs(ACCOUNT, region, () -> athena.startQueryExecution(sql, "primary", context,
+        return execute(region, "primary", sql, context, parameters);
+    }
+
+    /** As {@link #execute(String, QueryExecutionContext)}, in {@code workGroup}. */
+    QueryExecution executeIn(String workGroup, String sql, QueryExecutionContext context) {
+        return execute(REGION, workGroup, sql, context, List.of());
+    }
+
+    static WorkGroupEngineVersionRequest engineVersion(String selected) {
+        WorkGroupEngineVersionRequest engineVersion = new WorkGroupEngineVersionRequest();
+        engineVersion.setSelectedEngineVersion(selected);
+        return engineVersion;
+    }
+
+    /** The request for a work group that selects {@code engineVersion}. */
+    static CreateWorkGroupRequest workGroupRequest(String name, String engineVersion) {
+        CreateWorkGroupConfigurationRequest configuration = new CreateWorkGroupConfigurationRequest();
+        configuration.setEngineVersion(engineVersion(engineVersion));
+        CreateWorkGroupRequest request = new CreateWorkGroupRequest();
+        request.setName(name);
+        request.setConfiguration(configuration);
+        return request;
+    }
+
+    /** Creates a work group that selects {@code engineVersion} and has a unique name, which it returns. */
+    String createWorkGroup(String engineVersion) {
+        CreateWorkGroupRequest request = workGroupRequest("engine-" + System.nanoTime(), engineVersion);
+        RequestScopes.runAs(ACCOUNT, REGION, () -> athena.createWorkGroup(request, REGION));
+        return request.getName();
+    }
+
+    void deleteWorkGroup(String name) {
+        RequestScopes.runAs(ACCOUNT, REGION, () -> athena.removeWorkGroup(name, REGION));
+    }
+
+    private QueryExecution execute(String region, String workGroup, String sql, QueryExecutionContext context,
+                                   List<String> parameters) {
+        String id = RequestScopes.callAs(ACCOUNT, region, () -> athena.startQueryExecution(sql, workGroup, context,
                 new ResultConfiguration("s3://" + bucket + "/results/"), parameters));
         return await().atMost(Duration.ofSeconds(60)).pollInterval(Duration.ofMillis(100))
                 .until(() -> RequestScopes.callAs(ACCOUNT, region, () -> athena.getQueryExecution(region, id)),

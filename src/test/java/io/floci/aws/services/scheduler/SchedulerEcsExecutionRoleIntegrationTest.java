@@ -22,6 +22,7 @@ import software.amazon.awssdk.services.ecs.model.Task;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 import static io.floci.aws.services.scheduler.SchedulerTestHarness.FOR_DEFAULT_GROUP;
@@ -113,6 +114,21 @@ class SchedulerEcsExecutionRoleIntegrationTest extends SchedulerExecutionRoleTes
     }
 
     @Test
+    void roleWithoutTagResourceForATaggedTarget_namesTagResource() {
+        Resources resources = resources(false);
+        Scenario scenario = schedule(resources, trust(SCHEDULER, null), SEND_MESSAGE + "," + runTask(null), null,
+                List.of(Map.of("key", "team", "value", "core")));
+
+        fire(scenario);
+
+        Message record = harness.deadLetter(scenario.dlqUrl());
+        assertEquals("AccessDeniedException", attribute(record, "ERROR_CODE"));
+        String message = attribute(record, "ERROR_MESSAGE");
+        assertTrue(message.contains("is not authorized to perform: ecs:TagResource"), message);
+        assertEquals(0, startedTasks(scenario));
+    }
+
+    @Test
     void runTaskAllowedOnTheTargetClusterOnly_runsTheTask() {
         Resources resources = resources(false);
         String onCluster = "{\"ArnEquals\":{\"ecs:cluster\":\"" + resources.clusterArn() + "\"}}";
@@ -175,6 +191,11 @@ class SchedulerEcsExecutionRoleIntegrationTest extends SchedulerExecutionRoleTes
     }
 
     private Scenario schedule(Resources resources, String trustDocument, String statements, String input) {
+        return schedule(resources, trustDocument, statements, input, null);
+    }
+
+    private Scenario schedule(Resources resources, String trustDocument, String statements, String input,
+                              List<Map<String, Object>> tags) {
         String roleName = "sched-role-" + UUID.randomUUID().toString().substring(0, 8);
         String roleArn = createRole(iam, cleanup, roleName, trustDocument, statements);
 
@@ -185,6 +206,7 @@ class SchedulerEcsExecutionRoleIntegrationTest extends SchedulerExecutionRoleTes
         EcsParameters ecsParameters = new EcsParameters();
         ecsParameters.setTaskDefinitionArn(resources.taskDefinitionArn());
         ecsParameters.setLaunchType("EC2");
+        ecsParameters.setTags(tags);
         Target target = new Target();
         target.setArn(resources.clusterArn());
         target.setRoleArn(roleArn);

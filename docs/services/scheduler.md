@@ -37,9 +37,8 @@ background dispatcher fires schedule targets on time. Supported expressions:
 
 `CreateSchedule` and `UpdateSchedule` check the whole request against the API model, including when a Step
 Functions task calls Scheduler. A value of the wrong JSON type returns a `SerializationException`. A missing member
-or a value outside the model's limits returns a `ValidationException` that names up to ten of them. Of
-`EcsParameters`, only the limits of `TaskDefinitionArn` and `NetworkConfiguration` are checked. An expression that
-Scheduler cannot read returns a `ValidationException` too.
+or a value outside the model's limits returns a `ValidationException` that names up to ten of them. An expression
+that Scheduler cannot read returns a `ValidationException` too.
 A `Target.RoleArn` of another account returns HTTP 403 with `AccessDeniedException`.
 A `Target.RoleArn` of another partition than the schedule's Region returns a `ValidationException`. With IAM
 enforcement on, so does a role that does not exist or that does not trust `scheduler.amazonaws.com`. An
@@ -96,13 +95,17 @@ encrypted under a customer managed key also needs the role's `kms:GenerateDataKe
 does. `tools/aws/fetch_scheduler_templated_targets.py` vendors
 those operations from the guide, with the `Target` parameters member the guide lists under each, which picks an EventBridge bus's `PutEvents` (`EventBridgeParameters`)
 and a V2 bus's `PutEvents` or `PutRawEvents` among the templated targets of the `events` namespace. An ECS target
-needs `ecs:RunTask` and `iam:PassRole` on the roles the task runs with. A refusal carries the target service's access
+needs `ecs:RunTask`, `iam:PassRole` on the roles the task runs with, and `ecs:TagResource` when it has `Tags`. A refusal carries the target service's access
 denied code, as a universal target's does, and is not retried. A role that does not trust
 `scheduler.amazonaws.com`, with the schedule group's ARN as `aws:SourceArn`,
 delivers nothing and leaves nothing in the dead-letter queue. A Step Functions target starts
 an asynchronous execution with that payload as its input. Scheduler delivery
 succeeds when `StartExecution` is accepted; a later workflow failure does not
 trigger Scheduler retries.
+
+An ECS target with both `LaunchType` and `CapacityProviderStrategy` is stored, but `RunTask` refuses the pair, so the
+schedule launches no task: leave the launch type out. Write each tag as `{"key": "...", "value": "..."}`, in a
+CloudFormation template too: Scheduler stores `Key` and `Value` as given, and `RunTask` then refuses the tag.
 
 Floci replaces the Scheduler context attributes in the target's `Input` and in its parameters, such as
 `SqsParameters.MessageGroupId`, on every invocation, for templated and universal (`aws-sdk`) targets alike:
@@ -207,8 +210,9 @@ request in alphabetical order, as AWS writes it: SQS `MessageBody`,
 `InvocationType` and `Payload`, SNS `Message` and `TopicArn`, Step Functions
 `Input`, `Name` and `StateMachineArn`, EventBridge `Entries` with the event bus
 ARN as `EventBusName`, and ECS `Cluster`, `Count`, `StartedBy` and
-`TaskDefinition` with the configured `Group`, `LaunchType` and
-`NetworkConfiguration`. An ECS `Input` is written as `Overrides`, its members
+`TaskDefinition` with the other `EcsParameters` the target configures, except
+`PlacementConstraints` and `PlacementStrategy`, which are stored only. An ECS
+`Input` is written as `Overrides`, its members
 capitalized and in alphabetical order. Non-JSON input of
 a universal target is encoded as a JSON string field.
 

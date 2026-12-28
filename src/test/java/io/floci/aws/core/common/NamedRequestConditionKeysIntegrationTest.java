@@ -1370,6 +1370,26 @@ class NamedRequestConditionKeysIntegrationTest {
                 .body(not(containsString("AccessDenied")));
     }
 
+    /**
+     * A Payment Cryptography export is checked with {@code payment-cryptography:ExportDukptInitialKey}, "whether the
+     * request is to export a DUKPT initial key", true where it carries the ExportDukptInitialKey of its
+     * ExportAttributes, as the user guide's sample of exporting one does: a deny on it refuses that export, and lets an
+     * export of the key itself past IAM to the service.
+     */
+    @Test
+    void aPaymentCryptographyExportOfADukptInitialKeyIsCheckedAsOne() {
+        String export = "{\"ExportKeyIdentifier\":\"alias/named-keys-" + suffix() + "\",\"KeyMaterial\":"
+                + "{\"Tr31KeyBlock\":{\"WrappingKeyIdentifier\":\"alias/named-keys-kek\"}}%s}";
+        UserCredentials initial = deniedWhen("payment-cryptography:ExportKey",
+                "{\"Bool\":{\"payment-cryptography:ExportDukptInitialKey\":\"true\"}}");
+
+        paymentCryptographyExport(initial.accessKeyId(), export.formatted(",\"ExportAttributes\":"
+                + "{\"ExportDukptInitialKey\":{\"KeySerialNumber\":\"12345678901234560001\"}}"))
+                .body(containsString("AccessDenied"));
+        paymentCryptographyExport(initial.accessKeyId(), export.formatted(""))
+                .body(not(containsString("AccessDenied")));
+    }
+
     /** A Payment Cryptography export, to its control plane, an awsJson 1.0 API, signed as {@code accessKeyId}. */
     private ValidatableResponse paymentCryptographyExport(String accessKeyId, String body) {
         return json("payment-cryptography", "PaymentCryptographyControlPlane.ExportKey", accessKeyId, body,

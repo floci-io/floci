@@ -84,24 +84,26 @@ class S3SelectEvaluator {
     // ── CSV evaluation ─────────────────────────────────────────────────────
 
     /**
-     * Evaluates {@code query} over CSV read from {@code in} one line at a time, handing each selected
-     * record to {@code out}, and stops reading once the LIMIT is reached.
+     * Evaluates {@code query} over CSV read from {@code in} one line at a time, its fields separated by
+     * {@code fieldDelimiter}, handing each selected record to {@code out}, and stops reading once the LIMIT is
+     * reached.
      */
-    static void evaluateCsv(BufferedReader reader, Query query, String fileHeaderInfo, ObjectMapper mapper,
-                            S3SelectOutput output, RecordSink out) throws IOException {
+    static void evaluateCsv(BufferedReader reader, Query query, String fileHeaderInfo, String fieldDelimiter,
+                            ObjectMapper mapper, S3SelectOutput output, RecordSink out) throws IOException {
         LineReader in = new LineReader(reader);
         List<String> headers = List.of();
         if ("USE".equalsIgnoreCase(fileHeaderInfo) || "IGNORE".equalsIgnoreCase(fileHeaderInfo)) {
             String header = in.readLine();
             if (header != null && "USE".equalsIgnoreCase(fileHeaderInfo)) {
-                headers = CsvParser.parseLine(header).stream().map(String::trim).toList();
+                headers = CsvParser.parseLine(header, fieldDelimiter).stream().map(String::trim).toList();
             }
         }
         Selection selection = new Selection(query, mapper, "JSON".equalsIgnoreCase(output.format()), output, out);
         String line;
         while (!selection.done() && (line = in.readLine()) != null) {
-            if (!line.trim().isEmpty()) {
-                selection.read(new CsvRecord(CsvParser.parseLine(line), headers));
+            // A line of nothing but tabs is blank, but in a tab separated object it is a record of empty fields.
+            if (!line.trim().isEmpty() || line.contains(fieldDelimiter)) {
+                selection.read(new CsvRecord(CsvParser.parseLine(line, fieldDelimiter), headers));
             }
         }
         selection.finish();

@@ -471,7 +471,7 @@ public final class RequestConstraintCheck {
      * JSON type is thrown at once through {@link Messages#type}. A list of
      * structures words each element's members at {@code list.N.member.field}, counting from 1, as AWS's JSON services
      * word a member of a filter list, and its own size without quoting it, as {@link
-     * SmithyValidationErrors#sizeOutOfRange} does.
+     * SmithyValidationErrors#sizeOutOfRange} does. A list of maps is worded the same way.
      * With a {@link StructureText}, a list of structures it {@linkplain StructureText#quotes quotes} is quoted
      * instead, and a null element is one violation.
      *
@@ -584,7 +584,8 @@ public final class RequestConstraintCheck {
                 String elementName = JsonNodes.asText(shape.path("member"));
                 JsonNode element = model.path("shapes").path(elementName);
                 String elementType = JsonNodes.asText(element.path("type"));
-                if ("structure".equals(elementType) || "list".equals(elementType) && holdsStructures(element)) {
+                if ("structure".equals(elementType) || "map".equals(elementType)
+                        || "list".equals(elementType) && holdsStructures(element)) {
                     requireWordableMember(operation, member + "[]", elementName, seen);
                     return;
                 }
@@ -722,7 +723,7 @@ public final class RequestConstraintCheck {
         }
         String memberName = JsonNodes.asText(shape.path("member"));
         String memberType = JsonNodes.asText(model.path("shapes").path(memberName).path("type"));
-        if ("structure".equals(memberType) || "list".equals(memberType)) {
+        if (Set.of("structure", "list", "map").contains(memberType)) {
             collectStructures(name, shape, memberName, value, path, errorPath, form, found);
             return;
         }
@@ -744,8 +745,8 @@ public final class RequestConstraintCheck {
     }
 
     /**
-     * A list of structures, or of lists of them: its size, unquoted unless the structure text quotes the list shape
-     * {@code name}, then what each element breaks at {@code path.N.member}.
+     * A list of structures or maps, or of lists of structures: its size, unquoted unless the structure text quotes
+     * the list shape {@code name}, then what each element breaks at {@code path.N.member}.
      */
     private void collectStructures(String name, JsonNode shape, String memberName, JsonNode value, String path,
                                    String errorPath, SmithyValidationErrors.Violations form, List<String> found) {

@@ -93,12 +93,8 @@ public class AthenaJsonHandler {
                         text(request, "WorkGroup"),
                         Pagination.parseMaxResults(request, "MaxResults", "InvalidRequestException"),
                         Pagination.parseNextToken(request, "NextToken", "InvalidRequestException"));
-                Map<String, Object> response = new LinkedHashMap<>();
-                response.put("NamedQueryIds", page.items().stream().map(NamedQuery::namedQueryId).toList());
-                if (page.nextToken() != null) {
-                    response.put("NextToken", page.nextToken());
-                }
-                yield Response.ok(response).build();
+                yield listing("NamedQueryIds", page.items().stream().map(NamedQuery::namedQueryId).toList(),
+                        page.nextToken());
             }
             case "UpdateNamedQuery" -> {
                 namedQueryService.updateNamedQuery(region, text(request, "NamedQueryId"),
@@ -158,12 +154,8 @@ public class AthenaJsonHandler {
                 }
                 PaginatedResult<QueryExecution> page = athenaService.listQueryExecutionsPage(
                         region, text(request, "WorkGroup"), maxResults, nextToken);
-                Map<String, Object> response = new LinkedHashMap<>();
-                response.put("QueryExecutionIds", page.items().stream().map(QueryExecution::getQueryExecutionId).toList());
-                if (page.nextToken() != null) {
-                    response.put("NextToken", page.nextToken());
-                }
-                yield Response.ok(response).build();
+                yield listing("QueryExecutionIds", page.items().stream().map(QueryExecution::getQueryExecutionId).toList(),
+                        page.nextToken());
             }
             case "StopQueryExecution" -> {
                 athenaService.stopQueryExecution(region, JsonNodes.asText(request.get("QueryExecutionId")));
@@ -182,12 +174,7 @@ public class AthenaJsonHandler {
                 int pageSize = maxResults == null ? AthenaService.DEFAULT_PAGE_SIZE : JsonNodes.asInt(maxResults, 0);
                 String nextToken = request.hasNonNull("NextToken") ? JsonNodes.asText(request.get("NextToken")) : null;
                 PaginatedResult<Map<String, Object>> page = athenaService.listWorkGroupsPage(region, pageSize, nextToken);
-                Map<String, Object> response = new LinkedHashMap<>();
-                response.put("WorkGroups", page.items());
-                if (page.nextToken() != null) {
-                    response.put("NextToken", page.nextToken());
-                }
-                yield Response.ok(response).build();
+                yield listing("WorkGroups", page.items(), page.nextToken());
             }
             case "CreateWorkGroup" -> {
                 CreateWorkGroupRequest createRequest = mapper.treeToValue(request, CreateWorkGroupRequest.class);
@@ -203,12 +190,7 @@ public class AthenaJsonHandler {
                 Integer maxResults = Pagination.parseMaxResults(request, "MaxResults", "InvalidRequestException");
                 String nextToken = Pagination.parseNextToken(request, "NextToken", "InvalidRequestException");
                 PaginatedResult<Map<String, Object>> page = athenaService.listDataCatalogsPage(region, maxResults, nextToken);
-                Map<String, Object> response = new LinkedHashMap<>();
-                response.put("DataCatalogsSummary", page.items());
-                if (page.nextToken() != null) {
-                    response.put("NextToken", page.nextToken());
-                }
-                yield Response.ok(response).build();
+                yield listing("DataCatalogsSummary", page.items(), page.nextToken());
             }
             case "GetDataCatalog" -> Response.ok(
                     Map.of("DataCatalog", athenaService.getDataCatalog(region, text(request, "Name")))).build();
@@ -242,8 +224,11 @@ public class AthenaJsonHandler {
             case "ListDatabases" -> {
                 String catalog = catalogName(request);
                 athenaService.requireGlueCatalog(region, catalog);
-                yield Response.ok(Map.of("DatabaseList",
-                        athenaService.listDatabases(strings(request, "AttributesToGet")))).build();
+                PaginatedResult<Map<String, Object>> page = athenaService.listDatabases(region, catalog,
+                        strings(request, "AttributesToGet"),
+                        Pagination.parseMaxResults(request, "MaxResults", "InvalidRequestException"),
+                        Pagination.parseNextToken(request, "NextToken", "InvalidRequestException"));
+                yield listing("DatabaseList", page.items(), page.nextToken());
             }
             case "GetDatabase" -> {
                 String catalog = catalogName(request);
@@ -258,12 +243,7 @@ public class AthenaJsonHandler {
                         text(request, "Expression"),
                         Pagination.parseMaxResults(request, "MaxResults", "InvalidRequestException"),
                         Pagination.parseNextToken(request, "NextToken", "InvalidRequestException"));
-                Map<String, Object> response = new LinkedHashMap<>();
-                response.put("TableMetadataList", page.items());
-                if (page.nextToken() != null) {
-                    response.put("NextToken", page.nextToken());
-                }
-                yield Response.ok(response).build();
+                yield listing("TableMetadataList", page.items(), page.nextToken());
             }
             case "GetTableMetadata" -> {
                 String catalog = catalogName(request);
@@ -295,6 +275,16 @@ public class AthenaJsonHandler {
     /** The workgroup whose prepared statements a request reads, refused when it does not exist. */
     private String preparedStatementGroup(JsonNode request, String region) {
         return athenaService.requireStoredWorkGroup(region, text(request, "WorkGroup")).getName();
+    }
+
+    /** A page of a listing under {@code member}, with a NextToken unless it is the last one. */
+    private static Response listing(String member, List<?> items, String nextToken) {
+        Map<String, Object> response = new LinkedHashMap<>();
+        response.put(member, items);
+        if (nextToken != null) {
+            response.put("NextToken", nextToken);
+        }
+        return Response.ok(response).build();
     }
 
     private static String text(JsonNode request, String field) {

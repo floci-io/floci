@@ -4734,6 +4734,8 @@ current stored tags under `aws:ResourceTag/` and `ec2:ResourceTag/`. Tags are re
 resolved ARN independently; request tags do not replace ownership tags on an existing VPC.
 The prefixes come from the generated `resourceTagKeys` table in `iam-request-resources.json`,
 derived from the Service Reference; new keys belong in the generator rather than Java branches.
+An action of another service on such a resource reads its tags under the keys that service has for it: an instance's
+under `aws:ResourceTag/` and `ssm:resourceTag/` for `ssm:SendCommand`.
 For an EC2 ARN naming a concrete resource ID, stored tags are read in the account and Region the ARN names, with
 caller values for omitted fields. This includes account-less image ARNs. The tag lookup does
 not grant cross-account access or change the operation's resource-ownership requirements.
@@ -4767,6 +4769,9 @@ the request sends anything of is read, from 1 to the first it sends nothing of, 
 member read included: a launch's third interface's groups are checked past a second interface giving
 none (an existing interface it attaches), as AWS launches on every interface the request numbers,
 though Floci's handler launches on the first alone.
+
+`ssm:SendCommand` is checked on each node its `InstanceIds` name as well as on its document. The prefixes come from
+botocore's patterns of the two ID shapes: `i-` names an EC2 instance, `mi-` a managed node.
 
 Nothing of this is written out in Java. The table gives each IAM operation its action, types and
 members from the Service Reference and botocore, as for any other service, and what neither says
@@ -5961,7 +5966,9 @@ floci populates:
   `tools/aws/sources/eks-condition-keys.json`, written by `tools/aws/fetch_eks_conditions.py` from the
   [Service Authorization Reference](https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonelastickubernetesservice.html),
   gives each: "the principalArn present in the access entry requests", "the access entry type", "the Kubernetes
-  username". It is read where the Service Reference lists the key on the action itself. `eks:accessScope` is not
+  username". A member the page names in words is the one the last word names, read where botocore's documentation of
+  it has the words before it too ("The type of the new access entry", "The username to authenticate to Kubernetes
+  with"). It is read where the Service Reference lists the key on the action itself. `eks:accessScope` is not
   read: the page names the `accessScope` structure, not which of its values the key holds.
   `DisassociateAccessPolicy` carries its `policyArn` in its path, and `eks:policyArn` is read from that label: the
   generator reads a member of a request's path for the namespaces it grants (`PATH_MEMBER_NAMESPACES`: Bedrock
@@ -6102,13 +6109,20 @@ floci populates:
   [RootCertificatePublicKey, TrustedCertificatePublicKey, Tr34KeyBlock, ...]", read as the name of the member of
   `KeyMaterial` the request gives (`memberNames`). Each row's operations must be the ones the Service Reference lists
   its key on. `tools/aws/fetch_payment_cryptography_conditions.py` vendors the rows into `keys`, and
-  `tools/aws/regen_request_condition_keys.py` reads them (`CONDITION_SOURCES`). Two keys stay unread, for want of a
-  source naming a member: `payment-cryptography:RequestAlias`, "aliases in the request", whose user guide says only that
-  an alias identifies a key "in most key management (control plane) operations, and in cryptographic (data plane)
-  operations"; and `payment-cryptography:ExportDukptInitialKey`, "whether the request is to export a DUKPT initial key",
-  which the guide's `export-key` example gives as `--export-attributes 'ExportDukptInitialKey={...}'`, and which no
-  reading of the request takes as true for a member it carries. The fetcher writes both rows apart (`unread`), so the
-  drift check sees a change to either.
+  `tools/aws/regen_request_condition_keys.py` reads them (`CONDITION_SOURCES`). It gives
+  `payment-cryptography:ExportDukptInitialKey` on `ExportKey` as "whether the request is to export a DUKPT initial key",
+  and the user guide's [page on exporting
+  keys](https://docs.aws.amazon.com/payment-cryptography/latest/userguide/keys-export.html) shows one under "Export
+  DUKPT Initial Keys (IPEK/IK)", whose `export-key` sample carries `--export-attributes
+  'ExportDukptInitialKey={KeySerialNumber=12345678901234560001}'`, botocore's `ExportAttributes.ExportDukptInitialKey`,
+  "Parameter information for IPEK export". The key is `true` on an export carrying that member, read as the name of a
+  member of its `ExportAttributes` (`memberNames`) for which the table gives the value `true` (`memberValues`), and
+  holds no value on one carrying other attributes or none, as no page says what such a request holds, the way Secrets
+  Manager's "whether" keys hold none where their member is absent. One key stays unread, for want of a source naming a
+  member: `payment-cryptography:RequestAlias`, "aliases in the request", whose user guide says only that an alias
+  identifies a key "in most key management (control plane) operations, and in cryptographic (data plane) operations",
+  and which neither AWS's emulator nor its evaluation suite reads. The fetcher writes its row apart (`unread`), so the
+  drift check sees a change to it.
 - `ecs:namespace`: the ARN of the Cloud Map namespace a `CreateService` or `UpdateService` names in its
   `serviceConnectConfiguration.namespace`, or a `ListServicesByNamespace` in its `namespace`, which botocore documents
   as "The namespace name or full Amazon Resource Name (ARN) of the Cloud Map namespace". A request naming the

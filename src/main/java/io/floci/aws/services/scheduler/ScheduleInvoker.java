@@ -26,7 +26,6 @@ import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsJsonHandler;
 import io.floci.aws.services.ecs.EcsJsonHandler;
 import io.floci.aws.services.ecs.EcsService;
 import io.floci.aws.services.ecs.model.LaunchType;
-import io.floci.aws.services.ecs.model.NetworkConfiguration;
 import io.floci.aws.services.ecs.model.RunTaskRequest;
 import io.floci.aws.services.eventbridge.EventBridgeService;
 import io.floci.aws.services.eventbridgev2.EventBridgeV2Service;
@@ -500,8 +499,16 @@ public class ScheduleInvoker {
         request.put("cluster", target.getArn());
         request.put("taskDefinition", ecs.getTaskDefinitionArn());
         request.put("count", ecs.getTaskCount() != null ? ecs.getTaskCount() : 1);
-        putIfPresent(request, "launchType", ecs.getLaunchType());
+        putIfPresent(request, "launchType", parseLaunchType(ecs.getLaunchType()));
+        putIfPresent(request, "capacityProviderStrategy",
+                EcsTargetShape.toApi(ecs.getCapacityProviderStrategy()));
+        putIfPresent(request, "platformVersion", ecs.getPlatformVersion());
         putIfPresent(request, "group", ecs.getGroup());
+        putIfPresent(request, "referenceId", ecs.getReferenceId());
+        putIfPresent(request, "enableExecuteCommand", ecs.getEnableExecuteCommand());
+        putIfPresent(request, "enableECSManagedTags", ecs.getEnableECSManagedTags());
+        putIfPresent(request, "propagateTags", ecs.getPropagateTags());
+        putIfPresent(request, "tags", ecs.getTags());
         request.put("startedBy", ecsStartedBy(schedule));
         JsonNode overrides = ecsOverrides(input);
         if (overrides != null) {
@@ -628,26 +635,13 @@ public class ScheduleInvoker {
 
     private void deliverToEcsRunTask(Schedule schedule, String input, String region) {
         Target target = schedule.getTarget();
-        EcsParameters ecs = target.getEcsParameters();
         ObjectNode apiRequest = ecsRunTaskRequest(schedule, input);
         if (!assumesRole(schedule)) {
             return;
         }
         requireAllowed(schedule, UniversalTargetServices.templatedAction(AwsArnUtils.parse(target.getArn()).service()),
                 apiRequest, region);
-        RunTaskRequest request = EcsService.runTaskRequest(
-                target.getArn(),
-                ecs.getTaskDefinitionArn(),
-                ecs.getTaskCount() != null ? ecs.getTaskCount() : 1,
-                parseLaunchType(ecs.getLaunchType()),
-                ecs.getGroup(),
-                ecsStartedBy(schedule),
-                null,
-                ecsNetworkConfiguration(ecs.getNetworkConfiguration()));
-        JsonNode overrides = apiRequest.get("overrides");
-        if (overrides != null) {
-            request.setOverrides(ecsJson.parseTaskOverride(overrides));
-        }
+        RunTaskRequest request = ecsJson.parseRunTaskRequest(apiRequest);
         RequestScopes.runAs(schedule.getAccountId(), region, () -> ecsService.runTask(request, region));
     }
 
@@ -741,25 +735,6 @@ public class ScheduleInvoker {
             LOG.warnv("Scheduler: unsupported ECS LaunchType: {0}", launchType);
             return null;
         }
-    }
-
-    // two NetworkConfiguration types: the ECS model's is imported, the scheduler model's is qualified.
-    private static NetworkConfiguration ecsNetworkConfiguration(
-            io.floci.aws.services.scheduler.model.NetworkConfiguration source) {
-        if (source == null || source.getAwsvpcConfiguration() == null) {
-            return null;
-        }
-        AwsVpcConfiguration sourceVpc = source.getAwsvpcConfiguration();
-        // The ECS model's AwsVpcConfiguration clashes with the scheduler model's, which is imported.
-        io.floci.aws.services.ecs.model.AwsVpcConfiguration targetVpc =
-                new io.floci.aws.services.ecs.model.AwsVpcConfiguration();
-        targetVpc.setSubnets(sourceVpc.getSubnets());
-        targetVpc.setSecurityGroups(sourceVpc.getSecurityGroups());
-        targetVpc.setAssignPublicIp(sourceVpc.getAssignPublicIp());
-
-        NetworkConfiguration target = new NetworkConfiguration();
-        target.setAwsvpcConfiguration(targetVpc);
-        return target;
     }
 
     /**

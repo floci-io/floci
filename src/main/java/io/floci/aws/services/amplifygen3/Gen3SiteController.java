@@ -1,13 +1,20 @@
 package io.floci.aws.services.amplifygen3;
 
+import io.floci.aws.core.common.HttpMessageSize;
 import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.core.common.RequestSourceAddress;
 import io.floci.aws.services.amplify.AmplifySiteFiles;
 import io.floci.aws.services.amplify.SiteFileResponse;
+import io.floci.aws.services.amplifygen3.Gen3AccessLogs.Visited;
 import io.floci.aws.services.amplifygen3.Gen3Site.Answer;
 import io.floci.aws.services.amplifygen3.Gen3Site.Chosen;
+import io.floci.aws.services.amplifygen3.Gen3Site.Hosted;
 import io.floci.aws.services.amplifygen3.Gen3SiteFilter.Visit;
 import io.quarkus.vertx.http.runtime.CurrentVertxRequest;
 import io.smallrye.common.annotation.RunOnVirtualThread;
+import io.vertx.core.http.HttpServerRequest;
+import io.vertx.core.http.HttpServerResponse;
+import io.vertx.ext.web.RoutingContext;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.Consumes;
 import jakarta.ws.rs.DELETE;
@@ -25,7 +32,14 @@ import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.NewCookie;
 import jakarta.ws.rs.core.Response;
 
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.io.UncheckedIOException;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.Optional;
+import java.util.UUID;
 
 /** Serves the sites of Gen 3 deployments to the visitors {@link Gen3SiteFilter} routes here. */
 @Path(Gen3SiteFilter.SITE_PATH)
@@ -35,15 +49,20 @@ public class Gen3SiteController {
 
     /** Names the deployment a page came from. AWS does not document the name of its cookie. */
     static final String COOKIE = "amplify-deployment";
+    /** CloudFront's, which AWS serves a site through. It names the visit in the access log. */
+    private static final String REQUEST_ID_HEADER = "x-amz-cf-id";
 
     private final Gen3Site site;
     private final AmplifySiteFiles files;
+    private final Gen3AccessLogs accessLogs;
     private final CurrentVertxRequest currentVertxRequest;
 
     @Inject
-    public Gen3SiteController(Gen3Site site, AmplifySiteFiles files, CurrentVertxRequest currentVertxRequest) {
+    public Gen3SiteController(Gen3Site site, AmplifySiteFiles files, Gen3AccessLogs accessLogs,
+                              CurrentVertxRequest currentVertxRequest) {
         this.site = site;
         this.files = files;
+        this.accessLogs = accessLogs;
         this.currentVertxRequest = currentVertxRequest;
     }
 
@@ -58,27 +77,37 @@ public class Gen3SiteController {
     }
 
     @OPTIONS
-    public Response options(@Context HttpHeaders headers) {
-        return serve(headers);
+    public Response options(@Context HttpHeaders headers, InputStream body) {
+        return serveAfter(body, headers);
     }
 
     @POST
-    public Response post(@Context HttpHeaders headers) {
-        return serve(headers);
+    public Response post(@Context HttpHeaders headers, InputStream body) {
+        return serveAfter(body, headers);
     }
 
     @PUT
-    public Response put(@Context HttpHeaders headers) {
-        return serve(headers);
+    public Response put(@Context HttpHeaders headers, InputStream body) {
+        return serveAfter(body, headers);
     }
 
     @PATCH
-    public Response patch(@Context HttpHeaders headers) {
-        return serve(headers);
+    public Response patch(@Context HttpHeaders headers, InputStream body) {
+        return serveAfter(body, headers);
     }
 
     @DELETE
-    public Response delete(@Context HttpHeaders headers) {
+    public Response delete(@Context HttpHeaders headers, InputStream body) {
+        return serveAfter(body, headers);
+    }
+
+    /** Reads the body first, which no site has a use for: the access log has its size, and only what is read counts. */
+    private Response serveAfter(InputStream body, HttpHeaders headers) {
+        try {
+            body.transferTo(OutputStream.nullOutputStream());
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
         return serve(headers);
     }
 
@@ -88,6 +117,7 @@ public class Gen3SiteController {
         if (visit == null) {
             return Response.status(404).build();
         }
+        logWhenAnswered(visit, currentVertxRequest.getCurrent());
         String method = currentVertxRequest.getCurrent().request().method().name();
         return RequestScopes.callAs(visit.hosted().accountId(), visit.hosted().region(), () -> {
             Cookie cookie = headers.getCookies().get(COOKIE);
@@ -96,6 +126,31 @@ public class Gen3SiteController {
             return chosen.map(found -> respond(found, method, visit.rawPath(), headers))
                     .orElseGet(() -> Response.status(404).build());
         });
+    }
+
+    /** Logs the visit once its answer is sent, so with the time and the size of the whole of it. */
+    private void logWhenAnswered(Visit visit, RoutingContext routing) {
+        String id = UUID.randomUUID().toString();
+        routing.response().putHeader(REQUEST_ID_HEADER, id);
+        routing.addEndHandler(ended -> {
+            Visited visited = visited(visit, id, routing);
+            Hosted hosted = visit.hosted();
+            // Not on this thread, which is of the event loop.
+            Thread.ofVirtual().start(() -> RequestScopes.runAs(hosted.accountId(), hosted.region(), () ->
+                    accessLogs.add(hosted.appName(), hosted.environmentName(), hosted.region(), visited)));
+        });
+    }
+
+    private static Visited visited(Visit visit, String id, RoutingContext routing) {
+        HttpServerRequest request = routing.request();
+        HttpServerResponse response = routing.response();
+        return new Visited(visit.at(), id, RequestSourceAddress.of(request),
+                request.getHeader(HttpHeaders.USER_AGENT), request.method().name(), visit.rawPath(), visit.rawQuery(),
+                visit.host(), HttpMessageSize.protocol(request.version()), request.getHeader("Referer"),
+                HttpMessageSize.headOf(request) + request.bytesRead(), response.getStatusCode(),
+                HttpMessageSize.headOf(response) + response.bytesWritten(),
+                response.headers().get(HttpHeaders.CONTENT_TYPE),
+                Duration.between(visit.at(), Instant.now()).toMillis());
     }
 
     /** Whether the browser loads a page. One that does not say so asks for HTML. */

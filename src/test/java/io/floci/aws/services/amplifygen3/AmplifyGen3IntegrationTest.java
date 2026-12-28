@@ -2,6 +2,9 @@ package io.floci.aws.services.amplifygen3;
 
 import io.floci.aws.testing.PresignedUploads;
 import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.config.EncoderConfig;
+import io.restassured.config.RestAssuredConfig;
+import io.restassured.http.ContentType;
 import io.restassured.path.json.JsonPath;
 import io.restassured.response.ValidatableResponse;
 import io.restassured.specification.RequestSpecification;
@@ -11,6 +14,9 @@ import java.io.ByteArrayOutputStream;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
@@ -27,6 +33,8 @@ import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.notNullValue;
 import static org.hamcrest.Matchers.nullValue;
 import static org.hamcrest.Matchers.startsWith;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @QuarkusTest
 class AmplifyGen3IntegrationTest {
@@ -149,6 +157,7 @@ class AmplifyGen3IntegrationTest {
                     .header("Accept", "text/html").when().get("/").then().statusCode(200)
                     .cookie("amplify-deployment", id);
             given().when().get("/_amplifygen3-site").then().statusCode(404);
+            visitsAreLogged(name, host, digest);
             gen3().body("{\"AppName\":\"" + name + "\",\"EnvironmentName\":\"preview\",\"DeploymentId\":\"" + id
                     + "\",\"CacheTags\":[\"a\"]}").when().post("/runtime/reset-cache").then().statusCode(202);
             gen3().when().delete(path + "/" + id).then().statusCode(409);
@@ -158,6 +167,48 @@ class AmplifyGen3IntegrationTest {
         } finally {
             gen3().when().delete("/apps/" + name).then().statusCode(200);
         }
+    }
+
+    private static void visitsAreLogged(String name, String host, String digest) {
+        gen3().body("{\"Web\":{\"AccessLogConfig\":{\"CloudWatchLogsConfig\":{\"Status\":\"ENABLED\","
+                        + "\"SamplingRate\":100}}}}").when().patch("/apps/" + name + "/environments/preview")
+                .then().statusCode(200);
+        String visit = given().header("Host", host).when().get("/?a=1").then().statusCode(200).extract()
+                .header("x-amz-cf-id");
+        String body = "x".repeat(5000);
+        String post = given().header("Host", host).body(body).when().post("/").then().statusCode(405).extract()
+                .header("x-amz-cf-id");
+        // Its zip never arrives, so the host has nothing to serve.
+        String upload = gen3().body("{\"ZipUpload\":{\"Digest\":\"" + digest + "\"}}").when()
+                .post("/source-uploads").then().statusCode(200).extract().path("SourceUploadId");
+        String path = "/apps/" + name + "/environments/preview/deployments";
+        String failed = gen3().body("{\"SourceConfig\":{\"ManualUploadSource\":{\"SourceUploadId\":\"" + upload
+                        + "\",\"SourceType\":\"PREBUILT_ARTIFACT\"}}}").when().post(path).then().statusCode(200)
+                .extract().path("DeploymentId");
+        await().atMost(Duration.ofSeconds(30)).until(() -> gen3().when().get(path + "/" + failed).then()
+                .statusCode(200).extract().path("Status"), equalTo("FAILED"));
+        String missing = given().header("Host", failed + "--" + name + ".amplify.app").when().get("/").then()
+                .statusCode(404).extract().header("x-amz-cf-id");
+
+        String group = "/aws/amplifygen3/" + name + "/preview/access-logs";
+        Map<String, JsonPath> lines = new HashMap<>();
+        await().atMost(Duration.ofSeconds(30)).until(() -> {
+            List<String> messages = given().header("Authorization", auth("test", "logs"))
+                    .header("X-Amz-Target", "Logs_20140328.FilterLogEvents").config(RestAssuredConfig.config()
+                            .encoderConfig(EncoderConfig.encoderConfig()
+                                    .encodeContentTypeAs("application/x-amz-json-1.1", ContentType.TEXT)))
+                    .contentType("application/x-amz-json-1.1").body("{\"logGroupName\":\"" + group + "\"}")
+                    .when().post("/").then().statusCode(200).extract().jsonPath().getList("events.message");
+            messages.stream().map(JsonPath::from).forEach(line -> lines.put(line.getString("request_id"), line));
+            return lines.keySet().containsAll(List.of(visit, post, missing));
+        });
+        assertEquals("a=1", lines.get(visit).getString("query_string"));
+        assertEquals(host, lines.get(visit).getString("host"));
+        assertEquals("127.0.0.1", lines.get(visit).getString("client_ip"));
+        assertTrue(lines.get(visit).getLong("response_bytes") > "<h1>hi</h1>".length());
+        assertEquals(405, lines.get(post).getInt("status_code"));
+        assertTrue(lines.get(post).getLong("request_bytes") > body.length());
+        assertEquals(404, lines.get(missing).getInt("status_code"));
     }
 
     @Test

@@ -34,7 +34,7 @@ final class SchedulerRequestShapes {
     private static final RequestConstraintCheck CHECK = RequestConstraintCheck.load(RESOURCE_NAME, DESCRIPTION,
             RequestConstraintCheck.standardMessages("ValidationException"),
             new RequestConstraintCheck.ViolationOrder(false, false, false, true),
-            SchedulerRequestShapes::structureText);
+            new PipelineParameterText());
     private static final RequestShapeModel MODEL = RequestShapeModel.load(RESOURCE_NAME, DESCRIPTION);
     private static final String INPUT = MODEL.operations().get(OPERATION);
     /** A date has no constraint in the model. */
@@ -69,10 +69,6 @@ final class SchedulerRequestShapes {
 
     static void checkConstraints(ScheduleRequest schedule) {
         JsonNode request = MODEL_NAMES.valueToTree(schedule);
-        if (request.path("Target").path("EcsParameters") instanceof ObjectNode ecs) {
-            // The other settings of an ECS target are not checked yet.
-            ecs.retain("TaskDefinitionArn", "NetworkConfiguration");
-        }
         if (request.path("Target").path("EventBridgePutRawEventsParameters") instanceof ObjectNode events) {
             // AWS quotes the entries in the order of a HashMap of the default size.
             Map<String, JsonNode> metadata = new HashMap<>();
@@ -86,12 +82,18 @@ final class SchedulerRequestShapes {
         }
     }
 
-    /** An item of a list as AWS quotes it inside the violation of the list. */
-    private static String structureText(String shapeName, JsonNode value) {
-        if (!"SageMakerPipelineParameter".equals(shapeName)) {
-            throw new IllegalStateException("No text for a " + shapeName + " in a list");
+    /** Quotes a pipeline parameter in the violation of its list as AWS does, and leaves the ECS lists unquoted. */
+    private static final class PipelineParameterText implements RequestConstraintCheck.StructureText {
+
+        @Override
+        public String text(String shapeName, JsonNode value) {
+            return shapeName + "(name=" + JsonNodes.asText(value.path("Name"), null)
+                    + ", value=" + JsonNodes.asText(value.path("Value"), null) + ")";
         }
-        return shapeName + "(name=" + JsonNodes.asText(value.path("Name"), null)
-                + ", value=" + JsonNodes.asText(value.path("Value"), null) + ")";
+
+        @Override
+        public boolean quotes(String listShapeName) {
+            return "SageMakerPipelineParameterList".equals(listShapeName);
+        }
     }
 }
