@@ -52,6 +52,7 @@ table of that name, the one DynamoDB acts on.
   says a replica to be added needs there: `dynamodb:CreateTableReplica`, which botocore says the request invokes in
   that Region, `CreateTable`, `Query`, `Scan`, `UpdateItem`, `PutItem`, `GetItem`, `DeleteItem` and
   `BatchWriteItem`. One updating a replica is checked as `dynamodb:UpdateTable` on the table in the replica's Region.
+  One disassociating a replica is also checked as `dynamodb:DisassociateTableReplica` there.
 - A `StartBulkPutItems` is checked as each action the
   [bulk put items page](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/BulkPutItems.Considerations.html)
   lists for it, on its scope: `dynamodb:StartBulkOperation` on `bulk-operation/*` and `dynamodb:BulkPutItems` on

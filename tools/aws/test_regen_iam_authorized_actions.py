@@ -7685,7 +7685,7 @@ DYNAMODB_TABLES = {"Name": "dynamodb", "Operations": [
         for name in ("CreateTable", "CreateTableReplica", "DescribeTable", "Query", "UpdateTable")]}],
     "Actions": [{"Name": name, "Resources": [{"Name": "table"}]}
                 for name in ("CreateTable", "CreateTableReplica", "DeleteTable", "DeleteTableReplica", "DescribeTable",
-                             "Query", "UpdateTable")],
+                             "DisassociateTableReplica", "Query", "UpdateTable")],
     "Resources": [{"Name": "table",
                    "ARNFormats": ["arn:${Partition}:dynamodb:${Region}:${Account}:table/${TableName}"]}]}
 # botocore's ReplicationGroupUpdate, as it documents what each of its members asks for.
@@ -7711,10 +7711,12 @@ def replica_models(documentation: str = REPLICA_UPDATE_DOCUMENTATION, region: st
         "ReplicationGroupUpdate": {"type": "structure", "documentation": documentation, "members": {
             "Create": {"shape": "CreateReplicationGroupMemberAction"},
             "Update": {"shape": "UpdateReplicationGroupMemberAction"},
-            "Delete": {"shape": "DeleteReplicationGroupMemberAction"}}},
+            "Delete": {"shape": "DeleteReplicationGroupMemberAction"},
+            "Disassociate": {"shape": "DisassociateReplicationGroupMemberAction"}}},
         "CreateReplicationGroupMemberAction": member_action("created"),
         "UpdateReplicationGroupMemberAction": member_action("updated"),
-        "DeleteReplicationGroupMemberAction": member_action("deleted")}}}
+        "DeleteReplicationGroupMemberAction": member_action("deleted"),
+        "DisassociateReplicationGroupMemberAction": member_action("disassociated")}}}
 
 
 def global_tables_source(*lists: list[str]) -> dict:
@@ -7749,6 +7751,35 @@ def test_a_replica_in_another_region_needs_there_its_invoked_action_and_those_th
         [DYNAMODB_TABLES], source, replica_models())["dynamodb"]["UpdateTable"])
 
 
+def both_actions_source(text: str = "To disassociate an MREC replica, you need both dynamodb:UpdateTable and "
+                                    "dynamodb:DisassociateTableReplica on the replica's table ARN.") -> dict:
+    """A page's one sentence naming the action a request needs beside the operation's own."""
+    source = global_tables_source([])
+    source["pages"][0]["requirements"][0]["text"] = text
+    return source
+
+
+@pytest.mark.parametrize("text", [
+    "To disassociate an MREC replica and keep its regional table, you need both dynamodb:UpdateTable and "
+    "dynamodb:DisassociateTableReplica on the replica's table ARN.",
+    "To disassociate your replica, you must have both dynamodb:UpdateTable and dynamodb:DisassociateTableReplica IAM "
+    "permissions on the replica's table ARN.",
+])
+def test_an_action_a_page_says_is_needed_beside_the_operations_own_is_checked_in_the_region_its_member_names(text):
+    companions = r.destination_region_companions([DYNAMODB_TABLES], both_actions_source(text), replica_models())
+    assert companions["dynamodb"]["UpdateTable"][-1] == replica_companion("DisassociateTableReplica", "Disassociate")
+    assert r._companion_source_holds("dynamodb", companions["dynamodb"]["UpdateTable"][-1])
+
+
+@pytest.mark.parametrize("action, message", [
+    ("DescribeTableReplica", "gives no type"), ("Query", "by 0 members of its request"),
+])
+def test_a_page_naming_an_action_the_reference_or_the_request_does_not_have_fails_the_generation(action, message):
+    source = both_actions_source(f"you need both dynamodb:UpdateTable and dynamodb:{action} on the replica's table ARN")
+    with pytest.raises(ValueError, match=message):
+        r.destination_region_companions([DYNAMODB_TABLES], source, replica_models())
+
+
 @pytest.mark.parametrize("change", [
     {"namesRegion": False}, {"member": "RegionName"}, {"types": []}, {"keys": {"dynamodb:Attributes": {}}},
     {"regions": {"eu-west-1": "eu-west-1"}},
@@ -7774,7 +7805,8 @@ def test_the_vendored_pages_and_botocore_give_a_replica_update_its_actions_in_th
     created = {"CreateTable", "CreateTableReplica", "Query", "Scan", "UpdateItem", "PutItem", "GetItem", "DeleteItem",
                "BatchWriteItem"}
     assert placed == {(f"dynamodb:{action}", "ReplicaUpdates.*.Create.RegionName") for action in created} | {
-        ("dynamodb:UpdateTable", "ReplicaUpdates.*.Update.RegionName")}
+        ("dynamodb:UpdateTable", "ReplicaUpdates.*.Update.RegionName"),
+        ("dynamodb:DisassociateTableReplica", "ReplicaUpdates.*.Disassociate.RegionName")}
     assert all(r._companion_source_holds("dynamodb", companion) for companion in companions)
     lists = [requirement["actions"] for page in r.load_dynamodb_global_tables_permissions()["pages"]
              for requirement in page["requirements"]]

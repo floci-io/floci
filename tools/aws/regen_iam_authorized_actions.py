@@ -8262,6 +8262,11 @@ MEMBER_ALSO_RE = re.compile(r"\balso requires permission for (?P<action>[a-z0-9-
 DESTINATION_REGION_RE = re.compile(r"\b(?:This|The) request invokes the (?P<action>[A-Z][A-Za-z0-9]+) action in the "
                                    r"destination Region\b")
 REGION_MEMBER_RE = re.compile(r"(?:^|[a-z])Region(?:Name)?$")
+# The global tables security pages' sentence naming the action a request needs beside the operation's own on the table
+# in the replica's Region ("you need both dynamodb:UpdateTable and dynamodb:DisassociateTableReplica on the replica's
+# table ARN").
+BOTH_ACTIONS_RE = re.compile(r"\bboth (?P<own>[a-z0-9-]+:[A-Za-z]+) and (?P<beside>[a-z0-9-]+:[A-Za-z]+) "
+                             r"(?:IAM permissions )?on the replica's table ARN\b")
 
 
 def _request_structures(shapes: dict, spec: dict):
@@ -8298,8 +8303,11 @@ def destination_region_companions(documents: list[dict], source: dict | None,
     the Regions for the replicas to be added: dynamodb:CreateTable, dynamodb:CreateTableReplica, dynamodb:Query, ..."):
     the operation's own action is needed where it is called as well, and the pages list it alone for that. An action
     the reference does not list for the operation is not checked: it lists DeleteTableReplica, which a replica's
-    deletion invokes, for none. A sentence naming no member of its structure, or more than one, or a member with no
-    one member naming a Region, fails the generation: botocore's documentation or its model changed."""
+    deletion invokes, for none. The exception is one a page's sentence says is needed beside the operation's own
+    action (`BOTH_ACTIONS_RE`: "you need both dynamodb:UpdateTable and dynamodb:DisassociateTableReplica on the
+    replica's table ARN"), by the member of the request whose name begins the action's (`Disassociate`). A sentence
+    naming no member of its structure, or more than one, or a member with no one member naming a Region, fails the
+    generation: the pages, botocore's documentation or its model changed."""
     requirements = [requirement for page in (source or {}).get("pages", []) for requirement in page["requirements"]]
     found: dict[str, dict[str, list[dict]]] = {}
     for namespace, actions, name, listed, invoked, member in _destination_members(documents, models):
@@ -8317,8 +8325,34 @@ def destination_region_companions(documents: list[dict], source: dict | None,
                 continue
             needed.append({"action": f"{namespace}:{action}", "member": member, "namesRegion": True,
                            "types": types, "keys": {}, "callerPolicyWhenChained": False})
+    both = sorted({(sentence["own"], sentence["beside"]) for requirement in requirements
+                   for sentence in BOTH_ACTIONS_RE.finditer(requirement["text"])})
+    for namespace, actions, name, _, requests in _extra_requests(documents, models) if both else ():
+        for action in [beside for own, beside in both if own == f"{namespace}:{name}"]:
+            said = f"a global tables page says {namespace}:{name} needs {action}"
+            types = _own_types(actions, action.split(":", 1)[1], name)[1]
+            if not types:
+                raise ValueError(f"{said}, which the reference gives no type of the operation's own resources")
+            asking = [(shapes, structure, path, member) for shapes, spec in requests
+                      for path, structure in _request_structures(shapes, spec)
+                      for member in structure.get("members") or {} if action.split(":", 1)[1].startswith(member)]
+            if len(asking) != 1:
+                raise ValueError(f"{said}, by {len(asking)} members of its request, not one")
+            shapes, structure, path, member = asking[0]
+            found.setdefault(namespace, {}).setdefault(name, []).append(
+                {"action": action, "member": f"{path}.{member}.{_region_member(shapes, structure, member, said)}",
+                 "namesRegion": True, "types": types, "keys": {}, "callerPolicyWhenChained": False})
     return {namespace: {name: needed for name, needed in operations.items() if needed}
             for namespace, operations in found.items() if any(operations.values())}
+
+
+def _region_member(shapes: dict, structure: dict, member: str, said: str) -> str:
+    """The one member naming a Region of what the structure holds at `member`; none or several fails the generation."""
+    naming = [field for field, held in (shapes[structure["members"][member]["shape"]].get("members") or {}).items()
+              if REGION_MEMBER_RE.search(field) and shapes[held["shape"]]["type"] == "string"]
+    if len(naming) != 1:
+        raise ValueError(f"{said}, by its {member}, which has {len(naming)} members naming a Region, not one")
+    return naming[0]
 
 
 def _destination_members(documents: list[dict], models: dict[str, dict] | None):
@@ -8341,13 +8375,8 @@ def _destination_members(documents: list[dict], models: dict[str, dict] | None):
                     asking = [member for member in members if invoked.startswith(member)]
                     if len(asking) != 1:
                         raise ValueError(f"{said}, by {len(asking)} members of its structure, not one")
-                    naming = [field for field, member
-                              in (shapes[members[asking[0]]["shape"]].get("members") or {}).items()
-                              if REGION_MEMBER_RE.search(field) and shapes[member["shape"]]["type"] == "string"]
-                    if len(naming) != 1:
-                        raise ValueError(f"{said}, by its {asking[0]}, which has {len(naming)} members naming a "
-                                         f"Region, not one")
-                    yield namespace, actions, name, listed, invoked, f"{path}.{asking[0]}.{naming[0]}"
+                    region = _region_member(shapes, structure, asking[0], said)
+                    yield namespace, actions, name, listed, invoked, f"{path}.{asking[0]}.{region}"
 
 
 def _plain(html: str) -> str:
