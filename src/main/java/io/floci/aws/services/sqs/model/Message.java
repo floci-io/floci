@@ -2,6 +2,7 @@ package io.floci.aws.services.sqs.model;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.floci.aws.core.common.Digests;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
@@ -26,6 +27,12 @@ public class Message {
     private Instant sentTimestamp;
     private Instant firstReceiveTimestamp;
     private int receiveCount;
+
+    // The receive count when a redrive policy moved the message into its current queue. Left out of storage when 0,
+    // so other messages keep their stored format.
+    @JsonInclude(JsonInclude.Include.NON_DEFAULT)
+    private int receiveCountOnArrival;
+
     private String md5OfBody;
     private String md5OfMessageAttributes;
 
@@ -96,6 +103,7 @@ public class Message {
         copy.sentTimestamp = sentTimestamp;
         copy.firstReceiveTimestamp = firstReceiveTimestamp;
         copy.receiveCount = receiveCount;
+        copy.receiveCountOnArrival = receiveCountOnArrival;
         copy.md5OfBody = md5OfBody;
         copy.md5OfMessageAttributes = md5OfMessageAttributes;
         copy.messageGroupId = messageGroupId;
@@ -125,6 +133,7 @@ public class Message {
             copy.messageAttributes = new HashMap<>();
         }
         copy.receiveCount = 0;
+        copy.receiveCountOnArrival = 0;
         copy.firstReceiveTimestamp = null;
         copy.receiptHandle = null;
         copy.visibleAt = null;
@@ -149,6 +158,9 @@ public class Message {
 
     public int getReceiveCount() { return receiveCount; }
     public void setReceiveCount(int receiveCount) { this.receiveCount = receiveCount; }
+
+    public int getReceiveCountOnArrival() { return receiveCountOnArrival; }
+    public void setReceiveCountOnArrival(int receiveCountOnArrival) { this.receiveCountOnArrival = receiveCountOnArrival; }
 
     public String getMd5OfBody() { return md5OfBody; }
     public void setMd5OfBody(String md5OfBody) { this.md5OfBody = md5OfBody; }

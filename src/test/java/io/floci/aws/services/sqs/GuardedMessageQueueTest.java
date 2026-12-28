@@ -741,6 +741,7 @@ class GuardedMessageQueueTest {
         message.setSentTimestamp(sent);
         message.setFirstReceiveTimestamp(sent.plusSeconds(30));
         message.setReceiveCount(7);
+        message.setReceiveCountOnArrival(3);
         message.setMd5OfBody("00000000000000000000000000000000");
         message.setMd5OfMessageAttributes("11111111111111111111111111111111");
         message.setMessageGroupId("synthetic-group");
@@ -763,6 +764,7 @@ class GuardedMessageQueueTest {
         assertEquals(message.getSentTimestamp(), copy.getSentTimestamp());
         assertEquals(message.getFirstReceiveTimestamp(), copy.getFirstReceiveTimestamp());
         assertEquals(message.getReceiveCount(), copy.getReceiveCount());
+        assertEquals(message.getReceiveCountOnArrival(), copy.getReceiveCountOnArrival());
         assertEquals(message.getMd5OfBody(), copy.getMd5OfBody());
         assertEquals(message.getMd5OfMessageAttributes(), copy.getMd5OfMessageAttributes());
         assertEquals(message.getMessageGroupId(), copy.getMessageGroupId());
@@ -800,6 +802,7 @@ class GuardedMessageQueueTest {
         source.setRetentionStartTimestamp(Instant.EPOCH);
         source.setFirstReceiveTimestamp(Instant.EPOCH.plusSeconds(1));
         source.setReceiveCount(7);
+        source.setReceiveCountOnArrival(3);
         source.setReceiptHandle("old-receipt");
         source.setVisibleAt(Instant.EPOCH.plusSeconds(60));
         byte[] binary = {1, 2, 3};
@@ -820,6 +823,7 @@ class GuardedMessageQueueTest {
         assertEquals(source.getAwsTraceHeader(), copy.getAwsTraceHeader());
         assertEquals(source.getSenderId(), copy.getSenderId());
         assertEquals(0, copy.getReceiveCount());
+        assertEquals(0, copy.getReceiveCountOnArrival());
         assertNull(copy.getFirstReceiveTimestamp());
         assertNull(copy.getReceiptHandle());
         assertNull(copy.getVisibleAt());

@@ -1980,6 +1980,7 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
             for (Message msg : dlqCandidates) {
                 msg.setVisibleAt(null);
                 msg.setReceiptHandle(null);
+                msg.setReceiveCountOnArrival(msg.getReceiveCount());
                 // Remember where the message came from so StartMessageMoveTask
                 // with no DestinationArn can put it back.
                 msg.setOriginalSourceQueueUrl(queue.getQueueUrl());

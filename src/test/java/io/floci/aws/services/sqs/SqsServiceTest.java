@@ -14,6 +14,7 @@ import io.floci.aws.services.sqs.model.Queue;
 import io.floci.aws.testing.MutableClock;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testing.SqsFifoQueues;
+import io.floci.aws.testing.SqsMoveTasks;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ContextNotActiveException;
@@ -2790,7 +2791,7 @@ class SqsServiceTest {
         String taskHandle = service.startMessageMoveTask(
                 dlqArn, "arn:aws:sqs:us-east-1:" + account + ":acct-replay", 0, "us-east-1");
 
-        awaitMoveTaskStatus(service, dlqArn, taskHandle, "COMPLETED");
+        SqsMoveTasks.awaitStatus(service, dlqArn, taskHandle, "COMPLETED", "us-east-1");
         assertEquals(List.of("one", "two", "three"), bodies(service.peekMessages(replay.getQueueUrl(), "us-east-1")));
         assertEquals(List.of(), bodies(service.peekMessages(dlq.getQueueUrl(), "us-east-1")));
     }
@@ -2810,7 +2811,7 @@ class SqsServiceTest {
 
         String taskHandle = service.startMessageMoveTask(dlqArn, queueArn("fail-replay"), 0, "us-east-1");
 
-        awaitMoveTaskStatus(service, dlqArn, taskHandle, "COMPLETED");
+        SqsMoveTasks.awaitStatus(service, dlqArn, taskHandle, "COMPLETED", "us-east-1");
         assertEquals(List.of("first", "second", "third"), bodies(service.peekMessages(dlq.getQueueUrl(), "us-east-1")));
     }
 
@@ -2835,7 +2836,7 @@ class SqsServiceTest {
 
         String taskHandle = service.startMessageMoveTask(dlqArn, queueArn("held-replay"), 0, "us-east-1");
 
-        awaitMoveTaskStatus(service, dlqArn, taskHandle, "COMPLETED");
+        SqsMoveTasks.awaitStatus(service, dlqArn, taskHandle, "COMPLETED", "us-east-1");
         List<Message> dlqMessages = service.peekMessages(dlq.getQueueUrl(), "us-east-1");
         assertEquals(List.of("held", "next"), bodies(dlqMessages));
         Message restored = dlqMessages.getFirst();
@@ -2865,7 +2866,7 @@ class SqsServiceTest {
 
         String taskHandle = service.startMessageMoveTask(dlqArn, queueArn("dup-replay"), 0, "us-east-1");
 
-        awaitMoveTaskStatus(service, dlqArn, taskHandle, "COMPLETED");
+        SqsMoveTasks.awaitStatus(service, dlqArn, taskHandle, "COMPLETED", "us-east-1");
         assertEquals(List.of(), bodies(service.peekMessages(replay.getQueueUrl(), "us-east-1")));
         assertEquals("0", service.getQueueAttributes(replay.getQueueUrl(),
                 List.of("ApproximateNumberOfMessages"), "us-east-1").get("ApproximateNumberOfMessages"));
@@ -3213,22 +3214,8 @@ class SqsServiceTest {
         assertTrue(sqsService.listMessageMoveTasks(dlqArn, "us-east-1").isEmpty());
     }
 
-    private void awaitMoveTaskStatus(String sourceArn, String taskHandle, String expectedStatus) throws Exception {
-        awaitMoveTaskStatus(sqsService, sourceArn, taskHandle, expectedStatus);
-    }
-
-    private static void awaitMoveTaskStatus(SqsService service, String sourceArn, String taskHandle,
-                                            String expectedStatus) throws Exception {
-        for (int attempt = 0; attempt < 500; attempt++) {
-            boolean reachedStatus = service.listMessageMoveTasks(sourceArn, "us-east-1").stream()
-                    .anyMatch(task -> task.taskHandle().equals(taskHandle)
-                            && expectedStatus.equals(task.status()));
-            if (reachedStatus) {
-                return;
-            }
-            Thread.sleep(10);
-        }
-        fail("Move task did not transition to " + expectedStatus + " within timeout");
+    private void awaitMoveTaskStatus(String sourceArn, String taskHandle, String expectedStatus) {
+        SqsMoveTasks.awaitStatus(sqsService, sourceArn, taskHandle, expectedStatus, "us-east-1");
     }
 
     @Test
