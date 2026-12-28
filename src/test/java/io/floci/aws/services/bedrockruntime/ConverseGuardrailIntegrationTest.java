@@ -35,7 +35,6 @@ import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutionException;
 import java.util.function.Consumer;
-import java.util.stream.Collectors;
 
 import static io.floci.aws.services.bedrock.BedrockEnforcedGuardrailFixtures.BLOCKED_INPUT;
 import static io.floci.aws.services.bedrock.BedrockEnforcedGuardrailFixtures.BLOCKED_OUTPUT;

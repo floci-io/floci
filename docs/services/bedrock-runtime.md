@@ -239,11 +239,16 @@ floci:
 
 ```bash
 export FLOCI_SERVICES_BEDROCK_RUNTIME_BACKEND=stub
+export FLOCI_SERVICES_BEDROCK_RUNTIME_CLI_COMMAND=/usr/local/bin/bedrock-cli
+export FLOCI_SERVICES_BEDROCK_RUNTIME_PROXY_URL=http://localhost:8000/v1
+export FLOCI_SERVICES_BEDROCK_RUNTIME_PROXY_PASSTHROUGH=true
 export FLOCI_SERVICES_BEDROCK_RUNTIME_BACKEND_ROUTES_0__MODEL_PREFIX=anthropic.claude-
 export FLOCI_SERVICES_BEDROCK_RUNTIME_BACKEND_ROUTES_0__BACKEND=cli
 export FLOCI_SERVICES_BEDROCK_RUNTIME_BACKEND_ROUTES_1__MODEL_PREFIX=meta.llama
 export FLOCI_SERVICES_BEDROCK_RUNTIME_BACKEND_ROUTES_1__BACKEND=proxy
 ```
+
+Set the CLI command to an installed executable and the proxy URL to your OpenAI-compatible endpoint.
 
 - **Backward compatibility:** `backend-routes` is completely optional. Omitting it or setting an empty list (`[]`) preserves the existing global `backend` behavior unchanged.
 

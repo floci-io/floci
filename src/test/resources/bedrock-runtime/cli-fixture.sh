@@ -101,7 +101,7 @@ ENTITIES
         ;;
     esac
     ;;
-  *'"modelId":"cli-text"'* | *'"modelId":"anthropic.cli-text"'* | *'"modelId":"openai.cli-text"'* | *'"modelId":"anthropic.claude-'* | *'"modelId":"us.anthropic.claude-'* | *'"modelId":"arn:aws:bedrock:'*':inference-profile/us.anthropic.claude-'*)
+  *'"modelId":"cli-text"'* | *'"modelId":"anthropic.cli-text"'* | *'"modelId":"openai.cli-text"'*)
     echo '{"contentBlockDelta":{"delta":{"text":"Hello from the cli backend"}}}'
     echo '{"messageStop":{"stopReason":"end_turn"}}'
     echo '{"metadata":{"usage":{"inputTokens":3,"outputTokens":5}}}'
