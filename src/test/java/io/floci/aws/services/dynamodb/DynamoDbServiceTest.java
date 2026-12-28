@@ -69,6 +69,7 @@ import java.util.zip.GZIPOutputStream;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.endsWith;
 import static org.mockito.ArgumentMatchers.eq;
@@ -5129,10 +5130,11 @@ class DynamoDbServiceTest {
         assertNull(svc.getItem("Users", item("userId", "u1"), "us-east-1"));
     }
 
-    /** Checked against real DynamoDB: another account's bucket fails this way when no policy grants access. */
+    /** A bucket whose owner is not the request's S3BucketOwner fails the import as S3's refusal, read no further. */
     @Test
-    void runImport_bucketOfAnotherAccount_failsWithS3AccessDeniedWithoutReadingS3() {
+    void runImport_bucketTheNamedOwnerDoesNotOwn_failsWithS3AccessDeniedWithoutReadingIt() {
         S3Service s3 = mock(S3Service.class);
+        when(s3.getBucketOwnerAccountId("bucket")).thenReturn("000000000000");
         DynamoDbService svc = serviceWithS3(s3, new InMemoryStorage<>());
         createUsersTableInCreating(svc);
         ImportTableDescription desc = importDescription("bucket", "imp/", "NONE");
@@ -5143,8 +5145,29 @@ class DynamoDbServiceTest {
         assertEquals("FAILED", desc.getImportStatus());
         assertEquals("S3AccessDenied", desc.getFailureCode());
         assertEquals("Access Denied (Service: Amazon S3; Status Code: 403; Error Code: AccessDenied)", desc.getFailureMessage());
-        verifyNoInteractions(s3);
+        verify(s3, never()).listObjects(anyString(), anyString(), any(), anyInt());
         assertEquals("ACTIVE", svc.describeTable("Users", "us-east-1").getTableStatus());
+    }
+
+    /**
+     * Another account's bucket is read once S3BucketOwner names its owner, as the guide's cross-account steps set it;
+     * whether the caller may read it is decided across accounts, by the caller's policies and the bucket's.
+     */
+    @Test
+    void runImport_anotherAccountsBucketTheRequestNamesTheOwnerOf_isRead() {
+        S3Object object = s3Object("imp/data.json",
+                "{\"Item\":{\"userId\":{\"S\":\"u1\"}}}\n".getBytes(StandardCharsets.UTF_8));
+        S3Service s3 = s3With(object);
+        when(s3.getBucketOwnerAccountId("bucket")).thenReturn("111111111111");
+        DynamoDbService svc = serviceWithS3(s3, new InMemoryStorage<>());
+        createUsersTableInCreating(svc);
+        ImportTableDescription desc = importDescription("bucket", "imp/", "NONE");
+        ((ObjectNode) desc.getS3BucketSource()).put("S3BucketOwner", "111111111111");
+
+        svc.runImport(desc, "Users", "us-east-1", UNCHECKED_CALLER);
+
+        assertEquals("COMPLETED", desc.getImportStatus());
+        assertEquals(1L, desc.getImportedItemCount());
     }
 
     @Test
@@ -5349,12 +5372,12 @@ class DynamoDbServiceTest {
     }
 
     /**
-     * As a bulk put items operation's output, an export writes nothing to a bucket another account owns, nor to one
-     * whose owner is not the request's S3BucketOwner.
+     * As a bulk put items operation's output, an export writes nothing to a bucket whose owner is not the request's
+     * S3BucketOwner, nor, where it names none, to one another account owns.
      */
     @ParameterizedTest
     @CsvSource(value = {"111111111111,NONE", "000000000000,111111111111"}, nullValues = "NONE")
-    void exportWritesNothingToABucketTheCallerDoesNotOwn(String owner, String expectedOwner) {
+    void exportWritesNothingToABucketTheExpectedOwnerDoesNotOwn(String owner, String expectedOwner) {
         S3Service s3 = exportBucket();
         when(s3.getBucketOwnerAccountId("bucket")).thenReturn(owner);
         DynamoDbService svc = inlineExportService(s3);
@@ -5369,6 +5392,20 @@ class DynamoDbServiceTest {
         assertEquals("FAILED", described.getExportStatus());
         assertEquals(DynamoDbS3InputReader.ACCESS_DENIED, described.getFailureMessage());
         verify(s3, never()).initiateMultipartUpload(anyString(), anyString(), anyString());
+    }
+
+    /** An export writes to another account's bucket once S3BucketOwner names its owner. */
+    @Test
+    void exportWritesToAnotherAccountsBucketTheRequestNamesTheOwnerOf() {
+        S3Service s3 = exportBucket();
+        when(s3.getBucketOwnerAccountId("bucket")).thenReturn("111111111111");
+        DynamoDbService svc = inlineExportService(s3);
+
+        String exportArn = svc.exportTable(Map.of("TableArn", USERS_ARN, "S3Bucket", "bucket",
+                "S3BucketOwner", "111111111111"), null, null, "us-east-1", UNCHECKED_CALLER).getExportArn();
+
+        assertEquals("COMPLETED", svc.describeExport(exportArn).getExportStatus());
+        verify(s3, atLeastOnce()).initiateMultipartUpload(eq("bucket"), anyString(), anyString());
     }
 
     @Test
