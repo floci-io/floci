@@ -6,6 +6,8 @@ import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.provisioners.ProvisionContext.NamedChange;
 import io.floci.aws.services.scheduler.SchedulerService;
+import io.floci.aws.services.scheduler.model.AwsVpcConfiguration;
+import io.floci.aws.services.scheduler.model.EcsParameters;
 import io.floci.aws.services.scheduler.model.FlexibleTimeWindow;
 import io.floci.aws.services.scheduler.model.Schedule;
 import io.floci.aws.services.scheduler.model.ScheduleRequest;
@@ -230,13 +232,29 @@ public class SchedulerScheduleCfnProvisioner implements CfnResourceProvisioner {
         request.setScheduleExpression(schedule.getScheduleExpression());
         request.setScheduleExpressionTimezone(schedule.getScheduleExpressionTimezone());
         request.setFlexibleTimeWindow(schedule.getFlexibleTimeWindow());
-        request.setTarget(schedule.getTarget());
+        request.setTarget(MAPPER.convertValue(schedule.getTarget(), Target.class));
         request.setDescription(schedule.getDescription());
         request.setState(schedule.getState());
         request.setActionAfterCompletion(schedule.getActionAfterCompletion());
         request.setKmsKeyArn(schedule.getKmsKeyArn());
         request.setStartDate(schedule.getStartDate());
         request.setEndDate(schedule.getEndDate());
+        return withoutLegacyBlanks(request);
+    }
+
+    /** Earlier versions stored missing security groups as an empty list and took a blank timezone as UTC. */
+    private static ScheduleRequest withoutLegacyBlanks(ScheduleRequest request) {
+        String timezone = request.getScheduleExpressionTimezone();
+        if (timezone != null && timezone.isBlank()) {
+            request.setScheduleExpressionTimezone(null);
+        }
+        EcsParameters ecs = request.getTarget() == null ? null : request.getTarget().getEcsParameters();
+        if (ecs != null && ecs.getNetworkConfiguration() != null) {
+            AwsVpcConfiguration vpc = ecs.getNetworkConfiguration().getAwsvpcConfiguration();
+            if (vpc != null && vpc.getSecurityGroups() != null && vpc.getSecurityGroups().isEmpty()) {
+                vpc.setSecurityGroups(null);
+            }
+        }
         return request;
     }
 
@@ -511,7 +529,8 @@ public class SchedulerScheduleCfnProvisioner implements CfnResourceProvisioner {
         if (snapshot != null) {
             try {
                 ScheduleRequest request = MAPPER.treeToValue(snapshot.get("request"), ScheduleRequest.class);
-                schedulerService.updateSchedule(request, JsonNodes.asText(snapshot.path("region")));
+                schedulerService.updateSchedule(withoutLegacyBlanks(request),
+                        JsonNodes.asText(snapshot.path("region")));
                 resource.getAttributes().remove(SNAPSHOT_ATTR);
             } catch (RuntimeException restoreFailure) {
                 if (cleanupFailure != null && cleanupFailure != restoreFailure) {

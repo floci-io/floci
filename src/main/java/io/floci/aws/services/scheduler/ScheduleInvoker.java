@@ -74,6 +74,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
@@ -457,7 +458,9 @@ public class ScheduleInvoker {
                 systemMetadata.put("ContentType", MediaType.APPLICATION_JSON);
                 Map<String, Object> entry = new TreeMap<>();
                 entry.put("Data", payload);
-                entry.put("Metadata", target.getEventBridgePutRawEventsParameters().metadata());
+                Map<String, String> metadata = new TreeMap<>(target.getEventBridgePutRawEventsParameters().metadata());
+                metadata.values().removeIf(Objects::isNull);
+                entry.put("Metadata", metadata);
                 entry.put("SystemMetadata", systemMetadata);
                 request.put("Entries", List.of(entry));
                 request.put("EventBusArn", arn);
@@ -1046,8 +1049,7 @@ public class ScheduleInvoker {
         EventBridgeParameters ebp = target.getEventBridgeParameters();
         String source = ebp != null && ebp.getSource() != null && !ebp.getSource().isBlank()
                 ? ebp.getSource() : "aws.scheduler";
-        String detailType = ebp != null && ebp.getDetailType() != null && !ebp.getDetailType().isBlank()
-                ? ebp.getDetailType() : "Scheduled Event";
+        String detailType = ebp != null && ebp.getDetailType() != null ? ebp.getDetailType() : "Scheduled Event";
 
         Map<String, Object> entry = new TreeMap<>();
         entry.put("EventBusName", busArn);

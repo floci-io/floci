@@ -145,9 +145,16 @@ public final class RequestConstraintCheck {
      *                        request order
      * @param nullRuleAlways the rules of a list's elements or a map's values name "Member must not be null" whenever
      *                       one is broken, not only when one is null
+     * @param nullElementsPass a null element of a list or a null value of a map breaks nothing, and the rules never
+     *                         name it
      */
-    public record ViolationOrder(boolean patternBeforeLength, boolean mapsInHashOrder, boolean nullRuleAlways) {
+    public record ViolationOrder(boolean patternBeforeLength, boolean mapsInHashOrder, boolean nullRuleAlways,
+                                 boolean nullElementsPass) {
         public static final ViolationOrder STANDARD = new ViolationOrder(false, false, true);
+
+        public ViolationOrder(boolean patternBeforeLength, boolean mapsInHashOrder, boolean nullRuleAlways) {
+            this(patternBeforeLength, mapsInHashOrder, nullRuleAlways, false);
+        }
     }
 
     /** The text a structure is quoted as inside the violation of the list that holds it. */
@@ -708,7 +715,7 @@ public final class RequestConstraintCheck {
         boolean nullElement = false;
         for (JsonNode item : value) {
             nullElement |= item.isNull();
-            broken |= item.isNull() || scalarBroken(memberName, item, errorPath + "[]");
+            broken |= elementBroken(memberName, item, errorPath + "[]");
         }
         if (broken) {
             found.add(form.constraint(path, listText,
@@ -734,7 +741,10 @@ public final class RequestConstraintCheck {
         for (int i = 0; i < value.size(); i++) {
             String itemPath = path + "." + (i + 1) + ".member";
             if (value.get(i).isNull()) {
-                found.add(memberForm != null ? memberForm.notNull(itemPath) : SmithyValidationErrors.notNull(itemPath));
+                if (!order.nullElementsPass()) {
+                    found.add(memberForm != null ? memberForm.notNull(itemPath)
+                            : SmithyValidationErrors.notNull(itemPath));
+                }
             } else {
                 collectStructure(memberName, value.get(i), itemPath, errorPath + "[]", found);
             }
@@ -755,7 +765,7 @@ public final class RequestConstraintCheck {
         if (size != null) {
             found.add(form.constraint(path, listText, size));
         }
-        if (nullElement) {
+        if (nullElement && !order.nullElementsPass()) {
             found.add(form.constraint(path, listText, "Member must satisfy constraint: [Member must not be null]"));
         }
         for (int i = 0; i < value.size(); i++) {
@@ -783,8 +793,7 @@ public final class RequestConstraintCheck {
         for (Map.Entry<String, JsonNode> entry : value.properties()) {
             brokenKey |= scalarBroken(keyName, StringNode.valueOf(entry.getKey()), errorPath + ".key");
             nullValue |= entry.getValue().isNull();
-            brokenValue |= entry.getValue().isNull()
-                    || scalarBroken(valueName, entry.getValue(), errorPath + "." + entry.getKey());
+            brokenValue |= elementBroken(valueName, entry.getValue(), errorPath + "." + entry.getKey());
         }
         if (brokenKey) {
             found.add(form.mapKeys(path, mapText, rulesOf(keyName)));
@@ -792,6 +801,10 @@ public final class RequestConstraintCheck {
         if (brokenValue) {
             found.add(form.mapValues(path, mapText, elementRules(valueName, nullValue)));
         }
+    }
+
+    private boolean elementBroken(String name, JsonNode item, String errorPath) {
+        return item.isNull() ? !order.nullElementsPass() : scalarBroken(name, item, errorPath);
     }
 
     /** Whether a non-null scalar breaks its shape's rules. A value of another JSON type is a type error. */
@@ -836,7 +849,7 @@ public final class RequestConstraintCheck {
 
     private List<String> elementRules(String name, boolean nullElement) {
         List<String> rules = rulesOf(name);
-        if (order.nullRuleAlways() || nullElement) {
+        if (!order.nullElementsPass() && (order.nullRuleAlways() || nullElement)) {
             rules.add("Member must not be null");
         }
         return rules;
