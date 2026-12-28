@@ -2089,6 +2089,52 @@ def test_the_names_a_request_holds_itself_are_read_from_its_own_members():
         r.names_member("eks:CreateCluster", model, ["kubeSchedulerConfig"])
 
 
+def test_a_key_a_page_gives_as_an_aws_cli_flag_is_read_from_the_member_the_cli_spells_as_it(monkeypatch):
+    import regen_request_condition_keys as r
+    model = {"operations": {"RunTask": {"input": {"shape": "Run"}}, "StopTask": {"input": {"shape": "Stop"}}},
+             "metadata": {"protocol": "json"},
+             "shapes": {"Run": {"type": "structure", "members": {"enableExecuteCommand": {"shape": "Boolean"},
+                                                                 "overrides": {"shape": "Overrides"}}},
+                        "Overrides": {"type": "structure", "members": {"enableExecuteCommand": {"shape": "Boolean"}}},
+                        "Stop": {"type": "structure", "members": {"task": {"shape": "String"}}},
+                        "Boolean": {"type": "boolean"}, "String": {"type": "string"}}}
+    # The AWS CLI takes the request's top level as flags, spelled with hyphens: a member deeper down is none.
+    assert r._flagged(model, "Run", "enable-execute-command") == ["enableExecuteCommand"]
+    assert r._flagged(model, "Stop", "enable-execute-command") == []
+    service = {**r.NO_SERVICE, "request": {"ecs:enable-execute-command": {"RunTask": "--enable-execute-command"}},
+               "operations": {"ecs:enable-execute-command": frozenset({"RunTask"})}}
+    monkeypatch.setitem(r.SERVICES, "ecs", service)
+    assert r.request_members("ecs", model, {"ecs:RunTask": ["ecs:enable-execute-command"]}) == {
+        "ecs:RunTask": {"ecs:enable-execute-command": ["enableExecuteCommand"]}}
+    # A request the page names the flag on but botocore gives no member of that spelling is refused.
+    service["request"]["ecs:enable-execute-command"]["StopTask"] = "--enable-execute-command"
+    service["operations"]["ecs:enable-execute-command"] = frozenset({"RunTask", "StopTask"})
+    with pytest.raises(ValueError, match="StopTask takes ecs:enable-execute-command but its request has no "
+                                         "--enable-execute-command member"):
+        r.request_members("ecs", model, {"ecs:StopTask": ["ecs:enable-execute-command"]})
+
+
+def test_the_vendored_table_reads_the_ecs_keys_whose_members_its_sources_name():
+    import regen_request_condition_keys as r
+    table = json.loads(r.OUTPUT.read_text(encoding="utf-8"))
+    members, defaults = table["members"], table["memberDefaults"]
+    for action in ("RunTask", "StartTask", "CreateService", "UpdateService"):
+        assert members[f"ecs:{action}"]["ecs:enable-execute-command"] == ["enableExecuteCommand"]
+    # A request leaving the flag out has ECS Exec off where botocore's member is not boxed, and keeps the service's
+    # value on an UpdateService, whose member is.
+    for action in ("RunTask", "StartTask", "CreateService"):
+        assert defaults[f"ecs:{action}"] == {"ecs:enable-execute-command": "false"}
+    assert "ecs:UpdateService" not in defaults
+    for action in ("CreateService", "UpdateService", "CreateDaemon", "UpdateDaemon"):
+        assert members[f"ecs:{action}"]["ecs:enable-ecs-managed-tags"] == ["enableECSManagedTags"]
+    for action in ("CreateCluster", "UpdateCluster"):
+        assert members[f"ecs:{action}"]["ecs:fargate-ephemeral-storage-kms-key"] == [
+            "configuration.managedStorageConfiguration.fargateEphemeralStorageKmsKeyId"]
+    # The ECS Exec page names no daemon command, and a gateway's request has no enableECSManagedTags.
+    assert "ecs:enable-execute-command" not in members["ecs:CreateDaemon"]
+    assert "ecs:enable-ecs-managed-tags" not in members.get("ecs:CreateGateway", {})
+
+
 FORMULAS = [{"member": "KeyCreationDate", "used": False, "created": "on or after", "than": "TrackingStartDate"},
             {"member": "TrackingStartDate", "used": False, "created": "before", "than": "TrackingStartDate"},
             {"member": "KeyLastUsage.Timestamp", "used": True}]
