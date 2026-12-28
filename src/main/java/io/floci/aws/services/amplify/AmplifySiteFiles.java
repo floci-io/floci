@@ -188,7 +188,7 @@ public class AmplifySiteFiles {
         Path siteOf(Path unpacked, Path work) throws IOException;
     }
 
-    /** As above, of what {@code preparation} makes of the zip. The limits are those of the files to deploy. */
+    /** As above, of what {@code preparation} makes of the zip. The limits are those of the zip. */
     public void deployZip(String bucket, String zipKey, String folder, int maxFiles, long maxFileBytes,
                           BooleanSupplier wanted, Preparation preparation) throws IOException {
         Path work = Files.createTempDirectory("floci-amplify-");
@@ -197,17 +197,17 @@ public class AmplifySiteFiles {
             Path unpacked = work.resolve("unpacked");
             download(new Download(maxBytes), bucket, zipKey, zip);
             unpack(zip, unpacked);
-            Path site = preparation.siteOf(unpacked, work);
-            List<Path> files = filesOf(site);
+            List<Path> files = filesOf(unpacked);
             if (files.size() > maxFiles) {
-                throw new IOException("The site has more than " + maxFiles + " files.");
+                throw new IOException("The upload has more than " + maxFiles + " files.");
             }
             for (Path file : files) {
                 if (Files.size(file) > maxFileBytes) {
-                    throw new IOException("The file " + nameOf(site, file) + " is larger than " + maxFileBytes
+                    throw new IOException("The file " + nameOf(unpacked, file) + " is larger than " + maxFileBytes
                             + " bytes.");
                 }
             }
+            Path site = preparation.siteOf(unpacked, work);
             if (wanted.getAsBoolean()) {
                 store(site, bucket, folder);
             }
@@ -320,7 +320,7 @@ public class AmplifySiteFiles {
         }
     }
 
-    static boolean isHttp(String scheme) {
+    public static boolean isHttp(String scheme) {
         return "http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme);
     }
 
