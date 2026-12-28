@@ -100,6 +100,7 @@ import regen_wafv2_api_key_shapes
 import regen_wafv2_shapes
 import regen_marketplace_reporting_shapes
 import regen_translate_shapes
+import regen_xray_shapes
 import request_shapes as r
 
 
@@ -628,6 +629,7 @@ def test_build_constraints_output_is_stable():
     (regen_sagemaker_endpoint_config_shapes, "sagemaker/2017-07-24", "sagemaker-endpoint-config-request-shapes.json",
      {"prepare": regen_sagemaker_endpoint_config_shapes.async_inference_only}),
     (regen_elasticbeanstalk_shapes, "elasticbeanstalk/2010-12-01", "elasticbeanstalk-request-shapes.json", {}),
+    (regen_xray_shapes, "xray/2016-04-12", "xray-request-shapes.json", {}),
     (regen_sagemaker_runtime_shapes, "sagemaker-runtime/2017-05-13", "sagemaker-runtime-request-shapes.json",
      {"sensitive": True}),
     (regen_securityhub_shapes, "securityhub/2018-10-26", "securityhub-request-shapes.json",
@@ -807,6 +809,7 @@ def test_amplify_gen3_lists_enum_values_in_the_order_aws_quotes():
     regen_s3vectors_shapes,
     regen_cloudwatch_shapes,
     regen_sagemaker_endpoint_config_shapes,
+    regen_xray_shapes,
     regen_sagemaker_runtime_shapes,
     regen_dynamodbstreams_shapes,
     regen_elasticbeanstalk_shapes,
