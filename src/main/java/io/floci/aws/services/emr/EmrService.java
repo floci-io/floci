@@ -1326,8 +1326,9 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
      * mode: its ResourceManager, its MapReduce JobHistory server, where the node works its NodeManager, on a cluster
      * with Spark its Spark History Server, and on one with Hadoop its YARN timeline server, and with Tez its Tez UI;
      * empty elsewhere. Those of YARN serve HTTPS, on their HTTPS ports, where the node's YARN does, and the JobHistory
-     * server's and the Spark History Server's where they do ({@link EmrClusterStorage#yarnHttps}, {@link
-     * EmrClusterStorage#jobHistoryHttps}, {@link ClusterStorage.Yarn#sparkHistoryHttps}).
+     * server's, the Spark History Server's and the Tez UI where they do ({@link EmrClusterStorage#yarnHttps}, {@link
+     * EmrClusterStorage#jobHistoryHttps}, {@link ClusterStorage.Yarn#sparkHistoryHttps}, {@link
+     * ClusterStorage.Yarn#tezUiHttps}).
      */
     public Optional<WebInterfaces> webInterfaces(EmrCluster cluster) {
         if (!runsOnClusters() || !runsYarn(cluster)) {
@@ -1360,6 +1361,9 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         }
         if (yarn.sparkHistoryHttps()) {
             tlsPorts.add(EmrServerlessSparkRunner.SPARK_HISTORY_HTTPS_PORT);
+        }
+        if (yarn.tezUiHttps()) {
+            tlsPorts.add(EmrClusterStorage.TEZ_UI_PORT);
         }
         return Optional.of(new WebInterfaces(masterPrivateDnsName(cluster), Set.copyOf(ports), Set.copyOf(tlsPorts)));
     }
@@ -5667,21 +5671,24 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
     // those of one whose Hue runs let Hue act for the users signed in to it (EmrHue.PROXY_USER), and those of one that
     // runs HiveServer2 let it act for the users its clients connect as (EmrHiveServer2.PROXY_USER). From emr-6.11.0
     // the NodeManagers of one with Hive serve Tez's own shuffle too, which its Hive's Tez shuffles through
-    // (EmrClusterStorage.TEZ_SHUFFLE_SERVICE).
+    // (EmrClusterStorage.TEZ_SHUFFLE_SERVICE). From emr-7.3.0 the Tez UI of one with certificates serves HTTPS with
+    // them: "Tez UI that's hosted on the Tomcat server is also HTTPS-enabled when in-transit encryption is enable in
+    // the EMR cluster", "Tez UI | ... | 8080 | TLS | emr-7.3.0+" (Management Guide, "Understanding in-transit
+    // encryption"); no classification configures that Tomcat, so a cluster has no setting that turns it off.
     private ClusterStorage.Yarn yarnOf(EmrCluster cluster) {
         List<ClusterStorage.Node> nodes = workerNodes(cluster);
         boolean timeline = EmrSparkSteps.names(cluster.getApplications(), SNAPSHOT_MAPPER, "Hadoop")
                 && !(cluster.getReleaseLabel() != null
                         && EmrServerlessSparkRunner.sparkRuntime(cluster.getReleaseLabel()));
         boolean tezImage = withHiveImage(cluster) || withPig(cluster);
+        boolean tezUi = timeline && tezImage && EmrSparkSteps.names(cluster.getApplications(), SNAPSHOT_MAPPER, "Tez");
         long coreNodes = nodes.stream().filter(ClusterStorage.Node::core).count();
         return nodeManager.withHadoopFolder(EmrReleaseImages.hadoopFolder(cluster.getReleaseLabel()))
                 .onNodes(nodes, (int) Math.max(1, Math.min(replication(cluster), coreNodes)),
                         EmrSparkSteps.nodeLogFolder(cluster))
                 .withPrimaryWorking(primaryWorks(cluster, coreNodes))
                 .withSparkHistory(EmrSparkSteps.hasSpark(cluster.getApplications(), SNAPSHOT_MAPPER))
-                .withHistories(timeline, timeline && tezImage
-                        && EmrSparkSteps.names(cluster.getApplications(), SNAPSHOT_MAPPER, "Tez"))
+                .withHistories(timeline, tezUi)
                 .withTezShuffle(EmrSparkSteps.installsHive(cluster.getReleaseLabel(), cluster.getApplications(),
                         SNAPSHOT_MAPPER) && releaseAtLeast(cluster.getReleaseLabel(), 6, 11, 0))
                 .withHbase(hbaseOf(cluster))
@@ -5693,7 +5700,9 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
                 .withYarnSite(securityYarnSite(cluster, primaryConfigurations(cluster)))
                 .withTls(tlsOf(cluster, primaryConfigurations(cluster)))
                 .withServerPorts(serverPorts(cluster))
-                .withSparkHistoryHttps(sparkHistoryHttps(cluster));
+                .withSparkHistoryHttps(sparkHistoryHttps(cluster))
+                .withTezUiHttps(tezUi && cluster.getTlsCertificates() != null
+                        && releaseAtLeast(cluster.getReleaseLabel(), 7, 3, 0));
     }
 
     // Whether a cluster runs a Spark History Server that serves HTTPS: it has Spark and certificates, and its primary

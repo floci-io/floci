@@ -59,13 +59,21 @@ final class EmrTlsCertificates {
      * passwords, as ssl-server.xml does, and are read as it is, by the node's daemons, which run as hadoop.
      */
     static final String SPARK_HISTORY = FOLDER + "/spark-history-ssl.conf";
+    /**
+     * The folder where a node keeps the zip file's own PEM files, which AWS's error for a private key it cannot read
+     * names (KEY_NOT_READ), for a server of the node's that reads PEM files, as Floci's Tez UI does. The key is
+     * root's alone, but on a primary node whose Tez UI serves HTTPS, which makes it its daemons' user's
+     * ({@link EmrClusterStorage}).
+     */
+    static final String PEM_FOLDER = "/emr/instance-controller/emr-encryption";
+    static final String PEM_PRIVATE_KEY = PEM_FOLDER + "/" + PRIVATE_KEY;
+    static final String PEM_CERTIFICATE_CHAIN = PEM_FOLDER + "/" + CERTIFICATE_CHAIN;
     // Each ssl-server.xml property naming a key store, and the setting of Spark's historyServer namespace that does.
     private static final Map<String, String> SPARK_HISTORY_KEYS = sparkHistoryKeys();
     // AWS's words for a private key it cannot read, such as one a passphrase protects: "the cluster fails to start
     // with an error similar to Failed to read the private key from /emr/instance-controller/emr-encryption/
     // privateKey.pem" (Management Guide, "Using PEM certificates").
-    static final String KEY_NOT_READ =
-            "Failed to read the private key from /emr/instance-controller/emr-encryption/privateKey.pem";
+    static final String KEY_NOT_READ = "Failed to read the private key from " + PEM_PRIVATE_KEY;
     // "If a zip file is specified, it must contain files named exactly privateKey.pem and certificateChain.pem"
     // (Management Guide, "Create a security configuration"); AWS gives no words for one that does not.
     private static final String FILES_MISSING =
@@ -87,10 +95,11 @@ final class EmrTlsCertificates {
     }
 
     /**
-     * A node's key stores, made from the certificates, the trust store null where there is none, and the properties of
-     * the ssl-server.xml and ssl-client.xml that name them.
+     * A node's key stores, made from the certificates, the trust store null where there is none, the properties of the
+     * ssl-server.xml and ssl-client.xml that name them, and the zip file's privateKey.pem and certificateChain.pem.
      */
-    record Stores(byte[] keyStore, byte[] trustStore, Map<String, String> sslServer, Map<String, String> sslClient) {
+    record Stores(byte[] keyStore, byte[] trustStore, Map<String, String> sslServer, Map<String, String> sslClient,
+                  String privateKey, String certificateChain) {
     }
 
     /**
@@ -146,7 +155,7 @@ final class EmrTlsCertificates {
         server.putAll(sslServer);
         client.putAll(sslClient);
         return new Stores(keyStore, trustStore, Collections.unmodifiableMap(server),
-                Collections.unmodifiableMap(client));
+                Collections.unmodifiableMap(client), files.get(PRIVATE_KEY), files.get(CERTIFICATE_CHAIN));
     }
 
     /**
@@ -171,11 +180,17 @@ final class EmrTlsCertificates {
         return object;
     }
 
-    /** Writes {@code stores} to {@code out} as a tar archive extracted at a node's root, in FOLDER. */
+    /**
+     * Writes {@code stores} to {@code out} as a tar archive extracted at a node's root, in FOLDER, and the PEM files in
+     * PEM_FOLDER.
+     */
     static void write(Stores stores, OutputStream out) throws IOException {
         try (TarArchiveOutputStream tar = RetryingTarCopier.newTarStream(out)) {
             String folder = FOLDER.substring(1);
-            for (String made : List.of(folder.substring(0, folder.lastIndexOf('/')), folder)) {
+            String pemFolder = PEM_FOLDER.substring(1);
+            for (String made : List.of(folder.substring(0, folder.lastIndexOf('/')), folder,
+                    pemFolder.substring(0, pemFolder.indexOf('/')), pemFolder.substring(0, pemFolder.lastIndexOf('/')),
+                    pemFolder)) {
                 TarArchiveEntry entry = new TarArchiveEntry(made + "/", TarArchiveEntry.LF_DIR);
                 entry.setMode(0755);
                 tar.putArchiveEntry(entry);
@@ -189,6 +204,10 @@ final class EmrTlsCertificates {
             RetryingTarCopier.putEntry(tar, SSL_CLIENT.substring(1), siteFile(stores.sslClient()), 0644);
             RetryingTarCopier.putEntry(tar, SPARK_HISTORY.substring(1),
                     propertiesFile(sparkHistory(stores.sslServer())), 0644);
+            RetryingTarCopier.putEntry(tar, PEM_PRIVATE_KEY.substring(1),
+                    stores.privateKey().getBytes(StandardCharsets.UTF_8), 0600);
+            RetryingTarCopier.putEntry(tar, PEM_CERTIFICATE_CHAIN.substring(1),
+                    stores.certificateChain().getBytes(StandardCharsets.UTF_8), 0644);
         }
     }
 
