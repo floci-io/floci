@@ -3725,13 +3725,13 @@ public class DynamoDbService implements AccountPurgeable {
     public TableDefinition applyReplicaUpdates(String tableName, List<String> addRegions,
                                                List<String> removeRegions, List<String> updateRegions, String region) {
         synchronized (tableControlLock(tableName, region)) {
-            return applyReplicaUpdatesLocked(tableName, addRegions, removeRegions, updateRegions, region);
+            return applyReplicaUpdatesLocked(tableName, addRegions, removeRegions, updateRegions, false, region);
         }
     }
 
     private TableDefinition applyReplicaUpdatesLocked(String tableName, List<String> addRegions,
                                                       List<String> removeRegions, List<String> updateRegions,
-                                                      String region) {
+                                                      boolean staysGlobal, String region) {
         TableDefinition table = validateReplicaUpdatesAndGetTable(
                 tableName, addRegions, removeRegions, updateRegions, region);
         List<String> replicas = new ArrayList<>(table.getReplicaRegions());
@@ -3756,8 +3756,8 @@ public class DynamoDbService implements AccountPurgeable {
         }
         // Adding a replica turns the table into a global table, whose home region is the one the
         // update runs in. This is what lets DescribeTable list the home region as an ACTIVE replica
-        // alongside the others. Removing the last one leaves a regional table.
-        if (lastReplicaRemoved) {
+        // alongside the others. Removing the last one leaves a regional table, but not in the 2017 API.
+        if (lastReplicaRemoved && !staysGlobal) {
             leaveGlobalTable(table);
         } else if (table.getGlobalTableHomeRegion() == null && !replicas.isEmpty()) {
             table.setGlobalTableHomeRegion(region);
@@ -3928,8 +3928,7 @@ public class DynamoDbService implements AccountPurgeable {
                 }
             }
         }
-        applyReplicaUpdates(globalTableName, addRegions, removeRegions, region);
-        return ensureGlobalTable(globalTableName, region);
+        return applyReplicaUpdatesLocked(globalTableName, addRegions, removeRegions, List.of(), true, region);
     }
 
     /** The tracked replicas plus the home region, which is a replica of its own global table. */

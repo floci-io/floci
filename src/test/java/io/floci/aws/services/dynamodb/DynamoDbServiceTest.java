@@ -566,6 +566,19 @@ class DynamoDbServiceTest {
     }
 
     @Test
+    void updateGlobalTableKeepsTheProtectionSettingWithoutOtherReplicas() {
+        createUsersTable("us-east-1");
+        service.applyReplicaUpdates("Users", List.of("eu-west-1"), List.of(), "us-east-1");
+        service.setDisassociationProtection("Users", false, "us-east-1");
+
+        TableDefinition table = service.updateGlobalTable("Users", List.of(), List.of("eu-west-1"), "us-east-1");
+
+        assertTrue(table.getReplicaRegions().isEmpty());
+        assertEquals("us-east-1", table.getGlobalTableHomeRegion());
+        assertFalse(table.isDisassociationProtectionEnabled());
+    }
+
+    @Test
     void removingTheLastReplicaMakesTheTableRegional() {
         createUsersTable("us-east-1");
         service.applyReplicaUpdates("Users", List.of("eu-west-1", "ap-south-1"), List.of(), "us-east-1");
