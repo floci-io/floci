@@ -109,10 +109,18 @@ class AthenaTableMetadataIntegrationTest {
                     .nextToken(client.listTableMetadata(firstPage).nextToken()).build();
             assertEquals(NAMES.subList(2, 3), tableNames(client.listTableMetadata(nextPage)));
 
-            try (AthenaClient account = AwsTestClients.create(AthenaClient.builder(), OTHER_ACCOUNT, Region.US_EAST_1);
-                 AthenaClient region = AwsTestClients.create(AthenaClient.builder(), ACCOUNT, Region.EU_WEST_1)) {
-                assertThrows(InvalidRequestException.class, () -> account.listTableMetadata(nextPage));
-                assertThrows(InvalidRequestException.class, () -> region.listTableMetadata(nextPage));
+            assertTokenRefused(OTHER_ACCOUNT, Region.US_EAST_1, nextPage);
+            assertTokenRefused(ACCOUNT, Region.EU_WEST_1, nextPage);
+        });
+    }
+
+    /** Asserts that the account and Region refuse the token of {@code page}, for a database they hold too. */
+    private static void assertTokenRefused(String account, Region region, ListTableMetadataRequest page) {
+        GlueCatalogFixtures.withDatabase(account, region, page.databaseName(), glue -> {
+            try (AthenaClient client = AwsTestClients.create(AthenaClient.builder(), account, region)) {
+                InvalidRequestException refused = assertThrows(InvalidRequestException.class,
+                        () -> client.listTableMetadata(page));
+                assertEquals("Invalid NextToken.", refused.awsErrorDetails().errorMessage());
             }
         });
     }
