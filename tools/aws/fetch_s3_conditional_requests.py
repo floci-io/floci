@@ -42,9 +42,10 @@ import html
 import json
 import re
 import sys
-import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
+
+from vendored_sources import fetch_url
 
 WRITES_PAGE = "https://docs.aws.amazon.com/AmazonS3/latest/userguide/conditional-writes.html"
 DELETES_PAGE = "https://docs.aws.amazon.com/AmazonS3/latest/userguide/conditional-deletes.html"
@@ -137,12 +138,6 @@ def build(pages: dict[str, str]) -> dict:
         "conditions": [{"page": url, **condition} for url in PAGES for condition in conditions(url, pages[url])],
         "elements": [{"page": DELETES_PAGE, **element} for element in elements(pages[DELETES_PAGE])],
     }
-
-
-def fetch_url(url: str) -> str:
-    request = urllib.request.Request(url, headers={"User-Agent": "floci-tools"})
-    with urllib.request.urlopen(request, timeout=60) as response:
-        return response.read().decode("utf-8")
 
 
 def fetch_all(fetch=fetch_url) -> tuple[dict[str, str]]:

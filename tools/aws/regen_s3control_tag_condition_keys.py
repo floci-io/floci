@@ -44,12 +44,12 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-import urllib.request
 from pathlib import Path
 
 import fetch_s3_equated_condition_keys
 import fetch_s3_object_tag_keys
 import fetch_s3_signing_condition_keys
+import vendored_sources
 from regen_iam_tag_on_create import _condition_keys, _resource_keys
 
 OUTPUT = Path(__file__).resolve().parents[2] / "src/main/resources/aws/s3control-tag-condition-keys.json"
@@ -175,9 +175,7 @@ def verify_sentences() -> list[str]:
 def _reference(source: Path | None) -> dict:
     if source is not None:
         return json.loads(source.read_text(encoding="utf-8"))
-    request = urllib.request.Request(URL, headers={"Accept": "application/json"})
-    with urllib.request.urlopen(request, timeout=30) as response:
-        return json.load(response)
+    return json.loads(vendored_sources.fetch_bytes(URL, headers={"Accept": "application/json"}, timeout=30))
 
 
 def main(argv: list[str] | None = None) -> int:
