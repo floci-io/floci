@@ -38,10 +38,13 @@ Existing deployments keep their original version number.
 - `CreateEnvironment`
 - `GetEnvironment`
 - `ListEnvironments`
+- `UpdateEnvironment`
 - `DeleteEnvironment`
 - `CreateConfigurationProfile`
 - `GetConfigurationProfile`
 - `ListConfigurationProfiles`
+- `UpdateConfigurationProfile`
+- `ValidateConfiguration`
 - `DeleteConfigurationProfile`
 - `CreateHostedConfigurationVersion`
 - `GetHostedConfigurationVersion`
@@ -50,11 +53,14 @@ Existing deployments keep their original version number.
 - `CreateDeploymentStrategy`
 - `GetDeploymentStrategy`
 - `ListDeploymentStrategies`
+- `UpdateDeploymentStrategy`
 - `DeleteDeploymentStrategy`
 - `StartDeployment`
 - `StopDeployment`
 - `GetDeployment`
 - `ListDeployments` (`GET /applications/{ApplicationId}/environments/{EnvironmentId}/deployments`)
+- `GetAccountSettings`
+- `UpdateAccountSettings`
 - `GetConfiguration` (deprecated by AWS in favor of the [data plane](#data-plane))
 
 `GetConfiguration` accepts application, environment and configuration profile names or IDs, and requires
@@ -75,6 +81,39 @@ such as one from an S3 or SSM source, returns `ResourceNotFoundException`.
 `AlarmRoleArn`, and environment reads return them; an environment created without monitors returns none.
 Floci does not evaluate the alarms or trigger automatic rollback. More than five monitors, or an `AlarmRoleArn`
 that is not an IAM role ARN, returns `BadRequestException`.
+
+The update operations change only what the request holds. `UpdateEnvironment` requires an `AlarmRoleArn` for each
+monitor, as AWS does. `UpdateConfigurationProfile` refuses a `Type`; an empty `Validators` list or an empty
+`KmsKeyIdentifier` clears what the profile has. A profile's `KmsKeyArn` is built from the identifier: Floci neither
+looks the key up nor encrypts the configuration with it. The predefined deployment strategies cannot be updated.
+
+### Validators
+
+A configuration profile keeps up to two `Validators`. `ValidateConfiguration` runs them over a hosted configuration
+version, and `StartDeployment` runs them before it deploys one: a refused version returns `BadRequestException` and
+starts no deployment. `StartDeployment` returns `ConflictException` when the version or the profile's validators change
+while they run. `CreateHostedConfigurationVersion` runs none, as on AWS.
+
+- `JSON_SCHEMA`: the content is checked against the schema as JSON Schema version 4, whichever version its `$schema`
+  names. A schema that refers to another document is refused. Content that is not JSON is checked as a string.
+- `LAMBDA`: the function is invoked with the event AWS documents (`applicationId`, `configurationProfileId`,
+  `configurationVersion`, the base64 `content` and `uri`). A function that fails or cannot be invoked refuses the
+  version. AWS's 15 second limit is not applied; the function's own timeout is. The function's resource policy is
+  not checked for `appconfig.amazonaws.com`, which AWS requires it to allow.
+
+Only hosted configurations are validated: for a profile with another location, `ValidateConfiguration` succeeds without
+running a validator. Feature flags are not checked against AWS's own schema.
+
+### Deletion protection
+
+`UpdateAccountSettings` turns deletion protection on and sets its period (15 to 1440 minutes, 60 by default) for the
+account in the Region. `DeleteEnvironment` and `DeleteConfigurationProfile` then refuse a resource that
+`GetLatestConfiguration` or `GetConfiguration` read through within the period, unless it was created in the past hour.
+`DeletionProtectionCheck` overrides the setting: `APPLY` always checks, including new resources, and `BYPASS` never
+does. `VendedMetrics` is kept and returned; Floci publishes no AppConfig metrics.
+
+`DeleteConfigurationProfile` refuses a profile that still has hosted configuration versions, whatever
+`DeletionProtectionCheck` says. Delete the versions first.
 
 Applications and environments keep their tags: the `Tags` given to `CreateApplication` or `CreateEnvironment`, and
 those `TagResource` and `UntagResource` change, are returned by `ListTagsForResource` and read by IAM for
@@ -147,10 +186,12 @@ Floci provisions these resource types:
 - `AWS::AppConfig::DeploymentStrategy`
 
 `Ref` returns the AppConfig ID of each, which `Fn::GetAtt` also returns as `ApplicationId`, `EnvironmentId`,
-`ConfigurationProfileId` and `Id`. A configuration profile's `KmsKeyArn` is not set.
+`ConfigurationProfileId` and `Id`. `Fn::GetAtt` also returns a configuration profile's `KmsKeyArn` when the profile
+has a `KmsKeyIdentifier`.
 
 An update that changes only mutable properties keeps the ID and changes the resource in place: the name and
-description of an application, environment or configuration profile, an environment's `Monitors`, an application's
+description of an application, environment or configuration profile, an environment's `Monitors`, a configuration
+profile's `KmsKeyIdentifier`, `RetrievalRoleArn` and `Validators`, an application's
 `Tags`, and a deployment strategy's description, duration, final bake time, growth factor and growth type. A property
 the template drops is cleared, or set back to its default (`FinalBakeTimeInMinutes` 0, `GrowthType` `LINEAR`). A
 change to a createOnly property (`ApplicationId` on an environment or configuration profile, `LocationUri` on a
@@ -163,8 +204,7 @@ type it was created with, as `UpdateConfigurationProfile` has no `Type` member.
 
 Deleting an environment deletes its deployments, and deleting a configuration profile deletes its hosted configuration
 versions. CloudFormation applies `Tags` to applications only, so `Tags` on the other three types are accepted and
-not stored; so are a configuration profile's `KmsKeyIdentifier`, `RetrievalRoleArn` and `Validators`,
-and `DeletionProtectionCheck`. `ReplicateTo: SSM_DOCUMENT` writes no SSM document.
+not stored; so is `DeletionProtectionCheck`: a stack's delete is not checked for deletion protection. `ReplicateTo: SSM_DOCUMENT` writes no SSM document.
 `AWS::AppConfig::HostedConfigurationVersion`, `Deployment`, `Extension` and `ExtensionAssociation` are not provisioned.
 
 A stack created before Floci provisioned these types holds stubs for them, and an update creates the real resource in
