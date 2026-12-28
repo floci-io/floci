@@ -2,7 +2,6 @@ package io.floci.aws.services.s3;
 
 import io.floci.aws.services.floci.duck.FlociDuckClient;
 import io.floci.aws.testing.EventStreamMessages;
-import io.floci.aws.testing.EventStreamMessages.Message;
 import io.floci.aws.testing.SidecarContainersProfile;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
@@ -146,13 +145,7 @@ class S3SelectDuckDockerNightlyIntegrationTest {
     private String select(String authorization, String bucket, String key, String expression) {
         byte[] stream = selectRequest(authorization, bucket, key, expression)
                 .then().statusCode(200).extract().asByteArray();
-        StringBuilder records = new StringBuilder();
-        for (Message message : EventStreamMessages.decode(stream)) {
-            if ("Records".equals(message.type())) {
-                records.append(new String(message.payload(), StandardCharsets.UTF_8));
-            }
-        }
-        return records.toString();
+        return EventStreamMessages.records(EventStreamMessages.decode(stream));
     }
 
     private Response selectRequest(String authorization, String bucket, String key, String expression) {

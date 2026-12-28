@@ -2,6 +2,9 @@ package com.floci.test;
 
 import org.junit.jupiter.api.*;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.core.async.SdkPublisher;
@@ -16,6 +19,7 @@ import software.amazon.awssdk.services.s3.model.*;
 import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.CompletableFuture;
+import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.*;
 
@@ -299,5 +303,34 @@ class S3SelectTest {
         put("xfmt.json", "{\"name\":\"Alice\",\"age\":30}\n{\"name\":\"Bob\",\"age\":25}");
         String result = select("xfmt.json", "SELECT name, age FROM S3Object", JSON_IN, CSV_OUT);
         assertThat(result).contains("Alice").contains("Bob");
+    }
+
+    // ── CSV output delimiters ─────────────────────────────────────────────────
+
+    static Stream<Arguments> tabSeparatedResults() {
+        String csv = "name,age\n\"Smith, John\",35\n\"tab\there\",22\n";
+        String json = "{\"name\":\"Smith, John\",\"age\":35}\n{\"name\":\"tab\\there\",\"age\":22}\n";
+        // The input's own delimiter is named too: it is not the output's.
+        InputSerialization commas = InputSerialization.builder()
+                .csv(CSVInput.builder().fileHeaderInfo(FileHeaderInfo.USE).fieldDelimiter(",").build()).build();
+        String rows = "Smith, John\t35\n\"tab\there\"\t22\n";
+        return Stream.of(
+                Arguments.of("tab-use.csv", csv, commas, "SELECT * FROM S3Object", rows),
+                Arguments.of("tab-ignore.csv", csv, CSV_IGNORE, "SELECT _1, _2 FROM S3Object", rows),
+                Arguments.of("tab.json", json, JSON_IN, "SELECT s.name, s.age FROM S3Object s", rows),
+                Arguments.of("tab-count.csv", csv, commas, "SELECT COUNT(*), MIN(name) FROM S3Object",
+                        "2\tSmith, John\n"));
+    }
+
+    @ParameterizedTest(name = "{0}: {3}")
+    @MethodSource("tabSeparatedResults")
+    @Order(20)
+    @DisplayName("CSV output: FieldDelimiter separates the fields")
+    void csvOutputFieldDelimiter(String key, String object, InputSerialization in, String expression,
+                                 String expected) {
+        put(key, object);
+        OutputSerialization tabs = OutputSerialization.builder()
+                .csv(CSVOutput.builder().fieldDelimiter("\t").build()).build();
+        assertThat(select(key, expression, in, tabs)).isEqualTo(expected);
     }
 }
