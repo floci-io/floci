@@ -551,7 +551,6 @@ AWS::RedshiftServerless::Workgroup	Workgroup	accepted and ignored
 AWS::Route53::HostedZone	HostedZoneFeatures	accepted and ignored
 AWS::Route53::HostedZone	QueryLoggingConfig	accepted and ignored
 AWS::Route53::RecordSet	AZAffinity	accepted and ignored
-AWS::Route53::RecordSet	CidrRoutingConfig	accepted and ignored
 AWS::Route53::RecordSet	Comment	accepted and ignored
 AWS::Route53::RecordSet	GeoLocation	accepted and ignored
 AWS::S3::Bucket	AbacStatus	accepted and ignored

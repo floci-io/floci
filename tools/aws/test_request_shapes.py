@@ -88,6 +88,7 @@ import regen_sesv2_shapes
 import regen_stepfunctions_shapes
 import regen_sts_shapes
 import regen_tagging_shapes
+import regen_route53_shapes
 import regen_wafv2_api_key_shapes
 import regen_wafv2_shapes
 import regen_marketplace_reporting_shapes
@@ -595,6 +596,8 @@ def test_build_constraints_output_is_stable():
     (regen_cloudcontrol_shapes, "cloudcontrol/2021-09-30", "cloudcontrol-request-shapes.json",
      {"prepare": regen_cloudcontrol_shapes.prepare}),
     (regen_tagging_shapes, "resourcegroupstaggingapi/2017-01-26", "tagging-request-shapes.json", {}),
+    (regen_route53_shapes, "route53/2013-04-01", "route53-request-shapes.json",
+     {"extend": regen_route53_shapes.add_xml_names}),
     (regen_rum_shapes, "rum/2018-05-10", "rum-request-shapes.json",
      {"prepare": r.drop_blob_and_timestamp_members}),
     (regen_servicequotas_shapes, "service-quotas/2019-06-24", "servicequotas-request-shapes.json", {}),
@@ -763,6 +766,7 @@ def test_the_amplify_enums_take_the_recorded_order_and_refuse_a_stale_one():
     regen_servicequotas_shapes,
     regen_autoscaling_shapes,
     regen_tagging_shapes,
+    regen_route53_shapes,
     regen_control_catalog_shapes,
     regen_cloudcontrol_shapes,
     regen_mwaa_shapes,
@@ -1176,3 +1180,18 @@ def test_an_enum_takes_the_measured_order():
     model = {"shapes": {"Status": {"type": "string", "enum": ["DONE", "RUNNING"]}, "Name": {"type": "string"}}}
     r.order_enum_values(model, {"Status": ["RUNNING", "DONE"]}, ["Name", "Status"])
     assert model["shapes"]["Status"]["enum"] == ["RUNNING", "DONE"]
+
+
+def test_route_53_shapes_name_the_elements_of_a_list_and_the_members_outside_the_body():
+    model = {"shapes": {
+        "Input": {"type": "structure", "members": {"Id": {"shape": "Id", "location": "uri"},
+                                                   "Blocks": {"shape": "Blocks"}, "Changes": {"shape": "Changes"}}},
+        "Blocks": {"type": "list", "member": {"shape": "Id", "locationName": "Cidr"}},
+        "Changes": {"type": "list", "member": {"shape": "Id"}},
+        "Id": {"type": "string"}}}
+    document = {"shapes": {"Input": {}, "Blocks": {}, "Changes": {}, "Id": {}}}
+
+    regen_route53_shapes.add_xml_names(model, document)
+
+    assert document["shapes"] == {"Input": {"located": ["Id"]}, "Blocks": {"element": "Cidr"},
+                                  "Changes": {"element": "member"}, "Id": {}}
