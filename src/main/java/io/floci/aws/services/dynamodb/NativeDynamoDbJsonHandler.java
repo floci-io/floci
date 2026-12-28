@@ -2023,12 +2023,8 @@ public class NativeDynamoDbJsonHandler {
         // BatchWriteItem still reads a value the way a PartiQL parameter is read.
         for (List<JsonNode> writes : items.values()) {
             for (JsonNode writeReq : writes) {
-                for (JsonNode value : writeReq.path("PutRequest").path("Item")) {
-                    requirePartiQLParameter(value, 1);
-                }
-                for (JsonNode value : writeReq.path("DeleteRequest").path("Key")) {
-                    requirePartiQLParameter(value, 1);
-                }
+                requirePartiQLMembers(writeReq.path("PutRequest").path("Item"), 1);
+                requirePartiQLMembers(writeReq.path("DeleteRequest").path("Key"), 1);
             }
         }
 
@@ -2165,7 +2161,7 @@ public class NativeDynamoDbJsonHandler {
                 for (JsonNode value : key) {
                     if (value.has("NULL")) {
                         throw new AwsException("ValidationException",
-                                "The supplied Item contains a null AttributeValue", 400);
+                                DynamoDbAttributeValueValidator.NULL_VALUE, 400);
                     }
                 }
                 if (!sent.add(key)) {
@@ -3850,10 +3846,6 @@ public class NativeDynamoDbJsonHandler {
         }
         for (Map.Entry<String, JsonNode> entry : inReadOrder(exprAttrValues).entrySet()) {
             try {
-                if (entry.getValue().isNull()) {
-                    throw new AwsException("ValidationException",
-                            "The supplied Item contains a null AttributeValue", 400);
-                }
                 DynamoDbAttributeValueValidator.requireReadableInReadOrder(entry.getValue());
             } catch (AwsException e) {
                 throw new AwsException("ValidationException", "ExpressionAttributeValues contains invalid value: "
@@ -4274,6 +4266,10 @@ public class NativeDynamoDbJsonHandler {
             JsonNode ss = attr.get("SS");
             if (ss.isEmpty()) throw new AwsException("ValidationException",
                     DynamoDbAttributeValueValidator.emptySetProblem("SS"), 400);
+            if (DynamoDbAttributeValueValidator.holdsNull(ss)) {
+                throw new AwsException("ValidationException",
+                        DynamoDbAttributeValueValidator.nullMemberProblem("SS"), 400);
+            }
             Set<String> seen = new HashSet<>();
             for (JsonNode e : ss) {
                 if (!seen.add(JsonNodes.asText(e))) throw new AwsException("ValidationException",
@@ -4292,6 +4288,10 @@ public class NativeDynamoDbJsonHandler {
             JsonNode bs = attr.get("BS");
             if (bs.isEmpty()) throw new AwsException("ValidationException",
                     DynamoDbAttributeValueValidator.emptySetProblem("BS"), 400);
+            if (DynamoDbAttributeValueValidator.holdsNull(bs)) {
+                throw new AwsException("ValidationException",
+                        DynamoDbAttributeValueValidator.nullMemberProblem("BS"), 400);
+            }
             Set<String> seen = new HashSet<>();
             for (JsonNode e : bs) {
                 // A binary set names its type, and AWS leaves out the space before "of".
@@ -5522,6 +5522,7 @@ public class NativeDynamoDbJsonHandler {
     // DynamoDB reads the parameters in order and refuses the first value it cannot take. It reads the
     // members of a map in the order of a HashMap sized for them, and a number before the type count.
     private void requirePartiQLParameter(JsonNode value, int level) {
+        DynamoDbAttributeValueValidator.requireValue(value);
         DynamoDbAttributeValueValidator.requireParameterLevelWithinLimit(level);
         if (value.has("N")) {
             DynamoDbNumberUtils.requirePartiQLParameterNumber(JsonNodes.asText(value.get("N")));
@@ -5529,13 +5530,7 @@ public class NativeDynamoDbJsonHandler {
             DynamoDbNumberUtils.requirePartiQLParameterNumberSet(value.get("NS"));
         }
         switch (DynamoDbAttributeValueValidator.typeOf(value)) {
-            case "M" -> {
-                Map<String, JsonNode> members = HashMap.newHashMap(value.get("M").size());
-                value.get("M").properties().forEach(member -> members.put(member.getKey(), member.getValue()));
-                for (JsonNode member : members.values()) {
-                    requirePartiQLParameter(member, level + 1);
-                }
-            }
+            case "M" -> requirePartiQLMembers(value.get("M"), level + 1);
             case "L" -> {
                 for (JsonNode member : value.get("L")) {
                     requirePartiQLParameter(member, level + 1);
@@ -5543,5 +5538,14 @@ public class NativeDynamoDbJsonHandler {
             }
             default -> checkAttrSets(value);
         }
+    }
+
+    private void requirePartiQLMembers(JsonNode map, int level) {
+        Map<String, JsonNode> members = HashMap.newHashMap(map.size());
+        map.properties().forEach(member -> members.put(member.getKey(), member.getValue()));
+        members.forEach((name, member) -> {
+            DynamoDbAttributeValueValidator.requireNamedValue(name, member);
+            requirePartiQLParameter(member, level);
+        });
     }
 }
