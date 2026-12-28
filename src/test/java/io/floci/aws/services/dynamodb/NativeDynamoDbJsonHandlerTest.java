@@ -1848,6 +1848,42 @@ class NativeDynamoDbJsonHandlerTest {
         }
     }
 
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+            {"ReadCapacityUnits":10000000000000,"WriteCapacityUnits":1} | Given value 10000000000000 for ReadCapacityUnits is out of bounds
+            {"ReadCapacityUnits":1,"WriteCapacityUnits":10000000000000} | Given value 10000000000000 for WriteCapacityUnits is out of bounds
+            {"ReadCapacityUnits":18446744073709551617,"WriteCapacityUnits":1} | Given value 9223372036854775807 for ReadCapacityUnits is out of bounds
+            """)
+    void createTableChecksTheThroughputBoundBeforeTheKeys(String throughput, String message) {
+        ObjectNode request = (ObjectNode) json("""
+                {"TableName":"Tbl","KeySchema":[{"AttributeName":"pk","KeyType":"HASH"}],
+                 "AttributeDefinitions":[{"AttributeName":"other","AttributeType":"S"}],
+                 "SSESpecification":{"Enabled":true,"SSEType":"AES256"}}
+                """);
+        request.set("ProvisionedThroughput", json(throughput));
+
+        assertEquals(message, expectValidationException("CreateTable", request).getMessage());
+    }
+
+    @Test
+    void createTableChecksTheKeysBeforeTheNameIsTaken() throws Exception {
+        ObjectNode request = (ObjectNode) json("""
+                {"TableName":"Tbl","BillingMode":"PAY_PER_REQUEST","KeySchema":[{"AttributeName":"pk","KeyType":"HASH"}],
+                 "AttributeDefinitions":[{"AttributeName":"pk","AttributeType":"S"}]}
+                """);
+        handler.handle("CreateTable", request, "eu-west-1");
+        assertEquals("ResourceInUseException", assertThrows(AwsException.class,
+                () -> handler.handle("CreateTable", request, "eu-west-1")).getErrorCode());
+
+        request.set("AttributeDefinitions", json("""
+                [{"AttributeName":"other","AttributeType":"S"}]
+                """));
+
+        assertEquals("One or more parameter values were invalid: Some index key attributes are not defined in "
+                + "AttributeDefinitions. Keys: [pk], AttributeDefinitions: [other]",
+                expectValidationException("CreateTable", request).getMessage());
+    }
+
     @Test
     void createTableReportsTheFirstTenConstraintErrors() {
         ObjectNode request = (ObjectNode) json("""
@@ -2283,6 +2319,9 @@ class NativeDynamoDbJsonHandlerTest {
             {"TableName":"absent","AttributeDefinitions":[{"AttributeName":"d","AttributeType":"S"},{"AttributeName":"c","AttributeType":"S"}],"GlobalSecondaryIndexUpdates":[{"Create":{"IndexName":"gsi2","KeySchema":[{"AttributeName":"b","KeyType":"HASH"},{"AttributeName":"a","KeyType":"RANGE"}],"Projection":{"ProjectionType":"ALL"}}}]} ^ One or more parameter values were invalid: Some index key attributes are not defined in AttributeDefinitions. Keys: [b, a], AttributeDefinitions: [d, c]
             {"TableName":"absent","AttributeDefinitions":[{"AttributeName":"c","AttributeType":"S"}],"GlobalSecondaryIndexUpdates":[{"Create":{"IndexName":"gsi2","KeySchema":[{"AttributeName":"a","KeyType":"RANGE"}],"Projection":{"ProjectionType":"ALL"}}}]} ^ One or more parameter values were invalid: Some index key attributes are not defined in AttributeDefinitions. Keys: [a], AttributeDefinitions: [c]
             {"TableName":"absent","AttributeDefinitions":[{"AttributeName":"a","AttributeType":"S"}],"GlobalSecondaryIndexUpdates":[{"Create":{"IndexName":"gsi2","KeySchema":[{"AttributeName":"a","KeyType":"RANGE"}],"Projection":{"ProjectionType":"ALL"}}}]} ^ Invalid KeySchema: The first KeySchemaElement is not a HASH key type
+            {"TableName":"absent","AttributeDefinitions":[{"AttributeName":"b","AttributeType":"S"},{"AttributeName":"c","AttributeType":"S"},{"AttributeName":"d","AttributeType":"S"}],"GlobalSecondaryIndexUpdates":[{"Create":{"IndexName":"gsi2","KeySchema":[{"AttributeName":"b","KeyType":"HASH"},{"AttributeName":"c","KeyType":"RANGE"},{"AttributeName":"d","KeyType":"HASH"}],"Projection":{"ProjectionType":"ALL"}}}]} ^ One or more parameter values were invalid: All HASH key attributes must precede RANGE key attributes in the KeySchema
+            {"TableName":"absent","AttributeDefinitions":[{"AttributeName":"b","AttributeType":"S"},{"AttributeName":"c","AttributeType":"S"},{"AttributeName":"x","AttributeType":"S"}],"GlobalSecondaryIndexUpdates":[{"Create":{"IndexName":"gsi2","KeySchema":[{"AttributeName":"b","KeyType":"HASH"},{"AttributeName":"b","KeyType":"HASH"},{"AttributeName":"c","KeyType":"RANGE"}],"Projection":{"ProjectionType":"ALL"}}}]} ^ The KeySchema contains multiple key attributes with the same name
+            {"TableName":"absent","AttributeDefinitions":[{"AttributeName":"b","AttributeType":"S"},{"AttributeName":"c","AttributeType":"S"},{"AttributeName":"d","AttributeType":"S"},{"AttributeName":"e","AttributeType":"S"},{"AttributeName":"f","AttributeType":"S"}],"GlobalSecondaryIndexUpdates":[{"Create":{"IndexName":"gsi2","KeySchema":[{"AttributeName":"b","KeyType":"HASH"},{"AttributeName":"c","KeyType":"HASH"},{"AttributeName":"d","KeyType":"HASH"},{"AttributeName":"e","KeyType":"HASH"},{"AttributeName":"f","KeyType":"HASH"}],"Projection":{"ProjectionType":"ALL"}}}]} ^ One or more parameter values were invalid: The KeySchema exceeds the maximum allowed number of HASH key attributes
             {"TableName":"absent","AttributeDefinitions":[{"AttributeName":"a","AttributeType":"S"}],"GlobalSecondaryIndexUpdates":[{"Create":{"IndexName":"gsi2","KeySchema":[{"AttributeName":"a","KeyType":"RANGE"}],"Projection":{"ProjectionType":"INCLUDE"}}}]} ^ Invalid KeySchema: The first KeySchemaElement is not a HASH key type
             {"TableName":"onDemand","AttributeDefinitions":[{"AttributeName":"a","AttributeType":"S"}],"GlobalSecondaryIndexUpdates":[{"Create":{"IndexName":"gsi2","KeySchema":[{"AttributeName":"a","KeyType":"HASH"}],"Projection":{"ProjectionType":"INCLUDE"},"ProvisionedThroughput":{"ReadCapacityUnits":1,"WriteCapacityUnits":1}}}]} ^ One or more parameter values were invalid: ProjectionType is INCLUDE, but NonKeyAttributes is not specified
             {"TableName":"provisioned","AttributeDefinitions":[{"AttributeName":"a","AttributeType":"S"}],"GlobalSecondaryIndexUpdates":[{"Create":{"IndexName":"gsi2","KeySchema":[{"AttributeName":"a","KeyType":"HASH"}],"Projection":{"ProjectionType":"INCLUDE"}}}]} ^ One or more parameter values were invalid: ProjectionType is INCLUDE, but NonKeyAttributes is not specified

@@ -155,7 +155,6 @@ public class DynamoDbService implements AccountPurgeable {
     private final ConcurrentHashMap<String, IdempotencyEntry> txIdempotency = new ConcurrentHashMap<>();
     private static final long TX_IDEMPOTENCY_TTL_NANOS = Duration.ofMinutes(10).toNanos();
 
-    private static final int MAX_MULTI_ATTRIBUTE_KEY_PART_SIZE = 4;
 
     private static final int MAX_VECTOR_INDEXES_PER_TABLE = 5;
     private static final int MAX_VECTOR_DIMENSIONS = 4096;
@@ -755,11 +754,6 @@ public class DynamoDbService implements AccountPurgeable {
         // would leave non-HTTP callers able to bypass the guard.
         DynamoDbTableNames.requireShortName(tableName);
         String storageKey = regionKey(region, tableName);
-        if (tableStore.get(storageKey).isPresent()) {
-            throw new AwsException("ResourceInUseException",
-                    "Table already exists: " + tableName, 400);
-        }
-
         if (keySchema == null || keySchema.isEmpty()) {
             throw new AwsException("ValidationException",
                     "No defined attribute for index key schema: hash or range", 400);
@@ -776,24 +770,7 @@ public class DynamoDbService implements AccountPurgeable {
             }
         }
 
-        // Validate keySchema size <= 2
-        if (keySchema.size() > 2) {
-            String repr = "[" + keySchema.stream()
-                    .map(k -> "KeySchemaElement(attributeName=" + k.getAttributeName() + ", keyType=" + k.getKeyType() + ")")
-                    .collect(Collectors.joining(", ")) + "]";
-            throw SmithyValidationErrors.validationException(
-                    "Value '" + repr + "' at 'keySchema' failed to satisfy constraint: "
-                    + "Member must have length less than or equal to 2");
-        }
-
-        // Validate no duplicate attribute names in keySchema
-        Set<String> keySchemaAttrNames = new HashSet<>();
-        for (KeySchemaElement k : keySchema) {
-            if (!keySchemaAttrNames.add(k.getAttributeName())) {
-                throw new AwsException("ValidationException",
-                        "Invalid KeySchema: Some index key attribute have no definition", 400);
-            }
-        }
+        DynamoDbKeySchemaChecks.requireAtMostTwoKeys(keySchema);
 
         // Validate AttributeType values
         if (attributeDefinitions != null) {
@@ -812,67 +789,14 @@ public class DynamoDbService implements AccountPurgeable {
         validateVectorIndexMembers(vectorIndexCreates);
         validateVectorIndexes(vectorIndexCreates, List.of(), attributeDefinitions, billingMode);
 
-        Set<String> referencedAttrs = new HashSet<>();
-        keySchema.forEach(k -> referencedAttrs.add(k.getAttributeName()));
-        if (gsis != null) {
-            gsis.forEach(g -> g.getKeySchema().forEach(k -> referencedAttrs.add(k.getAttributeName())));
-        }
-        if (lsis != null) {
-            lsis.forEach(l -> l.getKeySchema().forEach(k -> referencedAttrs.add(k.getAttributeName())));
-        }
-        // A SearchSchema attribute counts as used, so the unused-definition rejection below does
-        // not fire for one that only a vector index reads.
-        vectorIndexCreates.forEach(v -> referencedAttrs.addAll(v.index().getSearchSchemaAttributeNames()));
-        Set<String> definedAttrs = attributeDefinitions == null
-                ? Set.of()
-                : attributeDefinitions.stream()
-                        .map(AttributeDefinition::getAttributeName)
-                        .collect(Collectors.toSet());
-        if (!definedAttrs.containsAll(referencedAttrs)) {
-            throw new AwsException("ValidationException",
-                    "Invalid KeySchema: Some index key attribute have no definition", 400);
-        }
-        if (attributeDefinitions != null) {
-            for (AttributeDefinition ad : attributeDefinitions) {
-                if (!referencedAttrs.contains(ad.getAttributeName())) {
-                    throw new AwsException("ValidationException",
-                            "Invalid attribute: " + ad.getAttributeName()
-                            + " is defined in AttributeDefinitions but is not used in any key schema", 400);
-                }
-            }
-        }
+        DynamoDbKeySchemaChecks.requireValidTable(keySchema,
+                attributeDefinitions != null ? attributeDefinitions : List.of(),
+                lsis != null ? lsis : List.of(), gsis != null ? gsis : List.of(),
+                vectorIndexCreates.stream().map(VectorIndexCreate::index).toList());
 
-        boolean tableHasSortKey = keySchema.stream().anyMatch(k -> "RANGE".equals(k.getKeyType()));
-        if (lsis != null && !lsis.isEmpty() && !tableHasSortKey) {
-            throw new AwsException("ValidationException",
-                    "One or more parameter values were invalid: Table KeySchema does not have a range key, "
-                    + "which is required when specifying a LocalSecondaryIndex", 400);
-        }
-
-        // Validate no duplicate index names
-        Set<String> indexNames = new HashSet<>();
-        if (gsis != null) {
-            for (GlobalSecondaryIndex gsi : gsis) {
-                if (!indexNames.add(gsi.getIndexName())) {
-                    throw new AwsException("ValidationException",
-                            "One or more parameter values were invalid: Duplicate index name: " + gsi.getIndexName(), 400);
-                }
-            }
-        }
-        if (lsis != null) {
-            for (LocalSecondaryIndex lsi : lsis) {
-                if (!indexNames.add(lsi.getIndexName())) {
-                    throw new AwsException("ValidationException",
-                            "One or more parameter values were invalid: Duplicate index name: " + lsi.getIndexName(), 400);
-                }
-            }
-        }
-        for (VectorIndexCreate create : vectorIndexCreates) {
-            if (!indexNames.add(create.index().getIndexName())) {
-                throw new AwsException("ValidationException",
-                        "One or more parameter values were invalid: Duplicate index name: "
-                        + create.index().getIndexName(), 400);
-            }
+        if (tableStore.get(storageKey).isPresent()) {
+            throw new AwsException("ResourceInUseException",
+                    "Table already exists: " + tableName, 400);
         }
 
         TableDefinition table = new TableDefinition(tableName, keySchema, attributeDefinitions,
@@ -893,26 +817,13 @@ public class DynamoDbService implements AccountPurgeable {
 
         if (gsis != null && !gsis.isEmpty()) {
             for (GlobalSecondaryIndex gsi : gsis) {
-                validateGsiKeySchemaArity(gsi);
                 gsi.setIndexArn(table.getTableArn() + "/index/" + gsi.getIndexName());
             }
             table.setGlobalSecondaryIndexes(new ArrayList<>(gsis));
         }
 
         if (lsis != null && !lsis.isEmpty()) {
-            String tablePk = table.getPartitionKeyName();
             for (LocalSecondaryIndex lsi : lsis) {
-                String lsiPk = lsi.getPartitionKeyName();
-                if (!tablePk.equals(lsiPk)) {
-                    throw new AwsException("ValidationException",
-                            "LocalSecondaryIndex partition key must match table partition key", 400);
-                }
-                if (lsi.getSortKeyNames().size() != 1) {
-                    throw new AwsException("ValidationException",
-                            "One or more parameter values were invalid: Local Secondary Index "
-                            + lsi.getIndexName() + " must have a sort key consisting of exactly "
-                            + "one scalar attribute", 400);
-                }
                 lsi.setIndexArn(table.getTableArn() + "/index/" + lsi.getIndexName());
             }
             table.setLocalSecondaryIndexes(new ArrayList<>(lsis));
@@ -954,23 +865,6 @@ public class DynamoDbService implements AccountPurgeable {
         }
         LOG.infov("Created table: {0} in region {1}", tableName, region);
         return table;
-    }
-
-    private void validateGsiKeySchemaArity(GlobalSecondaryIndex gsi) {
-        long hashCount = gsi.getKeySchema().stream().filter(k -> "HASH".equals(k.getKeyType())).count();
-        long rangeCount = gsi.getKeySchema().stream().filter(k -> "RANGE".equals(k.getKeyType())).count();
-        if (hashCount > MAX_MULTI_ATTRIBUTE_KEY_PART_SIZE) {
-            throw new AwsException("ValidationException",
-                    "One or more parameter values were invalid: Global secondary index "
-                    + gsi.getIndexName() + " must not have more than "
-                    + MAX_MULTI_ATTRIBUTE_KEY_PART_SIZE + " partition key (HASH) attributes", 400);
-        }
-        if (rangeCount > MAX_MULTI_ATTRIBUTE_KEY_PART_SIZE) {
-            throw new AwsException("ValidationException",
-                    "One or more parameter values were invalid: Global secondary index "
-                    + gsi.getIndexName() + " must not have more than "
-                    + MAX_MULTI_ATTRIBUTE_KEY_PART_SIZE + " sort key (RANGE) attributes", 400);
-        }
     }
 
     /**
@@ -3503,7 +3397,7 @@ public class DynamoDbService implements AccountPurgeable {
             }
         }
         requireIndexThroughputToMatchBilling(table, gsiCreates);
-        gsiCreates.forEach(this::validateGsiKeySchemaArity);
+        gsiCreates.forEach(gsi -> DynamoDbKeySchemaChecks.requireOrderedKeys(gsi.getKeySchema()));
 
         for (String gsiName : gsiDeletes) {
             if (table.findGsi(gsiName).isEmpty()) {
