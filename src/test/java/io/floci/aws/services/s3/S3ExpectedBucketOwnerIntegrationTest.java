@@ -3,7 +3,9 @@ package io.floci.aws.services.s3;
 import io.floci.aws.core.common.XmlParser;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.http.ContentType;
+import io.restassured.response.Response;
 import io.restassured.response.ValidatableResponse;
+import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -11,13 +13,14 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import static io.floci.aws.services.s3.S3RestFixtures.createBucket;
 import static io.floci.aws.services.s3.S3RestFixtures.putObject;
+import static io.floci.aws.testing.EnforcementFixtures.presignedQuery;
 import static io.floci.aws.testing.EnforcementFixtures.uniqueName;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
 
 /**
- * A request is refused when the bucket's owner is not the account it expects. Requests here are unsigned, so the
- * owner is the default account.
+ * A request is refused when the bucket's owner is not the account it expects. Requests here are unsigned, or
+ * presigned with a key of the default account, so the owner is the default account.
  */
 @QuarkusTest
 class S3ExpectedBucketOwnerIntegrationTest {
@@ -27,21 +30,23 @@ class S3ExpectedBucketOwnerIntegrationTest {
     private static final String SOURCE_EXPECTED = "x-amz-source-expected-bucket-owner";
 
     @ParameterizedTest
-    @CsvSource({"GET,/k.txt", "HEAD,/k.txt", "PUT,/k.txt", "DELETE,/k.txt", "GET,/k.txt?tagging", "HEAD,''",
-            "GET,?list-type=2", "GET,?versioning", "DELETE,?tagging", "DELETE,''"})
-    void aRequestThatExpectsAnotherOwnerIsRefusedAndChangesNothing(String method, String path) {
+    @CsvSource({"GET,/k.txt,false", "HEAD,/k.txt,false", "PUT,/k.txt,false", "DELETE,/k.txt,false",
+            "GET,/k.txt?tagging,false", "HEAD,'',false", "GET,?list-type=2,false", "GET,?versioning,false",
+            "DELETE,?tagging,false", "DELETE,'',false", "GET,/k.txt,true", "HEAD,/k.txt,true", "PUT,/k.txt,true",
+            "DELETE,/k.txt,true", "GET,'',true", "PUT,?tagging,true", "DELETE,'',true"})
+    void aRequestThatExpectsAnotherOwnerIsRefusedAndChangesNothing(String method, String path, boolean presigned) {
         String bucket = createBucket("owner");
         putObject(bucket, "k.txt", "body");
         String resource = "/" + bucket + path.replaceFirst("\\?.*", "");
 
-        ValidatableResponse refused = given().header(EXPECTED, OTHER).when().request(method, "/" + bucket + path)
+        ValidatableResponse refused = send(given(), method, "/" + bucket + path, EXPECTED, OTHER, presigned)
                 .then().statusCode(403);
         if (!"HEAD".equals(method)) {
             refused.contentType(ContentType.XML).body("Error.Code", equalTo("AccessDenied"))
                     .body("Error.Message", equalTo("Access Denied")).body("Error.Resource", equalTo(resource));
         }
 
-        given().header(EXPECTED, OWNER).when().get("/" + bucket + "/k.txt")
+        send(given(), "GET", "/" + bucket + "/k.txt", EXPECTED, OWNER, presigned)
                 .then().statusCode(200).body(equalTo("body"));
     }
 
@@ -73,6 +78,8 @@ class S3ExpectedBucketOwnerIntegrationTest {
         given().header(EXPECTED, owner).when().get("/" + bucket + "/k.txt")
                 .then().statusCode(400).body("Error.Code", equalTo("InvalidBucketOwnerAWSAccountID"))
                 .body("Error.Message", equalTo(message));
+        send(given(), "GET", "/" + bucket + "/k.txt", EXPECTED, owner, true)
+                .then().statusCode(400).body("Error.Code", equalTo("InvalidBucketOwnerAWSAccountID"));
         given().header(EXPECTED, owner).when().get("/" + bucket + "?ownershipControls")
                 .then().statusCode(400).body("Error.Code", equalTo("InvalidBucketOwnerAWSAccountID"));
         given().header(EXPECTED, owner).body("changed").when().put("/" + bucket + "/k.txt")
@@ -94,8 +101,8 @@ class S3ExpectedBucketOwnerIntegrationTest {
     }
 
     @ParameterizedTest
-    @ValueSource(booleans = {false, true})
-    void aCopyChecksTheOwnerOfItsSourceBucketToo(boolean part) {
+    @CsvSource({"false,false", "true,false", "false,true", "true,true"})
+    void aCopyChecksTheOwnerOfItsSourceBucketToo(boolean part, boolean presigned) {
         String bucket = createBucket("owner-copy");
         putObject(bucket, "src.txt", "source");
         String copy = "/" + bucket + "/dst.txt";
@@ -104,12 +111,25 @@ class S3ExpectedBucketOwnerIntegrationTest {
                     .extract().xmlPath().getString("InitiateMultipartUploadResult.UploadId");
         }
 
-        given().header("x-amz-copy-source", "/" + bucket + "/src.txt").header(SOURCE_EXPECTED, OTHER)
-                .when().put(copy).then().statusCode(403).body("Error.Code", equalTo("AccessDenied"))
+        send(given().header("x-amz-copy-source", "/" + bucket + "/src.txt"), "PUT", copy, SOURCE_EXPECTED, OTHER,
+                presigned).then().statusCode(403).body("Error.Code", equalTo("AccessDenied"))
                 .body("Error.Resource", equalTo("/" + bucket + "/src.txt"));
         given().when().head("/" + bucket + "/dst.txt").then().statusCode(404);
-        given().header("x-amz-copy-source", "/" + bucket + "/src.txt").header(SOURCE_EXPECTED, OWNER)
-                .when().put(copy).then().statusCode(200);
+        send(given().header("x-amz-copy-source", "/" + bucket + "/src.txt"), "PUT", copy, SOURCE_EXPECTED, OWNER,
+                presigned).then().statusCode(200);
+    }
+
+    /**
+     * The signature's own parameters name no sub-resource, whether the owner is sent as a header or beside them. In
+     * us-east-1 the owner may create the bucket again.
+     */
+    @Test
+    void aPresignedCreateBucketIgnoresTheExpectedOwner() {
+        String bucket = createBucket("owner-presigned-create");
+
+        given().urlEncodingEnabled(false).header(EXPECTED, OTHER)
+                .when().put("/" + bucket + "?" + presignedQuery("test", "s3")).then().statusCode(200);
+        send(given(), "PUT", "/" + bucket, EXPECTED, OTHER, true).then().statusCode(200);
     }
 
     /** Through an access point the expected owner is still the bucket's, here for a read and for a copy's source. */
@@ -131,5 +151,19 @@ class S3ExpectedBucketOwnerIntegrationTest {
                 .when().put("/" + bucket + "/copy.txt").then().statusCode(403);
         given().header("x-amz-copy-source", object).header(SOURCE_EXPECTED, OWNER)
                 .when().put("/" + bucket + "/copy.txt").then().statusCode(200);
+    }
+
+    /**
+     * Sends {@code owner} in the header {@code name} or, presigned, in the query parameter the Go and JavaScript
+     * SDKs' presigners make of it.
+     */
+    private static Response send(RequestSpecification request, String method, String path, String name, String owner,
+                                 boolean presigned) {
+        request.urlEncodingEnabled(false);
+        if (!presigned) {
+            return request.header(name, owner).when().request(method, path);
+        }
+        return request.when().request(method, path + (path.contains("?") ? "&" : "?") + presignedQuery("test", "s3")
+                + "&" + name + "=" + owner);
     }
 }

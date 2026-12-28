@@ -166,6 +166,7 @@ public class S3Controller {
 
     /** The header a CopyObject names whether it copies the source's annotations in, as botocore sends it. */
     private static final String ANNOTATION_DIRECTIVE = "x-amz-object-annotation-directive";
+    private static final String SOURCE_EXPECTED_BUCKET_OWNER = "x-amz-source-expected-bucket-owner";
     private static final String DELETE_OBJECTS = "s3:DeleteObjects";
     /** The header and POST form field a write chooses its S3 Bucket Key in. */
     private static final String BUCKET_KEY_HEADER = "x-amz-server-side-encryption-bucket-key-enabled";
@@ -5548,7 +5549,8 @@ public class S3Controller {
      * {@link IamEnforcementFilter}'s own bypass rules. Each companion the generated table gives
      * {@code operation} on the source ({@link IamAuthorizedActions.Companion#source}) that the request sets is
      * checked on it as well, as the source's version where the copy names one. A read that is allowed is still
-     * refused when the bucket's owner is not the one {@code x-amz-source-expected-bucket-owner} names.
+     * refused when the bucket's owner is not the one {@code x-amz-source-expected-bucket-owner} names, sent as a
+     * header or in a presigned URL's query.
      */
     private void authorizeCopySourceRead(HttpHeaders httpHeaders, UriInfo uriInfo, String operation,
                                          CopySourceRef source, S3Service.RequestAuthorization authorization) {
@@ -5583,7 +5585,8 @@ public class S3Controller {
                     authorization);
         }
         s3Service.requireExpectedBucketOwner(source.bucket(), source.objectKey(),
-                httpHeaders.getHeaderString("x-amz-source-expected-bucket-owner"));
+                UrlEncodedTags.headerOrQuery(httpHeaders.getHeaderString(SOURCE_EXPECTED_BUCKET_OWNER),
+                        ResteasyRequests.queryParameters(uriInfo), SOURCE_EXPECTED_BUCKET_OWNER));
     }
 
     /**
