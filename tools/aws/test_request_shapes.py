@@ -41,6 +41,7 @@ import regen_bedrock_shapes
 import regen_ce_shapes
 import regen_cloudcontrol_shapes
 import regen_codeartifact_shapes
+import regen_codebuild_constraint_shapes
 import regen_cognito_identity_shapes
 import regen_cognito_shapes
 import regen_control_catalog_shapes
@@ -610,6 +611,8 @@ def test_build_constraints_output_is_stable():
     (regen_ce_shapes, "ce/2017-10-25", "ce-request-shapes.json", {}),
     (regen_cloudcontrol_shapes, "cloudcontrol/2021-09-30", "cloudcontrol-request-shapes.json",
      {"prepare": regen_cloudcontrol_shapes.prepare}),
+    (regen_codebuild_constraint_shapes, "codebuild/2016-10-06", "codebuild-request-constraints.json",
+     {"prepare": regen_codebuild_constraint_shapes.prepare}),
     (regen_tagging_shapes, "resourcegroupstaggingapi/2017-01-26", "tagging-request-shapes.json", {}),
     (regen_route53_shapes, "route53/2013-04-01", "route53-request-shapes.json",
      {"extend": regen_route53_shapes.add_xml_names}),
@@ -805,6 +808,7 @@ def test_amplify_gen3_lists_enum_values_in_the_order_aws_quotes():
     regen_route53_shapes,
     regen_control_catalog_shapes,
     regen_cloudcontrol_shapes,
+    regen_codebuild_constraint_shapes,
     regen_mwaa_shapes,
     regen_kinesisanalytics_shapes,
     regen_textract_shapes,

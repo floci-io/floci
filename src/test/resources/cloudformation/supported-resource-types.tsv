@@ -76,6 +76,7 @@ AWS::CloudWatch::Dashboard	CloudWatchDashboardCfnProvisioner
 AWS::CloudWatch::OTelEnrichment	CloudWatchOTelEnrichmentCfnProvisioner
 AWS::CloudWatch::ResourceMetricsConfiguration	CloudWatchResourceMetricsConfigurationCfnProvisioner
 AWS::CodeBuild::Project	CodeBuildCfnProvisioner
+AWS::CodeBuild::SourceCredential	CodeBuildSourceCredentialCfnProvisioner
 AWS::CodeDeploy::Application	CodeDeployCfnProvisioner
 AWS::CodeDeploy::DeploymentConfig	CodeDeployCfnProvisioner
 AWS::CodeDeploy::DeploymentGroup	CodeDeployDeploymentGroupCfnProvisioner

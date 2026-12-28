@@ -737,6 +737,14 @@ final class CfnPropertyTypes {
         return new AwsException("InvalidRequest", "Model validation failed (" + violations, 400);
     }
 
+    /** {@code value} of the resource's own property {@code name}, refused as the model does when it is missing. */
+    static String requireText(String name, String value) {
+        if (value == null || value.isBlank()) {
+            throw modelValidation("#: required key [" + name + "] not found)");
+        }
+        return value;
+    }
+
     static AwsException templateMismatch(String property, String expected, String found) {
         return new AwsException("ValidationError", "Property [" + property + "] expected type: "
                 + expected + ", found: " + found, 400);

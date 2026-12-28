@@ -271,6 +271,9 @@
   "AWS::CodeBuild::Project": [
     "Name"
   ],
+  "AWS::CodeBuild::SourceCredential": [
+    "ServerType"
+  ],
   "AWS::CodeDeploy::Application": [
     "ApplicationName",
     "ComputePlatform"
