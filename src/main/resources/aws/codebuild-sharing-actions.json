@@ -1,0 +1,24 @@
+{
+  "_source": {
+    "pages": [
+      "https://docs.aws.amazon.com/codebuild/latest/userguide/project-sharing.md",
+      "https://docs.aws.amazon.com/codebuild/latest/userguide/report-groups-sharing.md"
+    ],
+    "fetcher": "tools/aws/fetch_codebuild_sharing_actions.py",
+    "retrieved": "2026-12-28",
+    "note": "The actions the policies the AWS CodeBuild User Guide shares a resource with allow, by the resource type of the ARN the policy names."
+  },
+  "actions": {
+    "project": [
+      "codebuild:BatchGetBuilds",
+      "codebuild:BatchGetProjects",
+      "codebuild:ListBuildsForProject"
+    ],
+    "report-group": [
+      "codebuild:BatchGetReportGroups",
+      "codebuild:BatchGetReports",
+      "codebuild:DescribeTestCases",
+      "codebuild:ListReportsForReportGroup"
+    ]
+  }
+}

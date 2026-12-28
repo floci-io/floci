@@ -1,8 +1,6 @@
 package io.floci.aws.services.amplifygen3;
 
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.amplifygen3.model.Gen3Environment;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
 import org.junit.jupiter.api.BeforeEach;
@@ -47,8 +45,7 @@ class AmplifyGen3ServiceTest {
     @BeforeEach
     void setUp() {
         logs = mock(CloudWatchLogsService.class);
-        service = new AmplifyGen3Service(AccountAwareStorageBackend.inMemory("000000000000"),
-                logs, new RegionResolver(REGION, "000000000000"),
+        service = AmplifyGen3TestService.create("000000000000", REGION, logs,
                 Clock.fixed(Instant.parse("2026-12-28T00:00:00Z"), ZoneOffset.UTC));
     }
 

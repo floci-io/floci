@@ -1,17 +1,10 @@
 package io.floci.aws.services.redshift;
 
-import io.floci.aws.testing.DockerAvailability;
-import io.floci.aws.testing.RedshiftTestCluster;
 import io.quarkus.test.junit.QuarkusTest;
-import jakarta.inject.Inject;
-import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.Assumptions;
-import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 
 import java.sql.Connection;
-import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Duration;
@@ -26,37 +19,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /** The date and time functions PostgreSQL does not have, with the examples of the Amazon Redshift documentation. */
 @QuarkusTest
 @EnabledIfSystemProperty(named = "nightly.checks.enabled", matches = "true")
-class RedshiftDateTimeFunctionsDockerNightlyIntegrationTest {
-
-    @Inject
-    RedshiftService service;
-
-    private RedshiftTestCluster cluster;
-
-    @BeforeAll
-    static void requireDocker() throws InterruptedException {
-        Assumptions.assumeTrue(DockerAvailability.isAvailable(),
-                "Docker daemon must be available for Redshift integration tests");
-    }
-
-    @AfterEach
-    void cleanUp() {
-        if (cluster != null) {
-            cluster.close();
-        }
-    }
+class RedshiftDateTimeFunctionsDockerNightlyIntegrationTest extends RedshiftSqlFunctionsTestSupport {
 
     private Connection connect() throws SQLException {
-        cluster = RedshiftTestCluster.create(service, "datetime");
-        return cluster.connect(RedshiftTestCluster.MASTER_USER);
-    }
-
-    /** The value of an expression as the database writes it, so a result does not depend on how the driver reads its type. */
-    private static String text(Statement statement, String expression) throws SQLException {
-        try (ResultSet rows = statement.executeQuery("SELECT (" + expression + ")::varchar")) {
-            assertTrue(rows.next(), expression);
-            return rows.getString(1);
-        }
+        return connect("datetime");
     }
 
     @Test

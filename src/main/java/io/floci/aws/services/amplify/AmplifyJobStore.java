@@ -196,7 +196,7 @@ public class AmplifyJobStore {
         return bucket(job.accountId(), job.region());
     }
 
-    static String bucket(String accountId, String region) {
+    public static String bucket(String accountId, String region) {
         return "floci-" + accountId + "-" + region + "-amplify";
     }
 

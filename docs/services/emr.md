@@ -319,10 +319,15 @@ its files inflated, lacks either file, holds a key or certificate that cannot be
 certificate's keeps the node from starting, so the step that started it fails ("The step could not start: ..."), where
 EMR fails the cluster as it starts. A private key a passphrase protects fails in AWS's words, "Failed to read the
 private key from /emr/instance-controller/emr-encryption/privateKey.pem" ("Using PEM certificates"); the other failures
-are in Floci's, as AWS documents none. A step's own container holds neither the key stores nor the files that name them.
-Certificates that EMR makes itself (`EMR`) or that a Java class of the customer's provides (`Custom`) are not made, so a
-cluster with them has Spark's AES and no TLS. The TLS of the other endpoints certificates are for, Spark's own UI on
-port 4440 among them, is not applied; the endpoints that use SASL also need Kerberos, which Floci does not run.
+are in Floci's, as AWS documents none. A step's own container, a notebook execution's, and those of the cluster's Livy,
+Zeppelin, Oozie and HiveServer2 servers, which on EMR run on the primary node, get the same files before they start,
+with the `ssl-server.xml` and `ssl-client.xml` in `/etc/hadoop/conf` as well, where the Release Guide has a HiveServer2
+client on that node read the trust store and its password with `sed` and `awk` ("In-transit encryption in HiveServer2"),
+each property's name and value on lines of their own, as those commands take them to be; their Hadoop, Hive's included,
+takes those two files. Certificates that EMR makes itself (`EMR`) or that a Java class of the customer's provides
+(`Custom`) are not made, so a cluster with them has Spark's AES and no TLS. The TLS of the other endpoints certificates
+are for, Spark's own UI on port 4440 among them, is not applied; the endpoints that use SASL also need Kerberos, which
+Floci does not run.
 A cluster made with `RunJobFlow`'s uniform form, `MasterInstanceType`, `SlaveInstanceType` and `InstanceCount` in place
 of `InstanceGroups` or `InstanceFleets`, gets the instance groups that form describes: "If the value is 1, the same
 instance serves as both the master and core and task node. If the value is greater than 1, one instance is the master

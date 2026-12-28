@@ -5,8 +5,10 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.amplifygen3.model.Gen3App;
+import io.floci.aws.services.amplifygen3.model.Gen3Deployment;
 import io.floci.aws.services.amplifygen3.model.Gen3Environment;
 import io.floci.aws.services.amplifygen3.model.Gen3Environment.Variable;
+import io.floci.aws.services.amplifygen3.model.Gen3SourceUpload;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.DELETE;
 import jakarta.ws.rs.GET;
@@ -38,13 +40,18 @@ public class AmplifyGen3Controller {
     private static final String ENVIRONMENT = "/apps/{appName}/environments/{environmentName}";
 
     private final AmplifyGen3Service service;
+    private final Gen3SourceUploads uploads;
+    private final Gen3Deployments deployments;
     private final RegionResolver regionResolver;
     private final ObjectMapper objectMapper;
 
     @Inject
-    public AmplifyGen3Controller(AmplifyGen3Service service, RegionResolver regionResolver,
+    public AmplifyGen3Controller(AmplifyGen3Service service, Gen3SourceUploads uploads,
+                                 Gen3Deployments deployments, RegionResolver regionResolver,
                                  ObjectMapper objectMapper) {
         this.service = service;
+        this.uploads = uploads;
+        this.deployments = deployments;
         this.regionResolver = regionResolver;
         this.objectMapper = objectMapper;
     }
@@ -158,6 +165,138 @@ public class AmplifyGen3Controller {
                                        @QueryParam("nextToken") String nextToken) {
         return page("Violations", service.listPlanViolations(targetPlan, size(maxResults), nextToken),
                 this::violationNode);
+    }
+
+    @POST
+    @Path("/source-uploads")
+    public Response createSourceUpload(@Context HttpHeaders headers, String body) {
+        Gen3SourceUpload upload = uploads.create(members(body), region(headers));
+        ObjectNode answer = object().put("SourceUploadId", upload.id());
+        answer.set("ZipUpload", zipNode(upload));
+        return ok(answer.put("UploadExpiresAt", upload.expiresAt()));
+    }
+
+    @GET
+    @Path("/source-uploads")
+    public Response listSourceUploads(@Context HttpHeaders headers, @QueryParam("maxResults") String maxResults,
+                                      @QueryParam("nextToken") String nextToken) {
+        String region = region(headers);
+        return page("SourceUploads", uploads.list(size(maxResults), nextToken, region),
+                upload -> uploadNode(upload, region));
+    }
+
+    @GET
+    @Path("/source-uploads/{sourceUploadId}")
+    public Response getSourceUpload(@Context HttpHeaders headers, @PathParam("sourceUploadId") String id) {
+        String region = region(headers);
+        Gen3SourceUpload upload = uploads.get(id, region);
+        ObjectNode answer = uploadNode(upload, region);
+        answer.set("ZipUpload", zipNode(upload));
+        return ok(answer);
+    }
+
+    @DELETE
+    @Path("/source-uploads/{sourceUploadId}")
+    public Response deleteSourceUpload(@Context HttpHeaders headers, @PathParam("sourceUploadId") String id) {
+        uploads.delete(id, region(headers));
+        return Response.noContent().build();
+    }
+
+    @POST
+    @Path(ENVIRONMENT + "/deployments")
+    public Response createDeployment(@Context HttpHeaders headers, @PathParam("appName") String appName,
+                                     @PathParam("environmentName") String name, String body) {
+        Gen3Deployment deployment = deployments.create(appName, name, members(body), region(headers));
+        return ok(object().put("DeploymentId", deployment.id()).put("DeploymentArn", deployment.arn())
+                .put("Status", deployment.status()));
+    }
+
+    @GET
+    @Path(ENVIRONMENT + "/deployments")
+    public Response listDeploymentsForEnvironment(@Context HttpHeaders headers, @PathParam("appName") String appName,
+                                                  @PathParam("environmentName") String name,
+                                                  @QueryParam("maxResults") String maxResults,
+                                                  @QueryParam("nextToken") String nextToken) {
+        return page("Deployments", deployments.list(appName, name, size(maxResults), nextToken, region(headers)),
+                this::deploymentNode);
+    }
+
+    @GET
+    @Path("/apps/{appName}/deployments")
+    public Response listDeploymentsForApp(@Context HttpHeaders headers, @PathParam("appName") String appName,
+                                          @QueryParam("maxResults") String maxResults,
+                                          @QueryParam("nextToken") String nextToken) {
+        return page("Deployments", deployments.list(appName, size(maxResults), nextToken, region(headers)),
+                this::deploymentNode);
+    }
+
+    @GET
+    @Path(ENVIRONMENT + "/deployments/{deploymentId}")
+    public Response getDeployment(@Context HttpHeaders headers, @PathParam("appName") String appName,
+                                  @PathParam("environmentName") String name, @PathParam("deploymentId") String id) {
+        Gen3Deployment deployment = deployments.get(appName, name, id, region(headers));
+        ObjectNode node = deploymentNode(deployment);
+        ArrayNode variables = node.putArray("EnvironmentVariables");
+        deployment.variables().entrySet().forEach(variable -> variables.add(variableNode(variable)));
+        ObjectNode step = node.putObject("Steps").putObject("Deploy").put("Status", switch (deployment.status()) {
+            case Gen3Deployment.QUEUED, Gen3Deployment.CANCELLED -> "NOT_STARTED";
+            case Gen3Deployment.EXPIRED -> Gen3Deployment.SUCCEEDED;
+            default -> deployment.status();
+        });
+        times(step, deployment);
+        return ok(node);
+    }
+
+    @DELETE
+    @Path(ENVIRONMENT + "/deployments/{deploymentId}")
+    public Response deleteDeployment(@Context HttpHeaders headers, @PathParam("appName") String appName,
+                                     @PathParam("environmentName") String name,
+                                     @PathParam("deploymentId") String id) {
+        deployments.delete(appName, name, id, region(headers));
+        return ok(object());
+    }
+
+    private ObjectNode deploymentNode(Gen3Deployment deployment) {
+        ObjectNode node = object().put("AppName", deployment.appName()).put("DeploymentId", deployment.id())
+                .put("DeploymentArn", deployment.arn()).put("EnvironmentName", deployment.environmentName());
+        node.putObject("SourceConfig").putObject("ManualUploadSource")
+                .put("SourceUploadId", deployment.sourceUploadId()).put("SourceType", deployment.sourceType());
+        if (deployment.description() != null) {
+            node.put("Description", deployment.description());
+        }
+        node.put("Status", deployment.status());
+        if (Gen3Deployment.SUCCEEDED.equals(deployment.status())) {
+            node.put("DomainName", deployment.id() + "--" + deployment.appName() + ".amplify.app");
+        }
+        node.put("CreatedAt", deployment.createdAt());
+        times(node, deployment);
+        if (deployment.expiredAt() != null) {
+            node.put("ExpiredAt", deployment.expiredAt());
+        }
+        if (deployment.reasonCode() != null) {
+            node.put("StatusReason", deployment.reason()).put("StatusReasonCode", deployment.reasonCode());
+        }
+        return node;
+    }
+
+    /** A deployment cancelled before it started has an end and no start, which its step then has neither of. */
+    private static void times(ObjectNode node, Gen3Deployment deployment) {
+        if (deployment.startedAt() != null) {
+            node.put("StartedAt", deployment.startedAt());
+        }
+        if (deployment.endedAt() != null && (deployment.startedAt() != null || node.has("CreatedAt"))) {
+            node.put("EndedAt", deployment.endedAt());
+        }
+    }
+
+    private ObjectNode uploadNode(Gen3SourceUpload upload, String region) {
+        return object().put("SourceUploadId", upload.id()).put("CreatedAt", upload.createdAt())
+                .put("UploadExpiresAt", upload.expiresAt()).put("SizeInBytes", uploads.size(upload, region));
+    }
+
+    private ObjectNode zipNode(Gen3SourceUpload upload) {
+        return object().put("Digest", upload.digest()).put("UploadUrl", upload.url())
+                .put("UrlExpiresAt", upload.expiresAt());
     }
 
     private ObjectNode appNode(Gen3App app) {

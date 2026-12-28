@@ -46,6 +46,7 @@ AWS::CloudFront::PublicKey	update not yet on the engine's changes (#6606)
 AWS::CloudFront::ResponseHeadersPolicy	update not yet on the engine's changes (#6606)
 AWS::CloudWatch::Alarm	update not yet on the engine's changes (#6606)
 AWS::CodeBuild::Project	wholesale request builder: the whole property node goes to the service
+AWS::CodeBuild::SourceCredential	imports over the credential whose ARN the stack holds, whatever the template changed
 AWS::CodePipeline::CustomActionType	wholesale request builder: the whole property node goes to the service
 AWS::CodePipeline::Pipeline	wholesale request builder: the whole property node goes to the service
 AWS::CodePipeline::Webhook	wholesale request builder: the whole property node goes to the service

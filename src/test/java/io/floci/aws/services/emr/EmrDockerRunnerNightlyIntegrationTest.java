@@ -476,6 +476,14 @@ class EmrDockerRunnerNightlyIntegrationTest {
         ContainerExec.Result tezUiHttp = trustingCertificate(core,
                 "! curl -s -m 20 -o /dev/null \"http://$FLOCI_HDFS_HOST:8080/tez-ui/\"");
         assertEquals(0, tezUiHttp.exitCode(), tezUiHttp.summary());
+        // A step, which on EMR runs on the primary node, finds the trust store as the Release Guide's commands for a
+        // HiveServer2 client there read it out of /etc/hadoop/conf/ssl-server.xml, and its Hadoop takes the files.
+        assertEquals("COMPLETED", runStep("command-runner.jar", "bash", "-c", "TRUSTSTORE_PATH=$(sed -n"
+                + " '/ssl.server.truststore.location/,+2p' /etc/hadoop/conf/ssl-server.xml | awk -F \"[><]\""
+                + " '/value/{print $3}') && TRUSTSTORE_PASSWORD=$(sed -n '/ssl.server.truststore.password/,+2p'"
+                + " /etc/hadoop/conf/ssl-server.xml | awk -F \"[><]\" '/value/{print $3}')"
+                + " && keytool -list -keystore \"$TRUSTSTORE_PATH\" -storepass \"$TRUSTSTORE_PASSWORD\""
+                + " | grep -q trustedCertEntry && [ -f \"$HADOOP_CONF_DIR/ssl-client.xml\" ]"));
         // A Hive query's Tez application master, on the core node, logs its DAG to the timeline server over TLS,
         // trusting the certificates as the node's Hadoop configuration says. Its second query's reducer fetches its
         // input from Tez's own shuffle handler on the node over HTTP, as on EMR, beside MapReduce's TLS one; local
