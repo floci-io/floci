@@ -54,6 +54,7 @@ import io.floci.aws.services.ec2.model.Tag;
 import io.floci.aws.services.ec2.net.VpcNetworkManager;
 import io.floci.aws.services.ec2.portforward.Ec2PortForwardManager;
 import io.floci.aws.services.ecr.registry.EcrRegistryManager;
+import io.floci.aws.services.eks.model.AccessConfig;
 import io.floci.aws.services.eks.model.BlockStorage;
 import io.floci.aws.services.eks.model.CertificateAuthority;
 import io.floci.aws.services.eks.model.Cluster;
@@ -916,6 +917,75 @@ class EksClusterManagerTest {
 
             assertEquals("cid-new", cluster.getContainerId());
             verify(lifecycleManager, never()).removeVolume(anyString());
+        }
+
+        /**
+         * A node from before its API server asked the access-entries webhooks, of a cluster whose access entries
+         * decide who its callers are, is replaced on its volume, and the new node carries the label: on the old one,
+         * every IAM caller of the cluster's account is the legacy cluster-admin identity, whatever its entries say.
+         */
+        @Test
+        void replacesASurvivorThatDoesNotAskTheAccessEntriesWebhooks(@TempDir Path dataPath) {
+            accessEntries(true, true);
+            // The replacement writes the webhooks' kubeconfigs under the data path.
+            when(config.services().eks().dataPath()).thenReturn(dataPath.toString());
+            when(lifecycleManager.findByName("floci-eks-demo")).thenReturn(Optional.of(
+                    survivorAskingAccessEntries("cid-old", null)));
+            when(lifecycleManager.adopt(eq("cid-old"), eq(List.of(6443)), any()))
+                    .thenReturn(new ContainerInfo("cid-old", Map.of(), Map.of(6443, 6440)));
+            stubFreshStart("cid-new", 6440);
+
+            Cluster cluster = accessEntriesCluster("API_AND_CONFIG_MAP");
+            manager.restoreCluster(cluster);
+
+            assertEquals("cid-new", cluster.getContainerId());
+            verify(lifecycleManager, never()).removeVolume(anyString());
+            verify(builder).withLabels(Map.of("io.floci.eks.access-entries-webhook", "true"));
+        }
+
+        /**
+         * A node that asks the access-entries webhooks is kept, as is one of a cluster whose access entries don't
+         * decide who its callers are: without the token webhook, without IAM enforcement, or in CONFIG_MAP mode.
+         */
+        @ParameterizedTest(name = "webhook {0}, enforcement {1}, {2}, label {3}")
+        @CsvSource(value = {
+            "true,  true,  API,        true",
+            "false, true,  API,        NULL",
+            "true,  false, API,        NULL",
+            "true,  true,  CONFIG_MAP, NULL"
+        }, nullValues = "NULL")
+        void keepsASurvivorThatAsksThemOrWhoseAccessEntriesDoNotDecide(boolean webhook, boolean enforcement,
+                                                                       String mode, String label) {
+            accessEntries(webhook, enforcement);
+            when(lifecycleManager.findByName("floci-eks-demo")).thenReturn(Optional.of(
+                    survivorAskingAccessEntries("cid-1", label)));
+            when(lifecycleManager.adopt(eq("cid-1"), eq(List.of(6443)), any()))
+                    .thenReturn(new ContainerInfo("cid-1", Map.of(), Map.of(6443, 6440)));
+
+            Cluster cluster = accessEntriesCluster(mode);
+            manager.restoreCluster(cluster);
+
+            assertEquals("cid-1", cluster.getContainerId());
+            verify(lifecycleManager, never()).create(any());
+        }
+
+        private void accessEntries(boolean webhook, boolean enforcement) {
+            when(config.services().eks().iamAuthWebhook()).thenReturn(webhook);
+            EmulatorConfig.IamServiceConfig iam = Mockito.mock(EmulatorConfig.IamServiceConfig.class);
+            when(config.services().iam()).thenReturn(iam);
+            when(iam.enforcementEnabled()).thenReturn(enforcement);
+        }
+
+        private Cluster accessEntriesCluster(String authenticationMode) {
+            Cluster cluster = cluster();
+            cluster.setAccessConfig(new AccessConfig(authenticationMode, true));
+            return cluster;
+        }
+
+        private Container survivorAskingAccessEntries(String id, String label) {
+            return containerFromJson("{\"Id\":\"" + id + "\",\"Labels\":{"
+                    + "\"io.floci.eks.node-capacity\":\"m5.large:unbounded\",\"io.floci.eks.shared-mounts\":\"true\""
+                    + (label == null ? "" : ",\"io.floci.eks.access-entries-webhook\":\"" + label + "\"") + "}}");
         }
 
         /** A node that dials kubelets directly is kept, as is any node of a cluster without Auto Mode compute. */

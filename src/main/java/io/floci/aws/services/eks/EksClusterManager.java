@@ -198,6 +198,11 @@ public class EksClusterManager
     static final String SERVICE_LB_LABEL = "io.floci.eks.service-lb";
     /** On a node whose API server dials kubelets directly ({@code --egress-selector-mode=disabled}): {@code disabled}. */
     static final String EGRESS_SELECTOR_LABEL = "io.floci.eks.egress-selector";
+    /**
+     * On a node whose API server asks the token webhook's access-entries route and the authorization webhook:
+     * {@code true}. A node from before the label asks neither, so its callers keep the legacy identity.
+     */
+    static final String ACCESS_ENTRIES_WEBHOOK_LABEL = "io.floci.eks.access-entries-webhook";
     private static final Pattern HOSTNAME = Pattern.compile(
             "[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*");
 
@@ -1425,6 +1430,7 @@ public class EksClusterManager
                     serverArgs.add("--kube-apiserver-arg=authorization-webhook-config-file="
                             + AUTHORIZATION_WEBHOOK_CONFIG_PATH);
                     serverArgs.add("--kube-apiserver-arg=authorization-webhook-version=v1");
+                    specBuilder.withLabels(Map.of(ACCESS_ENTRIES_WEBHOOK_LABEL, "true"));
                 } else {
                     webhookLocalFile = null;
                     authorizationWebhookLocalFile = null;
@@ -1666,7 +1672,14 @@ public class EksClusterManager
         // port-forward fail: with Auto Mode compute on, it's replaced too. Without it, no such node can join.
         boolean egressTunnelled = computeOn(cluster) && (existingLabels == null
                 || !"disabled".equals(existingLabels.get(EGRESS_SELECTOR_LABEL)));
-        if (capacityChanged || privateMounts || serviceLbChanged || egressTunnelled || onAnotherNetwork(existing.get())
+        // A node from before its API server asked the access-entries webhooks authenticates every IAM caller of the
+        // cluster's account as the legacy cluster-admin identity: where access entries decide who callers are, it's
+        // replaced too, so its callers are the identities their entries name, as on a cluster created now.
+        boolean entriesUnasked = config.services().eks().iamAuthWebhook()
+                && EksWorkerAuthentication.entriesApply(config, cluster) && (existingLabels == null
+                || !"true".equals(existingLabels.get(ACCESS_ENTRIES_WEBHOOK_LABEL)));
+        if (capacityChanged || privateMounts || serviceLbChanged || egressTunnelled || entriesUnasked
+                || onAnotherNetwork(existing.get())
                 || !endpointHost.equals(certificateHost(existingLabels)) || podNetworkChanged(cluster, existingLabels)
                 || registryMirrorChanged(cluster, existingLabels) || privateEndpointUnnamed(cluster, existingLabels)) {
             replaceClusterContainer(cluster, null);
