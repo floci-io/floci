@@ -28,6 +28,7 @@ class AwsResetPreservedPathsTest {
         when(config.services().ec2().managedPrefixListCatalogPath()).thenReturn(empty);
         when(config.services().appsync().trustedCognitoPoolsFile()).thenReturn(blank);
         when(config.storage().regionMigrationFile()).thenReturn(empty);
+        when(config.docker().dockerConfigPath()).thenReturn(blank);
 
         assertEquals(Set.of(Path.of("/data", "pricing")), new AwsResetPreservedPaths(config).paths());
     }

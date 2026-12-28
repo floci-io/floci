@@ -31,7 +31,8 @@ public class AwsResetPreservedPaths implements ResetPreservedPaths {
                         config.services().iam().partnerPermissionBoundariesPath(),
                         config.services().ec2().managedPrefixListCatalogPath(),
                         config.services().appsync().trustedCognitoPoolsFile(),
-                        config.storage().regionMigrationFile())
+                        config.storage().regionMigrationFile(),
+                        config.docker().dockerConfigPath())
                 .flatMap(Optional::stream)
                 .filter(value -> !value.isBlank())
                 .map(Path::of)

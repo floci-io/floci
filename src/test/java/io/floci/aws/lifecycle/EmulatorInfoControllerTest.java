@@ -333,6 +333,8 @@ class EmulatorInfoControllerTest {
         Path prefixLists = Files.writeString(tempDir.resolve("managed-prefix-lists.json"), "{}");
         Path cognitoPools = Files.writeString(tempDir.resolve("trusted-cognito-pools.json"), "{}");
         Path regionMigration = Files.writeString(tempDir.resolve("region-migration.json"), "{}");
+        Path dockerConfigDir = Files.createDirectories(tempDir.resolve("docker"));
+        Path dockerLogins = Files.writeString(dockerConfigDir.resolve("config.json"), "{}");
         EmulatorConfig resetConfig = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(resetConfig.storage().persistentPath()).thenReturn(tempDir.toString());
         when(resetConfig.aiMockConfigFile()).thenReturn(Optional.of(aiFixture.toString()));
@@ -345,6 +347,7 @@ class EmulatorInfoControllerTest {
         when(resetConfig.services().appsync().trustedCognitoPoolsFile())
                 .thenReturn(Optional.of(cognitoPools.toString()));
         when(resetConfig.storage().regionMigrationFile()).thenReturn(Optional.of(regionMigration.toString()));
+        when(resetConfig.docker().dockerConfigPath()).thenReturn(Optional.of(dockerConfigDir.toString()));
         when(resettables.iterator()).thenReturn(List.<Resettable>of().iterator());
         when(containerTeardowns.iterator()).thenReturn(List.<ContainerTeardown>of().iterator());
 
@@ -366,6 +369,7 @@ class EmulatorInfoControllerTest {
         assertTrue(Files.exists(prefixLists));
         assertTrue(Files.exists(cognitoPools));
         assertTrue(Files.exists(regionMigration));
+        assertTrue(Files.exists(dockerLogins));
     }
 
     private StorageSettings persistentSettings() {

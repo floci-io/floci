@@ -48,8 +48,13 @@ curl -s http://localhost:4566/_floci/health
 Reset also removes persisted JSON stores and WAL files for services not used since startup. It keeps the local CA,
 cached AWS price lists under `<persistent-path>/pricing`, and the files set in `AI_MOCK_CONFIG`, `SFN_MOCK_CONFIG`,
 the Pricing snapshot path, `FLOCI_SERVICES_IAM_PARTNER_PERMISSION_BOUNDARIES_PATH`,
-`FLOCI_SERVICES_EC2_MANAGED_PREFIX_LIST_CATALOG_PATH`, `FLOCI_SERVICES_APPSYNC_TRUSTED_COGNITO_POOLS_FILE` and
-`FLOCI_STORAGE_REGION_MIGRATION_FILE`, so there is no need to replace the data volume or trust a new CA.
+`FLOCI_SERVICES_EC2_MANAGED_PREFIX_LIST_CATALOG_PATH`, `FLOCI_SERVICES_APPSYNC_TRUSTED_COGNITO_POOLS_FILE`,
+`FLOCI_STORAGE_REGION_MIGRATION_FILE` and the `FLOCI_DOCKER_DOCKER_CONFIG_PATH` directory, so there is no need to
+replace the data volume, trust a new CA or log in to registries again.
+
+Reset keeps the Region migration file but can delete the stores its mappings name. A service not used since startup,
+such as AppConfig, then fails its next call with a missing migration source. Unset
+`FLOCI_STORAGE_REGION_MIGRATION_FILE` and restart Floci after a reset.
 
 ## TLS certificate
 
