@@ -22,13 +22,19 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeFormatterBuilder;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 @Path("/")
 @Produces(MediaTypes.APPLICATION_JSON_UTF8)
 @Consumes(MediaType.APPLICATION_JSON)
 public class DetectiveController {
+    private static final DateTimeFormatter MILLISECONDS = new DateTimeFormatterBuilder().appendInstant(3).toFormatter();
+
     private final DetectiveService service;
     private final RegionResolver regionResolver;
     private final ObjectMapper objectMapper;
@@ -63,6 +69,28 @@ public class DetectiveController {
     }
 
     @POST
+    @Path("/graph")
+    public Response createGraph(@Context HttpHeaders headers, String body) {
+        JsonNode request = parse(body);
+        JsonNode requested = request.path("Tags");
+        DetectiveService.rejectReservedKeys(requested);
+        DetectiveRequestShapes.check("CreateGraph", request);
+        Map<String, String> tags = new LinkedHashMap<>();
+        requested.properties().forEach(tag -> tags.put(tag.getKey(), tag.getValue().stringValue()));
+        return Response.ok(objectMapper.createObjectNode()
+                .put("GraphArn", service.createGraph(region(headers), tags))).build();
+    }
+
+    @POST
+    @Path("/graph/removal")
+    public Response deleteGraph(@Context HttpHeaders headers, String body) {
+        JsonNode request = parse(body);
+        DetectiveRequestShapes.check("DeleteGraph", request);
+        service.deleteGraph(region(headers), request.path("GraphArn").stringValue());
+        return Response.ok().build();
+    }
+
+    @POST
     @Path("/graphs/list")
     public Response listGraphs(@Context HttpHeaders headers, String body) {
         String region = region(headers);
@@ -71,8 +99,12 @@ public class DetectiveController {
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode graphs = response.putArray("GraphList");
         if (state.isGraph()) {
-            graphs.addObject().put("Arn", service.graphArn(region));
+            ObjectNode graph = graphs.addObject().put("Arn", service.graphArn(region));
+            if (state.getCreatedTime() != null) {
+                graph.put("CreatedTime", MILLISECONDS.format(state.getCreatedTime()));
+            }
         }
+        response.putNull("NextToken");
         return Response.ok(response).build();
     }
 
@@ -81,8 +113,7 @@ public class DetectiveController {
     public Response describeOrganizationConfiguration(@Context HttpHeaders headers, String body) {
         String region = region(headers);
         JsonNode request = parse(body);
-        service.requireGraphArn(region, JsonNodes.asText(request.path("GraphArn"), null));
-        DetectiveState state = service.requireGraph(region);
+        DetectiveState state = service.requireGraph(region, JsonNodes.asText(request.path("GraphArn"), null));
         ObjectNode response = objectMapper.createObjectNode();
         response.put("AutoEnable", state.isAutoEnable());
         return Response.ok(response).build();
