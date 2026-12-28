@@ -8335,7 +8335,7 @@ def destination_region_companions(documents: list[dict], source: dict | None,
                 raise ValueError(f"{said}, which the reference gives no type of the operation's own resources")
             asking = [(shapes, structure, path, member) for shapes, spec in requests
                       for path, structure in _request_structures(shapes, spec)
-                      for member in structure.get("members") or {} if action.split(":", 1)[1].startswith(member)]
+                      for member in _members_beginning(action.split(":", 1)[1], structure)]
             if len(asking) != 1:
                 raise ValueError(f"{said}, by {len(asking)} members of its request, not one")
             shapes, structure, path, member = asking[0]
@@ -8344,6 +8344,11 @@ def destination_region_companions(documents: list[dict], source: dict | None,
                  "namesRegion": True, "types": types, "keys": {}, "callerPolicyWhenChained": False})
     return {namespace: {name: needed for name, needed in operations.items() if needed}
             for namespace, operations in found.items() if any(operations.values())}
+
+
+def _members_beginning(action: str, structure: dict) -> list[str]:
+    """The members of the structure whose name begins the action's: `Create` for CreateTableReplica."""
+    return [member for member in structure.get("members") or {} if action.startswith(member)]
 
 
 def _region_member(shapes: dict, structure: dict, member: str, said: str) -> str:
@@ -8367,12 +8372,11 @@ def _destination_members(documents: list[dict], models: dict[str, dict] | None):
     for namespace, actions, name, listed, requests in _extra_requests(documents, models):
         for shapes, spec in requests:
             for path, structure in _request_structures(shapes, spec):
-                members = structure.get("members") or {}
                 for sentence in DESTINATION_REGION_RE.finditer(_plain(structure.get("documentation") or "")):
                     invoked = sentence["action"]
                     said = (f"botocore's documentation of {namespace}:{name} says a request at {path} invokes "
                             f"{invoked} in the destination Region")
-                    asking = [member for member in members if invoked.startswith(member)]
+                    asking = _members_beginning(invoked, structure)
                     if len(asking) != 1:
                         raise ValueError(f"{said}, by {len(asking)} members of its structure, not one")
                     region = _region_member(shapes, structure, asking[0], said)
