@@ -106,6 +106,9 @@
 # generated from botocore's WAFv2 model by tools/aws/regen_wafv2_api_key_shapes.py.
 # src/main/resources/aws/tagging-request-shapes.json, the Resource Groups Tagging API request constraints of the tag
 # policy operations, is generated from botocore's model by tools/aws/regen_tagging_shapes.py.
+# src/main/resources/aws/route53-request-shapes.json, the Route 53 request constraints of the CIDR collection operations
+# and the elements their XML bodies name list items by, is generated from botocore's Route 53 model by
+# tools/aws/regen_route53_shapes.py.
 # src/main/resources/aws/control-catalog-request-shapes.json, the AWS Control Catalog request constraints of the
 # operations listing its domains, objectives and common controls, is generated from botocore's Control Catalog model by
 # tools/aws/regen_control_catalog_shapes.py. src/main/resources/aws/control-catalog.json, what those operations list,
@@ -685,6 +688,7 @@ aws-data-sync-botocore: ## Regenerate only the AWS data derived from botocore, s
 	$(PYTHON) tools/aws/regen_servicequotas_shapes.py
 	$(PYTHON) tools/aws/regen_autoscaling_shapes.py
 	$(PYTHON) tools/aws/regen_tagging_shapes.py
+	$(PYTHON) tools/aws/regen_route53_shapes.py
 	$(PYTHON) tools/aws/regen_control_catalog_shapes.py
 	$(PYTHON) tools/aws/regen_cloudcontrol_shapes.py
 	$(PYTHON) tools/aws/regen_mwaa_shapes.py
@@ -935,6 +939,10 @@ aws-data-check-botocore: ## The AWS data derived from botocore must match a fres
 	}
 	@$(PYTHON) tools/aws/regen_tagging_shapes.py --check || { \
 		echo "error: Resource Groups Tagging API request shapes are out of date; run 'make aws-data-sync'."; \
+		exit 1; \
+	}
+	@$(PYTHON) tools/aws/regen_route53_shapes.py --check || { \
+		echo "error: Route 53 request shapes are out of date; run 'make aws-data-sync'."; \
 		exit 1; \
 	}
 	@$(PYTHON) tools/aws/regen_control_catalog_shapes.py --check || { \

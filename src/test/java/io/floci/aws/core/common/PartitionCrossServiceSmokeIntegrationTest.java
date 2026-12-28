@@ -55,7 +55,7 @@ class PartitionCrossServiceSmokeIntegrationTest {
             "eventbridge", "eventbridgev2", "firehose", "fis", "glue", "guardduty", "iot", "kinesis", "kinesisanalytics", "kinesisvideo", "lambda",
             "lambdamicrovms", "lambdaweb", "memorydb", "msk", "mwaa", "networkfirewall", "oam", "opensearch", "organizations",
             "paymentcryptography", "pipes", "quicksight", "ram", "rds", "redshift", "redshiftserverless",
-            "rekognition", "resourceexplorer2", "resourcegroups", "rolesanywhere", "route53resolver",
+            "rekognition", "resourceexplorer2", "resourcegroups", "rolesanywhere", "route53", "route53resolver",
             "s3tables", "s3vectors", "sagemaker", "scheduler", "secretsmanager", "servicequotas", "ses", "signer", "sns", "sqs",
             "stepfunctions", "timestreaminfluxdb", "transfer", "translate", "verifiedpermissions", "wafv2",
             "xray");
@@ -894,6 +894,23 @@ class PartitionCrossServiceSmokeIntegrationTest {
         cleanup.register(() -> json11(region, "memorydb", "AmazonMemoryDB.DeleteACL",
                 "{\"ACLName\":\"" + name + "\"}").when().post("/"));
         PartitionMatrix.assertArnIn(partitionCase, arn);
+    }
+
+    @ParameterizedTest
+    @MethodSource(PartitionMatrix.NON_COMMERCIAL_CASES)
+    void route53CidrCollectionArn(PartitionCase partitionCase) {
+        String region = offered(partitionCase, "route53");
+        String name = unique("smoke-cidr", partitionCase);
+        Response created = signed(region, "route53")
+            .contentType("application/xml")
+            .body("<CreateCidrCollectionRequest><Name>" + name + "</Name><CallerReference>" + name
+                    + "</CallerReference></CreateCidrCollectionRequest>")
+        .when().post("/2013-04-01/cidrcollection").then().statusCode(201).extract().response();
+        String path = "CreateCidrCollectionResponse.Collection.";
+        String id = created.xmlPath().getString(path + "Id");
+        cleanup.register(() -> signed(region, "route53").when().delete("/2013-04-01/cidrcollection/" + id));
+        assertEquals("arn:" + partitionCase.partition() + ":route53:::cidrcollection/" + id,
+                created.xmlPath().getString(path + "Arn"));
     }
 
     @ParameterizedTest
