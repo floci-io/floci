@@ -1,0 +1,174 @@
+{
+  "_source": {
+    "generator": "tools/aws/regen_xray_shapes.py",
+    "botocore": "botocore 1.45.5 (installed package)"
+  },
+  "operations": {
+    "CreateGroup": "CreateGroupRequest",
+    "DeleteGroup": "DeleteGroupRequest",
+    "DeleteResourcePolicy": "DeleteResourcePolicyRequest",
+    "GetGroup": "GetGroupRequest",
+    "ListResourcePolicies": "ListResourcePoliciesRequest",
+    "PutEncryptionConfig": "PutEncryptionConfigRequest",
+    "PutResourcePolicy": "PutResourcePolicyRequest",
+    "UpdateGroup": "UpdateGroupRequest"
+  },
+  "shapes": {
+    "Boolean": {
+      "type": "boolean"
+    },
+    "CreateGroupRequest": {
+      "type": "structure",
+      "required": [
+        "GroupName"
+      ],
+      "members": {
+        "GroupName": "GroupName",
+        "FilterExpression": "FilterExpression",
+        "InsightsConfiguration": "InsightsConfiguration",
+        "Tags": "TagList"
+      }
+    },
+    "DeleteGroupRequest": {
+      "type": "structure",
+      "members": {
+        "GroupName": "GroupName",
+        "GroupARN": "GroupARN"
+      }
+    },
+    "DeleteResourcePolicyRequest": {
+      "type": "structure",
+      "required": [
+        "PolicyName"
+      ],
+      "members": {
+        "PolicyName": "PolicyName",
+        "PolicyRevisionId": "PolicyRevisionId"
+      }
+    },
+    "EncryptionKeyId": {
+      "type": "string",
+      "min": 1,
+      "max": 3000
+    },
+    "EncryptionType": {
+      "type": "string",
+      "enum": [
+        "NONE",
+        "KMS"
+      ]
+    },
+    "FilterExpression": {
+      "type": "string"
+    },
+    "GetGroupRequest": {
+      "type": "structure",
+      "members": {
+        "GroupName": "GroupName",
+        "GroupARN": "GroupARN"
+      }
+    },
+    "GroupARN": {
+      "type": "string",
+      "min": 1,
+      "max": 400
+    },
+    "GroupName": {
+      "type": "string",
+      "min": 1,
+      "max": 32
+    },
+    "InsightsConfiguration": {
+      "type": "structure",
+      "members": {
+        "InsightsEnabled": "NullableBoolean",
+        "NotificationsEnabled": "NullableBoolean"
+      }
+    },
+    "ListResourcePoliciesRequest": {
+      "type": "structure",
+      "members": {
+        "NextToken": "ResourcePolicyNextToken"
+      }
+    },
+    "NullableBoolean": {
+      "type": "boolean"
+    },
+    "PolicyDocument": {
+      "type": "string"
+    },
+    "PolicyName": {
+      "type": "string",
+      "min": 1,
+      "max": 128,
+      "pattern": "[\\w+=,.@-]+"
+    },
+    "PolicyRevisionId": {
+      "type": "string"
+    },
+    "PutEncryptionConfigRequest": {
+      "type": "structure",
+      "required": [
+        "Type"
+      ],
+      "members": {
+        "KeyId": "EncryptionKeyId",
+        "Type": "EncryptionType"
+      }
+    },
+    "PutResourcePolicyRequest": {
+      "type": "structure",
+      "required": [
+        "PolicyName",
+        "PolicyDocument"
+      ],
+      "members": {
+        "PolicyName": "PolicyName",
+        "PolicyDocument": "PolicyDocument",
+        "PolicyRevisionId": "PolicyRevisionId",
+        "BypassPolicyLockoutCheck": "Boolean"
+      }
+    },
+    "ResourcePolicyNextToken": {
+      "type": "string",
+      "min": 1,
+      "max": 100
+    },
+    "Tag": {
+      "type": "structure",
+      "required": [
+        "Key",
+        "Value"
+      ],
+      "members": {
+        "Key": "TagKey",
+        "Value": "TagValue"
+      }
+    },
+    "TagKey": {
+      "type": "string",
+      "min": 1,
+      "max": 128
+    },
+    "TagList": {
+      "type": "list",
+      "min": 0,
+      "max": 200,
+      "member": "Tag"
+    },
+    "TagValue": {
+      "type": "string",
+      "min": 0,
+      "max": 256
+    },
+    "UpdateGroupRequest": {
+      "type": "structure",
+      "members": {
+        "GroupName": "GroupName",
+        "GroupARN": "GroupARN",
+        "FilterExpression": "FilterExpression",
+        "InsightsConfiguration": "InsightsConfiguration"
+      }
+    }
+  }
+}
