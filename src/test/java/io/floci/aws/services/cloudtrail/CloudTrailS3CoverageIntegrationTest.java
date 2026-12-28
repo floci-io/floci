@@ -24,6 +24,7 @@ import java.util.UUID;
 import java.util.concurrent.ThreadLocalRandom;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
+import static io.floci.aws.testing.EnforcementFixtures.uniqueName;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.contains;
@@ -491,6 +492,29 @@ class CloudTrailS3CoverageIntegrationTest {
         assertThat(conditional.path("x-amz-copy-source").asString(), equalTo("/" + bucket + "/a.txt"));
         assertThat(conditional.path("If-None-Match").asString(), equalTo("*"));
         assertThat(records.get(6).path("requestParameters").has("If-Match"), equalTo(false));
+    }
+
+    @Test
+    void requestsRefusedForAnotherExpectedBucketOwnerAreRecordedWithTheirError() throws IOException {
+        String name = uniqueName("owner");
+        String bucket = "ct-s3-" + name;
+        String logs = startTrail(name, bucket);
+        given().when().put("/" + bucket).then().statusCode(200);
+        removeBucketAfterTest(bucket);
+        given().header("x-amz-expected-bucket-owner", "111122223333").body("one")
+                .when().put("/" + bucket + "/a.txt").then().statusCode(403);
+        given().header("x-amz-expected-bucket-owner", "111122223333")
+                .when().get("/" + bucket + "/a.txt").then().statusCode(403);
+        given().header("x-amz-expected-bucket-owner", "111122223333")
+                .when().get("/" + bucket + "?versioning").then().statusCode(403);
+
+        List<JsonNode> records = records(logs, bucket);
+        assertThat(names(records), contains("CreateBucket", "PutObject", "GetObject", "GetBucketVersioning"));
+        for (JsonNode refused : records.subList(1, records.size())) {
+            assertThat(refused.path("errorCode").asString(), equalTo("AccessDenied"));
+            assertThat(refused.path("errorMessage").asString(), equalTo("Access Denied"));
+        }
+        assertThat(records.get(0).path("errorCode").asString(""), equalTo(""));
     }
 
     @Test

@@ -121,6 +121,10 @@ A message attribute with no `DataType`, with a `DataType` whose base type (the p
 
 A `maxReceiveCount` sent as a string, such as `"3"`, reads back from `GetQueueAttributes` as the number `3`, as on AWS. Terraform compares the two and times out on a string, so give it a number. A queue saved with a string by an earlier Floci version keeps returning the string until its `RedrivePolicy` is set again.
 
+A receive that finds a message already received `maxReceiveCount` times from that queue moves it to the dead-letter queue instead of returning it. The move is not counted, so `ApproximateReceiveCount` is one more than `maxReceiveCount` on the first read from the dead-letter queue. The count goes on across queues, while each queue compares its own `maxReceiveCount` with its own receives, so a dead-letter queue with a `RedrivePolicy` delivers a message as often as its policy allows. `StartMessageMoveTask` starts the count over.
+
+A message a redrive policy moved carries `DeadLetterQueueSourceArn`, the ARN of the queue it was moved from, which `ReceiveMessage` returns when asked for it or for `All`. Lambda event source mappings and Pipes pass it on in the record's `attributes`. A message sent straight to the dead-letter queue has none, which includes the failures SNS and Lambda send there, and neither has one that an earlier Floci version moved. `StartMessageMoveTask` removes it.
+
 `SqsManagedSseEnabled` is `true` for a queue with no `KmsMasterKeyId`, matching AWS, and `false` once a KMS key is set. It is derived on read rather than stored, so clearing `KmsMasterKeyId` returns the queue to `true`, unless you set `SqsManagedSseEnabled` yourself, in which case your value stands. AWS does not document the cleared-key case crisply, so that behaviour is Floci's choice rather than a copied one. `CreateQueue` on an existing name compares requested attributes against these reported values, so asking for `SqsManagedSseEnabled=false` on a queue that reports `true` fails with `QueueAlreadyExists` (`QueueNameExists` over JSON).
 
 ## Message Retention

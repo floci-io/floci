@@ -6090,6 +6090,25 @@ floci populates:
   type too, whose ARN names no key and for which no list is answered, so an action checked on an alias holds no value
   for it: a known gap, which needs a source saying what an alias holds. No source gives the key to one policy type,
   so the key's resource policy reads it beside the caller's own policies.
+- The Payment Cryptography keys a request carries, on the operations each row names: the [Service Authorization
+  Reference](https://docs.aws.amazon.com/service-authorization/latest/reference/list_payment-cryptography.html) gives
+  `payment-cryptography:WrappingKeyIdentifier`, `CertificateAuthorityPublicKeyIdentifier` and `PrivateKeyIdentifier` on
+  `ImportKey` and `ExportKey`, `SigningKeyIdentifier` on `ExportKey` alone, and `KeyAlgorithm`, `KeyClass`, `KeyUsage`
+  and `DeriveKeyUsage` on `CreateKey`, each as the member of its name "specified in the request". Each is read wherever
+  the request holds a member of that name: the wrapping key's identifier is in each member of the request's key material
+  that holds one (`KeyMaterial.Tr31KeyBlock.WrappingKeyIdentifier`, `KeyMaterial.Tr34KeyBlock.WrappingKeyIdentifier` and
+  `KeyMaterial.As2805KeyCryptogram.WrappingKeyIdentifier` on `ImportKey`), and a request gives one of them. It gives
+  `payment-cryptography:ImportKeyMaterial` and `ExportKeyMaterial` as "the type of key material being imported
+  [RootCertificatePublicKey, TrustedCertificatePublicKey, Tr34KeyBlock, ...]", read as the name of the member of
+  `KeyMaterial` the request gives (`memberNames`). Each row's operations must be the ones the Service Reference lists
+  its key on. `tools/aws/fetch_payment_cryptography_conditions.py` vendors the rows into `keys`, and
+  `tools/aws/regen_request_condition_keys.py` reads them (`CONDITION_SOURCES`). Two keys stay unread, for want of a
+  source naming a member: `payment-cryptography:RequestAlias`, "aliases in the request", whose user guide says only that
+  an alias identifies a key "in most key management (control plane) operations, and in cryptographic (data plane)
+  operations"; and `payment-cryptography:ExportDukptInitialKey`, "whether the request is to export a DUKPT initial key",
+  which the guide's `export-key` example gives as `--export-attributes 'ExportDukptInitialKey={...}'`, and which no
+  reading of the request takes as true for a member it carries. The fetcher writes both rows apart (`unread`), so the
+  drift check sees a change to either.
 - `ecs:namespace`: the ARN of the Cloud Map namespace a `CreateService` or `UpdateService` names in its
   `serviceConnectConfiguration.namespace`, or a `ListServicesByNamespace` in its `namespace`, which botocore documents
   as "The namespace name or full Amazon Resource Name (ARN) of the Cloud Map namespace". A request naming the

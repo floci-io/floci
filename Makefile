@@ -191,8 +191,9 @@
 # src/main/resources/aws/emr-serverless-shapes.json, the shapes the Step Functions emr-serverless
 # integrations recase against, is generated from botocore's EMR Serverless model by
 # tools/aws/regen_emr_serverless_shapes.py.
-# src/main/aws-sdk-models/<service>.json, what a request to an action of an AWS JSON protocol or REST JSON service is
-# written from, is generated from the botocore model of each such service in the catalog by tools/aws/regen_sdk_models.py.
+# src/main/aws-sdk-models/<service>.json, what a request to an action of an AWS JSON protocol, REST JSON or Query service
+# is written from, is generated from the botocore model of each such service in the catalog by
+# tools/aws/regen_sdk_models.py.
 # src/main/resources/aws/rest-routes.json, the REST routes IamActionRegistry checks a request no rule maps by,
 # and IamRestRouteCoverageTest checks the rules against, is generated from every botocore model that speaks a
 # REST protocol by tools/aws/regen_rest_routes.py. A model it adds also needs make
@@ -1656,6 +1657,8 @@ REQUEST_CONDITION_KEYS_PATHS := src/main/resources/aws/request-condition-keys.js
 	tools/aws/sources/ecs-condition-keys.json tools/aws/fetch_ecs_conditions.py tools/aws/test_fetch_ecs_conditions.py \
 	tools/aws/sources/memorydb-condition-keys.json tools/aws/fetch_memorydb_conditions.py \
 	tools/aws/test_fetch_memorydb_conditions.py \
+	tools/aws/sources/payment-cryptography-condition-keys.json tools/aws/fetch_payment_cryptography_conditions.py \
+	tools/aws/test_fetch_payment_cryptography_conditions.py \
 	tools/aws/sources/elasticbeanstalk-condition-keys.json tools/aws/fetch_elasticbeanstalk_conditions.py \
 	tools/aws/test_fetch_elasticbeanstalk_conditions.py \
 	tools/aws/sources/s3-condition-keys.json tools/aws/fetch_s3_conditions.py tools/aws/test_fetch_s3_conditions.py \
