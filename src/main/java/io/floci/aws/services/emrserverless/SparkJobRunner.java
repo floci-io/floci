@@ -306,12 +306,13 @@ public interface SparkJobRunner {
      * null where it has none; and its primary node, in a network namespace of its own, which a run on that node
      * joins ({@link Job#primaryNode}), or null where the node shares the steps' namespace or runs no server; and the
      * properties its HDFS's clients take in their {@code hdfs-site.xml} as its primary node's daemons do, those its
-     * security configuration gave it.
+     * security configuration gave it, and its YARN's clients in their {@code yarn-site.xml} the same.
      */
     record Storage(String home, String mnt, String hdfsHost, String hdfsAddress, String hdfsNetwork,
                    String hiveMetastore, String resourceManager, String flociEndpoint, int replication,
                    String metadataAddress, String sparkHistoryServer, String timelineServer,
-                   SessionCreds instanceSession, PrimaryNode primaryNode, Map<String, String> hdfsSite) {
+                   SessionCreds instanceSession, PrimaryNode primaryNode, Map<String, String> hdfsSite,
+                   Map<String, String> yarnSite) {
 
         /**
          * The component label of an EMR cluster's HDFS container, which carries its service's labels as a driver
@@ -347,6 +348,16 @@ public interface SparkJobRunner {
                     replication, metadataAddress, sparkHistoryServer, timelineServer, instanceSession, null);
         }
 
+        /** A cluster's storage, its YARN's clients given no properties of their own. */
+        public Storage(String home, String mnt, String hdfsHost, String hdfsAddress, String hdfsNetwork,
+                       String hiveMetastore, String resourceManager, String flociEndpoint, int replication,
+                       String metadataAddress, String sparkHistoryServer, String timelineServer,
+                       SessionCreds instanceSession, PrimaryNode primaryNode, Map<String, String> hdfsSite) {
+            this(home, mnt, hdfsHost, hdfsAddress, hdfsNetwork, hiveMetastore, resourceManager, flociEndpoint,
+                    replication, metadataAddress, sparkHistoryServer, timelineServer, instanceSession, primaryNode,
+                    hdfsSite, Map.of());
+        }
+
         /** A cluster's storage, its HDFS's clients given no properties of their own. */
         public Storage(String home, String mnt, String hdfsHost, String hdfsAddress, String hdfsNetwork,
                        String hiveMetastore, String resourceManager, String flociEndpoint, int replication,
@@ -369,14 +380,14 @@ public interface SparkJobRunner {
         public Storage withHdfs(String host, String address, String network) {
             return new Storage(home, mnt, host, address, network, hiveMetastore, resourceManager, flociEndpoint,
                     replication, metadataAddress, sparkHistoryServer,
-                    timelineServer, instanceSession, primaryNode, hdfsSite);
+                    timelineServer, instanceSession, primaryNode, hdfsSite, yarnSite);
         }
 
         /** This storage, its Hive metastore service at {@code uri}. */
         public Storage withHiveMetastore(String uri) {
             return new Storage(home, mnt, hdfsHost, hdfsAddress, hdfsNetwork, uri, resourceManager, flociEndpoint,
                     replication, metadataAddress, sparkHistoryServer,
-                    timelineServer, instanceSession, primaryNode, hdfsSite);
+                    timelineServer, instanceSession, primaryNode, hdfsSite, yarnSite);
         }
 
         /**
@@ -386,14 +397,14 @@ public interface SparkJobRunner {
         public Storage withYarn(String host, String flociEndpoint) {
             return new Storage(home, mnt, hdfsHost, hdfsAddress, hdfsNetwork, hiveMetastore, host, flociEndpoint,
                     replication, metadataAddress, sparkHistoryServer,
-                    timelineServer, instanceSession, primaryNode, hdfsSite);
+                    timelineServer, instanceSession, primaryNode, hdfsSite, yarnSite);
         }
 
         /** This storage, its HDFS keeping {@code copies} copies of a block on its core nodes. */
         public Storage withReplication(int copies) {
             return new Storage(home, mnt, hdfsHost, hdfsAddress, hdfsNetwork, hiveMetastore, resourceManager,
                     flociEndpoint, copies, metadataAddress, sparkHistoryServer,
-                    timelineServer, instanceSession, primaryNode, hdfsSite);
+                    timelineServer, instanceSession, primaryNode, hdfsSite, yarnSite);
         }
 
         /**
@@ -402,14 +413,14 @@ public interface SparkJobRunner {
         public Storage withSparkHistoryServer(String host) {
             return new Storage(home, mnt, hdfsHost, hdfsAddress, hdfsNetwork, hiveMetastore, resourceManager,
                     flociEndpoint, replication, metadataAddress, host, timelineServer, instanceSession, primaryNode,
-                    hdfsSite);
+                    hdfsSite, yarnSite);
         }
 
         /** This storage, YARN's timeline server on {@code host}, which Tez's application masters log their DAGs to. */
         public Storage withTimelineServer(String host) {
             return new Storage(home, mnt, hdfsHost, hdfsAddress, hdfsNetwork, hiveMetastore, resourceManager,
                     flociEndpoint, replication, metadataAddress, sparkHistoryServer, host, instanceSession,
-                    primaryNode, hdfsSite);
+                    primaryNode, hdfsSite, yarnSite);
         }
 
         /**
@@ -421,28 +432,35 @@ public interface SparkJobRunner {
         public Storage withMetadata(String network, String address) {
             return new Storage(home, mnt, hdfsHost, hdfsAddress, network, hiveMetastore, resourceManager,
                     flociEndpoint, replication, address, sparkHistoryServer,
-                    timelineServer, instanceSession, primaryNode, hdfsSite);
+                    timelineServer, instanceSession, primaryNode, hdfsSite, yarnSite);
         }
 
         /** This storage, what its steps leave running on its YARN reaching S3 with {@code session}, or none. */
         public Storage withInstanceSession(SessionCreds session) {
             return new Storage(home, mnt, hdfsHost, hdfsAddress, hdfsNetwork, hiveMetastore, resourceManager,
                     flociEndpoint, replication, metadataAddress, sparkHistoryServer, timelineServer, session,
-                    primaryNode, hdfsSite);
+                    primaryNode, hdfsSite, yarnSite);
         }
 
         /** This storage, with {@code node}, its primary node, in a network namespace of its own. */
         public Storage withPrimaryNode(PrimaryNode node) {
             return new Storage(home, mnt, hdfsHost, hdfsAddress, hdfsNetwork, hiveMetastore, resourceManager,
                     flociEndpoint, replication, metadataAddress, sparkHistoryServer, timelineServer, instanceSession,
-                    node, hdfsSite);
+                    node, hdfsSite, yarnSite);
         }
 
         /** This storage, its HDFS's clients taking {@code properties} in their {@code hdfs-site.xml}. */
         public Storage withHdfsSite(Map<String, String> properties) {
             return new Storage(home, mnt, hdfsHost, hdfsAddress, hdfsNetwork, hiveMetastore, resourceManager,
                     flociEndpoint, replication, metadataAddress, sparkHistoryServer, timelineServer, instanceSession,
-                    primaryNode, Map.copyOf(properties));
+                    primaryNode, Map.copyOf(properties), yarnSite);
+        }
+
+        /** This storage, its YARN's clients taking {@code properties} in their {@code yarn-site.xml}. */
+        public Storage withYarnSite(Map<String, String> properties) {
+            return new Storage(home, mnt, hdfsHost, hdfsAddress, hdfsNetwork, hiveMetastore, resourceManager,
+                    flociEndpoint, replication, metadataAddress, sparkHistoryServer, timelineServer, instanceSession,
+                    primaryNode, hdfsSite, Map.copyOf(properties));
         }
     }
 
