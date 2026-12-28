@@ -6,7 +6,6 @@ import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.services.sqs.model.Message;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
-import io.restassured.response.ValidatableResponse;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -21,6 +20,7 @@ import java.util.Map;
 import static io.floci.aws.services.scheduler.SchedulerTestHarness.REGION;
 import static io.floci.aws.services.scheduler.SchedulerTestHarness.uniqueName;
 import static io.floci.aws.testing.DynamoDbRequests.ddb;
+import static io.floci.aws.testing.Ec2Requests.ec2;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -28,6 +28,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 @QuarkusTest
 class SchedulerUniversalSdkActionIntegrationTest {
 
+    private static final String ACCOUNT = "000000000000";
     private static final String PUBLIC_KEY =
             "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHJCszOHaI9X/yGLtjn22f0hO6VPMQDVtctkym6FJH1W";
 
@@ -49,6 +50,8 @@ class SchedulerUniversalSdkActionIntegrationTest {
     private SchedulerTestHarness harness;
     private final List<String> tables = new ArrayList<>();
     private final List<String> apis = new ArrayList<>();
+    private final List<String> topics = new ArrayList<>();
+    private final List<String> keyPairs = new ArrayList<>();
 
     @BeforeEach
     void createHarness() {
@@ -61,6 +64,8 @@ class SchedulerUniversalSdkActionIntegrationTest {
         harness.cleanUp();
         tables.forEach(table -> ddb("DeleteTable", "{\"TableName\":\"" + table + "\"}"));
         apis.forEach(api -> given().when().delete("/restapis/" + api));
+        topics.forEach(topic -> snsService.deleteTopic(topic, REGION));
+        keyPairs.forEach(key -> ec2("DeleteKeyPair", ACCOUNT, REGION).formParam("KeyName", key).when().post("/"));
     }
 
     @Test
@@ -126,22 +131,21 @@ class SchedulerUniversalSdkActionIntegrationTest {
     @Test
     void aQueryActionIsCalledThroughItsForm() {
         String topic = uniqueName("usdk-topic");
-        String topicArn = "arn:aws:sns:" + REGION + ":000000000000:" + topic;
+        String topicArn = "arn:aws:sns:" + REGION + ":" + ACCOUNT + ":" + topic;
+        topics.add(topicArn);
 
         harness.fireOnce("arn:aws:scheduler:::aws-sdk:sns:createTopic", """
                 {"Name":"%s","Attributes":{"DisplayName":"a & b"},"Tags":[{"Key":"t","Value":"v"}]}""".formatted(topic),
                 null);
 
-        Map<String, String> attributes = snsService.getTopicAttributes(topicArn, REGION);
-        Map<String, String> tags = snsService.listTagsForResource(topicArn, REGION);
-        snsService.deleteTopic(topicArn, REGION);
-        assertEquals("a & b", attributes.get("DisplayName"));
-        assertEquals(Map.of("t", "v"), tags);
+        assertEquals("a & b", snsService.getTopicAttributes(topicArn, REGION).get("DisplayName"));
+        assertEquals(Map.of("t", "v"), snsService.listTagsForResource(topicArn, REGION));
     }
 
     @Test
     void anEc2ActionIsCalledThroughItsForm() {
         String key = uniqueName("usdk-key");
+        keyPairs.add(key);
 
         harness.fireOnce("arn:aws:scheduler:::aws-sdk:ec2:importKeyPair", """
                 {"KeyName":"%s",
@@ -149,10 +153,9 @@ class SchedulerUniversalSdkActionIntegrationTest {
                  "TagSpecifications":[{"ResourceType":"key-pair","Tags":[{"Key":"n","Value":"v"}]}]}"""
                 .formatted(key, PUBLIC_KEY), null);
 
-        ec2("DescribeKeyPairs", Map.of("KeyName.1", key)).statusCode(200)
+        ec2("DescribeKeyPairs", ACCOUNT, REGION).formParam("KeyName.1", key).when().post("/").then().statusCode(200)
                 .body("DescribeKeyPairsResponse.keySet.item.keyType", equalTo("ed25519"))
                 .body("DescribeKeyPairsResponse.keySet.item.tagSet.item.value", equalTo("v"));
-        ec2("DeleteKeyPair", Map.of("KeyName", key)).statusCode(200);
     }
 
     @ParameterizedTest
@@ -170,12 +173,6 @@ class SchedulerUniversalSdkActionIntegrationTest {
 
         Message message = sqsService.receiveMessage(dlqUrl, 10, 30, 0, REGION).getFirst();
         assertEquals(code, message.getMessageAttributes().get("ERROR_CODE").getStringValue());
-    }
-
-    private static ValidatableResponse ec2(String action, Map<String, String> parameters) {
-        return given().header("Authorization", "AWS4-HMAC-SHA256 Credential=test/20260101/us-east-1/ec2/aws4_request")
-                .formParam("Action", action).formParam("Version", "2016-11-15").formParams(parameters)
-                .when().post("/").then();
     }
 
     @Test
