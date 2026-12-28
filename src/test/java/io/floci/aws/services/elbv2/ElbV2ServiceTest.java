@@ -39,9 +39,8 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import tools.jackson.core.type.TypeReference;
 
-import java.lang.management.ManagementFactory;
-import java.lang.management.ThreadInfo;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -969,32 +968,17 @@ class ElbV2ServiceTest {
                 List.of(forwardAction(fallback)), List.of(), Map.of()).getListenerArn();
         Rule rule = "create".equals(change) ? null : service.createRule(REGION, listener,
                 List.of(pathPattern("/app/*")), 10, List.of(forwardAction(first)), Map.of());
-        AtomicReference<Thread> writer = new AtomicReference<>();
-        ExecutorService worker = Executors.newSingleThreadExecutor();
-        try {
-            Future<?> write;
-            synchronized (lb) {
-                write = worker.submit(() -> {
-                    writer.set(Thread.currentThread());
-                    switch (change) {
-                        case "create" -> service.createRule(REGION, listener, List.of(pathPattern("/app/*")), 10,
-                                List.of(forwardAction(first)), Map.of());
-                        case "modify" -> service.modifyRule(REGION, rule.getRuleArn(), null,
-                                List.of(forwardAction(second)));
-                        default -> service.deleteRule(REGION, rule.getRuleArn());
-                    }
-                });
-                ThreadStates.awaitBlockedOrDone(writer, write);
-                assertFalse(write.isDone(), "the rule changed without waiting for its load balancer");
-                ThreadInfo info = ManagementFactory.getThreadMXBean().getThreadInfo(writer.get().threadId());
-                assertEquals(Thread.State.BLOCKED, info.getThreadState());
-                assertEquals(Thread.currentThread().threadId(), info.getLockOwnerId());
+
+        assertWaitsFor(lb, () -> {
+            switch (change) {
+                case "create" -> service.createRule(REGION, listener, List.of(pathPattern("/app/*")), 10,
+                        List.of(forwardAction(first)), Map.of());
+                case "modify" -> service.modifyRule(REGION, rule.getRuleArn(), null,
+                        List.of(forwardAction(second)));
+                default -> service.deleteRule(REGION, rule.getRuleArn());
             }
-            write.get(5, TimeUnit.SECONDS);
-        } finally {
-            worker.shutdownNow();
-            assertTrue(worker.awaitTermination(5, TimeUnit.SECONDS));
-        }
+        }, () -> { });
+
         assertEquals(List.of(lb.getLoadBalancerArn()), loadBalancersOf(fallback));
         assertEquals("create".equals(change) ? List.of(lb.getLoadBalancerArn()) : List.of(), loadBalancersOf(first));
         assertEquals("modify".equals(change) ? List.of(lb.getLoadBalancerArn()) : List.of(), loadBalancersOf(second));
@@ -1003,6 +987,30 @@ class ElbV2ServiceTest {
     private List<String> loadBalancersOf(String targetGroupArn) {
         return service.describeTargetGroups(REGION, null, List.of(targetGroupArn), null).getFirst()
                 .getLoadBalancerArns();
+    }
+
+    /**
+     * Runs {@code change} on a worker while this thread holds {@code lock}, failing unless it blocks behind
+     * this one, and returns once it has gone through. {@code whileBlocked} runs with the worker still waiting.
+     */
+    private void assertWaitsFor(Object lock, Runnable change, Runnable whileBlocked) throws Exception {
+        AtomicReference<Thread> writer = new AtomicReference<>();
+        ExecutorService worker = Executors.newSingleThreadExecutor();
+        try {
+            Future<?> write;
+            synchronized (lock) {
+                write = worker.submit(() -> {
+                    writer.set(Thread.currentThread());
+                    change.run();
+                });
+                ThreadStates.awaitBlockedBehind(writer::get, Thread.currentThread(), write, Duration.ofSeconds(5));
+                whileBlocked.run();
+            }
+            write.get(5, TimeUnit.SECONDS);
+        } finally {
+            worker.shutdownNow();
+            assertTrue(worker.awaitTermination(5, TimeUnit.SECONDS));
+        }
     }
 
     @ParameterizedTest
@@ -1573,28 +1581,10 @@ class ElbV2ServiceTest {
         service.registerTargets(REGION, arn, List.of(registered));
         TargetGroup group = storedGroup(arn);
         clearInvocations(healthChecker);
-        AtomicReference<Thread> writer = new AtomicReference<>();
-        ExecutorService worker = Executors.newSingleThreadExecutor();
-        try {
-            Future<?> write;
-            synchronized (group) {
-                write = worker.submit(() -> {
-                    writer.set(Thread.currentThread());
-                    targetOperation(change, arn, List.of("register".equals(change)
-                            ? target("10.0.0.8", 9999) : registered));
-                });
-                ThreadStates.awaitBlockedOrDone(writer, write);
-                assertFalse(write.isDone(), "the targets changed without waiting for their target group");
-                ThreadInfo info = ManagementFactory.getThreadMXBean().getThreadInfo(writer.get().threadId());
-                assertEquals(Thread.State.BLOCKED, info.getThreadState());
-                assertEquals(Thread.currentThread().threadId(), info.getLockOwnerId());
-                verifyNoInteractions(healthChecker);
-            }
-            write.get(5, TimeUnit.SECONDS);
-        } finally {
-            worker.shutdownNow();
-            assertTrue(worker.awaitTermination(5, TimeUnit.SECONDS));
-        }
+
+        assertWaitsFor(group, () -> targetOperation(change, arn, List.of("register".equals(change)
+                ? target("10.0.0.8", 9999) : registered)), () -> verifyNoInteractions(healthChecker));
+
         assertEquals("register".equals(change) ? 2 : 0, storedGroup(arn).getTargets().size());
     }
 
