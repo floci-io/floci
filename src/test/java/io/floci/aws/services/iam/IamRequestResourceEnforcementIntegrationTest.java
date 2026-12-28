@@ -3,6 +3,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JacksonExceptions;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ecr.registry.EcrRegistryManager;
+import io.floci.aws.services.organizations.ManagedPolicyArns;
 import io.floci.aws.services.redshift.TempCredential;
 import io.floci.aws.services.redshift.model.Endpoint;
 import io.floci.aws.services.redshiftserverless.RedshiftServerlessRuntime;
@@ -5196,6 +5197,22 @@ class IamRequestResourceEnforcementIntegrationTest {
                 .statusCode(200);
         refusedJson(organizations(member, "DescribeOrganizationalUnit", "{\"OrganizationalUnitId\":\"" + web + "\"}"),
                 unit);
+
+        // AWS's delegation example names the policies it manages by an ARN of no organization.
+        String describe = "organizations:DescribePolicy";
+        String managed = "{\"PolicyId\":\"p-FullAWSAccess\"}";
+        user.policy(allowOn(describe, ManagedPolicyArns.FULL_AWS_ACCESS));
+        organizations(user, "DescribePolicy", managed).statusCode(200)
+                .body("Policy.PolicySummary.Arn", equalTo(ManagedPolicyArns.FULL_AWS_ACCESS));
+        user.policy(allowOn(describe, ManagedPolicyArns.SERVICE_CONTROL_POLICIES + "p-other"));
+        refusedJson(organizations(user, "DescribePolicy", managed), describe);
+        member.policy(allowOn(describe, "*"));
+        refusedJson(organizations(member, "DescribePolicy", managed), describe);
+        organizations.request(ORGANIZATION_OWNER, "PutResourcePolicy", delegation(dev, describe, ManagedPolicyArns.SERVICE_CONTROL_POLICIES + "*"))
+                .post("/").then().statusCode(200);
+        organizations(member, "DescribePolicy", managed).statusCode(200);
+        organizations.request(ORGANIZATION_OWNER, "DeleteResourcePolicy", "{}").post("/").then().statusCode(200);
+        refusedJson(organizations(member, "DescribePolicy", managed), describe);
 
         JsonPath invitation = organizations.request(ORGANIZATION_OWNER, "InviteAccountToOrganization",
                 "{\"Target\":{\"Id\":\"" + INVITEE + "\",\"Type\":\"ACCOUNT\"}}").post("/").then().statusCode(200)

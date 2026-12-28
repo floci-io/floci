@@ -159,7 +159,9 @@ class OrganizationsIntegrationTest {
             .statusCode(200)
             .body("Policies.Id", hasItem("p-FullAWSAccess"))
             .body("Policies.find { it.Id == 'p-FullAWSAccess' }.AwsManaged", equalTo(true))
-            .body("Policies.find { it.Id == 'p-FullAWSAccess' }.Name", equalTo("FullAWSAccess"));
+            .body("Policies.find { it.Id == 'p-FullAWSAccess' }.Name", equalTo("FullAWSAccess"))
+            .body("Policies.find { it.Id == 'p-FullAWSAccess' }.Arn",
+                    equalTo(ManagedPolicyArns.FULL_AWS_ACCESS));
     }
 
     // ──────────────────────────── Organizational units ────────────────────────────
