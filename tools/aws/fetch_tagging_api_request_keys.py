@@ -29,11 +29,11 @@ import fetch_tagging_api_permissions
 import vendored_sources
 from fetch_eks_conditions import fetch_url
 
-SERVICE = "https://servicereference.us-east-1.amazonaws.com/v1/{namespace}/{namespace}.json"
 REPO_ROOT = Path(__file__).resolve().parents[2]
 REQUEST_RESOURCES = REPO_ROOT / "src/main/resources/aws/iam-request-resources.json"
 GLOBAL_KEYS = REPO_ROOT / "src/main/resources/aws/iam-global-condition-keys.json"
 PERMISSIONS = fetch_tagging_api_permissions.OUTPUT
+SERVICE = fetch_tagging_api_permissions.SERVICE
 OUTPUT = REPO_ROOT / "tools/aws/sources/tagging-api-request-keys.json"
 # What --verify compares, the file's date aside.
 FIELDS = ("actions", "types")

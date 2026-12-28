@@ -120,10 +120,13 @@ A tag this API wrote may be in the tagging store rather than in the owning
 service, so `aws:ResourceTag/<key>` is read from both, and the policies must
 allow the action twice: with the service's own tags alone, and with the tagging
 store's added to them. A `Deny` on a tag therefore refuses the call wherever the
-tag is kept, while a tag that only the tagging store holds never grants it,
-because that copy may be older than the resource. When the service holds a tag of
-the same key on a resource of the caller's account and Region, its value counts,
-as in `GetResources`. An allowed `UntagResources` call clears the copy.
+tag is kept, while a tag its own service does not have never grants it, because
+the tagging store's copy may be older than the resource. Glue keeps the tags of
+its resources in the tagging store, so a connection's tags there are Glue's own,
+and a grant of `glue:GetConnection` on `aws:ResourceTag/<key>` applies to them.
+When the service holds a tag of the same key on a resource of the caller's
+account and Region, its value counts, as in `GetResources`. An allowed
+`UntagResources` call clears the copy.
 
 An ARN is checked whether or not an emulated service holds it, and before the
 owning service sees it, so an unauthorized caller gets `AccessDeniedException`

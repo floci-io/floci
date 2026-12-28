@@ -662,9 +662,10 @@ public class IamConditionContextResolver {
      * that API's own store ({@link TaggingStoreTags}): each set of condition keys the policies must allow the write
      * with, so that a Deny on a tag refuses it wherever the tag is kept. The first set has the tags the service owning
      * the resource keeps alone, and the next the store's beside them. The store takes the tags of a resource whose
-     * service has no part in the tagging API, but its copy may also be left from before the resource was made, so it
-     * can refuse the write and never grants it. The service's value of a tag both have is the resource's, as
-     * GetResources returns it.
+     * service has no part in the tagging API, but its copy may also be left from before the resource was made, so a tag
+     * the service does not have can refuse the write and never grants it. A service that keeps its resources' tags in
+     * that store, as Glue does, has them, so they are in the first set too and can grant. The service's value of a tag
+     * both have is the resource's, as GetResources returns it.
      *
      * <p>A service answers for the caller's own account and Region: for an ARN of another the store's value of a tag
      * counts beside its own, and the tags the store keeps under the ARN's account and Region are read beside those it
