@@ -2279,7 +2279,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
      * The header's one {@code Credential} parameter as the signature verifier parses it, alone behind its algorithm, or
      * null for a header that carries none or names it twice.
      */
-    private static String signedCredential(String authorizationHeader) {
+    public static String signedCredential(String authorizationHeader) {
         for (String algorithm : List.of(AccountResolver.SIGV4_SCHEME, SigV4aSignature.ALGORITHM)) {
             SigV4AuthorizationHeader signed = SigV4AuthorizationHeader.parse(authorizationHeader, algorithm);
             if (signed != null) {

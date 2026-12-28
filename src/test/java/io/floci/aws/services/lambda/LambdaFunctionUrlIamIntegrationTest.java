@@ -174,7 +174,9 @@ class LambdaFunctionUrlIamIntegrationTest {
         // Signed for another service: SigV4 scopes a credential to the service it reaches.
         given().port(endpoint.getPort())
                 .header("Authorization", EnforcementFixtures.auth(permitted.accessKeyId(), REGION, "sts"))
-                .get("/lambda-url/{url}/hello", url).then().statusCode(403).body("Message", equalTo(FORBIDDEN));
+                .get("/lambda-url/{url}/hello", url).then().statusCode(403)
+                .header("x-amzn-ErrorType", "InvalidSignatureException")
+                .body("message", equalTo("Credential should be scoped to correct service: 'lambda'. "));
         // A credential named inside another parameter is not the one the signature verifier checks.
         String header = EnforcementFixtures.auth(unpermitted.accessKeyId(), REGION, "lambda").replace(
                 "AWS4-HMAC-SHA256 ", "AWS4-HMAC-SHA256 X-Note=Credential=" + permitted.accessKeyId()

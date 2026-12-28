@@ -208,6 +208,9 @@ part in authorizing calls to the function:
   AccessDeniedException` and `{"Message": "Forbidden. For troubleshooting Function URL authorization
   issues, see: https://docs.aws.amazon.com/lambda/latest/dg/urls-auth.html"}`. A CORS preflight the
   URL answers itself invokes nothing and is not checked; this was not measured on AWS.
+  A request to an `AWS_IAM` URL that is signed for another service gets a 403 with `x-amzn-ErrorType:
+  InvalidSignatureException` and `{"message": "Credential should be scoped to correct service:
+  'lambda'. "}`, with IAM enforcement or with `floci.auth.validate-signatures` on.
   `CreateFunctionUrlConfig` and `UpdateFunctionUrlConfig` carry the `AuthType` they set as
   `lambda:FunctionUrlAuthType`, so a policy can allow or deny configuring URLs of one auth type, as
   the guide's examples do. `CreateFunctionUrlConfig` requires `AuthType`, as the Lambda API models
