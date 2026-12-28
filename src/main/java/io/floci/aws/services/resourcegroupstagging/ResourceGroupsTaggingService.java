@@ -482,6 +482,13 @@ public class ResourceGroupsTaggingService implements Resettable, TaggingStoreTag
         return new PageResult(page, nextToken);
     }
 
+    /** The tag keys the resources of the caller's account carry, in every Region. */
+    public Set<String> tagKeysInEveryRegion() {
+        Set<String> keys = new TreeSet<>();
+        taggedResources(List.of()).forEach(resource -> keys.addAll(resource.tags().keySet()));
+        return keys;
+    }
+
     /** The resources of the types in every Region of the caller's account, each in one Region only. */
     List<TaggedResource> taggedResources(List<String> resourceTypeFilters) {
         ProviderScan scan = providerResources();

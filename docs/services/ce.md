@@ -30,7 +30,7 @@ hold. With IAM enforcement on, they are checked on the view they name.
 | `GetReservationUtilization` | Stub; returns zeroed totals |
 | `GetSavingsPlansCoverage` | Stub; returns empty list |
 | `GetSavingsPlansUtilization` | Stub; returns zeroed totals |
-| `GetCostCategories` | Stub; returns empty list (cost-category management not yet emulated) |
+| `GetCostCategories` | Names of the cost categories some cost has, or the values of one, with search, sorting and paging |
 | `CreateAnomalyMonitor` | Store a dimensional or custom monitor with optional resource tags |
 | `GetAnomalyMonitors` | List account-scoped monitors with ARN filters and pagination |
 | `UpdateAnomalyMonitor` | Update a monitor's name |
@@ -39,9 +39,17 @@ hold. With IAM enforcement on, they are checked on the view they name.
 | `GetAnomalySubscriptions` | List subscriptions with ARN or monitor filters and pagination |
 | `UpdateAnomalySubscription` | Update supplied settings while preserving omitted fields |
 | `DeleteAnomalySubscription` | Delete a subscription |
-| `ListTagsForResource` | Read monitor or subscription tags |
-| `TagResource` | Add or replace monitor or subscription tags |
-| `UntagResource` | Remove monitor or subscription tag keys |
+| `CreateCostCategoryDefinition` | Create a cost category from rules, a default value and split charge rules |
+| `DescribeCostCategoryDefinition` | Read a cost category as it is now or was on a date |
+| `UpdateCostCategoryDefinition` | Replace a cost category's rules from the first day of a month on |
+| `DeleteCostCategoryDefinition` | Delete a cost category from the current month on |
+| `ListCostCategoryDefinitions` | List the cost categories in effect now or on a date |
+| `ListCostCategoryResourceAssociations` | Always empty, as Floci associates no resource with a cost category |
+| `ListCostAllocationTags` | List the tag keys of the account's resources with their status |
+| `UpdateCostAllocationTagsStatus` | Activate or deactivate up to 20 tag keys |
+| `ListTagsForResource` | Read the tags of a monitor, a subscription or a cost category |
+| `TagResource` | Add or replace tags of a monitor, a subscription or a cost category |
+| `UntagResource` | Remove tags of a monitor, a subscription or a cost category |
 <!-- floci:actions:end -->
 
 ## Cost anomaly configuration
@@ -83,6 +91,30 @@ MONITOR_ARN=$(aws ce create-anomaly-monitor --endpoint-url http://localhost:4566
 aws ce create-anomaly-subscription --endpoint-url http://localhost:4566 \
   --anomaly-subscription "{\"SubscriptionName\":\"daily-alerts\",\"Frequency\":\"DAILY\",\"MonitorArnList\":[\"$MONITOR_ARN\"],\"Subscribers\":[{\"Address\":\"alerts@example.com\",\"Type\":\"EMAIL\"}],\"ThresholdExpression\":{\"Dimensions\":{\"Key\":\"ANOMALY_TOTAL_IMPACT_ABSOLUTE\",\"Values\":[\"100\"],\"MatchOptions\":[\"GREATER_THAN_OR_EQUAL\"]}}}"
 ```
+
+## Cost categories
+
+A cost category takes effect on the first day of the current month, or of the `EffectiveStart` month, which can be one
+of the previous twelve. An update keeps the rules of the months before it, and a deleted category still categorizes the
+months before its deletion. `EffectiveOn` reads a category as it was on a date.
+
+The categories feed the cost reads: `GetCostCategories`, a `CostCategories` filter and a `COST_CATEGORY` group in
+`GetCostAndUsage`. The rules are read in order, the first to match gives the value, and the default value takes the
+rest. Rules support dimensions, tags, other cost categories, `And`, `Or`, `Not` and inherited values.
+
+- A category is applied at once, so its status is always `APPLIED`.
+- A rule on `ProductAttributes` is accepted, as on AWS, but matches no cost: Floci's usage has no product attributes,
+  such as those of Amazon Bedrock. Those costs get the value of a later rule or the default value.
+- Split charge rules are checked and returned. They change no amount, as Cost Explorer does not show split charges.
+- `LINKED_ACCOUNT_NAME` reads the account ID, as Floci's usage does not carry account names.
+- No category reports `SupportedResourceTypes`, so a list filtered by them is empty.
+- Cost and Usage Reports have no cost category columns.
+
+## Cost allocation tags
+
+`ListCostAllocationTags` lists the tag keys the account's resources carry in every Region, and those whose status was
+changed before. A key is `Inactive` until `UpdateCostAllocationTagsStatus` activates it. The status is recorded only:
+`GetTags`, `Tags` filters and `TAG` groups see every tag, activated or not.
 
 ## Cost synthesis model
 
@@ -182,5 +214,4 @@ for result in resp["ResultsByTime"]:
 - Right-sizing recommendations (`GetRightsizingRecommendation`).
 - Anomaly evaluation and results (`GetAnomalies`), email confirmation, and email/SNS delivery.
 - Real Reservation / Savings Plan utilization math — currently zeroed stubs.
-- Cost category management (`CreateCostCategoryDefinition` / `*Definition` / `ListCostCategoryDefinitions`).
 - Resource-level granularity beyond what `GetCostAndUsageWithResources` exposes today.

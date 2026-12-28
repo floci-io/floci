@@ -24,7 +24,9 @@ services.aps.RcfSidecarManager	no account state: one stateless container that ev
 services.aps.ScraperCollectorManager	to do: scraper containers
 services.batch.BatchDockerRunner	to do: job containers
 services.budgets.BudgetsService	storage only
+services.ce.CostAllocationTagService	storage only
 services.ce.CostAnomalyService	storage only
+services.ce.CostCategoryService	storage only
 services.cloudtrail.CloudTrailService	to do: event history and records waiting for delivery
 services.cloudwatch.logs.CloudWatchLogsMetricFilterService	to do: metric samples waiting to be published
 services.cloudwatch.logs.CloudWatchLogsQueryDefinitionService	storage only
