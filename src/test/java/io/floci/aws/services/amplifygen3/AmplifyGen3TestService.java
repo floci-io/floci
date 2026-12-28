@@ -20,7 +20,7 @@ public final class AmplifyGen3TestService {
         return new AmplifyGen3Service(AccountAwareStorageBackend.inMemory(account),
                 new Gen3DeploymentStore(AccountAwareStorageBackend.inMemory(account),
                         AccountAwareStorageBackend.inMemory(account), mock(S3Service.class),
-                        mock(BuildContainers.class)), logs,
+                        mock(BuildContainers.class), mock(Gen3Servers.class)), logs,
                 new RegionResolver(region, account), clock);
     }
 }

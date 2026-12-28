@@ -54,6 +54,26 @@ class AmplifyGen3BuildDockerNightlyIntegrationTest {
             fs.writeFileSync('dist/index.html', 'hello ' + process.env.GREETING);
             """;
 
+    /** Writes what an adapter does: files, a server and the manifest that says which answers what. */
+    private static final String SERVER_BUILD = """
+            const fs = require('node:fs');
+            fs.mkdirSync('dist/static', {recursive: true});
+            fs.mkdirSync('dist/compute/web', {recursive: true});
+            fs.writeFileSync('dist/static/app.css', 'body {}');
+            fs.writeFileSync('dist/compute/web/server.js', `
+              const [host, port] = process.env.AWS_LAMBDA_HTTP_ENDPOINT.split(':');
+              require('node:http').createServer((request, response) => {
+                console.log('asked for ' + request.url);
+                let body = '';
+                request.on('data', part => body += part);
+                request.on('end', () => response.end([request.method, request.url, process.env.GREETING,
+                  body].join(' ')));
+              }).listen(port, host);`);
+            fs.writeFileSync('dist/deployment-manifest.json', JSON.stringify({version: 1, staticAssets: 'static',
+              compute: {web: {runtime: 'NodeJs-24.x', directory: 'compute/web', entrypoint: 'server.js'}},
+              routes: [{source: '.*', target: {kind: 'static'}, fallback: {kind: 'compute', computeName: 'web'}}]}));
+            """;
+
     @Inject
     DockerClient dockerClient;
 
@@ -86,7 +106,23 @@ class AmplifyGen3BuildDockerNightlyIntegrationTest {
         String host = id + "--" + app + ".amplify.app";
         given().header("Host", host).when().get("/").then().statusCode(200).body(equalTo("hello world"));
         given().header("Host", host).redirects().follow(false).when().get("/old").then().statusCode(301);
-        logOf(id, "v24.");
+        logOf("/build", id, "v24.");
+    }
+
+    @Test
+    void anAppWithAServerIsServedByIt() throws Exception {
+        String id = deploy(Map.of("amplify.jsonc", CONFIG, "build.js", SERVER_BUILD));
+        ended(id, "SUCCEEDED");
+
+        String host = id + "--" + app + ".amplify.app";
+        given().header("Host", host).when().get("/app.css").then().statusCode(200).body(equalTo("body {}"));
+        given().header("Host", host).when().get("/blog/1?a=b").then().statusCode(200)
+                .body(equalTo("GET /blog/1?a=b world "));
+        given().header("Host", host).contentType("application/json").body("{}").when().post("/api").then()
+                .statusCode(200).body(equalTo("POST /api world {}"));
+        given().header("Host", host).redirects().follow(false).when().get("/old").then().statusCode(301);
+        await("the server's log").atMost(Duration.ofMinutes(1)).untilAsserted(() ->
+                logOf("/preview/runtime-logs.local", id + "/web", "asked for /blog/1?a=b"));
     }
 
     @Test
@@ -94,7 +130,7 @@ class AmplifyGen3BuildDockerNightlyIntegrationTest {
         String failed = deploy(Map.of("amplify.jsonc", CONFIG, "build.js", "throw new Error('no luck')"));
         ended(failed, "FAILED").body("StatusReasonCode", equalTo("BUILD_FAILED"))
                 .body("Steps.Build.Status", equalTo("FAILED")).body("Steps.Deploy.Status", equalTo("NOT_STARTED"));
-        logOf(failed, "no luck");
+        logOf("/build", failed, "no luck");
 
         ended(deploy(Map.of("amplify.jsonc", CONFIG, "build.js", "")), "FAILED")
                 .body("StatusReasonCode", equalTo("OUTPUT_DIRECTORY_NOT_FOUND"));
@@ -126,12 +162,13 @@ class AmplifyGen3BuildDockerNightlyIntegrationTest {
         return gen3().when().get(deployments() + "/" + id).then().statusCode(200).body("Status", equalTo(status));
     }
 
-    private void logOf(String id, String text) {
+    private void logOf(String group, String stream, String text) {
         given().header("Authorization", auth("test", "logs")).header("X-Amz-Target", "Logs_20140328.GetLogEvents")
                 .config(RestAssuredConfig.config().encoderConfig(EncoderConfig.encoderConfig()
                         .encodeContentTypeAs("application/x-amz-json-1.1", ContentType.TEXT)))
                 .contentType("application/x-amz-json-1.1")
-                .body("{\"logGroupName\":\"/aws/amplifygen3/" + app + "/build\",\"logStreamName\":\"" + id + "\"}")
+                .body("{\"logGroupName\":\"/aws/amplifygen3/" + app + group + "\",\"logStreamName\":\"" + stream
+                        + "\"}")
                 .when().post("/").then().statusCode(200).body(containsString(text));
     }
 
