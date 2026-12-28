@@ -46,6 +46,7 @@ import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 
 import static io.floci.aws.testing.SqsRedrivePolicies.MISSING_TARGET;
 import static io.floci.aws.testing.SqsRedrivePolicies.NOT_A_JSON_MAP;
@@ -479,16 +480,8 @@ class SqsServiceTest {
         Queue dlq = sqsService.createQueue("redrive-compact-dlq", null, region);
         String dlqArn = sqsService.getQueueAttributes(dlq.getQueueUrl(), List.of("QueueArn"), region).get("QueueArn");
         String spaced = "{\n  \"deadLetterTargetArn\": \"" + dlqArn + "\",\n  \"maxReceiveCount\": 3\n}\n";
-        String compact = "{\"deadLetterTargetArn\":\"" + dlqArn + "\",\"maxReceiveCount\":3}";
 
-        Queue created = sqsService.createQueue("redrive-compact-created", Map.of("RedrivePolicy", spaced), region);
-        assertEquals(compact, sqsService.getQueueAttributes(created.getQueueUrl(),
-                List.of("RedrivePolicy"), region).get("RedrivePolicy"));
-
-        Queue updated = sqsService.createQueue("redrive-compact-updated", null, region);
-        sqsService.setQueueAttributes(updated.getQueueUrl(), Map.of("RedrivePolicy", spaced), region);
-        assertEquals(compact, sqsService.getQueueAttributes(updated.getQueueUrl(),
-                List.of("RedrivePolicy"), region).get("RedrivePolicy"));
+        assertRedrivePolicyReadsBack(spaced, storedRedrivePolicy(dlqArn, 3), region);
     }
 
     @Test
@@ -506,7 +499,7 @@ class SqsServiceTest {
         String region = "eu-west-1";
         Queue dlq = sqsService.createQueue("redrive-recreate-dlq", null, region);
         String dlqArn = sqsService.getQueueAttributes(dlq.getQueueUrl(), List.of("QueueArn"), region).get("QueueArn");
-        String compact = "{\"deadLetterTargetArn\":\"" + dlqArn + "\",\"maxReceiveCount\":3}";
+        String compact = storedRedrivePolicy(dlqArn, 3);
         Queue queue = sqsService.createQueue("redrive-recreate", Map.of("RedrivePolicy", compact), region);
 
         Queue same = sqsService.createQueue("redrive-recreate", Map.of("RedrivePolicy", compact + "\n"), region);
@@ -517,21 +510,17 @@ class SqsServiceTest {
     void createQueue_recreateMatchesASavedNonCompactRedrivePolicy() {
         String region = "eu-west-1";
         InMemoryStorage<String, Queue> store = new InMemoryStorage<>();
-        SqsService service = new SqsService(store, 30, 1048576, BASE_URL, clock);
-        Queue dlq = service.createQueue("saved-redrive-dlq", null, region);
-        String dlqArn = service.getQueueAttributes(dlq.getQueueUrl(), List.of("QueueArn"), region).get("QueueArn");
-        String original = "{\"deadLetterTargetArn\":\"" + dlqArn + "\",\"maxReceiveCount\":3}\n";
-        Queue queue = service.createQueue("saved-redrive", Map.of("RedrivePolicy", original), region);
+        SqsService original = new SqsService(store, 30, 1048576, BASE_URL, clock);
+        Queue dlq = original.createQueue("saved-redrive-dlq", null, region);
+        String dlqArn = original.getQueueAttributes(dlq.getQueueUrl(), List.of("QueueArn"), region).get("QueueArn");
+        String policy = storedRedrivePolicy(dlqArn, 3) + "\n";
+        Queue queue = original.createQueue("saved-redrive", Map.of("RedrivePolicy", policy), region);
 
         // A queue persisted by a build that stored the policy as sent, whitespace included.
-        String storageKey = store.keys().stream()
-                .filter(key -> key.endsWith("/saved-redrive"))
-                .findFirst().orElseThrow();
-        Queue stored = store.get(storageKey).orElseThrow();
-        stored.getAttributes().put("RedrivePolicy", original);
-        store.put(storageKey, stored);
+        SqsService service = reopenWithStoredAttributes(store, "saved-redrive",
+                attributes -> attributes.put("RedrivePolicy", policy));
 
-        Queue same = service.createQueue("saved-redrive", Map.of("RedrivePolicy", original), region);
+        Queue same = service.createQueue("saved-redrive", Map.of("RedrivePolicy", policy), region);
         assertEquals(queue.getQueueUrl(), same.getQueueUrl(),
                 "Resending the original CreateQueue request must not conflict with the saved queue");
     }
@@ -562,14 +551,12 @@ class SqsServiceTest {
     void getQueueAttributes_clampsAStoredMaximumMessageSizeAboveTheCeiling() {
         String region = "us-east-1";
         InMemoryStorage<String, Queue> store = new InMemoryStorage<>();
-        SqsService service = new SqsService(store, 30, 1048576, BASE_URL, clock);
-        Queue queue = service.createQueue("legacy-size-queue", null, region);
+        Queue queue = new SqsService(store, 30, 1048576, BASE_URL, clock)
+                .createQueue("legacy-size-queue", null, region);
 
         // A queue persisted by a build that allowed 2 MB, which no validation path can produce.
-        String storageKey = store.keys().iterator().next();
-        Queue stored = store.get(storageKey).orElseThrow();
-        stored.getAttributes().put("MaximumMessageSize", "2097152");
-        store.put(storageKey, stored);
+        SqsService service = reopenWithStoredAttributes(store, "legacy-size-queue",
+                attributes -> attributes.put("MaximumMessageSize", "2097152"));
 
         assertEquals("1048576",
                 service.getQueueAttributes(queue.getQueueUrl(), List.of("MaximumMessageSize"), region)
@@ -579,6 +566,18 @@ class SqsServiceTest {
                 () -> service.sendMessage(queue.getQueueUrl(), "x".repeat(1_200_000), 0, region),
                 "The reported size and the enforced size have to agree");
         assertTrue(ex.getMessage().contains("1048576"), ex.getMessage());
+    }
+
+    /** Edits the attributes saved for a queue, as another build could have left them, and reopens the service on the store. */
+    private SqsService reopenWithStoredAttributes(InMemoryStorage<String, Queue> store, String queueName,
+                                                  Consumer<Map<String, String>> edit) {
+        String storageKey = store.keys().stream()
+                .filter(key -> key.endsWith("/" + queueName))
+                .findFirst().orElseThrow();
+        Queue stored = store.get(storageKey).orElseThrow();
+        edit.accept(stored.getAttributes());
+        store.put(storageKey, stored);
+        return new SqsService(store, 30, 1048576, BASE_URL, clock);
     }
 
     @Test
@@ -1476,11 +1475,8 @@ class SqsServiceTest {
         InMemoryStorage<String, Queue> store = new InMemoryStorage<>();
         String queueUrl = SqsFifoQueues.create(new SqsService(store, 30, 1048576, BASE_URL, clock),
                 "legacy.fifo", region).getQueueUrl();
-        String storageKey = store.keys().iterator().next();
-        Queue stored = store.get(storageKey).orElseThrow();
-        stored.getAttributes().remove("FifoQueue");
-        store.put(storageKey, stored);
-        SqsService service = new SqsService(store, 30, 1048576, BASE_URL, clock);
+        SqsService service = reopenWithStoredAttributes(store, "legacy.fifo",
+                attributes -> attributes.remove("FifoQueue"));
 
         assertEquals(queueUrl, service.getQueueUrl("legacy.fifo", region));
         assertNotNull(service.sendMessage(queueUrl, "body", 0, "group", "dedup", region).getSequenceNumber());
@@ -2455,7 +2451,7 @@ class SqsServiceTest {
         String dlqArn = queueArn("orders-dlq");
 
         assertRedrivePolicyReadsBack("{\"deadLetterTargetArn\":\"" + dlqArn + "\",\"maxReceiveCount\":" + count + "}",
-                storedRedrivePolicy(dlqArn, stored));
+                storedRedrivePolicy(dlqArn, stored), "us-east-1");
     }
 
     /** A FIFO queue when the name ends in {@code .fifo}, otherwise a standard one. */
@@ -2491,7 +2487,7 @@ class SqsServiceTest {
         sqsService.createQueue("orders-dlq", null, "us-east-1");
         String policy = "{\"maxReceiveCount\":%s,\"note\":\"7\",\"deadLetterTargetArn\":\"" + queueArn("orders-dlq") + "\"}";
 
-        assertRedrivePolicyReadsBack(policy.formatted("\"3\""), policy.formatted("3"));
+        assertRedrivePolicyReadsBack(policy.formatted("\"3\""), policy.formatted("3"), "us-east-1");
     }
 
     @Test
@@ -2499,18 +2495,18 @@ class SqsServiceTest {
         sqsService.createQueue("orders-dlq", null, "us-east-1");
         String policy = "{\"deadLetterTargetArn\":\"" + queueArn("orders-dlq") + "\",\"maxReceiveCount\":\"many\"}";
 
-        assertRedrivePolicyReadsBack(policy, policy);
+        assertRedrivePolicyReadsBack(policy, policy, "us-east-1");
     }
 
     /** CreateQueue and SetQueueAttributes both store {@code policy} as {@code stored}. */
-    private void assertRedrivePolicyReadsBack(String policy, String stored) {
-        Queue created = sqsService.createQueue("orders-created", Map.of("RedrivePolicy", policy), "us-east-1");
-        Queue updated = sqsService.createQueue("orders-updated", null, "us-east-1");
-        sqsService.setQueueAttributes(updated.getQueueUrl(), Map.of("RedrivePolicy", policy), "us-east-1");
+    private void assertRedrivePolicyReadsBack(String policy, String stored, String region) {
+        Queue created = sqsService.createQueue("orders-created", Map.of("RedrivePolicy", policy), region);
+        Queue updated = sqsService.createQueue("orders-updated", null, region);
+        sqsService.setQueueAttributes(updated.getQueueUrl(), Map.of("RedrivePolicy", policy), region);
 
         for (Queue queue : List.of(created, updated)) {
-            assertEquals(stored, sqsService.getQueueAttributes(queue.getQueueUrl(), List.of("RedrivePolicy"),
-                    "us-east-1").get("RedrivePolicy"));
+            assertEquals(stored, sqsService.getQueueAttributes(queue.getQueueUrl(), List.of("RedrivePolicy"), region)
+                    .get("RedrivePolicy"));
         }
     }
 
@@ -2527,16 +2523,14 @@ class SqsServiceTest {
     @Test
     void aQueueSavedWithAStringMaxReceiveCountKeepsWorking() {
         InMemoryStorage<String, Queue> store = new InMemoryStorage<>();
-        SqsService service = new SqsService(store, 30, 1048576, BASE_URL, clock);
-        Queue dlq = service.createQueue("orders-dlq", null, "us-east-1");
+        SqsService original = new SqsService(store, 30, 1048576, BASE_URL, clock);
+        Queue dlq = original.createQueue("orders-dlq", null, "us-east-1");
         String dlqArn = queueArn("orders-dlq");
-        String queueUrl = service.createQueue("orders", null, "us-east-1").getQueueUrl();
+        String queueUrl = original.createQueue("orders", null, "us-east-1").getQueueUrl();
         // What a build that stored the string wrote.
         String saved = redrivePolicy(dlqArn, 3);
-        String storageKey = store.keys().stream().filter(key -> key.endsWith("/orders")).findFirst().orElseThrow();
-        Queue stored = store.get(storageKey).orElseThrow();
-        stored.getAttributes().put("RedrivePolicy", saved);
-        store.put(storageKey, stored);
+        SqsService service = reopenWithStoredAttributes(store, "orders",
+                attributes -> attributes.put("RedrivePolicy", saved));
 
         assertEquals(saved, service.getQueueAttributes(queueUrl, List.of("RedrivePolicy"), "us-east-1")
                 .get("RedrivePolicy"));
