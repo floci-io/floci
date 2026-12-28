@@ -198,9 +198,7 @@ public class KmsService implements ResourceProvider {
     }
 
     private String buildDefaultKeyPolicy(String account) {
-        return "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Sid\":\"Enable IAM User Permissions\"," +
-               "\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"" + regionResolver.buildGlobalArn("iam", account, "root") + "\"}," +
-               "\"Action\":\"kms:*\",\"Resource\":\"*\"}]}";
+        return KmsRequestShapes.defaultKeyPolicy(regionResolver.getPartition(), account);
     }
 
     public KmsKey createKey(String description, String region) {

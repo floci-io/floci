@@ -3355,6 +3355,7 @@ class KmsIntegrationTest {
         String policy = callKms("GetKeyPolicy", "{\"KeyId\":\"%s\"}".formatted(keyArn))
                 .then().statusCode(200)
                 .body("PolicyName", equalTo("default"))
+                .body("Policy", containsString("\"Id\":\"key-default-1\""))
                 .extract().path("Policy");
 
         callKms("GetKeyPolicy", "{\"KeyId\":\"%s\",\"PolicyName\":\"default\"}".formatted(keyArn))

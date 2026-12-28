@@ -13,6 +13,7 @@ import io.floci.aws.core.common.auth.SigV4SignedRequest;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.ec2.model.InstanceConnectEndpoint;
+import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.IamService;
 import io.netty.handler.codec.http.QueryStringDecoder;
 import io.vertx.core.Future;
@@ -69,7 +70,7 @@ public class InstanceConnectTunnelHandler {
 
     public static final String PATH = "/openTunnel";
     static final String SIGNING_SERVICE = "ec2-instance-connect";
-    static final String OPEN_TUNNEL_ACTION = "ec2-instance-connect:OpenTunnel";
+    static final String OPEN_TUNNEL_ACTION = IamAuthorizedActions.actionFor("ec2-instance-connect", "OpenTunnel");
     /** The ports an EC2 Instance Connect Endpoint forwards: SSH and RDP. */
     static final Set<Integer> ALLOWED_PORTS = Set.of(22, 3389);
     /** AWS's limit, and the CLI's default, for {@code maxTunnelDuration}. */
