@@ -31,6 +31,8 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.TreeMap;
 import java.util.UUID;
+import java.util.function.Function;
+import java.util.function.ToLongFunction;
 import java.util.function.UnaryOperator;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -69,6 +71,10 @@ public class AmplifyUiBuilderService implements Resettable, TagHandler {
             throw new IllegalArgumentException("Unknown kind of entity " + segment);
         }
 
+        String segment() {
+            return segment;
+        }
+
         private String member() {
             return title.toLowerCase(Locale.ROOT);
         }
@@ -81,7 +87,7 @@ public class AmplifyUiBuilderService implements Resettable, TagHandler {
     private static final Map<String, String> FEATURES = Map.of("autoGenerateForms", "true",
             "autoGenerateViews", "true", "isRelationshipSupported", "true", "isNonModelSupported", "true",
             "isGraphQLEnabled", "true");
-    private static final String ITEM_NOT_FOUND = "The item specified was not found";
+    static final String ITEM_NOT_FOUND = "The item specified was not found";
     private static final int MAX_PER_PAGE = 100;
     private static final Pattern TAGGABLE =
             Pattern.compile("app/([^/]+)/environment/([^/]+)/(components|forms|themes)/([^/]+)");
@@ -119,16 +125,12 @@ public class AmplifyUiBuilderService implements Resettable, TagHandler {
         String member = kind.member() + "ToCreate";
         ObjectNode content = checked("Create" + kind.title, member, scope(appId, environment), body);
         checkName(kind, content);
-        JsonNode sent = content.remove("tags");
-        Map<String, String> tags = new TreeMap<>();
-        if (sent != null) {
-            sent.properties().forEach(tag -> tags.put(tag.getKey(), tag.getValue().stringValue()));
-        }
+        Map<String, String> tags = takeTags(content);
         synchronized (lock) {
             List<UiEntity> others = of(kind, appId, environment, region);
             checkNameIsFree(others, content, null);
             long order = others.isEmpty() ? 1 : others.getLast().order() + 1;
-            String now = now();
+            String now = timestamp(clock);
             UiEntity entity = new UiEntity(region, appId, environment, kind.segment, UUID.randomUUID().toString(),
                     order, content, tags, now, now);
             entities.put(key(entity), entity);
@@ -155,7 +157,7 @@ public class AmplifyUiBuilderService implements Resettable, TagHandler {
             }
             checkName(kind, content);
             checkNameIsFree(of(kind, appId, environment, region), content, id);
-            UiEntity updated = current.withContent(content, now());
+            UiEntity updated = current.withContent(content, timestamp(clock));
             entities.put(key(updated), updated);
             return describe(updated);
         }
@@ -188,14 +190,30 @@ public class AmplifyUiBuilderService implements Resettable, TagHandler {
 
     private ObjectNode page(Kind kind, String appId, String environment, Integer maxResults, String nextToken,
                             String region, UnaryOperator<ObjectNode> view) {
-        PaginatedResult<UiEntity> page = Pagination.paginate(of(kind, appId, environment, region),
-                entity -> "%019d".formatted(entity.order()), maxResults == null ? MAX_PER_PAGE : maxResults,
-                nextToken == null || nextToken.isEmpty() ? null : nextToken,
-                String.join("/", kind.segment, region, appId, environment),
+        PaginatedResult<UiEntity> page = paginate(of(kind, appId, environment, region), UiEntity::order, maxResults,
+                nextToken, String.join("/", kind.segment, region, appId, environment));
+        return answer(page, entity -> view.apply(describe(entity)));
+    }
+
+    /** All entities of a kind, whole. */
+    ArrayNode all(Kind kind, String appId, String environment, String region) {
+        ArrayNode whole = MAPPER.createArrayNode();
+        of(kind, appId, environment, region).forEach(entity -> whole.add(describe(entity)));
+        return whole;
+    }
+
+    static <T> PaginatedResult<T> paginate(List<T> items, ToLongFunction<T> order, Integer maxResults,
+                                           String nextToken, String scope) {
+        return Pagination.paginate(items, item -> "%019d".formatted(order.applyAsLong(item)),
+                maxResults == null ? MAX_PER_PAGE : maxResults,
+                nextToken == null || nextToken.isEmpty() ? null : nextToken, scope,
                 invalid -> untyped(400, "Invalid nextToken"));
+    }
+
+    static <T> ObjectNode answer(PaginatedResult<T> page, Function<T, ObjectNode> view) {
         ObjectNode answer = MAPPER.createObjectNode();
         ArrayNode listed = answer.putArray("entities");
-        page.items().forEach(entity -> listed.add(view.apply(describe(entity))));
+        page.items().forEach(item -> listed.add(view.apply(item)));
         if (page.nextToken() != null) {
             answer.put("nextToken", page.nextToken());
         }
@@ -263,7 +281,7 @@ public class AmplifyUiBuilderService implements Resettable, TagHandler {
         AmplifyUiBuilderRequestShapes.check("TagResource", sent);
     }
 
-    private static void checkTagKeys(Collection<String> keys) {
+    static void checkTagKeys(Collection<String> keys) {
         for (String key : keys) {
             if (key.toLowerCase(Locale.ROOT).startsWith("aws:")) {
                 throw new AwsException(AmplifyUiBuilderRequestShapes.INVALID, "Invalid tag key. Customers cannot set"
@@ -333,7 +351,7 @@ public class AmplifyUiBuilderService implements Resettable, TagHandler {
     }
 
     /** The body of {@code operation}, its member {@code member}, checked and without what the model does not name. */
-    private static ObjectNode checked(String operation, String member, ObjectNode request, JsonNode body) {
+    static ObjectNode checked(String operation, String member, ObjectNode request, JsonNode body) {
         request.set(member, withoutNulls(body));
         AmplifyUiBuilderRequestShapes.check(operation, request);
         return (ObjectNode) AmplifyUiBuilderRequestShapes.modeled(operation, request).path(member);
@@ -357,7 +375,7 @@ public class AmplifyUiBuilderService implements Resettable, TagHandler {
         return node;
     }
 
-    private static ObjectNode scope(String appId, String environment) {
+    static ObjectNode scope(String appId, String environment) {
         return MAPPER.createObjectNode().put("appId", appId).put("environmentName", environment);
     }
 
@@ -379,10 +397,15 @@ public class AmplifyUiBuilderService implements Resettable, TagHandler {
 
     private UiEntity require(Kind kind, String appId, String environment, String id, String region, String missing) {
         UiEntity entity = entities.get(key(region, kind.segment, id)).orElseThrow(() -> untyped(404, missing));
-        if (!entity.appId().equals(appId) || !entity.environmentName().equals(environment)) {
+        checkScope(entity.appId(), entity.environmentName(), appId, environment);
+        return entity;
+    }
+
+    /** Refuses what is of another app or environment than the request names. */
+    static void checkScope(String ownAppId, String ownEnvironment, String appId, String environment) {
+        if (!ownAppId.equals(appId) || !ownEnvironment.equals(environment)) {
             throw untyped(400, "The item requests does not belong to that app or environment");
         }
-        return entity;
     }
 
     private List<UiEntity> of(Kind kind, String appId, String environment, String region) {
@@ -427,7 +450,17 @@ public class AmplifyUiBuilderService implements Resettable, TagHandler {
                 "createdAt", "modifiedAt");
     }
 
-    private String now() {
+    /** Takes the tags out of a create's {@code content}. */
+    static Map<String, String> takeTags(ObjectNode content) {
+        Map<String, String> tags = new TreeMap<>();
+        JsonNode sent = content.remove("tags");
+        if (sent != null) {
+            sent.properties().forEach(tag -> tags.put(tag.getKey(), tag.getValue().stringValue()));
+        }
+        return tags;
+    }
+
+    static String timestamp(Clock clock) {
         return clock.instant().truncatedTo(ChronoUnit.MILLIS).toString();
     }
 

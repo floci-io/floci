@@ -50,9 +50,9 @@ the resource in or, for one not made yet, the one of those Floci holds; none whe
 developer guide says "The FromApplicationVersion condition constrains the VersionLabel parameter", each in the
 application the request names or, where it names the environment alone, the environment's application, read the
 same way; on a
-`CreateConfigurationTemplate`, `elasticbeanstalk:FromSolutionStack` holds the ARN of the solution stack its
-`SolutionStackName` names. The other `From` keys, and these on the other actions the Service Reference lists them on,
-are not read (see [IAM](iam.md)).
+`CreateConfigurationTemplate` or a `CreateEnvironment`, `elasticbeanstalk:FromSolutionStack` holds the ARN of the
+solution stack its `SolutionStackName` names. The other `From` keys, and these on the other actions the Service
+Reference lists them on, are not read: no source names the member they are read from (see [IAM](iam.md)).
 
 A request giving an `EnvironmentName` acts on that environment: an `EnvironmentId` of another environment beside it
 is refused with `InvalidParameterValue`, as is a name of spaces, which names no environment rather than leaving the

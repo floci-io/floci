@@ -1021,7 +1021,7 @@ public class EventBridgeV2Service implements Resettable {
             }
             JsonNode detail = detail(entry);
             if (detail == null) {
-                drafts.add(Draft.refused("MalformedDetail", "Detail is malformed."));
+                drafts.add(Draft.refused("MalformedDetail", "Detail is not valid JSON"));
                 continue;
             }
             Instant time = times.get(i);

@@ -25,6 +25,7 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 import java.nio.file.Path;
+import java.time.Clock;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
@@ -229,7 +230,7 @@ class CloudControlServiceTest {
         requests.putForAccount("111111111111", "token-1", new CloudControlService.PersistedRequest(
                 new CloudControlService.ProgressEvent(type, null, "token-1", "CREATE", "IN_PROGRESS",
                         null, null, "111111111111"),
-                "us-east-1", "{\"DomainName\":\"api.example.com\"}", 1L));
+                "us-east-1", "{\"DomainName\":\"api.example.com\"}", System.currentTimeMillis()));
         created.putForAccount("111111111111", "us-east-1|" + type + "|" + identifier,
                 new CloudControlService.PersistedCreatedResource("token-1", "111111111111", "us-east-1", type,
                         identifier, Map.of("ApiMappingId", "abc123"), "{\"ApiMappingId\":\"abc123\"}"));
@@ -291,7 +292,8 @@ class CloudControlServiceTest {
         // runs, the second fills the queue, and the third overflows.
         CloudControlService service = track(new CloudControlService(
                 mock(S3Service.class), mock(Ec2Service.class), mock(IamService.class), provisioner,
-                JacksonConfig.jsonMapper(), requestStore, AccountAwareStorageBackend.inMemory("000000000000"), 1, 1));
+                JacksonConfig.jsonMapper(), requestStore, AccountAwareStorageBackend.inMemory("000000000000"),
+                1, 1, Clock.systemUTC()));
 
         assertTrue(started.await(10, TimeUnit.SECONDS), "the worker never started");
         assertEquals(0, completed.get(),
@@ -321,7 +323,8 @@ class CloudControlServiceTest {
         // drainer that kept going would refill it with replay-3 and then block on replay-4 forever.
         CloudControlService service = track(new CloudControlService(
                 mock(S3Service.class), mock(Ec2Service.class), mock(IamService.class), provisioner,
-                JacksonConfig.jsonMapper(), requestStore, AccountAwareStorageBackend.inMemory("000000000000"), 1, 1));
+                JacksonConfig.jsonMapper(), requestStore, AccountAwareStorageBackend.inMemory("000000000000"),
+                1, 1, Clock.systemUTC()));
         assertTrue(started.await(10, TimeUnit.SECONDS), "the worker never started");
         Thread drainer = service.replayDrainer();
         assertNotNull(drainer, "the overflowing replays should have started the drainer");
@@ -411,7 +414,7 @@ class CloudControlServiceTest {
         CloudControlService.ProgressEvent pending = new CloudControlService.ProgressEvent(
                 type, id, token, "CREATE", "IN_PROGRESS", null, null, account);
         requests.putForAccount(account, token, new CloudControlService.PersistedRequest(
-                pending, region, "{}", 1L, attributes));
+                pending, region, "{}", System.currentTimeMillis(), attributes));
         CfnResourceDispatcher provisioner = mock(CfnResourceDispatcher.class);
         doThrow(new IllegalStateException("delete temporarily unavailable")).doNothing().when(provisioner)
                 .deleteStandalone(type, id, region, attributes);
@@ -507,7 +510,7 @@ class CloudControlServiceTest {
                 AccountAwareStorageBackend.inMemory("000000000000");
         CloudControlService service = track(new CloudControlService(
                 mock(S3Service.class), mock(Ec2Service.class), mock(IamService.class), provisioner,
-                JacksonConfig.jsonMapper(), requests, created, 1, 1));
+                JacksonConfig.jsonMapper(), requests, created, 1, 1, Clock.systemUTC()));
 
         // The single worker takes the first task, the second queues, and the third overflows.
         service.createResource("us-east-1", "111111111111", "AWS::EC2::VPC", "{}");
@@ -558,7 +561,7 @@ class CloudControlServiceTest {
             CloudControlService.ProgressEvent event = new CloudControlService.ProgressEvent(
                     typeName, null, token, "CREATE", "IN_PROGRESS", null, null, accountId);
             requestStore.putForAccount(accountId, token,
-                    new CloudControlService.PersistedRequest(event, region, "{}", i + 1L));
+                    new CloudControlService.PersistedRequest(event, region, "{}", System.currentTimeMillis() + i));
         }
     }
 

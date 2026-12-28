@@ -2022,6 +2022,8 @@ public class DynamoDbService implements AccountPurgeable {
 
         if (updateExpression != null) {
             requireKnownIndexKeyTypes(table, updateExpression, expressionAttrNames, expressionAttrValues);
+        } else if (attributeUpdates != null) {
+            requireNoKeyUpdate(table, attributeUpdates);
         }
 
         return withItemLock(storageKey, itemKey, () -> {
@@ -2063,6 +2065,11 @@ public class DynamoDbService implements AccountPurgeable {
                     JsonNode update = entry.getValue();
                     String action = update.has("Action") ? JsonNodes.asText(update.get("Action")) : "PUT";
                     JsonNode value = update.get("Value");
+                    if (!"PUT".equals(action) && value != null && item.has(attrName)
+                            && !DynamoDbAttributeValueValidator.typeOf(value)
+                                    .equals(DynamoDbAttributeValueValidator.typeOf(item.get(attrName)))) {
+                        throw new AwsException("ValidationException", "Type mismatch for attribute to update", 400);
+                    }
 
                     switch (action) {
                         case "PUT" -> { if (value != null) item.set(attrName, value); }
@@ -2108,6 +2115,12 @@ public class DynamoDbService implements AccountPurgeable {
                                     ObjectNode numNode = objectMapper.createObjectNode();
                                     numNode.put("N", sum.stripTrailingZeros().toPlainString());
                                     item.set(attrName, numNode);
+                                } else if (value.has("L")) {
+                                    if (curAttr == null) {
+                                        item.set(attrName, value);
+                                    } else {
+                                        value.get("L").forEach(((ArrayNode) curAttr.get("L"))::add);
+                                    }
                                 } else {
                                     // Add elements to a set
                                     for (String setType : new String[]{"SS", "NS", "BS"}) {
@@ -3224,6 +3237,20 @@ public class DynamoDbService implements AccountPurgeable {
         }
     }
 
+    // DynamoDB refuses an AttributeUpdates entry for a key before the condition, even with the value the key has.
+    private static void requireNoKeyUpdate(TableDefinition table, JsonNode attributeUpdates) {
+        for (KeySchemaElement element : table.getKeySchema()) {
+            if (attributeUpdates.has(element.getAttributeName())) {
+                throw keyUpdateRefused(element.getAttributeName());
+            }
+        }
+    }
+
+    private static AwsException keyUpdateRefused(String keyName) {
+        return new AwsException("ValidationException", "One or more parameter values were invalid: "
+                + "Cannot update attribute " + keyName + ". This attribute is part of the key", 400);
+    }
+
     private void validateKeyNotModified(TableDefinition table, JsonNode key, JsonNode item) {
         String pkName = table.getPartitionKeyName();
         JsonNode origPk = key.get(pkName);
@@ -3232,9 +3259,7 @@ public class DynamoDbService implements AccountPurgeable {
             validateAttributeValueShape(newPk);
         }
         if (origPk != null && (newPk == null || !attributeValuesEqual(origPk, newPk))) {
-            throw new AwsException("ValidationException",
-                    "One or more parameter values were invalid: Cannot update attribute " + pkName
-                    + ". This attribute is part of the key", 400);
+            throw keyUpdateRefused(pkName);
         }
         String skName = table.getSortKeyName();
         if (skName != null) {
@@ -3244,9 +3269,7 @@ public class DynamoDbService implements AccountPurgeable {
                 validateAttributeValueShape(newSk);
             }
             if (origSk != null && (newSk == null || !attributeValuesEqual(origSk, newSk))) {
-                throw new AwsException("ValidationException",
-                        "One or more parameter values were invalid: Cannot update attribute " + skName
-                        + ". This attribute is part of the key", 400);
+                throw keyUpdateRefused(skName);
             }
         }
     }
@@ -5821,14 +5844,6 @@ public class DynamoDbService implements AccountPurgeable {
         return findActiveTable(regionKey(region, canonicalTableName(region, tableName)));
     }
 
-    /**
-     * Resolves the table for an item call and validates the key it names, without reading the
-     * stored item, so a caller can report table and key errors before its own validation.
-     */
-    public void requireItemCallKey(String tableName, JsonNode keyOrItem, boolean isKeyArg, String region) {
-        buildItemKey(requireTableForItemCall(tableName, region), keyOrItem, isKeyArg);
-    }
-
     public record UpdateResult(JsonNode newItem, JsonNode oldItem, List<TouchedPath> touched) {}
 
     // One path the update expression acted on, with the value there before and after.
@@ -6147,13 +6162,24 @@ public class DynamoDbService implements AccountPurgeable {
         } catch (Exception e) {
             LOG.errorv(e, "Export failed: {0}", exportArn);
             desc.setExportStatus("FAILED");
-            desc.setFailureCode("UNKNOWN");
+            desc.setFailureCode(exportFailureCode(e));
             desc.setFailureMessage(e.getMessage());
             desc.setEndTime(epochSeconds(clock.instant()));
             if (exportStore != null) {
                 exportStore.put(exportArn, desc);
             }
         }
+    }
+
+    /**
+     * The failure code of an export that failed with {@code e}: {@code S3AccessDenied} for an Amazon S3 request the
+     * exporting caller is refused (S3's {@code AccessDenied}, as {@link DynamoDbCallerAccess} throws it), as AWS's
+     * emulator of DynamoDB records a denied export ending FAILED with "a FailureCode naming the S3 access failure
+     * (S3AccessDenied)", else {@code UNKNOWN}.
+     */
+    static String exportFailureCode(Exception e) {
+        return e instanceof AwsException refused && "AccessDenied".equals(refused.getErrorCode())
+                ? "S3AccessDenied" : "UNKNOWN";
     }
 
     private byte[] buildGzipExportData(List<JsonNode> items, boolean ion, boolean incremental) throws IOException {

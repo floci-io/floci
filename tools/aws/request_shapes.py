@@ -113,6 +113,12 @@ def reached(roots: Iterable[str], follow: Callable[[str], Iterable[str]]) -> lis
     return list(seen)
 
 
+def reachable(model: dict, operations: Iterable[str]) -> list[str]:
+    """The names of the shapes the inputs of `operations` reach, sorted."""
+    return sorted(reached((model["operations"][name]["input"]["shape"] for name in operations),
+                          lambda name: referred(model["shapes"][name], keys=True)))
+
+
 def build(model: dict, provenance: str, generator: str, outputs: bool = False, required: bool = False,
           results: bool = False, sensitive: bool = False, errors: bool = False,
           check: Callable[[str, dict], None] | None = None) -> dict:
@@ -274,6 +280,20 @@ def widen_partition_and_region(model: dict) -> dict:
                 pattern = pattern.replace(narrow, every)
             shape["pattern"] = pattern
     return model
+
+
+def order_enum_values(model: dict, order: dict[str, list[str]], names: Iterable[str]) -> None:
+    """Puts the values of each enum among the shapes `names` in the `order` AWS lists them in. An enum with no order,
+    or whose values the model changed, stops the generator."""
+    for name in names:
+        shape = model["shapes"][name]
+        if "enum" not in shape:
+            continue
+        if name not in order:
+            raise SystemExit(f"error: no measured order for the values of {name}: {shape['enum']}")
+        if sorted(order[name]) != sorted(shape["enum"]):
+            raise SystemExit(f"error: the model's values of {name} are {shape['enum']}, not the measured {order[name]}")
+        shape["enum"] = list(order[name])
 
 
 def drop_blob_and_timestamp_members(model: dict) -> dict:

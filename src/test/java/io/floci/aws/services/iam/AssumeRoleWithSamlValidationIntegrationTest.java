@@ -121,6 +121,25 @@ class AssumeRoleWithSamlValidationIntegrationTest {
         certificateBase64 = Base64.getEncoder().encodeToString(certificate.getEncoded());
     }
 
+    /**
+     * "AssumeRoleWithSAML will not work on AWS IAM Identity Center managed roles. These roles' names start with
+     * AWSReservedSSO_" (AWS STS API Reference, AssumeRoleWithSAML), even one whose trust policy allows the assertion.
+     */
+    @Test
+    void aRoleIdentityCenterManagesIsRefusedAValidAssertion() {
+        String role = createRole("AWSReservedSSO_ReadOnly_", "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":"
+                + "\"Allow\",\"Principal\":{\"Federated\":\"" + PROVIDER
+                + "\"},\"Action\":\"sts:AssumeRoleWithSAML\"}]}");
+        try {
+            assume(role, assertion(role, PROVIDER, Instant.now().plusSeconds(300), AUDIENCE, ISSUER, true), PROVIDER)
+                    .statusCode(403).body("ErrorResponse.Error.Code", equalTo("AccessDenied"));
+        } finally {
+            given().contentType("application/x-www-form-urlencoded").formParam("Action", "DeleteRole")
+                    .formParam("RoleName", role.substring(role.lastIndexOf('/') + 1))
+                    .header("Authorization", auth("iam")).when().post("/").then().statusCode(200);
+        }
+    }
+
     @Test
     void malformedAssertionIsRejected() {
         String role = createRole(true);

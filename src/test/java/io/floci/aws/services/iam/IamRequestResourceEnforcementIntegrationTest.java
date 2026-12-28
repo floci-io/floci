@@ -620,32 +620,30 @@ class IamRequestResourceEnforcementIntegrationTest {
 
         user.policy(allowOn("events:PutEvents", bus));
         eventsV2(user, "PutEvents", putEventsV2(bus)).statusCode(200).body(not(containsString("ErrorCode")));
-        refusedEventsV2(eventsV2(user, "PutEvents", putEventsV2(other)), "events:PutEvents");
+        refusedEventsV2(eventsV2(user, "PutEvents", putEventsV2(other)));
         user.policy(allowOn("events:PutEvents", EVENTS + "event-bus/default"));
-        refusedEventsV2(eventsV2(user, "PutEvents", putEventsV2(bus)), "events:PutEvents");
+        refusedEventsV2(eventsV2(user, "PutEvents", putEventsV2(bus)));
         user.policy(allowOn("events:PutEvents", "*") + ",{\"Effect\":\"Deny\",\"Action\":\"events:PutEvents\","
                 + "\"Resource\":\"" + bus + "\"}");
-        refusedEventsV2(eventsV2(user, "PutEvents", putEventsV2(bus)), "events:PutEvents");
+        refusedEventsV2(eventsV2(user, "PutEvents", putEventsV2(bus)));
         eventsV2(user, "PutEvents", putEventsV2(other)).statusCode(200);
 
         user.policy(allowOn("events:PutRawEvents", bus));
         eventsV2(user, "PutRawEvents", putRawEventsV2(bus)).statusCode(200).body(not(containsString("ErrorCode")));
-        refusedEventsV2(eventsV2(user, "PutRawEvents", putRawEventsV2(other)), "events:PutRawEvents");
-        refusedEventsV2(eventsV2(user, "PutEvents", putEventsV2(bus)), "events:PutEvents");
+        refusedEventsV2(eventsV2(user, "PutRawEvents", putRawEventsV2(other)));
+        refusedEventsV2(eventsV2(user, "PutEvents", putEventsV2(bus)));
         user.policy(allowOn("events:PutEvents", bus));
-        refusedEventsV2(eventsV2(user, "PutRawEvents", putRawEventsV2(bus)), "events:PutRawEvents");
+        refusedEventsV2(eventsV2(user, "PutRawEvents", putRawEventsV2(bus)));
 
         String subscriber = EVENTS + "subscriber/res-v2-sub/" + suffix();
         user.policy(allowOn("events:DescribeSubscriber", subscriber));
         eventsV2(user, "DescribeSubscriber", Map.of("SubscriberArn", subscriber)).statusCode(404)
                 .body(containsString("ResourceNotFoundException"));
-        refusedEventsV2(eventsV2(user, "DescribeSubscriber", Map.of("SubscriberArn", subscriber + "0")),
-                "events:DescribeSubscriber");
+        refusedEventsV2(eventsV2(user, "DescribeSubscriber", Map.of("SubscriberArn", subscriber + "0")));
 
         String created = "res-v2-new-" + suffix();
         user.policy(allowOn("events:CreateEventBus", EVENTS + "event-busv2/" + created + "/*"));
-        refusedEventsV2(eventsV2(user, "CreateEventBus", Map.of("Name", created + "-other", "ClientToken", suffix())),
-                "events:CreateEventBus");
+        refusedEventsV2(eventsV2(user, "CreateEventBus", Map.of("Name", created + "-other", "ClientToken", suffix())));
         String createdArn = CBOR_MAPPER.readTree(eventsV2(user, "CreateEventBus",
                 Map.of("Name", created, "ClientToken", suffix())).statusCode(200).extract().asByteArray())
                 .path("EventBusArn").asString();
@@ -669,8 +667,7 @@ class IamRequestResourceEnforcementIntegrationTest {
                 + allowOn("events:CreateSubscriber", EVENTS + "subscriber/*") + ","
                 + allowOn("events:TagResource", bus));
         refusedEventsV2(eventsV2(user, "CreateSubscriber", Map.of("Name", tagged + "-other", "EventBusArn", bus,
-                "InvokeConfiguration", subscriberRequest.get("InvokeConfiguration"), "Tags", Map.of("team", "orders"))),
-                "events:TagResource");
+                "InvokeConfiguration", subscriberRequest.get("InvokeConfiguration"), "Tags", Map.of("team", "orders"))));
 
         // An EventBridge request adding the ARN of a V2 bus the caller may delete is still checked on its own bus.
         String locked = "res-v1-locked-" + suffix();
@@ -5714,10 +5711,10 @@ class IamRequestResourceEnforcementIntegrationTest {
     }
 
     /** EventBridge V2 writes its modeled AccessDeniedException with a {@code Message} member and the full shape id. */
-    private static void refusedEventsV2(ValidatableResponse response, String action) throws IOException {
+    private static void refusedEventsV2(ValidatableResponse response) throws IOException {
         JsonNode error = CBOR_MAPPER.readTree(response.statusCode(403).extract().asByteArray());
         assertEquals("com.amazon.nexus.v20250515.exceptions#AccessDeniedException", error.path("__type").asString());
-        assertTrue(error.path("Message").asString().contains(action), error.toString());
+        assertEquals("Access denied.", error.path("Message").asString());
         assertFalse(error.has("message"), error.toString());
     }
 
@@ -5933,10 +5930,11 @@ class IamRequestResourceEnforcementIntegrationTest {
     /**
      * UpdateEnvironment's {@code elasticbeanstalk:FromApplicationVersion} holds the ARN of the version its
      * {@code VersionLabel} names in the environment's application, whether the request names that application or the
-     * environment alone, and CreateConfigurationTemplate's {@code elasticbeanstalk:FromSolutionStack} the ARN of the
-     * solution stack its {@code SolutionStackName} names: a policy denying one version refuses a deploy of it and lets
-     * another through, and one allowing templates on one stack refuses another (Floci serves no template creation, so
-     * the one let through is answered {@code UnsupportedOperation}).
+     * environment alone, and CreateConfigurationTemplate's and CreateEnvironment's
+     * {@code elasticbeanstalk:FromSolutionStack} the ARN of the solution stack their {@code SolutionStackName} names: a
+     * policy denying one version refuses a deploy of it and lets another through, and one allowing templates or
+     * environments on one stack refuses another (Floci serves no template creation, so the template let through is
+     * answered {@code UnsupportedOperation}).
      */
     @Test
     void anElasticBeanstalkDeployOrTemplateIsCheckedOnTheVersionOrStackItNames() {
@@ -5971,6 +5969,17 @@ class IamRequestResourceEnforcementIntegrationTest {
         refused(beanstalk(user, "CreateConfigurationTemplate").formParam("ApplicationName", application)
                 .formParam("TemplateName", "off").formParam("SolutionStackName", stack.replace("3.11", "3.12"))
                 .post("/").then(), "elasticbeanstalk:CreateConfigurationTemplate");
+
+        user.policy("{\"Effect\":\"Allow\",\"Action\":\"elasticbeanstalk:CreateEnvironment\","
+                + "\"Resource\":\"*\",\"Condition\":{\"StringEquals\":{\"elasticbeanstalk:FromSolutionStack\":\""
+                + prefix + ":solutionstack/" + stack + "\"}}}");
+        beanstalk(user, "CreateEnvironment").formParam("ApplicationName", application)
+                .formParam("EnvironmentName", "res-eb-on-" + suffix()).formParam("SolutionStackName", stack)
+                .post("/").then().statusCode(200);
+        refused(beanstalk(user, "CreateEnvironment").formParam("ApplicationName", application)
+                .formParam("EnvironmentName", "res-eb-off-" + suffix())
+                .formParam("SolutionStackName", stack.replace("3.11", "3.12")).post("/").then(),
+                "elasticbeanstalk:CreateEnvironment");
     }
 
     /**

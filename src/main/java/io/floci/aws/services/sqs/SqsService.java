@@ -1537,12 +1537,18 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
         return value;
     }
 
-    /** Refuses a RedrivePolicy naming a queue in another Region, one that does not exist, or one of the other type. */
+    /** Refuses a RedrivePolicy whose target is not a queue ARN, is in another Region, does not exist, or is of the other type. */
     private void requireDeadLetterTarget(String redrivePolicy, boolean fifo, String region) {
         String dlqArn = redriveDlqArn(redrivePolicy);
-        String dlqUrl = dlqArn == null ? null : queueUrlFromArn(dlqArn, region);
-        if (dlqUrl == null) {
+        if (dlqArn == null) {
             return;
+        }
+        if (!AwsArnUtils.isArn(dlqArn)) {
+            throw invalidRedrivePolicy(redrivePolicy, "Invalid value for deadLetterTargetArn.");
+        }
+        String dlqUrl = queueUrlFromArn(dlqArn, region);
+        if (dlqUrl == null) {
+            throw invalidRedrivePolicy(redrivePolicy, "Only SQS queues are valid resources for deadLetterTargetArn.");
         }
         if (!region.equals(AwsArnUtils.regionOrDefault(dlqArn, region))) {
             throw invalidRedrivePolicy(redrivePolicy, "Dead-letter target must be in same region as the source.");

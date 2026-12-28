@@ -137,6 +137,7 @@ import io.floci.aws.services.ses.SesIdentityController;
 import io.floci.aws.services.ses.SesImportJobController;
 import io.floci.aws.services.ses.SesInsightsController;
 import io.floci.aws.services.ses.SesMetricsController;
+import io.floci.aws.services.ses.SesMultiRegionEndpointController;
 import io.floci.aws.services.ses.SesRecommendationController;
 import io.floci.aws.services.ses.SesReputationEntityController;
 import io.floci.aws.services.ses.SesSendController;
@@ -446,7 +447,7 @@ public class ResolvedServiceCatalog implements StorageCatalog {
                                 SesSendController.class,
                                 SesSuppressionController.class, SesTagController.class,
                                 SesTemplateController.class, SesImportJobController.class,
-                                SesTenantController.class)),
+                                SesTenantController.class, SesMultiRegionEndpointController.class)),
                 descriptor("es", "opensearch", config.services().opensearch().enabled(), true,
                         "opensearch", storageMode(config.storage().services().opensearch().mode(), config.storage().mode()),
                         config.storage().services().opensearch().flushIntervalMs(), null, ServiceProtocol.REST_JSON,

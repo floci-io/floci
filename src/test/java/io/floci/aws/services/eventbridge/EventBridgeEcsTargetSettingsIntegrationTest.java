@@ -112,6 +112,27 @@ class EventBridgeEcsTargetSettingsIntegrationTest {
     }
 
     @ParameterizedTest
+    @CsvSource({"129, 1, key, 128", "1, 257, value, 256"})
+    void tagsBeyondTheModelsLengthsRejectTheWholeRequest(int keyLength, int valueLength, String member, int limit) {
+        String key = "k".repeat(keyLength);
+        String value = "v".repeat(valueLength);
+        assertRejected("\"EcsParameters\":{\"TaskDefinitionArn\":\"" + TASK + "\",\"Tags\":[{\"Key\":\"" + key
+                        + "\",\"Value\":\"" + value + "\"}]}",
+                "1 validation error detected: Value '" + (member.equals("key") ? key : value)
+                        + "' at 'targets.2.member.ecsParameters.tags.1.member." + member
+                        + "' failed to satisfy constraint: Member must have length less than or equal to " + limit);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "\"CapacityProviderStrategy\":{\"capacityProvider\":\"FARGATE_SPOT\"}",
+            "\"Tags\":{\"Key\":\"team\",\"Value\":\"core\"}"})
+    void anObjectWhereTheModelHasAListRejectsTheWholeRequest(String member) {
+        assertRejected("\"EcsParameters\":{\"TaskDefinitionArn\":\"" + TASK + "\"," + member + "}",
+                "SerializationException", "Start of structure or map found where not expected.");
+    }
+
+    @ParameterizedTest
     @ValueSource(strings = {"RoleArn", "DeadLetterConfig"})
     void malformedArnsRejectTheWholeRequest(String field) {
         String value = field.equals("RoleArn") ? "\"not-an-arn\"" : "{\"Arn\":\"not-an-arn\"}";
@@ -182,6 +203,10 @@ class EventBridgeEcsTargetSettingsIntegrationTest {
     }
 
     private void assertRejected(String fields, String message) {
+        assertRejected(fields, "ValidationException", message);
+    }
+
+    private void assertRejected(String fields, String type, String message) {
         given().contentType("application/x-amz-json-1.1")
                 .header("X-Amz-Target", "AWSEvents.PutTargets")
                 .header("Authorization", "AWS4-HMAC-SHA256 Credential=" + ACCOUNT
@@ -193,7 +218,7 @@ class EventBridgeEcsTargetSettingsIntegrationTest {
                         ]}
                         """.formatted(rule, CLUSTER, CLUSTER, fields))
                 .when().post("/").then().statusCode(400)
-                .body("__type", equalTo("ValidationException"))
+                .body("__type", equalTo(type))
                 .body("message", equalTo(message));
         assertTrue(client.listTargetsByRule(request -> request.rule(rule)).targets().isEmpty());
     }

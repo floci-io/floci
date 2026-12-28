@@ -385,6 +385,9 @@ DYNAMODB_REQUIRED_PERMISSIONS = REPO_ROOT / "tools/aws/sources/dynamodb-required
 # The sentences of the DynamoDB developer guide's global tables security pages naming the actions each operation on a
 # global table needs and where, as tools/aws/fetch_dynamodb_global_tables_permissions.py copies them.
 DYNAMODB_GLOBAL_TABLES_PERMISSIONS = REPO_ROOT / "tools/aws/sources/dynamodb-global-tables-permissions.json"
+# The service-linked role table: the role AWS mints for each service principal, as tools/slr/service_linked_roles.py
+# generates it from AWS's recordings, policy documents and documentation.
+SERVICE_LINKED_ROLES = REPO_ROOT / "src/main/resources/iam/service-linked-roles.tsv"
 STEPFUNCTIONS_VERSION_PERMISSIONS = REPO_ROOT / "tools/aws/sources/stepfunctions-version-permissions.json"
 # The ACL permission the Amazon S3 POST Object page says a browser upload needs, and the access policy permissions
 # each ACL permission maps to, as tools/aws/fetch_s3_post_object_permissions.py copies them.
@@ -2303,6 +2306,17 @@ def load_dynamodb_global_tables_permissions(source: Path = DYNAMODB_GLOBAL_TABLE
     file is required: without it a replica added in another Region would need nothing there but the one action
     botocore says its request invokes."""
     return json.loads(source.read_text(encoding="utf-8"))
+
+
+def load_service_linked_roles(source: Path = SERVICE_LINKED_ROLES) -> dict[str, list[str]]:
+    """Each role of the generated service-linked role table, with the principals it is minted for. The file is
+    required: without it a role a page names could not be given the principal the request creating it holds."""
+    roles: dict[str, list[str]] = {}
+    for line in source.read_text(encoding="utf-8").splitlines():
+        if line and not line.startswith("#"):
+            principal, role = line.split("\t")[:2]
+            roles.setdefault(role, []).append(principal)
+    return roles
 
 
 def load_eventbridgev2_target_permissions(source: Path = EVENTBRIDGEV2_TARGET_PERMISSIONS) -> dict:
@@ -6701,6 +6715,91 @@ def _role_created_when(model: dict, operation: str, page: dict) -> dict[str, str
     return {giving[0]: deed.upper()}
 
 
+# A service-linked role's name in a page's sentence, as IAM names every such role (AWSServiceRoleFor...).
+SERVICE_LINKED_ROLE_RE = re.compile(r"\bAWSServiceRoleFor[A-Za-z0-9_+=,.@-]*[A-Za-z0-9](?![A-Za-z0-9_])")
+# The documentation of the member of an IAM request holding a service principal: CreateServiceLinkedRole's
+# AWSServiceName, "The service principal for the Amazon Web Services service to which this role is attached."
+SERVICE_PRINCIPAL_DOC_RE = re.compile(r"^The service principal\b")
+
+
+def replica_created_roles(documents: list[dict], source: dict | None, roles: dict[str, list[str]],
+                          models: dict[str, dict] | None = None) -> dict[str, dict[str, list[dict]]]:
+    """The service-linked roles an operation has its service create as the caller for a member of its request that
+    invokes another action, from a section of the DynamoDB developer guide's global tables security pages (`source`,
+    `DYNAMODB_GLOBAL_TABLES_PERMISSIONS`): one listing an action on a role alone, after a paragraph naming the one role
+    it creates, beside one listing an action botocore's documentation says a member's request invokes
+    (`_destination_members`). The page's "Permissions for creating global tables": "Global tables require cross-Region
+    replication, which DynamoDB manages through the AWSServiceRoleForDynamoDBReplication service-linked role (SLR). The
+    following permission allows DynamoDB to create this role automatically when you create a global table for the
+    first time: iam:CreateServiceLinkedRole", beside "You must have the following permissions on the table resource in
+    the Regions for the replicas to be added: ..., dynamodb:CreateTableReplica, ...", and botocore's
+    ReplicationGroupUpdate: "This request invokes the CreateTableReplica action in the destination Region".
+
+    Each, as `created_roles` gives one: the action, its one resource type, the principal the service-linked role table
+    gives the role (`roles`, `load_service_linked_roles`), the role, the request holding the principal in the one
+    required member of the action's request botocore documents as the service principal (CreateServiceLinkedRole's
+    `AWSServiceName`), nothing the request must hold in a member's value (`when`), the member whose value makes the
+    operation create the role (`member`, `ReplicaUpdates.*.Create.RegionName`: a replica to be added), and the endpoint
+    of the operation's service. A paragraph naming no role or several, a role the table gives no principal or several,
+    a request with no one member holding a principal, or a section listing no action a member invokes, fails rather
+    than dropping a check."""
+    by_name = {document.get("Name"): document for document in documents}
+    sections: dict[tuple[str, str], list[dict]] = {}
+    for page in (source or {}).get("pages", []):
+        for requirement in page["requirements"]:
+            sections.setdefault((page["page"], requirement["section"]), []).append(requirement)
+    invoking = list(_destination_members(documents, models))
+    found: dict[str, dict[str, list[dict]]] = {}
+    for (url, section), requirements in sections.items():
+        for requirement in requirements:
+            if len(requirement["actions"]) != 1:
+                continue
+            action = requirement["actions"][0]
+            listed, kinds = _action_and_types(by_name, action)
+            if listed is None or kinds != ["role"]:
+                continue
+            where = f"{url}'s '{section}' lists {action}"
+            named = list(dict.fromkeys(name for sentence in requirement.get("lead") or []
+                                       for name in SERVICE_LINKED_ROLE_RE.findall(sentence)))
+            if len(named) != 1:
+                raise ValueError(f"{where} after a paragraph naming {named}, not the one role it creates")
+            principals = roles.get(named[0]) or []
+            if len(principals) != 1:
+                raise ValueError(f"{where} for {named[0]}, which the service-linked role table gives "
+                                 f"{len(principals)} principals, not one")
+            space, short = action.split(":", 1)
+            space_model = (models or {}).get(space) or _botocore_model(space)
+            shape = space_model["shapes"][space_model["operations"][short]["input"]["shape"]]
+            holding = [member for member in shape.get("required") or [] if SERVICE_PRINCIPAL_DOC_RE.match(
+                _plain(shape["members"][member].get("documentation") or ""))]
+            if len(holding) != 1:
+                raise ValueError(f"{where}, whose request botocore gives {holding} as the member holding a service "
+                                 f"principal, not one")
+            beside = {each for other in requirements if other is not requirement for each in other["actions"]}
+            due = [(namespace, name, member) for namespace, _, name, operation_actions, invoked, member in invoking
+                   if f"{namespace}:{invoked}" in beside and invoked in operation_actions]
+            if not due:
+                raise ValueError(f"{where} beside no action botocore says a member of a request invokes")
+            for namespace, name, member in due:
+                endpoint = ((models or {}).get(namespace) or _botocore_model(namespace))["metadata"]["endpointPrefix"]
+                entry = {"action": action, "type": kinds[0], "principal": principals[0], "role": named[0],
+                         "request": {holding[0]: principals[0]}, "when": {}, "member": member, "endpoint": endpoint}
+                if entry not in found.setdefault(namespace, {}).setdefault(name, []):
+                    found[namespace][name].append(entry)
+    return found
+
+
+def _with_roles(*tables: dict[str, dict[str, list[dict]]]) -> dict[str, dict[str, list[dict]]]:
+    """The created roles of each table, by namespace and operation, in order, each once."""
+    merged: dict[str, dict[str, list[dict]]] = {}
+    for table in tables:
+        for namespace, operations in table.items():
+            for operation, entries in operations.items():
+                kept = merged.setdefault(namespace, {}).setdefault(operation, [])
+                kept.extend(entry for entry in entries if entry not in kept)
+    return {namespace: dict(sorted(operations.items())) for namespace, operations in merged.items()}
+
+
 def caller_requests(documents: list[dict], pages: list[dict], model: dict | None = None,
                     models=None) -> dict[str, dict[str, dict[str, list[dict]]]]:
     """The requests an operation of `model` (botocore's DynamoDB model unless given) has its service make to other
@@ -8109,9 +8208,35 @@ def destination_region_companions(documents: list[dict], source: dict | None,
     one member naming a Region, fails the generation: botocore's documentation or its model changed."""
     requirements = [requirement for page in (source or {}).get("pages", []) for requirement in page["requirements"]]
     found: dict[str, dict[str, list[dict]]] = {}
-    for namespace, actions, name, listed, requests in _extra_requests(documents, models):
+    for namespace, actions, name, listed, invoked, member in _destination_members(documents, models):
         allowed = {*listed, name}
-        needed: list[dict] = []
+        needed = found.setdefault(namespace, {}).setdefault(name, [])
+        beside = [] if invoked == name else [
+            action.split(":", 1)[1] for requirement in requirements
+            if f"{namespace}:{invoked}" in requirement["actions"] for action in requirement["actions"]
+            if action.split(":", 1)[0] == namespace and action != f"{namespace}:{invoked}"]
+        for action in [invoked, *beside]:
+            types = _own_types(actions, action, name)[1]
+            if action not in allowed or not types or _tagging(actions, action) \
+                    or any(companion["action"] == f"{namespace}:{action}"
+                           and companion["member"] == member for companion in needed):
+                continue
+            needed.append({"action": f"{namespace}:{action}", "member": member, "namesRegion": True,
+                           "types": types, "keys": {}, "callerPolicyWhenChained": False})
+    return {namespace: {name: needed for name, needed in operations.items() if needed}
+            for namespace, operations in found.items() if any(operations.values())}
+
+
+def _destination_members(documents: list[dict], models: dict[str, dict] | None):
+    """Each member of an operation's request botocore's documentation of its structure says invokes an action in the
+    destination Region, as (namespace, the namespace's actions by name, the operation's name, the names of the actions
+    the reference lists for it, the action invoked, and the member naming the Region): DynamoDB's
+    ReplicationGroupUpdate, "A new replica to be added to an existing regional table or global table. This request
+    invokes the CreateTableReplica action in the destination Region.", by the member whose name begins the action's
+    (`Create`) and its one member naming a Region (`RegionName`, "The Region where the new replica will be created"):
+    `ReplicaUpdates.*.Create.RegionName`. A sentence naming no member of its structure, or more than one, or a member
+    with no one member naming a Region, fails the generation: botocore's documentation or its model changed."""
+    for namespace, actions, name, listed, requests in _extra_requests(documents, models):
         for shapes, spec in requests:
             for path, structure in _request_structures(shapes, spec):
                 members = structure.get("members") or {}
@@ -8128,22 +8253,7 @@ def destination_region_companions(documents: list[dict], source: dict | None,
                     if len(naming) != 1:
                         raise ValueError(f"{said}, by its {asking[0]}, which has {len(naming)} members naming a "
                                          f"Region, not one")
-                    member = f"{path}.{asking[0]}.{naming[0]}"
-                    beside = [] if invoked == name else [
-                        action.split(":", 1)[1] for requirement in requirements
-                        if f"{namespace}:{invoked}" in requirement["actions"] for action in requirement["actions"]
-                        if action.split(":", 1)[0] == namespace and action != f"{namespace}:{invoked}"]
-                    for action in [invoked, *beside]:
-                        types = _own_types(actions, action, name)[1]
-                        if action not in allowed or not types or _tagging(actions, action) \
-                                or any(companion["action"] == f"{namespace}:{action}"
-                                       and companion["member"] == member for companion in needed):
-                            continue
-                        needed.append({"action": f"{namespace}:{action}", "member": member, "namesRegion": True,
-                                       "types": types, "keys": {}, "callerPolicyWhenChained": False})
-        if needed:
-            found.setdefault(namespace, {})[name] = needed
-    return found
+                    yield namespace, actions, name, listed, invoked, f"{path}.{asking[0]}.{naming[0]}"
 
 
 def _plain(html: str) -> str:
@@ -8797,7 +8907,9 @@ def build(documents: list[dict], provenance: str, routed: list[str],
     post_tagging_header = post_object_tagging_header(post_object_permissions)
     grants = acl_grants(documents, post_object_permissions)
     held = held_forwarded(documents)
-    roles = created_roles(documents, load_dynamodb_led_pages())
+    roles = _with_roles(created_roles(documents, load_dynamodb_led_pages()),
+                        replica_created_roles(documents, load_dynamodb_global_tables_permissions(),
+                                              load_service_linked_roles()))
     forwarded_uses = all_forwarded(documents, page, load_stepfunctions_kms_permissions(), load_ssm_kms_permissions(),
                                    load_aps_kms_permissions())
     run_requests = caller_run_requests(documents, load_dynamodb_bulk_access())
@@ -9204,7 +9316,9 @@ def _section_problems(document: dict, types: dict[str, frozenset[str]]) -> list[
         for operation, roles in (operations.items() if isinstance(operations, dict) else []):
             for role in (roles if isinstance(roles, list) else [None]):
                 if not isinstance(role, dict) \
-                        or set(role) != {"action", "type", "principal", "role", "request", "when", "endpoint"} \
+                        or set(role) - {"member"} != {"action", "type", "principal", "role", "request", "when",
+                                                      "endpoint"} \
+                        or "member" in role and not MEMBER_PATH_RE.match(str(role["member"]).replace(".*.", ".")) \
                         or not HEADER_NAME_RE.match(str(role.get("endpoint"))) \
                         or not ACTION_RE.match(str(role.get("action"))) \
                         or str(role.get("action")).startswith(namespace + ":") \
@@ -9222,8 +9336,9 @@ def _section_problems(document: dict, types: dict[str, frozenset[str]]) -> list[
                     problems.append(f"createdRoles {namespace}:{operation} is not another namespace's action, the "
                                     f"resource type it acts on, the service principal and the name of the role it "
                                     f"creates, the members of its request holding the principal, the values "
-                                    f"the operation's request holds when it creates it, and the endpoint of the "
-                                    f"service creating it")
+                                    f"the operation's request holds when it creates it, the member whose value "
+                                    f"makes it create it where one does, and the endpoint of the service creating "
+                                    f"it")
     for operation, reference in (document.get("secretReferences") or {}).items():
         if not ACTION_RE.match(operation) or not isinstance(reference, dict) \
                 or set(reference) != {"action", "type", "path"} or not ACTION_RE.match(str(reference.get("action"))) \
@@ -10740,7 +10855,9 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         grants = acl_grants(documents, post_object_permissions)
         held = held_forwarded(documents)
-        roles = created_roles(documents, load_dynamodb_led_pages())
+        roles = _with_roles(created_roles(documents, load_dynamodb_led_pages()),
+                            replica_created_roles(documents, load_dynamodb_global_tables_permissions(),
+                                                  load_service_linked_roles()))
         forwarded_uses = all_forwarded(documents, page, stepfunctions_permissions, ssm_permissions, aps_permissions)
         run_requests = caller_run_requests(documents, load_dynamodb_bulk_access())
         sections = {**named,

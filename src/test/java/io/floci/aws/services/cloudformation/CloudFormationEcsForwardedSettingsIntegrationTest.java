@@ -363,7 +363,8 @@ class CloudFormationEcsForwardedSettingsIntegrationTest {
                 {"cluster": "%s", "tasks": ["%s"], "include": ["TAGS"]}
                 """.formatted(name, task))
             .body("tasks[0].enableExecuteCommand", equalTo(true))
-            .body("tasks[0].tags", containsInAnyOrder(tag("team", "core"), tag("env", "dev")));
+            .body("tasks[0].tags", containsInAnyOrder(tag("team", "core"), tag("env", "dev"),
+                    tag("aws:ecs:clusterName", name), tag("aws:ecs:serviceName", name + "-svc")));
     }
 
     @Test

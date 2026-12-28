@@ -92,10 +92,11 @@ table of that name, the one DynamoDB acts on.
   `kms:GenerateDataKey` on the key the bucket writes a file under, each through S3 (`kms:ViaService`). A refusal ends
   an import `FAILED` with `S3AccessDenied`, as the guide's troubleshooting says ("If there are issues calling any of
   the required dependencies like Amazon S3 or CloudWatch the process marks the import status as FAILED"), and an
-  export `FAILED` with the files written before it ("Revoking these permissions while an export is in progress will
-  result in partial files"). The import page also gives the CloudWatch Logs actions on the `/aws-dynamodb/*` log
-  groups: Floci writes no import log, so none is checked. An export's files are written under the bucket's default
-  encryption, not the request's `S3SseAlgorithm` and `S3SseKmsKeyId`.
+  export `FAILED` with `S3AccessDenied`, the code AWS's emulator of DynamoDB records for it, and the files written
+  before it ("Revoking these permissions while an export is in progress will result in partial files"). The import
+  page also gives the CloudWatch Logs actions on the `/aws-dynamodb/*` log groups: Floci writes no import log, so
+  none is checked. An export's files are written under the bucket's default encryption, not the request's
+  `S3SseAlgorithm` and `S3SseKmsKeyId`.
 - "DynamoDB checks the caller's permissions again while the operation runs": before reading each input object, the
   operation asks again what its start decided, against the caller's policies as they are then: `dynamodb:BulkPutItems`
   on the table, then, for a table under a customer managed key, `kms:Decrypt` on the key through DynamoDB. A caller
@@ -103,6 +104,10 @@ table of that name, the one DynamoDB acts on.
   [table of failure codes](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/BulkPutItems.Requesting.html)
   gives it, `DynamoDBAccessDeniedException` or `KmsAccessDeniedException`, the items already written staying in the
   table.
+- An import, an export or a bulk put items operation that an API Gateway integration or a Step Functions task starts
+  as its role has that role as its caller. Each of the Amazon S3 requests above, each request S3 makes to AWS KMS for
+  one, and what the operation asks again while it runs, are decided against the role's policies, called via the same
+  services, as the import page asks of "the role or user initiating the import".
 - A call on the items of a table encrypted under a customer managed key, or of its index, also needs `kms:Decrypt` on
   that key, as
   [AWS's emulator of DynamoDB](https://github.com/aws/aws-emulator/tree/main/services/service-com-amazonaws-dynamodb-dynamodb-20120810)
@@ -151,11 +156,16 @@ table of that name, the one DynamoDB acts on.
   service-linked role, `AWSServiceRoleForDynamoDBCloudWatchContributorInsights`, and the first
   `EnableKinesisStreamingDestination` has Kinesis Data Streams for DynamoDB create
   `AWSServiceRoleForDynamoDBKinesisDataStreamsReplication`, each as the caller ("When you enable Contributor Insights
-  ..., CloudWatch Contributor Insights for DynamoDB creates the service-linked role for you"). So the caller also needs
+  ..., CloudWatch Contributor Insights for DynamoDB creates the service-linked role for you"). The first
+  `UpdateTable` adding a replica (a `ReplicaUpdates` entry with a `Create`) has DynamoDB create
+  `AWSServiceRoleForDynamoDBReplication` the same way ("The following permission allows DynamoDB to create this role
+  automatically when you create a global table for the first time"). So the caller also needs
   `iam:CreateServiceLinkedRole` on that role, as the example policies of the
   [Contributor Insights IAM page](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Contributor_Insights_IAM.html)
   and the [Kinesis Data Streams IAM page](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/kds_iam.html)
-  allow it beside the operation, with the role's service as `iam:AWSServiceName` and `aws:CalledVia`
+  allow it beside the operation, and the
+  [global tables security page](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/globaltables-security.html)
+  lists it among the permissions for creating a global table, with the role's service as `iam:AWSServiceName` and `aws:CalledVia`
   `dynamodb.amazonaws.com`, the service creating it. It is decided before the operation runs: a caller IAM refuses
   it gets an `AccessDeniedException`, and neither the role nor the feature is made. The role
   is made once the operation succeeds, so an operation DynamoDB refuses makes none. A disable, and any call once the
@@ -163,6 +173,16 @@ table of that name, the one DynamoDB acts on.
   its role needs the same of that role, and one an integration makes for the caller it passes through the same of
   that caller, decided before the request is made, and has the service-linked role made once it succeeds. An
   integration with neither is decided by resource policies alone, and no resource policy lets it create the role.
+  The multi-account global tables page also says DynamoDB creates
+  `AWSServiceRoleForDynamoDBGlobalTableSettingsManagement` for the first multi-account replica, but no AWS source
+  gives that role's service principal, so nothing asks for it.
+  `AWSServiceRoleForDynamoDBReplication` starts with no attached policy: the global tables page calls its policy
+  `AWSServiceRoleForDynamoDBReplicationPolicy`, which no AWS managed policy is named, and the managed policy
+  reference's `DynamoDBReplicationServiceRolePolicy` names no role. The legacy (2017.11.29) `CreateGlobalTable` and
+  `UpdateGlobalTable` ask for nothing more and make no role: the Service Reference authorizes each by its own action
+  alone, the legacy [IAM page](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/gt_IAM.html)'s
+  example policies grant `dynamodb:CreateGlobalTable` alone, and its sentence saying DynamoDB creates a
+  service-linked role "When you create a global table for the first time" leaves the role's name empty.
 - `dynamodb:ReturnValues` and `dynamodb:ReturnConsumedCapacity` are read from the request member
   [AWS's emulator of DynamoDB](https://github.com/aws/aws-emulator/tree/main/services/service-com-amazonaws-dynamodb-dynamodb-20120810)
   gives each from, for the actions the Service Authorization Reference gives them, as the generated DynamoDB

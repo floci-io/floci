@@ -8,7 +8,7 @@
     "refusals": [
       "tools/aws/sources/ses-address-condition-keys.json"
     ],
-    "note": "Each API's form of an access denied message where every one AWS's evaluation suite, or a published measurement on AWS (`refusals`), records it answering agrees, and is worded in a form read: under `forms`, `*` for a refusal on `*` and `arn` for one on another resource, the caller as `{caller}`, the action as `{action}`, the resource as `{resource}` and the reason as `{reason}`; under `actions`, where those of the API disagree, each action's where those of the action agree, a form saying \"this operation\" naming no action. `signedAlike` gives the protocol and API version of each other API botocore gives signing as it does."
+    "note": "Each API's form of an access denied message where every one AWS's evaluation suite, or a published measurement on AWS (`refusals`), records it answering agrees, and is worded in a form read: under `forms`, `*` for a refusal on `*` and `arn` for one on another resource, the caller as `{caller}`, the action as `{action}`, the resource as `{resource}` and the reason as `{reason}`; under `actions`, where those of the API disagree, each action's where those of the action agree, a form saying \"this operation\" naming no action. A form with no part is the message of every refusal of the API, measured on AWS and written by hand in the generator (`MEASURED_MESSAGES`), not read from the suite or `refusals`. `signedAlike` gives the protocol and API version of each other API botocore gives signing as it does, and `endpoint` the endpoint prefix that tells the API from them where Floci reads no API version from its requests."
   },
   "apis": {
     "acm": {
@@ -477,6 +477,7 @@
       "signingName": "dynamodb",
       "protocol": "json",
       "apiVersion": "2012-08-10",
+      "endpoint": "dynamodb",
       "signedAlike": [
         "json/2012-08-10"
       ],
@@ -587,10 +588,24 @@
         "arn": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
       }
     },
+    "eventbridgev2": {
+      "signingName": "events",
+      "protocol": "smithy-rpc-v2-cbor",
+      "apiVersion": "2025-05-15",
+      "endpoint": "eventsv2",
+      "signedAlike": [
+        "json/2015-10-07"
+      ],
+      "forms": {
+        "*": "Access denied.",
+        "arn": "Access denied."
+      }
+    },
     "events": {
       "signingName": "events",
       "protocol": "json",
       "apiVersion": "2015-10-07",
+      "endpoint": "events",
       "signedAlike": [
         "smithy-rpc-v2-cbor/2025-05-15"
       ],
@@ -875,6 +890,7 @@
       "signingName": "aws-marketplace",
       "protocol": "smithy-rpc-v2-cbor",
       "apiVersion": "2020-03-01",
+      "endpoint": "agreement-marketplace",
       "signedAlike": [
         "json/2016-01-14",
         "rest-json/2018-05-10",
@@ -1145,6 +1161,7 @@
       "signingName": "sagemaker",
       "protocol": "json",
       "apiVersion": "2017-07-24",
+      "endpoint": "api.sagemaker",
       "signedAlike": [
         "rest-json/2017-05-13",
         "rest-json/2019-11-07",

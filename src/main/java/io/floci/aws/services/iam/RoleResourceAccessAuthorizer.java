@@ -26,6 +26,7 @@ import tools.jackson.databind.JsonNode;
 
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -370,6 +371,80 @@ public class RoleResourceAccessAuthorizer {
         return heldResourceRefusal(roleArn, use.action(), use.type(), name, account, region, request,
                 target -> conditionContext.forwardedConditions(use, target, region,
                         AwsArnUtils.parse(target).partition(), AwsArnUtils.parse(roleArn).accountId(), request));
+    }
+
+    /**
+     * The check of each request a service makes to another as {@code roleArn} while an operation it serves for the
+     * role runs, in {@code region}, as {@link IamEnforcementFilter#callerRequestCheck} checks the signer of a request:
+     * {@link #refusal} with the keys every call a service makes for its principal holds
+     * ({@link IamConditionContextResolver#putForwardedCallValues}), the service making it, which it is called via
+     * ({@link IamConditionContextResolver#putForwardingService}), and those its resource gives it. A DynamoDB import an
+     * API Gateway integration or a Step Functions task starts as its role reads the source bucket as that role.
+     */
+    public IamEnforcementFilter.CallerRequestCheck requestCheck(String roleArn, String region) {
+        return (endpoint, action, resource) -> {
+            Map<String, List<String>> keys = new HashMap<>();
+            IamConditionContextResolver.putForwardedCallValues(keys);
+            IamConditionContextResolver.putForwardingService(keys, endpoint);
+            return refusal(roleArn, action, resource, region,
+                    conditionContext.withResourceContext(keys, action, resource));
+        };
+    }
+
+    /**
+     * The check of each request a service makes to another as {@code roleArn}, at the request of the service that
+     * serves the role's operation, as {@link IamEnforcementFilter#forwardedRequestCheck} checks the signer of a
+     * request: on what the action's service holds by the name given, found in the account given (the role's where
+     * null), with the keys of the request ({@link IamConditionContextResolver#forwardedConditions}) called via the
+     * service asking first and then the one making it ({@link IamConditionContextResolver#putForwardingServices}).
+     * Nothing is checked for a name its service holds nothing under, and one it holds but no longer acts on (a
+     * disabled key) is refused whatever the role's policies say. S3's {@code kms:Decrypt} for an object a DynamoDB
+     * import reads as the role is one.
+     */
+    public IamEnforcementFilter.ForwardedRequestCheck forwardedRequestCheck(String roleArn) {
+        String roleAccount = AwsArnUtils.parse(roleArn).accountId();
+        return (calledVia, use, name, account, region, request) -> {
+            StoredResourceArns service = resourceArns.forwardedService(use);
+            if (service == null || name == null || name.isBlank()) {
+                return Optional.empty();
+            }
+            Optional<String> target = service.findInAccount(use.type(), List.of(name),
+                    account != null ? account : roleAccount, region);
+            if (target.isEmpty()) {
+                return Optional.empty();
+            }
+            if (!service.usable(target.get())) {
+                LOG.infov("Role {0} may not have {1} made on {2}, which its service does not act on", roleArn,
+                        use.action(), target.get());
+                return Optional.of(denied(roleArn, use.action(), target.get(), null));
+            }
+            Map<String, List<String>> context = new HashMap<>(conditionContext.forwardedConditions(use, target.get(),
+                    region, AwsArnUtils.parse(target.get()).partition(), roleAccount, request));
+            if (calledVia != null) {
+                IamConditionContextResolver.putForwardingServices(context, List.of(calledVia, use.endpoint()));
+            }
+            return refusal(roleArn, use.action(), target.get(), region, context, request);
+        };
+    }
+
+    /**
+     * What a service checks again of {@code roleArn} while an operation it serves for the role runs, in
+     * {@code region}, as {@link IamEnforcementFilter#operationRecheck} asks it of the signer of a request: the
+     * operation's action on a resource ({@link #resourceRefusal}), and a request the operation makes to another
+     * service on what a resource holds ({@link #heldUseRefusal}, a table's customer managed key).
+     */
+    public IamEnforcementFilter.OperationRecheck operationRecheck(String roleArn, String region) {
+        return new IamEnforcementFilter.OperationRecheck() {
+            @Override
+            public Optional<String> action(String action, String resource) {
+                return resourceRefusal(roleArn, action, resource, region);
+            }
+
+            @Override
+            public Optional<String> held(IamAuthorizedActions.HeldUse held, String resource) {
+                return heldUseRefusal(roleArn, held, resource);
+            }
+        };
     }
 
     /**

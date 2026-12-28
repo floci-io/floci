@@ -2218,15 +2218,17 @@ def test_the_vendored_table_gives_a_name_or_an_id_the_arn_of_what_it_names():
         "elasticbeanstalk:FromSolutionStack", "emr-containers:JobTemplateArn",
         "s3:x-amz-server-side-encryption-aws-kms-key-id", "s3express:x-amz-server-side-encryption-aws-kms-key-id",
         "secretsmanager:SecretId", "ses:MailManagerRuleSetArn", "ses:MailManagerTrafficPolicyArn"]
-    assert sum(len(keys) for keys in resources.values()) == 67
-    # The version and template an environment update names in its application, and the stack a template is made on.
+    assert sum(len(keys) for keys in resources.values()) == 68
+    # The version and template an environment update names in its application, and the stack a template or an
+    # environment is made on.
     assert resources["elasticbeanstalk:UpdateEnvironment"] == {
         "elasticbeanstalk:FromApplicationVersion": {"type": "applicationversion", "fill": {
             "ApplicationName": "ApplicationName", "VersionLabel": "VersionLabel"}},
         "elasticbeanstalk:FromConfigurationTemplate": {"type": "configurationtemplate", "fill": {
             "ApplicationName": "ApplicationName", "TemplateName": "TemplateName"}}}
-    assert resources["elasticbeanstalk:CreateConfigurationTemplate"] == {"elasticbeanstalk:FromSolutionStack": {
-        "type": "solutionstack", "fill": {"SolutionStackName": "SolutionStackName"}}}
+    for action in ("elasticbeanstalk:CreateConfigurationTemplate", "elasticbeanstalk:CreateEnvironment"):
+        assert resources[action] == {"elasticbeanstalk:FromSolutionStack": {
+            "type": "solutionstack", "fill": {"SolutionStackName": "SolutionStackName"}}}
     # The rule set and traffic policy an ingress point request names by their IDs, as the guide pairs their keys.
     for action in ("ses:CreateIngressPoint", "ses:UpdateIngressPoint"):
         assert resources[action] == {

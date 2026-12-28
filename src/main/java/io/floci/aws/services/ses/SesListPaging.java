@@ -115,9 +115,16 @@ public enum SesListPaging {
      * default could not be measured and is taken to be the bound.
      */
     V2_LIST_EMAIL_IDENTITY_CERTIFICATES(Namespace.IDENTITY_CERTIFICATE, 1000, 1000,
-            size -> SmithyValidationErrors.badRequest("Value '" + size + "' at 'pageSize' failed to "
-                    + "satisfy constraint: Member must have value "
-                    + (size < 1 ? "greater than or equal to 1" : "less than or equal to 1000")),
+            SesListPaging::smithyPageSizeError,
+            token -> badRequest("Invalid NextToken."),
+            false),
+
+    /**
+     * ListMultiRegionEndpoints was not probed. Its model declares the bounds of ListEmailIdentityCertificates, whose
+     * messages it borrows, and its default is taken to be the bound.
+     */
+    V2_LIST_MULTI_REGION_ENDPOINTS(Namespace.MULTI_REGION_ENDPOINT, 1000, 1000,
+            SesListPaging::smithyPageSizeError,
             token -> badRequest("Invalid NextToken."),
             false),
 
@@ -176,6 +183,7 @@ public enum SesListPaging {
         static final String CONTACT_LIST = "contact-list";
         static final String CONTACT = "contact";
         static final String IDENTITY_CERTIFICATE = "identity-certificate";
+        static final String MULTI_REGION_ENDPOINT = "multi-region-endpoint";
         static final String DEDICATED_IP_POOL = "dedicated-ip-pool";
         static final String DEDICATED_IP = "dedicated-ip";
         static final String SUPPRESSED_DESTINATION = "suppressed-destination";
@@ -314,6 +322,12 @@ public enum SesListPaging {
             throw outOfRange.apply(requested);
         }
         return requested;
+    }
+
+    private static AwsException smithyPageSizeError(int size) {
+        return SmithyValidationErrors.badRequest("Value '" + size + "' at 'pageSize' failed to satisfy constraint: "
+                + "Member must have value "
+                + (size < 1 ? "greater than or equal to 1" : "less than or equal to 1000"));
     }
 
     /** Newest first, as SES lists templates and export jobs; the id orders equal timestamps. */

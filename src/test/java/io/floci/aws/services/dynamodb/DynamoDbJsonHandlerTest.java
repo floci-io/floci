@@ -15,6 +15,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.Callable;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
@@ -23,6 +24,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -135,7 +137,7 @@ class DynamoDbJsonHandlerTest {
         handlerRecording(new ArrayList<>(), roles, 400).handleCallerRequest("UpdateContributorInsights", request, null);
         DynamoDbJsonHandler throwing = new DynamoDbJsonHandler(call -> {
             throw new AwsException("ResourceNotFoundException", "Requested resource not found", 400);
-        }, new RegionResolver("us-east-1", "000000000000"), roles);
+        }, new RegionResolver("us-east-1", "000000000000"), roles, mock(DynamoDbCallerAccess.class));
         assertThrows(AwsException.class, () -> throwing.handleCallerRequest("UpdateContributorInsights", request,
                 null));
 
@@ -205,6 +207,37 @@ class DynamoDbJsonHandlerTest {
         assertTrue(calls.isEmpty());
     }
 
+    /**
+     * An operation another service calls as a role it acts as runs with that role as the caller it reads and writes
+     * Amazon S3 as, in the Region given or the default one, and creates the service-linked roles it creates as a
+     * request {@link DynamoDbJsonHandler#handle(String, JsonNode, String)} serves does, the role decided beforehand.
+     */
+    @Test
+    void anOperationCalledAsARoleRunsWithTheRoleAsItsCaller() throws Exception {
+        String role = "arn:aws:iam::000000000000:role/task";
+        DynamoDbCallerAccess access = mock(DynamoDbCallerAccess.class);
+        when(access.asRole(eq(role), anyString(), any())).thenAnswer(call -> {
+            Callable<?> operation = call.getArgument(2);
+            return operation.call();
+        });
+        CreatedServiceLinkedRoles roles = mock(CreatedServiceLinkedRoles.class);
+        List<Call> calls = new ArrayList<>();
+        DynamoDbJsonHandler handler = new DynamoDbJsonHandler(call -> {
+            calls.add(call);
+            return new Reply(200, MAPPER.createObjectNode(), Map.of());
+        }, new RegionResolver("us-east-1", "000000000000"), roles, access);
+        JsonNode request = json("{\"TableName\":\"orders\"}");
+
+        handler.handleAsRole("ImportTable", request, "eu-west-1", role);
+        handler.handleAsRole("ImportTable", request, null, role);
+
+        verify(access).asRole(eq(role), eq("eu-west-1"), any());
+        verify(access).asRole(eq(role), eq("us-east-1"), any());
+        assertEquals(List.of("eu-west-1", "us-east-1"), calls.stream().map(call -> call.scope().region()).toList());
+        verify(roles, never()).refusal(anyString(), any());
+        verify(roles, times(2)).create("dynamodb:ImportTable", request);
+    }
+
     private static DynamoDbJsonHandler handlerRecording(List<Call> calls) {
         return handlerRecording(calls, mock(CreatedServiceLinkedRoles.class));
     }
@@ -218,7 +251,7 @@ class DynamoDbJsonHandlerTest {
         return new DynamoDbJsonHandler(call -> {
             calls.add(call);
             return new Reply(status, MAPPER.createObjectNode(), Map.of());
-        }, new RegionResolver("us-east-1", "000000000000"), roles);
+        }, new RegionResolver("us-east-1", "000000000000"), roles, mock(DynamoDbCallerAccess.class));
     }
 
     private static JsonNode json(String body) throws Exception {

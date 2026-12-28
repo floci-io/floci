@@ -17,6 +17,7 @@ import io.floci.aws.services.ecs.EcsJsonHandler;
 import io.floci.aws.services.ecs.EcsService;
 import io.floci.aws.services.ecs.model.ContainerOverride;
 import io.floci.aws.services.ecs.model.LaunchType;
+import io.floci.aws.services.ecs.model.RunTaskRequest;
 import io.floci.aws.services.eventbridge.model.ApiDestination;
 import io.floci.aws.services.eventbridge.model.Connection;
 import io.floci.aws.services.eventbridge.model.EcsParameters;
@@ -571,16 +572,24 @@ public class EventBridgeInvoker {
                         + "launching without container overrides: {1}", target.getArn(), e.getMessage());
             }
         }
-        ecsService.runTask(
+        RunTaskRequest request = EcsService.runTaskRequest(
                 target.getArn(),
                 ecs.getTaskDefinitionArn(),
                 ecs.getTaskCount() != null ? ecs.getTaskCount() : 1,
                 parseLaunchType(ecs.getLaunchType()),
-                null,
-                ecs.getGroup() != null ? ecs.getGroup() : "eventbridge",
+                ecs.getGroup(),
+                "eventbridge",
                 containerOverrides,
-                ecsNetworkConfiguration(ecs.getNetworkConfiguration()),
-                region);
+                ecsNetworkConfiguration(ecs.getNetworkConfiguration()));
+        request.setCapacityProviderStrategy(
+                EcsJsonHandler.parseCapacityProviderStrategy(ecs.getCapacityProviderStrategy()));
+        request.setPlatformVersion(ecs.getPlatformVersion());
+        request.setReferenceId(ecs.getReferenceId());
+        request.setEnableExecuteCommand(Boolean.TRUE.equals(ecs.getEnableExecuteCommand()));
+        request.setEnableECSManagedTags(Boolean.TRUE.equals(ecs.getEnableECSManagedTags()));
+        request.setPropagateTags(ecs.getPropagateTags());
+        request.setTags(EcsJsonHandler.parseTagMap(ecs.getTags(), "Key", "Value"));
+        ecsService.runTask(request, region);
     }
 
     private static LaunchType parseLaunchType(String launchType) {

@@ -1490,6 +1490,13 @@ public class StsQueryHandler {
             logStsRefusal(principalArn, verified.subject(), iamAction, "role", roleArn, unmatchedRole(role));
             throw new AwsException("AccessDenied", federatedRefusal(iamAction, roleArn), 403);
         }
+        // "AssumeRoleWithSAML will not work on AWS IAM Identity Center managed roles", whatever their trust policy
+        // says: only Identity Center gives their sessions, to the users assigned the permission set.
+        if (roleName.startsWith(RoleTrustPolicies.identityCenterRolePrefix())) {
+            logStsRefusal(principalArn, verified.subject(), iamAction, "role", roleArn,
+                    "which IAM Identity Center manages");
+            throw new AwsException("AccessDenied", federatedRefusal(iamAction, roleArn), 403);
+        }
         Map<String, List<String>> assertionClaims = Map.of(
                 "aud", List.of(verified.recipient()),
                 "iss", List.of(verified.issuer()),

@@ -8124,13 +8124,114 @@ def test_a_created_role_naming_no_principal_or_request_fails_validation():
 
 def test_the_vendored_file_has_enabling_contributor_insights_and_kinesis_streaming_create_their_roles():
     vendored = json.loads(r.OUTPUT.read_text())["createdRoles"]["dynamodb"]
-    assert sorted(vendored) == ["EnableKinesisStreamingDestination", "UpdateContributorInsights"]
+    assert sorted(vendored) == ["EnableKinesisStreamingDestination", "UpdateContributorInsights", "UpdateTable"]
     assert [(role["principal"], role["role"]) for role in vendored["UpdateContributorInsights"]] == [
         (ROLE_PRINCIPAL, ROLE_NAME)]
     assert [(role["principal"], role["role"]) for role in vendored["EnableKinesisStreamingDestination"]] == [
         ("kinesisreplication.dynamodb.amazonaws.com", "AWSServiceRoleForDynamoDBKinesisDataStreamsReplication")]
     assert [role["when"] for role in vendored["UpdateContributorInsights"]] == [{"ContributorInsightsAction": "ENABLE"}]
     assert [role["when"] for role in vendored["EnableKinesisStreamingDestination"]] == [{}]
+
+
+REPLICATION_PRINCIPAL = "replication.dynamodb.amazonaws.com"
+REPLICATION_ROLE = "AWSServiceRoleForDynamoDBReplication"
+REPLICATION_LEAD = ("Global tables require cross-Region replication, which DynamoDB manages through the "
+                    "AWSServiceRoleForDynamoDBReplication service-linked role (SLR).")
+REPLICATION_CREATED = {"action": "iam:CreateServiceLinkedRole", "type": "role", "principal": REPLICATION_PRINCIPAL,
+                       "role": REPLICATION_ROLE, "request": {"AWSServiceName": REPLICATION_PRINCIPAL}, "when": {},
+                       "member": "ReplicaUpdates.*.Create.RegionName", "endpoint": "dynamodb"}
+# botocore's iam CreateServiceLinkedRole, documenting its one required member as the service principal.
+REPLICATION_IAM_MODEL = {
+    "operations": {"CreateServiceLinkedRole": {"input": {"shape": "CreateServiceLinkedRoleRequest"}}},
+    "shapes": {"CreateServiceLinkedRoleRequest": {"type": "structure", "required": ["AWSServiceName"], "members": {
+                   "AWSServiceName": {"shape": "S", "documentation": "<p>The service principal for the Amazon Web "
+                                                                     "Services service to which this role is "
+                                                                     "attached.</p>"},
+                   "Description": {"shape": "S", "documentation": "<p>The description of the role.</p>"}}},
+               "S": {"type": "string"}}}
+
+
+def replication_source(lead=(REPLICATION_LEAD,), beside=("CreateTable", "CreateTableReplica", "Query")) -> dict:
+    """The global tables page's section on creating one, as tools/aws/fetch_dynamodb_global_tables_permissions.py
+    copies it: the role's paragraph ending with iam:CreateServiceLinkedRole, then the actions in the replicas'
+    Regions."""
+    role = {"section": "Permissions for creating global tables",
+            "text": "The following permission allows DynamoDB to create this role automatically when you create a "
+                    "global table for the first time:", "code": [], "actions": ["iam:CreateServiceLinkedRole"],
+            **({"lead": list(lead)} if lead else {})}
+    replicas = {"section": "Permissions for creating global tables",
+                "text": "You must have the following permissions on the table resource in the Regions for the replicas "
+                        "to be added:", "code": [], "actions": [f"dynamodb:{name}" for name in beside]}
+    return {"pages": [{"page": "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/"
+                               "globaltables-security.html", "requirements": [role, replicas]}]}
+
+
+def replication_roles(source=None, roles=None, iam_model=REPLICATION_IAM_MODEL, documentation=None):
+    models = replica_models(**({"documentation": documentation} if documentation else {}))
+    models = {"dynamodb": {**models["dynamodb"], "metadata": {"endpointPrefix": "dynamodb"}}, "iam": iam_model}
+    return r.replica_created_roles([DYNAMODB_TABLES, ROLE_REFERENCE[-1]],
+                                   replication_source() if source is None else source,
+                                   {REPLICATION_ROLE: [REPLICATION_PRINCIPAL]} if roles is None else roles, models)
+
+
+def test_a_role_the_pages_say_a_replica_to_be_added_has_created_is_created_by_the_operation_adding_it():
+    found = replication_roles()
+    assert found == {"dynamodb": {"UpdateTable": [REPLICATION_CREATED]}}
+    document = anchored()
+    document["createdRoles"] = found
+    assert r.validate(document, []) == []
+    # A section without the action on a role alone, or without the pages, creates nothing.
+    assert replication_roles(source=global_tables_source(["CreateTable", "CreateTableReplica"])) == {}
+    assert r.replica_created_roles([DYNAMODB_TABLES, ROLE_REFERENCE[-1]], None, {}) == {}
+    assert r._with_roles(created_roles(), found, found) == {
+        "dynamodb": {"UpdateContributorInsights": [CREATED_ROLE], "UpdateTable": [REPLICATION_CREATED]}}
+
+
+@pytest.mark.parametrize("change, message", [
+    ({"source": replication_source(lead=())}, r"naming \[\], not the one role"),
+    ({"source": replication_source(lead=(REPLICATION_LEAD, "It also uses AWSServiceRoleForDynamoDBSettings."))},
+     "not the one role it creates"),
+    ({"roles": {}}, "gives 0 principals"),
+    ({"roles": {REPLICATION_ROLE: [REPLICATION_PRINCIPAL, "other.dynamodb.amazonaws.com"]}}, "gives 2 principals"),
+    ({"iam_model": {**REPLICATION_IAM_MODEL, "shapes": {**REPLICATION_IAM_MODEL["shapes"],
+                                                         "CreateServiceLinkedRoleRequest": {
+                                                             **REPLICATION_IAM_MODEL["shapes"][
+                                                                 "CreateServiceLinkedRoleRequest"],
+                                                             "required": []}}}},
+     "member holding a service principal"),
+    ({"source": replication_source(beside=("DescribeTable",))}, "beside no action"),
+    ({"documentation": REPLICA_UPDATE_DOCUMENTATION.replace("invokes the <code>CreateTableReplica</code>",
+                                                             "adds a replica with")}, "beside no action"),
+])
+def test_a_replica_role_the_pages_or_botocore_no_longer_tie_to_one_principal_and_member_fails_the_generation(
+        change, message):
+    with pytest.raises(ValueError, match=message):
+        replication_roles(**change)
+
+
+def test_a_created_role_with_a_member_that_is_no_path_fails_validation():
+    document = anchored()
+    for member in ("", "ReplicaUpdates..Create", "Replica Updates", 3):
+        document["createdRoles"] = {"dynamodb": {"UpdateTable": [{**REPLICATION_CREATED, "member": member}]}}
+        assert any("createdRoles dynamodb:UpdateTable" in problem for problem in r.validate(document, [])), member
+
+
+def test_the_service_linked_role_table_gives_each_role_its_principals(tmp_path):
+    table = tmp_path / "service-linked-roles.tsv"
+    table.write_text("# Columns: principal, role name, suffix support, source, policies.\n"
+                     f"{REPLICATION_PRINCIPAL}\t{REPLICATION_ROLE}\tunknown\tdocs\t-\n"
+                     "elasticbeanstalk.amazonaws.com\tAWSServiceRoleForElasticBeanstalk\tunknown\tdocs\t-\n")
+    assert r.load_service_linked_roles(table) == {REPLICATION_ROLE: [REPLICATION_PRINCIPAL],
+                                                  "AWSServiceRoleForElasticBeanstalk":
+                                                      ["elasticbeanstalk.amazonaws.com"]}
+    assert r.load_service_linked_roles()[REPLICATION_ROLE] == [REPLICATION_PRINCIPAL]
+    with pytest.raises(FileNotFoundError):
+        r.load_service_linked_roles(tmp_path / "absent.tsv")
+
+
+def test_the_vendored_file_has_an_update_of_a_table_adding_a_replica_create_the_replication_role():
+    vendored = json.loads(r.OUTPUT.read_text())["createdRoles"]["dynamodb"]
+    assert vendored["UpdateTable"] == [REPLICATION_CREATED]
 
 
 ACCESS_PAGE = "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/S3DataImport.Requesting.html"

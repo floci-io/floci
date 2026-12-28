@@ -7,7 +7,10 @@ import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
+import java.util.Map;
+
 import static io.restassured.RestAssured.given;
+import static org.hamcrest.Matchers.containsInAnyOrder;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasItem;
@@ -68,6 +71,9 @@ class EventBridgeEcsRunTaskIntegrationTest {
                           "TaskCount": 1,
                           "LaunchType": "FARGATE",
                           "Group": "eb-ecs-group-%s",
+                          "EnableExecuteCommand": true,
+                          "PropagateTags": "TASK_DEFINITION",
+                          "Tags": [{"Key": "team", "Value": "core"}],
                           "NetworkConfiguration": {
                             "awsvpcConfiguration": {
                               "Subnets": ["%s", "%s"],
@@ -147,7 +153,8 @@ class EventBridgeEcsRunTaskIntegrationTest {
             .body("""
                     {
                         "cluster": "%s",
-                        "tasks": ["%s"]
+                        "tasks": ["%s"],
+                        "include": ["TAGS"]
                     }
                     """.formatted(clusterName, taskArn))
         .when()
@@ -156,7 +163,11 @@ class EventBridgeEcsRunTaskIntegrationTest {
             .statusCode(200)
             .body("tasks[0].taskDefinitionArn", equalTo(taskDefinitionArn))
             .body("tasks[0].launchType", equalTo("FARGATE"))
-            .body("tasks[0].startedBy", equalTo("eb-ecs-group-" + suffix))
+            .body("tasks[0].group", equalTo("eb-ecs-group-" + suffix))
+            .body("tasks[0].startedBy", equalTo("eventbridge"))
+            .body("tasks[0].enableExecuteCommand", equalTo(true))
+            .body("tasks[0].tags", containsInAnyOrder(
+                    Map.of("key", "team", "value", "core"), Map.of("key", "owner", "value", "platform")))
             .body("tasks[0].lastStatus", notNullValue());
     }
 
@@ -190,7 +201,8 @@ class EventBridgeEcsRunTaskIntegrationTest {
                         "requiresCompatibilities": ["FARGATE"],
                         "cpu": "256",
                         "memory": "512",
-                        "networkMode": "awsvpc"
+                        "networkMode": "awsvpc",
+                        "tags": [{"key": "owner", "value": "platform"}]
                     }
                     """.formatted(family))
         .when()

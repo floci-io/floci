@@ -25,6 +25,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doThrow;
@@ -58,6 +59,10 @@ class SsoPermissionSetRoleProvisionerTest {
 
         assertEquals(path, role.getPath());
         assertEquals("arn:" + partition + ":iam::" + ACCOUNT + ":role" + path + role.getRoleName(), role.getArn());
+        String provider = "arn:" + partition + ":iam::" + ACCOUNT
+                + ":saml-provider/AWSSSO_7223b02a5d9f7c8e_DO_NOT_DELETE";
+        verify(iam).createRole(anyString(), eq(path), contains("\"Principal\":{\"Federated\":\"" + provider + "\"}"),
+                isNull(), anyInt(), isNull());
         PermissionSetProvisioning mapping = new PermissionSetProvisioning("permission-set", ACCOUNT, STATUS,
                 role.getArn(), role.getRoleId());
         when(iam.findRole(ACCOUNT, role.getRoleName())).thenReturn(Optional.of(role));
