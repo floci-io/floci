@@ -242,12 +242,7 @@ public class AmplifyGen3Controller {
         ObjectNode node = deploymentNode(deployment);
         ArrayNode variables = node.putArray("EnvironmentVariables");
         deployment.variables().entrySet().forEach(variable -> variables.add(variableNode(variable)));
-        ObjectNode step = node.putObject("Steps").putObject("Deploy").put("Status", switch (deployment.status()) {
-            case Gen3Deployment.QUEUED, Gen3Deployment.CANCELLED -> "NOT_STARTED";
-            case Gen3Deployment.EXPIRED -> Gen3Deployment.SUCCEEDED;
-            default -> deployment.status();
-        });
-        times(step, deployment);
+        addSteps(node.putObject("Steps"), deployment);
         ArrayNode serving = node.putArray("Aliases");
         aliases.list(appName, name, null, null, region(headers)).items().stream()
                 .filter(alias -> alias.serves(id)).forEach(alias -> serving.add(aliasNode(alias)));
@@ -378,6 +373,28 @@ public class AmplifyGen3Controller {
             node.put("StatusReason", deployment.reason()).put("StatusReasonCode", deployment.reasonCode());
         }
         return node;
+    }
+
+    /** The build of a source comes before the deploy step, which starts when the build is done. */
+    private static void addSteps(ObjectNode steps, Gen3Deployment deployment) {
+        String status = switch (deployment.status()) {
+            case Gen3Deployment.QUEUED, Gen3Deployment.CANCELLED -> "NOT_STARTED";
+            case Gen3Deployment.EXPIRED -> Gen3Deployment.SUCCEEDED;
+            default -> deployment.status();
+        };
+        if (!deployment.fromSource()) {
+            times(steps.putObject("Deploy").put("Status", status), deployment);
+        } else if (deployment.builtAt() == null) {
+            times(steps.putObject("Build").put("Status", status), deployment);
+            steps.putObject("Deploy").put("Status", "NOT_STARTED");
+        } else {
+            steps.putObject("Build").put("Status", Gen3Deployment.SUCCEEDED).put("StartedAt", deployment.startedAt())
+                    .put("EndedAt", deployment.builtAt());
+            ObjectNode deploy = steps.putObject("Deploy").put("Status", status).put("StartedAt", deployment.builtAt());
+            if (deployment.endedAt() != null) {
+                deploy.put("EndedAt", deployment.endedAt());
+            }
+        }
     }
 
     /** A deployment cancelled before it started has an end and no start, which its step then has neither of. */

@@ -369,9 +369,8 @@ class PaymentCryptographyCryptoHandlerTest {
 
     @Test
     void aMacAlgorithmThisServiceDoesNotMakeIsRefused() {
-        // The reference's model names the AS 2805 MAC beside the ones this service makes,
-        // and the EMV MAC and the DUKPT CMAC as the variants of the attributes. A request
-        // that asks for one of them is refused with the error that names the ones it makes.
+        // The reference's model names the AS 2805 MAC beside the ones this service makes. A
+        // request that asks for it is refused with the error that names the ones it makes.
         PaymentCryptographyKey key = createTdesKey("Generate", "Verify");
         String message = hex("a message".getBytes());
         JsonNode attributes = macAttributes("AS2805_4_1");
@@ -381,16 +380,6 @@ class PaymentCryptographyCryptoHandlerTest {
                         "GenerationAttributes", attributes)), "us-east-1"));
         assertEquals("ValidationException", refused.getErrorCode());
         assertTrue(refused.getMessage().contains("CMAC"), refused.getMessage());
-        for (String variant : new String[] {"EmvMac", "DukptCmac"}) {
-            ObjectNode variantAttributes = mapper.createObjectNode();
-            variantAttributes.set(variant, mapper.createObjectNode());
-            AwsException refusedVariant = assertThrows(AwsException.class,
-                    () -> handler.generateMac(request(Map.of(
-                            "KeyIdentifier", key.getArn(), "MessageData", message,
-                            "GenerationAttributes", variantAttributes)), "us-east-1"));
-            assertEquals("ValidationException", refusedVariant.getErrorCode());
-            assertTrue(refusedVariant.getMessage().contains(variant), refusedVariant.getMessage());
-        }
     }
 
     @Test

@@ -72,9 +72,15 @@ aws amplifygen3 get-environment --app-name shop --environment-name production
 - Backend settings are stored, with no backend behind them yet, so an app reports no backend `Status`.
 - The `Digest` of an upload is the SHA-256 of its zip in base64. The request to its URL carries it as
   `x-amz-checksum-sha256`, and another zip is refused. The URL lasts an hour, which is Floci's own choice.
-- `CreateDeployment` deploys a `PREBUILT_ARTIFACT` upload: Floci unpacks the zip and stores its files in the background.
-  The deployment has its own copy of the zip, so the upload can be deleted.
-  It does not build `SOURCE_CODE` or a `GitSource`, and refuses them. A zip can have 10,000 files of 100 MB each.
+- `CreateDeployment` deploys an upload in the background. The deployment has its own copy of the zip, so the upload can
+  be deleted. A site can have 10,000 files of 100 MB each. A `GitSource` is refused.
+- The files of a `PREBUILT_ARTIFACT` are deployed as they are. `SOURCE_CODE` is built first, which needs Docker: the
+  `install` and `build` commands of the `deploy` block in `amplify.jsonc`, or those stored on the app, run in a
+  `node:24` container for up to an hour, and the files of `output_directory` are deployed.
+  `FLOCI_SERVICES_AMPLIFYGEN3_BUILD_IMAGE` sets another image, which needs Bash.
+- A build has the environment's variables with the scope `BUILD` or `ALL`. Its log is written when it ends, to the
+  stream of the deployment's ID in the log group `/aws/amplifygen3/<app>/build`.
+- An app whose build makes a server (`deployment-manifest.json`) fails, since Floci does not run it yet.
 - The uploads to one environment are deployed one at a time. Of those that wait only the newest runs, and the older ones
   end as `CANCELLED`. The last 50 that succeeded are kept, and older ones become `EXPIRED`.
 - An environment gets its alias with its first deployment that succeeds: `preview`, `production` or `env-<name>`. With

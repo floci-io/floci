@@ -8,6 +8,8 @@ import io.floci.aws.core.common.AwsException;
  */
 final class ApiGatewayErrors {
 
+    private static final String INVALID_DOCUMENTATION_VERSION = "Invalid Documentation version specified";
+
     private ApiGatewayErrors() {
     }
 
@@ -30,6 +32,15 @@ final class ApiGatewayErrors {
     /** A usage plan id the plan store does not hold, and also a key the plan does not hold. */
     static AwsException usagePlanNotFound() {
         return new AwsException("NotFoundException", "Invalid Usage Plan ID specified", 404);
+    }
+
+    static AwsException documentationVersionNotFound() {
+        return new AwsException("NotFoundException", INVALID_DOCUMENTATION_VERSION, 404);
+    }
+
+    /** A stage given a documentation version its API does not have. */
+    static AwsException invalidDocumentationVersion() {
+        return new AwsException("BadRequestException", INVALID_DOCUMENTATION_VERSION, 400);
     }
 
     /** The refusal for a patch whose path the operation cannot set, listing the paths it can. */

@@ -1150,6 +1150,11 @@ floci:
     bedrock-runtime:
       enabled: true
       backend: stub
+      # backend-routes:                # Optional ordered model-prefix routes; first match wins, unmatched models use backend above
+      #   - model-prefix: anthropic.claude-   # (FLOCI_SERVICES_BEDROCK_RUNTIME_BACKEND_ROUTES_0__MODEL_PREFIX / _0__BACKEND)
+      #     backend: cli
+      #   - model-prefix: meta.llama
+      #     backend: proxy
       proxy:
         passthrough: false
         error-body-timeout-millis: 1000
@@ -1448,6 +1453,7 @@ floci:
       enabled: true
     amplifygen3:
       enabled: true
+      build-image: "node:24"                   # FLOCI_SERVICES_AMPLIFYGEN3_BUILD_IMAGE
     amplifyuibuilder:
       enabled: true
       # docker-network: floci-network

@@ -1065,6 +1065,12 @@ public class Ec2QueryHandler {
 
         LaunchTemplateData launchTemplateData = resolveRunInstancesLaunchTemplateData(
                 p, region, userDataEncoded == null || userDataEncoded.isBlank());
+        // Each side's own Iops, before a request entry merges into a template device.
+        Ec2Service.requireLaunchableIops(blockDeviceMappings,
+                launchTemplateData == null ? null : launchTemplateData.getBlockDeviceMappings());
+        if (launchTemplateData != null) {
+            Ec2Service.requireLaunchableIops(launchTemplateData.getBlockDeviceMappings(), null);
+        }
         boolean suppliedInterfaces = Ec2LaunchTemplateInputs.suppliesInterfaces(p);
         // What the launch takes from its template, as its authorization read it (Ec2StoredResourceArns).
         LaunchTemplateData taken = launchTemplateData == null ? null
@@ -6361,7 +6367,7 @@ public class Ec2QueryHandler {
                 .end("instanceState")
                 .elem("privateDnsName", inst.getPrivateDnsName())
                 .elem("dnsName", inst.getPublicDnsName())
-                .elem("reason", inst.getStateTransitionReason())
+                .elem("reason", Objects.requireNonNullElse(inst.getStateTransitionReason(), ""))
                 .elem("keyName", inst.getKeyName())
                 .elem("amiLaunchIndex", String.valueOf(inst.getAmiLaunchIndex()))
                 .elem("instanceType", inst.getInstanceType())
@@ -6466,7 +6472,7 @@ public class Ec2QueryHandler {
                 break;
             }
         }
-        xml.elem("clientToken", inst.getClientToken());
+        xml.elem("clientToken", Objects.requireNonNullElse(inst.getClientToken(), ""));
         if (inst.getStateReasonCode() != null || inst.getStateReasonMessage() != null) {
             xml.start("stateReason")
                     .elem("code", inst.getStateReasonCode())

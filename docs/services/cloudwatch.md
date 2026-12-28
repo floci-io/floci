@@ -91,7 +91,8 @@ delivery behavior, or the features available on a group.
 
 Log group deletion protection defaults to disabled and is persisted with the log group. When it is
 enabled, `DeleteLogGroup` returns `ValidationException` until protection is explicitly disabled
-with `PutLogGroupDeletionProtection`.
+with `PutLogGroupDeletionProtection`. In a stack, `AWS::Logs::LogGroup` sets it through
+`DeletionProtectionEnabled`.
 
 One action is currently simplified:
 

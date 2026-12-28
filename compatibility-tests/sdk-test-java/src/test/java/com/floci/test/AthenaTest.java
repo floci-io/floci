@@ -163,8 +163,8 @@ class AthenaTest {
 
     @Test
     @Order(7)
-    @DisplayName("getTableMetadata must unmarshal timestamps successfully")
-    void getTableMetadataTimestampsCanBeUnmarshalledBySdk() {
+    @DisplayName("Table metadata unmarshals its timestamps, and AttributesToGet leaves the rest of it out")
+    void tableMetadataIsReadWholeOrByAttribute() {
         GlueClient glue = TestFixtures.glueClient();
         String dbName = "athena_ts_test_" + UUID.randomUUID().toString().replace("-", "").substring(0, 8);
         String tableName = "orders";
@@ -198,6 +198,11 @@ class AthenaTest {
             assertThat(response.tableMetadata().lastAccessTime())
                     .as("lastAccessTime must be parseable by the AWS SDK")
                     .isNotNull();
+
+            assertThat(athena.listTableMetadata(r -> r.catalogName("AwsDataCatalog").databaseName(dbName)
+                    .attributesToGet(TableAttributes.NAME, TableAttributes.TABLE_TYPE)).tableMetadataList())
+                    .containsExactly(TableMetadata.builder()
+                            .name(tableName).tableType("EXTERNAL_TABLE").parameters(Map.of()).build());
         } finally {
             try {
                 glue.deleteTable(r -> r.databaseName(dbName).name(tableName));

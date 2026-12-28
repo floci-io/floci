@@ -12,6 +12,7 @@ import software.amazon.awssdk.services.paymentcryptography.model.KeyAlgorithm;
 import software.amazon.awssdk.services.paymentcryptography.model.KeyClass;
 import software.amazon.awssdk.services.paymentcryptography.model.KeyUsage;
 import software.amazon.awssdk.services.paymentcryptographydata.PaymentCryptographyDataClient;
+import software.amazon.awssdk.services.paymentcryptographydata.model.DukptKeyVariant;
 import software.amazon.awssdk.services.paymentcryptographydata.model.EncryptionDecryptionAttributes;
 import software.amazon.awssdk.services.paymentcryptographydata.model.EncryptionMode;
 import software.amazon.awssdk.services.paymentcryptographydata.model.GenerateAs2805KekValidationResponse;
@@ -21,9 +22,11 @@ import software.amazon.awssdk.services.paymentcryptographydata.model.KeyDerivati
 import software.amazon.awssdk.services.paymentcryptographydata.model.KeyDerivationHashAlgorithm;
 import software.amazon.awssdk.services.paymentcryptographydata.model.MacAlgorithm;
 import software.amazon.awssdk.services.paymentcryptographydata.model.MacAttributes;
+import software.amazon.awssdk.services.paymentcryptographydata.model.MajorKeyDerivationMode;
 import software.amazon.awssdk.services.paymentcryptographydata.model.RandomKeyMaxLength;
 import software.amazon.awssdk.services.paymentcryptographydata.model.RandomKeySendVariantMask;
 import software.amazon.awssdk.services.paymentcryptographydata.model.ReEncryptionAttributes;
+import software.amazon.awssdk.services.paymentcryptographydata.model.SessionKeyDerivationMode;
 import software.amazon.awssdk.services.paymentcryptographydata.model.SymmetricEncryptionAttributes;
 import software.amazon.awssdk.services.paymentcryptographydata.model.SymmetricKeyAlgorithm;
 import software.amazon.awssdk.services.paymentcryptographydata.model.TranslateKeyMaterialResponse;
@@ -232,6 +235,76 @@ class PaymentCryptographyDataPlaneTest {
                 .verificationAttributes(MacAttributes.builder()
                         .algorithm(MacAlgorithm.HMAC)
                         .build()));
+    }
+
+    @Test
+    void aDukptCmacIsMadeUnderAnAesBaseDerivationKey() {
+        String bdkArn = derivationKey(KeyAlgorithm.AES_128, KeyUsage.TR31_B0_BASE_DERIVATION_KEY);
+        MacAttributes attributes = MacAttributes.builder()
+                .dukptCmac(d -> d
+                        .keySerialNumber("932A6E954ABB32DD00000001")
+                        .dukptKeyVariant(DukptKeyVariant.BIDIRECTIONAL))
+                .build();
+
+        String value = client.generateMac(r -> r
+                .keyIdentifier(bdkArn)
+                .messageData(MESSAGE)
+                .macLength(8)
+                .generationAttributes(attributes))
+                .mac();
+
+        // The length of a DUKPT mac is a number of hexadecimal characters.
+        assertThat(value).hasSize(8);
+        client.verifyMac(r -> r
+                .keyIdentifier(bdkArn)
+                .messageData(MESSAGE)
+                .mac(value)
+                .macLength(8)
+                .verificationAttributes(attributes));
+    }
+
+    @Test
+    void anEmvMacIsMadeUnderAnIntegrityMasterKey() {
+        String integrityKeyArn = derivationKey(KeyAlgorithm.TDES_2_KEY, KeyUsage.TR31_E2_EMV_MKEY_INTEGRITY);
+        MacAttributes attributes = MacAttributes.builder()
+                .emvMac(e -> e
+                        .majorKeyDerivationMode(MajorKeyDerivationMode.EMV_OPTION_A)
+                        .primaryAccountNumber("1234567890123456")
+                        .panSequenceNumber("01")
+                        .sessionKeyDerivationMode(SessionKeyDerivationMode.EMV_COMMON_SESSION_KEY)
+                        .sessionKeyDerivationValue(v -> v.applicationCryptogram("ABCDEF1234567890")))
+                .build();
+
+        String value = client.generateMac(r -> r
+                .keyIdentifier(integrityKeyArn)
+                .messageData("8424000008")
+                .macLength(8)
+                .generationAttributes(attributes))
+                .mac();
+
+        // The length of an EMV mac is a number of bytes.
+        assertThat(value).hasSize(16);
+        client.verifyMac(r -> r
+                .keyIdentifier(integrityKeyArn)
+                .messageData("8424000008")
+                .mac(value)
+                .macLength(8)
+                .verificationAttributes(attributes));
+    }
+
+    private static String derivationKey(KeyAlgorithm algorithm, KeyUsage usage) {
+        try (PaymentCryptographyClient control = TestFixtures.paymentCryptographyClient()) {
+            String arn = control.createKey(r -> r
+                    .keyAttributes(a -> a
+                            .keyAlgorithm(algorithm)
+                            .keyClass(KeyClass.SYMMETRIC_KEY)
+                            .keyUsage(usage)
+                            .keyModesOfUse(m -> m.deriveKey(true)))
+                    .exportable(true))
+                    .key().keyArn();
+            keyArns.add(arn);
+            return arn;
+        }
     }
 
     @Test

@@ -761,6 +761,7 @@ See [Web Console](../ui/index.md) for running the console and swapping in a thir
 | `FLOCI_SERVICES_AUTOSCALING_ENABLED` | `true` | Enable the Auto Scaling service |
 | `FLOCI_SERVICES_AMPLIFY_ENABLED` | `true` | Enable the AWS Amplify service |
 | `FLOCI_SERVICES_AMPLIFY_DEFAULT_BUILD_IMAGE` | `node:22` | Docker image the builds of AWS Amplify's `StartJob` run in |
+| `FLOCI_SERVICES_AMPLIFYGEN3_BUILD_IMAGE` | `node:24` | Docker image the builds of AWS Amplify Gen 3 run in |
 | `FLOCI_SERVICES_AMPLIFY_DOCKER_NETWORK` | _(none)_ | Docker network for the containers of AWS Amplify builds and servers |
 | `FLOCI_SERVICES_AMPLIFYBACKEND_ENABLED` | `true` | Enable the AWS Amplify Backend service |
 | `FLOCI_SERVICES_AMPLIFYGEN3_ENABLED` | `true` | Enable the AWS Amplify Gen 3 service |

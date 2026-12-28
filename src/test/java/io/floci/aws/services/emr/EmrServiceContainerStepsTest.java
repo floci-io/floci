@@ -8,6 +8,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SparkConnectProxy;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
+import io.floci.aws.services.ec2.Ec2MetadataTestFixture;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.emr.model.EmrCluster;
 import io.floci.aws.services.emr.model.EmrErrorDetail;
@@ -23,6 +24,7 @@ import io.floci.aws.services.iam.model.InstanceProfile;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.core.docker.ContainerTeardown;
+import io.vertx.core.json.JsonObject;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
@@ -37,6 +39,7 @@ import java.io.IOException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.time.Duration;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -1121,6 +1124,22 @@ class EmrServiceContainerStepsTest {
         assertEquals(List.of("169.254.0.1"), fixture.clusterStorage.released);
         assertEquals("i-00000000000000001",
                 fixture.clusterStorage.identities.get(cluster.getId()).apply("0-1").getInstanceId());
+    }
+
+    @Test
+    @ResourceLock(ParallelLocks.PORTS)
+    void nodeIdentityDocumentKeepsTheClusterCreationTime() throws Exception {
+        EmrCluster requested = cluster("identity", true);
+        requested.setInstanceGroups(List.of(group("MASTER", 1)));
+        EmrCluster cluster = service.runJobFlow(requested, REGION);
+        fixture.clock.advance(Duration.ofHours(1));
+
+        Instance primary = service.nodeInstance(service.describeCluster(cluster.getId()), ACCOUNT, 0, 1);
+        JsonObject document = Ec2MetadataTestFixture.readIdentityDocument(primary);
+
+        assertEquals(primary.getInstanceId(), document.getString("instanceId"));
+        assertEquals(cluster.getCreationDateTime().truncatedTo(ChronoUnit.SECONDS).toString(),
+                document.getString("pendingTime"));
     }
 
     @Test

@@ -150,6 +150,11 @@ class GlueS3TablesCatalogIntegrationTest {
                 .body("Database.Name", equalTo("sales"));
         glue("GetTables", "{\"CatalogId\":\"" + catalogId + "\",\"DatabaseName\":\"sales\"}").statusCode(200)
                 .body("TableList.Name", equalTo(List.of("orders")));
+        glue("GetTables", "{\"CatalogId\":\"" + catalogId + "\",\"DatabaseName\":\"sales\","
+                + "\"AttributesToGet\":[\"NAME\",\"TABLE_TYPE\"]}").statusCode(200)
+                .body("TableList", equalTo(List.of(Map.of("Name", "orders", "DatabaseName", "sales",
+                        "CatalogId", qualified, "Retention", 0, "IsRegisteredWithLakeFormation", false,
+                        "TableType", "EXTERNAL_TABLE"))));
         glue("GetTable", "{\"CatalogId\":\"" + catalogId + "\",\"DatabaseName\":\"sales\",\"Name\":\"orders\"}")
                 .statusCode(200)
                 .body("Table.CatalogId", equalTo(qualified))

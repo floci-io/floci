@@ -199,6 +199,19 @@ class LogsCfnProvisionerTest {
     }
 
     @Test
+    void anUpdateKeepsADeletionProtectionTheStackNeverDeclared() {
+        when(logs.logGroupExists("g", REGION)).thenReturn(true);
+
+        provision("""
+                {"LogGroupName": "g", "RetentionInDays": 7}
+                """, "g", Map.of(), """
+                {"LogGroupName": "g"}
+                """);
+
+        verify(logs, never()).putLogGroupDeletionProtection(anyString(), anyBoolean(), anyString());
+    }
+
+    @Test
     void aBlankLogGroupClassIsRejected() {
         AwsException e = assertThrows(AwsException.class, () -> provision("""
                 {"LogGroupName": "g", "LogGroupClass": ""}

@@ -70,26 +70,39 @@ client that talks to the control plane does not reach it by accident.
   request that names a hash under a key that carries one is refused, whether it is the hash
   the key carries or another one, and a request that names the family under a key that
   carries no hash is refused too.
-- **The MAC algorithms this service does not make are refused.** The EMV MAC, the DUKPT CMAC
-  and the AS 2805 4.1 MAC are not made, so a request that names one of them is refused with
-  `ValidationException` rather than answered with a mac of another kind.
+- **The MAC algorithms this service does not make are refused.** The AS 2805 4.1 MAC and the ZKA
+  MACs are not made, so a request that names one of them is refused with `ValidationException`
+  rather than answered with a mac of another kind.
 - **The length of a MAC is a number of hexadecimal characters.** The reference counts it that
   way: "a length of 8 refers to 8 hex characters (4 bytes)". The lengths the reference names
   for each algorithm are the ones this service takes: eight or sixteen characters for the
   Triple DES macs, and eight, sixteen or thirty-two for the CMAC of an AES key, of which
   eight or sixteen for the CMAC of a Triple DES key. A length that
-  is not a whole number of bytes, or one the algorithm cannot give, is refused. The keyed
+  is not a whole number of bytes, or one the algorithm cannot give, is refused. The EMV MAC
+  alone counts its length in bytes, four or eight, as the reference says. The keyed
   hash ignores the length: "The mac-length parameter has no effect for HMAC. The output MAC
   is always the full hash output", so the mac of a keyed hash is the whole hash.
 - **A mac that a verification carries has a length the algorithm gives.** A request that
   names no length carries the mac of the algorithm, and one of another length is refused
   rather than compared with the part of it the service computes, so that a mac of two bytes
   does not pass a verification against the two bytes of a valid mac it covers.
-- **The MAC attributes are the algorithm or a DUKPT derivation.** The reference's model names
-  five shapes for them: the algorithm, the EMV MAC, and the DUKPT derivations of the ISO 9797-1
-  algorithm 1, of the algorithm 3 and of the CMAC. This service makes the algorithm and the two
-  DUKPT derivations of the ISO 9797-1 algorithms, so a request that names the EMV MAC or the
-  DUKPT CMAC is refused with `ValidationException`.
+- **The MAC attributes are the algorithm, a DUKPT derivation or the EMV MAC.** The DUKPT
+  derivations of the ISO 9797-1 algorithms 1 and 3 take a Triple DES base derivation key and the
+  `REQUEST` key variant.
+- **The DUKPT CMAC takes a Triple DES or an AES base derivation key.** The key has the
+  `TR31_B0_BASE_DERIVATION_KEY` usage and the `DeriveKey` mode. A `TDES_2KEY` one derives a
+  `TDES_2KEY` working key, by ANSI X9.24-1, for the `REQUEST` or the `RESPONSE` variant. An AES
+  one takes a key serial number of twelve bytes and derives by ANSI X9.24-3, for any of the three
+  variants, a working key of any `DukptDerivationType` no stronger than itself. The working key's
+  type decides whether the CMAC is the Triple DES or the AES one. AWS does not document the type
+  of a request that names none: this service takes the base derivation key's own.
+- **The EMV MAC is the one of an issuer script.** `EmvMac` derives the card's key from a
+  `TDES_2KEY` key of the `TR31_E2_EMV_MKEY_INTEGRITY` usage, then the session key, and answers
+  with the ISO 9797-1 algorithm 3 MAC. `EMV_COMMON_SESSION_KEY` and `MASTERCARD_SESSION_KEY` take
+  the `ApplicationCryptogram`; `EMV2000`, `VISA` and `AMEX` take the
+  `ApplicationTransactionCounter`, and the derivations are the ones `GenerateMacEmvPinChange`
+  uses. `UNION_PAY` is refused with `ValidationException`. The service pads `MessageData` by ISO
+  9797-1 method 2, as the guide says, so the request carries the script without its `80` and zeros.
 - **The modes of use of a key decide what it may be used for.** A key without the `Encrypt`
   mode is refused for an encryption, and a key with `NoRestrictions` is refused for nothing.
 - **The usage of a key decides what it may be used for.** The modes say whether a key may be
@@ -137,11 +150,11 @@ client that talks to the control plane does not reach it by accident.
   differ, for PCI compliance.
 - **A DUKPT key serial number is the one the Triple DES derivation takes.** The model lets a
   key serial number be eight, ten or twelve bytes, and the twelve byte one belongs to the AES
-  derivation, which this service does not make; a key serial number of more than ten bytes is
-  refused. The model's DUKPT attributes come in two shapes: the PIN operations take the key
-  serial number and the derivation type, and the translation takes the key serial number, an
-  optional derivation type and an optional key variant. The derivation this path makes is the
-  Triple DES one, so a request that asks for another of the five the model allows is refused,
+  derivation, which this service makes for the DUKPT CMAC alone. Elsewhere a key serial number
+  of more than ten bytes is refused. The model's DUKPT attributes come in two shapes: the PIN
+  operations take the key serial number and the derivation type, and the translation takes the
+  key serial number, an optional derivation type and an optional key variant. The derivation
+  this path makes is the Triple DES one, so a request that asks for another of the five the model allows is refused,
   and the PIN key it derives both encrypts and decrypts, so a key variant other than the
   bidirectional one is refused.
 - **The key material of a key may be translated:** `TranslateKeyMaterial` takes a key block

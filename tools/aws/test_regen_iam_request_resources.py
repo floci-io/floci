@@ -1771,6 +1771,40 @@ def test_a_create_makes_each_type_its_action_requires_that_its_request_names_non
     assert r.with_required_made([], "ec2:DisassociateIamInstanceProfile", {"instance"}) == []
 
 
+def test_a_create_does_not_make_what_it_may_make_its_own_from():
+    source = {"type": "ipam-pool", "fill": {"IpamPoolId": "SourceIpamPoolId"}}
+    scope = {"type": "ipam-scope", "fill": {"IpamScopeId": "IpamScopeId"}}
+    named = [dict(source, made=True), scope]
+    pool = {"type": "ipam-pool", "fill": {}, "made": True}
+
+    def models(answered: str, *required: str) -> dict[str, dict]:
+        text = {"shape": "String"}
+        return {"ec2": {"metadata": {"protocol": "ec2"}, "operations": {
+            "CreateIpamPool": {"input": {"shape": "Request"}, "output": {"shape": "Result"}}}, "shapes": {
+                "String": {"type": "string"},
+                "Request": {"type": "structure", "required": list(required), "members": {"SourceIpamPoolId": text}},
+                "Result": {"type": "structure", "members": {"IpamPool": {"shape": "IpamPool"}}},
+                "IpamPool": {"type": "structure", "members": {"SourceIpamPoolId": text, answered: text}}}}}
+
+    def required_made(kinds: set[str], models: dict[str, dict]) -> list[dict]:
+        return r.with_required_made(named, "ec2:CreateIpamPool", kinds, models)
+
+    kinds = {"ipam-pool", "ipam-scope"}
+    assert required_made(kinds, models("IpamPoolId")) == [source, scope, pool]
+    # The reference requires no pool, every request names the source, or the answer gives no other pool.
+    assert required_made({"ipam-scope"}, models("IpamPoolId")) == named
+    assert required_made(kinds, models("IpamPoolId", "SourceIpamPoolId")) == named
+    assert required_made(kinds, models("State")) == named
+
+
+def test_the_vendored_table_checks_a_new_ipam_pool_beside_its_source():
+    resources = json.loads(r.OUTPUT.read_text(encoding="utf-8"))["operations"]["ec2:CreateIpamPool"]["resources"]
+    apis = {"apis": ["ec2/2016-11-15"]}
+    assert resources == [{"type": "ipam-pool", "fill": {"IpamPoolId": "SourceIpamPoolId"}, **apis},
+                         {"type": "ipam-scope", "fill": {"IpamScopeId": "IpamScopeId"}, **apis},
+                         {"type": "ipam-pool", "fill": {}, "made": True, **apis}]
+
+
 def test_the_vendored_table_checks_a_fleet_on_the_instances_it_launches():
     table = json.loads(r.OUTPUT.read_text(encoding="utf-8"))["operations"]
     assert {"type": "instance", "fill": {}, "made": True, "apis": ["ec2/2016-11-15"]} in \
@@ -3527,7 +3561,7 @@ def test_every_namespace_read_gives_the_keys_a_member_of_its_types_shape_names(m
 def test_resource_keys_are_the_reference_keys_a_member_of_the_types_shape_names(monkeypatch):
     model = {"shapes": {
         "NetworkInterface": {"type": "structure", "members": {
-            "VpcId": {"shape": "String"}, "SubnetId": {"shape": "String"},
+            "VpcId": {"shape": "String", "documentation": "<p>The ID of the VPC.</p>"}, "SubnetId": {"shape": "String"},
             "NetworkInterfaceId": {"shape": "String"}, "Groups": {"shape": "GroupList"}}},
         "String": {"type": "string"}, "GroupList": {"type": "list", "member": {"shape": "String"}}}}
     monkeypatch.setattr(r, "load_models", lambda data, clients: {"ec2": model})
@@ -3541,8 +3575,9 @@ def test_resource_keys_are_the_reference_keys_a_member_of_the_types_shape_names(
                                "ec2:Region", "ec2:Groups", "ec2:Attribute/${AttributeName}"]},
             {"Name": "vpc", "ARNFormats": ["arn:${Partition}:ec2:${Region}:${Account}:vpc/${VpcId}"],
              "ConditionKeys": []}]}
-    # A key named as the member or as it without its Id; a list member, a key no member names, an ARN key with no
-    # type named as it and a key with a variable are left out.
+    # A key named as the member, and an ARN key the member botocore documents as the ID of the type the key names
+    # holds, with that type's ARN; a list member, a key no member names, an ARN key with no type named as it and a key
+    # with a variable are left out.
     assert r.resource_keys([document], Path("."), {"ec2": ["ec2"]}) == {"ec2": {"network-interface": {
         "ec2:NetworkInterfaceID": {"member": "NetworkInterfaceId"}, "ec2:Vpc": {"member": "VpcId", "arn": "vpc"}}}}
     assert r.resource_keys([document], Path("."), {}) == {}
@@ -3552,30 +3587,94 @@ def test_resource_keys_are_the_reference_keys_a_member_of_the_types_shape_names(
     monkeypatch.setattr(r, "load_models", lambda data, clients: {"ec2": model, "ec2@2014-09-01": older})
     assert r.resource_keys([document], Path("."), {"ec2": ["ec2"]}) == {"ec2": {"network-interface": {
         "ec2:NetworkInterfaceID": {"member": "NetworkInterfaceId"}, "ec2:Vpc": {"member": "VpcId", "arn": "vpc"}}}}
+    # A member named as the key with `Id` after it, which botocore does not document as the type's ID, is not the key.
+    undocumented = {"shapes": {**model["shapes"], "NetworkInterface": {"type": "structure", "members": {
+        **model["shapes"]["NetworkInterface"]["members"], "VpcId": {"shape": "String"}}}}}
+    monkeypatch.setattr(r, "load_models", lambda data, clients: {"ec2": undocumented})
+    assert r.resource_keys([document], Path("."), {"ec2": ["ec2"]}) == {"ec2": {"network-interface": {
+        "ec2:NetworkInterfaceID": {"member": "NetworkInterfaceId"}}}}
 
 
-def test_an_arn_key_no_member_names_is_the_member_named_as_the_key_with_arn_after_it(monkeypatch):
+def test_an_arn_key_no_member_names_is_the_member_botocore_documents_as_the_id_of_its_type(monkeypatch):
+    def documented(text):
+        return {"shape": "String", "documentation": f"<p>{text}</p>"}
+
+    model = {"shapes": {
+        "Subnet": {"type": "structure", "members": {
+            "SubnetId": documented("The ID of the subnet."),
+            "VpcId": documented("The ID of the VPC the subnet is in."),
+            "Ipv6Pool": documented("The ID of the VPC endpoint the subnet routes to."),
+            "OutpostArn": documented("The Amazon Resource Name (ARN) of the Outpost.")}},
+        "SecurityGroup": {"type": "structure", "members": {
+            "GroupId": documented("The ID of the security group."),
+            "VpcId": documented("The ID of the VPC for the security group.")}},
+        "String": {"type": "string"}}}
+    monkeypatch.setattr(r, "load_models", lambda data, clients: {"ec2": model})
+
+    def arn(kind):
+        return f"arn:${{Partition}}:ec2:${{Region}}:${{Account}}:{kind}/${{Id}}"
+
+    document = {"Name": "ec2", "ConditionKeys": [{"Name": "ec2:Vpc", "Types": ["ARN"]},
+                                                 {"Name": "ec2:Outpost", "Types": ["ARN"]}],
+                "Resources": [{"Name": "subnet", "ARNFormats": [arn("subnet")], "ConditionKeys": ["ec2:Vpc"]},
+                              {"Name": "security-group", "ARNFormats": [arn("security-group")],
+                               "ConditionKeys": ["ec2:Vpc"]},
+                              {"Name": "vpc", "ARNFormats": [arn("vpc")]}]}
+    # What the ID is of ends before a clause of its own ("the VPC the subnet is in") or a "for" clause; a member
+    # documented as the ID of another type (the VPC endpoint's) is not the key's.
+    expected = {"ec2": {"security-group": {"ec2:Vpc": {"member": "VpcId", "arn": "vpc"}},
+                        "subnet": {"ec2:Vpc": {"member": "VpcId", "arn": "vpc"}}}}
+    assert r.resource_keys([document], Path("."), {"ec2": ["ec2"]}) == expected
+    # Two members documented as one type's ID name none of them.
+    model["shapes"]["Subnet"]["members"]["DefaultVpcId"] = documented("The ID of the default VPC.")
+    assert r.resource_keys([document], Path("."), {"ec2": ["ec2"]}) == {
+        "ec2": {"security-group": {"ec2:Vpc": {"member": "VpcId", "arn": "vpc"}}}}
+
+
+def test_an_arn_key_no_member_names_is_the_member_botocore_documents_as_the_arn_of_its_type(monkeypatch):
+    def documented(text):
+        return {"shape": "String", "documentation": f"<p>{text}</p>"}
+
     model = {"shapes": {
         "ServiceDeployment": {"type": "structure", "members": {
-            "serviceDeploymentArn": {"shape": "String"}, "clusterArn": {"shape": "String"},
-            "serviceArn": {"shape": "String"}, "alarmArn": {"shape": "Names"}}},
+            "serviceDeploymentArn": documented("The ARN of the service deployment."),
+            "clusterArn": documented("The ARN of the cluster that hosts the service."),
+            "serviceArn": documented("The ARN of the service for this service deployment."),
+            "hostArn": documented("The Amazon Resource Name (ARN) of the cluster placement group in which it ran."),
+            "taskSetArn": documented("The ARN of the deployment it replaced."),
+            "alarmArn": {"shape": "Names", "documentation": "<p>The ARN of the alarm.</p>"}}},
         "String": {"type": "string"}, "Names": {"type": "list", "member": {"shape": "String"}}}}
     monkeypatch.setattr(r, "load_models", lambda data, clients: {"ecs": model})
     monkeypatch.setattr(r, "RECORD_KEY_SOURCES", {})
+
+    def arn(kind):
+        return f"arn:${{Partition}}:ecs:${{Region}}:${{Account}}:{kind}/${{Name}}"
+
+    keys = ["ecs:cluster", "ecs:service", "ecs:PlacementGroup", "ecs:task-set", "ecs:alarm", "ecs:gateway"]
     document = {"Name": "ecs", "ConditionKeys": [
         {"Name": "ecs:cluster", "Types": ["ARN"]}, {"Name": "ecs:service", "Types": ["String"]},
+        {"Name": "ecs:PlacementGroup", "Types": ["ARN"]}, {"Name": "ecs:task-set", "Types": ["ARN"]},
         {"Name": "ecs:alarm", "Types": ["ARN"]}, {"Name": "ecs:gateway", "Types": ["ARN"]}],
-        "Resources": [{"Name": "service-deployment",
-                       "ARNFormats": ["arn:${Partition}:ecs:${Region}:${Account}:service-deployment/${Id}"],
-                       "ConditionKeys": ["aws:ResourceTag/${TagKey}", "ecs:cluster", "ecs:service", "ecs:alarm",
-                                         "ecs:gateway"]}]}
-    # The member holds the ARN the key gives, read as it stands; a key typed as no ARN, a list member and an ARN key
-    # no such member names are left out.
-    expected = {"ecs": {"service-deployment": {"ecs:cluster": {"member": "clusterArn"}}}}
+        "Resources": [{"Name": "service-deployment", "ARNFormats": [arn("service-deployment")],
+                       "ConditionKeys": ["aws:ResourceTag/${TagKey}", *keys]},
+                      *({"Name": kind, "ARNFormats": [arn(kind)]}
+                        for kind in ("cluster", "service", "placement-group", "task-set", "alarm"))]}
+    # The member botocore documents as the ARN of the type the key names holds the ARN the key gives, read as it
+    # stands, whatever its name: "the cluster placement group" is a placement group. A key typed as no ARN, a member
+    # documented as another type's ARN (`taskSetArn`, the deployment's), a list member and a key no member is
+    # documented for are left out.
+    expected = {"ecs": {"service-deployment": {"ecs:cluster": {"member": "clusterArn"},
+                                               "ecs:PlacementGroup": {"member": "hostArn"}}}}
     assert r.resource_keys([document], Path("."), {"ecs": ["ecs"]}) == expected
     # In a namespace STRUCTURE_KEYS opts in, the member holding the ARN goes before a structure's reading.
     monkeypatch.setattr(r, "STRUCTURE_KEYS", ("ecs",))
     assert r.resource_keys([document], Path("."), {"ecs": ["ecs"]}) == expected
+    # Two members documented as one type's ARN name none of them.
+    monkeypatch.setattr(r, "STRUCTURE_KEYS", ())
+    members = model["shapes"]["ServiceDeployment"]["members"]
+    members["hostClusterArn"] = documented("The ARN of the cluster that hosts it.")
+    assert r.resource_keys([document], Path("."), {"ecs": ["ecs"]}) == {
+        "ecs": {"service-deployment": {"ecs:PlacementGroup": {"member": "hostArn"}}}}
 
 
 def test_a_key_no_member_names_may_name_a_field_of_a_structure_the_types_shape_holds(monkeypatch):
@@ -3621,7 +3720,9 @@ def test_a_record_key_namespace_reads_each_key_at_the_member_its_vendored_source
     source.write_text(json.dumps({"keys": [
         {"key": "svc:entryType", "member": "type"}, {"key": "svc:groups", "member": "groups"},
         {"key": "svc:name", "member": "name"}, {"key": "svc:scope", "member": "scope"},
-        {"key": "svc:absent", "member": "absent"}]}), encoding="utf-8")
+        {"key": "svc:absent", "member": "absent"},
+        {"key": "svc:configured", "names": ["configured"], "given": "configured", "value": "true"}]}),
+        encoding="utf-8")
     monkeypatch.setattr(r, "RECORD_KEY_SOURCES", {"svc": (source, "keys", "member")})
     monkeypatch.setattr(r, "load_models", lambda data, clients: {"svc": {"shapes": {
         "AccessEntry": {"type": "structure", "members": {
@@ -3632,9 +3733,10 @@ def test_a_record_key_namespace_reads_each_key_at_the_member_its_vendored_source
     document = {"Name": "svc", "ConditionKeys": [], "Resources": [
         {"Name": "access-entry", "ARNFormats": ["arn:${Partition}:svc:${Region}:${Account}:access-entry/${Id}"],
          "ConditionKeys": ["aws:ResourceTag/${TagKey}", "svc:entryType", "svc:groups", "svc:scope", "svc:absent",
-                           "svc:other"]}]}
+                           "svc:other", "svc:configured"]}]}
     # A key at the member its source names, a scalar or a list of scalars, whatever the key is called; not a key the
-    # type's resource does not list (svc:name), a structure member, a member the shape lacks or a key it names none for.
+    # type's resource does not list (svc:name), a structure member, a member the shape lacks or a key it names none for,
+    # one its source reads from a request's names (svc:configured) included.
     assert r.resource_keys([document], Path("."), {"svc": ["svc"]}) == {"svc": {"access-entry": {
         "svc:entryType": {"member": "type"}, "svc:groups": {"member": "groups"}}}}
     monkeypatch.setattr(r, "RECORD_KEY_SOURCES", {})
@@ -4058,11 +4160,17 @@ def test_a_key_holding_an_alias_or_an_account_reads_the_member_documented_as_hol
     monkeypatch.setattr(r, "load_models", lambda data, clients: {"ec2": {"shapes": twice}})
     assert r.resource_keys([IMAGE_DOCUMENT], Path("."), {"ec2": ["ec2"]})["ec2"]["image"]["ec2:Owner"] == {
         "member": "OwnerId"}
-    # A namespace with no such source names no alias.
+    # The row gives the key as the owner of the resource with an AWS account ID among its values, so it is the one
+    # member documented as an account's ID; a row giving it as another resource's owner, or a namespace with no such
+    # source, reads no member for the key, no member being named as it.
     monkeypatch.setattr(r, "load_models", lambda data, clients: {"ec2": {"shapes": IMAGE_SHAPES}})
+    another = ("Filters access by the service owner of the VPC endpoint service (amazon, aws-marketplace, or an AWS "
+               "account ID)")
+    rows.write_text(json.dumps({"keys": [{"key": "ec2:Owner", "aliases": ["amazon", "aws-marketplace"],
+                                          "row": another}]}))
+    assert "ec2:Owner" not in r.resource_keys([IMAGE_DOCUMENT], Path("."), {"ec2": ["ec2"]})["ec2"]["image"]
     monkeypatch.setattr(r, "ALIAS_KEY_SOURCES", {})
-    assert r.resource_keys([IMAGE_DOCUMENT], Path("."), {"ec2": ["ec2"]})["ec2"]["image"]["ec2:Owner"] == {
-        "member": "OwnerId"}
+    assert "ec2:Owner" not in r.resource_keys([IMAGE_DOCUMENT], Path("."), {"ec2": ["ec2"]})["ec2"]["image"]
 
 
 PARENT_SHAPES = {
