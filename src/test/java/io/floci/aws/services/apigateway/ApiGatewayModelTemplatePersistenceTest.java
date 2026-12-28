@@ -6,6 +6,9 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServiceConfigAccess;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.acm.AcmService;
+import io.floci.aws.services.apigateway.model.ClientCertificate;
+import io.floci.aws.services.apigateway.model.DocumentationVersion;
 import io.floci.aws.services.apigatewayv2.ApiGatewayV2Service;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -73,6 +76,25 @@ class ApiGatewayModelTemplatePersistenceTest {
                 () -> services(directory).socket().getModelTemplate(REGION, api, model)).getHttpStatus());
     }
 
+    @Test
+    void certificatesAndDocumentationVersionsSurviveARestart(@TempDir Path directory) {
+        Services started = services(directory);
+        ApiGatewayService first = started.rest();
+        String certificate = started.certificates().generate(REGION, "backend", Map.of("team", "data")).id();
+        String api = first.createRestApi(REGION, Map.of("name", "documented")).getId();
+        first.createDocumentationPart(REGION, api, Map.of("location", Map.of("type", "API"), "properties", "{}"));
+        DocumentationVersion version =
+                first.createDocumentationVersion(REGION, api, Map.of("documentationVersion", "1.0"));
+
+        Services restarted = services(directory);
+        ClientCertificate read = restarted.certificates().get(REGION, certificate);
+        assertEquals("backend", read.description());
+        assertEquals(Map.of("team", "data"), read.tags());
+        DocumentationVersion restored = restarted.rest().getDocumentationVersion(REGION, api, "1.0");
+        assertEquals(version.createdDate(), restored.createdDate());
+        assertEquals("API", restored.parts().getFirst().getLocation().get("type"));
+    }
+
     private static String schema(String type) {
         return "{\"type\":\"object\",\"properties\":{\"value\":{\"type\":\"" + type + "\"}}}";
     }
@@ -91,10 +113,13 @@ class ApiGatewayModelTemplatePersistenceTest {
         running = storage;
         RegionResolver regions = new RegionResolver(REGION, "000000000000");
         ApiGatewayV2Service socket = new ApiGatewayV2Service(storage, config, regions);
+        ApiGatewayClientCertificateService certificates =
+                new ApiGatewayClientCertificateService(storage, mock(AcmService.class), Clock.systemUTC());
         ApiGatewayService rest = new ApiGatewayService(storage, config, mock(TlsCertificateManager.class),
-                regions, socket, Clock.systemUTC());
-        return new Services(rest, socket);
+                regions, socket, certificates, Clock.systemUTC());
+        return new Services(rest, socket, certificates);
     }
 
-    private record Services(ApiGatewayService rest, ApiGatewayV2Service socket) {}
+    private record Services(ApiGatewayService rest, ApiGatewayV2Service socket,
+                            ApiGatewayClientCertificateService certificates) {}
 }

@@ -21,8 +21,6 @@ AWS::ApiGateway::RestApi	Version	accepted and ignored
 AWS::ApiGateway::Stage	CacheClusterEnabled	accepted and ignored
 AWS::ApiGateway::Stage	CacheClusterSize	accepted and ignored
 AWS::ApiGateway::Stage	CanarySetting	accepted and ignored
-AWS::ApiGateway::Stage	ClientCertificateId	accepted and ignored
-AWS::ApiGateway::Stage	DocumentationVersion	accepted and ignored
 AWS::ApiGateway::Stage	Tags	accepted and ignored
 AWS::ApiGateway::Stage	TracingEnabled	accepted and ignored
 AWS::ApiGatewayV2::Api	BasePath	accepted and ignored
