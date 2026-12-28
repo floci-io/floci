@@ -24,10 +24,12 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
+import static io.floci.aws.testing.EnforcementFixtures.condition;
 import static io.floci.aws.testing.EnforcementFixtures.statement;
 import static io.floci.aws.testing.EnforcementFixtures.uniqueName;
 import static io.floci.aws.testing.GzipFixtures.gzip;
@@ -42,6 +44,7 @@ class IamRequestBodyEnforcementIntegrationTest {
     private static final String ADMIN = "test";
     private static final String ACCOUNT = "000000000000";
     private static final String JSON_1_1 = "application/x-amz-json-1.1";
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
     private static final ObjectMapper CBOR = JacksonConfig.cborMapper();
     private static final HttpClient HTTP = HttpClient.newHttpClient();
     /** More characters than Jackson reads in one string by default. */
@@ -125,7 +128,7 @@ class IamRequestBodyEnforcementIntegrationTest {
         for (String body : List.of(definition, document, padded(document))) {
             Sent imported = importApi(ADMIN, body);
             assertEquals(201, imported.status(), imported::toString);
-            String id = JacksonConfig.jsonMapper().readTree(imported.body()).path("apiId").asString();
+            String id = JSON.readTree(imported.body()).path("apiId").asString();
             cleanup.register(() -> send("DELETE", ADMIN, "apigateway", "/v2/apis/" + id, Map.of(), new byte[0]));
 
             Sent refused = importApi(user, body);
@@ -177,9 +180,38 @@ class IamRequestBodyEnforcementIntegrationTest {
         assertDenied(getQueueAttributes(user, body));
     }
 
+    /**
+     * An operation reads its body as UTF-8 whatever charset the request names, so that is the text a policy is held
+     * against: KMS encrypts under the context that was checked, with a replacement character for the Latin-1 byte.
+     */
+    @ParameterizedTest
+    @CsvSource({"e9, \\ufffd", "c3a9, \\u00e9"})
+    void aCharsetTheRequestNamesChangesNeitherWhatIsCheckedNorWhatIsServed(String bytes, String text) {
+        Sent created = kms(ADMIN, "CreateKey", JSON_1_1, utf8("{}"));
+        assertServed(created);
+        String key = JSON.readTree(created.body()).path("KeyMetadata").path("KeyId").asString();
+        cleanup.register(() -> kms(ADMIN, "ScheduleKeyDeletion", JSON_1_1,
+                utf8("{\"KeyId\":\"" + key + "\",\"PendingWindowInDays\":7}")));
+        String user = user(statement("Allow", "kms:*", "*")
+                + ",{\"Effect\":\"Deny\",\"Action\":\"kms:Encrypt\",\"Resource\":\"*\",\"Condition\":"
+                + condition("StringEquals", "kms:EncryptionContext:Stage", text) + "}");
+        String stage = new String(HexFormat.of().parseHex(bytes), StandardCharsets.ISO_8859_1);
+        byte[] body = latin1("{\"KeyId\":\"" + key + "\",\"Plaintext\":\"cA==\",\"EncryptionContext\":{\"Stage\":\""
+                + stage + "\"}}");
+        String latin1Type = JSON_1_1 + "; charset=ISO-8859-1";
+
+        assertDenied(kms(user, "Encrypt", latin1Type, body));
+        Sent encrypted = kms(ADMIN, "Encrypt", latin1Type, body);
+        assertServed(encrypted);
+        String decrypt = "{\"CiphertextBlob\":\"" + JSON.readTree(encrypted.body()).path("CiphertextBlob").asString()
+                + "\",\"EncryptionContext\":{\"Stage\":\"%s\"}}";
+        assertServed(kms(ADMIN, "Decrypt", JSON_1_1, utf8(decrypt.formatted(text))));
+        assertEquals(400, kms(ADMIN, "Decrypt", JSON_1_1, utf8(decrypt.formatted("other"))).status());
+    }
+
     /** The operation itself refuses a body that is no document, or takes it as a payload of the caller's own. */
     @Test
-    void aBodyThatIsNoDocumentIsLeftToItsOperation() throws Exception {
+    void aBodyThatIsNoDocumentIsLeftToItsOperation() {
         Sent refused = update(ADMIN, "application/json", null, "no document");
         assertEquals(400, refused.status(), refused::toString);
         assertTrue(refused.toString().contains("ClientException"), refused::toString);
@@ -257,6 +289,11 @@ class IamRequestBodyEnforcementIntegrationTest {
         Map<String, String> headers = headers(contentType, encoding);
         headers.put("X-Amz-Target", "Kinesis_20131202." + operation);
         return send("POST", accessKeyId, "kinesis", "/", headers, body);
+    }
+
+    private static Sent kms(String accessKeyId, String operation, String contentType, byte[] body) {
+        return send("POST", accessKeyId, "kms", "/",
+                Map.of("Content-Type", contentType, "X-Amz-Target", "TrentService." + operation), body);
     }
 
     private static Sent getQueueAttributes(String accessKeyId, byte[] body) {

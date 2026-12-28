@@ -121,6 +121,7 @@ public final class RequestBodyReader {
     /**
      * A JSON document, read from its bytes, or from its text where the bytes hold a sequence that is no UTF-8: Jackson
      * refuses such bytes, but most operations read their body as text, in which a replacement character stands for it.
+     * They read it as UTF-8 whatever charset its {@code Content-Type} names, so this does too.
      */
     private static JsonNode jsonDocument(byte[] body, ObjectMapper json) {
         JsonNode document = parsed(() -> json.readTree(body));
