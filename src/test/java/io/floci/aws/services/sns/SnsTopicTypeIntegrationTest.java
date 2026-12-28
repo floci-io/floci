@@ -112,7 +112,7 @@ class SnsTopicTypeIntegrationTest {
     }
 
     private static void assertRefused(String message, Executable call) {
-        assertEquals(message, assertAwsError("InvalidParameter", 400, call).awsErrorDetails().errorMessage());
+        assertAwsError("InvalidParameter", 400, message, call);
     }
 
     private String createFifoTopic() {

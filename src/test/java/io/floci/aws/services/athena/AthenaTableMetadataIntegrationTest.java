@@ -11,6 +11,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.athena.AthenaClient;
+import software.amazon.awssdk.services.athena.model.Database;
 import software.amazon.awssdk.services.athena.model.InvalidRequestException;
 import software.amazon.awssdk.services.athena.model.ListTableMetadataRequest;
 import software.amazon.awssdk.services.athena.model.ListTableMetadataResponse;
@@ -20,6 +21,7 @@ import software.amazon.awssdk.services.athena.model.TableMetadata;
 import java.util.List;
 import java.util.Map;
 import java.util.function.BiConsumer;
+import java.util.function.Consumer;
 
 import static io.floci.aws.services.athena.AthenaTableMetadataFixtures.LONGEST_PATTERN;
 import static io.floci.aws.services.athena.AthenaTableMetadataFixtures.MALFORMED_PATTERN;
@@ -70,10 +72,23 @@ class AthenaTableMetadataIntegrationTest {
     }
 
     @Test
+    void sdkReadsADatabase() {
+        GlueCatalogFixtures.withCatalog(ACCOUNT, "get_database_", (glue, database) -> {
+            glue.updateDatabase(request -> request.name(database).databaseInput(input -> input.name(database)
+                    .description("Returned orders").locationUri("s3://bucket/returns/")
+                    .parameters(Map.of("owner", "Alice"))));
+
+            withAthena(client -> assertEquals(Database.builder().name(database).description("Returned orders")
+                    .parameters(Map.of("owner", "Alice")).build(), readDatabase(client, database)));
+        });
+    }
+
+    @Test
     void sdkReceivesTheRefusalOfAMissingDatabaseOrTable() {
         withTables((client, database) -> {
             String missing = database + "_absent";
 
+            assertMetadataRefused(() -> readDatabase(client, missing), relayedMissingDatabase(missing));
             assertMetadataRefused(() -> tableNames(client, missing, null), relayedMissingDatabase(missing));
             for (String name : List.of(database, missing)) {
                 assertMetadataRefused(() -> client.getTableMetadata(request -> request
@@ -153,6 +168,11 @@ class AthenaTableMetadataIntegrationTest {
                 .statusCode(200);
     }
 
+    private static Database readDatabase(AthenaClient client, String database) {
+        return client.getDatabase(request -> request.catalogName(AthenaService.DEFAULT_CATALOG)
+                .databaseName(database)).database();
+    }
+
     private static List<String> tableNames(AthenaClient client, String database, String expression) {
         return tableNames(client.listTableMetadata(request -> request.catalogName(AthenaService.DEFAULT_CATALOG)
                 .databaseName(database).expression(expression)));
@@ -165,9 +185,13 @@ class AthenaTableMetadataIntegrationTest {
     private static void withTables(BiConsumer<AthenaClient, String> action) {
         GlueCatalogFixtures.withCatalog(ACCOUNT, "table_metadata_", (glue, database) -> {
             GlueCatalogFixtures.createTables(glue, database, NAMES.toArray(String[]::new));
-            try (AthenaClient client = AwsTestClients.create(AthenaClient.builder(), ACCOUNT, Region.US_EAST_1)) {
-                action.accept(client, database);
-            }
+            withAthena(client -> action.accept(client, database));
         });
+    }
+
+    private static void withAthena(Consumer<AthenaClient> action) {
+        try (AthenaClient client = AwsTestClients.create(AthenaClient.builder(), ACCOUNT, Region.US_EAST_1)) {
+            action.accept(client);
+        }
     }
 }

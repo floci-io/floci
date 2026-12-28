@@ -1,5 +1,5 @@
 {
- "metadata": {"jsonVersion": "1.0", "targetPrefix": "DynamoDB_20120810", "endpointPrefix": "dynamodb"},
+ "metadata": {"protocol": "json", "jsonVersion": "1.0", "targetPrefix": "DynamoDB_20120810", "endpointPrefix": "dynamodb"},
  "operations": {
   "batchExecuteStatement": {"input": "BatchExecuteStatementInput"},
   "batchGetItem": {"input": "BatchGetItemInput"},

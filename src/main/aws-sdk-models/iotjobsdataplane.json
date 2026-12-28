@@ -1,0 +1,20 @@
+{
+ "metadata": {"protocol": "rest-json", "endpointPrefix": "data.jobs.iot", "signingName": "iot-jobs-data"},
+ "operations": {
+  "describeJobExecution": {"method": "GET", "uri": "/things/{thingName}/jobs/{jobId}", "input": "DescribeJobExecutionRequest"},
+  "getPendingJobExecutions": {"method": "GET", "uri": "/things/{thingName}/jobs", "input": "GetPendingJobExecutionsRequest"},
+  "startCommandExecution": {"method": "POST", "uri": "/command-executions", "input": "StartCommandExecutionRequest"},
+  "startNextPendingJobExecution": {"method": "PUT", "uri": "/things/{thingName}/jobs/$next", "input": "StartNextPendingJobExecutionRequest"},
+  "updateJobExecution": {"method": "POST", "uri": "/things/{thingName}/jobs/{jobId}", "input": "UpdateJobExecutionRequest"}
+ },
+ "shapes": {
+  "CommandExecutionParameterMap": {"type": "map", "value": "CommandParameterValue"},
+  "CommandParameterValue": {"type": "structure", "members": {"S": {"shape": "string"}, "B": {"shape": "boolean"}, "I": {"shape": "integer"}, "L": {"shape": "long"}, "D": {"shape": "double"}, "BIN": {"shape": "blob", "sdkName": "Bin"}, "UL": {"shape": "string", "sdkName": "Ul"}}},
+  "DescribeJobExecutionRequest": {"type": "structure", "members": {"jobId": {"shape": "string", "location": "uri", "locationName": "jobId", "sdkName": "JobId"}, "thingName": {"shape": "string", "location": "uri", "locationName": "thingName", "sdkName": "ThingName"}, "includeJobDocument": {"shape": "boolean", "location": "querystring", "locationName": "includeJobDocument", "sdkName": "IncludeJobDocument"}, "executionNumber": {"shape": "long", "location": "querystring", "locationName": "executionNumber", "sdkName": "ExecutionNumber"}}},
+  "DetailsMap": {"type": "map", "value": "string"},
+  "GetPendingJobExecutionsRequest": {"type": "structure", "members": {"thingName": {"shape": "string", "location": "uri", "locationName": "thingName", "sdkName": "ThingName"}}},
+  "StartCommandExecutionRequest": {"type": "structure", "members": {"targetArn": {"shape": "string", "sdkName": "TargetArn"}, "commandArn": {"shape": "string", "sdkName": "CommandArn"}, "parameters": {"shape": "CommandExecutionParameterMap", "sdkName": "Parameters"}, "executionTimeoutSeconds": {"shape": "long", "sdkName": "ExecutionTimeoutSeconds"}, "clientToken": {"shape": "string", "sdkName": "ClientToken"}}},
+  "StartNextPendingJobExecutionRequest": {"type": "structure", "members": {"thingName": {"shape": "string", "location": "uri", "locationName": "thingName", "sdkName": "ThingName"}, "statusDetails": {"shape": "DetailsMap", "sdkName": "StatusDetails"}, "stepTimeoutInMinutes": {"shape": "long", "sdkName": "StepTimeoutInMinutes"}}},
+  "UpdateJobExecutionRequest": {"type": "structure", "members": {"jobId": {"shape": "string", "location": "uri", "locationName": "jobId", "sdkName": "JobId"}, "thingName": {"shape": "string", "location": "uri", "locationName": "thingName", "sdkName": "ThingName"}, "status": {"shape": "string", "sdkName": "Status"}, "statusDetails": {"shape": "DetailsMap", "sdkName": "StatusDetails"}, "stepTimeoutInMinutes": {"shape": "long", "sdkName": "StepTimeoutInMinutes"}, "expectedVersion": {"shape": "long", "sdkName": "ExpectedVersion"}, "includeJobExecutionState": {"shape": "boolean", "sdkName": "IncludeJobExecutionState"}, "includeJobDocument": {"shape": "boolean", "sdkName": "IncludeJobDocument"}, "executionNumber": {"shape": "long", "sdkName": "ExecutionNumber"}}}
+ }
+}

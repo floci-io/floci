@@ -1,5 +1,5 @@
 {
- "metadata": {"jsonVersion": "1.1", "targetPrefix": "Route53AutoNaming_v20170314", "endpointPrefix": "servicediscovery"},
+ "metadata": {"protocol": "json", "jsonVersion": "1.1", "targetPrefix": "Route53AutoNaming_v20170314", "endpointPrefix": "servicediscovery"},
  "operations": {
   "createHttpNamespace": {"input": "CreateHttpNamespaceRequest"},
   "createPrivateDnsNamespace": {"input": "CreatePrivateDnsNamespaceRequest"},

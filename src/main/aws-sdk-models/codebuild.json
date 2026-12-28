@@ -1,5 +1,5 @@
 {
- "metadata": {"jsonVersion": "1.1", "targetPrefix": "CodeBuild_20161006", "endpointPrefix": "codebuild"},
+ "metadata": {"protocol": "json", "jsonVersion": "1.1", "targetPrefix": "CodeBuild_20161006", "endpointPrefix": "codebuild"},
  "operations": {
   "batchDeleteBuilds": {"input": "BatchDeleteBuildsInput"},
   "batchGetBuildBatches": {"input": "BatchGetBuildBatchesInput"},

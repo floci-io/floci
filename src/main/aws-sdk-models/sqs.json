@@ -1,5 +1,5 @@
 {
- "metadata": {"jsonVersion": "1.0", "targetPrefix": "AmazonSQS", "endpointPrefix": "sqs"},
+ "metadata": {"protocol": "json", "jsonVersion": "1.0", "targetPrefix": "AmazonSQS", "endpointPrefix": "sqs"},
  "operations": {
   "addPermission": {"input": "AddPermissionRequest"},
   "cancelMessageMoveTask": {"input": "CancelMessageMoveTaskRequest"},

@@ -2914,7 +2914,8 @@ denied; one of a type AWS owns, whose ARN's account is `aws` (an IAM Identity Ce
 provider), is checked in that account alone, and so is one its service acts on in the account the ARN names
 (the sink an OAM `CreateLink` links to, a RAM invitation sent to the caller or a share another account owns), and
 one of an action the owner's resource policy grants another account, which a vendored source of its service lists
-(`RESOURCE_POLICY_SOURCES`; SNS's topic actions, from its developer guide): the generated request resources mark
+(`RESOURCE_POLICY_SOURCES`; SNS's topic actions and Lambda's operations on a function, each from its developer
+guide): the generated request resources mark
 those resources as read in their own account (`inItsAccount`), in each Region, never also the caller's. A
 request leaving out an optional member holding the ARN of a resource its service then uses one of its own for
 is checked on the one the service finds: Resource Explorer's `Search` and `ListResources` with no `ViewArn`
@@ -3084,7 +3085,8 @@ is checked against `cluster/<id>`, `cluster/<id>/stream/<id>` for a stream, or t
 is checked on what the table reads from it, as for the other services it reads. A function named by its
 name, its ARN, a partial ARN (`123456789012:function:my-function`, its Region optional) or its resource
 part (`function:my-function`) is the function of that name, an ARN keeping its account and Region beside
-the caller's function of that name. A version or alias written into the name is part of the function
+the caller's function of that name, or alone for the operations the Lambda guide lists as what a function's
+policy can grant another account (see [Lambda](lambda.md#function-policies-under-iam-enforcement)). A version or alias written into the name is part of the function
 checked, `function:<name>:<qualifier>`. `Qualifier` names a version or alias for the provisioned
 concurrency operations, which the Service Reference gives the function's version and alias, and for
 the operations the Lambda Developer Guide's table restricts to one ("Fine-tuning the Resources and
@@ -3327,7 +3329,18 @@ needs is given by its user guide's permissions, which another script vendors
 (`tools/aws/fetch_secretsmanager_cross_account_replication.py`): an action on the operation's own secret is one of its
 companions, carrying the name of the policy it attaches or removes as `secretsmanager:PolicyName`, and the accept on
 the replica and the use of each secret's key are requests Secrets Manager makes as the caller
-(`crossAccountReplication`). An operation the Service Reference lists as
+(`crossAccountReplication`).
+The Resource Groups Tagging API's `TagResources`
+and `UntagResources` are checked as `tag:TagResources` and `tag:UntagResources` on `*`, as the Service Reference
+gives them, and their `perEntry` rows name no action: each ARN they name needs the tagging permission of the service
+that owns it ("you must also have the tagging permission defined by the service that created the resource", copied by
+`tools/aws/fetch_tagging_api_permissions.py`), which `src/main/resources/aws/iam-tagging-api-actions.json` gives for
+the ARN's resource type (`byResourceType`) where an example on the tagging API's pages says which action it is, with
+any other action those pages say the type also needs. The rows name the members of each request that botocore's model
+gives the ARNs and the tags or tag keys in, and the handler answers a refused ARN in `FailedResourcesMap`, as
+[the tagging API's page](resource-groups-tagging.md#iam-enforcement) describes, with the types it checks for `tag:`
+alone.
+An operation the Service Reference lists as
 authorized by another action of its namespace is also checked as that action where botocore says when. A member of its
 request named after the action, by its name or by its name past the operation's, calls for it when the request sets
 it. A structure so named is checked as the action on what it names, read as the action's own operation reads its

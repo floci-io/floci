@@ -145,7 +145,7 @@ class GlueServiceTest {
         tableVersionStore = new InMemoryStorage<>();
         columnStatisticsStore = new InMemoryStorage<>();
         partitionStore = partitions;
-        ResourceGroupsTaggingService tagging = new ResourceGroupsTaggingService(null);
+        ResourceGroupsTaggingService tagging = new ResourceGroupsTaggingService(null, regionResolver);
         GlueCustomEntityService customEntities = new GlueCustomEntityService(storageFactory, regionResolver, JacksonConfig.jsonMapper(), tagging);
         glueService = new GlueService(
                 databaseStore,

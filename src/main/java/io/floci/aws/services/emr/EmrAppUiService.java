@@ -364,13 +364,16 @@ public class EmrAppUiService implements AppUiRoutes {
     }
 
     // The interface's port on the primary node, where Floci serves it: an application master's UI through the
-    // ResourceManager's web proxy, and the JobHistory server's on its HTTPS port where it serves HTTPS.
+    // ResourceManager's web proxy, and the JobHistory server's and the Spark History Server's on their HTTPS ports
+    // where they serve HTTPS.
     private static Integer portOf(String type, EmrService.WebInterfaces interfaces) {
         int port = switch (type) {
             case RESOURCE_MANAGER, APPLICATION_MASTER -> EmrClusterStorage.RESOURCE_MANAGER_WEB_PORT;
             case JOB_HISTORY_SERVER -> interfaces.ports().contains(EmrServerlessSparkRunner.JOB_HISTORY_HTTPS_PORT)
                     ? EmrServerlessSparkRunner.JOB_HISTORY_HTTPS_PORT : EmrServerlessSparkRunner.JOB_HISTORY_WEB_PORT;
-            case SPARK_HISTORY_SERVER -> EmrServerlessSparkRunner.SPARK_HISTORY_WEB_PORT;
+            case SPARK_HISTORY_SERVER -> interfaces.ports().contains(EmrServerlessSparkRunner.SPARK_HISTORY_HTTPS_PORT)
+                    ? EmrServerlessSparkRunner.SPARK_HISTORY_HTTPS_PORT
+                    : EmrServerlessSparkRunner.SPARK_HISTORY_WEB_PORT;
             case YARN_TIMELINE_SERVICE -> EmrClusterStorage.TIMELINE_WEB_PORT;
             case TEZ_UI -> EmrClusterStorage.TEZ_UI_PORT;
             default -> 0;
@@ -481,6 +484,12 @@ public class EmrAppUiService implements AppUiRoutes {
             if (grant.tlsPorts().contains(other)) {
                 rewrites.put("https://" + grant.primaryHost() + ":" + other, host.origin(scheme, other));
             }
+        }
+        // A Spark History Server that serves HTTPS answers its HTTP port with a redirect to the same path on its HTTPS
+        // one, where YARN's links to an ended application lead before emr-7.3.0, as its links go over HTTP then.
+        if (grant.tlsPorts().contains(EmrServerlessSparkRunner.SPARK_HISTORY_HTTPS_PORT)) {
+            rewrites.put("http://" + grant.primaryHost() + ":" + EmrServerlessSparkRunner.SPARK_HISTORY_WEB_PORT,
+                    host.origin(scheme, EmrServerlessSparkRunner.SPARK_HISTORY_HTTPS_PORT));
         }
         // A live interface in use keeps its cluster busy for an AutoTerminationPolicy.
         if (!grant.history()) {

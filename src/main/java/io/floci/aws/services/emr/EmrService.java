@@ -1326,7 +1326,9 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
      * mode: its ResourceManager, its MapReduce JobHistory server, where the node works its NodeManager, on a cluster
      * with Spark its Spark History Server, and on one with Hadoop its YARN timeline server, and with Tez its Tez UI;
      * empty elsewhere. Those of YARN serve HTTPS, on their HTTPS ports, where the node's YARN does, and the JobHistory
-     * server's where it does ({@link EmrClusterStorage#yarnHttps}, {@link EmrClusterStorage#jobHistoryHttps}).
+     * server's, the Spark History Server's and the Tez UI where they do ({@link EmrClusterStorage#yarnHttps}, {@link
+     * EmrClusterStorage#jobHistoryHttps}, {@link ClusterStorage.Yarn#sparkHistoryHttps}, {@link
+     * ClusterStorage.Yarn#tezUiHttps}).
      */
     public Optional<WebInterfaces> webInterfaces(EmrCluster cluster) {
         if (!runsOnClusters() || !runsYarn(cluster)) {
@@ -1341,7 +1343,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
             yarnPorts.add(EmrClusterStorage.nodeManagerWebPort(yarn));
         }
         if (yarn.sparkHistory()) {
-            ports.add(EmrServerlessSparkRunner.SPARK_HISTORY_WEB_PORT);
+            ports.add(EmrClusterStorage.sparkHistoryWebPort(yarn));
         }
         if (yarn.timelineServer()) {
             ports.add(EmrClusterStorage.TIMELINE_WEB_PORT);
@@ -1356,6 +1358,12 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         }
         if (EmrClusterStorage.jobHistoryHttps(yarn)) {
             tlsPorts.add(EmrServerlessSparkRunner.JOB_HISTORY_HTTPS_PORT);
+        }
+        if (yarn.sparkHistoryHttps()) {
+            tlsPorts.add(EmrServerlessSparkRunner.SPARK_HISTORY_HTTPS_PORT);
+        }
+        if (yarn.tezUiHttps()) {
+            tlsPorts.add(EmrClusterStorage.TEZ_UI_PORT);
         }
         return Optional.of(new WebInterfaces(masterPrivateDnsName(cluster), Set.copyOf(ports), Set.copyOf(tlsPorts)));
     }
@@ -2870,6 +2878,28 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
     static final String YARN_HTTP_POLICY = "yarn.http.policy";
 
     /**
+     * What in-transit encryption turns on in a cluster's Spark History Server from emr-5.3.0: it serves "TLS" on port
+     * 18480 (Management Guide, "Understanding in-transit encryption"), Spark's {@code historyServer} namespace of its
+     * TLS settings, with the certificates the primary node holds ({@link EmrTlsCertificates}). Spark serves HTTPS on
+     * its HTTP port plus 400, 18480, and answers its HTTP one, 18080, with a redirect there (measured on the emr-7.5.0
+     * image's Spark 3.5.2).
+     */
+    static final String SPARK_HISTORY_SSL_PREFIX = "spark.ssl.historyServer.";
+    static final String SPARK_HISTORY_SSL = SPARK_HISTORY_SSL_PREFIX + "enabled";
+
+    /**
+     * Where a cluster's Spark applications tell YARN their history is once they end, which YARN's links to them lead
+     * to. On a cluster with in-transit encryption it "is currently using port 18080, which prevents access to spark
+     * application UI using YARN tracking URL. Affects Version: EMR - 7.3.0 to EMR - 7.9.0" (Management Guide,
+     * "Understanding in-transit encryption"), as YARN's links go over HTTPS from emr-7.3.0; from emr-7.10.0 it is the
+     * guide's own fix, the History Server's HTTPS port on the primary node, whose name Spark reads from its YARN
+     * configuration.
+     */
+    static final String SPARK_HISTORY_ADDRESS = "spark.yarn.historyServer.address";
+    static final String SPARK_HISTORY_HTTPS_ADDRESS = "${hadoopconf-yarn.resourcemanager.hostname}:"
+            + EmrServerlessSparkRunner.SPARK_HISTORY_HTTPS_PORT;
+
+    /**
      * The same in its MapReduce JobHistory server's, on port 19890 from emr-7.3.0: "Hadoop MapReduce, job history
      * server, and MapReduce shuffle all support TLS by default when in-transit encryption is enabled" ("Understanding
      * in-transit encryption").
@@ -2902,9 +2932,10 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
      * The configurations a security configuration gives a cluster's nodes for its encryption, raw JSON; null where it
      * gives none. Its in-transit encryption gives {@code spark-defaults} {@link #SPARK_RPC_ENCRYPTION}, and with PEM
      * certificates ({@link #pemCertificates}) {@code mapred-site} {@link #SHUFFLE_SSL} and {@code hdfs-site} {@link
-     * #HDFS_HTTP_POLICY}, and from emr-7.3.0, {@code releaseLabel}'s, {@code yarn-site} {@link #YARN_HTTP_POLICY} and
-     * {@code mapred-site} {@link #JOB_HISTORY_HTTP_POLICY}; the TLS of the other endpoints its certificates are for is
-     * not applied. Its {@code
+     * #HDFS_HTTP_POLICY}, from emr-5.3.0, {@code releaseLabel}'s, {@code spark-defaults} {@link #SPARK_HISTORY_SSL},
+     * with {@link #SPARK_HISTORY_ADDRESS} from emr-7.10.0, and from emr-7.3.0 {@code yarn-site} {@link
+     * #YARN_HTTP_POLICY} and {@code mapred-site} {@link #JOB_HISTORY_HTTP_POLICY}; the TLS of the other endpoints its
+     * certificates are for is not applied. Its {@code
      * AtRestEncryptionConfiguration.LocalDiskEncryptionConfiguration} gives {@code hdfs-site} {@link
      * #HDFS_TRANSFER_ENCRYPTION}. Its {@code S3EncryptionConfiguration} applies "when
      * EnableAtRestEncryption is true" and encrypts what EMRFS writes to S3 (Management Guide, "Create a security
@@ -2922,12 +2953,19 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         if (JsonNodes.asBoolean(encryption.path("EnableAtRestEncryption"), false)) {
             addAtRestEncryption(configurations, encryption.path("AtRestEncryptionConfiguration"));
         }
+        ObjectNode sparkDefaults = null;
         if (JsonNodes.asBoolean(encryption.path("EnableInTransitEncryption"), false)) {
-            ObjectNode properties = configurations.addObject().put("Classification", "spark-defaults")
+            sparkDefaults = configurations.addObject().put("Classification", "spark-defaults")
                     .putObject("Properties");
-            SPARK_RPC_ENCRYPTION.forEach(properties::put);
+            SPARK_RPC_ENCRYPTION.forEach(sparkDefaults::put);
         }
         if (pemCertificates(securityConfiguration) != null) {
+            if (sparkDefaults != null && releaseAtLeast(releaseLabel, 5, 3, 0)) {
+                sparkDefaults.put(SPARK_HISTORY_SSL, "true");
+                if (releaseAtLeast(releaseLabel, 7, 10, 0)) {
+                    sparkDefaults.put(SPARK_HISTORY_ADDRESS, SPARK_HISTORY_HTTPS_ADDRESS);
+                }
+            }
             boolean yarnWeb = releaseAtLeast(releaseLabel, 7, 3, 0);
             ObjectNode mapredSite = configurations.addObject().put("Classification", "mapred-site")
                     .putObject("Properties").put(SHUFFLE_SSL, "true");
@@ -5633,21 +5671,24 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
     // those of one whose Hue runs let Hue act for the users signed in to it (EmrHue.PROXY_USER), and those of one that
     // runs HiveServer2 let it act for the users its clients connect as (EmrHiveServer2.PROXY_USER). From emr-6.11.0
     // the NodeManagers of one with Hive serve Tez's own shuffle too, which its Hive's Tez shuffles through
-    // (EmrClusterStorage.TEZ_SHUFFLE_SERVICE).
+    // (EmrClusterStorage.TEZ_SHUFFLE_SERVICE). From emr-7.3.0 the Tez UI of one with certificates serves HTTPS with
+    // them: "Tez UI that's hosted on the Tomcat server is also HTTPS-enabled when in-transit encryption is enable in
+    // the EMR cluster", "Tez UI | ... | 8080 | TLS | emr-7.3.0+" (Management Guide, "Understanding in-transit
+    // encryption"); no classification configures that Tomcat, so a cluster has no setting that turns it off.
     private ClusterStorage.Yarn yarnOf(EmrCluster cluster) {
         List<ClusterStorage.Node> nodes = workerNodes(cluster);
         boolean timeline = EmrSparkSteps.names(cluster.getApplications(), SNAPSHOT_MAPPER, "Hadoop")
                 && !(cluster.getReleaseLabel() != null
                         && EmrServerlessSparkRunner.sparkRuntime(cluster.getReleaseLabel()));
         boolean tezImage = withHiveImage(cluster) || withPig(cluster);
+        boolean tezUi = timeline && tezImage && EmrSparkSteps.names(cluster.getApplications(), SNAPSHOT_MAPPER, "Tez");
         long coreNodes = nodes.stream().filter(ClusterStorage.Node::core).count();
         return nodeManager.withHadoopFolder(EmrReleaseImages.hadoopFolder(cluster.getReleaseLabel()))
                 .onNodes(nodes, (int) Math.max(1, Math.min(replication(cluster), coreNodes)),
                         EmrSparkSteps.nodeLogFolder(cluster))
                 .withPrimaryWorking(primaryWorks(cluster, coreNodes))
                 .withSparkHistory(EmrSparkSteps.hasSpark(cluster.getApplications(), SNAPSHOT_MAPPER))
-                .withHistories(timeline, timeline && tezImage
-                        && EmrSparkSteps.names(cluster.getApplications(), SNAPSHOT_MAPPER, "Tez"))
+                .withHistories(timeline, tezUi)
                 .withTezShuffle(EmrSparkSteps.installsHive(cluster.getReleaseLabel(), cluster.getApplications(),
                         SNAPSHOT_MAPPER) && releaseAtLeast(cluster.getReleaseLabel(), 6, 11, 0))
                 .withHbase(hbaseOf(cluster))
@@ -5658,7 +5699,19 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
                 .withMapredSite(securityMapredSite(cluster, primaryConfigurations(cluster)))
                 .withYarnSite(securityYarnSite(cluster, primaryConfigurations(cluster)))
                 .withTls(tlsOf(cluster, primaryConfigurations(cluster)))
-                .withServerPorts(serverPorts(cluster));
+                .withServerPorts(serverPorts(cluster))
+                .withSparkHistoryHttps(sparkHistoryHttps(cluster))
+                .withTezUiHttps(tezUi && cluster.getTlsCertificates() != null
+                        && releaseAtLeast(cluster.getReleaseLabel(), 7, 3, 0));
+    }
+
+    // Whether a cluster runs a Spark History Server that serves HTTPS: it has Spark and certificates, and its primary
+    // node's spark-defaults, its security configuration's under its own, turn it on (SPARK_HISTORY_SSL), as Spark reads
+    // the setting.
+    static boolean sparkHistoryHttps(EmrCluster cluster) {
+        return EmrSparkSteps.hasSpark(cluster.getApplications(), SNAPSHOT_MAPPER)
+                && cluster.getTlsCertificates() != null && Boolean.parseBoolean(EmrSparkSteps.sparkDefaults(
+                        primaryConfigurations(cluster), SNAPSHOT_MAPPER).get(SPARK_HISTORY_SSL));
     }
 
     // The ports of the servers a cluster runs on its primary node, Livy's, Zeppelin's, Oozie's and HiveServer2's,

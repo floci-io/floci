@@ -18,9 +18,24 @@ class SdkModelsTest {
     }
 
     @Test
+    void aRestJsonServiceGivesWhereEachPartOfARequestGoes() {
+        JsonNode lambda = SdkModels.service("lambda").orElseThrow();
+
+        assertEquals("rest-json", lambda.path("metadata").path("protocol").stringValue());
+        JsonNode invoke = lambda.path("operations").path("invoke");
+        assertEquals("POST", invoke.path("method").stringValue());
+        assertEquals("/2015-03-31/functions/{FunctionName}/invocations", invoke.path("uri").stringValue());
+        JsonNode request = lambda.path("shapes").path(invoke.path("input").stringValue());
+        assertEquals("Payload", request.path("payload").stringValue());
+        assertEquals("uri", request.path("members").path("FunctionName").path("location").stringValue());
+        assertEquals("X-Amz-Invocation-Type",
+                request.path("members").path("InvocationType").path("locationName").stringValue());
+    }
+
+    @Test
     void aServiceWithNoModelIsEmpty() {
         assertTrue(SdkModels.service("nosuchservice").isEmpty());
         assertTrue(SdkModels.service("braket").isEmpty());
-        assertTrue(SdkModels.service("lambda").isEmpty());
+        assertTrue(SdkModels.service("sns").isEmpty());
     }
 }

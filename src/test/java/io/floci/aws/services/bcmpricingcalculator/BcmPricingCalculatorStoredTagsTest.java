@@ -3,15 +3,18 @@ package io.floci.aws.services.bcmpricingcalculator;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.bcmpricingcalculator.model.WorkloadEstimate;
+import io.floci.aws.services.pricing.PricingService;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.Test;
 
+import java.time.Clock;
 import java.util.Map;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
 
 /** IAM's lookup of the tags Pricing Calculator holds on a workload estimate. */
 class BcmPricingCalculatorStoredTagsTest {
@@ -56,6 +59,8 @@ class BcmPricingCalculatorStoredTagsTest {
     }
 
     private BcmPricingCalculatorService service(InMemoryStorageFactory storage) {
-        return new BcmPricingCalculatorService(storage, new RegionResolver(REGION, ACCOUNT), null, JacksonConfig.jsonMapper());
+        return new BcmPricingCalculatorService(storage, new RegionResolver(REGION, ACCOUNT),
+                mock(PricingService.class),
+                JacksonConfig.jsonMapper(), Clock.systemUTC());
     }
 }

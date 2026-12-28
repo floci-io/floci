@@ -17,6 +17,7 @@ import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.file.Path;
+import java.time.Clock;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -31,18 +32,23 @@ class CostAnomalyServiceTest {
 
     private static final String ACCOUNT = "111111111111";
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
+    private final CostCategoryService categories = new CostCategoryService(
+            AccountAwareStorageBackend.inMemory(ACCOUNT), mapper, new RegionResolver("us-east-1", ACCOUNT),
+            Clock.systemUTC());
     private CostAnomalyService service;
 
     @BeforeEach
     void setUp() {
         service = new CostAnomalyService(AccountAwareStorageBackend.inMemory(ACCOUNT),
-                AccountAwareStorageBackend.inMemory(ACCOUNT), mapper, new RegionResolver("us-east-1", ACCOUNT));
+                AccountAwareStorageBackend.inMemory(ACCOUNT), categories, mapper,
+                new RegionResolver("us-east-1", ACCOUNT));
     }
 
     @Test
     void monitorArnsTakeTheRequestsPartition() {
         CostAnomalyService china = new CostAnomalyService(AccountAwareStorageBackend.inMemory(ACCOUNT),
-                AccountAwareStorageBackend.inMemory(ACCOUNT), mapper, new RegionResolver("cn-north-1", ACCOUNT));
+                AccountAwareStorageBackend.inMemory(ACCOUNT), categories, mapper,
+                new RegionResolver("cn-north-1", ACCOUNT));
 
         String arn = china.createMonitor(customMonitor("china")).path("MonitorArn").asString();
 
@@ -184,7 +190,8 @@ class CostAnomalyServiceTest {
     void storedTagsReadAPreAccountAwareMonitorInPlace() {
         InMemoryStorage<String, ObjectNode> raw = new InMemoryStorage<>();
         CostAnomalyService legacyState = new CostAnomalyService(new AccountAwareStorageBackend<>(raw, null, ACCOUNT),
-                AccountAwareStorageBackend.inMemory(ACCOUNT), mapper, new RegionResolver("us-east-1", ACCOUNT));
+                AccountAwareStorageBackend.inMemory(ACCOUNT), categories, mapper,
+                new RegionResolver("us-east-1", ACCOUNT));
         String arn = "arn:aws:ce::" + ACCOUNT + ":anomalymonitor/legacy";
         ObjectNode record = mapper.createObjectNode();
         record.putObject("definition").put("MonitorArn", arn);
@@ -269,7 +276,7 @@ class CostAnomalyServiceTest {
         monitors.load();
         subscriptions.load();
         return new CostAnomalyService(new AccountAwareStorageBackend<>(monitors, null, ACCOUNT),
-                new AccountAwareStorageBackend<>(subscriptions, null, ACCOUNT), mapper,
+                new AccountAwareStorageBackend<>(subscriptions, null, ACCOUNT), categories, mapper,
                 new RegionResolver("us-east-1", ACCOUNT));
     }
 

@@ -40,6 +40,8 @@ class AthenaRestJsonIamIntegrationTest {
         try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "athena-rest-")) {
             denied(send(user.signer("athena"), "GET", "/workgroups", null), "athena:ListWorkGroups");
             denied(send(user.signer("athena"), "GET", "/workgroups/primary", null), "athena:GetWorkGroup");
+            denied(send(user.signer("athena"), "GET", "/data-catalogs/AwsDataCatalog/databases/sales", null),
+                    "athena:GetDatabase");
         }
     }
 

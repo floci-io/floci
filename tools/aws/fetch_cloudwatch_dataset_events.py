@@ -39,9 +39,10 @@ import html
 import json
 import re
 import sys
-import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
+
+from vendored_sources import fetch_url
 
 GUIDE = "https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/"
 EVENTS_PAGE = GUIDE + "logging_cw_api_calls.html"
@@ -210,12 +211,6 @@ def build(events_page: str, dataset_page: str, endpoint_page: str) -> dict:
         "dataset": read_dataset(dataset_page),
         "endpoint": read_endpoint(endpoint_page),
     }
-
-
-def fetch_url(url: str) -> str:
-    request = urllib.request.Request(url, headers={"User-Agent": "floci-tools"})
-    with urllib.request.urlopen(request, timeout=60) as response:
-        return response.read().decode("utf-8")
 
 
 def fetch_all(fetch=fetch_url) -> tuple[str, str, str]:

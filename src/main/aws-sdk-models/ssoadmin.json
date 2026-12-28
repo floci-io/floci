@@ -1,5 +1,5 @@
 {
- "metadata": {"jsonVersion": "1.1", "targetPrefix": "SWBExternalService", "endpointPrefix": "sso", "signingName": "sso"},
+ "metadata": {"protocol": "json", "jsonVersion": "1.1", "targetPrefix": "SWBExternalService", "endpointPrefix": "sso", "signingName": "sso"},
  "operations": {
   "addRegion": {"input": "AddRegionRequest"},
   "attachCustomerManagedPolicyReferenceToPermissionSet": {"input": "AttachCustomerManagedPolicyReferenceToPermissionSetRequest"},

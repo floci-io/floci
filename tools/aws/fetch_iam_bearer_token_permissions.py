@@ -33,11 +33,11 @@ from __future__ import annotations
 import html
 import re
 import sys
-import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 
 import vendored_sources
+from vendored_sources import fetch_url
 
 # Each page that says what using a bearer token of a namespace needs.
 PAGES = (
@@ -115,12 +115,6 @@ def build(fetch) -> dict:
         },
         "bearerTokens": entries,
     }
-
-
-def fetch_url(url: str) -> str:
-    request = urllib.request.Request(url, headers={"User-Agent": "floci-tools"})
-    with urllib.request.urlopen(request, timeout=60) as response:
-        return response.read().decode("utf-8")
 
 
 def stale(vendored: dict, fetch=fetch_url) -> bool:

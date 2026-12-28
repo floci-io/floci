@@ -51,11 +51,21 @@ public final class RequestConstraintCheck {
         /** A string does not match the shape's {@code pattern}. */
         AwsException pattern(String path, String pattern);
 
+        /** The same violation, for a service that quotes the {@code value} sent. */
+        default AwsException pattern(String path, String pattern, String value) {
+            return pattern(path, pattern);
+        }
+
         /** A value is not one of the shape's {@code values}. */
         AwsException enumValue(String path, List<String> values);
 
         /** The structure member at {@code path} is required but missing or null. */
         AwsException required(String path);
+
+        /** The structure at {@code path} leaves out {@code missing}, for a service that names them all at once. */
+        default AwsException required(String path, List<String> missing) {
+            return required(path + "." + missing.getFirst());
+        }
 
         /**
          * The union at {@code path} sets no member or more than one. Only a model generated with {@code union=True}
@@ -373,7 +383,7 @@ public final class RequestConstraintCheck {
         };
         checkBounds(shape, path, type, size);
         if (patterns.containsKey(name) && !patterns.get(name).matcher(JsonNodes.asText(value)).matches()) {
-            throw messages.pattern(path, VendoredPatterns.quoted(shape));
+            throw messages.pattern(path, VendoredPatterns.quoted(shape), JsonNodes.asText(value));
         }
         if (shape.has("enum")) {
             boolean known = false;
@@ -398,10 +408,14 @@ public final class RequestConstraintCheck {
                         throw messages.union(path);
                     }
                 }
+                List<String> missing = new ArrayList<>();
                 for (JsonNode required : shape.path("required")) {
                     if (!value.hasNonNull(JsonNodes.asText(required))) {
-                        throw messages.required(path + "." + JsonNodes.asText(required));
+                        missing.add(JsonNodes.asText(required));
                     }
+                }
+                if (!missing.isEmpty()) {
+                    throw messages.required(path, missing);
                 }
                 for (Map.Entry<String, JsonNode> field : value.properties()) {
                     JsonNode member = shape.path("members").get(field.getKey());

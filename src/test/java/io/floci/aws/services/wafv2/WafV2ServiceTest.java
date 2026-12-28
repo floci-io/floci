@@ -110,6 +110,32 @@ class WafV2ServiceTest {
         assertEquals("WAFAssociatedItemException", ((AwsException) refused.getCause()).getErrorCode());
     }
 
+    @Test
+    void anAmplifyAppTakesOnlyACloudFrontWebAcl() {
+        WafV2Service service = service();
+        String app = "arn:aws:amplify:eu-west-1:" + ACCOUNT + ":apps/d1example";
+        String regional = service.createWebAcl(new WebAcl(), "REGIONAL", "regional", REGION).getArn();
+        WebAcl global = service.createWebAcl(new WebAcl(), "CLOUDFRONT", "global", REGION);
+
+        AwsException refused = assertThrows(AwsException.class, () -> service.associateWebAcl(regional, app));
+        assertEquals("WAFInvalidParameterException", refused.getErrorCode());
+        assertEquals("The resource is not supported in current region", refused.getMessage());
+        assertTrue(service.associatedWebAclArn(app).isEmpty());
+
+        for (String elsewhere : List.of("arn:aws-cn:amplify:cn-north-1:", "arn:aws-us-gov:amplify:us-gov-west-1:")) {
+            assertEquals("WAFInvalidParameterException", assertThrows(AwsException.class,
+                    () -> service.associateWebAcl(global.getArn(), elsewhere + ACCOUNT + ":apps/d1example"))
+                    .getErrorCode());
+        }
+
+        service.associateWebAcl(global.getArn(), app);
+        assertEquals(global.getArn(), service.associatedWebAclArn(app).orElseThrow());
+        assertEquals(global.getArn(), service.getWebAclForResource(app).getArn());
+
+        service.releaseResource(app);
+        service.deleteWebAcl("CLOUDFRONT", global.getId(), "global", global.getLockToken());
+    }
+
     private void pause() {
         writing.countDown();
         try {

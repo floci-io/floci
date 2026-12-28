@@ -1,0 +1,32 @@
+{
+ "metadata": {"protocol": "rest-json", "endpointPrefix": "participant.connect", "signingName": "execute-api"},
+ "operations": {
+  "cancelParticipantAuthentication": {"method": "POST", "uri": "/participant/cancel-authentication", "input": "CancelParticipantAuthenticationRequest"},
+  "completeAttachmentUpload": {"method": "POST", "uri": "/participant/complete-attachment-upload", "input": "CompleteAttachmentUploadRequest"},
+  "createParticipantConnection": {"method": "POST", "uri": "/participant/connection", "input": "CreateParticipantConnectionRequest"},
+  "describeView": {"method": "GET", "uri": "/participant/views/{ViewToken}", "input": "DescribeViewRequest"},
+  "disconnectParticipant": {"method": "POST", "uri": "/participant/disconnect", "input": "DisconnectParticipantRequest"},
+  "getAttachment": {"method": "POST", "uri": "/participant/attachment", "input": "GetAttachmentRequest"},
+  "getAuthenticationUrl": {"method": "POST", "uri": "/participant/authentication-url", "input": "GetAuthenticationUrlRequest"},
+  "getTranscript": {"method": "POST", "uri": "/participant/transcript", "input": "GetTranscriptRequest"},
+  "sendEvent": {"method": "POST", "uri": "/participant/event", "input": "SendEventRequest"},
+  "sendMessage": {"method": "POST", "uri": "/participant/message", "input": "SendMessageRequest"},
+  "startAttachmentUpload": {"method": "POST", "uri": "/participant/start-attachment-upload", "input": "StartAttachmentUploadRequest"}
+ },
+ "shapes": {
+  "AttachmentIdList": {"type": "list", "member": "string"},
+  "CancelParticipantAuthenticationRequest": {"type": "structure", "members": {"SessionId": {"shape": "string"}, "ConnectionToken": {"shape": "string", "location": "header", "locationName": "X-Amz-Bearer"}}},
+  "CompleteAttachmentUploadRequest": {"type": "structure", "members": {"AttachmentIds": {"shape": "AttachmentIdList"}, "ClientToken": {"shape": "string"}, "ConnectionToken": {"shape": "string", "location": "header", "locationName": "X-Amz-Bearer"}}},
+  "ConnectionTypeList": {"type": "list", "member": "string"},
+  "CreateParticipantConnectionRequest": {"type": "structure", "members": {"Type": {"shape": "ConnectionTypeList"}, "ParticipantToken": {"shape": "string", "location": "header", "locationName": "X-Amz-Bearer"}, "ConnectParticipant": {"shape": "boolean"}}},
+  "DescribeViewRequest": {"type": "structure", "members": {"ViewToken": {"shape": "string", "location": "uri", "locationName": "ViewToken"}, "ConnectionToken": {"shape": "string", "location": "header", "locationName": "X-Amz-Bearer"}}},
+  "DisconnectParticipantRequest": {"type": "structure", "members": {"ClientToken": {"shape": "string"}, "ConnectionToken": {"shape": "string", "location": "header", "locationName": "X-Amz-Bearer"}}},
+  "GetAttachmentRequest": {"type": "structure", "members": {"AttachmentId": {"shape": "string"}, "ConnectionToken": {"shape": "string", "location": "header", "locationName": "X-Amz-Bearer"}, "UrlExpiryInSeconds": {"shape": "integer"}, "UrlContentDisposition": {"shape": "string"}}},
+  "GetAuthenticationUrlRequest": {"type": "structure", "members": {"SessionId": {"shape": "string"}, "RedirectUri": {"shape": "string"}, "ConnectionToken": {"shape": "string", "location": "header", "locationName": "X-Amz-Bearer"}}},
+  "GetTranscriptRequest": {"type": "structure", "members": {"ContactId": {"shape": "string"}, "MaxResults": {"shape": "integer"}, "NextToken": {"shape": "string"}, "ScanDirection": {"shape": "string"}, "SortOrder": {"shape": "string"}, "StartPosition": {"shape": "StartPosition"}, "ConnectionToken": {"shape": "string", "location": "header", "locationName": "X-Amz-Bearer"}}},
+  "SendEventRequest": {"type": "structure", "members": {"ContentType": {"shape": "string"}, "Content": {"shape": "string"}, "ClientToken": {"shape": "string"}, "ConnectionToken": {"shape": "string", "location": "header", "locationName": "X-Amz-Bearer"}}},
+  "SendMessageRequest": {"type": "structure", "members": {"ContentType": {"shape": "string"}, "Content": {"shape": "string"}, "ClientToken": {"shape": "string"}, "ConnectionToken": {"shape": "string", "location": "header", "locationName": "X-Amz-Bearer"}}},
+  "StartAttachmentUploadRequest": {"type": "structure", "members": {"ContentType": {"shape": "string"}, "AttachmentSizeInBytes": {"shape": "long"}, "AttachmentName": {"shape": "string"}, "ClientToken": {"shape": "string"}, "ConnectionToken": {"shape": "string", "location": "header", "locationName": "X-Amz-Bearer"}}},
+  "StartPosition": {"type": "structure", "members": {"Id": {"shape": "string"}, "AbsoluteTime": {"shape": "string"}, "MostRecent": {"shape": "integer"}}}
+ }
+}

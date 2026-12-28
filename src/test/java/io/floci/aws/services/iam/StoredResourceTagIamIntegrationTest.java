@@ -347,6 +347,17 @@ class StoredResourceTagIamIntegrationTest {
                 .statusCode(400).body(containsString("not authorized to perform: rekognition:DescribeCollection"));
         json("RekognitionService.DescribeCollection", "{\"CollectionId\":\"" + ids[0] + "\"}", caller)
                 .statusCode(200).body("CollectionARN", containsString(":collection/" + ids[0]));
+
+        String redArn = json("RekognitionService.DescribeCollection", "{\"CollectionId\":\"" + ids[1] + "\"}", admin)
+                .statusCode(200).extract().path("CollectionARN");
+        json("RekognitionService.TagResource",
+                "{\"ResourceArn\":\"" + redArn + "\",\"Tags\":{\"team\":\"blue\"}}", admin).statusCode(200);
+        json("RekognitionService.DescribeCollection", "{\"CollectionId\":\"" + ids[1] + "\"}", caller)
+                .statusCode(200);
+        json("RekognitionService.UntagResource",
+                "{\"ResourceArn\":\"" + redArn + "\",\"TagKeys\":[\"team\"]}", admin).statusCode(200);
+        json("RekognitionService.DescribeCollection", "{\"CollectionId\":\"" + ids[1] + "\"}", caller)
+                .statusCode(400).body(containsString("not authorized to perform: rekognition:DescribeCollection"));
     }
 
     @Test
