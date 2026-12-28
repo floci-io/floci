@@ -39,6 +39,7 @@ public class AmplifyDomainService {
     private static final int MAX_DOMAINS_PER_APP = 5;
     private static final int MAX_PER_PAGE = 50;
     private static final String CUSTOM = "CUSTOM";
+    private static final String FAILED = "FAILED";
     private static final String ROOT = "*";
     private static final Pattern PREFIX = Pattern.compile("(?:[A-Za-z0-9_](?:[A-Za-z0-9_-]*[A-Za-z0-9_])?(?:\\.|$))+");
 
@@ -79,7 +80,7 @@ public class AmplifyDomainService {
             created = changed(new DomainAssociation(regionResolver.getAccountId(), region, appId,
                     arn, name, false, null, null, null, null, null,
                     CloudFrontEdgeDomain.create(regionResolver.partitionForRegion(region), cloudFrontSuffix)
-                            .domainName(), List.of(), List.of(), domains.now(), false), body);
+                            .domainName(), List.of(), List.of(), domains.now(), false, null), body);
             domains.put(created);
         }
         amplify.certify(hostsOf(created));
@@ -157,8 +158,14 @@ public class AmplifyDomainService {
             requireUsable(customArn, current.region(), subDomains.stream().map(current::hostOf).toList());
         }
         boolean sameCertificate = certificate.equals(current.certificateType());
-        Verification verification = CUSTOM.equals(certificate) ? null
-                : sameCertificate ? current.verification() : verification(current.domainName());
+        Verification verification = current.verification();
+        String issuance = current.issuance();
+        if (!sameCertificate) {
+            // ACM fails a name it wants to review at once, with no record to verify it by.
+            boolean review = !CUSTOM.equals(certificate) && AmplifyDomainStore.needsReview(current.domainName());
+            verification = review || CUSTOM.equals(certificate) ? null : verification(current.domainName());
+            issuance = review ? AmplifyDomainStore.REVIEW_FAILURE : null;
+        }
         JsonNode patterns = body.path("autoSubDomainCreationPatterns");
         return new DomainAssociation(current.accountId(), current.region(), current.appId(), current.arn(),
                 current.domainName(), body.path("enableAutoSubDomain").booleanValue(current.enableAutoSubDomain()),
@@ -166,7 +173,7 @@ public class AmplifyDomainService {
                         : current.autoSubDomainCreationPatterns(),
                 body.path("autoSubDomainIAMRole").stringValue(current.autoSubDomainIAMRole()), certificate, customArn,
                 verification, current.target(), subDomains, current.records(),
-                sameCertificate ? current.since() : domains.now(), current.certificateType() != null);
+                sameCertificate ? current.since() : domains.now(), current.certificateType() != null, issuance);
     }
 
     private List<SubDomain> subDomains(DomainAssociation domain, JsonNode settings) {
@@ -266,13 +273,21 @@ public class AmplifyDomainService {
 
     // --------------------------------------------------------------- answers
 
-    private ObjectNode describe(DomainAssociation domain) {
-        String status = !domains.hasCertificate(domain) ? "PENDING_VERIFICATION"
+    private ObjectNode describe(DomainAssociation read) {
+        DomainAssociation domain = domains.settled(read);
+        String status = domain.failure() != null ? FAILED : !domains.hasCertificate(domain) ? "PENDING_VERIFICATION"
                 : domain.subDomains().stream().allMatch(subDomain -> domains.isVerified(domain, subDomain))
                         ? "AVAILABLE" : "AWAITING_APP_CNAME";
         ObjectNode node = describe(domain, status, false);
-        return domain.updated() ? node.put("updateStatus", "AVAILABLE".equals(status) ? "UPDATE_COMPLETE" : status)
-                : node.putNull("updateStatus");
+        if (domain.failure() != null) {
+            node.put("statusReason", domain.failure());
+        }
+        String updateStatus = switch (status) {
+            case "AVAILABLE" -> "UPDATE_COMPLETE";
+            case FAILED -> "UPDATE_FAILED";
+            default -> status;
+        };
+        return node.put("updateStatus", domain.updated() ? updateStatus : null);
     }
 
     /** @param created whether it is the answer of its creation, which knows no records and echoes an empty prefix */
