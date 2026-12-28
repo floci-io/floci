@@ -5,7 +5,6 @@ import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.function.Executable;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.sqs.SqsClient;
 import software.amazon.awssdk.services.sqs.model.QueueAttributeName;
@@ -47,7 +46,7 @@ class SqsFifoQueueAttributeIntegrationTest {
 
     @Test
     void aStandardQueueWithFifoQueueFalseIsRefusedAsAnUnknownAttribute() {
-        assertRefused("InvalidAttributeName", UNKNOWN_ATTRIBUTE,
+        assertAwsError("InvalidAttributeName", 400, UNKNOWN_ATTRIBUTE,
                 () -> createQueue(unique, Map.of(QueueAttributeName.FIFO_QUEUE, "false")));
         assertQueueAbsent(unique);
     }
@@ -56,8 +55,8 @@ class SqsFifoQueueAttributeIntegrationTest {
     void setQueueAttributesRefusesFifoQueueOnAStandardQueue() {
         String queueUrl = createQueue(unique, Map.of());
 
-        assertRefused("InvalidAttributeName", UNKNOWN_ATTRIBUTE, () -> setFifoQueue(queueUrl, "true"));
-        assertRefused("InvalidAttributeName", UNKNOWN_ATTRIBUTE, () -> setFifoQueue(queueUrl, "false"));
+        assertAwsError("InvalidAttributeName", 400, UNKNOWN_ATTRIBUTE, () -> setFifoQueue(queueUrl, "true"));
+        assertAwsError("InvalidAttributeName", 400, UNKNOWN_ATTRIBUTE, () -> setFifoQueue(queueUrl, "false"));
 
         assertEquals(Map.of(QueueAttributeName.VISIBILITY_TIMEOUT, "30"), typeAndVisibilityTimeout(queueUrl));
     }
@@ -66,7 +65,7 @@ class SqsFifoQueueAttributeIntegrationTest {
     void setQueueAttributesRefusesToMakeAFifoQueueStandard() {
         String queueUrl = createFifoQueue();
 
-        assertRefused("InvalidAttributeValue", TYPE_CHANGE, () -> setFifoQueue(queueUrl, "false"));
+        assertAwsError("InvalidAttributeValue", 400, TYPE_CHANGE, () -> setFifoQueue(queueUrl, "false"));
         assertEquals(Map.of(QueueAttributeName.FIFO_QUEUE, "true", QueueAttributeName.VISIBILITY_TIMEOUT, "30"),
                 typeAndVisibilityTimeout(queueUrl));
 
@@ -88,10 +87,6 @@ class SqsFifoQueueAttributeIntegrationTest {
             .statusCode(400)
             .body("ErrorResponse.Error.Code", equalTo("InvalidAttributeValue"))
             .body("ErrorResponse.Error.Message", equalTo(TYPE_CHANGE));
-    }
-
-    private static void assertRefused(String code, String message, Executable call) {
-        assertEquals(message, assertAwsError(code, 400, call).awsErrorDetails().errorMessage());
     }
 
     private String createFifoQueue() {

@@ -1,6 +1,5 @@
 package io.floci.aws.services.sns;
 
-import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.sns.model.Topic;
 import io.floci.aws.services.sqs.SqsService;
@@ -19,9 +18,9 @@ import org.junit.jupiter.params.provider.ValueSource;
 import java.util.List;
 import java.util.Map;
 
+import static io.floci.aws.testing.AwsRefusals.assertRefused;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /** SetTopicAttributes cannot turn a FIFO topic into a standard one, or the other way round. */
 @ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
@@ -131,9 +130,6 @@ class SnsTopicTypeServiceTest {
     }
 
     private static void assertInvalidParameter(String message, Executable call) {
-        AwsException refused = assertThrows(AwsException.class, call);
-        assertEquals("InvalidParameter", refused.getErrorCode());
-        assertEquals(message, refused.getMessage());
-        assertEquals(400, refused.getHttpStatus());
+        assertRefused("InvalidParameter", message, call);
     }
 }

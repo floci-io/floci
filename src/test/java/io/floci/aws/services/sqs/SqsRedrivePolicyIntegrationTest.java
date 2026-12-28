@@ -97,10 +97,9 @@ class SqsRedrivePolicyIntegrationTest {
     }
 
     private void assertRefused(String policy, String code, String message) {
-        assertEquals(message, assertAwsError(code, 400, () -> setRedrivePolicy(policy))
-                .awsErrorDetails().errorMessage());
-        assertEquals(message, assertAwsError(code, 400, () -> createQueue(unique + "-refused",
-                Map.of(QueueAttributeName.REDRIVE_POLICY, policy))).awsErrorDetails().errorMessage());
+        assertAwsError(code, 400, message, () -> setRedrivePolicy(policy));
+        assertAwsError(code, 400, message, () -> createQueue(unique + "-refused",
+                Map.of(QueueAttributeName.REDRIVE_POLICY, policy)));
         assertQueueAbsent(unique + "-refused");
         assertFalse(attributes(sourceUrl).containsKey(QueueAttributeName.REDRIVE_POLICY));
     }

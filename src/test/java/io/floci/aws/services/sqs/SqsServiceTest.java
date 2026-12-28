@@ -20,7 +20,6 @@ import jakarta.enterprise.context.ContextNotActiveException;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -48,6 +47,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 
+import static io.floci.aws.testing.AwsRefusals.assertRefused;
 import static io.floci.aws.testing.SqsRedrivePolicies.MISSING_TARGET;
 import static io.floci.aws.testing.SqsRedrivePolicies.NOT_AN_ARN;
 import static io.floci.aws.testing.SqsRedrivePolicies.NOT_A_JSON_MAP;
@@ -1551,13 +1551,6 @@ class SqsServiceTest {
         assertRefused(code, message, () -> sqsService.setQueueAttributes(queueUrl, attributes, "us-east-1"));
 
         assertEquals(before, sqsService.getQueueAttributes(queueUrl, List.of("All"), "us-east-1"));
-    }
-
-    private static void assertRefused(String code, String message, Executable call) {
-        AwsException refused = assertThrows(AwsException.class, call);
-        assertEquals(code, refused.getErrorCode());
-        assertEquals(message, refused.getMessage());
-        assertEquals(400, refused.getHttpStatus());
     }
 
     @Test
