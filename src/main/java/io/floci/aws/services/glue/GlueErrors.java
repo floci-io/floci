@@ -144,11 +144,11 @@ final class GlueErrors {
     }
 
     /**
-     * AWS was recorded only for the value {@code name}, so whether it repeats the value, as here, or always says
-     * "name" is not known.
+     * AWS was recorded only for the value {@code name}, so whether its "name" repeats the value is not known. This is
+     * the recorded sentence for every value.
      */
-    static AwsException attributeToGetNotValid(String attribute) {
-        return invalidInput("Attribute " + attribute + " is not a valid attribute to get.");
+    static AwsException attributeToGetNotValid() {
+        return invalidInput("Attribute name is not a valid attribute to get.");
     }
 
     static AwsException attributesToGetWithoutName() {

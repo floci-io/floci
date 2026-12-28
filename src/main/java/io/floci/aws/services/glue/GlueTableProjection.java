@@ -5,8 +5,8 @@ import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.glue.model.Table;
 import tools.jackson.databind.JsonNode;
 
+import java.util.HashSet;
 import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -35,10 +35,8 @@ enum GlueTableProjection {
         if (attributes.isEmpty()) {
             throw GlueErrors.attributesToGetEmpty();
         }
-        for (String attribute : attributes) {
-            if (!ATTRIBUTES.contains(attribute)) {
-                throw GlueErrors.attributeToGetNotValid(attribute);
-            }
+        if (!ATTRIBUTES.containsAll(attributes)) {
+            throw GlueErrors.attributeToGetNotValid();
         }
         if (!attributes.contains(NAME_ATTRIBUTE)) {
             throw GlueErrors.attributesToGetWithoutName();
@@ -54,7 +52,7 @@ enum GlueTableProjection {
         if (!list.isArray() || !list.valueStream().allMatch(JsonNode::isString)) {
             throw new AwsException("SerializationException", "AttributesToGet must be a list of strings", 400);
         }
-        return new LinkedHashSet<>(JsonNodes.asTexts(list));
+        return new HashSet<>(JsonNodes.asTexts(list));
     }
 
     /**

@@ -466,6 +466,8 @@ The `AttributesToGet` of `GetTables` selects what is returned of each table:
 - `NAME` returns `Name` with `DatabaseName`, `Retention` as `0`, `IsRegisteredWithLakeFormation`, and for a [federated S3 Tables catalog](#catalogs-and-amazon-s3-tables) `CatalogId`.
 - `NAME` with `TABLE_TYPE` also returns `TableType`, when the table has one.
 
+AWS also returns `CatalogId` for the default catalog, `DatabaseId` and `IsRowFilteringEnabled`, and `IsMaterializedView` with `TABLE_TYPE`. Floci's tables do not have these. That `Retention` is `0` even for a table that was given one is inferred.
+
 An empty list, an unknown attribute and a list without `NAME` fail with `InvalidInputException`. AWS's API model also knows `DEFAULT` and `LATEST_ICEBERG_METADATA`, but does not document them for `GetTables`: next to `NAME`, Floci returns the whole table for them. A `NextToken` continues the listing whatever attributes the next request asks for.
 
 ## Integration with Athena

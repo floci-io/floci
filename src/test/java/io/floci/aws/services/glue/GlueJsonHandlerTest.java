@@ -178,12 +178,28 @@ class GlueJsonHandlerTest {
         assertEquals(whole, tablesWith(attributes));
     }
 
+    @Test
+    void getTablesContinuesATokenWithOtherAttributes() throws Exception {
+        createDatabaseWithViewAndUntypedTable();
+        ObjectNode request = mapper.createObjectNode().put("DatabaseName", "attributes_db").put("MaxResults", 1);
+        request.putArray("AttributesToGet").add("NAME");
+        JsonNode first = mapper.valueToTree(body(handler.handle("GetTables", request, REGION)));
+        assertEquals(List.of("untyped"), first.get("TableList").findValuesAsString("Name"));
+
+        request.remove("MaxResults");
+        request.put("NextToken", first.get("NextToken").asString()).withArray("AttributesToGet").add("TABLE_TYPE");
+        JsonNode last = mapper.valueToTree(body(handler.handle("GetTables", request, REGION)));
+        assertEquals(List.of("view"), last.get("TableList").findValuesAsString("Name"));
+        assertEquals("VIRTUAL_VIEW", last.get("TableList").get(0).get("TableType").asString());
+        assertFalse(last.has("NextToken"));
+    }
+
     /** The database does not exist, and the attributes are refused first. AWS's order of the two is not known. */
     @ParameterizedTest
     @CsvSource(delimiter = '|', textBlock = """
             []                 | InvalidInputException  | If provided, attributesToGet cannot be empty.
             ["name"]           | InvalidInputException  | Attribute name is not a valid attribute to get.
-            ["NAME","OWNER"]   | InvalidInputException  | Attribute OWNER is not a valid attribute to get.
+            ["NAME","name"]    | InvalidInputException  | Attribute name is not a valid attribute to get.
             ["TABLE_TYPE"]     | InvalidInputException  | AttributesToGet must contain NAME.
             ["DEFAULT"]        | InvalidInputException  | AttributesToGet must contain NAME.
             "NAME"             | SerializationException | AttributesToGet must be a list of strings
