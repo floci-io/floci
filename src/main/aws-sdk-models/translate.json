@@ -1,5 +1,5 @@
 {
- "metadata": {"jsonVersion": "1.1", "targetPrefix": "AWSShineFrontendService_20170701", "endpointPrefix": "translate", "signingName": "translate"},
+ "metadata": {"protocol": "json", "jsonVersion": "1.1", "targetPrefix": "AWSShineFrontendService_20170701", "endpointPrefix": "translate", "signingName": "translate"},
  "operations": {
   "createParallelData": {"input": "CreateParallelDataRequest"},
   "deleteParallelData": {"input": "DeleteParallelDataRequest"},

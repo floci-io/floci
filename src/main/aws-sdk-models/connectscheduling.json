@@ -1,0 +1,20 @@
+{
+ "metadata": {"protocol": "rest-json", "endpointPrefix": "connect", "signingName": "connect"},
+ "operations": {
+  "approveTimeOff": {"method": "POST", "uri": "/scheduling/instances/{InstanceId}/users/{UserId}/timeoffs/{TimeOffId}/approve", "input": "ApproveTimeOffRequest"},
+  "cancelTimeOff": {"method": "POST", "uri": "/scheduling/instances/{InstanceId}/users/{UserId}/timeoffs/{TimeOffId}/cancel", "input": "CancelTimeOffRequest"},
+  "createTimeOff": {"method": "POST", "uri": "/scheduling/instances/{InstanceId}/users/{UserId}/timeoffs", "input": "CreateTimeOffRequest"},
+  "getTimeOff": {"method": "GET", "uri": "/scheduling/instances/{InstanceId}/users/{UserId}/timeoffs/{TimeOffId}", "input": "GetTimeOffRequest"},
+  "putTimeOffBalance": {"method": "PUT", "uri": "/scheduling/instances/{InstanceId}/users/{UserId}/timeoff-balances/{ShiftActivityId}", "input": "PutTimeOffBalanceRequest"},
+  "rejectTimeOff": {"method": "POST", "uri": "/scheduling/instances/{InstanceId}/users/{UserId}/timeoffs/{TimeOffId}/reject", "input": "RejectTimeOffRequest"}
+ },
+ "shapes": {
+  "ApproveTimeOffRequest": {"type": "structure", "members": {"InstanceId": {"shape": "string", "location": "uri", "locationName": "InstanceId"}, "UserId": {"shape": "string", "location": "uri", "locationName": "UserId"}, "TimeOffId": {"shape": "string", "location": "uri", "locationName": "TimeOffId"}, "Description": {"shape": "string"}, "RuleFailureAction": {"shape": "string"}}},
+  "CancelTimeOffRequest": {"type": "structure", "members": {"InstanceId": {"shape": "string", "location": "uri", "locationName": "InstanceId"}, "UserId": {"shape": "string", "location": "uri", "locationName": "UserId"}, "TimeOffId": {"shape": "string", "location": "uri", "locationName": "TimeOffId"}, "Description": {"shape": "string"}}},
+  "CreateTimeOffRequest": {"type": "structure", "members": {"InstanceId": {"shape": "string", "location": "uri", "locationName": "InstanceId"}, "UserId": {"shape": "string", "location": "uri", "locationName": "UserId"}, "ShiftActivityId": {"shape": "string"}, "StartAt": {"shape": "timestamp"}, "EndAt": {"shape": "timestamp"}, "Description": {"shape": "string"}, "ApprovalType": {"shape": "string"}, "RuleFailureAction": {"shape": "string"}, "ClientToken": {"shape": "string"}}},
+  "Duration": {"type": "structure", "members": {"Value": {"shape": "integer"}, "Unit": {"shape": "string"}}},
+  "GetTimeOffRequest": {"type": "structure", "members": {"InstanceId": {"shape": "string", "location": "uri", "locationName": "InstanceId"}, "UserId": {"shape": "string", "location": "uri", "locationName": "UserId"}, "TimeOffId": {"shape": "string", "location": "uri", "locationName": "TimeOffId"}}},
+  "PutTimeOffBalanceRequest": {"type": "structure", "members": {"InstanceId": {"shape": "string", "location": "uri", "locationName": "InstanceId"}, "UserId": {"shape": "string", "location": "uri", "locationName": "UserId"}, "ShiftActivityId": {"shape": "string", "location": "uri", "locationName": "ShiftActivityId"}, "Balance": {"shape": "Duration"}}},
+  "RejectTimeOffRequest": {"type": "structure", "members": {"InstanceId": {"shape": "string", "location": "uri", "locationName": "InstanceId"}, "UserId": {"shape": "string", "location": "uri", "locationName": "UserId"}, "TimeOffId": {"shape": "string", "location": "uri", "locationName": "TimeOffId"}, "Description": {"shape": "string"}}}
+ }
+}

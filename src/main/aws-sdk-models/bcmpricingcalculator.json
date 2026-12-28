@@ -1,5 +1,5 @@
 {
- "metadata": {"jsonVersion": "1.0", "targetPrefix": "AWSBCMPricingCalculator", "endpointPrefix": "bcm-pricing-calculator", "signingName": "bcm-pricing-calculator"},
+ "metadata": {"protocol": "json", "jsonVersion": "1.0", "targetPrefix": "AWSBCMPricingCalculator", "endpointPrefix": "bcm-pricing-calculator", "signingName": "bcm-pricing-calculator"},
  "operations": {
   "batchCreateBillScenarioCommitmentModification": {"input": "BatchCreateBillScenarioCommitmentModificationRequest"},
   "batchCreateBillScenarioUsageModification": {"input": "BatchCreateBillScenarioUsageModificationRequest"},

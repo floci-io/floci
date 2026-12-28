@@ -1,0 +1,15 @@
+{
+ "metadata": {"protocol": "rest-json", "endpointPrefix": "metrics.sagemaker", "signingName": "sagemaker"},
+ "operations": {
+  "batchGetMetrics": {"method": "POST", "uri": "/BatchGetMetrics", "input": "BatchGetMetricsRequest"},
+  "batchPutMetrics": {"method": "PUT", "uri": "/BatchPutMetrics", "input": "BatchPutMetricsRequest"}
+ },
+ "shapes": {
+  "BatchGetMetricsRequest": {"type": "structure", "members": {"MetricQueries": {"shape": "MetricQueryList"}}},
+  "BatchPutMetricsRequest": {"type": "structure", "members": {"TrialComponentName": {"shape": "string"}, "MetricData": {"shape": "RawMetricDataList"}}},
+  "MetricQuery": {"type": "structure", "members": {"MetricName": {"shape": "string"}, "ResourceArn": {"shape": "string"}, "MetricStat": {"shape": "string"}, "Period": {"shape": "string"}, "XAxisType": {"shape": "string"}, "Start": {"shape": "long"}, "End": {"shape": "long"}}},
+  "MetricQueryList": {"type": "list", "member": "MetricQuery"},
+  "RawMetricData": {"type": "structure", "members": {"MetricName": {"shape": "string"}, "Timestamp": {"shape": "timestamp"}, "Step": {"shape": "integer"}, "Value": {"shape": "double"}}},
+  "RawMetricDataList": {"type": "list", "member": "RawMetricData"}
+ }
+}

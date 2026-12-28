@@ -1,5 +1,5 @@
 {
- "metadata": {"jsonVersion": "1.0", "targetPrefix": "GraniteServiceVersion20100801", "endpointPrefix": "monitoring"},
+ "metadata": {"protocol": "json", "jsonVersion": "1.0", "targetPrefix": "GraniteServiceVersion20100801", "endpointPrefix": "monitoring"},
  "operations": {
   "associateDatasetKmsKey": {"input": "AssociateDatasetKmsKeyInput"},
   "createResourceMetricsConfiguration": {"input": "CreateResourceMetricsConfigurationInput"},
