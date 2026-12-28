@@ -15,9 +15,11 @@ holds:
     https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonelastickubernetesservice.html
 
 This script copies the row of each key the access entry and access policy requests carry, as it stands, with the
-member it names: the one its row names by its name, or, where the row names it in words, the member those words name
-(`PHRASES`), checked against the row. Nothing in the output is written by hand; regen_request_condition_keys.py reads
-it to give the table those members, where botocore says the request carries one.
+member it names: the one its row names by its name, or, where the row names it in words ("the access entry type",
+"the Kubernetes username"), the one the last of them names, with the words before it (`of`), which
+regen_request_condition_keys.py reads it from only where botocore's documentation of the member has them too ("The type
+of the new access entry", "The username to authenticate to Kubernetes with"). Nothing in the output is written by hand;
+regen_request_condition_keys.py reads it to give the table those members, where botocore says the request carries one.
 
 Run from anywhere in the repo:
     python3 tools/aws/fetch_eks_conditions.py           # rewrite the vendored file from the page
@@ -46,9 +48,8 @@ ROW_RE = re.compile(r"^Filters access by the (?P<named>.+?) present in the (?P<r
                     r"EKS service$")
 # A member a row names by its name.
 MEMBER_RE = re.compile(r"^[a-z][A-Za-z0-9]*$")
-# The members rows name in words: the access entry's type and its Kubernetes username, botocore's `type` and
-# `username` of the access entry requests.
-PHRASES = {"access entry type": "type", "Kubernetes username": "username"}
+# A member a row names in words: the last of them its name, the words before it saying whose it is.
+WORDS_RE = re.compile(r"^(?P<of>[A-Za-z]+(?: [A-Za-z]+)*) (?P<member>[a-z][A-Za-z0-9]*)$")
 KEY_RE = re.compile(r"^eks:[A-Za-z]+$")
 # The separators of a list of names in a key's row: "Available during A, B, and C operations".
 SEPARATOR_RE = re.compile(r",? and |, ")
@@ -80,11 +81,14 @@ def build(fetch) -> dict:
         if found is None or found.group("requests") not in REQUESTS:
             continue
         named = found.group("named")
-        member = named if MEMBER_RE.match(named) else PHRASES.get(named)
-        if member is None:
-            raise ValueError(f"{PAGE} names {key}'s member as '{named}', which is no member's name nor one of the "
-                             f"words PHRASES gives a member: its layout changed")
-        keys.append({"key": key, "member": member, "requests": found.group("requests"), "row": row})
+        words = None if MEMBER_RE.match(named) else WORDS_RE.match(named)
+        if not MEMBER_RE.match(named) and words is None:
+            raise ValueError(f"{PAGE} names {key}'s member as '{named}', which is no member's name nor words ending "
+                             f"in one: its layout changed")
+        entry = {"key": key, "member": named if words is None else words.group("member")}
+        if words is not None:
+            entry["of"] = words.group("of")
+        keys.append({**entry, "requests": found.group("requests"), "row": row})
     if not keys:
         raise ValueError(f"{PAGE} names no access entry key's member: its layout changed")
     return {
@@ -93,7 +97,8 @@ def build(fetch) -> dict:
             "fetcher": str(Path(__file__).resolve().relative_to(REPO_ROOT)),
             "retrieved": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
             "note": "Each EKS key whose row of the page's table of condition keys filters on what the access entry or "
-                    "access policy requests carry, with the member the row names and the row, copied as it stands.",
+                    "access policy requests carry, with the member the row names and the row, copied as it stands; "
+                    "a member the row names in words is the last of them, the words before it in `of`.",
         },
         "keys": sorted(keys, key=lambda entry: entry["key"]),
     }

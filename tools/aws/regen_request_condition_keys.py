@@ -291,8 +291,10 @@ EITHER_RE = re.compile(r"\bYou must specify either (?P<one>[a-z ]+?) or (?P<othe
 # EKS: the Service Authorization Reference's table of the keys EKS defines gives `eks:principalArn`,
 # `eks:kubernetesGroups`, `eks:policyArn` and `eks:namespaces` as "the <member> present in the access entry requests"
 # or in "the associate / disassociate access policy requests", and `eks:accessEntryType` and `eks:username` as "the
-# access entry type" and "the Kubernetes username" present in them; tools/aws/fetch_eks_conditions.py vendors that
-# page and `vendored_service` reads it. And granted for Route 53: its developer guide's table of condition keys gives
+# access entry type" and "the Kubernetes username" present in them, read from the member the last word names where
+# botocore's documentation of it has the words before it ("The type of the new access entry", "The username to
+# authenticate to Kubernetes with"); tools/aws/fetch_eks_conditions.py vendors that page and `vendored_service` reads
+# it. And granted for Route 53: its developer guide's table of condition keys gives
 # `route53:VPCs` as "a list of VPCs in the request of" the six VPC association operations, "in the format of
 # VPCId=<vpc-id>,VPCRegion=<region>"; tools/aws/fetch_route53_conditions.py vendors that page and `vendored_service`
 # reads it, and as "a list of DNS record names", "DNS record types" and "actions" "in the request of
@@ -557,7 +559,9 @@ def vendored_service(namespace: str) -> dict:
     gives by name or by ARN takes the start of the name (`prefixes`); and one the page gives a value when the request
     has no value for it, or on the operations that always use it (`defaults`), takes that value there; one the page
     gives a value where its member holds another (`values`, the member's `given` value and the key's `value`) takes it
-    there, and nothing for any other value of the member. A key the page gives whether the resources an operation names
+    there, and nothing for any other value of the member. A key the page names the member of in words, the last of them
+    its name (`of`, the words before it), is read from that member where botocore's documentation of it has those
+    words too. A key the page gives whether the resources an operation names
     are the same one (`same`, by key, with the operations the page names) is read from no member: it holds whether the
     parts of the operation the request resources table checks are each checked on the same resource. A key the page gives the time since a date of the resource's record (`since`, by
     key, with the formulas it gives the date by) is read from no member either. A key the page gives as the ARN of a
@@ -589,7 +593,7 @@ def vendored_service(namespace: str) -> dict:
     request, operations, stored, omitted, models, caller, keys_of = {}, {}, [], {}, {}, [], {}
     names, prefixes, defaults, same, since, values, resources, paths = {}, {}, {}, {}, {}, {}, {}, set()
     qualifiers, operation_values, forms, headers, api_values = {}, {}, {}, {}, {}
-    forwarded, forwarded_only, stored_members = {}, set(), {}
+    forwarded, forwarded_only, stored_members, of = {}, set(), {}, {}
     clients: dict[str, set[str]] = {}
     by_client: dict[str, dict[str, dict]] = {}
     given_by: dict[str, list[str]] = {}
@@ -606,7 +610,7 @@ def vendored_service(namespace: str) -> dict:
                            "since": since, "values": values, "resources": resources, "paths": paths,
                            "qualifiers": qualifiers, "operationValues": operation_values, "forms": forms,
                            "headers": headers, "apiValues": api_values, "clients": clients,
-                           "byClient": by_client, "storedMembers": stored_members}, granted["model"])
+                           "byClient": by_client, "storedMembers": stored_members, "of": of}, granted["model"])
         for entry in document.get("forwarded", []):
             # A key the page says holds a value only on a call a service makes for a principal.
             if "value" in entry:
@@ -623,7 +627,7 @@ def vendored_service(namespace: str) -> dict:
             "values": values, "resources": resources, "paths": frozenset(paths), "qualifiers": qualifiers,
             "operationValues": operation_values, "forms": forms, "headers": headers, "apiValues": api_values,
             "forwarded": forwarded, "forwardedOnly": frozenset(forwarded_only), "storedMembers": stored_members,
-            "clients": {key: tuple(sorted(named)) for key, named in clients.items()}, "byClient": by_client}
+            "clients": {key: tuple(sorted(named)) for key, named in clients.items()}, "byClient": by_client, "of": of}
 
 
 def _client_reading(readings: dict, client: str, key: str, operation: str | None, member) -> None:
@@ -708,6 +712,10 @@ def _vendored_entries(document: dict, request: dict, operations: dict, stored: l
                                                   "defaultOperations": entry.get("defaultOperations")}
         if "given" in entry:
             readings["values"][entry["key"]] = {"given": entry["given"], "value": entry["value"]}
+        if "of" in entry:
+            # A member the page names in words, the last of them its name, read where botocore's documentation of the
+            # member has the words before it too (`_located`).
+            readings["of"][entry["key"]] = entry["of"]
         if "type" in entry:
             readings["resources"][entry["key"]] = {"type": entry["type"], "arn": entry["arn"]}
             if "namespace" in entry:
@@ -751,7 +759,7 @@ SERVICES = {namespace: vendored_service(namespace) for namespace in CONDITION_SO
 NO_SERVICE = {"request": {}, "stored": (), "caller": (), "keysOf": {}, "names": {}, "prefixes": {}, "defaults": {},
               "same": {}, "since": {}, "values": {}, "resources": {}, "paths": frozenset(), "qualifiers": {},
               "operationValues": {}, "forms": {}, "headers": {}, "apiValues": {}, "forwarded": {},
-              "forwardedOnly": frozenset(), "clients": {}, "byClient": {}, "storedMembers": {}}
+              "forwardedOnly": frozenset(), "clients": {}, "byClient": {}, "storedMembers": {}, "of": {}}
 
 
 def page_reads(namespace: str, key: str, operation: str) -> bool:
@@ -1571,6 +1579,14 @@ def request_members(namespace: str, model: dict | None, actions: dict[str, list[
     found = {}
     for action, key, path, _ in _located(namespace, model, actions, client):
         found.setdefault(action, {}).setdefault(key, []).append(path)
+    service = SERVICES.get(namespace, NO_SERVICE)
+    for key, words in sorted(service.get("of", {}).items()):
+        # A member a page names in words is read from some request taking its key, or the words name no member.
+        taken = any(key in keys for action, keys in actions.items() if action.startswith(f"{namespace}:"))
+        if taken and (client is None or client in service["clients"].get(key, ())) \
+                and not any(key in keys for keys in found.values()):
+            raise ValueError(f"a vendored page names {key}'s member in words ending in its name, after '{words}', "
+                             f"which no request of an action taking {key} has")
     return found
 
 
@@ -1653,6 +1669,16 @@ def _located(namespace: str, model: dict | None, actions: dict[str, list[str]], 
                              and _scalar_or_list(model, operation["input"]["shape"], path)]
                     if not paths:
                         continue
+                words = service.get("of", {}).get(key)
+                if words is not None:
+                    # A page naming the member in words ("the access entry type") reads it where botocore's
+                    # documentation of the member has the words before its name too ("The type of the new access
+                    # entry"); a member of the name botocore documents as something else is not the one the page names.
+                    undocumented = [path for path in paths if words.lower() not in _lead(
+                        (_member_spec(model, operation["input"]["shape"], path) or {}).get("documentation"))]
+                    if undocumented:
+                        raise ValueError(f"a vendored page names {key}'s member as the {words} {name}, but botocore "
+                                         f"documents {action}'s {', '.join(undocumented)} as no {words}'s")
                 if not paths:
                     raise ValueError(f"{action} takes {key} but its request has no {name} member")
                 # A member a source gives by its path from the top level is read there, a flat form numbering each
