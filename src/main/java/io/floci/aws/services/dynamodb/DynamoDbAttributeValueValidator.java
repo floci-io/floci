@@ -98,11 +98,19 @@ final class DynamoDbAttributeValueValidator {
     // DynamoDB checks each attribute in full before the next one.
     private static void requireAttributesInReadOrder(JsonNode attributes, int levels) {
         NativeDynamoDbJsonHandler.inReadOrder(attributes).forEach((name, value) -> {
-            if (name.isEmpty()) {
-                throw validationEx(EMPTY_ATTRIBUTE_NAME);
-            }
+            requireName(name);
             requireStorableInReadOrder(value, levels);
         });
+    }
+
+    static void requireName(String name) {
+        if (name.isEmpty()) {
+            throw validationEx(EMPTY_ATTRIBUTE_NAME);
+        }
+    }
+
+    static void requireStorableInReadOrder(JsonNode value) {
+        requireStorableInReadOrder(value, MAX_NESTING_LEVELS);
     }
 
     // DynamoDB lets an expression or condition value nest one level deeper than an item attribute.
@@ -228,11 +236,6 @@ final class DynamoDbAttributeValueValidator {
     // Batch and transact writes report the limit without the validation envelope.
     static void requireNestingWithinLimit(JsonNode attributes, boolean inValidationEnvelope) {
         requireNestingWithin(attributes, MAX_NESTING_LEVELS, inValidationEnvelope);
-    }
-
-    // DynamoDB lets an expression or condition value nest one level deeper than an item attribute.
-    static void requireValueNestingWithinLimit(JsonNode values, boolean inValidationEnvelope) {
-        requireNestingWithin(values, MAX_NESTING_LEVELS + 1, inValidationEnvelope);
     }
 
     private static void requireNestingWithin(JsonNode attributes, int maxLevels, boolean inValidationEnvelope) {
