@@ -63,6 +63,16 @@ snapshot and multi-Region cluster when it names them. The reference lists no ACL
 `CreateUser`, so a new ACL is checked on the users its `UserNames` lists, and a new user, or an ACL
 listing none, on `*`.
 
+`memorydb:TLSEnabled` holds a create's `TLSEnabled`, or `true` where it gives none, as the reference's
+row says it "defaults to true value if parameter is not present", and is `true` on an action on a
+multi-Region cluster, whose request has no such parameter. A cluster created giving no `TLSEnabled` has
+in-transit encryption, which the developer guide says "is enabled by default", so a policy allowing only
+TLS clusters allows no other. `memorydb:UserAuthenticationMode` holds the
+`Type` of the `AuthenticationMode` a `CreateUser` or `UpdateUser` gives, "the
+UserAuthenticationMode.Type parameter in the request", so the developer guide's policy allowing
+`CreateUser` where the key is `iam` refuses a password user (see
+[IAM](iam.md#condition-keys-floci-populates)).
+
 A user whose authentication mode is IAM signs in only when the credential that signed its token may
 connect, as the MemoryDB guide says: "The IAM identity needs an associated policy to grant the
 `memorydb:Connect` action to the MemoryDB cluster and MemoryDB user". The proxy checks

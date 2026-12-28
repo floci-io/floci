@@ -709,6 +709,39 @@ class NamedRequestConditionKeysIntegrationTest {
     }
 
     /**
+     * A create giving no {@code TLSEnabled} is checked with {@code memorydb:TLSEnabled} true, as the Service
+     * Authorization Reference's row says the key "defaults to true value if parameter is not present".
+     */
+    @Test
+    void aMemoryDbCreateGivingNoTlsIsCheckedAsTrue() {
+        UserCredentials user = deniedWhen("memorydb:CreateCluster", "{\"Bool\":{\"memorydb:TLSEnabled\":\"true\"}}");
+
+        json("memorydb", "AmazonMemoryDB.CreateCluster", user.accessKeyId(), "{\"ClusterName\":\"named-keys-"
+                + suffix() + "\",\"NodeType\":\"db.t4g.small\",\"ACLName\":\"open-access\"}")
+                .statusCode(400).body(containsString("AccessDenied"));
+    }
+
+    /**
+     * {@code memorydb:UserAuthenticationMode} is the {@code Type} of a new user's {@code AuthenticationMode}, which the
+     * Service Authorization Reference's row names "the UserAuthenticationMode.Type parameter in the request".
+     */
+    @Test
+    void aMemoryDbUserIsCheckedOnTheTypeOfItsAuthenticationMode() {
+        UserCredentials user = deniedWhen("memorydb:CreateUser",
+                "{\"StringEquals\":{\"memorydb:UserAuthenticationMode\":\"iam\"}}");
+        String name = "named-keys-" + suffix();
+        String create = "{\"UserName\":\"" + name + "\",\"AccessString\":\"on ~* +@all\",\"AuthenticationMode\":%s}";
+        cleanup.register(() -> json("memorydb", "AmazonMemoryDB.DeleteUser", ACCOUNT,
+                "{\"UserName\":\"" + name + "\"}"));
+
+        json("memorydb", "AmazonMemoryDB.CreateUser", user.accessKeyId(), create.formatted("{\"Type\":\"iam\"}"))
+                .statusCode(400).body(containsString("AccessDenied"));
+        json("memorydb", "AmazonMemoryDB.CreateUser", user.accessKeyId(),
+                create.formatted("{\"Type\":\"password\",\"Passwords\":[\"named-keys-password\"]}"))
+                .statusCode(200);
+    }
+
+    /**
      * {@code kms:EncryptionContext:${EncryptionContextKey}} is read once for each pair of the request's encryption
      * context, under its key, which a policy names letter case aside, as KMS's guide says: "The key name is not case
      * sensitive."
