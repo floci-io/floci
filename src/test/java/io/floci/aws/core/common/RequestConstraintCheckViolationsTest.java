@@ -20,7 +20,7 @@ class RequestConstraintCheckViolationsTest {
     private static final String MODEL = """
             {"operations": {"Put": "PutInput", "Blobby": "BlobbyInput", "Listy": "ListyInput", "Mappy": "MappyInput",
                             "Loop": "LoopInput", "Raw": "RawInput", "Bounded": "BoundedInput", "Paged": "PagedInput",
-                            "Listed": "ListedInput", "Paired": "PairedInput"},
+                            "Listed": "ListedInput", "Paired": "PairedInput", "Upload": "UploadInput"},
              "shapes": {
                "PutInput": {"type": "structure", "required": ["Name", "Inner"],
                             "members": {"Name": "Name", "Inner": "Inner", "Kind": "Kind", "Count": "Count",
@@ -48,6 +48,8 @@ class RequestConstraintCheckViolationsTest {
                "RawInput": {"type": "structure", "required": ["Data", "Key", "Secret"],
                             "members": {"Data": "Data", "Key": "Secrets", "Secret": "Secret"}},
                "ListyInput": {"type": "structure", "members": {"Items": "Items"}},
+               "UploadInput": {"type": "structure", "required": ["File"], "members": {"File": "Upload"}},
+               "Upload": {"type": "structure", "required": ["Body", "Name"], "members": {"Name": "Name"}},
                "PagedInput": {"type": "structure", "members": {"Data": "Stamp", "Count": "Count"}},
                "ListedInput": {"type": "structure", "members": {"Few": "Few"}},
                "Few": {"type": "list", "min": 1, "max": 2, "member": "Inner"},
@@ -121,6 +123,16 @@ class RequestConstraintCheckViolationsTest {
     void jsonNullMemberIsAbsentAndUnknownMembersAreIgnored() {
         assertEquals(List.of("Value null at 'inner' failed to satisfy constraint: Member must not be null"),
                 CHECK.violations("Put", json("{\"Name\": \"abc\", \"Inner\": null, \"Kind\": null, \"Extra\": 1}")));
+    }
+
+    @Test
+    void aRequiredMemberTheModelLeavesOutIsRefusedOnlyWhenMissing() {
+        assertEquals(List.of(
+                "Value null at 'file.name' failed to satisfy constraint: Member must not be null",
+                "Value null at 'file.body' failed to satisfy constraint: Member must not be null"),
+                CHECK.violations("Upload", json("{\"File\": {}}")));
+        assertEquals(List.of(),
+                CHECK.violations("Upload", json("{\"File\": {\"Name\": \"abc\", \"Body\": \"AAAA\"}}")));
     }
 
     @Test

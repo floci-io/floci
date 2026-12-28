@@ -80,6 +80,8 @@
 # resource tag operations, is generated from botocore's ACM model by tools/aws/regen_acm_shapes.py.
 # src/main/resources/aws/bcm-data-exports-request-shapes.json, the BCM Data Exports request constraints of the tag
 # and table operations, is generated from botocore's model by tools/aws/regen_bcm_data_exports_shapes.py.
+# src/main/resources/aws/translate-request-shapes.json, the Translate request constraints of the terminology and
+# tag operations, is generated from botocore's model by tools/aws/regen_translate_shapes.py.
 # src/main/resources/aws/marketplace-reporting-request-shapes.json, the Marketplace Reporting request constraints of the
 # data subscription operations, is generated from botocore's model by tools/aws/regen_marketplace_reporting_shapes.py.
 # src/main/resources/aws/marketplace-discovery-request-shapes.json, the Marketplace Discovery request constraints of the
@@ -667,6 +669,7 @@ aws-data-sync-botocore: ## Regenerate only the AWS data derived from botocore, s
 	$(PYTHON) tools/aws/regen_account_shapes.py
 	$(PYTHON) tools/aws/regen_acm_shapes.py
 	$(PYTHON) tools/aws/regen_bcm_data_exports_shapes.py
+	$(PYTHON) tools/aws/regen_translate_shapes.py
 	$(PYTHON) tools/aws/regen_marketplace_reporting_shapes.py
 	$(PYTHON) tools/aws/regen_marketplace_discovery_shapes.py
 	$(PYTHON) tools/aws/regen_detective_shapes.py
@@ -886,6 +889,10 @@ aws-data-check-botocore: ## The AWS data derived from botocore must match a fres
 	}
 	@$(PYTHON) tools/aws/regen_bcm_data_exports_shapes.py --check || { \
 		echo "error: BCM Data Exports request shapes are out of date; run 'make aws-data-sync'."; \
+		exit 1; \
+	}
+	@$(PYTHON) tools/aws/regen_translate_shapes.py --check || { \
+		echo "error: Translate request shapes are out of date; run 'make aws-data-sync'."; \
 		exit 1; \
 	}
 	@$(PYTHON) tools/aws/regen_marketplace_reporting_shapes.py --check || { \
