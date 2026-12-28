@@ -62,7 +62,7 @@ final class DynamoDbUpdateTableChecks {
 
     static void requireThroughputInBounds(JsonNode request) {
         for (String member : List.of("ReadCapacityUnits", "WriteCapacityUnits")) {
-            long units = JsonNodes.asLong(request.path("ProvisionedThroughput").path(member), 0);
+            long units = DynamoDbCapacityQuotas.capacityUnits(request.path("ProvisionedThroughput").path(member), 0);
             if (units > MAX_CAPACITY_UNITS) {
                 throw new AwsException("ValidationException",
                         "Given value " + units + " for " + member + " is out of bounds", 400);
