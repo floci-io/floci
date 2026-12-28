@@ -211,8 +211,8 @@ def scheduler_unsupported(services: dict[str, dict], prefixes: list[str],
     """How EventBridge Scheduler's refusal writes each action or service it was measured to refuse without a prefix."""
     result: dict[str, str] = {}
     for target, (written, evidence) in sorted(measured.items()):
-        service, _, action = target.partition(":")
-        if service not in services or action and action not in services[service]:
+        service, separator, action = target.partition(":")
+        if service not in services or separator and action not in services[service]:
             raise SystemExit(f"error: the measured unsupported action {target} is not generated")
         if any(action.startswith(prefix) for prefix in prefixes):
             raise SystemExit(f"error: the measured unsupported action {target} is not needed, a prefix covers it")

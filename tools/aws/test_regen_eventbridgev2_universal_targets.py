@@ -302,6 +302,7 @@ def test_a_measured_unsupported_service_is_named_without_an_action():
     ("sqs:noSuch", "https://example.test", "is not generated"),
     ("sns:sendMessage", "https://example.test", "is not generated"),
     ("sns", "https://example.test", "is not generated"),
+    ("sqs:", "https://example.test", "is not generated"),
     ("sqs:sendMessage", "measured by hand", "cites no https"),
 ])
 def test_a_measured_unsupported_action_that_is_not_generated_or_not_cited_is_refused(target, evidence, refusal):
