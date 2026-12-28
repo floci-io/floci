@@ -905,22 +905,26 @@ public class AthenaService {
         return toCatalogDetail(catalog);
     }
 
-    public List<Map<String, Object>> listDatabases(String catalog) {
+    /** Every database in name order, with its name alone when {@code attributesToGet} asks for {@code NAME}. */
+    public List<Map<String, Object>> listDatabases(List<String> attributesToGet) {
+        boolean nameOnly = attributesToGet.contains("NAME");
         return glueService.getDatabases().stream()
-                .map(Database::getName)
-                .sorted()
-                .map(name -> Map.<String, Object>of("Name", name))
+                .sorted(Comparator.comparing(Database::getName))
+                .map(database -> nameOnly
+                        ? Map.<String, Object>of("Name", database.getName()) : databaseMetadata(database))
                 .toList();
     }
 
-    /** A database with the members Athena has for one, each left out where Glue holds none. */
     public Map<String, Object> getDatabase(String name) {
-        Database database;
         try {
-            database = glueService.getDatabase(name);
+            return databaseMetadata(glueService.getDatabase(name));
         } catch (AwsException e) {
             throw relayedFromGlue(e);
         }
+    }
+
+    /** A database with the members Athena has for one, each left out where Glue holds none. */
+    private static Map<String, Object> databaseMetadata(Database database) {
         Map<String, Object> metadata = new LinkedHashMap<>();
         metadata.put("Name", database.getName());
         if (database.getDescription() != null) {

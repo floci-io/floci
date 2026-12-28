@@ -41,7 +41,7 @@ Floci emulates Amazon Athena with **real SQL execution** powered by a [floci-duc
 | `DeleteDataCatalog` | Deletes a data catalog and returns the record it removed |
 | `TagResource` | Adds tags to a workgroup or data catalog ARN |
 | `UntagResource` | Removes tags from a workgroup or data catalog ARN |
-| `ListDatabases` | - |
+| `ListDatabases` | Lists the name, description and parameters of each Glue database, or its name alone with `AttributesToGet` |
 | `GetDatabase` | Returns the name, description and parameters of a Glue database |
 | `ListTableMetadata` | - |
 | `GetTableMetadata` | - |
@@ -112,12 +112,15 @@ AWS: `Database <name> not found.` when `GetDatabase` or `ListTableMetadata`
 names a missing database, and `Entity Not Found` when `GetTableMetadata` names a
 missing database or table. `ListTableMetadata` answers an empty list for `default`, the
 database of a query that names none, while Glue has no database of that name.
-`GetDatabase` refuses `default` until then, as it has no database to return.
-What AWS answers for `default` was not measured on either call.
-`GetDatabase` returns the database's `Name`, and its `Description` and
-`Parameters` when Glue holds them.
-Pass the opaque `NextToken` to continue; final pages omit it. Tokens are scoped
-to the action, caller account, and request region and remain resumable after a
+`GetDatabase` refuses `default` until then and `ListDatabases` leaves it out, as
+there is no database to return.
+What AWS answers for `default` was not measured on any of these calls.
+`GetDatabase` and `ListDatabases` return a database's `Name`, and its
+`Description` and `Parameters` when Glue holds them. `ListDatabases` returns
+names alone when `AttributesToGet` is `["NAME"]`.
+
+`ListDataCatalogs` pages: pass the opaque `NextToken` to continue; final pages
+omit it. Tokens are scoped to the action, caller account, and request region and remain resumable after a
 cursor catalog is deleted. Malformed tokens, tokens outside the 1-to-1024
 character range, and invalid page sizes return `InvalidRequestException`.
 

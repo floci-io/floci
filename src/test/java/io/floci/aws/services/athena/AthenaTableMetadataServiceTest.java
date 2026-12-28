@@ -43,10 +43,12 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 
-/** GetDatabase, ListTableMetadata and GetTableMetadata over a real Glue catalog. */
+/** GetDatabase, ListDatabases, ListTableMetadata and GetTableMetadata over a real Glue catalog. */
 class AthenaTableMetadataServiceTest {
 
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final String DESCRIBED =
+            "{\"Name\":\"returns\",\"Description\":\"Returned orders\",\"Parameters\":{\"owner\":\"Alice\"}}";
 
     private GlueService glue;
     private AthenaService athena;
@@ -148,11 +150,11 @@ class AthenaTableMetadataServiceTest {
 
     @ParameterizedTest
     @ValueSource(strings = {
-            "{\"Name\":\"returns\",\"Description\":\"Returned orders\",\"Parameters\":{\"owner\":\"Alice\"}}",
+            DESCRIBED,
             "{\"Name\":\"returns\",\"Description\":\"Returned orders\"}",
             "{\"Name\":\"returns\"}"
     })
-    void readingADatabaseReturnsWhatGlueHoldsOfTheMembersAthenaHas(String held) throws Exception {
+    void readingOrListingADatabaseReturnsWhatGlueHoldsOfTheMembersAthenaHas(String held) throws Exception {
         Database database = MAPPER.readValue(held, Database.class);
         database.setLocationUri("s3://bucket/returns/");
         database.setCreateTime(Instant.EPOCH);
@@ -165,6 +167,20 @@ class AthenaTableMetadataServiceTest {
                 request("returns").put("CatalogName", "own_glue"))) {
             assertEquals(expected, call("GetDatabase", request, GlueServiceFixtures.REGION));
         }
+        for (String catalog : List.of(AthenaService.DEFAULT_CATALOG, "own_glue")) {
+            for (ObjectNode request : List.of(MAPPER.createObjectNode().put("CatalogName", catalog),
+                    listing(catalog))) {
+                assertDatabasesListed("[" + held + ",{\"Name\":\"sales\"}]", request);
+            }
+        }
+    }
+
+    @Test
+    void listingDatabasesByNameLeavesOutTheirOtherMembers() throws Exception {
+        glue.createDatabase(MAPPER.readValue(DESCRIBED, Database.class));
+
+        assertDatabasesListed("[{\"Name\":\"returns\"},{\"Name\":\"sales\"}]",
+                listing(AthenaService.DEFAULT_CATALOG, "NAME"));
     }
 
     @ParameterizedTest
@@ -307,6 +323,11 @@ class AthenaTableMetadataServiceTest {
         assertThat(refused.getMessage(), message);
     }
 
+    private void assertDatabasesListed(String databases, ObjectNode request) throws Exception {
+        assertEquals(MAPPER.createObjectNode().set("DatabaseList", MAPPER.readTree(databases)),
+                call("ListDatabases", request, GlueServiceFixtures.REGION));
+    }
+
     private AwsException assertInvalidRequest(ObjectNode request, String region) {
         return assertRefused("InvalidRequestException", "ListTableMetadata", request, region);
     }
@@ -330,6 +351,13 @@ class AthenaTableMetadataServiceTest {
     private static ObjectNode request(String database) {
         return MAPPER.createObjectNode()
                 .put("CatalogName", AthenaService.DEFAULT_CATALOG).put("DatabaseName", database);
+    }
+
+    /** A ListDatabases request whose AttributesToGet is a list, empty for no attribute. */
+    private static ObjectNode listing(String catalog, String... attributes) {
+        ObjectNode request = MAPPER.createObjectNode().put("CatalogName", catalog);
+        request.set("AttributesToGet", MAPPER.valueToTree(attributes));
+        return request;
     }
 
     private JsonNode list(ObjectNode request) throws Exception {
