@@ -5,8 +5,8 @@ import io.floci.aws.core.common.AwsException;
 /** The page size the Redshift Describe operations share: {@code MaxRecords} from 20 to 100, 100 when left out. */
 final class RedshiftPaging {
 
+    static final int MAX_MAX_RECORDS = 100;
     private static final int MIN_MAX_RECORDS = 20;
-    private static final int MAX_MAX_RECORDS = 100;
 
     private RedshiftPaging() {
     }

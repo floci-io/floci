@@ -105,10 +105,8 @@ public class RedshiftService implements ManagedSecretRotator {
     private final AccountAwareStorageBackend<Snapshot> snapshotCopies;
     private final AccountAwareStorageBackend<ClusterParameterGroup> parameterGroups;
     private final AccountAwareStorageBackend<ClusterSubnetGroup> subnetGroups;
-    private static final int MIN_INTEGRATION_RECORDS = 20;
     private static final String S3_EVENT_SOURCE_TYPE = "s3-event-notifications";
     private static final int MAX_S3_INTEGRATIONS_PER_TARGET = 50;
-    private static final int MAX_INTEGRATION_RECORDS = 100;
     private static final int MAX_INTEGRATION_DESCRIPTION = 1000;
     private static final int MAX_INTEGRATION_NAME = 63;
     // Modelled constraint on CreateIntegration.IntegrationName: a letter first, then alphanumeric
@@ -910,7 +908,7 @@ public class RedshiftService implements ManagedSecretRotator {
             all = all.stream().filter(integration -> matchesFilter(integration, filter)).toList();
         }
 
-        int pageSize = resolveMaxRecords(maxRecords);
+        int pageSize = RedshiftPaging.maxRecords(maxRecords);
         int from = 0;
         if (marker != null && !marker.isBlank()) {
             int previous = -1;
@@ -1112,18 +1110,6 @@ public class RedshiftService implements ManagedSecretRotator {
 
     private static String sourceType(String sourceArn) {
         return AwsArnUtils.isArn(sourceArn) ? AwsArnUtils.parse(sourceArn).service() : null;
-    }
-
-    private static int resolveMaxRecords(Integer maxRecords) {
-        if (maxRecords == null) {
-            return MAX_INTEGRATION_RECORDS;
-        }
-        if (maxRecords < MIN_INTEGRATION_RECORDS || maxRecords > MAX_INTEGRATION_RECORDS) {
-            throw new AwsException("InvalidParameterValue",
-                    "MaxRecords must be between " + MIN_INTEGRATION_RECORDS + " and "
-                            + MAX_INTEGRATION_RECORDS + ".", 400);
-        }
-        return maxRecords;
     }
 
     public Integration deleteIntegration(String integrationArn) {
@@ -3420,11 +3406,6 @@ public class RedshiftService implements ManagedSecretRotator {
         return grant;
     }
 
-    /** Default and maximum page size AWS documents for DescribeSnapshotCopyGrants. */
-    private static final int SNAPSHOT_COPY_GRANT_PAGE_DEFAULT = 100;
-    private static final int SNAPSHOT_COPY_GRANT_PAGE_MAX = 100;
-    private static final int SNAPSHOT_COPY_GRANT_PAGE_MIN = 20;
-
     /**
      * Pages grants by name, which is their primary key, so the order is stable across calls
      * and a marker stays resumable when grants are created or deleted between pages.
@@ -3434,12 +3415,7 @@ public class RedshiftService implements ManagedSecretRotator {
      * the combination: a name matches at most one grant, which fits in any page.
      */
     public PaginatedResult<SnapshotCopyGrant> describeSnapshotCopyGrants(String name, Integer maxRecords, String marker) {
-        if (maxRecords != null
-                && (maxRecords < SNAPSHOT_COPY_GRANT_PAGE_MIN || maxRecords > SNAPSHOT_COPY_GRANT_PAGE_MAX)) {
-            throw new AwsException("InvalidParameterValue",
-                    "MaxRecords must be between " + SNAPSHOT_COPY_GRANT_PAGE_MIN
-                            + " and " + SNAPSHOT_COPY_GRANT_PAGE_MAX + ".", 400);
-        }
+        int pageSize = RedshiftPaging.maxRecords(maxRecords);
 
         List<SnapshotCopyGrant> matching;
         if (name != null && !name.isBlank()) {
@@ -3452,7 +3428,7 @@ public class RedshiftService implements ManagedSecretRotator {
         }
 
         return Pagination.paginate(matching, SnapshotCopyGrant::getSnapshotCopyGrantName,
-                maxRecords, marker, SNAPSHOT_COPY_GRANT_PAGE_DEFAULT, SNAPSHOT_COPY_GRANT_PAGE_MAX,
+                pageSize, marker, RedshiftPaging.MAX_MAX_RECORDS, RedshiftPaging.MAX_MAX_RECORDS,
                 "InvalidParameterValue", "Marker");
     }
 
