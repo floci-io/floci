@@ -587,7 +587,7 @@ User data is returned as the original base64-decoded bytes, without decompressin
 | `GET /latest/meta-data/identity-credentials/ec2/info` | Instance identity role info (`Code`, `LastUpdated`, `AccountId`) |
 | `GET /latest/meta-data/identity-credentials/ec2/security-credentials/ec2-instance` | Instance identity role credentials |
 | `GET /latest/user-data` | Original user-data bytes, including compressed content |
-| `GET /latest/dynamic/instance-identity/document` | Identity document JSON |
+| `GET /latest/dynamic/instance-identity/document` | [EC2 instance identity document](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/instance-identity-documents.html) with the instance launch time in `pendingTime`. Floci uses the cluster creation time for synthetic EMR nodes, including nodes added later. Billing and product codes, kernel ID and RAM disk ID are `null`. |
 
 Network-interface metadata follows the registered instance's account and region,
 including primary and secondary addresses already represented in EC2 state.

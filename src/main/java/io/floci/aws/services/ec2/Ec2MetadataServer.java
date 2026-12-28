@@ -794,16 +794,24 @@ public class Ec2MetadataServer implements DnsClientVpcSource {
         String architecture = inst.getArchitecture() == null || inst.getArchitecture().isBlank()
                 ? "x86_64"
                 : inst.getArchitecture();
-        String body = "{\"accountId\":\"" + accountId + "\","
-                + "\"architecture\":\"" + architecture + "\","
-                + "\"availabilityZone\":\"" + az + "\","
-                + "\"imageId\":\"" + inst.getImageId() + "\","
-                + "\"instanceId\":\"" + inst.getInstanceId() + "\","
-                + "\"instanceType\":\"" + inst.getInstanceType() + "\","
-                + "\"privateIp\":\"" + nvl(inst.getPrivateIpAddress()) + "\","
-                + "\"region\":\"" + inst.getRegion() + "\","
-                + "\"version\":\"2017-09-30\"}";
-        return body;
+        Instant launchTime = inst.getLaunchTime();
+        return new JsonObject()
+                .put("accountId", accountId)
+                .put("architecture", architecture)
+                .put("availabilityZone", az)
+                .putNull("billingProducts")
+                .putNull("devpayProductCodes")
+                .put("imageId", inst.getImageId())
+                .put("instanceId", inst.getInstanceId())
+                .put("instanceType", inst.getInstanceType())
+                .putNull("kernelId")
+                .putNull("marketplaceProductCodes")
+                .put("pendingTime", launchTime == null ? null : ISO.format(launchTime))
+                .put("privateIp", nvl(inst.getPrivateIpAddress()))
+                .putNull("ramdiskId")
+                .put("region", inst.getRegion())
+                .put("version", "2017-09-30")
+                .encode();
     }
 
     // ── Instance resolution ───────────────────────────────────────────────────

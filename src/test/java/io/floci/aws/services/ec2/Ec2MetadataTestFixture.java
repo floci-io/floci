@@ -7,6 +7,7 @@ import io.floci.aws.services.iam.IamService;
 import io.floci.aws.testing.MutableClock;
 import io.floci.aws.testutil.FreePorts;
 import io.vertx.core.Vertx;
+import io.vertx.core.json.JsonObject;
 
 import java.net.InetAddress;
 import java.net.ServerSocket;
@@ -24,11 +25,12 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
-final class Ec2MetadataTestFixture implements AutoCloseable {
+public final class Ec2MetadataTestFixture implements AutoCloseable {
 
     static final String TTL_HEADER = "X-aws-ec2-metadata-token-ttl-seconds";
     static final String TOKEN_HEADER = "X-aws-ec2-metadata-token";
@@ -42,6 +44,18 @@ final class Ec2MetadataTestFixture implements AutoCloseable {
     private InstanceConnectKeys instanceConnect;
     private Ec2Service ec2;
     private String endpoint;
+
+    /** Read the registered instance's identity document over loopback using IMDSv2. */
+    public static JsonObject readIdentityDocument(Instance registeredInstance) throws Exception {
+        try (Ec2MetadataTestFixture imds = new Ec2MetadataTestFixture()) {
+            imds.start(null, mock(EmulatorConfig.class, RETURNS_DEEP_STUBS), registeredInstance);
+            HttpResponse<String> token = imds.putToken("60");
+            assertEquals(200, token.statusCode());
+            HttpResponse<String> document = imds.get("/latest/dynamic/instance-identity/document", token.body());
+            assertEquals(200, document.statusCode());
+            return new JsonObject(document.body());
+        }
+    }
 
     void start() throws Exception {
         start(mock(EmulatorConfig.class, RETURNS_DEEP_STUBS), null, instance, clock);

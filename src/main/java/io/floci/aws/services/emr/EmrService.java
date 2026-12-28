@@ -6728,6 +6728,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         }
         Instance instance = new Instance();
         instance.setInstanceId(ec2InstanceId(index));
+        instance.setLaunchTime(cluster.getCreationDateTime());
         instance.setOwnerId(accountId);
         instance.setInstanceType(instanceType);
         instance.setImageId(imageId);
