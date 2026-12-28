@@ -13,6 +13,7 @@ import jakarta.ws.rs.container.PreMatching;
 import jakarta.ws.rs.core.UriBuilder;
 import jakarta.ws.rs.ext.Provider;
 
+import java.time.Instant;
 import java.util.Optional;
 
 /**
@@ -37,8 +38,8 @@ public class Gen3SiteFilter implements ContainerRequestFilter {
         this.currentVertxRequest = currentVertxRequest;
     }
 
-    /** A request to a site, with the path as the visitor sent it. */
-    record Visit(Hosted hosted, String rawPath) {
+    /** A request to a site, with the path and query as the visitor sent them. The query is null without one. */
+    record Visit(Hosted hosted, Instant at, String host, String rawPath, String rawQuery) {
     }
 
     @Override
@@ -53,9 +54,11 @@ public class Gen3SiteFilter implements ContainerRequestFilter {
             return;
         }
         String uri = currentVertxRequest.getCurrent().request().uri();
-        String rawPath = uri.contains("?") ? uri.substring(0, uri.indexOf('?')) : uri;
+        int query = uri.indexOf('?');
+        String rawPath = query < 0 ? uri : uri.substring(0, query);
         currentVertxRequest.getCurrent().put(VISIT_KEY,
-                new Visit(hosted.get(), rawPath.startsWith("/") ? rawPath : "/"));
+                new Visit(hosted.get(), Instant.now(), host.replaceFirst(":\\d+$", ""),
+                        rawPath.startsWith("/") ? rawPath : "/", query < 0 ? null : uri.substring(query + 1)));
         request.setProperty(AmplifySiteFilter.ROUTED_PROPERTY, Boolean.TRUE);
         request.setRequestUri(UriBuilder.fromUri(request.getUriInfo().getRequestUri())
                 .replacePath(SITE_PATH).replaceQuery(null).build());
