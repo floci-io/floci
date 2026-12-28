@@ -55,8 +55,8 @@ Every namespace the reference has is read (`NAMESPACES`), and in it every operat
 tagging action, whether Floci serves it or not, so an operation or a service Floci adds is checked from the start.
 The reference lists the operations of one SDK client of a namespace, though: OpenSearch Service's are
 the `es` client's alone, while the `opensearch` client's are named after `es` actions all the same. So a
-namespace also takes the operations of each botocore model Floci reads REST routes for under it
-(`regen_rest_routes.MODELS`) that the reference lists for none of its clients, each read as the action
+namespace also takes the operations of each botocore model whose REST routes are read under it
+(`regen_rest_routes.model_names`) that the reference lists for none of its clients, each read as the action
 of its own name: it needs the tagging actions the reference lists for the operations of its namespace
 that need that action, and is marked `requestTags` when that action takes the request's tags. The
 `opensearch` client's `CreateDomain` is `es:CreateDomain`, which the reference lists for
@@ -175,7 +175,6 @@ from regen_iam_passed_roles import (BODY_LOCATIONS, MEMBER_PATH_RE, NAMESPACE_RE
 from regen_partitions import resolve_botocore_data
 from regen_query_services import SERVICES as QUERY_SERVICES
 from regen_query_services import client_of
-from regen_rest_routes import MODELS as REST_CLIENTS
 from regen_rest_routes import scopes as rest_scopes
 from request_shapes import reached, referred
 from served_namespaces import reference_namespaces
@@ -516,7 +515,7 @@ def tag_on_create_operations(documents: list[dict]) -> dict[str, dict]:
 
 def with_rest_operations(upstream: dict[str, dict], documents: list[dict], given: dict[str, set[str]],
                          scopes: dict[str, str]) -> dict[str, dict]:
-    """`upstream` with the operations of the models Floci reads REST routes for (`regen_rest_routes.MODELS`), each given
+    """`upstream` with the operations of the models whose REST routes are read (`regen_rest_routes.model_names`), each given
     as its operation names and read under the namespace `scopes` gives it: an operation `upstream` has gets the model
     among its clients, and one the reference lists for none of its clients is read as the action of its own name,
     needing the tagging actions `upstream` gives the operations of its namespace that the reference lists that action

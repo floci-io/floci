@@ -24,8 +24,8 @@ cannot:
   operations: the same service's API under another SDK client, whose request is checked as the same
   action. OpenSearch Service's `opensearch` client signs as `es`, as the `es` client the reference
   lists does, and its `AssociatePackage` names the role its `AssociationConfiguration` passes, which
-  the `es` client's does not. An operation the reference lists for a client Floci reads REST routes
-  for (`regen_rest_routes.MODELS`) is read under the namespace that client's requests are authorized
+  the `es` client's does not. An operation the reference lists for a client whose REST routes are read
+  (`regen_rest_routes.model_names`) is read under the namespace that client's requests are authorized
   under, its credential scope, where the reference lists it under another: it lists the `opensearch`
   client's operations in an `opensearch` document of their own, named after `es` actions, while the
   client signs as `es`, so Floci authorizes its `CreateDomain` as `es:CreateDomain`.
@@ -91,7 +91,7 @@ byte-identical. The two gates split along the sources:
   Its namespaces, the reasons it gives for those it does not read, and its other namespaces must be
   the generator's, so a namespace taken out of `NAMESPACES` without the file regenerated fails.
 - `--verify` is online, and reads the pinned botocore only for the credential scope of each model
-  Floci reads REST routes for, exiting 3 without it. Every operation the file carries must still list
+  whose REST routes are read, exiting 3 without it. Every operation the file carries must still list
   `iam:PassRole`, to the same services, for the same SDK clients. An operation AWS has added is
   reported without failing: until the next sync it passes roles unchecked, which is where it was
   before this file existed.
@@ -364,7 +364,7 @@ def passed_role_operations(documents: list[dict]) -> dict[str, dict]:
 
 def under_route_scopes(upstream: dict[str, dict], scopes: dict[str, str]) -> dict[str, dict]:
     """`upstream` with each operation read under the namespace each of its clients' requests are authorized under: the
-    credential scope `scopes` gives a model Floci reads REST routes for, and the namespace the reference lists the
+    credential scope `scopes` gives a model whose REST routes are read, and the namespace the reference lists the
     operation in for any other client. The reference lists OpenSearch Service's `opensearch` client's operations in an
     `opensearch` document, named after `es` actions, while the client signs as `es`, so its `CreateDomain` passes its
     roles as `es:CreateDomain`. An operation all of whose clients are read under other namespaces leaves its own."""
