@@ -12,6 +12,7 @@ import io.floci.aws.core.common.TagHandler;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.amplifygen3.model.Gen3App;
+import io.floci.aws.services.amplifygen3.model.Gen3Deployment;
 import io.floci.aws.services.amplifygen3.model.Gen3Environment;
 import io.floci.aws.services.amplifygen3.model.Gen3Environment.Variable;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
@@ -58,21 +59,23 @@ public class AmplifyGen3Service implements Resettable, TagHandler {
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private final AccountAwareStorageBackend<Gen3App> apps;
+    private final Gen3DeploymentStore deployments;
     private final CloudWatchLogsService logs;
     private final RegionResolver regionResolver;
     private final Clock clock;
     private final Object lock = new Object();
 
     @Inject
-    public AmplifyGen3Service(StorageFactory storageFactory, CloudWatchLogsService logs, RegionResolver regionResolver,
-                              Clock clock) {
+    public AmplifyGen3Service(StorageFactory storageFactory, Gen3DeploymentStore deployments,
+                              CloudWatchLogsService logs, RegionResolver regionResolver, Clock clock) {
         this(storageFactory.create(SERVICE, "amplifygen3-apps.json", new TypeReference<Map<String, Gen3App>>() {}),
-                logs, regionResolver, clock);
+                deployments, logs, regionResolver, clock);
     }
 
-    AmplifyGen3Service(AccountAwareStorageBackend<Gen3App> apps, CloudWatchLogsService logs,
-                       RegionResolver regionResolver, Clock clock) {
+    AmplifyGen3Service(AccountAwareStorageBackend<Gen3App> apps, Gen3DeploymentStore deployments,
+                       CloudWatchLogsService logs, RegionResolver regionResolver, Clock clock) {
         this.apps = apps;
+        this.deployments = deployments;
         this.logs = logs;
         this.regionResolver = regionResolver;
         this.clock = clock;
@@ -208,12 +211,13 @@ public class AmplifyGen3Service implements Resettable, TagHandler {
         }
     }
 
-    /** Deletes the app with its environments. Their log groups stay, as on AWS. */
+    /** Deletes the app with its environments and deployments. Their log groups stay, as on AWS. */
     public void deleteApp(String name, String region) {
         AmplifyGen3RequestShapes.check("DeleteApp", named(name));
         synchronized (lock) {
             requireApp(name, region);
             apps.delete(key(region, name));
+            deployments.ofApp(region, name).forEach(deployments::delete);
         }
     }
 
@@ -275,6 +279,7 @@ public class AmplifyGen3Service implements Resettable, TagHandler {
                 throw Gen3Settings.invalid("Environment '" + name + "' cannot be deleted: every app has it.");
             }
             apps.put(key(region, appName), app.withoutEnvironment(name));
+            deployments.ofEnvironment(region, appName, name).forEach(deployments::delete);
         }
     }
 
@@ -286,7 +291,7 @@ public class AmplifyGen3Service implements Resettable, TagHandler {
                 settings, tags, Map.of());
     }
 
-    /** Names the log group of an environment that delivers its access logs in its settings, and makes sure it exists. */
+    /** Creates the log group of an environment that delivers its access logs, and names it in the settings. */
     private void deliverAccessLogs(String appName, String name, ObjectNode settings, String region) {
         if (!Gen3Settings.deliversToCloudWatch(settings)) {
             return;
@@ -409,6 +414,10 @@ public class AmplifyGen3Service implements Resettable, TagHandler {
 
     @Override
     public Map<String, String> listTags(String region, String arn) {
+        Optional<Gen3Deployment> deployment = deployment(region, arn);
+        if (deployment.isPresent()) {
+            return deployment.get().tags();
+        }
         Tagged tagged = tagged(region, arn);
         return tagged.environment() == null ? tagged.app().tags() : tagged.environment().tags();
     }
@@ -432,6 +441,11 @@ public class AmplifyGen3Service implements Resettable, TagHandler {
 
     private void retag(String region, String arn, UnaryOperator<Map<String, String>> change) {
         synchronized (lock) {
+            Optional<Gen3Deployment> deployment = deployment(region, arn);
+            if (deployment.isPresent()) {
+                deployments.put(deployment.get().withTags(change.apply(new TreeMap<>(deployment.get().tags()))));
+                return;
+            }
             Tagged tagged = tagged(region, arn);
             Gen3App app = tagged.app();
             Gen3Environment environment = tagged.environment();
@@ -439,6 +453,12 @@ public class AmplifyGen3Service implements Resettable, TagHandler {
                     ? app.withTags(change.apply(new TreeMap<>(app.tags())))
                     : app.withEnvironment(environment.withTags(change.apply(new TreeMap<>(environment.tags())))));
         }
+    }
+
+    private Optional<Gen3Deployment> deployment(String region, String arn) {
+        String[] path = AwsArnUtils.parse(arn).resource().split("/");
+        return path.length != 6 ? Optional.empty()
+                : deployments.find(region, path[1], path[3], path[5]).filter(found -> found.arn().equals(arn));
     }
 
     private record Tagged(Gen3App app, Gen3Environment environment) {
@@ -458,7 +478,7 @@ public class AmplifyGen3Service implements Resettable, TagHandler {
         throw notFound("Resource was not found");
     }
 
-    private static Map<String, String> tags(JsonNode request) {
+    static Map<String, String> tags(JsonNode request) {
         Map<String, String> tags = new TreeMap<>();
         request.path("Tags").properties().forEach(tag -> tags.put(tag.getKey(), tag.getValue().stringValue()));
         return ReservedTags.stripReservedTags(tags);
@@ -466,7 +486,16 @@ public class AmplifyGen3Service implements Resettable, TagHandler {
 
     // --------------------------------------------------------------- helpers
 
-    private Gen3App requireApp(String name, String region) {
+    /** Held while an app, or what belongs to one, is changed. */
+    Object lock() {
+        return lock;
+    }
+
+    Gen3Environment requireEnvironment(String appName, String name, String region) {
+        return requireEnvironment(requireApp(appName, region), name);
+    }
+
+    Gen3App requireApp(String name, String region) {
         return apps.get(key(region, name)).orElseThrow(() -> notFound("App with name '" + name + "' not found"));
     }
 
@@ -478,7 +507,7 @@ public class AmplifyGen3Service implements Resettable, TagHandler {
         return environment;
     }
 
-    private static AwsException notFound(String message) {
+    static AwsException notFound(String message) {
         return new AwsException("ResourceNotFoundException", message, 404);
     }
 
@@ -486,22 +515,21 @@ public class AmplifyGen3Service implements Resettable, TagHandler {
         return apps.scan(key -> key.startsWith(region + "/"));
     }
 
-    private static <T> PaginatedResult<T> page(List<T> all, Function<T, String> name, Integer maxResults,
-                                               String nextToken) {
+    static <T> PaginatedResult<T> page(List<T> all, Function<T, String> name, Integer maxResults, String nextToken) {
         List<T> sorted = new ArrayList<>(all);
         sorted.sort(Comparator.comparing(name));
         return Pagination.paginate(sorted, name, maxResults, nextToken, MAX_PER_PAGE, AmplifyGen3RequestShapes.INVALID);
     }
 
-    private static ObjectNode named(String appName) {
+    static ObjectNode named(String appName) {
         return MAPPER.createObjectNode().put("AppName", appName);
     }
 
-    private static ObjectNode named(String appName, String environmentName) {
+    static ObjectNode named(String appName, String environmentName) {
         return named(appName).put("EnvironmentName", environmentName);
     }
 
-    private static ObjectNode paged(ObjectNode request, Integer maxResults, String nextToken) {
+    static ObjectNode paged(ObjectNode request, Integer maxResults, String nextToken) {
         if (maxResults != null) {
             request.put("MaxResults", maxResults);
         }
@@ -511,7 +539,7 @@ public class AmplifyGen3Service implements Resettable, TagHandler {
         return request;
     }
 
-    private static ObjectNode with(JsonNode request, String member, String value) {
+    static ObjectNode with(JsonNode request, String member, String value) {
         return request.deepCopy().asObject().put(member, value);
     }
 
