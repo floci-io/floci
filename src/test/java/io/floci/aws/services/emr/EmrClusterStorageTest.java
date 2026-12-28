@@ -2226,8 +2226,10 @@ class EmrClusterStorageTest {
         verify(spec).withEntrypoint(argThat(entrypoint -> entrypoint.get(2).contains(String.join(" ",
                 "\"<property><name>dfs.namenode.rpc-bind-host</name><value>$FLOCI_HDFS_BIND</value></property>\"",
                 "\"<property><name>dfs.namenode.http-address</name><value>$FLOCI_HDFS_BIND:9870</value></property>\"",
+                "\"<property><name>dfs.namenode.https-address</name><value>$FLOCI_HDFS_BIND:9871</value></property>\"",
                 "\"<property><name>dfs.datanode.address</name><value>$FLOCI_HDFS_BIND:9866</value></property>\"",
                 "\"<property><name>dfs.datanode.http.address</name><value>$FLOCI_HDFS_BIND:9864</value></property>\"",
+                "\"<property><name>dfs.datanode.https.address</name><value>$FLOCI_HDFS_BIND:9865</value></property>\"",
                 "\"<property><name>dfs.datanode.ipc.address</name>"
                         + "<value>$FLOCI_HDFS_BIND:9867</value></property>\""))));
         assertEquals(List.of(List.of(READY.split(" ")), List.of(READY.split(" "))), looks);
