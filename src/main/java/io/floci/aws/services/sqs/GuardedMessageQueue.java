@@ -127,18 +127,18 @@ class GuardedMessageQueue {
     private boolean tryClaim(Instant now, Message msg, int effectiveTimeout, int maxReceiveCount,
                              String deadLetterTargetArn, List<Message> claimed,
                              List<Message> dlqCandidates, List<DeliveryState> previous) {
+        // maxReceiveCount limits the receives from this queue. The receive that moves the message is not counted.
+        if (maxReceiveCount > 0 && deadLetterTargetArn != null
+                && msg.getReceiveCount() - msg.getReceiveCountOnArrival() >= maxReceiveCount) {
+            dlqCandidates.add(msg);
+            return false;
+        }
+
         previous.add(new DeliveryState(msg));
         msg.setReceiveCount(msg.getReceiveCount() + 1);
         if (msg.getFirstReceiveTimestamp() == null) {
             msg.setFirstReceiveTimestamp(now);
         }
-
-        if (maxReceiveCount > 0 && deadLetterTargetArn != null
-                && msg.getReceiveCount() > maxReceiveCount) {
-            dlqCandidates.add(msg);
-            return false;
-        }
-
         msg.setReceiptHandle(ReceiptHandle.issue(storageKey, msg.getMessageId(), receiptHandleSecret).encode());
         msg.setVisibleAt(now.plusSeconds(effectiveTimeout));
         claimed.add(msg);
@@ -366,8 +366,7 @@ class GuardedMessageQueue {
                 if (!m.isVisible(visibleBy) && m.getReceiptHandle() != null && m.getMessageGroupId() != null) {
                     groupsInFlight.add(m.getMessageGroupId());
                 }
-                // ponytail: AWS also leaves out a standard-queue message received 3+ times in this queue;
-                // that needs a per-queue receive count, since a redriven message keeps its total.
+                // ponytail: AWS also leaves out a standard-queue message received 3+ times in this queue.
                 Instant enqueued = m.getRetentionStartTimestamp() != null
                         ? m.getRetentionStartTimestamp() : m.getSentTimestamp();
                 if (enqueued != null && (oldest == null || enqueued.isBefore(oldest))) {

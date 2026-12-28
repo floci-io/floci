@@ -150,6 +150,10 @@ public class SqsQueryHandler {
             xml.start("Attribute").elem("Name", "AWSTraceHeader")
                     .elem("Value", msg.getAwsTraceHeader()).end("Attribute");
         }
+        if (msg.getDeadLetterQueueSourceArn() != null && (all || requested.contains("DeadLetterQueueSourceArn"))) {
+            xml.start("Attribute").elem("Name", "DeadLetterQueueSourceArn")
+                    .elem("Value", msg.getDeadLetterQueueSourceArn()).end("Attribute");
+        }
     }
 
     private List<String> collectIndexed(MultivaluedMap<String, String> params, String prefix) {
