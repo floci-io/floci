@@ -7,8 +7,10 @@ import software.amazon.awssdk.services.glue.GlueClient;
 import software.amazon.awssdk.services.glue.model.GetTablesResponse;
 import software.amazon.awssdk.services.glue.model.InvalidInputException;
 import software.amazon.awssdk.services.glue.model.Table;
+import software.amazon.awssdk.services.glue.model.TableAttributes;
 
 import java.util.List;
+import java.util.Map;
 import java.util.function.BiConsumer;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -45,6 +47,31 @@ class GlueTablesPaginationIntegrationTest {
                     .databaseName(database).maxResults(100));
             assertEquals(all, maximum.tableList().stream().map(Table::name).toList());
             assertNull(maximum.nextToken());
+        });
+    }
+
+    @Test
+    void sdkPagesThroughTablesWithTheAttributesAskedFor() {
+        GlueCatalogFixtures.withCatalog("741648700006", "tables_attributes_", (client, database) -> {
+            for (String name : List.of("alpha", "beta")) {
+                client.createTable(request -> request.databaseName(database).tableInput(input -> input.name(name)
+                        .tableType("EXTERNAL_TABLE").description("left out").parameters(Map.of("left", "out"))));
+            }
+            Table named = Table.builder().databaseName(database).retention(0).isRegisteredWithLakeFormation(false)
+                    .build();
+
+            GetTablesResponse first = client.getTables(request -> request.databaseName(database).maxResults(1)
+                    .attributesToGet(TableAttributes.NAME));
+            assertEquals(List.of(named.toBuilder().name("alpha").build()), first.tableList());
+            GetTablesResponse second = client.getTables(request -> request.databaseName(database)
+                    .nextToken(first.nextToken()).attributesToGet(TableAttributes.NAME, TableAttributes.TABLE_TYPE));
+            assertEquals(List.of(named.toBuilder().name("beta").tableType("EXTERNAL_TABLE").build()),
+                    second.tableList());
+            assertNull(second.nextToken());
+
+            InvalidInputException refused = assertThrows(InvalidInputException.class, () -> client.getTables(
+                    request -> request.databaseName(database).attributesToGet(TableAttributes.TABLE_TYPE)));
+            assertEquals("AttributesToGet must contain NAME.", refused.awsErrorDetails().errorMessage());
         });
     }
 
