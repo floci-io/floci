@@ -14,10 +14,13 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.ec2.Ec2Client;
+import software.amazon.awssdk.services.ec2.model.Ipam;
 import software.amazon.awssdk.services.ec2.model.Tag;
 import software.amazon.awssdk.services.ec2.model.TagSpecification;
 
 import java.net.URI;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.UUID;
 
 import static io.floci.aws.testing.AwsSdkErrors.assertAwsError;
@@ -71,6 +74,52 @@ class Ec2NetworkCreateIamIntegrationTest {
                 admin.deleteVpc(r -> r.vpcId(vpc));
             }
         }
+    }
+
+    /** A pool made in another is checked on itself beside that one, and a top-level pool on itself beside its scope. */
+    @Test
+    void aNewIpamPoolIsCheckedBesideItsScopeAndItsSource() {
+        String user = "ipam-pool-create-" + UUID.randomUUID();
+        UserCredentials credentials = EnforcementFixtures.createUser(cleanup, endpoint.getPort(),
+                auth("000000000000", "iam"), user);
+        String allow = """
+                {"Effect":"Allow","Action":"%s","Resource":"arn:aws:ec2::000000000000:%s"}
+                """;
+        String tagged = """
+                {"Effect":"Allow","Action":"ec2:CreateIpamPool","Resource":"arn:aws:ec2::000000000000:ipam-pool/*",
+                 "Condition":{"StringEquals":{"aws:RequestTag/ManagedBy":"integration-test"}}}
+                """;
+        String tags = allow.formatted("ec2:CreateTags", "ipam-pool/*");
+        try (Ec2Client admin = AwsTestClients.create(Ec2Client.builder(), "000000000000", Region.US_EAST_1, endpoint);
+             Ec2Client client = AwsTestClients.create(Ec2Client.builder(), credentials.accessKeyId(),
+                     credentials.secretAccessKey(), Region.US_EAST_1, endpoint)) {
+            Ipam ipam = admin.createIpam(r -> r.description("pools")).ipam();
+            String scope = ipam.privateDefaultScopeId();
+            String inScope = allow.formatted("ec2:CreateIpamPool", "ipam-scope/" + scope);
+            List<String> pools = new ArrayList<>();
+            try {
+                policy(user, inScope + "," + tags);
+                assertAwsError("UnauthorizedOperation", 403, () -> pool(client, scope, null, "integration-test"));
+                policy(user, inScope + "," + tagged);
+                assertAwsError("UnauthorizedOperation", 403, () -> pool(client, scope, null, "integration-test"));
+                policy(user, inScope + "," + tagged + "," + tags);
+                assertAwsError("UnauthorizedOperation", 403, () -> pool(client, scope, null, "wrong-owner"));
+                String source = pool(client, scope, null, "integration-test");
+                pools.add(source);
+                policy(user, inScope + "," + tags + "," + allow.formatted("ec2:CreateIpamPool", "ipam-pool/" + source));
+                assertAwsError("UnauthorizedOperation", 403, () -> pool(client, scope, source, "integration-test"));
+                policy(user, inScope + "," + tags + "," + allow.formatted("ec2:CreateIpamPool", "ipam-pool/*"));
+                pools.addFirst(pool(client, scope, source, "integration-test"));
+            } finally {
+                pools.forEach(pool -> admin.deleteIpamPool(r -> r.ipamPoolId(pool)));
+                admin.deleteIpam(r -> r.ipamId(ipam.ipamId()).cascade(true));
+            }
+        }
+    }
+
+    private String pool(Ec2Client client, String scope, String source, String owner) {
+        return client.createIpamPool(r -> r.ipamScopeId(scope).sourceIpamPoolId(source).addressFamily("ipv4")
+                .tagSpecifications(specification("ipam-pool", owner))).ipamPool().ipamPoolId();
     }
 
     @ParameterizedTest

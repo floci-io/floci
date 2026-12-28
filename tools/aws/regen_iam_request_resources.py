@@ -6057,7 +6057,7 @@ def entry_for(operation: str, upstream: dict, formats: dict[str, str], models: d
         resources = measured_resources(operation, types, formats, resources)
     resources = without_passed_roles(resources, operation)
     resources = without_named_by_own_arn(resources)
-    resources = with_required_made(resources, operation, required_types(upstream["action"], types))
+    resources = with_required_made(resources, operation, required_types(upstream["action"], types), models)
     resources = with_used(resources, scenario_types(upstream["action"], types)
                           | defined_types(models, operation.split(":", 1)[1], types, resources))
     # Last, so a type the create makes, or a scenario uses, keeps that row: CreateImage makes the snapshots of its
@@ -6775,17 +6775,38 @@ def scenario_types(action: str, types: list[str]) -> set[str]:
     return required
 
 
-def with_required_made(resources: list[dict], operation: str, required: set[str]) -> list[dict]:
+def with_required_made(resources: list[dict], operation: str, required: set[str],
+                       models: dict[str, dict] | None = None) -> list[dict]:
     """The resources and, for a create (`CREATING_RE`), each type the vendored Service Authorization Reference marks
     the action as requiring (`required_types`) that no row of the operation names or makes, as one it makes: what a
     create needs and its request names nothing of is what it creates. CreateFleet requires an `instance`, which its
     request names none of, as it launches its instances; CreateImage a `snapshot`, which it makes of each of the
     instance's volumes. An operation read through its targets (`id_targets`) names the types they read: CreateFlowLogs
-    requires a `vpc-flow-log`, which it makes for each of the VPCs, subnets or interfaces it names."""
-    if not CREATING_RE.match(operation.split(":", 1)[1]):
+    requires a `vpc-flow-log`, which it makes for each of the VPCs, subnets or interfaces it names. A row naming
+    what the new resource may be made from (`names_source`) names none it makes: CreateIpamPool requires an `ipam-pool`
+    whether or not its request gives a `SourceIpamPoolId`, "The ID of the source IPAM pool. Use this option to create a
+    pool within an existing pool" (https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_CreateIpamPool.html)."""
+    name = operation.split(":", 1)[1]
+    if not CREATING_RE.match(name):
         return resources
-    named = {kind for resource in resources for kind in _kinds(resource)}
-    return resources + [{"type": kind, "fill": {}, "made": True} for kind in sorted(required - named)]
+    sources = [names_source(resource, name, models or {}) for resource in resources]
+    named = {kind for resource, source in zip(resources, sources) if not source for kind in _kinds(resource)}
+    return [{key: value for key, value in resource.items() if key != "made"} if source and required - named
+            else resource for resource, source in zip(resources, sources)] \
+        + [{"type": kind, "fill": {}, "made": True} for kind in sorted(required - named)]
+
+
+def names_source(resource: dict, name: str, models: dict[str, dict]) -> bool:
+    """Whether a member that the request of the operation of that name may leave out names the resource, while its
+    answer gives another by the variable of the type's ARN: CreateIpamPool takes a `SourceIpamPoolId` and answers the
+    `IpamPoolId` of the pool it made."""
+    answered = {member for model in models.values() if "output" in model["operations"].get(name, {})
+                for shape in reached([model["operations"][name]["output"]["shape"]],
+                                     lambda shape, shapes=model["shapes"]: referred(shapes[shape]))
+                for member in model["shapes"][shape].get("members", {})}
+    optional = optional_members(models, name)
+    return any(member != variable and member in optional and variable in answered
+               for variable, member in resource.get("fill", {}).items())
 
 
 # A list of structures documented as defining things of a type a launch attaches: a fleet override's
