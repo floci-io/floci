@@ -109,6 +109,45 @@ def test_an_operation_that_takes_an_event_stream_is_left_out():
     assert reduced["shapes"] == {}
 
 
+QUERY_SHAPES = {
+    "In": {"type": "structure", "members": {
+        "Items": {"shape": "Items", "locationName": "item"}, "Plain": {"shape": "Plain"},
+        "Map": {"shape": "Map", "locationName": "map", "queryName": "TheMap"}}},
+    "Items": {"type": "list", "member": {"shape": "Text", "locationName": "Entry"}},
+    "Plain": {"type": "list", "member": {"shape": "Text"}},
+    "Map": {"type": "map", "key": {"shape": "Text", "locationName": "Name"}, "value": {"shape": "Text"}},
+    "Text": {"type": "string"}}
+
+
+def test_a_query_model_keeps_the_names_of_its_form_fields():
+    reduced = r.reduce(model({"Put": operation("In")}, QUERY_SHAPES, protocol="query", apiVersion="2020-01-01",
+                             endpointPrefix="svc"))
+
+    assert reduced["metadata"] == {"protocol": "query", "apiVersion": "2020-01-01", "endpointPrefix": "svc"}
+    assert reduced["operations"] == {"put": {"input": "In"}}
+    assert reduced["shapes"] == {
+        "In": {"type": "structure", "members": {"Items": {"shape": "Items", "locationName": "item"},
+                                                "Plain": {"shape": "Plain"},
+                                                "Map": {"shape": "Map", "locationName": "map"}}},
+        "Items": {"type": "list", "member": "string", "memberName": "Entry"},
+        "Map": {"type": "map", "value": "string", "keyName": "Name"},
+        "Plain": {"type": "list", "member": "string"}}
+
+
+def test_an_ec2_model_keeps_the_names_ec2_reads():
+    shapes = r.reduce(model({"Put": operation("In")}, QUERY_SHAPES, protocol="ec2"))["shapes"]
+
+    assert shapes["In"]["members"] == {"Items": {"shape": "Items", "locationName": "Item"},
+                                       "Plain": {"shape": "Plain"},
+                                       "Map": {"shape": "Map", "locationName": "TheMap"}}
+    assert shapes["Items"] == {"type": "list", "member": "string"}
+
+
+def test_a_flattened_shape_of_a_query_model_is_refused():
+    with pytest.raises(ValueError, match="ItemList is flattened"):
+        r.reduce(model({"PutThing": operation("PutRequest")}, SHAPES, protocol="query"))
+
+
 def test_an_operation_that_does_not_start_with_a_capital_is_refused():
     with pytest.raises(ValueError, match="putThing"):
         r.reduce(model({"putThing": operation()}, {}))
@@ -135,7 +174,7 @@ def test_check_names_a_stale_file_and_a_file_of_no_model(tmp_path, monkeypatch):
     monkeypatch.setattr(r, "load_models", lambda data: {
         "svc": model({"PutThing": operation("PutRequest")}, SHAPES, endpointPrefix="svc"),
         "other": model({}, {}, endpointPrefix="other"),
-        "query": model({}, {}, endpointPrefix="svc", protocol="query")})
+        "xml": model({}, {}, endpointPrefix="svc", protocol="rest-xml")})
     monkeypatch.setattr(r, "served_scopes", lambda: {"svc"})
     output = tmp_path / "out"
 
@@ -172,8 +211,9 @@ def test_a_model_is_kept_when_floci_serves_the_scope_its_requests_are_signed_wit
 @pytest.mark.parametrize("metadata, protocol", [
     ({"protocol": "json"}, "json"), ({"protocol": "query", "protocols": ["query", "json"]}, "json"),
     ({"protocol": "rest-json"}, "rest-json"), ({"protocol": "rest-json", "protocols": ["rest-json", "json"]}, "json"),
-    ({"protocol": "query", "protocols": ["query"]}, None), ({"protocol": "rest-xml"}, None)])
-def test_a_model_is_written_in_an_aws_json_protocol_else_in_rest_json(metadata, protocol):
+    ({"protocol": "query", "protocols": ["query"]}, "query"), ({"protocol": "ec2"}, "ec2"),
+    ({"protocol": "rest-xml"}, None)])
+def test_a_model_is_written_in_the_first_protocol_a_writer_knows(metadata, protocol):
     models = {"svc": model({}, {}, endpointPrefix="svc", **metadata)}
 
     assert r.protocol_of(models["svc"]) == protocol
