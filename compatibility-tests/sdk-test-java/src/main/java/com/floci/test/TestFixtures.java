@@ -20,6 +20,7 @@ import software.amazon.awssdk.services.acm.AcmClient;
 import software.amazon.awssdk.services.amp.AmpClient;
 import software.amazon.awssdk.services.amplify.AmplifyClient;
 import software.amazon.awssdk.services.amplifybackend.AmplifyBackendClient;
+import software.amazon.awssdk.services.amplifygen3.AmplifyGen3Client;
 import software.amazon.awssdk.services.amplifyuibuilder.AmplifyUiBuilderClient;
 import software.amazon.awssdk.services.apigateway.ApiGatewayClient;
 import software.amazon.awssdk.services.apigatewayv2.ApiGatewayV2Client;
@@ -1820,6 +1821,14 @@ public final class TestFixtures {
 
     public static AmplifyBackendClient amplifyBackendClient() {
         return AmplifyBackendClient.builder()
+                .endpointOverride(ENDPOINT)
+                .region(REGION)
+                .credentialsProvider(CREDENTIALS)
+                .build();
+    }
+
+    public static AmplifyGen3Client amplifyGen3Client() {
+        return AmplifyGen3Client.builder()
                 .endpointOverride(ENDPOINT)
                 .region(REGION)
                 .credentialsProvider(CREDENTIALS)

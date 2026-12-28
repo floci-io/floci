@@ -11,6 +11,7 @@ services.account.AccountRegions	storage only
 services.account.AccountService	storage only
 services.amplify.AmplifyDeploymentService	storage only
 services.amplifybackend.AmplifyBackendService	storage only
+services.amplifygen3.AmplifyGen3Service	storage only
 services.amplifyuibuilder.AmplifyUiBuilderService	storage only
 services.amplifyuibuilder.AmplifyUiCodegenService	storage only
 services.amplifyuibuilder.AmplifyUiTokenService	storage only
