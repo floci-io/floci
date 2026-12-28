@@ -42,10 +42,10 @@ class IamDataVerifyTest(unittest.TestCase):
         self.assertGreater(len(paths), 131072)
         result, calls = self.run_gate(self.changed_file(paths))
         self.assertEqual(0, result.returncode, result.stderr)
-        # The passed roles and request resources generators read every namespace of the table, and the global condition
-        # keys one reads it for the gateway endpoint services.
-        self.assertEqual(["iam-namespaces-verify", "iam-passed-roles-verify", "iam-request-resources-verify",
-                          "iam-global-condition-keys-verify"], calls)
+        # The passed roles, tag on create and request resources generators read every namespace of the table, and the
+        # global condition keys one reads it for the gateway endpoint services.
+        self.assertEqual(["iam-namespaces-verify", "iam-passed-roles-verify", "iam-tag-on-create-verify",
+                          "iam-request-resources-verify", "iam-global-condition-keys-verify"], calls)
 
     def test_unrelated_diff_runs_no_checks(self):
         result, calls = self.run_gate(self.changed_file("docs/index.md\n"))
@@ -318,21 +318,17 @@ class IamDataVerifyTest(unittest.TestCase):
             self.assertEqual(0, result.returncode, result.stderr)
             self.assertIn("iam-authorized-actions-verify", calls, path)
 
-    def test_the_served_namespaces_select_each_check_reading_them_and_start_the_workflow(self):
-        """The namespaces the tag-on-create generator reads are those Floci's service catalog serves, so a change to the
-        catalog or its reader selects its check and starts the workflow. The passed-roles and request-resources
-        generators read those of the vendored index through the same reader."""
+    def test_the_reader_of_the_namespaces_selects_each_check_reading_them_and_starts_the_workflow(self):
+        """The passed-roles, tag-on-create and request-resources generators read every namespace of the vendored index
+        through one reader, so a change to it selects each check and starts the workflow."""
         root = Path(__file__).resolve().parents[2]
         workflow = (root / ".github/workflows/iam-data-drift.yml").read_text(encoding="utf-8")
-        for path in ("tools/aws/served_namespaces.py", "tools/aws/test_served_namespaces.py",
-                     "src/main/java/io/floci/aws/core/common/ResolvedServiceCatalog.java"):
+        for path in ("tools/aws/served_namespaces.py", "tools/aws/test_served_namespaces.py"):
             self.calls.unlink(missing_ok=True)
             result, calls = self.run_gate(self.changed_file(path + "\n"))
             self.assertEqual(0, result.returncode, result.stderr)
-            self.assertIn("iam-tag-on-create-verify", calls, path)
-            if path.endswith("served_namespaces.py"):
-                for check in ("iam-passed-roles", "iam-request-resources"):
-                    self.assertIn(f"{check}-verify", calls, path)
+            for check in ("iam-passed-roles", "iam-tag-on-create", "iam-request-resources"):
+                self.assertIn(f"{check}-verify", calls, path)
             self.assertIn(f"      - '{path}'\n", workflow, path)
 
     def test_the_request_resources_check_covers_each_table_its_generator_reads(self):

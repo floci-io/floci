@@ -10,9 +10,9 @@ import java.util.TreeSet;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
- * Every IAM namespace Floci serves whose operations the Service Reference lists with a tagging action is one
- * the vendored tag-on-create table reads, or one it names as not read yet, so a service Floci adds does not
- * tag what it creates unchecked.
+ * Every IAM namespace Floci serves is one the vendored tag-on-create table reads, as it reads every one AWS has, or one
+ * it names as not read yet, so a service Floci adds before AWS's index is refreshed does not tag what it creates
+ * unchecked.
  */
 @QuarkusTest
 class TagOnCreateNamespacesIntegrationTest {
@@ -21,7 +21,7 @@ class TagOnCreateNamespacesIntegrationTest {
     ResolvedServiceCatalog catalog;
 
     @Test
-    void everyNamespaceFlociServesThatTagsOnCreationIsReadOrNamedAsNotReadYet() {
+    void everyNamespaceFlociServesIsReadOrNamedAsNotReadYet() {
         Set<String> served = new TreeSet<>();
         for (ServiceDescriptor descriptor : catalog.all()) {
             for (String scope : descriptor.credentialScopes()) {
@@ -29,8 +29,9 @@ class TagOnCreateNamespacesIntegrationTest {
             }
         }
         Set<String> unread = new TreeSet<>(served);
-        unread.retainAll(TagOnCreateMembers.table().otherNamespaces());
-        assertEquals(Set.of(), unread, "run make iam-tag-on-create-sync, which reads every namespace Floci "
-                + "serves, or add these to NOT_COVERED in tools/aws/regen_iam_tag_on_create.py");
+        unread.removeAll(TagOnCreateMembers.table().namespaces());
+        unread.removeAll(TagOnCreateMembers.table().notCovered());
+        assertEquals(Set.of(), unread, "run make iam-tag-on-create-sync, which reads every namespace of the "
+                + "Service Reference, or add these to NOT_COVERED in tools/aws/regen_iam_tag_on_create.py");
     }
 }

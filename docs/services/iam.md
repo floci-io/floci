@@ -3938,7 +3938,7 @@ over the JSON and Query protocols and Smithy RPC v2 CBOR, in the REST services w
 authorized as operations, and in Lex V2 ahead of its service, is checked from a table generated from the Service Reference and
 botocore's models, every API version botocore ships of each (Lambda's 2014-11-11 `AddEventSource`
 passes the invocation role its `Role` names), `src/main/resources/aws/iam-passed-roles.json`. The
-table holds the operations of every AWS service, so those of one Floci does not serve yet are there when it does. A
+table holds the operations of every AWS service, including the services Floci does not serve yet. A
 request member names a role when its name ends in `Role`, `RoleArn` or `RoleName` (or a plural, or
 one of those followed by `Update` or `Override`) and it holds a string, or a list or map of them; it
 is read from a JSON or CBOR body, from Query form parameters, in either list form, or from a REST-XML
@@ -4094,7 +4094,8 @@ tags and adds tags (`TagResource`, `CreateTags`, `AddTags`, `AddTagsToResource`,
 IAM's `TagRole`, STS's `TagSession` and the like), in the services Floci serves over the JSON and
 Query protocols and Smithy RPC v2 CBOR and in the REST services whose routes are authorized as
 operations, is checked from a second table generated the same way,
-`src/main/resources/aws/iam-tag-on-create.json`. The Service Reference lists OpenSearch Service's
+`src/main/resources/aws/iam-tag-on-create.json`. The table holds the operations of every AWS service,
+including the services Floci does not serve yet. The Service Reference lists OpenSearch Service's
 operations for the `es` client alone, so a REST operation it lists for no client is read as the action
 of its own name, needing the tagging actions of the operations it lists that action for: the
 `opensearch` client's `CreateDomain` needs `es:AddTags`, as `CreateElasticsearchDomain`, listed with

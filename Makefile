@@ -1165,12 +1165,6 @@ iam-action-resources-verify: ## CI gate (online): every vendored IAM action reso
 IAM_PASSED_ROLES_GENERATOR := tools/aws/regen_iam_passed_roles.py tools/aws/regen_iam_authorized_actions.py \
 	tools/aws/regen_partitions.py tools/aws/regen_query_services.py tools/aws/regen_rest_routes.py \
 	tools/aws/sources/s3express-permissions.json tools/aws/sources/s3-object-lambda.json
-# The namespaces the tag-on-create table reads are those Floci's service catalog
-# serves, and those a served client signs an operation for (rest-routes' signedElsewhere), each as the
-# authorized-actions table's scopeNamespaces gives it; the passed-roles and request-resources tables read every one.
-SERVED_NAMESPACES_PATHS := tools/aws/served_namespaces.py tools/aws/test_served_namespaces.py \
-	src/main/java/io/floci/aws/core/common/ResolvedServiceCatalog.java src/main/resources/aws/iam-authorized-actions.json \
-	src/main/resources/aws/rest-routes.json
 IAM_NAMESPACES_PATHS := src/main/resources/aws/iam-service-namespaces.json \
 	tools/aws/regen_service_namespaces.py tools/aws/test_regen_service_namespaces.py
 IAM_ACTION_RESOURCES_PATHS := src/main/resources/aws/iam-action-resources.json \
@@ -1341,7 +1335,8 @@ IAM_PASSED_NETWORK_CONNECTORS_PATHS := src/main/resources/aws/iam-passed-network
 	tools/aws/regen_iam_passed_network_connectors.py $(IAM_PASSED_ROLES_GENERATOR) \
 	tools/aws/test_regen_iam_passed_network_connectors.py
 IAM_TAG_ON_CREATE_PATHS := src/main/resources/aws/iam-tag-on-create.json tools/aws/regen_iam_tag_on_create.py \
-	$(SERVED_NAMESPACES_PATHS) \
+	tools/aws/served_namespaces.py tools/aws/test_served_namespaces.py \
+	src/main/resources/aws/iam-service-namespaces.json \
 	$(IAM_PASSED_ROLES_GENERATOR) tools/aws/test_regen_iam_tag_on_create.py tools/aws/sources/rds-tag-actions.json \
 	tools/aws/sources/rds-condition-keys.json tools/aws/fetch_rds_conditions.py tools/aws/test_fetch_rds_conditions.py \
 	tools/aws/fetch_rds_tag_actions.py tools/aws/test_fetch_rds_tag_actions.py tools/aws/sources/s3tables-tag-keys.json \
@@ -2038,7 +2033,7 @@ iam-passed-network-connectors-verify: ## CI gate (online): every vendored operat
 iam-passed-network-connectors-test: ## Run the IAM passed network connector generator's unit tests
 	$(PYTHON) -m pytest tools/aws/test_regen_iam_passed_network_connectors.py -q
 
-iam-tag-on-create-sync: ## Regenerate src/main/resources/aws/iam-tag-on-create.json from AWS and botocore (commit the result)
+iam-tag-on-create-sync: iam-namespaces-sync ## Regenerate src/main/resources/aws/iam-tag-on-create.json from AWS and botocore (commit the result)
 	$(PYTHON) tools/aws/regen_iam_tag_on_create.py
 
 iam-tag-on-create-check: ## CI gate (offline): every vendored tag member must be what the pinned botocore gives
