@@ -5933,10 +5933,11 @@ class IamRequestResourceEnforcementIntegrationTest {
     /**
      * UpdateEnvironment's {@code elasticbeanstalk:FromApplicationVersion} holds the ARN of the version its
      * {@code VersionLabel} names in the environment's application, whether the request names that application or the
-     * environment alone, and CreateConfigurationTemplate's {@code elasticbeanstalk:FromSolutionStack} the ARN of the
-     * solution stack its {@code SolutionStackName} names: a policy denying one version refuses a deploy of it and lets
-     * another through, and one allowing templates on one stack refuses another (Floci serves no template creation, so
-     * the one let through is answered {@code UnsupportedOperation}).
+     * environment alone, and CreateConfigurationTemplate's and CreateEnvironment's
+     * {@code elasticbeanstalk:FromSolutionStack} the ARN of the solution stack their {@code SolutionStackName} names: a
+     * policy denying one version refuses a deploy of it and lets another through, and one allowing templates or
+     * environments on one stack refuses another (Floci serves no template creation, so the template let through is
+     * answered {@code UnsupportedOperation}).
      */
     @Test
     void anElasticBeanstalkDeployOrTemplateIsCheckedOnTheVersionOrStackItNames() {
@@ -5971,6 +5972,17 @@ class IamRequestResourceEnforcementIntegrationTest {
         refused(beanstalk(user, "CreateConfigurationTemplate").formParam("ApplicationName", application)
                 .formParam("TemplateName", "off").formParam("SolutionStackName", stack.replace("3.11", "3.12"))
                 .post("/").then(), "elasticbeanstalk:CreateConfigurationTemplate");
+
+        user.policy("{\"Effect\":\"Allow\",\"Action\":\"elasticbeanstalk:CreateEnvironment\","
+                + "\"Resource\":\"*\",\"Condition\":{\"StringEquals\":{\"elasticbeanstalk:FromSolutionStack\":\""
+                + prefix + ":solutionstack/" + stack + "\"}}}");
+        beanstalk(user, "CreateEnvironment").formParam("ApplicationName", application)
+                .formParam("EnvironmentName", "res-eb-on-" + suffix()).formParam("SolutionStackName", stack)
+                .post("/").then().statusCode(200);
+        refused(beanstalk(user, "CreateEnvironment").formParam("ApplicationName", application)
+                .formParam("EnvironmentName", "res-eb-off-" + suffix())
+                .formParam("SolutionStackName", stack.replace("3.11", "3.12")).post("/").then(),
+                "elasticbeanstalk:CreateEnvironment");
     }
 
     /**

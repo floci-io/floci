@@ -3,12 +3,17 @@
     "pages": [
       "https://docs.aws.amazon.com/elasticbeanstalk/latest/dg/AWSHowTo.iam.policies.actions.html",
       "https://servicereference.us-east-1.amazonaws.com/v1/elasticbeanstalk/elasticbeanstalk.json",
-      "https://github.com/aws/aws-emulator-evaluation-suite/tree/main/behavioral/elasticbeanstalk"
+      "https://github.com/aws/aws-emulator-evaluation-suite/tree/main/behavioral/elasticbeanstalk",
+      "https://github.com/aws/aws-emulator/tree/main/services/service-com-amazonaws-elasticbeanstalk-awselasticbeanstalkservice"
+    ],
+    "files": [
+      "https://raw.githubusercontent.com/aws/aws-emulator/main/services/service-com-amazonaws-elasticbeanstalk-awselasticbeanstalkservice/src/service/authorization.rs",
+      "https://api.github.com/repos/aws/aws-emulator/contents/services/service-com-amazonaws-elasticbeanstalk-awselasticbeanstalkservice/src/ops"
     ],
     "commit": "f50b34c641b6bf6672ece25e44e6ac269475d276",
     "fetcher": "tools/aws/fetch_elasticbeanstalk_conditions.py",
-    "retrieved": "2026-12-27",
-    "note": "Each Elastic Beanstalk condition key the guide's list describes as holding the resource containing the one an action operates on, or a resource an action depends on, with the kind of resource it names, its description, the parameter its example says it constrains and the action it allows; each statement of an evaluation suite check allowing an action under such a key whose value ends in a name the check passes that action's call as a member; and the member each gives the key of an operation, with the resource type of the kind's words and its ARN from the Service Reference, copied as they stand."
+    "retrieved": "2026-12-28",
+    "note": "Each Elastic Beanstalk condition key the guide's list describes as holding the resource containing the one an action operates on, or a resource an action depends on, with the kind of resource it names, its description, the parameter its example says it constrains and the action it allows; each statement of an evaluation suite check allowing an action under such a key whose value ends in a name the check passes that action's call as a member; each key AWS's emulator of Elastic Beanstalk (CC0-1.0) gives an operation's condition context from a member of its request, with the ARN its authorization module formats from the member's value where it does; and the member each gives the key of an operation, with the resource type of the kind's words and its ARN from the Service Reference, copied as they stand."
   },
   "prefix": "elasticbeanstalk:",
   "containers": [
@@ -65,6 +70,78 @@
       "check": "behavioral/elasticbeanstalk/check_configuration_template_create_outside_in_application_condition_denied.py"
     }
   ],
+  "emulated": [
+    {
+      "key": "elasticbeanstalk:FromSolutionStack",
+      "operation": "CreateConfigurationTemplate",
+      "member": "SolutionStackName",
+      "value": "arn:aws:elasticbeanstalk:{region}::solutionstack/{solution_stack_name}",
+      "file": "https://raw.githubusercontent.com/aws/aws-emulator/main/services/service-com-amazonaws-elasticbeanstalk-awselasticbeanstalkservice/src/ops/create_configuration_template.rs"
+    },
+    {
+      "key": "elasticbeanstalk:FromSolutionStack",
+      "operation": "CreateEnvironment",
+      "member": "SolutionStackName",
+      "value": "arn:aws:elasticbeanstalk:{region}::solutionstack/{solution_stack_name}",
+      "file": "https://raw.githubusercontent.com/aws/aws-emulator/main/services/service-com-amazonaws-elasticbeanstalk-awselasticbeanstalkservice/src/ops/create_environment.rs"
+    },
+    {
+      "key": "elasticbeanstalk:InApplication",
+      "operation": "CreateApplicationVersion",
+      "member": "ApplicationName",
+      "function": "crate::state::application_arn",
+      "file": "https://raw.githubusercontent.com/aws/aws-emulator/main/services/service-com-amazonaws-elasticbeanstalk-awselasticbeanstalkservice/src/ops/create_application_version.rs"
+    },
+    {
+      "key": "elasticbeanstalk:InApplication",
+      "operation": "CreateConfigurationTemplate",
+      "member": "ApplicationName",
+      "function": "crate::state::application_arn",
+      "file": "https://raw.githubusercontent.com/aws/aws-emulator/main/services/service-com-amazonaws-elasticbeanstalk-awselasticbeanstalkservice/src/ops/create_configuration_template.rs"
+    },
+    {
+      "key": "elasticbeanstalk:InApplication",
+      "operation": "CreateEnvironment",
+      "member": "ApplicationName",
+      "function": "crate::state::application_arn",
+      "file": "https://raw.githubusercontent.com/aws/aws-emulator/main/services/service-com-amazonaws-elasticbeanstalk-awselasticbeanstalkservice/src/ops/create_environment.rs"
+    },
+    {
+      "key": "elasticbeanstalk:InApplication",
+      "operation": "DeleteApplicationVersion",
+      "member": "ApplicationName",
+      "function": "crate::state::application_arn",
+      "file": "https://raw.githubusercontent.com/aws/aws-emulator/main/services/service-com-amazonaws-elasticbeanstalk-awselasticbeanstalkservice/src/ops/delete_application_version.rs"
+    },
+    {
+      "key": "elasticbeanstalk:InApplication",
+      "operation": "DeleteConfigurationTemplate",
+      "member": "ApplicationName",
+      "function": "crate::state::application_arn",
+      "file": "https://raw.githubusercontent.com/aws/aws-emulator/main/services/service-com-amazonaws-elasticbeanstalk-awselasticbeanstalkservice/src/ops/delete_configuration_template.rs"
+    },
+    {
+      "key": "elasticbeanstalk:InApplication",
+      "operation": "DescribeConfigurationSettings",
+      "member": "ApplicationName",
+      "function": "crate::state::application_arn",
+      "file": "https://raw.githubusercontent.com/aws/aws-emulator/main/services/service-com-amazonaws-elasticbeanstalk-awselasticbeanstalkservice/src/ops/describe_configuration_settings.rs"
+    },
+    {
+      "key": "elasticbeanstalk:InApplication",
+      "operation": "UpdateApplicationVersion",
+      "member": "ApplicationName",
+      "function": "crate::state::application_arn",
+      "file": "https://raw.githubusercontent.com/aws/aws-emulator/main/services/service-com-amazonaws-elasticbeanstalk-awselasticbeanstalkservice/src/ops/update_application_version.rs"
+    },
+    {
+      "key": "elasticbeanstalk:InApplication",
+      "operation": "UpdateConfigurationTemplate",
+      "member": "ApplicationName",
+      "function": "crate::state::application_arn",
+      "file": "https://raw.githubusercontent.com/aws/aws-emulator/main/services/service-com-amazonaws-elasticbeanstalk-awselasticbeanstalkservice/src/ops/update_configuration_template.rs"
+    }
+  ],
   "keys": [
     {
       "key": "elasticbeanstalk:FromApplicationVersion",
@@ -89,6 +166,14 @@
       "type": "solutionstack",
       "arn": "arn:${Partition}:elasticbeanstalk:${Region}::solutionstack/${SolutionStackName}",
       "check": "behavioral/elasticbeanstalk/check_configuration_template_from_other_solution_stack_denied.py"
+    },
+    {
+      "key": "elasticbeanstalk:FromSolutionStack",
+      "operation": "CreateEnvironment",
+      "member": "SolutionStackName",
+      "type": "solutionstack",
+      "arn": "arn:${Partition}:elasticbeanstalk:${Region}::solutionstack/${SolutionStackName}",
+      "emulator": "https://raw.githubusercontent.com/aws/aws-emulator/main/services/service-com-amazonaws-elasticbeanstalk-awselasticbeanstalkservice/src/ops/create_environment.rs"
     }
   ]
 }
