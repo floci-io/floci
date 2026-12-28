@@ -143,6 +143,14 @@ class AmplifyIntegrationTest {
                     .body("webhook.appId", equalTo(appId))
                     .body("webhook.tags", nullValue())
                     .extract().path("webhook.webhookId");
+            String url = amplify().when().get("/webhooks/" + webhookId).then().extract().path("webhook.webhookUrl");
+            // Its app has no repository, which only a call that was let in gets to hear.
+            for (String host : List.of(URI.create(url).getHost(), "webhooks.amplify.us-east-1.localhost.floci.io")) {
+                given().header("Host", host).when().post(pathOf(url)).then().statusCode(400)
+                        .body("message", startsWith("Operation not supported for app"));
+                given().header("Host", host).when().post(pathOf(url.replace("&token=", "&token=0"))).then()
+                        .statusCode(403);
+            }
             amplify().body("{\"description\":\"cms\"}").when().post("/webhooks/" + webhookId)
                     .then().statusCode(200).body("webhook.description", equalTo("cms"));
             amplify().when().get("/webhooks/" + webhookId)
