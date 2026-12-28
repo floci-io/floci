@@ -30,6 +30,7 @@ import static io.floci.aws.services.scheduler.SchedulerTestHarness.uniqueName;
 import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.contains;
+import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.empty;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasSize;
@@ -92,6 +93,38 @@ class SchedulerEcsIntegrationTest {
                 .body("tasks[0].overrides.cpu", equalTo("256"))
                 .body("tasks[0].overrides.containerOverrides[0].command", contains("echo", "hi"))
                 .body("tasks[0].overrides.containerOverrides[0].environment[0].value", equalTo(scheduleArn));
+    }
+
+    @Test
+    void runsTheTaskWithTheTargetsTagsAndSettings() {
+        String cluster = EcsRequests.cluster(cleanup, DEFAULT_ECS);
+        String taskDefinitionArn = EcsRequests.taskDefinition(cleanup, DEFAULT_ECS, uniqueName("sched-ecs"));
+        String scheduleName = uniqueName("ecs-tags");
+        Instant fireAt = Instant.now().plus(1, ChronoUnit.DAYS).truncatedTo(ChronoUnit.SECONDS);
+        ObjectNode request = ecsSchedule(fireAt, EcsRequests.clusterArn(DEFAULT_ACCOUNT, REGION, cluster),
+                taskDefinitionArn, ROLE_ARN);
+        ObjectNode ecsParameters = (ObjectNode) request.at("/Target/EcsParameters");
+        ecsParameters.put("EnableExecuteCommand", true);
+        ecsParameters.putArray("Tags").addObject().put("key", "team").put("value", "core");
+        requestSchedule(given(), scheduleName, request).statusCode(200);
+        harness.trackSchedule(scheduleName);
+
+        harness.dispatcherFor(scheduleName).tick(fireAt);
+
+        describeTaskStartedBy(cluster, "chronos-schedule/" + scheduleName)
+                .body("tasks[0].enableExecuteCommand", equalTo(true))
+                .body("tasks[0].tags", contains(Map.of("key", "team", "value", "core")));
+    }
+
+    @Test
+    void refusesATagValueThatIsNotAString() {
+        ObjectNode request = ecsSchedule(Instant.now().plus(1, ChronoUnit.DAYS),
+                EcsRequests.clusterArn(DEFAULT_ACCOUNT, REGION, "web"), "web:1", ROLE_ARN);
+        ((ObjectNode) request.at("/Target/EcsParameters"))
+                .putArray("Tags").addObject().put("key", "team").put("value", 1);
+
+        requestSchedule(given(), uniqueName("ecs-tag-type"), request).statusCode(400)
+                .header("x-amzn-ErrorType", containsString("SerializationException"));
     }
 
     @Test
@@ -164,21 +197,31 @@ class SchedulerEcsIntegrationTest {
     private static ValidatableResponse requestEcsSchedule(RequestSpecification caller, String name, Instant fireAt,
                                                           String clusterArn, String taskDefinitionArn, String group,
                                                           String input, String roleArn) {
+        ObjectNode request = ecsSchedule(fireAt, clusterArn, taskDefinitionArn, roleArn);
+        if (input != null) {
+            ((ObjectNode) request.get("Target")).put("Input", input);
+        }
+        if (group != null) {
+            ((ObjectNode) request.at("/Target/EcsParameters")).put("Group", group);
+        }
+        return requestSchedule(caller, name, request);
+    }
+
+    /** A CreateSchedule request that runs {@code taskDefinitionArn} on the cluster at {@code fireAt}. */
+    private static ObjectNode ecsSchedule(Instant fireAt, String clusterArn, String taskDefinitionArn, String roleArn) {
         ObjectNode request = JacksonConfig.jsonMapper().createObjectNode();
         request.put("ScheduleExpression", atExpression(fireAt));
         request.putObject("FlexibleTimeWindow").put("Mode", "OFF");
         ObjectNode target = request.putObject("Target");
         target.put("Arn", clusterArn);
         target.put("RoleArn", roleArn);
-        if (input != null) {
-            target.put("Input", input);
-        }
         ObjectNode ecsParameters = target.putObject("EcsParameters");
         ecsParameters.put("TaskDefinitionArn", taskDefinitionArn);
         ecsParameters.put("LaunchType", "EC2");
-        if (group != null) {
-            ecsParameters.put("Group", group);
-        }
+        return request;
+    }
+
+    private static ValidatableResponse requestSchedule(RequestSpecification caller, String name, ObjectNode request) {
         return caller.contentType("application/json").body(request.toString())
                 .when().post("/schedules/" + name)
                 .then();
@@ -188,7 +231,8 @@ class SchedulerEcsIntegrationTest {
         String task = EcsRequests.ecs(DEFAULT_ECS, "ListTasks", Map.of("cluster", cluster, "startedBy", startedBy))
                 .statusCode(200).body("taskArns", hasSize(1)).extract().path("taskArns[0]");
         cleanup.register(() -> EcsRequests.ecs(DEFAULT_ECS, "StopTask", Map.of("cluster", cluster, "task", task)));
-        return EcsRequests.ecs(DEFAULT_ECS, "DescribeTasks", Map.of("cluster", cluster, "tasks", List.of(task)))
+        return EcsRequests.ecs(DEFAULT_ECS, "DescribeTasks",
+                Map.of("cluster", cluster, "tasks", List.of(task), "include", List.of("TAGS")))
                 .statusCode(200).body("tasks[0].startedBy", equalTo(startedBy));
     }
 }

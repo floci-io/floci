@@ -251,6 +251,8 @@ class CloudFormationSchedulerScheduleIntegrationTest {
         Schedule stored = scheduler.getSchedule(name, "default", "us-east-1");
         stored.setScheduleExpressionTimezone("");
         vpcConfiguration(stored).setSecurityGroups(List.of());
+        stored.getTarget().getEcsParameters().setCapacityProviderStrategy(
+                List.of(Map.of("CapacityProvider", "FARGATE_SPOT", "Weight", "1")));
         assertEquals(List.of(), vpcConfiguration(scheduler.getSchedule(name, "default", "us-east-1"))
                 .getSecurityGroups());
 
@@ -818,6 +820,36 @@ class CloudFormationSchedulerScheduleIntegrationTest {
         } finally {
             deleteStack(stack);
             sqs.deleteQueue(queue.getQueueUrl(), "us-east-1");
+        }
+    }
+
+    @Test
+    void anEcsTargetsListsAreStoredWithTheApisMemberNames() throws Exception {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String stack = "cfn-schedule-ecs-" + suffix;
+        String name = "schedule-" + suffix;
+        String template = """
+                {"Resources":{"Schedule":{"Type":"AWS::Scheduler::Schedule","Properties":{
+                  "Name":"%s","ScheduleExpression":"rate(1 hour)","State":"DISABLED",
+                  "FlexibleTimeWindow":{"Mode":"OFF"},
+                  "Target":{"Arn":"arn:aws:ecs:us-east-1:000000000000:cluster/jobs",
+                    "RoleArn":"arn:aws:iam::000000000000:role/scheduler",
+                    "EcsParameters":{"TaskDefinitionArn":"arn:aws:ecs:us-east-1:000000000000:task-definition/job:1",
+                      "CapacityProviderStrategy":[{"CapacityProvider":"FARGATE_SPOT","Weight":"1","Base":0}],
+                      "PlacementStrategy":[{"Type":"spread","Field":"instanceId"}],
+                      "Tags":[{"key":"team","value":"core"}]}}}}}}
+                """.formatted(name);
+        String ecs = "Target.EcsParameters.";
+        try {
+            cloudFormation(stack, "CreateStack", template, Map.of());
+            outputs(stack, "CREATE_COMPLETE");
+            getSchedule(name, "default").then().statusCode(200)
+                    .body(ecs + "CapacityProviderStrategy", equalTo(
+                            List.of(Map.of("capacityProvider", "FARGATE_SPOT", "weight", 1, "base", 0))))
+                    .body(ecs + "PlacementStrategy", equalTo(List.of(Map.of("type", "spread", "field", "instanceId"))))
+                    .body(ecs + "Tags", equalTo(List.of(Map.of("key", "team", "value", "core"))));
+        } finally {
+            deleteStack(stack);
         }
     }
 

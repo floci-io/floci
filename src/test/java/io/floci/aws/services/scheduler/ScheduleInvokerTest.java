@@ -18,6 +18,7 @@ import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsJsonHandler;
 import io.floci.aws.services.ecs.EcsJsonHandler;
 import io.floci.aws.services.ecs.EcsService;
 import io.floci.aws.services.ecs.container.HostVolumePolicy;
+import io.floci.aws.services.ecs.model.CapacityProviderStrategyItem;
 import io.floci.aws.services.ecs.model.ContainerOverride;
 import io.floci.aws.services.ecs.model.KeyValuePair;
 import io.floci.aws.services.ecs.model.LaunchType;
@@ -1279,6 +1280,58 @@ class ScheduleInvokerTest {
         assertEquals(List.of("subnet-a", "subnet-b"), awsvpc.getSubnets());
         assertEquals(List.of("sg-a"), awsvpc.getSecurityGroups());
         assertEquals("DISABLED", awsvpc.getAssignPublicIp());
+    }
+
+    @Test
+    void ecsSchedulerTargetRunsTaskWithItsTagsAndTaskSettings() {
+        invoke(ecsTargetWithTaskSettings(), "us-east-1");
+
+        RunTaskRequest request = deliveredRunTask("us-east-1");
+        assertEquals(Map.of("team", "core"), request.getTags());
+        assertEquals("TASK_DEFINITION", request.getPropagateTags());
+        assertTrue(request.isEnableECSManagedTags());
+        assertTrue(request.isEnableExecuteCommand());
+        assertEquals("1.4.0", request.getPlatformVersion());
+        assertEquals("ref", request.getReferenceId());
+        assertEquals(List.of(new CapacityProviderStrategyItem("FARGATE_SPOT", 1, 0)),
+                request.getCapacityProviderStrategy());
+    }
+
+    @Test
+    void ecsSchedulerTargetRunsTaskWithAStrategyAnEarlierVersionStored() {
+        Target target = ecsTarget();
+        target.getEcsParameters().setCapacityProviderStrategy(
+                List.of(Map.of("CapacityProvider", "FARGATE_SPOT", "Weight", "1", "Base", 2)));
+
+        invoke(target, "us-east-1");
+
+        assertEquals(List.of(new CapacityProviderStrategyItem("FARGATE_SPOT", 1, 2)),
+                deliveredRunTask("us-east-1").getCapacityProviderStrategy());
+    }
+
+    @Test
+    void materializesEcsTagsAndTaskSettingsForDeadLetterBody() {
+        assertEquals("{\"CapacityProviderStrategy\":[{\"CapacityProvider\":\"FARGATE_SPOT\",\"Weight\":1}],"
+                + "\"Cluster\":\"arn:aws:ecs:us-east-1:000000000000:cluster/proof\",\"Count\":1,"
+                + "\"EnableECSManagedTags\":true,\"EnableExecuteCommand\":true,\"PlatformVersion\":\"1.4.0\","
+                + "\"PropagateTags\":\"TASK_DEFINITION\",\"ReferenceId\":\"ref\","
+                + "\"StartedBy\":\"chronos-schedule/test-schedule\","
+                + "\"Tags\":[{\"Key\":\"team\",\"Value\":\"core\"}],"
+                + "\"TaskDefinition\":\"arn:aws:ecs:us-east-1:000000000000:task-definition/proof:1\"}",
+                materializeRequest(ecsTargetWithTaskSettings(), "us-east-1"));
+    }
+
+    private static Target ecsTargetWithTaskSettings() {
+        Target target = ecsTarget();
+        EcsParameters ecsParameters = target.getEcsParameters();
+        ecsParameters.setTags(List.of(Map.of("key", "team", "value", "core")));
+        ecsParameters.setPropagateTags("TASK_DEFINITION");
+        ecsParameters.setEnableECSManagedTags(true);
+        ecsParameters.setEnableExecuteCommand(true);
+        ecsParameters.setPlatformVersion("1.4.0");
+        ecsParameters.setReferenceId("ref");
+        ecsParameters.setCapacityProviderStrategy(List.of(Map.of("capacityProvider", "FARGATE_SPOT", "weight", 1)));
+        return target;
     }
 
     @Test
