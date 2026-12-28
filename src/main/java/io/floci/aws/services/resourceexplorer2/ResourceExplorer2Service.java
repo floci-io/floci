@@ -272,7 +272,8 @@ public class ResourceExplorer2Service implements StoredResourceArns {
                 .anyMatch(i -> !indexArn.equals(i.arn()) && i.state() != IndexState.DELETED);
         if (!hasOtherIndexes) {
             viewStore.scan(_ -> true).forEach(v -> viewStore.delete(v.viewArn()));
-            defaultViewStore.clear();
+            // Not clear(), which would take those of every account.
+            Set.copyOf(defaultViewStore.keys()).forEach(defaultViewStore::delete);
         }
         return deleted;
     }
