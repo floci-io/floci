@@ -8071,6 +8071,63 @@ def test_an_operation_an_example_allows_beside_creating_a_service_linked_role_ha
     assert created_roles(led=_role_led({**ROLE_STATEMENT, "condition": {}}, ROLE_UPDATE)) == {}
 
 
+
+STACK_REFERENCE = [service("dynamodb", {}, ["GetItem"])]
+STACK_MODEL = {"operations": {"EnableKinesisStreamingDestination": {}, "DisableKinesisStreamingDestination": {}}}
+STACK_HANDLERS = {"AWS::DynamoDB::Table": {"handlers": {
+    "create": ["dynamodb:CreateTable", "dynamodb:EnableKinesisStreamingDestination"],
+    "update": ["dynamodb:DisableKinesisStreamingDestination"]}}}
+STACK_EVIDENCE = "recorded against AWS at https://github.com/aws/aws-emulator-evaluation-suite/blob/main/check.py"
+
+
+def _stack_properties(monkeypatch, action="dynamodb:EnableKinesisStreamingDestination", evidence=STACK_EVIDENCE,
+                      documents=STACK_REFERENCE, handlers=STACK_HANDLERS):
+    monkeypatch.setattr(r, "MEASURED_STACK_PROPERTIES", {
+        ("AWS::DynamoDB::Table", "KinesisStreamSpecification"): (action, evidence)})
+    return r.stack_properties(documents, handlers, {"dynamodb": STACK_MODEL})
+
+
+def test_a_stack_property_puts_into_force_what_its_measured_operation_does(monkeypatch):
+    assert _stack_properties(monkeypatch) == {
+        "AWS::DynamoDB::Table": {"KinesisStreamSpecification": "dynamodb:EnableKinesisStreamingDestination"}}
+    # A reference without the action's namespace reads nothing.
+    assert _stack_properties(monkeypatch, documents=[service("s3", {}, ["GetObject"])]) == {}
+
+
+@pytest.mark.parametrize("change, refusal", [
+    ({"evidence": "recorded against AWS"}, "no link to its evidence"),
+    ({"action": "dynamodb:EnableKinesisStreaming"}, "botocore's dynamodb model has no operation"),
+    ({"action": "dynamodb:DisableKinesisStreamingDestination"}, "does not give its create handler"),
+    ({"handlers": {}}, "does not give its create handler"),
+])
+def test_a_measured_stack_property_the_sources_do_not_bear_out_fails(monkeypatch, change, refusal):
+    with pytest.raises(ValueError, match=refusal):
+        _stack_properties(monkeypatch, **change)
+
+
+def test_a_stack_property_that_is_no_action_of_a_resource_type_fails_validation():
+    document = anchored()
+    assert not [problem for problem in r.validate({**document, "stackProperties": {"AWS::DynamoDB::Table": {
+        "KinesisStreamSpecification": "dynamodb:EnableKinesisStreamingDestination"}}}, [])
+                if "stackProperties" in problem]
+    for properties in ({"AWS::DynamoDB::Table": {"KinesisStreamSpecification": "EnableKinesisStreamingDestination"}},
+                       {"AWS::DynamoDB::Table": {}}, {"DynamoDB::Table": {"KinesisStreamSpecification": "dynamodb:X"}},
+                       {"AWS::DynamoDB::Table": {"kinesisStreamSpecification": "dynamodb:X"}}):
+        assert any(problem.startswith("stackProperties ")
+                   for problem in r.validate({**document, "stackProperties": properties}, [])), properties
+
+
+def test_the_vendored_file_has_a_stack_table_declaring_kinesis_streaming_enable_it():
+    vendored = json.loads(r.OUTPUT.read_text())["stackProperties"]
+    assert vendored["AWS::DynamoDB::Table"]["KinesisStreamSpecification"] == \
+        "dynamodb:EnableKinesisStreamingDestination"
+
+
+def test_the_measured_stack_properties_hold_on_the_vendored_handler_permissions():
+    assert r.stack_properties(STACK_REFERENCE, None, {"dynamodb": STACK_MODEL}) == {
+        "AWS::DynamoDB::Table": {"KinesisStreamSpecification": "dynamodb:EnableKinesisStreamingDestination"}}
+
+
 def test_an_operation_named_for_the_deed_creating_the_role_creates_it_whatever_its_request_holds():
     enabling = {**ROLE_UPDATE, "actions": ["dynamodb:EnableKinesisStreamingDestination"]}
     assert created_roles(led=_role_led(ROLE_STATEMENT, enabling)) == {

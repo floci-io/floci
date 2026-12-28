@@ -8631,6 +8631,11 @@
       ]
     }
   },
+  "stackProperties": {
+    "AWS::DynamoDB::Table": {
+      "KinesisStreamSpecification": "dynamodb:EnableKinesisStreamingDestination"
+    }
+  },
   "secretReferences": {
     "ssm:GetParameter": {
       "action": "secretsmanager:GetSecretValue",
