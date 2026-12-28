@@ -1241,6 +1241,14 @@ query names are case-sensitive. No configured sources produces an empty array
 or string. A missing or empty configured value returns `401` without invoking
 Lambda in either format. Repeated request values use each event's delivered
 representation: last value in format `1.0`, comma-joined values in format `2.0`.
+
+With `authorizerResultTtlInSeconds` above 0 and at least one identity source, what the authorizer
+returned is kept for that long per stage and identity source values, a denial included, and Lambda is
+not invoked for them. An IAM policy is evaluated again for each request, and a simple response holds
+for every route that uses the authorizer. Add `$context.routeKey` to the identity sources to keep one
+result per route. A function that fails is asked again. `ResetAuthorizersCache` drops a stage's
+results, and changing the authorizer's function, sources or format leaves the old ones unused.
+
 The authorizer event's source IP (`requestContext.http.sourceIp` in format `2.0`,
 `requestContext.identity.sourceIp` in format `1.0`) and the Lambda proxy event's
 `requestContext.http.sourceIp` are the address of the TCP connection to Floci, as in
@@ -1455,12 +1463,12 @@ listener relays the request unchanged and does not add a hop.
 | Category | Operations |
 |---|---|
 | **APIs** | CreateApi, GetApi, GetApis, UpdateApi, DeleteApi, DeleteCorsConfiguration, ImportApi, ReimportApi |
-| **Routes** | CreateRoute, GetRoute, GetRoutes, UpdateRoute, DeleteRoute |
+| **Routes** | CreateRoute, GetRoute, GetRoutes, UpdateRoute, DeleteRoute, DeleteRouteRequestParameter |
 | **Route Responses** | CreateRouteResponse, GetRouteResponse, GetRouteResponses, UpdateRouteResponse, DeleteRouteResponse |
 | **Integrations** | CreateIntegration, GetIntegration, GetIntegrations, UpdateIntegration, DeleteIntegration |
 | **Integration Responses** | CreateIntegrationResponse, GetIntegrationResponse, GetIntegrationResponses, UpdateIntegrationResponse, DeleteIntegrationResponse |
 | **Authorizers** | CreateAuthorizer, GetAuthorizer, GetAuthorizers, UpdateAuthorizer, DeleteAuthorizer |
-| **Stages** | CreateStage, GetStage, GetStages, UpdateStage, DeleteStage |
+| **Stages** | CreateStage, GetStage, GetStages, UpdateStage, DeleteStage, DeleteAccessLogSettings, DeleteRouteSettings, ResetAuthorizersCache |
 | **Deployments** | CreateDeployment, GetDeployment, GetDeployments, UpdateDeployment, DeleteDeployment |
 | **Models** | CreateModel, GetModel, GetModels, GetModelTemplate, UpdateModel, DeleteModel |
 | **Domain Names** | CreateDomainName, GetDomainName, GetDomainNames, UpdateDomainName, DeleteDomainName |
@@ -1471,6 +1479,10 @@ listener relays the request unchanged and does not add a hop.
 `TagResource`, `UntagResource` and `GetTags` accept API, stage and VPC link ARNs
 (`arn:<partition>:apigateway:<region>::/vpclinks/<vpcLinkId>`). `UpdateVpcLink` changes only the
 name, as in the API model.
+
+A route keeps the `requestParameters` it declares, and `UpdateRoute` adds to them or changes them;
+`DeleteRouteRequestParameter` removes one. Floci does not refuse a request that lacks a required one.
+A stage without access log settings answers `DeleteAccessLogSettings` with `204`, as on AWS.
 
 `GetApis` pages with `MaxResults` and `NextToken`: a page holds at most `MaxResults` APIs and
 carries a `NextToken` unless it is the last. Without `MaxResults` every API comes back on one page.
