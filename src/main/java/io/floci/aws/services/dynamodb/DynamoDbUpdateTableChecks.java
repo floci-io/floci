@@ -19,7 +19,10 @@ final class DynamoDbUpdateTableChecks {
     private static final List<String> CHANGES = List.of("ProvisionedThroughput", "BillingMode", "StreamSpecification",
             "GlobalSecondaryIndexUpdates", "VectorIndexUpdates", "SSESpecification", "ReplicaUpdates",
             "DeletionProtectionEnabled", "OnDemandThroughput", "WarmThroughput", "TableClass",
-            "GlobalTableSettingsReplicationMode");
+            "GlobalTableSettingsReplicationMode", "DisassociationProtectionEnabled");
+
+    private static final List<String> NO_CHANGE_NEXT_TO_CONSISTENCY =
+            List.of("GlobalTableSettingsReplicationMode", "DisassociationProtectionEnabled");
 
     private static final List<OnlyOperation> ONLY_OPERATIONS = List.of(
             new OnlyOperation("SSESpecification", "Server-Side Encryption"),
@@ -36,12 +39,14 @@ final class DynamoDbUpdateTableChecks {
 
     // MultiRegionConsistency alone is no change, and DynamoDB then leaves it out of the list.
     static void requireAnyChange(JsonNode request) {
-        if (CHANGES.stream().filter(request::hasNonNull).map(request::get)
+        boolean consistency = request.hasNonNull("MultiRegionConsistency");
+        if (CHANGES.stream().filter(request::hasNonNull)
+                .filter(member -> !consistency || !NO_CHANGE_NEXT_TO_CONSISTENCY.contains(member)).map(request::get)
                 .allMatch(change -> change.isArray() && change.isEmpty())) {
             throw new AwsException("ValidationException", "At least one of ProvisionedThroughput, BillingMode, "
                     + "UpdateStreamEnabled, GlobalSecondaryIndexUpdates, SSESpecification, ReplicaUpdates, "
                     + "MultiAccountReplicaReady, ReplicaTransitRoleArn, "
-                    + (request.hasNonNull("MultiRegionConsistency") ? "" : "MultiRegionConsistency, ")
+                    + (consistency ? "" : "MultiRegionConsistency, ")
                     + "DeletionProtectionEnabled, OnDemandThroughput, WarmThroughput or TableClass is required", 400);
         }
     }
@@ -135,9 +140,13 @@ final class DynamoDbUpdateTableChecks {
         if (besideReplicas && (request.hasNonNull("ReplicaUpdates") || request.hasNonNull("MultiRegionConsistency"))) {
             throw invalidParameter("Replica modification must be the only operation in the request");
         }
-        String replicationMode = "GlobalTableSettingsReplicationMode";
-        if (request.hasNonNull(replicationMode) && hasChangeBeside(request, replicationMode)) {
-            throw invalidParameter(replicationMode + " modification must be the only operation in the request");
+        requireOnlyChange(request, "DisassociationProtectionEnabled", "DisassociateProtectionEnabled");
+        requireOnlyChange(request, "GlobalTableSettingsReplicationMode", "GlobalTableSettingsReplicationMode");
+    }
+
+    private static void requireOnlyChange(JsonNode request, String member, String label) {
+        if (request.hasNonNull(member) && hasChangeBeside(request, member)) {
+            throw invalidParameter(label + " modification must be the only operation in the request");
         }
     }
 

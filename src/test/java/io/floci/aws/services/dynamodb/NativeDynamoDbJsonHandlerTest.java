@@ -1443,6 +1443,12 @@ class NativeDynamoDbJsonHandlerTest {
             {"GlobalTableSettingsReplicationMode":"ENABLED","ProvisionedThroughput":{"ReadCapacityUnits":1,"WriteCapacityUnits":1}} | OMP: GlobalTableSettingsReplicationMode modification must be the only operation in the request
             {"GlobalTableSettingsReplicationMode":"ENABLED","SSESpecification":{"Enabled":true},"TableClass":"STANDARD"} | OMP: GlobalTableSettingsReplicationMode modification must be the only operation in the request
             {"ReplicaUpdates":[{"Create":{"RegionName":"us-east-1"}}],"GlobalTableSettingsReplicationMode":"ENABLED"} | OMP: Replica modification must be the only operation in the request
+            {"DisassociationProtectionEnabled":false} | Requested resource not found: Table: Missing not found
+            {"DisassociationProtectionEnabled":false,"TableClass":"STANDARD"} | OMP: DisassociateProtectionEnabled modification must be the only operation in the request
+            {"DisassociationProtectionEnabled":false,"ProvisionedThroughput":{"ReadCapacityUnits":1,"WriteCapacityUnits":1},"StreamSpecification":{"StreamEnabled":true,"StreamViewType":"KEYS_ONLY"}} | OMP: DisassociateProtectionEnabled modification must be the only operation in the request
+            {"DisassociationProtectionEnabled":false,"GlobalTableSettingsReplicationMode":"ENABLED"} | OMP: DisassociateProtectionEnabled modification must be the only operation in the request
+            {"DisassociationProtectionEnabled":false,"ReplicaUpdates":[{"Create":{"RegionName":"us-east-1"}}]} | OMP: Replica modification must be the only operation in the request
+            {"DisassociationProtectionEnabled":false,"GlobalTableWitnessUpdates":[{"Create":{"RegionName":"us-east-1"}}]} | OMP: Requests that modify replicas or witnesses must not also modify other fields
             """)
     void updateTableRefusesChangesThatDoNotFitTogetherBeforeTheTable(String changes, String message) {
         ObjectNode request = (ObjectNode) mapper.readTree(changes);
@@ -1464,6 +1470,8 @@ class NativeDynamoDbJsonHandlerTest {
             {"TableName":"a","BillingMode":"X"}  | 1 validation error detected: Value 'a' at 'tableName' failed to satisfy constraint: Member must have length greater than or equal to 3
             {}                                   | 1 validation error detected: Value null at 'tableName' failed to satisfy constraint: Member must not be null
             {"TableName":"Missing","MultiRegionConsistency":"STRONG","GlobalTableWitnessUpdates":[{"Create":{"RegionName":"us-east-1"}}]} | At least one of ProvisionedThroughput, BillingMode, UpdateStreamEnabled, GlobalSecondaryIndexUpdates, SSESpecification, ReplicaUpdates, MultiAccountReplicaReady, ReplicaTransitRoleArn, DeletionProtectionEnabled, OnDemandThroughput, WarmThroughput or TableClass is required
+            {"TableName":"Missing","MultiRegionConsistency":"STRONG","DisassociationProtectionEnabled":false} | At least one of ProvisionedThroughput, BillingMode, UpdateStreamEnabled, GlobalSecondaryIndexUpdates, SSESpecification, ReplicaUpdates, MultiAccountReplicaReady, ReplicaTransitRoleArn, DeletionProtectionEnabled, OnDemandThroughput, WarmThroughput or TableClass is required
+            {"TableName":"Missing","MultiRegionConsistency":"STRONG","GlobalTableSettingsReplicationMode":"ENABLED"} | At least one of ProvisionedThroughput, BillingMode, UpdateStreamEnabled, GlobalSecondaryIndexUpdates, SSESpecification, ReplicaUpdates, MultiAccountReplicaReady, ReplicaTransitRoleArn, DeletionProtectionEnabled, OnDemandThroughput, WarmThroughput or TableClass is required
             """)
     void updateTableChecksTheTableNameFirst(String request, String message) {
         AwsException ex = assertThrows(AwsException.class,
