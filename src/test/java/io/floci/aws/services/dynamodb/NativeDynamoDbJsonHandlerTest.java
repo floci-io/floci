@@ -1526,6 +1526,9 @@ class NativeDynamoDbJsonHandlerTest {
             {"ReplicaUpdates":[{"Disassociate":{"DisassociationMode":"X"}}]} | 2 validation errors detected: Value null at 'replicaUpdates.1.member.disassociate.regionName' failed to satisfy constraint: Member must not be null; Value 'X' at 'replicaUpdates.1.member.disassociate.disassociationMode' failed to satisfy constraint: Member must satisfy enum value set: [WAIT_FOR_REPLICATION]
             {"ReplicaUpdates":[{"Disassociate":{"RegionName":"us-east-1"}}]} | DisassociationMode must be specified for a Disassociate replica update.
             {"ReplicaUpdates":[{"Disassociate":null}]} | There are no actions specified in the Replica Update Action of the request.
+            {"ReplicaUpdates":[{},{}]} | There are no actions specified in the Replica Update Action of the request.
+            {"ReplicaUpdates":[{},{"Disassociate":{"RegionName":"us-east-1"}}]} | DisassociationMode must be specified for a Disassociate replica update.
+            {"ReplicaUpdates":[{},{"Disassociate":{"RegionName":"us-east-1","DisassociationMode":"WAIT_FOR_REPLICATION"}}]} | Requested resource not found: Table: Missing not found
             {"ReplicaUpdates":[{"Disassociate":{"RegionName":"us-east-1","DisassociationMode":"WAIT_FOR_REPLICATION"}},{"Disassociate":{"RegionName":"us-east-1","DisassociationMode":"WAIT_FOR_REPLICATION"}}]} | Cannot add, delete, or update duplicate regions through ReplicaUpdates.
             {"ReplicaUpdates":[{"Disassociate":{"RegionName":"us-east-1","DisassociationMode":"WAIT_FOR_REPLICATION"}},{"Create":{"RegionName":"us-east-2"}}]} | Update table operation with more than one type of replica actions not allowed.
             {"ReplicaUpdates":[{"Disassociate":{"RegionName":"us-east-1","DisassociationMode":"WAIT_FOR_REPLICATION"}},{"Delete":{"RegionName":"us-east-2"}}]} | Update table operation with more than one type of replica actions not allowed.

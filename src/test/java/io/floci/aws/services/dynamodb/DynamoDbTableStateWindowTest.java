@@ -408,17 +408,22 @@ class DynamoDbTableStateWindowTest {
     }
 
     @Test
-    void updateTable_updatingWindow_disassociationChangesAnswerUpdating() {
+    void updateTable_updatingWindow_disassociationWaitsForTheProtectionChange() {
         useWindows(0, 0, WINDOW_MS);
         call("CreateTable", createRequest("Tbl", ""));
         call("UpdateTable", "{\"TableName\": \"Tbl\", \"ReplicaUpdates\": "
                 + "[{\"Create\": {\"RegionName\": \"eu-west-1\"}}]}");
+        String disassociation = "{\"TableName\": \"Tbl\", \"ReplicaUpdates\": [{\"Disassociate\": "
+                + "{\"RegionName\": \"" + REGION + "\", \"DisassociationMode\": \"WAIT_FOR_REPLICATION\"}}]}";
 
         assertThat(call("UpdateTable", "{\"TableName\": \"Tbl\", \"DisassociationProtectionEnabled\": false}")
                 .path("TableDescription").path("TableStatus").asText(), is("UPDATING"));
+        AwsException refused = refused("UpdateTable", disassociation);
+        assertThat(refused.getErrorCode(), is("ResourceInUseException"));
+        assertThat(refused.getMessage(), is("Attempt to change a resource which is still in use: "
+                + "Table: Tbl is in the process of being updated."));
         timer.endWindows();
-        assertThat(call("UpdateTable", "{\"TableName\": \"Tbl\", \"ReplicaUpdates\": [{\"Disassociate\": "
-                + "{\"RegionName\": \"" + REGION + "\", \"DisassociationMode\": \"WAIT_FOR_REPLICATION\"}}]}")
+        assertThat(call("UpdateTable", disassociation)
                 .path("TableDescription").path("TableStatus").asText(), is("UPDATING"));
         timer.endWindows();
         assertThat(statusOf("Tbl"), is("ACTIVE"));

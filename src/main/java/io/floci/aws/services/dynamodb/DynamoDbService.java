@@ -1372,9 +1372,7 @@ public class DynamoDbService implements AccountPurgeable {
         }
         if (fromApi && "UPDATING".equals(table.getTableStatus())
                 && pendingWindows.containsKey(scopedItemsKey(storageKey))) {
-            throw new AwsException("ResourceInUseException",
-                    RESOURCE_IN_USE + "Table: " + table.getTableName()
-                    + " is in the process of being updated.", 400);
+            throw beingUpdated(table);
         }
         if (table.getVectorIndexes().stream().anyMatch(v -> "CREATING".equals(v.getIndexStatus()))) {
             throw indexesInFlux();
@@ -1392,6 +1390,12 @@ public class DynamoDbService implements AccountPurgeable {
             return;
         }
         removeStoredTable(storageKey, table, region);
+    }
+
+    private static AwsException beingUpdated(TableDefinition table) {
+        return new AwsException("ResourceInUseException",
+                RESOURCE_IN_USE + "Table: " + table.getTableName()
+                + " is in the process of being updated.", 400);
     }
 
     private static AwsException indexesInFlux() {
@@ -3913,6 +3917,9 @@ public class DynamoDbService implements AccountPurgeable {
                         "Replica specified in the Replica Disassociate action of the request was not found.", 400);
             }
             requireNotCreatingOrDeleting(table);
+            if (holdsTableUpdating(regionKey(region, table.getTableName()), table)) {
+                throw beingUpdated(table);
+            }
             if (table.isDisassociationProtectionEnabled()) {
                 throw new AwsException("ValidationException", "Cannot disassociate table " + table.getTableName()
                         + " in region " + region + " because it has disassociate protection enabled. "
