@@ -512,7 +512,7 @@ public class GlueService {
         return withResolvedSchemaReference(table);
     }
 
-    /** Refuses a GetTables AttributesToGet without {@code NAME}, for Glue and for Athena, which relays the refusal. */
+    /** Refuses an AttributesToGet without {@code NAME}, for Glue and for Athena, which relays GetTables' refusal. */
     public static void requireNameAttribute(Collection<String> attributesToGet) {
         if (!attributesToGet.contains("NAME")) {
             throw GlueErrors.attributesToGetWithoutName();

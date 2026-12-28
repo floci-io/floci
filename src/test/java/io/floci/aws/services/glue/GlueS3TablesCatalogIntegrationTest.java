@@ -146,6 +146,8 @@ class GlueS3TablesCatalogIntegrationTest {
         glue("GetDatabases", "{\"CatalogId\":\"" + catalogId + "\"}").statusCode(200)
                 .body("DatabaseList.Name", equalTo(List.of("sales")))
                 .body("DatabaseList[0].CatalogId", equalTo(qualified));
+        glue("GetDatabases", "{\"CatalogId\":\"" + catalogId + "\",\"AttributesToGet\":[\"NAME\"]}").statusCode(200)
+                .body("DatabaseList", equalTo(List.of(Map.of("Name", "sales", "CatalogId", qualified))));
         glue("GetDatabase", "{\"CatalogId\":\"" + catalogId + "\",\"Name\":\"sales\"}").statusCode(200)
                 .body("Database.Name", equalTo("sales"));
         glue("GetTables", "{\"CatalogId\":\"" + catalogId + "\",\"DatabaseName\":\"sales\"}").statusCode(200)
