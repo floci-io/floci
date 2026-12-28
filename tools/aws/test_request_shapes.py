@@ -67,6 +67,7 @@ import regen_iam_shapes
 import regen_identitystore_shapes
 import regen_cloudfront_keyvaluestore_shapes
 import regen_cloudmap_shapes
+import regen_cloudwatch_shapes
 import regen_config_shapes
 import regen_kinesis_shapes
 import regen_kinesisvideo_shapes
@@ -610,6 +611,8 @@ def test_build_constraints_output_is_stable():
      {"prepare": regen_kinesisanalytics_shapes.prepare}),
     (regen_kinesisvideo_shapes, "kinesisvideo/2017-09-30", "kinesisvideo-request-shapes.json", {}),
     (regen_s3vectors_shapes, "s3vectors/2025-07-15", "s3vectors-request-shapes.json", {}),
+    (regen_cloudwatch_shapes, "cloudwatch/2010-08-01", "cloudwatch-request-shapes.json",
+     {"prepare": regen_cloudwatch_shapes.prepare, "extend": regen_cloudwatch_shapes.readings}),
     (regen_sagemaker_endpoint_config_shapes, "sagemaker/2017-07-24", "sagemaker-endpoint-config-request-shapes.json",
      {"prepare": regen_sagemaker_endpoint_config_shapes.async_inference_only}),
     (regen_sagemaker_runtime_shapes, "sagemaker-runtime/2017-05-13", "sagemaker-runtime-request-shapes.json",
@@ -774,6 +777,7 @@ def test_the_amplify_enums_take_the_recorded_order_and_refuse_a_stale_one():
     regen_kinesisvideo_shapes,
     regen_eventbridgev2_shapes,
     regen_s3vectors_shapes,
+    regen_cloudwatch_shapes,
     regen_sagemaker_endpoint_config_shapes,
     regen_sagemaker_runtime_shapes,
     regen_dynamodbstreams_shapes,

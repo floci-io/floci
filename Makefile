@@ -135,6 +135,8 @@
 # src/main/resources/aws/s3vectors-request-shapes.json, the S3 Vectors request constraints of the operations taking
 # an encryption configuration, an index mode, a logging status, a metadata configuration or a query, is generated from
 # botocore's S3 Vectors model by tools/aws/regen_s3vectors_shapes.py.
+# src/main/resources/aws/cloudwatch-request-shapes.json, the CloudWatch request constraints of the anomaly detector and
+# Contributor Insights rule operations, is generated from botocore's model by tools/aws/regen_cloudwatch_shapes.py.
 # src/main/resources/aws/sagemaker-runtime-request-shapes.json and sagemaker-endpoint-config-request-shapes.json, the
 # request constraints of InvokeEndpointAsync and of an endpoint configuration's AsyncInferenceConfig, are generated from
 # botocore's models by tools/aws/regen_sagemaker_runtime_shapes.py and regen_sagemaker_endpoint_config_shapes.py.
@@ -698,6 +700,7 @@ aws-data-sync-botocore: ## Regenerate only the AWS data derived from botocore, s
 	$(PYTHON) tools/aws/regen_kinesisanalytics_shapes.py
 	$(PYTHON) tools/aws/regen_kinesisvideo_shapes.py
 	$(PYTHON) tools/aws/regen_s3vectors_shapes.py
+	$(PYTHON) tools/aws/regen_cloudwatch_shapes.py
 	$(PYTHON) tools/aws/regen_sagemaker_endpoint_config_shapes.py
 	$(PYTHON) tools/aws/regen_sagemaker_runtime_shapes.py
 	$(PYTHON) tools/aws/regen_payment_cryptography_shapes.py
@@ -979,6 +982,10 @@ aws-data-check-botocore: ## The AWS data derived from botocore must match a fres
 	}
 	@$(PYTHON) tools/aws/regen_s3vectors_shapes.py --check || { \
 		echo "error: S3 Vectors request shapes are out of date; run 'make aws-data-sync'."; \
+		exit 1; \
+	}
+	@$(PYTHON) tools/aws/regen_cloudwatch_shapes.py --check || { \
+		echo "error: CloudWatch request shapes are out of date; run 'make aws-data-sync'."; \
 		exit 1; \
 	}
 	@$(PYTHON) tools/aws/regen_sagemaker_endpoint_config_shapes.py --check || { \

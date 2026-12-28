@@ -84,6 +84,8 @@ public class CloudWatchMetricsJsonHandler {
     private final OTelEnrichmentService otelEnrichment;
     private final ResourceMetricsConfigurationService resourceMetrics;
     private final InsightRuleReportService insightRuleReports;
+    private final CloudWatchDetectorsAndRulesHandler detectorsAndRules;
+    private final InsightRuleService insightRules;
 
     @Inject
     public CloudWatchMetricsJsonHandler(CloudWatchMetricsService metricsService,
@@ -92,7 +94,9 @@ public class CloudWatchMetricsJsonHandler {
                                         ObjectMapper objectMapper,
                                         OTelEnrichmentService otelEnrichment,
                                         ResourceMetricsConfigurationService resourceMetrics,
-                                        InsightRuleReportService insightRuleReports) {
+                                        InsightRuleReportService insightRuleReports,
+                                        CloudWatchDetectorsAndRulesHandler detectorsAndRules,
+                                        InsightRuleService insightRules) {
         this.metricsService = metricsService;
         this.dashboardsService = dashboardsService;
         this.metricStreamsService = metricStreamsService;
@@ -100,6 +104,8 @@ public class CloudWatchMetricsJsonHandler {
         this.otelEnrichment = otelEnrichment;
         this.resourceMetrics = resourceMetrics;
         this.insightRuleReports = insightRuleReports;
+        this.detectorsAndRules = detectorsAndRules;
+        this.insightRules = insightRules;
     }
 
     public Response handle(String action, JsonNode request, String region) {
@@ -144,9 +150,12 @@ public class CloudWatchMetricsJsonHandler {
             case "UpdateResourceMetricsConfiguration" -> resourceMetricsConfigurationResponse(resourceMetrics.update(
                     region, resourceArn(request), metricSelections(request.path("MetricSelections"))));
             case "DeleteResourceMetricsConfiguration" -> handleDeleteResourceMetricsConfiguration(request, region);
-            default -> Response.status(400)
-                    .entity(new AwsErrorResponse("UnsupportedOperation", "Operation " + action + " is not supported by CloudWatch JSON."))
-                    .build();
+            default -> detectorsAndRules.handle(normalizedAction, request, region)
+                    .map(answer -> Response.ok(answer).build())
+                    .orElseGet(() -> Response.status(400)
+                            .entity(new AwsErrorResponse("UnsupportedOperation",
+                                    "Operation " + action + " is not supported by CloudWatch JSON."))
+                            .build());
         };
     }
 
@@ -776,6 +785,8 @@ public class CloudWatchMetricsJsonHandler {
             tags = dashboardsService.listTagsForResource(arn, region);
         } else if (CloudWatchMetricStreamsService.isMetricStreamArn(arn)) {
             tags = metricStreamsService.listTagsForResource(arn, region);
+        } else if (InsightRuleService.isInsightRuleArn(arn)) {
+            tags = insightRules.listTagsForResource(arn, region);
         } else {
             tags = metricsService.listTagsForResource(arn, region);
         }
@@ -797,6 +808,8 @@ public class CloudWatchMetricsJsonHandler {
             dashboardsService.tagResource(arn, tags, region);
         } else if (CloudWatchMetricStreamsService.isMetricStreamArn(arn)) {
             metricStreamsService.tagResource(arn, tags, region);
+        } else if (InsightRuleService.isInsightRuleArn(arn)) {
+            insightRules.tagResource(arn, tags, region);
         } else {
             metricsService.tagResource(arn, tags, region);
         }
@@ -816,6 +829,8 @@ public class CloudWatchMetricsJsonHandler {
             dashboardsService.untagResource(arn, keys, region);
         } else if (CloudWatchMetricStreamsService.isMetricStreamArn(arn)) {
             metricStreamsService.untagResource(arn, keys, region);
+        } else if (InsightRuleService.isInsightRuleArn(arn)) {
+            insightRules.untagResource(arn, keys, region);
         } else {
             metricsService.untagResource(arn, keys, region);
         }
@@ -1296,7 +1311,7 @@ public class CloudWatchMetricsJsonHandler {
     /**
      * Parse a JsonNode that may be a numeric epoch (long/double) or an ISO-8601 string.
      */
-    private Instant parseInstantNode(JsonNode node) {
+    static Instant parseInstantNode(JsonNode node) {
         if (node == null || node.isMissingNode() || node.isNull()) return null;
         if (node.isNumber()) {
             BigDecimal seconds = node.decimalValue();
@@ -1306,7 +1321,7 @@ public class CloudWatchMetricsJsonHandler {
         return parseInstant(JsonNodes.asText(node, null));
     }
 
-    private Instant parseInstant(String value) {
+    private static Instant parseInstant(String value) {
         if (value == null || value.isBlank()) return null;
         try {
             return Instant.parse(value);
