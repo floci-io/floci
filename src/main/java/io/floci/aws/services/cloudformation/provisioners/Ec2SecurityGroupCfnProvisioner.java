@@ -84,7 +84,9 @@ public class Ec2SecurityGroupCfnProvisioner implements CfnResourceProvisioner {
     public void provision(StackResource r, JsonNode props, ProvisionContext ctx) {
         Map<String, String> desiredTags = ctx.resolveTags(props, "Tags");
         Ec2Tags.validatedTags(desiredTags);
-        CloudFormationTemplateEngine engine = ctx.engine();
+        // Read before the group is created, so a rule that is refused leaves no group behind.
+        List<IpPermission> ingressRules = declaredRules(props, "SecurityGroupIngress", ctx.engine());
+        List<IpPermission> egressRules = declaredRules(props, "SecurityGroupEgress", ctx.engine());
         String region = ctx.region();
         String groupName = ctx.resolveOptional(props, "GroupName");
         if (groupName == null || groupName.isBlank()) {
@@ -122,9 +124,9 @@ public class Ec2SecurityGroupCfnProvisioner implements CfnResourceProvisioner {
         // that the template no longer declares. Ownership is scoped by the keys recorded in the
         // internal attributes, so a rule owned by a standalone resource is never revoked here.
         UnaryOperator<String> peerGroupId = peerGroupIdResolver(region, sg.getVpcId());
-        RulePlan ingress = planRules(props, "SecurityGroupIngress", sg.getIpPermissions(), engine, peerGroupId,
+        RulePlan ingress = planRules(ingressRules, sg.getIpPermissions(), peerGroupId,
                 r.getAttributes().get(INGRESS_RULES_ATTR));
-        RulePlan egress = planRules(props, "SecurityGroupEgress", sg.getIpPermissionsEgress(), engine, peerGroupId,
+        RulePlan egress = planRules(egressRules, sg.getIpPermissionsEgress(), peerGroupId,
                 r.getAttributes().get(EGRESS_RULES_ATTR));
         // AWS updates Tags in place and keeps a tag added outside the stack, so a reused group has
         // only the keys the last deployment wrote removed; a new group carries no tags yet.
@@ -217,6 +219,18 @@ public class Ec2SecurityGroupCfnProvisioner implements CfnResourceProvisioner {
     private record RulePlan(List<IpPermission> authorize, List<IpPermission> revoke, Set<String> declaredKeys) {
     }
 
+    /** One direction's inline rules as the template declares them. */
+    private static List<IpPermission> declaredRules(JsonNode props, String property,
+                                                    CloudFormationTemplateEngine engine) {
+        List<IpPermission> declared = new ArrayList<>();
+        if (props != null && props.has(property)) {
+            for (JsonNode rule : props.get(property)) {
+                declared.add(Ec2SecurityGroupRuleCfnProvisioner.toIpPermission(rule, engine));
+            }
+        }
+        return declared;
+    }
+
     /**
      * Plans one direction's inline rules: authorizes each declared rule whose source the group does
      * not already carry (one call per rule so a reject cannot take its siblings down), and revokes a rule this
@@ -224,15 +238,8 @@ public class Ec2SecurityGroupCfnProvisioner implements CfnResourceProvisioner {
      * resource declared were recorded in {@code storedKeys}, so only its own rules are revoked; a
      * rule a standalone SecurityGroupIngress/Egress resource added is never in that set.
      */
-    private static RulePlan planRules(JsonNode props, String property, List<IpPermission> existing,
-                                      CloudFormationTemplateEngine engine, UnaryOperator<String> peerGroupId,
-                                      String storedKeys) {
-        List<IpPermission> declared = new ArrayList<>();
-        if (props != null && props.has(property)) {
-            for (JsonNode rule : props.get(property)) {
-                declared.add(Ec2SecurityGroupRuleCfnProvisioner.toIpPermission(rule, engine));
-            }
-        }
+    private static RulePlan planRules(List<IpPermission> declared, List<IpPermission> existing,
+                                      UnaryOperator<String> peerGroupId, String storedKeys) {
         Set<String> declaredKeys = new LinkedHashSet<>();
         for (IpPermission perm : declared) {
             declaredKeys.add(permissionKey(perm, peerGroupId));
