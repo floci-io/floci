@@ -38,7 +38,7 @@ class SchedulerUniversalSdkActionIntegrationTest {
 
     private SchedulerTestHarness harness;
     private final List<String> tables = new ArrayList<>();
-    private final List<String> groups = new ArrayList<>();
+    private final List<String> apis = new ArrayList<>();
 
     @BeforeEach
     void createHarness() {
@@ -50,7 +50,7 @@ class SchedulerUniversalSdkActionIntegrationTest {
     void cleanUp() {
         harness.cleanUp();
         tables.forEach(table -> ddb("DeleteTable", "{\"TableName\":\"" + table + "\"}"));
-        groups.forEach(group -> given().when().delete("/schedule-groups/" + group));
+        apis.forEach(api -> given().when().delete("/restapis/" + api));
     }
 
     @Test
@@ -71,18 +71,20 @@ class SchedulerUniversalSdkActionIntegrationTest {
 
     @Test
     void aRestJsonActionIsCalledThroughItsPathQueryAndBody() {
-        String group = uniqueName("usdk-group");
-        groups.add(group);
+        String name = uniqueName("usdk-api");
+        harness.fireOnce("arn:aws:scheduler:::aws-sdk:apigateway:createRestApi",
+                "{\"Name\":\"" + name + "\",\"Tags\":{\"team\":\"a b\",\"kept\":\"1\"}}", null);
+        String id = given().when().get("/restapis").then().statusCode(200)
+                .extract().path("item.find { it.name == '" + name + "' }.id");
+        apis.add(id);
+        Map<String, String> tagsBefore = apiTags(id);
 
-        harness.fireOnce("arn:aws:scheduler:::aws-sdk:scheduler:createScheduleGroup",
-                "{\"Name\":\"" + group + "\",\"Tags\":[{\"Key\":\"team\",\"Value\":\"a b\"}]}", null);
-        String arn = given().when().get("/schedule-groups/" + group).then().statusCode(200).extract().path("Arn");
-        Map<String, String> tagsBefore = schedulerService.getScheduleGroupTags(group, REGION);
-        harness.fireOnce("arn:aws:scheduler:::aws-sdk:scheduler:untagResource",
-                "{\"ResourceArn\":\"" + arn + "\",\"TagKeys\":[\"team\",\"other\"]}", null);
+        harness.fireOnce("arn:aws:scheduler:::aws-sdk:apigateway:untagResource",
+                "{\"ResourceArn\":\"arn:aws:apigateway:us-east-1::/restapis/" + id
+                        + "\",\"TagKeys\":[\"team\",\"other\"]}", null);
 
-        assertEquals(Map.of("team", "a b"), tagsBefore);
-        assertEquals(Map.of(), schedulerService.getScheduleGroupTags(group, REGION));
+        assertEquals(Map.of("team", "a b", "kept", "1"), tagsBefore);
+        assertEquals(Map.of("kept", "1"), apiTags(id));
     }
 
     @Test
@@ -90,11 +92,25 @@ class SchedulerUniversalSdkActionIntegrationTest {
         String dlqName = uniqueName("usdk-rest-dlq");
         String dlqUrl = harness.createQueue(dlqName);
 
-        harness.fireOnce("arn:aws:scheduler:::aws-sdk:scheduler:deleteScheduleGroup",
-                "{\"Name\":\"" + uniqueName("usdk-missing") + "\"}", dlqName);
+        harness.fireOnce("arn:aws:scheduler:::aws-sdk:apigateway:deleteRestApi",
+                "{\"RestApiId\":\"" + uniqueName("missing") + "\"}", dlqName);
 
         Message message = sqsService.receiveMessage(dlqUrl, 10, 30, 0, REGION).getFirst();
-        assertEquals("ResourceNotFoundException", message.getMessageAttributes().get("ERROR_CODE").getStringValue());
+        assertEquals("NotFoundException", message.getMessageAttributes().get("ERROR_CODE").getStringValue());
+    }
+
+    @Test
+    void anEmptyValueInThePathGoesToTheDeadLetterQueueAsAnInternalError() {
+        String dlqName = uniqueName("usdk-path-dlq");
+        String dlqUrl = harness.createQueue(dlqName);
+
+        harness.fireOnce("arn:aws:scheduler:::aws-sdk:apigateway:deleteRestApi", "{\"RestApiId\":\"\"}", dlqName);
+
+        Message message = sqsService.receiveMessage(dlqUrl, 10, 30, 0, REGION).getFirst();
+        assertEquals("AWS.Scheduler.InternalServerError",
+                message.getMessageAttributes().get("ERROR_CODE").getStringValue());
+        assertEquals("Unexpected error occurred while processing the request.",
+                message.getMessageAttributes().get("ERROR_MESSAGE").getStringValue());
     }
 
     @Test
@@ -107,5 +123,9 @@ class SchedulerUniversalSdkActionIntegrationTest {
 
         Message message = sqsService.receiveMessage(dlqUrl, 10, 30, 0, REGION).getFirst();
         assertEquals("ResourceNotFoundException", message.getMessageAttributes().get("ERROR_CODE").getStringValue());
+    }
+
+    private static Map<String, String> apiTags(String id) {
+        return given().when().get("/restapis/" + id).then().statusCode(200).extract().path("tags");
     }
 }

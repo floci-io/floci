@@ -14,6 +14,7 @@ import java.util.Base64;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 /**
  * The call an AWS JSON protocol service takes for an SDK action: its headers, and the body written from a request whose
@@ -115,18 +116,26 @@ record SdkJsonRequest(Map<String, List<String>> headers, JsonNode body, String s
 
     /** An SDK request writes a timestamp as ISO-8601 text, and an AWS JSON protocol as seconds since the epoch. */
     static JsonNode epochSeconds(JsonNode value) {
+        return instant(value).map(SdkJsonRequest::epochSeconds).orElse(value);
+    }
+
+    static JsonNode epochSeconds(Instant instant) {
+        if (instant.getNano() == 0) {
+            return NODES.numberNode(instant.getEpochSecond());
+        }
+        return NODES.numberNode(BigDecimal.valueOf(instant.getEpochSecond())
+                .add(BigDecimal.valueOf(instant.getNano(), 9).stripTrailingZeros()));
+    }
+
+    /** The time an SDK request writes as ISO-8601 text, empty for any other value, which is sent as it is. */
+    static Optional<Instant> instant(JsonNode value) {
         if (!value.isString()) {
-            return value;
+            return Optional.empty();
         }
         try {
-            Instant instant = OffsetDateTime.parse(value.stringValue()).toInstant();
-            if (instant.getNano() == 0) {
-                return NODES.numberNode(instant.getEpochSecond());
-            }
-            return NODES.numberNode(BigDecimal.valueOf(instant.getEpochSecond())
-                    .add(BigDecimal.valueOf(instant.getNano(), 9).stripTrailingZeros()));
-        } catch (DateTimeParseException e) {
-            return value;
+            return Optional.of(OffsetDateTime.parse(value.stringValue()).toInstant());
+        } catch (DateTimeParseException notATime) {
+            return Optional.empty();
         }
     }
 }

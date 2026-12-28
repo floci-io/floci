@@ -7,10 +7,8 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
-import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
-import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
@@ -19,6 +17,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -120,7 +119,7 @@ record SdkRestJsonRequest(String method, String target, Map<String, List<String>
         while (label.find()) {
             String value = labels.get(label.group(1));
             if (value == null || value.isEmpty()) {
-                throw new AwsException("ValidationException", "The request has no " + label.group(1) + ".", 400);
+                throw new IllegalArgumentException(label.group(1) + " cannot be empty.");
             }
             String encoded = label.group(2).isEmpty()
                     ? SigV4Canonicalization.uriEncode(value)
@@ -174,20 +173,13 @@ record SdkRestJsonRequest(String method, String target, Map<String, List<String>
 
     /** The text of a scalar outside the body, where a timestamp takes the format of its place unless its shape names one. */
     private static String text(JsonNode shapes, String shape, JsonNode value, String timestampFormat) {
-        if (!"timestamp".equals(type(shapes, shape)) || !value.isString()) {
-            return plain(value);
-        }
-        Instant instant;
-        try {
-            instant = OffsetDateTime.parse(value.stringValue()).toInstant();
-        } catch (DateTimeParseException e) {
-            return value.stringValue();
-        }
-        return switch (shapes.path(shape).path("timestampFormat").stringValue(timestampFormat)) {
-            case "unixTimestamp" -> SdkJsonRequest.epochSeconds(value).toString();
+        Optional<Instant> time = "timestamp".equals(type(shapes, shape))
+                ? SdkJsonRequest.instant(value) : Optional.empty();
+        return time.map(instant -> switch (shapes.path(shape).path("timestampFormat").stringValue(timestampFormat)) {
+            case "unixTimestamp" -> SdkJsonRequest.epochSeconds(instant).toString();
             case "rfc822" -> HTTP_DATE.format(instant);
             default -> DateTimeFormatter.ISO_INSTANT.format(instant);
-        };
+        }).orElseGet(() -> plain(value));
     }
 
     private static String plain(JsonNode value) {

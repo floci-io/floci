@@ -906,8 +906,15 @@ public class ScheduleInvoker {
             throw new UnsupportedOperationException(
                     "Scheduler: unsupported universal target action: " + serviceAction);
         }
-        sdkActions.call(service, action, params, region, new SdkActionCaller.Caller(
-                schedule.getTarget().getRoleArn(), UUID.randomUUID().toString().replace("-", "")));
+        try {
+            sdkActions.call(service, action, params, region, new SdkActionCaller.Caller(
+                    schedule.getTarget().getRoleArn(), UUID.randomUUID().toString().replace("-", "")));
+        } catch (IllegalArgumentException e) {
+            LOG.debugv(e, "Scheduler could not write the request of {0}", serviceAction);
+            // The status keeps the delivery from being retried, as on AWS.
+            throw new AwsException(ScheduleDispatcher.DEFAULT_ERROR_CODE,
+                    "Unexpected error occurred while processing the request.", 400);
+        }
         LOG.debugv("Scheduler called {0} (universal target)", serviceAction);
     }
 

@@ -53,10 +53,13 @@ class SdkRestJsonRequestTest {
 
     @Test
     void aRequestWithoutALabelIsRefused() {
-        AwsException error = assertThrows(AwsException.class, () -> request("scheduler", "getSchedule", "{}"));
+        IllegalArgumentException missing = assertThrows(IllegalArgumentException.class,
+                () -> request("scheduler", "getSchedule", "{}"));
+        IllegalArgumentException empty = assertThrows(IllegalArgumentException.class,
+                () -> request("scheduler", "getSchedule", "{\"Name\":\"\"}"));
 
-        assertEquals("ValidationException", error.getErrorCode());
-        assertEquals("The request has no Name.", error.getMessage());
+        assertEquals("Name cannot be empty.", missing.getMessage());
+        assertEquals("Name cannot be empty.", empty.getMessage());
     }
 
     @Test
