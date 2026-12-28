@@ -19,7 +19,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /** The date and time functions PostgreSQL does not have, with the examples of the Amazon Redshift documentation. */
 @QuarkusTest
 @EnabledIfSystemProperty(named = "nightly.checks.enabled", matches = "true")
-class RedshiftDateTimeFunctionsDockerNightlyIntegrationTest extends AbstractRedshiftSqlFunctionsDockerTest {
+class RedshiftDateTimeFunctionsDockerNightlyIntegrationTest extends RedshiftSqlFunctionsTestSupport {
 
     private Connection connect() throws SQLException {
         return connect("datetime");

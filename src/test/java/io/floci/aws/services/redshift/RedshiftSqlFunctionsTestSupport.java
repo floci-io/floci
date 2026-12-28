@@ -15,7 +15,7 @@ import java.sql.Statement;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** Shared Docker PostgreSQL 15 cluster setup and expression helper for Redshift SQL function tests. */
-abstract class AbstractRedshiftSqlFunctionsDockerTest {
+abstract class RedshiftSqlFunctionsTestSupport {
 
     @Inject
     RedshiftService service;

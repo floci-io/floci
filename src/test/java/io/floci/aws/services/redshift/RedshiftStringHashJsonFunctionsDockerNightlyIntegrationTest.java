@@ -20,7 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /** String, hash, and JSON text functions added to pg_catalog, checked against AWS Redshift examples. */
 @QuarkusTest
 @EnabledIfSystemProperty(named = "nightly.checks.enabled", matches = "true")
-class RedshiftStringHashJsonFunctionsDockerNightlyIntegrationTest extends AbstractRedshiftSqlFunctionsDockerTest {
+class RedshiftStringHashJsonFunctionsDockerNightlyIntegrationTest extends RedshiftSqlFunctionsTestSupport {
 
     private Connection connect() throws SQLException {
         return connect("strhashjson");
