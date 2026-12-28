@@ -1,6 +1,7 @@
 package io.floci.aws.core.storage;
 
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.storage.JournalTail.UnreadableRecordException;
 import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JavaType;
@@ -13,6 +14,7 @@ import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.EOFException;
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.charset.CharacterCodingException;
@@ -37,8 +39,8 @@ import java.util.function.Consumer;
  *   DELETE:       [0x04] [key]
  * </pre>
  *
- * <p>Replay stops at the first record that cannot be framed or decoded (a tail torn by a crash)
- * and cuts the file there, so records appended afterwards are not hidden behind the garbage.
+ * <p>Replay cuts off a last record that a crash left torn, so records appended afterwards are not hidden behind
+ * it. Any other record that cannot be read fails the load and leaves the file alone: good records may follow it.
  *
  * @param <E> the type of one map entry's value
  */
@@ -113,8 +115,8 @@ final class EntryJournal<E> {
     }
 
     /**
-     * Applies every readable record in order and returns how many were applied. A torn or
-     * undecodable tail ends replay and is cut off.
+     * Applies every record in order and returns how many were applied. A last record that a crash left torn is
+     * cut off; {@link JournalTail} fails the load for any other that cannot be read.
      *
      * @throws IOException when the file could not be read to its end: records past the failure
      *                     were not applied and are kept, so the caller must not empty the journal
@@ -131,43 +133,42 @@ final class EntryJournal<E> {
         long fileSize = Files.size(path);
         int replayed = 0;
         long consumed = 0;
+        long[] position = {0};
         try (DataInputStream in = new DataInputStream(new BufferedInputStream(Files.newInputStream(path)))) {
             while (consumed < fileSize) {
-                long[] position = {consumed + 1};
                 byte op = in.readByte();
+                position[0]++;
+                if (op < OP_PUT_ENTRY || op > OP_DELETE) {
+                    throw new UnreadableRecordException("unknown op byte " + op);
+                }
                 String key = readString(in, fileSize, position);
-                Change<E> change = switch (op) {
+                apply.accept(switch (op) {
                     case OP_PUT_ENTRY -> {
                         String entryKey = readString(in, fileSize, position);
-                        byte[] value = readFrame(in, fileSize, position);
-                        E decoded = value == null ? null : mapper.readValue(value, entryType);
-                        yield decoded == null || entryKey == null || key == null
-                                ? null : new PutEntry<>(key, entryKey, decoded);
+                        E value = mapper.readValue(readFrame(in, fileSize, position), entryType);
+                        if (value == null) {
+                            throw new UnreadableRecordException("an entry's value is null");
+                        }
+                        yield new PutEntry<>(key, entryKey, value);
                     }
-                    case OP_REMOVE_ENTRY -> {
-                        String entryKey = readString(in, fileSize, position);
-                        yield entryKey == null || key == null ? null : new RemoveEntry<>(key, entryKey);
-                    }
+                    case OP_REMOVE_ENTRY -> new RemoveEntry<>(key, readString(in, fileSize, position));
                     case OP_PUT -> {
-                        byte[] value = readFrame(in, fileSize, position);
-                        Map<String, E> decoded = value == null ? null : mapper.readValue(value, entriesType);
-                        // A null map, or one holding a null key or value, cannot be stored: the
-                        // record is as unreadable as a torn one.
-                        yield decoded == null || key == null || hasNull(decoded) ? null : new Put<>(key, decoded);
+                        Map<String, E> value = mapper.readValue(readFrame(in, fileSize, position), entriesType);
+                        if (value == null || hasNull(value)) {
+                            throw new UnreadableRecordException("a map is null or holds a null");
+                        }
+                        yield new Put<>(key, value);
                     }
-                    case OP_DELETE -> key == null ? null : new Delete<>(key);
-                    default -> null;
-                };
-                if (change == null) {
-                    LOG.warnv("Unreadable record at offset {0} of {1}, stopping replay", consumed, path);
-                    break;
-                }
-                apply.accept(change);
+                    default -> new Delete<>(key);
+                });
                 consumed = position[0];
                 replayed++;
             }
-        } catch (EOFException | JacksonException e) {
-            LOG.warnv("{0} is unreadable from offset {1}: {2}", path, consumed, e.getMessage());
+        } catch (EOFException e) {
+            LOG.debugv("{0} ends inside the record at offset {1}", path, consumed);
+        } catch (UnreadableRecordException | JacksonException e) {
+            JournalTail.requireUnwritten(path.toAbsolutePath().getParent().getFileName().toString(), path, consumed,
+                    position[0], e);
         }
         if (consumed < fileSize) {
             cutTail(consumed, fileSize);
@@ -287,12 +288,8 @@ final class EntryJournal<E> {
         return false;
     }
 
-    /** Reads one frame as strict UTF-8, or {@code null} when it is torn or not valid UTF-8. */
     private static String readString(DataInputStream in, long fileSize, long[] position) throws IOException {
         byte[] bytes = readFrame(in, fileSize, position);
-        if (bytes == null) {
-            return null;
-        }
         try {
             // A lenient decode would swap bad bytes for U+FFFD and apply the change to another key.
             return StandardCharsets.UTF_8.newDecoder()
@@ -301,23 +298,25 @@ final class EntryJournal<E> {
                     .decode(ByteBuffer.wrap(bytes))
                     .toString();
         } catch (CharacterCodingException e) {
-            return null;
+            throw new UnreadableRecordException("a key is not UTF-8");
         }
     }
 
-    /** Reads one length-prefixed frame, or {@code null} when its length runs past the file. */
+    /**
+     * Reads one length-prefixed frame and moves {@code position} to its end.
+     *
+     * @throws EOFException when the file ends before the frame does
+     */
     private static byte[] readFrame(DataInputStream in, long fileSize, long[] position) throws IOException {
-        if (fileSize - position[0] < 4) {
-            return null;
-        }
         int length = in.readInt();
-        if (length < 0 || length > fileSize - position[0] - 4) {
-            return null;
+        if (length < 0) {
+            throw new UnreadableRecordException("negative length " + length);
         }
-        byte[] bytes = in.readNBytes(length);
-        if (bytes.length != length) {
-            return null;
+        if (length > fileSize - position[0] - 4) {
+            throw new EOFException();
         }
+        byte[] bytes = new byte[length];
+        in.readFully(bytes);
         position[0] += 4 + length;
         return bytes;
     }
@@ -328,7 +327,8 @@ final class EntryJournal<E> {
             LOG.warnv("Cut {0} unreadable bytes from the end of {1} at offset {2}; the records in them are lost",
                     fileSize - lastGoodOffset, path, lastGoodOffset);
         } catch (IOException e) {
-            LOG.errorv(e, "Failed to cut the unreadable tail of {0}", path);
+            // A record appended behind the tail would make it one that the next load refuses.
+            throw new UncheckedIOException("Failed to cut the unreadable tail of " + path, e);
         }
     }
 }

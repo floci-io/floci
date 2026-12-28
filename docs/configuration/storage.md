@@ -63,6 +63,10 @@ When a checkpoint or background compaction recovers pending removals after a fai
 
 This also applies to the journaled stores under `persistent` mode described above.
 
+## A `journal.wal` that cannot be read
+
+In `wal` mode, Rekognition's indexed faces, Security Hub findings and DynamoDB items kept per table are journaled in the `journal.wal` of the store's folder. When it holds a record that cannot be read, for example because a newer version wrote it, Floci does not open the store and leaves its files as they are. It then does not start, or, when the store is opened by the first request to its service, answers the requests that need it with an error. The log names the journal and the place in it. Start the newer version again, or stop Floci and move the journal away to go on without the changes in it. This also applies to a journal left behind when the mode was changed. Only what a crash leaves at the end, an incomplete record or one that is zero from some byte on, is cut off.
+
 ## Versioned regional datasets
 
 Services using the shared regional storage view keep new data in a versioned dataset under
