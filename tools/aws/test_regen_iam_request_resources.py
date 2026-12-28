@@ -3554,28 +3554,50 @@ def test_resource_keys_are_the_reference_keys_a_member_of_the_types_shape_names(
         "ec2:NetworkInterfaceID": {"member": "NetworkInterfaceId"}, "ec2:Vpc": {"member": "VpcId", "arn": "vpc"}}}}
 
 
-def test_an_arn_key_no_member_names_is_the_member_named_as_the_key_with_arn_after_it(monkeypatch):
+def test_an_arn_key_no_member_names_is_the_member_botocore_documents_as_the_arn_of_its_type(monkeypatch):
+    def documented(text):
+        return {"shape": "String", "documentation": f"<p>{text}</p>"}
+
     model = {"shapes": {
         "ServiceDeployment": {"type": "structure", "members": {
-            "serviceDeploymentArn": {"shape": "String"}, "clusterArn": {"shape": "String"},
-            "serviceArn": {"shape": "String"}, "alarmArn": {"shape": "Names"}}},
+            "serviceDeploymentArn": documented("The ARN of the service deployment."),
+            "clusterArn": documented("The ARN of the cluster that hosts the service."),
+            "serviceArn": documented("The ARN of the service for this service deployment."),
+            "hostArn": documented("The Amazon Resource Name (ARN) of the cluster placement group in which it ran."),
+            "taskSetArn": documented("The ARN of the deployment it replaced."),
+            "alarmArn": {"shape": "Names", "documentation": "<p>The ARN of the alarm.</p>"}}},
         "String": {"type": "string"}, "Names": {"type": "list", "member": {"shape": "String"}}}}
     monkeypatch.setattr(r, "load_models", lambda data, clients: {"ecs": model})
     monkeypatch.setattr(r, "RECORD_KEY_SOURCES", {})
+
+    def arn(kind):
+        return f"arn:${{Partition}}:ecs:${{Region}}:${{Account}}:{kind}/${{Name}}"
+
+    keys = ["ecs:cluster", "ecs:service", "ecs:PlacementGroup", "ecs:task-set", "ecs:alarm", "ecs:gateway"]
     document = {"Name": "ecs", "ConditionKeys": [
         {"Name": "ecs:cluster", "Types": ["ARN"]}, {"Name": "ecs:service", "Types": ["String"]},
+        {"Name": "ecs:PlacementGroup", "Types": ["ARN"]}, {"Name": "ecs:task-set", "Types": ["ARN"]},
         {"Name": "ecs:alarm", "Types": ["ARN"]}, {"Name": "ecs:gateway", "Types": ["ARN"]}],
-        "Resources": [{"Name": "service-deployment",
-                       "ARNFormats": ["arn:${Partition}:ecs:${Region}:${Account}:service-deployment/${Id}"],
-                       "ConditionKeys": ["aws:ResourceTag/${TagKey}", "ecs:cluster", "ecs:service", "ecs:alarm",
-                                         "ecs:gateway"]}]}
-    # The member holds the ARN the key gives, read as it stands; a key typed as no ARN, a list member and an ARN key
-    # no such member names are left out.
-    expected = {"ecs": {"service-deployment": {"ecs:cluster": {"member": "clusterArn"}}}}
+        "Resources": [{"Name": "service-deployment", "ARNFormats": [arn("service-deployment")],
+                       "ConditionKeys": ["aws:ResourceTag/${TagKey}", *keys]},
+                      *({"Name": kind, "ARNFormats": [arn(kind)]}
+                        for kind in ("cluster", "service", "placement-group", "task-set", "alarm"))]}
+    # The member botocore documents as the ARN of the type the key names holds the ARN the key gives, read as it
+    # stands, whatever its name: "the cluster placement group" is a placement group. A key typed as no ARN, a member
+    # documented as another type's ARN (`taskSetArn`, the deployment's), a list member and a key no member is
+    # documented for are left out.
+    expected = {"ecs": {"service-deployment": {"ecs:cluster": {"member": "clusterArn"},
+                                               "ecs:PlacementGroup": {"member": "hostArn"}}}}
     assert r.resource_keys([document], Path("."), {"ecs": ["ecs"]}) == expected
     # In a namespace STRUCTURE_KEYS opts in, the member holding the ARN goes before a structure's reading.
     monkeypatch.setattr(r, "STRUCTURE_KEYS", ("ecs",))
     assert r.resource_keys([document], Path("."), {"ecs": ["ecs"]}) == expected
+    # Two members documented as one type's ARN name none of them.
+    monkeypatch.setattr(r, "STRUCTURE_KEYS", ())
+    members = model["shapes"]["ServiceDeployment"]["members"]
+    members["hostClusterArn"] = documented("The ARN of the cluster that hosts it.")
+    assert r.resource_keys([document], Path("."), {"ecs": ["ecs"]}) == {
+        "ecs": {"service-deployment": {"ecs:PlacementGroup": {"member": "hostArn"}}}}
 
 
 def test_a_key_no_member_names_may_name_a_field_of_a_structure_the_types_shape_holds(monkeypatch):

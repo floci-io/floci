@@ -1151,9 +1151,11 @@ resource type in the Service Authorization Reference (`ListClusters`, `ListServi
 `DeregisterTaskDefinition`, the account settings) is checked on `*`. The roles a request passes are checked as
 `iam:PassRole` and the tags it sets as `ecs:TagResource`. A service deployment or revision carries `ecs:cluster` and
 `ecs:service`, the ARNs of the cluster and the service it belongs to, as its record holds them in `clusterArn` and
-`serviceArn`, so a grant conditioned on another cluster or service reaches none of its deployments or revisions. The
-same keys of a daemon's deployments and revisions, `ecs:cluster` and `ecs:daemon`, are in the generated table, but
-Floci serves no daemons.
+`serviceArn`, so a grant conditioned on another cluster or service reaches none of its deployments or revisions. A
+daemon deployment's `ecs:cluster` and a daemon revision's `ecs:cluster` and `ecs:daemon` are in the generated table,
+but Floci serves no daemons. A daemon deployment's `ecs:daemon` is not, as ECS's `DaemonDeployment` holds the ARNs of
+its daemon revisions and not the daemon's, and neither is a gateway route's `ecs:gateway`, as ECS's `GatewayRoute`
+holds no gateway's ARN and no source says the key is the gateway holding the route; Floci serves neither.
 
 ## Configuration
 
