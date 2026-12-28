@@ -3794,8 +3794,9 @@ def test_a_key_of_what_is_associated_with_a_resource_reads_the_list_an_operation
         "KeyId": {"shape": "String", "documentation": "<p>Lists aliases of a KMS key.</p>"}}}}
     monkeypatch.setattr(r, "load_models", lambda data, clients: {"svc": {"operations": operations,
                                                                          "shapes": reworded}})
-    with pytest.raises(ValueError, match="answers 0 lists of AliasName .* properties.json names for "
-                                         "svc:ResourceAliases"):
+    with pytest.raises(ValueError, match="answers no list for a request of only what is associated with the "
+                                         "specified resource of a type svc lists svc:ResourceAliases on, which "
+                                         "properties.json names"):
         r.resource_keys([document], Path("."), {"svc": ["svc"]})
     # A policy type naming neither both policies nor identity policies alone is refused.
     for entries, reworded_type in (("associations", "Key policies only"), ("properties", "Some policies")):
@@ -3813,6 +3814,56 @@ def test_a_key_of_what_is_associated_with_a_resource_reads_the_list_an_operation
     monkeypatch.setattr(r, "load_models", lambda data, clients: {"svc": {"operations": doubled, "shapes": shapes}})
     with pytest.raises(ValueError, match="answers 2 lists of AliasName"):
         r.resource_keys([document], Path("."), {"svc": ["svc"]})
+
+
+def test_a_key_of_what_is_associated_with_a_resource_is_held_by_the_type_its_listing_names(monkeypatch, tmp_path):
+    source = tmp_path / "associations.json"
+    source.write_text(json.dumps({"associations": [
+        {"key": "svc:ResourceAliases", "plural": "aliases", "kind": "alias", "held": "name"}]}), encoding="utf-8")
+    # A namespace with no record source of its own.
+    monkeypatch.setattr(r, "RECORD_KEY_SOURCES", {})
+    monkeypatch.setattr(r, "ASSOCIATION_KEY_SOURCES", {"svc": (source, "associations")})
+    listing = "<p>The <code>keyARN</code> for which you want to list all aliases.</p>"
+    shapes = {
+        "ListAliasesInput": {"type": "structure", "members": {
+            "KeyArn": {"shape": "String", "documentation": listing}, "NextToken": {"shape": "String"}}},
+        "ListAliasesOutput": {"type": "structure", "members": {
+            "Aliases": {"shape": "Aliases"}, "NextToken": {"shape": "String"}}},
+        "Aliases": {"type": "list", "member": {"shape": "Alias"}},
+        "Alias": {"type": "structure", "members": {"AliasName": {"shape": "String"}, "KeyArn": {"shape": "String"}}},
+        "Key": {"type": "structure", "members": {"KeyArn": {"shape": "String"}, "KeyState": {"shape": "String"}}},
+        "String": {"type": "string"}}
+    operations = {"ListAliases": {"input": {"shape": "ListAliasesInput"}, "output": {"shape": "ListAliasesOutput"}}}
+    monkeypatch.setattr(r, "load_models", lambda data, clients: {"svc": {"operations": operations, "shapes": shapes}})
+    document = {"Name": "svc", "ConditionKeys": [], "Resources": [
+        {"Name": "alias", "ARNFormats": ["arn:${Partition}:svc:${Region}:${Account}:alias/${Alias}"],
+         "ConditionKeys": ["svc:ResourceAliases"]},
+        {"Name": "key", "ARNFormats": ["arn:${Partition}:svc:${Region}:${Account}:key/${KeyId}"],
+         "ConditionKeys": ["aws:ResourceTag/${TagKey}", "svc:KeyState", "svc:ResourceAliases"]}]}
+    # The key holds the names of the aliases listed for it beside the key its shape names a member of; the alias, which
+    # the listing names nothing of, holds none.
+    assert r.resource_keys([document], Path("."), {"svc": ["svc"]}) == {"svc": {"key": {
+        "svc:KeyState": {"member": "KeyState"}, "svc:ResourceAliases": {"member": "Aliases.AliasName"}}}}
+    # A key its shape names a member of and its listing gives too is read two ways, which is refused.
+    named = {**shapes, "Key": {"type": "structure", "members": {"ResourceAliases": {"shape": "String"}}}}
+    monkeypatch.setattr(r, "load_models", lambda data, clients: {"svc": {"operations": operations, "shapes": named}})
+    with pytest.raises(ValueError, match="svc:ResourceAliases on svc's key is read as .* and as .*, not one way"):
+        r.resource_keys([document], Path("."), {"svc": ["svc"]})
+    # A listing whose member names no type the key is listed on gives no type the key, which is refused.
+    named = {**shapes, "ListAliasesInput": {"type": "structure", "members": {
+        "TargetArn": {"shape": "String", "documentation": listing}}}}
+    monkeypatch.setattr(r, "load_models", lambda data, clients: {"svc": {"operations": operations, "shapes": named}})
+    with pytest.raises(ValueError, match="answers no list .* of a type svc lists svc:ResourceAliases on"):
+        r.resource_keys([document], Path("."), {"svc": ["svc"]})
+
+
+def test_the_vendored_table_reads_the_aliases_of_a_payment_cryptography_key():
+    table = json.loads(r.OUTPUT.read_text(encoding="utf-8"))
+    # Payment Cryptography's alias, whose ARN names no key, holds no such key.
+    assert table["resourceKeys"]["payment-cryptography"] == {
+        "key": {"payment-cryptography:ResourceAliases": {"member": "Aliases.AliasName"}}}
+    assert table["resourceKeys"]["kms"]["key"]["kms:ResourceAliases"] == {
+        "member": "Aliases.AliasName", "identityPoliciesOnly": True}
 
 
 def test_a_resource_tag_key_its_abac_source_gives_identity_policies_alone_is_read_by_them_alone(monkeypatch, tmp_path):

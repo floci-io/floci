@@ -8,6 +8,9 @@ import io.floci.aws.testing.EventStreamMessages;
 import io.floci.aws.testing.EventStreamMessages.Message;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -18,6 +21,7 @@ import java.time.Duration;
 import java.util.List;
 import java.util.function.LongFunction;
 
+import static io.floci.aws.testing.EventStreamMessages.records;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -80,6 +84,49 @@ class S3SelectStreamingTest {
                 JSON_IN, CSV_OUT);
 
         assertEquals("1\n2\n", records(events));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"\t", "&#9;", "&#x9;", "<![CDATA[\t]]>"})
+    void aTabIsTheOutputDelimiterHoweverTheRequestWritesIt(String tab) throws IOException {
+        List<Message> events = select(bytes("Alice,30\n"), "SELECT * FROM S3Object", CSV_NONE,
+                "<CSV><FieldDelimiter>" + tab + "</FieldDelimiter></CSV>");
+
+        assertEquals("Alice\t30\n", records(events));
+    }
+
+    /** The object holds a comma, a tab, a quote and a semicolon inside its values. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '~', value = {
+        "SELECT * FROM S3Object | <CSV/> | ~\"a,b\",c\td\n\"e\"\"f\",g;h\n~",
+        "SELECT * FROM S3Object | <CSV><FieldDelimiter/><RecordDelimiter/></CSV>"
+                + " | ~\"a,b\",c\td\n\"e\"\"f\",g;h\n~",
+        "SELECT * FROM S3Object | <CSV><FieldDelimiter>\t</FieldDelimiter></CSV>"
+                + " | ~a,b\t\"c\td\"\n\"e\"\"f\"\tg;h\n~",
+        "SELECT * FROM S3Object | <CSV><FieldDelimiter>::</FieldDelimiter></CSV>"
+                + " | ~a,b::c\td\n\"e\"\"f\"::g;h\n~",
+        "SELECT * FROM S3Object | <CSV><RecordDelimiter>;</RecordDelimiter></CSV>"
+                + " | ~\"a,b\",c\td;\"e\"\"f\",\"g;h\";~",
+        "SELECT COUNT(*), MAX(s.one) FROM S3Object s | <CSV><FieldDelimiter>\t</FieldDelimiter></CSV>"
+                + " | ~2\t\"e\"\"f\"\n~"
+    })
+    void aValueIsQuotedForTheDelimitersTheOutputUses(String expression, String output, String expected)
+            throws IOException {
+        String csv = "one,two\n\"a,b\",c\td\n\"e\"\"f\",g;h\n";
+        String json = "{\"one\":\"a,b\",\"two\":\"c\\td\"}\n{\"one\":\"e\\\"f\",\"two\":\"g;h\"}\n";
+
+        assertEquals(expected, records(select(bytes(csv), expression, CSV_USE, output)));
+        assertEquals(expected, records(select(bytes(json), expression, JSON_IN, output)));
+    }
+
+    @Test
+    void theInputDelimitersAreNotTheOutputs() throws IOException {
+        String commas = "<CSV><RecordDelimiter>\n</RecordDelimiter><FieldDelimiter>,</FieldDelimiter></CSV>";
+        String pipes = "<CSV><RecordDelimiter>;</RecordDelimiter><FieldDelimiter>|</FieldDelimiter></CSV>";
+
+        assertEquals("Alice|30;", records(select(bytes("Alice,30\n"), "SELECT * FROM S3Object", commas, pipes)));
+        assertEquals(S3SelectOutput.of("CSV"),
+                S3SelectOutput.of("CSV", S3SelectRequests.body("SELECT * FROM S3Object", pipes, CSV_OUT)));
     }
 
     @Test
@@ -310,16 +357,6 @@ class S3SelectStreamingTest {
         String stats = events.stream().filter(event -> "Stats".equals(event.type())).findFirst().orElseThrow().text();
         int start = stats.indexOf("<" + name + ">") + name.length() + 2;
         return Long.parseLong(stats.substring(start, stats.indexOf("</" + name + ">")));
-    }
-
-    private static String records(List<Message> events) {
-        StringBuilder records = new StringBuilder();
-        for (Message event : events) {
-            if ("Records".equals(event.type())) {
-                records.append(new String(event.payload(), StandardCharsets.UTF_8));
-            }
-        }
-        return records.toString();
     }
 
     private static byte[] bytes(String text) {

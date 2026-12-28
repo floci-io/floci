@@ -69,7 +69,7 @@ public class ScheduleDispatcher implements Resettable {
 
     static final int DEFAULT_MAXIMUM_EVENT_AGE_SECONDS = 86400;
     static final int DEFAULT_MAXIMUM_RETRY_ATTEMPTS = 185;
-    private static final String DEFAULT_ERROR_CODE = "AWS.Scheduler.InternalServerError";
+    static final String DEFAULT_ERROR_CODE = "AWS.Scheduler.InternalServerError";
     private static final String EXHAUSTED_BY_ATTEMPTS = "MaximumRetryAttempts";
     private static final String EXHAUSTED_BY_AGE = "MaximumEventAgeInSeconds";
 

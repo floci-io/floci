@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Base64Url;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.MediaTypes;
+import io.floci.aws.services.cognito.CognitoUiCustomizations.Logo;
 import io.floci.aws.services.cognito.model.CognitoAuthorizationCode;
 import io.floci.aws.services.cognito.model.CognitoAuthorizationTransaction;
 import io.floci.aws.services.cognito.model.CognitoUser;
@@ -109,7 +110,7 @@ public class CognitoOAuthController {
                               @QueryParam("login_hint") String loginHint,
                               @CookieParam(SESSION_COOKIE) String sessionId) {
         AuthorizationRequest request = new AuthorizationRequest(responseType, clientId, redirectUri, scope,
-                relyingPartyState, nonce, codeChallenge, codeChallengeMethod, loginHint);
+                relyingPartyState, nonce, codeChallenge, codeChallengeMethod, loginHint, lang(requestContext));
         String provider = trimToNull(providerName);
         if (provider == null || COGNITO_PROVIDER.equals(provider)) {
             return authorizeWithManagedLogin(requestContext, request, sessionId, provider != null);
@@ -152,6 +153,29 @@ public class CognitoOAuthController {
                 .build();
     }
 
+    /** The language the browser asked the pages in, which AWS carries from page to page. */
+    private static String lang(ContainerRequestContext context) {
+        return context.getUriInfo().getQueryParameters().getFirst("lang");
+    }
+
+    /** The logo of a classic hosted UI customization, at the {@code ImageUrl} GetUICustomization gives. */
+    @GET
+    @Path("/cognito-idp/{poolId}/{clientId}/{version}/assets/images/image.jpg")
+    public Response logo(@PathParam("poolId") String poolId, @PathParam("clientId") String clientId,
+                         @PathParam("version") String version) {
+        Optional<Logo> logo;
+        try {
+            logo = cognitoService.uiCustomizations().logo(poolId, clientId, version);
+        } catch (AwsException e) {
+            LOG.debugv("No logo for client {0} of user pool {1}: {2}", clientId, poolId, e.getMessage());
+            logo = Optional.empty();
+        }
+        return logo.map(found -> Response.ok(found.bytes()).type(found.mediaType())
+                        .header("X-Content-Type-Options", "nosniff"))
+                .orElseGet(() -> Response.status(Response.Status.NOT_FOUND))
+                .build();
+    }
+
     @GET
     @Path("/cognito-idp/login")
     @Produces({MediaType.TEXT_HTML, MediaTypes.APPLICATION_JSON_UTF8})
@@ -166,7 +190,7 @@ public class CognitoOAuthController {
                               @QueryParam("code_challenge_method") String codeChallengeMethod,
                               @QueryParam("login_hint") String loginHint) {
         AuthorizationRequest request = new AuthorizationRequest(responseType, clientId, redirectUri, scope, state,
-                nonce, codeChallenge, codeChallengeMethod, loginHint);
+                nonce, codeChallenge, codeChallengeMethod, loginHint, lang(requestContext));
         AuthorizationCheck check = checkAuthorizationRequest(requestContext, request);
         if (check.error() != null) {
             return check.error();
@@ -398,7 +422,7 @@ public class CognitoOAuthController {
             redirect = Response.status(Response.Status.FOUND).location(URI.create(logoutUri)).build();
         } else if (trimToNull(redirectUri) != null) {
             AuthorizationRequest request = new AuthorizationRequest(responseType, clientId, redirectUri, scope,
-                    state, nonce, codeChallenge, codeChallengeMethod, null);
+                    state, nonce, codeChallenge, codeChallengeMethod, null, lang(requestContext));
             AuthorizationCheck check = checkManagedLoginRequest(requestContext, request);
             if (check.error() != null) {
                 return check.error();
@@ -1205,6 +1229,8 @@ public class CognitoOAuthController {
                 Map<String, String> attributes = name == null ? Map.of("email", email)
                         : Map.of("email", email, "name", name);
                 try {
+                    cognitoService.refuseBlockedAddress(
+                            cognitoService.describeUserPoolClient(request.clientId()), null);
                     CognitoUser user = cognitoService.signUp(request.clientId(), email, password,
                             attributes, Map.of(), Map.of());
                     if ("CONFIRMED".equals(user.getUserStatus())) {
@@ -1399,6 +1425,11 @@ public class CognitoOAuthController {
                 }
             }
         }
+        boolean classic = cognitoService.servesClassicPages(client.getUserPoolId(),
+                (String) requestContext.getProperty(CognitoCustomDomainFilter.DOMAIN_PROPERTY));
+        CognitoPageBranding branding = classic ? classicBranding(client) : CognitoPageBranding.NONE;
+        String agreement = classic || !"/signup".equals(path)
+                ? "" : CognitoPageBranding.termsAgreement(client, request.lang());
         String csrfToken = stateStore.generateOpaqueKey();
         List<String> formFields = new ArrayList<>();
         for (Map.Entry<String, String> parameter : request.parameters().entrySet()) {
@@ -1407,6 +1438,9 @@ public class CognitoOAuthController {
         for (String field : fields) {
             formFields.add("      " + field);
         }
+        if (!agreement.isEmpty()) {
+            formFields.add("      " + agreement);
+        }
         String form = client.getSupportedIdentityProviders().contains(COGNITO_PROVIDER) ? """
                     <form method="post" action="%s">
                       <input type="hidden" name="%s" value="%s">
@@ -1414,6 +1448,18 @@ public class CognitoOAuthController {
                     </form>
                 """.formatted(CognitoHtml.escape(pagePath(requestContext, path)), CSRF_FIELD, CognitoHtml.escape(csrfToken),
                 String.join("\n", formFields)) : "";
+        String body = branding.classed("""
+                <body>
+                  <main>
+                %s    <h1>%s</h1>
+                %s
+                %s
+                %s
+                  </main>
+                </body>
+                """.formatted(branding.banner(), title,
+                error == null ? "" : "    <p role=\"alert\">" + CognitoHtml.escape(error) + "</p>",
+                String.join("\n", providerLinks), form));
         String page = """
                 <!doctype html>
                 <html lang="en">
@@ -1421,18 +1467,9 @@ public class CognitoOAuthController {
                   <meta charset="utf-8">
                   <meta name="viewport" content="width=device-width, initial-scale=1">
                   <title>%s</title>
-                </head>
-                <body>
-                  <main>
-                    <h1>%s</h1>
-                %s
-                %s
-                %s
-                  </main>
-                </body>
-                </html>
-                """.formatted(title, title, error == null ? "" : "    <p role=\"alert\">" + CognitoHtml.escape(error) + "</p>",
-                String.join("\n", providerLinks), form);
+                %s</head>
+                %s</html>
+                """.formatted(title, branding.style(), body);
         // No form-action directive: browsers apply it to the redirect after the form is submitted,
         // which goes to the client's callback on another origin.
         return Response.status(status)
@@ -1441,9 +1478,18 @@ public class CognitoOAuthController {
                 .header(HttpHeaders.CACHE_CONTROL, "no-store")
                 .header("Referrer-Policy", "no-referrer")
                 .header("X-Content-Type-Options", "nosniff")
-                .header("Content-Security-Policy", "default-src 'none'; base-uri 'none'; frame-ancestors 'none'")
+                .header("Content-Security-Policy", branding.contentSecurityPolicy())
                 .header(HttpHeaders.SET_COOKIE, cookie(CSRF_COOKIE, csrfToken, null, isHttps(requestContext)))
                 .build();
+    }
+
+    private CognitoPageBranding classicBranding(UserPoolClient client) {
+        UserPool pool = cognitoService.describeUserPool(client.getUserPoolId());
+        return CognitoUiCustomizations.inEffect(pool, client)
+                .map(applied -> new CognitoPageBranding(applied.customization().css(),
+                        applied.customization().image() == null ? null
+                                : cognitoService.uiLogoUrl(pool.getId(), applied)))
+                .orElse(CognitoPageBranding.NONE);
     }
 
     /** The reason a sign-in failed, as the form shows it. An unknown user reads the same as a wrong password. */
@@ -1587,13 +1633,14 @@ public class CognitoOAuthController {
     /** The authorization request that managed login carries from the authorize endpoint to the sign-in form and back. */
     private record AuthorizationRequest(String responseType, String clientId, String redirectUri, String scope,
                                         String state, String nonce, String codeChallenge,
-                                        String codeChallengeMethod, String loginHint) {
+                                        String codeChallengeMethod, String loginHint, String lang) {
 
         static AuthorizationRequest from(MultivaluedMap<String, String> parameters) {
             return new AuthorizationRequest(parameters.getFirst("response_type"), parameters.getFirst("client_id"),
                     parameters.getFirst("redirect_uri"), parameters.getFirst("scope"), parameters.getFirst("state"),
                     parameters.getFirst("nonce"), parameters.getFirst("code_challenge"),
-                    parameters.getFirst("code_challenge_method"), parameters.getFirst("login_hint"));
+                    parameters.getFirst("code_challenge_method"), parameters.getFirst("login_hint"),
+                    parameters.getFirst("lang"));
         }
 
         /** The parameters the request carried, in the order of AWS's redirect to the login endpoint. */
@@ -1608,6 +1655,7 @@ public class CognitoOAuthController {
             putIfPresent(parameters, "code_challenge", codeChallenge);
             putIfPresent(parameters, "code_challenge_method", codeChallengeMethod);
             putIfPresent(parameters, "login_hint", loginHint);
+            putIfPresent(parameters, "lang", lang);
             return parameters;
         }
 

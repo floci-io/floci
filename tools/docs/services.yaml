@@ -217,6 +217,7 @@ services:
     doc: docs/services/xray.md
     sources:
       - { path: services/xray/XrayController.java, mode: rest }
+      - { path: services/xray/XraySettingsController.java, mode: rest }
   - service: amplify
     doc: docs/services/amplify.md
     sources:

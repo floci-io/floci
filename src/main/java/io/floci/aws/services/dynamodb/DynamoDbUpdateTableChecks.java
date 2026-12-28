@@ -17,8 +17,6 @@ final class DynamoDbUpdateTableChecks {
     static final String INDEX_CHANGE_DURING_IOPS_UPDATE =
             "You cannot create or delete index while updating table IOPS";
 
-    private static final long MAX_CAPACITY_UNITS = 1_000_000_000_000L;
-
     private static final List<String> CHANGES = List.of("ProvisionedThroughput", "BillingMode", "StreamSpecification",
             "GlobalSecondaryIndexUpdates", "VectorIndexUpdates", "SSESpecification", "ReplicaUpdates",
             "DeletionProtectionEnabled", "OnDemandThroughput", "WarmThroughput", "TableClass",
@@ -61,16 +59,6 @@ final class DynamoDbUpdateTableChecks {
                 "ProvisionedThroughput must be specified when BillingMode is PROVISIONED",
                 " for OnDemandThroughput cannot be specified when the table BillingMode is PROVISIONED",
                 "ProvisionedThroughput cannot be specified when BillingMode is PAY_PER_REQUEST");
-    }
-
-    static void requireThroughputInBounds(JsonNode request) {
-        for (String member : List.of("ReadCapacityUnits", "WriteCapacityUnits")) {
-            long units = DynamoDbCapacityQuotas.capacityUnits(request.path("ProvisionedThroughput").path(member), 0);
-            if (units > MAX_CAPACITY_UNITS) {
-                throw new AwsException("ValidationException",
-                        "Given value " + units + " for " + member + " is out of bounds", 400);
-            }
-        }
     }
 
     private static void requireToFitBilling(JsonNode request, JsonNode capacity, String throughputMissing,

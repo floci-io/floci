@@ -437,7 +437,7 @@ class SnsCfnProvisionerTest {
                 """);
         assertTrue(name.getValue().startsWith("my-stack-Topic-"));
         assertTrue(name.getValue().endsWith(".fifo"),
-                "SnsService reads FifoTopic off the name, so a generated one must carry the suffix");
+                "SnsService refuses FifoTopic=true for a name without the suffix");
 
         setUp();
         ArgumentCaptor<String> standard = ArgumentCaptor.forClass(String.class);
@@ -471,7 +471,25 @@ class SnsCfnProvisionerTest {
         verify(sns, never()).createTopic(anyString(), anyMap(), anyMap(), anyString());
     }
 
-    /** The suffix carries FifoTopic on its own, so this is the same topic, not a mode change. */
+    /** What the template declares goes to CreateTopic, which refuses it when the name does not match. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            {"FifoTopic": true}                             | true
+            {"TopicName": "events.fifo", "FifoTopic": true} | true
+            {"TopicName": "events", "FifoTopic": true}      | true
+            {"TopicName": "events.fifo"}                    |
+            {"TopicName": "events", "FifoTopic": false}     |
+            """)
+    void aCreateSendsFifoTopicOnlyWhenTheTemplateTurnsItOn(String properties, String sent) {
+        ArgumentCaptor<Map<String, String>> attributes = ArgumentCaptor.forClass(Map.class);
+        when(sns.createTopic(anyString(), attributes.capture(), anyMap(), eq(REGION))).thenReturn(topic(TOPIC_ARN));
+
+        provision("AWS::SNS::Topic", properties);
+
+        assertEquals(sent, attributes.getValue().get("FifoTopic"));
+    }
+
+    /** Earlier versions created a stack's FIFO topic from its name alone; such a stack still updates in place. */
     @Test
     void anExplicitlyNamedFifoTopicUpdatesWithoutTheFlag() {
         when(sns.createTopic(eq("events.fifo"), anyMap(), anyMap(), eq(REGION))).thenReturn(topic(TOPIC_ARN));
@@ -480,7 +498,8 @@ class SnsCfnProvisionerTest {
                 {"TopicName": "events.fifo"}
                 """);
 
-        verify(sns).createTopic(eq("events.fifo"), anyMap(), anyMap(), eq(REGION));
+        verify(sns).createTopic("events.fifo", Map.of("FifoTopic", "true"), Map.of(), REGION);
+        verify(sns, never()).setTopicAttributes(anyString(), eq("FifoTopic"), any(), anyString());
     }
 
     @Test

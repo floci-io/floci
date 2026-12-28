@@ -88,6 +88,56 @@ class PaymentCryptographyServiceTest {
         assertEquals(Map.of(), service.storedTags("arn:aws:s3:::bucket"));
     }
 
+    /**
+     * IAM reads a key's {@code payment-cryptography:ResourceAliases} as what ListAliases answers for it: the names of
+     * the aliases pointing at the key in its Region, sorted, which follow an alias moved to another key or deleted;
+     * nothing for a key with none, another Region's ARN, an alias's ARN, or a member no table reads of this service.
+     */
+    @Test
+    void recordedValuesAreTheNamesOfTheAliasesListedForTheKey() {
+        PaymentCryptographyKey key = createKey("us-east-1");
+        PaymentCryptographyKey other = createKey("us-east-1");
+        List<String> members = List.of("Aliases.AliasName");
+        assertEquals(Map.of(), service.recordedValues(key.getArn(), members));
+
+        service.createAlias("alias/team/card-key", key);
+        service.createAlias("alias/team/backup", key);
+        service.createAlias("alias/team/other", other);
+        assertEquals(Map.of("Aliases.AliasName", List.of("alias/team/backup", "alias/team/card-key")),
+                service.recordedValues(key.getArn(), members));
+
+        service.updateAlias("alias/team/backup", other);
+        service.deleteAlias("us-east-1", "alias/team/card-key");
+        assertEquals(Map.of(), service.recordedValues(key.getArn(), members));
+        assertEquals(Map.of("Aliases.AliasName", List.of("alias/team/backup", "alias/team/other")),
+                service.recordedValues(other.getArn(), members));
+
+        assertEquals(Map.of(), service.recordedValues(other.getArn(), List.of("KeyAttributes.KeyUsage")));
+        assertEquals(Map.of(), service.recordedValues(other.getArn().replace(":us-east-1:", ":eu-west-1:"), members));
+        assertEquals(Map.of(), service.recordedValues(
+                "arn:aws:payment-cryptography:us-east-1:000000000000:alias/team/other", members));
+    }
+
+    /**
+     * An alias stored under its name alone, before its key held the Region, is still one of the key's aliases, read
+     * by the Region it holds: one of another Region pointing at the same ARN is not.
+     */
+    @Test
+    void recordedValuesReadAnAliasStoredBeforeItsKeyHeldTheRegion() {
+        InMemoryStorage<String, PaymentCryptographyAlias> aliases = new InMemoryStorage<>();
+        PaymentCryptographyService old = new PaymentCryptographyService(store, aliases,
+                new RegionResolver("us-east-1", "000000000000"), new PaymentCryptographyRequestContext());
+        PaymentCryptographyKey key = old.createKey("us-east-1", dataKeyAttributes(), dataKeyModes(), true, true,
+                Map.of());
+        aliases.put("alias/team/old-key",
+                new PaymentCryptographyAlias("alias/team/old-key", "us-east-1", key.getArn(), key.getKeyId()));
+        aliases.put("alias/team/elsewhere",
+                new PaymentCryptographyAlias("alias/team/elsewhere", "eu-west-1", key.getArn(), key.getKeyId()));
+
+        assertEquals(Map.of("Aliases.AliasName", List.of("alias/team/old-key")),
+                old.recordedValues(key.getArn(), List.of("Aliases.AliasName")));
+    }
+
     /** A key of the given algorithm and class, for the tests that need one. */
     private PaymentCryptographyKey createKey(String region, String algorithm, String keyClass,
                                              String usage, Map<String, Boolean> modes) {

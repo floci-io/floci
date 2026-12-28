@@ -584,7 +584,7 @@ public final class RequestConstraintCheck {
                 String elementName = JsonNodes.asText(shape.path("member"));
                 JsonNode element = model.path("shapes").path(elementName);
                 String elementType = JsonNodes.asText(element.path("type"));
-                if ("structure".equals(elementType)) {
+                if ("structure".equals(elementType) || "list".equals(elementType) && holdsStructures(element)) {
                     requireWordableMember(operation, member + "[]", elementName, seen);
                     return;
                 }
@@ -610,6 +610,11 @@ public final class RequestConstraintCheck {
             }
             default -> throw unwordable(operation, member, type);
         }
+    }
+
+    private boolean holdsStructures(JsonNode list) {
+        JsonNode element = model.path("shapes").path(JsonNodes.asText(list.path("member")));
+        return "structure".equals(JsonNodes.asText(element.path("type")));
     }
 
     private static IllegalStateException unwordable(String operation, String member, String type) {
@@ -716,7 +721,8 @@ public final class RequestConstraintCheck {
             throw messages.type(errorPath, "list");
         }
         String memberName = JsonNodes.asText(shape.path("member"));
-        if ("structure".equals(JsonNodes.asText(model.path("shapes").path(memberName).path("type")))) {
+        String memberType = JsonNodes.asText(model.path("shapes").path(memberName).path("type"));
+        if ("structure".equals(memberType) || "list".equals(memberType)) {
             collectStructures(name, shape, memberName, value, path, errorPath, form, found);
             return;
         }
@@ -738,8 +744,8 @@ public final class RequestConstraintCheck {
     }
 
     /**
-     * A list of structures: its size, unquoted unless the structure text quotes the list shape {@code name}, then
-     * each element's members at {@code path.N.member}.
+     * A list of structures, or of lists of them: its size, unquoted unless the structure text quotes the list shape
+     * {@code name}, then what each element breaks at {@code path.N.member}.
      */
     private void collectStructures(String name, JsonNode shape, String memberName, JsonNode value, String path,
                                    String errorPath, SmithyValidationErrors.Violations form, List<String> found) {
@@ -760,7 +766,7 @@ public final class RequestConstraintCheck {
                             : SmithyValidationErrors.notNull(itemPath));
                 }
             } else {
-                collectStructure(memberName, value.get(i), itemPath, errorPath + "[]", found);
+                collectValue(memberName, value.get(i), itemPath, errorPath + "[]", found);
             }
         }
     }

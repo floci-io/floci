@@ -1,11 +1,13 @@
 package io.floci.aws.services.s3;
 
 import io.floci.aws.services.iam.IamService;
+import io.floci.aws.testing.PresignedUploads;
 import io.floci.aws.testing.ValidateSignaturesProfile;
 import io.floci.aws.testutil.S3RequestSigner;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import io.restassured.RestAssured;
+import io.restassured.response.ValidatableResponse;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
@@ -169,6 +171,30 @@ class PreSignedUrlIntegrationTest {
     }
 
     @Test
+    @Order(18)
+    void anUploadUrlTakesOnlyTheObjectItWasMadeFor() throws Exception {
+        String sha256 = sha256("the object");
+        URI url = URI.create(presignGenerator.generatePresignedUploadUrl("http://localhost:" + RestAssured.port, BUCKET,
+                "digest.zip", 3600, "us-east-1", "000000000000", sha256));
+
+        upload(url, sha256, "another").statusCode(400).body(containsString("<Code>BadDigest</Code>"));
+        upload(url, sha256("another"), "another").statusCode(403)
+                .body(containsString("<Code>SignatureDoesNotMatch</Code>"));
+        given().urlEncodingEnabled(false).body("another").when().put(url.getRawPath() + "?" + url.getRawQuery())
+                .then().statusCode(403).body(containsString("<Code>SignatureDoesNotMatch</Code>"));
+        upload(url, sha256, "the object").statusCode(200);
+    }
+
+    private static ValidatableResponse upload(URI url, String sha256, String body) {
+        return PresignedUploads.put(url, sha256, body.getBytes(StandardCharsets.UTF_8));
+    }
+
+    private static String sha256(String text) {
+        return PresignedUploads.sha256(text.getBytes(StandardCharsets.UTF_8));
+    }
+
+
+    @Test
     @Order(6)
     void tamperedPresignedUrlReturnsSignatureMismatch() {
         int port = RestAssured.port;
@@ -323,6 +349,7 @@ class PreSignedUrlIntegrationTest {
         given().when().delete("/" + BUCKET + "/secret-file.txt").then().statusCode(204);
         given().when().delete("/" + BUCKET + "/uploaded-via-presign.txt").then().statusCode(204);
         given().when().delete("/" + BUCKET + "/disposition-file.txt").then().statusCode(204);
+        given().when().delete("/" + BUCKET + "/digest.zip").then().statusCode(204);
         given().when().delete("/" + BUCKET).then().statusCode(204);
     }
 }

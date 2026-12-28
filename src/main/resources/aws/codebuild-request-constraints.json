@@ -1,0 +1,253 @@
+{
+  "_source": {
+    "generator": "tools/aws/regen_codebuild_constraint_shapes.py",
+    "botocore": "botocore 1.45.5 (installed package)"
+  },
+  "operations": {
+    "BatchDeleteBuilds": "BatchDeleteBuildsInput",
+    "CreateWebhook": "CreateWebhookInput",
+    "DeleteResourcePolicy": "DeleteResourcePolicyInput",
+    "DeleteWebhook": "DeleteWebhookInput",
+    "GetResourcePolicy": "GetResourcePolicyInput",
+    "InvalidateProjectCache": "InvalidateProjectCacheInput",
+    "PutResourcePolicy": "PutResourcePolicyInput",
+    "UpdateProjectVisibility": "UpdateProjectVisibilityInput",
+    "UpdateWebhook": "UpdateWebhookInput"
+  },
+  "shapes": {
+    "BatchDeleteBuildsInput": {
+      "type": "structure",
+      "required": [
+        "ids"
+      ],
+      "members": {
+        "ids": "BuildIds"
+      }
+    },
+    "Boolean": {
+      "type": "boolean"
+    },
+    "BuildIds": {
+      "type": "list",
+      "min": 1,
+      "max": 100,
+      "member": "NonEmptyString"
+    },
+    "CreateWebhookInput": {
+      "type": "structure",
+      "required": [
+        "projectName"
+      ],
+      "members": {
+        "projectName": "ProjectName",
+        "branchFilter": "String",
+        "filterGroups": "FilterGroups",
+        "buildType": "WebhookBuildType",
+        "manualCreation": "WrapperBoolean",
+        "scopeConfiguration": "ScopeConfiguration",
+        "pullRequestBuildPolicy": "PullRequestBuildPolicy"
+      }
+    },
+    "DeleteResourcePolicyInput": {
+      "type": "structure",
+      "required": [
+        "resourceArn"
+      ],
+      "members": {
+        "resourceArn": "NonEmptyString"
+      }
+    },
+    "DeleteWebhookInput": {
+      "type": "structure",
+      "required": [
+        "projectName"
+      ],
+      "members": {
+        "projectName": "ProjectName"
+      }
+    },
+    "FilterGroup": {
+      "type": "list",
+      "member": "WebhookFilter"
+    },
+    "FilterGroups": {
+      "type": "list",
+      "member": "FilterGroup"
+    },
+    "GetResourcePolicyInput": {
+      "type": "structure",
+      "required": [
+        "resourceArn"
+      ],
+      "members": {
+        "resourceArn": "NonEmptyString"
+      }
+    },
+    "InvalidateProjectCacheInput": {
+      "type": "structure",
+      "required": [
+        "projectName"
+      ],
+      "members": {
+        "projectName": "NonEmptyString"
+      }
+    },
+    "NonEmptyString": {
+      "type": "string",
+      "min": 1
+    },
+    "ProjectName": {
+      "type": "string",
+      "min": 2,
+      "max": 150,
+      "pattern": "[A-Za-z0-9][A-Za-z0-9\\-_]{1,149}"
+    },
+    "ProjectVisibilityType": {
+      "type": "string",
+      "enum": [
+        "PRIVATE",
+        "PUBLIC_READ"
+      ]
+    },
+    "PullRequestBuildApproverRole": {
+      "type": "string",
+      "enum": [
+        "GITHUB_READ",
+        "GITHUB_TRIAGE",
+        "GITHUB_WRITE",
+        "GITHUB_MAINTAIN",
+        "GITHUB_ADMIN",
+        "GITLAB_GUEST",
+        "GITLAB_PLANNER",
+        "GITLAB_REPORTER",
+        "GITLAB_DEVELOPER",
+        "GITLAB_MAINTAINER",
+        "GITLAB_OWNER",
+        "BITBUCKET_READ",
+        "BITBUCKET_WRITE",
+        "BITBUCKET_ADMIN"
+      ]
+    },
+    "PullRequestBuildApproverRoles": {
+      "type": "list",
+      "member": "PullRequestBuildApproverRole"
+    },
+    "PullRequestBuildCommentApproval": {
+      "type": "string",
+      "enum": [
+        "DISABLED",
+        "ALL_PULL_REQUESTS",
+        "FORK_PULL_REQUESTS"
+      ]
+    },
+    "PullRequestBuildPolicy": {
+      "type": "structure",
+      "required": [
+        "requiresCommentApproval"
+      ],
+      "members": {
+        "requiresCommentApproval": "PullRequestBuildCommentApproval",
+        "approverRoles": "PullRequestBuildApproverRoles"
+      }
+    },
+    "PutResourcePolicyInput": {
+      "type": "structure",
+      "required": [
+        "policy",
+        "resourceArn"
+      ],
+      "members": {
+        "policy": "NonEmptyString",
+        "resourceArn": "NonEmptyString"
+      }
+    },
+    "ScopeConfiguration": {
+      "type": "structure",
+      "required": [
+        "name",
+        "scope"
+      ],
+      "members": {
+        "name": "String",
+        "domain": "String",
+        "scope": "WebhookScopeType"
+      }
+    },
+    "String": {
+      "type": "string"
+    },
+    "UpdateProjectVisibilityInput": {
+      "type": "structure",
+      "required": [
+        "projectArn",
+        "projectVisibility"
+      ],
+      "members": {
+        "projectArn": "NonEmptyString",
+        "projectVisibility": "ProjectVisibilityType",
+        "resourceAccessRole": "NonEmptyString"
+      }
+    },
+    "UpdateWebhookInput": {
+      "type": "structure",
+      "required": [
+        "projectName"
+      ],
+      "members": {
+        "projectName": "ProjectName",
+        "branchFilter": "String",
+        "rotateSecret": "Boolean",
+        "filterGroups": "FilterGroups",
+        "buildType": "WebhookBuildType",
+        "pullRequestBuildPolicy": "PullRequestBuildPolicy"
+      }
+    },
+    "WebhookBuildType": {
+      "type": "string",
+      "enum": [
+        "BUILD",
+        "BUILD_BATCH",
+        "RUNNER_BUILDKITE_BUILD"
+      ]
+    },
+    "WebhookFilter": {
+      "type": "structure",
+      "required": [
+        "type",
+        "pattern"
+      ],
+      "members": {
+        "type": "WebhookFilterType",
+        "pattern": "String",
+        "excludeMatchedPattern": "WrapperBoolean"
+      }
+    },
+    "WebhookFilterType": {
+      "type": "string",
+      "enum": [
+        "EVENT",
+        "BASE_REF",
+        "HEAD_REF",
+        "ACTOR_ACCOUNT_ID",
+        "FILE_PATH",
+        "COMMIT_MESSAGE",
+        "WORKFLOW_NAME",
+        "TAG_NAME",
+        "RELEASE_NAME",
+        "REPOSITORY_NAME",
+        "ORGANIZATION_NAME"
+      ]
+    },
+    "WebhookScopeType": {
+      "type": "string",
+      "enum": [
+        "GITHUB_ORGANIZATION",
+        "GITHUB_GLOBAL",
+        "GITLAB_GROUP"
+      ]
+    },
+    "WrapperBoolean": {
+      "type": "boolean"
+    }
+  }
+}

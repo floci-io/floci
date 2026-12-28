@@ -131,17 +131,18 @@ Floci stores a schedule for a SageMaker pipeline but does not start the pipeline
 
 A universal (`aws-sdk`) target is checked as on AWS. It needs an `Input` that is JSON
 and holds every member the action requires. Unknown services and actions, actions that
-only read (such as `sqs:receiveMessage`), `sfn:startSyncExecution`, and a `lambda:invoke`
-whose `InvocationType` is not `Event` are refused with a `ValidationException`. Unknown
-members and members of the wrong type are not refused.
+only read (such as `sqs:receiveMessage`), every action of `scheduler` itself,
+`sfn:startSyncExecution`, and a `lambda:invoke` whose `InvocationType` is not `Event`
+are refused with a `ValidationException`. Unknown members and members of the wrong
+type are not refused.
 
 Universal targets (`arn:aws:scheduler:::aws-sdk:<service>:<action>`) deliver `sns:publish`,
 `sqs:sendMessage`, `lambda:invoke`, `sfn:startExecution`, `cloudwatch:putMetricData`,
 `sns:tagResource`, `batch:tagResource`, `fis:tagResource`, `fis:startExperiment`,
 `cloudfront:createInvalidation`, `redshiftdata:executeStatement` and `redshiftdata:batchExecuteStatement` with
-code of their own. Any other action of a service that speaks an AWS JSON protocol, such as `dynamodb:putItem`,
-`kinesis:putRecord` or `ecs:runTask`, is sent to Floci's own endpoint as that service's request, signed by a
-session of the schedule's `RoleArn`. `Input` names the members as the AWS SDK for Java does, so
+code of their own. Any other action of a service that speaks an AWS JSON protocol or REST JSON, such as
+`dynamodb:putItem`, `kinesis:putRecord`, `ecs:runTask` or `apigateway:createRestApi`, is sent to Floci's own
+endpoint as that service's request, signed by a session of the schedule's `RoleArn`. `Input` names the members as the AWS SDK for Java does, so
 `SseSpecification` for DynamoDB's `SSESpecification`, and writes a timestamp as ISO-8601 text. An action of a
 service with another protocol, such as S3, fails when the schedule fires. `lambda:invoke` invokes the function asynchronously with
 `Payload` as the event. A `Payload` that is not JSON fails with the same `InvalidRequestContentException` as a

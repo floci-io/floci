@@ -150,6 +150,39 @@ class PaymentCryptographyDataPlaneIamEnforcementTest {
                 .then();
     }
 
+    /**
+     * A key is checked with {@code payment-cryptography:ResourceAliases}, which the Service Authorization Reference
+     * gives as the "aliases associated with a key": an allow on an alias's name is enough for the key it points at, and
+     * refuses a key it does not point at.
+     */
+    @Test
+    void aKeyIsCheckedWithTheNamesOfTheAliasesAssociatedWithIt() {
+        String alias = "alias/" + callerName;
+        String unaliased = createKeyArn("{\"KeyAttributes\":{\"KeyAlgorithm\":\"AES_256\","
+                + "\"KeyClass\":\"SYMMETRIC_KEY\",\"KeyUsage\":\"TR31_D0_SYMMETRIC_DATA_ENCRYPTION_KEY\","
+                + "\"KeyModesOfUse\":{\"Encrypt\":true,\"Decrypt\":true}},\"Exportable\":true}");
+        aliasCall("CreateAlias", "{\"AliasName\":\"" + alias + "\",\"KeyArn\":\"" + keyArn + "\"}");
+        cleanup.register(() -> aliasCall("DeleteAlias", "{\"AliasName\":\"" + alias + "\"}"));
+        EnforcementFixtures.putUserPolicy(port(), auth(ADMIN, "iam"), callerName, "p",
+                "{\"Version\":\"2012-10-17\",\"Statement\":["
+                        + "{\"Effect\":\"Allow\",\"Action\":\"payment-cryptography:EncryptData\",\"Resource\":\"*\","
+                        + "\"Condition\":{\"ForAnyValue:StringEquals\":{\"payment-cryptography:ResourceAliases\":\""
+                        + alias + "\"}}}]}");
+
+        assertEquals(200, encrypt("/keys/" + keyArn + "/encrypt").extract().statusCode());
+        assertEquals(403, encrypt("/keys/" + unaliased + "/encrypt").extract().statusCode());
+    }
+
+    /** A control plane call on an alias, made by the administrator. */
+    private static void aliasCall(String operation, String body) {
+        given().contentType("application/x-amz-json-1.0")
+                .header("X-Amz-Target", "PaymentCryptographyControlPlane." + operation)
+                .header("Authorization", auth(ADMIN, "payment-cryptography"))
+                .body(body)
+                .when().post("/")
+                .then().statusCode(200);
+    }
+
     /** A policy that allows the one action of the route. */
     private void allowEncryptData() {
         EnforcementFixtures.putUserPolicy(port(), auth(ADMIN, "iam"), callerName, "p",

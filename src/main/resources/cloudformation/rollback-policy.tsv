@@ -2,6 +2,8 @@ AWS::Amplify::App	own
 AWS::Amplify::Branch	own
 AWS::Amplify::Domain	own
 AWS::Amplify::Webhook	own
+AWS::AmplifyGen3::App	own
+AWS::AmplifyGen3::Environment	own
 AWS::AmplifyUIBuilder::Component	own
 AWS::AmplifyUIBuilder::Form	own
 AWS::AmplifyUIBuilder::Theme	own
@@ -76,6 +78,7 @@ AWS::CloudWatch::Dashboard	own
 AWS::CloudWatch::OTelEnrichment	own
 AWS::CloudWatch::ResourceMetricsConfiguration	own
 AWS::CodeBuild::Project	none:the update keeps a property the template drops
+AWS::CodeBuild::SourceCredential	replay
 AWS::CodeDeploy::Application	own
 AWS::CodeDeploy::DeploymentConfig	own
 AWS::CodeDeploy::DeploymentGroup	own
