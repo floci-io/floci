@@ -271,6 +271,7 @@ services:
     doc: docs/services/detective.md
     sources:
       - { path: services/detective/DetectiveController.java, mode: rest }
+      - { path: services/detective/DetectiveTagHandler.java, mode: tag_handler }
   - service: dms
     doc: docs/services/dms.md
     sources:
