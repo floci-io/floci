@@ -21,7 +21,7 @@ import java.util.function.Function;
 /**
  * Calculates DynamoDB item size and enforces the 400KB limit.
  */
-final class DynamoDbItemSize {
+public final class DynamoDbItemSize {
 
     static final int MAX_ITEM_SIZE = 400 * 1024; // 400 KB = 409,600 bytes
 
@@ -201,8 +201,11 @@ final class DynamoDbItemSize {
         return size;
     }
 
-    static int calculateItemSize(JsonNode item) {
+    public static int calculateItemSize(JsonNode item) {
         if (item == null || !item.isObject()) return 0;
+        if (item instanceof DynamoDbHeldItem held) {
+            return held.storedSize();
+        }
         int total = 0;
         Iterator<Map.Entry<String, JsonNode>> fields = item.properties().iterator();
         while (fields.hasNext()) {
