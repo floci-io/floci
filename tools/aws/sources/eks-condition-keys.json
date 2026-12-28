@@ -1,9 +1,12 @@
 {
   "_source": {
-    "page": "https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonelastickubernetesservice.html",
+    "pages": [
+      "https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonelastickubernetesservice.html",
+      "https://servicereference.us-east-1.amazonaws.com/v1/eks/eks.json"
+    ],
     "fetcher": "tools/aws/fetch_eks_conditions.py",
     "retrieved": "2026-12-28",
-    "note": "Each EKS key whose row of the page's table of condition keys filters on what the access entry or access policy requests carry, with the member the row names and the row, copied as it stands; a member the row names in words is the last of them, the words before it in `of`."
+    "note": "Each EKS key whose row of the page's table of condition keys filters on what the access entry or access policy requests carry, with the member the row names and the row, copied as it stands; a member the row names in words is the last of them, the words before it in `of`; and each key whose row gives it whether a request carries something, as true where the request has the member of the key's own name, with the operations the Service Reference lists it on and the row."
   },
   "keys": [
     {
@@ -24,6 +27,48 @@
       "member": "clusterName",
       "requests": "access entry requests",
       "row": "Filters access by the clusterName present in the access entry requests the user makes to the EKS service"
+    },
+    {
+      "key": "eks:kubeApiServerConfig",
+      "names": [
+        "kubeApiServerConfig"
+      ],
+      "given": "kubeApiServerConfig",
+      "value": "true",
+      "operations": [
+        "CreateCluster",
+        "UpdateClusterConfig"
+      ],
+      "requests": "create / update cluster request",
+      "row": "Filters access by whether the kube-api-server configuration is present in the create / update cluster request"
+    },
+    {
+      "key": "eks:kubeControllerManagerConfig",
+      "names": [
+        "kubeControllerManagerConfig"
+      ],
+      "given": "kubeControllerManagerConfig",
+      "value": "true",
+      "operations": [
+        "CreateCluster",
+        "UpdateClusterConfig"
+      ],
+      "requests": "create / update cluster request",
+      "row": "Filters access by whether the kube-controller-manager configuration is present in the create / update cluster request"
+    },
+    {
+      "key": "eks:kubeSchedulerConfig",
+      "names": [
+        "kubeSchedulerConfig"
+      ],
+      "given": "kubeSchedulerConfig",
+      "value": "true",
+      "operations": [
+        "CreateCluster",
+        "UpdateClusterConfig"
+      ],
+      "requests": "create / update cluster request",
+      "row": "Filters access by whether the kube-scheduler configuration is present in the create / update cluster request"
     },
     {
       "key": "eks:kubernetesGroups",

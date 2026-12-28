@@ -1813,7 +1813,9 @@ def recorded_keys(namespace: str, kind: str, condition_keys: list[str], shapes: 
     record holding them all, loses none of its keys unseen."""
     path, entries, field = RECORD_KEY_SOURCES[namespace]
     given = {entry["key"]: entry for entry in json.loads(path.read_text(encoding="utf-8"))[entries]}
-    named = {key: entry[field] for key, entry in given.items()}
+    # A key its source reads otherwise names no member here: EKS's `eks:kubeApiServerConfig`, whether a request has
+    # the member of its name, which no record holds.
+    named = {key: entry[field] for key, entry in given.items() if field in entry}
     wanted = [key for key in condition_keys if key in named]
     record = record_of(kind, [named[key] for key in wanted], shapes, outputs, list(named.values()))
     if record is None:

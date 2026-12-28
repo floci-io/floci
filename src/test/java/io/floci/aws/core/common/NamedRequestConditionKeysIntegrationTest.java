@@ -441,6 +441,25 @@ class NamedRequestConditionKeysIntegrationTest {
     }
 
     /**
+     * An EKS cluster request is checked with {@code eks:kubeApiServerConfig}, "whether the kube-api-server
+     * configuration is present in the create / update cluster request", true where it carries the
+     * {@code kubeApiServerConfig}: a deny on it refuses a cluster made with one, and serves one made without it.
+     */
+    @Test
+    void anEksClusterMadeWithAnApiServerConfigurationIsCheckedAsOne() {
+        UserCredentials user = deniedWhen("eks:CreateCluster", "{\"Bool\":{\"eks:kubeApiServerConfig\":\"true\"}}");
+        String cluster = "{\"name\":\"%s\",\"roleArn\":\"arn:aws:iam::%s:role/eks-role\",\"version\":\"1.29\"%s}";
+        rest(user.accessKeyId(), "eks").body(cluster.formatted("named-keys-" + suffix(), ACCOUNT,
+                        ",\"kubeApiServerConfig\":{\"eventTtl\":\"10m\"}"))
+                .post("/clusters").then().statusCode(403)
+                .body(containsString("eks:CreateCluster")).body(containsString("with an explicit deny"));
+        String plain = "named-keys-" + suffix();
+        cleanup.register(() -> rest(ACCOUNT, "eks").delete("/clusters/" + plain));
+        rest(user.accessKeyId(), "eks").body(cluster.formatted(plain, ACCOUNT, "")).post("/clusters").then()
+                .statusCode(200);
+    }
+
+    /**
      * {@code ecs:namespace} of a request naming the Cloud Map namespace of its Service Connect configuration, or the
      * one whose services it lists, by its name is the ARN Cloud Map holds that namespace under, so a condition on that
      * ARN refuses a request naming the namespace either way, and serves one naming another namespace.
