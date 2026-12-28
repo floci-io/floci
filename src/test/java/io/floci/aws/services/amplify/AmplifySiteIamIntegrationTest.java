@@ -7,6 +7,8 @@ import io.quarkus.test.junit.TestProfile;
 import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.Test;
 
+import java.net.URI;
+
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.startsWith;
 
@@ -30,6 +32,25 @@ class AmplifySiteIamIntegrationTest {
             // Let in, to a branch that nothing was deployed to.
             given().header("Host", host).header("Authorization", "Basic dXNlcjpwYXNz").when().get("/index.html")
                     .then().statusCode(404);
+        } finally {
+            amplify().when().delete("/apps/" + appId).then().statusCode(200);
+        }
+    }
+
+    @Test
+    void callerOfAWebhookIsCheckedByItsTokenAndNotByIam() {
+        String appId = amplify().body("{\"name\":\"webhook-iam\"}").when().post("/apps")
+                .then().statusCode(200).extract().path("app.appId");
+        try {
+            amplify().body("{\"branchName\":\"main\"}").when().post("/apps/" + appId + "/branches")
+                    .then().statusCode(200);
+            URI url = URI.create(amplify().body("{\"branchName\":\"main\"}")
+                    .when().post("/apps/" + appId + "/webhooks").then().statusCode(200)
+                    .extract().path("webhook.webhookUrl"));
+
+            // Let in, to an app that has no repository to build.
+            given().header("Host", url.getHost()).when().post(url.getPath() + "?" + url.getQuery())
+                    .then().statusCode(400).body("message", startsWith("Operation not supported for app"));
         } finally {
             amplify().when().delete("/apps/" + appId).then().statusCode(200);
         }

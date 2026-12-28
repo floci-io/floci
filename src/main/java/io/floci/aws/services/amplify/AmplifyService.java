@@ -28,6 +28,7 @@ import io.floci.aws.services.amplify.model.DomainAssociation;
 import io.floci.aws.services.amplify.model.DomainAssociation.SubDomain;
 import io.floci.aws.services.amplify.model.Job;
 import io.floci.aws.services.amplify.model.Webhook;
+import io.floci.aws.services.wafv2.WafV2Service;
 import io.floci.core.lifecycle.Resettable;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -40,6 +41,7 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -85,6 +87,7 @@ public class AmplifyService implements AccountPurgeable, Resettable, TagHandler 
     private static final String ID_ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789";
     private static final int ID_LENGTH = 13;
     private static final int WEBHOOK_TOKEN_BYTES = 32;
+    private static final Pattern WEBHOOK_TOKEN = Pattern.compile("[?&]token=([0-9a-f]+)");
     private static final Pattern TAGGABLE = Pattern.compile("apps/([^/]+)(?:/branches/(.+))?");
     /** A webhook by the ARN Amplify gives it, or by the one IAM's service reference names it with. */
     private static final Pattern WEBHOOK = Pattern.compile("(?:apps/([^/]+)/)?webhooks/([^/]+)");
@@ -109,6 +112,7 @@ public class AmplifyService implements AccountPurgeable, Resettable, TagHandler 
     private final AmplifyDomainStore domains;
     private final RegionResolver regionResolver;
     private final TlsCertificateManager certificates;
+    private final WafV2Service waf;
     // Taken before a Region's lock, never inside it.
     private final Object pinLock = new Object();
     private final StripedLocks locks = new StripedLocks(64);
@@ -117,20 +121,20 @@ public class AmplifyService implements AccountPurgeable, Resettable, TagHandler 
     @Inject
     public AmplifyService(StorageFactory storageFactory, AmplifyJobStore jobs, AmplifyVisits visits,
                           AmplifyDomainStore domains, RegionResolver regionResolver,
-                          TlsCertificateManager certificates) {
+                          TlsCertificateManager certificates, WafV2Service waf) {
         this(storageFactory.create(SERVICE, "amplify-apps.json", new TypeReference<Map<String, App>>() {}),
                 storageFactory.create(SERVICE, "amplify-branches.json", new TypeReference<Map<String, Branch>>() {}),
                 storageFactory.create(SERVICE, "amplify-webhooks.json", new TypeReference<Map<String, Webhook>>() {}),
                 storageFactory.create(SERVICE, "amplify-backend-environments.json",
                         new TypeReference<Map<String, BackendEnvironment>>() {}),
-                jobs, visits, domains, regionResolver, certificates);
+                jobs, visits, domains, regionResolver, certificates, waf);
     }
 
     AmplifyService(AccountAwareStorageBackend<App> apps, AccountAwareStorageBackend<Branch> branches,
                    AccountAwareStorageBackend<Webhook> webhooks,
                    AccountAwareStorageBackend<BackendEnvironment> environments, AmplifyJobStore jobs,
                    AmplifyVisits visits, AmplifyDomainStore domains, RegionResolver regionResolver,
-                   TlsCertificateManager certificates) {
+                   TlsCertificateManager certificates, WafV2Service waf) {
         this.apps = apps;
         this.branches = branches;
         this.webhooks = webhooks;
@@ -140,6 +144,7 @@ public class AmplifyService implements AccountPurgeable, Resettable, TagHandler 
         this.domains = domains;
         this.regionResolver = regionResolver;
         this.certificates = certificates;
+        this.waf = waf;
     }
 
     // ------------------------------------------------------------------ apps
@@ -154,18 +159,30 @@ public class AmplifyService implements AccountPurgeable, Resettable, TagHandler 
         }
         app.setTags(ReservedTags.stripReservedTags(app.getTags()));
         if (pinnedId == null) {
-            return createApp(app, null, region);
+            return createApp(app, null, body, region);
         }
         synchronized (pinLock) {
             // The id is in the host of the app's sites, which no other account or Region can have too.
             if (inAnyAccount(pinnedId).isPresent()) {
                 throw badRequest("App " + pinnedId + " already exists.");
             }
-            return createApp(app, pinnedId, region);
+            return createApp(app, pinnedId, body, region);
         }
     }
 
-    private App createApp(App app, String pinnedId, String region) {
+    /**
+     * Has builds sign in to the app's repository with the token of the request, which is in no answer. Under the lock
+     * of the Region, so that a deletion does not leave the token behind.
+     */
+    private App keepingToken(JsonNode body, App app, String region) {
+        String token = body.path("accessToken").stringValue(body.path("oauthToken").stringValue(null));
+        if (token != null) {
+            jobs.useToken(region, app.getAppId(), app.getRepository(), token);
+        }
+        return app;
+    }
+
+    private App createApp(App app, String pinnedId, JsonNode body, String region) {
         synchronized (lock(region)) {
             if (inRegion(apps, region + "/").size() >= MAX_APPS) {
                 throw limitExceeded("You have reached the maximum number of apps in this account: " + MAX_APPS + ".");
@@ -177,7 +194,7 @@ public class AmplifyService implements AccountPurgeable, Resettable, TagHandler 
             app.setCreateTime(EpochSeconds.fromInstant(Instant.now()));
             app.setUpdateTime(app.getCreateTime());
             apps.put(appKey(region, appId), app);
-            return app;
+            return keepingToken(body, app, region);
         }
     }
 
@@ -199,7 +216,7 @@ public class AmplifyService implements AccountPurgeable, Resettable, TagHandler 
             settle(app);
             app.setUpdateTime(EpochSeconds.fromInstant(Instant.now()));
             apps.put(appKey(region, appId), app);
-            return app;
+            return keepingToken(body, app, region);
         }
     }
 
@@ -231,7 +248,7 @@ public class AmplifyService implements AccountPurgeable, Resettable, TagHandler 
     }
 
     /** A deleted app, with the production branch it had. */
-    public record DeletedApp(App app, Optional<ProductionBranch> productionBranch) {
+    public record DeletedApp(App app, Optional<ProductionBranch> productionBranch, Optional<String> webAclArn) {
     }
 
     public DeletedApp deleteApp(String appId, String region) {
@@ -239,6 +256,7 @@ public class AmplifyService implements AccountPurgeable, Resettable, TagHandler 
         synchronized (lock(region)) {
             App app = requireApp(appId, region);
             Optional<ProductionBranch> productionBranch = productionBranch(app);
+            Optional<String> webAclArn = webAclArn(app);
             domains.deleteOfApp(region, appId);
             jobs.deleteOfApp(region, appId);
             for (Branch branch : inRegion(branches, appPrefix(region, appId))) {
@@ -252,8 +270,14 @@ public class AmplifyService implements AccountPurgeable, Resettable, TagHandler 
             }
             apps.delete(appKey(region, appId));
             visits.deleteOfApp(app);
-            return new DeletedApp(app, productionBranch);
+            waf.releaseResource(app.getAppArn());
+            return new DeletedApp(app, productionBranch, webAclArn);
         }
+    }
+
+    /** The web ACL WAF v2 has associated with the app. */
+    public Optional<String> webAclArn(App app) {
+        return waf.associatedWebAclArn(app.getAppArn());
     }
 
     /** The branch an app reports as its own, with the job that last deployed it, if one did. */
@@ -501,6 +525,29 @@ public class AmplifyService implements AccountPurgeable, Resettable, TagHandler 
             webhooks.put(webhookKey(region, id), webhook);
             return webhook;
         }
+    }
+
+    /** A webhook and where it is, since the caller of its URL names neither the account nor the Region. */
+    public record OwnedWebhook(String accountId, String region, Webhook webhook) {
+    }
+
+    /** The webhook {@code webhookId} of any account, if {@code token} is the one of its URL. */
+    Optional<OwnedWebhook> webhookOf(String webhookId, String token) {
+        return webhooks.scanAllAccountEntries(key -> key.endsWith("/" + webhookId)).stream()
+                .filter(entry -> webhookId.equals(entry.value().getWebhookId()))
+                .filter(entry -> MessageDigest.isEqual(tokenOf(entry.value()).getBytes(StandardCharsets.UTF_8),
+                        token.getBytes(StandardCharsets.UTF_8)))
+                .map(entry -> new OwnedWebhook(entry.accountId(),
+                        AwsArnUtils.parse(entry.value().getWebhookArn()).region(), entry.value()))
+                .findFirst();
+    }
+
+    private static String tokenOf(Webhook webhook) {
+        Matcher token = WEBHOOK_TOKEN.matcher(webhook.getWebhookUrl());
+        if (!token.find()) {
+            throw new IllegalStateException("The URL of webhook " + webhook.getWebhookId() + " has no token.");
+        }
+        return token.group(1);
     }
 
     public Webhook getWebhook(String webhookId, String region) {

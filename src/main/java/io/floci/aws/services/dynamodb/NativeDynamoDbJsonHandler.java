@@ -2390,6 +2390,15 @@ public class NativeDynamoDbJsonHandler {
                         .filter(table -> !"PAY_PER_REQUEST".equals(table.getBillingMode())).isPresent()) {
             throw invalidParameterValues(DynamoDbUpdateTableChecks.INDEX_CHANGE_DURING_IOPS_UPDATE);
         }
+        DynamoDbUpdateTableChecks.requireReplicaActionsToCombine(request, region);
+        if (request.hasNonNull("DisassociationProtectionEnabled")) {
+            boolean enabled = request.get("DisassociationProtectionEnabled").asBoolean();
+            return updatedGlobalTable(tableName, region,
+                    () -> dynamoDbService.setDisassociationProtection(tableName, enabled, region));
+        }
+        if (DynamoDbUpdateTableChecks.disassociatesReplica(request)) {
+            return updatedGlobalTable(tableName, region, () -> dynamoDbService.disassociateReplica(tableName, region));
+        }
 
         List<DynamoDbService.VectorIndexCreate> vectorCreates = new ArrayList<>();
         List<String> vectorDeletes = new ArrayList<>();
@@ -2494,6 +2503,15 @@ public class NativeDynamoDbJsonHandler {
                 throw invalidParameterValues("The only Updates for index: " + indexName + " when "
                         + "TableThroughputMode is PAY_PER_REQUEST can be to OnDemandThroughput, WarmThroughput");
             }
+        }
+    }
+
+    private Response updatedGlobalTable(String tableName, String region, Supplier<TableDefinition> change) {
+        synchronized (dynamoDbService.tableControlLock(tableName, region)) {
+            TableDefinition table = dynamoDbService.startUpdatingWindow(change.get(), region);
+            ObjectNode response = objectMapper.createObjectNode();
+            response.set("TableDescription", tableToNode(table));
+            return Response.ok(response).build();
         }
     }
 
@@ -2969,6 +2987,16 @@ public class NativeDynamoDbJsonHandler {
         if (replicaUpdates.isArray() && replicaUpdates.isEmpty()) {
             violations.add(SmithyValidationErrors.lengthTooShort("replicaUpdates", "[]", 1));
         }
+        forEachMember(replicaUpdates, "replicaUpdates", (update, member) -> {
+            if (update.hasNonNull("Disassociate")) {
+                JsonNode disassociate = update.get("Disassociate");
+                if (!disassociate.hasNonNull("RegionName")) {
+                    violations.add(SmithyValidationErrors.notNull(member + ".disassociate.regionName"));
+                }
+                addOlderEnumError(disassociate, "DisassociationMode", member + ".disassociate.disassociationMode",
+                        List.of("WAIT_FOR_REPLICATION"), violations);
+            }
+        });
         if (request.path("BillingMode").isString()) {
             addOlderEnumError(request, "BillingMode", "billingMode", DynamoDbService.BILLING_MODES, violations);
         }
@@ -4500,6 +4528,7 @@ public class NativeDynamoDbJsonHandler {
             }
             node.set("Replicas", replicas);
             node.put("GlobalTableVersion", "2019.11.21");
+            node.put("DisassociationProtectionEnabled", table.isDisassociationProtectionEnabled());
         }
 
         ArrayNode keySchemaArray = objectMapper.createArrayNode();

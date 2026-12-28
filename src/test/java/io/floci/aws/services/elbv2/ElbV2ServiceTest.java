@@ -29,7 +29,6 @@ import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
-import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -61,6 +60,7 @@ import java.util.function.Function;
 import java.util.function.Supplier;
 
 import static io.floci.aws.services.elbv2.ElbV2PublicationTestSupport.allowPublications;
+import static io.floci.aws.testing.AwsRefusals.assertRefused;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -2021,13 +2021,6 @@ class ElbV2ServiceTest {
 
     private TargetGroup storedGroup(String arn) {
         return service.describeTargetGroups(REGION, null, List.of(arn), null).getFirst();
-    }
-
-    private static void assertRefused(String code, String message, Executable call) {
-        AwsException refusal = assertThrows(AwsException.class, call);
-        assertEquals(code, refusal.getErrorCode());
-        assertEquals(message, refusal.getMessage());
-        assertEquals(400, refusal.getHttpStatus());
     }
 
     private String createTargetGroup(String name) {

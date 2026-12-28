@@ -6,7 +6,10 @@ import io.floci.aws.core.common.UsageLine;
 import tools.jackson.databind.JsonNode;
 
 import java.util.HashSet;
+import java.util.List;
+import java.util.Locale;
 import java.util.Set;
+import java.util.function.BiPredicate;
 
 /**
  * Recursive evaluator for the AWS Cost Explorer {@code Expression} filter shape:
@@ -24,14 +27,48 @@ import java.util.Set;
  */
 final class FilterExpressionEvaluator {
 
-    static boolean matches(JsonNode expression, UsageLine line) {
+    private static final String ABSENT = "ABSENT";
+
+    /** Refuses a filter with a condition that lacks what it matches by, whether or not there is a cost to match. */
+    static void check(JsonNode expression) {
+        if (expression == null) {
+            return;
+        }
+        expression.path("And").forEach(FilterExpressionEvaluator::check);
+        expression.path("Or").forEach(FilterExpressionEvaluator::check);
+        if (expression.path("Not").isObject()) {
+            check(expression.get("Not"));
+        }
+        for (String keyed : List.of("Dimensions", "Tags")) {
+            JsonNode condition = expression.path(keyed);
+            if (!condition.isEmpty() && JsonNodes.asText(condition.path("Key"), "").isEmpty()) {
+                throw new AwsException("ValidationException", keyed + " filter requires a Key.", 400);
+            }
+        }
+        JsonNode costCategories = expression.path("CostCategories");
+        if (costCategories.isEmpty()) {
+            return;
+        }
+        boolean valued = !readValues(costCategories.path("Values")).isEmpty();
+        boolean absent = readValues(costCategories.path("MatchOptions")).contains(ABSENT);
+        if (absent && valued) {
+            throw new AwsException("ValidationException",
+                    "CostCategories filter must not specify Values with the ABSENT match option.", 400);
+        }
+        if (!absent && (!valued || JsonNodes.asText(costCategories.path("Key"), "").isEmpty())) {
+            throw new AwsException("ValidationException", "CostCategories filter requires a Key and Values.", 400);
+        }
+    }
+
+    /** Whether {@code line} meets a filter {@link #check} let through. */
+    static boolean matches(JsonNode expression, UsageLine line, CostCategoryLookup categories) {
         if (expression == null || expression.isNull() || expression.isMissingNode()) {
             return true;
         }
         JsonNode and = expression.path("And");
         if (and.isArray() && !and.isEmpty()) {
             for (JsonNode child : and) {
-                if (!matches(child, line)) {
+                if (!matches(child, line, categories)) {
                     return false;
                 }
             }
@@ -40,7 +77,7 @@ final class FilterExpressionEvaluator {
         JsonNode or = expression.path("Or");
         if (or.isArray() && !or.isEmpty()) {
             for (JsonNode child : or) {
-                if (matches(child, line)) {
+                if (matches(child, line, categories)) {
                     return true;
                 }
             }
@@ -48,7 +85,7 @@ final class FilterExpressionEvaluator {
         }
         JsonNode not = expression.path("Not");
         if (not.isObject() && !not.isEmpty()) {
-            return !matches(not, line);
+            return !matches(not, line, categories);
         }
         JsonNode dimensions = expression.path("Dimensions");
         if (dimensions.isObject() && !dimensions.isEmpty()) {
@@ -60,54 +97,63 @@ final class FilterExpressionEvaluator {
         }
         JsonNode costCategories = expression.path("CostCategories");
         if (costCategories.isObject() && !costCategories.isEmpty()) {
-            // No cost categories defined — never matches.
-            return false;
+            return matchCostCategories(costCategories, line, categories);
+        }
+        JsonNode attributes = expression.path("ProductAttributes");
+        if (attributes.isObject() && !attributes.isEmpty()) {
+            // Floci's usage carries no product attributes.
+            return readValues(attributes.path("MatchOptions")).contains(ABSENT);
         }
         return true;
     }
 
     private static boolean matchDimensions(JsonNode node, UsageLine line) {
-        String key = JsonNodes.asText(node.path("Key"), null);
-        if (key == null || key.isEmpty()) {
-            throw new AwsException("ValidationException",
-                    "Dimensions filter requires a Key.", 400);
-        }
+        String key = JsonNodes.asText(node.path("Key"));
         Set<String> values = readValues(node.path("Values"));
         Set<String> matchOptions = readValues(node.path("MatchOptions"));
-        boolean caseInsensitive = matchOptions.contains("CASE_INSENSITIVE");
         String actual = dimensionValue(key, line);
-        return valueMatches(actual, values, caseInsensitive);
+        return valueMatches(actual, values, matchOptions);
     }
 
     private static boolean matchTags(JsonNode node, UsageLine line) {
-        String key = JsonNodes.asText(node.path("Key"), null);
-        if (key == null || key.isEmpty()) {
-            throw new AwsException("ValidationException",
-                    "Tags filter requires a Key.", 400);
-        }
+        String key = JsonNodes.asText(node.path("Key"));
         Set<String> values = readValues(node.path("Values"));
         Set<String> matchOptions = readValues(node.path("MatchOptions"));
-        boolean caseInsensitive = matchOptions.contains("CASE_INSENSITIVE");
         String actual = line.tags() == null ? null : line.tags().get(key);
-        return valueMatches(actual, values, caseInsensitive);
+        return valueMatches(actual, values, matchOptions);
     }
 
-    private static boolean valueMatches(String actual, Set<String> values, boolean caseInsensitive) {
+    /**
+     * {@code ABSENT} takes a category's name or, without one, matches what no category categorizes; every other match
+     * needs both a name and values.
+     */
+    private static boolean matchCostCategories(JsonNode node, UsageLine line, CostCategoryLookup categories) {
+        String key = JsonNodes.asText(node.path("Key"), "");
+        Set<String> values = readValues(node.path("Values"));
+        Set<String> matchOptions = readValues(node.path("MatchOptions"));
+        if (key.isEmpty()) {
+            return categories.categorizing(line).isEmpty();
+        }
+        return valueMatches(categories.value(key, line), values, matchOptions);
+    }
+
+    private static boolean valueMatches(String actual, Set<String> values, Set<String> matchOptions) {
+        if (matchOptions.contains(ABSENT)) {
+            return actual == null;
+        }
         if (values.isEmpty()) {
             return actual != null;
         }
         if (actual == null) {
             return false;
         }
-        if (caseInsensitive) {
-            for (String v : values) {
-                if (v.equalsIgnoreCase(actual)) {
-                    return true;
-                }
-            }
-            return false;
-        }
-        return values.contains(actual);
+        boolean caseInsensitive = matchOptions.contains("CASE_INSENSITIVE");
+        String text = caseInsensitive ? actual.toLowerCase(Locale.ROOT) : actual;
+        BiPredicate<String, String> match = matchOptions.contains("CONTAINS") ? String::contains
+                : matchOptions.contains("STARTS_WITH") ? String::startsWith
+                : matchOptions.contains("ENDS_WITH") ? String::endsWith : String::equals;
+        return values.stream().map(value -> caseInsensitive ? value.toLowerCase(Locale.ROOT) : value)
+                .anyMatch(value -> match.test(text, value));
     }
 
     /** Maps a Cost Explorer dimension name to the equivalent {@link UsageLine} field. */
@@ -120,6 +166,8 @@ final class FilterExpressionEvaluator {
             case "RECORD_TYPE" -> line.recordType();
             case "LINKED_ACCOUNT", "PAYER_ACCOUNT", "LINKED_ACCOUNT_NAME" -> line.linkedAccountId();
             case "RESOURCE_ID" -> line.resourceId();
+            // Floci sells nothing of the Marketplace.
+            case "BILLING_ENTITY" -> "AWS";
             default -> null;
         };
     }

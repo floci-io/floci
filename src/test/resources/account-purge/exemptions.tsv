@@ -7,7 +7,6 @@
 # Only shrink the "to do" rows: a new class that keeps account state outside its stores implements AccountPurgeable.
 config.TlsCertificateManager	no account state: the hostnames of Floci's own server certificate
 core.common.kafka.KarapaceManager	to do: REST proxy containers for the Kafka clusters of its pipes
-services.accessanalyzer.AccessAnalyzerService	storage only
 services.account.AccountRegions	storage only
 services.account.AccountService	storage only
 services.amplify.AmplifyDeploymentService	storage only
@@ -25,7 +24,9 @@ services.aps.RcfSidecarManager	no account state: one stateless container that ev
 services.aps.ScraperCollectorManager	to do: scraper containers
 services.batch.BatchDockerRunner	to do: job containers
 services.budgets.BudgetsService	storage only
+services.ce.CostAllocationTagService	storage only
 services.ce.CostAnomalyService	storage only
+services.ce.CostCategoryService	storage only
 services.cloudtrail.CloudTrailService	to do: event history and records waiting for delivery
 services.cloudwatch.logs.CloudWatchLogsMetricFilterService	to do: metric samples waiting to be published
 services.cloudwatch.logs.CloudWatchLogsQueryDefinitionService	storage only

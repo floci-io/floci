@@ -1,5 +1,5 @@
 {
- "metadata": {"jsonVersion": "1.1", "targetPrefix": "Logs_20140328", "endpointPrefix": "logs"},
+ "metadata": {"protocol": "json", "jsonVersion": "1.1", "targetPrefix": "Logs_20140328", "endpointPrefix": "logs"},
  "operations": {
   "associateKmsKey": {"input": "AssociateKmsKeyRequest"},
   "associateSourceToS3TableIntegration": {"input": "AssociateSourceToS3TableIntegrationRequest"},

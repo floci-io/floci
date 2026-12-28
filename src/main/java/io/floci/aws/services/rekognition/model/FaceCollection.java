@@ -9,6 +9,10 @@ import java.util.Map;
 public record FaceCollection(String id, String arn, String modelVersion, double creationTimestamp,
                              Map<String, String> tags) {
 
+    public FaceCollection withTags(Map<String, String> next) {
+        return new FaceCollection(id, arn, modelVersion, creationTimestamp, next);
+    }
+
     @RegisterForReflection
     public record IndexedFace(String imageKey, String position, ObjectNode face, ObjectNode detail) {}
 }

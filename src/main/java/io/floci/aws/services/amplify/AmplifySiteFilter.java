@@ -17,7 +17,9 @@ import jakarta.ws.rs.core.UriBuilder;
 import jakarta.ws.rs.ext.Provider;
 
 import java.time.Instant;
+import java.util.Locale;
 import java.util.Optional;
+import java.util.regex.Pattern;
 
 /**
  * Routes a visitor of a branch's site, by the {@code Host} of the request, to {@link AmplifySiteController}. It runs
@@ -31,7 +33,13 @@ public class AmplifySiteFilter implements ContainerRequestFilter {
     /** Set on a request that is routed to a site, for the filters that route by host after this one. */
     public static final String ROUTED_PROPERTY = AmplifySiteFilter.class.getName() + ".routed";
     static final String SITE_PATH = "/_amplify-site";
+    static final String WEBHOOK_PATH = "/_amplify-webhook";
     static final String VISIT_KEY = AmplifySiteFilter.class.getName() + ".visit";
+
+    /** The host of the URL of a webhook, under the DNS suffix of any partition or a local one. */
+    private static final Pattern WEBHOOK_HOST = Pattern.compile(
+            "webhooks\\.amplify\\.[a-z]+(?:-[a-z]+)+-\\d+\\.[a-z0-9.-]+(?::\\d+)?");
+    private static final String WEBHOOK_URL_PATH = "/prod/webhooks";
 
     // Looked up on use: a pre-matching filter is made at build time, and the service holds a SecureRandom.
     private final Instance<AmplifyService> amplify;
@@ -59,6 +67,12 @@ public class AmplifySiteFilter implements ContainerRequestFilter {
     public void filter(ContainerRequestContext request) {
         String host = RequestHost.of(request);
         if (host == null || isRouted(request)) {
+            return;
+        }
+        if (WEBHOOK_HOST.matcher(host.toLowerCase(Locale.ROOT)).matches()
+                && WEBHOOK_URL_PATH.equals(request.getUriInfo().getRequestUri().getPath())) {
+            request.setProperty(ROUTED_PROPERTY, Boolean.TRUE);
+            request.setRequestUri(request.getUriInfo().getRequestUriBuilder().replacePath(WEBHOOK_PATH).build());
             return;
         }
         Optional<HostedApp> app = amplify.get().hostedApp(host);

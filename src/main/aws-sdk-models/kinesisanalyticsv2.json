@@ -1,5 +1,5 @@
 {
- "metadata": {"jsonVersion": "1.1", "targetPrefix": "KinesisAnalytics_20180523", "endpointPrefix": "kinesisanalytics", "signingName": "kinesisanalytics"},
+ "metadata": {"protocol": "json", "jsonVersion": "1.1", "targetPrefix": "KinesisAnalytics_20180523", "endpointPrefix": "kinesisanalytics", "signingName": "kinesisanalytics"},
  "operations": {
   "addApplicationCloudWatchLoggingOption": {"input": "AddApplicationCloudWatchLoggingOptionRequest"},
   "addApplicationInput": {"input": "AddApplicationInputRequest"},

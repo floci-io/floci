@@ -430,7 +430,8 @@ class EmrDockerRunnerNightlyIntegrationTest {
     void aClusterWhoseInTransitEncryptionServesItsShuffleAndWebInterfacesOverTlsWithItsPemCertificates() {
         String securityConfiguration = inTransitSecurityConfiguration();
         startCluster("[]", null, ",{\"Name\":\"core\",\"InstanceRole\":\"CORE\",\"InstanceType\":\"m5.xlarge\","
-                + "\"InstanceCount\":1}", securityConfiguration, "[{\"Name\":\"Hadoop\"},{\"Name\":\"Hive\"}]");
+                + "\"InstanceCount\":1}", securityConfiguration,
+                "[{\"Name\":\"Hadoop\"},{\"Name\":\"Hive\"},{\"Name\":\"Spark\"},{\"Name\":\"Tez\"}]");
 
         // Its reducer, on the core node, fetches the mapper's output from the node's NodeManager, which serves it only
         // over TLS.
@@ -461,6 +462,20 @@ class EmrDockerRunnerNightlyIntegrationTest {
         ContainerExec.Result http = trustingCertificate(core,
                 "! curl -s -m 20 -o /dev/null \"http://$FLOCI_HDFS_HOST:8088/ws/v1/cluster/info\"");
         assertEquals(0, http.exitCode(), http.summary());
+        // Its Spark History Server serves TLS on its own port, and its HTTP one sends a browser there.
+        ContainerExec.Result sparkHistory = answerTrustingCertificate(core,
+                "https://$FLOCI_HDFS_HOST:18480/api/v1/version");
+        assertEquals(0, sparkHistory.exitCode(), sparkHistory.summary());
+        ContainerExec.Result redirect = trustingCertificate(core, "[ \"$(curl -s -m 20 -o /dev/null"
+                + " -w '%{http_code} %{redirect_url}' \"http://$FLOCI_HDFS_HOST:18080/\")\""
+                + " = \"302 https://$FLOCI_HDFS_HOST:18480/\" ]");
+        assertEquals(0, redirect.exitCode(), redirect.summary());
+        // Its Tez UI serves TLS alone on its port.
+        ContainerExec.Result tezUi = answerTrustingCertificate(core, "https://$FLOCI_HDFS_HOST:8080/tez-ui/");
+        assertEquals(0, tezUi.exitCode(), tezUi.summary());
+        ContainerExec.Result tezUiHttp = trustingCertificate(core,
+                "! curl -s -m 20 -o /dev/null \"http://$FLOCI_HDFS_HOST:8080/tez-ui/\"");
+        assertEquals(0, tezUiHttp.exitCode(), tezUiHttp.summary());
         // A Hive query's Tez application master, on the core node, logs its DAG to the timeline server over TLS,
         // trusting the certificates as the node's Hadoop configuration says. Its second query's reducer fetches its
         // input from Tez's own shuffle handler on the node over HTTP, as on EMR, beside MapReduce's TLS one; local

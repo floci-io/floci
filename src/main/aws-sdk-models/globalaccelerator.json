@@ -1,5 +1,5 @@
 {
- "metadata": {"jsonVersion": "1.1", "targetPrefix": "GlobalAccelerator_V20180706", "endpointPrefix": "globalaccelerator", "signingName": "globalaccelerator"},
+ "metadata": {"protocol": "json", "jsonVersion": "1.1", "targetPrefix": "GlobalAccelerator_V20180706", "endpointPrefix": "globalaccelerator", "signingName": "globalaccelerator"},
  "operations": {
   "addCustomRoutingEndpoints": {"input": "AddCustomRoutingEndpointsRequest"},
   "addEndpoints": {"input": "AddEndpointsRequest"},

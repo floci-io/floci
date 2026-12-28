@@ -1521,6 +1521,96 @@ class NativeDynamoDbJsonHandlerTest {
 
     @ParameterizedTest
     @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+            {"ReplicaUpdates":[{"Disassociate":{}}]} | 1 validation error detected: Value null at 'replicaUpdates.1.member.disassociate.regionName' failed to satisfy constraint: Member must not be null
+            {"ReplicaUpdates":[{"Disassociate":{"RegionName":"us-east-1","DisassociationMode":"X"}}]} | 1 validation error detected: Value 'X' at 'replicaUpdates.1.member.disassociate.disassociationMode' failed to satisfy constraint: Member must satisfy enum value set: [WAIT_FOR_REPLICATION]
+            {"ReplicaUpdates":[{"Disassociate":{"DisassociationMode":"X"}}]} | 2 validation errors detected: Value null at 'replicaUpdates.1.member.disassociate.regionName' failed to satisfy constraint: Member must not be null; Value 'X' at 'replicaUpdates.1.member.disassociate.disassociationMode' failed to satisfy constraint: Member must satisfy enum value set: [WAIT_FOR_REPLICATION]
+            {"ReplicaUpdates":[{"Disassociate":{"RegionName":"us-east-1"}}]} | DisassociationMode must be specified for a Disassociate replica update.
+            {"ReplicaUpdates":[{"Disassociate":null}]} | There are no actions specified in the Replica Update Action of the request.
+            {"ReplicaUpdates":[{},{}]} | There are no actions specified in the Replica Update Action of the request.
+            {"ReplicaUpdates":[{},{"Disassociate":{"RegionName":"us-east-1"}}]} | DisassociationMode must be specified for a Disassociate replica update.
+            {"ReplicaUpdates":[{},{"Disassociate":{"RegionName":"us-east-1","DisassociationMode":"WAIT_FOR_REPLICATION"}}]} | Requested resource not found: Table: Missing not found
+            {"ReplicaUpdates":[{"Disassociate":{"RegionName":"us-east-1","DisassociationMode":"WAIT_FOR_REPLICATION"}},{"Disassociate":{"RegionName":"us-east-1","DisassociationMode":"WAIT_FOR_REPLICATION"}}]} | Cannot add, delete, or update duplicate regions through ReplicaUpdates.
+            {"ReplicaUpdates":[{"Disassociate":{"RegionName":"us-east-1","DisassociationMode":"WAIT_FOR_REPLICATION"}},{"Create":{"RegionName":"us-east-2"}}]} | Update table operation with more than one type of replica actions not allowed.
+            {"ReplicaUpdates":[{"Disassociate":{"RegionName":"us-east-1","DisassociationMode":"WAIT_FOR_REPLICATION"}},{"Delete":{"RegionName":"us-east-2"}}]} | Update table operation with more than one type of replica actions not allowed.
+            {"ReplicaUpdates":[{"Disassociate":{"RegionName":"us-east-1","DisassociationMode":"WAIT_FOR_REPLICATION"}},{"Update":{"RegionName":"us-east-2","TableClassOverride":"STANDARD"}}]} | Update table operation with more than one type of replica actions not allowed.
+            {"ReplicaUpdates":[{"Create":{"RegionName":"us-east-2"}},{"Disassociate":{"RegionName":"us-east-1","DisassociationMode":"WAIT_FOR_REPLICATION"}}]} | Update table operation with more than one type of replica actions not allowed.
+            {"ReplicaUpdates":[{"Disassociate":{"RegionName":"us-east-1","DisassociationMode":"WAIT_FOR_REPLICATION"},"Create":{"RegionName":"us-east-2"}}]} | Update table operation with more than one type of replica actions not allowed.
+            {"ReplicaUpdates":[{"Disassociate":{"RegionName":"us-east-1","DisassociationMode":"X"}},{"Create":{"RegionName":"us-east-2"}}]} | 1 validation error detected: Value 'X' at 'replicaUpdates.1.member.disassociate.disassociationMode' failed to satisfy constraint: Member must satisfy enum value set: [WAIT_FOR_REPLICATION]
+            {"ReplicaUpdates":[{"Disassociate":{"RegionName":"us-east-1","DisassociationMode":"WAIT_FOR_REPLICATION"}}],"TableClass":"STANDARD"} | OMP: Replica modification must be the only operation in the request
+            {"ReplicaUpdates":[{"Disassociate":{"RegionName":"us-east-1","DisassociationMode":"WAIT_FOR_REPLICATION"}}],"DisassociationProtectionEnabled":false} | OMP: Replica modification must be the only operation in the request
+            {"ReplicaUpdates":[{"Disassociate":{"RegionName":"us-east-1","DisassociationMode":"WAIT_FOR_REPLICATION"}}],"MultiRegionConsistency":"EVENTUAL"} | There are no actions specified in the Replica Update Action of the request.
+            {"ReplicaUpdates":[{"Create":{"RegionName":"us-east-2"}},{"Disassociate":{}}]} | 1 validation error detected: Value null at 'replicaUpdates.2.member.disassociate.regionName' failed to satisfy constraint: Member must not be null
+            {"ReplicaUpdates":[{"Disassociate":{"RegionName":"us-east-1","DisassociationMode":"WAIT_FOR_REPLICATION"}}]} | Requested resource not found: Table: Missing not found
+            {"ReplicaUpdates":[{"Disassociate":{"RegionName":"us-east-2","DisassociationMode":"WAIT_FOR_REPLICATION"}}]} | DisassociateReplicaAction can only disassociate the replica in the region receiving the request.
+            """)
+    void updateTableChecksADisassociationBeforeTheTable(String changes, String message) {
+        ObjectNode request = (ObjectNode) json(changes);
+        request.put("TableName", "Missing");
+
+        AwsException ex = assertThrows(AwsException.class,
+                () -> handler.handle("UpdateTable", request, "us-east-1"));
+
+        assertEquals(message.replace("OMP:", "One or more parameter values were invalid:"), ex.getMessage());
+    }
+
+    @Test
+    void disassociatedReplicaBecomesATableOfItsOwn() throws Exception {
+        createOnDemandTable("Tbl");
+        updateTable("""
+                {"TableName":"Tbl","ReplicaUpdates":[{"Create":{"RegionName":"us-east-1"}}]}""");
+        assertTrue(describedTable("Tbl").get("DisassociationProtectionEnabled").asBoolean());
+
+        assertEquals("Cannot disassociate table Tbl in region eu-west-1 because it has disassociate protection enabled. "
+                + "Disable disassociate protection first.", disassociationError("Tbl"));
+        updateTable("""
+                {"TableName":"Tbl","DisassociationProtectionEnabled":false}""");
+        assertFalse(describedTable("Tbl").get("DisassociationProtectionEnabled").asBoolean());
+        updateTable(DISASSOCIATE.formatted("Tbl"));
+
+        JsonNode table = describedTable("Tbl");
+        assertEquals("ACTIVE", table.get("TableStatus").asString());
+        assertFalse(table.has("Replicas"));
+        assertFalse(table.has("GlobalTableVersion"));
+        assertFalse(table.has("DisassociationProtectionEnabled"));
+        updateTable("""
+                {"TableName":"Tbl","ReplicaUpdates":[{"Create":{"RegionName":"us-east-1"}}]}""");
+        assertTrue(describedTable("Tbl").get("DisassociationProtectionEnabled").asBoolean());
+    }
+
+    @Test
+    void tableThatIsNotGlobalHasNothingToDisassociate() throws Exception {
+        createOnDemandTable("Tbl");
+        assertFalse(describedTable("Tbl").has("DisassociationProtectionEnabled"));
+
+        assertEquals("Replica specified in the Replica Disassociate action of the request was not found.",
+                disassociationError("Tbl"));
+        AwsException ex = assertThrows(AwsException.class, () -> updateTable("""
+                {"TableName":"Tbl","DisassociationProtectionEnabled":false}"""));
+        assertEquals("InternalFailure", ex.getErrorCode());
+        assertEquals(500, ex.getHttpStatus());
+    }
+
+    private static final String DISASSOCIATE = """
+            {"TableName":"%s","ReplicaUpdates":[{"Disassociate":{"RegionName":"eu-west-1",
+                "DisassociationMode":"WAIT_FOR_REPLICATION"}}]}""";
+
+    private String disassociationError(String tableName) {
+        return assertThrows(AwsException.class, () -> updateTable(DISASSOCIATE.formatted(tableName))).getMessage();
+    }
+
+    private void createOnDemandTable(String tableName) throws Exception {
+        handler.handle("CreateTable", json("""
+                {"TableName":"%s","BillingMode":"PAY_PER_REQUEST","KeySchema":[{"AttributeName":"pk","KeyType":"HASH"}],
+                 "AttributeDefinitions":[{"AttributeName":"pk","AttributeType":"S"}]}
+                """.formatted(tableName)), "eu-west-1");
+    }
+
+    private void updateTable(String request) throws Exception {
+        handler.handle("UpdateTable", json(request), "eu-west-1");
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
             {"TableName":"a"}                    | 1 validation error detected: Value 'a' at 'tableName' failed to satisfy constraint: Member must have length greater than or equal to 3
             {"TableName":"a","TableClass":"X"}   | 1 validation error detected: Value 'a' at 'tableName' failed to satisfy constraint: Member must have length greater than or equal to 3
             {"TableName":"a","BillingMode":"X"}  | 1 validation error detected: Value 'a' at 'tableName' failed to satisfy constraint: Member must have length greater than or equal to 3

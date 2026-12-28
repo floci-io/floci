@@ -1,5 +1,5 @@
 {
- "metadata": {"jsonVersion": "1.1", "targetPrefix": "AWSIdentityStore", "endpointPrefix": "identitystore", "signingName": "identitystore"},
+ "metadata": {"protocol": "json", "jsonVersion": "1.1", "targetPrefix": "AWSIdentityStore", "endpointPrefix": "identitystore", "signingName": "identitystore"},
  "operations": {
   "createGroup": {"input": "CreateGroupRequest"},
   "createGroupMembership": {"input": "CreateGroupMembershipRequest"},

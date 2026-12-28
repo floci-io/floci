@@ -1,0 +1,468 @@
+{
+  "_source": {
+    "generator": "tools/aws/regen_bcm_pricing_calculator_shapes.py",
+    "botocore": "botocore 1.45.5 (installed package)"
+  },
+  "operations": {
+    "BatchCreateWorkloadEstimateUsage": "BatchCreateWorkloadEstimateUsageRequest",
+    "BatchDeleteWorkloadEstimateUsage": "BatchDeleteWorkloadEstimateUsageRequest",
+    "BatchUpdateWorkloadEstimateUsage": "BatchUpdateWorkloadEstimateUsageRequest",
+    "CreateWorkloadEstimate": "CreateWorkloadEstimateRequest",
+    "DeleteWorkloadEstimate": "DeleteWorkloadEstimateRequest",
+    "GetPreferences": "GetPreferencesRequest",
+    "GetWorkloadEstimate": "GetWorkloadEstimateRequest",
+    "ListTagsForResource": "ListTagsForResourceRequest",
+    "ListWorkloadEstimateUsage": "ListWorkloadEstimateUsageRequest",
+    "ListWorkloadEstimates": "ListWorkloadEstimatesRequest",
+    "TagResource": "TagResourceRequest",
+    "UntagResource": "UntagResourceRequest",
+    "UpdatePreferences": "UpdatePreferencesRequest",
+    "UpdateWorkloadEstimate": "UpdateWorkloadEstimateRequest"
+  },
+  "shapes": {
+    "AccountId": {
+      "type": "string",
+      "min": 12,
+      "max": 12,
+      "pattern": "\\d{12}"
+    },
+    "Arn": {
+      "type": "string",
+      "min": 20,
+      "max": 2048,
+      "pattern": "arn:aws[-a-z0-9]*:bcm-pricing-calculator:[-a-z0-9]*:[0-9]{12}:[-a-z0-9/:_]+"
+    },
+    "BatchCreateWorkloadEstimateUsageEntries": {
+      "type": "list",
+      "min": 1,
+      "max": 25,
+      "member": "BatchCreateWorkloadEstimateUsageEntry"
+    },
+    "BatchCreateWorkloadEstimateUsageEntry": {
+      "type": "structure",
+      "required": [
+        "serviceCode",
+        "usageType",
+        "operation",
+        "key",
+        "usageAccountId",
+        "amount"
+      ],
+      "members": {
+        "serviceCode": "ServiceCode",
+        "usageType": "UsageType",
+        "operation": "Operation",
+        "key": "Key",
+        "group": "UsageGroup",
+        "usageAccountId": "AccountId",
+        "amount": "Double",
+        "historicalUsage": "HistoricalUsageEntity"
+      }
+    },
+    "BatchCreateWorkloadEstimateUsageRequest": {
+      "type": "structure",
+      "required": [
+        "workloadEstimateId",
+        "usage"
+      ],
+      "members": {
+        "workloadEstimateId": "ResourceId",
+        "usage": "BatchCreateWorkloadEstimateUsageEntries",
+        "clientToken": "ClientToken"
+      }
+    },
+    "BatchDeleteWorkloadEstimateUsageEntries": {
+      "type": "list",
+      "min": 1,
+      "max": 25,
+      "member": "ResourceId"
+    },
+    "BatchDeleteWorkloadEstimateUsageRequest": {
+      "type": "structure",
+      "required": [
+        "workloadEstimateId",
+        "ids"
+      ],
+      "members": {
+        "workloadEstimateId": "ResourceId",
+        "ids": "BatchDeleteWorkloadEstimateUsageEntries"
+      }
+    },
+    "BatchUpdateWorkloadEstimateUsageEntries": {
+      "type": "list",
+      "min": 1,
+      "max": 25,
+      "member": "BatchUpdateWorkloadEstimateUsageEntry"
+    },
+    "BatchUpdateWorkloadEstimateUsageEntry": {
+      "type": "structure",
+      "required": [
+        "id"
+      ],
+      "members": {
+        "id": "ResourceId",
+        "group": "UsageGroup",
+        "amount": "Double"
+      }
+    },
+    "BatchUpdateWorkloadEstimateUsageRequest": {
+      "type": "structure",
+      "required": [
+        "workloadEstimateId",
+        "usage"
+      ],
+      "members": {
+        "workloadEstimateId": "ResourceId",
+        "usage": "BatchUpdateWorkloadEstimateUsageEntries"
+      }
+    },
+    "BillInterval": {
+      "type": "structure",
+      "members": {}
+    },
+    "ClientToken": {
+      "type": "string",
+      "min": 1,
+      "max": 64,
+      "pattern": "[\\u0021-\\u007E]+"
+    },
+    "CreateWorkloadEstimateRequest": {
+      "type": "structure",
+      "required": [
+        "name"
+      ],
+      "members": {
+        "name": "WorkloadEstimateName",
+        "clientToken": "ClientToken",
+        "rateType": "WorkloadEstimateRateType",
+        "tags": "Tags"
+      }
+    },
+    "DeleteWorkloadEstimateRequest": {
+      "type": "structure",
+      "required": [
+        "identifier"
+      ],
+      "members": {
+        "identifier": "ResourceId"
+      }
+    },
+    "Double": {
+      "type": "double"
+    },
+    "Expression": {
+      "type": "structure",
+      "members": {
+        "and": "ExpressionList",
+        "or": "ExpressionList",
+        "not": "Expression",
+        "costCategories": "ExpressionFilter",
+        "dimensions": "ExpressionFilter",
+        "tags": "ExpressionFilter"
+      }
+    },
+    "ExpressionFilter": {
+      "type": "structure",
+      "members": {
+        "key": "String",
+        "matchOptions": "StringList",
+        "values": "StringList"
+      }
+    },
+    "ExpressionList": {
+      "type": "list",
+      "member": "Expression"
+    },
+    "FilterTimestamp": {
+      "type": "structure",
+      "members": {}
+    },
+    "GetPreferencesRequest": {
+      "type": "structure",
+      "members": {}
+    },
+    "GetWorkloadEstimateRequest": {
+      "type": "structure",
+      "required": [
+        "identifier"
+      ],
+      "members": {
+        "identifier": "ResourceId"
+      }
+    },
+    "HistoricalUsageEntity": {
+      "type": "structure",
+      "required": [
+        "serviceCode",
+        "usageType",
+        "operation",
+        "usageAccountId",
+        "billInterval",
+        "filterExpression"
+      ],
+      "members": {
+        "serviceCode": "ServiceCode",
+        "usageType": "UsageType",
+        "operation": "Operation",
+        "location": "String",
+        "usageAccountId": "AccountId",
+        "billInterval": "BillInterval",
+        "filterExpression": "Expression"
+      }
+    },
+    "Key": {
+      "type": "string",
+      "min": 0,
+      "max": 10,
+      "pattern": "[a-zA-Z0-9]*"
+    },
+    "ListTagsForResourceRequest": {
+      "type": "structure",
+      "required": [
+        "arn"
+      ],
+      "members": {
+        "arn": "Arn"
+      }
+    },
+    "ListUsageFilter": {
+      "type": "structure",
+      "required": [
+        "name",
+        "values"
+      ],
+      "members": {
+        "name": "ListUsageFilterName",
+        "values": "ListUsageFilterValues",
+        "matchOption": "MatchOption"
+      }
+    },
+    "ListUsageFilterName": {
+      "type": "string",
+      "enum": [
+        "USAGE_ACCOUNT_ID",
+        "SERVICE_CODE",
+        "USAGE_TYPE",
+        "OPERATION",
+        "LOCATION",
+        "USAGE_GROUP",
+        "HISTORICAL_USAGE_ACCOUNT_ID",
+        "HISTORICAL_SERVICE_CODE",
+        "HISTORICAL_USAGE_TYPE",
+        "HISTORICAL_OPERATION",
+        "HISTORICAL_LOCATION"
+      ]
+    },
+    "ListUsageFilterValues": {
+      "type": "list",
+      "member": "String"
+    },
+    "ListUsageFilters": {
+      "type": "list",
+      "member": "ListUsageFilter"
+    },
+    "ListWorkloadEstimateUsageRequest": {
+      "type": "structure",
+      "required": [
+        "workloadEstimateId"
+      ],
+      "members": {
+        "workloadEstimateId": "ResourceId",
+        "filters": "ListUsageFilters",
+        "nextToken": "NextPageToken",
+        "maxResults": "WorkloadEstimateUsageMaxResults"
+      }
+    },
+    "ListWorkloadEstimatesFilter": {
+      "type": "structure",
+      "required": [
+        "name",
+        "values"
+      ],
+      "members": {
+        "name": "ListWorkloadEstimatesFilterName",
+        "values": "ListWorkloadEstimatesFilterValues",
+        "matchOption": "MatchOption"
+      }
+    },
+    "ListWorkloadEstimatesFilterName": {
+      "type": "string",
+      "enum": [
+        "STATUS",
+        "NAME"
+      ]
+    },
+    "ListWorkloadEstimatesFilterValues": {
+      "type": "list",
+      "member": "String"
+    },
+    "ListWorkloadEstimatesFilters": {
+      "type": "list",
+      "member": "ListWorkloadEstimatesFilter"
+    },
+    "ListWorkloadEstimatesRequest": {
+      "type": "structure",
+      "members": {
+        "createdAtFilter": "FilterTimestamp",
+        "expiresAtFilter": "FilterTimestamp",
+        "filters": "ListWorkloadEstimatesFilters",
+        "nextToken": "NextPageToken",
+        "maxResults": "MaxResults"
+      }
+    },
+    "MatchOption": {
+      "type": "string",
+      "enum": [
+        "EQUALS",
+        "STARTS_WITH",
+        "CONTAINS"
+      ]
+    },
+    "MaxResults": {
+      "type": "integer",
+      "min": 1,
+      "max": 25
+    },
+    "NextPageToken": {
+      "type": "string",
+      "min": 0,
+      "max": 2048,
+      "pattern": "[\\S\\s]*"
+    },
+    "Operation": {
+      "type": "string",
+      "min": 0,
+      "max": 32,
+      "pattern": "[-a-zA-Z0-9\\.\\-_:, \\/()]*"
+    },
+    "RateType": {
+      "type": "string",
+      "enum": [
+        "BEFORE_DISCOUNTS",
+        "AFTER_DISCOUNTS",
+        "AFTER_DISCOUNTS_AND_COMMITMENTS"
+      ]
+    },
+    "RateTypes": {
+      "type": "list",
+      "min": 1,
+      "max": 3,
+      "member": "RateType"
+    },
+    "ResourceId": {
+      "type": "string",
+      "min": 36,
+      "max": 36,
+      "pattern": "[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}"
+    },
+    "ResourceTagKey": {
+      "type": "string",
+      "min": 1,
+      "max": 128,
+      "pattern": "[\\w\\s:+=@/-]+"
+    },
+    "ResourceTagKeys": {
+      "type": "list",
+      "min": 0,
+      "max": 200,
+      "member": "ResourceTagKey"
+    },
+    "ResourceTagValue": {
+      "type": "string",
+      "min": 0,
+      "max": 256,
+      "pattern": "[\\w\\s:+=@/-]*"
+    },
+    "ServiceCode": {
+      "type": "string",
+      "min": 0,
+      "max": 32,
+      "pattern": "[-a-zA-Z0-9\\.\\-_:, \\/()]*"
+    },
+    "String": {
+      "type": "string"
+    },
+    "StringList": {
+      "type": "list",
+      "member": "String"
+    },
+    "TagResourceRequest": {
+      "type": "structure",
+      "required": [
+        "arn",
+        "tags"
+      ],
+      "members": {
+        "arn": "Arn",
+        "tags": "Tags"
+      }
+    },
+    "Tags": {
+      "type": "map",
+      "min": 0,
+      "max": 200,
+      "key": "ResourceTagKey",
+      "value": "ResourceTagValue"
+    },
+    "UntagResourceRequest": {
+      "type": "structure",
+      "required": [
+        "arn",
+        "tagKeys"
+      ],
+      "members": {
+        "arn": "Arn",
+        "tagKeys": "ResourceTagKeys"
+      }
+    },
+    "UpdatePreferencesRequest": {
+      "type": "structure",
+      "members": {
+        "managementAccountRateTypeSelections": "RateTypes",
+        "memberAccountRateTypeSelections": "RateTypes",
+        "standaloneAccountRateTypeSelections": "RateTypes"
+      }
+    },
+    "UpdateWorkloadEstimateRequest": {
+      "type": "structure",
+      "required": [
+        "identifier"
+      ],
+      "members": {
+        "identifier": "ResourceId",
+        "name": "WorkloadEstimateName"
+      }
+    },
+    "UsageGroup": {
+      "type": "string",
+      "min": 0,
+      "max": 30,
+      "pattern": "[a-zA-Z0-9-]*"
+    },
+    "UsageType": {
+      "type": "string",
+      "min": 0,
+      "max": 128,
+      "pattern": "[-a-zA-Z0-9\\.\\-_:, \\/()]*"
+    },
+    "WorkloadEstimateName": {
+      "type": "string",
+      "min": 0,
+      "max": 64,
+      "pattern": "[a-zA-Z0-9-]+"
+    },
+    "WorkloadEstimateRateType": {
+      "type": "string",
+      "enum": [
+        "BEFORE_DISCOUNTS",
+        "AFTER_DISCOUNTS",
+        "AFTER_DISCOUNTS_AND_COMMITMENTS"
+      ]
+    },
+    "WorkloadEstimateUsageMaxResults": {
+      "type": "integer",
+      "min": 1,
+      "max": 300
+    }
+  }
+}

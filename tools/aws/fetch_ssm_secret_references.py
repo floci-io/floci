@@ -36,11 +36,11 @@ from __future__ import annotations
 import html
 import re
 import sys
-import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 
 import vendored_sources
+from vendored_sources import fetch_url
 
 PAGE = "https://docs.aws.amazon.com/systems-manager/latest/userguide/integration-ps-secretsmanager.html"
 ECS = "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task_execution_IAM_role.html"
@@ -92,12 +92,6 @@ def build(fetch) -> dict:
         "refusal": {"sentence": refusal.group(0)},
         "permission": {"action": permission.group("action"), "sentence": permission.group(0)},
     }
-
-
-def fetch_url(url: str) -> str:
-    request = urllib.request.Request(url, headers={"User-Agent": "floci-tools"})
-    with urllib.request.urlopen(request, timeout=60) as response:
-        return response.read().decode("utf-8")
 
 
 def stale(vendored: dict, page: str, ecs: str) -> bool:

@@ -41,9 +41,9 @@ import argparse
 import json
 import re
 import sys
-import urllib.request
 from pathlib import Path
 
+import vendored_sources
 from regen_iam_action_resources import read_only_actions_from
 from regen_partitions import resolve_botocore_data
 from request_shapes import REPO_ROOT, generator_name, load_model, render
@@ -149,9 +149,8 @@ def fetch_reference(source: Path | None, url: str = REFERENCE_URL) -> dict:
     """The service reference AWS publishes at `url`, S3's by default, from `source` when given."""
     if source is not None:
         return json.loads(source.read_text(encoding="utf-8"))
-    request = urllib.request.Request(url, headers={"Accept": "application/json"})
-    with urllib.request.urlopen(request, timeout=FETCH_TIMEOUT_SECONDS) as response:
-        return json.loads(response.read().decode("utf-8"))
+    return json.loads(vendored_sources.fetch_bytes(url, headers={"Accept": "application/json"},
+                                                   timeout=FETCH_TIMEOUT_SECONDS))
 
 
 def check(vendored: dict, model: dict, source: dict) -> list[str]:

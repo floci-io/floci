@@ -1,0 +1,29 @@
+{
+ "metadata": {"protocol": "rest-json", "endpointPrefix": "kinesisvideo"},
+ "operations": {
+  "getClip": {"method": "POST", "uri": "/getClip", "input": "GetClipInput"},
+  "getDASHStreamingSessionURL": {"method": "POST", "uri": "/getDASHStreamingSessionURL", "input": "GetDASHStreamingSessionURLInput"},
+  "getHLSStreamingSessionURL": {"method": "POST", "uri": "/getHLSStreamingSessionURL", "input": "GetHLSStreamingSessionURLInput"},
+  "getImages": {"method": "POST", "uri": "/getImages", "input": "GetImagesInput"},
+  "getMediaForFragmentList": {"method": "POST", "uri": "/getMediaForFragmentList", "input": "GetMediaForFragmentListInput"},
+  "listFragments": {"method": "POST", "uri": "/listFragments", "input": "ListFragmentsInput"}
+ },
+ "shapes": {
+  "ClipFragmentSelector": {"type": "structure", "members": {"FragmentSelectorType": {"shape": "string"}, "TimestampRange": {"shape": "ClipTimestampRange"}}},
+  "ClipTimestampRange": {"type": "structure", "members": {"StartTimestamp": {"shape": "timestamp"}, "EndTimestamp": {"shape": "timestamp"}}},
+  "DASHFragmentSelector": {"type": "structure", "members": {"FragmentSelectorType": {"shape": "string"}, "TimestampRange": {"shape": "DASHTimestampRange"}}},
+  "DASHTimestampRange": {"type": "structure", "members": {"StartTimestamp": {"shape": "timestamp"}, "EndTimestamp": {"shape": "timestamp"}}},
+  "FormatConfig": {"type": "map", "value": "string"},
+  "FragmentNumberList": {"type": "list", "member": "string"},
+  "FragmentSelector": {"type": "structure", "members": {"FragmentSelectorType": {"shape": "string"}, "TimestampRange": {"shape": "TimestampRange"}}},
+  "GetClipInput": {"type": "structure", "members": {"StreamName": {"shape": "string"}, "StreamARN": {"shape": "string"}, "ClipFragmentSelector": {"shape": "ClipFragmentSelector"}}},
+  "GetDASHStreamingSessionURLInput": {"type": "structure", "members": {"StreamName": {"shape": "string"}, "StreamARN": {"shape": "string"}, "PlaybackMode": {"shape": "string"}, "DisplayFragmentTimestamp": {"shape": "string"}, "DisplayFragmentNumber": {"shape": "string"}, "DASHFragmentSelector": {"shape": "DASHFragmentSelector", "sdkName": "DashFragmentSelector"}, "Expires": {"shape": "integer"}, "MaxManifestFragmentResults": {"shape": "long"}}},
+  "GetHLSStreamingSessionURLInput": {"type": "structure", "members": {"StreamName": {"shape": "string"}, "StreamARN": {"shape": "string"}, "PlaybackMode": {"shape": "string"}, "HLSFragmentSelector": {"shape": "HLSFragmentSelector", "sdkName": "HlsFragmentSelector"}, "ContainerFormat": {"shape": "string"}, "DiscontinuityMode": {"shape": "string"}, "DisplayFragmentTimestamp": {"shape": "string"}, "Expires": {"shape": "integer"}, "MaxMediaPlaylistFragmentResults": {"shape": "long"}}},
+  "GetImagesInput": {"type": "structure", "members": {"StreamName": {"shape": "string"}, "StreamARN": {"shape": "string"}, "ImageSelectorType": {"shape": "string"}, "StartTimestamp": {"shape": "timestamp"}, "EndTimestamp": {"shape": "timestamp"}, "SamplingInterval": {"shape": "integer"}, "Format": {"shape": "string"}, "FormatConfig": {"shape": "FormatConfig"}, "WidthPixels": {"shape": "integer"}, "HeightPixels": {"shape": "integer"}, "MaxResults": {"shape": "long"}, "NextToken": {"shape": "string"}}},
+  "GetMediaForFragmentListInput": {"type": "structure", "members": {"StreamName": {"shape": "string"}, "StreamARN": {"shape": "string"}, "Fragments": {"shape": "FragmentNumberList"}}},
+  "HLSFragmentSelector": {"type": "structure", "members": {"FragmentSelectorType": {"shape": "string"}, "TimestampRange": {"shape": "HLSTimestampRange"}}},
+  "HLSTimestampRange": {"type": "structure", "members": {"StartTimestamp": {"shape": "timestamp"}, "EndTimestamp": {"shape": "timestamp"}}},
+  "ListFragmentsInput": {"type": "structure", "members": {"StreamName": {"shape": "string"}, "StreamARN": {"shape": "string"}, "MaxResults": {"shape": "long"}, "NextToken": {"shape": "string"}, "FragmentSelector": {"shape": "FragmentSelector"}}},
+  "TimestampRange": {"type": "structure", "members": {"StartTimestamp": {"shape": "timestamp"}, "EndTimestamp": {"shape": "timestamp"}}}
+ }
+}

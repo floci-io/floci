@@ -46,10 +46,11 @@ import argparse
 import json
 import re
 import sys
-import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
+
+from vendored_sources import fetch_url
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "src/main/resources/aws/bcm-data-exports-tables.json"
@@ -57,7 +58,6 @@ GUIDE = "https://docs.aws.amazon.com/cur/latest/userguide/"
 TOC_PAGE = GUIDE + "toc-contents.json"
 DICTIONARY = "dataexports-table-dictionary.html"
 SAMPLE_PAGE = "https://docs.aws.amazon.com/aws-cost-management/latest/APIReference/API_DataExports_ListTables.md"
-FETCH_TIMEOUT_SECONDS = 60
 FETCH_WORKERS = 8
 MAX_DESCRIPTION = 1024
 
@@ -283,12 +283,6 @@ def render(document: dict) -> str:
               for table in document["tables"]]
     source = json.dumps(document["_source"], indent=2).replace("\n", "\n  ")
     return f'{{\n  "_source": {source},\n  "tables": [\n' + ",\n".join(blocks) + "\n  ]\n}\n"
-
-
-def fetch_url(url: str) -> str:
-    request = urllib.request.Request(url, headers={"User-Agent": "floci-tools"})
-    with urllib.request.urlopen(request, timeout=FETCH_TIMEOUT_SECONDS) as response:
-        return response.read().decode("utf-8")
 
 
 def main(argv: list[str] | None = None, fetch=fetch_url) -> int:

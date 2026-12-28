@@ -56,11 +56,11 @@ import argparse
 import json
 import sys
 import urllib.error
-import urllib.request
 from pathlib import Path
 
 import fetch_iam_account_property_namespaces
 import fetch_iam_condition_key_members
+import vendored_sources
 from regen_partitions import resolve_botocore_data
 from regen_query_services import latest_model_dir, load_model
 
@@ -384,8 +384,7 @@ def main(argv=None):
         if args.source:
             reference = json.loads(args.source.read_text())
         else:
-            with urllib.request.urlopen(URL, timeout=30) as response:
-                reference = json.load(response)
+            reference = json.loads(vendored_sources.fetch_bytes(URL, timeout=30))
     except urllib.error.URLError as error:
         print(f"could not read {URL}: {error}", file=sys.stderr)
         return 2

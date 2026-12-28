@@ -1,0 +1,41 @@
+{
+ "metadata": {"protocol": "rest-json", "endpointPrefix": "signin", "signingName": "signin"},
+ "operations": {
+  "batchRevokeSessions": {"method": "POST", "uri": "/batch-revoke-sessions", "input": "BatchRevokeSessionsInput"},
+  "createBearerToken": {"method": "POST", "uri": "/v1/token?x-amz-token-request-type=bearer", "input": "CreateBearerTokenRequest"},
+  "createOAuth2Token": {"method": "POST", "uri": "/v1/token", "input": "CreateOAuth2TokenRequest"},
+  "createOAuth2TokenWithIAM": {"method": "POST", "uri": "/v1/token?x-amz-client-auth-method=iam", "input": "CreateOAuth2TokenWithIAMRequest"},
+  "createOAuth2TokenWithTokenExchange": {"method": "POST", "uri": "/v1/token?x-amz-oauth-token-method=token-exchange", "input": "CreateOAuth2TokenWithTokenExchangeRequest"},
+  "deleteConsoleAuthorizationConfiguration": {"method": "POST", "uri": "/delete-console-authorization-configuration", "input": "DeleteConsoleAuthorizationConfigurationInput"},
+  "deleteResourcePermissionStatement": {"method": "POST", "uri": "/delete-resource-permission-statement", "input": "DeleteResourcePermissionStatementInput"},
+  "getConsoleAuthorizationConfiguration": {"method": "POST", "uri": "/get-console-authorization-configuration", "input": "GetConsoleAuthorizationConfigurationInput"},
+  "getResourcePolicy": {"method": "POST", "uri": "/get-resource-policy", "input": "GetResourcePolicyInput"},
+  "getSession": {"method": "POST", "uri": "/get-session", "input": "GetSessionInput"},
+  "introspectOAuth2TokenWithIAM": {"method": "POST", "uri": "/v1/introspect?x-amz-client-auth-method=iam", "input": "IntrospectOAuth2TokenWithIAMRequest"},
+  "listResourcePermissionStatements": {"method": "POST", "uri": "/list-resource-permission-statements", "input": "ListResourcePermissionStatementsInput"},
+  "listSessions": {"method": "POST", "uri": "/list-sessions", "input": "ListSessionsInput"},
+  "putConsoleAuthorizationConfiguration": {"method": "POST", "uri": "/put-console-authorization-configuration", "input": "PutConsoleAuthorizationConfigurationInput"},
+  "putResourcePermissionStatement": {"method": "POST", "uri": "/put-resource-permission-statement", "input": "PutResourcePermissionStatementInput"},
+  "revokeOAuth2TokenWithIAM": {"method": "POST", "uri": "/v1/revoke?x-amz-client-auth-method=iam", "input": "RevokeOAuth2TokenWithIAMRequest"}
+ },
+ "shapes": {
+  "BatchRevokeSessionsInput": {"type": "structure", "members": {"principalArn": {"shape": "string", "sdkName": "PrincipalArn"}, "sessionArns": {"shape": "SessionArnList", "sdkName": "SessionArns"}, "reason": {"shape": "string", "sdkName": "Reason"}}},
+  "CreateBearerTokenRequest": {"type": "structure", "members": {"grantType": {"shape": "string", "locationName": "grant_type", "sdkName": "GrantType"}, "resource": {"shape": "string", "sdkName": "Resource"}, "durationSeconds": {"shape": "integer", "locationName": "duration", "sdkName": "DurationSeconds"}}},
+  "CreateOAuth2TokenRequest": {"type": "structure", "members": {"tokenInput": {"shape": "CreateOAuth2TokenRequestBody", "sdkName": "TokenInput"}}, "payload": "tokenInput"},
+  "CreateOAuth2TokenRequestBody": {"type": "structure", "members": {"clientId": {"shape": "string", "locationName": "clientId", "sdkName": "ClientId"}, "grantType": {"shape": "string", "locationName": "grantType", "sdkName": "GrantType"}, "code": {"shape": "string", "sdkName": "Code"}, "redirectUri": {"shape": "string", "locationName": "redirectUri", "sdkName": "RedirectUri"}, "codeVerifier": {"shape": "string", "locationName": "codeVerifier", "sdkName": "CodeVerifier"}, "refreshToken": {"shape": "string", "locationName": "refreshToken", "sdkName": "RefreshToken"}}},
+  "CreateOAuth2TokenWithIAMRequest": {"type": "structure", "members": {"grantType": {"shape": "string", "locationName": "grant_type", "sdkName": "GrantType"}, "resource": {"shape": "string", "sdkName": "Resource"}}},
+  "CreateOAuth2TokenWithTokenExchangeRequest": {"type": "structure", "members": {"grantType": {"shape": "string", "locationName": "grant_type", "sdkName": "GrantType"}, "subjectToken": {"shape": "string", "locationName": "subject_token", "sdkName": "SubjectToken"}, "subjectTokenType": {"shape": "string", "locationName": "subject_token_type", "sdkName": "SubjectTokenType"}, "assertion": {"shape": "string", "sdkName": "Assertion"}, "clientId": {"shape": "string", "locationName": "client_id", "sdkName": "ClientId"}, "resource": {"shape": "string", "sdkName": "Resource"}, "scope": {"shape": "string", "sdkName": "Scope"}}},
+  "DeleteConsoleAuthorizationConfigurationInput": {"type": "structure", "members": {"targetId": {"shape": "string", "sdkName": "TargetId"}}},
+  "DeleteResourcePermissionStatementInput": {"type": "structure", "members": {"statementId": {"shape": "string", "sdkName": "StatementId"}, "clientToken": {"shape": "string", "sdkName": "ClientToken"}}},
+  "GetConsoleAuthorizationConfigurationInput": {"type": "structure", "members": {"targetId": {"shape": "string", "sdkName": "TargetId"}}},
+  "GetResourcePolicyInput": {"type": "structure", "members": {}},
+  "GetSessionInput": {"type": "structure", "members": {"sessionArn": {"shape": "string", "sdkName": "SessionArn"}, "principalArn": {"shape": "string", "sdkName": "PrincipalArn"}}},
+  "IntrospectOAuth2TokenWithIAMRequest": {"type": "structure", "members": {"token": {"shape": "string", "locationName": "token", "sdkName": "Token"}, "tokenTypeHint": {"shape": "string", "locationName": "token_type_hint", "sdkName": "TokenTypeHint"}}},
+  "ListResourcePermissionStatementsInput": {"type": "structure", "members": {"maxResults": {"shape": "integer", "sdkName": "MaxResults"}, "nextToken": {"shape": "string", "sdkName": "NextToken"}}},
+  "ListSessionsInput": {"type": "structure", "members": {"principalArn": {"shape": "string", "sdkName": "PrincipalArn"}, "maxResults": {"shape": "integer", "sdkName": "MaxResults"}, "nextToken": {"shape": "string", "sdkName": "NextToken"}, "status": {"shape": "string", "sdkName": "Status"}, "clientId": {"shape": "string", "sdkName": "ClientId"}, "issuedAfter": {"shape": "long", "sdkName": "IssuedAfter"}, "issuedBefore": {"shape": "long", "sdkName": "IssuedBefore"}}},
+  "PutConsoleAuthorizationConfigurationInput": {"type": "structure", "members": {"targetId": {"shape": "string", "sdkName": "TargetId"}}},
+  "PutResourcePermissionStatementInput": {"type": "structure", "members": {"sourceVpc": {"shape": "string", "sdkName": "SourceVpc"}, "signinSourceVpce": {"shape": "string", "sdkName": "SigninSourceVpce"}, "consoleSourceVpce": {"shape": "string", "sdkName": "ConsoleSourceVpce"}, "vpcSourceIp": {"shape": "string", "sdkName": "VpcSourceIp"}, "sourceIp": {"shape": "string", "sdkName": "SourceIp"}, "requestedRegion": {"shape": "string", "sdkName": "RequestedRegion"}, "excludedPrincipal": {"shape": "string", "sdkName": "ExcludedPrincipal"}, "clientToken": {"shape": "string", "sdkName": "ClientToken"}}},
+  "RevokeOAuth2TokenWithIAMRequest": {"type": "structure", "members": {"token": {"shape": "string", "locationName": "token", "sdkName": "Token"}}},
+  "SessionArnList": {"type": "list", "member": "string"}
+ }
+}

@@ -20,7 +20,6 @@ import jakarta.enterprise.context.ContextNotActiveException;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -48,6 +47,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 
+import static io.floci.aws.testing.AwsRefusals.assertRefused;
 import static io.floci.aws.testing.SqsRedrivePolicies.MISSING_TARGET;
 import static io.floci.aws.testing.SqsRedrivePolicies.NOT_AN_ARN;
 import static io.floci.aws.testing.SqsRedrivePolicies.NOT_A_JSON_MAP;
@@ -1473,17 +1473,84 @@ class SqsServiceTest {
 
     @Test
     void aFifoQueueStoredWithoutTheAttributeKeepsWorking() {
-        String region = "us-east-1";
-        InMemoryStorage<String, Queue> store = new InMemoryStorage<>();
-        String queueUrl = SqsFifoQueues.create(new SqsService(store, 30, 1048576, BASE_URL, clock),
-                "legacy.fifo", region).getQueueUrl();
-        SqsService service = reopenWithStoredAttributes(store, "legacy.fifo",
-                attributes -> attributes.remove("FifoQueue"));
+        SqsService service = reopenWithLegacyFifoQueue(attributes -> attributes.remove("FifoQueue"));
 
-        assertEquals(queueUrl, service.getQueueUrl("legacy.fifo", region));
+        String queueUrl = assertLegacyFifoQueueWorks(service);
+
+        assertEquals(queueUrl, SqsFifoQueues.create(service, "legacy.fifo", "us-east-1").getQueueUrl());
+    }
+
+    @Test
+    void aFifoQueueStoredWithFifoQueueFalseKeepsWorkingAndTakesFifoQueueTrue() {
+        SqsService service = reopenWithLegacyFifoQueue(attributes -> attributes.put("FifoQueue", "false"));
+
+        String queueUrl = assertLegacyFifoQueueWorks(service);
+        assertEquals("false", fifoQueueAttribute(service, queueUrl));
+        assertEquals("QueueAlreadyExists", assertThrows(AwsException.class,
+                () -> SqsFifoQueues.create(service, "legacy.fifo", "us-east-1")).getErrorCode());
+
+        service.setQueueAttributes(queueUrl, Map.of("FifoQueue", "true"), "us-east-1");
+        assertEquals("true", fifoQueueAttribute(service, queueUrl));
+        assertEquals(queueUrl, SqsFifoQueues.create(service, "legacy.fifo", "us-east-1").getQueueUrl());
+    }
+
+    private SqsService reopenWithLegacyFifoQueue(Consumer<Map<String, String>> edit) {
+        InMemoryStorage<String, Queue> store = new InMemoryStorage<>();
+        SqsFifoQueues.create(new SqsService(store, 30, 1048576, BASE_URL, clock), "legacy.fifo", "us-east-1");
+        return reopenWithStoredAttributes(store, "legacy.fifo", edit);
+    }
+
+    /** The queue is found, and sends and receives as a FIFO queue. Returns its URL. */
+    private static String assertLegacyFifoQueueWorks(SqsService service) {
+        String region = "us-east-1";
+        String queueUrl = service.getQueueUrl("legacy.fifo", region);
         assertNotNull(service.sendMessage(queueUrl, "body", 0, "group", "dedup", region).getSequenceNumber());
         assertEquals("body", service.receiveMessage(queueUrl, 1, 30, 0, region).getFirst().getBody());
-        assertEquals(queueUrl, SqsFifoQueues.create(service, "legacy.fifo", region).getQueueUrl());
+        return queueUrl;
+    }
+
+    private static String fifoQueueAttribute(SqsService service, String queueUrl) {
+        return service.getQueueAttributes(queueUrl, List.of("FifoQueue"), "us-east-1").get("FifoQueue");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"false", "maybe", ""})
+    void setQueueAttributesRefusesToMakeAFifoQueueStandard(String fifoQueue) {
+        assertSetRefusedAndNothingStored("orders.fifo", Map.of("FifoQueue", fifoQueue, "VisibilityTimeout", "7"),
+                "InvalidAttributeValue", SqsFifoQueueRefusals.TYPE_CHANGE);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"true", "false", ""})
+    void setQueueAttributesRefusesFifoQueueOnAStandardQueue(String fifoQueue) {
+        assertSetRefusedAndNothingStored("orders", Map.of("FifoQueue", fifoQueue, "VisibilityTimeout", "7"),
+                "InvalidAttributeName", SqsFifoQueueRefusals.UNKNOWN_ATTRIBUTE);
+    }
+
+    @Test
+    void setQueueAttributesChecksDelaySecondsBeforeTheQueueType() {
+        assertSetRefusedAndNothingStored("orders.fifo", Map.of("FifoQueue", "false", "DelaySeconds", "901"),
+                "InvalidAttributeValue", "Invalid value for the parameter DelaySeconds.");
+    }
+
+    @Test
+    void setQueueAttributesTakesFifoQueueTrueOnAFifoQueue() {
+        String queueUrl = SqsFifoQueues.create(sqsService, "orders.fifo", "us-east-1").getQueueUrl();
+
+        sqsService.setQueueAttributes(queueUrl, Map.of("FifoQueue", "true", "VisibilityTimeout", "7"), "us-east-1");
+
+        assertEquals(Map.of("FifoQueue", "true", "VisibilityTimeout", "7"), sqsService.getQueueAttributes(queueUrl,
+                List.of("FifoQueue", "VisibilityTimeout"), "us-east-1"));
+    }
+
+    private void assertSetRefusedAndNothingStored(String queueName, Map<String, String> attributes, String code,
+                                                  String message) {
+        String queueUrl = createQueueOfNamedType(queueName, Map.of()).getQueueUrl();
+        Map<String, String> before = sqsService.getQueueAttributes(queueUrl, List.of("All"), "us-east-1");
+
+        assertRefused(code, message, () -> sqsService.setQueueAttributes(queueUrl, attributes, "us-east-1"));
+
+        assertEquals(before, sqsService.getQueueAttributes(queueUrl, List.of("All"), "us-east-1"));
     }
 
     @Test
@@ -1513,11 +1580,8 @@ class SqsServiceTest {
 
     private void assertQueueNameRefused(String queueName, Map<String, String> attributes, String message) {
         int before = sqsService.listQueues(null, "eu-west-1").size();
-        AwsException refused = assertThrows(AwsException.class,
+        assertRefused("InvalidParameterValue", message,
                 () -> sqsService.createQueue(queueName, attributes, "eu-west-1"));
-        assertEquals("InvalidParameterValue", refused.getErrorCode());
-        assertEquals(message, refused.getMessage());
-        assertEquals(400, refused.getHttpStatus());
         assertEquals(before, sqsService.listQueues(null, "eu-west-1").size());
     }
 
@@ -2377,18 +2441,10 @@ class SqsServiceTest {
 
     @Test
     void setQueueAttributes_redrivePolicyNamingAMissingQueueIsRejectedAndChangesNothing() {
-        Queue source = sqsService.createQueue("orders", null, "us-east-1");
-
         String policy = redrivePolicy(queueArn("no-such-dlq"));
 
-        AwsException ex = assertThrows(AwsException.class, () -> sqsService.setQueueAttributes(source.getQueueUrl(),
-                Map.of("VisibilityTimeout", "7", "RedrivePolicy", policy), "us-east-1"));
-
-        assertEquals("InvalidParameterValue", ex.getErrorCode());
-        assertEquals(redrivePolicyRefusal(policy, MISSING_TARGET), ex.getMessage());
-        Map<String, String> stored = sqsService.getQueueAttributes(source.getQueueUrl(), List.of("All"), "us-east-1");
-        assertFalse(stored.containsKey("RedrivePolicy"));
-        assertEquals("30", stored.get("VisibilityTimeout"));
+        assertSetRefusedAndNothingStored("orders", Map.of("VisibilityTimeout", "7", "RedrivePolicy", policy),
+                "InvalidParameterValue", redrivePolicyRefusal(policy, MISSING_TARGET));
     }
 
     @ParameterizedTest
@@ -2535,14 +2591,9 @@ class SqsServiceTest {
         String queueUrl = createQueueOfNamedType(queueName, Map.of("RedrivePolicy", kept)).getQueueUrl();
         String createdName = "created-" + queueName;
 
-        for (Executable call : List.<Executable>of(
-                () -> sqsService.setQueueAttributes(queueUrl, Map.of("RedrivePolicy", policy), "us-east-1"),
-                () -> createQueueOfNamedType(createdName, Map.of("RedrivePolicy", policy)))) {
-            AwsException refused = assertThrows(AwsException.class, call);
-            assertEquals(code, refused.getErrorCode());
-            assertEquals(message, refused.getMessage());
-            assertEquals(400, refused.getHttpStatus());
-        }
+        assertRefused(code, message,
+                () -> sqsService.setQueueAttributes(queueUrl, Map.of("RedrivePolicy", policy), "us-east-1"));
+        assertRefused(code, message, () -> createQueueOfNamedType(createdName, Map.of("RedrivePolicy", policy)));
         assertEquals(storedRedrivePolicy(queueArn("kept-dlq" + suffix), 1), sqsService.getQueueAttributes(queueUrl,
                 List.of("RedrivePolicy"), "us-east-1").get("RedrivePolicy"));
         assertThrows(AwsException.class, () -> sqsService.getQueueUrl(createdName, "us-east-1"));

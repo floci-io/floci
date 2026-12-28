@@ -89,9 +89,10 @@ import json
 import re
 import sys
 import urllib.parse
-import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
+
+from vendored_sources import fetch_url
 
 REFERENCE = "https://servicereference.us-east-1.amazonaws.com/v1/bedrock/bedrock.json"
 API_PAGE = "https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_{operation}.html"
@@ -634,12 +635,6 @@ def build(reference: dict, pages: dict[str, str]) -> dict:
         **{kind: read_profile_sentences(kind, pages) for kind in PROFILE_SENTENCES},
         "needed": needs,
     }
-
-
-def fetch_url(url: str) -> str:
-    request = urllib.request.Request(url, headers={"User-Agent": "floci-tools"})
-    with urllib.request.urlopen(request, timeout=60) as response:
-        return response.read().decode("utf-8")
 
 
 def fetch_all(fetch=fetch_url) -> tuple[dict, dict[str, str]]:

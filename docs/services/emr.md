@@ -302,16 +302,27 @@ for TLS; their `yarn-site` gets `yarn.http.policy` `HTTPS_ONLY` and their `mapre
 application endpoints, configure yarn.http.policy = HTTP_ONLY", and a node's instance group's over the cluster's for its
 NodeManager. Its steps' jobs take the policies too. Floci's application UI links reach them over HTTPS, taking the
 certificate as it is, as Floci reaches them at an address of its own, and Floci's Hue reaches them over HTTPS without
-checking it, as AWS documents no setting of Hue's for them. A configuration with no `S3Object`, or a zip file that
-cannot be read from S3, is no zip file, is larger than 1 MiB with its files inflated, lacks either file, holds a key or
-certificate that cannot be read, or a key that is not its first certificate's keeps the node from starting, so the step
-that started it fails ("The step could not start: ..."), where EMR fails the cluster as it starts. A private key a
-passphrase protects fails in AWS's words, "Failed to read the private key from
-/emr/instance-controller/emr-encryption/privateKey.pem" ("Using PEM certificates"); the other failures are in Floci's,
-as AWS documents none. A step's own container holds neither the key stores nor the files that name them. Certificates
-that EMR makes itself (`EMR`) or that a Java class of the customer's provides (`Custom`) are not made, so a cluster with
-them has Spark's AES and no TLS. The TLS of the other endpoints certificates are for, the web interface of Spark's
-history server among them, is not applied; the endpoints that use SASL also need Kerberos, which Floci does not run.
+checking it, as AWS documents no setting of Hue's for them. Its Spark History Server serves TLS on port 18480, as the
+guide lists it from `emr-5.3.0`: its `spark-defaults` gets `spark.ssl.historyServer.enabled` `true`, under the cluster's
+own, and the server reads the primary node's key stores, so its HTTP port, 18080, answers with a redirect there, and
+Floci's application UI links and Hue reach it on 18480, links over HTTP to 18080 among them, as the redirect would send
+them. From `emr-7.10.0` its `spark-defaults` also gets `spark.yarn.historyServer.address`
+`${hadoopconf-yarn.resourcemanager.hostname}:18480`, the guide's own fix, so YARN's links to an ended application lead
+to its history over HTTPS; on `emr-7.3.0` to `emr-7.9.0` they lead to 18080, the known issue the guide gives for those
+releases. From `emr-7.3.0` its Tez UI serves TLS alone on port 8080, which the guide has "HTTPS-enabled when in-transit
+encryption is enable", with the zip file's own PEM files, which each node keeps in
+`/emr/instance-controller/emr-encryption`, the folder AWS's error for a private key it cannot read names; Floci's
+application UI links reach it over HTTPS. No classification configures the server the Tez UI runs on, so a cluster has
+no setting that turns its TLS off. The Spark History Server and Tez UI Floci keeps after the cluster ends serve HTTP. A
+configuration with no `S3Object`, or a zip file that cannot be read from S3, is no zip file, is larger than 1 MiB with
+its files inflated, lacks either file, holds a key or certificate that cannot be read, or a key that is not its first
+certificate's keeps the node from starting, so the step that started it fails ("The step could not start: ..."), where
+EMR fails the cluster as it starts. A private key a passphrase protects fails in AWS's words, "Failed to read the
+private key from /emr/instance-controller/emr-encryption/privateKey.pem" ("Using PEM certificates"); the other failures
+are in Floci's, as AWS documents none. A step's own container holds neither the key stores nor the files that name them.
+Certificates that EMR makes itself (`EMR`) or that a Java class of the customer's provides (`Custom`) are not made, so a
+cluster with them has Spark's AES and no TLS. The TLS of the other endpoints certificates are for, Spark's own UI on
+port 4440 among them, is not applied; the endpoints that use SASL also need Kerberos, which Floci does not run.
 A cluster made with `RunJobFlow`'s uniform form, `MasterInstanceType`, `SlaveInstanceType` and `InstanceCount` in place
 of `InstanceGroups` or `InstanceFleets`, gets the instance groups that form describes: "If the value is 1, the same
 instance serves as both the master and core and task node. If the value is greater than 1, one instance is the master

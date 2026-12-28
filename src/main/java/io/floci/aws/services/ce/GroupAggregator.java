@@ -36,7 +36,7 @@ final class GroupAggregator {
      */
     ObjectNode buildResultByTime(Instant bucketStart, Instant bucketEnd,
                                   List<UsageLine> lines, List<GroupBy> groupBys, Set<String> metrics,
-                                  CostSynthesizer synthesizer) {
+                                  CostSynthesizer synthesizer, CostCategoryLookup categories) {
         ObjectNode result = objectMapper.createObjectNode();
         ObjectNode timePeriod = result.putObject("TimePeriod");
         timePeriod.put("Start", bucketStart.toString());
@@ -58,7 +58,7 @@ final class GroupAggregator {
                 totalAmounts.merge(metric, mv.amount(), Double::sum);
                 totalUnits.putIfAbsent(metric, mv.unit() == null ? "" : mv.unit());
                 if (!groupBys.isEmpty()) {
-                    List<String> key = groupKey(groupBys, line);
+                    List<String> key = groupKey(groupBys, line, categories);
                     groupAmounts.computeIfAbsent(key, k -> new HashMap<>())
                             .merge(metric, mv.amount(), Double::sum);
                     groupUnits.computeIfAbsent(key, k -> new HashMap<>())
@@ -92,7 +92,8 @@ final class GroupAggregator {
         return result;
     }
 
-    private static List<String> groupKey(List<GroupBy> groupBys, UsageLine line) {
+    private static List<String> groupKey(List<GroupBy> groupBys, UsageLine line,
+                                         CostCategoryLookup categories) {
         List<String> out = new ArrayList<>(groupBys.size());
         for (GroupBy gb : groupBys) {
             out.add(switch (gb.type()) {
@@ -101,7 +102,10 @@ final class GroupAggregator {
                     yield v == null ? "" : v;
                 }
                 case "TAG" -> line.tags() == null ? "" : line.tags().getOrDefault(gb.key(), "");
-                case "COST_CATEGORY" -> "";
+                case "COST_CATEGORY" -> {
+                    String value = categories.value(gb.key(), line);
+                    yield value == null ? "" : value;
+                }
                 default -> throw new AwsException("ValidationException",
                         "Unsupported GroupBy.Type: " + gb.type(), 400);
             });

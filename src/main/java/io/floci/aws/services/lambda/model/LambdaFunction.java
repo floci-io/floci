@@ -38,6 +38,8 @@ public class LambdaFunction {
     private String codeLocalPath;
     private String s3Bucket;
     private String s3Key;
+    /** The account whose bucket {@code s3Bucket} is, where another than the function's own deployed it from one. */
+    private String s3BucketAccountId;
     private Map<String, String> environment = new HashMap<>();
     private volatile Map<String, String> tags = new HashMap<>();
     private List<Map<String, Object>> policies = new ArrayList<>();
@@ -156,6 +158,9 @@ public class LambdaFunction {
 
     public String getS3Key() { return s3Key; }
     public void setS3Key(String s3Key) { this.s3Key = s3Key; }
+
+    public String getS3BucketAccountId() { return s3BucketAccountId; }
+    public void setS3BucketAccountId(String s3BucketAccountId) { this.s3BucketAccountId = s3BucketAccountId; }
 
     public Map<String, String> getEnvironment() { return environment; }
     public void setEnvironment(Map<String, String> environment) { this.environment = environment; }
