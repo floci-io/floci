@@ -19,8 +19,6 @@ import software.amazon.awssdk.services.ec2.model.Tag;
 import software.amazon.awssdk.services.ec2.model.TagSpecification;
 
 import java.net.URI;
-import java.util.ArrayList;
-import java.util.List;
 import java.util.UUID;
 
 import static io.floci.aws.testing.AwsSdkErrors.assertAwsError;
@@ -96,7 +94,6 @@ class Ec2NetworkCreateIamIntegrationTest {
             Ipam ipam = admin.createIpam(r -> r.description("pools")).ipam();
             String scope = ipam.privateDefaultScopeId();
             String inScope = allow.formatted("ec2:CreateIpamPool", "ipam-scope/" + scope);
-            List<String> pools = new ArrayList<>();
             try {
                 policy(user, inScope + "," + tags);
                 assertAwsError("UnauthorizedOperation", 403, () -> pool(client, scope, null, "integration-test"));
@@ -105,13 +102,11 @@ class Ec2NetworkCreateIamIntegrationTest {
                 policy(user, inScope + "," + tagged + "," + tags);
                 assertAwsError("UnauthorizedOperation", 403, () -> pool(client, scope, null, "wrong-owner"));
                 String source = pool(client, scope, null, "integration-test");
-                pools.add(source);
                 policy(user, inScope + "," + tags + "," + allow.formatted("ec2:CreateIpamPool", "ipam-pool/" + source));
                 assertAwsError("UnauthorizedOperation", 403, () -> pool(client, scope, source, "integration-test"));
                 policy(user, inScope + "," + tags + "," + allow.formatted("ec2:CreateIpamPool", "ipam-pool/*"));
-                pools.addFirst(pool(client, scope, source, "integration-test"));
+                pool(client, scope, source, "integration-test");
             } finally {
-                pools.forEach(pool -> admin.deleteIpamPool(r -> r.ipamPoolId(pool)));
                 admin.deleteIpam(r -> r.ipamId(ipam.ipamId()).cascade(true));
             }
         }
