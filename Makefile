@@ -1686,6 +1686,8 @@ IAM_REQUEST_RESOURCES_PATHS := src/main/resources/aws/iam-request-resources.json
 	tools/aws/test_fetch_eks_conditions.py \
 	tools/aws/sources/kms-condition-keys.json tools/aws/fetch_kms_conditions.py \
 	tools/aws/test_fetch_kms_conditions.py \
+	tools/aws/sources/payment-cryptography-condition-keys.json tools/aws/fetch_payment_cryptography_conditions.py \
+	tools/aws/test_fetch_payment_cryptography_conditions.py \
 	tools/aws/sources/secretsmanager-required-permissions.json tools/aws/fetch_secretsmanager_required_permissions.py \
 	tools/aws/test_fetch_secretsmanager_required_permissions.py \
 	tools/aws/sources/secretsmanager-cross-account-replication.json \
