@@ -1,5 +1,6 @@
 package io.floci.aws.services.athena.model;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
@@ -15,6 +16,10 @@ public class QueryExecution {
     private String workGroup;
     @JsonProperty("StatementType")
     private String statementType;
+    /** The kind of statement run, {@code EXECUTE} for a prepared one; absent where Floci does not know Athena's word. */
+    @JsonProperty("SubstatementType")
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String substatementType;
     @JsonProperty("Statistics")
     private QueryExecutionStatistics statistics;
     @JsonProperty("EngineVersion")
@@ -55,6 +60,8 @@ public class QueryExecution {
     public void setQueryExecutionContext(QueryExecutionContext queryExecutionContext) { this.queryExecutionContext = queryExecutionContext; }
     public String getStatementType() { return statementType; }
     public void setStatementType(String statementType) { this.statementType = statementType; }
+    public String getSubstatementType() { return substatementType; }
+    public void setSubstatementType(String substatementType) { this.substatementType = substatementType; }
     public QueryExecutionStatistics getStatistics() { return statistics; }
     public void setStatistics(QueryExecutionStatistics statistics) { this.statistics = statistics; }
     public EngineVersion getEngineVersion() { return engineVersion; }

@@ -1,6 +1,7 @@
 package io.floci.aws.services.amplify;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.FileTrees;
 import io.floci.aws.core.common.SsrfProtection;
 import io.floci.aws.services.amplify.model.Job;
 import io.floci.aws.services.lambda.zip.ZipExtractor;
@@ -11,6 +12,7 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
 import org.apache.commons.compress.archivers.tar.TarArchiveOutputStream;
+import org.jboss.logging.Logger;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -31,13 +33,16 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.BooleanSupplier;
 import java.util.stream.Stream;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
 /** Gathers the files a deployment is made of, from wherever its request says they are, and stores its site. */
 @ApplicationScoped
-class AmplifySiteFiles {
+public class AmplifySiteFiles {
+
+    private static final Logger LOG = Logger.getLogger(AmplifySiteFiles.class);
 
     static final String ARTIFACT = "artifacts.zip";
 
@@ -113,7 +118,7 @@ class AmplifySiteFiles {
         return url.startsWith(S3_SCHEME);
     }
 
-    boolean exists(String bucket, String key) {
+    public boolean exists(String bucket, String key) {
         try {
             s3Service.headObject(bucket, key);
             return true;
@@ -160,7 +165,46 @@ class AmplifySiteFiles {
             } else {
                 downloadHttp(download, job.sourceUrl(), zip);
             }
-            zipExtractor.extractTo(zip, site, ZipExtractor.DEFAULT_MAX_ENTRIES, maxBytes);
+            unpack(zip, site);
+        }
+    }
+
+    private void unpack(Path zip, Path site) throws IOException {
+        zipExtractor.extractTo(zip, site, ZipExtractor.DEFAULT_MAX_ENTRIES, maxBytes);
+    }
+
+    /**
+     * Stores what the zip at {@code zipKey} has under {@code folder}, unless {@code wanted} has turned false once it is
+     * unpacked. It may hold {@code maxFiles} files of {@code maxFileBytes} each.
+     */
+    public void deployZip(String bucket, String zipKey, String folder, int maxFiles, long maxFileBytes,
+                          BooleanSupplier wanted) throws IOException {
+        Path work = Files.createTempDirectory("floci-amplify-");
+        try {
+            Path zip = work.resolve(ARTIFACT);
+            Path site = work.resolve("site");
+            download(new Download(maxBytes), bucket, zipKey, zip);
+            unpack(zip, site);
+            List<Path> files = filesOf(site);
+            if (files.size() > maxFiles) {
+                throw new IOException("The zip has more than " + maxFiles + " files.");
+            }
+            for (Path file : files) {
+                if (Files.size(file) > maxFileBytes) {
+                    throw new IOException("The file " + nameOf(site, file) + " is larger than " + maxFileBytes
+                            + " bytes.");
+                }
+            }
+            if (wanted.getAsBoolean()) {
+                store(site, bucket, folder);
+            }
+        } finally {
+            try {
+                FileTrees.delete(work);
+            } catch (IOException e) {
+                // The site is stored all the same.
+                LOG.warnv(e, "Could not delete the temporary folder {0} of a deployment", work);
+            }
         }
     }
 
@@ -220,7 +264,7 @@ class AmplifySiteFiles {
         }
     }
 
-    private List<String> namesUnder(String bucket, String prefix) {
+    List<String> namesUnder(String bucket, String prefix) {
         List<String> names = new ArrayList<>();
         String token = null;
         do {
@@ -235,6 +279,13 @@ class AmplifySiteFiles {
             token = page.isTruncated() ? page.nextContinuationToken() : null;
         } while (token != null);
         return names;
+    }
+
+    /** Copies the object to {@code target}, if there is one. */
+    void fetch(String bucket, String key, Path target) throws IOException {
+        if (exists(bucket, key)) {
+            download(new Download(maxBytes), bucket, key, target);
+        }
     }
 
     private void download(Download download, String bucket, String key, Path target) throws IOException {
@@ -256,7 +307,7 @@ class AmplifySiteFiles {
         }
     }
 
-    private static boolean isHttp(String scheme) {
+    static boolean isHttp(String scheme) {
         return "http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme);
     }
 
@@ -311,7 +362,7 @@ class AmplifySiteFiles {
         return site.relativize(file).toString().replace('\\', '/');
     }
 
-    private static List<Path> filesOf(Path site) throws IOException {
+    static List<Path> filesOf(Path site) throws IOException {
         try (Stream<Path> paths = Files.walk(site)) {
             return paths.filter(Files::isRegularFile).sorted().toList();
         } catch (UncheckedIOException e) {

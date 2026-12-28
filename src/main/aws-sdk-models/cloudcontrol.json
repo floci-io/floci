@@ -1,5 +1,5 @@
 {
- "metadata": {"jsonVersion": "1.0", "targetPrefix": "CloudApiService", "endpointPrefix": "cloudcontrolapi", "signingName": "cloudcontrolapi"},
+ "metadata": {"protocol": "json", "jsonVersion": "1.0", "targetPrefix": "CloudApiService", "endpointPrefix": "cloudcontrolapi", "signingName": "cloudcontrolapi"},
  "operations": {
   "cancelResourceRequest": {"input": "CancelResourceRequestInput"},
   "createResource": {"input": "CreateResourceInput"},

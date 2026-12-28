@@ -159,11 +159,17 @@ class EmrOnClusterAppUiTest {
         URI history = URI.create(appUis.onClusterUrl(cluster.getId(), "JobHistoryServer", null, false).url());
         assertTrue(history.getAuthority().contains("-19890."), history.toString());
         assertTrue(appUis.route(history.getAuthority(), "http").tls());
-        // Spark's History Server serves HTTP still.
+        // Spark's History Server on its own HTTPS port, where its HTTP one, which YARN's links to an ended application
+        // name on a release that links over HTTP, sends a browser.
         URI spark = URI.create(appUis.onClusterUrl(cluster.getId(), "SparkHistoryServer", null, false).url());
-        fixture.clusterStorage.webInterfaces.put(EmrServerlessSparkRunner.SPARK_HISTORY_WEB_PORT,
+        assertTrue(spark.getAuthority().contains("-18480."), spark.toString());
+        String sparkHistory = "http://" + secret + "-18480.emrappui.localhost:4566";
+        assertEquals(sparkHistory, route.rewrites().get("https://" + primary + ":18480"));
+        assertEquals(sparkHistory, route.rewrites().get("http://" + primary + ":18080"));
+        assertFalse(route.rewrites().containsKey("https://" + primary + ":18080"));
+        fixture.clusterStorage.webInterfaces.put(EmrServerlessSparkRunner.SPARK_HISTORY_HTTPS_PORT,
                 new ContainerLifecycleManager.EndpointInfo("localhost", 32804));
-        assertFalse(appUis.route(spark.getAuthority(), "http").tls());
+        assertTrue(appUis.route(spark.getAuthority(), "http").tls());
     }
 
     @Test

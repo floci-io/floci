@@ -6856,6 +6856,24 @@
           "callerPolicyWhenChained": false
         }
       ],
+      "ListContacts": [
+        {
+          "action": "ses:GetContact",
+          "member": "AttributesToGet.*",
+          "types": [
+            "contact-list"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "ses:GetContact",
+          "member": "Filter.AttributeFilter.*",
+          "types": [
+            "contact-list"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ],
       "SendBulkEmail": [
         {
           "action": "ses:ApplyTrackingConfigurationOverrides",
@@ -6999,6 +7017,22 @@
         {
           "action": "secretsmanager:GetSecretValue",
           "type": "Secret"
+        }
+      ]
+    },
+    "tag": {
+      "TagResources": [
+        {
+          "byResourceType": "tag",
+          "resources": "ResourceARNList",
+          "tags": "Tags"
+        }
+      ],
+      "UntagResources": [
+        {
+          "byResourceType": "untag",
+          "resources": "ResourceARNList",
+          "tagKeys": "TagKeys"
         }
       ]
     }

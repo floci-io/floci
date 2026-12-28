@@ -1,5 +1,5 @@
 {
- "metadata": {"jsonVersion": "1.1", "targetPrefix": "AWSOrganizationsV20161128", "endpointPrefix": "organizations"},
+ "metadata": {"protocol": "json", "jsonVersion": "1.1", "targetPrefix": "AWSOrganizationsV20161128", "endpointPrefix": "organizations"},
  "operations": {
   "acceptHandshake": {"input": "AcceptHandshakeRequest"},
   "attachPolicy": {"input": "AttachPolicyRequest"},

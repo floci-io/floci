@@ -1,0 +1,185 @@
+{
+  "_source": {
+    "generator": "tools/aws/regen_textract_shapes.py",
+    "botocore": "botocore 1.45.5 (installed package)"
+  },
+  "operations": {
+    "CreateAdapter": "CreateAdapterRequest",
+    "DeleteAdapter": "DeleteAdapterRequest",
+    "GetAdapter": "GetAdapterRequest",
+    "ListAdapters": "ListAdaptersRequest",
+    "ListTagsForResource": "ListTagsForResourceRequest",
+    "TagResource": "TagResourceRequest",
+    "UntagResource": "UntagResourceRequest",
+    "UpdateAdapter": "UpdateAdapterRequest"
+  },
+  "shapes": {
+    "AdapterDescription": {
+      "type": "string",
+      "min": 1,
+      "max": 256,
+      "pattern": "^[a-zA-Z0-9\\s!\"\\#\\$%'&\\(\\)\\*\\+\\,\\-\\./:;=\\?@\\[\\\\\\]\\^_`\\{\\|\\}~><]+$"
+    },
+    "AdapterId": {
+      "type": "string",
+      "min": 12,
+      "max": 1011
+    },
+    "AdapterName": {
+      "type": "string",
+      "min": 1,
+      "max": 128,
+      "pattern": "[a-zA-Z0-9-_]+"
+    },
+    "AmazonResourceName": {
+      "type": "string",
+      "min": 1,
+      "max": 1011
+    },
+    "AutoUpdate": {
+      "type": "string",
+      "enum": [
+        "ENABLED",
+        "DISABLED"
+      ]
+    },
+    "ClientRequestToken": {
+      "type": "string",
+      "min": 1,
+      "max": 64,
+      "pattern": "^[a-zA-Z0-9-_]+$"
+    },
+    "CreateAdapterRequest": {
+      "type": "structure",
+      "required": [
+        "AdapterName",
+        "FeatureTypes"
+      ],
+      "members": {
+        "AdapterName": "AdapterName",
+        "ClientRequestToken": "ClientRequestToken",
+        "Description": "AdapterDescription",
+        "FeatureTypes": "FeatureTypes",
+        "AutoUpdate": "AutoUpdate",
+        "Tags": "TagMap"
+      }
+    },
+    "DeleteAdapterRequest": {
+      "type": "structure",
+      "required": [
+        "AdapterId"
+      ],
+      "members": {
+        "AdapterId": "AdapterId"
+      }
+    },
+    "FeatureType": {
+      "type": "string",
+      "enum": [
+        "TABLES",
+        "FORMS",
+        "QUERIES",
+        "SIGNATURES",
+        "LAYOUT"
+      ]
+    },
+    "FeatureTypes": {
+      "type": "list",
+      "member": "FeatureType"
+    },
+    "GetAdapterRequest": {
+      "type": "structure",
+      "required": [
+        "AdapterId"
+      ],
+      "members": {
+        "AdapterId": "AdapterId"
+      }
+    },
+    "ListAdaptersRequest": {
+      "type": "structure",
+      "members": {
+        "MaxResults": "MaxResults",
+        "NextToken": "PaginationToken"
+      }
+    },
+    "ListTagsForResourceRequest": {
+      "type": "structure",
+      "required": [
+        "ResourceARN"
+      ],
+      "members": {
+        "ResourceARN": "AmazonResourceName"
+      }
+    },
+    "MaxResults": {
+      "type": "integer",
+      "min": 1
+    },
+    "PaginationToken": {
+      "type": "string",
+      "min": 1,
+      "max": 1024,
+      "pattern": ".*\\S.*"
+    },
+    "TagKey": {
+      "type": "string",
+      "min": 1,
+      "max": 128,
+      "pattern": "^[\\p{L}\\p{Z}\\p{N}_.:/=+\\-@]*$"
+    },
+    "TagKeyList": {
+      "type": "list",
+      "min": 0,
+      "max": 200,
+      "member": "TagKey"
+    },
+    "TagMap": {
+      "type": "map",
+      "min": 0,
+      "max": 200,
+      "key": "TagKey",
+      "value": "TagValue"
+    },
+    "TagResourceRequest": {
+      "type": "structure",
+      "required": [
+        "ResourceARN",
+        "Tags"
+      ],
+      "members": {
+        "ResourceARN": "AmazonResourceName",
+        "Tags": "TagMap"
+      }
+    },
+    "TagValue": {
+      "type": "string",
+      "min": 0,
+      "max": 256,
+      "pattern": "^([\\p{L}\\p{Z}\\p{N}_.:/=+\\-@]*)$"
+    },
+    "UntagResourceRequest": {
+      "type": "structure",
+      "required": [
+        "ResourceARN",
+        "TagKeys"
+      ],
+      "members": {
+        "ResourceARN": "AmazonResourceName",
+        "TagKeys": "TagKeyList"
+      }
+    },
+    "UpdateAdapterRequest": {
+      "type": "structure",
+      "required": [
+        "AdapterId"
+      ],
+      "members": {
+        "AdapterId": "AdapterId",
+        "Description": "AdapterDescription",
+        "AdapterName": "AdapterName",
+        "AutoUpdate": "AutoUpdate"
+      }
+    }
+  }
+}

@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.CertificateMaterialException;
 import io.floci.aws.core.common.Pem;
 import io.floci.aws.core.common.S3Uri;
+import io.floci.aws.core.common.XmlBuilder;
 import io.floci.aws.services.emrserverless.EmrServerlessSparkRunner;
 import io.floci.core.docker.RetryingTarCopier;
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
@@ -13,6 +14,7 @@ import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
+import java.io.StringWriter;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
@@ -27,6 +29,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Properties;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
@@ -46,16 +49,32 @@ final class EmrTlsCertificates {
     static final String CERTIFICATE_CHAIN = "certificateChain.pem";
     static final String TRUSTED_CERTIFICATES = "trustedCertificates.pem";
     /** The folder of a node's key stores, which holds the ssl-server.xml and ssl-client.xml naming them too. */
-    static final String FOLDER = "/usr/share/aws/emr/security/conf";
+    static final String FOLDER = EmrServerlessSparkRunner.SECURITY_CONF;
     static final String KEY_STORE = FOLDER + "/keystore.jks";
     static final String TRUST_STORE = FOLDER + "/truststore.jks";
     static final String SSL_SERVER = FOLDER + "/ssl-server.xml";
     static final String SSL_CLIENT = FOLDER + "/ssl-client.xml";
+    /**
+     * The Spark properties a node's Spark History Server serves TLS with where it does (EmrService#SPARK_HISTORY_SSL):
+     * Spark's {@code historyServer} settings of the key stores its ssl-server.xml names. They hold the stores'
+     * passwords, as ssl-server.xml does, and are read as it is, by the node's daemons, which run as hadoop.
+     */
+    static final String SPARK_HISTORY = FOLDER + "/spark-history-ssl.conf";
+    /**
+     * The folder where a node keeps the zip file's own PEM files, which AWS's error for a private key it cannot read
+     * names (KEY_NOT_READ), for a server of the node's that reads PEM files, as Floci's Tez UI does. The key is
+     * root's alone, but on a primary node whose Tez UI serves HTTPS, which makes it its daemons' user's
+     * ({@link EmrClusterStorage}).
+     */
+    static final String PEM_FOLDER = "/emr/instance-controller/emr-encryption";
+    static final String PEM_PRIVATE_KEY = PEM_FOLDER + "/" + PRIVATE_KEY;
+    static final String PEM_CERTIFICATE_CHAIN = PEM_FOLDER + "/" + CERTIFICATE_CHAIN;
+    // Each ssl-server.xml property naming a key store, and the setting of Spark's historyServer namespace that does.
+    private static final Map<String, String> SPARK_HISTORY_KEYS = sparkHistoryKeys();
     // AWS's words for a private key it cannot read, such as one a passphrase protects: "the cluster fails to start
     // with an error similar to Failed to read the private key from /emr/instance-controller/emr-encryption/
     // privateKey.pem" (Management Guide, "Using PEM certificates").
-    static final String KEY_NOT_READ =
-            "Failed to read the private key from /emr/instance-controller/emr-encryption/privateKey.pem";
+    static final String KEY_NOT_READ = "Failed to read the private key from " + PEM_PRIVATE_KEY;
     // "If a zip file is specified, it must contain files named exactly privateKey.pem and certificateChain.pem"
     // (Management Guide, "Create a security configuration"); AWS gives no words for one that does not.
     private static final String FILES_MISSING =
@@ -77,10 +96,11 @@ final class EmrTlsCertificates {
     }
 
     /**
-     * A node's key stores, made from the certificates, the trust store null where there is none, and the properties of
-     * the ssl-server.xml and ssl-client.xml that name them.
+     * A node's key stores, made from the certificates, the trust store null where there is none, the properties of the
+     * ssl-server.xml and ssl-client.xml that name them, and the zip file's privateKey.pem and certificateChain.pem.
      */
-    record Stores(byte[] keyStore, byte[] trustStore, Map<String, String> sslServer, Map<String, String> sslClient) {
+    record Stores(byte[] keyStore, byte[] trustStore, Map<String, String> sslServer, Map<String, String> sslClient,
+                  String privateKey, String certificateChain) {
     }
 
     /**
@@ -136,7 +156,7 @@ final class EmrTlsCertificates {
         server.putAll(sslServer);
         client.putAll(sslClient);
         return new Stores(keyStore, trustStore, Collections.unmodifiableMap(server),
-                Collections.unmodifiableMap(client));
+                Collections.unmodifiableMap(client), files.get(PRIVATE_KEY), files.get(CERTIFICATE_CHAIN));
     }
 
     /**
@@ -161,11 +181,30 @@ final class EmrTlsCertificates {
         return object;
     }
 
-    /** Writes {@code stores} to {@code out} as a tar archive extracted at a node's root, in FOLDER. */
+    /**
+     * Writes {@code stores} to {@code out} as a tar archive extracted at a node's root, in FOLDER, and the PEM files in
+     * PEM_FOLDER.
+     */
     static void write(Stores stores, OutputStream out) throws IOException {
+        write(stores, out, false);
+    }
+
+    /**
+     * Writes {@code stores} to {@code out} as {@link #write} does, for the container of a run on the cluster, as on
+     * EMR it runs on the primary node, with the ssl-server.xml and ssl-client.xml in the Hadoop configuration of its
+     * image as well, where EMR's users read them ({@link EmrServerlessSparkRunner#HADOOP_CONF}).
+     */
+    static void writeOnRun(Stores stores, OutputStream out) throws IOException {
+        write(stores, out, true);
+    }
+
+    private static void write(Stores stores, OutputStream out, boolean onRun) throws IOException {
         try (TarArchiveOutputStream tar = RetryingTarCopier.newTarStream(out)) {
             String folder = FOLDER.substring(1);
-            for (String made : List.of(folder.substring(0, folder.lastIndexOf('/')), folder)) {
+            String pemFolder = PEM_FOLDER.substring(1);
+            for (String made : List.of(folder.substring(0, folder.lastIndexOf('/')), folder,
+                    pemFolder.substring(0, pemFolder.indexOf('/')), pemFolder.substring(0, pemFolder.lastIndexOf('/')),
+                    pemFolder)) {
                 TarArchiveEntry entry = new TarArchiveEntry(made + "/", TarArchiveEntry.LF_DIR);
                 entry.setMode(0755);
                 tar.putArchiveEntry(entry);
@@ -177,13 +216,74 @@ final class EmrTlsCertificates {
             }
             RetryingTarCopier.putEntry(tar, SSL_SERVER.substring(1), siteFile(stores.sslServer()), 0644);
             RetryingTarCopier.putEntry(tar, SSL_CLIENT.substring(1), siteFile(stores.sslClient()), 0644);
+            RetryingTarCopier.putEntry(tar, SPARK_HISTORY.substring(1),
+                    propertiesFile(sparkHistory(stores.sslServer())), 0644);
+            RetryingTarCopier.putEntry(tar, PEM_PRIVATE_KEY.substring(1),
+                    stores.privateKey().getBytes(StandardCharsets.UTF_8), 0600);
+            RetryingTarCopier.putEntry(tar, PEM_CERTIFICATE_CHAIN.substring(1),
+                    stores.certificateChain().getBytes(StandardCharsets.UTF_8), 0644);
+            if (onRun) {
+                String conf = EmrServerlessSparkRunner.HADOOP_CONF.substring(1);
+                RetryingTarCopier.putEntry(tar, conf + SSL_SERVER.substring(FOLDER.length()),
+                        siteFile(stores.sslServer()), 0644);
+                RetryingTarCopier.putEntry(tar, conf + SSL_CLIENT.substring(FOLDER.length()),
+                        siteFile(stores.sslClient()), 0644);
+            }
         }
     }
 
-    /** A Hadoop {@code *-site.xml} of {@code properties}, as its bytes. */
+    /**
+     * The Spark History Server's TLS settings on a node whose ssl-server.xml has {@code sslServer}: on, with the key
+     * stores, their passwords and types it names.
+     */
+    static Map<String, String> sparkHistory(Map<String, String> sslServer) {
+        Map<String, String> settings = new LinkedHashMap<>();
+        settings.put(EmrService.SPARK_HISTORY_SSL, "true");
+        SPARK_HISTORY_KEYS.forEach((property, setting) -> {
+            if (sslServer.containsKey(property)) {
+                settings.put(setting, sslServer.get(property));
+            }
+        });
+        return settings;
+    }
+
+    // Spark reads its properties files as java.util.Properties, whose own escaping this keeps.
+    private static byte[] propertiesFile(Map<String, String> settings) {
+        Properties properties = new Properties();
+        properties.putAll(settings);
+        StringWriter out = new StringWriter();
+        try {
+            properties.store(out, null);
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+        return out.toString().getBytes(StandardCharsets.UTF_8);
+    }
+
+    private static Map<String, String> sparkHistoryKeys() {
+        Map<String, String> keys = new LinkedHashMap<>();
+        String spark = EmrService.SPARK_HISTORY_SSL_PREFIX;
+        keys.put("ssl.server.keystore.location", spark + "keyStore");
+        keys.put("ssl.server.keystore.password", spark + "keyStorePassword");
+        keys.put("ssl.server.keystore.keypassword", spark + "keyPassword");
+        keys.put("ssl.server.keystore.type", spark + "keyStoreType");
+        keys.put("ssl.server.truststore.location", spark + "trustStore");
+        keys.put("ssl.server.truststore.password", spark + "trustStorePassword");
+        keys.put("ssl.server.truststore.type", spark + "trustStoreType");
+        return Collections.unmodifiableMap(keys);
+    }
+
+    /**
+     * A Hadoop {@code *-site.xml} of {@code properties}, as its bytes, laid out as Hadoop's own are, each property's
+     * name and value on lines of their own, which AWS's commands for reading the trust store out of ssl-server.xml
+     * take it to have: {@code sed -n '/ssl.server.truststore.location/,+2p' /etc/hadoop/conf/ssl-server.xml | awk -F
+     * "[><]" '/value/{print $3}'} (Release Guide, "In-transit encryption in HiveServer2").
+     */
     static byte[] siteFile(Map<String, String> properties) {
-        return ("<?xml version=\"1.0\"?>\n<configuration>\n" + EmrServerlessSparkRunner.siteProperties(properties)
-                + "\n</configuration>\n").getBytes(StandardCharsets.UTF_8);
+        StringBuilder file = new StringBuilder("<?xml version=\"1.0\"?>\n<configuration>\n");
+        properties.forEach((name, value) -> file.append("<property>\n  <name>").append(XmlBuilder.escape(name))
+                .append("</name>\n  <value>").append(XmlBuilder.escape(value)).append("</value>\n</property>\n"));
+        return file.append("</configuration>\n").toString().getBytes(StandardCharsets.UTF_8);
     }
 
     /**

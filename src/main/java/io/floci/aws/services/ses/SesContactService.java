@@ -37,6 +37,7 @@ import java.util.function.UnaryOperator;
 import java.util.regex.Pattern;
 
 import static io.floci.aws.core.common.SmithyValidationErrors.notNullWithoutValue;
+import static io.floci.aws.services.ses.SesErrors.badRequest;
 
 /**
  * Contact lists and contacts (the {@code contactListStore} + {@code contactStore}), extracted from
@@ -364,10 +365,6 @@ public class SesContactService implements SesTaggable {
 
     // SES V2 surfaces missing/invalid input as Smithy validation errors. Field paths and the
     // enum value order are taken verbatim from real AWS.
-    private static AwsException validationError(String fieldPath, String constraint) {
-        return SmithyValidationErrors.badRequest(violation(fieldPath, constraint));
-    }
-
     private static String violation(String fieldPath, String constraint) {
         return "Value at '" + fieldPath + "' failed to satisfy constraint: " + constraint;
     }
@@ -535,8 +532,9 @@ public class SesContactService implements SesTaggable {
     public record ContactPage(PaginatedResult<Contact> contacts, ContactList list) {
     }
 
-    /** A ListContacts {@code Filter}; {@code topicFilter} is null when the request has none. */
-    public record ContactFilter(String filteredStatus, TopicFilter topicFilter) {
+    /** A ListContacts {@code Filter}; each member is null when the request has none. */
+    public record ContactFilter(String filteredStatus, TopicFilter topicFilter,
+                                SesContactAttributeFilter attributeFilter) {
     }
 
     public record TopicFilter(String topicName, boolean useDefaultIfPreferenceUnavailable) {
@@ -547,17 +545,35 @@ public class SesContactService implements SesTaggable {
      * list and last the topic. SES cuts the page before it filters, so its filtered pages come back
      * short or empty; Floci filters first and returns exact pages. The token is a position in the
      * list, not bound to the filter, so SES and Floci both take one across filters.
+     *
+     * <p>An {@code AttributeFilter} changes that: SES serves full pages in address order, looks the list
+     * up before it reads the token, and binds the token to the filter. {@code AttributesToGet} is checked
+     * after the page size and before the token, and may change from page to page.
      */
     public ContactPage listContacts(String listName, String region, SesListPaging paging, Integer pageSize,
-                                    String nextToken, ContactFilter filter) {
+                                    String nextToken, ContactFilter filter, List<String> attributesToGet) {
+        SesContactAttributeFilter attributeFilter = filter == null ? null : filter.attributeFilter();
+        List<String> violations = new ArrayList<>();
         if (filter != null && filter.filteredStatus() != null
                 && !SUBSCRIPTION_STATUSES.contains(filter.filteredStatus())) {
-            throw validationError("filter.filteredStatus",
-                    "Member must satisfy enum value set: [OPT_OUT, OPT_IN]");
+            violations.add(violation("filter.filteredStatus",
+                    "Member must satisfy enum value set: [OPT_OUT, OPT_IN]"));
+        }
+        if (attributeFilter != null) {
+            violations.addAll(attributeFilter.violations());
+        }
+        violations.addAll(SesContactAttributes.namesToGetViolations(attributesToGet));
+        if (!violations.isEmpty()) {
+            throw SmithyValidationErrors.badRequest(violations);
         }
         // Validated here as well as in page() so the size error wins over the filter's shape.
         paging.pageSize(pageSize);
-        if (filter != null) {
+        if (attributeFilter != null) {
+            if (filter.filteredStatus() != null || filter.topicFilter() != null) {
+                throw badRequest("AttributeFilter can't be combined with FilteredStatus or TopicFilter.");
+            }
+            attributeFilter.validateShape();
+        } else if (filter != null) {
             if (filter.filteredStatus() == null) {
                 throw new AwsException("BadRequestException", "Invalid FilteredStatus <null>", 400);
             }
@@ -567,12 +583,24 @@ public class SesContactService implements SesTaggable {
             }
         }
         ContactList list = contactListStore.get(contactListKey(region, listName)).orElse(null);
+        if (attributeFilter != null) {
+            if (list == null) {
+                throw contactListNotFound(listName);
+            }
+            attributeFilter.validateConditions(list);
+        }
+        if (list != null) {
+            SesContactAttributes.validateNamesToGet(attributesToGet, listName, list.getAttributesSchema());
+        }
         String topicName = filter == null || filter.topicFilter() == null ? null : filter.topicFilter().topicName();
         boolean topicFound = topicName == null || (list != null && defaultTopicStatus(list, topicName) != null);
         List<Contact> contacts = list == null || !topicFound ? List.of()
                 : contactsOf(listName, region).stream().filter(c -> matchesFilter(c, list, filter)).toList();
-        PaginatedResult<Contact> page = paging.page(region, contacts, Contact::getEmailAddress, pageSize,
-                nextToken);
+        if (attributeFilter == null && paging.issuedWithScope(nextToken, region)) {
+            throw badRequest("Invalid nextToken parameter.");
+        }
+        PaginatedResult<Contact> page = paging.page(region, attributeFilter == null ? "" : attributeFilter.identity(),
+                contacts, Contact::getEmailAddress, pageSize, nextToken);
         if (list == null) {
             throw contactListNotFound(listName);
         }
@@ -589,6 +617,9 @@ public class SesContactService implements SesTaggable {
     private boolean matchesFilter(Contact contact, ContactList list, ContactFilter filter) {
         if (filter == null) {
             return true;
+        }
+        if (filter.attributeFilter() != null) {
+            return filter.attributeFilter().matches(contact, list);
         }
         TopicFilter topicFilter = filter.topicFilter();
         String status;
@@ -876,17 +907,25 @@ public class SesContactService implements SesTaggable {
      * {@code DefaultSubscriptionStatus} is used. This follows the SES model and was not probed at send time.
      */
     public boolean isListManagementOptedOut(Contact contact, ContactList list, String topicName) {
-        if (contact.isUnsubscribeAll()) {
-            return true;
-        }
         if (topicName == null) {
-            return contact.optsOutByDefault();
+            return contact.isUnsubscribeAll() || contact.optsOutByDefault();
+        }
+        return "OPT_OUT".equals(effectiveTopicStatus(contact, list, topicName));
+    }
+
+    /**
+     * What a contact's status for a topic comes to: {@code UnsubscribeAll}, then its explicit preference,
+     * then its own {@code DefaultSubscriptionStatus}, then the topic's default, null when the list lacks it.
+     */
+    static String effectiveTopicStatus(Contact contact, ContactList list, String topicName) {
+        if (contact.isUnsubscribeAll()) {
+            return "OPT_OUT";
         }
         String explicit = explicitTopicStatus(contact, topicName);
         if (explicit != null) {
-            return "OPT_OUT".equals(explicit);
+            return explicit;
         }
-        return contact.optsOutByDefault() || "OPT_OUT".equals(defaultTopicStatus(list, topicName));
+        return contact.optsOutByDefault() ? "OPT_OUT" : defaultTopicStatus(list, topicName);
     }
 
     private static String explicitTopicStatus(Contact contact, String topicName) {
@@ -901,7 +940,7 @@ public class SesContactService implements SesTaggable {
         return null;
     }
 
-    public String defaultTopicStatus(ContactList list, String topicName) {
+    public static String defaultTopicStatus(ContactList list, String topicName) {
         for (Topic topic : topicsOf(list)) {
             if (topicName.equals(topic.getTopicName())) {
                 return topic.getDefaultSubscriptionStatus();

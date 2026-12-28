@@ -33,6 +33,7 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
     private static final String TOPIC_POLICY = "AWS::SNS::TopicPolicy";
     private static final int TOPIC_NAME_MAX_LENGTH = 256;
     private static final int DISPLAY_NAME_MAX_LENGTH = 100;
+    private static final String FIFO_TOPIC = "FifoTopic";
     private static final String FIFO_SUFFIX = ".fifo";
     private static final String INLINE_SUBSCRIPTION_PREFIX = "__FlociInlineSubscription:";
     private static final String PRIOR_INLINE_ATTR = CfnRollback.SNS_PRIOR_INLINE_SUBSCRIPTIONS_ATTR;
@@ -124,7 +125,7 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
 
     @Override
     public String generatedName(String resourceType, JsonNode properties, String generated) {
-        return "true".equalsIgnoreCase(JsonNodes.asText(properties.path("FifoTopic"))) ? generated + FIFO_SUFFIX
+        return "true".equalsIgnoreCase(JsonNodes.asText(properties.path(FIFO_TOPIC))) ? generated + FIFO_SUFFIX
                 : generated;
     }
 
@@ -140,10 +141,9 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
         String throughputScope = ctx.resolveOptional(props, "FifoThroughputScope");
         String maximumMessageSize = ctx.resolveOptional(props, "MaximumMessageSize");
         String displayName = ctx.resolveOptional(props, "DisplayName");
-        // The .fifo suffix is what makes SnsService treat a topic as FIFO, so an explicitly named
-        // one is FIFO with or without the flag, which only has to steer a generated name.
-        boolean fifo = "true".equalsIgnoreCase(ctx.resolveOptional(props, "FifoTopic"))
-                || (topicName != null && topicName.endsWith(FIFO_SUFFIX));
+        boolean declaredFifo = "true".equalsIgnoreCase(ctx.resolveOptional(props, FIFO_TOPIC));
+        // A topic named .fifo is FIFO whatever the flag says: earlier versions created one without it.
+        boolean fifo = declaredFifo || (topicName != null && topicName.endsWith(FIFO_SUFFIX));
         String priorName = r.getAttributes().get("TopicName");
         // The engine's change decides whether the update replaces the topic: TopicName and
         // FifoTopic are create-only in the registry. A topic's mode is carried by its name, so the
@@ -172,6 +172,12 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
         }
 
         Map<String, String> attributes = new HashMap<>();
+        // CreateTopic refuses a name that does not match the declared type. An update that keeps its
+        // topic keeps the type too, so a stack that names a .fifo topic without the flag still updates.
+        boolean keepsTopic = ctx.isUpdate() && topicName.equals(priorName);
+        if (keepsTopic ? fifo : declaredFifo) {
+            attributes.put(FIFO_TOPIC, "true");
+        }
         if (contentBasedDedupFlag != null && !contentBasedDedupFlag.isBlank()) {
             attributes.put("ContentBasedDeduplication", contentBasedDedupFlag);
         }
@@ -233,6 +239,7 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
         Map<String, String> desired = new HashMap<>();
         if (ctx.isUpdate()) {
             desired.putAll(attributes);
+            desired.remove(FIFO_TOPIC);
             if (fifo) {
                 desired.putIfAbsent("ContentBasedDeduplication", "false");
                 desired.putIfAbsent("FifoThroughputScope", "Topic");

@@ -35,9 +35,11 @@ background dispatcher fires schedule targets on time. Supported expressions:
   honors `ScheduleExpressionTimezone`. Day-of-week is `1-7` or `SUN-SAT`, so
   `2` is Monday and `cron(30 2 ? * 2#1 *)` is the first Monday of the month.
 
-`CreateSchedule` and `UpdateSchedule` validate expression syntax and require
-`Target.RoleArn` to be an IAM role ARN. Invalid values return HTTP 400 with
-`ValidationException`, including when a Step Functions task calls Scheduler.
+`CreateSchedule` and `UpdateSchedule` check the whole request against the API model, including when a Step
+Functions task calls Scheduler. A value of the wrong JSON type returns a `SerializationException`. A missing member
+or a value outside the model's limits returns a `ValidationException` that names up to ten of them. Of
+`EcsParameters`, only the limits of `TaskDefinitionArn` and `NetworkConfiguration` are checked. An expression that
+Scheduler cannot read returns a `ValidationException` too.
 A `Target.RoleArn` of another account returns HTTP 403 with `AccessDeniedException`.
 A `Target.RoleArn` of another partition than the schedule's Region returns a `ValidationException`. With IAM
 enforcement on, so does a role that does not exist or that does not trust `scheduler.amazonaws.com`. An
@@ -129,17 +131,18 @@ Floci stores a schedule for a SageMaker pipeline but does not start the pipeline
 
 A universal (`aws-sdk`) target is checked as on AWS. It needs an `Input` that is JSON
 and holds every member the action requires. Unknown services and actions, actions that
-only read (such as `sqs:receiveMessage`), `sfn:startSyncExecution`, and a `lambda:invoke`
-whose `InvocationType` is not `Event` are refused with a `ValidationException`. Unknown
-members and members of the wrong type are not refused.
+only read (such as `sqs:receiveMessage`), every action of `scheduler` itself,
+`sfn:startSyncExecution`, and a `lambda:invoke` whose `InvocationType` is not `Event`
+are refused with a `ValidationException`. Unknown members and members of the wrong
+type are not refused.
 
 Universal targets (`arn:aws:scheduler:::aws-sdk:<service>:<action>`) deliver `sns:publish`,
 `sqs:sendMessage`, `lambda:invoke`, `sfn:startExecution`, `cloudwatch:putMetricData`,
 `sns:tagResource`, `batch:tagResource`, `fis:tagResource`, `fis:startExperiment`,
 `cloudfront:createInvalidation`, `redshiftdata:executeStatement` and `redshiftdata:batchExecuteStatement` with
-code of their own. Any other action of a service that speaks an AWS JSON protocol, such as `dynamodb:putItem`,
-`kinesis:putRecord` or `ecs:runTask`, is sent to Floci's own endpoint as that service's request, signed by a
-session of the schedule's `RoleArn`. `Input` names the members as the AWS SDK for Java does, so
+code of their own. Any other action of a service that speaks an AWS JSON protocol or REST JSON, such as
+`dynamodb:putItem`, `kinesis:putRecord`, `ecs:runTask` or `apigateway:createRestApi`, is sent to Floci's own
+endpoint as that service's request, signed by a session of the schedule's `RoleArn`. `Input` names the members as the AWS SDK for Java does, so
 `SseSpecification` for DynamoDB's `SSESpecification`, and writes a timestamp as ISO-8601 text. An action of a
 service with another protocol, such as S3, fails when the schedule fires. `lambda:invoke` invokes the function asynchronously with
 `Payload` as the event. A `Payload` that is not JSON fails with the same `InvalidRequestContentException` as a

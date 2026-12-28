@@ -1,5 +1,5 @@
 {
- "metadata": {"jsonVersion": "1.1", "targetPrefix": "ElasticMapReduce", "endpointPrefix": "elasticmapreduce"},
+ "metadata": {"protocol": "json", "jsonVersion": "1.1", "targetPrefix": "ElasticMapReduce", "endpointPrefix": "elasticmapreduce"},
  "operations": {
   "addInstanceFleet": {"input": "AddInstanceFleetInput"},
   "addInstanceGroups": {"input": "AddInstanceGroupsInput"},

@@ -151,6 +151,8 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
     /** How many subscriptions a topic above {@link #DEFAULT_MAX_MESSAGE_SIZE} may carry. */
     private static final int LARGE_PAYLOAD_SUBSCRIPTION_LIMIT = 100;
     private static final String MAXIMUM_MESSAGE_SIZE = "MaximumMessageSize";
+    private static final String FIFO_TOPIC = "FifoTopic";
+    private static final String FIFO_SUFFIX = ".fifo";
     /** The topic attributes that take one of a fixed set of values. */
     private static final Map<String, List<String>> TOPIC_ATTRIBUTE_VALUES = Map.of(
             "SignatureVersion", List.of("1", "2"),
@@ -717,6 +719,7 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
         if (name == null || name.isBlank()) {
             throw new AwsException("InvalidParameter", "Topic name is required.", 400);
         }
+        requireNameOfTopicType(name, attributes == null ? null : attributes.get(FIFO_TOPIC));
         if (attributes != null && attributes.containsKey(MAXIMUM_MESSAGE_SIZE)) {
             validateMaximumMessageSize(attributes.get(MAXIMUM_MESSAGE_SIZE), true);
         }
@@ -735,8 +738,8 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
         if (attributes != null) topic.getAttributes().putAll(attributes);
         if (tags != null) topic.getTags().putAll(tags);
 
-        if (name.endsWith(".fifo")) {
-            topic.getAttributes().put("FifoTopic", "true");
+        if (isFifoByName(name)) {
+            topic.getAttributes().put(FIFO_TOPIC, "true");
             if (attributes != null && attributes.containsKey("ContentBasedDeduplication") && "true".equals(attributes.get("ContentBasedDeduplication"))) {
                 topic.getAttributes().putIfAbsent("ContentBasedDeduplication", "true");
             } else {
@@ -888,8 +891,47 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
         if ("Policy".equals(attributeName)) {
             requireSnsPolicyActions(attributeValue);
         }
-        topic.getAttributes().put(attributeName, attributeValue);
+        if (FIFO_TOPIC.equals(attributeName)) {
+            requireSameTopicType(topicArn, attributeValue);
+            topic.getAttributes().put(FIFO_TOPIC, "true");
+        } else {
+            topic.getAttributes().put(attributeName, attributeValue);
+        }
         topicStore.put(key, topic);
+    }
+
+    /** Whether a topic's name, or the ARN that ends in it, is one of a FIFO topic. */
+    private static boolean isFifoByName(String nameOrArn) {
+        return nameOrArn.endsWith(FIFO_SUFFIX);
+    }
+
+    /**
+     * Refuses a new topic whose name and {@code FifoTopic} disagree: a name ending in {@code .fifo} needs
+     * {@code true}, in any case, and another name cannot have it. A value that is no boolean is refused first.
+     */
+    private static void requireNameOfTopicType(String name, String fifoTopic) {
+        boolean fifo = "true".equalsIgnoreCase(fifoTopic);
+        if (fifoTopic != null && !fifo && !"false".equalsIgnoreCase(fifoTopic)) {
+            throw new AwsException("InvalidParameter", "Invalid parameter: Attributes Reason: FifoTopic: Invalid value ["
+                    + fifoTopic + "]. Must be true or false.", 400);
+        }
+        if (isFifoByName(name) != fifo) {
+            throw new AwsException("InvalidParameter", "Invalid parameter: Topic Name", 400);
+        }
+    }
+
+    /**
+     * Refuses a change of the topic's type, which its name decides: a FIFO topic takes only
+     * {@code FifoTopic=true}, in any case, and a standard one has no such attribute.
+     */
+    private static void requireSameTopicType(String topicArn, String fifoTopic) {
+        if (!isFifoByName(topicArn)) {
+            throw new AwsException("InvalidParameter", "Invalid parameter: AttributeName", 400);
+        }
+        if (!"true".equalsIgnoreCase(fifoTopic)) {
+            throw new AwsException("InvalidParameter",
+                    "Invalid parameter: FifoTopic: Modifying topic type is not supported", 400);
+        }
     }
 
     /**
@@ -1504,7 +1546,7 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
         checkContent(message, subject, messageAttributes);
         validateTopicMessageStructure(message, messageStructure);
 
-        boolean isFifo = "true".equals(topic.getAttributes().get("FifoTopic"));
+        boolean isFifo = "true".equals(topic.getAttributes().get(FIFO_TOPIC));
         boolean contentBased = "true".equals(topic.getAttributes().get("ContentBasedDeduplication"));
         SnsPublishChecks.checkGroupAndDeduplication(isFifo, contentBased, messageGroupId, messageDeduplicationId);
         requireWithinMaxMessageSize(payloadSize, maxMessageSize(topic));
@@ -1968,7 +2010,7 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
             SnsPublishChecks.checkAttributes(SnsPublishChecks.attributesOf(entry));
         }
 
-        boolean isFifo = "true".equals(topic.getAttributes().get("FifoTopic"));
+        boolean isFifo = "true".equals(topic.getAttributes().get(FIFO_TOPIC));
         boolean contentBased = "true".equals(topic.getAttributes().get("ContentBasedDeduplication"));
         List<String[]> successful = new ArrayList<>();
         List<String[]> failed = new ArrayList<>();

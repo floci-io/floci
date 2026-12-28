@@ -18,6 +18,13 @@ public final class AwsSdkErrors {
         return assertAwsError(code, status, error);
     }
 
+    /** Like {@link #assertAwsError(String, int, Executable)}, and asserts that the error says {@code message}. */
+    public static AwsServiceException assertAwsError(String code, int status, String message, Executable call) {
+        AwsServiceException error = assertAwsError(code, status, call);
+        assertEquals(message, error.awsErrorDetails().errorMessage());
+        return error;
+    }
+
     /** Checks an already caught SDK error, including errors tolerated during resource cleanup. */
     public static AwsServiceException assertAwsError(String code, int status, AwsServiceException error) {
         assertEquals(code, error.awsErrorDetails().errorCode());

@@ -55,12 +55,12 @@ class IamDataVerifyTest(unittest.TestCase):
     def test_empty_diff_keeps_full_verification(self):
         result, calls = self.run_gate(self.changed_file(""))
         self.assertEqual(0, result.returncode, result.stderr)
-        self.assertEqual(55, len(calls))
+        self.assertEqual(57, len(calls))
 
     def test_weekly_run_checks_every_file(self):
         result, calls = self.run_gate()
         self.assertEqual(0, result.returncode, result.stderr)
-        self.assertEqual(55, len(calls))
+        self.assertEqual(57, len(calls))
 
     def test_the_cloudtrail_s3_data_events_check_covers_its_fetcher(self):
         result, calls = self.run_gate(self.changed_file("tools/aws/fetch_cloudtrail_s3_data_events.py\n"))
@@ -99,7 +99,8 @@ class IamDataVerifyTest(unittest.TestCase):
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertEqual(["iam-authorized-actions-verify", "iam-passed-roles-verify",
                           "iam-passed-network-connectors-verify", "iam-tag-on-create-verify",
-                          "iam-request-resources-verify", "s3control-tag-condition-keys-verify",
+                          "iam-request-resources-verify", "iam-tagging-api-actions-verify",
+                          "s3control-tag-condition-keys-verify",
                           "request-condition-keys-verify", "documented-routes-verify", "aps-prometheus-apis-verify",
                           "aps-quotas-verify", "aps-default-scraper-configuration-verify",
                           "aps-eks-access-entry-verify", "eks-access-policy-permissions-verify",
@@ -385,6 +386,22 @@ class IamDataVerifyTest(unittest.TestCase):
         self.assert_covers_every_source_vendored("regen_iam_tag_on_create", "iam-tag-on-create",
                                                  "fetch_tag_member_descriptions")
 
+    def test_the_tagging_api_actions_check_covers_every_source_its_generator_vendors(self):
+        self.assert_covers_every_source_vendored("regen_iam_tagging_api_actions", "iam-tagging-api-actions",
+                                                 "fetch_tagging_api_permissions")
+
+    def test_the_tagging_api_actions_check_covers_the_tables_its_generator_reads(self):
+        """The generator keys on the request resources table, takes the request-tag keys from the global condition key
+        table and each page's side from the authorized-actions table, so a change to one of them selects its check."""
+        for path in ("src/main/resources/aws/iam-request-resources.json",
+                     "src/main/resources/aws/iam-authorized-actions.json",
+                     "src/main/resources/aws/iam-global-condition-keys.json",
+                     "tools/aws/regen_iam_authorized_actions.py"):
+            self.calls.unlink(missing_ok=True)
+            result, calls = self.run_gate(self.changed_file(path + "\n"))
+            self.assertEqual(0, result.returncode, result.stderr)
+            self.assertIn("iam-tagging-api-actions-verify", calls, path)
+
     def test_legacy_changed_argument_still_selects(self):
         result, calls = self.run_gate("CHANGED=  tools/aws/regen_service_namespaces.py  ")
         self.assertEqual(0, result.returncode, result.stderr)
@@ -569,6 +586,12 @@ class IamDataVerifyTest(unittest.TestCase):
                            "tools/aws/regen_role_trust_policies.py",
                            "tools/aws/test_regen_role_trust_policies.py")
 
+    def test_the_codebuild_sharing_actions_check_covers_its_fetcher(self):
+        self.assert_covers("codebuild-sharing-actions-verify",
+                           "src/main/resources/aws/codebuild-sharing-actions.json",
+                           "tools/aws/fetch_codebuild_sharing_actions.py",
+                           "tools/aws/test_fetch_codebuild_sharing_actions.py")
+
     def test_the_s3_policy_refusals_check_covers_its_fetcher(self):
         self.assert_covers("s3-policy-refusals-verify",
                            "src/main/resources/aws/s3-policy-refusals.json",
@@ -656,6 +679,17 @@ class IamDataVerifyTest(unittest.TestCase):
             result, calls = self.run_gate(self.changed_file(path + "\n"))
             self.assertEqual(0, result.returncode, result.stderr)
             self.assertEqual(["scheduler-unsupported-actions-verify"], calls, path)
+            self.assertIn(f"      - '{path}'\n", workflow, path)
+
+    def test_the_tagging_api_actions_check_covers_the_request_keys_source_and_each_file_starts_the_workflow(self):
+        root = Path(__file__).resolve().parents[2]
+        workflow = (root / ".github/workflows/iam-data-drift.yml").read_text(encoding="utf-8")
+        for path in ("tools/aws/sources/tagging-api-request-keys.json", "tools/aws/fetch_tagging_api_request_keys.py",
+                     "tools/aws/test_fetch_tagging_api_request_keys.py"):
+            self.calls.unlink(missing_ok=True)
+            result, calls = self.run_gate(self.changed_file(path + "\n"))
+            self.assertEqual(0, result.returncode, result.stderr)
+            self.assertEqual(["iam-tagging-api-actions-verify"], calls, path)
             self.assertIn(f"      - '{path}'\n", workflow, path)
 
 if __name__ == "__main__":

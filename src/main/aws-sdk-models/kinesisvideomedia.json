@@ -1,0 +1,10 @@
+{
+ "metadata": {"protocol": "rest-json", "endpointPrefix": "kinesisvideo"},
+ "operations": {
+  "getMedia": {"method": "POST", "uri": "/getMedia", "input": "GetMediaInput"}
+ },
+ "shapes": {
+  "GetMediaInput": {"type": "structure", "members": {"StreamName": {"shape": "string"}, "StreamARN": {"shape": "string"}, "StartSelector": {"shape": "StartSelector"}}},
+  "StartSelector": {"type": "structure", "members": {"StartSelectorType": {"shape": "string"}, "AfterFragmentNumber": {"shape": "string"}, "StartTimestamp": {"shape": "timestamp"}, "ContinuationToken": {"shape": "string"}}}
+ }
+}

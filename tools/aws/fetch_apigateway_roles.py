@@ -41,9 +41,10 @@ import html
 import json
 import re
 import sys
-import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
+
+from vendored_sources import fetch_url
 
 V1 = "https://docs.aws.amazon.com/apigateway/latest/api/"
 V2 = "https://docs.aws.amazon.com/apigatewayv2/latest/api-reference/"
@@ -192,12 +193,6 @@ def build(fetch) -> dict:
         "anyMethod": {"extension": any_method.group("extension"), "page": ANY_METHOD_PAGE,
                       "description": any_method.group(0)},
     }
-
-
-def fetch_url(url: str) -> str:
-    request = urllib.request.Request(url, headers={"User-Agent": "floci-tools"})
-    with urllib.request.urlopen(request, timeout=60) as response:
-        return response.read().decode("utf-8")
 
 
 def fetch_all(fetch=fetch_url) -> tuple:

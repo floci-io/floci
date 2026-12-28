@@ -1,3 +1,22 @@
+AWS::AmplifyGen3::App	AppName	create-only	required by AWS
+AWS::AmplifyGen3::App	Backend	clear	the backend goes, with the backend settings of the environments
+AWS::AmplifyGen3::App	PreviewEnvironment	keep:required by AWS
+AWS::AmplifyGen3::App	ProductionEnvironment	keep:required by AWS
+AWS::AmplifyGen3::App	SourceConfig	create-only	its ProductionBranch is create-only, so a drop fails unless the app is renamed
+AWS::AmplifyGen3::App	Tags	clear	driven to the template's set
+AWS::AmplifyGen3::App	Web	keep:the update leaves it out, so the stored value stays
+AWS::AmplifyGen3::Environment	AppName	create-only	required by AWS
+AWS::AmplifyGen3::Environment	Backend	keep:the update leaves it out, so the stored value stays
+AWS::AmplifyGen3::Environment	EnvironmentName	create-only	required by AWS
+AWS::AmplifyGen3::Environment	EnvironmentRoleArn	keep:required by AWS
+AWS::AmplifyGen3::Environment	EnvironmentRolePermissionMode	keep:the update leaves it out, so the stored value stays
+AWS::AmplifyGen3::Environment	EnvironmentVariables	clear	every variable is deleted
+AWS::AmplifyGen3::Environment	GradualRolloutConfig	keep:the update leaves it out, so the stored value stays
+AWS::AmplifyGen3::Environment	NetworkConfig	keep:the update leaves it out, so the stored value stays
+AWS::AmplifyGen3::Environment	SourceConfig	clear	the environment tracks no branch
+AWS::AmplifyGen3::Environment	Tags	clear	driven to the template's set
+AWS::AmplifyGen3::Environment	WafLogConfigs	keep:the update leaves it out, so the stored value stays
+AWS::AmplifyGen3::Environment	Web	keep:the update leaves it out, so the stored value stays
 AWS::ApiGateway::Authorizer	AuthorizerResultTtlInSeconds	default:300
 AWS::ApiGateway::Authorizer	AuthorizerUri	keep:the patch cannot remove it
 AWS::ApiGateway::Authorizer	IdentitySource	clear	the field reads back absent; a drop from a TOKEN or COGNITO_USER_POOLS authorizer fails, as AWS requires it there

@@ -27,10 +27,11 @@ are not distinct is refused. The `deadLetter` member is the `<service>:<action>`
 page allows the execution role, resolved as an operation is, to the one service of the IAM namespace that has it. The
 `unsupportedPrefixes` member lists the prefixes of the actions neither service accepts as a universal target, read from
 tools/aws/sources/scheduler-unsupported-actions.json. The `schedulerUnsupported` member gives how EventBridge
-Scheduler's refusal writes each action `MEASURED_SCHEDULER_UNSUPPORTED` says it refuses with no such prefix. The models
-are botocore's `<model>/<apiVersion>/service-2.json` (Apache-2.0, https://github.com/boto/botocore), the latest API
-version of each. They are located, in order, at `--botocore-data`, the `local/aws/botocore` checkout, then the installed
-`botocore` package, which `requirements.txt` pins so CI regenerates the same bytes.
+Scheduler's refusal writes each action, and each whole service, `MEASURED_SCHEDULER_UNSUPPORTED` says it refuses with no
+such prefix. The models are botocore's `<model>/<apiVersion>/service-2.json` (Apache-2.0,
+https://github.com/boto/botocore), the latest API version of each. They are located, in order, at `--botocore-data`, the
+`local/aws/botocore` checkout, then the installed `botocore` package, which `requirements.txt` pins so CI regenerates
+the same bytes.
 
 Run from anywhere in the repo:
     python3 tools/aws/regen_eventbridgev2_universal_targets.py            # rewrite the vendored file in place
@@ -85,12 +86,15 @@ MEASURED_SPELLINGS = {
 }
 
 # ---------------------------------------------------------------------------------------------------------------------
-# MEASURED: an action EventBridge Scheduler refuses as a universal target that no prefix of its guide covers, with how
-# the refusal writes the action. An entry is admitted only when the action is generated, no prefix covers it and the
-# evidence holds an https:// link to the measurement.
+# MEASURED: an action, or a whole service, EventBridge Scheduler refuses as a universal target that no prefix of its
+# guide covers, with what the refusal says is not supported. An entry is admitted only when the action or the service is
+# generated, no prefix covers it and the evidence holds an https:// link to the measurement.
 # ---------------------------------------------------------------------------------------------------------------------
 MEASURED_SCHEDULER_UNSUPPORTED = {
-    "sfn:startSyncExecution": ("StartSyncExecution", (
+    "scheduler": ("aws-sdk:scheduler service", (
+        'CreateSchedule answered ValidationException "Invalid RequestJson provided. Reason aws-sdk:scheduler service is '
+        'not supported." on 2026-12-28 in us-east-1, https://github.com/floci-io/floci/pull/12622')),
+    "sfn:startSyncExecution": ("StartSyncExecution API", (
         'CreateSchedule answered ValidationException "Invalid RequestJson provided. Reason StartSyncExecution API is '
         'not supported." on 2026-12-25 in us-east-1, https://github.com/floci-io/floci/pull/12249')),
 }
@@ -204,11 +208,11 @@ def access_denied(models: dict[str, dict], namespaces: dict[str, str], measured_
 
 def scheduler_unsupported(services: dict[str, dict], prefixes: list[str],
                           measured: dict[str, tuple[str, str]]) -> dict[str, str]:
-    """How EventBridge Scheduler's refusal writes each action it was measured to refuse with no prefix for it."""
+    """How EventBridge Scheduler's refusal writes each action or service it was measured to refuse without a prefix."""
     result: dict[str, str] = {}
     for target, (written, evidence) in sorted(measured.items()):
-        service, _, action = target.partition(":")
-        if action not in services.get(service, {}):
+        service, separator, action = target.partition(":")
+        if service not in services or separator and action not in services[service]:
             raise SystemExit(f"error: the measured unsupported action {target} is not generated")
         if any(action.startswith(prefix) for prefix in prefixes):
             raise SystemExit(f"error: the measured unsupported action {target} is not needed, a prefix covers it")

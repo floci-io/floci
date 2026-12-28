@@ -2,50 +2,35 @@ package io.floci.aws.services.rekognition;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RequestConstraintCheck;
+import io.floci.aws.core.common.SmithyValidationErrors;
 import tools.jackson.databind.JsonNode;
 
 import java.util.List;
 
-/** Request constraints vendored from botocore by regen_rekognition_shapes.py. */
+/**
+ * Request constraints vendored from botocore by regen_rekognition_shapes.py. A member of the wrong JSON type answers
+ * {@code SerializationException}; every other violation is listed in one {@code ValidationException}, as AWS words it.
+ */
 final class RekognitionRequestShapes {
 
     private static final RequestConstraintCheck CHECK = RequestConstraintCheck.load(
             "aws/rekognition-request-shapes.json", "Rekognition request shapes",
-            new RequestConstraintCheck.Messages() {
+            new RequestConstraintCheck.StandardMessages("ValidationException") {
                 @Override
                 public AwsException type(String path, String type) {
                     return new AwsException("SerializationException", path + " must be a " + type + ".", 400);
                 }
-
-                @Override
-                public AwsException bounds(String path, String type, Long min, Long max, Number size) {
-                    return invalid(path + " is outside the modeled bounds.");
-                }
-
-                @Override
-                public AwsException pattern(String path, String pattern) {
-                    return invalid(path + " does not match the modeled pattern.");
-                }
-
-                @Override
-                public AwsException enumValue(String path, List<String> values) {
-                    return invalid(path + " must be one of " + values + ".");
-                }
-
-                @Override
-                public AwsException required(String path) {
-                    return invalid(path + " is required.");
-                }
-            });
+            },
+            // The rules of a face ID in a list do not say that it must not be null.
+            new RequestConstraintCheck.ViolationOrder(false, false, false));
 
     private RekognitionRequestShapes() {
     }
 
     static void check(String operation, JsonNode request) {
-        CHECK.check(operation, request);
-    }
-
-    private static AwsException invalid(String message) {
-        return new AwsException("InvalidParameterException", message, 400);
+        List<String> violations = CHECK.violations(operation, request);
+        if (!violations.isEmpty()) {
+            throw SmithyValidationErrors.validationException(violations);
+        }
     }
 }

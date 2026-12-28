@@ -68,7 +68,13 @@ import java.util.stream.Stream;
  * {@code floci_date_part}, {@code floci_date_trunc} and {@code floci_varchar} are {@code date_part},
  * {@code date_trunc} and the cast to {@code VARCHAR} for a value of a zoned type, read on the zone's clock, and
  * DuckDB's own for any other value. {@code to_iso8601} and {@code with_timezone} refuse an argument of a type
- * Trino has no such function for, which DuckDB would otherwise cast. DuckDB keeps
+ * Trino has no such function for, which DuckDB would otherwise cast. {@code date_diff} is a macro over
+ * DuckDB's {@code date_sub}, which counts the whole units between two values as Trino does, where DuckDB's own
+ * {@code date_diff}, which the macro hides (still reachable as {@code system.main.date_diff}), counts the
+ * unit boundaries between them. Trino cuts a timestamp to milliseconds before it counts, whatever its precision,
+ * so the macro does too ({@code floci_millis}), on each value in the type the two share, which a {@code CASE} of
+ * both gives it: an untyped NULL or a text beside a date is then a date, as {@code date_sub} alone would read
+ * it. Two dates are refused a unit shorter than a day, as on Trino. DuckDB keeps
  * macros and views apart, so a Glue table named like one of them still gets its view.
  *
  * <p>{@link #translate} rewrites, outside string literals, quoted identifiers and comments:
@@ -120,17 +126,17 @@ final class TrinoSqlCompatibility {
     private static final String INSTANT = "CAST(i AS TIMESTAMP WITH TIME ZONE)";
     private static final String ZONE_OFFSET = "floci_zone_offset(z, " + INSTANT + ")";
     /**
-     * The units a difference is counted in by the instants alone. On a zone's clock an hour that a clock change
-     * repeats would count as none.
+     * The units shorter than a day. A difference is counted in them by the instants alone: on a zone's clock an
+     * hour that a clock change repeats would count as none. Two dates have no difference in them.
      */
     private static final String ELAPSED_UNITS = "'hour', 'minute', 'second', 'millisecond'";
     /**
-     * The two values of {@code floci_date_diff} as instants, a plain timestamp or a date read as UTC. They are
-     * written as they are, not through {@link #let}: one of the two would sit inside the other's lambda, where
-     * DuckDB refuses a subquery.
+     * The two values of {@code floci_date_diff} as instants cut to milliseconds, which Trino counts between, a
+     * plain timestamp or a date read as UTC. They are written as they are, not through {@link #let}: one of the
+     * two would sit inside the other's lambda, where DuckDB refuses a subquery.
      */
-    private static final String INSTANT_A = "CAST(a AS TIMESTAMP WITH TIME ZONE)";
-    private static final String INSTANT_B = "CAST(b AS TIMESTAMP WITH TIME ZONE)";
+    private static final String INSTANT_A = "date_trunc('millisecond', CAST(a AS TIMESTAMP WITH TIME ZONE))";
+    private static final String INSTANT_B = "date_trunc('millisecond', CAST(b AS TIMESTAMP WITH TIME ZONE))";
     private static final String HAS_ZONE_TYPE = "floci_is_zone_type(typeof(t))";
     private static final String TYPE_NAME =
             "(CASE WHEN " + HAS_ZONE_TYPE + " THEN 'timestamp with time zone' ELSE lower(typeof(t)) END)";
@@ -237,6 +243,14 @@ final class TrinoSqlCompatibility {
             "CREATE OR REPLACE MACRO floci_plus(v, n) AS " + sum("floci_v + floci_n") + ";",
             "CREATE OR REPLACE MACRO floci_plus_months(v, n) AS " + sum("floci_v + (floci_zone_add(" + ZONED_VALUE
                     + ", floci_n) - " + VALUE_INSTANT + ")") + ";",
+            "CREATE OR REPLACE MACRO floci_millis(t) AS " + let("floci_v", "t", "CASE"
+                    + " WHEN typeof(floci_v) IN ('DATE', 'TIME') THEN floci_v"
+                    + " ELSE floci_v - to_microseconds(microsecond(floci_v) % 1000) END") + ";",
+            "CREATE OR REPLACE MACRO date_diff(p, a, b) AS CASE WHEN typeof(a) = 'DATE' AND typeof(b) = 'DATE'"
+                    + " AND lower(p) IN (" + ELAPSED_UNITS + ") THEN CASE WHEN a IS NOT NULL AND b IS NOT NULL"
+                    + " THEN error('INVALID_FUNCTION_ARGUMENT: ''' || lower(p) || ''' is not a valid DATE field') END"
+                    + " ELSE date_sub(p, floci_millis(CASE WHEN FALSE THEN b ELSE a END),"
+                    + " floci_millis(CASE WHEN FALSE THEN a ELSE b END)) END;",
             "CREATE OR REPLACE MACRO floci_date_diff(p, a, b) AS CASE"
                     + " WHEN NOT (floci_is_zone_type(typeof(a)) OR floci_is_zone_type(typeof(b))"
                     + " OR typeof(a) = " + ZONED_TIMESTAMP_TYPE + " OR typeof(b) = " + ZONED_TIMESTAMP_TYPE + ")"
@@ -544,7 +558,7 @@ final class TrinoSqlCompatibility {
             read = withZonedReads(withInstantComparisons(withZonedIntervals(typed)));
         } else if (!moved.isEmpty()) {
             // Only UTC is named, which has no type: the fields of such a value are UTC's, as DuckDB reads them,
-            // and date_diff alone counts differently.
+            // and date_diff alone goes through the macro for a zoned value, as beside any other zone.
             read = withZonedDateDiffs(typed);
         }
         return translateSyntax(withZonedToIso8601(read, false));
@@ -3146,7 +3160,7 @@ final class TrinoSqlCompatibility {
     }
 
     /** {@code text} with each comment outside literals and quoted identifiers turned into a space. */
-    private static String withoutComments(String text) {
+    static String withoutComments(String text) {
         StringBuilder out = new StringBuilder(text.length());
         int i = 0;
         while (i < text.length()) {
@@ -3268,7 +3282,7 @@ final class TrinoSqlCompatibility {
      * {@code parameters} split at its top-level commas, outside parentheses and brackets, skipping quoted
      * identifiers and, for function arguments, string literals and comments too.
      */
-    private static List<String> splitTopLevel(String parameters, boolean sql) {
+    static List<String> splitTopLevel(String parameters, boolean sql) {
         List<String> parts = new ArrayList<>();
         int depth = 0;
         int start = 0;

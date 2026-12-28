@@ -11,29 +11,39 @@ import tools.jackson.core.StreamReadFeature;
 import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.ObjectNode;
+import tools.jackson.databind.util.RawValue;
 
 import java.io.IOException;
 import java.io.StringReader;
+import java.math.BigDecimal;
 import java.time.DateTimeException;
+import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeFormatterBuilder;
 import java.time.format.ResolverStyle;
+import java.time.temporal.TemporalAccessor;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
+import java.util.TreeSet;
 import java.util.regex.Pattern;
 
 import static io.floci.aws.services.ses.SesErrors.badRequest;
 
 /**
  * The rules of a contact list's {@code AttributesSchema} and of the {@code AttributesData} its contacts
- * carry. The messages, the order of the checks and the accepted values were probed against real SES in
- * us-west-2 on 2026-12-25.
+ * carry, and what ListContacts reads from that data. The messages, the order of the checks and the
+ * accepted values were probed against real SES in us-west-2 on 2026-12-25.
  */
 final class SesContactAttributes {
 
@@ -43,9 +53,12 @@ final class SesContactAttributes {
     private static final String DATE = "DATE";
 
     private static final String SCHEMA_PATH = "attributesSchema";
+    private static final String NAMES_PATH = "attributesToGet";
+    private static final String ALL_ATTRIBUTES = "*";
     // The order SES lists them in.
     private static final List<String> TYPES = List.of(BOOLEAN, NUMBER, DATE, STRING);
     private static final int MAX_ATTRIBUTES = 20;
+    private static final int MAX_NAMES_TO_GET = 20;
     private static final int MAX_NAME_LENGTH = 64;
     private static final int MAX_LEVELS = 5;
     private static final int MAX_DATA_LENGTH = 1000;
@@ -68,6 +81,8 @@ final class SesContactAttributes {
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
             .enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
             .build();
+
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
 
     private SesContactAttributes() {}
 
@@ -110,7 +125,7 @@ final class SesContactAttributes {
             if (name.startsWith("ses:")) {
                 throw badRequest("Attribute names in the attribute schema can't start with ses:");
             }
-            if (name.equals("*")) {
+            if (name.equals(ALL_ATTRIBUTES)) {
                 throw badRequest("Contact attribute name <*> is reserved for ListContacts AttributesToGet.");
             }
             validatePath(name);
@@ -203,19 +218,204 @@ final class SesContactAttributes {
             case STRING -> value.isString();
             case NUMBER -> value.isNumber() && Double.isFinite(value.decimalValue().doubleValue());
             case BOOLEAN -> value.isBoolean();
-            case DATE -> value.isString() && isDate(value.stringValue());
+            case DATE -> value.isString() && parseDate(value.stringValue()) != null;
             default -> false;
         };
     }
 
-    private static boolean isDate(String value) {
+    // A date without a time is midnight, and one without an offset is UTC.
+    private static Instant parseDate(String value) {
         try {
-            DATE_VALUE.parseBest(value, OffsetDateTime::from, LocalDateTime::from, LocalDate::from);
-            return true;
+            TemporalAccessor date = DATE_VALUE.parseBest(value, OffsetDateTime::from, LocalDateTime::from,
+                    LocalDate::from);
+            return switch (date) {
+                case OffsetDateTime offset -> offset.toInstant();
+                case LocalDateTime local -> local.toInstant(ZoneOffset.UTC);
+                default -> LocalDate.from(date).atStartOfDay().toInstant(ZoneOffset.UTC);
+            };
         } catch (DateTimeException expected) {
             // Text that is not a date is the answer here, not a failure.
-            return false;
+            return null;
         }
+    }
+
+    /**
+     * The attributes of stored {@code AttributesData}, or null when it holds no JSON object. ListContacts
+     * reads the data as leniently as it was accepted: <code>{name:'x',b:TRUE}</code> is
+     * <code>{"name":"x","b":true}</code>, and of a repeated key the last counts (probed 2026-12-28).
+     */
+    static JsonNode readStored(String data) {
+        if (data == null || data.isBlank()) {
+            return null;
+        }
+        try (JsonReader reader = new JsonReader(new StringReader(data))) {
+            reader.setStrictness(Strictness.LENIENT);
+            return reader.peek() == JsonToken.BEGIN_OBJECT ? readValue(reader) : null;
+        } catch (IOException expected) {
+            // Text that is not JSON is the answer here, not a failure.
+            return null;
+        }
+    }
+
+    private static JsonNode readValue(JsonReader reader) throws IOException {
+        JsonNodeFactory nodes = JsonNodeFactory.instance;
+        return switch (reader.peek()) {
+            case BEGIN_OBJECT -> {
+                ObjectNode object = nodes.objectNode();
+                reader.beginObject();
+                while (reader.hasNext()) {
+                    object.set(reader.nextName(), readValue(reader));
+                }
+                reader.endObject();
+                yield object;
+            }
+            case BEGIN_ARRAY -> {
+                ArrayNode array = nodes.arrayNode();
+                reader.beginArray();
+                while (reader.hasNext()) {
+                    array.add(readValue(reader));
+                }
+                reader.endArray();
+                yield array;
+            }
+            case NUMBER -> readNumber(reader.nextString());
+            case BOOLEAN -> nodes.booleanNode(reader.nextBoolean());
+            case NULL -> {
+                reader.nextNull();
+                yield nodes.nullNode();
+            }
+            // Also a bare word, and what looks like a number but is none in JSON, such as 01 or NaN.
+            default -> nodes.stringNode(reader.nextString());
+        };
+    }
+
+    private static JsonNode readNumber(String number) {
+        try {
+            return JsonNodeFactory.instance.numberNode(new BigDecimal(number));
+        } catch (NumberFormatException expected) {
+            // An exponent beyond what BigDecimal holds: returned as written, and of no schema type.
+            return JsonNodeFactory.instance.rawValueNode(new RawValue(number));
+        }
+    }
+
+    /**
+     * The value a contact holds for a schema attribute: a String, Double, Boolean or Instant. A stored
+     * value that does not fit the type, as one written before the schema may not, counts as absent.
+     */
+    static Optional<Object> typedValue(JsonNode attributes, String name, String type) {
+        JsonNode value = attributes == null ? null : find(attributes, name);
+        if (value == null || type == null || !hasType(value, type)) {
+            return Optional.empty();
+        }
+        return Optional.of(switch (type) {
+            case NUMBER -> value.decimalValue().doubleValue();
+            case BOOLEAN -> value.booleanValue();
+            case DATE -> parseDate(value.stringValue());
+            default -> value.stringValue();
+        });
+    }
+
+    private static JsonNode find(JsonNode attributes, String name) {
+        JsonNode value = attributes;
+        for (String level : name.split("\\.")) {
+            value = value.path(level);
+        }
+        return value.isMissingNode() || value.isNull() ? null : value;
+    }
+
+    /** The violations of one attribute name standing as a member of its own, a form that was not probed. */
+    static List<String> nameViolations(String path, String name) {
+        List<String> violations = new ArrayList<>();
+        if (name == null) {
+            violations.add(SmithyValidationErrors.notNullWithoutValue(path));
+            return violations;
+        }
+        String length = SmithyValidationErrors.Violations.WITHOUT_VALUES.lengthOutOfRange(path, name, 1,
+                MAX_NAME_LENGTH);
+        if (length != null) {
+            violations.add(length);
+        }
+        if (!NAME.matcher(name).matches()) {
+            violations.add(SmithyValidationErrors.Violations.WITHOUT_VALUES.pattern(path, name, NAME_PATTERN));
+        }
+        return violations;
+    }
+
+    /** The violations of {@code AttributesToGet}, reported together with those of the other members. */
+    static List<String> namesToGetViolations(List<String> names) {
+        List<String> violations = new ArrayList<>();
+        if (names == null) {
+            return violations;
+        }
+        String size = SmithyValidationErrors.sizeOutOfRange(NAMES_PATH, names.size(), 0, MAX_NAMES_TO_GET);
+        if (size != null) {
+            violations.add(size);
+        }
+        if (!names.stream().allMatch(name -> name != null && isName(name))) {
+            violations.add(SmithyValidationErrors.Violations.WITHOUT_VALUES.constraint(NAMES_PATH, null,
+                    "Member must satisfy constraint: "
+                            + SmithyValidationErrors.constraintSet(1, MAX_NAME_LENGTH, NAME_PATTERN, null)));
+        }
+        return violations;
+    }
+
+    /** Checks {@code AttributesToGet} against the list: with a schema it may name only what that holds. */
+    static void validateNamesToGet(List<String> names, String listName, Map<String, String> schema) {
+        if (names == null || names.isEmpty()) {
+            return;
+        }
+        if (names.contains(ALL_ATTRIBUTES)) {
+            if (names.size() > 1) {
+                throw badRequest("AttributesToGet can't combine \"*\" with other attribute names.");
+            }
+            return;
+        }
+        if (schema.isEmpty()) {
+            names.forEach(SesContactAttributes::validatePath);
+            return;
+        }
+        List<String> unknown = names.stream().filter(name -> !schema.containsKey(name)).distinct().toList();
+        if (!unknown.isEmpty()) {
+            throw badRequest("AttributesToGet names attributes that are not in the attribute schema of list "
+                    + listName + ": " + String.join(", ", unknown));
+        }
+    }
+
+    /**
+     * The {@code AttributesData} ListContacts returns for {@code AttributesToGet}: the named attributes
+     * in name order, or null when the contact holds none of them. {@code *} is every schema attribute, or
+     * without a schema the whole object. A value is returned even when it does not fit its type.
+     */
+    static String select(String data, List<String> names, Map<String, String> schema) {
+        if (names == null || names.isEmpty()) {
+            return null;
+        }
+        JsonNode attributes = readStored(data);
+        if (attributes == null) {
+            return null;
+        }
+        boolean all = names.contains(ALL_ATTRIBUTES);
+        if (all && schema.isEmpty()) {
+            return attributes.isEmpty() ? null : JSON.writeValueAsString(attributes);
+        }
+        ObjectNode selected = JSON.createObjectNode();
+        for (String name : new TreeSet<>(all ? schema.keySet() : names)) {
+            JsonNode value = find(attributes, name);
+            if (value != null) {
+                put(selected, name, value.deepCopy());
+            }
+        }
+        return selected.isEmpty() ? null : JSON.writeValueAsString(selected);
+    }
+
+    private static void put(ObjectNode target, String name, JsonNode value) {
+        String[] levels = name.split("\\.");
+        ObjectNode parent = target;
+        for (int i = 0; i < levels.length - 1; i++) {
+            // A parent named beside its child is already there, holding the child.
+            parent = parent.get(levels[i]) instanceof ObjectNode existing ? existing : parent.putObject(levels[i]);
+        }
+        parent.set(levels[levels.length - 1], value);
     }
 
     /** What keeps attribute data from fitting a schema, by kind, as SES groups it in one message. */

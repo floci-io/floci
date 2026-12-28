@@ -2708,6 +2708,11 @@ Policy evaluation follows the standard AWS precedence:
 5. If a permission boundary is present, it must also explicitly allow the request
 6. No matching effective allow results in an implicit deny
 
+A request is decided on what its body names, read as its operation reads the body: as CBOR when it starts as a CBOR
+map, list or tagged item does and as JSON otherwise, whatever its `Content-Type` says, and decompressed only when it is
+gzip and its `Content-Encoding` says so. In JSON, a replacement character (U+FFFD) stands for a sequence that is not
+UTF-8. A body that is no document names nothing: the operation refuses it, or takes it as its payload.
+
 IAM authorization denials return HTTP 400 `AccessDeniedException` for AWS JSON 1.0/1.1
 requests. REST-JSON requests return HTTP 403 `AccessDeniedException`; AWS Query and S3
 requests retain HTTP 403 XML `AccessDenied` responses, except SNS's, which return HTTP 403
@@ -2914,7 +2919,8 @@ denied; one of a type AWS owns, whose ARN's account is `aws` (an IAM Identity Ce
 provider), is checked in that account alone, and so is one its service acts on in the account the ARN names
 (the sink an OAM `CreateLink` links to, a RAM invitation sent to the caller or a share another account owns), and
 one of an action the owner's resource policy grants another account, which a vendored source of its service lists
-(`RESOURCE_POLICY_SOURCES`; SNS's topic actions, from its developer guide): the generated request resources mark
+(`RESOURCE_POLICY_SOURCES`; SNS's topic actions and Lambda's operations on a function, each from its developer
+guide): the generated request resources mark
 those resources as read in their own account (`inItsAccount`), in each Region, never also the caller's. A
 request leaving out an optional member holding the ARN of a resource its service then uses one of its own for
 is checked on the one the service finds: Resource Explorer's `Search` and `ListResources` with no `ViewArn`
@@ -3084,7 +3090,8 @@ is checked against `cluster/<id>`, `cluster/<id>/stream/<id>` for a stream, or t
 is checked on what the table reads from it, as for the other services it reads. A function named by its
 name, its ARN, a partial ARN (`123456789012:function:my-function`, its Region optional) or its resource
 part (`function:my-function`) is the function of that name, an ARN keeping its account and Region beside
-the caller's function of that name. A version or alias written into the name is part of the function
+the caller's function of that name, or alone for the operations the Lambda guide lists as what a function's
+policy can grant another account (see [Lambda](lambda.md#function-policies-under-iam-enforcement)). A version or alias written into the name is part of the function
 checked, `function:<name>:<qualifier>`. `Qualifier` names a version or alias for the provisioned
 concurrency operations, which the Service Reference gives the function's version and alias, and for
 the operations the Lambda Developer Guide's table restricts to one ("Fine-tuning the Resources and
@@ -3327,7 +3334,18 @@ needs is given by its user guide's permissions, which another script vendors
 (`tools/aws/fetch_secretsmanager_cross_account_replication.py`): an action on the operation's own secret is one of its
 companions, carrying the name of the policy it attaches or removes as `secretsmanager:PolicyName`, and the accept on
 the replica and the use of each secret's key are requests Secrets Manager makes as the caller
-(`crossAccountReplication`). An operation the Service Reference lists as
+(`crossAccountReplication`).
+The Resource Groups Tagging API's `TagResources`
+and `UntagResources` are checked as `tag:TagResources` and `tag:UntagResources` on `*`, as the Service Reference
+gives them, and their `perEntry` rows name no action: each ARN they name needs the tagging permission of the service
+that owns it ("you must also have the tagging permission defined by the service that created the resource", copied by
+`tools/aws/fetch_tagging_api_permissions.py`), which `src/main/resources/aws/iam-tagging-api-actions.json` gives for
+the ARN's resource type (`byResourceType`) where an example on the tagging API's pages says which action it is, with
+any other action those pages say the type also needs. The rows name the members of each request that botocore's model
+gives the ARNs and the tags or tag keys in, and the handler answers a refused ARN in `FailedResourcesMap`, as
+[the tagging API's page](resource-groups-tagging.md#iam-enforcement) describes, with the types it checks for `tag:`
+alone.
+An operation the Service Reference lists as
 authorized by another action of its namespace is also checked as that action where botocore says when. A member of its
 request named after the action, by its name or by its name past the operation's, calls for it when the request sets
 it. A structure so named is checked as the action on what it names, read as the action's own operation reads its
@@ -6045,6 +6063,33 @@ floci populates:
   gives each operation the members of its result naming the keys it records its use on (`recordedBy`), each
   operation's `KeyId` and `ReEncrypt`'s `SourceKeyId` too. The value is read from the record of the key the action
   is checked on, at the present time.
+- `memorydb:TLSEnabled` and `memorydb:UserAuthenticationMode`: the
+  [Service Authorization Reference](https://docs.aws.amazon.com/service-authorization/latest/reference/list_memorydb.html)
+  gives the first as "the TLSEnabled parameter present in the request or defaults to true value if parameter is not
+  present". It is read from `TLSEnabled` on `CreateCluster` and `CreateMultiRegionCluster`, `true` where the request
+  gives none, and is `true` on every other action the Service Reference lists it on, whose request has no such
+  parameter (a multi-Region cluster's `DeleteMultiRegionCluster`, or a `DeleteCluster` on the multi-Region cluster it
+  names, as `keyResourceTypes` keeps it to that type). The reference gives the second as "the
+  UserAuthenticationMode.Type parameter in the request", read on `CreateUser` and `UpdateUser` at
+  `AuthenticationMode.Type`. That is the one member whose name ends the parameter's, holding a `Type` to which
+  botocore gives every value the
+  [developer guide](https://docs.aws.amazon.com/memorydb/latest/devguide/security_iam_service-with-iam.html)'s
+  example policies give the key, `iam` and `password`. `tools/aws/fetch_memorydb_conditions.py` vendors both rows,
+  the guide's sentence and those values into `tools/aws/sources/memorydb-condition-keys.json`.
+- `payment-cryptography:ResourceAliases` on the actions acting on a key: the name of each alias pointing at the key in
+  its Region, as `ListAliases` answers for its `KeyArn`, in its `Aliases`' `AliasName`. The
+  [Service Authorization Reference](https://docs.aws.amazon.com/service-authorization/latest/reference/list_payment-cryptography.html)
+  gives the key as "aliases associated with a key", the user guide's
+  [page on aliases](https://docs.aws.amazon.com/payment-cryptography/latest/userguide/keys-managealias.html) says
+  access is allowed or denied "based on their aliases", and its
+  [page about them](https://docs.aws.amazon.com/payment-cryptography/latest/userguide/alias-about.html) that "you
+  specify the alias name". `tools/aws/fetch_payment_cryptography_conditions.py` vendors the three into
+  `associations`, and `tools/aws/regen_iam_request_resources.py` reads the key as it reads `kms:ResourceAliases`, from
+  the one list an operation answers whose request member, named as the type, botocore documents as "The keyARN for
+  which you want to list all aliases". A key with no alias has none. The Service Reference lists the key on the alias
+  type too, whose ARN names no key and for which no list is answered, so an action checked on an alias holds no value
+  for it: a known gap, which needs a source saying what an alias holds. No source gives the key to one policy type,
+  so the key's resource policy reads it beside the caller's own policies.
 - `ecs:namespace`: the ARN of the Cloud Map namespace a `CreateService` or `UpdateService` names in its
   `serviceConnectConfiguration.namespace`, or a `ListServicesByNamespace` in its `namespace`, which botocore documents
   as "The namespace name or full Amazon Resource Name (ARN) of the Cloud Map namespace". A request naming the

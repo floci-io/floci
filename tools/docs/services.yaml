@@ -25,6 +25,7 @@ services:
     doc: docs/services/access-analyzer.md
     sources:
       - { path: services/accessanalyzer/AccessAnalyzerController.java, mode: rest }
+      - { path: services/accessanalyzer/AccessAnalyzerTagHandler.java, mode: tag_handler }
   - service: ec2-instance-connect
     doc: docs/services/ec2-instance-connect.md
     sources:
@@ -216,6 +217,7 @@ services:
     doc: docs/services/xray.md
     sources:
       - { path: services/xray/XrayController.java, mode: rest }
+      - { path: services/xray/XraySettingsController.java, mode: rest }
   - service: amplify
     doc: docs/services/amplify.md
     sources:
@@ -229,6 +231,14 @@ services:
       - TagResourceByBody
       - TagResourcePut
       - UntagResourceByQuery
+  - service: amplifybackend
+    doc: docs/services/amplifybackend.md
+    sources:
+      - { path: services/amplifybackend/AmplifyBackendController.java, mode: rest }
+  - service: amplifygen3
+    doc: docs/services/amplifygen3.md
+    sources:
+      - { path: services/amplifygen3/AmplifyGen3Controller.java, mode: rest }
   - service: amplifyuibuilder
     doc: docs/services/amplifyuibuilder.md
     sources:
@@ -546,6 +556,7 @@ deferred_handlers:
   - { path: services/cloudwatch/logs/CloudWatchLogsMetricFilterHandler.java }  # multi-table doc (nested handler, reached through CloudWatchLogsHandler)
   - { path: services/cloudwatch/logs/CloudWatchLogsDeliveryHandler.java }  # multi-table doc (nested handler, reached through CloudWatchLogsHandler)
   - { path: services/cloudwatch/logs/CloudWatchLogsQueryDefinitionHandler.java }  # multi-table doc (nested handler, reached through CloudWatchLogsHandler)
+  - { path: services/cloudwatch/metrics/CloudWatchDetectorsAndRulesHandler.java }  # multi-table doc (nested handler, reached through the two below)
   - { path: services/cloudwatch/metrics/CloudWatchMetricsJsonHandler.java }  # multi-table doc (nested handler)
   - { path: services/cloudwatch/metrics/CloudWatchMetricsQueryHandler.java }  # multi-table doc (nested handler)
   - { path: services/codebuild/CodeBuildJsonHandler.java }  # non-tabular doc (grouped/inline)

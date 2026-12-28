@@ -1886,9 +1886,8 @@ public class CloudWatchMetricsService implements Resettable {
      * so the tag path uses the longer one rather than the code used elsewhere in this service.
      *
      * <p>The refusal carries no message, as AWS sends it, so it is the same whichever kind of
-     * resource the ARN named. Both tag handlers route every ARN that is not a dashboard and not a
-     * metric stream here, including kinds AWS considers taggable and Floci does not serve, a
-     * Contributor Insights {@code insight-rule/} ARN being the one AWS documents.
+     * resource the ARN named. Both tag handlers route every ARN here that is not a dashboard, a metric
+     * stream or a Contributor Insights rule.
      */
     private Alarm requireAlarm(String resourceArn, String region) {
         return alarmStore.scan(k -> k.startsWith(region + "::"))

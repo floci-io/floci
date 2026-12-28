@@ -1,5 +1,5 @@
 {
- "metadata": {"jsonVersion": "1.1", "targetPrefix": "CertificateManager", "endpointPrefix": "acm", "signingName": "acm"},
+ "metadata": {"protocol": "json", "jsonVersion": "1.1", "targetPrefix": "CertificateManager", "endpointPrefix": "acm", "signingName": "acm"},
  "operations": {
   "addTagsToCertificate": {"input": "AddTagsToCertificateRequest"},
   "createAcmeDomainValidation": {"input": "CreateAcmeDomainValidationRequest"},

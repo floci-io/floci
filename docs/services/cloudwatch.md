@@ -609,6 +609,14 @@ returns HTTP 404.
 | `GetMetricStatistics` | Get metric statistics (Average, Sum, etc.) |
 | `GetMetricData` | Query metrics with math expressions |
 | `GetInsightRuleReport` | Report the top contributors of a DynamoDB Contributor Insights rule (see [Contributor Insights](#contributor-insights)) |
+| `PutAnomalyDetector` | Create the anomaly detector of a metric or a metric math expression, or replace its configuration (see [Anomaly detectors](#anomaly-detectors)) |
+| `DescribeAnomalyDetectors` | List anomaly detectors, optionally by ID, metric or type |
+| `DeleteAnomalyDetector` | Delete an anomaly detector by its ID or by what it watches |
+| `PutInsightRule` | Create a Contributor Insights rule, or replace all but its tags (see [Contributor Insights](#contributor-insights)) |
+| `DescribeInsightRules` | List the Contributor Insights rules you created |
+| `EnableInsightRules` | Enable Contributor Insights rules by name |
+| `DisableInsightRules` | Disable Contributor Insights rules by name |
+| `DeleteInsightRules` | Delete Contributor Insights rules by name |
 | `PutMetricAlarm` | Create a metric alarm |
 | `PutCompositeAlarm` | Create or update a composite alarm rule |
 | `DescribeAlarms` | List alarms |
@@ -637,9 +645,9 @@ returns HTTP 404.
 | `GetDashboard` | Read a dashboard body and ARN |
 | `ListDashboards` | List dashboards, optionally by name prefix |
 | `DeleteDashboards` | Delete dashboards by name |
-| `TagResource` | Tag an alarm or dashboard by ARN |
-| `UntagResource` | Remove tags from an alarm or dashboard |
-| `ListTagsForResource` | List the tags of an alarm or dashboard |
+| `TagResource` | Tag an alarm, dashboard, metric stream or Contributor Insights rule by ARN |
+| `UntagResource` | Remove tags from one of them |
+| `ListTagsForResource` | List the tags of one of them |
 
 Metric streams are stored as definitions with their `running` or `stopped` state. Floci never
 delivers metrics to the Firehose delivery stream a metric stream names.
@@ -1149,9 +1157,15 @@ model validation also fails with `InvalidRequest` before anything is configured:
 the template gives holds exactly one selection (`Model validation failed (#/MetricSelections: expected
 maximum item count: 1, found: 2)`), and its `IncludeMetrics` 1 to 500 names.
 
+### Anomaly detectors {#anomaly-detectors}
+
+A metric and statistic, or a metric math expression, has one anomaly detector at most. Putting it again replaces its configuration and keeps its ID. No model is trained: a detector stays in `PENDING_TRAINING`, and the metric math function `ANOMALY_DETECTION_BAND` is not supported. `DescribeAnomalyDetectors` lists the detectors of metrics, and those of expressions when `AnomalyDetectorTypes` names `METRIC_MATH`. A request that gives a metric's `AccountId` keeps it, without a check that the account is linked to yours.
+
 ### Contributor Insights {#contributor-insights}
 
-`GetInsightRuleReport` answers which partition keys of a DynamoDB table or global secondary index are hot. The rules are the ones DynamoDB creates for [Contributor Insights](dynamodb.md#contributor-insights), and `DescribeContributorInsights` lists their names. There are no other rules: `PutInsightRule`, `DescribeInsightRules` and the metric math function `INSIGHT_RULE_METRIC` are not supported.
+`PutInsightRule` keeps a rule of your own, up to 100 in a Region, after checking its definition against the [rule syntax](https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/ContributorInsights-RuleSyntax.html). These rules can be listed, enabled, disabled, tagged and deleted. They do not read log events, so `GetInsightRuleReport` has no report for them and refuses their names. `DescribeInsightRules` does not list the rules DynamoDB creates.
+
+`GetInsightRuleReport` answers which partition keys of a DynamoDB table or global secondary index are hot. The rules are the ones DynamoDB creates for [Contributor Insights](dynamodb.md#contributor-insights), and `DescribeContributorInsights` lists their names. The metric math function `INSIGHT_RULE_METRIC` is not supported.
 
 ```bash
 aws cloudwatch get-insight-rule-report --endpoint-url $AWS_ENDPOINT_URL \

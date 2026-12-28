@@ -36,11 +36,11 @@ import html
 import json
 import re
 import sys
-import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 
 import vendored_sources
+from vendored_sources import fetch_url
 
 PAGE = "https://docs.aws.amazon.com/elasticloadbalancing/latest/application/enable-access-logging.html"
 PAGES = (PAGE,)
@@ -129,12 +129,6 @@ def build(fetch) -> dict:
         "policies": policies(content),
         "legacyAccounts": legacy_accounts(content),
     }
-
-
-def fetch_url(url: str) -> str:
-    request = urllib.request.Request(url, headers={"User-Agent": "floci-tools"})
-    with urllib.request.urlopen(request, timeout=60) as response:
-        return response.read().decode("utf-8")
 
 
 def stale(vendored: dict, page: str) -> bool:

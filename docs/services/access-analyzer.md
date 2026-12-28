@@ -4,7 +4,7 @@
 
 **Endpoint:** `http://localhost:4566`
 
-Floci supports the analyzer lifecycle and basic policy validation used by local governance workflows.
+Floci supports the analyzer lifecycle, archive rules, analyzer tags and basic policy validation used by local governance workflows.
 
 ## Supported Actions
 
@@ -16,9 +16,27 @@ Floci supports the analyzer lifecycle and basic policy validation used by local 
 | `CreateAnalyzer` | - |
 | `DeleteAnalyzer` | - |
 | `GetAnalyzer` | - |
+| `CreateArchiveRule` | Adds an archive rule to an analyzer. |
+| `ListArchiveRules` | Lists the archive rules of an analyzer, a page at a time. |
+| `GetArchiveRule` | Returns an archive rule with its filter. |
+| `UpdateArchiveRule` | Replaces the filter of an archive rule. |
+| `DeleteArchiveRule` | Deletes an archive rule. |
+| `TagResource` | Adds tags to an analyzer. |
+| `UntagResource` | Removes tags from an analyzer. |
+| `ListTagsForResource` | Lists the tags of an analyzer. |
 <!-- floci:actions:end -->
 
 Analyzer state is account and Region scoped and persisted through `StorageFactory`.
+
+`DeleteAnalyzer` repeated with the client token of a delete that succeeded answers success again. Floci remembers the last 1000 such deletes until it restarts.
+
+## Archive rules
+
+An analyzer holds up to 100 archive rules, created with `CreateArchiveRule` or in the `archiveRules` of `CreateAnalyzer`, and deleting the analyzer deletes them. A filter is kept and returned as given: like AWS, Floci does not check the values of its criteria. Floci produces no findings, so a rule archives none.
+
+`CreateArchiveRule` repeated with the same client token and filter changes nothing, and any other create under a name in use is refused with `ConflictException`. `DeleteArchiveRule` succeeds for a rule that is already gone. `ListArchiveRules` returns an empty list for an analyzer that does not exist, as the operation does not list `ResourceNotFoundException` among its errors. Its page tokens expire when Floci restarts.
+
+With IAM enforcement enabled, the operations on one rule are checked on its ARN, `arn:aws:access-analyzer:<region>:<account>:analyzer/<name>/archive-rule/<rule>`, and `ListArchiveRules` and the tag operations on the analyzer's.
 
 ## Policy validation
 

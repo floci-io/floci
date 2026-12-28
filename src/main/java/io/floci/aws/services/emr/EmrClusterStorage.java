@@ -275,9 +275,35 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
     // reads, names the timeline server and the ResourceManager by the node's name, whose links Floci makes the
     // browser's.
     private static final String TIMELINE_VARIABLE = "FLOCI_YARN_TIMELINE";
+    /**
+     * The auxiliary service a cluster's NodeManagers serve Tez's own shuffle as, beside MapReduce's, where Hive's Tez
+     * shuffles through it ("Enabled Tez Shuffle Handler by default for Hive on Tez jobs", Release Guide, "Amazon EMR
+     * 6.11.0 - Hive changes"), by the name EMR Serverless's tez-site.xml gives it. Its handler, from the image's Tez,
+     * in a class loader of its own, listens on Tez's default port, 13563, over HTTP whatever the cluster's in-transit
+     * encryption, as EMR's Tez endpoints have none and MapReduce's shuffle port "is only used by Hadoop MapReduce"
+     * (Management Guide, "Understanding in-transit encryption").
+     */
+    static final String TEZ_SHUFFLE_SERVICE = "tez_shuffle";
+    private static final String TEZ_SHUFFLE_HANDLER = "org.apache.tez.auxservices.ShuffleHandler";
+    private static final String TEZ_SHUFFLE_JAR = "/usr/lib/tez/tez-aux-services.jar";
+    private static final String TEZ_SHUFFLE_VARIABLE = "FLOCI_TEZ_SHUFFLE";
     private static final String TEZ_UI_VARIABLE = "FLOCI_TEZ_UI";
     private static final String TIMELINE_ABOUT = yarnWeb(BIND, TIMELINE_WEB_PORT) + "/ws/v1/timeline";
-    private static final String TEZ_UI_PAGE = "http://" + BIND + ":" + TEZ_UI_PORT + TEZ_UI_PATH;
+    // Set on such a node whose Tez UI serves HTTPS (Yarn#tezUiHttps): its files are served over TLS with the node's PEM
+    // files (EmrTlsCertificates.PEM_FOLDER) by TEZ_UI_SERVER, which the node writes, its key made the daemons' user's,
+    // each connection's handshake in its own thread, so one that sends nothing holds up no other.
+    private static final String TEZ_UI_HTTPS_VARIABLE = "FLOCI_TEZ_UI_HTTPS";
+    private static final String TEZ_UI_SERVER = "/tmp/floci-tez-ui.py";
+    private static final List<String> TEZ_UI_SERVER_PROGRAM = List.of(
+            "import functools, http.server, ssl, sys",
+            "context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)",
+            "context.load_cert_chain(sys.argv[3], sys.argv[4])",
+            "server = http.server.ThreadingHTTPServer((sys.argv[1], int(sys.argv[2])),",
+            "    functools.partial(http.server.SimpleHTTPRequestHandler, directory=sys.argv[5]))",
+            "server.socket = context.wrap_socket(server.socket, server_side=True, do_handshake_on_connect=False)",
+            "server.serve_forever()");
+    private static final String TEZ_UI_PAGE = "http${" + TEZ_UI_HTTPS_VARIABLE + ":+s}://" + BIND + ":" + TEZ_UI_PORT
+            + TEZ_UI_PATH;
     private static final String TEZ_UI_CONFIG = "/etc/tez-ui/conf/configs.js";
     // The Tez UI's files, which an image with Tez has, one with Hive or Floci's Pig.
     private static final String TEZ_UI_FILES = "/usr/lib/tez/tez-ui";
@@ -298,6 +324,12 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
     // Set on a primary node that runs a Spark History Server, as on a cluster with Spark; its version on its web port
     // says it has started.
     private static final String SPARK_HISTORY_VARIABLE = "FLOCI_SPARK_HISTORY";
+    // Set on such a node whose Spark History Server serves HTTPS (Yarn#sparkHistoryHttps), to its HTTPS port: it reads
+    // the image's Spark defaults, then its TLS settings (EmrTlsCertificates.SPARK_HISTORY), from a file only hadoop,
+    // whom the node's daemons run as, reads, and its version on that port says it has started.
+    private static final String SPARK_HISTORY_HTTPS_VARIABLE = "FLOCI_SPARK_HISTORY_HTTPS_PORT";
+    private static final String SPARK_HISTORY_PROPERTIES = "/tmp/floci-spark-history.conf";
+    private static final String SPARK_DEFAULTS = "${SPARK_CONF_DIR:-/usr/lib/spark/conf}/spark-defaults.conf";
     // Set on a cluster's primary node that runs Flink's history server, to the port it takes, with the configuration it
     // reads in this folder; its configuration on its web port says it has started.
     private static final String FLINK_HISTORY_VARIABLE = "FLOCI_FLINK_HISTORY";
@@ -311,8 +343,9 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
             "appender.floci.type = Console",
             "appender.floci.layout.type = PatternLayout",
             "appender.floci.layout.pattern = %d{yyyy-MM-dd HH:mm:ss,SSS} %-5p %-60c %x - %m%n");
-    private static final String SPARK_HISTORY_VERSION = "http://" + BIND + ":"
-            + EmrServerlessSparkRunner.SPARK_HISTORY_WEB_PORT + "/api/v1/version";
+    private static final String SPARK_HISTORY_VERSION = "http${" + SPARK_HISTORY_HTTPS_VARIABLE + ":+s}://" + BIND
+            + ":${" + SPARK_HISTORY_HTTPS_VARIABLE + ":-" + EmrServerlessSparkRunner.SPARK_HISTORY_WEB_PORT + "}"
+            + "/api/v1/version";
     // Where a NodeManager keeps its containers' logs, on the node's volume, as <application>/<container>/<file>.
     private static final String YARN_LOGS = "/mnt/yarn/logs";
     private static final int LOG_LISTING_SECONDS = 30;
@@ -409,6 +442,10 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
                     + " || exit",
             "  timeline_store=" + HISTORY_TIMELINE,
             "fi",
+            "tez_shuffle=; [ -z \"$" + TEZ_SHUFFLE_VARIABLE + "\" ] || tez_shuffle=\"" + String.join("", List.of(
+                    property("yarn.nodemanager.aux-services." + TEZ_SHUFFLE_SERVICE + ".class", TEZ_SHUFFLE_HANDLER),
+                    property("yarn.nodemanager.aux-services." + TEZ_SHUFFLE_SERVICE + ".classpath", TEZ_SHUFFLE_JAR)))
+                    + "\"",
             "timeline=; [ -z \"$" + TIMELINE_VARIABLE + "\" ] || timeline=\"" + String.join("", List.of(
                     property("yarn.timeline-service.enabled", "true"),
                     property("yarn.timeline-service.hostname", "$FLOCI_HDFS_HOST"),
@@ -427,6 +464,11 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
                     + " '  hosts: {' \"    timeline: '" + yarnWeb("$FLOCI_HDFS_HOST", TIMELINE_WEB_PORT) + "',\""
                     + " \"    rm: '" + yarnWeb("$FLOCI_HDFS_HOST", RESOURCE_MANAGER_WEB_PORT) + "',\" '  },' '};'"
                     + " > " + TEZ_UI_CONFIG + " || exit",
+            "  if [ -n \"$" + TEZ_UI_HTTPS_VARIABLE + "\" ]; then",
+            "    chown hadoop:hadoop " + EmrTlsCertificates.PEM_PRIVATE_KEY + " || exit",
+            "    printf '%s\\n'" + TEZ_UI_SERVER_PROGRAM.stream().map(line -> " '" + line + "'")
+                    .collect(Collectors.joining()) + " > " + TEZ_UI_SERVER + " || exit",
+            "  fi",
             "fi",
             "if [ -n \"$" + YARN_MEMORY_VARIABLE + "\" ]; then",
             "  printf '%s\\n' '<configuration>'" + yarnProperties(List.of(
@@ -444,11 +486,12 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
                     "yarn.nodemanager.local-dirs", "/mnt/yarn/local",
                     "yarn.nodemanager.log-dirs", "/mnt/yarn/logs",
                     "yarn.nodemanager.disk-health-checker.max-disk-utilization-per-disk-percentage", "100",
-                    "yarn.nodemanager.aux-services", "mapreduce_shuffle",
+                    "yarn.nodemanager.aux-services",
+                    "mapreduce_shuffle${" + TEZ_SHUFFLE_VARIABLE + ":+," + TEZ_SHUFFLE_SERVICE + "}",
                     "yarn.resourcemanager.nodes.exclude-path", YARN_EXCLUDE,
                     "yarn.resourcemanager.decommissioning-nodes-watcher.poll-interval-secs", "3"))
-                    + " \"$timeline\" \"$" + YARN_SITE_VARIABLE + "\" '</configuration>' > " + HDFS_CONF
-                    + "/yarn-site.xml || exit",
+                    + " \"$tez_shuffle\" \"$timeline\" \"$" + YARN_SITE_VARIABLE + "\" '</configuration>' > "
+                    + HDFS_CONF + "/yarn-site.xml || exit",
             "  printf '%s\\n' '<configuration>'" + yarnProperties(List.of(
                     "yarn.scheduler.capacity.root.queues", "default",
                     "yarn.scheduler.capacity.root.default.capacity", "100",
@@ -613,8 +656,12 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
                     + "if [ -d " + TEZ_UI_FILES + " ]; then tez_ui=1; "
                     + "else echo \"Floci: no Tez UI in this image, at " + TEZ_UI_FILES + "\" >&2; fi; fi; "
                     + "if [ -n \"$tez_ui\" ]; then "
-                    + "python3 -m http.server " + TEZ_UI_PORT + " --bind $FLOCI_HDFS_BIND --directory /usr/lib/tez"
-                    + " > /dev/null 2>&1 & n=$((n + 1)); fi; "
+                    + "if [ -n \"$" + TEZ_UI_HTTPS_VARIABLE + "\" ]; then "
+                    + "python3 " + TEZ_UI_SERVER + " $FLOCI_HDFS_BIND " + TEZ_UI_PORT + " "
+                    + EmrTlsCertificates.PEM_CERTIFICATE_CHAIN + " "
+                    + EmrTlsCertificates.PEM_PRIVATE_KEY + " /usr/lib/tez > /dev/null 2>&1 & "
+                    + "else python3 -m http.server " + TEZ_UI_PORT + " --bind $FLOCI_HDFS_BIND --directory /usr/lib/tez"
+                    + " > /dev/null 2>&1 & fi; n=$((n + 1)); fi; "
                     + "JDK_JAVA_OPTIONS=\"" + hadoopOpens() + "\" yarn resourcemanager & n=$((n + 1)); "
                     + "if [ -z \"$" + NODE_WORKERS_VARIABLE + "\" ]; then "
                     + "JDK_JAVA_OPTIONS=\"" + hadoopOpens() + "\" yarn nodemanager & n=$((n + 1)); fi; "
@@ -630,11 +677,16 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
                     + "hdfs dfs -mkdir -p $dirs || exit 1; "
                     + "fi; "
                     + HBASE_PRIMARY_DAEMONS
-                    + "if [ -n \"$" + SPARK_HISTORY_VARIABLE + "\" ]; then "
+                    + "if [ -n \"$" + SPARK_HISTORY_VARIABLE + "\" ]; then history=; "
+                    + "if [ -n \"$" + SPARK_HISTORY_HTTPS_VARIABLE + "\" ]; then "
+                    + "(umask 077; { [ ! -f \"" + SPARK_DEFAULTS + "\" ] || cat \"" + SPARK_DEFAULTS + "\"; echo; cat "
+                    + EmrTlsCertificates.SPARK_HISTORY + "; } > " + SPARK_HISTORY_PROPERTIES + ") || exit 1; "
+                    + "history=\"--properties-file " + SPARK_HISTORY_PROPERTIES + "\"; fi; "
                     + "SPARK_LOCAL_IP=$FLOCI_HDFS_BIND SPARK_HISTORY_OPTS=\"-Dspark.history.fs.logDirectory="
                     + "hdfs://$FLOCI_HDFS_HOST:8020" + EmrServerlessSparkRunner.SPARK_EVENT_LOGS
                     + " -Dspark.history.ui.port=" + EmrServerlessSparkRunner.SPARK_HISTORY_WEB_PORT + "\""
-                    + " /usr/lib/spark/bin/spark-class org.apache.spark.deploy.history.HistoryServer & n=$((n + 1)); "
+                    + " /usr/lib/spark/bin/spark-class org.apache.spark.deploy.history.HistoryServer $history"
+                    + " & n=$((n + 1)); "
                     + "fi; "
                     + "if [ -n \"$" + FLINK_HISTORY_VARIABLE + "\" ]; then "
                     + String.join("; ", EmrServerlessSparkRunner.flinkConfCopy(FLINK_HISTORY_CONF,
@@ -663,7 +715,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
                     + untilReady(WEB_READ + JOB_HISTORY_INFO + " | grep -q historyInfo")
                     + "fi; "
                     + "if [ -n \"$" + SPARK_HISTORY_VARIABLE + "\" ]; then "
-                    + untilReady("curl -sf -m 5 " + SPARK_HISTORY_VERSION + " > /dev/null")
+                    + untilReady("curl -sfk -m 5 " + SPARK_HISTORY_VERSION + " > /dev/null")
                     + "fi; "
                     + "if [ -n \"$" + FLINK_HISTORY_VARIABLE + "\" ]; then "
                     + untilReady("curl -sf -m 5 " + FLINK_HISTORY_CONFIG + " > /dev/null")
@@ -672,7 +724,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
                     + untilReady(WEB_READ + TIMELINE_ABOUT + " > /dev/null")
                     + "fi; "
                     + "if [ -n \"$tez_ui\" ]; then "
-                    + untilReady("curl -sf -m 5 " + TEZ_UI_PAGE + " > /dev/null")
+                    + untilReady("curl -sfk -m 5 " + TEZ_UI_PAGE + " > /dev/null")
                     + "fi; "
                     + "if [ -n \"$" + EmrHbase.DAEMONS_VARIABLE + "\" ]; then "
                     + untilReady(EmrHbase.masterReady(BIND))
@@ -827,6 +879,9 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
     private final SecureRandom secrets = new SecureRandom();
     // What each cluster's last step started its nodes from, which a resize starts new ones from.
     private final Map<String, NodeRequest> nodeRequests = new ConcurrentHashMap<>();
+    // The key stores each cluster's primary node holds, which the runs on the cluster hold too, as on EMR they run on
+    // that node. Certificates of other settings change the node's spec, which starts it again, with new ones.
+    private final Map<String, EmrTlsCertificates.Stores> primaryStores = new ConcurrentHashMap<>();
     // For each cluster, the nodes being decommissioned, by container name.
     private final Map<String, Map<String, Draining>> draining = new ConcurrentHashMap<>();
     // For each cluster, the core nodes that have gone and are still in HDFS's exclude list, by host name, with the
@@ -1195,7 +1250,8 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
                 }
             }
             if (shared) {
-                return volumes(clusterId).withHdfs(host, LOOPBACK, null);
+                return withCertificates(volumes(clusterId).withHdfs(host, LOOPBACK, null), clusterId, accountId,
+                        region, yarn);
             }
             if (nodeRequest != null) {
                 awaitNodes(nodeRequest, nodes, deadline, teardown, stopped);
@@ -1254,6 +1310,10 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
             if (yarn.timelineServer()) {
                 storage = storage.withTimelineServer(host);
             }
+            if (yarn.tezShuffle()) {
+                storage = storage.withTezShuffle(TEZ_SHUFFLE_SERVICE);
+            }
+            storage = withCertificates(storage, clusterId, accountId, region, yarn);
             return yarn.nodes().stream().anyMatch(Node::core) ? storage.withReplication(yarn.replication()) : storage;
         }
     }
@@ -1505,7 +1565,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
         siteVariables(spec, yarn);
         webVariables(spec, request.yarn());
         try {
-            createAndStart(spec.build(), request.accountId(), request.region(), yarn);
+            createAndStart(spec.build(), request.accountId(), request.region(), yarn, null);
         } catch (RuntimeException e) {
             releaseSession(name);
             throw e;
@@ -1895,8 +1955,10 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
         yarnSpec(spec, yarn, yarn != null ? yarn.hbase() : null);
         if (yarn != null) {
             specPart(spec, "sparkHistory", yarn.sparkHistory());
+            specPart(spec, "sparkHistoryHttps", yarn.sparkHistoryHttps());
             specPart(spec, "timelineServer", yarn.timelineServer());
             specPart(spec, "tezUi", yarn.tezUi());
+            specPart(spec, "tezUiHttps", yarn.tezUiHttps());
             specPart(spec, "flinkHistory", yarn.flinkHistory() == null ? null : yarn.flinkHistory().webPort());
             specPart(spec, "flinkHistoryEnvironment",
                     yarn.flinkHistory() == null ? null : yarn.flinkHistory().environment());
@@ -1950,6 +2012,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
         specPart(spec, "hdfsSite", yarn.hdfsSite());
         specPart(spec, "mapredSite", yarn.mapredSite());
         specPart(spec, "yarnSite", yarn.yarnSite());
+        specPart(spec, "tezShuffle", yarn.tezShuffle());
         if (yarn.tls() != null) {
             specPart(spec, "tlsLocation", yarn.tls().location());
             specPart(spec, "sslServer", yarn.tls().sslServer());
@@ -2039,8 +2102,11 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
     }
 
     // The variables NODE_SETUP writes a node's daemons' core-site.xml and hdfs-site.xml properties from, as yarn, the
-    // cluster's YARN as the node runs it, has any.
+    // cluster's YARN as the node runs it, has any, and the one that has its NodeManager run Tez's shuffle handler too.
     private static void siteVariables(ContainerBuilder.Builder spec, Yarn yarn) {
+        if (yarn.tezShuffle()) {
+            spec.withEnv(TEZ_SHUFFLE_VARIABLE, "1");
+        }
         if (!yarn.coreSite().isEmpty()) {
             spec.withEnv(CORE_SITE_VARIABLE, EmrServerlessSparkRunner.siteProperties(yarn.coreSite()));
         }
@@ -2085,6 +2151,12 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
         return yarnHttps(yarn) ? NODE_MANAGER_HTTPS_PORT : NODE_MANAGER_WEB_PORT;
     }
 
+    /** The port of the web interface of a cluster's Spark History Server, its HTTPS one where it serves HTTPS. */
+    static int sparkHistoryWebPort(Yarn yarn) {
+        return yarn.sparkHistoryHttps() ? EmrServerlessSparkRunner.SPARK_HISTORY_HTTPS_PORT
+                : EmrServerlessSparkRunner.SPARK_HISTORY_WEB_PORT;
+    }
+
     /** The same for its JobHistory server. */
     static int jobHistoryWebPort(Yarn yarn) {
         return jobHistoryHttps(yarn) ? EmrServerlessSparkRunner.JOB_HISTORY_HTTPS_PORT
@@ -2092,15 +2164,45 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
     }
 
     // Creates and starts the container of a node of a cluster whose YARN is yarn, with the key stores the certificates
-    // of its in-transit encryption give it (EmrTlsCertificates) copied in first where it has them, read from Floci's S3
-    // as the cluster's account in its Region, as each node reads them as it starts. Certificates that cannot be read
-    // fail the start, and ones too large to be certificates are not read.
+    // of its in-transit encryption give it (EmrTlsCertificates) copied in first where it has them (certificateStores);
+    // those of the primary node of cluster primaryOf, where it is one, kept for the cluster's runs (primaryStores).
     private ContainerLifecycleManager.ContainerInfo createAndStart(ContainerSpec spec, String accountId, String region,
-                                                                   Yarn yarn) {
+                                                                   Yarn yarn, String primaryOf) {
         if (yarn == null || yarn.tls() == null) {
+            if (primaryOf != null) {
+                primaryStores.remove(primaryOf);
+            }
             return lifecycleManager.createAndStart(spec);
         }
-        String location = yarn.tls().location();
+        EmrTlsCertificates.Stores stores = certificateStores(accountId, region, yarn.tls());
+        if (primaryOf != null) {
+            primaryStores.put(primaryOf, stores);
+        }
+        return lifecycleManager.createAndStart(spec, container -> RetryingTarCopier.copyStreamed(
+                lifecycleManager.getDockerClient(), container, "/", "the certificates " + yarn.tls().location(),
+                out -> EmrTlsCertificates.write(stores, out)));
+    }
+
+    // storage, a run on cluster clusterId holding the certificate files of its primary node where its YARN, yarn, has
+    // certificates: the key stores that node was started with, or, where Floci found it running from before or it holds
+    // none, running HDFS alone in a namespace the steps share, ones made from the certificates afresh, kept for the
+    // cluster's later runs.
+    private SparkJobRunner.Storage withCertificates(SparkJobRunner.Storage storage, String clusterId, String accountId,
+                                                    String region, Yarn yarn) {
+        if (yarn == null || yarn.tls() == null) {
+            return storage;
+        }
+        EmrTlsCertificates.Stores kept = primaryStores.get(clusterId);
+        EmrTlsCertificates.Stores stores = kept != null ? kept : certificateStores(accountId, region, yarn.tls());
+        primaryStores.put(clusterId, stores);
+        return storage.withCertificates(out -> EmrTlsCertificates.writeOnRun(stores, out));
+    }
+
+    // The key stores the certificates tls names give a node, read from Floci's S3 as the cluster's account in its
+    // Region, as each node reads them as it starts. Certificates that cannot be read fail the start, and ones too large
+    // to be certificates are not read.
+    private EmrTlsCertificates.Stores certificateStores(String accountId, String region, ClusterStorage.Tls tls) {
+        String location = tls.location();
         S3Uri object = EmrTlsCertificates.object(location);
         byte[] zip;
         try {
@@ -2112,11 +2214,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
             throw new IllegalArgumentException("Could not read the certificates " + location + ": " + e.getMessage(),
                     e);
         }
-        EmrTlsCertificates.Stores stores = EmrTlsCertificates.stores(location, zip, yarn.tls().sslServer(),
-                yarn.tls().sslClient());
-        return lifecycleManager.createAndStart(spec, container -> RetryingTarCopier.copyStreamed(
-                lifecycleManager.getDockerClient(), container, "/", "the certificates " + location,
-                out -> EmrTlsCertificates.write(stores, out)));
+        return EmrTlsCertificates.stores(location, zip, tls.sslServer(), tls.sslClient());
     }
 
     // A node script's wait until condition holds, polled; one of its n daemons exiting meanwhile ends the node.
@@ -2217,7 +2315,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
                 spec.withLoopbackPortBinding(nodeManagerWebPort(yarn), 0);
             }
             if (yarn.sparkHistory()) {
-                spec.withLoopbackPortBinding(EmrServerlessSparkRunner.SPARK_HISTORY_WEB_PORT, 0);
+                spec.withLoopbackPortBinding(sparkHistoryWebPort(yarn), 0);
             }
             if (yarn.flinkHistory() != null) {
                 spec.withLoopbackPortBinding(yarn.flinkHistory().webPort(), 0);
@@ -2259,6 +2357,10 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
             if (yarn.sparkHistory()) {
                 spec.withEnv(SPARK_HISTORY_VARIABLE, "1");
             }
+            if (yarn.sparkHistoryHttps()) {
+                spec.withEnv(SPARK_HISTORY_HTTPS_VARIABLE,
+                        String.valueOf(EmrServerlessSparkRunner.SPARK_HISTORY_HTTPS_PORT));
+            }
             if (yarn.flinkHistory() != null) {
                 spec.withEnv(FLINK_HISTORY_VARIABLE, String.valueOf(yarn.flinkHistory().webPort()));
                 yarn.flinkHistory().environment().forEach(spec::withEnv);
@@ -2268,6 +2370,9 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
             }
             if (yarn.tezUi()) {
                 spec.withEnv(TEZ_UI_VARIABLE, "1");
+            }
+            if (yarn.tezUiHttps()) {
+                spec.withEnv(TEZ_UI_HTTPS_VARIABLE, "1");
             }
             if (yarn.hbase() != null && !shared) {
                 // ZooKeeper and HBase's master, and a region server where the node works, named after the node, as the
@@ -2322,7 +2427,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
                                     EmrServerlessSparkRunner.hiveSettings(hiveMetastore.settings())));
                 }
             }
-            containerId = createAndStart(spec.build(), accountId, region, yarn).containerId();
+            containerId = createAndStart(spec.build(), accountId, region, yarn, clusterId).containerId();
         } catch (RuntimeException e) {
             // A start that fails leaves no session, nor Floci's container on a network with no service to reach it.
             releaseSession(name);
@@ -3739,6 +3844,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
         starting.remove(clusterId);
         subnets.remove(clusterId);
         nodeRequests.remove(clusterId);
+        primaryStores.remove(clusterId);
         draining.remove(clusterId);
         departed.remove(clusterId);
         EngineCluster run = engineClusters.remove(clusterId);
@@ -3803,6 +3909,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
             releaseInstanceSession(clusterId);
         }
         nodeRequests.clear();
+        primaryStores.clear();
         draining.clear();
         departed.clear();
         engineClusters.clear();

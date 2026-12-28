@@ -50,6 +50,8 @@ public class ApiGatewayV2OpenApiImporter implements PassedRoleLookup {
 
     private static final Logger LOG = Logger.getLogger(ApiGatewayV2OpenApiImporter.class);
     private static final ObjectMapper MAP_VALUE_WRITER = JacksonConfig.jsonMapper();
+    /** Reads the envelope of a definition within the limits the routes' mapper has. */
+    private static final ObjectMapper ENVELOPE_READER = JacksonConfig.largePayloadMapperBuilder().build();
 
     private static final String EXT_INTEGRATION = "x-amazon-apigateway-integration";
     private static final String EXT_AUTHORIZER = "x-amazon-apigateway-authorizer";
@@ -85,9 +87,9 @@ public class ApiGatewayV2OpenApiImporter implements PassedRoleLookup {
             return List.of();
         }
         Set<String> definitions = new LinkedHashSet<>();
-        definitions.add(restDefinition(MAP_VALUE_WRITER, body));
+        definitions.add(restDefinition(ENVELOPE_READER, body));
         try {
-            JsonNode root = MAP_VALUE_WRITER.readTree(body);
+            JsonNode root = ENVELOPE_READER.readTree(body);
             if (root != null && root.path("Body").isString()) {
                 definitions.add(JsonNodes.asText(root.get("Body")));
             }

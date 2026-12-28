@@ -1,5 +1,5 @@
 {
- "metadata": {"jsonVersion": "1.0", "targetPrefix": "MailManagerSvc", "endpointPrefix": "mail-manager", "signingName": "ses"},
+ "metadata": {"protocol": "json", "jsonVersion": "1.0", "targetPrefix": "MailManagerSvc", "endpointPrefix": "mail-manager", "signingName": "ses"},
  "operations": {
   "createAddonInstance": {"input": "CreateAddonInstanceRequest"},
   "createAddonSubscription": {"input": "CreateAddonSubscriptionRequest"},

@@ -1,5 +1,5 @@
 {
- "metadata": {"jsonVersion": "1.0", "targetPrefix": "AWSMPCommerceService_v20200301", "endpointPrefix": "agreement-marketplace", "signingName": "aws-marketplace"},
+ "metadata": {"protocol": "json", "jsonVersion": "1.0", "targetPrefix": "AWSMPCommerceService_v20200301", "endpointPrefix": "agreement-marketplace", "signingName": "aws-marketplace"},
  "operations": {
   "acceptAgreementApproval": {"input": "AcceptAgreementApprovalInput"},
   "acceptAgreementCancellationRequest": {"input": "AcceptAgreementCancellationRequestInput"},

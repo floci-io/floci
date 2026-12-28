@@ -56,7 +56,8 @@ public class SdkActionCaller {
     }
 
     private static Optional<JsonNode> written(String service, String action) {
-        return SdkModels.service(service).filter(model -> SdkJsonRequest.writes(model, action));
+        return SdkModels.service(service).filter(model -> SdkJsonRequest.writes(model, action)
+                || SdkRestJsonRequest.writes(model, action));
     }
 
     /**
@@ -69,26 +70,33 @@ public class SdkActionCaller {
     public JsonNode call(String service, String action, JsonNode request, String region, Caller caller) {
         JsonNode model = written(service, action)
                 .orElseThrow(() -> new IllegalArgumentException("No request is written for " + service + ":" + action));
-        SdkJsonRequest call = SdkJsonRequest.of(model, action, request);
         URI listener = httpServer.getLocalBaseUri();
         if (listener == null) {
             throw new AwsException("ServiceUnavailable", "The listener is not ready.", 503);
         }
-        HttpResponse<byte[]> response = send(listener.resolve("/"), mapper.writeValueAsBytes(call.body()),
-                call.headers(), region, call.signingName(), caller);
+        HttpResponse<byte[]> response;
+        if (SdkJsonRequest.writes(model, action)) {
+            SdkJsonRequest call = SdkJsonRequest.of(model, action, request);
+            response = send("POST", listener.resolve("/"), mapper.writeValueAsBytes(call.body()), call.headers(),
+                    region, call.signingName(), caller);
+        } else {
+            SdkRestJsonRequest call = SdkRestJsonRequest.of(model, action, request);
+            response = send(call.method(), listener.resolve(call.target()), call.body(), call.headers(), region,
+                    call.signingName(), caller);
+        }
         JsonNode answer = readJson(response.body());
         if (response.statusCode() >= 300) {
-            throw error(response.statusCode(), answer);
+            throw error(response, answer);
         }
         return answer;
     }
 
-    private HttpResponse<byte[]> send(URI uri, byte[] payload, Map<String, List<String>> headers, String region,
-                                      String signingName, Caller caller) {
+    private HttpResponse<byte[]> send(String method, URI uri, byte[] payload, Map<String, List<String>> headers,
+                                      String region, String signingName, Caller caller) {
         return RequestScopes.callAs(AwsArnUtils.parse(caller.roleArn()).accountId(), region, () -> {
             try {
-                return LocalAwsSigningSession.postAsRole(http, iam, caller.roleArn(), caller.sessionName(), uri,
-                        payload, region, signingName, headers);
+                return LocalAwsSigningSession.sendAsRole(http, iam, caller.roleArn(), caller.sessionName(), method,
+                        uri, payload, region, signingName, headers);
             } catch (IOException e) {
                 throw new AwsException("ServiceUnavailable", "The call did not complete: " + e.getMessage(), 503);
             } catch (InterruptedException e) {
@@ -113,10 +121,12 @@ public class SdkActionCaller {
         }
     }
 
-    private static AwsException error(int status, JsonNode answer) {
-        String type = answer.path("__type").stringValue(answer.path("code").stringValue("UnknownError"));
+    private static AwsException error(HttpResponse<byte[]> response, JsonNode answer) {
+        String header = response.headers().firstValue("x-amzn-errortype").map(type -> type.split(":", 2)[0])
+                .orElse("UnknownError");
+        String type = answer.path("__type").stringValue(answer.path("code").stringValue(header));
         String code = type.substring(type.indexOf('#') + 1);
         String message = answer.path("message").stringValue(answer.path("Message").stringValue(""));
-        return new AwsException(code, message, status);
+        return new AwsException(code, message, response.statusCode());
     }
 }

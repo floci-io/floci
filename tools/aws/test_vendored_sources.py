@@ -4,12 +4,15 @@
 from __future__ import annotations
 
 import email.message
+import http.client
 import io
 import json
 import urllib.error
 
 import pytest
 
+import fetch_apigateway_roles
+import fetch_batch_roles
 import fetch_bedrock_guardrail_permissions
 import fetch_bedrock_managed_agents_routes
 import fetch_bedrock_prompt_permissions
@@ -30,6 +33,8 @@ import fetch_resource_policy_requirements
 import fetch_s3tables_conditions
 import fetch_s3tables_iceberg_rest_members
 import fetch_s3tables_iceberg_rest_translations
+import fetch_tagging_api_permissions
+import fetch_tagging_api_request_keys
 import vendored_sources
 
 FETCHERS = (fetch_bedrock_guardrail_permissions, fetch_bedrock_managed_agents_routes, fetch_bedrock_prompt_permissions,
@@ -39,7 +44,7 @@ FETCHERS = (fetch_bedrock_guardrail_permissions, fetch_bedrock_managed_agents_ro
             fetch_glue_iceberg_rest_translations, fetch_iam_access_denied_messages, fetch_iam_principal_types,
             fetch_iam_slr_refusals, fetch_instance_scheduler_permissions, fetch_lambda_permissions,
             fetch_resource_policy_requirements, fetch_s3tables_conditions, fetch_s3tables_iceberg_rest_members,
-            fetch_s3tables_iceberg_rest_translations)
+            fetch_s3tables_iceberg_rest_translations, fetch_tagging_api_permissions, fetch_tagging_api_request_keys)
 
 
 def unreachable(url: str) -> str:
@@ -153,13 +158,52 @@ def test_a_503_is_asked_again_after_the_wait_to_the_http_date_its_retry_after_na
     assert slept == [10.0]
 
 
-def test_without_a_retry_after_each_wait_is_twice_the_last():
-    opener, asked = _answers(_refused(429), _refused(503), _refused(429), b"the page")
+@pytest.mark.parametrize("status", [502, 504])
+def test_an_answer_of_a_gateway_is_asked_again_too(status):
+    opener, asked = _answers(_refused(status), b"the page")
     slept: list[float] = []
 
     assert vendored_sources.fetch_bytes(URL, opener=opener, sleep=slept.append) == b"the page"
-    assert slept == [2.0, 4.0, 8.0]
-    assert len(asked) == 4
+    assert slept == [2.0]
+    assert asked == [URL, URL]
+
+
+@pytest.mark.parametrize("failure", [
+    ConnectionResetError(104, "Connection reset by peer"),
+    http.client.RemoteDisconnected("Remote end closed connection without response"),
+    urllib.error.URLError(ConnectionRefusedError(111, "Connection refused")),
+    urllib.error.URLError(BrokenPipeError(32, "Broken pipe")),
+    ConnectionAbortedError(103, "Software caused connection abort"),
+])
+def test_a_page_whose_connection_is_refused_or_breaks_is_asked_again(failure):
+    opener, asked = _answers(failure, b"the page")
+    slept: list[float] = []
+
+    assert vendored_sources.fetch_bytes(URL, opener=opener, sleep=slept.append) == b"the page"
+    assert slept == [2.0]
+    assert asked == [URL, URL]
+
+
+def test_a_connection_reset_while_the_page_is_read_is_asked_again():
+    class Reset(io.BytesIO):
+        def read(self, *args):
+            raise ConnectionResetError(104, "Connection reset by peer")
+
+    responses = [Reset(), io.BytesIO(b"the page")]
+    slept: list[float] = []
+
+    assert vendored_sources.fetch_bytes(URL, opener=lambda request, timeout: responses.pop(0),
+                                        sleep=slept.append) == b"the page"
+    assert slept == [2.0]
+
+
+def test_without_a_retry_after_each_wait_is_twice_the_last():
+    opener, asked = _answers(_refused(429), _refused(503), *[_refused(429)] * 3, b"the page")
+    slept: list[float] = []
+
+    assert vendored_sources.fetch_bytes(URL, opener=opener, sleep=slept.append) == b"the page"
+    assert slept == [2.0, 4.0, 8.0, 16.0, 32.0]
+    assert len(asked) == 6
 
 
 def test_a_page_that_stays_refused_fails_once_its_attempts_are_spent():
@@ -196,14 +240,19 @@ def test_a_single_wait_past_the_bound_fails_at_once():
     assert len(asked) == 1
 
 
-def test_any_other_failure_is_raised_at_once_and_not_asked_again():
-    opener, asked = _answers(_refused(404), b"the page")
+@pytest.mark.parametrize("failure", [
+    _refused(404),
+    urllib.error.URLError(OSError(-2, "Name or service not known")),
+    TimeoutError("The read operation timed out"),
+])
+def test_any_other_failure_is_raised_at_once_and_not_asked_again(failure):
+    opener, asked = _answers(failure, b"the page")
     slept: list[float] = []
 
-    with pytest.raises(urllib.error.HTTPError) as failed:
+    with pytest.raises(OSError) as failed:
         vendored_sources.fetch_bytes(URL, opener=opener, sleep=slept.append)
 
-    assert failed.value.code == 404
+    assert failed.value is failure
     assert slept == []
     assert len(asked) == 1
 
@@ -218,13 +267,26 @@ def test_a_retry_policy_asks_again_for_any_failure_in_the_given_number_of_tries(
     assert len(asked) == 3
 
 
-def test_a_retry_after_is_read_only_for_a_429_or_503():
+def test_a_retry_after_is_read_only_for_an_answer_asked_again_by_itself():
     opener, _ = _answers(_refused(404, "30"), _refused(429, "30"), b"the page")
     slept: list[float] = []
 
     assert vendored_sources.fetch_bytes(URL, opener=opener, sleep=slept.append,
                                         retry=lambda error: True) == b"the page"
     assert slept == [2.0, 30.0]
+
+
+@pytest.mark.parametrize("fetch", [vendored_sources.fetch_url, fetch_apigateway_roles.fetch_url,
+                                   fetch_batch_roles.fetch_url])
+def test_a_fetcher_reading_a_page_as_text_asks_again_for_a_refused_one(fetch, monkeypatch):
+    opener, asked = _answers(_refused(503), "the page\u2019s text".encode("utf-8"))
+    slept: list[float] = []
+    monkeypatch.setattr(vendored_sources.urllib.request, "urlopen", opener)
+    monkeypatch.setattr(vendored_sources.time, "sleep", slept.append)
+
+    assert fetch(URL) == "the page\u2019s text"
+    assert slept == [2.0]
+    assert asked == [URL, URL]
 
 
 def test_the_request_carries_the_agent_and_the_headers_given():

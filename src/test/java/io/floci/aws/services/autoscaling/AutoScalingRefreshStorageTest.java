@@ -73,7 +73,7 @@ class AutoScalingRefreshStorageTest {
         service.saveAutoScalingGroupIfPresent(group);
         ec2 = mock(Ec2Service.class);
         service.ec2Service = ec2;
-        reconciler = new AutoScalingReconciler(service, ec2, mock(ElbV2Service.class));
+        reconciler = AutoScalingReconcilers.create(service, ec2, mock(ElbV2Service.class));
         when(ec2.instanceContainerLiveness(anyString())).thenReturn(ContainerLiveness.RUNNING);
         when(ec2.describeInstances(eq(REGION), anyList(), isNull()))
                 .thenReturn(List.of(reservation("i-original")));
@@ -121,7 +121,7 @@ class AutoScalingRefreshStorageTest {
         service.ec2Service = ec2;
         group = service.describeAutoScalingGroups(REGION, List.of("suspended-group")).getFirst();
         assertNotSame(previous, group, "Restart reused the in-memory group");
-        reconciler = new AutoScalingReconciler(service, ec2, mock(ElbV2Service.class));
+        reconciler = AutoScalingReconcilers.create(service, ec2, mock(ElbV2Service.class));
     }
 
     @ParameterizedTest
@@ -374,7 +374,7 @@ class AutoScalingRefreshStorageTest {
         doReturn(false).when(intercepted).saveAutoScalingGroupIfPresent(group);
         IllegalStateException cleanupFailure = new IllegalStateException("cleanup refused");
         when(ec2.terminateInstances(REGION, List.of("i-replacement"))).thenThrow(cleanupFailure);
-        AutoScalingReconciler worker = new AutoScalingReconciler(intercepted, ec2, mock(ElbV2Service.class));
+        AutoScalingReconciler worker = AutoScalingReconcilers.create(intercepted, ec2, mock(ElbV2Service.class));
         assertSame(cleanupFailure, assertThrows(IllegalStateException.class, () -> worker.reconcile(group)));
         assertEquals(token, refresh.getReplacements().getFirst().getLaunchClientToken());
         assertEquals("InProgress", refresh.getStatus());
@@ -545,7 +545,7 @@ class AutoScalingRefreshStorageTest {
         health.setTarget(target);
         health.setState("healthy");
         when(elb.describeTargetHealth(REGION, "test-target-group", List.of())).thenReturn(List.of(health));
-        reconciler = new AutoScalingReconciler(service, ec2, elb);
+        reconciler = AutoScalingReconcilers.create(service, ec2, elb);
         reconciler.reconcile(group);
         verify(elb, never()).deregisterTargets(anyString(), anyString(), anyList());
         verify(ec2, never()).terminateInstances(anyString(), anyList());
@@ -911,7 +911,7 @@ class AutoScalingRefreshStorageTest {
         setUp(mode);
         InstanceRefresh refresh = service.startInstanceRefresh(REGION, "suspended-group", new InstanceRefresh());
         service = spy(service);
-        reconciler = new AutoScalingReconciler(service, ec2, mock(ElbV2Service.class));
+        reconciler = AutoScalingReconcilers.create(service, ec2, mock(ElbV2Service.class));
         CountDownLatch launched = new CountDownLatch(1);
         CountDownLatch publish = new CountDownLatch(1);
         doAnswer(invocation -> {

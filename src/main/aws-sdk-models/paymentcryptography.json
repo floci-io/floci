@@ -1,5 +1,5 @@
 {
- "metadata": {"jsonVersion": "1.0", "targetPrefix": "PaymentCryptographyControlPlane", "endpointPrefix": "controlplane.payment-cryptography", "signingName": "payment-cryptography"},
+ "metadata": {"protocol": "json", "jsonVersion": "1.0", "targetPrefix": "PaymentCryptographyControlPlane", "endpointPrefix": "controlplane.payment-cryptography", "signingName": "payment-cryptography"},
  "operations": {
   "addKeyReplicationRegions": {"input": "AddKeyReplicationRegionsInput"},
   "associateMpaTeam": {"input": "AssociateMpaTeamInput"},

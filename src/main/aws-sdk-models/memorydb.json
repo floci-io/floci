@@ -1,5 +1,5 @@
 {
- "metadata": {"jsonVersion": "1.1", "targetPrefix": "AmazonMemoryDB", "endpointPrefix": "memory-db", "signingName": "memorydb"},
+ "metadata": {"protocol": "json", "jsonVersion": "1.1", "targetPrefix": "AmazonMemoryDB", "endpointPrefix": "memory-db", "signingName": "memorydb"},
  "operations": {
   "batchUpdateCluster": {"input": "BatchUpdateClusterRequest"},
   "copySnapshot": {"input": "CopySnapshotRequest"},

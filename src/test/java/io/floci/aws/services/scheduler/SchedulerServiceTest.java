@@ -9,6 +9,7 @@ import io.floci.aws.services.scheduler.model.EcsParameters;
 import io.floci.aws.services.scheduler.model.FlexibleTimeWindow;
 import io.floci.aws.services.scheduler.model.KinesisParameters;
 import io.floci.aws.services.scheduler.model.RetryPolicy;
+import io.floci.aws.services.scheduler.model.SageMakerPipelineParameters;
 import io.floci.aws.services.scheduler.model.Schedule;
 import io.floci.aws.services.scheduler.model.ScheduleGroup;
 import io.floci.aws.services.scheduler.model.ScheduleRequest;
@@ -27,6 +28,7 @@ import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -414,6 +416,31 @@ class SchedulerServiceTest {
 
         assertEquals("ValidationException", refused.getErrorCode());
         assertEquals("Invalid timezone Mars/Phobos.", refused.getMessage());
+
+        request.setScheduleExpressionTimezone(" ");
+        assertEquals("Invalid timezone  .", refusal(request));
+    }
+
+    @Test
+    void aBlankExpressionIsNotAMissingOne() {
+        assertEquals("Invalid Schedule Expression  .", assertThrows(AwsException.class,
+                () -> service.createSchedule(newRequest("blank", null, " ", new FlexibleTimeWindow("OFF", null),
+                        new Target(TARGET_ARN, "arn:aws:iam::000000000000:role/r", null, null)), REGION)).getMessage());
+    }
+
+    @Test
+    void aNullPipelineParameterFailsAfterTheGroupLookupAndBeforeTheExpression() {
+        Target target = new Target("arn:aws:sagemaker:us-east-1:000000000000:pipeline/p",
+                "arn:aws:iam::000000000000:role/r", null, null);
+        target.setSageMakerPipelineParameters(new SageMakerPipelineParameters(Collections.singletonList(null)));
+        ScheduleRequest request = newRequest("pipeline", "missing", "nope", new FlexibleTimeWindow("OFF", null),
+                target);
+        assertEquals("Schedule group missing does not exist.", refusal(request));
+
+        request.setGroupName(null);
+        AwsException failed = assertThrows(AwsException.class, () -> service.createSchedule(request, REGION));
+        assertEquals("InternalServerException", failed.getErrorCode());
+        assertEquals(500, failed.getHttpStatus());
     }
 
     @Test
@@ -527,7 +554,7 @@ class SchedulerServiceTest {
                     + "' at 'target.roleArn' failed to satisfy constraint: Member must satisfy regular expression pattern: "));
             assertEquals("1 validation error detected: Value '" + roleArn
                     + "' at 'target.roleArn' failed to satisfy constraint: Member must satisfy regular expression pattern: "
-                    + "^arn:aws(-[a-z]+)?:iam::\\d{12}:role\\/[\\w+=,.@\\/-]+$", error.getMessage());
+                    + "arn:aws[a-z-]*:iam::\\d{12}:role\\/[\\w+=,.@\\/-]+", error.getMessage());
         }
 
         Target validTarget = new Target(TARGET_ARN, "arn:aws:iam::000000000000:role/path/r", null, null);
@@ -827,10 +854,11 @@ class SchedulerServiceTest {
         target.setDeadLetterConfig(new DeadLetterConfig(null));
         AwsException e = assertThrows(AwsException.class, () ->
                 service.createSchedule(
-                        newRequest("s", null, "rate(1 hour)",
-                                new FlexibleTimeWindow("OFF", null), target),
+                        newRequest("s", "no-such-group", "rate(1 hour)",
+                                new FlexibleTimeWindow("FLEXIBLE", null), target),
                         REGION));
         assertEquals("ValidationException", e.getErrorCode());
+        assertEquals("'null' is not a valid dead-letter resource.", e.getMessage());
     }
 
     @Test

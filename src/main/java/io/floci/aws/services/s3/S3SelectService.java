@@ -85,24 +85,24 @@ public class S3SelectService {
             String fileHeaderInfo = XmlParser.extractFirst(requestXml, "FileHeaderInfo", "NONE");
             String inputType = detectType(requestXml, "InputSerialization");
             String detectedOutput = detectType(requestXml, "OutputSerialization");
-            String outputFormat = detectedOutput != null ? detectedOutput : "CSV";
+            S3SelectOutput output = S3SelectOutput.of(detectedOutput != null ? detectedOutput : "CSV", requestXml);
 
             if (isParquet(object)) {
                 String result = selectViaDuck(object, expression, "read_parquet(" + objectPath(object) + ")",
-                        duckCredential, outputFormat);
-                return answered(read, result, object.getSize());
+                        duckCredential, output);
+                return answered(read, result, output, object.getSize());
             }
             if (duckClient.isAvailable() && canUseDuck(inputType, fileHeaderInfo)) {
                 String result = selectViaDuck(object, expression, reader(object, inputType), duckCredential,
-                        outputFormat);
-                return answered(read, result, object.getSize());
+                        output);
+                return answered(read, result, output, object.getSize());
             }
             boolean evaluated = "CSV".equals(inputType) || "JSON".equals(inputType);
             S3SelectEvaluator.Query query = evaluated ? S3SelectEvaluator.parse(expression) : null;
             return out -> {
                 try (S3Service.ObjectRead source = read) {
                     CountingInputStream body = new CountingInputStream(source.body());
-                    RecordsWriter records = new RecordsWriter(out);
+                    RecordsWriter records = new RecordsWriter(out, output.recordDelimiter());
                     try {
                         if (query == null) {
                             // No input format the evaluator reads: the object is returned as it is.
@@ -112,9 +112,9 @@ public class S3SelectService {
                                     new InputStreamReader(body, StandardCharsets.UTF_8));
                             if ("CSV".equals(inputType)) {
                                 S3SelectEvaluator.evaluateCsv(reader, query, fileHeaderInfo, objectMapper,
-                                        outputFormat, records::record);
+                                        output, records::record);
                             } else {
-                                S3SelectEvaluator.evaluateJson(reader, query, objectMapper, outputFormat,
+                                S3SelectEvaluator.evaluateJson(reader, query, objectMapper, output,
                                         records::record);
                             }
                         }
@@ -133,11 +133,12 @@ public class S3SelectService {
     }
 
     /** A response worked out in full already; the object's stream is not needed for it. */
-    private static EventStream answered(S3Service.ObjectRead read, String result, long bytesScanned) {
+    private static EventStream answered(S3Service.ObjectRead read, String result, S3SelectOutput output,
+                                        long bytesScanned) {
         closeQuietly(read);
         try {
             ByteArrayOutputStream events = new ByteArrayOutputStream();
-            RecordsWriter records = new RecordsWriter(events);
+            RecordsWriter records = new RecordsWriter(events, output.recordDelimiter());
             records.copy(new ByteArrayInputStream(result.getBytes(StandardCharsets.UTF_8)));
             records.finish(bytesScanned);
             byte[] encoded = events.toByteArray();
@@ -193,7 +194,7 @@ public class S3SelectService {
     }
 
     private String selectViaDuck(S3Object object, String expression, String reader, DuckCredential credential,
-                                 String outputFormat) {
+                                 S3SelectOutput output) {
         S3SelectSql.Statement statement = S3SelectSql.toDuckDb(expression, reader);
         if (!duckReadsKey(object.getKey())) {
             throw new AwsException("NotImplemented", "Floci's S3 Select reads this object through DuckDB, which "
@@ -202,7 +203,7 @@ public class S3SelectService {
         String setup = statement.timestamps() ? KEYS_AS_WRITTEN + "\n" + LOAD_ICU : KEYS_AS_WRITTEN;
         List<Map<String, Object>> rows = duckClient.query(statement.sql(), setup, credential.accessKeyId(),
                 credential.secretAccessKey(), credential.sessionToken());
-        return S3SelectEvaluator.formatDuckRows(rows, outputFormat, objectMapper);
+        return S3SelectEvaluator.formatDuckRows(rows, output, objectMapper);
     }
 
     // ── Parquet delegation ─────────────────────────────────────────────────
@@ -232,19 +233,21 @@ public class S3SelectService {
     private static final class RecordsWriter {
 
         private final OutputStream out;
+        private final String recordDelimiter;
         private final ByteArrayOutputStream pending = new ByteArrayOutputStream();
         private long bytesReturned;
         private boolean recordsWritten;
 
-        RecordsWriter(OutputStream out) {
+        RecordsWriter(OutputStream out, String recordDelimiter) {
             this.out = out;
+            this.recordDelimiter = recordDelimiter;
         }
 
         void record(String record) throws IOException {
             if (record.length() > S3SelectEvaluator.MAX_RECORD_CHARS) {
                 throw S3SelectEvaluator.overMaxRecordSize();
             }
-            pending.writeBytes((record + "\n").getBytes(StandardCharsets.UTF_8));
+            pending.writeBytes((record + recordDelimiter).getBytes(StandardCharsets.UTF_8));
             if (pending.size() >= RECORDS_EVENT_SIZE) {
                 flush();
             }

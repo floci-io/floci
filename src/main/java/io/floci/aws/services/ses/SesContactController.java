@@ -251,12 +251,23 @@ public class SesContactController {
             SesV2RequestShapes.check("ListContacts", request);
             Integer pageSize = intMemberOrAbsent(request, "PageSize");
             String nextToken = JsonNodes.asText(request.path("NextToken"), null);
+            SesContactService.ContactFilter filter = parseContactFilter(request);
+            JsonNode namesNode = request.path("AttributesToGet");
+            List<String> attributesToGet =
+                    namesNode.valueStream().map(name -> JsonNodes.asText(name, null)).toList();
             SesContactService.ContactPage listed = contactService.listContacts(contactListName, region,
-                    SesListPaging.V2_LIST_CONTACTS, pageSize, nextToken, parseContactFilter(request));
+                    SesListPaging.V2_LIST_CONTACTS, pageSize, nextToken, filter, attributesToGet);
             ObjectNode result = objectMapper.createObjectNode();
             ArrayNode arr = result.putArray("Contacts");
             for (Contact c : listed.contacts().items()) {
-                arr.add(contactJson(c, listed.list(), false));
+                ObjectNode contact = contactJson(c, listed.list(), false);
+                contact.put("AttributesData", SesContactAttributes.select(c.getAttributesData(), attributesToGet,
+                        listed.list().getAttributesSchema()));
+                // SES leaves out INHERIT here, and only here.
+                if (filter != null && filter.attributeFilter() != null && !c.optsOutByDefault()) {
+                    contact.putNull("DefaultSubscriptionStatus");
+                }
+                arr.add(contact);
             }
             result.put("NextToken", listed.contacts().nextToken());
             return Response.ok(result).build();
@@ -277,7 +288,7 @@ public class SesContactController {
                     coerceBooleanOrFalse(topicNode.path("UseDefaultIfPreferenceUnavailable")));
         }
         return new SesContactService.ContactFilter(JsonNodes.asText(filterNode.path("FilteredStatus"), null),
-                topicFilter);
+                topicFilter, SesContactAttributeFilter.parse(filterNode.path("AttributeFilter")));
     }
 
     @GET

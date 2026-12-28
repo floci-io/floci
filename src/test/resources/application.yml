@@ -642,6 +642,10 @@ floci:
       enabled: true
     amplify:
       enabled: true
+    amplifybackend:
+      enabled: true
+    amplifygen3:
+      enabled: true
     amplifyuibuilder:
       enabled: true
     rolesanywhere:

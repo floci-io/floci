@@ -724,9 +724,9 @@ class DynamoDbIntegrationTest {
                     }}]
                 }
                 """, "2 validation errors detected: Value '' at 'globalSecondaryIndexUpdates.1.member.create.indexName' "
-                + "failed to satisfy constraint: Member must satisfy regular expression pattern: [a-zA-Z0-9_.-]+; "
+                + "failed to satisfy constraint: Member must have length greater than or equal to 3; "
                 + "Value '' at 'globalSecondaryIndexUpdates.1.member.create.indexName' "
-                + "failed to satisfy constraint: Member must have length greater than or equal to 3");
+                + "failed to satisfy constraint: Member must satisfy regular expression pattern: [a-zA-Z0-9_.-]+");
 
         assertIndexNameRejected("UpdateTable", """
                 {

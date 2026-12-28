@@ -917,6 +917,71 @@ class SesV2IamEnforcementIntegrationTest {
     }
 
     /**
+     * A ListContacts giving names in {@code AttributesToGet}, or an {@code AttributeFilter}, is also authorized as
+     * {@code ses:GetContact} on the contact list, as the SES v2 model says of each member ("also requires permission
+     * for ses:GetContact on the contact list, in addition to ses:ListContacts"), while an empty list of names, or
+     * another filter, needs {@code ses:ListContacts} alone.
+     */
+    @Test
+    void aListReadingContactAttributesIsAlsoAuthorizedAsGetContact() {
+        String list = contactList();
+        String listOnly = userWithPolicy(contactPolicy("\"ses:ListContacts\"", list));
+        String both = userWithPolicy(contactPolicy("\"ses:ListContacts\",\"ses:GetContact\"", list));
+        String getOnAnother = userWithPolicy("""
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":"ses:ListContacts","Resource":"*"},
+                  {"Effect":"Allow","Action":"ses:GetContact","Resource":"%s"}]}""".formatted(contactListArn("another")));
+        String named = "{\"AttributesToGet\":[\"plan\"]}";
+        String all = "{\"AttributesToGet\":[\"*\"]}";
+        String filtered = "{\"Filter\":{\"AttributeFilter\":{\"LogicalOperator\":\"AND\",\"FilterGroups\":[{"
+                + "\"LogicalOperator\":\"AND\",\"Expressions\":[{\"StringExpression\":{\"AttributeName\":\"plan\","
+                + "\"Operator\":\"EQUALS\",\"Values\":[\"pro\"]}}]}]}}}";
+
+        for (String body : List.of(named, all, filtered)) {
+            listContacts(both, list, body).then().statusCode(200);
+            assertAccessDenied(listContacts(getOnAnother, list, body));
+            Response refused = listContacts(listOnly, list, body);
+            assertAccessDenied(refused);
+            refused.then().body("message", containsString("ses:GetContact"));
+        }
+        for (String body : List.of("{}", "{\"AttributesToGet\":[]}",
+                "{\"Filter\":{\"FilteredStatus\":\"OPT_IN\"}}")) {
+            listContacts(listOnly, list, body).then().statusCode(200);
+        }
+    }
+
+    private static String contactPolicy(String actions, String list) {
+        return "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Action\":[" + actions
+                + "],\"Resource\":\"" + contactListArn(list) + "\"}]}";
+    }
+
+    private static String contactListArn(String list) {
+        return "arn:aws:ses:us-east-1:" + ACCOUNT + ":contact-list/" + list;
+    }
+
+    private static Response listContacts(String accessKeyId, String list, String body) {
+        return given()
+            .contentType("application/json")
+            .header("Authorization", auth(accessKeyId, "ses"))
+            .body(body)
+        .when().post("/v2/email/contact-lists/" + list + "/contacts/list");
+    }
+
+    /** The account's one contact list, whose contacts may have a {@code plan} attribute, deleted after the test. */
+    private String contactList() {
+        String name = "sesv2-iam-" + UUID.randomUUID().toString().substring(0, 8);
+        given()
+            .contentType("application/json")
+            .header("Authorization", auth(ACCOUNT, "ses"))
+            .body("{\"ContactListName\":\"" + name + "\",\"AttributesSchema\":{\"plan\":\"STRING\"}}")
+        .when().post("/v2/email/contact-lists")
+        .then().statusCode(200);
+        cleanup.register(() -> given().header("Authorization", auth(ACCOUNT, "ses"))
+            .when().delete("/v2/email/contact-lists/" + name).then().statusCode(200));
+        return name;
+    }
+
+    /**
      * A v2 send, or bulk send, from {@code from} through the multi-region endpoint {@code endpoint}, none for null.
      */
     private static Response endpointSend(String accessKeyId, String from, String endpoint, boolean bulk) {

@@ -37,6 +37,7 @@ import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
+import static io.floci.aws.testing.AwsRefusals.assertRefused;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -519,13 +520,6 @@ class CognitoIdentityServiceTest {
         long now = Long.parseLong(message.group(1));
         assertTrue(before <= now && now <= after, refused.getMessage());
         assertEquals("NotAuthorizedException", refused.getErrorCode());
-        assertEquals(400, refused.getHttpStatus());
-    }
-
-    private static void assertRefused(String code, String message, Executable call) {
-        AwsException refused = assertThrows(AwsException.class, call);
-        assertEquals(code, refused.getErrorCode());
-        assertEquals(message, refused.getMessage());
         assertEquals(400, refused.getHttpStatus());
     }
 

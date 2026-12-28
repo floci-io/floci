@@ -31,6 +31,7 @@ import tools.jackson.databind.node.ObjectNode;
 import java.time.Duration;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Queue;
@@ -137,17 +138,20 @@ class EcsRunTaskAsyncLaunchServiceTest {
     }
 
     @Test
+    void runTaskRefusesANullSubnetOrSecurityGroup() {
+        EcsService service = newService(false);
+        registerAwsvpcTaskDefinition(service);
+        List<String> withNull = Arrays.asList("id-1", null);
+
+        assertNetworkRefused(service, network(withNull, withNull), "subnets can not be null or have null elements.");
+        assertNetworkRefused(service, network(List.of("subnet-1"), withNull), "security group cannot be blank.");
+    }
+
+    @Test
     void runTaskAnswersProvisioningForAnAwsvpcTask() throws Exception {
         EcsService service = newService(false);
-        ContainerDefinition container = new ContainerDefinition();
-        container.setName("app");
-        container.setImage("busybox:latest");
-        service.registerTaskDefinition("vpc", List.of(container), NetworkMode.awsvpc, "256", "512",
-                null, null, List.of("FARGATE"), REGION);
-        AwsVpcConfiguration vpc = new AwsVpcConfiguration();
-        vpc.setSubnets(List.of("subnet-12345678"));
-        NetworkConfiguration network = new NetworkConfiguration();
-        network.setAwsvpcConfiguration(vpc);
+        registerAwsvpcTaskDefinition(service);
+        NetworkConfiguration network = network(List.of("subnet-12345678"), null);
         CountDownLatch monitorHeld = new CountDownLatch(1);
         CountDownLatch releaseMonitor = new CountDownLatch(1);
         // Holds the new task's monitor so its launch cannot move it past PROVISIONING until released.
@@ -512,6 +516,30 @@ class EcsRunTaskAsyncLaunchServiceTest {
         EcsService service = builder.build();
         services.add(service);
         return service;
+    }
+
+    private static void registerAwsvpcTaskDefinition(EcsService service) {
+        ContainerDefinition container = new ContainerDefinition();
+        container.setName("app");
+        container.setImage("busybox:latest");
+        service.registerTaskDefinition("vpc", List.of(container), NetworkMode.awsvpc, "256", "512",
+                null, null, List.of("FARGATE"), REGION);
+    }
+
+    private static NetworkConfiguration network(List<String> subnets, List<String> securityGroups) {
+        AwsVpcConfiguration vpc = new AwsVpcConfiguration();
+        vpc.setSubnets(subnets);
+        vpc.setSecurityGroups(securityGroups);
+        NetworkConfiguration network = new NetworkConfiguration();
+        network.setAwsvpcConfiguration(vpc);
+        return network;
+    }
+
+    private static void assertNetworkRefused(EcsService service, NetworkConfiguration network, String message) {
+        AwsException refusal = assertThrows(AwsException.class, () -> service.runTask(null, "vpc", 1,
+                LaunchType.FARGATE, null, null, List.of(), network, REGION));
+        assertEquals("InvalidParameterException", refusal.getErrorCode());
+        assertEquals(message, refusal.getMessage());
     }
 
     private static void registerTaskDefinition(EcsService service, String family) {
