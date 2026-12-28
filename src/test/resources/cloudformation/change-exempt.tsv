@@ -1,6 +1,7 @@
 AWS::ApiGateway::Account	update not yet on the engine's changes (#6606)
 AWS::ApiGateway::ApiKey	update not yet on the engine's changes (#6606)
 AWS::ApiGateway::BasePathMapping	prior entity found by reusesPriorEntity; moves to the engine's decision with the create-only work
+AWS::ApiGateway::ClientCertificate	no create-only property: every update sets the description and the tags in place
 AWS::ApiGateway::Deployment	update not yet on the engine's changes (#6606)
 AWS::ApiGateway::DomainName	prior entity found by reusesPriorEntity; moves to the engine's decision with the create-only work
 AWS::ApiGateway::GatewayResponse	update not yet on the engine's changes (#6606)

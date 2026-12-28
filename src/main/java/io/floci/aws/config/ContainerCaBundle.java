@@ -408,7 +408,7 @@ public final class ContainerCaBundle {
     }
 
     /** An SSL context over {@code trustManagers}. */
-    private static SSLContext sslContext(TrustManager[] trustManagers) {
+    public static SSLContext sslContext(TrustManager[] trustManagers) {
         try {
             SSLContext context = SSLContext.getInstance("TLS");
             context.init(null, trustManagers, null);
