@@ -217,6 +217,7 @@ AWS::Redshift::ClusterParameterGroup	RedshiftClusterCfnProvisioner
 AWS::Redshift::ClusterSecurityGroup	RedshiftClusterCfnProvisioner
 AWS::Redshift::ClusterSubnetGroup	RedshiftClusterCfnProvisioner
 AWS::Redshift::EventSubscription	RedshiftEventSubscriptionCfnProvisioner
+AWS::Redshift::Integration	RedshiftIntegrationCfnProvisioner
 AWS::Redshift::ScheduledAction	RedshiftScheduledActionCfnProvisioner
 AWS::RedshiftServerless::Namespace	RedshiftServerlessCfnProvisioner
 AWS::RedshiftServerless::Workgroup	RedshiftServerlessCfnProvisioner

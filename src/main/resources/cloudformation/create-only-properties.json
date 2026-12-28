@@ -1058,6 +1058,12 @@
   "AWS::Redshift::EventSubscription": [
     "SubscriptionName"
   ],
+  "AWS::Redshift::Integration": [
+    "SourceArn",
+    "TargetArn",
+    "KMSKeyId",
+    "AdditionalEncryptionContext"
+  ],
   "AWS::Redshift::ScheduledAction": [
     "ScheduledActionName"
   ],
