@@ -54,7 +54,6 @@ import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -65,6 +64,7 @@ import java.util.function.Supplier;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
+import static io.floci.aws.services.dynamodb.DynamoDbCapacityQuotas.capacityUnits;
 import static io.floci.aws.services.dynamodb.DynamoDbTimestamps.epochSeconds;
 
 /**
@@ -305,7 +305,7 @@ public class NativeDynamoDbJsonHandler {
         Throughput throughput = null;
         if (!pt.isMissingNode() && !pt.isNull()) {
             throughput = new Throughput(
-                    JsonNodes.asLong(pt.path("ReadCapacityUnits"), 5), JsonNodes.asLong(pt.path("WriteCapacityUnits"), 5));
+                    capacityUnits(pt.path("ReadCapacityUnits"), 5), capacityUnits(pt.path("WriteCapacityUnits"), 5));
         }
 
         List<GlobalSecondaryIndex> gsis = new ArrayList<>();
@@ -334,8 +334,8 @@ public class NativeDynamoDbJsonHandler {
                 GlobalSecondaryIndex gsi = new GlobalSecondaryIndex(indexName, gsiKeySchema, null, projectionType, nonKeyAttributes);
                 JsonNode gsiPt = gsiNode.path("ProvisionedThroughput");
                 if (!gsiPt.isMissingNode()) {
-                    gsi.getProvisionedThroughput().setReadCapacityUnits(JsonNodes.asLong(gsiPt.path("ReadCapacityUnits"), 0));
-                    gsi.getProvisionedThroughput().setWriteCapacityUnits(JsonNodes.asLong(gsiPt.path("WriteCapacityUnits"), 0));
+                    gsi.getProvisionedThroughput().setReadCapacityUnits(capacityUnits(gsiPt.path("ReadCapacityUnits"), 0));
+                    gsi.getProvisionedThroughput().setWriteCapacityUnits(capacityUnits(gsiPt.path("WriteCapacityUnits"), 0));
                 }
                 JsonNode gsiOnDemand = gsiNode.path("OnDemandThroughput");
                 if (gsiOnDemand.isObject()) {
@@ -2295,13 +2295,13 @@ public class NativeDynamoDbJsonHandler {
         DynamoDbTableNames.resolveWithRegion(tableName, region);
         requireKnownTableClass(textOrNull(request, "TableClass"));
         throwValidationErrors(updateTableViolations(request));
-        requireIndexUpdateMembers(request);
         Throughput throughput = null;
         if (request.hasNonNull("ProvisionedThroughput")) {
             throughput = parseThroughput(request.get("ProvisionedThroughput"));
         }
         DynamoDbUpdateTableChecks.requireAnyChange(request);
         DynamoDbUpdateTableChecks.requireThroughputToFitBilling(request);
+        DynamoDbUpdateTableChecks.requireThroughputInBounds(request);
         requireSupportedSseSpecification(request);
 
         JsonNode replicaUpdates = request.path("ReplicaUpdates");
@@ -2347,19 +2347,16 @@ public class NativeDynamoDbJsonHandler {
         JsonNode gsiUpdates = request.path("GlobalSecondaryIndexUpdates");
         if (!gsiUpdates.isMissingNode() && gsiUpdates.isArray()) {
             DynamoDbUpdateTableChecks.requireOneActionPerIndex(request);
-            int updatePosition = 0;
             for (JsonNode update : gsiUpdates) {
-                updatePosition++;
                 JsonNode createNode = update.path("Create");
                 if (createNode.isObject()) {
-                    String indexName = requireIndexName(createNode,
-                            "globalSecondaryIndexUpdates." + updatePosition + ".member.create");
+                    String indexName = JsonNodes.asText(createNode.get("IndexName"));
                     List<KeySchemaElement> gsiKeySchema = new ArrayList<>();
                     createNode.path("KeySchema").forEach(ks ->
                             gsiKeySchema.add(new KeySchemaElement(
                                     JsonNodes.asText(ks.path("AttributeName")),
                                     JsonNodes.asText(ks.path("KeyType")))));
-                    String projectionType = JsonNodes.asText(createNode.path("Projection").path("ProjectionType"), "ALL");
+                    String projectionType = JsonNodes.asText(createNode.path("Projection").path("ProjectionType"), null);
                     JsonNode nonKeyAttrArray = createNode.path("Projection").path("NonKeyAttributes");
                     List<String> nonKeyAttributes = new ArrayList<>();
                     if (!nonKeyAttrArray.isMissingNode() && nonKeyAttrArray.isArray()){
@@ -2370,13 +2367,16 @@ public class NativeDynamoDbJsonHandler {
                     requireValidNewIndexKeys(indexName, gsiKeySchema, request.hasNonNull("AttributeDefinitions"),
                             newAttrDefs);
                     DynamoDbUpdateTableChecks.requireNewIndexToFitBilling(request, createNode);
+                    if (projectionType == null) {
+                        throw invalidParameterValues("Unknown ProjectionType: null");
+                    }
                     validateProjectionSpec(projectionType, nonKeyAttributes);
                     GlobalSecondaryIndex newGsi = new GlobalSecondaryIndex(indexName, gsiKeySchema, null, projectionType, nonKeyAttributes);
                     newGsi.setThroughputGiven(createNode.hasNonNull("ProvisionedThroughput"));
                     JsonNode newGsiPt = createNode.path("ProvisionedThroughput");
                     if (!newGsiPt.isMissingNode()) {
-                        newGsi.getProvisionedThroughput().setReadCapacityUnits(JsonNodes.asLong(newGsiPt.path("ReadCapacityUnits"), 0));
-                        newGsi.getProvisionedThroughput().setWriteCapacityUnits(JsonNodes.asLong(newGsiPt.path("WriteCapacityUnits"), 0));
+                        newGsi.getProvisionedThroughput().setReadCapacityUnits(capacityUnits(newGsiPt.path("ReadCapacityUnits"), 0));
+                        newGsi.getProvisionedThroughput().setWriteCapacityUnits(capacityUnits(newGsiPt.path("WriteCapacityUnits"), 0));
                     }
                     JsonNode newGsiOnDemand = createNode.path("OnDemandThroughput");
                     if (newGsiOnDemand.isObject()) {
@@ -2392,15 +2392,12 @@ public class NativeDynamoDbJsonHandler {
                 }
                 JsonNode deleteNode = update.path("Delete");
                 if (deleteNode.isObject()) {
-                    String indexName = requireIndexName(deleteNode,
-                            "globalSecondaryIndexUpdates." + updatePosition + ".member.delete");
-                    gsiDeletes.add(indexName);
+                    gsiDeletes.add(JsonNodes.asText(deleteNode.get("IndexName")));
                 }
                 JsonNode updateNode = update.path("Update");
                 if (updateNode.isObject()) {
                     JsonNode gsiPt = updateNode.path("ProvisionedThroughput");
-                    String indexName = requireIndexName(updateNode,
-                            "globalSecondaryIndexUpdates." + updatePosition + ".member.update");
+                    String indexName = JsonNodes.asText(updateNode.get("IndexName"));
                     DynamoDbUpdateTableChecks.requireIndexUpdateToFitBilling(request, updateNode);
                     gsiThroughputUpdates.add(new GsiThroughputUpdate(indexName,
                             gsiPt.isObject() ? parseThroughput(gsiPt) : null,
@@ -2474,18 +2471,6 @@ public class NativeDynamoDbJsonHandler {
         return Response.ok(response).build();
     }
 
-    private static void requireIndexUpdateMembers(JsonNode request) {
-        forEachMember(request.path("GlobalSecondaryIndexUpdates"), "globalSecondaryIndexUpdates", (update, member) -> {
-            for (String action : List.of("Create", "Delete", "Update")) {
-                if (update.path(action).isObject()) {
-                    requireIndexName(update.get(action), member + "." + action.toLowerCase(Locale.ROOT));
-                }
-            }
-            rejectEmptyNonKeyAttributes(update.path("Create").path("Projection").path("NonKeyAttributes"),
-                    member + ".create");
-        });
-    }
-
     private void requireIndexUpdatesToFitTable(UpdateTableRequest update, String region) {
         if (update.gsiUpdates().isEmpty()) {
             return;
@@ -2551,8 +2536,8 @@ public class NativeDynamoDbJsonHandler {
     }
 
     private static Throughput parseThroughput(JsonNode pt) {
-        Long readCapacity = pt.has("ReadCapacityUnits") ? JsonNodes.asLong(pt.get("ReadCapacityUnits"), 0L) : null;
-        Long writeCapacity = pt.has("WriteCapacityUnits") ? JsonNodes.asLong(pt.get("WriteCapacityUnits"), 0L) : null;
+        Long readCapacity = pt.has("ReadCapacityUnits") ? capacityUnits(pt.get("ReadCapacityUnits"), 0L) : null;
+        Long writeCapacity = pt.has("WriteCapacityUnits") ? capacityUnits(pt.get("WriteCapacityUnits"), 0L) : null;
         return new Throughput(readCapacity, writeCapacity);
     }
 
@@ -2994,28 +2979,55 @@ public class NativeDynamoDbJsonHandler {
     // DynamoDB lists the members in this order, whatever order the request gives them, and reports the first 10.
     private static List<String> createTableViolations(JsonNode request) {
         List<String> violations = new ArrayList<>();
-        addIndexViolations(request.path("GlobalSecondaryIndexes"), "globalSecondaryIndexes", true, violations);
+        forEachMember(request.path("GlobalSecondaryIndexes"), "globalSecondaryIndexes",
+                (index, member) -> addIndexViolations(index, member, true, violations));
         addOlderEnumError(request, "BillingMode", "billingMode", DynamoDbService.BILLING_MODES, violations);
         violations.addAll(sseSpecificationViolations(request.path("SSESpecification")));
         addKeySchemaViolations(request.path("KeySchema"), "keySchema", violations);
         violations.addAll(throughputViolations(request.path("ProvisionedThroughput"), "provisionedThroughput"));
         addStreamSpecificationViolations(request.path("StreamSpecification"), violations);
-        forEachMember(request.path("AttributeDefinitions"), "attributeDefinitions", (definition, member) -> {
-            addRequiredEnumError(definition, "AttributeType", member + ".attributeType", ATTRIBUTE_TYPES, violations);
-            addAttributeNameError(definition, member + ".attributeName", violations);
-        });
-        addIndexViolations(request.path("LocalSecondaryIndexes"), "localSecondaryIndexes", false, violations);
+        addAttributeDefinitionViolations(request, violations);
+        forEachMember(request.path("LocalSecondaryIndexes"), "localSecondaryIndexes",
+                (index, member) -> addIndexViolations(index, member, false, violations));
         return violations.subList(0, Math.min(violations.size(), 10));
     }
 
     private static List<String> updateTableViolations(JsonNode request) {
         List<String> violations = new ArrayList<>();
+        JsonNode replicaUpdates = request.path("ReplicaUpdates");
+        if (replicaUpdates.isArray() && replicaUpdates.isEmpty()) {
+            violations.add(SmithyValidationErrors.lengthTooShort("replicaUpdates", "[]", 1));
+        }
         if (request.path("BillingMode").isString()) {
             addOlderEnumError(request, "BillingMode", "billingMode", DynamoDbService.BILLING_MODES, violations);
         }
         violations.addAll(sseSpecificationViolations(request.path("SSESpecification")));
+        violations.addAll(throughputViolations(request.path("ProvisionedThroughput"), "provisionedThroughput"));
+        forEachMember(request.path("GlobalSecondaryIndexUpdates"), "globalSecondaryIndexUpdates", (update, member) -> {
+            if (update.hasNonNull("Create")) {
+                addIndexViolations(update.get("Create"), member + ".create", true, violations);
+            }
+            if (update.hasNonNull("Update")) {
+                JsonNode index = update.get("Update");
+                violations.addAll(indexNameViolations(index.path("IndexName"), member + ".update.indexName"));
+                violations.addAll(throughputViolations(index.path("ProvisionedThroughput"),
+                        member + ".update.provisionedThroughput"));
+            }
+            if (update.hasNonNull("Delete")) {
+                violations.addAll(indexNameViolations(update.get("Delete").path("IndexName"),
+                        member + ".delete.indexName"));
+            }
+        });
         addStreamSpecificationViolations(request.path("StreamSpecification"), violations);
-        return violations;
+        addAttributeDefinitionViolations(request, violations);
+        return violations.subList(0, Math.min(violations.size(), 10));
+    }
+
+    private static void addAttributeDefinitionViolations(JsonNode request, List<String> violations) {
+        forEachMember(request.path("AttributeDefinitions"), "attributeDefinitions", (definition, member) -> {
+            addRequiredEnumError(definition, "AttributeType", member + ".attributeType", ATTRIBUTE_TYPES, violations);
+            addAttributeNameError(definition, member + ".attributeName", violations);
+        });
     }
 
     private static List<String> sseSpecificationViolations(JsonNode sse) {
@@ -3043,24 +3055,22 @@ public class NativeDynamoDbJsonHandler {
     }
 
     // A local secondary index has no ProvisionedThroughput member, so DynamoDB ignores one there.
-    private static void addIndexViolations(JsonNode indexes, String path, boolean global, List<String> violations) {
-        forEachMember(indexes, path, (index, member) -> {
-            violations.addAll(indexNameViolations(index.path("IndexName"), member + ".indexName"));
-            if (index.hasNonNull("KeySchema")) {
-                addKeySchemaViolations(index.get("KeySchema"), member + ".keySchema", violations);
-            } else {
-                violations.add(SmithyValidationErrors.notNull(member + ".keySchema"));
-            }
-            if (index.hasNonNull("Projection")) {
-                addProjectionViolations(index.get("Projection"), member + ".projection", violations);
-            } else {
-                violations.add(SmithyValidationErrors.notNull(member + ".projection"));
-            }
-            if (global) {
-                violations.addAll(throughputViolations(index.path("ProvisionedThroughput"),
-                        member + ".provisionedThroughput"));
-            }
-        });
+    private static void addIndexViolations(JsonNode index, String path, boolean global, List<String> violations) {
+        violations.addAll(indexNameViolations(index.path("IndexName"), path + ".indexName"));
+        if (index.hasNonNull("KeySchema")) {
+            addKeySchemaViolations(index.get("KeySchema"), path + ".keySchema", violations);
+        } else {
+            violations.add(SmithyValidationErrors.notNull(path + ".keySchema"));
+        }
+        if (index.hasNonNull("Projection")) {
+            addProjectionViolations(index.get("Projection"), path + ".projection", violations);
+        } else {
+            violations.add(SmithyValidationErrors.notNull(path + ".projection"));
+        }
+        if (global) {
+            violations.addAll(throughputViolations(index.path("ProvisionedThroughput"),
+                    path + ".provisionedThroughput"));
+        }
     }
 
     // A table key schema over two elements is refused later, with its own message.
@@ -3129,8 +3139,8 @@ public class NativeDynamoDbJsonHandler {
     private static RestoreOverrides parseRestoreOverrides(JsonNode request) {
         JsonNode throughputNode = request.path("ProvisionedThroughputOverride");
         Throughput throughput = throughputNode.isObject()
-                ? new Throughput(JsonNodes.asLong(throughputNode.path("ReadCapacityUnits"), 0L),
-                        JsonNodes.asLong(throughputNode.path("WriteCapacityUnits"), 0L))
+                ? new Throughput(capacityUnits(throughputNode.path("ReadCapacityUnits"), 0L),
+                        capacityUnits(throughputNode.path("WriteCapacityUnits"), 0L))
                 : null;
         List<VectorIndex> vectorIndexes = null;
         JsonNode vectorArray = request.path("VectorIndexOverride");
@@ -3168,8 +3178,8 @@ public class NativeDynamoDbJsonHandler {
             node.path("Projection").path("NonKeyAttributes").forEach(a -> nonKeyAttributes.add(JsonNodes.asText(a)));
             JsonNode throughputNode = node.path("ProvisionedThroughput");
             Throughput throughput = throughputNode.isObject()
-                    ? new Throughput(JsonNodes.asLong(throughputNode.path("ReadCapacityUnits"), 0L),
-                            JsonNodes.asLong(throughputNode.path("WriteCapacityUnits"), 0L))
+                    ? new Throughput(capacityUnits(throughputNode.path("ReadCapacityUnits"), 0L),
+                            capacityUnits(throughputNode.path("WriteCapacityUnits"), 0L))
                     : null;
             overrides.add(new IndexOverride(indexName, keySchema,
                     JsonNodes.asText(node.path("Projection").path("ProjectionType"), "ALL"), nonKeyAttributes, throughput,
@@ -3200,8 +3210,8 @@ public class NativeDynamoDbJsonHandler {
             String constraint = " at '" + path + "' failed to satisfy constraint: ";
             if (value.isMissingNode() || value.isNull()) {
                 violations.add(SmithyValidationErrors.notNull(path));
-            } else if (JsonNodes.asLong(value, 0L) < 1) {
-                violations.add("Value '" + JsonNodes.asText(value) + "'" + constraint
+            } else if (capacityUnits(value, 0) < 1) {
+                violations.add("Value '" + capacityUnits(value, 0) + "'" + constraint
                         + "Member must have value greater than or equal to 1");
             }
         }
