@@ -1675,9 +1675,12 @@ public class EksClusterManager
         // A node from before its API server asked the access-entries webhooks authenticates every IAM caller of the
         // cluster's account as the legacy cluster-admin identity: where access entries decide who callers are, it's
         // replaced too, so its callers are the identities their entries name, as on a cluster created now.
+        // A replacement that couldn't write the webhooks' kubeconfigs would come up without them, and without the
+        // label, to be replaced again at every restore: the survivor is kept until they can be written.
         boolean entriesUnasked = config.services().eks().iamAuthWebhook()
                 && EksWorkerAuthentication.entriesApply(config, cluster) && (existingLabels == null
-                || !"true".equals(existingLabels.get(ACCESS_ENTRIES_WEBHOOK_LABEL)));
+                || !"true".equals(existingLabels.get(ACCESS_ENTRIES_WEBHOOK_LABEL)))
+                && writeWebhookKubeconfig(cluster) != null && writeAuthorizationWebhookKubeconfig(cluster) != null;
         if (capacityChanged || privateMounts || serviceLbChanged || egressTunnelled || entriesUnasked
                 || onAnotherNetwork(existing.get())
                 || !endpointHost.equals(certificateHost(existingLabels)) || podNetworkChanged(cluster, existingLabels)

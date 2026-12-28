@@ -102,6 +102,7 @@ import tools.jackson.databind.ObjectMapper;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.Closeable;
+import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -963,6 +964,29 @@ class EksClusterManagerTest {
                     .thenReturn(new ContainerInfo("cid-1", Map.of(), Map.of(6443, 6440)));
 
             Cluster cluster = accessEntriesCluster(mode);
+            manager.restoreCluster(cluster);
+
+            assertEquals("cid-1", cluster.getContainerId());
+            verify(lifecycleManager, never()).create(any());
+        }
+
+        /**
+         * A survivor that doesn't ask the access-entries webhooks is kept while their kubeconfigs can't be written: a
+         * replacement would come up without them, and be replaced again at every restore.
+         */
+        @Test
+        void keepsASurvivorThatDoesNotAskTheAccessEntriesWebhooksWhileTheyCannotBeWritten(@TempDir Path dir)
+                throws IOException {
+            accessEntries(true, true);
+            // A file where the data path's directory would be: nothing can be written under it.
+            Path notADirectory = Files.writeString(dir.resolve("data"), "");
+            when(config.services().eks().dataPath()).thenReturn(notADirectory.toString());
+            when(lifecycleManager.findByName("floci-eks-demo")).thenReturn(Optional.of(
+                    survivorAskingAccessEntries("cid-1", null)));
+            when(lifecycleManager.adopt(eq("cid-1"), eq(List.of(6443)), any()))
+                    .thenReturn(new ContainerInfo("cid-1", Map.of(), Map.of(6443, 6440)));
+
+            Cluster cluster = accessEntriesCluster("API");
             manager.restoreCluster(cluster);
 
             assertEquals("cid-1", cluster.getContainerId());
