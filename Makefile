@@ -125,6 +125,9 @@
 # tools/aws/regen_payment_cryptography_data_shapes.py.
 # src/main/resources/aws/identitystore-request-shapes.json, the Identity Store request constraints of the
 # operations it lists, is generated from botocore's model by tools/aws/regen_identitystore_shapes.py.
+# src/main/resources/aws/cognito-identity-request-shapes.json, the Cognito Identity request constraints of the
+# operations that describe, list and delete identities, is generated from botocore's model by
+# tools/aws/regen_cognito_identity_shapes.py.
 # src/main/resources/aws/cloudmap-request-shapes.json, the Cloud Map request constraints of the operations it lists,
 # is generated from botocore's servicediscovery model by tools/aws/regen_cloudmap_shapes.py.
 # src/main/resources/aws/cloudfront-keyvaluestore-request-shapes.json, the CloudFront KeyValueStore data plane
@@ -637,6 +640,7 @@ aws-data-sync-botocore: ## Regenerate only the AWS data derived from botocore, s
 	$(PYTHON) tools/aws/regen_payment_cryptography_shapes.py
 	$(PYTHON) tools/aws/regen_payment_cryptography_data_shapes.py
 	$(PYTHON) tools/aws/regen_identitystore_shapes.py
+	$(PYTHON) tools/aws/regen_cognito_identity_shapes.py
 	$(PYTHON) tools/aws/regen_cloudfront_keyvaluestore_shapes.py
 	$(PYTHON) tools/aws/regen_cloudmap_shapes.py
 	$(PYTHON) tools/aws/regen_securityhub_shapes.py
@@ -902,6 +906,10 @@ aws-data-check-botocore: ## The AWS data derived from botocore must match a fres
 	}
 	@$(PYTHON) tools/aws/regen_identitystore_shapes.py --check || { \
 		echo "error: Identity Store request shapes are out of date; run 'make aws-data-sync'."; \
+		exit 1; \
+	}
+	@$(PYTHON) tools/aws/regen_cognito_identity_shapes.py --check || { \
+		echo "error: Cognito Identity request shapes are out of date; run 'make aws-data-sync'."; \
 		exit 1; \
 	}
 	@$(PYTHON) tools/aws/regen_cloudmap_shapes.py --check || { \
