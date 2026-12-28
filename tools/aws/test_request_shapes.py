@@ -89,6 +89,7 @@ import regen_stepfunctions_shapes
 import regen_sts_shapes
 import regen_tagging_shapes
 import regen_route53_shapes
+import regen_textract_shapes
 import regen_wafv2_api_key_shapes
 import regen_wafv2_shapes
 import regen_marketplace_reporting_shapes
@@ -605,6 +606,8 @@ def test_build_constraints_output_is_stable():
      {"prepare": r.drop_blob_and_timestamp_members}),
     (regen_mwaa_shapes, "mwaa/2020-07-01", "mwaa-request-shapes.json",
      {"prepare": r.widen_partition_and_region}),
+    (regen_textract_shapes, "textract/2018-06-27", "textract-request-shapes.json",
+     {"prepare": r.drop_timestamp_members}),
     (regen_control_catalog_shapes, "controlcatalog/2018-05-10", "control-catalog-request-shapes.json", {}),
     (regen_kinesisanalytics_shapes, "kinesisanalyticsv2/2018-05-23", "kinesisanalytics-request-shapes.json",
      {"prepare": regen_kinesisanalytics_shapes.prepare}),
@@ -771,6 +774,7 @@ def test_the_amplify_enums_take_the_recorded_order_and_refuse_a_stale_one():
     regen_cloudcontrol_shapes,
     regen_mwaa_shapes,
     regen_kinesisanalytics_shapes,
+    regen_textract_shapes,
     regen_kinesisvideo_shapes,
     regen_eventbridgev2_shapes,
     regen_s3vectors_shapes,

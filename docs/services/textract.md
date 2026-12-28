@@ -15,6 +15,14 @@ Floci emulates the AWS Textract API with a dummy response stub. The response sha
 | `GetDocumentTextDetection` | Returns `SUCCEEDED` + stub blocks for a known `JobId` |
 | `StartDocumentAnalysis` | Returns a `JobId`; job is immediately SUCCEEDED |
 | `GetDocumentAnalysis` | Returns `SUCCEEDED` + stub blocks for a known `JobId` |
+| `CreateAdapter` | Creates an adapter for `QUERIES`, up to 10 in a Region (see [Adapters](#adapters)) |
+| `GetAdapter` | Returns an adapter with its tags |
+| `UpdateAdapter` | Changes an adapter's name, which no other adapter of the Region may have, description or `AutoUpdate` |
+| `DeleteAdapter` | Deletes an adapter |
+| `ListAdapters` | Lists adapters by page, optionally by creation time |
+| `TagResource` | Adds tags to an adapter |
+| `UntagResource` | Removes tags from an adapter |
+| `ListTagsForResource` | Lists the tags of an adapter |
 
 `Document` and `DocumentLocation` inputs (bytes or S3 references) are accepted but not parsed.
 
@@ -33,6 +41,10 @@ Every block includes: `Id` (UUID), `Confidence` (99.9), `Page` (1), and a `Geome
 ### Async job lifecycle
 
 `Start*` operations store a job ID and its result in memory and return the ID immediately. `Get*` calls with a valid job ID return `JobStatus: SUCCEEDED` and the same result every time, so a result can be fetched repeatedly. A job is retained for 7 days, after which it expires and `Get*` returns `InvalidJobIdException`; expired jobs are also swept when a new job is stored. The store is capped at 10,000 jobs: once the cap is reached the oldest job is evicted first, which AWS does not do, so a job that is still inside its 7-day window can read as `InvalidJobIdException` once enough newer jobs exist. Job IDs are not persisted across restarts. Using a `GetDocumentTextDetection` job ID in `GetDocumentAnalysis` (or vice-versa) returns `InvalidJobIdException`.
+
+### Adapters
+
+Adapters are kept with their tags, across restarts when storage is persistent. A repeated `ClientRequestToken` returns the adapter it created, or a `ValidationException` when the request differs. An adapter cannot be trained: there are no adapter versions, and the analysis operations ignore `AdaptersConfig`.
 
 ## Configuration
 
@@ -117,7 +129,7 @@ print(result["JobStatus"])  # SUCCEEDED
 
 - Real OCR or document analysis (always returns a fixed stub block list).
 - `AnalyzeExpense`, `AnalyzeID`, `AnalyzeLendingDocument` and other specialized analysis operations.
-- `GetAdapterVersion`, `CreateAdapter`, `ListAdapters` (Adapter management API).
+- Adapter versions: `CreateAdapterVersion`, `GetAdapterVersion`, `ListAdapterVersions` and `DeleteAdapterVersion`.
 - `GetDocumentTextDetection` / `GetDocumentAnalysis` pagination via `NextToken`.
 - Persistent job storage across restarts.
 
