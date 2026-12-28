@@ -1177,6 +1177,20 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
                 "ObjectCreated:Put");
     }
 
+    /**
+     * Stores an object written by {@code writerAccount}, as
+     * {@link #postObject(String, String, String, byte[], String, Map, PutObjectOptions)} does, without changing the
+     * request scope that resolves the bucket. The request's account where null.
+     */
+    public S3Object putObject(String writerAccount, String bucketName, String key, byte[] data,
+                              String contentType, Map<String, String> metadata, PutObjectOptions options) {
+        S3Object object = storeObject(bucketName, key, new BytesBody(data), contentType, metadata, null, null,
+                (options != null ? options : new PutObjectOptions()).withStoringOperation("PutObject"),
+                null, writerAccount == null ? ownerId() : writerAccount);
+        fireNotifications(bucketName, key, "ObjectCreated:Put", object);
+        return object;
+    }
+
     /** Like {@link #putObject(String, String, byte[], String, Map)}, with the body read from a stream. */
     public S3Object putObjectFromStream(String bucketName, String key, InputStream body,
                                         String contentType, Map<String, String> metadata) {

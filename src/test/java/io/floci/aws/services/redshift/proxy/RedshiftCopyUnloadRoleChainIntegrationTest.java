@@ -7,6 +7,7 @@ import io.floci.aws.services.s3.model.S3Object;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.S3IamEnforcementProfile;
+import io.floci.aws.testutil.S3RequestSigner;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
@@ -15,16 +16,12 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 
 import java.io.ByteArrayOutputStream;
-import java.net.InetAddress;
-import java.net.ServerSocket;
-import java.net.Socket;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -70,11 +67,13 @@ class RedshiftCopyUnloadRoleChainIntegrationTest {
         });
     }
 
-    private void putBucketPolicyAs(String accountId, String bucket, String effect, String action, String principal) {
-        String policy = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"" + effect
-                + "\",\"Principal\":{\"AWS\":\"" + principal + "\"},\"Action\":\"" + action
-                + "\",\"Resource\":[\"arn:aws:s3:::" + bucket + "\",\"arn:aws:s3:::" + bucket + "/*\"]}]}";
-        RequestScopes.runAs(accountId, () -> s3.putBucketPolicy(bucket, policy));
+    private S3RequestSigner bucketOwnerSigner(String name) {
+        String iamAuth = EnforcementFixtures.auth(BUCKET_ACCOUNT, "iam");
+        EnforcementFixtures.UserCredentials keys = EnforcementFixtures.createUser(
+                cleanup, endpoint.getPort(), iamAuth, name);
+        EnforcementFixtures.putUserPolicy(endpoint.getPort(), iamAuth, name, "s3",
+                EnforcementFixtures.policyOf(EnforcementFixtures.statement("Allow", "s3:*", "*")));
+        return S3RequestSigner.signedAs(keys.accessKeyId(), keys.secretAccessKey());
     }
 
     private void putObjectAs(String accountId, String bucket, String key, String content) {
@@ -106,6 +105,7 @@ class RedshiftCopyUnloadRoleChainIntegrationTest {
 
         createBucketAs(BUCKET_ACCOUNT, threeAccountBucket);
         putObjectAs(BUCKET_ACCOUNT, threeAccountBucket, "data/part1.csv", "2,beta\n");
+        S3RequestSigner bucketOwner = bucketOwnerSigner("bucket-owner-" + suffix);
 
         String chain = firstArn + "," + lastArn;
 
@@ -139,7 +139,8 @@ class RedshiftCopyUnloadRoleChainIntegrationTest {
                     () -> S3CopySimulator.prepareCopy(copyThree, s3, iam, caller));
             assertEquals("42501", deniedNoPolicy.sqlState());
 
-            putBucketPolicyAs(BUCKET_ACCOUNT, threeAccountBucket, "Allow", "s3:*", lastArn);
+            EnforcementFixtures.putBucketPolicy(endpoint.getPort(), bucketOwner, threeAccountBucket,
+                    "Allow", "s3:*", lastArn);
             S3CopySimulator.CopyInput threeInput = S3CopySimulator.prepareCopy(copyThree, s3, iam, caller);
             try {
                 assertEquals(List.of("data/part1.csv"), threeInput.keys());
@@ -147,7 +148,8 @@ class RedshiftCopyUnloadRoleChainIntegrationTest {
                 S3CopySimulator.releaseCopySession(threeInput);
             }
 
-            putBucketPolicyAs(BUCKET_ACCOUNT, threeAccountBucket, "Deny", "s3:GetObject", lastArn);
+            EnforcementFixtures.putBucketPolicy(endpoint.getPort(), bucketOwner, threeAccountBucket,
+                    "Deny", "s3:GetObject", lastArn);
             S3CopySimulator.S3TransferException deniedExplicit = assertThrows(
                     S3CopySimulator.S3TransferException.class,
                     () -> S3CopySimulator.prepareCopy(copyThree, s3, iam, caller));
@@ -183,13 +185,15 @@ class RedshiftCopyUnloadRoleChainIntegrationTest {
 
         createBucketAs(BUCKET_ACCOUNT, bucket);
         putObjectAs(BUCKET_ACCOUNT, bucket, "out/stale.txt", "stale");
-        putBucketPolicyAs(BUCKET_ACCOUNT, bucket, "Allow", "s3:*", lastArn);
+        S3RequestSigner bucketOwner = bucketOwnerSigner("bucket-owner-" + suffix);
 
         String noDeleteChain = firstArn + "," + noDeleteArn;
         String fullChain = firstArn + "," + lastArn;
 
         RequestScopes.runAs(CLUSTER_ACCOUNT, () -> {
             RedshiftRoleCaller caller = new RedshiftRoleCaller(CLUSTER_ACCOUNT, List.of(firstArn));
+            EnforcementFixtures.putBucketPolicy(endpoint.getPort(), bucketOwner, bucket,
+                    "Allow", "s3:*", noDeleteArn);
             CopyStatementParser.S3Unload deniedUnload = (CopyStatementParser.S3Unload) CopyStatementParser.parse(
                     "UNLOAD ('SELECT 1') TO 's3://" + bucket + "/out/' IAM_ROLE '" + noDeleteChain
                             + "' CLEANPATH");
@@ -200,6 +204,8 @@ class RedshiftCopyUnloadRoleChainIntegrationTest {
             assertEquals("42501", deleteDenied.sqlState());
             assertTrue(RequestScopes.callAs(BUCKET_ACCOUNT, () -> s3.objectExists(bucket, "out/stale.txt")));
 
+            EnforcementFixtures.putBucketPolicy(endpoint.getPort(), bucketOwner, bucket,
+                    "Allow", "s3:*", lastArn);
             CopyStatementParser.S3Unload unload = (CopyStatementParser.S3Unload) CopyStatementParser.parse(
                     "UNLOAD ('SELECT 1') TO 's3://" + bucket + "/out/' IAM_ROLE '" + fullChain
                             + "' CLEANPATH MANIFEST");
@@ -239,47 +245,34 @@ class RedshiftCopyUnloadRoleChainIntegrationTest {
                         EnforcementFixtures.statement("Allow", List.of("s3:ListBucket", "s3:GetObject"), "*")));
 
         createBucketAs(BUCKET_ACCOUNT, bucket);
-        putBucketPolicyAs(BUCKET_ACCOUNT, bucket, "Allow", "s3:*", lastArn);
+        S3RequestSigner bucketOwner = bucketOwnerSigner("bucket-owner-" + suffix);
+        EnforcementFixtures.putBucketPolicy(endpoint.getPort(), bucketOwner, bucket,
+                "Allow", "s3:*", lastArn);
         putObjectAs(BUCKET_ACCOUNT, bucket, "in/row1.csv", "10\n");
 
         String chain = firstArn + "," + lastArn;
         String copyText = "COPY t FROM 's3://" + bucket + "/in/' IAM_ROLE '" + chain + "' CSV";
         ByteArrayOutputStream copied = new ByteArrayOutputStream();
 
-        try (ServerSocket listener = new ServerSocket(0, 50, InetAddress.getLoopbackAddress());
-                Socket socket = new Socket(InetAddress.getLoopbackAddress(), listener.getLocalPort());
-                Socket server = listener.accept()) {
-            socket.setSoTimeout(3000);
-            socket.setTcpNoDelay(true);
-            server.setTcpNoDelay(true);
-            CompletableFuture<Void> response = CompletableFuture.runAsync(() -> {
-                try {
-                    new FakeCopyBackend(server).serveUntilSync(copied, sql -> { }, sql -> {
-                        if (sql.contains("copy_job_for_run")) {
-                            return List.of(List.of("1", copyText, bucket, "in/", "0", "job_owner"));
-                        }
-                        if (sql.equals("SELECT current_user")) {
-                            return List.of(List.of("admin"));
-                        }
-                        if (sql.contains("reserve_copy_job_file")) {
-                            return List.of(List.of("t"));
-                        }
-                        return List.of();
-                    });
-                } catch (Exception e) {
-                    throw new AssertionError(e);
-                }
-            });
-            CopyBackendSession backend = new CopyBackendSession(socket, frame -> { });
+        CopyJobRunnerTest.withBackend(copied, new ArrayList<>(), sql -> {
+            if (sql.contains("copy_job_for_run")) {
+                return List.of(List.of("1", copyText, bucket, "in/", "0", "job_owner"));
+            }
+            if (sql.equals("SELECT current_user")) {
+                return List.of(List.of("admin"));
+            }
+            if (sql.contains("reserve_copy_job_file")) {
+                return List.of(List.of("t"));
+            }
+            return List.of();
+        }, backend -> {
             backend.execute("BEGIN");
             long rows = RequestScopes.callAsChecked(CLUSTER_ACCOUNT,
                     () -> CopyJobRunner.load(backend, "chain_job", s3, iam,
                             new RedshiftRoleCaller(CLUSTER_ACCOUNT, List.of(firstArn))));
             backend.execute("COMMIT");
             assertEquals(1L, rows);
-            backend.synchronize();
-            response.get(5, TimeUnit.SECONDS);
-        }
+        });
 
         assertEquals("10\n", copied.toString(StandardCharsets.UTF_8));
     }
