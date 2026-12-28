@@ -155,8 +155,12 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
      */
     public static final int RESOURCE_MANAGER_WEB_PORT = 8088;
     public static final int TIMELINE_WEB_PORT = 8188;
-    /** A cluster's Spark History Server's port, "Spark HistoryServer | http://master-public-dns-name:18080/". */
+    /**
+     * A cluster's Spark History Server's port, "Spark HistoryServer | http://master-public-dns-name:18080/", and its
+     * HTTPS one, where it serves HTTPS, "18480" (Management Guide, "Understanding in-transit encryption").
+     */
     public static final int SPARK_HISTORY_WEB_PORT = 18080;
+    public static final int SPARK_HISTORY_HTTPS_PORT = 18480;
     /**
      * Where a cluster's Spark applications keep their event logs, which its Spark History Server reads: "By default,
      * Amazon EMR stores event logs in the /var/log/spark/apps directory of HDFS".

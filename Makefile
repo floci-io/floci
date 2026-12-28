@@ -118,6 +118,8 @@
 # tools/aws/regen_cloudcontrol_shapes.py.
 # src/main/resources/aws/mwaa-request-shapes.json, the Amazon MWAA request constraints of the environment
 # create, update and list operations, is generated from botocore's MWAA model by tools/aws/regen_mwaa_shapes.py.
+# src/main/resources/aws/textract-request-shapes.json, the Textract request constraints of the adapter and tag operations,
+# is generated from botocore's Textract model by tools/aws/regen_textract_shapes.py.
 # src/main/resources/aws/amplify-request-shapes.json, the AWS Amplify request constraints for every operation, is
 # generated from botocore's Amplify model by tools/aws/regen_amplify_shapes.py.
 # src/main/resources/aws/amplifybackend-request-shapes.json, the Amplify Backend request constraints for every
@@ -618,6 +620,10 @@ scheduler-unsupported-actions-fetch: ## Read the API action prefixes EventBridge
 scheduler-unsupported-actions-verify: ## Fail when the EventBridge Scheduler guide no longer says what tools/aws/sources/scheduler-unsupported-actions.json does (network)
 	$(PYTHON) tools/aws/fetch_scheduler_unsupported_actions.py --verify
 
+.PHONY: tagging-api-request-keys-fetch
+tagging-api-request-keys-fetch: ## Read the request-tag keys the Service Reference lists for the actions and types of the tagging API action table into tools/aws/sources/tagging-api-request-keys.json (network; commit the result, then make iam-tagging-api-actions-sync)
+	$(PYTHON) tools/aws/fetch_tagging_api_request_keys.py
+
 slr-audit: ## Print the service-linked role table, marking names that are not derivable
 	@$(PYTHON) tools/slr/service_linked_roles.py --audit
 
@@ -694,6 +700,7 @@ aws-data-sync-botocore: ## Regenerate only the AWS data derived from botocore, s
 	$(PYTHON) tools/aws/regen_control_catalog_shapes.py
 	$(PYTHON) tools/aws/regen_cloudcontrol_shapes.py
 	$(PYTHON) tools/aws/regen_mwaa_shapes.py
+	$(PYTHON) tools/aws/regen_textract_shapes.py
 	$(PYTHON) tools/aws/regen_amplify_shapes.py
 	$(PYTHON) tools/aws/regen_amplifybackend_shapes.py
 	$(PYTHON) tools/aws/regen_amplifyuibuilder_shapes.py
@@ -958,6 +965,10 @@ aws-data-check-botocore: ## The AWS data derived from botocore must match a fres
 	}
 	@$(PYTHON) tools/aws/regen_mwaa_shapes.py --check || { \
 		echo "error: Amazon MWAA request shapes are out of date; run 'make aws-data-sync'."; \
+		exit 1; \
+	}
+	@$(PYTHON) tools/aws/regen_textract_shapes.py --check || { \
+		echo "error: Textract request shapes are out of date; run 'make aws-data-sync'."; \
 		exit 1; \
 	}
 	@$(PYTHON) tools/aws/regen_amplify_shapes.py --check || { \
@@ -1232,6 +1243,7 @@ aws-data-check-botocore: ## The AWS data derived from botocore must match a fres
 	@$(MAKE) --no-print-directory iam-passed-network-connectors-check
 	@$(MAKE) --no-print-directory iam-tag-on-create-check
 	@$(MAKE) --no-print-directory iam-request-resources-check
+	@$(MAKE) --no-print-directory iam-tagging-api-actions-check
 
 eks-addons-sync: ## Regenerate src/main/resources/eks/addon-versions.json from EKS (needs AWS credentials; commit the result)
 	$(PYTHON) tools/aws/regen_eks_addon_versions.py
@@ -1445,7 +1457,9 @@ IAM_AUTHORIZED_ACTIONS_PATHS := src/main/resources/aws/iam-authorized-actions.js
 	tools/aws/test_fetch_instance_scheduler_permissions.py \
 	tools/aws/sources/apigateway-authorization.json tools/aws/fetch_apigateway_authorization.py \
 	tools/aws/test_fetch_apigateway_authorization.py tools/aws/sources/apigateway-roles.json \
-	tools/aws/fetch_apigateway_roles.py
+	tools/aws/fetch_apigateway_roles.py \
+	tools/aws/sources/tagging-api-permissions.json tools/aws/fetch_tagging_api_permissions.py \
+	tools/aws/test_fetch_tagging_api_permissions.py
 IAM_PASSED_ROLES_PATHS := src/main/resources/aws/iam-passed-roles.json $(IAM_PASSED_ROLES_GENERATOR) \
 	tools/aws/served_namespaces.py tools/aws/test_served_namespaces.py \
 	src/main/resources/aws/iam-service-namespaces.json \
@@ -1498,6 +1512,18 @@ IAM_TAG_ON_CREATE_PATHS := src/main/resources/aws/iam-tag-on-create.json tools/a
 	tools/aws/test_fetch_tag_member_descriptions.py tools/aws/fetch_eks_conditions.py \
 	tools/aws/sources/query-member-names.json tools/aws/fetch_query_member_names.py \
 	tools/aws/test_fetch_query_member_names.py tools/aws/regen_rest_routes.py tools/aws/regen_iam_request_resources.py
+# The generator keys on the request resources table's ARN formats and reads the Service Reference through the
+# authorized-actions generator, so those are its sources too.
+IAM_TAGGING_API_ACTIONS_PATHS := src/main/resources/aws/iam-tagging-api-actions.json \
+	tools/aws/regen_iam_tagging_api_actions.py tools/aws/test_regen_iam_tagging_api_actions.py \
+	tools/aws/sources/tagging-api-permissions.json tools/aws/fetch_tagging_api_permissions.py \
+	tools/aws/test_fetch_tagging_api_permissions.py tools/aws/vendored_sources.py \
+	tools/aws/sources/tagging-api-request-keys.json tools/aws/fetch_tagging_api_request_keys.py \
+	tools/aws/test_fetch_tagging_api_request_keys.py \
+	tools/aws/fetch_eks_conditions.py \
+	src/main/resources/aws/iam-request-resources.json src/main/resources/aws/iam-global-condition-keys.json \
+	src/main/resources/aws/iam-authorized-actions.json \
+	tools/aws/regen_iam_authorized_actions.py tools/aws/regen_partitions.py tools/aws/regen_query_services.py
 DYNAMODB_CONDITION_KEYS_PATHS := src/main/resources/aws/dynamodb-condition-keys.json \
 	tools/aws/regen_dynamodb_condition_keys.py tools/aws/test_regen_dynamodb_condition_keys.py \
 	tools/aws/sources/dynamodb-request-keys.json tools/aws/fetch_dynamodb_request_keys.py \
@@ -1639,6 +1665,9 @@ IAM_REQUEST_RESOURCES_PATHS := src/main/resources/aws/iam-request-resources.json
 	tools/aws/test_fetch_sqs_owner_accounts.py \
 	tools/aws/sources/sns-topic-policy-actions.json tools/aws/fetch_sns_topic_policy_actions.py \
 	tools/aws/test_fetch_sns_topic_policy_actions.py \
+	tools/aws/sources/lambda-cross-account-actions.json tools/aws/fetch_lambda_cross_account_actions.py \
+	tools/aws/test_fetch_lambda_cross_account_actions.py \
+	tools/aws/sources/lambda-function-url-permissions.json \
 	tools/aws/sources/eks-access-entry-principals.json tools/aws/fetch_eks_access_entry_principals.py \
 	tools/aws/test_fetch_eks_access_entry_principals.py \
 	tools/aws/sources/mwaa-airflow-roles.json tools/aws/fetch_mwaa_airflow_roles.py \
@@ -1863,7 +1892,7 @@ iam-data-verify: ## CI gate (online): every vendored IAM file must still match A
 	@# Every check runs even when an earlier one fails, so one file's drift cannot hide another's
 	@# state. Sequential steps in CI stop at the first failure, which once left the action
 	@# resource gate unexercised while the namespace list was stale.
-	@roletrust=0; redshifttrust=0; delegationowner=0; fullawsaccess=0; schedulertrust=0; namespaces=0; actions=0; authorized=0; passed=0; connectors=0; tagged=0; requested=0; dynamodb=0; conditionkeys=0; s3control=0; requestkeys=0; routes=0; cloudtrail=0; cloudtrailreadonly=0; otelenrichment=0; elasticacheotel=0; bcmtables=0; apsapis=0; apsquotas=0; apsscraperconfig=0; apseksaccess=0; eksaccesspolicies=0; apsscraperlimits=0; apscwmetrics=0; publicaccess=0; iotvariables=0; globalkeys=0; kmswindows=0; catokens=0; stslimits=0; slrrecordings=0; slrdocs=0; slrrefusals=0; resourcepolicies=0; accessdenied=0; iamquotas=0; tagpolicytypes=0; streamviewtype=0; s3policyrefusals=0; sampolicies=0; principaltypes=0; deniedforms=0; sfnintegrations=0; schedulertargets=0; schedulerunsupported=0; snssourceowner=0; lambdaconditions=0; snsdefaultpolicy=0; controlcatalog=0; flinkwindows=0; \
+	@roletrust=0; taggingapi=0; redshifttrust=0; delegationowner=0; fullawsaccess=0; schedulertrust=0; namespaces=0; actions=0; authorized=0; passed=0; connectors=0; tagged=0; requested=0; dynamodb=0; conditionkeys=0; s3control=0; requestkeys=0; routes=0; cloudtrail=0; cloudtrailreadonly=0; otelenrichment=0; elasticacheotel=0; bcmtables=0; apsapis=0; apsquotas=0; apsscraperconfig=0; apseksaccess=0; eksaccesspolicies=0; apsscraperlimits=0; apscwmetrics=0; publicaccess=0; iotvariables=0; globalkeys=0; kmswindows=0; catokens=0; stslimits=0; slrrecordings=0; slrdocs=0; slrrefusals=0; resourcepolicies=0; accessdenied=0; iamquotas=0; tagpolicytypes=0; streamviewtype=0; s3policyrefusals=0; sampolicies=0; principaltypes=0; deniedforms=0; sfnintegrations=0; schedulertargets=0; schedulerunsupported=0; snssourceowner=0; lambdaconditions=0; snsdefaultpolicy=0; controlcatalog=0; flinkwindows=0; \
 	changed="$(strip $(CHANGED))"; \
 	if [ -n "$(CHANGED_FILE)" ]; then changed=$$(cat "$(CHANGED_FILE)") || exit 1; fi; \
 	modules=$$(for path in $$changed; do case "$$path" in */test_*.py) ;; tools/*.py) echo "$$path";; esac; done); \
@@ -1899,6 +1928,9 @@ iam-data-verify: ## CI gate (online): every vendored IAM file must still match A
 	fi; \
 	if covers "$(IAM_REQUEST_RESOURCES_PATHS)" "the table of the resources requests name"; then \
 		$(MAKE) --no-print-directory iam-request-resources-verify || requested=$$?; \
+	fi; \
+	if covers "$(IAM_TAGGING_API_ACTIONS_PATHS)" "the table of the tagging actions each resource needs through the tagging API"; then \
+		$(MAKE) --no-print-directory iam-tagging-api-actions-verify || taggingapi=$$?; \
 	fi; \
 	if covers "$(DYNAMODB_CONDITION_KEYS_PATHS)" "the DynamoDB condition key table"; then \
 		$(MAKE) --no-print-directory dynamodb-condition-keys-verify || dynamodb=$$?; \
@@ -2058,7 +2090,8 @@ iam-data-verify: ## CI gate (online): every vendored IAM file must still match A
 			|| [ $$s3policyrefusals -ne 0 ] || [ $$sampolicies -ne 0 ] || [ $$streamviewtype -ne 0 ] \
 			|| [ $$principaltypes -ne 0 ] || [ $$deniedforms -ne 0 ] \
 			|| [ $$sfnintegrations -ne 0 ] || [ $$schedulertargets -ne 0 ] || [ $$schedulerunsupported -ne 0 ] || [ $$snssourceowner -ne 0 ] || [ $$lambdaconditions -ne 0 ] \
-			|| [ $$snsdefaultpolicy -ne 0 ] || [ $$roletrust -ne 0 ]; then \
+			|| [ $$snsdefaultpolicy -ne 0 ] || [ $$roletrust -ne 0 ] \
+			|| [ $$taggingapi -ne 0 ]; then \
 		echo ""; \
 		echo "error: verification failed for the following vendored IAM data:"; \
 		if [ $$namespaces -ne 0 ]; then \
@@ -2130,6 +2163,7 @@ iam-data-verify: ## CI gate (online): every vendored IAM file must still match A
 		if [ $$lambdaconditions -ne 0 ]; then echo "       the conditions Lambda writes for AddPermission, see its message above"; fi; \
 		if [ $$snsdefaultpolicy -ne 0 ]; then echo "       the policy SNS gives a new topic, see its message above"; fi; \
 		if [ $$roletrust -ne 0 ]; then echo "       the trust policies of the roles AWS creates, see its message above"; fi; \
+		if [ $$taggingapi -ne 0 ]; then echo "       the tagging actions each resource needs through the tagging API, see its message above"; fi; \
 		exit 1; \
 	fi
 
@@ -2275,6 +2309,34 @@ iam-request-resources-verify: ## CI gate (online): every vendored operation must
 
 iam-request-resources-test: ## Run the IAM request resource generator's unit tests and those of each page it vendors
 	$(PYTHON) -m pytest $(filter tools/aws/test_%.py,$(IAM_REQUEST_RESOURCES_PATHS)) -q
+
+.PHONY: iam-tagging-api-actions-sync iam-tagging-api-actions-check iam-tagging-api-actions-verify iam-tagging-api-actions-test
+iam-tagging-api-actions-sync: ## Regenerate src/main/resources/aws/iam-tagging-api-actions.json from AWS (commit the result)
+	$(PYTHON) tools/aws/regen_iam_tagging_api_actions.py
+
+iam-tagging-api-actions-check: ## CI gate (offline): every type of the tagging API action table must hold
+	@$(PYTHON) tools/aws/regen_iam_tagging_api_actions.py --check || { \
+		echo ""; \
+		echo "error: src/main/resources/aws/iam-tagging-api-actions.json is malformed or out of date."; \
+		echo "       Run 'make iam-tagging-api-actions-sync' and commit the result."; \
+		exit 1; \
+	}
+
+iam-tagging-api-actions-verify: ## CI gate (online): every type must still need the tagging actions AWS gives it
+	@$(PYTHON) tools/aws/regen_iam_tagging_api_actions.py --verify; status=$$?; \
+	if [ $$status -eq 2 ]; then \
+		echo ""; \
+		echo "error: could not reach AWS's service reference or a page of the tagging API, so nothing was verified."; \
+		exit 1; \
+	elif [ $$status -ne 0 ]; then \
+		echo ""; \
+		echo "error: the vendored table gives a resource type tagging actions AWS does not give it."; \
+		echo "       Run 'make iam-tagging-api-actions-sync' and commit the result."; \
+		exit 1; \
+	fi
+
+iam-tagging-api-actions-test: ## Run the IAM tagging API action generator's unit tests and those of the source it vendors
+	$(PYTHON) -m pytest $(filter tools/aws/test_regen_iam_tagging_api_actions.py tools/aws/test_fetch_%.py,$(IAM_TAGGING_API_ACTIONS_PATHS)) -q
 
 cfn-property-types-sync: ## Regenerate src/main/resources/aws/cfn-property-types.json from AWS's resource schemas (commit the result)
 	$(PYTHON) tools/aws/regen_cfn_property_types.py
