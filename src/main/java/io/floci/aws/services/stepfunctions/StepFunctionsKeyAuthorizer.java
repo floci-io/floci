@@ -138,9 +138,13 @@ public class StepFunctionsKeyAuthorizer {
         });
     }
 
-    /** KMS's {@code PendingDeletion} as Step Functions' model spells it, {@code PENDING_DELETION}. */
+    /**
+     * KMS's {@code PendingDeletion} as Step Functions' model spells it, {@code PENDING_DELETION}. The model has no
+     * {@code PendingReplicaDeletion}, so that is {@code PENDING_DELETION} too.
+     */
     private static String modelledState(String keyState) {
-        return WORD_START.matcher(keyState).replaceAll("_").toUpperCase(Locale.ROOT);
+        String modelled = WORD_START.matcher(keyState).replaceAll("_").toUpperCase(Locale.ROOT);
+        return "PENDING_REPLICA_DELETION".equals(modelled) ? "PENDING_DELETION" : modelled;
     }
 
     /** Why a caller may not have one of the requests it needs made to KMS, or nothing. */

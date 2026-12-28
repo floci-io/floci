@@ -671,7 +671,8 @@ key that does not exist the same way, as a configuration KMS cannot encrypt with
 permissions in the execution role if the caller provides a null value for both error and cause fields because no data
 needs to be encrypted"; a task's output goes into the execution's history, which "will be encrypted with the key
 applied to the State Machine". Each refusal carries KMS's message, and `KmsInvalidStateException` the key's state as
-`kmsKeyState` (`DISABLED`, `PENDING_DELETION` or `PENDING_IMPORT`), none for a key KMS holds nothing under.
+`kmsKeyState` (`DISABLED`, `PENDING_DELETION` or `PENDING_IMPORT`), none for a key KMS holds nothing under. A
+multi-Region primary key in `PendingReplicaDeletion`, which the model lacks, is `PENDING_DELETION` too.
 
 A running execution asks KMS for a data key again once the one it has has been used for the key's
 `kmsDataKeyReusePeriodSeconds`, 300 unless the configuration names another: "Maximum duration that Step Functions will

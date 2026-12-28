@@ -14,7 +14,7 @@ public class KmsKey {
     private String arn;
     private String description;
     private boolean enabled = true;
-    private String keyState = "Enabled"; // Enabled, Disabled, PendingDeletion, PendingImport
+    private String keyState = "Enabled"; // Enabled, Disabled, PendingDeletion, PendingReplicaDeletion, PendingImport
     private String origin = "AWS_KMS";
     // CUSTOMER for keys a customer created, AWS for the per-service keys AWS ships under the
     // reserved alias/aws/* aliases. DescribeKey reports it, and it is what tells a caller the
@@ -34,6 +34,8 @@ public class KmsKey {
     // its use was recorded loads with none (0), and is given the time its record is first read.
     private long trackingStartDate;
     private long deletionDate;
+    // The waiting period of a multi-Region primary key in PendingReplicaDeletion, which has no deletion date yet.
+    private Integer pendingDeletionWindowInDays;
     private String policy;
     private boolean keyRotationEnabled = false;
     // The automatic rotation period EnableKeyRotation set, and when rotation was enabled in epoch milliseconds. Both
@@ -80,6 +82,7 @@ public class KmsKey {
         this.creationDate = source.creationDate;
         this.trackingStartDate = source.trackingStartDate;
         this.deletionDate = source.deletionDate;
+        this.pendingDeletionWindowInDays = source.pendingDeletionWindowInDays;
         this.policy = source.policy;
         this.keyRotationEnabled = source.keyRotationEnabled;
         this.rotationPeriodInDays = source.rotationPeriodInDays;
@@ -153,6 +156,11 @@ public class KmsKey {
 
     public long getDeletionDate() { return deletionDate; }
     public void setDeletionDate(long deletionDate) { this.deletionDate = deletionDate; }
+
+    public Integer getPendingDeletionWindowInDays() { return pendingDeletionWindowInDays; }
+    public void setPendingDeletionWindowInDays(Integer pendingDeletionWindowInDays) {
+        this.pendingDeletionWindowInDays = pendingDeletionWindowInDays;
+    }
 
     public String getPolicy() { return policy; }
     public void setPolicy(String policy) { this.policy = policy; }
