@@ -1066,9 +1066,9 @@ public class Ec2QueryHandler {
         LaunchTemplateData launchTemplateData = resolveRunInstancesLaunchTemplateData(
                 p, region, userDataEncoded == null || userDataEncoded.isBlank());
         // Each side's own Iops, before a request entry merges into a template device.
-        Ec2Service.requireLaunchableIops(blockDeviceMappings);
+        Ec2Service.requireLaunchableIops(blockDeviceMappings, launchTemplateData == null);
         if (launchTemplateData != null) {
-            Ec2Service.requireLaunchableIops(launchTemplateData.getBlockDeviceMappings());
+            Ec2Service.requireLaunchableIops(launchTemplateData.getBlockDeviceMappings(), true);
         }
         boolean suppliedInterfaces = Ec2LaunchTemplateInputs.suppliesInterfaces(p);
         // What the launch takes from its template, as its authorization read it (Ec2StoredResourceArns).

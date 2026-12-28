@@ -6026,11 +6026,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         String architecture = architectureFor(region, imageId, effectiveInstanceType);
         List<LaunchTemplateData.BlockDeviceMapping> launchMappings =
                 blockDeviceMappings == null ? List.of() : blockDeviceMappings;
-        // An entry with NoDevice set names no device to create, so its type is not checked.
-        launchMappings.stream()
-                .filter(m -> m.getNoDevice() == null)
-                .filter(m -> m.getEbs() != null && m.getEbs().getVolumeType() != null)
-                .forEach(m -> requireLaunchableVolumeType(m.getEbs().getVolumeType()));
+        launchEbs(launchMappings).map(LaunchTemplateData.Ebs::getVolumeType).filter(Objects::nonNull)
+                .forEach(Ec2Service::requireLaunchableVolumeType);
         List<Instance> launched = new ArrayList<>();
         // Resolving the AMI, building the instances that depend on it and publishing them is one
         // step. A DeregisterImage releases the captured layer only when no live instance resolves
@@ -21048,22 +21045,31 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     /**
+     * The EBS blocks of the launch mappings that make a device: an entry with {@code NoDevice} set makes none, so it is
+     * not checked.
+     */
+    private static Stream<LaunchTemplateData.Ebs> launchEbs(List<LaunchTemplateData.BlockDeviceMapping> mappings) {
+        return mappings == null ? Stream.empty() : mappings.stream()
+                .filter(m -> m.getNoDevice() == null && m.getEbs() != null)
+                .map(LaunchTemplateData.BlockDeviceMapping::getEbs);
+    }
+
+    /**
      * Refuses {@code Iops} in launch mappings as a launch does, with CreateVolume's check (measured with dry-run
      * launches, from the request and from a launch template alike): io1, io2 and io2a need it, and the other types
-     * refuse it. The IOPS range is not checked, as a launch's dry run checks none (measured). The caller passes the
-     * request's mappings and a template's each on their own: a request entry that changes a template device's type
-     * still launches, dropping what the new type doesn't take, as AWS's answer to that merge is unmeasured.
-     * A type unknown or not in lower case is left to {@link #requireLaunchableVolumeType(String)}.
+     * refuse it, a mapping naming no type as a {@code standard} one. The IOPS range is not checked, as a launch's dry
+     * run checks none (measured). The caller passes the request's mappings and a template's each on their own, and
+     * with {@code untyped} false the request's entries naming no type go unchecked: such an entry, or one that changes
+     * a template device's type, merges into the template's device, and what AWS answers for that merge is
+     * unmeasured, so it still launches as before. A type unknown or not in lower case is left to
+     * {@link #requireLaunchableVolumeType(String)}.
      */
-    public static void requireLaunchableIops(List<LaunchTemplateData.BlockDeviceMapping> mappings) {
-        if (mappings == null) {
-            return;
-        }
-        mappings.stream()
-                .filter(m -> m.getNoDevice() == null)
-                .filter(m -> m.getEbs() != null && m.getEbs().getVolumeType() != null)
-                .filter(m -> VOLUME_SIZE_RANGES_GIB.containsKey(m.getEbs().getVolumeType()))
-                .forEach(m -> requireIopsCombination(m.getEbs().getVolumeType(), m.getEbs().getIops()));
+    public static void requireLaunchableIops(List<LaunchTemplateData.BlockDeviceMapping> mappings, boolean untyped) {
+        launchEbs(mappings)
+                .filter(ebs -> ebs.getVolumeType() != null ? VOLUME_SIZE_RANGES_GIB.containsKey(ebs.getVolumeType())
+                        : untyped)
+                .forEach(ebs -> requireIopsCombination(
+                        ebs.getVolumeType() != null ? ebs.getVolumeType() : "standard", ebs.getIops()));
     }
 
     public VolumeModification modifyVolume(String region, String volumeId, Integer size,

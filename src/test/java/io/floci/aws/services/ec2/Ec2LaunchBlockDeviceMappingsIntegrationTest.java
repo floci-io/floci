@@ -577,8 +577,8 @@ class Ec2LaunchBlockDeviceMappingsIntegrationTest {
 
     /**
      * Rows measured with dry-run launches on AWS, each from the request's own mapping and from a launch template's:
-     * the type must be one AWS knows, in lower case; io1, io2 and io2a need Iops, and the other types refuse it; the
-     * IOPS range is not checked at launch.
+     * the type must be one AWS knows, in lower case; io2 needs Iops, and gp2 refuses it, as does a mapping naming no
+     * type (measured from the request alone); the IOPS range is not checked at launch.
      */
     @ParameterizedTest(name = "{0} Iops {1}")
     @CsvSource(nullValues = "-", value = {
@@ -587,14 +587,17 @@ class Ec2LaunchBlockDeviceMappingsIntegrationTest {
         "unknown, -,    UnknownVolumeType,           Unsupported volume type 'unknown' for volume creation.",
         "io2,     -,    InvalidParameterCombination, The parameter iops must be specified for io2 volumes.",
         "gp2,     300,  InvalidParameterCombination, The parameter iops is not supported for gp2 volumes.",
+        "-,       300,  InvalidParameterCombination, The parameter iops is not supported for standard volumes.",
         "gp3a,    -,    DryRunOperation,             -",
         "gp3,     5001, DryRunOperation,             -"
     })
     void aLaunchRefusesTheMappingsAwsRefusesFromTheRequestAndFromATemplate(String volumeType, String iops,
                                                                           String code, String message) {
         String account = account();
-        List<String> mapping = new ArrayList<>(List.of("DeviceName", "/dev/sdh",
-                "Ebs.VolumeSize", "10", "Ebs.VolumeType", volumeType));
+        List<String> mapping = new ArrayList<>(List.of("DeviceName", "/dev/sdh", "Ebs.VolumeSize", "10"));
+        if (volumeType != null) {
+            mapping.addAll(List.of("Ebs.VolumeType", volumeType));
+        }
         if (iops != null) {
             mapping.addAll(List.of("Ebs.Iops", iops));
         }
@@ -628,6 +631,27 @@ class Ec2LaunchBlockDeviceMappingsIntegrationTest {
                     .body("Response.Errors.Error.Message", equalTo(message));
             assertNothingLaunched(account);
         }
+    }
+
+    @Test
+    void aRequestEntryChangingOnlyTheIopsOfATemplateDeviceLaunches() {
+        String account = account();
+        String template = ec2(account, "CreateLaunchTemplate",
+                "LaunchTemplateName", "iops-" + account,
+                "LaunchTemplateData.ImageId", "ami-0abcdef1234567890",
+                "LaunchTemplateData.BlockDeviceMapping.1.DeviceName", "/dev/sdh",
+                "LaunchTemplateData.BlockDeviceMapping.1.Ebs.VolumeSize", "10",
+                "LaunchTemplateData.BlockDeviceMapping.1.Ebs.VolumeType", "io1",
+                "LaunchTemplateData.BlockDeviceMapping.1.Ebs.Iops", "100")
+                .getString("CreateLaunchTemplateResponse.launchTemplate.launchTemplateId");
+
+        // The entry names no type of its own: it takes the template's io1, which takes the Iops it sets.
+        String instance = launch(account, null, "LaunchTemplate.LaunchTemplateId", template,
+                "BlockDeviceMapping.1.DeviceName", "/dev/sdh",
+                "BlockDeviceMapping.1.Ebs.Iops", "200");
+        volume(account, deviceVolume(account, instance, "/dev/sdh"))
+                .body("DescribeVolumesResponse.volumeSet.item.volumeType", equalTo("io1"))
+                .body("DescribeVolumesResponse.volumeSet.item.iops", equalTo("200"));
     }
 
     @Test
