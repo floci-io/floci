@@ -203,6 +203,7 @@ final class SesServiceTestBuilder {
                 new SesPolicyService(policyStore, objectMapper),
                 cvetService,
                 new SesTenantService(tenantStore, tenantAssociationStore, clock, new SecureRandom()),
+                new SesMultiRegionEndpointService(new InMemoryStorage<>(), clock, new SecureRandom()),
                 certificateService,
                 accountService,
                 smtpRelay);
