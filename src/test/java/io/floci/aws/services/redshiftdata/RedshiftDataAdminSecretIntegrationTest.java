@@ -75,7 +75,7 @@ class RedshiftDataAdminSecretIntegrationTest {
         when(factory.open(any())).thenAnswer(invocation -> JdbcConnections.open(url));
         when(runtime.generatePassword()).thenReturn(GENERATED_PASSWORD);
         when(runtime.start(any(String.class), any(String.class), any(String.class), any(String.class),
-                any(String.class), any(String.class), any(Endpoint.class), anyBoolean(), any()))
+                any(String.class), any(String.class), any(Endpoint.class), anyBoolean(), any(), any()))
                 .thenReturn(new RedshiftServerlessRuntime.Backend("127.0.0.1", 55432));
         StaticCredentialsProvider credentials = StaticCredentialsProvider.create(
                 AwsBasicCredentials.create("test", "test"));

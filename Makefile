@@ -76,6 +76,8 @@
 # src/main/resources/aws/account-request-shapes.json, the Account Management request constraints of the
 # contact, phone verification and account information operations, is generated from botocore's Account model by
 # tools/aws/regen_account_shapes.py.
+# src/main/resources/aws/acm-request-shapes.json, the ACM request constraints of the search, domain validation and
+# resource tag operations, is generated from botocore's ACM model by tools/aws/regen_acm_shapes.py.
 # src/main/resources/aws/bcm-data-exports-request-shapes.json, the BCM Data Exports request constraints of the tag
 # and table operations, is generated from botocore's model by tools/aws/regen_bcm_data_exports_shapes.py.
 # src/main/resources/aws/marketplace-reporting-request-shapes.json, the Marketplace Reporting request constraints of the
@@ -83,6 +85,8 @@
 # src/main/resources/aws/marketplace-discovery-request-shapes.json, the Marketplace Discovery request constraints of the
 # batch, listing attribute and principal offer operations, is generated from botocore's model by
 # tools/aws/regen_marketplace_discovery_shapes.py.
+# src/main/resources/aws/detective-request-shapes.json, the Detective request constraints of the graph and tag
+# operations, is generated from botocore's Detective model by tools/aws/regen_detective_shapes.py.
 # src/main/resources/aws/appintegrations-request-shapes.json, the AppIntegrations request constraints of the
 # application and data integration association operations, is generated from botocore's AppIntegrations model by
 # tools/aws/regen_appintegrations_shapes.py.
@@ -527,6 +531,12 @@ tag-policy-resource-types-fetch: ## Read the resource types tag policies take, a
 tag-policy-resource-types-verify: ## Fail when the page src/main/resources/aws/tag-policy-resource-types.json vendors no longer says what the file does (network)
 	$(PYTHON) tools/aws/fetch_tag_policy_resource_types.py --verify
 
+redshift-role-trust-fetch: ## Read what Amazon Redshift assumes an IAM role with, from its Management Guide, into src/main/resources/aws/redshift-role-trust.json (network)
+	$(PYTHON) tools/aws/fetch_redshift_role_trust.py
+
+redshift-role-trust-verify: ## Fail when the guide no longer gives what src/main/resources/aws/redshift-role-trust.json vendors (network)
+	$(PYTHON) tools/aws/fetch_redshift_role_trust.py --verify
+
 sam-policies-fetch: ## Read the policies AWS's SAM translator writes into the template it generates, from its source, into src/main/resources/aws/sam-policies.json (network; commit the result)
 	$(PYTHON) tools/aws/fetch_sam_policies.py
 
@@ -624,9 +634,11 @@ aws-data-sync-botocore: ## Regenerate only the AWS data derived from botocore, s
 	$(PYTHON) tools/aws/regen_bedrock_shapes.py
 	$(PYTHON) tools/aws/regen_bedrock_runtime_shapes.py
 	$(PYTHON) tools/aws/regen_account_shapes.py
+	$(PYTHON) tools/aws/regen_acm_shapes.py
 	$(PYTHON) tools/aws/regen_bcm_data_exports_shapes.py
 	$(PYTHON) tools/aws/regen_marketplace_reporting_shapes.py
 	$(PYTHON) tools/aws/regen_marketplace_discovery_shapes.py
+	$(PYTHON) tools/aws/regen_detective_shapes.py
 	$(PYTHON) tools/aws/regen_appintegrations_shapes.py
 	$(PYTHON) tools/aws/regen_rum_shapes.py
 	$(PYTHON) tools/aws/regen_servicequotas_shapes.py
@@ -835,6 +847,10 @@ aws-data-check-botocore: ## The AWS data derived from botocore must match a fres
 		echo "error: Account Management request shapes are out of date; run 'make aws-data-sync'."; \
 		exit 1; \
 	}
+	@$(PYTHON) tools/aws/regen_acm_shapes.py --check || { \
+		echo "error: ACM request shapes are out of date; run 'make aws-data-sync'."; \
+		exit 1; \
+	}
 	@$(PYTHON) tools/aws/regen_bcm_data_exports_shapes.py --check || { \
 		echo "error: BCM Data Exports request shapes are out of date; run 'make aws-data-sync'."; \
 		exit 1; \
@@ -845,6 +861,10 @@ aws-data-check-botocore: ## The AWS data derived from botocore must match a fres
 	}
 	@$(PYTHON) tools/aws/regen_marketplace_discovery_shapes.py --check || { \
 		echo "error: Marketplace Discovery request shapes are out of date; run 'make aws-data-sync'."; \
+		exit 1; \
+	}
+	@$(PYTHON) tools/aws/regen_detective_shapes.py --check || { \
+		echo "error: Detective request shapes are out of date; run 'make aws-data-sync'."; \
 		exit 1; \
 	}
 	@$(PYTHON) tools/aws/regen_appintegrations_shapes.py --check || { \
@@ -1712,6 +1732,8 @@ TAG_POLICY_RESOURCE_TYPES_PATHS := src/main/resources/aws/tag-policy-resource-ty
 # are reached through their importers.
 S3_POLICY_REFUSALS_PATHS := src/main/resources/aws/s3-policy-refusals.json tools/aws/fetch_s3_policy_refusals.py \
 	tools/aws/test_fetch_s3_policy_refusals.py tools/aws/requirements.txt
+REDSHIFT_ROLE_TRUST_PATHS := src/main/resources/aws/redshift-role-trust.json tools/aws/fetch_redshift_role_trust.py \
+	tools/aws/test_fetch_redshift_role_trust.py tools/aws/vendored_sources.py
 SAM_POLICIES_PATHS := src/main/resources/aws/sam-policies.json tools/aws/fetch_sam_policies.py \
 	tools/aws/test_fetch_sam_policies.py tools/aws/vendored_sources.py
 DYNAMODB_STREAM_VIEW_TYPE_PATHS := tools/aws/sources/dynamodb-stream-view-type.json \
@@ -1741,7 +1763,7 @@ iam-data-verify: ## CI gate (online): every vendored IAM file must still match A
 	@# Every check runs even when an earlier one fails, so one file's drift cannot hide another's
 	@# state. Sequential steps in CI stop at the first failure, which once left the action
 	@# resource gate unexercised while the namespace list was stale.
-	@roletrust=0; namespaces=0; actions=0; authorized=0; passed=0; connectors=0; tagged=0; requested=0; dynamodb=0; conditionkeys=0; s3control=0; requestkeys=0; routes=0; cloudtrail=0; cloudtrailreadonly=0; otelenrichment=0; elasticacheotel=0; bcmtables=0; apsapis=0; apsquotas=0; apsscraperconfig=0; apseksaccess=0; eksaccesspolicies=0; apsscraperlimits=0; apscwmetrics=0; publicaccess=0; iotvariables=0; globalkeys=0; kmswindows=0; catokens=0; stslimits=0; slrrecordings=0; slrdocs=0; slrrefusals=0; resourcepolicies=0; accessdenied=0; iamquotas=0; tagpolicytypes=0; streamviewtype=0; s3policyrefusals=0; sampolicies=0; principaltypes=0; deniedforms=0; sfnintegrations=0; schedulertargets=0; schedulerunsupported=0; snssourceowner=0; lambdaconditions=0; snsdefaultpolicy=0; controlcatalog=0; \
+	@roletrust=0; redshifttrust=0; namespaces=0; actions=0; authorized=0; passed=0; connectors=0; tagged=0; requested=0; dynamodb=0; conditionkeys=0; s3control=0; requestkeys=0; routes=0; cloudtrail=0; cloudtrailreadonly=0; otelenrichment=0; elasticacheotel=0; bcmtables=0; apsapis=0; apsquotas=0; apsscraperconfig=0; apseksaccess=0; eksaccesspolicies=0; apsscraperlimits=0; apscwmetrics=0; publicaccess=0; iotvariables=0; globalkeys=0; kmswindows=0; catokens=0; stslimits=0; slrrecordings=0; slrdocs=0; slrrefusals=0; resourcepolicies=0; accessdenied=0; iamquotas=0; tagpolicytypes=0; streamviewtype=0; s3policyrefusals=0; sampolicies=0; principaltypes=0; deniedforms=0; sfnintegrations=0; schedulertargets=0; schedulerunsupported=0; snssourceowner=0; lambdaconditions=0; snsdefaultpolicy=0; controlcatalog=0; \
 	changed="$(strip $(CHANGED))"; \
 	if [ -n "$(CHANGED_FILE)" ]; then changed=$$(cat "$(CHANGED_FILE)") || exit 1; fi; \
 	modules=$$(for path in $$changed; do case "$$path" in */test_*.py) ;; tools/*.py) echo "$$path";; esac; done); \
@@ -1871,6 +1893,9 @@ iam-data-verify: ## CI gate (online): every vendored IAM file must still match A
 	if covers "$(TAG_POLICY_RESOURCE_TYPES_PATHS)" "the resource types tag policies take"; then \
 		$(MAKE) --no-print-directory tag-policy-resource-types-verify || tagpolicytypes=$$?; \
 	fi; \
+	if covers "$(REDSHIFT_ROLE_TRUST_PATHS)" "what Amazon Redshift assumes a role with"; then \
+		$(MAKE) --no-print-directory redshift-role-trust-verify || redshifttrust=$$?; \
+	fi; \
 	if covers "$(SAM_POLICIES_PATHS)" "the policies the SAM translator writes"; then \
 		$(MAKE) --no-print-directory sam-policies-verify || sampolicies=$$?; \
 	fi; \
@@ -1917,7 +1942,7 @@ iam-data-verify: ## CI gate (online): every vendored IAM file must still match A
 			|| [ $$kmswindows -ne 0 ] || [ $$catokens -ne 0 ] || [ $$stslimits -ne 0 ] \
 			|| [ $$slrrecordings -ne 0 ] || [ $$slrdocs -ne 0 ] \
 			|| [ $$slrrefusals -ne 0 ] || [ $$resourcepolicies -ne 0 ] || [ $$accessdenied -ne 0 ] || [ $$iamquotas -ne 0 ] \
-			|| [ $$tagpolicytypes -ne 0 ] || [ $$controlcatalog -ne 0 ] \
+			|| [ $$tagpolicytypes -ne 0 ] || [ $$controlcatalog -ne 0 ] || [ $$redshifttrust -ne 0 ] \
 			|| [ $$s3policyrefusals -ne 0 ] || [ $$sampolicies -ne 0 ] || [ $$streamviewtype -ne 0 ] \
 			|| [ $$principaltypes -ne 0 ] || [ $$deniedforms -ne 0 ] \
 			|| [ $$sfnintegrations -ne 0 ] || [ $$schedulertargets -ne 0 ] || [ $$schedulerunsupported -ne 0 ] || [ $$snssourceowner -ne 0 ] || [ $$lambdaconditions -ne 0 ] \
@@ -1976,6 +2001,7 @@ iam-data-verify: ## CI gate (online): every vendored IAM file must still match A
 		if [ $$controlcatalog -ne 0 ]; then echo "       the ontology of AWS Control Catalog, see its message above"; fi; \
 		if [ $$iamquotas -ne 0 ]; then echo "       IAM's quotas and character limits, see its message above"; fi; \
 		if [ $$tagpolicytypes -ne 0 ]; then echo "       the resource types tag policies take, see its message above"; fi; \
+		if [ $$redshifttrust -ne 0 ]; then echo "       what Amazon Redshift assumes a role with, see its message above"; fi; \
 		if [ $$sampolicies -ne 0 ]; then echo "       the policies the SAM translator writes, see its message above"; fi; \
 		if [ $$s3policyrefusals -ne 0 ]; then echo "       what S3 answers a policy it refuses, see its message above"; fi; \
 		if [ $$streamviewtype -ne 0 ]; then echo "       what a DynamoDB stream allows of its view type, see its message above"; fi; \

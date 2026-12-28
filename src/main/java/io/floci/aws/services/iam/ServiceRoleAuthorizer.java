@@ -67,6 +67,12 @@ public class ServiceRoleAuthorizer {
      */
     public Optional<String> refusal(String roleArn, String accountId, String servicePrincipal,
                                     String sourceArn, List<Permission> permissions) {
+        return refusal(roleArn, accountId, ServiceCaller.of(servicePrincipal, sourceArn, accountId), permissions);
+    }
+
+    /** As {@link #refusal(String, String, String, String, List)}, for a service whose call says more of itself. */
+    public Optional<String> refusal(String roleArn, String accountId, ServiceCaller caller,
+                                    List<Permission> permissions) {
         if (!enforces()) {
             return Optional.empty();
         }
@@ -88,21 +94,20 @@ public class ServiceRoleAuthorizer {
         if (role.isEmpty()) {
             return Optional.of("The role " + roleArn + " does not exist.");
         }
-        if (!trustEvaluator.allowsService(role.get(), servicePrincipal,
-                sourceArn, accountId)) {
-            return Optional.of("The role " + roleArn + " does not trust " + servicePrincipal + ".");
+        if (!trustEvaluator.allowsService(role.get(), caller)) {
+            return Optional.of("The role " + roleArn + " does not trust " + caller.description() + ".");
         }
         if (permissions.isEmpty()) {
             return Optional.empty();
         }
-        CallerContext caller = iamService.resolvePrincipalContext(role.get().getArn());
+        CallerContext roleContext = iamService.resolvePrincipalContext(role.get().getArn());
         List<List<String>> scpLevels = scpProvider.isResolvable()
                 ? scpProvider.get().effectiveScpLevels(accountId) : null;
         if (scpLevels != null) {
-            caller = caller.withScpLevels(scpLevels);
+            roleContext = roleContext.withScpLevels(scpLevels);
         }
         for (Permission permission : permissions) {
-            if (evaluate(caller, role.get().getArn(), accountId, permission) != Decision.ALLOW) {
+            if (evaluate(roleContext, role.get().getArn(), accountId, permission) != Decision.ALLOW) {
                 return Optional.of("The role " + roleArn + " is not authorized to perform "
                         + permission.action() + " on " + permission.resourceArn() + ".");
             }

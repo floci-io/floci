@@ -3315,7 +3315,7 @@ class IamRequestResourceEnforcementIntegrationTest {
     @Test
     void aDataApiRequestIsCheckedOnTheClusterOrWorkgroupItNames() {
         when(runtime.start(any(String.class), any(String.class), any(String.class), any(String.class),
-                any(String.class), any(String.class), any(Endpoint.class), anyBoolean(), any()))
+                any(String.class), any(String.class), any(Endpoint.class), anyBoolean(), any(), any()))
                 .thenReturn(new RedshiftServerlessRuntime.Backend("127.0.0.1", 55432));
         String name = "res-wg-" + suffix();
         String arn = createWorkgroup(name);
@@ -3350,7 +3350,7 @@ class IamRequestResourceEnforcementIntegrationTest {
     @Test
     void aRedshiftServerlessResourceTagConditionReadsTheTagsOfTheNamespaceAndTheWorkgroup() {
         when(runtime.start(any(String.class), any(String.class), any(String.class), any(String.class),
-                any(String.class), any(String.class), any(Endpoint.class), anyBoolean(), any()))
+                any(String.class), any(String.class), any(Endpoint.class), anyBoolean(), any(), any()))
                 .thenReturn(new RedshiftServerlessRuntime.Backend("127.0.0.1", 55432));
         String tagged = "res-tag-rss-" + suffix();
         String other = "res-tag-rss-" + suffix();
@@ -3378,7 +3378,7 @@ class IamRequestResourceEnforcementIntegrationTest {
     @Test
     void redshiftServerlessCredentialsAreCheckedOnTheWorkgroupTheRequestNamesAlone() {
         when(runtime.start(any(String.class), any(String.class), any(String.class), any(String.class),
-                any(String.class), any(String.class), any(Endpoint.class), anyBoolean(), any()))
+                any(String.class), any(String.class), any(Endpoint.class), anyBoolean(), any(), any()))
                 .thenReturn(new RedshiftServerlessRuntime.Backend("127.0.0.1", 55432));
         when(runtime.issueCredential(any(), any(), any(), any(), anyInt()))
                 .thenAnswer(invocation -> new TempCredential("admin", "temporary-password",

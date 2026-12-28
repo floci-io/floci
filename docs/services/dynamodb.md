@@ -97,6 +97,14 @@ table of that name, the one DynamoDB acts on.
   page also gives the CloudWatch Logs actions on the `/aws-dynamodb/*` log groups: Floci writes no import log, so
   none is checked. An export's files are written under the bucket's default encryption, not the request's
   `S3SseAlgorithm` and `S3SseKmsKeyId`.
+- A bucket another account owns is read and written as the guide's cross-account steps set it up: the request names
+  the bucket's owner in `S3BucketOwner` ("For an Amazon S3 bucket in another account, set S3BucketOwner"), which
+  otherwise is the caller's account ("DynamoDB sends x-amz-expected-bucket-owner, which defaults to the caller's
+  account"), and each request on the bucket is decided across accounts: "If another account owns a bucket, the
+  caller's identity policy and the bucket policy must both allow the access". A bucket without a policy grants the
+  caller nothing. A bulk put items operation, an import or an export on a bucket whose owner is not the one expected,
+  or whose policy does not grant the caller, ends `FAILED` with `S3AccessDenied`. A bucket name reaches another
+  account's bucket only with `floci.services.s3.global-bucket-namespace` on.
 - "DynamoDB checks the caller's permissions again while the operation runs": before reading each input object, the
   operation asks again what its start decided, against the caller's policies as they are then: `dynamodb:BulkPutItems`
   on the table, then, for a table under a customer managed key, `kms:Decrypt` on the key through DynamoDB. A caller
@@ -918,7 +926,7 @@ aws dynamodb describe-import \
 aws dynamodb list-imports --endpoint-url $AWS_ENDPOINT_URL
 ```
 
-The import reads every object under the key prefix. Point it at the `data/` prefix of an export with `--input-compression-type GZIP` to load an export back. Floci does not evaluate bucket policies, so a bucket another account owns, or an `S3BucketOwner` that is not the bucket's owner, fails the import with `S3AccessDenied`, as AWS does without a policy grant. The table stays in `CREATING` until the import finishes, then becomes `ACTIVE`. `DeleteTable` and `UpdateTable` return `ResourceInUseException` while the table is `CREATING`. Item calls such as `GetItem`, `PutItem`, `Query` and `Scan` return `ResourceNotFoundException` until the table is `ACTIVE`, as on AWS. A line that is not valid DynamoDB JSON, is not valid UTF-8, or does not match the key schema is skipped and counted in `ErrorCount`. An object that cannot be read, for example a plain file under a `GZIP` import, an archived or SSE-C object, or one with a line longer than 2,097,152 bytes, is skipped and counted as one error. Keys ending in `/` are skipped. A missing bucket or an empty prefix ends the import as `FAILED` with a `FailureCode`. A reused `ClientToken` with different parameters returns `ImportConflictException`.
+The import reads every object under the key prefix. Point it at the `data/` prefix of an export with `--input-compression-type GZIP` to load an export back. A bucket whose owner is not the request's `S3BucketOwner`, or the caller's account where it names none, fails the import with `S3AccessDenied`; under IAM enforcement the caller's policies and the bucket's decide the reads of another account's bucket. The table stays in `CREATING` until the import finishes, then becomes `ACTIVE`. `DeleteTable` and `UpdateTable` return `ResourceInUseException` while the table is `CREATING`. Item calls such as `GetItem`, `PutItem`, `Query` and `Scan` return `ResourceNotFoundException` until the table is `ACTIVE`, as on AWS. A line that is not valid DynamoDB JSON, is not valid UTF-8, or does not match the key schema is skipped and counted in `ErrorCount`. An object that cannot be read, for example a plain file under a `GZIP` import, an archived or SSE-C object, or one with a line longer than 2,097,152 bytes, is skipped and counted as one error. Keys ending in `/` are skipped. A missing bucket or an empty prefix ends the import as `FAILED` with a `FailureCode`. A reused `ClientToken` with different parameters returns `ImportConflictException`.
 
 Deviations from AWS: only `InputFormat` `DYNAMODB_JSON` with `InputCompressionType` `NONE` or `GZIP` is accepted. `CSV`, `ION` and `ZSTD` are rejected with a `ValidationException`.
 
@@ -969,20 +977,18 @@ tier in a Region (`LimitExceededException`). A `ClientToken` reused within 8 hou
 operation stops before its next record and ends `CANCELLED` with `FailureCode` `RequestCancelled`. Cancelling an
 operation that already ended returns the status it ended in. A missing input bucket fails the operation with
 `S3NoSuchBucket`, an empty prefix with `ValidationException`, and a table deleted (or deleted and created again under
-the same name) with `DynamoDBResourceNotFoundException`. An input or output bucket another account owns, or an
-`S3BucketOwner` other than the bucket's owner, fails it with `S3AccessDenied`. An emulator reset stops running
-operations before it clears them.
+the same name) with `DynamoDBResourceNotFoundException`. An input or output bucket whose owner is not its
+`S3BucketOwner`, or the caller's account where it names none, fails it with `S3AccessDenied`. An emulator reset stops
+running operations before it clears them.
 
 Deviations from AWS: only `InputFormat` `DYNAMODB_JSON` with `InputCompressionType` `NONE` or `GZIP` is accepted;
 `ION` and `ZSTD` are rejected with a `ValidationException`. `MaxWriteRequestUnits` and `PerformanceTier` are stored
 and reported but do not change how fast Floci writes. `BulkOperationUsage` is not reported. The object count, object
-size and total size quotas are not enforced, and global tables are not refused. Another account's bucket is refused
-even when its bucket policy grants the caller, where AWS reads and writes it when the caller's policies and the
-bucket's both allow it. A table's customer managed key that KMS no longer uses ends the operation with
-`KmsAccessDeniedException` when it is checked again, as the start refuses it with `AccessDenied`, and so does an input
-or output object's, where the guide's failure codes also list `KmsDisabledException`, `KmsNotFoundException`,
-`KmsInvalidKeyUsageException` and `KmsInvalidStateException` for a key DynamoDB cannot use. Reports are written once,
-when the operation ends, instead of while it runs.
+size and total size quotas are not enforced, and global tables are not refused. A table's customer managed key that
+KMS no longer uses ends the operation with `KmsAccessDeniedException` when it is checked again, as the start refuses it
+with `AccessDenied`, and so does an input or output object's, where the guide's failure codes also list
+`KmsDisabledException`, `KmsNotFoundException`, `KmsInvalidKeyUsageException` and `KmsInvalidStateException` for a key
+DynamoDB cannot use. Reports are written once, when the operation ends, instead of while it runs.
 
 ## Replica auto scaling
 

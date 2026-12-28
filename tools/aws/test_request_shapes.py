@@ -20,6 +20,7 @@ from pathlib import Path
 import pytest
 
 import regen_account_shapes
+import regen_acm_shapes
 import regen_amp_shapes
 import regen_amplify_shapes
 import regen_amplifyuibuilder_shapes
@@ -36,6 +37,7 @@ import regen_codeartifact_shapes
 import regen_cognito_identity_shapes
 import regen_control_catalog_shapes
 import regen_cur_shapes
+import regen_detective_shapes
 import regen_dynamodb_shapes
 import regen_dynamodbstreams_shapes
 import regen_ecr_shapes
@@ -541,6 +543,7 @@ def test_build_constraints_output_is_stable():
      {"prepare": regen_iam_shapes.prepare}),
     (regen_sts_shapes, "sts/2011-06-15", "sts-request-shapes.json", {"extend": regen_sts_shapes.readings}),
     (regen_account_shapes, "account/2021-02-01", "account-request-shapes.json", {}),
+    (regen_acm_shapes, "acm/2015-12-08", "acm-request-shapes.json", {"prepare": regen_acm_shapes.prepare}),
     (regen_bcm_data_exports_shapes, "bcm-data-exports/2023-11-26", "bcm-data-exports-request-shapes.json", {}),
     (regen_identitystore_shapes, "identitystore/2020-06-15", "identitystore-request-shapes.json", {}),
     (regen_cognito_identity_shapes, "cognito-identity/2014-06-30", "cognito-identity-request-shapes.json", {}),
@@ -551,6 +554,8 @@ def test_build_constraints_output_is_stable():
     (regen_cloudmap_shapes, "servicediscovery/2017-03-14", "cloudmap-request-shapes.json", {}),
     (regen_sesv2_multi_region_endpoint_shapes, "sesv2/2019-09-27",
      "sesv2-multi-region-endpoint-request-shapes.json", {}),
+    (regen_detective_shapes, "detective/2018-10-26", "detective-request-shapes.json",
+     {"prepare": r.widen_partition_and_region}),
     (regen_appintegrations_shapes, "appintegrations/2020-07-29", "appintegrations-request-shapes.json",
      {"prepare": r.widen_partition_and_region}),
     (regen_cloudcontrol_shapes, "cloudcontrol/2021-09-30", "cloudcontrol-request-shapes.json",
@@ -687,6 +692,7 @@ def test_the_amplify_enums_take_the_recorded_order_and_refuse_a_stale_one():
     regen_lambda_microvm_shapes,
     regen_lambda_event_source_mapping_shapes,
     regen_account_shapes,
+    regen_acm_shapes,
     regen_bcm_data_exports_shapes,
     regen_identitystore_shapes,
     regen_cognito_identity_shapes,
@@ -694,6 +700,7 @@ def test_the_amplify_enums_take_the_recorded_order_and_refuse_a_stale_one():
     regen_marketplace_discovery_shapes,
     regen_cloudmap_shapes,
     regen_sesv2_multi_region_endpoint_shapes,
+    regen_detective_shapes,
     regen_appintegrations_shapes,
     regen_rum_shapes,
     regen_servicequotas_shapes,

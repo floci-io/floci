@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.DatabaseSecretCredentials;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.services.iam.ServiceCaller;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer.Permission;
 import io.floci.aws.services.secretsmanager.RoleSecretReader.Failure;
@@ -45,7 +46,7 @@ class RoleSecretReaderTest {
     void setUp() {
         secretsManager = mock(SecretsManagerService.class);
         authorizer = mock(ServiceRoleAuthorizer.class);
-        when(authorizer.refusal(any(), any(), any(), isNull(), anyList())).thenReturn(Optional.empty());
+        when(authorizer.refusal(any(), any(), any(ServiceCaller.class), anyList())).thenReturn(Optional.empty());
         reader = new RoleSecretReader(secretsManager, authorizer, JacksonConfig.jsonMapper());
     }
 
@@ -68,7 +69,7 @@ class RoleSecretReaderTest {
         assertEquals("db.local", read.value().path("host").asString());
         assertEquals(new DatabaseSecretCredentials("svc", "pw"), read.credentials());
         assertFalse(read.toString().contains("pw"));
-        verify(authorizer).refusal(eq(ROLE), eq(ACCOUNT), eq(PRINCIPAL), isNull(),
+        verify(authorizer).refusal(eq(ROLE), eq(ACCOUNT), eq(ServiceCaller.of(PRINCIPAL, null, ACCOUNT)),
                 eq(List.of(new Permission("secretsmanager:GetSecretValue", SECRET))));
     }
 
@@ -84,7 +85,7 @@ class RoleSecretReaderTest {
     @Test
     void aRefusedRoleIsAccessDeniedBeforeTheValueIsRead() {
         secret("db", REGION, "{}");
-        when(authorizer.refusal(any(), any(), any(), isNull(), anyList())).thenReturn(Optional.of("not authorized"));
+        when(authorizer.refusal(any(), any(), any(ServiceCaller.class), anyList())).thenReturn(Optional.of("not authorized"));
 
         SecretReadException error = assertThrows(SecretReadException.class,
                 () -> reader.read(ROLE, ACCOUNT, PRINCIPAL, "db", REGION));

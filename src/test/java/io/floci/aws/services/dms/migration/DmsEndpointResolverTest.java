@@ -6,6 +6,7 @@ import io.floci.aws.core.common.docker.ContainerLifecycleManager.EndpointInfo;
 import io.floci.aws.services.dms.migration.DmsEndpointResolver.EndpointException;
 import io.floci.aws.services.dms.migration.DmsEndpointResolver.RedshiftTarget;
 import io.floci.aws.services.dms.migration.DmsEndpointResolver.SourceDatabase;
+import io.floci.aws.services.iam.ServiceCaller;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.floci.aws.services.rds.RdsEndpointLocator;
 import io.floci.aws.services.rds.RdsService;
@@ -76,7 +77,7 @@ class DmsEndpointResolverTest {
         openedWith = new AtomicReference<>();
         when(rdsService.listDbInstances(isNull(), any())).thenReturn(List.of());
         when(rdsService.listDbClusters(isNull(), any())).thenReturn(List.of());
-        when(authorizer.refusal(any(), any(), any(), isNull(), anyList())).thenReturn(Optional.empty());
+        when(authorizer.refusal(any(), any(), any(ServiceCaller.class), anyList())).thenReturn(Optional.empty());
         RdsBackendConnector connector = new RdsBackendConnector(gate, backendEndpoints,
                 (engine, endpoint, database, username, password) -> {
                     openedWith.set(endpoint.host() + ":" + endpoint.port() + "/" + database + " as " + username
@@ -160,14 +161,14 @@ class DmsEndpointResolverTest {
 
         assertEquals("svc", source.username());
         assertEquals("fromSecret", source.password());
-        verify(authorizer).refusal(eq(ROLE), eq(ACCOUNT), eq("dms.amazonaws.com"), isNull(),
+        verify(authorizer).refusal(eq(ROLE), eq(ACCOUNT), eq(ServiceCaller.of("dms.amazonaws.com", null, ACCOUNT)),
                 eq(List.of(new ServiceRoleAuthorizer.Permission("secretsmanager:GetSecretValue", SECRET))));
     }
 
     @Test
     void aSecretTheAccessRoleMayNotReadIsRefusedBeforeItIsRead() {
         secret("{\"username\":\"svc\",\"password\":\"pw\"}");
-        when(authorizer.refusal(any(), any(), any(), isNull(), anyList()))
+        when(authorizer.refusal(any(), any(), any(ServiceCaller.class), anyList()))
                 .thenReturn(Optional.of("not authorized to perform secretsmanager:GetSecretValue"));
         Run run = new Run(endpoint("{\"EndpointArn\":\"arn:src\",\"ServerName\":\"localhost\",\"Port\":15432,"
                 + "\"DatabaseName\":\"shop\",\"PostgreSQLSettings\":{\"SecretsManagerSecretId\":\"" + SECRET + "\","
@@ -187,7 +188,7 @@ class DmsEndpointResolverTest {
                 + "\"SecretsManagerAccessRoleArn\":\"" + ROLE + "\"}}"), null, endpoint("{}"), null);
 
         assertEquals("svc", resolver.resolvePostgresSource(run).username());
-        verify(authorizer).refusal(eq(ROLE), eq(ACCOUNT), eq("dms.amazonaws.com"), isNull(),
+        verify(authorizer).refusal(eq(ROLE), eq(ACCOUNT), eq(ServiceCaller.of("dms.amazonaws.com", null, ACCOUNT)),
                 eq(List.of(new ServiceRoleAuthorizer.Permission("secretsmanager:GetSecretValue", SECRET))));
     }
 

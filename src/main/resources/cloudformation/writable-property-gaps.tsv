@@ -41,7 +41,6 @@ AWS::ApiGatewayV2::Route	ApiKeyRequired	accepted and ignored
 AWS::ApiGatewayV2::Route	ModelSelectionExpression	accepted and ignored
 AWS::ApiGatewayV2::Route	OperationName	accepted and ignored
 AWS::ApiGatewayV2::Route	RequestModels	accepted and ignored
-AWS::ApiGatewayV2::Route	RequestParameters	accepted and ignored
 AWS::ApiGatewayV2::Route	RouteResponseSelectionExpression	accepted and ignored
 AWS::ApiGatewayV2::Stage	AccessLogSettings	accepted and ignored
 AWS::ApiGatewayV2::Stage	ClientCertificateId	accepted and ignored

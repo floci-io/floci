@@ -705,8 +705,7 @@ public class RedshiftDataService implements Resettable, StoredResourceArns {
         ParsedSql parsed = RedshiftDataSqlParameters.parse(RedshiftSqlInterceptor.rewrite(rewritten));
         boolean udfPrepared = false;
         if (preparation != null && context != null) {
-            SpectrumSession session = new SpectrumSession(context.accountId(), context.clusterKey(), context.databaseName(),
-                    context.iamRoleArns(), !connection.getAutoCommit());
+            SpectrumSession session = context.withTransaction(!connection.getAutoCommit());
             try {
                 RedshiftDataBackendSql backend = new RedshiftDataBackendSql(connection, execution);
                 Optional<String> showModel = preparation.rewriteShowModel(sql, session, backend);
@@ -729,9 +728,8 @@ public class RedshiftDataService implements Resettable, StoredResourceArns {
                         if (!autoCommit) {
                             connection.setAutoCommit(false);
                         }
-                        preparation.prepareExternalFunctions(parsed.sql(), new SpectrumSession(context.accountId(),
-                                context.clusterKey(), context.databaseName(), context.iamRoleArns(),
-                                !connection.getAutoCommit()), backend, positional, null);
+                        preparation.prepareExternalFunctions(parsed.sql(),
+                                context.withTransaction(!connection.getAutoCommit()), backend, positional, null);
                     }
                 } else if (parsed.parameterOrder().isEmpty()) {
                     handled = preparation.prepare(parsed.sql(), session, backend);

@@ -1,9 +1,11 @@
 package io.floci.aws.services.apigatewayv2.model;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.util.List;
+import java.util.Map;
 
 @RegisterForReflection
 @JsonIgnoreProperties(ignoreUnknown = true)
@@ -15,6 +17,9 @@ public class Route {
     private List<String> authorizationScopes;
     private String target; // integrations/{integrationId}
     private String routeResponseSelectionExpression;
+    /** The request parameters the route declares, by their key, such as {@code route.request.querystring.id}. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private Map<String, ParameterConstraints> requestParameters;
 
     public Route() {}
 
@@ -38,4 +43,14 @@ public class Route {
 
     public String getRouteResponseSelectionExpression() { return routeResponseSelectionExpression; }
     public void setRouteResponseSelectionExpression(String routeResponseSelectionExpression) { this.routeResponseSelectionExpression = routeResponseSelectionExpression; }
+
+    public Map<String, ParameterConstraints> getRequestParameters() { return requestParameters; }
+    public void setRequestParameters(Map<String, ParameterConstraints> requestParameters) {
+        this.requestParameters = requestParameters;
+    }
+
+    /** Whether a request must carry the parameter; null when the route does not say. */
+    @RegisterForReflection
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public record ParameterConstraints(Boolean required) {}
 }

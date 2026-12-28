@@ -6099,9 +6099,12 @@ public class DynamoDbService implements AccountPurgeable {
     }
 
     /**
-     * AWS puts an incremental export's data files in a data folder that all its exports share. A bucket another account
-     * owns, or one whose owner is not the request's {@code S3BucketOwner}, is refused before anything is written, as a
-     * bulk put items operation's output is ({@link DynamoDbS3InputReader#ownedByCaller}).
+     * AWS puts an incremental export's data files in a data folder that all its exports share. A bucket whose owner is
+     * not the request's {@code S3BucketOwner}, the caller's account where it names none, is refused before anything is
+     * written, as a bulk put items operation's output is ({@link DynamoDbS3InputReader#ownedByExpectedOwner}): the
+     * export page says "If you need to write to an Amazon S3 bucket that is in another account or you don't have
+     * permissions to write to, the Amazon S3 bucket owner must add a bucket policy to allow you to export from
+     * DynamoDB to that bucket", which each write, decided as the caller across accounts, asks for.
      */
     private void runExport(ExportDescription desc, List<JsonNode> snapshot, String exportArn, ExportTarget target) {
         try {
@@ -6114,7 +6117,7 @@ public class DynamoDbService implements AccountPurgeable {
             boolean incremental = desc.getIncrementalExportSpecification() != null;
 
             try {
-                if (!new DynamoDbS3InputReader(s3Service).ownedByCaller(s3Bucket, desc.getS3BucketOwner(),
+                if (!new DynamoDbS3InputReader(s3Service).ownedByExpectedOwner(s3Bucket, desc.getS3BucketOwner(),
                         regionResolver.getAccountId())) {
                     throw new AwsException("AccessDenied", DynamoDbS3InputReader.ACCESS_DENIED, 403);
                 }

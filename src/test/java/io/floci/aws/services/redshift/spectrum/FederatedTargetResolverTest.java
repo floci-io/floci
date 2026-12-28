@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.EndpointInfo;
+import io.floci.aws.services.iam.ServiceCaller;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.floci.aws.services.rds.RdsEndpointLocator;
 import io.floci.aws.services.rds.RdsService;
@@ -15,6 +16,7 @@ import io.floci.aws.services.rds.model.DbCluster;
 import io.floci.aws.services.rds.model.DbClusterEndpoint;
 import io.floci.aws.services.rds.model.DbEndpoint;
 import io.floci.aws.services.rds.model.DbInstance;
+import io.floci.aws.services.redshift.proxy.RedshiftRoleCaller;
 import io.floci.aws.services.redshift.spectrum.FederatedTargetResolver.ResolvedBackend;
 import io.floci.aws.services.secretsmanager.RoleSecretReader;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
@@ -43,6 +45,7 @@ import static org.mockito.Mockito.when;
 
 class FederatedTargetResolverTest {
     private static final String ACCOUNT = "000000000000";
+    private static final RedshiftRoleCaller CALLER = new RedshiftRoleCaller(ACCOUNT, null);
     private static final String REGION = "us-east-1";
     private static final String ROLE = "arn:aws:iam::000000000000:role/R";
     private static final String SECRET_ARN = "arn:aws:secretsmanager:us-east-1:000000000000:secret:db-AbCdEf";
@@ -66,7 +69,7 @@ class FederatedTargetResolverTest {
         openedUrl = new AtomicReference<>();
         openedProps = new AtomicReference<>();
 
-        when(authorizer.refusal(any(), any(), any(), isNull(), anyList())).thenReturn(Optional.empty());
+        when(authorizer.refusal(any(), any(), any(ServiceCaller.class), anyList())).thenReturn(Optional.empty());
         SecretVersion secret = new SecretVersion();
         secret.setSecretString("{\"username\":\"pguser\",\"password\":\"pgpass\"}");
         when(secretsManager.getSecretValue(eq(SECRET_ARN), isNull(), isNull(), eq(REGION))).thenReturn(secret);
@@ -108,8 +111,7 @@ class FederatedTargetResolverTest {
         when(endpointResolver.resolveBackendEndpoint(instance.getDbInstanceArn(), DatabaseEngine.POSTGRES))
                 .thenReturn(new EndpointInfo("pg-backend.internal", 55432));
 
-        ResolvedBackend resolved = resolver.resolve(binding(FederatedEngine.POSTGRES, "localhost", 15432),
-                ACCOUNT, REGION);
+        ResolvedBackend resolved = resolver.resolve(binding(FederatedEngine.POSTGRES, "localhost", 15432), CALLER, REGION);
         assertThat(resolved.runtimeId(), equalTo(instance.getDbInstanceArn()));
         assertThat(resolved.username(), equalTo("pguser"));
 
@@ -139,8 +141,7 @@ class FederatedTargetResolverTest {
         when(endpointResolver.resolveBackendEndpoint(cluster.getDbClusterArn(), DatabaseEngine.MYSQL))
                 .thenReturn(new EndpointInfo("my-backend.internal", 53306));
 
-        ResolvedBackend resolved = resolver.resolve(binding(FederatedEngine.MYSQL, "aurora-my.local", 13306),
-                ACCOUNT, REGION);
+        ResolvedBackend resolved = resolver.resolve(binding(FederatedEngine.MYSQL, "aurora-my.local", 13306), CALLER, REGION);
         assertThat(resolved.engine(), equalTo(DatabaseEngine.MYSQL));
 
         try (RdsBackendConnector.BackendConnection handle = resolver.openConnection(resolved)) {
@@ -173,21 +174,21 @@ class FederatedTargetResolverTest {
                 .thenReturn(new RdsService.ClusterEndpointPage(List.of(custom), null));
 
         ResolvedBackend byReader = resolver.resolve(
-                binding(FederatedEngine.POSTGRES, "aurora-reader.local", 25432), ACCOUNT, REGION);
+                binding(FederatedEngine.POSTGRES, "aurora-reader.local", 25432), CALLER, REGION);
         assertThat(byReader.runtimeId(), equalTo(cluster.getDbClusterArn()));
 
         ResolvedBackend byCustom = resolver.resolve(
-                binding(FederatedEngine.POSTGRES, "reporting.custom.local", 25432), ACCOUNT, REGION);
+                binding(FederatedEngine.POSTGRES, "reporting.custom.local", 25432), CALLER, REGION);
         assertThat(byCustom.runtimeId(), equalTo(cluster.getDbClusterArn()));
     }
 
     @Test
     void rejectsUnauthorizedIamRoleWithSqlState42501() {
-        when(authorizer.refusal(eq(ROLE), eq(ACCOUNT), eq(ServicePrincipals.of("redshift")), isNull(), anyList()))
+        when(authorizer.refusal(eq(ROLE), eq(ACCOUNT), eq(ServiceCaller.of(ServicePrincipals.of("redshift"), null, ACCOUNT)), anyList()))
                 .thenReturn(Optional.of("Role is not authorized to read secret"));
 
         SpectrumSqlException error = assertThrows(SpectrumSqlException.class,
-                () -> resolver.resolve(binding(FederatedEngine.POSTGRES, "localhost", 5432), ACCOUNT, REGION));
+                () -> resolver.resolve(binding(FederatedEngine.POSTGRES, "localhost", 5432), CALLER, REGION));
 
         assertThat(error.sqlState(), equalTo("42501"));
         assertThat(error.getMessage(), containsString("not authorized"));
@@ -203,17 +204,17 @@ class FederatedTargetResolverTest {
         when(rdsService.connectablePort(mysql)).thenReturn(13306);
 
         SpectrumSqlException mismatch = assertThrows(SpectrumSqlException.class,
-                () -> resolver.resolve(binding(FederatedEngine.POSTGRES, "mysql.local", 13306), ACCOUNT, REGION));
+                () -> resolver.resolve(binding(FederatedEngine.POSTGRES, "mysql.local", 13306), CALLER, REGION));
         assertThat(mismatch.sqlState(), equalTo("0A000"));
 
         SpectrumSqlException missing = assertThrows(SpectrumSqlException.class,
-                () -> resolver.resolve(binding(FederatedEngine.POSTGRES, "unknown.local", 5432), ACCOUNT, REGION));
+                () -> resolver.resolve(binding(FederatedEngine.POSTGRES, "unknown.local", 5432), CALLER, REGION));
         assertThat(missing.sqlState(), equalTo("08001"));
 
         when(secretsManager.getSecretValue(eq(SECRET_ARN), isNull(), isNull(), eq(REGION)))
                 .thenThrow(new AwsException("ResourceNotFoundException", "Secret not found", 404));
         SpectrumSqlException secretErr = assertThrows(SpectrumSqlException.class,
-                () -> resolver.resolve(binding(FederatedEngine.POSTGRES, "localhost", 5432), ACCOUNT, REGION));
+                () -> resolver.resolve(binding(FederatedEngine.POSTGRES, "localhost", 5432), CALLER, REGION));
         assertThat(secretErr.sqlState(), equalTo("08001"));
     }
 
@@ -226,7 +227,7 @@ class FederatedTargetResolverTest {
         when(rdsService.connectablePort(creating)).thenThrow(new NullPointerException("endpoint is null"));
 
         SpectrumSqlException missing = assertThrows(SpectrumSqlException.class,
-                () -> resolver.resolve(binding(FederatedEngine.POSTGRES, "localhost", 5432), ACCOUNT, REGION));
+                () -> resolver.resolve(binding(FederatedEngine.POSTGRES, "localhost", 5432), CALLER, REGION));
         assertThat(missing.sqlState(), equalTo("08001"));
 
         RdsBackendGate.Lease lease = mock(RdsBackendGate.Lease.class);
@@ -257,8 +258,7 @@ class FederatedTargetResolverTest {
         when(rdsService.connectablePort(euInstance)).thenReturn(5432);
         when(rdsService.instanceBackendRuntimeId(euInstance)).thenReturn(euInstance.getDbInstanceArn());
 
-        ResolvedBackend resolved = resolver.resolve(binding(FederatedEngine.POSTGRES, euHost, 5432),
-                ACCOUNT, REGION);
+        ResolvedBackend resolved = resolver.resolve(binding(FederatedEngine.POSTGRES, euHost, 5432), CALLER, REGION);
         assertThat(resolved.runtimeId(), equalTo(euInstance.getDbInstanceArn()));
 
         DbCluster cluster = new DbCluster();
@@ -272,8 +272,7 @@ class FederatedTargetResolverTest {
                 .thenThrow(new AwsException("AccessDeniedException", "Not allowed", 403));
 
         SpectrumSqlException describeError = assertThrows(SpectrumSqlException.class,
-                () -> resolver.resolve(binding(FederatedEngine.POSTGRES, "other.custom.local", 5432),
-                        ACCOUNT, REGION));
+                () -> resolver.resolve(binding(FederatedEngine.POSTGRES, "other.custom.local", 5432), CALLER, REGION));
         assertThat(describeError.sqlState(), equalTo("42501"));
     }
 }
