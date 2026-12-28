@@ -26,6 +26,12 @@
       "db.application": [
         "db.application.name"
       ],
+      "db.execution_plan": [
+        "db.execution_plan.id"
+      ],
+      "db.query": [
+        "db.query.id"
+      ],
       "db.sql": [
         "db.sql.db_id",
         "db.sql.id",
