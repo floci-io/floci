@@ -1771,6 +1771,40 @@ def test_a_create_makes_each_type_its_action_requires_that_its_request_names_non
     assert r.with_required_made([], "ec2:DisassociateIamInstanceProfile", {"instance"}) == []
 
 
+def test_a_create_does_not_make_what_it_may_make_its_own_from():
+    source = {"type": "ipam-pool", "fill": {"IpamPoolId": "SourceIpamPoolId"}}
+    scope = {"type": "ipam-scope", "fill": {"IpamScopeId": "IpamScopeId"}}
+    named = [dict(source, made=True), scope]
+    pool = {"type": "ipam-pool", "fill": {}, "made": True}
+
+    def models(answered: str, *required: str) -> dict[str, dict]:
+        text = {"shape": "String"}
+        return {"ec2": {"metadata": {"protocol": "ec2"}, "operations": {
+            "CreateIpamPool": {"input": {"shape": "Request"}, "output": {"shape": "Result"}}}, "shapes": {
+                "String": {"type": "string"},
+                "Request": {"type": "structure", "required": list(required), "members": {"SourceIpamPoolId": text}},
+                "Result": {"type": "structure", "members": {"IpamPool": {"shape": "IpamPool"}}},
+                "IpamPool": {"type": "structure", "members": {"SourceIpamPoolId": text, answered: text}}}}}
+
+    def required_made(kinds: set[str], models: dict[str, dict]) -> list[dict]:
+        return r.with_required_made(named, "ec2:CreateIpamPool", kinds, models)
+
+    kinds = {"ipam-pool", "ipam-scope"}
+    assert required_made(kinds, models("IpamPoolId")) == [source, scope, pool]
+    # The reference requires no pool, every request names the source, or the answer gives no other pool.
+    assert required_made({"ipam-scope"}, models("IpamPoolId")) == named
+    assert required_made(kinds, models("IpamPoolId", "SourceIpamPoolId")) == named
+    assert required_made(kinds, models("State")) == named
+
+
+def test_the_vendored_table_checks_a_new_ipam_pool_beside_its_source():
+    resources = json.loads(r.OUTPUT.read_text(encoding="utf-8"))["operations"]["ec2:CreateIpamPool"]["resources"]
+    apis = {"apis": ["ec2/2016-11-15"]}
+    assert resources == [{"type": "ipam-pool", "fill": {"IpamPoolId": "SourceIpamPoolId"}, **apis},
+                         {"type": "ipam-scope", "fill": {"IpamScopeId": "IpamScopeId"}, **apis},
+                         {"type": "ipam-pool", "fill": {}, "made": True, **apis}]
+
+
 def test_the_vendored_table_checks_a_fleet_on_the_instances_it_launches():
     table = json.loads(r.OUTPUT.read_text(encoding="utf-8"))["operations"]
     assert {"type": "instance", "fill": {}, "made": True, "apis": ["ec2/2016-11-15"]} in \
