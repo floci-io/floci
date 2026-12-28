@@ -11,17 +11,21 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.athena.AthenaClient;
+import software.amazon.awssdk.services.athena.model.AthenaResponse;
 import software.amazon.awssdk.services.athena.model.Database;
 import software.amazon.awssdk.services.athena.model.DatabaseAttributes;
 import software.amazon.awssdk.services.athena.model.InvalidRequestException;
-import software.amazon.awssdk.services.athena.model.ListTableMetadataRequest;
+import software.amazon.awssdk.services.athena.model.ListDatabasesResponse;
 import software.amazon.awssdk.services.athena.model.ListTableMetadataResponse;
 import software.amazon.awssdk.services.athena.model.MetadataException;
 import software.amazon.awssdk.services.athena.model.TableMetadata;
+import software.amazon.awssdk.services.glue.GlueClient;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.function.BiConsumer;
+import java.util.function.BiFunction;
 import java.util.function.Consumer;
 
 import static io.floci.aws.services.athena.AthenaTableMetadataFixtures.LONGEST_PATTERN;
@@ -46,8 +50,9 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 @QuarkusTest
 class AthenaTableMetadataIntegrationTest {
 
-    private static final String ACCOUNT = "741648700007";
+    private static final String ACCOUNT = "741648700009";
     private static final String OTHER_ACCOUNT = "741648700008";
+    private static final List<List<String>> PAGES_OF_TWO = List.of(NAMES.subList(0, 2), NAMES.subList(2, 3));
 
     @BeforeAll
     static void configureRestAssured() {
@@ -112,7 +117,7 @@ class AthenaTableMetadataIntegrationTest {
 
     @Test
     void theRestRouteReadsTheExpressionFromItsQueryString() {
-        withTables((client, database) -> restListing(database, Map.of("Expression", VIEW_PATTERN))
+        withTables((client, database) -> restRead("/" + database + "/tables", Map.of("Expression", VIEW_PATTERN))
                 .body("TableMetadataList.Name", contains(VIEW)));
     }
 
@@ -122,31 +127,54 @@ class AthenaTableMetadataIntegrationTest {
             List<ListTableMetadataResponse> pages = client.listTableMetadataPaginator(request -> request
                     .catalogName(AthenaService.DEFAULT_CATALOG).databaseName(database).maxResults(2)).stream().toList();
 
-            assertEquals(List.of(NAMES.subList(0, 2), NAMES.subList(2, 3)),
-                    pages.stream().map(AthenaTableMetadataIntegrationTest::tableNames).toList());
+            assertEquals(PAGES_OF_TWO, pages.stream().map(AthenaTableMetadataIntegrationTest::tableNames).toList());
+        });
+    }
+
+    @Test
+    void sdkPagesTheDatabases() {
+        withDatabases(client -> {
+            for (DatabaseAttributes[] attributes : new DatabaseAttributes[][] {{}, {DatabaseAttributes.NAME}}) {
+                assertEquals(PAGES_OF_TWO, client.listDatabasesPaginator(request -> request
+                        .catalogName(AthenaService.DEFAULT_CATALOG).attributesToGet(attributes).maxResults(2)).stream()
+                        .map(AthenaTableMetadataIntegrationTest::databaseNames).toList());
+            }
         });
     }
 
     @Test
     void sdkReceivesTheRefusalOfATokenFromAnotherAccountOrRegion() {
-        withTables((client, database) -> {
-            ListTableMetadataRequest firstPage = ListTableMetadataRequest.builder()
-                    .catalogName(AthenaService.DEFAULT_CATALOG).databaseName(database).maxResults(2).build();
-            ListTableMetadataRequest nextPage = firstPage.toBuilder()
-                    .nextToken(client.listTableMetadata(firstPage).nextToken()).build();
-            assertEquals(NAMES.subList(2, 3), tableNames(client.listTableMetadata(nextPage)));
-
-            assertTokenRefused(OTHER_ACCOUNT, Region.US_EAST_1, nextPage);
-            assertTokenRefused(ACCOUNT, Region.EU_WEST_1, nextPage);
-        });
+        withTables((client, database) -> assertTokenRefusedElsewhere(client, database,
+                (caller, token) -> caller.listTableMetadata(request -> request
+                        .catalogName(AthenaService.DEFAULT_CATALOG).databaseName(database).maxResults(2)
+                        .nextToken(token))));
+        withDatabases(client -> assertTokenRefusedElsewhere(client, TABLE,
+                (caller, token) -> caller.listDatabases(request -> request
+                        .catalogName(AthenaService.DEFAULT_CATALOG).maxResults(2).nextToken(token))));
     }
 
-    /** Asserts that the account and Region refuse the token of {@code page}, for a database they hold too. */
-    private static void assertTokenRefused(String account, Region region, ListTableMetadataRequest page) {
-        GlueCatalogFixtures.withDatabase(account, region, page.databaseName(), glue -> {
-            try (AthenaClient client = AwsTestClients.create(AthenaClient.builder(), account, region)) {
+    /**
+     * Asserts that {@code client} continues with the token of its first page, which another account and another
+     * Region refuse while they hold {@code database} too. {@code list} asks a caller for the page after a token.
+     */
+    private static void assertTokenRefusedElsewhere(AthenaClient client, String database,
+                                                    BiFunction<AthenaClient, String, AthenaResponse> list) {
+        String token = nextToken(list.apply(client, null)).orElseThrow();
+        assertEquals(Optional.empty(), nextToken(list.apply(client, token)));
+
+        assertRefused(OTHER_ACCOUNT, Region.US_EAST_1, database, caller -> list.apply(caller, token));
+        assertRefused(ACCOUNT, Region.EU_WEST_1, database, caller -> list.apply(caller, token));
+    }
+
+    private static Optional<String> nextToken(AthenaResponse page) {
+        return page.getValueForField("NextToken", String.class);
+    }
+
+    private static void assertRefused(String account, Region region, String database, Consumer<AthenaClient> nextPage) {
+        GlueCatalogFixtures.withDatabase(account, region, database, glue -> {
+            try (AthenaClient caller = AwsTestClients.create(AthenaClient.builder(), account, region)) {
                 InvalidRequestException refused = assertThrows(InvalidRequestException.class,
-                        () -> client.listTableMetadata(page));
+                        () -> nextPage.accept(caller));
                 assertEquals("Invalid NextToken.", refused.awsErrorDetails().errorMessage());
             }
         });
@@ -154,23 +182,23 @@ class AthenaTableMetadataIntegrationTest {
 
     @Test
     void theRestRouteReadsThePageFromItsQueryString() {
-        withTables((client, database) -> {
-            String token = restListing(database, Map.of("MaxResults", 2))
-                    .body("TableMetadataList.Name", contains(NAMES.get(0), NAMES.get(1)))
-                    .extract().path("NextToken");
+        withTables((client, database) -> assertRestPages("/" + database + "/tables", "TableMetadataList.Name"));
+        withDatabases(client -> assertRestPages("", "DatabaseList.Name"));
+    }
 
-            restListing(database, Map.of("MaxResults", 2, "NextToken", token))
-                    .body("TableMetadataList.Name", contains(NAMES.get(2)))
-                    .body("$", not(hasKey("NextToken")));
-        });
+    /** Asserts that the route {@code path} below the databases gives {@link #NAMES} in two pages. */
+    private static void assertRestPages(String path, String names) {
+        String token = restRead(path, Map.of("MaxResults", 2))
+                .body(names, contains(NAMES.get(0), NAMES.get(1)))
+                .extract().path("NextToken");
+
+        restRead(path, Map.of("MaxResults", 2, "NextToken", token))
+                .body(names, contains(NAMES.get(2)))
+                .body("$", not(hasKey("NextToken")));
     }
 
     private static void assertMetadataRefused(Executable call, Matcher<String> message) {
         assertThat(assertThrows(MetadataException.class, call).awsErrorDetails().errorMessage(), message);
-    }
-
-    private static ValidatableResponse restListing(String database, Map<String, ?> query) {
-        return restRead("/" + database + "/tables", query);
     }
 
     /** Reads the route {@code path} below the databases of the default catalog. */
@@ -203,6 +231,20 @@ class AthenaTableMetadataIntegrationTest {
 
     private static List<String> tableNames(ListTableMetadataResponse page) {
         return page.tableMetadataList().stream().map(TableMetadata::name).toList();
+    }
+
+    private static List<String> databaseNames(ListDatabasesResponse page) {
+        return page.databaseList().stream().map(Database::name).toList();
+    }
+
+    /** Runs {@code action} while {@link #NAMES} are the only databases of the account. */
+    private static void withDatabases(Consumer<AthenaClient> action) {
+        Consumer<GlueClient> run = glue -> withAthena(action);
+        for (String name : NAMES) {
+            Consumer<GlueClient> inner = run;
+            run = glue -> GlueCatalogFixtures.withDatabase(ACCOUNT, Region.US_EAST_1, name, inner);
+        }
+        run.accept(null);
     }
 
     /** Runs {@code action} with a database as Athena returns it. Glue also holds a location for it. */

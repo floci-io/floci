@@ -67,6 +67,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.function.BiConsumer;
 import java.util.function.BiFunction;
+import java.util.function.Function;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -154,8 +155,8 @@ public class AthenaService {
     private final AthenaIcebergStatements icebergStatements;
     private final IamEnforcementFilter iamEnforcementFilter;
     private final AthenaPreparedStatements preparedStatements;
-    /** Bounded by the length Athena's model allows a token, as a Glue table name may take more. */
-    private final SignedMarkers tableListingMarkers = new SignedMarkers(1024);
+    /** Bounded by the length Athena's model allows a token, as a Glue database or table name may take more. */
+    private final SignedMarkers metadataListingMarkers = new SignedMarkers(1024);
 
     @Inject
     public AthenaService(StorageFactory storageFactory,
@@ -905,14 +906,17 @@ public class AthenaService {
         return toCatalogDetail(catalog);
     }
 
-    /** Every database in name order, with its name alone when {@code attributesToGet} asks for {@code NAME}. */
-    public List<Map<String, Object>> listDatabases(List<String> attributesToGet) {
+    /**
+     * A page of the databases in name order, each with its name alone when {@code attributesToGet} asks for
+     * {@code NAME}. A token continues the listing whatever attributes the next request asks for.
+     */
+    public PaginatedResult<Map<String, Object>> listDatabases(String region, String catalog,
+                                                              List<String> attributesToGet, Integer maxResults,
+                                                              String nextToken) {
         boolean nameOnly = attributesToGet.contains("NAME");
-        return glueService.getDatabases().stream()
-                .sorted(Comparator.comparing(Database::getName))
-                .map(database -> nameOnly
-                        ? Map.<String, Object>of("Name", database.getName()) : databaseMetadata(database))
-                .toList();
+        return metadataPage(glueService.getDatabases(), Database::getName, maxResults, nextToken,
+                metadataListingScope("ListDatabases", region, catalog),
+                database -> nameOnly ? Map.of("Name", database.getName()) : databaseMetadata(database));
     }
 
     public Map<String, Object> getDatabase(String name) {
@@ -953,23 +957,35 @@ public class AthenaService {
         } catch (AwsException e) {
             throw relayedFromGlue(e);
         }
-        PaginatedResult<Table> page = Pagination.slice(tables, Table::getName,
-                maxResults == null ? DEFAULT_PAGE_SIZE : maxResults, nextToken, tableListingMarkers,
-                tableListingScope(region, catalog, database, expression), AthenaService::invalidNextToken);
-        return new PaginatedResult<>(page.items().stream()
-                .map(table -> tableMetadata(catalog, database, table)).toList(), page.nextToken());
+        return metadataPage(tables, Table::getName, maxResults, nextToken,
+                tableListingScope(region, catalog, database, expression),
+                table -> tableMetadata(catalog, database, table));
+    }
+
+    /** A page of {@code items} in name order, each as {@code metadata} gives it. */
+    private <T> PaginatedResult<Map<String, Object>> metadataPage(List<T> items, Function<T, String> name,
+                                                                  Integer maxResults, String nextToken, String scope,
+                                                                  Function<T, Map<String, Object>> metadata) {
+        PaginatedResult<T> page = Pagination.slice(items, name, maxResults == null ? DEFAULT_PAGE_SIZE : maxResults,
+                nextToken, metadataListingMarkers, scope, AthenaService::invalidNextToken);
+        return new PaginatedResult<>(page.items().stream().map(metadata).toList(), page.nextToken());
     }
 
     static AwsException invalidNextToken(String token) {
         return new AwsException("InvalidRequestException", "Invalid NextToken.", 400);
     }
 
-    /** The catalog and database are length-prefixed, as either may hold the separator. */
+    /** The database is length-prefixed, as it may hold the separator. */
     private String tableListingScope(String region, String catalog, String database, String expression) {
         String databaseName = GlueService.normalizeName(database);
-        return "ListTableMetadata:" + regionResolver.getAccountId() + ":" + region + ":"
-                + catalog.length() + ":" + catalog + ":" + databaseName.length() + ":" + databaseName + ":"
-                + (expression == null ? "" : expression);
+        return metadataListingScope("ListTableMetadata", region, catalog)
+                + databaseName.length() + ":" + databaseName + ":" + (expression == null ? "" : expression);
+    }
+
+    /** The catalog is length-prefixed, as it may hold the separator. */
+    private String metadataListingScope(String action, String region, String catalog) {
+        return action + ":" + regionResolver.getAccountId() + ":" + region + ":"
+                + catalog.length() + ":" + catalog + ":";
     }
 
     public Map<String, Object> getTableMetadata(String catalog, String database, String tableName) {

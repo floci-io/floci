@@ -248,8 +248,10 @@ class AthenaTest {
                         .database();
                 assertThat(database.name()).isEqualTo(dbName);
                 assertThat(database.description()).isEqualTo("Returned orders");
-                assertThat(athena.listDatabases(r -> r.catalogName("AwsDataCatalog")).databaseList())
-                        .contains(database);
+                assertThat(athena.listDatabasesPaginator(r -> r.catalogName("AwsDataCatalog").maxResults(1)).stream()
+                        .flatMap(page -> page.databaseList().stream()))
+                        .contains(database)
+                        .doesNotHaveDuplicates();
             } finally {
                 try {
                     glue.deleteDatabase(r -> r.name(dbName));

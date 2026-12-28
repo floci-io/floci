@@ -16,12 +16,15 @@ import org.hamcrest.Matcher;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.IntStream;
@@ -49,6 +52,23 @@ class AthenaTableMetadataServiceTest {
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String DESCRIBED =
             "{\"Name\":\"returns\",\"Description\":\"Returned orders\",\"Parameters\":{\"owner\":\"Alice\"}}";
+
+    /** One character short of the 255 a name may have, each of three bytes. */
+    private static final String LONGEST_NAME = "\u8868".repeat(254);
+
+    /** The paged listings, each with the member that holds its items. */
+    private enum Listing {
+        DATABASES("ListDatabases", "DatabaseList"),
+        TABLES("ListTableMetadata", "TableMetadataList");
+
+        private final String action;
+        private final String items;
+
+        Listing(String action, String items) {
+            this.action = action;
+            this.items = items;
+        }
+    }
 
     private GlueService glue;
     private AthenaService athena;
@@ -85,7 +105,7 @@ class AthenaTableMetadataServiceTest {
 
     @Test
     void anExpressionOver256CharactersIsRefused() {
-        assertInvalidRequest(request("sales").put("Expression", TOO_LONG_PATTERN), GlueServiceFixtures.REGION);
+        assertInvalidRequest(request("sales").put("Expression", TOO_LONG_PATTERN));
     }
 
     @Test
@@ -133,7 +153,7 @@ class AthenaTableMetadataServiceTest {
     void aRequestOutsideTheModelIsRefusedBeforeItsMissingDatabase() {
         for (ObjectNode request : List.of(request("absent").put("MaxResults", 51),
                 request("absent").put("NextToken", ""), request("absent").put("Expression", TOO_LONG_PATTERN))) {
-            assertInvalidRequest(request, GlueServiceFixtures.REGION);
+            assertInvalidRequest(request);
         }
     }
 
@@ -159,8 +179,7 @@ class AthenaTableMetadataServiceTest {
         database.setLocationUri("s3://bucket/returns/");
         database.setCreateTime(Instant.EPOCH);
         glue.createDatabase(database);
-        athena.createDataCatalog(GlueServiceFixtures.REGION, "own_glue", "GLUE", null,
-                Map.of("catalog-id", GlueServiceFixtures.ACCOUNT), List.of());
+        registerOwnGlueCatalog();
 
         JsonNode expected = MAPPER.createObjectNode().set("Database", MAPPER.readTree(held));
         for (ObjectNode request : List.of(request("returns"), request("RETURNS"),
@@ -206,53 +225,65 @@ class AthenaTableMetadataServiceTest {
     }
 
     @Test
-    void aTokenContinuesAfterThePageItCameWith() throws Exception {
-        JsonNode first = list(request("sales").put("MaxResults", 2));
-        assertEquals(NAMES.subList(0, 2), names(first));
+    void namesAloneArePagedToo() throws Exception {
+        glue.createDatabase(MAPPER.readValue(DESCRIBED, Database.class));
+        glue.createDatabase(MAPPER.readValue(DESCRIBED.replace("returns", "stock"), Database.class));
 
-        JsonNode last = list(request("sales").put("MaxResults", 2).put("NextToken", token(first)));
-        assertEquals(NAMES.subList(2, 3), names(last));
-        assertFalse(last.has("NextToken"));
+        List<JsonNode> databases = pages(Listing.DATABASES, listing(AthenaService.DEFAULT_CATALOG, "NAME"), 1).stream()
+                .map(page -> page.path("DatabaseList")).toList();
+        assertEquals(List.of(MAPPER.readTree("[{\"Name\":\"returns\"}]"), MAPPER.readTree("[{\"Name\":\"sales\"}]"),
+                MAPPER.readTree("[{\"Name\":\"stock\"}]")), databases);
     }
 
     @Test
-    void aPageThatHoldsEveryTableHasNoToken() throws Exception {
-        for (int maxResults : new int[] {NAMES.size(), 50}) {
-            JsonNode page = list(request("sales").put("MaxResults", maxResults));
-            assertEquals(NAMES, names(page));
-            assertFalse(page.has("NextToken"));
+    void aTokenContinuesTheDatabasesWhateverAttributesAreAskedFor() throws Exception {
+        glue.createDatabase(MAPPER.readValue(DESCRIBED.replace("returns", "stock"), Database.class));
+        String token = token(list(Listing.DATABASES,
+                listing(AthenaService.DEFAULT_CATALOG, "NAME").put("MaxResults", 1)));
+
+        assertDatabasesListed("[" + DESCRIBED.replace("returns", "stock") + "]",
+                listing(AthenaService.DEFAULT_CATALOG).put("NextToken", token));
+    }
+
+    @ParameterizedTest
+    @EnumSource
+    void followingTheTokensListsEveryItemOnce(Listing listing) throws Exception {
+        ObjectNode request = hold(listing, NAMES);
+
+        for (int maxResults : new int[] {1, 2, NAMES.size(), 50}) {
+            assertPaged(NAMES, listing, request, maxResults);
         }
     }
 
-    @Test
-    void aPageHolds50TablesWithoutMaxResults() throws Exception {
-        List<String> tables = IntStream.range(0, 51).mapToObj("t%02d"::formatted).toList();
-        createTables("wide", tables);
+    @ParameterizedTest
+    @EnumSource
+    void aPageHolds50ItemsWithoutMaxResults(Listing listing) throws Exception {
+        List<String> items = IntStream.range(0, 51).mapToObj("t%02d"::formatted).toList();
+        ObjectNode request = hold(listing, items);
 
-        JsonNode first = list(request("wide"));
-        assertEquals(tables.subList(0, 50), names(first));
-        JsonNode last = list(request("wide").put("NextToken", token(first)));
-        assertEquals(tables.subList(50, 51), names(last));
+        JsonNode first = list(listing, request);
+        assertEquals(items.subList(0, 50), names(first));
+        JsonNode last = list(listing, request.put("NextToken", token(first)));
+        assertEquals(items.subList(50, 51), names(last));
         assertFalse(last.has("NextToken"));
     }
 
     @Test
     void onlyTheTablesTheExpressionFindsArePaged() throws Exception {
-        JsonNode first = list(request("sales").put("Expression", "orders*").put("MaxResults", 1));
-        assertEquals(List.of(TABLE), names(first));
-
-        JsonNode last = list(request("sales").put("Expression", "orders*").put("MaxResults", 1)
-                .put("NextToken", token(first)));
-        assertEquals(List.of("orders_old"), names(last));
-        assertFalse(last.has("NextToken"));
+        assertPaged(List.of(TABLE, "orders_old"), Listing.TABLES, request("sales").put("Expression", "orders*"), 1);
     }
 
-    @Test
-    void aTokenContinuesAfterItsLastTableIsDeleted() throws Exception {
-        String token = token(list(request("sales").put("MaxResults", 1)));
-        glue.deleteTable("sales", TABLE);
+    @ParameterizedTest
+    @EnumSource
+    void aTokenContinuesAfterItsLastItemWhateverIsCreatedOrDeleted(Listing listing) throws Exception {
+        ObjectNode request = hold(listing, NAMES);
+        String token = token(list(listing, request.put("MaxResults", 1)));
+        delete(listing, TABLE);
+        create(listing, "a_new_first");
+        create(listing, "z_new_last");
 
-        assertEquals(NAMES.subList(1, 3), names(list(request("sales").put("NextToken", token))));
+        assertEquals(List.of("orders_old", VIEW, "z_new_last"),
+                names(list(listing, request.put("MaxResults", 50).put("NextToken", token))));
     }
 
     @Test
@@ -262,41 +293,119 @@ class AthenaTableMetadataServiceTest {
         assertEquals(List.of(VIEW), names(list(request("SALES").put("NextToken", token))));
     }
 
+    @ParameterizedTest
+    @EnumSource
+    void aTokenIsRefusedOutsideTheCatalogOrRegionItCameFrom(Listing listing) throws Exception {
+        registerOwnGlueCatalog();
+        ObjectNode request = hold(listing, NAMES);
+        String token = token(list(listing, request.deepCopy().put("MaxResults", 1)));
+
+        assertInvalidToken(listing, request.deepCopy().put("CatalogName", "own_glue").put("NextToken", token),
+                GlueServiceFixtures.REGION);
+        assertInvalidToken(listing, request.deepCopy().put("NextToken", "not-a-token"), GlueServiceFixtures.REGION);
+        assertInvalidToken(listing, request.deepCopy().put("NextToken", token), "eu-west-1");
+    }
+
     @Test
-    void aTokenIsRefusedOutsideTheListingItCameFrom() throws Exception {
+    void aTokenOfOneListingIsRefusedByTheOther() throws Exception {
+        glue.createDatabase(new Database("returns"));
+        String databases = token(list(Listing.DATABASES, request("sales").put("MaxResults", 1)));
+        String tables = token(list(request("sales").put("MaxResults", 1)));
+
+        assertInvalidToken(request("sales").put("NextToken", databases));
+        assertInvalidToken(Listing.DATABASES, request("sales").put("NextToken", tables), GlueServiceFixtures.REGION);
+    }
+
+    @Test
+    void aTokenIsRefusedOutsideTheDatabaseOrExpressionItCameFrom() throws Exception {
         createTables("returns", NAMES);
-        athena.createDataCatalog(GlueServiceFixtures.REGION, "own_glue", "GLUE", null,
-                Map.of("catalog-id", GlueServiceFixtures.ACCOUNT), List.of());
         String token = token(list(request("sales").put("MaxResults", 1)));
         String filtered = token(list(request("sales").put("Expression", "orders*").put("MaxResults", 1)));
 
         assertInvalidToken(request("returns").put("NextToken", token));
-        assertInvalidToken(request("sales").put("CatalogName", "own_glue").put("NextToken", token));
         assertInvalidToken(request("sales").put("Expression", "orders*").put("NextToken", token));
         assertInvalidToken(request("sales").put("NextToken", filtered));
         assertInvalidToken(request("sales").put("Expression", "orders|v_*").put("NextToken", filtered));
-        assertInvalidToken(request("sales").put("NextToken", "not-a-token"));
-        assertInvalidToken(request("sales").put("NextToken", token), "eu-west-1");
+    }
+
+    @ParameterizedTest
+    @EnumSource
+    void theLongestNamesGiveATokenTheCallAccepts(Listing listing) throws Exception {
+        List<String> longest = List.of(LONGEST_NAME + "a", LONGEST_NAME + "b");
+
+        assertPaged(longest, listing, hold(listing, longest), 1);
     }
 
     @Test
-    void theLongestNamesGiveATokenTheCallAccepts() throws Exception {
+    void theLongestDatabaseAndExpressionGiveATokenTheCallAccepts() throws Exception {
         String database = "d".repeat(128);
-        String longest = "\u8868".repeat(254);
-        createTables(database, List.of(longest + "a", longest + "b"));
-        String expression = longest.charAt(0) + "*|" + "w".repeat(253);
+        List<String> longest = List.of(LONGEST_NAME + "a", LONGEST_NAME + "b");
+        createTables(database, longest);
 
-        String token = token(list(request(database).put("Expression", expression).put("MaxResults", 1)));
-        assertEquals(List.of(longest + "b"),
-                names(list(request(database).put("Expression", expression).put("NextToken", token))));
+        assertPaged(longest, Listing.TABLES, request(database)
+                .put("Expression", LONGEST_NAME.charAt(0) + "*|" + "w".repeat(253)), 1);
     }
 
-    @Test
-    void aPageSizeOrTokenOutsideTheModelIsRefused() {
+    @ParameterizedTest
+    @EnumSource
+    void aPageSizeOrTokenOutsideTheModelIsRefused(Listing listing) {
         for (ObjectNode request : List.of(request("sales").put("MaxResults", 0), request("sales").put("MaxResults", 51),
                 request("sales").put("NextToken", ""), request("sales").put("NextToken", "A".repeat(1025)))) {
-            assertInvalidRequest(request, GlueServiceFixtures.REGION);
+            assertRefused("InvalidRequestException", listing.action, request, GlueServiceFixtures.REGION);
         }
+    }
+
+    /** Makes {@code names} all that {@code listing} finds, and returns the request for it. */
+    private ObjectNode hold(Listing listing, List<String> names) {
+        glue.deleteDatabase("sales");
+        if (listing == Listing.TABLES) {
+            glue.createDatabase(new Database("sales"));
+        }
+        names.forEach(name -> create(listing, name));
+        return switch (listing) {
+            case DATABASES -> MAPPER.createObjectNode().put("CatalogName", AthenaService.DEFAULT_CATALOG);
+            case TABLES -> request("sales");
+        };
+    }
+
+    private void create(Listing listing, String name) {
+        switch (listing) {
+            case DATABASES -> glue.createDatabase(new Database(name));
+            case TABLES -> createTable("sales", name);
+        }
+    }
+
+    private void delete(Listing listing, String name) {
+        switch (listing) {
+            case DATABASES -> glue.deleteDatabase(name);
+            case TABLES -> glue.deleteTable("sales", name);
+        }
+    }
+
+    private void registerOwnGlueCatalog() {
+        athena.createDataCatalog(GlueServiceFixtures.REGION, "own_glue", "GLUE", null,
+                Map.of("catalog-id", GlueServiceFixtures.ACCOUNT), List.of());
+    }
+
+    /** Asserts that following the tokens gives {@code names} in full pages, but for the last one. */
+    private void assertPaged(List<String> names, Listing listing, ObjectNode request, int maxResults) throws Exception {
+        List<List<String>> expected = new ArrayList<>();
+        for (int start = 0; start < names.size(); start += maxResults) {
+            expected.add(names.subList(start, Math.min(start + maxResults, names.size())));
+        }
+        assertEquals(expected, pages(listing, request, maxResults).stream()
+                .map(AthenaTableMetadataServiceTest::names).toList());
+    }
+
+    /** Every page of {@code listing}, up to the one without a token. */
+    private List<JsonNode> pages(Listing listing, ObjectNode request, int maxResults) throws Exception {
+        ObjectNode next = request.deepCopy().put("MaxResults", maxResults);
+        List<JsonNode> pages = new ArrayList<>(List.of(list(listing, next)));
+        while (pages.getLast().has("NextToken")) {
+            assertTrue(pages.size() < 10, "the tokens do not come to an end");
+            pages.add(list(listing, next.put("NextToken", token(pages.getLast()))));
+        }
+        return pages;
     }
 
     private void createTables(String database, List<String> names) {
@@ -311,11 +420,12 @@ class AthenaTableMetadataServiceTest {
     }
 
     private void assertInvalidToken(ObjectNode request) {
-        assertInvalidToken(request, GlueServiceFixtures.REGION);
+        assertInvalidToken(Listing.TABLES, request, GlueServiceFixtures.REGION);
     }
 
-    private void assertInvalidToken(ObjectNode request, String region) {
-        assertEquals("Invalid NextToken.", assertInvalidRequest(request, region).getMessage());
+    private void assertInvalidToken(Listing listing, ObjectNode request, String region) {
+        assertEquals("Invalid NextToken.",
+                assertRefused("InvalidRequestException", listing.action, request, region).getMessage());
     }
 
     private void assertMetadataRefused(String action, ObjectNode request, Matcher<String> message) {
@@ -328,8 +438,8 @@ class AthenaTableMetadataServiceTest {
                 call("ListDatabases", request, GlueServiceFixtures.REGION));
     }
 
-    private AwsException assertInvalidRequest(ObjectNode request, String region) {
-        return assertRefused("InvalidRequestException", "ListTableMetadata", request, region);
+    private void assertInvalidRequest(ObjectNode request) {
+        assertRefused("InvalidRequestException", "ListTableMetadata", request, GlueServiceFixtures.REGION);
     }
 
     private AwsException assertRefused(String code, String action, ObjectNode request, String region) {
@@ -361,11 +471,13 @@ class AthenaTableMetadataServiceTest {
     }
 
     private JsonNode list(ObjectNode request) throws Exception {
-        return list(request, GlueServiceFixtures.REGION);
+        return list(Listing.TABLES, request);
     }
 
-    private JsonNode list(ObjectNode request, String region) throws Exception {
-        return call("ListTableMetadata", request, region);
+    private JsonNode list(Listing listing, ObjectNode request) throws Exception {
+        JsonNode page = call(listing.action, request, GlueServiceFixtures.REGION);
+        assertTrue(page.path(listing.items).isArray(), () -> listing + " " + page);
+        return page;
     }
 
     private JsonNode call(String action, ObjectNode request, String region) throws Exception {
@@ -375,7 +487,8 @@ class AthenaTableMetadataServiceTest {
     }
 
     private static List<String> names(JsonNode page) {
-        return page.path("TableMetadataList").valueStream().map(table -> table.path("Name").stringValue()).toList();
+        return Arrays.stream(Listing.values()).flatMap(listing -> page.path(listing.items).valueStream())
+                .map(item -> item.path("Name").stringValue()).toList();
     }
 
     private static String token(JsonNode page) {
