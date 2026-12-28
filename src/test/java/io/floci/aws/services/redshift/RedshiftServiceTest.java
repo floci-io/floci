@@ -1612,6 +1612,17 @@ class RedshiftServiceTest {
     }
 
     @Test
+    void describeIntegrationsRejectsMaxRecordsOutsideTheRange() {
+        for (int outOfRange : new int[] {19, 101}) {
+            AwsException refused = assertThrows(AwsException.class,
+                    () -> service.describeIntegrations(null, outOfRange, null, null));
+
+            assertEquals("InvalidParameterValue", refused.getErrorCode());
+            assertEquals("MaxRecords must be between 20 and 100.", refused.getMessage());
+        }
+    }
+
+    @Test
     void createIntegrationQueuesSynchronizingAndPublishesAfterTheChange() {
         String streamArn = "arn:aws:dynamodb:us-east-1:111111111111:table/orders/stream/2026-09-18T00:00:00.000";
         existingStreams.add(streamArn);
