@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
 import tools.jackson.databind.JsonNode;
 
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -30,6 +31,8 @@ final class DynamoDbUpdateTableChecks {
             new OnlyOperation("SSESpecification", "Server-Side Encryption"),
             new OnlyOperation("TableClass", "TableClass"),
             new OnlyOperation("DeletionProtectionEnabled", "DeletionProtection"));
+
+    private static final List<String> REPLICA_ACTIONS = List.of("Create", "Update", "Delete", "Disassociate");
 
     private static final List<String> INDEX_ACTIONS = List.of("Update", "Create", "Delete");
 
@@ -154,6 +157,65 @@ final class DynamoDbUpdateTableChecks {
         }
         requireOnlyChange(request, "DisassociationProtectionEnabled", "DisassociateProtectionEnabled");
         requireOnlyChange(request, "GlobalTableSettingsReplicationMode", "GlobalTableSettingsReplicationMode");
+    }
+
+    static void requireReplicaActionsToCombine(JsonNode request, String region) {
+        if (request.path("ReplicaUpdates").isEmpty()) {
+            return;
+        }
+        Set<String> actions = new HashSet<>();
+        List<String> regions = new ArrayList<>();
+        for (JsonNode update : request.get("ReplicaUpdates")) {
+            for (String action : REPLICA_ACTIONS) {
+                if (update.hasNonNull(action)) {
+                    actions.add(action);
+                    regions.add(JsonNodes.asText(update.get(action).path("RegionName"), null));
+                }
+            }
+        }
+        boolean disassociate = actions.contains("Disassociate");
+        if (actions.isEmpty() || disassociate && request.hasNonNull("MultiRegionConsistency")) {
+            throw invalidReplicaUpdate("There are no actions specified in the Replica Update Action of the request.");
+        }
+        if (actions.size() > 1) {
+            throw invalidReplicaUpdate(
+                    "Update table operation with more than one type of replica actions not allowed.");
+        }
+        if (new HashSet<>(regions).size() < regions.size()) {
+            throw invalidReplicaUpdate("Cannot add, delete, or update duplicate regions through ReplicaUpdates.");
+        }
+        if (disassociate) {
+            requireLocalDisassociation(request, region);
+        }
+    }
+
+    static boolean disassociatesReplica(JsonNode request) {
+        for (JsonNode update : request.path("ReplicaUpdates")) {
+            if (update.hasNonNull("Disassociate")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static void requireLocalDisassociation(JsonNode request, String region) {
+        for (JsonNode update : request.get("ReplicaUpdates")) {
+            JsonNode disassociate = update.path("Disassociate");
+            if (disassociate.isObject()) {
+                if (!region.equals(JsonNodes.asText(disassociate.get("RegionName")))) {
+                    throw invalidReplicaUpdate("DisassociateReplicaAction can only disassociate the replica in the "
+                            + "region receiving the request.");
+                }
+                if (!disassociate.hasNonNull("DisassociationMode")) {
+                    throw invalidReplicaUpdate(
+                            "DisassociationMode must be specified for a Disassociate replica update.");
+                }
+            }
+        }
+    }
+
+    private static AwsException invalidReplicaUpdate(String message) {
+        return new AwsException("ValidationException", message, 400);
     }
 
     private static void requireOnlyChange(JsonNode request, String member, String label) {

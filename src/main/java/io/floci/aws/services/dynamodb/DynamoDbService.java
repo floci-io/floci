@@ -1372,9 +1372,7 @@ public class DynamoDbService implements AccountPurgeable {
         }
         if (fromApi && "UPDATING".equals(table.getTableStatus())
                 && pendingWindows.containsKey(scopedItemsKey(storageKey))) {
-            throw new AwsException("ResourceInUseException",
-                    RESOURCE_IN_USE + "Table: " + table.getTableName()
-                    + " is in the process of being updated.", 400);
+            throw beingUpdated(table);
         }
         if (table.getVectorIndexes().stream().anyMatch(v -> "CREATING".equals(v.getIndexStatus()))) {
             throw indexesInFlux();
@@ -1392,6 +1390,12 @@ public class DynamoDbService implements AccountPurgeable {
             return;
         }
         removeStoredTable(storageKey, table, region);
+    }
+
+    private static AwsException beingUpdated(TableDefinition table) {
+        return new AwsException("ResourceInUseException",
+                RESOURCE_IN_USE + "Table: " + table.getTableName()
+                + " is in the process of being updated.", 400);
     }
 
     private static AwsException indexesInFlux() {
@@ -3856,7 +3860,7 @@ public class DynamoDbService implements AccountPurgeable {
             }
         }
         // Adding a replica turns the table into a global table, whose home region is the one the
-        // update runs in. Once set it stays, matching AWS keeping the table a global table. This is
+        // update runs in. Removing the last replica keeps it, only a disassociation clears it. This is
         // what lets DescribeTable list the home region as an ACTIVE replica alongside the others.
         if (table.getGlobalTableHomeRegion() == null && !replicas.isEmpty()) {
             table.setGlobalTableHomeRegion(region);
@@ -3888,6 +3892,48 @@ public class DynamoDbService implements AccountPurgeable {
             tableStore.put(storageKey, table);
         }
         return table;
+    }
+
+    TableDefinition setDisassociationProtection(String tableName, boolean enabled, String region) {
+        synchronized (tableControlLock(tableName, region)) {
+            TableDefinition table = describeTable(tableName, region);
+            requireNotCreatingOrDeleting(table);
+            if (table.getGlobalTableHomeRegion() == null) {
+                // AWS answers this for a table that is not global.
+                throw new AwsException("InternalFailure", null, 500);
+            }
+            table.setDisassociationProtectionEnabled(enabled);
+            persistTable(tableName, table, region);
+            return table;
+        }
+    }
+
+    // AWS also refuses the source of a replica added in the last 24 hours. A table here is always that source.
+    TableDefinition disassociateReplica(String tableName, String region) {
+        synchronized (tableControlLock(tableName, region)) {
+            TableDefinition table = describeTable(tableName, region);
+            if (table.getGlobalTableHomeRegion() == null) {
+                throw new AwsException("ValidationException",
+                        "Replica specified in the Replica Disassociate action of the request was not found.", 400);
+            }
+            requireNotCreatingOrDeleting(table);
+            if (holdsTableUpdating(regionKey(region, table.getTableName()), table)) {
+                throw beingUpdated(table);
+            }
+            if (table.isDisassociationProtectionEnabled()) {
+                throw new AwsException("ValidationException", "Cannot disassociate table " + table.getTableName()
+                        + " in region " + region + " because it has disassociate protection enabled. "
+                        + "Disable disassociate protection first.", 400);
+            }
+            table.setGlobalTableHomeRegion(null);
+            table.setDisassociationProtectionEnabled(true);
+            table.setReplicaRegions(new ArrayList<>());
+            table.getReplicaReadCapacity().clear();
+            table.getReplicaIndexReadCapacity().clear();
+            table.getReplicaTableClasses().clear();
+            persistTable(tableName, table, region);
+            return table;
+        }
     }
 
     /**

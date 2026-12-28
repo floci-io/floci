@@ -68,6 +68,7 @@ public class TableDefinition {
     private Map<String, Long> replicaIndexReadCapacity = new LinkedHashMap<>();
     private Map<String, String> replicaTableClasses = new LinkedHashMap<>();
     private String globalTableHomeRegion;
+    private boolean disassociationProtectionEnabled = true;
     // Resource-based policy attached via PutResourcePolicy (JSON policy document text), and the
     // revision id AWS hands back so callers can pass ExpectedRevisionId for optimistic
     // concurrency on subsequent Put/DeleteResourcePolicy calls. The policy is null when none is
@@ -353,6 +354,11 @@ public class TableDefinition {
     public String getGlobalTableHomeRegion() { return globalTableHomeRegion; }
     public void setGlobalTableHomeRegion(String globalTableHomeRegion) {
         this.globalTableHomeRegion = globalTableHomeRegion;
+    }
+
+    public boolean isDisassociationProtectionEnabled() { return disassociationProtectionEnabled; }
+    public void setDisassociationProtectionEnabled(boolean disassociationProtectionEnabled) {
+        this.disassociationProtectionEnabled = disassociationProtectionEnabled;
     }
 
     public Integer getOnDemandMaxReadRequestUnits() { return onDemandMaxReadRequestUnits; }
