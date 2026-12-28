@@ -419,7 +419,7 @@ class EmrDockerRunnerNightlyIntegrationTest {
     }
 
     @Test
-    void aClusterWhoseSecurityConfigurationEncryptsInTransitServesItsMapReduceShuffleOverTlsWithItsPemCertificates() {
+    void aClusterWhoseSecurityConfigurationEncryptsInTransitServesItsShuffleAndHdfsWebOverTlsWithItsPemCertificates() {
         String securityConfiguration = inTransitSecurityConfiguration();
         startCluster("[]", null, ",{\"Name\":\"core\",\"InstanceRole\":\"CORE\",\"InstanceType\":\"m5.xlarge\","
                 + "\"InstanceCount\":1}", securityConfiguration);
@@ -439,6 +439,15 @@ class EmrDockerRunnerNightlyIntegrationTest {
                 EmrCertificateFixtures.CERTIFICATE.certificatePem()}, 120);
         assertEquals(0, handshake.exitCode(), handshake.summary());
         assertTrue(handshake.stdout().contains("Verify return code: 0 (ok)"), handshake.stdout());
+        // Its DataNode, and the primary node's NameNode, serve their web interfaces over TLS with it as well, valid
+        // for their names, and over HTTP beside.
+        ContainerExec.Result web = ContainerExec.runMerged(lifecycle.getDockerClient(), core,
+                new String[]{"bash", "-c", "printf '%s' \"$1\" > /tmp/floci-ca.pem"
+                        + " && for url in \"https://$FLOCI_HDFS_HOST:9871\" \"https://$(hostname):9865\""
+                        + " \"http://$FLOCI_HDFS_HOST:9870\" \"http://$(hostname):9864\"; do"
+                        + " curl -sSf -m 20 --cacert /tmp/floci-ca.pem \"$url/jmx\" > /dev/null || exit; done", "_",
+                EmrCertificateFixtures.CERTIFICATE.certificatePem()}, 120);
+        assertEquals(0, web.exitCode(), web.summary());
     }
 
     @Test

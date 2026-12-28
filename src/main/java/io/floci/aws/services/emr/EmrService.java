@@ -2829,6 +2829,18 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
     static final String SHUFFLE_SSL = "mapreduce.shuffle.ssl.enabled";
 
     /**
+     * What in-transit encryption turns on in a cluster's HDFS web servers: "The Hadoop name node, data node, and
+     * journal node all support TLS by default if in-transit encryption is enabled" (Management Guide, "Understanding
+     * in-transit encryption"), the NameNode's on port 9871 and each DataNode's on 9865 from emr-4.8.0, beside their
+     * HTTP ones, 9870 and 9864, which its "View web interfaces hosted on Amazon EMR clusters" lists with them as
+     * "available on all clusters": Hadoop's {@code HTTP_AND_HTTPS} ({@link #HDFS_HTTP_AND_HTTPS}), with the
+     * certificates each node holds ({@link EmrTlsCertificates}). Its {@code HTTPS_ONLY} would close the HTTP ones
+     * (measured on the emr-7.5.0 Hive image's HDFS).
+     */
+    static final String HDFS_HTTP_POLICY = "dfs.http.policy";
+    static final String HDFS_HTTP_AND_HTTPS = "HTTP_AND_HTTPS";
+
+    /**
      * Where a security configuration's in-transit encryption has its certificates, a zip file of PEM files in S3, as
      * an s3:// path or an S3 ARN: "If PEM is specified, S3Object must be a reference to the location in Amazon S3 of a
      * zip file containing the certificates" (Management Guide, "Create a security configuration"); empty where it
@@ -2852,8 +2864,8 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
     /**
      * The configurations a security configuration gives a cluster's nodes for its encryption, raw JSON; null where it
      * gives none. Its in-transit encryption gives {@code spark-defaults} {@link #SPARK_RPC_ENCRYPTION}, and with PEM
-     * certificates ({@link #pemCertificates}) {@code mapred-site} {@link #SHUFFLE_SSL}; the TLS of the other endpoints
-     * its certificates are for is not applied. Its {@code
+     * certificates ({@link #pemCertificates}) {@code mapred-site} {@link #SHUFFLE_SSL} and {@code hdfs-site} {@link
+     * #HDFS_HTTP_POLICY}; the TLS of the other endpoints its certificates are for is not applied. Its {@code
      * AtRestEncryptionConfiguration.LocalDiskEncryptionConfiguration} gives {@code hdfs-site} {@link
      * #HDFS_TRANSFER_ENCRYPTION}. Its {@code S3EncryptionConfiguration} applies "when
      * EnableAtRestEncryption is true" and encrypts what EMRFS writes to S3 (Management Guide, "Create a security
@@ -2879,6 +2891,8 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         if (pemCertificates(securityConfiguration) != null) {
             configurations.addObject().put("Classification", "mapred-site").putObject("Properties")
                     .put(SHUFFLE_SSL, "true");
+            configurations.addObject().put("Classification", "hdfs-site").putObject("Properties")
+                    .put(HDFS_HTTP_POLICY, HDFS_HTTP_AND_HTTPS);
         }
         return configurations.isEmpty() ? null : configurations.toString();
     }
@@ -4756,11 +4770,13 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
                 // Failing closed, as for a query engine: none of it starts, and the rest of the cluster carries on.
                 LOG.warnv("The HBase of EMR cluster {0} does not run: {1}", known, hbaseRefusal);
             }
+            Map<String, String> hdfsSettings = securityHdfsSite(cluster, primaryConfigurations(cluster));
             if (!runsYarn(cluster) && !EmrSparkSteps.trinoAlone(cluster.getReleaseLabel(), cluster.getApplications(),
-                    SNAPSHOT_MAPPER) && !securityHdfsSite(cluster, primaryConfigurations(cluster)).isEmpty()) {
-                // Its nodes take them with its YARN (ClusterStorage.Yarn#hdfsSite), as its HDFS's other settings.
+                    SNAPSHOT_MAPPER) && !hdfsSettings.isEmpty()) {
+                // Its nodes take them with its YARN (ClusterStorage.Yarn#hdfsSite), as its HDFS's other settings, and
+                // its certificates too (ClusterStorage.Yarn#tls).
                 LOG.warnv("The HDFS of EMR cluster {0} does not take the settings its security configuration gave it,"
-                        + " so it does not encrypt its block transfers: the cluster runs no YARN", known);
+                        + " {1}: the cluster runs no YARN", known, hdfsSettings.keySet());
             }
         }
         String image = cluster.getBootstrapImage() != null ? cluster.getBootstrapImage() : imageTemplate;

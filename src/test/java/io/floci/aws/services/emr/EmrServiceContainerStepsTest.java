@@ -1339,6 +1339,46 @@ class EmrServiceContainerStepsTest {
     }
 
     @Test
+    void aClustersHdfsServesItsWebInterfacesOverTlsBesideHttpWithThePemCertificatesItsSecurityConfigurationNamed() {
+        fixture.clusterStorage.ownNetwork = true;
+        String inTransit = """
+                {"EncryptionConfiguration": {"EnableInTransitEncryption": true, "EnableAtRestEncryption": %s,
+                  "AtRestEncryptionConfiguration": {"LocalDiskEncryptionConfiguration": {
+                    "EncryptionKeyProviderType": "AwsKms",
+                    "AwsKmsKey": "arn:aws:kms:us-east-1:111122223333:key/disks"}},
+                  "InTransitEncryptionConfiguration": {"TLSCertificateConfiguration": {
+                    "CertificateProviderType": "%s", "S3Object": "arn:aws:s3:::certificates/artifacts/certs.zip"}}}}""";
+        service.createSecurityConfiguration("pem", inTransit.formatted("false", "PEM"), REGION);
+        service.createSecurityConfiguration("pem-and-disks", inTransit.formatted("true", "PEM"), REGION);
+        service.createSecurityConfiguration("custom", inTransit.formatted("false", "Custom"), REGION);
+        for (String name : List.of("pem", "pem-and-disks", "custom")) {
+            EmrCluster requested = cluster(name, true, sparkStep(name, "CONTINUE"));
+            requested.setSecurityConfiguration(name);
+            service.runJobFlow(requested, REGION);
+            fixture.runLastStepThread();
+        }
+        EmrCluster own = cluster("own", true, sparkStep("own", "CONTINUE"));
+        own.setSecurityConfiguration("pem");
+        own.setConfigurations(
+                "[{\"Classification\": \"hdfs-site\", \"Properties\": {\"dfs.http.policy\": \"HTTP_ONLY\"}}]");
+        service.runJobFlow(own, REGION);
+        fixture.runLastStepThread();
+
+        // Its NameNode and DataNodes serve their web interfaces over TLS beside HTTP, with block transfers encrypted
+        // too where its local disks are.
+        Map<String, String> tls = Map.of("dfs.http.policy", "HTTP_AND_HTTPS");
+        assertEquals(tls, fixture.clusterStorage.yarns.get(0).hdfsSite());
+        Map<String, String> both = new LinkedHashMap<>(EmrService.HDFS_TRANSFER_ENCRYPTION);
+        both.putAll(tls);
+        assertEquals(both, fixture.clusterStorage.yarns.get(1).hdfsSite());
+        // Certificates Floci does not make give it none, and the cluster's own policy takes the place of the
+        // configuration's.
+        assertEquals(Map.of(), fixture.clusterStorage.yarns.get(2).hdfsSite());
+        assertEquals(Map.of("dfs.http.policy", "HTTP_ONLY"), fixture.clusterStorage.yarns.get(3).hdfsSite());
+        assertEquals(4, fixture.clusterStorage.yarns.size());
+    }
+
+    @Test
     void aClustersSparkStepsEncryptTheirRpcWithAesAsItsSecurityConfigurationsInTransitEncryptionSaidAsItWasCreated() {
         String inTransit = """
                 {"EncryptionConfiguration": {"EnableInTransitEncryption": %s, "EnableAtRestEncryption": false,
