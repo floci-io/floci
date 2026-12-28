@@ -39,7 +39,7 @@ refused inside `MULTI`/`EXEC`, with the same reply as ElastiCache (see
 | --- | --- |
 | `CreateCluster` | Start a new MemoryDB (Redis/Valkey) cluster |
 | `DescribeClusters` | List clusters and their connection info |
-| `UpdateCluster` | Update mutable cluster attributes (e.g. description) |
+| `UpdateCluster` | Update the description and parameter group of a cluster |
 | `DeleteCluster` | Stop and remove a cluster |
 | `CreateUser` | - |
 | `DescribeUsers` | - |
@@ -47,9 +47,19 @@ refused inside `MULTI`/`EXEC`, with the same reply as ElastiCache (see
 | `CreateACL` | - |
 | `DescribeACLs` | - |
 | `DeleteACL` | - |
-| `ListTags` | List tags for a cluster, user or ACL |
-| `TagResource` | Add tags to a cluster, user or ACL |
-| `UntagResource` | Remove tags from a cluster, user or ACL |
+| `CreateParameterGroup` | Create a parameter group with its family's default values |
+| `DescribeParameterGroups` | List parameter groups, the default ones included |
+| `UpdateParameterGroup` | Change up to 20 parameter values |
+| `ResetParameterGroup` | Give the named parameters, or all, their default values again |
+| `DeleteParameterGroup` | Delete a parameter group no cluster uses |
+| `DescribeParameters` | List the parameters of a group with their values |
+| `CreateSubnetGroup` | Create a subnet group from subnets of one VPC |
+| `DescribeSubnetGroups` | List subnet groups |
+| `UpdateSubnetGroup` | Replace the description or the subnets of a subnet group |
+| `DeleteSubnetGroup` | Delete a subnet group no cluster uses |
+| `ListTags` | List tags for a cluster, user, ACL, parameter group or subnet group |
+| `TagResource` | Add tags to a cluster, user, ACL, parameter group or subnet group |
+| `UntagResource` | Remove tags from a cluster, user, ACL, parameter group or subnet group |
 <!-- floci:actions:end -->
 
 With IAM enforcement on, each action is checked on the resources the AWS Service Authorization
@@ -92,6 +102,24 @@ while its condition key, `memorydb:TLSEnabled`, carries no value. A structure, l
 wrong kind is refused the same way. MemoryDB's own wording for this error has not been measured;
 Floci answers as KMS's JSON deserializer was measured to, `NUMBER_VALUE can not be converted to a
 Boolean` for a number.
+
+## Parameter groups and subnet groups
+
+Every account has MemoryDB's default parameter groups, which cannot be changed, tagged or deleted. A group of your own
+starts with its family's defaults (`memorydb_redis6`, `memorydb_redis7` or `memorydb_valkey7`), and
+`UpdateParameterGroup` checks each value against the parameter's allowed ones. The parameters of the version 7 families
+are the ones AWS recorded for `memorydb_valkey7`, and those of `memorydb_redis6` come from the developer guide. Both are
+vendored by `tools/aws/fetch_memorydb_parameters.py`.
+
+A cluster takes the parameter group its `ParameterGroupName` names, or the default one of its engine version, and
+`UpdateCluster` can give it another of the same family. The group is recorded only: its values are not set on the
+Valkey container. An engine version AWS does not offer gets no parameter group unless one is named.
+
+A subnet group holds up to 20 subnets of one VPC, which have to exist in Floci's EC2. A cluster records the one its
+`SubnetGroupName` names and reports none when it names none, where AWS makes a default one. A group a cluster uses
+cannot be deleted. Removing a subnet from a group in use is allowed, as Floci places no nodes in subnets.
+
+Not implemented: the `AWS::MemoryDB::*` CloudFormation types and the multi-Region parameter groups.
 
 ## Configuration
 

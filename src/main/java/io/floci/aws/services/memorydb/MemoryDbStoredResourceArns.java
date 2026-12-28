@@ -10,8 +10,9 @@ import java.util.Map;
 import java.util.Optional;
 
 /**
- * What IAM asks MemoryDB of the resources a request names: the tags it keeps on a cluster, a user or an ACL, which the
- * request-resources table's resource-tag keys for those types take as their values ({@code aws:ResourceTag/<key>}).
+ * What IAM asks MemoryDB of the resources a request names: the tags it keeps on a cluster, a user, an ACL, a parameter
+ * group or a subnet group, which the request-resources table's resource-tag keys for those types take as their values
+ * ({@code aws:ResourceTag/<key>}).
  */
 @ApplicationScoped
 public class MemoryDbStoredResourceArns implements StoredResourceArns {
