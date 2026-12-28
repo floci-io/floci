@@ -4,13 +4,17 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.floci.duck.FlociDuckClient;
 import io.floci.aws.services.s3.model.S3Object;
+import io.floci.aws.testing.EventStreamMessages;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -122,17 +126,44 @@ class S3SelectDuckRoutingTest {
         verify(duck).query(any(), any(), any(), any(), any());
     }
 
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '~', value = {
+        "data.parquet | <CSV/> | ~\"a,b\",c\td\n1,\n~",
+        "data.parquet | <CSV><FieldDelimiter>&#9;</FieldDelimiter></CSV> | ~a,b\t\"c\td\"\n1\t\n~",
+        "data.json | <CSV><FieldDelimiter>&#9;</FieldDelimiter></CSV> | ~a,b\t\"c\td\"\n1\t\n~",
+        "data.json | <CSV><RecordDelimiter>;</RecordDelimiter></CSV> | ~\"a,b\",c\td;1,;~"
+    })
+    void theRowsOfDuckDbAreWrittenWithTheOutputsDelimiters(String key, String output, String expected)
+            throws IOException {
+        Map<String, Object> nulls = new LinkedHashMap<>();
+        nulls.put("one", 1);
+        nulls.put("two", null);
+        Map<String, Object> text = new LinkedHashMap<>();
+        text.put("one", "a,b");
+        text.put("two", "c\td");
+        when(duck.query(any(), any(), any(), any(), any())).thenReturn(List.of(text, nulls));
+
+        byte[] stream = select(key, "SELECT * FROM S3Object", JSON_IN, output, AS_OWNER);
+
+        assertEquals(expected, EventStreamMessages.records(EventStreamMessages.decode(stream)));
+    }
+
     private String select(String key, String expression, String input) throws IOException {
         return select(key, expression, input, AS_OWNER);
     }
 
     private String select(String key, String expression, String input, S3SelectService.DuckCredential credential)
             throws IOException {
+        return new String(select(key, expression, input, JSON_OUT, credential), StandardCharsets.UTF_8);
+    }
+
+    private byte[] select(String key, String expression, String input, String output,
+                          S3SelectService.DuckCredential credential) throws IOException {
         byte[] body = "{\"name\":\"Bob\"}\n".getBytes(StandardCharsets.UTF_8);
         S3Object object = new S3Object("bucket", key, body.length, "application/octet-stream", "\"etag\"");
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         service.select(new S3Service.ObjectRead(object, new ByteArrayInputStream(body)), credential,
-                S3SelectRequests.body(expression, input, JSON_OUT)).writeTo(out);
-        return out.toString(StandardCharsets.UTF_8);
+                S3SelectRequests.body(expression, input, output)).writeTo(out);
+        return out.toByteArray();
     }
 }
