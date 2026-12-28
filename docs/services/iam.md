@@ -3414,6 +3414,12 @@ request's member holding botocore's ARN shape for its type (`LayerVersionArn`, `
 `lambda:AssociateRuntimeVersion` on a customer-managed runtime version its `RuntimeVersionArn` gives, and not on a
 Lambda-managed one, whose ARN is not of that type. `lambda:AssociateRuntimeAlias` is not checked: the runtime alias is
 named by `RuntimeConfig`'s runtime ARN and alias name, no member holds its ARN, and Floci does not take `RuntimeConfig`.
+EKS's `CreateNodegroup` and `UpdateNodegroupVersion` are not checked as `ec2:RunInstances` and `ec2:CreateTags`. The
+EKS user guide says "The IAM entity calling the CreateNodegroup or UpdateNodegroupVersion APIs must have permissions
+for ec2:RunInstances and ec2:CreateTags, and the tags must be added to the launch template", for a node group whose
+launch template tags its instances, but names no resource either action is checked on. The Service Authorization
+Reference's table of the actions each operation is authorized as lists neither, and neither AWS's emulator nor its
+evaluation suite checks them, so no source gives what the check is made on.
 RDS's
 `CreateDBClusterGroup` is checked on `*`, as the Aurora User Guide's IAM page for database cluster groups authorizes
 it ("rds:CreateDBClusterGroup * (the group doesn't exist yet)"), whose table its own script vendors
