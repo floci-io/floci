@@ -158,7 +158,7 @@ public class PartitionedFileStorage<E> implements StorageBackend<String, Map<Str
     // Runs on load after superseded files were rewritten under their current names and before
     // the old files are removed. Tests use it to make only the removal fail.
     private volatile Runnable beforeSupersededDelete = () -> { };
-    // Set once load() has replayed the journal; compaction waits for it.
+    // Set once load() has read the files and replayed the journal; a flush writes nothing before that.
     private volatile boolean loaded;
     private volatile boolean released;
     // Set by keepOnlyKeys: who has the maps with the values. The shards then hold keptElsewhere for each value.
@@ -281,14 +281,15 @@ public class PartitionedFileStorage<E> implements StorageBackend<String, Map<Str
     }
 
     /**
-     * Writes every dirty shard; in journal mode this is a compaction.
+     * Writes every dirty shard; in journal mode this is a compaction. Before the store is loaded it writes nothing:
+     * a load that refused the journal can have left the changes before the unreadable record in memory.
      *
      * @throws UncheckedIOException when a shard could not be written; it stays dirty and is
      *                              written again by the next flush
      */
     @Override
     public void flush() {
-        if (released) {
+        if (released || !loaded) {
             return;
         }
         int failed = journal != null ? compact() : writeDirtyShards();
