@@ -123,7 +123,7 @@ class SnsMaximumMessageSizeTest {
     @Test
     void fifoTopic_supportsMaximumMessageSize() {
         Topic fifo = snsService.createTopic("orders.fifo",
-                Map.of("MaximumMessageSize", "1048576"), null, REGION);
+                Map.of("FifoTopic", "true", "MaximumMessageSize", "1048576"), null, REGION);
         assertEquals("true", fifo.getAttributes().get("FifoTopic"));
         assertNotNull(snsService.publish(fifo.getTopicArn(), null, null, "x".repeat(300_000),
                 null, null, "group-1", "dedup-1", REGION));

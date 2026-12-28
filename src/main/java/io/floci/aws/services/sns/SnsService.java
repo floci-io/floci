@@ -719,6 +719,7 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
         if (name == null || name.isBlank()) {
             throw new AwsException("InvalidParameter", "Topic name is required.", 400);
         }
+        requireNameOfTopicType(name, attributes == null ? null : attributes.get(FIFO_TOPIC));
         if (attributes != null && attributes.containsKey(MAXIMUM_MESSAGE_SIZE)) {
             validateMaximumMessageSize(attributes.get(MAXIMUM_MESSAGE_SIZE), true);
         }
@@ -902,6 +903,21 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
     /** Whether a topic's name, or the ARN that ends in it, is one of a FIFO topic. */
     private static boolean isFifoByName(String nameOrArn) {
         return nameOrArn.endsWith(FIFO_SUFFIX);
+    }
+
+    /**
+     * Refuses a new topic whose name and {@code FifoTopic} disagree: a name ending in {@code .fifo} needs
+     * {@code true}, in any case, and another name cannot have it. A value that is no boolean is refused first.
+     */
+    private static void requireNameOfTopicType(String name, String fifoTopic) {
+        boolean fifo = "true".equalsIgnoreCase(fifoTopic);
+        if (fifoTopic != null && !fifo && !"false".equalsIgnoreCase(fifoTopic)) {
+            throw new AwsException("InvalidParameter", "Invalid parameter: Attributes Reason: FifoTopic: Invalid value ["
+                    + fifoTopic + "]. Must be true or false.", 400);
+        }
+        if (isFifoByName(name) != fifo) {
+            throw new AwsException("InvalidParameter", "Invalid parameter: Topic Name", 400);
+        }
     }
 
     /**

@@ -13,16 +13,19 @@ import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Collectors;
 
 import static io.floci.aws.testing.AwsRefusals.assertRefused;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 
-/** SetTopicAttributes cannot turn a FIFO topic into a standard one, or the other way round. */
+/** A topic's name decides its type: CreateTopic refuses a FifoTopic that disagrees, and SetTopicAttributes a change. */
 @ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
 class SnsTopicTypeServiceTest {
 
@@ -32,6 +35,40 @@ class SnsTopicTypeServiceTest {
     private final SqsService sqs = SqsServiceFactory.createInMemory("http://localhost:4566", regionResolver);
     private final InMemoryStorage<String, Topic> topics = new InMemoryStorage<>();
     private final SnsService sns = openService();
+
+    @ParameterizedTest
+    @CsvSource({"orders,true", "orders,TRUE", "orders.fifo,", "orders.fifo,false", "orders.fifo,FALSE"})
+    void createTopicRefusesANameThatDoesNotMatchFifoTopic(String name, String fifoTopic) {
+        assertCreateRefusedAndNothingStored(sns, name, fifoTopic, SnsTopicTypeRefusals.TOPIC_NAME);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"orders.fifo,yes", "orders.fifo,1", "orders.fifo,''", "orders,yes"})
+    void createTopicRefusesAFifoTopicThatIsNotABoolean(String name, String fifoTopic) {
+        assertCreateRefusedAndNothingStored(sns, name, fifoTopic,
+                SnsTopicTypeRefusals.NOT_A_BOOLEAN.formatted(fifoTopic));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"true", "TRUE"})
+    void createTopicMakesAFifoTopicFromFifoTopicTrueInAnyCase(String fifoTopic) {
+        assertPublishesAsFifo(sns, createTopic("orders.fifo", Map.of("FifoTopic", fifoTopic)));
+    }
+
+    @Test
+    void createTopicTakesFifoTopicFalseForAStandardName() {
+        publish(sns, createTopic("orders", Map.of("FifoTopic", "false")), null);
+    }
+
+    @Test
+    void anExistingFifoTopicIsReturnedOnlyWithFifoTopicTrue() {
+        Map<String, String> fifo = Map.of("FifoTopic", "true");
+        String topicArn = createTopic("orders.fifo", fifo);
+
+        assertCreateRefusedAndNothingStored(sns, "orders.fifo", null, SnsTopicTypeRefusals.TOPIC_NAME);
+
+        assertEquals(topicArn, createTopic("orders.fifo", fifo));
+    }
 
     @ParameterizedTest
     @ValueSource(strings = {"false", "FALSE", "yes", ""})
@@ -84,6 +121,8 @@ class SnsTopicTypeServiceTest {
         SnsService reopened = reopenWithStoredFifoTopic("true");
 
         assertSetRefusedAndNothingStored(reopened, topicArn, "false", SnsTopicTypeRefusals.UNKNOWN_ATTRIBUTE);
+        assertCreateRefusedAndNothingStored(reopened, "legacy", "true", SnsTopicTypeRefusals.TOPIC_NAME);
+        assertEquals(topicArn, reopened.createTopic("legacy", Map.of(), null, REGION).getTopicArn());
         assertPublishesAsFifo(reopened, topicArn);
     }
 
@@ -101,13 +140,31 @@ class SnsTopicTypeServiceTest {
         return sns.createTopic(name, attributes, null, REGION).getTopicArn();
     }
 
+    /** A {@code null} {@code fifoTopic} leaves the attribute out. */
+    private static void assertCreateRefusedAndNothingStored(SnsService service, String name, String fifoTopic,
+                                                            String message) {
+        Map<String, String> attributes = fifoTopic == null ? Map.of() : Map.of("FifoTopic", fifoTopic);
+        assertRefusedAndNothingStored(service, message, () -> service.createTopic(name, attributes, null, REGION));
+    }
+
     private static void assertSetRefusedAndNothingStored(SnsService service, String topicArn, String fifoTopic,
                                                          String message) {
-        Map<String, String> before = service.getTopicAttributes(topicArn, REGION);
+        assertRefusedAndNothingStored(service, message,
+                () -> service.setTopicAttributes(topicArn, "FifoTopic", fifoTopic, REGION));
+    }
 
-        assertInvalidParameter(message, () -> service.setTopicAttributes(topicArn, "FifoTopic", fifoTopic, REGION));
+    private static void assertRefusedAndNothingStored(SnsService service, String message, Executable call) {
+        Map<String, Map<String, String>> before = storedAttributes(service);
 
-        assertEquals(before, service.getTopicAttributes(topicArn, REGION));
+        assertInvalidParameter(message, call);
+
+        assertEquals(before, storedAttributes(service));
+    }
+
+    /** A copy of every stored topic's attributes, by topic ARN. */
+    private static Map<String, Map<String, String>> storedAttributes(SnsService service) {
+        return service.listTopics(REGION).stream()
+                .collect(Collectors.toMap(Topic::getTopicArn, topic -> new HashMap<>(topic.getAttributes())));
     }
 
     /** The topic reports FifoTopic=true, demands a MessageGroupId and delivers a grouped message to a FIFO queue. */
