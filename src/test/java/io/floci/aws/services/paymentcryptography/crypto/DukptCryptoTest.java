@@ -59,6 +59,18 @@ class DukptCryptoTest {
         assertEquals(mac, hex(Ciphers.iso9797Alg3(macKey, DATA)));
     }
 
+    @ParameterizedTest
+    @CsvSource({
+            "FFFF9876543210E00001, 20364223",
+            "FFFF9876543210E00002, D1FCA6BE",
+            "FFFF9876543210E00003, BAD4CC9C"
+    })
+    void theResponseMacIsTheOneOfTheStandard(String ksn, String mac) {
+        byte[] macKey = DukptCrypto.macResponseKey(BDK, ksn);
+
+        assertEquals(mac, hex(Ciphers.iso9797Alg3(macKey, DATA)).substring(0, 8));
+    }
+
     private static String hex(byte[] bytes) {
         return HexFormat.of().withUpperCase().formatHex(bytes);
     }
