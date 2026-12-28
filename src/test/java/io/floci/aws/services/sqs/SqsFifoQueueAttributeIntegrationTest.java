@@ -25,10 +25,6 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 @QuarkusTest
 class SqsFifoQueueAttributeIntegrationTest {
 
-    private static final String UNKNOWN_ATTRIBUTE = "Unknown Attribute FifoQueue.";
-    private static final String TYPE_CHANGE =
-            "Invalid value for the parameter FifoQueue. Reason: Modifying queue type is not supported.";
-
     private final String unique = UUID.randomUUID().toString();
     private final List<String> queueUrls = new ArrayList<>();
     private SqsClient sqs;
@@ -49,7 +45,7 @@ class SqsFifoQueueAttributeIntegrationTest {
 
     @Test
     void aStandardQueueWithFifoQueueFalseIsRefusedAsAnUnknownAttribute() {
-        assertRefused("InvalidAttributeName", UNKNOWN_ATTRIBUTE,
+        assertRefused("InvalidAttributeName", SqsFifoQueueRefusals.UNKNOWN_ATTRIBUTE,
                 () -> createQueue(unique, Map.of(QueueAttributeName.FIFO_QUEUE, "false")));
         assertQueueAbsent(unique);
     }
@@ -58,8 +54,8 @@ class SqsFifoQueueAttributeIntegrationTest {
     void setQueueAttributesRefusesFifoQueueOnAStandardQueue() {
         String queueUrl = createQueue(unique, Map.of());
 
-        assertRefused("InvalidAttributeName", UNKNOWN_ATTRIBUTE, () -> setFifoQueue(queueUrl, "true"));
-        assertRefused("InvalidAttributeName", UNKNOWN_ATTRIBUTE, () -> setFifoQueue(queueUrl, "false"));
+        assertRefused("InvalidAttributeName", SqsFifoQueueRefusals.UNKNOWN_ATTRIBUTE, () -> setFifoQueue(queueUrl, "true"));
+        assertRefused("InvalidAttributeName", SqsFifoQueueRefusals.UNKNOWN_ATTRIBUTE, () -> setFifoQueue(queueUrl, "false"));
 
         assertEquals(Map.of(QueueAttributeName.VISIBILITY_TIMEOUT, "30"), typeAndVisibilityTimeout(queueUrl));
     }
@@ -68,7 +64,7 @@ class SqsFifoQueueAttributeIntegrationTest {
     void setQueueAttributesRefusesToMakeAFifoQueueStandard() {
         String queueUrl = createFifoQueue();
 
-        assertRefused("InvalidAttributeValue", TYPE_CHANGE, () -> setFifoQueue(queueUrl, "false"));
+        assertRefused("InvalidAttributeValue", SqsFifoQueueRefusals.TYPE_CHANGE, () -> setFifoQueue(queueUrl, "false"));
         assertEquals(Map.of(QueueAttributeName.FIFO_QUEUE, "true", QueueAttributeName.VISIBILITY_TIMEOUT, "30"),
                 typeAndVisibilityTimeout(queueUrl));
 
@@ -89,7 +85,7 @@ class SqsFifoQueueAttributeIntegrationTest {
         .then()
             .statusCode(400)
             .body("ErrorResponse.Error.Code", equalTo("InvalidAttributeValue"))
-            .body("ErrorResponse.Error.Message", equalTo(TYPE_CHANGE));
+            .body("ErrorResponse.Error.Message", equalTo(SqsFifoQueueRefusals.TYPE_CHANGE));
     }
 
     private static void assertRefused(String code, String message, Executable call) {

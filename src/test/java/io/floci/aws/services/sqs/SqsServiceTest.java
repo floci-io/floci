@@ -1486,6 +1486,8 @@ class SqsServiceTest {
 
         String queueUrl = assertLegacyFifoQueueWorks(service);
         assertEquals("false", fifoQueueAttribute(service, queueUrl));
+        assertEquals("QueueAlreadyExists", assertThrows(AwsException.class,
+                () -> SqsFifoQueues.create(service, "legacy.fifo", "us-east-1")).getErrorCode());
 
         service.setQueueAttributes(queueUrl, Map.of("FifoQueue", "true"), "us-east-1");
         assertEquals("true", fifoQueueAttribute(service, queueUrl));
@@ -1515,15 +1517,14 @@ class SqsServiceTest {
     @ValueSource(strings = {"false", "maybe", ""})
     void setQueueAttributesRefusesToMakeAFifoQueueStandard(String fifoQueue) {
         assertSetRefusedAndNothingStored("orders.fifo", Map.of("FifoQueue", fifoQueue, "VisibilityTimeout", "7"),
-                "InvalidAttributeValue",
-                "Invalid value for the parameter FifoQueue. Reason: Modifying queue type is not supported.");
+                "InvalidAttributeValue", SqsFifoQueueRefusals.TYPE_CHANGE);
     }
 
     @ParameterizedTest
     @ValueSource(strings = {"true", "false", ""})
     void setQueueAttributesRefusesFifoQueueOnAStandardQueue(String fifoQueue) {
         assertSetRefusedAndNothingStored("orders", Map.of("FifoQueue", fifoQueue, "VisibilityTimeout", "7"),
-                "InvalidAttributeName", "Unknown Attribute FifoQueue.");
+                "InvalidAttributeName", SqsFifoQueueRefusals.UNKNOWN_ATTRIBUTE);
     }
 
     @Test
