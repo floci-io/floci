@@ -1,18 +1,12 @@
 package io.floci.aws.services.lambda;
 
+import io.floci.aws.testing.LambdaCodeFixtures;
 import io.floci.aws.testing.PartitionCleanup;
 import io.restassured.response.Response;
 import io.restassured.specification.RequestSpecification;
 
-import java.io.ByteArrayOutputStream;
-import java.io.IOException;
-import java.io.UncheckedIOException;
-import java.nio.charset.StandardCharsets;
-import java.util.Base64;
 import java.util.List;
 import java.util.Map;
-import java.util.zip.ZipEntry;
-import java.util.zip.ZipOutputStream;
 
 import static io.floci.aws.services.lambda.LambdaRestFixtures.lambda;
 
@@ -87,7 +81,8 @@ final class LambdaCrossAccountOperations {
                 new Operation("UpdateAlias", "PUT", FUNCTION + "/aliases/live", Map.of(),
                         "{\"Description\":\"changed\"}"),
                 new Operation("UpdateFunctionCode", "PUT", FUNCTION + "/code", Map.of(),
-                        "{\"ZipFile\":\"" + zip() + "\"}"),
+                        "{\"ZipFile\":\"" + LambdaCodeFixtures.nodeJsZipBase64(
+                                "exports.handler = async () => 'changed';") + "\"}"),
                 new Operation("UpdateFunctionEventInvokeConfig", "POST", EVENT_INVOKE, Map.of(),
                         "{\"MaximumRetryAttempts\":0}"));
     }
@@ -123,17 +118,5 @@ final class LambdaCrossAccountOperations {
     /** An answer's body, without how far the allocation of a provisioned configuration has come. */
     static String answer(Response response) {
         return response.asString().replaceAll("\"Status(Reason)?\":\"[^\"]*\"", "");
-    }
-
-    private static String zip() {
-        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
-        try (ZipOutputStream zip = new ZipOutputStream(bytes)) {
-            zip.putNextEntry(new ZipEntry("index.js"));
-            zip.write("exports.handler = async () => 'changed';".getBytes(StandardCharsets.UTF_8));
-            zip.closeEntry();
-        } catch (IOException e) {
-            throw new UncheckedIOException(e);
-        }
-        return Base64.getEncoder().encodeToString(bytes.toByteArray());
     }
 }
