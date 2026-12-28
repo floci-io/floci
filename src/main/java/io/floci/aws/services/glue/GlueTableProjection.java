@@ -38,9 +38,7 @@ enum GlueTableProjection {
         if (!ATTRIBUTES.containsAll(attributes)) {
             throw GlueErrors.attributeToGetNotValid();
         }
-        if (!attributes.contains(NAME_ATTRIBUTE)) {
-            throw GlueErrors.attributesToGetWithoutName();
-        }
+        GlueService.requireNameAttribute(attributes);
         if (attributes.equals(Set.of(NAME_ATTRIBUTE))) {
             return NAME;
         }
