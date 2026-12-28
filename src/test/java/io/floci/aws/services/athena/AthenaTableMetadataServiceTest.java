@@ -5,7 +5,9 @@ import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.floci.duck.FlociDuckClient;
 import io.floci.aws.services.glue.GlueService;
+import io.floci.aws.services.glue.model.Column;
 import io.floci.aws.services.glue.model.Database;
+import io.floci.aws.services.glue.model.StorageDescriptor;
 import io.floci.aws.services.glue.model.Table;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.testing.GlueServiceFixtures;
@@ -16,6 +18,7 @@ import org.hamcrest.Matcher;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
@@ -27,6 +30,8 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
 import static io.floci.aws.services.athena.AthenaTableMetadataFixtures.LONGEST_PATTERN;
@@ -37,6 +42,7 @@ import static io.floci.aws.services.athena.AthenaTableMetadataFixtures.TOO_LONG_
 import static io.floci.aws.services.athena.AthenaTableMetadataFixtures.VIEW;
 import static io.floci.aws.services.athena.AthenaTableMetadataFixtures.VIEW_PATTERN;
 import static io.floci.aws.services.athena.AthenaTableMetadataFixtures.relayedMissingDatabase;
+import static io.floci.aws.services.athena.AthenaTableMetadataFixtures.relayedMissingName;
 import static io.floci.aws.services.athena.AthenaTableMetadataFixtures.relayedMissingTable;
 import static io.floci.aws.services.athena.AthenaTableMetadataFixtures.relayedRefusal;
 import static org.hamcrest.MatcherAssert.assertThat;
@@ -140,11 +146,12 @@ class AthenaTableMetadataServiceTest {
     }
 
     @Test
-    void aMissingDatabaseIsRefusedBeforeItsExpressionOrToken() throws Exception {
+    void aMissingDatabaseIsRefusedBeforeItsExpressionTokenOrAttributes() throws Exception {
         String token = token(list(request("sales").put("MaxResults", 1)));
 
         for (ObjectNode request : List.of(request("absent").put("Expression", MALFORMED_PATTERN),
-                request("absent").put("NextToken", "not-a-token"), request("absent").put("NextToken", token))) {
+                request("absent").put("NextToken", "not-a-token"), request("absent").put("NextToken", token),
+                withAttributes(request("absent"), "TABLE_TYPE"))) {
             assertMetadataRefused("ListTableMetadata", request, relayedMissingDatabase("absent"));
         }
     }
@@ -152,7 +159,8 @@ class AthenaTableMetadataServiceTest {
     @Test
     void aRequestOutsideTheModelIsRefusedBeforeItsMissingDatabase() {
         for (ObjectNode request : List.of(request("absent").put("MaxResults", 51),
-                request("absent").put("NextToken", ""), request("absent").put("Expression", TOO_LONG_PATTERN))) {
+                request("absent").put("NextToken", ""), request("absent").put("Expression", TOO_LONG_PATTERN),
+                withAttributes(request("absent"), "COLUMNS"))) {
             assertInvalidRequest(request);
         }
     }
@@ -203,6 +211,58 @@ class AthenaTableMetadataServiceTest {
     }
 
     @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            NAME            | {"Name":"typed","Parameters":{}}
+            NAME,NAME       | {"Name":"typed","Parameters":{}}
+            NAME,TABLE_TYPE | {"Name":"typed","TableType":"VIRTUAL_VIEW","Parameters":{}}
+            TABLE_TYPE,NAME | {"Name":"typed","TableType":"VIRTUAL_VIEW","Parameters":{}}
+            """)
+    void listingTablesByAttributeLeavesOutTheirOtherMembers(String attributes, String expected) throws Exception {
+        createTypedTable();
+
+        assertEquals(MAPPER.readTree("[" + expected + "]"),
+                list(withAttributes(request("sales").put("Expression", "typed"), attributes.split(",")))
+                        .path("TableMetadataList"));
+    }
+
+    @Test
+    void listingTablesWithoutAttributesReturnsEveryMember() throws Exception {
+        createTypedTable();
+
+        assertEquals(MAPPER.readTree("""
+                [{"Name":"typed","CreateTime":0,"LastAccessTime":0,"TableType":"VIRTUAL_VIEW",
+                "Columns":[{"Name":"id","Type":"bigint"}],"Parameters":{"comment":"Presto View"},
+                "PartitionKeys":[{"Name":"day","Type":"date"}]}]"""),
+                MAPPER.readTree(list(request("sales").put("Expression", "typed")).path("TableMetadataList").toString()));
+    }
+
+    @Test
+    void attributesWithoutNameRelayGluesRefusalBeforeThatOfTheExpressionOrToken() {
+        for (ObjectNode request : List.of(request("sales"), request("default"),
+                request("sales").put("Expression", MALFORMED_PATTERN),
+                request("sales").put("NextToken", "not-a-token"))) {
+            assertMetadataRefused("ListTableMetadata", withAttributes(request, "TABLE_TYPE"), relayedMissingName());
+        }
+    }
+
+    /** The wording follows the API model. No recording has AWS's for this member. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            [] | Member must have length greater than or equal to 1
+            ["name"] | Member must satisfy constraint: [Member must satisfy enum value set: [NAME, TABLE_TYPE], Member must not be null]
+            ["NAME","COLUMNS"] | Member must satisfy constraint: [Member must satisfy enum value set: [NAME, TABLE_TYPE], Member must not be null]
+            ["NAME","TABLE_TYPE","NAME"] | Member must have length less than or equal to 2
+            """)
+    void attributesOutsideTheModelAreRefused(String attributes, String constraint) throws Exception {
+        ObjectNode request = request("sales");
+        request.set("AttributesToGet", MAPPER.readTree(attributes));
+
+        assertEquals("1 validation error detected: Value at 'attributesToGet' failed to satisfy constraint: "
+                + constraint, assertRefused("InvalidRequestException", "ListTableMetadata", request,
+                GlueServiceFixtures.REGION).getMessage());
+    }
+
+    @ParameterizedTest
     @ValueSource(strings = {"absent", "default"})
     void readingAMissingDatabaseRelaysGluesRefusal(String database) {
         assertMetadataRefused("GetDatabase", request(database), relayedMissingDatabase(database));
@@ -235,14 +295,20 @@ class AthenaTableMetadataServiceTest {
                 MAPPER.readTree("[{\"Name\":\"stock\"}]")), databases);
     }
 
-    @Test
-    void aTokenContinuesTheDatabasesWhateverAttributesAreAskedFor() throws Exception {
-        glue.createDatabase(MAPPER.readValue(DESCRIBED.replace("returns", "stock"), Database.class));
-        String token = token(list(Listing.DATABASES,
-                listing(AthenaService.DEFAULT_CATALOG, "NAME").put("MaxResults", 1)));
+    @ParameterizedTest
+    @EnumSource
+    void aTokenContinuesTheListingWhateverAttributesAreAskedFor(Listing listing) throws Exception {
+        ObjectNode whole = hold(listing, NAMES);
+        ObjectNode named = withAttributes(whole.deepCopy(), "NAME");
 
-        assertDatabasesListed("[" + DESCRIBED.replace("returns", "stock") + "]",
-                listing(AthenaService.DEFAULT_CATALOG).put("NextToken", token));
+        for (List<ObjectNode> requests : List.of(List.of(named, whole), List.of(whole, named))) {
+            String token = token(list(listing, requests.getFirst().deepCopy().put("MaxResults", 1)));
+            ObjectNode next = requests.getLast();
+
+            JsonNode rest = list(listing, next.deepCopy().put("NextToken", token));
+            assertEquals(NAMES.subList(1, 3), names(rest));
+            assertEquals(members(listing, list(listing, next)), members(listing, rest));
+        }
     }
 
     @ParameterizedTest
@@ -370,7 +436,11 @@ class AthenaTableMetadataServiceTest {
 
     private void create(Listing listing, String name) {
         switch (listing) {
-            case DATABASES -> glue.createDatabase(new Database(name));
+            case DATABASES -> {
+                Database database = new Database(name);
+                database.setDescription("Returned orders");
+                glue.createDatabase(database);
+            }
             case TABLES -> createTable("sales", name);
         }
     }
@@ -419,6 +489,21 @@ class AthenaTableMetadataServiceTest {
         glue.createTable(database, table);
     }
 
+    /** A view with every member Athena has for a table. */
+    private void createTypedTable() {
+        Table table = new Table();
+        table.setName("typed");
+        table.setCreateTime(Instant.EPOCH);
+        table.setLastAccessTime(Instant.EPOCH);
+        table.setTableType("VIRTUAL_VIEW");
+        table.setParameters(Map.of("comment", "Presto View"));
+        table.setPartitionKeys(List.of(new Column("day", "date")));
+        StorageDescriptor storage = new StorageDescriptor();
+        storage.setColumns(List.of(new Column("id", "bigint")));
+        table.setStorageDescriptor(storage);
+        glue.createTable("sales", table);
+    }
+
     private void assertInvalidToken(ObjectNode request) {
         assertInvalidToken(Listing.TABLES, request, GlueServiceFixtures.REGION);
     }
@@ -465,7 +550,10 @@ class AthenaTableMetadataServiceTest {
 
     /** A ListDatabases request whose AttributesToGet is a list, empty for no attribute. */
     private static ObjectNode listing(String catalog, String... attributes) {
-        ObjectNode request = MAPPER.createObjectNode().put("CatalogName", catalog);
+        return withAttributes(MAPPER.createObjectNode().put("CatalogName", catalog), attributes);
+    }
+
+    private static ObjectNode withAttributes(ObjectNode request, String... attributes) {
         request.set("AttributesToGet", MAPPER.valueToTree(attributes));
         return request;
     }
@@ -489,6 +577,12 @@ class AthenaTableMetadataServiceTest {
     private static List<String> names(JsonNode page) {
         return Arrays.stream(Listing.values()).flatMap(listing -> page.path(listing.items).valueStream())
                 .map(item -> item.path("Name").stringValue()).toList();
+    }
+
+    /** The members the items of {@code page} have between them. */
+    private static Set<String> members(Listing listing, JsonNode page) {
+        return page.path(listing.items).valueStream().flatMap(item -> item.propertyNames().stream())
+                .collect(Collectors.toSet());
     }
 
     private static String token(JsonNode page) {
