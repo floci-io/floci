@@ -63,6 +63,7 @@ public class AmplifyDomainService {
     public ObjectNode create(String appId, JsonNode body, String region) {
         AmplifyRequestShapes.check("CreateDomainAssociation", AmplifyService.identified(body).put("appId", appId));
         String name = body.path("domainName").stringValue("");
+        DomainAssociation created;
         synchronized (amplify.lock(region)) {
             App app = amplify.requireApp(appId, region);
             if (domains.find(region, appId, name).isPresent()) {
@@ -75,13 +76,14 @@ public class AmplifyDomainService {
             }
             requireOwnDomain(region, name, body.path("subDomainSettings"));
             String arn = app.getAppArn() + "/domains/" + name;
-            DomainAssociation created = changed(new DomainAssociation(regionResolver.getAccountId(), region, appId,
+            created = changed(new DomainAssociation(regionResolver.getAccountId(), region, appId,
                     arn, name, false, null, null, null, null, null,
                     CloudFrontEdgeDomain.create(regionResolver.partitionForRegion(region), cloudFrontSuffix)
                             .domainName(), List.of(), List.of(), domains.now(), false), body);
             domains.put(created);
-            return describe(created, "CREATING", true).putNull("updateStatus");
         }
+        amplify.certify(hostsOf(created));
+        return describe(created, "CREATING", true).putNull("updateStatus");
     }
 
     public ObjectNode get(String appId, String name, String region) {
@@ -115,11 +117,15 @@ public class AmplifyDomainService {
     public ObjectNode update(String appId, String name, JsonNode body, String region) {
         AmplifyRequestShapes.check("UpdateDomainAssociation",
                 AmplifyService.identified(body).put("appId", appId).put("domainName", name));
+        DomainAssociation updated;
+        ObjectNode node;
         synchronized (amplify.lock(region)) {
-            DomainAssociation updated = changed(require(appId, name, region), body);
+            updated = changed(require(appId, name, region), body);
             domains.put(updated);
-            return describe(updated, "UPDATING", false).put("updateStatus", "PENDING_DEPLOYMENT");
+            node = describe(updated, "UPDATING", false).put("updateStatus", "PENDING_DEPLOYMENT");
         }
+        amplify.certify(hostsOf(updated));
+        return node;
     }
 
     public ObjectNode delete(String appId, String name, String region) {
@@ -225,6 +231,10 @@ public class AmplifyDomainService {
         } catch (AwsException e) {
             throw badRequest("The certificate " + arn + " was not found in " + certificateRegion + ".");
         }
+        if (!arn.equals(certificate.getArn())) {
+            // ACM finds it by its id, and would not see the domain as a user of it by another ARN.
+            throw badRequest("The certificate " + arn + " was not found in " + certificateRegion + ".");
+        }
         if (certificate.getStatus() != CertificateStatus.ISSUED) {
             throw badRequest("The certificate " + arn + " is not issued.");
         }
@@ -237,6 +247,10 @@ public class AmplifyDomainService {
                 throw badRequest("The certificate " + arn + " does not cover " + host + ".");
             }
         }
+    }
+
+    private static List<String> hostsOf(DomainAssociation domain) {
+        return domain.subDomains().stream().map(domain::hostOf).toList();
     }
 
     private Verification verification(String domainName) {

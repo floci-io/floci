@@ -38,13 +38,18 @@ import java.util.function.Supplier;
 public class AmplifyUiBuilderController {
 
     private final AmplifyUiBuilderService service;
+    private final AmplifyUiCodegenService codegen;
+    private final AmplifyUiTokenService tokens;
     private final RegionResolver regionResolver;
     private final ObjectMapper objectMapper;
 
     @Inject
-    public AmplifyUiBuilderController(AmplifyUiBuilderService service, RegionResolver regionResolver,
+    public AmplifyUiBuilderController(AmplifyUiBuilderService service, AmplifyUiCodegenService codegen,
+                                      AmplifyUiTokenService tokens, RegionResolver regionResolver,
                                       ObjectMapper objectMapper) {
         this.service = service;
+        this.codegen = codegen;
+        this.tokens = tokens;
         this.regionResolver = regionResolver;
         this.objectMapper = objectMapper;
     }
@@ -225,6 +230,47 @@ public class AmplifyUiBuilderController {
             service.putFlag(appId, environment, feature, readTree(body), region(headers));
             return Response.noContent().build();
         });
+    }
+
+    @POST
+    @Path("/app/{appId}/environment/{environmentName}/codegen-jobs")
+    @Consumes(MediaType.APPLICATION_JSON)
+    public Response startCodegenJob(@Context HttpHeaders headers, @PathParam("appId") String appId,
+                                    @PathParam("environmentName") String environment,
+                                    String body) {
+        return answer(() -> codegen.start(appId, environment, readTree(body), region(headers)));
+    }
+
+    @GET
+    @Path("/app/{appId}/environment/{environmentName}/codegen-jobs")
+    public Response listCodegenJobs(@Context HttpHeaders headers, @PathParam("appId") String appId,
+                                    @PathParam("environmentName") String environment,
+                                    @QueryParam("maxResults") String maxResults,
+                                    @QueryParam("nextToken") String nextToken) {
+        return answer(() -> codegen.list(appId, environment, pageSize(maxResults), nextToken, region(headers)));
+    }
+
+    @GET
+    @Path("/app/{appId}/environment/{environmentName}/codegen-jobs/{id}")
+    public Response getCodegenJob(@Context HttpHeaders headers, @PathParam("appId") String appId,
+                                  @PathParam("environmentName") String environment,
+                                  @PathParam("id") String id) {
+        return answer(() -> codegen.get(appId, environment, id, region(headers)));
+    }
+
+    @POST
+    @Path("/tokens/{provider}")
+    @Consumes(MediaType.APPLICATION_JSON)
+    public Response exchangeCodeForToken(@Context HttpHeaders headers, @PathParam("provider") String provider,
+                                         String body) {
+        return answer(() -> tokens.exchange(provider, readTree(body), region(headers)));
+    }
+
+    @POST
+    @Path("/tokens/{provider}/refresh")
+    @Consumes(MediaType.APPLICATION_JSON)
+    public Response refreshToken(@Context HttpHeaders headers, @PathParam("provider") String provider, String body) {
+        return answer(() -> tokens.refresh(provider, readTree(body), region(headers)));
     }
 
     private Response answer(Supplier<ObjectNode> call) {

@@ -5,7 +5,7 @@
 
 Cognito Identity is the federated identity pool API, distinct from the Cognito user pool
 API (`cognito-idp`, documented in [Cognito](cognito.md)). Floci emulates the identity pool
-management plane, identity ids (`GetId`) and developer-authenticated OpenID token issuance
+management plane, its identities (`GetId`, `ListIdentities`) and developer-authenticated OpenID token issuance
 (`GetOpenIdTokenForDeveloperIdentity`).
 
 ## Supported Actions
@@ -26,6 +26,9 @@ management plane, identity ids (`GetId`) and developer-authenticated OpenID toke
 | `SetPrincipalTagAttributeMap` | Map principal tags to user attributes for one provider |
 | `GetPrincipalTagAttributeMap` | Read a provider's principal tag attribute map |
 | `GetId` | Resolve or mint the identity id for a set of logins, or a new unauthenticated identity, linking the logins presented together |
+| `DescribeIdentity` | Read an identity: its dates and the providers it has a login of |
+| `ListIdentities` | Page through the identities of a pool, newest first |
+| `DeleteIdentities` | Delete up to 60 identities and their logins |
 | `GetOpenIdTokenForDeveloperIdentity` | Mint or reuse an identity id and return an RS512-signed OIDC JWT for a developer identity |
 <!-- floci:actions:end -->
 
@@ -56,8 +59,7 @@ parties can fetch the AWS-shaped OIDC discovery document and public signing keys
 `GetId` returns the identity the logins resolve to, linking any login presented with it
 that no identity holds yet, or mints a `{region}:{uuid}` identity holding them all. With no
 login it mints a new unauthenticated identity on every call, and only in a pool with
-`AllowUnauthenticatedIdentities`; Floci keeps no record of those, as it serves no read of
-identities. It refuses, with AWS's codes and messages, and before linking anything:
+`AllowUnauthenticatedIdentities`. It refuses, with AWS's codes and messages, and before linking anything:
 
 - an empty or oversized provider name or login token (`ValidationException`);
 - a login of the pool's developer provider (`InvalidParameterException`): its users sign in
@@ -86,13 +88,23 @@ or Twitter access token or a SAML assertion, stands for its user by the token it
 does not ask the provider whom it belongs to: the same token resolves to the same identity, and
 a new token to a new one.
 
+`ListIdentities` returns the pool's identities, guests included, newest first. `Logins` names
+the providers an identity has a login of and is left out for a guest. Reading an identity
+changes nothing, and linking a login to it moves `LastModifiedDate`. No identity is ever
+disabled, since `UnlinkIdentity` and `MergeDeveloperIdentities` are not served, so
+`HideDisabled` hides none. An identity an earlier Floci linked to a login is listed with its
+pool's creation date, because its own was not kept.
+
+`DeleteIdentities` also forgets the identities' logins, so the next `GetId` with one of them
+mints a new identity. Ids no identity has are passed over and `UnprocessedIdentityIds` is
+empty, as on AWS. An id given twice fails with `InvalidParameterException`.
+
 ## Not implemented
 
 The remaining identity and credential-vending operations are absent and return
 `UnknownOperationException`:
 
-`GetCredentialsForIdentity`, `GetOpenIdToken`,
-`DescribeIdentity`, `ListIdentities`, `DeleteIdentities`, `UnlinkIdentity`,
+`GetCredentialsForIdentity`, `GetOpenIdToken`, `UnlinkIdentity`,
 `UnlinkDeveloperIdentity`, `LookupDeveloperIdentity`, `MergeDeveloperIdentities`.
 
 `GetCredentialsForIdentity` and `GetOpenIdToken` mint real STS session credentials and signed

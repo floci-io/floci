@@ -4,6 +4,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.glue.GlueService;
+import io.floci.aws.services.iam.ServiceCaller;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.floci.aws.services.kinesis.KinesisService;
 import io.floci.aws.services.kinesis.model.KinesisShard;
@@ -56,7 +57,7 @@ class SpectrumKinesisViewPreparationTest {
         kinesisSchemas.bind(new KinesisSchemaBinding(ACCOUNT, SESSION.clusterKey(), "dev", "kds", null, ROLE));
         kinesis = mock(KinesisService.class);
         ServiceRoleAuthorizer authorizer = mock(ServiceRoleAuthorizer.class);
-        when(authorizer.refusal(anyString(), anyString(), anyString(), any(), anyList())).thenReturn(Optional.empty());
+        when(authorizer.refusal(anyString(), anyString(), any(ServiceCaller.class), anyList())).thenReturn(Optional.empty());
         KinesisStreamingViews views = new KinesisStreamingViews(
                 new KinesisViewRegistry(AccountAwareStorageBackend.<KinesisViewBinding>inMemory(ACCOUNT)), kinesis,
                 authorizer, null, new RegionResolver("us-east-1", ACCOUNT), Clock.systemUTC());

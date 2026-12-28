@@ -934,7 +934,7 @@ def isolated(monkeypatch):
 
 
 def rest_models(monkeypatch, scopes: dict[str, str]):
-    """The REST models Floci routes, each under the namespace its model signs for, as a test's botocore holds them."""
+    """The REST models whose routes are read, each under the namespace its model signs for, as a test's botocore holds them."""
     monkeypatch.setattr(r, "REST_CLIENTS", tuple(scopes))
     monkeypatch.setattr(r, "rest_scopes", lambda data: dict(scopes))
 
@@ -6166,7 +6166,8 @@ def test_an_operation_checked_as_several_actions_checks_each_resource_as_one_of_
 
 def test_every_permission_source_is_written_by_its_own_fetcher():
     for sources, fetchers in ((r.PERMISSION_SOURCES, r.PERMISSION_FETCHERS),
-                              (r.ID_EXAMPLE_SOURCES, r.ID_EXAMPLE_FETCHERS)):
+                              (r.ID_EXAMPLE_SOURCES, r.ID_EXAMPLE_FETCHERS),
+                              (r.RESOURCE_POLICY_SOURCES, r.RESOURCE_POLICY_FETCHERS)):
         assert set(fetchers) == set(sources)
         for namespace, path in sources.items():
             assert fetchers[namespace].OUTPUT == path, namespace
@@ -9370,6 +9371,83 @@ def test_the_policy_actions_are_each_action_of_a_namespace_read_with_the_types_i
     # A type the reference gives no ARN format is one no policy can name a resource of.
     assert r.policy_actions(documents, {"svc"}) == {
         "svc": {"Get": [], "List": [], "Put": ["group", "thing"], "Tag": ["thing"]}}
+
+
+def policy_action_source(monkeypatch, tmp_path, namespace: str = "svc", *actions: str,
+                         granted: tuple[str, ...] = ()) -> None:
+    path = tmp_path / "svc-policy-actions.json"
+    path.write_text(json.dumps({"namespace": namespace, "actions": list(granted),
+                                "policyOnly": [{"action": action, "evidence": "Recorded evidence: ..."}
+                                               for action in actions]}), encoding="utf-8")
+    monkeypatch.setattr(r, "RESOURCE_POLICY_SOURCES", {"svc": path})
+
+
+def test_an_action_a_namespaces_policies_alone_name_is_added_acting_on_no_type(monkeypatch, tmp_path):
+    policy_action_source(monkeypatch, tmp_path, "svc", "Hear")
+    documents = [{"Name": "svc", "Resources": [{"Name": "thing", "ARNFormats": ["arn:${Partition}:svc:::thing/${Id}"]}],
+                  "Actions": [{"Name": "Put", "Resources": [{"Name": "thing"}]}, {"Name": "List"}]},
+                 {"Name": "other", "Actions": [{"Name": "Skipped"}]}]
+    actions = r.policy_actions(documents, {"svc", "other"})
+    assert actions == {"other": {"Skipped": []}, "svc": {"Hear": [], "List": [], "Put": ["thing"]}}
+    assert list(actions["svc"]) == ["Hear", "List", "Put"]
+    # A namespace the file does not read takes none of its source's actions.
+    assert r.policy_actions(documents, {"other"}) == {"other": {"Skipped": []}}
+
+
+@pytest.mark.parametrize("namespace, action, refusal", [
+    ("svc", "List", "which the Service Reference lists"),
+    ("other", "Hear", "gives the actions of other, not of svc"),
+])
+def test_a_policy_action_source_no_longer_saying_what_the_reference_does_not_is_refused(monkeypatch, tmp_path,
+                                                                                        namespace, action, refusal):
+    policy_action_source(monkeypatch, tmp_path, namespace, action)
+    with pytest.raises(ValueError, match=refusal):
+        r.policy_actions([{"Name": "svc", "Actions": [{"Name": "List"}]}], {"svc"})
+
+
+def test_a_resource_of_an_action_a_resource_policy_grants_another_account_is_read_in_its_account(monkeypatch,
+                                                                                                tmp_path):
+    policy_action_source(monkeypatch, tmp_path, "svc", granted=("Get", "Tag"))
+    granted = r.granted_in_its_account()
+    assert granted == frozenset({"svc:Get", "svc:Tag"})
+    by_arn = {"types": ["thing"], "arn": "ThingArn", "apis": ["json/1"]}
+    by_members = {"type": "thing", "fill": {"Name": "Name"}, "apis": ["json/1"]}
+    by_default = {"type": "thing", "fill": {}, "when": {"ThingArn": [None]}, "default": True}
+    of_another_type = {"types": ["group"], "arn": "GroupArn"}
+    entry = {"action": "svc:Get", "types": ["thing"],
+             "resources": [by_arn, by_members, by_default, of_another_type]}
+    assert r.with_in_its_account(entry, granted) == {**entry, "resources": [
+        {**by_arn, "inItsAccount": True}, {**by_members, "inItsAccount": True}, by_default, of_another_type]}
+    # An operation of an action no source grants, and one with no entry, are as they were.
+    other = {"action": "svc:Put", "types": ["thing"], "resources": [by_arn]}
+    assert r.with_in_its_account(other, granted) is other
+    assert r.with_in_its_account(None, granted) is None
+    # A resource marked so passes the file's own checks; one not true, or beside no member, does not.
+    formats = {"thing": "arn:${Partition}:svc:${Region}:${Account}:thing/${Name}"}
+    assert r._resource_problems("svc:Get", {"types": ["thing"], "arn": "ThingArn", "inItsAccount": True},
+                                {"thing"}, formats) == []
+    for marked in ({"types": ["thing"], "arn": "ThingArn", "inItsAccount": False},
+                   {"type": "thing", "fill": {}, "inItsAccount": True}):
+        assert any("in its account" in problem
+                   for problem in r._resource_problems("svc:Get", marked, {"thing"}, formats))
+
+
+def test_the_sns_topic_rows_of_the_actions_a_topic_policy_grants_are_read_in_their_account():
+    source = json.loads(r.RESOURCE_POLICY_SOURCES["sns"].read_text(encoding="utf-8"))
+    operations = json.loads(r.OUTPUT.read_text(encoding="utf-8"))["operations"]
+    marked = {operation for operation, entry in operations.items()
+              if any(resource.get("inItsAccount") for resource in entry.get("resources") or [])}
+    assert marked == {operation for operation, entry in operations.items()
+                      if entry["action"] in {f"sns:{action}" for action in source["actions"]}}
+    # Publish's default topic, which no member names, is the caller's.
+    assert [resource.get("inItsAccount", False) for resource in operations["sns:Publish"]["resources"]] == [
+        True, True, False]
+
+
+def test_the_sns_policy_action_source_adds_receive():
+    source = json.loads(r.RESOURCE_POLICY_SOURCES["sns"].read_text(encoding="utf-8"))
+    assert [each["action"] for each in source["policyOnly"]] == ["Receive"]
+    assert json.loads(r.OUTPUT.read_text(encoding="utf-8"))["policyActions"]["sns"]["Receive"] == []
 
 
 def test_the_policy_condition_keys_hold_a_placeholder_as_the_parts_of_the_name_around_it():

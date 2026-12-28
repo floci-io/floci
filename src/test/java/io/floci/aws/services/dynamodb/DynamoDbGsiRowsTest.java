@@ -8,16 +8,16 @@ import io.floci.aws.services.dynamodb.model.GlobalSecondaryIndex;
 import io.floci.aws.services.dynamodb.model.KeySchemaElement;
 import io.floci.aws.services.dynamodb.model.TableDefinition;
 import io.floci.core.storage.InMemoryStorage;
-import io.floci.core.storage.PersistentStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
-import tools.jackson.core.type.TypeReference;
+import org.junit.jupiter.params.Parameter;
+import org.junit.jupiter.params.ParameterizedClass;
+import org.junit.jupiter.params.provider.EnumSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
-import java.lang.reflect.Field;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -32,13 +32,19 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicBoolean;
 
+import static io.floci.aws.services.dynamodb.DynamoDbSavedServiceFixture.opened;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** Index reads answer what sorting the matching items of the whole table would. */
+@ParameterizedClass
+@EnumSource(DynamoDbNativeEngine.class)
 class DynamoDbGsiRowsTest {
+
+    @Parameter
+    private DynamoDbNativeEngine engine;
 
     private static final String REGION = "us-east-1";
     private static final String TABLE = "Orders";
@@ -49,7 +55,8 @@ class DynamoDbGsiRowsTest {
 
     @BeforeEach
     void setUp() {
-        service = new DynamoDbService(new InMemoryStorage<>());
+        service = new DynamoDbService(engine, new InMemoryStorage<>(), new InMemoryStorage<>(),
+                new RegionResolver(REGION, "000000000000"), null);
         createTable();
     }
 
@@ -117,26 +124,6 @@ class DynamoDbGsiRowsTest {
                         new AttributeDefinition("g", "S"), new AttributeDefinition("sk", "S")), REGION);
         service.putItem(TABLE, item("p1", "a", "g0", 9), REGION);
         assertEquals(List.of("p1/a", "p0/s"), names(query("g0", "g = :g", true, 5, null).items()));
-    }
-
-    @Test
-    void anIndexIsBuiltOnceBeforeItsFirstReadAndDroppedAlone() throws Exception {
-        assertEquals(1, builtIndexes().size());
-        service.putItem(TABLE, item("p0", "s", "g0", 1), REGION);
-        service.updateTable(TABLE, null, null, List.of(new GlobalSecondaryIndex("ByNew",
-                List.of(new KeySchemaElement("new", "HASH")), null, "ALL", List.of())), List.of(),
-                List.of(new AttributeDefinition("new", "S")), REGION);
-        Map<DynamoDbIndexRows.Key, DynamoDbIndexRows> built = builtIndexes();
-        assertEquals(2, built.size());
-
-        JsonNode values = mapper.readTree("{\":v\": {\"S\": \"x\"}}");
-        service.query(TABLE, null, values, "new = :v", null, null, null, "ByNew", null, null, REGION);
-        query("g0", "g = :g", true, null, null);
-        assertEquals(built, builtIndexes());
-
-        service.updateTable(TABLE, null, null, List.of(), List.of("ByNew"), List.of(), REGION);
-        assertEquals(1, builtIndexes().size());
-        assertTrue(built.entrySet().containsAll(builtIndexes().entrySet()));
     }
 
     @Test
@@ -252,14 +239,14 @@ class DynamoDbGsiRowsTest {
 
     @Test
     void anIndexReadsTheItemsLoadedAfterARestart(@TempDir Path directory) {
-        service = restarted(directory);
+        service = opened(engine, directory);
         createTable();
         for (int i = 0; i < 5; i++) {
             service.putItem(TABLE, item("p" + i, "s", "g" + i % 2, i), REGION);
         }
         List<String> scanned = scanPages(2);
 
-        service = restarted(directory);
+        service = opened(engine, directory);
 
         assertEquals(List.of("p0/s", "p2/s", "p4/s"), pages("g0", "g = :g", true, 2));
         assertEquals(scanned, scanPages(2));
@@ -293,7 +280,7 @@ class DynamoDbGsiRowsTest {
         stored.put("none", withoutTableKey);
         InMemoryStorage<String, Map<String, JsonNode>> items = new InMemoryStorage<>();
         items.put(REGION + "::Blobs", stored);
-        DynamoDbService loaded = new DynamoDbService(tables, items, resolver);
+        DynamoDbService loaded = new DynamoDbService(engine, tables, items, resolver, null);
         JsonNode group = mapper.readTree("{\":g\": {\"S\": \"g0\"}}");
 
         assertEquals(4, loaded.query("Blobs", null, group, "g = :g", null, null, null, INDEX, null, null, REGION)
@@ -332,7 +319,7 @@ class DynamoDbGsiRowsTest {
         }
         InMemoryStorage<String, Map<String, JsonNode>> items = new InMemoryStorage<>();
         items.put(REGION + "::Blobs", stored);
-        DynamoDbService loaded = new DynamoDbService(tables, items, resolver);
+        DynamoDbService loaded = new DynamoDbService(engine, tables, items, resolver, null);
         JsonNode values = mapper.readTree("{\":g\": {\"B\": \"ISEh\"}, \":b\": {\"B\": \"ISEh\"}}");
 
         for (boolean forward : List.of(true, false)) {
@@ -373,27 +360,6 @@ class DynamoDbGsiRowsTest {
                 assertEquals(expectedScan(), read, segments + " segments");
             }
         }
-    }
-
-    // An index that is built twice gives the right rows, so only a look at the built ones can tell.
-    @SuppressWarnings("unchecked")
-    private Map<DynamoDbIndexRows.Key, DynamoDbIndexRows> builtIndexes() throws ReflectiveOperationException {
-        Field itemsByTable = DynamoDbService.class.getDeclaredField("itemsByTable");
-        itemsByTable.setAccessible(true);
-        Field indexes = DynamoDbTableItems.class.getDeclaredField("indexes");
-        indexes.setAccessible(true);
-        Object items = ((Map<String, DynamoDbTableItems>) itemsByTable.get(service)).values().iterator().next();
-        return Map.copyOf((Map<DynamoDbIndexRows.Key, DynamoDbIndexRows>) indexes.get(items));
-    }
-
-    private DynamoDbService restarted(Path directory) {
-        PersistentStorage<String, TableDefinition> tables = new PersistentStorage<>(directory.resolve("tables.json"),
-                new TypeReference<Map<String, TableDefinition>>() { });
-        PersistentStorage<String, Map<String, JsonNode>> items = new PersistentStorage<>(
-                directory.resolve("items.json"), new TypeReference<Map<String, Map<String, JsonNode>>>() { });
-        tables.load();
-        items.load();
-        return new DynamoDbService(tables, items, new RegionResolver(REGION, "000000000000"));
     }
 
     private void randomWrite(Random random) {
@@ -442,7 +408,7 @@ class DynamoDbGsiRowsTest {
     private Comparator<JsonNode> order() {
         TableDefinition table = service.describeTable(TABLE, REGION);
         return Comparator.comparingInt(DynamoDbGsiRowsTest::number)
-                .thenComparing(DynamoDbKeyHash.indexTieOrder(table, DynamoDbAccessPath.resolve(table, INDEX)));
+                .thenComparing(DynamoDbIndexOrderFixture.tieOrder(table, DynamoDbAccessPath.resolve(table, INDEX)));
     }
 
     private List<String> pages(String group, String condition, boolean forward, int limit) {

@@ -23,6 +23,7 @@ final class AmplifyUiBuilderRequestShapes {
 
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String PATH = "path";
+    private static final String CODEGEN_JOB = "codegenJobToCreate";
     private static final RequestConstraintCheck CHECK = RequestConstraintCheck.load(
             "aws/amplifyuibuilder-request-shapes.json", "Amplify UI Builder request shapes", new Messages());
 
@@ -35,14 +36,32 @@ final class AmplifyUiBuilderRequestShapes {
             CHECK.check(operation, request);
         } catch (AwsException violation) {
             String path = violation.getExtendedData().get(PATH).toString();
+            String message = violation.getMessage();
             ObjectNode errors = MAPPER.createObjectNode()
                     .put("message", "One or more request parameters were not valid");
-            ObjectNode field = errors.putObject("fields").putObject(path).put("message", violation.getMessage());
-            JsonNode value = request.at("/" + path.replace("[]", "").replace('.', '/'));
-            if (!value.isMissingNode()) {
-                field.set("value", value);
+            JsonNode value = value(request, path);
+            if (path.startsWith(CODEGEN_JOB + ".")) {
+                // AWS names the job as a whole here, and the member in an issue of the message.
+                ObjectNode issue = MAPPER.createObjectNode();
+                refused(issue.putObject(path), message, value);
+                message = "Could not match the intersection against every type. Issues: ["
+                        + issue + "]";
+                path = CODEGEN_JOB;
+                value = request.path(CODEGEN_JOB);
             }
+            refused(errors.putObject("fields").putObject(path), message, value);
             throw new AwsException(INVALID, "", 400, Map.of(ERRORS, errors));
+        }
+    }
+
+    private static JsonNode value(JsonNode request, String path) {
+        return request.at("/" + path.replace("[]", "").replace('.', '/'));
+    }
+
+    private static void refused(ObjectNode field, String message, JsonNode value) {
+        field.put("message", message);
+        if (!value.isMissingNode()) {
+            field.set("value", value);
         }
     }
 

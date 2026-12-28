@@ -1,6 +1,7 @@
 package io.floci.aws.services.dynamodb;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.config.EmulatorConfig.DynamoDbServiceConfig.NativeEngine;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.JacksonConfig;
@@ -69,6 +70,7 @@ import java.util.zip.GZIPOutputStream;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.endsWith;
 import static org.mockito.ArgumentMatchers.eq;
@@ -97,8 +99,13 @@ class DynamoDbServiceTest {
 
     @BeforeEach
     void setUp() {
-        service = new DynamoDbService(new InMemoryStorage<>());
+        service = newService();
         mapper = JacksonConfig.jsonMapper();
+    }
+
+    /** The service most tests call. {@link DynamoDbBlockEngineServiceTest} runs them again with the other engine. */
+    DynamoDbService newService() {
+        return new DynamoDbService(new InMemoryStorage<>());
     }
 
     private TableDefinition createUsersTable(String region) {
@@ -192,6 +199,22 @@ class DynamoDbServiceTest {
         assertThrows(AwsException.class, () -> service.transactWriteItems(List.of(put, invalidUpdate), region));
 
         verifyNoInteractions(stream, kinesis);
+    }
+
+    @Test
+    void putItemSendsStreamAndKinesisTheItemAsItIsStored() throws Exception {
+        String region = "eu-west-1";
+        DynamoDbStreamService stream = mock(DynamoDbStreamService.class);
+        KinesisStreamingForwarder kinesis = mock(KinesisStreamingForwarder.class);
+        service = new DynamoDbService(new InMemoryStorage<>(), null,
+                new RegionResolver(region, "000000000000"), stream, kinesis);
+        createUsersTable(region);
+
+        service.putItem("Users", mapper.readTree("{\"userId\":{\"S\":\"u\"},\"n\":{\"N\":\"01.50\"}}"), region);
+
+        JsonNode stored = mapper.readTree("{\"userId\":{\"S\":\"u\"},\"n\":{\"N\":\"1.5\"}}");
+        verify(stream).captureEvent(eq("INSERT"), isNull(), eq(stored), any(), eq(region));
+        verify(kinesis).forward(eq("INSERT"), isNull(), eq(stored), any(), eq(region), eq("000000000000"));
     }
 
     @Test
@@ -5129,10 +5152,11 @@ class DynamoDbServiceTest {
         assertNull(svc.getItem("Users", item("userId", "u1"), "us-east-1"));
     }
 
-    /** Checked against real DynamoDB: another account's bucket fails this way when no policy grants access. */
+    /** A bucket whose owner is not the request's S3BucketOwner fails the import as S3's refusal, read no further. */
     @Test
-    void runImport_bucketOfAnotherAccount_failsWithS3AccessDeniedWithoutReadingS3() {
+    void runImport_bucketTheNamedOwnerDoesNotOwn_failsWithS3AccessDeniedWithoutReadingIt() {
         S3Service s3 = mock(S3Service.class);
+        when(s3.getBucketOwnerAccountId("bucket")).thenReturn("000000000000");
         DynamoDbService svc = serviceWithS3(s3, new InMemoryStorage<>());
         createUsersTableInCreating(svc);
         ImportTableDescription desc = importDescription("bucket", "imp/", "NONE");
@@ -5143,8 +5167,29 @@ class DynamoDbServiceTest {
         assertEquals("FAILED", desc.getImportStatus());
         assertEquals("S3AccessDenied", desc.getFailureCode());
         assertEquals("Access Denied (Service: Amazon S3; Status Code: 403; Error Code: AccessDenied)", desc.getFailureMessage());
-        verifyNoInteractions(s3);
+        verify(s3, never()).listObjects(anyString(), anyString(), any(), anyInt());
         assertEquals("ACTIVE", svc.describeTable("Users", "us-east-1").getTableStatus());
+    }
+
+    /**
+     * Another account's bucket is read once S3BucketOwner names its owner, as the guide's cross-account steps set it;
+     * whether the caller may read it is decided across accounts, by the caller's policies and the bucket's.
+     */
+    @Test
+    void runImport_anotherAccountsBucketTheRequestNamesTheOwnerOf_isRead() {
+        S3Object object = s3Object("imp/data.json",
+                "{\"Item\":{\"userId\":{\"S\":\"u1\"}}}\n".getBytes(StandardCharsets.UTF_8));
+        S3Service s3 = s3With(object);
+        when(s3.getBucketOwnerAccountId("bucket")).thenReturn("111111111111");
+        DynamoDbService svc = serviceWithS3(s3, new InMemoryStorage<>());
+        createUsersTableInCreating(svc);
+        ImportTableDescription desc = importDescription("bucket", "imp/", "NONE");
+        ((ObjectNode) desc.getS3BucketSource()).put("S3BucketOwner", "111111111111");
+
+        svc.runImport(desc, "Users", "us-east-1", UNCHECKED_CALLER);
+
+        assertEquals("COMPLETED", desc.getImportStatus());
+        assertEquals(1L, desc.getImportedItemCount());
     }
 
     @Test
@@ -5321,7 +5366,8 @@ class DynamoDbServiceTest {
 
     /**
      * The export page: "Revoking these permissions while an export is in progress will result in partial files." Each
-     * file is written as the caller, so a write refused fails the export and leaves the files written before it.
+     * file is written as the caller, so a write refused fails the export, with the code AWS's emulator of DynamoDB
+     * records for it ({@code S3AccessDenied}), and leaves the files written before it.
      */
     @Test
     void exportFailsAtTheFirstFileTheCallerMayNotWrite() {
@@ -5340,6 +5386,7 @@ class DynamoDbServiceTest {
 
         ExportDescription described = svc.describeExport(exportArn);
         assertEquals("FAILED", described.getExportStatus());
+        assertEquals("S3AccessDenied", described.getFailureCode());
         assertEquals("not authorized to perform: s3:AbortMultipartUpload", described.getFailureMessage());
         assertEquals(List.of("s3:AbortMultipartUpload", "s3:PutObject", "s3:PutObjectAcl"), asked.subList(0, 3));
         assertTrue(uploadedFiles(s3).keySet().stream().anyMatch(key -> key.endsWith("/manifest-files.json")));
@@ -5347,12 +5394,12 @@ class DynamoDbServiceTest {
     }
 
     /**
-     * As a bulk put items operation's output, an export writes nothing to a bucket another account owns, nor to one
-     * whose owner is not the request's S3BucketOwner.
+     * As a bulk put items operation's output, an export writes nothing to a bucket whose owner is not the request's
+     * S3BucketOwner, nor, where it names none, to one another account owns.
      */
     @ParameterizedTest
     @CsvSource(value = {"111111111111,NONE", "000000000000,111111111111"}, nullValues = "NONE")
-    void exportWritesNothingToABucketTheCallerDoesNotOwn(String owner, String expectedOwner) {
+    void exportWritesNothingToABucketTheExpectedOwnerDoesNotOwn(String owner, String expectedOwner) {
         S3Service s3 = exportBucket();
         when(s3.getBucketOwnerAccountId("bucket")).thenReturn(owner);
         DynamoDbService svc = inlineExportService(s3);
@@ -5367,6 +5414,20 @@ class DynamoDbServiceTest {
         assertEquals("FAILED", described.getExportStatus());
         assertEquals(DynamoDbS3InputReader.ACCESS_DENIED, described.getFailureMessage());
         verify(s3, never()).initiateMultipartUpload(anyString(), anyString(), anyString());
+    }
+
+    /** An export writes to another account's bucket once S3BucketOwner names its owner. */
+    @Test
+    void exportWritesToAnotherAccountsBucketTheRequestNamesTheOwnerOf() {
+        S3Service s3 = exportBucket();
+        when(s3.getBucketOwnerAccountId("bucket")).thenReturn("111111111111");
+        DynamoDbService svc = inlineExportService(s3);
+
+        String exportArn = svc.exportTable(Map.of("TableArn", USERS_ARN, "S3Bucket", "bucket",
+                "S3BucketOwner", "111111111111"), null, null, "us-east-1", UNCHECKED_CALLER).getExportArn();
+
+        assertEquals("COMPLETED", svc.describeExport(exportArn).getExportStatus());
+        verify(s3, atLeastOnce()).initiateMultipartUpload(eq("bucket"), anyString(), anyString());
     }
 
     @Test
@@ -5421,6 +5482,39 @@ class DynamoDbServiceTest {
         byte[] dataFile = uploadedFiles(s3).entrySet().stream().filter(file -> file.getKey().endsWith(".json.gz"))
                 .findFirst().orElseThrow().getValue();
         assertEquals("{\"Item\":{\"userId\":{\"S\":\"u1\"},\"😀\":{\"S\":\"😀\"}}}\n", gunzip(dataFile));
+    }
+
+    @Test
+    void aTransactionRecordsTheItemsItWritesAndNotThoseItChecks() throws Exception {
+        S3Service s3 = exportBucket();
+        DynamoDbService svc = incrementalExportService(s3);
+        Instant from = clock.instant();
+        svc.putItem("Users", item("userId", "written", "v", "same"), "us-east-1");
+        svc.putItem("Users", item("userId", "checked", "v", "same"), "us-east-1");
+        clock.advance(Duration.ofMinutes(1));
+        long transaction = ChronoUnit.MICROS.between(Instant.EPOCH, clock.instant());
+        svc.transactWriteItems(List.of(
+                mapper.readTree("""
+                        {"Put":{"TableName":"Users","Item":{"userId":{"S":"written"},"v":{"S":"same"}}},
+                         "ConditionCheck":null}"""),
+                mapper.readTree("""
+                        {"ConditionCheck":{"TableName":"Users","Key":{"userId":{"S":"checked"}},
+                         "ConditionExpression":"attribute_exists(userId)"}}""")), "us-east-1");
+        clock.advance(Duration.ofMinutes(15));
+
+        svc.exportTable(Map.of("TableArn", USERS_ARN, "S3Bucket", "bucket", "ExportType", "INCREMENTAL_EXPORT"), null,
+                new DynamoDbService.IncrementalExportRequest(from, clock.instant(), null), "us-east-1",
+                UNCHECKED_CALLER);
+
+        byte[] dataFile = uploadedFiles(s3).entrySet().stream().filter(file -> file.getKey().endsWith(".json.gz"))
+                .findFirst().orElseThrow().getValue();
+        Map<String, Boolean> writtenByTheTransaction = new HashMap<>();
+        for (String line : gunzip(dataFile).split("\n")) {
+            JsonNode record = mapper.readTree(line);
+            writtenByTheTransaction.put(record.at("/Keys/userId/S").asString(),
+                    transaction <= record.at("/Metadata/WriteTimestampMicros/N").asLong());
+        }
+        assertEquals(Map.of("written", true, "checked", false), writtenByTheTransaction);
     }
 
     @Test
@@ -6181,6 +6275,7 @@ class DynamoDbServiceTest {
     void constructor_readsTheTtlChangeIntervalFromConfig() {
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.services().dynamodb().ttlChangeIntervalMs()).thenReturn(Duration.ofHours(1).toMillis());
+        when(config.services().dynamodb().nativeEngine()).thenReturn(NativeEngine.V1);
         StorageFactory storageFactory = mock(StorageFactory.class);
         when(storageFactory.create(anyString(), anyString(), any(TypeReference.class))).thenAnswer(
                 invocation -> new AccountAwareStorageBackend<>(new InMemoryStorage<>(), null, "000000000000"));

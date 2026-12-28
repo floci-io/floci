@@ -419,15 +419,40 @@ class EmrDockerRunnerNightlyIntegrationTest {
     }
 
     @Test
+    void aClusterWhoseSecurityConfigurationEncryptsInTransitServesItsShuffleAndHdfsWebOverTlsWithItsPemCertificates() {
+        String securityConfiguration = inTransitSecurityConfiguration();
+        startCluster("[]", null, ",{\"Name\":\"core\",\"InstanceRole\":\"CORE\",\"InstanceType\":\"m5.xlarge\","
+                + "\"InstanceCount\":1}", securityConfiguration);
+
+        // Its reducer, on the core node, fetches the mapper's output from the node's NodeManager, which serves it only
+        // over TLS.
+        assertEquals("COMPLETED", runSingleTaskStreamingStep("command-runner.jar",
+                "-files", side("mapper.py", "reducer.py"), "-mapper", "python3 mapper.py",
+                "-reducer", "python3 reducer.py", "-input", s3Uri("in/"), "-output", s3Uri("shuffled/")));
+        assertEquals(WORD_COUNTS, counts("shuffled/"));
+        // With the certificate of the zip file, valid for the node's name.
+        String core = ContainerStorageHelper.dockerName(config, "emr-" + clusterId + "-node-1-1");
+        ContainerExec.Result handshake = ContainerExec.runMerged(lifecycle.getDockerClient(), core,
+                new String[]{"bash", "-c", "printf '%s' \"$1\" > /tmp/floci-ca.pem && openssl s_client"
+                        + " -connect \"$(hostname):13562\" -CAfile /tmp/floci-ca.pem -verify_return_error"
+                        + " -verify_hostname \"$(hostname)\" < /dev/null", "_",
+                EmrCertificateFixtures.CERTIFICATE.certificatePem()}, 120);
+        assertEquals(0, handshake.exitCode(), handshake.summary());
+        assertTrue(handshake.stdout().contains("Verify return code: 0 (ok)"), handshake.stdout());
+        // Its DataNode, and the primary node's NameNode, serve their web interfaces over TLS with it as well, valid
+        // for their names, and over HTTP beside.
+        ContainerExec.Result web = ContainerExec.runMerged(lifecycle.getDockerClient(), core,
+                new String[]{"bash", "-c", "printf '%s' \"$1\" > /tmp/floci-ca.pem"
+                        + " && for url in \"https://$FLOCI_HDFS_HOST:9871\" \"https://$(hostname):9865\""
+                        + " \"http://$FLOCI_HDFS_HOST:9870\" \"http://$(hostname):9864\"; do"
+                        + " curl -sSf -m 20 --cacert /tmp/floci-ca.pem \"$url/jmx\" > /dev/null || exit; done", "_",
+                EmrCertificateFixtures.CERTIFICATE.certificatePem()}, 120);
+        assertEquals(0, web.exitCode(), web.summary());
+    }
+
+    @Test
     void aClusterWhoseSecurityConfigurationEncryptsInTransitRunsItsSparkStepsWithAesEncryptedRpc() {
-        String securityConfiguration = "docker-runner-in-transit-" + System.nanoTime();
-        emr("CreateSecurityConfiguration", JSON.createObjectNode().put("Name", securityConfiguration)
-                .put("SecurityConfiguration", """
-                    {"EncryptionConfiguration": {"EnableInTransitEncryption": true, "EnableAtRestEncryption": false,
-                      "InTransitEncryptionConfiguration": {"TLSCertificateConfiguration": {
-                        "CertificateProviderType": "PEM", "S3Object": "s3://certificates/artifacts/certs.zip"}}}}""")
-                .toString()).then().statusCode(200);
-        cleanup.register(() -> emr("DeleteSecurityConfiguration", "{\"Name\":\"" + securityConfiguration + "\"}"));
+        String securityConfiguration = inTransitSecurityConfiguration();
         put("side/rpc.py", """
                 import sys
                 from pyspark.sql import SparkSession
@@ -621,6 +646,24 @@ class EmrDockerRunnerNightlyIntegrationTest {
                 + "\"InstanceRole\":\"MASTER\",\"InstanceType\":\"m5.xlarge\",\"InstanceCount\":1}" + moreGroups + "]}}")
                 .then().statusCode(200).extract().jsonPath().getString("JobFlowId");
         cleanup.register(() -> terminateClusterAndAwaitCleanup(clusterId, emrService));
+    }
+
+    /**
+     * A security configuration of in-transit encryption with EmrCertificateFixtures' PEM certificates, in a zip file in
+     * the test's bucket, by its name.
+     */
+    private String inTransitSecurityConfiguration() {
+        String name = "docker-runner-in-transit-" + System.nanoTime();
+        s3.putObject(request -> request.bucket(bucket).key("certificates/certs.zip"),
+                RequestBody.fromBytes(EmrCertificateFixtures.certificatesZip()));
+        emr("CreateSecurityConfiguration", JSON.createObjectNode().put("Name", name)
+                .put("SecurityConfiguration", """
+                    {"EncryptionConfiguration": {"EnableInTransitEncryption": true, "EnableAtRestEncryption": false,
+                      "InTransitEncryptionConfiguration": {"TLSCertificateConfiguration": {
+                        "CertificateProviderType": "PEM", "S3Object": "%s"}}}}"""
+                        .formatted(s3Uri("certificates/certs.zip"))).toString()).then().statusCode(200);
+        cleanup.register(() -> emr("DeleteSecurityConfiguration", "{\"Name\":\"" + name + "\"}"));
+        return name;
     }
 
     /** Runs a tiny streaming fixture with one mapper and one reducer. */

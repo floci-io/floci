@@ -151,12 +151,86 @@ class RedshiftRoleAccessTest {
     }
 
     @Test
+    void aTrustPolicyNamingDatabaseUsersTrustsThoseUsersAlone() {
+        String trust = redshiftTrust("redshift.amazonaws.com", """
+                {"StringEquals": {"sts:ExternalId": [
+                  "arn:aws:redshift:us-west-2:%1$s:dbuser:my-cluster/user1",
+                  "arn:aws:redshift:us-west-2:%1$s:dbuser:my-cluster/user2"]}}""".formatted(ACCOUNT));
+
+        assertAssumed(trust, CLUSTER_ARN, "user2");
+        assertNotTrusted(trust, CLUSTER_ARN, "user3");
+        assertNotTrusted(trust, CLUSTER_ARN.replace("my-cluster", "other"), "user1");
+        assertNotTrusted(trust, CLUSTER_ARN, null);
+    }
+
+    @Test
+    void aTrustPolicyNamingRegionsTrustsClustersOfThoseRegionsAlone() {
+        String trust = redshiftTrust("redshift.us-west-2.amazonaws.com", ANY);
+
+        assertAssumed(trust, CLUSTER_ARN, "user1");
+        assertNotTrusted(trust, CLUSTER_ARN.replace("us-west-2", "us-east-1"), "user1");
+    }
+
+    @Test
+    void aTrustPolicyNamingRegionsTrustsWorkgroupsOfThoseRegionsAlone() {
+        String trust = redshiftTrust("redshift.us-west-2.amazonaws.com", ANY);
+
+        assertAssumed(trust, WORKGROUP_ARN, "admin");
+        assertNotTrusted(trust, WORKGROUP_ARN.replace("us-west-2", "us-east-1"), "admin");
+    }
+
+    @Test
+    void aTrustPolicyNamingTheClusterAsTheSourceTrustsThatClusterAlone() {
+        String trust = redshiftTrust("redshift.amazonaws.com", """
+                {"ArnLike": {"aws:SourceArn": "%s"}, "StringEquals": {"aws:SourceAccount": "%s"}}"""
+                .formatted(CLUSTER_ARN, ACCOUNT));
+
+        assertAssumed(trust, CLUSTER_ARN, "user1");
+        assertNotTrusted(trust, CLUSTER_ARN + "-2", "user1");
+    }
+
+    @Test
+    void aRoleForServerlessTrustsAWorkgroupAndNoCluster() {
+        String trust = redshiftTrust("redshift-serverless.amazonaws.com", ANY);
+
+        assertAssumed(trust, WORKGROUP_ARN, "admin");
+        assertAssumed(redshiftTrust("redshift.amazonaws.com", ANY), WORKGROUP_ARN, "admin");
+        assertNotTrusted(trust, CLUSTER_ARN, "admin");
+    }
+
+    private static final String CLUSTER_ARN = "arn:aws:redshift:us-west-2:" + ACCOUNT + ":cluster:my-cluster";
+    private static final String ANY = """
+            {"StringEquals": {"aws:SourceAccount": "%s"}}""".formatted(ACCOUNT);
+    private static final String WORKGROUP_ARN = "arn:aws:redshift-serverless:us-west-2:" + ACCOUNT + ":workgroup/w-1";
+
+    private static String redshiftTrust(String principal, String condition) {
+        return """
+                {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"Service": "%s"},
+                  "Action": "sts:AssumeRole", "Condition": %s}]}""".formatted(principal, condition);
+    }
+
+    private static RedshiftRoleAccess.RoleSession assume(String trust, String resourceArn, String user) {
+        return RedshiftRoleAccess.resolveRoleSession(ROLE_ARN, iamServiceWithRole(trust),
+                new RedshiftRoleCaller(ACCOUNT, List.of(ROLE_ARN), resourceArn, user));
+    }
+
+    private static void assertAssumed(String trust, String resourceArn, String user) {
+        assertEquals(ROLE_ARN, assume(trust, resourceArn, user).terminalRoleArn());
+    }
+
+    private static void assertNotTrusted(String trust, String resourceArn, String user) {
+        S3CopySimulator.S3TransferException refused = assertThrows(S3CopySimulator.S3TransferException.class,
+                () -> assume(trust, resourceArn, user));
+        assertTrue(refused.getMessage().contains("trust policy"), refused.getMessage());
+    }
+
+    @Test
     void resolveRoleSessionMintsASessionThatExpiresAfterTheRequestedTtl() {
         IamService iamService = iamServiceWithRole(TRUST_POLICY);
         Instant before = Instant.now();
 
         RedshiftRoleAccess.RoleSession session = RedshiftRoleAccess.resolveRoleSession(
-                ROLE_ARN, iamService, ACCOUNT, List.of(ROLE_ARN), RedshiftRoleAccess.STREAMING_ROLE_SESSION_TTL);
+                ROLE_ARN, iamService, new RedshiftRoleCaller(ACCOUNT, List.of(ROLE_ARN)), RedshiftRoleAccess.STREAMING_ROLE_SESSION_TTL);
 
         ArgumentCaptor<Instant> expiry = ArgumentCaptor.forClass(Instant.class);
         verify(iamService).registerSessionForAccount(eq(ACCOUNT), eq(session.accessKeyId()), anyString(),

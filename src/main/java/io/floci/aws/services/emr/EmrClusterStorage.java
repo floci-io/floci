@@ -12,13 +12,16 @@ import com.github.dockerjava.api.model.Network;
 import com.github.dockerjava.api.model.Statistics;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.FlociVersion;
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.S3Uri;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerFiles;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLiveness;
+import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.CurrentContainerNetworkResolver;
 import io.floci.aws.core.common.docker.DockerStatsSamples;
@@ -34,6 +37,7 @@ import io.floci.aws.services.s3.S3Service;
 import io.floci.core.docker.ContainerExec;
 import io.floci.core.docker.ContainerTeardown;
 import io.floci.core.docker.FlociLabels;
+import io.floci.core.docker.RetryingTarCopier;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
@@ -125,6 +129,8 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
     // The properties a node's daemons' hdfs-site.xml gets after Floci's own, and the primary node's metastore's, one to
     // a line, set where the cluster's YARN, or the node's group, has any (ClusterStorage.Yarn#hdfsSite).
     private static final String HDFS_SITE_VARIABLE = "FLOCI_HDFS_SITE";
+    // The same for a node's daemons' mapred-site.xml (ClusterStorage.Yarn#mapredSite).
+    private static final String MAPRED_SITE_VARIABLE = "FLOCI_HDFS_MAPRED_SITE";
     // The NameNode's JMX on its web port, which says when the DataNode has joined and safe mode has ended without
     // starting a JVM of hdfs's own each time it is asked; each look is given five seconds, so one the NameNode does not
     // answer while it starts is asked again.
@@ -329,12 +335,16 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
             "fi");
     // What every node of a cluster writes before its daemons start: the files that say which node it is, the Hadoop
     // configuration, with CORE_SITE_VARIABLE's properties, its name among the nodes in HDFS's when it is given one and
-    // HDFS_SITE_VARIABLE's properties, and the empty files listing the nodes being decommissioned.
+    // HDFS_SITE_VARIABLE's properties, MAPRED_SITE_VARIABLE's in MapReduce's, and the ssl-server.xml and ssl-client.xml
+    // naming the certificates it holds where it holds them (createAndStart), and the empty files listing the nodes
+    // being decommissioned.
     private static final String NODE_SETUP = String.join("\n",
             "chown hadoop:hadoop /mnt || exit",
             EmrServerlessSparkRunner.NODE_INFO,
             EmrServerlessSparkRunner.HIVE_ONE_SDK,
             "mkdir -p " + HDFS_CONF + " || exit",
+            "[ ! -f " + EmrTlsCertificates.SSL_SERVER + " ] || cp " + EmrTlsCertificates.SSL_SERVER + " "
+                    + EmrTlsCertificates.SSL_CLIENT + " " + HDFS_CONF + " || exit",
             "printf '%s\\n' '<configuration>'"
                     + " \"<property><name>fs.defaultFS</name><value>hdfs://$FLOCI_HDFS_HOST:8020</value></property>\""
                     + " \"$" + CORE_SITE_VARIABLE + "\" '</configuration>' > " + HDFS_CONF + "/core-site.xml",
@@ -355,9 +365,13 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
                     + " \"<property><name>dfs.namenode.rpc-bind-host</name><value>$FLOCI_HDFS_BIND</value></property>\""
                     + " \"<property><name>dfs.namenode.http-address</name>"
                     + "<value>$FLOCI_HDFS_BIND:9870</value></property>\""
+                    + " \"<property><name>dfs.namenode.https-address</name>"
+                    + "<value>$FLOCI_HDFS_BIND:9871</value></property>\""
                     + " \"<property><name>dfs.datanode.address</name><value>$FLOCI_HDFS_BIND:9866</value></property>\""
                     + " \"<property><name>dfs.datanode.http.address</name>"
                     + "<value>$FLOCI_HDFS_BIND:9864</value></property>\""
+                    + " \"<property><name>dfs.datanode.https.address</name>"
+                    + "<value>$FLOCI_HDFS_BIND:9865</value></property>\""
                     + " \"<property><name>dfs.datanode.ipc.address</name>"
                     + "<value>$FLOCI_HDFS_BIND:9867</value></property>\""
                     + " \"$" + HDFS_SITE_VARIABLE + "\""
@@ -417,7 +431,8 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
                     "$FLOCI_HDFS_HOST:" + EmrServerlessSparkRunner.JOB_HISTORY_WEB_PORT,
                     "mapreduce.jobhistory.admin.address", "$FLOCI_HDFS_HOST:10033",
                     "mapreduce.jobhistory.bind-host", "$FLOCI_HDFS_BIND"))
-                    + " '</configuration>' > " + HDFS_CONF + "/mapred-site.xml || exit",
+                    + " \"$" + MAPRED_SITE_VARIABLE + "\" '</configuration>' > " + HDFS_CONF
+                    + "/mapred-site.xml || exit",
             "fi",
             "printf '%s\\n' 'log4j.rootLogger=WARN,console' 'log4j.appender.console=org.apache.log4j.ConsoleAppender'"
                     + " 'log4j.appender.console.layout=org.apache.log4j.PatternLayout'"
@@ -1358,14 +1373,16 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
         return node.image() != null ? node.image() : request.imageId();
     }
 
-    // The HBase a node's region server runs with, on a core node of a cluster that runs HBase: its own, where its
-    // group's or fleet's configurations give it one, else the primary node's; null where it runs none.
-    // The YARN as node's daemons run it: the cluster's, with the hdfs-site settings of the node's own group where it
-    // has other ones.
+    // The YARN as node's daemons run it: the cluster's, with the hdfs-site and mapred-site settings and the
+    // certificates' ssl-server.xml and ssl-client.xml properties of the node's own group where it has other ones.
     private static Yarn nodeYarn(Yarn yarn, Node node) {
-        return node.hdfsSite() != null ? yarn.withHdfsSite(node.hdfsSite()) : yarn;
+        Yarn own = node.hdfsSite() != null ? yarn.withHdfsSite(node.hdfsSite()) : yarn;
+        own = node.mapredSite() != null ? own.withMapredSite(node.mapredSite()) : own;
+        return node.tls() != null ? own.withTls(node.tls()) : own;
     }
 
+    // The HBase a node's region server runs with, on a core node of a cluster that runs HBase: its own, where its
+    // group's or fleet's configurations give it one, else the primary node's; null where it runs none.
     private static ClusterStorage.Hbase regionServer(Yarn yarn, Node node) {
         if (!node.core() || yarn.hbase() == null) {
             return null;
@@ -1454,7 +1471,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
         }
         siteVariables(spec, yarn);
         try {
-            lifecycleManager.createAndStart(spec.build());
+            createAndStart(spec.build(), request.accountId(), request.region(), yarn);
         } catch (RuntimeException e) {
             releaseSession(name);
             throw e;
@@ -1897,6 +1914,12 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
         specPart(spec, "hadoopFolder", yarn.hadoopFolder());
         specPart(spec, "coreSite", yarn.coreSite());
         specPart(spec, "hdfsSite", yarn.hdfsSite());
+        specPart(spec, "mapredSite", yarn.mapredSite());
+        if (yarn.tls() != null) {
+            specPart(spec, "tlsLocation", yarn.tls().location());
+            specPart(spec, "sslServer", yarn.tls().sslServer());
+            specPart(spec, "sslClient", yarn.tls().sslClient());
+        }
         specPart(spec, "hbase", hbase != null);
         if (hbase != null) {
             specPart(spec, "hbaseSite", hbase.site());
@@ -1989,6 +2012,37 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
         if (!yarn.hdfsSite().isEmpty()) {
             spec.withEnv(HDFS_SITE_VARIABLE, EmrServerlessSparkRunner.siteProperties(yarn.hdfsSite()));
         }
+        if (!yarn.mapredSite().isEmpty()) {
+            spec.withEnv(MAPRED_SITE_VARIABLE, EmrServerlessSparkRunner.siteProperties(yarn.mapredSite()));
+        }
+    }
+
+    // Creates and starts the container of a node of a cluster whose YARN is yarn, with the key stores the certificates
+    // of its in-transit encryption give it (EmrTlsCertificates) copied in first where it has them, read from Floci's S3
+    // as the cluster's account in its Region, as each node reads them as it starts. Certificates that cannot be read
+    // fail the start, and ones too large to be certificates are not read.
+    private ContainerLifecycleManager.ContainerInfo createAndStart(ContainerSpec spec, String accountId, String region,
+                                                                   Yarn yarn) {
+        if (yarn == null || yarn.tls() == null) {
+            return lifecycleManager.createAndStart(spec);
+        }
+        String location = yarn.tls().location();
+        S3Uri object = EmrTlsCertificates.object(location);
+        byte[] zip;
+        try {
+            zip = RequestScopes.callAs(accountId, region, () -> {
+                EmrTlsCertificates.checkSize(location, s3Service.headObject(object.bucket(), object.key()).getSize());
+                return s3Service.getObject(object.bucket(), object.key()).getData();
+            });
+        } catch (AwsException e) {
+            throw new IllegalArgumentException("Could not read the certificates " + location + ": " + e.getMessage(),
+                    e);
+        }
+        EmrTlsCertificates.Stores stores = EmrTlsCertificates.stores(location, zip, yarn.tls().sslServer(),
+                yarn.tls().sslClient());
+        return lifecycleManager.createAndStart(spec, container -> RetryingTarCopier.copyStreamed(
+                lifecycleManager.getDockerClient(), container, "/", "the certificates " + location,
+                out -> EmrTlsCertificates.write(stores, out)));
     }
 
     // A node script's wait until condition holds, polled; one of its n daemons exiting meanwhile ends the node.
@@ -2193,7 +2247,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
                                     EmrServerlessSparkRunner.hiveSettings(hiveMetastore.settings())));
                 }
             }
-            containerId = lifecycleManager.createAndStart(spec.build()).containerId();
+            containerId = createAndStart(spec.build(), accountId, region, yarn).containerId();
         } catch (RuntimeException e) {
             // A start that fails leaves no session, nor Floci's container on a network with no service to reach it.
             releaseSession(name);

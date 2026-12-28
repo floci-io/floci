@@ -392,8 +392,9 @@ EITHER_RE = re.compile(r"\bYou must specify either (?P<one>[a-z ]+?) or (?P<othe
 # dependency or a constraint on an input parameter", their examples saying each "constrains the VersionLabel parameter"
 # and "the TemplateName parameter" of the UpdateEnvironment they allow, and AWS's evaluation suite grants
 # CreateConfigurationTemplate under `elasticbeanstalk:FromSolutionStack` the ARN of the solution stack its
-# `SolutionStackName` names; tools/aws/fetch_elasticbeanstalk_conditions.py vendors them with each key's resource type
-# and its ARN from the Service Reference, and `vendored_service` reads them (`resources`).
+# `SolutionStackName` names, which AWS's emulator of Elastic Beanstalk gives CreateEnvironment's condition context from
+# the same member; tools/aws/fetch_elasticbeanstalk_conditions.py vendors them with each key's resource type and its ARN
+# from the Service Reference, and `vendored_service` reads them (`resources`).
 # Each file is written by its own script from the page, unchanged, and nothing about an operation is stated here.
 CONDITION_SOURCES: dict[str, list[dict]] = {
     "eks": [{"model": "eks", "source": REPO_ROOT / "tools/aws/sources/eks-condition-keys.json",

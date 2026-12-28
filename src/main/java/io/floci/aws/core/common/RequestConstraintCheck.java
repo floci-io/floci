@@ -137,14 +137,16 @@ public final class RequestConstraintCheck {
     }
 
     /**
-     * The orders of a violation list that the vendored file cannot say. A service measures them on AWS.
+     * What the vendored file cannot say of a violation list: its orders and one rule. A service measures them on AWS.
      *
      * @param patternBeforeLength a string reports its pattern before its length
      * @param mapsInHashOrder a map is quoted in the order of a {@link HashMap} sized for its entries, not in
      *                        request order
+     * @param nullRuleAlways the rules of a list's elements or a map's values name "Member must not be null" whenever
+     *                       one is broken, not only when one is null
      */
-    public record ViolationOrder(boolean patternBeforeLength, boolean mapsInHashOrder) {
-        public static final ViolationOrder STANDARD = new ViolationOrder(false, false);
+    public record ViolationOrder(boolean patternBeforeLength, boolean mapsInHashOrder, boolean nullRuleAlways) {
+        public static final ViolationOrder STANDARD = new ViolationOrder(false, false, true);
     }
 
     /** The text a structure is quoted as inside the violation of the list that holds it. */
@@ -687,11 +689,14 @@ public final class RequestConstraintCheck {
             found.add(form.constraint(path, listText, size));
         }
         boolean broken = false;
+        boolean nullElement = false;
         for (JsonNode item : value) {
+            nullElement |= item.isNull();
             broken |= item.isNull() || scalarBroken(memberName, item, errorPath + "[]");
         }
         if (broken) {
-            found.add(form.constraint(path, listText, "Member must satisfy constraint: " + nullableRules(memberName)));
+            found.add(form.constraint(path, listText,
+                    "Member must satisfy constraint: " + elementRules(memberName, nullElement)));
         }
     }
 
@@ -705,10 +710,10 @@ public final class RequestConstraintCheck {
             collectQuotedStructures(shape, memberName, value, path, errorPath, form, found);
             return;
         }
-        String size = SmithyValidationErrors.sizeOutOfRange(path, value.size(),
-                JsonNodes.asInt(shape.path("min"), 0), JsonNodes.asInt(shape.path("max"), Integer.MAX_VALUE));
+        String size = sizeViolation(shape, value.size());
         if (size != null) {
-            found.add(size);
+            found.add((memberForm == SmithyValidationErrors.Violations.OF_THE_INPUT ? memberForm
+                    : SmithyValidationErrors.Violations.WITHOUT_VALUES).constraint(path, null, size));
         }
         for (int i = 0; i < value.size(); i++) {
             String itemPath = path + "." + (i + 1) + ".member";
@@ -758,8 +763,10 @@ public final class RequestConstraintCheck {
         String valueName = JsonNodes.asText(shape.path("value"));
         boolean brokenKey = false;
         boolean brokenValue = false;
+        boolean nullValue = false;
         for (Map.Entry<String, JsonNode> entry : value.properties()) {
             brokenKey |= scalarBroken(keyName, StringNode.valueOf(entry.getKey()), errorPath + ".key");
+            nullValue |= entry.getValue().isNull();
             brokenValue |= entry.getValue().isNull()
                     || scalarBroken(valueName, entry.getValue(), errorPath + "." + entry.getKey());
         }
@@ -767,7 +774,7 @@ public final class RequestConstraintCheck {
             found.add(form.mapKeys(path, mapText, rulesOf(keyName)));
         }
         if (brokenValue) {
-            found.add(form.mapValues(path, mapText, nullableRules(valueName)));
+            found.add(form.mapValues(path, mapText, elementRules(valueName, nullValue)));
         }
     }
 
@@ -811,9 +818,11 @@ public final class RequestConstraintCheck {
         return rules;
     }
 
-    private List<String> nullableRules(String name) {
+    private List<String> elementRules(String name, boolean nullElement) {
         List<String> rules = rulesOf(name);
-        rules.add("Member must not be null");
+        if (order.nullRuleAlways() || nullElement) {
+            rules.add("Member must not be null");
+        }
         return rules;
     }
 

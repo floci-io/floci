@@ -265,7 +265,7 @@ place of one they name, its instance group's over the cluster's (see below). The
 primary node's, so they use AES too; another server of Floci's that reads a Hadoop configuration of its own still has
 its blocks encrypted, with SASL's own cipher in place of AES. That is as the configuration stood when `RunJobFlow`
 created the cluster, on a cluster that runs YARN (see **YARN**): one that runs none takes none of these settings, and
-Floci logs a warning that its block transfers are not encrypted. Its other HDFS setting, "Secure Hadoop RPC is set to
+Floci logs a warning naming them. Its other HDFS setting, "Secure Hadoop RPC is set to
 Privacy", "requires that Kerberos authentication is enabled" ("Encryption in transit"), and Floci runs no KDC, so RPC is
 not encrypted. Nor are the volumes: the nodes' disks are Docker's, so neither its instance store nor EBS encryption
 (`EnableEbsEncryption`), with LUKS or with the key it names, applies.
@@ -274,9 +274,35 @@ that needs no certificate: "spark.authenticate is automatically set to true and 
 connections" (Management Guide, "Understanding in-transit encryption"), so the cluster's `spark-defaults` get
 `spark.authenticate` and `spark.network.crypto.enabled`, under the cluster's own, and its Spark steps' driver and
 executors authenticate and encrypt what they send each other with Spark's AES-based protocol. That is as the
-configuration stood when `RunJobFlow` created the cluster. The TLS of the endpoints its certificates
-(`TLSCertificateConfiguration`) are for, the web interfaces of YARN, HDFS and Spark's history server among them, is not
-applied, and its certificates are not read; the endpoints that use SASL also need Kerberos, which Floci does not run.
+configuration stood when `RunJobFlow` created the cluster, and so are its certificates. Those of the `PEM` provider, a
+`TLSCertificateConfiguration` whose `CertificateProviderType` is `PEM`, are read from the zip file its `S3Object` names
+in Floci's S3, an `s3://` path or an S3 ARN, as each node of a cluster that runs YARN (see **YARN**) starts. The zip
+file "must contain files named exactly privateKey.pem and certificateChain.pem", at its top, and may hold a
+`trustedCertificates.pem` ("Create a security configuration"). A node holds them as JKS key stores in
+`/usr/share/aws/emr/security/conf`, the folder of EMR's own, each with a random password of its own: `keystore.jks`, the
+private key with its certificate chain, and `truststore.jks`, the trusted certificates. The `ssl-server.xml` of its
+Hadoop configuration names both and its `ssl-client.xml` the trust store, with the `hadoop-ssl-server` and
+`hadoop-ssl-client` classifications of the node's own `Configurations` over them, its instance group's over the
+cluster's. Without `trustedCertificates.pem` a node has no trust store and trusts Java's own authorities. Its
+NodeManager serves MapReduce's shuffle over TLS, as EMR's does on port 13562 from `emr-4.8.0` ("Understanding in-transit
+encryption"): its `mapred-site.xml` and the steps' jobs get `mapreduce.shuffle.ssl.enabled`, under the `mapred-site` of
+the node's own `Configurations`, its instance group's over the cluster's, so reducers fetch map output over TLS. As on
+EMR, a certificate whose common name is not the wildcard of the nodes' private DNS names, `*.ec2.internal` in
+`us-east-1` and `*.<region>.compute.internal` elsewhere, fails the reducers' hostname check unless the cluster's
+`core-site` sets `hadoop.ssl.hostname.verifier` to `ALLOW_ALL`. Its HDFS NameNode and DataNodes serve their web
+interfaces over TLS too, on ports 9871 and 9865, beside HTTP on 9870 and 9864, as the guide lists both for every cluster
+("View web interfaces hosted on Amazon EMR clusters"): the node's `hdfs-site` gets `dfs.http.policy` `HTTP_AND_HTTPS`,
+under the cluster's own. Floci publishes neither port, so clients reach them from the cluster's network, as its steps
+do; it runs no JournalNode. A configuration with no `S3Object`, or a zip file that cannot be read from S3, is no zip
+file, is larger than 1 MiB with its files inflated, lacks either file, holds a key or certificate that cannot be read,
+or a key that is not its first certificate's keeps the node from starting, so the step that started it fails ("The step
+could not start: ..."), where EMR fails the cluster as it starts. A private key a passphrase protects fails in AWS's
+words, "Failed to read the private key from /emr/instance-controller/emr-encryption/privateKey.pem" ("Using PEM
+certificates"); the other failures are in Floci's, as AWS documents none. A step's own container holds neither the key
+stores nor the files that name them. Certificates that EMR makes itself (`EMR`) or that a Java class of the customer's
+provides (`Custom`) are not made, so a cluster with them has Spark's AES and no TLS. The TLS of the other endpoints
+certificates are for, the web interfaces of YARN and Spark's history server among them, is not applied; the endpoints
+that use SASL also need Kerberos, which Floci does not run.
 A cluster made with `RunJobFlow`'s uniform form, `MasterInstanceType`, `SlaveInstanceType` and `InstanceCount` in place
 of `InstanceGroups` or `InstanceFleets`, gets the instance groups that form describes: "If the value is 1, the same
 instance serves as both the master and core and task node. If the value is greater than 1, one instance is the master
@@ -1806,8 +1832,8 @@ holding the driver and its executors, or a command or a script. The cluster itse
 - **No YARN in a network namespace the steps share, or with no network.** With `docker-network` set to `host` or
   `container:<id>`, YARN's daemons would listen on every interface of the namespace, and with `none` the steps could not
   reach them, so the cluster's Spark runs in local mode. Its HDFS then takes none of the settings a security
-  configuration's local disk encryption gives it, so its block transfers are not encrypted, and Floci logs a warning
-  saying so.
+  configuration gives it, nor its PEM certificates, so its block transfers are not encrypted and its web interfaces
+  have no TLS, and Floci logs a warning naming the settings.
 - **MapReduce and Tez in local mode where there is no YARN.** Only a cluster that runs YARN (see **YARN**) runs them on
   it; on any other, `hadoop-streaming`, a custom JAR's MapReduce and Hive's and Pig's Tez run in the step's
   container.

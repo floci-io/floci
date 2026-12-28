@@ -6,6 +6,9 @@ import io.floci.aws.testing.ThreadStates;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -20,6 +23,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -65,6 +69,75 @@ class PartitionedFileStorageTest {
             entries.put("entry-" + i, "value-" + i);
         }
         return entries;
+    }
+
+    @ParameterizedTest
+    @EnumSource(PartitionedFileStorage.Mode.class)
+    void aStoreThatKeepsOnlyKeysWritesTheValuesItIsGiven(PartitionedFileStorage.Mode mode) {
+        PartitionedFileStorage<String> storage = open(4, mode);
+        storage.put("table", entries(20));
+        Map<String, String> elsewhere = new ConcurrentHashMap<>(entries(20));
+        storage.keepOnlyKeys(key -> key.equals("table") ? elsewhere : null);
+
+        elsewhere.put("entry-3", "changed");
+        storage.putEntry("table", "entry-3", "changed");
+        elsewhere.put("entry-new", "new");
+        storage.putEntry("table", "entry-new", "new");
+        elsewhere.remove("entry-4");
+        storage.removeEntry("table", "entry-4");
+
+        assertEquals(elsewhere, storage.get("table").orElseThrow());
+        assertEquals(List.of(elsewhere), storage.scan(key -> true));
+        storage.shutdown();
+        assertEquals(elsewhere, open(4, mode).get("table").orElseThrow());
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {1, 4})
+    void aValueThatIsGoneBeforeItsKeyIsLeftOutOfTheFile(int shards) throws Exception {
+        PartitionedFileStorage<String> storage = open(shards, PartitionedFileStorage.Mode.PERIODIC);
+        storage.put("table", entries(3));
+        Map<String, String> elsewhere = new ConcurrentHashMap<>(entries(3));
+        storage.keepOnlyKeys(key -> elsewhere);
+
+        elsewhere.remove("entry-1");
+        storage.flush();
+
+        assertEquals(elsewhere, storage.get("table").orElseThrow());
+        assertEquals(elsewhere, open(shards, PartitionedFileStorage.Mode.SYNC).get("table").orElseThrow());
+
+        elsewhere.clear();
+        storage.put("table", entries(3));
+        storage.flush();
+        assertEquals(Set.of(), fileNames());
+    }
+
+    /**
+     * A large table does not fit into memory twice, so each entry has to get its smaller form while the file is read.
+     * Entries of the journal are read in another place, and would be forgotten easily.
+     */
+    @ParameterizedTest
+    @EnumSource(value = PartitionedFileStorage.Mode.class, names = {"PERIODIC", "JOURNAL"})
+    void aLoadedEntryIsKeptInTheFormTheStoreIsGiven(PartitionedFileStorage.Mode mode) {
+        PartitionedFileStorage<String> storage = open(4, mode);
+        storage.put("table", entries(3));
+        storage.flush();
+        storage.putEntry("table", "entry-new", "new");
+        storage.put("restored", entries(3));
+        if (mode == PartitionedFileStorage.Mode.PERIODIC) {
+            storage.flush();
+        }
+
+        PartitionedFileStorage<String> reopened = new PartitionedFileStorage<>(tempDir.resolve("items"), null,
+                String.class, value -> "short " + value, 4, mode, 60_000);
+        opened.add(reopened);
+        reopened.load();
+
+        Map<String, String> expected = entries(3);
+        expected.replaceAll((key, value) -> "short " + value);
+        assertEquals(expected, reopened.get("restored").orElseThrow());
+        expected.put("entry-new", "short new");
+        assertEquals(expected, reopened.get("table").orElseThrow());
     }
 
     @Test

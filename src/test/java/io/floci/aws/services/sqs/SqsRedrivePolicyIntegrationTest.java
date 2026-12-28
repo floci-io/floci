@@ -16,7 +16,9 @@ import java.util.UUID;
 
 import static io.floci.aws.testing.AwsSdkErrors.assertAwsError;
 import static io.floci.aws.testing.SqsQueueAssertions.assertQueueAbsent;
+import static io.floci.aws.testing.SqsRedrivePolicies.NOT_AN_ARN;
 import static io.floci.aws.testing.SqsRedrivePolicies.NOT_A_JSON_MAP;
+import static io.floci.aws.testing.SqsRedrivePolicies.NOT_A_QUEUE;
 import static io.floci.aws.testing.SqsRedrivePolicies.OTHER_QUEUE_TYPE;
 import static io.floci.aws.testing.SqsRedrivePolicies.countOutOfRange;
 import static io.floci.aws.testing.SqsRedrivePolicies.redrivePolicy;
@@ -60,6 +62,15 @@ class SqsRedrivePolicyIntegrationTest {
         String fifoDlqArn = queueArn(createQueue(unique + "-dlq.fifo", Map.of(QueueAttributeName.FIFO_QUEUE, "true")));
         String otherType = redrivePolicy(fifoDlqArn);
         assertRefused(otherType, "InvalidParameterValue", redrivePolicyRefusal(otherType, OTHER_QUEUE_TYPE));
+    }
+
+    @Test
+    void aTargetThatIsNotAQueueArnIsRefused() {
+        String topic = redrivePolicy("arn:aws:sns:us-east-1:000000000000:" + unique);
+        assertRefused(topic, "InvalidParameterValue", redrivePolicyRefusal(topic, NOT_A_QUEUE));
+
+        String queueUrl = redrivePolicy(sourceUrl);
+        assertRefused(queueUrl, "InvalidParameterValue", redrivePolicyRefusal(queueUrl, NOT_AN_ARN));
     }
 
     @Test

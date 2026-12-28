@@ -110,7 +110,7 @@ class FederatedMaterializerTest {
         txStatement = mock(Statement.class);
         catalogStatement = mock(PreparedStatement.class);
         queryStatement = mock(Statement.class);
-        when(targetResolver.resolve(any(), anyString(), any())).thenReturn(
+        when(targetResolver.resolve(any(), any(), any())).thenReturn(
                 new ResolvedBackend("runtime-1", DatabaseEngine.POSTGRES, "orders", "u", "p"));
         when(targetResolver.openConnection(any())).thenReturn(new BackendConnection(connection, RdsBackendGate.Lease.NONE));
         when(connection.createStatement()).thenReturn(txStatement, queryStatement);
@@ -511,7 +511,7 @@ class FederatedMaterializerTest {
         FederatedSchemaBinding mysql = new FederatedSchemaBinding(ACCOUNT, CLUSTER, "dev", "ams",
                 FederatedEngine.MYSQL, "shop", null, "localhost", 13306,
                 ROLE, "arn:aws:secretsmanager:us-east-1:000000000000:secret:s");
-        when(targetResolver.resolve(any(), anyString(), any())).thenReturn(
+        when(targetResolver.resolve(any(), any(), any())).thenReturn(
                 new ResolvedBackend("runtime-2", DatabaseEngine.MYSQL, "shop", "u", "p"));
         ResultSet catalogRows = mock(ResultSet.class);
         when(catalogRows.next()).thenReturn(true, true, true, true, false);

@@ -8,6 +8,9 @@ import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ecs.EcsService;
 import io.floci.aws.services.ecs.model.CapacityProvider;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.mockito.ArgumentCaptor;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -17,6 +20,9 @@ import tools.jackson.databind.node.ObjectNode;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -280,6 +286,38 @@ class EcsCapacityCfnProvisionerTest {
         ArgumentCaptor<Map<String, String>> captor = ArgumentCaptor.forClass(Map.class);
         verify(ecs).createCapacityProvider(eq("the-provider"), any(), captor.capture(), eq("us-east-1"));
         assertEquals(Map.of("env", "prod", "team", "platform"), captor.getValue());
+    }
+
+    @ParameterizedTest
+    @MethodSource("refusedTags")
+    void tagsTheEcsApiRefusesFailTheUpdateBeforeItChangesTheProvider(Map<String, String> declared, String message) {
+        StackResource r = resource(PROVIDER_TYPE, "Provider");
+        r.setPhysicalId("the-provider");
+        when(ecs.findActiveCapacityProvider("the-provider", "us-east-1"))
+                .thenReturn(stored("the-provider", ASG_ARN, Map.of()));
+        ObjectNode props = mapper.createObjectNode();
+        props.putObject("AutoScalingGroupProvider").put("AutoScalingGroupArn", ASG_ARN);
+        ArrayNode tags = props.putArray("Tags");
+        declared.forEach((key, value) -> tags.addObject().put("Key", key).put("Value", value));
+
+        AwsException refused = assertThrows(AwsException.class, () -> provisioner.provision(r, props, ctx()));
+
+        assertEquals("InvalidParameterException", refused.getErrorCode());
+        assertEquals(message, refused.getMessage());
+        verify(ecs, never()).updateCapacityProvider(anyString(), any(), anyString());
+        verify(ecs, never()).tagResource(anyString(), any());
+    }
+
+    static Stream<Arguments> refusedTags() {
+        return Stream.of(
+                Arguments.of(Map.of("aws:team", "core"),
+                        "Tag keys cannot start with aws:, which is reserved for AWS use."),
+                Arguments.of(Map.of("team", "aws:core"),
+                        "Tag values cannot start with aws:, which is reserved for AWS use."),
+                Arguments.of(Map.of("k".repeat(129), "core"), "Tag keys must be between 1 and 128 characters long."),
+                Arguments.of(Map.of("team", "v".repeat(257)), "Tag values can be up to 256 characters long."),
+                Arguments.of(IntStream.range(0, 51).boxed().collect(Collectors.toMap(i -> "key-" + i, i -> "v")),
+                        "Too many tags specified. A resource takes at most 50 tags."));
     }
 
     @Test

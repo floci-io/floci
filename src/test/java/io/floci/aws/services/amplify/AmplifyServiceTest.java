@@ -1,5 +1,6 @@
 package io.floci.aws.services.amplify;
 
+import io.floci.aws.config.TlsCertificateManager;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
@@ -30,6 +31,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 
 class AmplifyServiceTest {
 
@@ -37,6 +39,7 @@ class AmplifyServiceTest {
     private static final String ACCOUNT = "000000000000";
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
+    private final TlsCertificateManager certificates = mock(TlsCertificateManager.class);
     private AmplifyService service;
 
     @BeforeEach
@@ -48,7 +51,16 @@ class AmplifyServiceTest {
                         new RegionResolver(REGION, ACCOUNT), mock(AmplifyBuilder.class),
                         mock(AmplifyCompute.class)),
                 new AmplifyVisits(),
-                mock(AmplifyDomainStore.class), new RegionResolver(REGION, ACCOUNT));
+                mock(AmplifyDomainStore.class), new RegionResolver(REGION, ACCOUNT), certificates);
+    }
+
+    @Test
+    void siteOfABranchIsInTheServerCertificate() {
+        String appId = app("{\"name\":\"site\"}").getAppId();
+        service.createBranch(appId, json("{\"branchName\":\"main\"}"), REGION);
+
+        verify(certificates).ensureHosts(List.of("*." + appId + ".amplifyapp.localhost.floci.io",
+                "*." + appId + ".amplifyapp.localhost"));
     }
 
     @Test

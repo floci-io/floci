@@ -1,12 +1,14 @@
 package io.floci.aws.services.amplify;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.config.TlsCertificateManager;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.acm.AcmCertificateReferenceProvider.CertificateReference;
 import io.floci.aws.services.acm.AcmService;
 import io.floci.aws.services.acm.model.Certificate;
 import io.floci.aws.services.acm.model.CertificateStatus;
@@ -32,13 +34,18 @@ import java.util.Optional;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyCollection;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class AmplifyDomainServiceTest {
@@ -57,6 +64,7 @@ class AmplifyDomainServiceTest {
     private final EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
     private Route53Service route53;
     private AmplifyService amplify;
+    private final TlsCertificateManager certificates = mock(TlsCertificateManager.class);
     private AmplifyDomainService service;
     private String appId;
 
@@ -86,7 +94,7 @@ class AmplifyDomainServiceTest {
                 AccountAwareStorageBackend.inMemory(ACCOUNT),
                 new AmplifyJobStore(AccountAwareStorageBackend.inMemory(ACCOUNT), mock(S3Service.class), regions,
                         mock(AmplifyBuilder.class), mock(AmplifyCompute.class)),
-                new AmplifyVisits(), domains, regions);
+                new AmplifyVisits(), domains, regions, certificates);
         service = new AmplifyDomainService(amplify, domains, acm, regions, config);
         appId = app();
     }
@@ -330,10 +338,48 @@ class AmplifyDomainServiceTest {
         certificate(CertificateStatus.ISSUED, "*.site.test");
         assertRefused("BadRequestException", body);
         certificate(CertificateStatus.ISSUED, "SITE.test", "*.site.test");
+        // ACM looks a certificate up by its id alone.
+        assertRefused("BadRequestException", body.replace("000000000000", "111111111111"));
         create(body);
 
         assertEquals("BadRequestException", refused(() -> service.update(appId, DOMAIN, json("""
                 {"subDomainSettings":[{"prefix":"a.b","branchName":"main"}]}"""), REGION)).getErrorCode());
+    }
+
+    @Test
+    void customCertificateIsInUseWhileADomainNamesIt() {
+        AmplifyAcmCertificateReferences references = new AmplifyAcmCertificateReferences(
+                new AmplifyDomainStore(stored, route53, NEVER, clock));
+        String arn = "arn:aws:acm:us-east-1:000000000000:certificate/a";
+        certificate(CertificateStatus.ISSUED, "*.site.test");
+        JsonNode created = create("""
+                {"domainName":"site.test","subDomainSettings":[{"prefix":"www","branchName":"main"}],
+                 "certificateSettings":{"type":"CUSTOM","customCertificateArn":"%s"}}""".formatted(arn));
+        assertEquals(List.of(new CertificateReference(arn, created.path("domainAssociationArn").stringValue())),
+                references.acmCertificateReferences());
+
+        service.update(appId, DOMAIN, json("{\"certificateSettings\":{\"type\":\"AMPLIFY_MANAGED\"}}"), REGION);
+
+        assertEquals(List.of(), references.acmCertificateReferences());
+    }
+
+    @Test
+    void hostsAreInTheServerCertificate() {
+        doAnswer(call -> {
+            assertFalse(Thread.holdsLock(amplify.lock(REGION)));
+            return null;
+        }).when(certificates).ensureHosts(anyCollection());
+        create("""
+                {"domainName":"site.test","enableAutoSubDomain":true,
+                 "subDomainSettings":[{"prefix":"","branchName":"main"}]}""");
+        verify(certificates).ensureHosts(List.of("site.test"));
+
+        service.update(appId, DOMAIN,
+                json("{\"subDomainSettings\":[{\"prefix\":\"*\",\"branchName\":\"main\"}]}"), REGION);
+        verify(certificates).ensureHosts(List.of("*.site.test"));
+
+        branch(appId, "new");
+        verify(certificates).ensureHosts(argThat(hosts -> hosts.contains("new.site.test")));
     }
 
     @Test
@@ -453,6 +499,7 @@ class AmplifyDomainServiceTest {
         certificate.setStatus(status);
         certificate.setDomainName(name);
         certificate.setSubjectAlternativeNames(List.of(others));
+        certificate.setArn("arn:aws:acm:us-east-1:000000000000:certificate/a");
         when(acm.describeCertificate(anyString(), anyString())).thenReturn(certificate);
     }
 

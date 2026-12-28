@@ -3,6 +3,7 @@ package io.floci.aws.services.dynamodb;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.services.iam.IamAuthorizedActions;
+import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.S3Object;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -11,6 +12,7 @@ import tools.jackson.databind.JsonNode;
 
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.Callable;
 import java.util.function.BiFunction;
 import java.util.function.Supplier;
 
@@ -32,7 +34,8 @@ import java.util.function.Supplier;
  * ({@link IamAuthorizedActions#callerRunChecks}) with the code a lost one fails the operation with; the guide's table
  * of failure codes gives the code of a lost key "an AWS KMS key for the table or the Amazon S3 objects", so the
  * generated check fails a refused request S3 makes to AWS KMS for an object with it too
- * ({@link IamAuthorizedActions.RunCheck#failsThrough}).
+ * ({@link IamAuthorizedActions.RunCheck#failsThrough}). An operation another service calls as a role it acts as (an
+ * API Gateway integration's, a Step Functions task's) has that role as its caller ({@link #asRole}).
  */
 @ApplicationScoped
 public class DynamoDbCallerAccess {
@@ -43,24 +46,57 @@ public class DynamoDbCallerAccess {
     static final String INPUT = "InputS3Configuration";
     static final String OUTPUT = "OutputS3Configuration";
     private static final String NAMESPACE = "dynamodb";
+    private static final ThreadLocal<Caller> ROLE_CALLER = new ThreadLocal<>();
 
     private final IamEnforcementFilter iamEnforcement;
     private final S3Service s3Service;
+    private final RoleResourceAccessAuthorizer roleAccess;
 
     @Inject
-    public DynamoDbCallerAccess(IamEnforcementFilter iamEnforcement, S3Service s3Service) {
+    public DynamoDbCallerAccess(IamEnforcementFilter iamEnforcement, S3Service s3Service,
+                                RoleResourceAccessAuthorizer roleAccess) {
         this.iamEnforcement = iamEnforcement;
         this.s3Service = s3Service;
+        this.roleAccess = roleAccess;
+    }
+
+    /**
+     * Runs {@code call}, an operation another service calls in {@code region} as the role {@code roleArn} it acts
+     * as, with the role as the caller the operation reads and writes as ({@link #currentCaller}): each request it
+     * makes as its caller decided for the role ({@link RoleResourceAccessAuthorizer#requestCheck}), as is each S3
+     * makes to AWS KMS for one ({@link RoleResourceAccessAuthorizer#forwardedRequestCheck}), and what it checks again
+     * while it runs ({@link RoleResourceAccessAuthorizer#operationRecheck}). The import page asks "make sure that the
+     * role or user initiating the import has access to decrypt using the AWS KMS key".
+     */
+    <T> T asRole(String roleArn, String region, Callable<T> call) throws Exception {
+        Caller previous = ROLE_CALLER.get();
+        ROLE_CALLER.set(iamEnforcement.enforces()
+                ? new Caller(roleAccess.requestCheck(roleArn, region), roleAccess.forwardedRequestCheck(roleArn),
+                        s3Service::forwardedKmsRequest, roleAccess.operationRecheck(roleArn, region))
+                : Caller.UNCHECKED);
+        try {
+            return call.call();
+        } finally {
+            if (previous == null) {
+                ROLE_CALLER.remove();
+            } else {
+                ROLE_CALLER.set(previous);
+            }
+        }
     }
 
     /**
      * The caller of the current request, as an operation it starts reads and writes as it: decided on the worker's
      * thread after the request was answered, against the policies IAM holds when asked
      * ({@link IamEnforcementFilter#callerRequestCheck}, {@link IamEnforcementFilter#forwardedRequestCheck}), and
-     * checked again for what it started ({@link IamEnforcementFilter#operationRecheck}). Unchecked with IAM enforcement
-     * off.
+     * checked again for what it started ({@link IamEnforcementFilter#operationRecheck}); the role of an operation
+     * another service calls as it ({@link #asRole}). Unchecked with IAM enforcement off.
      */
     Caller currentCaller() {
+        Caller role = ROLE_CALLER.get();
+        if (role != null) {
+            return role;
+        }
         return iamEnforcement.enforces()
                 ? new Caller(iamEnforcement.callerRequestCheck(), iamEnforcement.forwardedRequestCheck(),
                         s3Service::forwardedKmsRequest, iamEnforcement.operationRecheck())

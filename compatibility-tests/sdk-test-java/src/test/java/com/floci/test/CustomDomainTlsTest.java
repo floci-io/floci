@@ -6,6 +6,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.services.acm.AcmClient;
 import software.amazon.awssdk.services.acm.model.GetCertificateResponse;
+import software.amazon.awssdk.services.amplify.AmplifyClient;
 import software.amazon.awssdk.services.apigateway.ApiGatewayClient;
 import software.amazon.awssdk.services.apigateway.model.EndpointConfiguration;
 import software.amazon.awssdk.services.apigateway.model.EndpointType;
@@ -100,6 +101,26 @@ class CustomDomainTlsTest {
         assertThat(served.getIssuerX500Principal()).isEqualTo(acmLeaf.getIssuerX500Principal());
     }
 
+    @Test
+    void amplifySiteAndItsCustomDomainAreInTheCertificate() throws Exception {
+        String domain = TestFixtures.uniqueName("amplify") + ".dev.localhost.floci.io";
+        String caPem = caPem();
+        try (AmplifyClient amplify = TestFixtures.amplifyClient()) {
+            String appId = amplify.createApp(b -> b.name("tls")).app().appId();
+            try {
+                amplify.createBranch(b -> b.appId(appId).branchName("main"));
+                amplify.createDomainAssociation(b -> b.appId(appId).domainName(domain)
+                        .subDomainSettings(s -> s.prefix("www").branchName("main")));
+
+                String site = "main." + appId + ".amplifyapp.localhost.floci.io";
+                assertThat(sans(handshake(caPem, site))).contains("*." + site.substring(5), "www." + domain);
+                handshake(caPem, "www." + domain);
+            } finally {
+                amplify.deleteApp(b -> b.appId(appId));
+            }
+        }
+    }
+
     /**
      * The compatibility workflow runs Floci with FLOCI_TLS_ENABLED=true but hands the tests
      * FLOCI_ENDPOINT=http://floci:4566 (one port serves both), so the URL scheme says nothing
@@ -107,9 +128,7 @@ class CustomDomainTlsTest {
      * same host and port.
      */
     private static boolean tlsIsServed() throws Exception {
-        String caPem = HttpClient.newHttpClient().send(
-                HttpRequest.newBuilder(URI.create("http://" + host() + ":" + port() + "/_floci/ca.pem")).build(),
-                HttpResponse.BodyHandlers.ofString()).body();
+        String caPem = caPem();
         if (!caPem.contains("BEGIN CERTIFICATE")) {
             System.err.println("CustomDomainTlsTest: no CA served on " + host() + ":" + port() + ", skipping");
             return false;
@@ -121,6 +140,12 @@ class CustomDomainTlsTest {
             System.err.println("CustomDomainTlsTest: no TLS on " + host() + ":" + port() + " (" + e.getMessage() + "), skipping");
             return false;
         }
+    }
+
+    private static String caPem() throws Exception {
+        return HttpClient.newHttpClient().send(
+                HttpRequest.newBuilder(URI.create("http://" + host() + ":" + port() + "/_floci/ca.pem")).build(),
+                HttpResponse.BodyHandlers.ofString()).body();
     }
 
     private static String host() {

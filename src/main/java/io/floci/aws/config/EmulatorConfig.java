@@ -1004,6 +1004,12 @@ public interface EmulatorConfig extends FlociCoreConfig {
     interface AmplifyUiBuilderServiceConfig {
         @WithDefault("true")
         boolean enabled();
+
+        Optional<String> dockerNetwork();
+
+        /** The image the jobs of StartCodegenJob run in, which needs Node.js and npm. */
+        @WithDefault("node:22-alpine")
+        String codegenImage();
     }
 
     interface AmplifyServiceConfig {
@@ -1996,6 +2002,17 @@ public interface EmulatorConfig extends FlociCoreConfig {
         /** The engine behind the DynamoDB API: {@code native} or {@code local}. Env: FLOCI_SERVICES_DYNAMODB_BACKEND. */
         @WithDefault("native")
         String backend();
+
+        /**
+         * How the native backend keeps the items of its tables: {@code v1} as objects in maps, {@code v2} as bytes in
+         * blocks of memory. Both answer the same, and each opens what the other saved.
+         * Env: FLOCI_SERVICES_DYNAMODB_NATIVE_ENGINE.
+         */
+        @WithDefault("v1")
+        NativeEngine nativeEngine();
+
+        /** The engines {@link #nativeEngine()} accepts. */
+        enum NativeEngine { V1, V2 }
 
         /** The DynamoDB Local base URL, required when backend is local. Env: FLOCI_SERVICES_DYNAMODB_LOCAL_ENDPOINT. */
         Optional<String> localEndpoint();

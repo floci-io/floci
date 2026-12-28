@@ -117,7 +117,7 @@ class RedshiftServiceTest {
         order.verify(cm).resume("111111111111", "warehouse", "admin", "dev");
         order.verify(proxyManager).startProxy(eq("111111111111:warehouse"), eq(7107),
                 eq("backend"), eq(5433), eq("localhost"), eq("admin"), eq("Secret123"), eq("dev"),
-                any(), anyList(), isNull());
+                any(), anyList(), isNull(), any());
         verify(cm, never()).stop(anyString(), anyString());
     }
 
@@ -169,7 +169,7 @@ class RedshiftServiceTest {
                 .thenReturn(new RedshiftContainerHandle("original", "warehouse", "backend", 5432));
         doThrow(new IllegalStateException("proxy start failed")).when(proxyManager).startProxy(
                 anyString(), anyInt(), anyString(), anyInt(), anyString(), anyString(), anyString(), anyString(),
-                any(), anyList(), isNull());
+                any(), anyList(), isNull(), any());
         doThrow(new IllegalStateException("proxy close failed")).when(proxyManager)
                 .stopProxy("111111111111:warehouse");
 
@@ -273,7 +273,7 @@ class RedshiftServiceTest {
         assertThrows(AwsException.class, () -> service.pauseCluster("warehouse"));
         assertEquals("available", cluster.getClusterStatus());
         verify(proxyManager).startProxy(anyString(), eq(7107), eq("backend"), eq(5432), anyString(),
-                eq("admin"), eq("Secret123"), eq("dev"), any(), anyList(), isNull());
+                eq("admin"), eq("Secret123"), eq("dev"), any(), anyList(), isNull(), any());
         verify(cm, never()).stop(anyString(), anyString());
     }
 
@@ -319,7 +319,7 @@ class RedshiftServiceTest {
                 .thenReturn(new RedshiftContainerHandle("original", "warehouse", "backend", 5432));
         doThrow(new IllegalStateException("bind failed")).doNothing().when(proxyManager).startProxy(
                 anyString(), anyInt(), anyString(), anyInt(), anyString(), anyString(), anyString(), anyString(),
-                any(), anyList(), isNull());
+                any(), anyList(), isNull(), any());
         assertThrows(AwsException.class, () -> service.resumeCluster("warehouse"));
         assertEquals("paused", cluster.getClusterStatus());
         verify(cm).pause("111111111111", "warehouse");
@@ -671,7 +671,7 @@ class RedshiftServiceTest {
                 .thenReturn(new RedshiftContainerHandle("surviving-container", "survivor", "localhost", 5432));
         doThrow(new IllegalStateException("proxy bind failed")).when(proxyManager).startProxy(
                 anyString(), anyInt(), anyString(), anyInt(), anyString(), anyString(), anyString(), anyString(),
-                any(), anyList(), isNull());
+                any(), anyList(), isNull(), any());
 
         service.onStart(null);
 
@@ -1082,7 +1082,7 @@ class RedshiftServiceTest {
                 null, List.of(), List.of(role), role);
         assertEquals(role, cluster.getDefaultIamRoleArn());
         verify(proxyManager).startProxy(eq("111111111111:c1"), anyInt(), eq("localhost"), eq(5432),
-                anyString(), eq("admin"), eq("pw"), eq("dev"), any(), eq(List.of(role)), eq(role));
+                anyString(), eq("admin"), eq("pw"), eq("dev"), any(), eq(List.of(role)), eq(role), any());
         verify(clusterBackend, atLeastOnce()).flush();
     }
 
@@ -2104,9 +2104,9 @@ class RedshiftServiceTest {
         verify(cm).adoptOrStart("111111111111", "cluster-a", "admin", "pw-a");
         verify(cm).adoptOrStart("222222222222", "cluster-b", "admin", "pw-b");
         verify(proxyManager).startProxy(eq("111111111111:cluster-a"), anyInt(), anyString(), anyInt(), anyString(),
-                eq("admin"), eq("pw-a"), eq("dev"), any(), eq(clusterA.getIamRoleArns()), eq(clusterA.getDefaultIamRoleArn()));
+                eq("admin"), eq("pw-a"), eq("dev"), any(), eq(clusterA.getIamRoleArns()), eq(clusterA.getDefaultIamRoleArn()), any());
         verify(proxyManager).startProxy(eq("222222222222:cluster-b"), anyInt(), anyString(), anyInt(), anyString(),
-                eq("admin"), eq("pw-b"), eq("dev"), any(), eq(clusterB.getIamRoleArns()), eq(clusterB.getDefaultIamRoleArn()));
+                eq("admin"), eq("pw-b"), eq("dev"), any(), eq(clusterB.getIamRoleArns()), eq(clusterB.getDefaultIamRoleArn()), any());
         verify(clusterBackend).putForAccount(eq("111111111111"), eq("cluster-a"), any(Cluster.class));
         verify(clusterBackend).putForAccount(eq("222222222222"), eq("cluster-b"), any(Cluster.class));
         verify(clusterBackend).flush();
@@ -2172,7 +2172,7 @@ class RedshiftServiceTest {
 
         verify(proxyManager).startProxy(eq("111111111111:c1"), eq(7108),
                 eq("172.17.0.12"), eq(32830), eq("localhost"),
-                eq("admin"), eq("Secret123"), eq("dev"), any(), any(), isNull());
+                eq("admin"), eq("Secret123"), eq("dev"), any(), any(), isNull(), any());
     }
 
     @Test
@@ -2220,7 +2220,7 @@ class RedshiftServiceTest {
 
         verify(proxyManager).startProxy(eq("111111111111:c1"), eq(cluster.getProxyPort()),
                 eq("172.17.0.9"), eq(32800), eq("localhost"),
-                eq("admin"), eq("Secret123"), eq("dev"), any(), any(), isNull());
+                eq("admin"), eq("Secret123"), eq("dev"), any(), any(), isNull(), any());
     }
 
     @Test
@@ -2600,7 +2600,7 @@ class RedshiftServiceTest {
         verify(proxyManager).stopProxy("111111111111:c1");
         verify(proxyManager).startProxy(eq("111111111111:c1"), eq(7107),
                 eq("172.17.0.11"), eq(32820), eq("localhost"),
-                eq("admin"), eq("Secret123"), eq("dev"), any(), eq(cluster.getIamRoleArns()), eq(cluster.getDefaultIamRoleArn()));
+                eq("admin"), eq("Secret123"), eq("dev"), any(), eq(cluster.getIamRoleArns()), eq(cluster.getDefaultIamRoleArn()), any());
     }
 
     @Test
@@ -2631,7 +2631,7 @@ class RedshiftServiceTest {
         // replacement container must be stopped too, once before the restart, once in
         // rollback, so it is not left running behind a "failed" cluster.
         verify(proxyManager).startProxy(eq("111111111111:c1"), eq(7107), any(), anyInt(),
-                any(), any(), any(), any(), any(), any(), isNull());
+                any(), any(), any(), any(), any(), any(), isNull(), any());
         verify(proxyManager, times(2)).stopProxy("111111111111:c1");
         verify(cm, times(2)).stop("111111111111", "c1");
     }
@@ -3878,7 +3878,7 @@ class RedshiftServiceTest {
         assertEquals(restored.getEndpoint().getPort(), restored.getProxyPort());
         verify(proxyManager).startProxy(eq("111111111111:restored"), anyInt(),
                 eq("172.17.0.10"), eq(32810), eq("localhost"),
-                eq("admin"), eq("Secret123"), eq("dev"), any(), any(), isNull());
+                eq("admin"), eq("Secret123"), eq("dev"), any(), any(), isNull(), any());
     }
 
     @Test

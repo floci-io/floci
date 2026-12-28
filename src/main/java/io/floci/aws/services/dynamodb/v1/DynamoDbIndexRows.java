@@ -1,6 +1,10 @@
-package io.floci.aws.services.dynamodb;
+package io.floci.aws.services.dynamodb.v1;
 
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.dynamodb.DynamoDbAccessPath;
+import io.floci.aws.services.dynamodb.DynamoDbKeyHash;
+import io.floci.aws.services.dynamodb.DynamoDbRange;
+import io.floci.aws.services.dynamodb.DynamoDbSortableKey;
 import io.floci.aws.services.dynamodb.model.KeySchemaElement;
 import io.floci.aws.services.dynamodb.model.TableDefinition;
 import tools.jackson.databind.JsonNode;
@@ -18,17 +22,9 @@ import java.util.stream.Stream;
  * The rows of one secondary index, stored like the items of a table: in a map sorted by a
  * {@link DynamoDbSortableKey}, which holds the hash of the partition key, the index key, the hash that orders its
  * ties and the table key. That is the order DynamoDB reads in.
- * {@link DynamoDbTableItems} guards every call with its lock.
+ * {@link DynamoDbMapItems} guards every call with its lock.
  */
 final class DynamoDbIndexRows {
-
-    /** What decides which items the index holds and their order. A recreated index with the same key shares it. */
-    record Key(List<String> partitionKeyNames, List<String> sortKeyNames, Map<String, String> keyTypes) {
-
-        static Key of(DynamoDbAccessPath accessPath) {
-            return new Key(accessPath.partitionKeyNames(), accessPath.sortKeyNames(), accessPath.keyTypes());
-        }
-    }
 
     private final DynamoDbAccessPath accessPath;
     private final List<String> partitionKeyNames;
@@ -79,13 +75,8 @@ final class DynamoDbIndexRows {
         }
     }
 
-    /** The position before or after every row whose partition key has this hash. */
-    static String position(String hash, boolean before) {
-        return new DynamoDbSortableKey(hash).position(before);
-    }
-
     /** The position before or after every row that has the index key attributes the key holds. */
-    String position(JsonNode key, boolean before) {
+    private String position(JsonNode key, boolean before) {
         DynamoDbSortableKey prefix = new DynamoDbSortableKey(DynamoDbKeyHash.hex(key, partitionKeyNames));
         for (String name : indexKeyNames) {
             if (!key.has(name)) {
@@ -96,14 +87,18 @@ final class DynamoDbIndexRows {
         return prefix.position(before);
     }
 
-    /** The position right after the row a start key names in the read direction, whether or not it still exists. */
-    String after(JsonNode exclusiveStartKey, boolean forward) {
-        return rowKey(exclusiveStartKey).position(!forward);
+    /** The rows of a range in its read direction. */
+    NavigableMap<String, JsonNode> range(DynamoDbRange range) {
+        return DynamoDbSortableKey.range(rows, position(range.from(), range.forward()),
+                position(range.to(), range.forward()), range.forward());
     }
 
-    /** The rows between two positions, in the read direction from the first to the second. */
-    NavigableMap<String, JsonNode> range(String from, String to, boolean forward) {
-        return DynamoDbSortableKey.range(rows, from, to, forward);
+    private String position(DynamoDbRange.Edge edge, boolean forward) {
+        return switch (edge) {
+            case DynamoDbRange.HashEdge(String hash, boolean before) -> new DynamoDbSortableKey(hash).position(before);
+            case DynamoDbRange.KeyEdge(JsonNode key, boolean before) -> position(key, before);
+            case DynamoDbRange.StartKeyEdge(JsonNode startKey) -> rowKey(startKey).position(!forward);
+        };
     }
 
     private DynamoDbSortableKey rowKey(JsonNode item) {

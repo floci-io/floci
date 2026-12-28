@@ -1267,6 +1267,118 @@ class EmrServiceContainerStepsTest {
     }
 
     @Test
+    void aClustersMapReduceShuffleTakesTlsWithThePemCertificatesItsSecurityConfigurationNamedAsItWasCreated() {
+        fixture.clusterStorage.ownNetwork = true;
+        String inTransit = """
+                {"EncryptionConfiguration": {"EnableInTransitEncryption": true, "EnableAtRestEncryption": false,
+                  "InTransitEncryptionConfiguration": {"TLSCertificateConfiguration": {
+                    "CertificateProviderType": "%s", "S3Object": "arn:aws:s3:::certificates/artifacts/certs.zip"}}}}""";
+        service.createSecurityConfiguration("pem", inTransit.formatted("PEM"), REGION);
+        service.createSecurityConfiguration("custom", inTransit.formatted("Custom"), REGION);
+        EmrCluster requested = cluster("pem", true, sparkStep("first", "CONTINUE"));
+        requested.setSecurityConfiguration("pem");
+        requested.setConfigurations("""
+                [{"Classification": "hadoop-ssl-server", "Properties": {
+                  "ssl.server.exclude.cipher.list": "TLS_RSA_WITH_AES_128_CBC_SHA"}},
+                 {"Classification": "hadoop-ssl-client", "Properties": {
+                  "ssl.client.truststore.reload.interval": "5000"}}]""");
+        // A group whose own mapred-site turns its NodeManagers' shuffle TLS off, and whose own hadoop-ssl-server
+        // excludes another cipher.
+        EmrInstanceGroup core = group("CORE", 1);
+        core.setConfigurations("""
+                [{"Classification": "mapred-site", "Properties": {"mapreduce.shuffle.ssl.enabled": "false"}},
+                 {"Classification": "hadoop-ssl-server", "Properties": {
+                  "ssl.server.exclude.cipher.list": "TLS_RSA_WITH_AES_256_CBC_SHA"}}]""");
+        requested.setInstanceGroups(new ArrayList<>(List.of(group("MASTER", 1), core)));
+        EmrCluster pem = service.runJobFlow(requested, REGION);
+        // What it was created with holds, whatever later becomes of the configuration's name.
+        service.deleteSecurityConfiguration("pem", REGION);
+        service.createSecurityConfiguration("pem", "{}", REGION);
+        fixture.runLastStepThread();
+        EmrCluster custom = cluster("custom", true, sparkStep("custom", "CONTINUE"));
+        custom.setSecurityConfiguration("custom");
+        service.runJobFlow(custom, REGION);
+        fixture.runLastStepThread();
+
+        // Its nodes hold its certificates, with its own ssl-server.xml and ssl-client.xml properties, and their
+        // NodeManagers serve the shuffle over TLS, but where a node's group says otherwise.
+        ClusterStorage.Yarn yarn = fixture.clusterStorage.yarns.get(0);
+        assertEquals(new ClusterStorage.Tls("arn:aws:s3:::certificates/artifacts/certs.zip",
+                Map.of("ssl.server.exclude.cipher.list", "TLS_RSA_WITH_AES_128_CBC_SHA"),
+                Map.of("ssl.client.truststore.reload.interval", "5000")), yarn.tls());
+        assertEquals(Map.of(EmrService.SHUFFLE_SSL, "true"), yarn.mapredSite());
+        ClusterStorage.Node coreNode = yarn.nodes().stream().filter(ClusterStorage.Node::core).findFirst()
+                .orElseThrow();
+        assertEquals(Map.of(EmrService.SHUFFLE_SSL, "false"), coreNode.mapredSite());
+        assertEquals(new ClusterStorage.Tls("arn:aws:s3:::certificates/artifacts/certs.zip",
+                Map.of("ssl.server.exclude.cipher.list", "TLS_RSA_WITH_AES_256_CBC_SHA"),
+                Map.of("ssl.client.truststore.reload.interval", "5000")), coreNode.tls());
+        // Its steps' jobs, whose reducers fetch over TLS.
+        assertEquals("true", runner.jobs.get(0).mapredSite().get(EmrService.SHUFFLE_SSL));
+        assertEquals("arn:aws:s3:::certificates/artifacts/certs.zip", pem.getTlsCertificates());
+        // Certificates of a custom provider Floci does not make: no shuffle TLS, but Spark's AES all the same.
+        assertNull(fixture.clusterStorage.yarns.get(1).tls());
+        assertEquals(Map.of(), fixture.clusterStorage.yarns.get(1).mapredSite());
+        assertFalse(runner.jobs.get(1).mapredSite().containsKey(EmrService.SHUFFLE_SSL));
+        assertEquals("true", runner.jobs.get(1).sparkDefaults().get("spark.network.crypto.enabled"));
+        // EMR sets it on the cluster, not in the Configurations it gives back.
+        String configurations = service.describeCluster(pem.getId()).getConfigurations();
+        assertTrue(configurations == null || !configurations.contains(EmrService.SHUFFLE_SSL));
+        // A PEM provider with no S3Object, whose nodes then fail to start (EmrTlsCertificates#object), not a cluster
+        // without TLS.
+        service.createSecurityConfiguration("pem-nowhere", """
+                {"EncryptionConfiguration": {"EnableInTransitEncryption": true, "EnableAtRestEncryption": false,
+                  "InTransitEncryptionConfiguration": {"TLSCertificateConfiguration": {
+                    "CertificateProviderType": "PEM"}}}}""", REGION);
+        EmrCluster nowhere = cluster("nowhere", true, sparkStep("nowhere", "CONTINUE"));
+        nowhere.setSecurityConfiguration("pem-nowhere");
+        service.runJobFlow(nowhere, REGION);
+        fixture.runLastStepThread();
+        assertEquals("", fixture.clusterStorage.yarns.get(2).tls().location());
+        assertEquals("true", runner.jobs.get(2).mapredSite().get(EmrService.SHUFFLE_SSL));
+    }
+
+    @Test
+    void aClustersHdfsServesItsWebInterfacesOverTlsBesideHttpWithThePemCertificatesItsSecurityConfigurationNamed() {
+        fixture.clusterStorage.ownNetwork = true;
+        String inTransit = """
+                {"EncryptionConfiguration": {"EnableInTransitEncryption": true, "EnableAtRestEncryption": %s,
+                  "AtRestEncryptionConfiguration": {"LocalDiskEncryptionConfiguration": {
+                    "EncryptionKeyProviderType": "AwsKms",
+                    "AwsKmsKey": "arn:aws:kms:us-east-1:111122223333:key/disks"}},
+                  "InTransitEncryptionConfiguration": {"TLSCertificateConfiguration": {
+                    "CertificateProviderType": "%s", "S3Object": "arn:aws:s3:::certificates/artifacts/certs.zip"}}}}""";
+        service.createSecurityConfiguration("pem", inTransit.formatted("false", "PEM"), REGION);
+        service.createSecurityConfiguration("pem-and-disks", inTransit.formatted("true", "PEM"), REGION);
+        service.createSecurityConfiguration("custom", inTransit.formatted("false", "Custom"), REGION);
+        for (String name : List.of("pem", "pem-and-disks", "custom")) {
+            EmrCluster requested = cluster(name, true, sparkStep(name, "CONTINUE"));
+            requested.setSecurityConfiguration(name);
+            service.runJobFlow(requested, REGION);
+            fixture.runLastStepThread();
+        }
+        EmrCluster own = cluster("own", true, sparkStep("own", "CONTINUE"));
+        own.setSecurityConfiguration("pem");
+        own.setConfigurations(
+                "[{\"Classification\": \"hdfs-site\", \"Properties\": {\"dfs.http.policy\": \"HTTP_ONLY\"}}]");
+        service.runJobFlow(own, REGION);
+        fixture.runLastStepThread();
+
+        // Its NameNode and DataNodes serve their web interfaces over TLS beside HTTP, with block transfers encrypted
+        // too where its local disks are.
+        Map<String, String> tls = Map.of("dfs.http.policy", "HTTP_AND_HTTPS");
+        assertEquals(tls, fixture.clusterStorage.yarns.get(0).hdfsSite());
+        Map<String, String> both = new LinkedHashMap<>(EmrService.HDFS_TRANSFER_ENCRYPTION);
+        both.putAll(tls);
+        assertEquals(both, fixture.clusterStorage.yarns.get(1).hdfsSite());
+        // Certificates Floci does not make give it none, and the cluster's own policy takes the place of the
+        // configuration's.
+        assertEquals(Map.of(), fixture.clusterStorage.yarns.get(2).hdfsSite());
+        assertEquals(Map.of("dfs.http.policy", "HTTP_ONLY"), fixture.clusterStorage.yarns.get(3).hdfsSite());
+        assertEquals(4, fixture.clusterStorage.yarns.size());
+    }
+
+    @Test
     void aClustersSparkStepsEncryptTheirRpcWithAesAsItsSecurityConfigurationsInTransitEncryptionSaidAsItWasCreated() {
         String inTransit = """
                 {"EncryptionConfiguration": {"EnableInTransitEncryption": %s, "EnableAtRestEncryption": false,

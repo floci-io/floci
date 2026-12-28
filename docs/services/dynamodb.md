@@ -92,10 +92,19 @@ table of that name, the one DynamoDB acts on.
   `kms:GenerateDataKey` on the key the bucket writes a file under, each through S3 (`kms:ViaService`). A refusal ends
   an import `FAILED` with `S3AccessDenied`, as the guide's troubleshooting says ("If there are issues calling any of
   the required dependencies like Amazon S3 or CloudWatch the process marks the import status as FAILED"), and an
-  export `FAILED` with the files written before it ("Revoking these permissions while an export is in progress will
-  result in partial files"). The import page also gives the CloudWatch Logs actions on the `/aws-dynamodb/*` log
-  groups: Floci writes no import log, so none is checked. An export's files are written under the bucket's default
-  encryption, not the request's `S3SseAlgorithm` and `S3SseKmsKeyId`.
+  export `FAILED` with `S3AccessDenied`, the code AWS's emulator of DynamoDB records for it, and the files written
+  before it ("Revoking these permissions while an export is in progress will result in partial files"). The import
+  page also gives the CloudWatch Logs actions on the `/aws-dynamodb/*` log groups: Floci writes no import log, so
+  none is checked. An export's files are written under the bucket's default encryption, not the request's
+  `S3SseAlgorithm` and `S3SseKmsKeyId`.
+- A bucket another account owns is read and written as the guide's cross-account steps set it up: the request names
+  the bucket's owner in `S3BucketOwner` ("For an Amazon S3 bucket in another account, set S3BucketOwner"), which
+  otherwise is the caller's account ("DynamoDB sends x-amz-expected-bucket-owner, which defaults to the caller's
+  account"), and each request on the bucket is decided across accounts: "If another account owns a bucket, the
+  caller's identity policy and the bucket policy must both allow the access". A bucket without a policy grants the
+  caller nothing. A bulk put items operation, an import or an export on a bucket whose owner is not the one expected,
+  or whose policy does not grant the caller, ends `FAILED` with `S3AccessDenied`. A bucket name reaches another
+  account's bucket only with `floci.services.s3.global-bucket-namespace` on.
 - "DynamoDB checks the caller's permissions again while the operation runs": before reading each input object, the
   operation asks again what its start decided, against the caller's policies as they are then: `dynamodb:BulkPutItems`
   on the table, then, for a table under a customer managed key, `kms:Decrypt` on the key through DynamoDB. A caller
@@ -103,6 +112,10 @@ table of that name, the one DynamoDB acts on.
   [table of failure codes](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/BulkPutItems.Requesting.html)
   gives it, `DynamoDBAccessDeniedException` or `KmsAccessDeniedException`, the items already written staying in the
   table.
+- An import, an export or a bulk put items operation that an API Gateway integration or a Step Functions task starts
+  as its role has that role as its caller. Each of the Amazon S3 requests above, each request S3 makes to AWS KMS for
+  one, and what the operation asks again while it runs, are decided against the role's policies, called via the same
+  services, as the import page asks of "the role or user initiating the import".
 - A call on the items of a table encrypted under a customer managed key, or of its index, also needs `kms:Decrypt` on
   that key, as
   [AWS's emulator of DynamoDB](https://github.com/aws/aws-emulator/tree/main/services/service-com-amazonaws-dynamodb-dynamodb-20120810)
@@ -151,11 +164,16 @@ table of that name, the one DynamoDB acts on.
   service-linked role, `AWSServiceRoleForDynamoDBCloudWatchContributorInsights`, and the first
   `EnableKinesisStreamingDestination` has Kinesis Data Streams for DynamoDB create
   `AWSServiceRoleForDynamoDBKinesisDataStreamsReplication`, each as the caller ("When you enable Contributor Insights
-  ..., CloudWatch Contributor Insights for DynamoDB creates the service-linked role for you"). So the caller also needs
+  ..., CloudWatch Contributor Insights for DynamoDB creates the service-linked role for you"). The first
+  `UpdateTable` adding a replica (a `ReplicaUpdates` entry with a `Create`) has DynamoDB create
+  `AWSServiceRoleForDynamoDBReplication` the same way ("The following permission allows DynamoDB to create this role
+  automatically when you create a global table for the first time"). So the caller also needs
   `iam:CreateServiceLinkedRole` on that role, as the example policies of the
   [Contributor Insights IAM page](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Contributor_Insights_IAM.html)
   and the [Kinesis Data Streams IAM page](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/kds_iam.html)
-  allow it beside the operation, with the role's service as `iam:AWSServiceName` and `aws:CalledVia`
+  allow it beside the operation, and the
+  [global tables security page](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/globaltables-security.html)
+  lists it among the permissions for creating a global table, with the role's service as `iam:AWSServiceName` and `aws:CalledVia`
   `dynamodb.amazonaws.com`, the service creating it. It is decided before the operation runs: a caller IAM refuses
   it gets an `AccessDeniedException`, and neither the role nor the feature is made. The role
   is made once the operation succeeds, so an operation DynamoDB refuses makes none. A disable, and any call once the
@@ -163,6 +181,16 @@ table of that name, the one DynamoDB acts on.
   its role needs the same of that role, and one an integration makes for the caller it passes through the same of
   that caller, decided before the request is made, and has the service-linked role made once it succeeds. An
   integration with neither is decided by resource policies alone, and no resource policy lets it create the role.
+  The multi-account global tables page also says DynamoDB creates
+  `AWSServiceRoleForDynamoDBGlobalTableSettingsManagement` for the first multi-account replica, but no AWS source
+  gives that role's service principal, so nothing asks for it.
+  `AWSServiceRoleForDynamoDBReplication` starts with no attached policy: the global tables page calls its policy
+  `AWSServiceRoleForDynamoDBReplicationPolicy`, which no AWS managed policy is named, and the managed policy
+  reference's `DynamoDBReplicationServiceRolePolicy` names no role. The legacy (2017.11.29) `CreateGlobalTable` and
+  `UpdateGlobalTable` ask for nothing more and make no role: the Service Reference authorizes each by its own action
+  alone, the legacy [IAM page](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/gt_IAM.html)'s
+  example policies grant `dynamodb:CreateGlobalTable` alone, and its sentence saying DynamoDB creates a
+  service-linked role "When you create a global table for the first time" leaves the role's name empty.
 - `dynamodb:ReturnValues` and `dynamodb:ReturnConsumedCapacity` are read from the request member
   [AWS's emulator of DynamoDB](https://github.com/aws/aws-emulator/tree/main/services/service-com-amazonaws-dynamodb-dynamodb-20120810)
   gives each from, for the actions the Service Authorization Reference gives them, as the generated DynamoDB
@@ -430,6 +458,8 @@ lists the streams of a table newest first. Each stream keeps its own resource-ba
 the table is deleted, that policy can still be read and deleted, but not replaced. While its stream
 is disabled, a table's description leaves out `StreamSpecification` and keeps `LatestStreamArn`.
 
+The records of a disabled stream are kept compressed, and unpacked when they are read.
+
 A stream keeps its `StreamViewType` for good, as on AWS. `UpdateTable` refuses to enable a stream on a
 table that has one, so disable it first. A CloudFormation update with another `StreamViewType` does both, for
 `AWS::DynamoDB::Table` and `AWS::DynamoDB::GlobalTable` (CDK's `TableV2`): the old stream ends `DISABLED` with
@@ -639,6 +669,7 @@ region is rejected.
 | `FLOCI_SERVICES_DYNAMODB_TRANSACTION_CONFLICTS_ENABLED` | `false` | Reject requests that reach the items of a `TransactWriteItems` in flight, as AWS does, instead of making them wait. Native backend only. See [Transaction conflicts](#transaction-conflicts) |
 | `FLOCI_SERVICES_DYNAMODB_RANDOMIZE_ATTRIBUTE_ORDER` | `true` | Return attributes and map keys in a random order where AWS does. Native backend only. See [Attribute order](#attribute-order) |
 | `FLOCI_SERVICES_DYNAMODB_BACKEND` | `native` | Engine behind the DynamoDB API: `native` or `local`, case-insensitive. Any other value fails startup. See [DynamoDB Local backend](#dynamodb-local-backend) |
+| `FLOCI_SERVICES_DYNAMODB_NATIVE_ENGINE` | `v1` | How the native backend keeps items in memory: `v1` or `v2` (experimental), case-insensitive. Any other value fails startup. See [Engines of the native backend](#engines-of-the-native-backend) |
 | `FLOCI_SERVICES_DYNAMODB_LOCAL_ENDPOINT` | *(none)* | Base URL of DynamoDB Local, for example `http://dynamodb-local:8000`. Required when the backend is `local`. Must be `http` or `https` with a host. AWS endpoints (hosts under `amazonaws.com`, `amazonaws.com.cn` or `api.aws`) are rejected |
 | `FLOCI_SERVICES_DYNAMODB_LOCAL_CONNECT_TIMEOUT_SECONDS` | `2` | Seconds to wait for a connection to DynamoDB Local |
 | `FLOCI_SERVICES_DYNAMODB_LOCAL_REQUEST_TIMEOUT_SECONDS` | `10` | Seconds to wait for DynamoDB Local to answer a forwarded request |
@@ -651,9 +682,18 @@ For write-heavy workloads under persistent setups, configuring `FLOCI_STORAGE_SE
 - `wal`: Uses an append-only write-ahead log with background compaction.
 - `hybrid`: Keeps data in memory with periodic asynchronous disk flushes controlled by `FLOCI_STORAGE_SERVICES_DYNAMODB_FLUSH_INTERVAL_MS`.
 
+### Engines of the native backend
+
+The native backend can keep its items in memory in two ways. `FLOCI_SERVICES_DYNAMODB_NATIVE_ENGINE` selects one at startup:
+
+- `v1`, the default, keeps every item as a tree of objects in a sorted map, and every index in a map of its own.
+- `v2` is experimental. It keeps the bytes of the items in large blocks, and sorts the table and its indexes by their places in them, to save memory and time with large tables.
+
+Both answer the same, and each opens what the other saved, so the setting can be changed at any restart, in both directions.
+
 ### Item layout on disk
 
-In `memory` mode, item writes update the live concurrent table map without copying the table, with either layout.
+In `memory` mode, an item write changes only the table in memory, with either layout.
 
 With the default `single-file` layout and a durable storage mode, every table's items live in one `dynamodb-items.json`, and any item write saves all of them: `persistent` rewrites the file on the write, `hybrid` on the next flush, and `wal` appends the whole table to its log and rewrites the whole snapshot on compaction. A small table that changes often, such as a heartbeat table, then keeps rewriting every large table beside it.
 
@@ -742,8 +782,9 @@ aws dynamodb create-table \
 Deviations from AWS:
 
 - **An index holds no copy of the items.** A GSI or LSI keeps its keys in memory in read order, updated
-  with every write. After a restart it is built by the first read that needs it, or by the next change
-  of the indexes. The projection is applied on the way out.
+  with every write. After a restart the `v1` engine builds it by the first read that needs it, or by the
+  next change of the indexes, and `v2` builds it while it loads the table. The projection is applied on
+  the way out.
 - **Index reads are immediately consistent.** A GSI on AWS is eventually consistent, so code that
   tolerates replication lag never exercises that wait here.
 - **A new index is `ACTIVE` at once.** AWS copies the table's items into a new index first, which
@@ -898,7 +939,7 @@ aws dynamodb describe-import \
 aws dynamodb list-imports --endpoint-url $AWS_ENDPOINT_URL
 ```
 
-The import reads every object under the key prefix. Point it at the `data/` prefix of an export with `--input-compression-type GZIP` to load an export back. Floci does not evaluate bucket policies, so a bucket another account owns, or an `S3BucketOwner` that is not the bucket's owner, fails the import with `S3AccessDenied`, as AWS does without a policy grant. The table stays in `CREATING` until the import finishes, then becomes `ACTIVE`. `DeleteTable` and `UpdateTable` return `ResourceInUseException` while the table is `CREATING`. Item calls such as `GetItem`, `PutItem`, `Query` and `Scan` return `ResourceNotFoundException` until the table is `ACTIVE`, as on AWS. A line that is not valid DynamoDB JSON, is not valid UTF-8, or does not match the key schema is skipped and counted in `ErrorCount`. An object that cannot be read, for example a plain file under a `GZIP` import, an archived or SSE-C object, or one with a line longer than 2,097,152 bytes, is skipped and counted as one error. Keys ending in `/` are skipped. A missing bucket or an empty prefix ends the import as `FAILED` with a `FailureCode`. A reused `ClientToken` with different parameters returns `ImportConflictException`.
+The import reads every object under the key prefix. Point it at the `data/` prefix of an export with `--input-compression-type GZIP` to load an export back. A bucket whose owner is not the request's `S3BucketOwner`, or the caller's account where it names none, fails the import with `S3AccessDenied`; under IAM enforcement the caller's policies and the bucket's decide the reads of another account's bucket. The table stays in `CREATING` until the import finishes, then becomes `ACTIVE`. `DeleteTable` and `UpdateTable` return `ResourceInUseException` while the table is `CREATING`. Item calls such as `GetItem`, `PutItem`, `Query` and `Scan` return `ResourceNotFoundException` until the table is `ACTIVE`, as on AWS. A line that is not valid DynamoDB JSON, is not valid UTF-8, or does not match the key schema is skipped and counted in `ErrorCount`. An object that cannot be read, for example a plain file under a `GZIP` import, an archived or SSE-C object, or one with a line longer than 2,097,152 bytes, is skipped and counted as one error. Keys ending in `/` are skipped. A missing bucket or an empty prefix ends the import as `FAILED` with a `FailureCode`. A reused `ClientToken` with different parameters returns `ImportConflictException`.
 
 Deviations from AWS: only `InputFormat` `DYNAMODB_JSON` with `InputCompressionType` `NONE` or `GZIP` is accepted. `CSV`, `ION` and `ZSTD` are rejected with a `ValidationException`.
 
@@ -949,20 +990,18 @@ tier in a Region (`LimitExceededException`). A `ClientToken` reused within 8 hou
 operation stops before its next record and ends `CANCELLED` with `FailureCode` `RequestCancelled`. Cancelling an
 operation that already ended returns the status it ended in. A missing input bucket fails the operation with
 `S3NoSuchBucket`, an empty prefix with `ValidationException`, and a table deleted (or deleted and created again under
-the same name) with `DynamoDBResourceNotFoundException`. An input or output bucket another account owns, or an
-`S3BucketOwner` other than the bucket's owner, fails it with `S3AccessDenied`. An emulator reset stops running
-operations before it clears them.
+the same name) with `DynamoDBResourceNotFoundException`. An input or output bucket whose owner is not its
+`S3BucketOwner`, or the caller's account where it names none, fails it with `S3AccessDenied`. An emulator reset stops
+running operations before it clears them.
 
 Deviations from AWS: only `InputFormat` `DYNAMODB_JSON` with `InputCompressionType` `NONE` or `GZIP` is accepted;
 `ION` and `ZSTD` are rejected with a `ValidationException`. `MaxWriteRequestUnits` and `PerformanceTier` are stored
 and reported but do not change how fast Floci writes. `BulkOperationUsage` is not reported. The object count, object
-size and total size quotas are not enforced, and global tables are not refused. Another account's bucket is refused
-even when its bucket policy grants the caller, where AWS reads and writes it when the caller's policies and the
-bucket's both allow it. A table's customer managed key that KMS no longer uses ends the operation with
-`KmsAccessDeniedException` when it is checked again, as the start refuses it with `AccessDenied`, and so does an input
-or output object's, where the guide's failure codes also list `KmsDisabledException`, `KmsNotFoundException`,
-`KmsInvalidKeyUsageException` and `KmsInvalidStateException` for a key DynamoDB cannot use. Reports are written once,
-when the operation ends, instead of while it runs.
+size and total size quotas are not enforced, and global tables are not refused. A table's customer managed key that
+KMS no longer uses ends the operation with `KmsAccessDeniedException` when it is checked again, as the start refuses it
+with `AccessDenied`, and so does an input or output object's, where the guide's failure codes also list
+`KmsDisabledException`, `KmsNotFoundException`, `KmsInvalidKeyUsageException` and `KmsInvalidStateException` for a key
+DynamoDB cannot use. Reports are written once, when the operation ends, instead of while it runs.
 
 ## Replica auto scaling
 

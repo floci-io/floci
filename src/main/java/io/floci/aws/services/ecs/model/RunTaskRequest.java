@@ -9,9 +9,7 @@ import java.util.Map;
  * A parsed {@code RunTask} (or {@code StartTask}) request.
  *
  * <p>ECS's launch surface is wide enough that threading it through positional parameters stopped
- * scaling, so the handler fills this and the service reads it. The narrower
- * {@code runTask(...)} overloads on the service remain for callers that only need the common
- * members, such as the EventBridge, Scheduler and Step Functions ECS targets.
+ * scaling, so the caller fills this and the service reads it.
  */
 @RegisterForReflection
 public class RunTaskRequest {

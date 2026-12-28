@@ -8,6 +8,7 @@ import io.floci.aws.core.common.kafka.KafkaRestClient;
 import io.floci.aws.core.common.kafka.KarapaceManager;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.glue.GlueService;
+import io.floci.aws.services.iam.ServiceCaller;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.floci.aws.services.msk.MskService;
 import io.floci.aws.testing.ParallelLocks;
@@ -72,7 +73,7 @@ class SpectrumMskViewPreparationTest {
         when(restClient.poll(eq(CONSUMER), any())).thenReturn(List.of(new KafkaRecordDto("orders", 0, 0, 1L,
                 "CreateTime", null, "v".getBytes(StandardCharsets.UTF_8), List.of())), List.of());
         ServiceRoleAuthorizer authorizer = mock(ServiceRoleAuthorizer.class);
-        when(authorizer.refusal(anyString(), anyString(), anyString(), any(), anyList())).thenReturn(Optional.empty());
+        when(authorizer.refusal(anyString(), anyString(), any(ServiceCaller.class), anyList())).thenReturn(Optional.empty());
         MskStreamingViews mskViews = new MskStreamingViews(
                 new MskViewRegistry(AccountAwareStorageBackend.<MskViewBinding>inMemory(ACCOUNT)), msk, karapace,
                 restClient, authorizer, Clock.systemUTC());

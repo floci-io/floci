@@ -47,6 +47,9 @@ final class PassedRoleMembers {
     private static final Pattern INTO = Pattern.compile(
             "\\[([A-Za-z0-9_]*)]|\\[([A-Za-z0-9_]+=/[A-Za-z0-9_]+)]|\\{([A-Za-z0-9_]*)}");
 
+    /** A place of a REST request outside its body: a path label, a query parameter or a header. */
+    private static final Pattern LOCATION = Pattern.compile("\\{[A-Za-z][A-Za-z0-9_-]*}|[?^][A-Za-z][A-Za-z0-9_-]*");
+
     /** How a member path goes on from a member. */
     enum Into { NONE, LIST, MATCH, MAP, KEY }
 
@@ -88,13 +91,16 @@ final class PassedRoleMembers {
      * the service-linked roles {@code exceptRoles} names under the service-linked path of the service it goes to, as
      * Auto Scaling's default service-linked role. A member naming no role passes the one the table's {@code default}
      * gives ({@code fallback}), as a self-managed StackSet passes its default administration role. A member naming an
-     * Automation runbook ({@code runbook}) passes the role the runbook's {@code assumeRole} gives.
+     * Automation runbook ({@code runbook}) passes the role the runbook's {@code assumeRole} gives. A member a REST
+     * request carries outside its body is read from there alone ({@code in}): a path label, <code>{name}</code>, a query
+     * parameter, {@code ?name}, or a header, {@code ^name}; null for a member of the body.
      */
     record Member(String path, List<Step> steps, Pattern queryKeys, String passedTo, boolean byName,
                   boolean instanceProfile, String taskDefinition, OpenApi openApi, boolean payload,
                   Pipeline pipeline, Map<String, Set<String>> when, String heldBy, List<DocumentKey> document,
                   Map<String, Set<String>> documentYamlWhen, boolean instance, Set<String> unless,
-                  Set<String> exceptRoles, LaunchTemplate launchTemplate, Default fallback, Runbook runbook) {
+                  Set<String> exceptRoles, LaunchTemplate launchTemplate, Default fallback, Runbook runbook,
+                  String in) {
 
         /**
          * Whether the member's condition is read beside it in each structure of the request holding it, rather than in
@@ -271,8 +277,10 @@ final class PassedRoleMembers {
             throw new IllegalStateException(RESOURCE_NAME + " reads " + operation + " at " + path
                     + " beside a structure or resource it cannot be read beside");
         }
-        // A form carries no OpenAPI definition, no pipeline configuration and no runbook, whose services take JSON.
-        Pattern queryKeys = openApi.isObject() || pipeline.isObject() || runbook.isObject() ? null : queryKeys(steps);
+        // A form carries no OpenAPI definition, no pipeline configuration and no runbook, whose services take JSON, and no
+        // member a REST request carries outside its body.
+        Pattern queryKeys = openApi.isObject() || pipeline.isObject() || runbook.isObject() || role.hasNonNull("in") ? null
+                : queryKeys(steps);
         if (template.isObject() && queryKeys != null) {
             // A launch template is a structure, which a form sends as each of its keys under the member's name.
             queryKeys = Pattern.compile("(?<holder>" + queryKeys.pattern() + ")\\.[^.]+");
@@ -295,7 +303,7 @@ final class PassedRoleMembers {
                 fallback.isObject() ? new Default(JsonNodes.asText(fallback.path("role")),
                         when(fallback.path("unlessHolds"))) : null,
                 runbook.isObject() ? new Runbook(JsonNodes.asText(runbook.path("version")),
-                        JsonNodes.asText(runbook.path("parameters")), runbookValues) : null);
+                        JsonNodes.asText(runbook.path("parameters")), runbookValues) : null, located(operation, role));
     }
 
     /** The texts a list holds; none for no list. */
@@ -382,6 +390,16 @@ final class PassedRoleMembers {
             } while (into.find());
         }
         return List.copyOf(steps);
+    }
+
+    /** Where a REST request carries the role outside its body, as the table gives it; null for a member of the body. */
+    private static String located(String operation, JsonNode role) {
+        String in = JsonNodes.asText(role.path("in"), null);
+        if (in != null && !LOCATION.matcher(in).matches()) {
+            throw new IllegalStateException(RESOURCE_NAME + " reads a role of " + operation + " in " + in
+                    + ", which is no path label, query parameter or header");
+        }
+        return in;
     }
 
     /**

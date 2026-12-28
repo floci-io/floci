@@ -440,7 +440,8 @@ public class RedshiftService implements ManagedSecretRotator {
                         handle.getHost(), handle.getPort(), endpoint.getAddress(),
                         cluster.getMasterUsername(), password, CLUSTER_DB_NAME,
                         passwordValidatorFor(entry.accountId(), cluster.getClusterIdentifier()),
-                        cluster.getIamRoleArns(), cluster.getDefaultIamRoleArn());
+                        cluster.getIamRoleArns(), cluster.getDefaultIamRoleArn(),
+                        clusterArn(entry.accountId(), cluster));
                 cluster.setContainerHost(handle.getHost());
                 cluster.setContainerPort(handle.getPort());
                 cluster.setEndpoint(endpoint);
@@ -555,7 +556,8 @@ public class RedshiftService implements ManagedSecretRotator {
             proxyManager.startProxy(relayKey(accountId, identifier), proxyPort,
                     handle.getHost(), handle.getPort(), endpoint.getAddress(),
                     username, password, CLUSTER_DB_NAME,
-                    passwordValidatorFor(accountId, identifier), cluster.getIamRoleArns(), cluster.getDefaultIamRoleArn());
+                    passwordValidatorFor(accountId, identifier), cluster.getIamRoleArns(), cluster.getDefaultIamRoleArn(),
+                    clusterArn(accountId, cluster));
             cluster.setContainerHost(handle.getHost());
             cluster.setContainerPort(handle.getPort());
             cluster.setEndpoint(endpoint);
@@ -1932,7 +1934,8 @@ public class RedshiftService implements ManagedSecretRotator {
         proxyManager.startProxy(relayKey(accountId, cluster.getClusterIdentifier()), port,
                 handle.getHost(), handle.getPort(), endpoint.getAddress(), cluster.getMasterUsername(), password,
                 CLUSTER_DB_NAME, passwordValidatorFor(accountId, cluster.getClusterIdentifier()),
-                cluster.getIamRoleArns(), cluster.getDefaultIamRoleArn());
+                cluster.getIamRoleArns(), cluster.getDefaultIamRoleArn(),
+                clusterArn(accountId, cluster));
         cluster.setContainerHost(handle.getHost());
         cluster.setContainerPort(handle.getPort());
         cluster.setEndpoint(endpoint);
@@ -1987,7 +1990,8 @@ public class RedshiftService implements ManagedSecretRotator {
             cluster.setProxyPort(proxyPort);
             proxyManager.startProxy(key, proxyPort, handle.getHost(), handle.getPort(),
                     endpoint.getAddress(), cluster.getMasterUsername(), password, CLUSTER_DB_NAME,
-                    passwordValidatorFor(accountId, clusterIdentifier), cluster.getIamRoleArns(), cluster.getDefaultIamRoleArn());
+                    passwordValidatorFor(accountId, clusterIdentifier), cluster.getIamRoleArns(), cluster.getDefaultIamRoleArn(),
+                    clusterArn(accountId, cluster));
             cluster.setContainerHost(handle.getHost());
             cluster.setContainerPort(handle.getPort());
             cluster.setEndpoint(endpoint);
@@ -2907,7 +2911,8 @@ public class RedshiftService implements ManagedSecretRotator {
             proxyManager.startProxy(relayKey(accountId, clusterIdentifier), proxyPort,
                     handle.getHost(), handle.getPort(), endpoint.getAddress(),
                     username, password, CLUSTER_DB_NAME,
-                    passwordValidatorFor(accountId, clusterIdentifier), cluster.getIamRoleArns(), cluster.getDefaultIamRoleArn());
+                    passwordValidatorFor(accountId, clusterIdentifier), cluster.getIamRoleArns(), cluster.getDefaultIamRoleArn(),
+                    clusterArn(accountId, cluster));
             cluster.setContainerHost(handle.getHost());
             cluster.setContainerPort(handle.getPort());
             cluster.setEndpoint(endpoint);
@@ -4355,6 +4360,13 @@ public class RedshiftService implements ManagedSecretRotator {
     /** The ARN of a cluster of the request's account and Region, as Redshift's tag calls take it. */
     public String clusterArn(String clusterIdentifier) {
         return regionResolver.buildArn("redshift", regionResolver.getRegion(), "cluster:" + clusterIdentifier);
+    }
+
+    /** The ARN of a cluster of {@code accountId}, in the Region it was created in. */
+    private String clusterArn(String accountId, Cluster cluster) {
+        String region = clusterRegion(cluster);
+        return new AwsArnUtils.Arn(regionResolver.partitionForRegion(region), "redshift", region, accountId,
+                "cluster:" + cluster.getClusterIdentifier()).toString();
     }
 
     private String snapshotArn(String clusterIdentifier, String snapshotIdentifier) {

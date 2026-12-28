@@ -28,7 +28,7 @@ final class EventBridgeV2RequestShapes {
 
     private static final RequestConstraintCheck CHECK = RequestConstraintCheck.load(
             "aws/eventbridgev2-request-shapes.json", "EventBridge V2 request shapes", new Messages(),
-            new RequestConstraintCheck.ViolationOrder(false, true), EventBridgeV2RequestShapes::structureText);
+            new RequestConstraintCheck.ViolationOrder(false, true, true), EventBridgeV2RequestShapes::structureText);
 
     private static final DateTimeFormatter DATE_TEXT =
             DateTimeFormatter.ofPattern("EEE MMM dd HH:mm:ss 'UTC' yyyy", Locale.US).withZone(ZoneOffset.UTC);

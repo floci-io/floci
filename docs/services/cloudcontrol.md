@@ -18,6 +18,8 @@ Cloud Control.
 | `GetResource` | Read a resource's current properties by `TypeName` and `Identifier` |
 | `ListResources` | List resources of a `TypeName` |
 | `GetResourceRequestStatus` | Poll a `CreateResource`/`DeleteResource` request by its token |
+| `ListResourceRequests` | List the requests of the account and Region, filtered by operation and status |
+| `CancelResourceRequest` | Cancel a `CreateResource` request that has not finished |
 
 ## Behavior
 
@@ -30,6 +32,17 @@ Cloud Control.
   remove it and any recorded partial attachments.
   `DeleteResource` is synchronous (deletes are fast enough not to need polling) but
   still returns a `ProgressEvent` for API-shape consistency.
+- **Request tracking**: a request is kept for 7 days from its `EventTime`, as on AWS, and
+  Floci keeps the last 1,000. `ListResourceRequests` returns the newest first. A request
+  made by a Floci version that did not record its Region is not listed, and its token still
+  works.
+- **Cancelling**: a create still waiting for a worker ends `CANCEL_COMPLETE` and makes
+  nothing. One already running is `CANCEL_IN_PROGRESS` until its call to the service
+  returns, then `CANCEL_COMPLETE`. What that call made stays, since AWS rolls nothing back
+  either, and the event names it in `Identifier`, so `DeleteResource` can remove it. Most
+  resources are created in milliseconds, so a cancel often comes too late and fails with
+  `ValidationException` (`Request <token> is already in status SUCCESS`). `DeleteResource`
+  finishes before it answers, so it can never be cancelled.
 - **Create backpressure**: creates run on 4 workers with room for 64 more queued, both
   set in [Configuration](#configuration). This is a Floci limit, not an AWS quota. A
   `CreateResource` beyond that fails with `ThrottlingException` (HTTP 400) and no
