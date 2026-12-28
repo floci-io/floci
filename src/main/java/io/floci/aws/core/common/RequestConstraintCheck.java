@@ -710,10 +710,10 @@ public final class RequestConstraintCheck {
             collectQuotedStructures(shape, memberName, value, path, errorPath, form, found);
             return;
         }
-        String size = SmithyValidationErrors.sizeOutOfRange(path, value.size(),
-                JsonNodes.asInt(shape.path("min"), 0), JsonNodes.asInt(shape.path("max"), Integer.MAX_VALUE));
+        String size = sizeViolation(shape, value.size());
         if (size != null) {
-            found.add(size);
+            found.add((memberForm == SmithyValidationErrors.Violations.OF_THE_INPUT ? memberForm
+                    : SmithyValidationErrors.Violations.WITHOUT_VALUES).constraint(path, null, size));
         }
         for (int i = 0; i < value.size(); i++) {
             String itemPath = path + "." + (i + 1) + ".member";
