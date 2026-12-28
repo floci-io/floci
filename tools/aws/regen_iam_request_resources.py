@@ -493,6 +493,7 @@ import fetch_lambda_permissions
 import fetch_mwaa_airflow_roles
 import fetch_payment_cryptography_conditions
 import fetch_pi_iam
+import fetch_ram_conditions
 import fetch_rds_cluster_group_permissions
 import fetch_rds_conditions
 import fetch_required_resource_types
@@ -1072,6 +1073,19 @@ INHERITED_PARAMETER_SOURCES = {"ec2": fetch_ec2_conditions.OUTPUT}
 # other namespace's keys are unchanged.
 # ---------------------------------------------------------------------------------------------------------------------
 ALIAS_KEY_SOURCES = {"ec2": fetch_ec2_conditions.OUTPUT}
+# ---------------------------------------------------------------------------------------------------------------------
+# ROW_KEY_SOURCES: vendored sources of condition key rows saying what a key no member is named as holds, each key, of
+# the namespace its name gives, then holding the member of the type's shape botocore documents as that
+# (`described_keys`, `_described_member`), or one of a few values the row gives, the member whose enum holds them all
+# (`valued_keys`, `_valued_member`). Granted for EC2, whose Service Authorization Reference rows say `ec2:VolumeSize`
+# "Filters access by the size of the volume, in GiB", which a volume holds in `Size` ("The size of the volume, in
+# GiBs"), and `ec2:PlacementGroupStrategy` "Filters access by the instance placement strategy used by the placement
+# group (cluster, spread, or partition)", a placement group's `Strategy` (tools/aws/fetch_ec2_conditions.py), and for
+# RAM, whose row says `ram:ResourceShareName` "Filters access by a resource share with the specified name", a resource
+# share's `name` ("The name of the resource share") (tools/aws/fetch_ram_conditions.py). Every other namespace's keys
+# are unchanged.
+# ---------------------------------------------------------------------------------------------------------------------
+ROW_KEY_SOURCES = (fetch_ec2_conditions.OUTPUT, fetch_ram_conditions.OUTPUT)
 INHERITED_PARAMETER_FETCHERS = {"ec2": fetch_ec2_conditions}
 # A request member's documentation saying the request takes the parameters of the thing it names where it gives none.
 INHERITS_RE = re.compile(r"\boverwrite the corresponding parameters included in the (?P<thing>[a-z]+(?: [a-z]+)*)\.")
@@ -1676,12 +1690,14 @@ def resource_keys(documents: list[dict], data: Path, namespaces: dict[str, list[
         by_shape_name = {_shape_name(kind).lower(): kind for kind in formats}
         aliased = alias_keys(namespace)
         accounts = account_keys(namespace)
+        rows = {"described": described_keys(namespace), "valued": valued_keys(namespace)}
         found = {}
         for resource in document.get("Resources", []):
             # A namespace whose record source gives its keys reads those alone; any other reads what botocore names.
             keys = recorded_keys(namespace, resource["Name"], resource.get("ConditionKeys", []), shapes, outputs) \
                 if namespace in RECORD_KEY_SOURCES \
-                else inferred_keys(namespace, resource, shapes, key_types, by_shape_name, formats, aliased, accounts)
+                else inferred_keys(namespace, resource, shapes, key_types, by_shape_name, formats, aliased, accounts,
+                                   rows)
             if namespace in ASSOCIATION_KEY_SOURCES:
                 associated = associated_keys(namespace, resource["Name"], resource.get("ConditionKeys", []), shapes,
                                              operations)
@@ -1702,12 +1718,15 @@ def resource_keys(documents: list[dict], data: Path, namespaces: dict[str, list[
 
 def inferred_keys(namespace: str, resource: dict, shapes: dict, key_types: dict[str, list[str]],
                   by_shape_name: dict[str, str], formats: dict[str, str], aliased: dict[str, list[str]],
-                  accounts: frozenset[str] = frozenset()) -> dict:
+                  accounts: frozenset[str] = frozenset(), rows: dict[str, dict] | None = None) -> dict:
     """The keys of `resource`, a resource type of `namespace`'s Service Reference document, that botocore's shape of
     the type names a member of (`resource_keys`), by key; empty where botocore has no such structure. A key typed as
     an ARN that no member is named as is the member botocore documents as the ARN of the type the key names, or as its
     ID, from which the ARN is made (`_documented_member`); one of `accounts` is the member documented as the ID of an
-    account (`_account_member`)."""
+    account (`_account_member`). Any other key no member or field is named as is, where its row says what it holds
+    (`rows["described"]`), the member documented as that of the type (`_described_member`), and where its row gives a
+    few values (`rows["valued"]`), the member whose enum holds them all (`_valued_member`)."""
+    rows = rows or {"described": {}, "valued": {}}
     shape_name = _shape_name(resource["Name"])
     shape = shapes.get(shape_name)
     if not shape or shape.get("type") != "structure":
@@ -1718,7 +1737,7 @@ def inferred_keys(namespace: str, resource: dict, shapes: dict, key_types: dict[
         if not key.startswith(namespace + ":") or "${" in key:
             continue
         named = key.split(":", 1)[1].lower()
-        member = _member_named(named, members) or _member_after(named, shape_name, members)
+        member = _member_named(named, members)
         held = _documented_member(named, shape, shapes, by_shape_name, ARN_HEAD_RE) \
             if member is None and "ARN" in key_types.get(key, []) else None
         if held is not None:
@@ -1735,7 +1754,11 @@ def inferred_keys(namespace: str, resource: dict, shapes: dict, key_types: dict[
                 keys[key] = structured
             continue
         if member is None and "ARN" not in key_types.get(key, []):
-            member = _member_held(named, shape, shapes, shape_name)
+            member = _member_held(named, shape, shapes)
+        if member is None and "ARN" not in key_types.get(key, []) and key in rows["described"]:
+            member = _described_member(rows["described"][key], resource["Name"], shape, shapes)
+        if member is None and "ARN" not in key_types.get(key, []) and key in rows["valued"]:
+            member = _valued_member(rows["valued"][key], shape, shapes)
         if member is None or shapes.get(member[1], {}).get("type") not in SCALAR_SHAPES:
             continue
         spec = {"member": member[0]}
@@ -1784,14 +1807,14 @@ def _alias_member(shape: dict, shapes: dict, aliases: list[str], member: str) ->
     return found[0] if len(found) == 1 else None
 
 
-def _member_held(named: str, shape: dict, shapes: dict, shape_name: str) -> tuple[str, str] | None:
+def _member_held(named: str, shape: dict, shapes: dict) -> tuple[str, str] | None:
     """The field of a structure the type's shape holds that a key's lowered name names where no member of the shape
-    does: the field of that name (`ec2:Tenancy`, an `Instance`'s `Placement.Tenancy`), or after the structure's name
-    (`ec2:CpuOptionsAmdSevSnp`, its `CpuOptions.AmdSevSnp`) or the shape's (`ec2:InstanceBandwidthWeighting`, its
-    `NetworkPerformanceOptions.BandwidthWeighting`), each as `_member_named` reads it, as `Structure.Field` with the
-    field's shape. None for no such field, for fields of more than one structure, or where a member of the shape ends
-    as the key is named, which the key may name instead (a Capacity Reservation's `TotalInstanceCount`, not its
-    `InterruptibleCapacityAllocation.InstanceCount`, for `ec2:InstanceCount`)."""
+    does (`ec2:Tenancy`, an `Instance`'s `Placement.Tenancy`), as `_member_named` reads it, as `Structure.Field` with
+    the field's shape. None for no such field, for fields of more than one structure, or where a member of the shape
+    ends as the key is named, which the key may name instead (a Capacity Reservation's `TotalInstanceCount`, not its
+    `InterruptibleCapacityAllocation.InstanceCount`, for `ec2:InstanceCount`). A key named as a field after the name of
+    the structure holding it or of the type's shape (`ec2:CpuOptionsAmdSevSnp`, `ec2:InstanceBandwidthWeighting`) is
+    not read: no page says the name is made so."""
     own = shape.get("members", {})
     if any(name.lower().endswith(named) for name in own):
         return None
@@ -1801,8 +1824,7 @@ def _member_held(named: str, shape: dict, shapes: dict, shape_name: str) -> tupl
         if held.get("type") != "structure":
             continue
         fields = {field.lower(): (field, inner["shape"]) for field, inner in held.get("members", {}).items()}
-        match = _member_named(named, fields) or _member_after(named, name, fields) \
-            or _member_after(named, shape_name, fields)
+        match = _member_named(named, fields)
         if match is not None:
             found.append((f"{name}.{match[0]}", match[1]))
     return found[0] if len(found) == 1 else None
@@ -1864,13 +1886,68 @@ ID_HEAD_RE = re.compile(r"(?:^| )id$")
 OF_CLAUSE_RE = re.compile(r" (?:for|the) ")
 
 
-def _member_after(named: str, shape_name: str, members: dict[str, tuple[str, str]]) -> tuple[str, str] | None:
-    """The member a key's name, lowered, gives after the name of the type's shape (`volumesize`, a `Volume`'s `Size`)
-    (`_member_named`); None for a name that does not begin with the shape's."""
-    own = shape_name.lower()
-    if not named.startswith(own) or named == own:
+def _key_rows(namespace: str) -> list[dict]:
+    """The rows of `namespace`'s keys the `ROW_KEY_SOURCES` files give, by the namespace each key's name begins with."""
+    return [row for path in ROW_KEY_SOURCES for row in json.loads(path.read_text(encoding="utf-8"))["keys"]
+            if row["key"].startswith(namespace + ":")]
+
+
+def described_keys(namespace: str) -> dict[str, str]:
+    """What each key of `namespace` holds, by key, as its `ROW_KEY_SOURCES` row says, lowercased, with its article:
+    "the size of the volume, in gib" for `ec2:VolumeSize`'s "Filters access by the size of the volume, in GiB", "the
+    name of the resource share" for `ram:ResourceShareName`'s "Filters access by a resource share with the specified
+    name"; empty for a namespace with no such row."""
+    rows = _key_rows(namespace)
+    described = {row["key"]: f"the {row['describes']}".lower() for row in rows if "describes" in row}
+    described.update({row["key"]: f"the {row['specified']} of the {row['thing']}".lower()
+                      for row in rows if "specified" in row})
+    return described
+
+
+def valued_keys(namespace: str) -> dict[str, list[str]]:
+    """The values each key of `namespace` holds one of, by key, as its `ROW_KEY_SOURCES` row gives them in parentheses
+    (`ec2:PlacementGroupStrategy`: `cluster`, `spread`, `partition`); empty for a namespace with no such row."""
+    return {row["key"]: row["values"] for row in _key_rows(namespace) if "values" in row}
+
+
+def _described_member(described: str, kind: str, shape: dict, shapes: dict) -> tuple[str, str] | None:
+    """The one scalar member of `shape`, the shape of the resource type `kind`, with its shape, that botocore documents
+    as what a key's row says the key holds of the type (`described_keys`): the row ends with the type's words, past a
+    unit ("the size of the volume, in gib"), and the member's documentation has the row's head, of the type ("The size
+    of the volume, in GiBs", a volume's `Size`), of nothing ("The throughput that the volume supports", its
+    `Throughput`, for "the throughput of the volume"), or of what the row's head is of, by the abbreviation both give
+    it in parentheses ("The number of I/O operations per second (IOPS)", its `Iops`, for "the number of input/output
+    operations per second (IOPS) provisioned for the volume"). None for a row of another type, for no such member, or
+    for more than one."""
+    words = kind.replace("-", " ")
+    described = UNIT_RE.sub("", described)
+    if not re.search(rf" (?:the|an?) {re.escape(words)}$", described):
         return None
-    return _member_named(named[len(own):], members)
+    head, of = doc_head(described)
+    abbreviations = set(ABBREVIATION_RE.findall(of or ""))
+
+    def reads(member_head: str, member_of: str) -> bool:
+        if member_head != head:
+            return False
+        held = OF_CLAUSE_RE.split(UNIT_RE.sub("", member_of), maxsplit=1)[0]
+        return not member_of or held == words or bool(abbreviations & set(ABBREVIATION_RE.findall(member_of)))
+
+    return _one_documented(shape, shapes, reads)
+
+
+# A unit after what a row or a member's documentation says is held: ", in gib", ", in mib/s".
+UNIT_RE = re.compile(r", in [^ ,]+$")
+# An abbreviation a row or a member's documentation gives in parentheses: "(iops)".
+ABBREVIATION_RE = re.compile(r"\(([a-z0-9]+)\)")
+
+
+def _valued_member(values: list[str], shape: dict, shapes: dict) -> tuple[str, str] | None:
+    """The one string member of `shape`, with its shape, whose botocore enum holds every one of `values`, those a key's
+    row gives it (`valued_keys`): a placement group's `Strategy`, of `cluster`, `spread` and `partition`; None for no
+    such member, or for more than one."""
+    found = [(name, spec["shape"]) for name, spec in shape.get("members", {}).items()
+             if set(values) <= set(shapes.get(spec["shape"], {}).get("enum", []))]
+    return found[0] if len(found) == 1 else None
 
 
 def recorded_keys(namespace: str, kind: str, condition_keys: list[str], shapes: dict,
@@ -12771,6 +12848,8 @@ def main(argv: list[str] | None = None) -> int:
             untrue += verify_sources(TYPED_TAG_KEY_SOURCES, TYPED_TAG_KEY_FETCHERS)
             # A call of its own: SSM has a permission source too.
             untrue += verify_sources({"ssm": fetch_ssm_conditions.OUTPUT}, {"ssm": fetch_ssm_conditions})
+            # EC2's rows are verified with its inherited parameters below.
+            untrue += verify_sources({"ram": fetch_ram_conditions.OUTPUT}, {"ram": fetch_ram_conditions})
             # KMS's association source is verified with its other pages (kms-request-shapes-verify).
             untrue += verify_sources({"payment-cryptography": fetch_payment_cryptography_conditions.OUTPUT},
                                      {"payment-cryptography": fetch_payment_cryptography_conditions})
