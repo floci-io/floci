@@ -97,6 +97,18 @@ def test_a_rest_json_model_keeps_where_each_part_of_a_request_goes():
     assert reduced["shapes"]["Body"]["members"] == {"Size": {"shape": "integer", "locationName": "size"}}
 
 
+def test_an_operation_that_takes_an_event_stream_is_left_out():
+    shapes = {
+        "TalkRequest": {"type": "structure", "payload": "Body", "members": {"Body": {"shape": "Talk"}}},
+        "Talk": {"type": "structure", "members": {"Chunk": {"shape": "Chunk"}}, "eventstream": True},
+        "Chunk": {"type": "structure", "members": {}, "event": True}}
+    operations = {"Talk": operation("TalkRequest"), "Listen": operation()}
+    reduced = r.reduce(model(operations, shapes, protocol="rest-json", endpointPrefix="svc"))
+
+    assert list(reduced["operations"]) == ["listen"]
+    assert reduced["shapes"] == {}
+
+
 def test_an_operation_that_does_not_start_with_a_capital_is_refused():
     with pytest.raises(ValueError, match="putThing"):
         r.reduce(model({"putThing": operation()}, {}))

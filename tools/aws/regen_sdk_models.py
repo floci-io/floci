@@ -91,8 +91,15 @@ def reduce(model: dict) -> dict:
             kept["timestampFormat"] = shape["timestampFormat"]
         return kept
 
+    def streams(operation: dict) -> bool:
+        """EventBridge Scheduler answers that an action whose request is an event stream is not valid."""
+        members = shapes[operation["input"]["shape"]].get("members", {}) if "input" in operation else {}
+        return any(shapes[member["shape"]].get("eventstream") for member in members.values())
+
     operations = {}
     for name, operation in sorted(model["operations"].items()):
+        if streams(operation):
+            continue
         if action_name(name)[:1].upper() + action_name(name)[1:] != name:
             raise ValueError(f"the operation {name} is not its action name with the first letter raised")
         call = {"method": operation["http"]["method"], "uri": operation["http"]["requestUri"]} if rest else {}
