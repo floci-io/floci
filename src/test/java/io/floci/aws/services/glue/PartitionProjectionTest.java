@@ -412,7 +412,9 @@ class PartitionProjectionTest {
                 "PIVOT db.audit_events ON id IN ('a') USING count(*)", "SELECT * FROM (TABLE audit_events) AS t",
                 "SELECT 1 UNION ALL TABLE audit_events", "SELECT 1 AS id UNION BY NAME TABLE audit_events",
                 "SELECT 1 AS id UNION ALL BY NAME TABLE audit_events", "WITH a AS (SELECT 1) TABLE audit_events",
-                "TABLE \"audit_events\"", "SELECT 1 AS \"a\" UNION ALL SUMMARIZE \"audit_events\"")) {
+                "TABLE \"audit_events\"", "SELECT 1 AS \"a\" UNION ALL SUMMARIZE \"audit_events\"",
+                "INSERT INTO dst TABLE audit_events", "INSERT INTO db.\"dst\" TABLE audit_events",
+                "INSERT INTO dst (id) TABLE audit_events", "INSERT INTO dst BY NAME TABLE audit_events")) {
             assertThrows(AwsException.class, () -> PartitionProjection.assertInjectedColumnsFiltered(sql,
                     List.of(injectedTenantTable())), sql);
             assertThrows(AwsException.class, () -> PartitionProjection.assertLocationTemplatesComplete(sql,
@@ -444,6 +446,24 @@ class PartitionProjectionTest {
                 List.of(injectedTenantTable())));
         assertDoesNotThrow(() -> PartitionProjection.assertInjectedColumnsFiltered(
                 quotedAlias + " WHERE \"a\".\"tenant\" = 'abc'", List.of(injectedTenantTable())));
+    }
+
+    @Test
+    void aDollarQuotedStringIsReadAsALiteral() {
+        for (String sql : List.of("SELECT $$see (TABLE audit_events) here$$ FROM orders",
+                "SELECT $x$PIVOT audit_events $$ FROM audit_events x$x$ FROM orders",
+                "SELECT id FROM audit_events WHERE tenant = $$abc$$")) {
+            assertDoesNotThrow(() -> PartitionProjection.assertInjectedColumnsFiltered(sql,
+                    List.of(injectedTenantTable())), sql);
+        }
+        for (String sql : List.of("SELECT $$a$$ FROM audit_events", "SELECT $$tenant = 'abc'$$ FROM audit_events",
+                "SELECT id FROM audit_events WHERE id = $$ AND tenant = 'abc' $$",
+                "SELECT 1 AS \"a$$\" FROM audit_events ORDER BY \"a$$\"",
+                "SELECT 1 AS \"it's\" FROM audit_events ORDER BY \"it's\"",
+                "SELECT $1, $2 FROM audit_events", "SELECT a$$ FROM audit_events ORDER BY a$$")) {
+            assertThrows(AwsException.class, () -> PartitionProjection.assertInjectedColumnsFiltered(sql,
+                    List.of(injectedTenantTable())), sql);
+        }
     }
 
     @Test

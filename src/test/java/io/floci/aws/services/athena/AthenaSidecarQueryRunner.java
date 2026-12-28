@@ -83,15 +83,25 @@ class AthenaSidecarQueryRunner {
         return execute(REGION, workGroup, sql, context, List.of());
     }
 
+    static WorkGroupEngineVersionRequest engineVersion(String selected) {
+        WorkGroupEngineVersionRequest engineVersion = new WorkGroupEngineVersionRequest();
+        engineVersion.setSelectedEngineVersion(selected);
+        return engineVersion;
+    }
+
+    /** The request for a work group that selects {@code engineVersion}. */
+    static CreateWorkGroupRequest workGroupRequest(String name, String engineVersion) {
+        CreateWorkGroupConfigurationRequest configuration = new CreateWorkGroupConfigurationRequest();
+        configuration.setEngineVersion(engineVersion(engineVersion));
+        CreateWorkGroupRequest request = new CreateWorkGroupRequest();
+        request.setName(name);
+        request.setConfiguration(configuration);
+        return request;
+    }
+
     /** Creates a work group that selects {@code engineVersion} and has a unique name, which it returns. */
     String createWorkGroup(String engineVersion) {
-        WorkGroupEngineVersionRequest selected = new WorkGroupEngineVersionRequest();
-        selected.setSelectedEngineVersion(engineVersion);
-        CreateWorkGroupConfigurationRequest configuration = new CreateWorkGroupConfigurationRequest();
-        configuration.setEngineVersion(selected);
-        CreateWorkGroupRequest request = new CreateWorkGroupRequest();
-        request.setName("engine-" + System.nanoTime());
-        request.setConfiguration(configuration);
+        CreateWorkGroupRequest request = workGroupRequest("engine-" + System.nanoTime(), engineVersion);
         RequestScopes.runAs(ACCOUNT, REGION, () -> athena.createWorkGroup(request, REGION));
         return request.getName();
     }

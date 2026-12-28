@@ -51,19 +51,26 @@ public final class PartitionProjection {
                     "(?:SELECT|FROM|WHERE|GROUP|HAVING|ORDER|LIMIT|OFFSET|UNION|INTERSECT|EXCEPT|JOIN|ON|USING|WINDOW|QUALIFY|FETCH)"),
             Pattern.CASE_INSENSITIVE);
 
+    private static final String IDENTIFIER = "(?:[A-Za-z_][A-Za-z0-9_$]*|\"(?:\"\"|[^\"])+\"|`[^`]+`)";
+
     /**
      * What a table's name follows where a query reads it. DuckDB SQL also reads one without a {@code FROM}, as in
      * {@code SUMMARIZE t}, {@code PIVOT t ON a IN (1) USING sum(b)} or {@code TABLE t}; a {@code TABLE} is that only
-     * where a query can start, not in {@code SHOW CREATE TABLE t}.
+     * where a query can start, as after {@code INSERT INTO dst}, not in {@code SHOW CREATE TABLE t}.
      */
     private static final String SOURCE_KEYWORD = "(?:"
             + KEYWORD_BOUNDS.formatted("(?:FROM|JOIN|SUMMARIZE|PIVOT|UNPIVOT|PIVOT_WIDER|PIVOT_LONGER)")
             + "|(?:^|[()]|"
             + KEYWORD_BOUNDS.formatted("(?:SUMMARIZE|INTERSECT|EXCEPT|(?:UNION|ALL|DISTINCT)(?:\\s+BY\\s+NAME)?)")
-            + ")\\s*" + KEYWORD_BOUNDS.formatted("TABLE") + ")";
+            + "|" + KEYWORD_BOUNDS.formatted("INTO") + "\\s+" + IDENTIFIER + "(?:\\s*\\.\\s*" + IDENTIFIER + ")*"
+            + "(?:\\s+BY\\s+(?:NAME|POSITION))?)\\s*" + KEYWORD_BOUNDS.formatted("TABLE") + ")";
 
     /** A quoted identifier, in which a keyword is only part of the name; a doubled quote in it makes two matches. */
     private static final String QUOTED_IDENTIFIER = "\"[^\"]*\"|`[^`]*`";
+
+    /** A string DuckDB SQL writes as {@code $$...$$} or {@code $tag$...$tag$}. */
+    private static final Pattern DOLLAR_QUOTED = Pattern.compile(
+            "(?<![A-Za-z0-9_$])(\\$(?:[A-Za-z_][A-Za-z0-9_]*)?\\$).*?\\1", Pattern.DOTALL);
 
     /** An {@code IS [NOT] DISTINCT FROM}, whose {@code FROM} starts no clause; group 1 is what precedes that. */
     private static final Pattern DISTINCT_FROM = Pattern.compile(
@@ -568,16 +575,25 @@ public final class PartitionProjection {
     }
 
     /**
-     * Blanks out single-quoted literals and comments, leaving everything else - and every index -
+     * Blanks out string literals and comments, leaving everything else - and every index -
      * where it was. Double-quoted and backquoted identifiers stay: those are references to a column,
-     * not text that happens to spell its name.
+     * not text that happens to spell its name. A dollar-quoted string becomes a single-quoted one.
      */
     private static String maskLiteralsAndComments(String sql) {
         char[] chars = sql.toCharArray();
+        Matcher dollarQuoted = DOLLAR_QUOTED.matcher(sql).useTransparentBounds(true);
         int i = 0;
         while (i < chars.length) {
             int end;
-            if (chars[i] == '\'') {
+            if (chars[i] == '"' || chars[i] == '`') {
+                // A quote or a dollar sign in an identifier starts no literal.
+                i = Math.max(i, sql.indexOf(chars[i], i + 1)) + 1;
+                continue;
+            } else if (chars[i] == '$' && dollarQuoted.region(i, chars.length).lookingAt()) {
+                end = dollarQuoted.end();
+                chars[i] = '\'';
+                chars[end - 1] = '\'';
+            } else if (chars[i] == '\'') {
                 end = i + 1;
                 while (end < chars.length) {
                     if (chars[end] != '\'') {
@@ -725,8 +741,6 @@ public final class PartitionProjection {
         }
         return "FROM".equals(clauseAtDepth.get(depth));
     }
-
-    private static final String IDENTIFIER = "(?:[A-Za-z_][A-Za-z0-9_$]*|\"(?:\"\"|[^\"])+\"|`[^`]+`)";
 
     private static String identifierPattern(String identifier) {
         String unquoted = unquoteIdentifier(identifier);

@@ -7,7 +7,6 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
-import io.floci.aws.services.athena.model.CreateWorkGroupConfigurationRequest;
 import io.floci.aws.services.athena.model.CreateWorkGroupRequest;
 import io.floci.aws.services.athena.model.QueryExecution;
 import io.floci.aws.services.athena.model.QueryExecutionContext;
@@ -17,7 +16,6 @@ import io.floci.aws.services.athena.model.ResultConfiguration;
 import io.floci.aws.services.athena.model.ResultSet;
 import io.floci.aws.services.athena.model.UpdateWorkGroupRequest;
 import io.floci.aws.services.athena.model.WorkGroupConfigurationUpdates;
-import io.floci.aws.services.athena.model.WorkGroupEngineVersionRequest;
 import io.floci.aws.services.athena.model.WorkGroupTag;
 import io.floci.aws.services.floci.duck.FlociDuckClient;
 import io.floci.aws.services.glue.GlueService;
@@ -468,7 +466,7 @@ class AthenaServiceTest {
                 Map.of("column_name", "ts_tz", "column_type", "TIMESTAMP WITH TIME ZONE")));
         String id = runIn(workGroup("duck", "DuckDB"), query);
         WorkGroupConfigurationUpdates updates = new WorkGroupConfigurationUpdates();
-        updates.setEngineVersion(engineVersion("AUTO"));
+        updates.setEngineVersion(AthenaSidecarQueryRunner.engineVersion("AUTO"));
         UpdateWorkGroupRequest update = new UpdateWorkGroupRequest();
         update.setWorkGroup("duck");
         update.setConfigurationUpdates(updates);
@@ -489,18 +487,8 @@ class AthenaServiceTest {
     /** Creates a work group in the region the queries are started in, and returns its name. */
     private String workGroup(String name, String engineVersion) {
         when(regionResolver.getRegion()).thenReturn(REGION);
-        CreateWorkGroupConfigurationRequest configuration = new CreateWorkGroupConfigurationRequest();
-        configuration.setEngineVersion(engineVersion(engineVersion));
-        CreateWorkGroupRequest request = new CreateWorkGroupRequest();
-        request.setName(name.replace(' ', '-'));
-        request.setConfiguration(configuration);
-        return service.createWorkGroup(request, REGION).getName();
-    }
-
-    private static WorkGroupEngineVersionRequest engineVersion(String selected) {
-        WorkGroupEngineVersionRequest engineVersion = new WorkGroupEngineVersionRequest();
-        engineVersion.setSelectedEngineVersion(selected);
-        return engineVersion;
+        return service.createWorkGroup(AthenaSidecarQueryRunner.workGroupRequest(name.replace(' ', '-'),
+                engineVersion), REGION).getName();
     }
 
     private String runIn(String workGroup, String query) {
