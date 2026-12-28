@@ -278,14 +278,21 @@ public class IamConditionContextResolver {
     /**
      * The condition keys {@link #resourceTags(String)} gives the resource {@code resource} names, as a request for
      * {@code action} reads them: without the keys the generated IAM condition-key table does not read for the action
-     * (it reads no resource tag for {@code iam:PassRole}). Null when none is left.
+     * (it reads no resource tag for {@code iam:PassRole}). Null when none is left. The tags of another service's
+     * resource are read under the keys the action's own service gives its type: an instance's under
+     * {@code ssm:resourceTag/} for {@code ssm:SendCommand}, under {@code ec2:ResourceTag/} for EC2's own actions.
      */
     public Map<String, List<String>> resourceTags(String action, String resource) {
-        return readTags(action, resourceTags(resource));
+        return readTags(action, resource, resourceTags(resource));
     }
 
-    /** {@code tags} without the keys the generated IAM condition-key table does not read for {@code action}. */
-    private static Map<String, List<String>> readTags(String action, Map<String, List<String>> tags) {
+    /**
+     * {@code stored}, the tags of {@code resource}, as a request for {@code action} reads them: under the keys of
+     * {@link #underKeysOf}, without those the generated IAM condition-key table does not read for the action.
+     */
+    private static Map<String, List<String>> readTags(String action, String resource,
+                                                      Map<String, List<String>> stored) {
+        Map<String, List<String>> tags = underKeysOf(action, resource, stored);
         Set<String> unread = IamConditionKeys.unreadTagPrefixes(action);
         if (tags == null || unread.isEmpty()) {
             return tags;
@@ -320,6 +327,29 @@ public class IamConditionContextResolver {
         tags.forEach((key, value) -> prefixes.forEach(prefix ->
                 conditions.computeIfAbsent(prefix + key, ignored -> new ArrayList<>()).add(value)));
         return conditions;
+    }
+
+    /** {@code tags} of a resource of another service, under the keys the table gives its type for the action's. */
+    private static Map<String, List<String>> underKeysOf(String action, String resource,
+                                                         Map<String, List<String>> tags) {
+        int colon = action == null ? -1 : action.indexOf(':');
+        if (tags == null || colon < 0) {
+            return tags;
+        }
+        String namespace = action.substring(0, colon);
+        List<String> prefixes = namespace.equals(AwsArnUtils.parse(resource).service()) ? List.of()
+                : resourceTagPrefixes(namespace, resource, RequestResourceMembers.table().resourceTagKeys()
+                        .getOrDefault(namespace, Map.of()));
+        if (prefixes.isEmpty()) {
+            return tags;
+        }
+        Map<String, List<String>> read = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
+        tags.forEach((key, values) -> {
+            if (key.startsWith(RESOURCE_TAG_PREFIX)) {
+                prefixes.forEach(prefix -> read.put(prefix + key.substring(RESOURCE_TAG_PREFIX.length()), values));
+            }
+        });
+        return read;
     }
 
     /**
@@ -701,7 +731,7 @@ public class IamConditionContextResolver {
             Map<String, String> tags = new LinkedHashMap<>(ownTags);
             copy.forEach(elsewhere ? tags::put : tags::putIfAbsent);
             contexts.add(withResourceTags(withResourceTags(context,
-                    readTags(action, resourceTags(resource, tags, tagsOf))), resourceKeys(action, resource)));
+                    readTags(action, resource, resourceTags(resource, tags, tagsOf))), resourceKeys(action, resource)));
         }
         return List.copyOf(contexts);
     }

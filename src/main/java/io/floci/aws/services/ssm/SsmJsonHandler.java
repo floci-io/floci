@@ -1964,10 +1964,29 @@ public class SsmJsonHandler {
     // ── Run Command public API ─────────────────────────────────────────────
 
     private Response handleSendCommand(JsonNode request, String region) {
+        if (iamEnforcementFilter.enforces()) {
+            requireNodeIds(request.path("InstanceIds"));
+        }
         Command command = commandService.sendCommand(request, region);
         ObjectNode response = objectMapper.createObjectNode();
         response.set("Command", commandToNode(command));
         return Response.ok(response).build();
+    }
+
+    /**
+     * Refuses {@code instanceIds} as AWS does when one of them is neither an EC2 instance's ID nor a managed node's.
+     * Only those two forms name a node that IAM checks. Without enforcement, a node may be registered under any ID.
+     */
+    private static void requireNodeIds(JsonNode instanceIds) {
+        List<String> ids = new ArrayList<>();
+        instanceIds.forEach(id -> ids.add(JsonNodes.asText(id)));
+        if (!ids.stream().allMatch(id -> INSTANCE_ID_PATTERN.matcher(id).matches())) {
+            List<String> rules = new ArrayList<>(SmithyValidationErrors.constraintSet(
+                    10, 20, INSTANCE_ID_PATTERN.pattern(), null));
+            rules.add("Member must not be null");
+            throw SmithyValidationErrors.validationException(SmithyValidationErrors.Violations.QUOTED.constraint(
+                    "instanceIds", ids.toString(), "Member must satisfy constraint: " + rules));
+        }
     }
 
     private Response handleGetCommandInvocation(JsonNode request, String region) {

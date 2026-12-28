@@ -1839,8 +1839,10 @@ def test_the_vendored_table_checks_a_create_read_through_its_targets_on_what_it_
     flow_logs = table["ec2:CreateFlowLogs"]
     assert flow_logs["resources"] == [{"type": "vpc-flow-log", "fill": {}, "made": True, "apis": ["ec2/2016-11-15"]}]
     assert "vpc-flow-log" not in flow_logs["targets"]["prefixes"]
-    # No other operation read through its targets makes anything: a type its targets read is named.
-    makers = [operation for operation, entry in table.items() if "targets" in entry and entry["resources"]]
+    # No other operation read through its targets makes anything: a type its targets read is named. Outside
+    # `ID_TARGETS` an id list stands beside the request's named resources, which the entry keeps.
+    makers = [operation for operation, entry in table.items() if "targets" in entry and entry["resources"]
+              and r.namespace_of(operation) in r.ID_TARGETS]
     assert makers == ["ec2:CreateFlowLogs"]
 
 
@@ -3442,7 +3444,10 @@ def test_generated_targets_match_botocores_actual_serialization(operation, targe
         # The skeleton's other members are placeholders (an empty tag key), so only the serialization is checked.
         request = create_serializer(model.metadata["protocol"], include_validation=False).serialize_to_request(
             parameters, operation_model)
-        assert [request["body"][target["query"] + "." + str(i)] for i in range(1, 4)] == ids
+        if model.metadata["protocol"] == "ec2":
+            assert [request["body"][target["query"] + "." + str(i)] for i in range(1, 4)] == ids
+        else:
+            assert json.loads(request["body"])[target["member"].removesuffix("[]")] == ids
         checked += 1
     assert checked > 0
 
@@ -4153,6 +4158,31 @@ def test_id_targets_reject_unknown_types_ambiguous_prefixes_and_malformed_member
         invalid = copy.deepcopy(document)
         invalid["operations"]["ec2:CreateTags"]["targets"][field] = value
         assert r.validate(invalid), (field, value)
+
+
+def test_mixed_json_targets_keep_the_named_document_and_derive_disjoint_prefixes():
+    ssm = model({"SendCommand": {"DocumentName": "String", "InstanceIds": "Strings"}}, "json")
+    ssm["shapes"]["InstanceId"] = {"type": "string", "pattern": r"(^i-(\w{8}|\w{17})$)|(^mi-\w{17}$)"}
+    ssm["shapes"]["ManagedInstanceId"] = {"type": "string", "pattern": r"(^mi-[0-9a-f]{17}$)"}
+    formats = {"document": "arn:${Partition}:ssm:${Region}:${Account}:document/${DocumentName}",
+               "instance": "arn:${Partition}:ec2:${Region}:${Account}:instance/${InstanceId}",
+               "managed-instance": "arn:${Partition}:ssm:${Region}:${Account}:managed-instance/${InstanceId}"}
+    upstream = {"action": "ssm:SendCommand", "types": list(formats)}
+    entry = r.entry_for("ssm:SendCommand", upstream, formats, {"ssm": ssm})
+    assert entry["resources"] == [{"type": "document", "fill": {"DocumentName": "DocumentName"}}]
+    assert entry["targets"] == {"member": "InstanceIds[]", "query": "InstanceIds",
+                                "prefixes": {"instance": "i-", "managed-instance": "mi-"}}
+    ssm["shapes"]["InstanceId"]["pattern"] = r"(^i-\w{17}$)|(^other-\w{17}$)"
+    with pytest.raises(ValueError, match="unambiguous"):
+        r.entry_for("ssm:SendCommand", upstream, formats, {"ssm": ssm})
+
+
+def test_send_command_checks_the_instances_it_names_beside_its_document():
+    entry = json.loads(r.OUTPUT.read_text())["operations"]["ssm:SendCommand"]
+    assert entry["targets"] == {"member": "InstanceIds[]", "query": "InstanceIds",
+                                "prefixes": {"instance": "i-", "managed-instance": "mi-"}}
+    assert {"type": "document", "fill": {"DocumentName": "DocumentName"}, "apis": ["json/2014-11-06"]} \
+        in entry["resources"]
 
 
 @pytest.mark.parametrize("operation", [

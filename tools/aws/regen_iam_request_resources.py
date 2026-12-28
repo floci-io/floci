@@ -463,7 +463,7 @@ import functools
 import json
 import re
 import sys
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -5739,17 +5739,40 @@ def namespace_id_prefixes(namespace: str, models: dict[str, dict],
     return id_prefixes(models, ID_TARGETS[namespace], examples)
 
 
+def patterned_id_prefixes(models: dict[str, dict], kinds: Iterable[str]) -> dict[str, str]:
+    """The id prefix of each type whose id shape in the model (`InstanceId`, `ManagedInstanceId`) has a pattern that
+    anchors a literal one, a narrower type's prefixes removed from a wider one's: SSM's `InstanceId` accepts both EC2
+    and managed-node ids, and `ManagedInstanceId` the managed nodes'. A type left with no single prefix is refused,
+    never guessed; one whose shape anchors none is not read by id."""
+    found = {}
+    for kind in kinds:
+        patterns = {model["shapes"].get(_shape_name(kind) + "Id", {}).get("pattern", "") for model in models.values()}
+        prefixes = {prefix for pattern in patterns for prefix in re.findall(r"\^([a-z][a-z0-9]*-)", pattern)}
+        if prefixes:
+            found[kind] = prefixes
+    result = {}
+    for kind, prefixes in found.items():
+        narrower = set().union(*(other for name, other in found.items() if name != kind and other < prefixes))
+        distinct = prefixes - narrower
+        if len(distinct) != 1:
+            raise ValueError(f"{kind}: model id pattern has no unambiguous prefix")
+        result[kind] = next(iter(distinct))
+    return result
+
+
 def id_targets(operation: str, types: list[str], formats: dict[str, str], models: dict[str, dict],
                known: dict[str, str] | IdPrefixes | None = None) -> dict | None:
     """An id list, in model and EC2 Query spelling, with each type `ID_TARGETS` reads by id's discriminator, the prefix
     botocore gives its ids (`id_prefixes`): the list a type's ARN variable names, when the request names nothing else
     the action acts on, or else the request's list of whatever resources it acts on (`Resources`, of the tagging
     calls). None when the request has neither, and the ordinary rules read it. A prefix only the vendored API
-    reference examples give (`documented_id_prefixes`) reads the tagging calls' generic list, never a typed list."""
-    configured = ID_TARGETS.get(namespace_of(operation))
-    if configured is None:
-        return None
-    known = known if known is not None else namespace_id_prefixes(namespace_of(operation), models)
+    reference examples give (`documented_id_prefixes`) reads the tagging calls' generic list, never a typed list.
+    Outside `ID_TARGETS` the types are those whose id shape gives a prefix (`patterned_id_prefixes`), and a list of
+    their ids stands beside what else the request names (`SendCommand`'s `InstanceIds`, beside its document)."""
+    if known is None:
+        known = namespace_id_prefixes(namespace_of(operation), models)
+    if known is None:
+        known = patterned_id_prefixes(models, formats)
     if isinstance(known, IdPrefixes):
         typed = known.typed
         known = known.prefixes
@@ -5758,7 +5781,7 @@ def id_targets(operation: str, types: list[str], formats: dict[str, str], models
     found = None
     for model in models.values():
         spec = model["operations"].get(operation.split(":", 1)[1], {})
-        if "input" not in spec or "ec2" not in _protocols(model):
+        if "input" not in spec or not ({"ec2", "json"} & set(_protocols(model))):
             continue
         members = model["shapes"][spec["input"]["shape"]].get("members", {})
         variables = {variable for kind in typed if kind in types and kind in formats
@@ -5789,7 +5812,7 @@ def id_targets(operation: str, types: list[str], formats: dict[str, str], models
                                                       lambda read: read_resources(operation, types, formats, read),
                                                       formats)
                       for kind in _kinds(resource)} - set(prefixes)
-            if others:
+            if others and "ec2" in _protocols(model):
                 continue
         if not prefixes:
             continue
@@ -5958,8 +5981,8 @@ def entry_for(operation: str, upstream: dict, formats: dict[str, str], models: d
     members = request_members(models, operation.split(":", 1)[1])
     patterns = string_patterns(models, operation.split(":", 1)[1])
     arn_members = pattern_arn_members(patterns, types)
-    targets = id_targets(operation, types, formats, models, known) if namespace_of(operation) in ID_TARGETS else None
-    if targets is not None:
+    targets = id_targets(operation, types, formats, models, known)
+    if targets is not None and namespace_of(operation) in ID_TARGETS:
         # What a target-read create makes is read as every create's is: the types its targets read are named.
         made = with_required_made([{"types": sorted(targets["prefixes"])}], operation,
                                   required_types(upstream["action"], types))[1:]
@@ -6109,6 +6132,8 @@ def entry_for(operation: str, upstream: dict, formats: dict[str, str], models: d
     unread = body_only_identifiers(types, formats, resources, models, operation.split(":", 1)[1])
     if unread:
         entry["unread"] = unread
+    if targets is not None:
+        entry["targets"] = targets
     creates = creates_for(operation, types, formats, members)
     if creates:
         entry["creates"] = creates

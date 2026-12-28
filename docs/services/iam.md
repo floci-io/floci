@@ -4729,6 +4729,8 @@ current stored tags under `aws:ResourceTag/` and `ec2:ResourceTag/`. Tags are re
 resolved ARN independently; request tags do not replace ownership tags on an existing VPC.
 The prefixes come from the generated `resourceTagKeys` table in `iam-request-resources.json`,
 derived from the Service Reference; new keys belong in the generator rather than Java branches.
+An action of another service on such a resource reads its tags under the keys that service has for it: an instance's
+under `aws:ResourceTag/` and `ssm:resourceTag/` for `ssm:SendCommand`.
 For an EC2 ARN naming a concrete resource ID, stored tags are read in the account and Region the ARN names, with
 caller values for omitted fields. This includes account-less image ARNs. The tag lookup does
 not grant cross-account access or change the operation's resource-ownership requirements.
@@ -4762,6 +4764,9 @@ the request sends anything of is read, from 1 to the first it sends nothing of, 
 member read included: a launch's third interface's groups are checked past a second interface giving
 none (an existing interface it attaches), as AWS launches on every interface the request numbers,
 though Floci's handler launches on the first alone.
+
+`ssm:SendCommand` is checked on each node its `InstanceIds` name as well as on its document. The prefixes come from
+botocore's patterns of the two ID shapes: `i-` names an EC2 instance, `mi-` a managed node.
 
 Nothing of this is written out in Java. The table gives each IAM operation its action, types and
 members from the Service Reference and botocore, as for any other service, and what neither says
