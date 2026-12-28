@@ -463,4 +463,4 @@ Set `FLOCI_SERVICES_ATHENA_MOCK=true` to skip DuckDB entirely for Athena. In thi
 
 `CREATE DATABASE`, the [Hive DDL](#hive-ddl) statements and an Iceberg `CREATE TABLE` still change the Glue catalog in mock mode, and `SHOW PARTITIONS` still returns its rows, since none of them needs the sidecar. Writes to an Iceberg table and `VACUUM` need it, so they succeed without effect.
 
-When mock mode is enabled the sidecar does **not** start. S3 Select will use the Java evaluator for CSV and JSON. Parquet queries will fail unless `FLOCI_SERVICES_DUCK_URL` points to an already-running floci-duck instance.
+In mock mode Athena queries do **not** start the sidecar. S3 Select then uses the Java evaluator for CSV and JSON until something else starts it, such as an S3 Select query over Parquet, which mock mode does not affect. When `FLOCI_SERVICES_DUCK_URL` points to a running floci-duck instance, S3 Select uses that one.
