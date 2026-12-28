@@ -2377,7 +2377,9 @@ public class NativeDynamoDbJsonHandler {
     }
 
     private Response handleUpdateTable(JsonNode request, boolean fromApi, String region) {
+        requireMember(request, "TableName", "tableName");
         String tableName = JsonNodes.asText(request.path("TableName"));
+        DynamoDbTableNames.resolveWithRegion(tableName, region);
         requireKnownTableClass(textOrNull(request, "TableClass"));
         throwValidationErrors(updateTableViolations(request));
         requireIndexUpdateMembers(request);
@@ -2454,7 +2456,7 @@ public class NativeDynamoDbJsonHandler {
                     }
                     requireValidNewIndexKeys(indexName, gsiKeySchema, request.hasNonNull("AttributeDefinitions"),
                             newAttrDefs);
-                    DynamoDbUpdateTableChecks.requireIndexToFitBilling(request, "Create", createNode);
+                    DynamoDbUpdateTableChecks.requireNewIndexToFitBilling(request, createNode);
                     validateProjectionSpec(projectionType, nonKeyAttributes);
                     GlobalSecondaryIndex newGsi = new GlobalSecondaryIndex(indexName, gsiKeySchema, null, projectionType, nonKeyAttributes);
                     newGsi.setThroughputGiven(createNode.hasNonNull("ProvisionedThroughput"));
@@ -2486,7 +2488,7 @@ public class NativeDynamoDbJsonHandler {
                     JsonNode gsiPt = updateNode.path("ProvisionedThroughput");
                     String indexName = requireIndexName(updateNode,
                             "globalSecondaryIndexUpdates." + updatePosition + ".member.update");
-                    DynamoDbUpdateTableChecks.requireIndexToFitBilling(request, "Update", updateNode);
+                    DynamoDbUpdateTableChecks.requireIndexUpdateToFitBilling(request, updateNode);
                     gsiThroughputUpdates.add(new GsiThroughputUpdate(indexName,
                             gsiPt.isObject() ? parseThroughput(gsiPt) : null,
                             parseOnDemandThroughput(updateNode.path("OnDemandThroughput")),
@@ -2495,6 +2497,7 @@ public class NativeDynamoDbJsonHandler {
             }
         }
 
+        DynamoDbUpdateTableChecks.requireSeparateGlobalTableChange(request);
         TableSettings settings = parseTableSettings(request);
         requireStreamViewTypeToMatchStatus(settings);
 

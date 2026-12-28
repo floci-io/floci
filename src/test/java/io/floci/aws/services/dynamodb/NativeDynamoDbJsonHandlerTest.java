@@ -1412,6 +1412,37 @@ class NativeDynamoDbJsonHandlerTest {
             {"OnDemandThroughput":{},"ProvisionedThroughput":{"ReadCapacityUnits":1,"WriteCapacityUnits":1}} | Requested resource not found: Table: Missing not found
             {"AttributeDefinitions":[{"AttributeName":"a","AttributeType":"S"}],"TableClass":"STANDARD"} | Requested resource not found: Table: Missing not found
             {"SSESpecification":null,"TableClass":"STANDARD"} | Requested resource not found: Table: Missing not found
+            {"ReplicaUpdates":[{"Create":{"RegionName":"us-east-1"}}],"SSESpecification":{"Enabled":true}} | OMP: Replica modification must be the only operation in the request
+            {"MultiRegionConsistency":"EVENTUAL","GlobalSecondaryIndexUpdates":[{"Delete":{"IndexName":"idx1"}}]} | OMP: Replica modification must be the only operation in the request
+            {"ReplicaUpdates":[{"Create":{"RegionName":"us-east-1"}}],"StreamSpecification":{"StreamEnabled":true}} | OMP: Replica modification must be the only operation in the request
+            {"ReplicaUpdates":[{"Create":{"RegionName":"us-east-1"}}],"GlobalSecondaryIndexUpdates":[{"Create":{"IndexName":"idx1","KeySchema":[{"AttributeName":"a","KeyType":"HASH"}],"Projection":{"ProjectionType":"ALL"}}}]} | OMP: AttributeDefinitions is not specified for index: idx1
+            {"ReplicaUpdates":[{"Create":{"RegionName":"us-east-1"}}],"WarmThroughput":{"ReadUnitsPerSecond":12000},"ProvisionedThroughput":{"ReadCapacityUnits":1,"WriteCapacityUnits":1}} | OMP: Replica modification must be the only operation in the request
+            {"WarmThroughput":{"ReadUnitsPerSecond":12000},"TableClass":"STANDARD"} | OMP: TableClass modification must be the only operation in the request
+            {"WarmThroughput":{"ReadUnitsPerSecond":12000},"BillingMode":"PAY_PER_REQUEST"} | OMP: WarmThroughput must be the only operation in the request
+            {"WarmThroughput":{"ReadUnitsPerSecond":12000},"StreamSpecification":{"StreamEnabled":true,"StreamViewType":"KEYS_ONLY"}} | OMP: WarmThroughput must be the only operation in the request
+            {"WarmThroughput":{"ReadUnitsPerSecond":12000},"OnDemandThroughput":{"MaxReadRequestUnits":5}} | OMP: OnDemandThroughput can only be combined with BillingMode in an UpdateTable request
+            {"WarmThroughput":{"ReadUnitsPerSecond":12000},"GlobalSecondaryIndexUpdates":[{"Update":{"IndexName":"idx1","OnDemandThroughput":{"MaxReadRequestUnits":5}}}]} | OMP: OnDemandThroughput can only be combined with BillingMode in an UpdateTable request
+            {"WarmThroughput":{"ReadUnitsPerSecond":12000},"ProvisionedThroughput":{"ReadCapacityUnits":1,"WriteCapacityUnits":1},"GlobalSecondaryIndexUpdates":[{"Delete":{"IndexName":"idx1"}}]} | OMP: You cannot create or delete index while updating table IOPS
+            {"WarmThroughput":{"ReadUnitsPerSecond":12000},"BillingMode":"PAY_PER_REQUEST","GlobalSecondaryIndexUpdates":[{"Delete":{"IndexName":"idx1"}}]} | OMP: WarmThroughput must be the only operation in the request
+            {"WarmThroughput":{"ReadUnitsPerSecond":12000},"GlobalSecondaryIndexUpdates":[{"Create":{"IndexName":"idx1","KeySchema":[{"AttributeName":"a","KeyType":"HASH"}],"Projection":{"ProjectionType":"ALL"}}}],"AttributeDefinitions":[{"AttributeName":"a","AttributeType":"S"}]} | Requested resource not found: Table: Missing not found
+            {"GlobalSecondaryIndexUpdates":[{"Update":{"IndexName":"idx1","WarmThroughput":{"ReadUnitsPerSecond":12000}}}],"StreamSpecification":{"StreamEnabled":true,"StreamViewType":"KEYS_ONLY"}} | OMP: WarmThroughput must be the only operation in the request
+            {"GlobalSecondaryIndexUpdates":[{"Update":{"IndexName":"idx1","WarmThroughput":{"ReadUnitsPerSecond":12000}}}],"OnDemandThroughput":{"MaxReadRequestUnits":5}} | OMP: OnDemandThroughput can only be combined with BillingMode in an UpdateTable request
+            {"GlobalSecondaryIndexUpdates":[{"Update":{"IndexName":"idx1","WarmThroughput":{"ReadUnitsPerSecond":12000}}},{"Update":{"IndexName":"idx2","OnDemandThroughput":{"MaxReadRequestUnits":5}}}]} | Requested resource not found: Table: Missing not found
+            {"GlobalSecondaryIndexUpdates":[{"Update":{"IndexName":"idx1","WarmThroughput":{"ReadUnitsPerSecond":12000},"OnDemandThroughput":{"MaxReadRequestUnits":5}}}]} | OMP: WarmThroughput must be the only operation in the request for index: idx1
+            {"GlobalSecondaryIndexUpdates":[{"Update":{"IndexName":"idx1","WarmThroughput":{"ReadUnitsPerSecond":12000},"ProvisionedThroughput":{"ReadCapacityUnits":1,"WriteCapacityUnits":1}}}],"BillingMode":"PAY_PER_REQUEST"} | OMP: ProvisionedThroughput cannot not be specified for index: idx1 when BillingMode is PAY_PER_REQUEST
+            {"GlobalSecondaryIndexUpdates":[{"Update":{"IndexName":"idx1","WarmThroughput":{"ReadUnitsPerSecond":12000}}}],"BillingMode":"PAY_PER_REQUEST","TableClass":"STANDARD"} | OMP: WarmThroughput must be the only operation in the request for index: idx1
+            {"GlobalSecondaryIndexUpdates":[{"Create":{"IndexName":"idx1","KeySchema":[{"AttributeName":"a","KeyType":"HASH"}],"Projection":{"ProjectionType":"ALL"},"WarmThroughput":{"ReadUnitsPerSecond":12000}}}],"AttributeDefinitions":[{"AttributeName":"a","AttributeType":"S"}],"BillingMode":"PAY_PER_REQUEST"} | Requested resource not found: Table: Missing not found
+            {"VectorIndexUpdates":[{"Delete":{"IndexName":"idx1"}}],"TableClass":"STANDARD"} | OMP: TableClass modification must be the only operation in the request
+            {"VectorIndexUpdates":[{"Delete":{"IndexName":"idx1"}}],"ProvisionedThroughput":{"ReadCapacityUnits":1,"WriteCapacityUnits":1}} | OMP: You cannot create or delete index while updating table IOPS
+            {"VectorIndexUpdates":[{"Delete":{"IndexName":"idx1"}}],"StreamSpecification":{"StreamEnabled":true,"StreamViewType":"KEYS_ONLY"}} | OMP: You cannot create or delete index while changing stream status
+            {"VectorIndexUpdates":[{"Delete":{"IndexName":"idx1"}}],"OnDemandThroughput":{"MaxReadRequestUnits":5}} | Requested resource not found: Table: Missing not found
+            {"GlobalTableWitnessUpdates":[{"Create":{"RegionName":"us-east-1"}}],"TableClass":"STANDARD"} | OMP: Requests that modify replicas or witnesses must not also modify other fields
+            {"ReplicaUpdates":[{"Create":{"RegionName":"us-east-1"}}],"GlobalTableWitnessUpdates":[{"Create":{"RegionName":"us-east-1"}}],"MultiRegionConsistency":"STRONG","TableClass":"STANDARD"} | OMP: Requests that modify replicas or witnesses must not also modify other fields
+            {"ReplicaUpdates":[{"Create":{"RegionName":"us-east-1"}}],"GlobalTableWitnessUpdates":[{"Create":{"RegionName":"us-east-1"}}],"MultiRegionConsistency":"EVENTUAL"} | OMP: MultiRegionConsistency must be set as STRONG when GlobalTableWitnessUpdates parameter is present.
+            {"GlobalTableSettingsReplicationMode":"ENABLED"} | Requested resource not found: Table: Missing not found
+            {"GlobalTableSettingsReplicationMode":"ENABLED","ProvisionedThroughput":{"ReadCapacityUnits":1,"WriteCapacityUnits":1}} | OMP: GlobalTableSettingsReplicationMode modification must be the only operation in the request
+            {"GlobalTableSettingsReplicationMode":"ENABLED","SSESpecification":{"Enabled":true},"TableClass":"STANDARD"} | OMP: GlobalTableSettingsReplicationMode modification must be the only operation in the request
+            {"ReplicaUpdates":[{"Create":{"RegionName":"us-east-1"}}],"GlobalTableSettingsReplicationMode":"ENABLED"} | OMP: Replica modification must be the only operation in the request
             """)
     void updateTableRefusesChangesThatDoNotFitTogetherBeforeTheTable(String changes, String message) {
         ObjectNode request = (ObjectNode) mapper.readTree(changes);
@@ -1424,6 +1455,21 @@ class NativeDynamoDbJsonHandlerTest {
                         + "GlobalSecondaryIndexUpdates, SSESpecification, ReplicaUpdates, MultiAccountReplicaReady, "
                         + "ReplicaTransitRoleArn, MultiRegionConsistency, DeletionProtectionEnabled, "
                         + "OnDemandThroughput, WarmThroughput or TableClass is required"), ex.getMessage());
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+            {"TableName":"a"}                    | 1 validation error detected: Value 'a' at 'tableName' failed to satisfy constraint: Member must have length greater than or equal to 3
+            {"TableName":"a","TableClass":"X"}   | 1 validation error detected: Value 'a' at 'tableName' failed to satisfy constraint: Member must have length greater than or equal to 3
+            {"TableName":"a","BillingMode":"X"}  | 1 validation error detected: Value 'a' at 'tableName' failed to satisfy constraint: Member must have length greater than or equal to 3
+            {}                                   | 1 validation error detected: Value null at 'tableName' failed to satisfy constraint: Member must not be null
+            {"TableName":"Missing","MultiRegionConsistency":"STRONG","GlobalTableWitnessUpdates":[{"Create":{"RegionName":"us-east-1"}}]} | At least one of ProvisionedThroughput, BillingMode, UpdateStreamEnabled, GlobalSecondaryIndexUpdates, SSESpecification, ReplicaUpdates, MultiAccountReplicaReady, ReplicaTransitRoleArn, DeletionProtectionEnabled, OnDemandThroughput, WarmThroughput or TableClass is required
+            """)
+    void updateTableChecksTheTableNameFirst(String request, String message) {
+        AwsException ex = assertThrows(AwsException.class,
+                () -> handler.handle("UpdateTable", mapper.readTree(request), "us-east-1"));
+
+        assertEquals(message, ex.getMessage());
     }
 
     @ParameterizedTest
