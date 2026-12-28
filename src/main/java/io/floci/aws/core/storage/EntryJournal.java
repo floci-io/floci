@@ -252,8 +252,8 @@ final class EntryJournal<E> {
                     bytes.writeTo(out);
                     out.flush();
                 } catch (IOException e) {
-                    // Part of the record may be on disk. A later record appended behind it would be
-                    // cut off with it on replay, so stop appending until compaction replaces the file.
+                    // Part of the record may be on disk. With another record behind it, the next load can
+                    // refuse the journal or cut both off, so stop appending until compaction replaces the file.
                     writer = null;
                     closeQuietly(out);
                     throw e;
