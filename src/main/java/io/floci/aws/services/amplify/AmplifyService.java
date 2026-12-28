@@ -1,5 +1,6 @@
 package io.floci.aws.services.amplify;
 
+import io.floci.aws.config.TlsCertificateManager;
 import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
@@ -64,6 +65,9 @@ public class AmplifyService implements AccountPurgeable, Resettable, TagHandler 
 
     /** The default domain every app is served under, whatever its Region. */
     private static final String DEFAULT_DOMAIN = "amplifyapp.com";
+    /** Where a site has a local name, which {@link #SITE_HOST} takes as well. */
+    private static final List<String> LOCAL_SITE_DOMAINS = List.of("amplifyapp.localhost.floci.io",
+            "amplifyapp.localhost");
     private static final Pattern SITE_HOST = Pattern.compile(
             "([a-z0-9-]+)\\.(d[a-z0-9]+)\\.amplifyapp\\.(?:com|localhost(?:\\.floci\\.io)?)(?::\\d+)?");
     private static final String PRODUCTION = "PRODUCTION";
@@ -104,6 +108,7 @@ public class AmplifyService implements AccountPurgeable, Resettable, TagHandler 
     private final AmplifyVisits visits;
     private final AmplifyDomainStore domains;
     private final RegionResolver regionResolver;
+    private final TlsCertificateManager certificates;
     // Taken before a Region's lock, never inside it.
     private final Object pinLock = new Object();
     private final StripedLocks locks = new StripedLocks(64);
@@ -111,19 +116,21 @@ public class AmplifyService implements AccountPurgeable, Resettable, TagHandler 
 
     @Inject
     public AmplifyService(StorageFactory storageFactory, AmplifyJobStore jobs, AmplifyVisits visits,
-                          AmplifyDomainStore domains, RegionResolver regionResolver) {
+                          AmplifyDomainStore domains, RegionResolver regionResolver,
+                          TlsCertificateManager certificates) {
         this(storageFactory.create(SERVICE, "amplify-apps.json", new TypeReference<Map<String, App>>() {}),
                 storageFactory.create(SERVICE, "amplify-branches.json", new TypeReference<Map<String, Branch>>() {}),
                 storageFactory.create(SERVICE, "amplify-webhooks.json", new TypeReference<Map<String, Webhook>>() {}),
                 storageFactory.create(SERVICE, "amplify-backend-environments.json",
                         new TypeReference<Map<String, BackendEnvironment>>() {}),
-                jobs, visits, domains, regionResolver);
+                jobs, visits, domains, regionResolver, certificates);
     }
 
     AmplifyService(AccountAwareStorageBackend<App> apps, AccountAwareStorageBackend<Branch> branches,
                    AccountAwareStorageBackend<Webhook> webhooks,
                    AccountAwareStorageBackend<BackendEnvironment> environments, AmplifyJobStore jobs,
-                   AmplifyVisits visits, AmplifyDomainStore domains, RegionResolver regionResolver) {
+                   AmplifyVisits visits, AmplifyDomainStore domains, RegionResolver regionResolver,
+                   TlsCertificateManager certificates) {
         this.apps = apps;
         this.branches = branches;
         this.webhooks = webhooks;
@@ -132,6 +139,7 @@ public class AmplifyService implements AccountPurgeable, Resettable, TagHandler 
         this.visits = visits;
         this.domains = domains;
         this.regionResolver = regionResolver;
+        this.certificates = certificates;
     }
 
     // ------------------------------------------------------------------ apps
@@ -359,6 +367,8 @@ public class AmplifyService implements AccountPurgeable, Resettable, TagHandler 
         }
         settle(branch);
         branch.setTags(ReservedTags.stripReservedTags(branch.getTags()));
+        List<String> hosts = new ArrayList<>();
+        LOCAL_SITE_DOMAINS.forEach(domain -> hosts.add("*." + appId + "." + domain));
         synchronized (lock(region)) {
             App app = requireApp(appId, region);
             if (branches.get(inAppKey(region, appId, name)).isPresent()) {
@@ -373,9 +383,18 @@ public class AmplifyService implements AccountPurgeable, Resettable, TagHandler 
             branch.setCreateTime(EpochSeconds.fromInstant(Instant.now()));
             branch.setUpdateTime(branch.getCreateTime());
             branches.put(inAppKey(region, appId, name), branch);
-            addSubDomain(region, appId, name);
-            return branch;
+            hosts.addAll(addSubDomain(region, appId, name));
         }
+        certify(hosts);
+        return branch;
+    }
+
+    /**
+     * Has Floci's server certificate name {@code hosts}, those of them that are under a local suffix. It waits for the
+     * HTTPS listener to switch certificates, so call it with no lock held.
+     */
+    void certify(List<String> hosts) {
+        certificates.ensureHosts(hosts);
     }
 
     public Branch getBranch(String appId, String branchName, String region) {
@@ -425,9 +444,10 @@ public class AmplifyService implements AccountPurgeable, Resettable, TagHandler 
 
     /**
      * Gives a new branch its subdomain in each domain with automatic ones (User Guide, "Setting up automatic
-     * subdomains"). Without a pattern every branch gets one.
+     * subdomains"), and returns their hosts. Without a pattern every branch gets one.
      */
-    private void addSubDomain(String region, String appId, String branchName) {
+    private List<String> addSubDomain(String region, String appId, String branchName) {
+        List<String> hosts = new ArrayList<>();
         String prefix = domainPrefix(branchName);
         for (DomainAssociation domain : domains.ofApp(region, appId)) {
             List<String> patterns = domain.autoSubDomainCreationPatterns();
@@ -440,8 +460,10 @@ public class AmplifyService implements AccountPurgeable, Resettable, TagHandler 
                 List<SubDomain> subDomains = new ArrayList<>(domain.subDomains());
                 subDomains.add(added);
                 domains.put(domain.withSubDomains(List.copyOf(subDomains)));
+                hosts.add(domain.hostOf(added));
             }
         }
+        return hosts;
     }
 
     /** The hosts of the app's custom domains that lead to {@code branch}, or null when none does. */

@@ -78,6 +78,11 @@ public class AmplifyDomainStore {
         return domains.isEmptyInAllAccounts() ? List.of() : domains.scanAllAccounts();
     }
 
+    /** The account's domains that are served with a certificate of its own. */
+    List<DomainAssociation> withCustomCertificate() {
+        return domains.scan(key -> true).stream().filter(domain -> domain.customCertificateArn() != null).toList();
+    }
+
     /** Whether another domain leads {@code host} to its app already, as a host is of one distribution at a time. */
     boolean isTaken(DomainAssociation domain, String host) {
         return inEveryAccount().stream().anyMatch(other -> !other.arn().equals(domain.arn())
