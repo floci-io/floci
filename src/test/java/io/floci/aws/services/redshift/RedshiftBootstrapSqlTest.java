@@ -65,6 +65,20 @@ class RedshiftBootstrapSqlTest {
     }
 
     @Test
+    void restrictsSvvMlModelInfoToOwnerOrSuperuser() throws IOException {
+        String sql = bootstrap();
+        int start = sql.indexOf("CREATE OR REPLACE VIEW pg_catalog.svv_ml_model_info");
+        assertTrue(start >= 0);
+        int end = sql.indexOf(';', start);
+        assertTrue(end > start);
+        String view = sql.substring(start, end);
+
+        assertTrue(view.contains("m.user_name = session_user"));
+        assertTrue(view.contains("rolsuper"));
+        assertFalse(view.contains("has_schema_privilege"));
+    }
+
+    @Test
     void definesEachDateAndTimeFunctionForATimestampADateAndATimestampWithTimeZone() throws IOException {
         String sql = bootstrap();
 

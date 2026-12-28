@@ -895,7 +895,8 @@ SELECT
     m.model_state::char(128) AS model_state
 FROM floci_internal.ml_models m
 JOIN pg_catalog.pg_namespace n ON n.nspname = m.schema_name
-WHERE pg_catalog.has_schema_privilege(n.oid, 'USAGE');
+WHERE m.user_name = session_user
+   OR COALESCE((SELECT rolsuper FROM pg_catalog.pg_roles WHERE rolname = session_user), false);
 
 GRANT SELECT ON pg_catalog.svv_ml_model_info TO PUBLIC;
 

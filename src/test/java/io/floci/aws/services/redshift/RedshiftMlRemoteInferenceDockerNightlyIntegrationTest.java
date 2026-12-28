@@ -315,6 +315,8 @@ class RedshiftMlRemoteInferenceDockerNightlyIntegrationTest {
 
                 statement.execute("GRANT USAGE ON SCHEMA ml TO ml_bob");
                 assertEquals(List.of("ml.churn"), modelNames(bob));
+                assertEquals(List.of(0), integers(bob, "SELECT count(*)::int FROM svv_ml_model_info"));
+                assertEquals(List.of(1), integers(statement, "SELECT count(*)::int FROM svv_ml_model_info"));
                 for (String sql : List.of(
                         createModel("ml.other", "predict_other(INT) RETURNS INT", ""),
                         "DROP MODEL ml.churn",
