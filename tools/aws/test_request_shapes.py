@@ -910,12 +910,32 @@ def test_eventbridgev2_shapes_list_members_in_the_order_aws_walks_them():
     assert list(shapes["WebhookBasicHttpAuthConfiguration"]["members"]) == ["Password", "Username"]
 
 
-def test_eventbridgev2_hash_order_follows_java_hash_map():
-    assert regen_eventbridgev2_shapes.java_hash("name") == 3373707
-    assert regen_eventbridgev2_shapes.table_size(12) == 16
-    assert regen_eventbridgev2_shapes.table_size(13) == 32
-    assert regen_eventbridgev2_shapes.hash_order(["Name", "ClientToken", "Configuration"]) == [
+def test_hash_order_follows_java_hash_map():
+    assert r.java_hash("name") == 3373707
+    assert r.table_size(12) == 16
+    assert r.table_size(13) == 32
+    assert r.hash_order(["Name", "ClientToken", "Configuration"]) == [
         "Configuration", "ClientToken", "Name"]
+
+
+def test_hash_order_puts_the_named_members_first_in_their_bucket_only():
+    members = ["RetryPolicy", "SqsParameters", "Input"]
+
+    assert r.hash_order(members) == ["Input", "RetryPolicy", "SqsParameters"]
+    assert r.hash_order(members, first=("SqsParameters",)) == ["Input", "SqsParameters", "RetryPolicy"]
+
+
+def test_scheduler_shapes_keep_the_order_aws_answers_in():
+    shapes = json.loads(regen_scheduler_shapes.OUTPUT.read_text(encoding="utf-8"))["shapes"]
+
+    assert list(shapes["CreateScheduleInput"]["members"]) == [
+        "ScheduleExpression", "EndDate", "FlexibleTimeWindow", "ScheduleExpressionTimezone", "ClientToken", "KmsKeyArn",
+        "Description", "Target", "GroupName", "ActionAfterCompletion", "Name", "State", "StartDate"]
+    assert shapes["UpdateScheduleInput"] == shapes["CreateScheduleInput"]
+    assert list(shapes["Target"]["members"])[:6] == [
+        "Input", "EventBridgePutEventsV2Parameters", "SqsParameters", "RetryPolicy", "EcsParameters", "RoleArn"]
+    assert shapes["ActionAfterCompletion"]["enum"] == ["DELETE", "NONE"]
+    assert shapes["ScheduleState"]["enum"] == ["ENABLED", "DISABLED"]
 
 
 def test_eventbridgev2_prepare_refuses_an_enum_it_has_no_measured_order_for():
