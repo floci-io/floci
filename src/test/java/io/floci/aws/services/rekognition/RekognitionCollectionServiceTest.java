@@ -13,6 +13,7 @@ import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.file.Files;
@@ -33,6 +34,7 @@ import static org.mockito.Mockito.*;
 class RekognitionCollectionServiceTest {
     private static final String ACCOUNT = "123456789012";
     private static final String REGION = "us-east-1";
+    private static final String UNKNOWN_FACE = "00000000-0000-4000-8000-000000000000";
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final AiMockConfigLoader mocks = mock(AiMockConfigLoader.class);
     private final RegionResolver resolver = new RegionResolver(REGION, ACCOUNT);
@@ -114,8 +116,8 @@ class RekognitionCollectionServiceTest {
         deletes.putArray("FaceIds").add(faceId).add(unknown);
         ObjectNode deleted = service.deleteFaces(deletes, REGION);
         assertEquals(faceId, deleted.at("/DeletedFaces/0").asString());
-        assertEquals(unknown, deleted.at("/UnsuccessfulFaceDeletions/0/FaceId").asString());
-        assertEquals("FACE_NOT_FOUND", deleted.at("/UnsuccessfulFaceDeletions/0/Reasons/0").asString());
+        assertEquals(1, deleted.path("DeletedFaces").size());
+        assertEquals(0, deleted.path("UnsuccessfulFaceDeletions").size());
         assertError("InvalidParameterException", () -> service.searchFaces(request().put("FaceId", faceId), REGION));
         service.deleteCollection(request(), REGION);
         service.createCollection(request(), REGION);
@@ -309,17 +311,204 @@ class RekognitionCollectionServiceTest {
         RekognitionCollectionService writer = new RekognitionCollectionService(storage, mapper, resolver, mocks);
         writer.createCollection(request(), REGION);
         ObjectNode indexed = writer.indexFaces(imageRequest(), REGION, "photos/face.jpg");
+        String held = indexed.at("/FaceRecords/0/Face/FaceId").asString();
+        writer.createUser(user("alice"), REGION);
+        writer.createUser(user("bob"), REGION);
+        writer.associateFaces(faces("alice", held), REGION);
+        writer.deleteUser(user("bob"), REGION);
         storage.shutdownAll();
         StorageFactory restored = storage(mode, path);
         try {
             RekognitionCollectionService reader = new RekognitionCollectionService(restored, mapper, resolver, mocks);
             assertEquals(2, reader.describeCollection(request(), REGION).path("FaceCount").asInt());
+            assertEquals("[{\"UserId\":\"alice\",\"UserStatus\":\"ACTIVE\"}]",
+                    reader.listUsers(request(), REGION).path("Users").toString());
+            assertEquals(held, reader.listFaces(user("alice"), REGION).at("/Faces/0/FaceId").asString());
             String faceId = indexed.at("/FaceRecords/0/Face/FaceId").asString();
             assertEquals(faceId, reader.searchFaces(request().put("FaceId", faceId), REGION).path("SearchedFaceId").asString());
             assertEquals(1, reader.searchFacesByImage(imageRequest(), REGION, "photos/face.jpg").path("FaceMatches").size());
         } finally {
             restored.shutdownAll();
         }
+    }
+
+    @Test
+    void aMissingCollectionIsNamedAsEachOperationNamesIt() {
+        for (Runnable call : List.<Runnable>of(() -> service.describeCollection(request(), REGION),
+                () -> service.deleteCollection(request(), REGION))) {
+            assertRefused("ResourceNotFoundException", "Collection:tenant not found!", call);
+        }
+        for (Runnable call : List.<Runnable>of(() -> service.listFaces(request(), REGION),
+                () -> service.deleteFaces(faces(null, UNKNOWN_FACE), REGION),
+                () -> service.createUser(user("alice"), REGION), () -> service.listUsers(request(), REGION))) {
+            assertRefused("ResourceNotFoundException", "The collection id: tenant does not exist", call);
+        }
+    }
+
+    @Test
+    void aUserTokenRepeatsItsAnswerUntilTheUserIsCreatedOrDeletedAnew() {
+        service.createCollection(request(), REGION);
+        service.createUser(user("alice").put("ClientRequestToken", "one"), REGION);
+        service.createUser(user("alice").put("ClientRequestToken", "one"), REGION);
+        assertRefused("IdempotentParameterMismatchException", "Service Unavailable",
+                () -> service.createUser(user("bob").put("ClientRequestToken", "one"), REGION));
+        assertError("ConflictException", () -> service.createUser(user("alice"), REGION));
+        assertEquals(1, service.listUsers(request(), REGION).path("Users").size());
+
+        service.deleteUser(user("alice").put("ClientRequestToken", "two"), REGION);
+        service.deleteUser(user("alice").put("ClientRequestToken", "two"), REGION);
+        assertRefused("InvalidParameterException", "Request has invalid parameters",
+                () -> service.deleteUser(user("alice"), REGION));
+        service.createUser(user("alice").put("ClientRequestToken", "one"), REGION);
+        assertEquals(1, service.describeCollection(request(), REGION).path("UserCount").asInt());
+
+        service.deleteCollection(request(), REGION);
+        service.createCollection(request(), REGION);
+        service.createUser(user("bob").put("ClientRequestToken", "one"), REGION);
+        assertEquals("bob", service.listUsers(request(), REGION).at("/Users/0/UserId").asString());
+    }
+
+    @Test
+    void eachFaceIsAnsweredByWhoHoldsIt() {
+        service.createCollection(request(), REGION);
+        ObjectNode indexed = service.indexFaces(imageRequest(), REGION, "photos/face.jpg");
+        String first = indexed.at("/FaceRecords/0/Face/FaceId").asString();
+        String second = indexed.at("/FaceRecords/1/Face/FaceId").asString();
+        service.createUser(user("alice"), REGION);
+        service.createUser(user("bob"), REGION);
+
+        ObjectNode unknown = service.associateFaces(faces("alice", UNKNOWN_FACE), REGION);
+        assertEquals("[]", unknown.path("AssociatedFaces").toString());
+        assertEquals("[{\"FaceId\":\"" + UNKNOWN_FACE + "\",\"Reasons\":[\"FACE_NOT_FOUND\"]}]",
+                unknown.path("UnsuccessfulFaceAssociations").toString());
+        assertEquals("CREATED", unknown.path("UserStatus").asString());
+
+        ObjectNode request = faces("alice", first).put("ClientRequestToken", "token");
+        ObjectNode associated = service.associateFaces(request, REGION);
+        assertEquals("[{\"FaceId\":\"" + first + "\"}]", associated.path("AssociatedFaces").toString());
+        assertEquals("ACTIVE", associated.path("UserStatus").asString());
+        assertEquals(associated, service.associateFaces(request, REGION));
+        ObjectNode again = service.associateFaces(faces("alice", first), REGION);
+        assertEquals(0, again.path("AssociatedFaces").size() + again.path("UnsuccessfulFaceAssociations").size());
+
+        String held = "[{\"FaceId\":\"" + first
+                + "\",\"UserId\":\"alice\",\"Reasons\":[\"ASSOCIATED_TO_A_DIFFERENT_USER\"]}]";
+        ObjectNode other = service.associateFaces(faces("bob", first, second), REGION);
+        assertEquals("[{\"FaceId\":\"" + second + "\"}]", other.path("AssociatedFaces").toString());
+        assertEquals(held, other.path("UnsuccessfulFaceAssociations").toString());
+        ObjectNode freed = service.disassociateFaces(faces("bob", first, second, UNKNOWN_FACE), REGION);
+        assertEquals("[{\"FaceId\":\"" + second + "\"}]", freed.path("DisassociatedFaces").toString());
+        assertEquals(2, freed.path("UnsuccessfulFaceDisassociations").size());
+        assertEquals("ACTIVE", freed.path("UserStatus").asString());
+        assertEquals(0, service.disassociateFaces(faces("bob", second), REGION)
+                .path("UnsuccessfulFaceDisassociations").size());
+
+        ObjectNode deleted = service.deleteFaces(faces(null, first, second), REGION);
+        assertEquals("[\"" + second + "\"]", deleted.path("DeletedFaces").toString());
+        assertEquals("[{\"FaceId\":\"" + first
+                        + "\",\"UserId\":\"alice\",\"Reasons\":[\"ASSOCIATED_TO_AN_EXISTING_USER\"]}]",
+                deleted.path("UnsuccessfulFaceDeletions").toString());
+        service.deleteUser(user("alice"), REGION);
+        assertFalse(service.listFaces(request(), REGION).at("/Faces/0").has("UserId"));
+        assertEquals(1, service.deleteFaces(faces(null, first), REGION).path("DeletedFaces").size());
+        assertError("ResourceNotFoundException", () -> service.associateFaces(faces("alice", first), REGION));
+        assertError("ResourceNotFoundException", () -> service.disassociateFaces(faces("alice", first), REGION));
+    }
+
+    @Test
+    void aUserHoldsAHundredFacesAndARefusedRequestAddsNone() {
+        service.createCollection(request(), REGION);
+        List<String> ids = new ArrayList<>();
+        for (int i = 0; i < 51; i++) {
+            service.indexFaces(imageRequest().put("ExternalImageId", "photo-" + i), REGION, "photos/face.jpg")
+                    .path("FaceRecords").forEach(record -> ids.add(record.at("/Face/FaceId").asString()));
+        }
+        service.createUser(user("alice"), REGION);
+        service.associateFaces(faces("alice", ids.subList(0, 99).toArray(String[]::new)), REGION);
+
+        assertError("ServiceQuotaExceededException",
+                () -> service.associateFaces(faces("alice", ids.get(99), ids.get(100)), REGION));
+        assertEquals(99, service.listFaces(user("alice"), REGION).path("Faces").size());
+        assertEquals(1, service.associateFaces(faces("alice", ids.get(99)), REGION).path("AssociatedFaces").size());
+    }
+
+    @Test
+    void usersAreListedByPageInTheirOwnCollection() {
+        service.createCollection(request(), REGION);
+        service.createCollection(request().put("CollectionId", "other"), REGION);
+        for (String id : List.of("carol", "alice", "bob")) {
+            service.createUser(user(id), REGION);
+        }
+        ObjectNode first = service.listUsers(request().put("MaxResults", 2), REGION);
+        assertEquals("alice", first.at("/Users/0/UserId").asString());
+        assertEquals("bob", first.at("/Users/1/UserId").asString());
+        String token = first.path("NextToken").asString();
+        ObjectNode second = service.listUsers(request().put("NextToken", token), REGION);
+        assertEquals("carol", second.at("/Users/0/UserId").asString());
+        assertFalse(second.has("NextToken"));
+        assertRefused("InvalidPaginationTokenException", "Invalid pagination token", () -> service.listUsers(
+                request().put("CollectionId", "other").put("NextToken", token), REGION));
+    }
+
+    @Test
+    void tagsAreAddedAndRemovedByTheCollectionsArn() {
+        ObjectNode tagged = request();
+        tagged.putObject("Tags").put("team", "blue");
+        String arn = service.createCollection(tagged, REGION).path("CollectionArn").asString();
+
+        ObjectNode added = mapper.createObjectNode().put("ResourceArn", arn);
+        added.putObject("Tags").put("env", "test").put("team", "red");
+        service.tagResource(added, REGION);
+        ObjectNode removed = mapper.createObjectNode().put("ResourceArn", arn);
+        removed.putArray("TagKeys").add("env");
+        assertEquals("{\"env\":\"test\",\"team\":\"red\"}",
+                service.listTagsForResource(removed, REGION).path("Tags").toString());
+        service.untagResource(removed, REGION);
+        assertEquals(Map.of("team", "red"), service.storedTags(arn));
+
+        for (String missing : List.of(arn + "-2", arn.replace(ACCOUNT, "210987654321"),
+                arn.replace(REGION, "eu-west-1"), arn.replace("collection/", "streamprocessor/"))) {
+            assertError("ResourceNotFoundException", () -> service.tagResource(
+                    added.deepCopy().put("ResourceArn", missing), REGION));
+        }
+        assertError("InvalidParameterException", () -> service.listTagsForResource(
+                mapper.createObjectNode().put("ResourceArn", "arn:aws:sqs:us-east-1:123456789012:queue"), REGION));
+        assertEquals(Map.of("team", "red"), service.storedTags(arn));
+    }
+
+    @Test
+    void aCollectionTakesNoMoreTagsThanAListingHolds() {
+        String arn = service.createCollection(request(), REGION).path("CollectionArn").asString();
+        ObjectNode most = mapper.createObjectNode().put("ResourceArn", arn);
+        ObjectNode tags = most.putObject("Tags");
+        for (int i = 0; i < 200; i++) {
+            tags.put("key-" + i, "value");
+        }
+        service.tagResource(most, REGION);
+        ObjectNode more = mapper.createObjectNode().put("ResourceArn", arn);
+        more.putObject("Tags").put("key-0", "changed").put("one-more", "value");
+
+        assertError("ServiceQuotaExceededException", () -> service.tagResource(more, REGION));
+
+        assertEquals(200, service.storedTags(arn).size());
+        assertEquals("value", service.storedTags(arn).get("key-0"));
+    }
+
+    private ObjectNode user(String id) {
+        return request().put("UserId", id);
+    }
+
+    private ObjectNode faces(String user, String... ids) {
+        ObjectNode request = user == null ? request() : user(user);
+        ArrayNode faces = request.putArray("FaceIds");
+        List.of(ids).forEach(faces::add);
+        return request;
+    }
+
+    private static void assertRefused(String code, String message, Runnable action) {
+        AwsException error = assertThrows(AwsException.class, action::run);
+        assertEquals(code, error.getErrorCode());
+        assertEquals(message, error.getMessage());
     }
 
     private StorageFactory storage(String mode, Path path) {
