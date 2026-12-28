@@ -398,6 +398,44 @@ class EmrClusterStorageTest {
     }
 
     @Test
+    void eachNodeManagerOfAClusterWhoseHiveShufflesThroughTezsOwnHandlerRunsItBesideMapReducesAndItsStepsAreTold() {
+        nodesStart(coreName, taskName);
+
+        SparkJobRunner.Storage started = storage.hdfs("j-1", "123456789012", "us-east-1", HOST, IMAGE,
+                "floci-network", null, () -> TWO_NODES.withTezShuffle(true), NOT_STOPPED);
+
+        // The primary node, which works, and the core and task nodes.
+        verify(spec, times(3)).withEnv("FLOCI_TEZ_SHUFFLE", "1");
+        assertEquals(EmrClusterStorage.TEZ_SHUFFLE_SERVICE, started.tezShuffle());
+        verify(spec, atLeastOnce()).withEntrypoint(argThat(entrypoint -> {
+            String script = entrypoint.get(2);
+            return script.contains("<property><name>yarn.nodemanager.aux-services</name>"
+                    + "<value>mapreduce_shuffle${FLOCI_TEZ_SHUFFLE:+,tez_shuffle}</value></property>")
+                    && script.contains("tez_shuffle=; [ -z \"$FLOCI_TEZ_SHUFFLE\" ] || tez_shuffle=\""
+                            + "<property><name>yarn.nodemanager.aux-services.tez_shuffle.class</name>"
+                            + "<value>org.apache.tez.auxservices.ShuffleHandler</value></property>"
+                            + "<property><name>yarn.nodemanager.aux-services.tez_shuffle.classpath</name>"
+                            + "<value>/usr/lib/tez/tez-aux-services.jar</value></property>\"")
+                    && script.contains(" \"$tez_shuffle\" \"$timeline\" \"$FLOCI_HDFS_YARN_SITE\" '</configuration>'"
+                            + " > /tmp/floci-hdfs-conf/yarn-site.xml");
+        }));
+        // A node made before it runs is made anew.
+        assertNotEquals(EmrClusterStorage.nodeSpec(TWO_NODES, true, null),
+                EmrClusterStorage.nodeSpec(TWO_NODES.withTezShuffle(true), true, null));
+    }
+
+    @Test
+    void aClusterWhoseNodeManagersServeMapReducesShuffleAloneLeavesItsStepsTezOnIt() {
+        nodesStart(coreName, taskName);
+
+        SparkJobRunner.Storage started = storage.hdfs("j-1", "123456789012", "us-east-1", HOST, IMAGE,
+                "floci-network", null, () -> TWO_NODES, NOT_STOPPED);
+
+        verify(spec, never()).withEnv(eq("FLOCI_TEZ_SHUFFLE"), anyString());
+        assertNull(started.tezShuffle());
+    }
+
+    @Test
     void aClusterWhoseYarnServesHttpReadsItOverHttp() {
         nodesStart(coreName, taskName);
 
@@ -2017,7 +2055,7 @@ class EmrClusterStorageTest {
         Set<String> readByNoNode = Set.of("logFolder");
         Set<String> inSpec = Set.of("memoryMb", "vcores", "hadoopFolder", "sparkHistory", "timelineServer", "tezUi",
                 "hbase", "flinkHistory", "sidecars", "coreSite", "hdfsSite", "mapredSite", "yarnSite", "tls",
-                "serverPorts");
+                "serverPorts", "tezShuffle");
         Set<String> all = new HashSet<>(resized);
         all.addAll(readByNoNode);
         all.addAll(inSpec);

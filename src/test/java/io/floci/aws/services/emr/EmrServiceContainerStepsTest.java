@@ -1605,6 +1605,30 @@ class EmrServiceContainerStepsTest {
     }
 
     @Test
+    void theNodeManagersOfAClusterWithHiveServeTezsOwnShuffleFromEmr6110() {
+        fixture.clusterStorage.ownNetwork = true;
+        Map<String, Boolean> tezShuffle = new LinkedHashMap<>();
+        for (String release : List.of("emr-6.11.0", "emr-6.10.0", "pig")) {
+            EmrCluster requested = cluster(release, true, sparkStep(release, "CONTINUE"));
+            if (release.equals("pig")) {
+                requested.setApplications(PIG);
+            } else {
+                requested.setReleaseLabel(release);
+                requested.setApplications("[{\"Name\": \"Hive\"}, {\"Name\": \"Spark\"}]");
+            }
+            service.runJobFlow(requested, REGION);
+            while (fixture.stepThreadsWaiting() > 0) {
+                fixture.runStepThread();
+            }
+            tezShuffle.put(release, fixture.clusterStorage.yarns.getLast().tezShuffle());
+        }
+
+        // "Enabled Tez Shuffle Handler by default for Hive on Tez jobs", from emr-6.11.0; Pig's Tez alone keeps
+        // MapReduce's.
+        assertEquals(Map.of("emr-6.11.0", true, "emr-6.10.0", false, "pig", false), tezShuffle);
+    }
+
+    @Test
     void aClusterOfTheAwsRuntimeForSparkOnYarnNamingHiveStillRunsNoHive() {
         fixture.clusterStorage.ownNetwork = true;
         EmrCluster requested = cluster("spark-runtime-hive", true, sparkStep("report", "CONTINUE"));
