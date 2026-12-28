@@ -1652,6 +1652,39 @@ class S3MultipartIntegrationTest {
 
     @Test
     @Order(41)
+    void completeMultipartUploadRejectsABodyCutOffAfterAPart() {
+        String key = "cut-off-complete.bin";
+        String newUploadId = given()
+        .when()
+            .post("/" + BUCKET + "/" + key + "?uploads")
+        .then()
+            .statusCode(200)
+            .extract().xmlPath().getString("InitiateMultipartUploadResult.UploadId");
+        String eTag = given()
+            .body("part one")
+        .when()
+            .put("/" + BUCKET + "/" + key + "?uploadId=" + newUploadId + "&partNumber=1")
+        .then()
+            .statusCode(200)
+            .extract().header("ETag");
+
+        given()
+            .contentType("application/xml")
+            .body("<CompleteMultipartUpload><Part><PartNumber>1</PartNumber><ETag>" + eTag
+                    + "</ETag></Part><Part><PartNumber>2")
+        .when()
+            .post("/" + BUCKET + "/" + key + "?uploadId=" + newUploadId)
+        .then()
+            .statusCode(400)
+            .body(containsString("MalformedXML"));
+
+        given().when().get("/" + BUCKET + "/" + key).then().statusCode(404);
+        // The upload is still open, so the client can send the whole list.
+        given().when().delete("/" + BUCKET + "/" + key + "?uploadId=" + newUploadId).then().statusCode(204);
+    }
+
+    @Test
+    @Order(42)
     void cleanUp() {
         given().when().delete("/" + BUCKET + "/copy-of-multipart.bin").then().statusCode(204);
         given().when().delete("/" + BUCKET + "/" + KEY).then().statusCode(204);

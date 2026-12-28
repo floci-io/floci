@@ -16,6 +16,8 @@ import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
@@ -389,6 +391,26 @@ class ElbClassicServiceTest {
         AwsException e = assertThrows(AwsException.class,
                 () -> service.configureHealthCheck(REGION, "my-elb", hc));
         assertEquals("ValidationError", e.getErrorCode());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void describeAllFinishesWithTheMembershipItStartedWith(boolean restored) {
+        ClassicLoadBalancer lb = create("my-elb");
+        List<String> initial = List.of("i-1", "i-2");
+        if (restored) {
+            lb.setInstanceIds(new ArrayList<>(initial));
+        } else {
+            service.registerInstances(REGION, "my-elb", initial);
+        }
+        when(healthChecker.getHealth(lb, "i-1")).thenAnswer(invocation -> {
+            service.deregisterInstances(REGION, "my-elb", List.of("i-2"));
+            service.registerInstances(REGION, "my-elb", List.of("i-3"));
+            return ElbClassicHealthChecker.InstanceHealth.inService();
+        });
+
+        assertEquals(initial, List.copyOf(service.describeInstanceHealth(REGION, "my-elb", List.of()).keySet()));
+        assertEquals(List.of("i-1", "i-3"), lb.getInstanceIds());
     }
 
     @Test
