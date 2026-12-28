@@ -138,7 +138,32 @@ class KinesisJsonHandlerTest {
 
         request.put("EnforceConsumerDeletion", true);
         assertThat(handler.handle("DeleteStream", request, REGION).getStatus(), is(200));
+        createStream("test-stream");
         assertTrue(service.listStreamConsumers(STREAM_ARN, REGION).isEmpty());
+    }
+
+    @Test
+    void subscribeToShardNamesTheMissingStreamConsumerOrShard() {
+        assertSubscribeRefused("Stream test-stream under account " + ACCOUNT + " not found.",
+                STREAM_ARN + "/consumer/c1:1", FIRST_SHARD_ID);
+
+        createStream("test-stream");
+        assertSubscribeRefused("Consumer c1 with creation timestamp 1 under stream: test-stream, account " + ACCOUNT
+                + " not found.", STREAM_ARN + "/consumer/c1:1", FIRST_SHARD_ID);
+
+        String consumer = service.registerStreamConsumer(STREAM_ARN, "c1", REGION).getConsumerArn();
+        assertSubscribeRefused("Shard shardId-000000000099 in stream test-stream under account " + ACCOUNT
+                + " does not exist", consumer, "shardId-000000000099");
+    }
+
+    private void assertSubscribeRefused(String message, String consumerArn, String shardId) {
+        ObjectNode request = MAPPER.createObjectNode().put("ConsumerARN", consumerArn).put("ShardId", shardId);
+        request.putObject("StartingPosition").put("Type", "LATEST");
+
+        AwsException error = assertThrows(AwsException.class,
+                () -> handler.handle("SubscribeToShard", request, REGION));
+        assertEquals("ResourceNotFoundException", error.getErrorCode());
+        assertEquals(message, error.getMessage());
     }
 
     // Retention is measured against the service clock, so a test that plants a fixed arrival
