@@ -135,15 +135,6 @@ class WafV2IntegrationTest {
 
     @Test
     @Order(5)
-    void getWebAclRejectsIpSetArnWithWebAclNameAndId() {
-        String arn = webAclArn.replace("/webacl/", "/ipset/");
-        waf("GetWebACL", "{\"ARN\":\"" + arn + "\"}").statusCode(400)
-                .body("__type", equalTo("AccessDeniedException"))
-                .body("message", equalTo("Invalid ARN provided for GetWebACLRequest " + arn));
-    }
-
-    @Test
-    @Order(5)
     void getWebAclWithWrongNameReturnsNonexistentItem() {
         call("GetWebACL",
                 "{\"Name\":\"wrong-name\",\"Scope\":\"REGIONAL\",\"Id\":\"" + webAclId + "\"}")

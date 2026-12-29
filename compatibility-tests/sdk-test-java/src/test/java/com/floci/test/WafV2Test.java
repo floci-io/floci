@@ -112,11 +112,7 @@ class WafV2Test {
         GetWebAclResponse byArn = waf.getWebACL(r -> r.arn(aclArn));
         assertThat(byArn.webACL()).isEqualTo(resp.webACL());
         assertThat(byArn.lockToken()).isEqualTo(aclLockToken);
-    }
 
-    @Test
-    @Order(4)
-    void getWebAclRejectsIpSetArn() {
         assertThatThrownBy(() -> waf.getWebACL(r -> r.arn(ipSetArn)))
                 .isInstanceOfSatisfying(Wafv2Exception.class, error -> {
                     assertThat(error.statusCode()).isEqualTo(400);
