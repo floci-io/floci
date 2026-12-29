@@ -2112,10 +2112,10 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
      *
      * <p>The caller is the one {@code Credential} the signature verifier reads ({@link SigV4AuthorizationHeader}), so a
      * header that names a second credential elsewhere in its text is never evaluated as that other key. The credential
-     * has to be scoped to the action's service, as SigV4 requires of a request to that service; the route maps no
-     * action, so nothing else holds a request signed for another service to it. An account's root key is
-     * checked as the account's root, as {@link #filter} checks it: a resource reached by its own address, as a
-     * function URL is, may be another account's, whose policy then has to allow the root.
+     * has to be scoped to the action's service, as SigV4 requires of a request to that service; a function URL refuses
+     * one signed for another service itself, before it asks here. An account's root key is checked as the account's
+     * root, as {@link #filter} checks it: a resource reached by its own address, as a function URL is, may be another
+     * account's, whose policy then has to allow the root.
      *
      * @throws AwsException when the request carries no readable credential, one scoped to another service or one IAM
      *         does not know, with the codes {@link #filter} answers an inactive key or an expired session with, and as
@@ -2279,7 +2279,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
      * The header's one {@code Credential} parameter as the signature verifier parses it, alone behind its algorithm, or
      * null for a header that carries none or names it twice.
      */
-    private static String signedCredential(String authorizationHeader) {
+    public static String signedCredential(String authorizationHeader) {
         for (String algorithm : List.of(AccountResolver.SIGV4_SCHEME, SigV4aSignature.ALGORITHM)) {
             SigV4AuthorizationHeader signed = SigV4AuthorizationHeader.parse(authorizationHeader, algorithm);
             if (signed != null) {

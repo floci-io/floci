@@ -2908,6 +2908,19 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
     static final String HTTPS_ONLY = "HTTPS_ONLY";
 
     /**
+     * What in-transit encryption turns on in a cluster's HiveServer2 from emr-6.9.0: "HiveServer2 (HS2) is
+     * TLS/SSL-enabled" (Release Guide, "In-transit encryption in HiveServer2"), its Thrift service on port 10000, and
+     * on 10001 where it serves HTTP, "TLS" from "emr-6.9.0+, emr-7.0.0+" (Management Guide, "Understanding in-transit
+     * encryption"), with the key store the primary node holds ({@link EmrTlsCertificates#HIVE_SERVER2}).
+     */
+    static final String HIVE_SERVER2_SSL = "hive.server2.use.SSL";
+
+    /**
+     * The same in its web interface, on port 10002 from emr-7.3.0 ("Understanding in-transit encryption").
+     */
+    static final String HIVE_SERVER2_WEB_SSL = "hive.server2.webui.use.ssl";
+
+    /**
      * Where a security configuration's in-transit encryption has its certificates, a zip file of PEM files in S3, as
      * an s3:// path or an S3 ARN: "If PEM is specified, S3Object must be a reference to the location in Amazon S3 of a
      * zip file containing the certificates" (Management Guide, "Create a security configuration"); empty where it
@@ -2933,8 +2946,9 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
      * gives none. Its in-transit encryption gives {@code spark-defaults} {@link #SPARK_RPC_ENCRYPTION}, and with PEM
      * certificates ({@link #pemCertificates}) {@code mapred-site} {@link #SHUFFLE_SSL} and {@code hdfs-site} {@link
      * #HDFS_HTTP_POLICY}, from emr-5.3.0, {@code releaseLabel}'s, {@code spark-defaults} {@link #SPARK_HISTORY_SSL},
-     * with {@link #SPARK_HISTORY_ADDRESS} from emr-7.10.0, and from emr-7.3.0 {@code yarn-site} {@link
-     * #YARN_HTTP_POLICY} and {@code mapred-site} {@link #JOB_HISTORY_HTTP_POLICY}; the TLS of the other endpoints its
+     * with {@link #SPARK_HISTORY_ADDRESS} from emr-7.10.0, from emr-6.9.0 {@code hive-site} {@link #HIVE_SERVER2_SSL},
+     * and from emr-7.3.0 {@code yarn-site} {@link #YARN_HTTP_POLICY}, {@code mapred-site} {@link
+     * #JOB_HISTORY_HTTP_POLICY} and {@code hive-site} {@link #HIVE_SERVER2_WEB_SSL}; the TLS of the other endpoints its
      * certificates are for is not applied. Its {@code
      * AtRestEncryptionConfiguration.LocalDiskEncryptionConfiguration} gives {@code hdfs-site} {@link
      * #HDFS_TRANSFER_ENCRYPTION}. Its {@code S3EncryptionConfiguration} applies "when
@@ -2977,6 +2991,13 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
             if (yarnWeb) {
                 configurations.addObject().put("Classification", "yarn-site").putObject("Properties")
                         .put(YARN_HTTP_POLICY, HTTPS_ONLY);
+            }
+            if (releaseAtLeast(releaseLabel, 6, 9, 0)) {
+                ObjectNode hiveSite = configurations.addObject().put("Classification", "hive-site")
+                        .putObject("Properties").put(HIVE_SERVER2_SSL, "true");
+                if (yarnWeb) {
+                    hiveSite.put(HIVE_SERVER2_WEB_SSL, "true");
+                }
             }
         }
         return configurations.isEmpty() ? null : configurations.toString();
@@ -5407,6 +5428,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
                 .orElseThrow();
         return new ClusterStorage.Hue(EmrHue.image(hueImage, version), hueMemoryMb, EmrHue.port(ini),
                 EmrHue.clusterIni(ini), livyPort(cluster), ooziePort(cluster), hiveServerPort(cluster),
+                hiveServerTls(cluster), EmrHue.hiveConf(ini),
                 instanceProfileRole(cluster, regionResolver.getAccountId()));
     }
 
@@ -5750,6 +5772,13 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
     private int hiveServerPort(EmrCluster cluster) {
         return withHiveServer2(cluster) ? EmrHiveServer2.port(EmrSparkSteps.hiveSite(primaryConfigurations(cluster),
                 SNAPSHOT_MAPPER)) : 0;
+    }
+
+    // Whether a cluster's HiveServer2 serves TLS: it runs one, and its primary node's hive-site, its security
+    // configuration's under its own, turns it on (HIVE_SERVER2_SSL), as Hue reads the setting.
+    private boolean hiveServerTls(EmrCluster cluster) {
+        return withHiveServer2(cluster) && Boolean.parseBoolean(EmrSparkSteps.hiveSite(primaryConfigurations(cluster),
+                SNAPSHOT_MAPPER).get(HIVE_SERVER2_SSL));
     }
 
     // The properties that let the servers a cluster runs act for their users, Oozie's, Hue's and HiveServer2's.

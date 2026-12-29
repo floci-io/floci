@@ -159,6 +159,7 @@ This foundation release provides opt-in security-group filtering for EC2 Docker 
 | `FLOCI_DOCKER_BREAKER_FAILURE_THRESHOLD` | `3` | Docker call attempts in a row (each retry counts) that fail before the daemon answers, after which a failed ping makes every Docker call fail at once until the daemon answers again; `0` turns this off. See [Docker Configuration](docker.md#unreachable-daemon) |
 | `FLOCI_DOCKER_BREAKER_PROBE_INTERVAL_SECONDS` | `5` | Seconds between the pings that check whether an unreachable Docker daemon is back |
 | `FLOCI_DOCKER_MAX_CONCURRENT_LAUNCHES` | `0` | Most container creates and starts sent to the Docker daemon at once; `0` means twice the CPUs Floci sees, at least 4. See [Docker Configuration](docker.md#concurrent-container-launches) |
+| `FLOCI_DOCKER_LAUNCH_SLOT_TIMEOUT_SECONDS` | _(unset)_ | Seconds that one more create or start waits before it fails; unset means as long as `FLOCI_DOCKER_CONNECTION_REQUEST_TIMEOUT_SECONDS`. See [Docker Configuration](docker.md#concurrent-container-launches) |
 | `FLOCI_DOCKER_EVENTS_EXIT_DETECTION` | `false` | Watch Lambda containers' exits through one Docker events subscription instead of a wait stream per container. See [Docker Configuration](docker.md#container-exits-through-docker-events) |
 | `FLOCI_DOCKER_SERVICE_MAX_CONTAINERS_<SERVICE>` | _(none)_ | Most containers one service runs at once, named by its `io.floci.service` label in upper case (`FLOCI_DOCKER_SERVICE_MAX_CONTAINERS_LAMBDA=50`); a create past it fails with that service's own capacity error. A service not set is not limited. See [Docker Configuration](docker.md#per-service-container-budgets) |
 | `FLOCI_DOCKER_SERVICE_MEMORY_MB_<SERVICE>` | _(none)_ | Memory limit of each container one service runs, in MiB, named by its `io.floci.service` label in upper case (`FLOCI_DOCKER_SERVICE_MEMORY_MB_RDS=1024`); a container whose request sets its own limit keeps it. A service not set is not limited. See [Docker Configuration](docker.md#per-service-container-memory) |
@@ -761,7 +762,7 @@ See [Web Console](../ui/index.md) for running the console and swapping in a thir
 | `FLOCI_SERVICES_AUTOSCALING_ENABLED` | `true` | Enable the Auto Scaling service |
 | `FLOCI_SERVICES_AMPLIFY_ENABLED` | `true` | Enable the AWS Amplify service |
 | `FLOCI_SERVICES_AMPLIFY_DEFAULT_BUILD_IMAGE` | `node:22` | Docker image the builds of AWS Amplify's `StartJob` run in |
-| `FLOCI_SERVICES_AMPLIFYGEN3_BUILD_IMAGE` | `node:24` | Docker image the builds of AWS Amplify Gen 3 run in |
+| `FLOCI_SERVICES_AMPLIFYGEN3_BUILD_IMAGE` | `node:24` | Docker image the builds and servers of AWS Amplify Gen 3 run in |
 | `FLOCI_SERVICES_AMPLIFY_DOCKER_NETWORK` | _(none)_ | Docker network for the containers of AWS Amplify builds and servers |
 | `FLOCI_SERVICES_AMPLIFYBACKEND_ENABLED` | `true` | Enable the AWS Amplify Backend service |
 | `FLOCI_SERVICES_AMPLIFYGEN3_ENABLED` | `true` | Enable the AWS Amplify Gen 3 service |

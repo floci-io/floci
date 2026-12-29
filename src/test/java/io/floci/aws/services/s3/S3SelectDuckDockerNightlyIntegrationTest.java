@@ -14,8 +14,10 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
@@ -137,6 +139,26 @@ class S3SelectDuckDockerNightlyIntegrationTest {
         assertEquals("1,2|3\n4,5|\n", records);
     }
 
+    /** DuckDB takes the compression from the key unless the statement names it. */
+    @ParameterizedTest
+    @CsvSource(quoteCharacter = '~', value = {
+        "rows.csv, GZIP, <CSV><FileHeaderInfo>USE</FileHeaderInfo></CSV>, ~name\nAlice\nBob\n~",
+        "rows.csv.gz, NONE, <CSV><FileHeaderInfo>USE</FileHeaderInfo></CSV>, ~name\nAlice\nBob\n~",
+        "rows.json, GZIP, <JSON/>, ~{\"name\":\"Alice\"}\n{\"name\":\"Bob\"}\n~",
+        "rows.json.gz, NONE, <JSON/>, ~{\"name\":\"Alice\"}\n{\"name\":\"Bob\"}\n~"
+    })
+    void anObjectIsReadWithTheCompressionTheRequestNames(String key, String compressionType, String format,
+                                                         String rows) throws IOException {
+        String bucket = "select-compression-" + suffix;
+        createBucket(null, bucket);
+        int half = rows.lastIndexOf('B');
+        put(null, bucket, key, S3SelectRequests.compress(compressionType, rows.substring(0, half),
+                rows.substring(half)));
+
+        assertEquals("Alice\nBob\n", select(null, bucket, key, "SELECT * FROM S3Object",
+                S3SelectRequests.compressed(compressionType, format), "<CSV/>"));
+    }
+
     @Test
     void duckDbSqlIsRefusedWithTheS3SelectError() {
         String bucket = "select-refused-" + suffix;
@@ -155,8 +177,12 @@ class S3SelectDuckDockerNightlyIntegrationTest {
     }
 
     private void put(String authorization, String bucket, String key, String body) {
+        put(authorization, bucket, key, body.getBytes(StandardCharsets.UTF_8));
+    }
+
+    private void put(String authorization, String bucket, String key, byte[] body) {
         String path = "/" + bucket + "/" + encodedKey(key);
-        request(authorization).body(body).put(path).then().statusCode(200);
+        request(authorization).contentType("application/octet-stream").body(body).put(path).then().statusCode(200);
         created.add(new Created(authorization, path));
     }
 

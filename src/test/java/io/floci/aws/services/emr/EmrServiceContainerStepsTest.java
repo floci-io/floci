@@ -3618,6 +3618,58 @@ class EmrServiceContainerStepsTest {
     }
 
     @Test
+    void aClustersHiveServer2ServesTlsWithItsPemCertificatesFromEmr690AndItsWebInterfaceFromEmr730() {
+        fixture.clusterStorage.ownNetwork = true;
+        EmrService withHue = fixture.withHue(false);
+        withHue.createSecurityConfiguration("pem", """
+                {"EncryptionConfiguration": {"EnableInTransitEncryption": true, "EnableAtRestEncryption": false,
+                  "InTransitEncryptionConfiguration": {"TLSCertificateConfiguration": {
+                    "CertificateProviderType": "PEM", "S3Object": "s3://certificates/certs.zip"}}}}""", REGION);
+        Map<String, List<String>> settings = new LinkedHashMap<>();
+        Map<String, Boolean> hueOverTls = new LinkedHashMap<>();
+        Map<String, String> hueHiveConf = new LinkedHashMap<>();
+        for (String release : List.of("emr-7.3.0", "emr-7.2.0", "emr-6.9.0", "emr-6.8.0", "own", "moved")) {
+            EmrCluster requested = cluster(release, true);
+            requested.setApplications("[{\"Name\": \"Hadoop\"}, {\"Name\": \"Hive\"}, {\"Name\": \"Hue\"}]");
+            requested.setSecurityConfiguration("pem");
+            if (release.startsWith("emr-")) {
+                requested.setReleaseLabel(release);
+            } else if (release.equals("own")) {
+                requested.setConfigurations("""
+                        [{"Classification": "hive-site", "Properties": {"hive.server2.use.SSL": "false"}}]""");
+            } else {
+                requested.setConfigurations("""
+                        [{"Classification": "hue-ini", "Configurations": [{"Classification": "beeswax",
+                          "Properties": {"hive_conf_dir": "/etc/own-hive"}}]}]""");
+            }
+            String id = withHue.runJobFlow(requested, REGION).getId();
+            while (fixture.stepThreadsWaiting() > 0) {
+                fixture.runStepThread();
+            }
+            settings.put(release, runner.jobs.stream().filter(job -> job.runId().startsWith("hiveserver2-" + id))
+                    .findFirst().orElseThrow().application().stream()
+                    .filter(argument -> argument.startsWith("hive.server2.")).toList());
+            if (!release.startsWith("emr-6.")) {
+                hueOverTls.put(release, hueOf(fixture.clusterStorage.yarns.getLast()).hiveServerTls());
+                hueHiveConf.put(release, hueOf(fixture.clusterStorage.yarns.getLast()).hiveConf());
+            }
+        }
+
+        // From emr-6.9.0 its Thrift service serves TLS, from emr-7.3.0 its web interface too, and Hue reaches it so.
+        assertEquals(List.of("hive.server2.use.SSL=true", "hive.server2.webui.use.ssl=true"),
+                settings.get("emr-7.3.0"));
+        assertEquals(List.of("hive.server2.use.SSL=true"), settings.get("emr-7.2.0"));
+        assertEquals(List.of("hive.server2.use.SSL=true"), settings.get("emr-6.9.0"));
+        assertEquals(List.of(), settings.get("emr-6.8.0"));
+        // The cluster's own hive-site takes the configuration's place.
+        assertEquals("hive.server2.use.SSL=false", settings.get("own").getFirst());
+        assertEquals(Map.of("emr-7.3.0", true, "emr-7.2.0", true, "own", false, "moved", true), hueOverTls);
+        // Hue reads the hive-site.xml that says so in the folder its hue-ini names, else in Hive's.
+        assertEquals(Map.of("emr-7.3.0", EmrHue.HIVE_CONF, "emr-7.2.0", EmrHue.HIVE_CONF, "own", EmrHue.HIVE_CONF,
+                "moved", "/etc/own-hive"), hueHiveConf);
+    }
+
+    @Test
     void aClusterWithHCatalogAloneRunsNoHiveServer2NorOneWithHiveUnderIamEnforcement() {
         fixture.clusterStorage.ownNetwork = true;
         EmrCluster hcatalog = cluster("hcatalog", true);
@@ -3657,7 +3709,8 @@ class EmrServiceContainerStepsTest {
         // of the cluster's to reach.
         ClusterStorage.Yarn yarn = fixture.clusterStorage.yarns.get(0);
         assertEquals(new ClusterStorage.Hue("gethue/hue:4.11.0", 1024, 8889,
-                "[desktop]\nhttp_port=8889\n[[database]]\nengine=mysql\n", 0, 0, 0, null), hueOf(yarn));
+                "[desktop]\nhttp_port=8889\n[[database]]\nengine=mysql\n", 0, 0, 0, false, EmrHue.HIVE_CONF, null),
+                hueOf(yarn));
         // The NameNode lets Hue's user act for those signed in to it.
         assertEquals(EmrHue.PROXY_USER, yarn.coreSite());
         assertEquals(0, fixture.stepThreadsWaiting());

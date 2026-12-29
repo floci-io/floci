@@ -242,6 +242,7 @@ class ElbClassicIntegrationTest {
                 .formParam("Version", V1)
                 .formParam("LoadBalancerName", LB)
                 .formParam("Instances.member.1.InstanceId", "i-1111111111111111a")
+                .formParam("Instances.member.2.InstanceId", "i-1111111111111111a")
                 .header("Authorization", AUTH)
             .when()
                 .post("/")

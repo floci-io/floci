@@ -1,0 +1,974 @@
+{
+  "_source": {
+    "guide": "https://docs.aws.amazon.com/memorydb/latest/devguide/parametergroups.redis.md",
+    "recordings": [
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/memorydb/describe-engine-versions.json",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/memorydb/describe-parameter-groups.json",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/memorydb/parameter-group-lifecycle.json"
+    ],
+    "fetcher": "tools/aws/fetch_memorydb_parameters.py",
+    "retrieved": "2026-12-28",
+    "note": "MemoryDB's engine versions, its default parameter groups and the parameters of each family."
+  },
+  "engineVersions": [
+    {
+      "Engine": "redis",
+      "EnginePatchVersion": "6.2.6",
+      "EngineVersion": "6.2",
+      "ParameterGroupFamily": "memorydb_redis6"
+    },
+    {
+      "Engine": "redis",
+      "EnginePatchVersion": "7.0.7",
+      "EngineVersion": "7.0",
+      "ParameterGroupFamily": "memorydb_redis7"
+    },
+    {
+      "Engine": "redis",
+      "EnginePatchVersion": "7.1.1",
+      "EngineVersion": "7.1",
+      "ParameterGroupFamily": "memorydb_redis7"
+    },
+    {
+      "Engine": "valkey",
+      "EnginePatchVersion": "7.2.6",
+      "EngineVersion": "7.2",
+      "ParameterGroupFamily": "memorydb_valkey7"
+    },
+    {
+      "Engine": "valkey",
+      "EnginePatchVersion": "7.3.0",
+      "EngineVersion": "7.3",
+      "ParameterGroupFamily": "memorydb_valkey7"
+    }
+  ],
+  "defaultGroups": [
+    {
+      "name": "default.memorydb-redis6",
+      "family": "memorydb_redis6",
+      "description": "Default parameter group for memorydb_redis6",
+      "parametersOf": "memorydb_redis6",
+      "values": {}
+    },
+    {
+      "name": "default.memorydb-redis7",
+      "family": "memorydb_redis7",
+      "description": "Default parameter group for memorydb_redis7",
+      "parametersOf": "memorydb_redis7",
+      "values": {}
+    },
+    {
+      "name": "default.memorydb-redis7.search",
+      "family": "memorydb_redis7",
+      "description": "Customized default parameter group for memorydb_redis7 with search-enabled yes",
+      "parametersOf": "memorydb_redis7",
+      "values": {
+        "search-enabled": "yes"
+      }
+    },
+    {
+      "name": "default.memorydb-redis7.search.preview",
+      "family": "memorydb_redis7.search.preview",
+      "description": "Default parameter group for memorydb_redis7.search.preview",
+      "parametersOf": "memorydb_redis7",
+      "values": {
+        "search-enabled": "yes"
+      }
+    },
+    {
+      "name": "default.memorydb-valkey7",
+      "family": "memorydb_valkey7",
+      "description": "Default parameter group for memorydb_valkey7",
+      "parametersOf": "memorydb_valkey7",
+      "values": {}
+    },
+    {
+      "name": "default.memorydb-valkey7.search",
+      "family": "memorydb_valkey7",
+      "description": "Customized default parameter group for memorydb_valkey7 with search-enabled yes",
+      "parametersOf": "memorydb_valkey7",
+      "values": {
+        "search-enabled": "yes"
+      }
+    }
+  ],
+  "families": {
+    "memorydb_redis6": {
+      "minimumEngineVersion": "6.2.6",
+      "parameters": [
+        {
+          "Name": "maxmemory-policy",
+          "Value": "noeviction",
+          "Description": "Max memory policy",
+          "DataType": "string",
+          "AllowedValues": "volatile-lru,allkeys-lru,volatile-lfu,allkeys-lfu,volatile-random,allkeys-random,volatile-ttl,noeviction"
+        },
+        {
+          "Name": "list-compress-depth",
+          "Value": "0",
+          "Description": "Number of quicklist ziplist nodes from each side of the list to exclude from compression. The head and tail of the list are always uncompressed for fast push/pop operations",
+          "DataType": "integer",
+          "AllowedValues": "0-"
+        },
+        {
+          "Name": "hll-sparse-max-bytes",
+          "Value": "3000",
+          "Description": "HyperLogLog sparse representation bytes limit",
+          "DataType": "integer",
+          "AllowedValues": "1-16000"
+        },
+        {
+          "Name": "lfu-log-factor",
+          "Value": "10",
+          "Description": "The log factor for incrementing key counter for LFU eviction policy",
+          "DataType": "integer",
+          "AllowedValues": "1-"
+        },
+        {
+          "Name": "lfu-decay-time",
+          "Value": "1",
+          "Description": "The amount of time in minutes to decrement the key counter for LFU eviction policyd",
+          "DataType": "integer",
+          "AllowedValues": "0-"
+        },
+        {
+          "Name": "active-defrag-max-scan-fields",
+          "Value": "1000",
+          "Description": "Maximum number of set/hash/zset/list fields that will be processed from the main dictionary scan",
+          "DataType": "integer",
+          "AllowedValues": "1-1000000"
+        },
+        {
+          "Name": "active-defrag-threshold-upper",
+          "Value": "100",
+          "Description": "Maximum percentage of fragmentation at which we use maximum effort",
+          "DataType": "integer",
+          "AllowedValues": "1-100"
+        },
+        {
+          "Name": "client-output-buffer-limit-pubsub-hard-limit",
+          "Value": "33554432",
+          "Description": "Pubsub client output buffer hard limit in bytes",
+          "DataType": "integer",
+          "AllowedValues": "0-"
+        },
+        {
+          "Name": "client-output-buffer-limit-pubsub-soft-limit",
+          "Value": "8388608",
+          "Description": "Pubsub client output buffer soft limit in bytes",
+          "DataType": "integer",
+          "AllowedValues": "0-"
+        },
+        {
+          "Name": "client-output-buffer-limit-pubsub-soft-seconds",
+          "Value": "60",
+          "Description": "Pubsub client output buffer soft limit in seconds",
+          "DataType": "integer",
+          "AllowedValues": "0-"
+        },
+        {
+          "Name": "timeout",
+          "Value": "0",
+          "Description": "Close connection if client is idle for a given number of seconds, or never if 0",
+          "DataType": "integer",
+          "AllowedValues": "0,20-"
+        },
+        {
+          "Name": "notify-keyspace-events",
+          "Description": "The keyspace events for Redis to notify Pub/Sub clients about. By default all notifications are disabled",
+          "DataType": "string"
+        },
+        {
+          "Name": "maxmemory-samples",
+          "Value": "3",
+          "Description": "Max memory samples",
+          "DataType": "integer",
+          "AllowedValues": "1-"
+        },
+        {
+          "Name": "slowlog-max-len",
+          "Value": "128",
+          "Description": "The length of the slow log. There is no limit to this length. Just be aware that it will consume memory. You can reclaim memory used by the slow log with SLOWLOG RESET.",
+          "DataType": "integer",
+          "AllowedValues": "0-"
+        },
+        {
+          "Name": "activerehashing",
+          "Value": "yes",
+          "Description": "The main hash table is rehashed ten times per second; each rehash operation consumes 1 millisecond of CPU time.",
+          "DataType": "string",
+          "AllowedValues": "yes,no"
+        },
+        {
+          "Name": "client-output-buffer-limit-normal-hard-limit",
+          "Value": "0",
+          "Description": "Normal client output buffer hard limit in bytes",
+          "DataType": "integer",
+          "AllowedValues": "0-"
+        },
+        {
+          "Name": "client-output-buffer-limit-normal-soft-limit",
+          "Value": "0",
+          "Description": "Normal client output buffer soft limit in bytes",
+          "DataType": "integer",
+          "AllowedValues": "0-"
+        },
+        {
+          "Name": "client-output-buffer-limit-normal-soft-seconds",
+          "Value": "0",
+          "Description": "Normal client output buffer soft limit in seconds",
+          "DataType": "integer",
+          "AllowedValues": "0-"
+        },
+        {
+          "Name": "tcp-keepalive",
+          "Value": "300",
+          "Description": "If non-zero, send ACKs every given number of seconds",
+          "DataType": "integer",
+          "AllowedValues": "0-"
+        },
+        {
+          "Name": "active-defrag-cycle-min",
+          "Value": "5",
+          "Description": "Minimal effort for defrag in CPU percentage",
+          "DataType": "integer",
+          "AllowedValues": "1-75"
+        },
+        {
+          "Name": "stream-node-max-bytes",
+          "Value": "4096",
+          "Description": "The maximum size of a single node in a stream in bytes",
+          "DataType": "integer",
+          "AllowedValues": "0-"
+        },
+        {
+          "Name": "stream-node-max-entries",
+          "Value": "100",
+          "Description": "The maximum number of items a single node in a stream can contain",
+          "DataType": "integer",
+          "AllowedValues": "0-"
+        },
+        {
+          "Name": "lazyfree-lazy-eviction",
+          "Value": "no",
+          "Description": "Perform an asynchronous delete on evictions",
+          "DataType": "string",
+          "AllowedValues": "yes,no"
+        },
+        {
+          "Name": "active-defrag-ignore-bytes",
+          "Value": "104857600",
+          "Description": "Minimum amount of fragmentation waste to start active defrag",
+          "DataType": "integer",
+          "AllowedValues": "1048576-"
+        },
+        {
+          "Name": "lazyfree-lazy-expire",
+          "Value": "no",
+          "Description": "Perform an asynchronous delete on expired keys",
+          "DataType": "string",
+          "AllowedValues": "yes,no"
+        },
+        {
+          "Name": "active-defrag-threshold-lower",
+          "Value": "10",
+          "Description": "Minimum percentage of fragmentation to start active defrag",
+          "DataType": "integer",
+          "AllowedValues": "1-100"
+        },
+        {
+          "Name": "active-defrag-cycle-max",
+          "Value": "75",
+          "Description": "Maximal effort for defrag in CPU percentage",
+          "DataType": "integer",
+          "AllowedValues": "1-75"
+        },
+        {
+          "Name": "lazyfree-lazy-server-del",
+          "Value": "no",
+          "Description": "Perform an asynchronous delete on key updates",
+          "DataType": "string",
+          "AllowedValues": "yes,no"
+        },
+        {
+          "Name": "slowlog-log-slower-than",
+          "Value": "10000",
+          "Description": "The execution time, in microseconds, to exceed in order for the command to get logged. Note that a negative number disables the slow log, while a value of zero forces the logging of every command",
+          "DataType": "integer",
+          "AllowedValues": "0-"
+        },
+        {
+          "Name": "hash-max-ziplist-entries",
+          "Value": "512",
+          "Description": "Determines the amount of memory used for hashes. Hashes with fewer than the specified number of entries are stored using a special encoding that saves space.",
+          "DataType": "integer",
+          "AllowedValues": "0-"
+        },
+        {
+          "Name": "hash-max-ziplist-value",
+          "Value": "64",
+          "Description": "Determines the amount of memory used for hashes. Hashes with entries that are smaller than the specified number of bytes are stored using a special encoding that saves space.",
+          "DataType": "integer",
+          "AllowedValues": "0-"
+        },
+        {
+          "Name": "set-max-intset-entries",
+          "Value": "512",
+          "Description": "The limit in the size of the set in order for the dataset to be compressed",
+          "DataType": "integer",
+          "AllowedValues": "0-"
+        },
+        {
+          "Name": "zset-max-ziplist-entries",
+          "Value": "128",
+          "Description": "Determines the amount of memory used for sorted sets. Sorted sets with fewer than the specified number of elements are stored using a special encoding that saves space.",
+          "DataType": "integer",
+          "AllowedValues": "0-"
+        },
+        {
+          "Name": "zset-max-ziplist-value",
+          "Value": "64",
+          "Description": "Determines the amount of memory used for sorted sets. Sorted sets with entries that are smaller than the specified number of bytes are stored using a special encoding that saves space.",
+          "DataType": "integer",
+          "AllowedValues": "0-"
+        },
+        {
+          "Name": "tracking-table-max-keys",
+          "Value": "1000000",
+          "Description": "The maximum number of keys allowed for the tracking table for client side caching",
+          "DataType": "integer",
+          "AllowedValues": "1-100000000"
+        },
+        {
+          "Name": "acllog-max-len",
+          "Value": "128",
+          "Description": "The maximum length of the ACL Log",
+          "DataType": "integer",
+          "AllowedValues": "1-10000"
+        },
+        {
+          "Name": "active-expire-effort",
+          "Value": "1",
+          "Description": "The amount of effort that redis uses to expire items in the active expiration job",
+          "DataType": "integer",
+          "AllowedValues": "1-10"
+        },
+        {
+          "Name": "lazyfree-lazy-user-del",
+          "Value": "no",
+          "Description": "Specifies whether the default behavior of DEL command acts the same as UNLINK",
+          "DataType": "string",
+          "AllowedValues": "yes,no"
+        },
+        {
+          "Name": "activedefrag",
+          "Value": "no",
+          "Description": "Enabled active memory defragmentation",
+          "DataType": "string",
+          "AllowedValues": "yes,no"
+        },
+        {
+          "Name": "maxclients",
+          "Value": "65000",
+          "Description": "The maximum number of clients that can be connected at one time. Non modifiable.",
+          "DataType": "integer",
+          "AllowedValues": "65000"
+        },
+        {
+          "Name": "client-query-buffer-limit",
+          "Value": "1073741824",
+          "Description": "Max size of a single client query buffer. Change takes place immediately.",
+          "DataType": "integer",
+          "AllowedValues": "1048576-1073741824"
+        },
+        {
+          "Name": "proto-max-bulk-len",
+          "Value": "536870912",
+          "Description": "Max size of a single element request. Change takes place immediately.",
+          "DataType": "integer",
+          "AllowedValues": "1048576-536870912"
+        }
+      ]
+    },
+    "memorydb_redis7": {
+      "minimumEngineVersion": "7.0.7",
+      "parameters": [
+        {
+          "Name": "acllog-max-len",
+          "Value": "128",
+          "Description": "The maximum length of the ACL Log",
+          "DataType": "integer",
+          "AllowedValues": "1-10000"
+        },
+        {
+          "Name": "activedefrag",
+          "Value": "no",
+          "Description": "Enabled active memory defragmentation",
+          "DataType": "string",
+          "AllowedValues": "yes,no"
+        },
+        {
+          "Name": "active-defrag-cycle-max",
+          "Value": "75",
+          "Description": "Maximal effort for defrag in CPU percentage",
+          "DataType": "integer",
+          "AllowedValues": "1-75"
+        },
+        {
+          "Name": "active-defrag-cycle-min",
+          "Value": "5",
+          "Description": "Minimal effort for defrag in CPU percentage",
+          "DataType": "integer",
+          "AllowedValues": "1-75"
+        },
+        {
+          "Name": "active-defrag-ignore-bytes",
+          "Value": "104857600",
+          "Description": "Minimum amount of fragmentation waste to start active defrag",
+          "DataType": "integer",
+          "AllowedValues": "1048576-"
+        },
+        {
+          "Name": "active-defrag-max-scan-fields",
+          "Value": "1000",
+          "Description": "Maximum number of set/hash/zset/list fields that will be processed from the main dictionary scan",
+          "DataType": "integer",
+          "AllowedValues": "1-1000000"
+        },
+        {
+          "Name": "active-defrag-threshold-lower",
+          "Value": "10",
+          "Description": "Minimum percentage of fragmentation to start active defrag",
+          "DataType": "integer",
+          "AllowedValues": "1-100"
+        },
+        {
+          "Name": "active-defrag-threshold-upper",
+          "Value": "100",
+          "Description": "Maximum percentage of fragmentation at which we use maximum effort",
+          "DataType": "integer",
+          "AllowedValues": "1-100"
+        },
+        {
+          "Name": "active-expire-effort",
+          "Value": "1",
+          "Description": "The amount of effort that redis uses to expire items in the active expiration job",
+          "DataType": "integer",
+          "AllowedValues": "1-10"
+        },
+        {
+          "Name": "client-output-buffer-limit-normal-hard-limit",
+          "Value": "0",
+          "Description": "Normal client output buffer hard limit in bytes",
+          "DataType": "integer",
+          "AllowedValues": "0-"
+        },
+        {
+          "Name": "client-output-buffer-limit-normal-soft-limit",
+          "Value": "0",
+          "Description": "Normal client output buffer soft limit in bytes",
+          "DataType": "integer",
+          "AllowedValues": "0-"
+        },
+        {
+          "Name": "client-output-buffer-limit-normal-soft-seconds",
+          "Value": "0",
+          "Description": "Normal client output buffer soft limit in seconds",
+          "DataType": "integer",
+          "AllowedValues": "0-"
+        },
+        {
+          "Name": "client-output-buffer-limit-pubsub-hard-limit",
+          "Value": "33554432",
+          "Description": "Pubsub client output buffer hard limit in bytes",
+          "DataType": "integer",
+          "AllowedValues": "0-"
+        },
+        {
+          "Name": "client-output-buffer-limit-pubsub-soft-limit",
+          "Value": "8388608",
+          "Description": "Pubsub client output buffer soft limit in bytes",
+          "DataType": "integer",
+          "AllowedValues": "0-"
+        },
+        {
+          "Name": "client-output-buffer-limit-pubsub-soft-seconds",
+          "Value": "60",
+          "Description": "Pubsub client output buffer soft limit in seconds",
+          "DataType": "integer",
+          "AllowedValues": "0-"
+        },
+        {
+          "Name": "hash-max-listpack-entries",
+          "Value": "512",
+          "Description": "The maximum number of hash entries in order for the dataset to be compressed",
+          "DataType": "integer",
+          "AllowedValues": "0-"
+        },
+        {
+          "Name": "hash-max-listpack-value",
+          "Value": "64",
+          "Description": "The threshold of biggest hash entries in order for the dataset to be compressed",
+          "DataType": "integer",
+          "AllowedValues": "0-"
+        },
+        {
+          "Name": "hll-sparse-max-bytes",
+          "Value": "3000",
+          "Description": "HyperLogLog sparse representation bytes limit",
+          "DataType": "integer",
+          "AllowedValues": "1-16000"
+        },
+        {
+          "Name": "latency-tracking",
+          "Value": "no",
+          "Description": "Track the per command latencies and enable exporting the percentile distribution via the INFO latencystats command and cumulative latency distributions (histograms) via the LATENCY command.",
+          "DataType": "string",
+          "AllowedValues": "yes,no"
+        },
+        {
+          "Name": "lazyfree-lazy-eviction",
+          "Value": "no",
+          "Description": "Perform an asynchronous delete on evictions",
+          "DataType": "string",
+          "AllowedValues": "yes,no"
+        },
+        {
+          "Name": "lazyfree-lazy-expire",
+          "Value": "no",
+          "Description": "Perform an asynchronous delete on expired keys",
+          "DataType": "string",
+          "AllowedValues": "yes,no"
+        },
+        {
+          "Name": "lazyfree-lazy-server-del",
+          "Value": "no",
+          "Description": "Perform an asynchronous delete on key updates",
+          "DataType": "string",
+          "AllowedValues": "yes,no"
+        },
+        {
+          "Name": "lazyfree-lazy-user-del",
+          "Value": "no",
+          "Description": "Specifies whether the default behavior of DEL command acts the same as UNLINK",
+          "DataType": "string",
+          "AllowedValues": "yes,no"
+        },
+        {
+          "Name": "lfu-decay-time",
+          "Value": "1",
+          "Description": "The amount of time in minutes to decrement the key counter for LFU eviction policyd",
+          "DataType": "integer",
+          "AllowedValues": "0-"
+        },
+        {
+          "Name": "lfu-log-factor",
+          "Value": "10",
+          "Description": "The log factor for incrementing key counter for LFU eviction policy",
+          "DataType": "integer",
+          "AllowedValues": "1-"
+        },
+        {
+          "Name": "list-compress-depth",
+          "Value": "0",
+          "Description": "Number of quicklist ziplist nodes from each side of the list to exclude from compression. The head and tail of the list are always uncompressed for fast push/pop operations",
+          "DataType": "integer",
+          "AllowedValues": "0-"
+        },
+        {
+          "Name": "maxmemory-policy",
+          "Value": "noeviction",
+          "Description": "Max memory policy",
+          "DataType": "string",
+          "AllowedValues": "volatile-lru,allkeys-lru,volatile-lfu,allkeys-lfu,volatile-random,allkeys-random,volatile-ttl,noeviction"
+        },
+        {
+          "Name": "maxmemory-samples",
+          "Value": "3",
+          "Description": "Max memory samples",
+          "DataType": "integer",
+          "AllowedValues": "1-"
+        },
+        {
+          "Name": "notify-keyspace-events",
+          "Description": "The keyspace events for Redis to notify Pub/Sub clients about. By default all notifications are disabled",
+          "DataType": "string"
+        },
+        {
+          "Name": "search-enabled",
+          "Value": "no",
+          "Description": "When set to yes, it enables search capabilities.",
+          "DataType": "string",
+          "AllowedValues": "yes,no"
+        },
+        {
+          "Name": "search-query-timeout-ms",
+          "Value": "10000",
+          "Description": "The maximum amount of time in milliseconds that a search query is allowed to run.",
+          "DataType": "integer",
+          "AllowedValues": "1-60000"
+        },
+        {
+          "Name": "set-max-intset-entries",
+          "Value": "512",
+          "Description": "The limit in the size of the set in order for the dataset to be compressed",
+          "DataType": "integer",
+          "AllowedValues": "0-"
+        },
+        {
+          "Name": "slowlog-log-slower-than",
+          "Value": "10000",
+          "Description": "The execution time, in microseconds, to exceed in order for the command to get logged. Note that a negative number disables the slow log, while a value of zero forces the logging of every command",
+          "DataType": "integer",
+          "AllowedValues": "-"
+        },
+        {
+          "Name": "slowlog-max-len",
+          "Value": "128",
+          "Description": "The length of the slow log. There is no limit to this length. Just be aware that it will consume memory. You can reclaim memory used by the slow log with SLOWLOG RESET.",
+          "DataType": "integer",
+          "AllowedValues": "0-"
+        },
+        {
+          "Name": "stream-node-max-bytes",
+          "Value": "4096",
+          "Description": "The maximum size of a single node in a stream in bytes",
+          "DataType": "integer",
+          "AllowedValues": "0-"
+        },
+        {
+          "Name": "stream-node-max-entries",
+          "Value": "100",
+          "Description": "The maximum number of items a single node in a stream can contain",
+          "DataType": "integer",
+          "AllowedValues": "0-"
+        },
+        {
+          "Name": "tcp-keepalive",
+          "Value": "300",
+          "Description": "If non-zero, send ACKs every given number of seconds",
+          "DataType": "integer",
+          "AllowedValues": "0-"
+        },
+        {
+          "Name": "timeout",
+          "Value": "0",
+          "Description": "Close connection if client is idle for a given number of seconds, or never if 0",
+          "DataType": "integer",
+          "AllowedValues": "0,20-"
+        },
+        {
+          "Name": "tracking-table-max-keys",
+          "Value": "1000000",
+          "Description": "The maximum number of keys allowed for the tracking table for client side caching",
+          "DataType": "integer",
+          "AllowedValues": "1-100000000"
+        },
+        {
+          "Name": "zset-max-listpack-entries",
+          "Value": "128",
+          "Description": "The maximum number of sorted set entries in order for the dataset to be compressed",
+          "DataType": "integer",
+          "AllowedValues": "0-"
+        },
+        {
+          "Name": "zset-max-listpack-value",
+          "Value": "64",
+          "Description": "The threshold of biggest sorted set entries in order for the dataset to be compressed",
+          "DataType": "integer",
+          "AllowedValues": "0-"
+        }
+      ]
+    },
+    "memorydb_valkey7": {
+      "minimumEngineVersion": "7.2.6",
+      "parameters": [
+        {
+          "Name": "acllog-max-len",
+          "Value": "128",
+          "Description": "The maximum length of the ACL Log",
+          "DataType": "integer",
+          "AllowedValues": "1-10000"
+        },
+        {
+          "Name": "activedefrag",
+          "Value": "no",
+          "Description": "Enabled active memory defragmentation",
+          "DataType": "string",
+          "AllowedValues": "yes,no"
+        },
+        {
+          "Name": "active-defrag-cycle-max",
+          "Value": "75",
+          "Description": "Maximal effort for defrag in CPU percentage",
+          "DataType": "integer",
+          "AllowedValues": "1-75"
+        },
+        {
+          "Name": "active-defrag-cycle-min",
+          "Value": "5",
+          "Description": "Minimal effort for defrag in CPU percentage",
+          "DataType": "integer",
+          "AllowedValues": "1-75"
+        },
+        {
+          "Name": "active-defrag-ignore-bytes",
+          "Value": "104857600",
+          "Description": "Minimum amount of fragmentation waste to start active defrag",
+          "DataType": "integer",
+          "AllowedValues": "1048576-"
+        },
+        {
+          "Name": "active-defrag-max-scan-fields",
+          "Value": "1000",
+          "Description": "Maximum number of set/hash/zset/list fields that will be processed from the main dictionary scan",
+          "DataType": "integer",
+          "AllowedValues": "1-1000000"
+        },
+        {
+          "Name": "active-defrag-threshold-lower",
+          "Value": "10",
+          "Description": "Minimum percentage of fragmentation to start active defrag",
+          "DataType": "integer",
+          "AllowedValues": "1-100"
+        },
+        {
+          "Name": "active-defrag-threshold-upper",
+          "Value": "100",
+          "Description": "Maximum percentage of fragmentation at which we use maximum effort",
+          "DataType": "integer",
+          "AllowedValues": "1-100"
+        },
+        {
+          "Name": "active-expire-effort",
+          "Value": "1",
+          "Description": "The amount of effort that redis uses to expire items in the active expiration job",
+          "DataType": "integer",
+          "AllowedValues": "1-10"
+        },
+        {
+          "Name": "client-output-buffer-limit-normal-hard-limit",
+          "Value": "0",
+          "Description": "Normal client output buffer hard limit in bytes",
+          "DataType": "integer",
+          "AllowedValues": "0-"
+        },
+        {
+          "Name": "client-output-buffer-limit-normal-soft-limit",
+          "Value": "0",
+          "Description": "Normal client output buffer soft limit in bytes",
+          "DataType": "integer",
+          "AllowedValues": "0-"
+        },
+        {
+          "Name": "client-output-buffer-limit-normal-soft-seconds",
+          "Value": "0",
+          "Description": "Normal client output buffer soft limit in seconds",
+          "DataType": "integer",
+          "AllowedValues": "0-"
+        },
+        {
+          "Name": "client-output-buffer-limit-pubsub-hard-limit",
+          "Value": "33554432",
+          "Description": "Pubsub client output buffer hard limit in bytes",
+          "DataType": "integer",
+          "AllowedValues": "0-"
+        },
+        {
+          "Name": "client-output-buffer-limit-pubsub-soft-limit",
+          "Value": "8388608",
+          "Description": "Pubsub client output buffer soft limit in bytes",
+          "DataType": "integer",
+          "AllowedValues": "0-"
+        },
+        {
+          "Name": "client-output-buffer-limit-pubsub-soft-seconds",
+          "Value": "60",
+          "Description": "Pubsub client output buffer soft limit in seconds",
+          "DataType": "integer",
+          "AllowedValues": "0-"
+        },
+        {
+          "Name": "hash-max-listpack-entries",
+          "Value": "512",
+          "Description": "The maximum number of hash entries in order for the dataset to be compressed",
+          "DataType": "integer",
+          "AllowedValues": "0-"
+        },
+        {
+          "Name": "hash-max-listpack-value",
+          "Value": "64",
+          "Description": "The threshold of biggest hash entries in order for the dataset to be compressed",
+          "DataType": "integer",
+          "AllowedValues": "0-"
+        },
+        {
+          "Name": "hll-sparse-max-bytes",
+          "Value": "3000",
+          "Description": "HyperLogLog sparse representation bytes limit",
+          "DataType": "integer",
+          "AllowedValues": "1-16000"
+        },
+        {
+          "Name": "latency-tracking",
+          "Value": "no",
+          "Description": "Track the per command latencies and enable exporting the percentile distribution via the INFO latencystats command and cumulative latency distributions (histograms) via the LATENCY command.",
+          "DataType": "string",
+          "AllowedValues": "yes,no"
+        },
+        {
+          "Name": "lazyfree-lazy-eviction",
+          "Value": "no",
+          "Description": "Perform an asynchronous delete on evictions",
+          "DataType": "string",
+          "AllowedValues": "yes,no"
+        },
+        {
+          "Name": "lazyfree-lazy-expire",
+          "Value": "no",
+          "Description": "Perform an asynchronous delete on expired keys",
+          "DataType": "string",
+          "AllowedValues": "yes,no"
+        },
+        {
+          "Name": "lazyfree-lazy-server-del",
+          "Value": "no",
+          "Description": "Perform an asynchronous delete on key updates",
+          "DataType": "string",
+          "AllowedValues": "yes,no"
+        },
+        {
+          "Name": "lazyfree-lazy-user-del",
+          "Value": "no",
+          "Description": "Specifies whether the default behavior of DEL command acts the same as UNLINK",
+          "DataType": "string",
+          "AllowedValues": "yes,no"
+        },
+        {
+          "Name": "lfu-decay-time",
+          "Value": "1",
+          "Description": "The amount of time in minutes to decrement the key counter for LFU eviction policyd",
+          "DataType": "integer",
+          "AllowedValues": "0-"
+        },
+        {
+          "Name": "lfu-log-factor",
+          "Value": "10",
+          "Description": "The log factor for incrementing key counter for LFU eviction policy",
+          "DataType": "integer",
+          "AllowedValues": "1-"
+        },
+        {
+          "Name": "list-compress-depth",
+          "Value": "0",
+          "Description": "Number of quicklist ziplist nodes from each side of the list to exclude from compression. The head and tail of the list are always uncompressed for fast push/pop operations",
+          "DataType": "integer",
+          "AllowedValues": "0-"
+        },
+        {
+          "Name": "maxmemory-policy",
+          "Value": "noeviction",
+          "Description": "Max memory policy",
+          "DataType": "string",
+          "AllowedValues": "volatile-lru,allkeys-lru,volatile-lfu,allkeys-lfu,volatile-random,allkeys-random,volatile-ttl,noeviction"
+        },
+        {
+          "Name": "maxmemory-samples",
+          "Value": "3",
+          "Description": "Max memory samples",
+          "DataType": "integer",
+          "AllowedValues": "1-"
+        },
+        {
+          "Name": "notify-keyspace-events",
+          "Description": "The keyspace events for Redis to notify Pub/Sub clients about. By default all notifications are disabled",
+          "DataType": "string"
+        },
+        {
+          "Name": "search-enabled",
+          "Value": "no",
+          "Description": "When set to yes, it enables search capabilities.",
+          "DataType": "string",
+          "AllowedValues": "yes,no"
+        },
+        {
+          "Name": "search-query-timeout-ms",
+          "Value": "10000",
+          "Description": "The maximum amount of time in milliseconds that a search query is allowed to run.",
+          "DataType": "integer",
+          "AllowedValues": "1-60000"
+        },
+        {
+          "Name": "set-max-intset-entries",
+          "Value": "512",
+          "Description": "The limit in the size of the set in order for the dataset to be compressed",
+          "DataType": "integer",
+          "AllowedValues": "0-"
+        },
+        {
+          "Name": "slowlog-log-slower-than",
+          "Value": "10000",
+          "Description": "The execution time, in microseconds, to exceed in order for the command to get logged. Note that a negative number disables the slow log, while a value of zero forces the logging of every command",
+          "DataType": "integer",
+          "AllowedValues": "-"
+        },
+        {
+          "Name": "slowlog-max-len",
+          "Value": "128",
+          "Description": "The length of the slow log. There is no limit to this length. Just be aware that it will consume memory. You can reclaim memory used by the slow log with SLOWLOG RESET.",
+          "DataType": "integer",
+          "AllowedValues": "0-"
+        },
+        {
+          "Name": "stream-node-max-bytes",
+          "Value": "4096",
+          "Description": "The maximum size of a single node in a stream in bytes",
+          "DataType": "integer",
+          "AllowedValues": "0-"
+        },
+        {
+          "Name": "stream-node-max-entries",
+          "Value": "100",
+          "Description": "The maximum number of items a single node in a stream can contain",
+          "DataType": "integer",
+          "AllowedValues": "0-"
+        },
+        {
+          "Name": "tcp-keepalive",
+          "Value": "300",
+          "Description": "If non-zero, send ACKs every given number of seconds",
+          "DataType": "integer",
+          "AllowedValues": "0-"
+        },
+        {
+          "Name": "timeout",
+          "Value": "0",
+          "Description": "Close connection if client is idle for a given number of seconds, or never if 0",
+          "DataType": "integer",
+          "AllowedValues": "0,20-"
+        },
+        {
+          "Name": "tracking-table-max-keys",
+          "Value": "1000000",
+          "Description": "The maximum number of keys allowed for the tracking table for client side caching",
+          "DataType": "integer",
+          "AllowedValues": "1-100000000"
+        },
+        {
+          "Name": "zset-max-listpack-entries",
+          "Value": "128",
+          "Description": "The maximum number of sorted set entries in order for the dataset to be compressed",
+          "DataType": "integer",
+          "AllowedValues": "0-"
+        },
+        {
+          "Name": "zset-max-listpack-value",
+          "Value": "64",
+          "Description": "The threshold of biggest sorted set entries in order for the dataset to be compressed",
+          "DataType": "integer",
+          "AllowedValues": "0-"
+        }
+      ]
+    }
+  }
+}

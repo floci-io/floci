@@ -1568,6 +1568,17 @@ class RdsCfnProvisionerTest {
     }
 
     @Test
+    void aDbClusterParameterGroupWithoutParametersIsRefused() {
+        StackResource r = provision("Cpg", "AWS::RDS::DBClusterParameterGroup", """
+                {"DBClusterParameterGroupName":"my-cpg","Family":"aurora-postgresql16","Description":"params"}
+                """);
+
+        assertEquals("CREATE_FAILED", r.getStatus());
+        assertEquals("Model validation failed (#: required key [Parameters] not found)", r.getStatusReason());
+        verify(rdsService, never()).createDbClusterParameterGroup(any(), any(), any(), any());
+    }
+
+    @Test
     void parametersThatAreNoMapAreRefusedBeforeTheGroupIsCreated() {
         StackResource r = provision("Pg", "AWS::RDS::DBParameterGroup", """
                 {"DBParameterGroupName":"my-pg","Family":"postgres16","Description":"params",
@@ -1664,7 +1675,8 @@ class RdsCfnProvisionerTest {
         when(rdsService.getDbClusterParameterGroup("my-cpg", "us-east-1")).thenReturn(existing);
 
         StackResource r = provisionUpdate("Cpg", "AWS::RDS::DBClusterParameterGroup", """
-                {"DBClusterParameterGroupName":"my-cpg","Family":"aurora-postgresql16","Description":"params"}
+                {"DBClusterParameterGroupName":"my-cpg","Family":"aurora-postgresql16","Description":"params",
+                 "Parameters":{}}
                 """, "my-cpg");
 
         assertEquals("my-cpg", r.getPhysicalId());

@@ -256,11 +256,12 @@ public class GlueJsonHandler {
                 String nextToken = Pagination.parseNextToken(request, "NextToken", "InvalidInputException");
                 String dbName = JsonNodes.asText(request.get("DatabaseName"));
                 String expression = Pagination.parseNextToken(request, "Expression", "InvalidInputException");
+                GlueTableProjection projection = GlueTableProjection.of(request.get("AttributesToGet"));
                 String catalogId = JsonNodes.asText(request.path("CatalogId"), null);
                 GlueService.Page<Table> page = catalogService.isDefaultCatalog(catalogId)
                         ? glueService.getTables(dbName, expression, maxResults, nextToken)
                         : catalogService.getTables(catalogId, dbName, maxResults, nextToken, region);
-                List<Table> tables = page.items().stream().map(GlueService::withReadDefaults).toList();
+                List<Object> tables = page.items().stream().map(projection::apply).toList();
                 yield Response.ok(pageResponse("TableList", tables, page.nextToken())).build();
             }
             case "UpdateTable" -> {

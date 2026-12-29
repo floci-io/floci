@@ -325,7 +325,6 @@ AWS::Events::EventBus	LogConfig	rejected with a ValidationError, not supported b
 AWS::IAM::Role	MaxSigninSessionDuration	accepted and ignored
 AWS::IAM::User	LoginProfile	documented as ignored (docs/services/cloudformation.md, IAM)
 AWS::KMS::Key	BypassPolicyLockoutSafetyCheck	accepted and ignored
-AWS::KMS::Key	PendingWindowInDays	accepted and ignored
 AWS::Kinesis::Stream	DesiredShardLevelMetrics	accepted and ignored
 AWS::Kinesis::Stream	MaxRecordSizeInKiB	accepted and ignored
 AWS::Kinesis::Stream	RecordDistributionStrategy	accepted and ignored
@@ -563,6 +562,7 @@ AWS::S3Tables::TableBucket	MetricsConfiguration	accepted and ignored, as the S3T
 AWS::S3Tables::TableBucket	ReplicationConfiguration	accepted and ignored, as the S3TablesCfnProvisioner javadoc records
 AWS::S3Tables::TableBucket	StorageClassConfiguration	accepted and ignored, as the S3TablesCfnProvisioner javadoc records
 AWS::S3Tables::TableBucket	UnreferencedFileRemoval	accepted and ignored, as the S3TablesCfnProvisioner javadoc records
+AWS::SES::ConfigurationSet	ContactListOptions	accepted and ignored
 AWS::SNS::Subscription	DeliveryPolicy	accepted and ignored
 AWS::SNS::Subscription	Region	accepted and ignored
 AWS::SNS::Subscription	ReplayPolicy	accepted and ignored

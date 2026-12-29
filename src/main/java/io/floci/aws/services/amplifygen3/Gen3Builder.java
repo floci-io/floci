@@ -32,8 +32,6 @@ public class Gen3Builder {
     // Amplify User Guide, "Service quotas" (the longest build) and the scopes of variables a build has.
     private static final Duration TIMEOUT = Duration.ofHours(1);
     private static final Set<String> BUILD_SCOPES = Set.of("BUILD", "ALL");
-    /** What an adapter describes the server of an app with. */
-    private static final String MANIFEST = "deployment-manifest.json";
     private static final int LINES_PER_PUT = 10_000;
 
     private final BuildContainers containers;
@@ -125,10 +123,6 @@ public class Gen3Builder {
             throw new BuildException("BUILD_FAILED", e.getMessage(), e);
         } finally {
             containers.remove(build);
-        }
-        if (Files.exists(site.resolve(MANIFEST))) {
-            throw new BuildException("INTERNAL_SERVICE_ERROR", "The build made an app with a server ("
-                    + MANIFEST + "), which Floci does not run yet.", null);
         }
         if (Files.exists(file) && !Files.exists(site.resolve(Gen3SiteRules.FILE))) {
             // The rules of the site, which are read with its files.

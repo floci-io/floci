@@ -29,6 +29,7 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -157,6 +158,7 @@ class EmrTlsCertificatesTest {
                 "usr/share/aws/emr/security/conf/keystore.jks", "usr/share/aws/emr/security/conf/truststore.jks",
                 "usr/share/aws/emr/security/conf/ssl-server.xml", "usr/share/aws/emr/security/conf/ssl-client.xml",
                 "usr/share/aws/emr/security/conf/spark-history-ssl.conf",
+                "usr/share/aws/emr/security/conf/hiveserver2-ssl.xml",
                 "emr/instance-controller/emr-encryption/privateKey.pem",
                 "emr/instance-controller/emr-encryption/certificateChain.pem"), new ArrayList<>(entries.keySet()));
         Map<String, String> files = certificateFiles();
@@ -170,6 +172,8 @@ class EmrTlsCertificatesTest {
         history.load(new StringReader(new String(entries.get("usr/share/aws/emr/security/conf/spark-history-ssl.conf"),
                 StandardCharsets.UTF_8)));
         assertEquals(EmrTlsCertificates.sparkHistory(stores.sslServer()), history);
+        assertArrayEquals(EmrTlsCertificates.siteFile(EmrTlsCertificates.hiveServer2(stores.sslServer())),
+                entries.get("usr/share/aws/emr/security/conf/hiveserver2-ssl.xml"));
         assertArrayEquals(stores.keyStore(), entries.get("usr/share/aws/emr/security/conf/keystore.jks"));
         String server = new String(entries.get("usr/share/aws/emr/security/conf/ssl-server.xml"),
                 StandardCharsets.UTF_8);
@@ -203,6 +207,25 @@ class EmrTlsCertificatesTest {
         Map<String, String> untrusting = EmrTlsCertificates.sparkHistory(EmrTlsCertificates.stores(LOCATION,
                 ZipFixtures.zipOf(files), Map.of(), Map.of()).sslServer());
         assertFalse(untrusting.containsKey("spark.ssl.historyServer.trustStore"), untrusting.toString());
+    }
+
+    @Test
+    void aClustersHiveServer2ServesTlsWithTheKeyStoreItsSslServerXmlNamesForItsThriftServiceAndItsWebInterface()
+            throws Exception {
+        EmrTlsCertificates.Stores stores = EmrTlsCertificates.stores(LOCATION, certificatesZip(),
+                Map.of("ssl.server.keystore.location", "/etc/own/keystore.jks"), Map.of());
+        String password = stores.sslServer().get("ssl.server.keystore.password");
+
+        Map<String, String> hive = EmrTlsCertificates.hiveServer2(stores.sslServer());
+
+        // The cluster's own store among them, its hadoop-ssl-server's.
+        assertEquals(List.of("hive.server2.keystore.path", "hive.server2.keystore.password",
+                "hive.server2.webui.keystore.path", "hive.server2.webui.keystore.password"),
+                new ArrayList<>(hive.keySet()));
+        assertEquals(List.of("/etc/own/keystore.jks", password, "/etc/own/keystore.jks", password),
+                new ArrayList<>(hive.values()));
+        // Hive opens the store and its key with that one password.
+        assertNotNull(load(stores.keyStore(), password).getKey("emr", password.toCharArray()));
     }
 
     @Test

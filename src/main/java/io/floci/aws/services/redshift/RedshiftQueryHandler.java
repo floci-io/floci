@@ -648,6 +648,23 @@ public class RedshiftQueryHandler {
                     .build();
             return Response.ok(xml).type(MediaType.APPLICATION_XML).build();
         }
+        case "ModifyIntegration" -> {
+            Integration integration = service.modifyIntegration(
+                    params.getFirst("IntegrationArn"),
+                    params.getFirst("IntegrationName"),
+                    params.getFirst("Description"));
+            String xml = new XmlBuilder()
+                    .start("ModifyIntegrationResponse")
+                      .start("ModifyIntegrationResult")
+                        .raw(buildIntegrationXml(integration, false))
+                      .end("ModifyIntegrationResult")
+                      .start("ResponseMetadata")
+                        .elem("RequestId", "test-req-id")
+                      .end("ResponseMetadata")
+                    .end("ModifyIntegrationResponse")
+                    .build();
+            return Response.ok(xml).type(MediaType.APPLICATION_XML).build();
+        }
         case "DeleteIntegration" -> {
             Integration integration = service.deleteIntegration(params.getFirst("IntegrationArn"));
             if (zeroEtlConsumer != null) {

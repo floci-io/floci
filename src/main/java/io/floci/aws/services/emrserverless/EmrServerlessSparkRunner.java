@@ -557,6 +557,11 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
      */
     public static final String SECURITY_CONF = "/usr/share/aws/emr/security/conf";
     /**
+     * The file in {@link #SECURITY_CONF} of the key store settings a cluster's HiveServer2 serves TLS with, a Hadoop
+     * {@code *-site.xml}, which a HiveServer2's own hive-site.xml includes where its run holds it.
+     */
+    public static final String HIVE_SERVER2_SSL_SITE = SECURITY_CONF + "/hiveserver2-ssl.xml";
+    /**
      * Where an EMR cluster's image with Hive keeps its Hive image's Hadoop configuration, which puts Tez on the class
      * path, apart from the one its other steps' Hadoop reads; Hive runs with it where an image has it.
      */
@@ -589,8 +594,9 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
     // of the cluster's certificates where its run holds them (Storage#certificates), and a step on a cluster finds SUDO
     // and AWS first on its PATH, as a Spark step does. A job with HIVE_SITE_VARIABLE set reads a copy of Hive's
     // configuration whose hive-site.xml has its properties after the image's, which it includes by its absolute path,
-    // and whose tez-site.xml has them after Tez's: Hive's configuration folder comes first on its class path, so that
-    // file is the one Tez reads, last, over the session's settings from hive-site.xml, where a --hiveconf's would stay.
+    // and after the key store settings of a cluster's HiveServer2 (HIVE_SERVER2_SSL_SITE) where its run holds them, and
+    // whose tez-site.xml has them after Tez's: Hive's configuration folder comes first on its class path, so that file
+    // is the one Tez reads, last, over the session's settings from hive-site.xml, where a --hiveconf's would stay.
     private static final String HIVE_WRAPPER = String.join("\n",
             "host=$(hostname)",
             "export CLIENT_AM_BIND_ADDRESS=0.0.0.0 TASK_AM_BIND_ADDRESS=0.0.0.0 SHUFFLE_BIND_ADDRESS=0.0.0.0",
@@ -609,7 +615,9 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
             "  mkdir -p " + HIVE_CONF + " && cp -rL \"$hive_conf/.\" " + HIVE_CONF + " || exit",
             "  for site in \"$hive_conf/hive-site.xml\" \"${TEZ_CONF_DIR:-/etc/tez/conf}/tez-site.xml\"; do",
             "    include=; [ ! -f \"$site\" ] || include=\"<xi:include href=\\\"file://$site\\\"/>\"",
-            "    " + siteFile("\"$include\"", "\"$" + HIVE_SITE_VARIABLE + "\"",
+            "    tls=; [ \"$site\" != \"$hive_conf/hive-site.xml\" ] || [ ! -f " + HIVE_SERVER2_SSL_SITE
+                    + " ] || tls=\"<xi:include href=\\\"file://" + HIVE_SERVER2_SSL_SITE + "\\\"/>\"",
+            "    " + siteFile("\"$include\" \"$tls\"", "\"$" + HIVE_SITE_VARIABLE + "\"",
                     HIVE_CONF + "/\"$(basename \"$site\")\"") + " || exit",
             "  done",
             "  export HIVE_CONF_DIR=" + HIVE_CONF,

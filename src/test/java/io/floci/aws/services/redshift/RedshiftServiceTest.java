@@ -1312,6 +1312,99 @@ class RedshiftServiceTest {
                 error.getMessage());
     }
 
+    private static final String INTEGRATION_ARN_PREFIX = "arn:aws:redshift:us-east-1:111111111111:integration:";
+
+    @Test
+    void modifyIntegrationChangesOnlyTheMembersTheRequestCarries() {
+        Integration integration = storedIntegration("one", "orders");
+        integration.setDescription("first");
+        when(integrationBackend.scan(any())).thenReturn(List.of(integration));
+
+        Integration renamed = service.modifyIntegration(integration.getIntegrationArn(), "orders-v2", null);
+        assertEquals("orders-v2", renamed.getIntegrationName());
+        assertEquals("first", renamed.getDescription());
+
+        Integration described = service.modifyIntegration(integration.getIntegrationArn(), null, "second");
+        assertEquals("orders-v2", described.getIntegrationName());
+        assertEquals("second", described.getDescription());
+        assertEquals("active", described.getStatus());
+        verify(integrationBackend, times(2)).put("one", integration);
+    }
+
+    @Test
+    void modifyIntegrationRefusesANameAnotherIntegrationHoldsButNotItsOwn() {
+        Integration orders = storedIntegration("one", "orders");
+        Integration lake = storedIntegration("two", "lake");
+        when(integrationBackend.scan(any())).thenReturn(List.of(orders, lake));
+
+        AwsException taken = assertThrows(AwsException.class,
+                () -> service.modifyIntegration(orders.getIntegrationArn(), "lake", null));
+
+        assertEquals("IntegrationAlreadyExistsFault", taken.getErrorCode());
+        assertEquals(400, taken.getHttpStatus());
+        assertEquals("orders", orders.getIntegrationName());
+        assertEquals("orders", service.modifyIntegration(orders.getIntegrationArn(), "orders", null)
+                .getIntegrationName());
+    }
+
+    @Test
+    void modifyIntegrationChecksItsMembersAndItsArn() {
+        Integration orders = storedIntegration("one", "orders");
+        String arn = orders.getIntegrationArn();
+        RedshiftService west = serviceIn("eu-west-1");
+
+        for (Executable call : List.<Executable>of(
+                () -> service.modifyIntegration(null, "renamed", null),
+                () -> service.modifyIntegration(arn, "", null),
+                () -> service.modifyIntegration(arn, "1-leading-digit", null),
+                () -> service.modifyIntegration(arn, "a".repeat(64), null),
+                () -> service.modifyIntegration(arn, null, "d".repeat(1001)))) {
+            assertEquals("InvalidParameterValue", assertThrows(AwsException.class, call).getErrorCode());
+        }
+        for (Executable call : List.<Executable>of(
+                () -> service.modifyIntegration(INTEGRATION_ARN_PREFIX + "missing", "renamed", null),
+                () -> west.modifyIntegration(arn, "renamed", null))) {
+            AwsException missing = assertThrows(AwsException.class, call);
+            assertEquals("IntegrationNotFoundFault", missing.getErrorCode());
+            assertEquals(404, missing.getHttpStatus());
+        }
+        assertEquals("orders", orders.getIntegrationName());
+        verify(integrationBackend, never()).put(any(), any());
+    }
+
+    @Test
+    void anIntegrationIsTaggedUntaggedAndListedByItsArn() {
+        Integration orders = storedIntegration("one", "orders");
+        String arn = orders.getIntegrationArn();
+        when(integrationBackend.scan(any())).thenReturn(List.of(orders));
+
+        service.createTags(arn, Map.of("env", "dev", "team", "data"));
+        service.deleteTags(arn, List.of("team"));
+
+        assertEquals(Map.of("env", "dev"), service.listTagsForResource(arn));
+        assertEquals(List.of(new RedshiftService.TaggedResource(arn, "integration", "env", "dev")),
+                service.describeTags(null, "integration", null));
+        assertEquals(List.of(new RedshiftService.TaggedResource(arn, "integration", "env", "dev")),
+                service.describeTags(arn, null, null));
+        AwsException missing = assertThrows(AwsException.class,
+                () -> service.createTags(INTEGRATION_ARN_PREFIX + "missing", Map.of("k", "v")));
+        assertEquals("ResourceNotFoundFault", missing.getErrorCode());
+        assertEquals(404, missing.getHttpStatus());
+    }
+
+    /** An active integration stored under {@code id}, which is also the id its ARN ends in. */
+    private Integration storedIntegration(String id, String name) {
+        Integration integration = new Integration();
+        integration.setIntegrationArn(INTEGRATION_ARN_PREFIX + id);
+        integration.setIntegrationName(name);
+        integration.setStatus("active");
+        Set<String> keys = new HashSet<>(integrationBackend.keys());
+        keys.add(id);
+        when(integrationBackend.keys()).thenReturn(keys);
+        when(integrationBackend.get(id)).thenReturn(Optional.of(integration));
+        return integration;
+    }
+
     private static final String BUCKET_ARN = "arn:aws:s3:::lake-bucket";
 
     @ParameterizedTest

@@ -3546,14 +3546,15 @@ def test_every_namespace_read_gives_the_keys_a_member_of_its_types_shape_names(m
     monkeypatch.setattr(r, "load_models", lambda data, clients: {"ram": model})
     monkeypatch.setattr(r, "ID_TARGETS", {"ec2": ()})
     monkeypatch.setattr(r, "RECORD_KEY_SOURCES", {})
+    monkeypatch.setattr(r, "ROW_KEY_SOURCES", ())
     document = {"Name": "ram", "ConditionKeys": [], "Resources": [
         {"Name": "resource-share", "ARNFormats": ["arn:${Partition}:ram:${Region}:${Account}:resource-share/${Id}"],
          "ConditionKeys": ["aws:ResourceTag/${TagKey}", "ram:ResourceShareName",
                            "ram:RetainSharingOnAccountLeaveOrganization", "ram:Principal"]}]}
-    # A namespace with no ids read and no vendored key source still gives the keys its type's shape names: one named
-    # as a member after the shape's own name, and one a structure the shape holds names a field of.
+    # A namespace with no ids read and no vendored key source still gives the keys its type's shape names: one a
+    # structure the shape holds names a field of. A key named as a member after the shape's own name is not read: no
+    # page says the name is made so.
     assert r.resource_keys([document], Path("."), {"ram": ["ram"]}) == {"ram": {"resource-share": {
-        "ram:ResourceShareName": {"member": "name"},
         "ram:RetainSharingOnAccountLeaveOrganization": {
             "member": "resourceShareConfiguration.retainSharingOnAccountLeaveOrganization"}}}}
 
@@ -3698,12 +3699,13 @@ def test_a_key_no_member_names_may_name_a_field_of_a_structure_the_types_shape_h
                 "Resources": [{"Name": "instance",
                                "ARNFormats": ["arn:${Partition}:ec2:${Region}:${Account}:instance/${InstanceId}"],
                                "ConditionKeys": keys}]}
-    # The field of its name, after its structure's name, or after the shape's. A key the shape's own member ends as
-    # (`TotalWidgetCount`) is not a field's; one two structures hold (`Shade`) is neither's; a structure is no value.
+    monkeypatch.setattr(r, "ROW_KEY_SOURCES", ())
+    # The field of its name. One named after its structure's name (`ec2:CpuOptionsAmdSevSnp`) or the shape's
+    # (`ec2:InstanceBandwidthWeighting`) is not read: no page says the name is made so. A key the shape's own member
+    # ends as (`TotalWidgetCount`) is not a field's; one two structures hold (`Shade`) is neither's; a structure is no
+    # value.
     assert r.resource_keys([document], Path("."), {"ec2": ["ec2"]}) == {"ec2": {"instance": {
         "ec2:AvailabilityZone": {"member": "Placement.AvailabilityZone"},
-        "ec2:CpuOptionsAmdSevSnp": {"member": "CpuOptions.AmdSevSnp"},
-        "ec2:InstanceBandwidthWeighting": {"member": "NetworkPerformanceOptions.BandwidthWeighting"},
         "ec2:InstanceID": {"member": "InstanceId"}, "ec2:Tenancy": {"member": "Placement.Tenancy"}}}}
 
 
@@ -3711,6 +3713,9 @@ def test_the_vendored_table_reads_an_instances_zone_and_tenancy_from_its_placeme
     keys = json.loads(r.OUTPUT.read_text(encoding="utf-8"))["resourceKeys"]["ec2"]
     assert keys["instance"]["ec2:AvailabilityZone"] == {"member": "Placement.AvailabilityZone"}
     assert keys["instance"]["ec2:Tenancy"] == {"member": "Placement.Tenancy"}
+    # Named after a structure's name or the shape's, which no page says, a key is not read.
+    for key in ("ec2:CpuOptionsAmdSevSnp", "ec2:InstanceBandwidthWeighting", "ec2:InstanceAutoRecovery"):
+        assert key not in keys["instance"]
     # A Capacity Reservation's own TotalInstanceCount may be what ec2:InstanceCount names: no field of a structure is.
     assert "ec2:InstanceCount" not in keys["capacity-reservation"]
 
@@ -4105,24 +4110,106 @@ def test_structure_keys_fill_another_types_arn_from_the_structure_the_key_begins
         "ec2:VpcPeeringConnectionID": {"member": "VpcPeeringConnectionId"}}}}
 
 
-def test_a_key_named_after_the_types_own_name_reads_the_member_that_follows(monkeypatch):
+VOLUME_ROWS = [
+    {"key": "ec2:VolumeSize", "describes": "size of the volume, in GiB"},
+    {"key": "ec2:VolumeThroughput", "describes": "throughput of the volume, in MiBps"},
+    {"key": "ec2:VolumeIops", "describes": "number of input/output operations per second (IOPS) provisioned for the "
+                                           "volume"},
+    {"key": "ec2:SnapshotSize", "describes": "size of the snapshot"},
+    {"key": "ec2:VolumeAge", "describes": "age of the volume"},
+    {"key": "ec2:VolumeCount", "describes": "number of reads of the volume"},
+    {"key": "ec2:PlacementGroupStrategy", "values": ["cluster", "spread", "partition"]},
+    {"key": "ec2:Tenancy", "values": ["default", "dedicated", "host"]}]
+
+
+def with_documentation(text: str, shape: str = "Integer") -> dict:
+    return {"shape": shape, "documentation": f"<p>{text}</p>"}
+
+
+def test_a_key_whose_row_says_what_it_holds_reads_the_member_documented_as_that(monkeypatch, tmp_path):
     model = {"shapes": {
         "Volume": {"type": "structure", "members": {
-            "Size": {"shape": "Integer"}, "VolumeType": {"shape": "String"}, "Attachments": {"shape": "List"}}},
+            "Size": with_documentation("The size of the volume, in GiBs."),
+            "Throughput": with_documentation("The throughput that the volume supports, in MiB/s."),
+            "Iops": with_documentation("The number of I/O operations per second (IOPS). For gp3, it is provisioned."),
+            "ReadCount": with_documentation("The number of reads."),
+            "AgeDays": with_documentation("The age of the volume."),
+            "AgeHours": with_documentation("The age of the volume, in hours."),
+            "Attachments": with_documentation("The size of the volume.", "List"),
+            "VolumeType": {"shape": "String"}}},
         "Integer": {"type": "integer"}, "String": {"type": "string"},
         "List": {"type": "list", "member": {"shape": "String"}}}}
     monkeypatch.setattr(r, "load_models", lambda data, clients: {"ec2": model})
-    document = {"Name": "ec2", "ConditionKeys": [
-        {"Name": "ec2:VolumeSize", "Types": ["Numeric"]}, {"Name": "ec2:VolumeType", "Types": ["String"]},
-        {"Name": "ec2:VolumeAttachments", "Types": ["String"]}, {"Name": "ec2:Volume", "Types": ["String"]},
-        {"Name": "ec2:SnapshotSize", "Types": ["Numeric"]}],
-        "Resources": [{"Name": "volume", "ARNFormats": ["arn:${Partition}:ec2:${Region}:${Account}:volume/${VolumeId}"],
-                       "ConditionKeys": ["ec2:VolumeSize", "ec2:VolumeType", "ec2:VolumeAttachments", "ec2:Volume",
-                                         "ec2:SnapshotSize"]}]}
-    # After the shape's own name, a key names the member that follows it; a list member, the bare name and a key
-    # beginning with another name are left out.
+    rows = tmp_path / "ec2-condition-keys.json"
+    rows.write_text(json.dumps({"keys": VOLUME_ROWS}), encoding="utf-8")
+    monkeypatch.setattr(r, "ROW_KEY_SOURCES", (rows,))
+    keys = ["ec2:VolumeSize", "ec2:VolumeThroughput", "ec2:VolumeIops", "ec2:SnapshotSize", "ec2:VolumeAge",
+            "ec2:VolumeCount", "ec2:VolumeType", "ec2:VolumeAttachments"]
+    arn = "arn:${Partition}:ec2:${Region}:${Account}:volume/${Id}"
+    document = {"Name": "ec2", "ConditionKeys": [{"Name": key, "Types": ["Numeric"]} for key in keys],
+                "Resources": [{"Name": "volume", "ARNFormats": [arn], "ConditionKeys": keys}]}
+    # The member documented with the row's head, of the type (`Size`, past its unit), of nothing (`Throughput`), or of
+    # what the row's is of by the abbreviation both give it (`Iops`). A list documented as the same (`Attachments`) is
+    # no second match for `ec2:VolumeSize`. A row of another type (`ec2:SnapshotSize`), one two members are documented
+    # as (`ec2:VolumeAge`), one whose head's member is of something else (`ec2:VolumeCount`, "the number of reads"), and
+    # a key with no row (`ec2:VolumeAttachments`) are left out.
     assert r.resource_keys([document], Path("."), {"ec2": ["ec2"]}) == {"ec2": {"volume": {
-        "ec2:VolumeSize": {"member": "Size"}, "ec2:VolumeType": {"member": "VolumeType"}}}}
+        "ec2:VolumeIops": {"member": "Iops"}, "ec2:VolumeSize": {"member": "Size"},
+        "ec2:VolumeThroughput": {"member": "Throughput"}, "ec2:VolumeType": {"member": "VolumeType"}}}}
+
+
+def test_a_key_whose_row_gives_its_values_reads_the_member_whose_enum_holds_them(monkeypatch, tmp_path):
+    model = {"shapes": {
+        "PlacementGroup": {"type": "structure", "members": {
+            "Strategy": {"shape": "PlacementStrategy"}, "SpreadLevel": {"shape": "SpreadLevel"}}},
+        "Vpc": {"type": "structure", "members": {
+            "InstanceTenancy": {"shape": "Tenancy"}, "DefaultTenancy": {"shape": "Tenancy"}}},
+        "PlacementStrategy": {"type": "string", "enum": ["cluster", "spread", "partition"]},
+        "SpreadLevel": {"type": "string", "enum": ["host", "rack"]},
+        "Tenancy": {"type": "string", "enum": ["default", "dedicated", "host"]}}}
+    monkeypatch.setattr(r, "load_models", lambda data, clients: {"ec2": model})
+    rows = tmp_path / "ec2-condition-keys.json"
+    rows.write_text(json.dumps({"keys": VOLUME_ROWS}), encoding="utf-8")
+    monkeypatch.setattr(r, "ROW_KEY_SOURCES", (rows,))
+    keys = ["ec2:PlacementGroupStrategy", "ec2:Tenancy"]
+    document = {"Name": "ec2", "ConditionKeys": [{"Name": key, "Types": ["String"]} for key in keys], "Resources": [
+        {"Name": kind, "ARNFormats": [f"arn:${{Partition}}:ec2:${{Region}}:${{Account}}:{kind}/${{Id}}"],
+         "ConditionKeys": keys} for kind in ("placement-group", "vpc")]}
+    # The one member whose enum holds every value; two such members (a VPC's) name none.
+    assert r.resource_keys([document], Path("."), {"ec2": ["ec2"]}) == {"ec2": {"placement-group": {
+        "ec2:PlacementGroupStrategy": {"member": "Strategy"}}}}
+
+
+def test_a_ram_key_of_a_thing_with_the_specified_name_reads_the_member_documented_as_its_name(monkeypatch, tmp_path):
+    model = {"shapes": {
+        "ResourceShare": {"type": "structure", "members": {
+            "name": with_documentation("The name of the resource share.", "String"),
+            "owningAccountId": with_documentation("The ID of the account that owns the resource share.", "String")}},
+        "String": {"type": "string"}}}
+    monkeypatch.setattr(r, "load_models", lambda data, clients: {"ram": model})
+    monkeypatch.setattr(r, "ID_TARGETS", {"ec2": ()})
+    monkeypatch.setattr(r, "RECORD_KEY_SOURCES", {})
+    rows = tmp_path / "ram-condition-keys.json"
+    rows.write_text(json.dumps({"keys": [{"key": "ram:ResourceShareName", "thing": "resource share",
+                                          "specified": "name"}]}), encoding="utf-8")
+    monkeypatch.setattr(r, "ROW_KEY_SOURCES", (rows,))
+    document = {"Name": "ram", "ConditionKeys": [], "Resources": [
+        {"Name": "resource-share", "ARNFormats": ["arn:${Partition}:ram:${Region}:${Account}:resource-share/${Id}"],
+         "ConditionKeys": ["ram:ResourceShareName"]}]}
+    assert r.resource_keys([document], Path("."), {"ram": ["ram"]}) == {"ram": {"resource-share": {
+        "ram:ResourceShareName": {"member": "name"}}}}
+
+
+def test_the_vendored_table_reads_the_keys_the_rows_say_what_they_hold():
+    keys = json.loads(r.OUTPUT.read_text(encoding="utf-8"))["resourceKeys"]
+    assert keys["ec2"]["volume"]["ec2:VolumeSize"] == {"member": "Size"}
+    assert keys["ec2"]["volume"]["ec2:VolumeIops"] == {"member": "Iops"}
+    assert keys["ec2"]["volume"]["ec2:VolumeThroughput"] == {"member": "Throughput"}
+    assert keys["ec2"]["placement-group"]["ec2:PlacementGroupStrategy"] == {"member": "Strategy"}
+    assert keys["ec2"]["reserved-instances"]["ec2:ReservedInstancesOfferingType"] == {"member": "OfferingType"}
+    assert keys["ec2"]["vpc"]["ec2:Tenancy"] == {"member": "InstanceTenancy"}
+    assert keys["ec2"]["security-group"]["ec2:SecurityGroupID"] == {"member": "GroupId"}
+    assert keys["ram"]["resource-share"]["ram:ResourceShareName"] == {"member": "name"}
 
 
 IMAGE_SHAPES = {

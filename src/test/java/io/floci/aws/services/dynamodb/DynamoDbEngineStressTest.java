@@ -82,7 +82,7 @@ class DynamoDbEngineStressTest {
         long seed = Long.getLong("stress.seed", 1);
         try (ExecutorService threads = Executors.newCachedThreadPool()) {
             for (int round = 0; round == 0 || System.nanoTime() < end; round++) {
-                round(threads, seed + round, System.nanoTime() + roundNanos);
+                round(threads, seed + round, roundNanos);
             }
         } finally {
             LOG.infov("{0} writes, {1} items and {2} stream records read", writes, itemsRead, recordsRead);
@@ -90,7 +90,7 @@ class DynamoDbEngineStressTest {
         assertTrue(writes.get() > 0 && itemsRead.get() > 0 && recordsRead.get() > 0);
     }
 
-    private void round(ExecutorService threads, long seed, long end) throws Exception {
+    private void round(ExecutorService threads, long seed, long nanos) throws Exception {
         call("CreateTable", """
                 {"TableName":"Items","BillingMode":"PAY_PER_REQUEST",
                  "KeySchema":[{"AttributeName":"p","KeyType":"HASH"},{"AttributeName":"s","KeyType":"RANGE"}],
@@ -102,6 +102,8 @@ class DynamoDbEngineStressTest {
         String stream = service.describeTable("Items", REGION).getStreamArn();
         changes.set(0);
         writing = true;
+        // Counted from here: the first requests of a JVM alone can take longer than a round.
+        long end = System.nanoTime() + nanos;
         List<Future<Map<String, JsonNode>>> writers = new ArrayList<>();
         for (int i = 0; i < WRITERS; i++) {
             Writer writer = new Writer(i, new Random(seed * 31 + i), end);

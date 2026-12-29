@@ -32,7 +32,7 @@ import java.util.concurrent.Executor;
 import java.util.function.BooleanSupplier;
 
 /**
- * The deployments of prebuilt apps. The uploaded zip is really unpacked and its site stored, in the background.
+ * The deployments of uploaded apps. The zip is really unpacked and its site stored, in the background.
  *
  * <p>As in the Amplify User Guide, the uploads to one environment are deployed one at a time. Of those that wait only
  * the newest runs, and the older ones end as {@code CANCELLED}. The last 50 that succeeded are kept.
@@ -56,6 +56,7 @@ public class Gen3Deployments implements Resettable {
     private final Gen3SourceUploads uploads;
     private final Gen3Builder builder;
     private final BuildContainers containers;
+    private final Gen3Servers servers;
     private final AmplifyJobStore buckets;
     private final AmplifySiteFiles siteFiles;
     private final RegionResolver regionResolver;
@@ -71,16 +72,17 @@ public class Gen3Deployments implements Resettable {
     @Inject
     public Gen3Deployments(AmplifyGen3Service gen3, Gen3DeploymentStore deployments, Gen3Aliases aliases,
                            Gen3Site site, TlsCertificateManager certificates, Gen3SourceUploads uploads,
-                           Gen3Builder builder, BuildContainers containers, AmplifyJobStore buckets,
+                           Gen3Builder builder, BuildContainers containers, Gen3Servers servers,
+                           AmplifyJobStore buckets,
                            AmplifySiteFiles siteFiles, RegionResolver regionResolver,
                            Clock clock) {
-        this(gen3, deployments, aliases, site, certificates, uploads, builder, containers, buckets, siteFiles,
+        this(gen3, deployments, aliases, site, certificates, uploads, builder, containers, servers, buckets, siteFiles,
                 regionResolver, clock, task -> Thread.ofVirtual().start(task));
     }
 
     Gen3Deployments(AmplifyGen3Service gen3, Gen3DeploymentStore deployments, Gen3Aliases aliases,
                     Gen3Site site, TlsCertificateManager certificates, Gen3SourceUploads uploads,
-                    Gen3Builder builder, BuildContainers containers, AmplifyJobStore buckets,
+                    Gen3Builder builder, BuildContainers containers, Gen3Servers servers, AmplifyJobStore buckets,
                     AmplifySiteFiles siteFiles,
                     RegionResolver regionResolver, Clock clock, Executor workers) {
         this.gen3 = gen3;
@@ -91,6 +93,7 @@ public class Gen3Deployments implements Resettable {
         this.uploads = uploads;
         this.builder = builder;
         this.containers = containers;
+        this.servers = servers;
         this.buckets = buckets;
         this.siteFiles = siteFiles;
         this.regionResolver = regionResolver;
@@ -241,12 +244,11 @@ public class Gen3Deployments implements Resettable {
             if (siteFiles.exists(bucket, zip)) {
                 String folder = Gen3DeploymentStore.siteFolder(deployment);
                 BooleanSupplier wanted = () -> resetFence.isCurrent(generation);
-                if (deployment.fromSource()) {
-                    siteFiles.deployZip(bucket, zip, folder, MAX_FILES, MAX_FILE_BYTES, wanted,
-                            (source, work) -> build(deployment, generation, source, work));
-                } else {
-                    siteFiles.deployZip(bucket, zip, folder, MAX_FILES, MAX_FILE_BYTES, wanted);
-                }
+                siteFiles.deployZip(bucket, zip, folder, MAX_FILES, MAX_FILE_BYTES, wanted, (source, work) -> {
+                    Path made = deployment.fromSource() ? build(deployment, generation, source, work) : source;
+                    Gen3Manifest.check(made);
+                    return made;
+                });
                 site.rules(bucket, Gen3DeploymentStore.siteFolder(deployment), deployment.environmentName());
                 status = Gen3Deployment.SUCCEEDED;
                 reason = null;
@@ -327,6 +329,7 @@ public class Gen3Deployments implements Resettable {
                         deployments.put(old.expired(now()));
                         deployments.deleteSite(old);
                     });
+            deployments.stopUnrouted(deployment.region(), deployment.appName(), deployment.environmentName());
             Optional<Gen3Deployment> next = deployments
                     .ofEnvironment(deployment.region(), deployment.appName(), deployment.environmentName()).stream()
                     .filter(waiting -> Gen3Deployment.QUEUED.equals(waiting.status())).findFirst();
@@ -366,6 +369,7 @@ public class Gen3Deployments implements Resettable {
         containers.stopAll();
         resetFence.beforeReset();
         containers.stopAll();
+        servers.stopAll();
     }
 
     @Override

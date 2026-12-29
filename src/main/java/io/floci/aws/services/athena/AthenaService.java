@@ -982,8 +982,8 @@ public class AthenaService {
             if (!DEFAULT_DATABASE.equals(GlueService.normalizeName(database))) {
                 glueService.getDatabase(database);
             }
-            if (!attributesToGet.isEmpty() && !attributesToGet.contains("NAME")) {
-                throw new AwsException("InvalidInputException", "AttributesToGet must contain NAME.", 400);
+            if (!attributesToGet.isEmpty()) {
+                GlueService.requireNameAttribute(attributesToGet);
             }
             tables = glueService.getTables(database, expression);
         } catch (AwsException e) {

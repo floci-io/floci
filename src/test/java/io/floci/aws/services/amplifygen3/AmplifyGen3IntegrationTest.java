@@ -8,9 +8,12 @@ import io.restassured.http.ContentType;
 import io.restassured.path.json.JsonPath;
 import io.restassured.response.ValidatableResponse;
 import io.restassured.specification.RequestSpecification;
+import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
 
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -18,6 +21,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.zip.GZIPInputStream;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
@@ -41,6 +45,9 @@ class AmplifyGen3IntegrationTest {
 
     private static final String ACCOUNT = "000000000000";
     private static final String ROLE = "arn:aws:iam::000000000000:role/site";
+
+    @Inject
+    Gen3AccessLogs accessLogs;
 
     @Test
     void appHasItsOwnEnvironmentsVariablesAndTags() {
@@ -158,6 +165,7 @@ class AmplifyGen3IntegrationTest {
                     .cookie("amplify-deployment", id);
             given().when().get("/_amplifygen3-site").then().statusCode(404);
             visitsAreLogged(name, host, digest);
+            visitsAreDeliveredToABucket(name, host);
             gen3().body("{\"AppName\":\"" + name + "\",\"EnvironmentName\":\"preview\",\"DeploymentId\":\"" + id
                     + "\",\"CacheTags\":[\"a\"]}").when().post("/runtime/reset-cache").then().statusCode(202);
             gen3().when().delete(path + "/" + id).then().statusCode(409);
@@ -209,6 +217,38 @@ class AmplifyGen3IntegrationTest {
         assertEquals(405, lines.get(post).getInt("status_code"));
         assertTrue(lines.get(post).getLong("request_bytes") > body.length());
         assertEquals(404, lines.get(missing).getInt("status_code"));
+    }
+
+    private void visitsAreDeliveredToABucket(String name, String host) throws IOException {
+        String bucket = name + "-logs";
+        s3().when().put("/" + bucket).then().statusCode(200);
+        String key = null;
+        try {
+            gen3().body("{\"Web\":{\"AccessLogConfig\":{\"S3Config\":{\"Status\":\"ENABLED\",\"SamplingRate\":100,"
+                            + "\"BucketArn\":\"arn:aws:s3:::" + bucket + "\"}}}}").when()
+                    .patch("/apps/" + name + "/environments/preview").then().statusCode(200);
+            given().header("Host", host).when().get("/?b=2").then().statusCode(200);
+            key = await().atMost(Duration.ofSeconds(30)).until(() -> {
+                accessLogs.deliver();
+                return s3().when().get("/" + bucket + "?list-type=2").then().statusCode(200).extract().xmlPath()
+                        .getString("ListBucketResult.Contents[0].Key");
+            }, startsWith("AWSLogs/"));
+            byte[] file = s3().when().get("/" + bucket + "/" + key).then().statusCode(200).extract().asByteArray();
+            try (GZIPInputStream lines = new GZIPInputStream(new ByteArrayInputStream(file))) {
+                String text = new String(lines.readAllBytes(), StandardCharsets.UTF_8);
+                assertTrue(text.contains("/environment/preview/S3\""), text);
+                assertTrue(text.contains("\"query_string\":\"b=2\""), text);
+            }
+        } finally {
+            if (key != null) {
+                s3().when().delete("/" + bucket + "/" + key);
+            }
+            s3().when().delete("/" + bucket);
+        }
+    }
+
+    private static RequestSpecification s3() {
+        return given().header("Authorization", auth(ACCOUNT, "s3")).contentType("text/plain");
     }
 
     @Test

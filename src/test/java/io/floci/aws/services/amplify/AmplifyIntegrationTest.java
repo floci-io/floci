@@ -1,11 +1,17 @@
 package io.floci.aws.services.amplify;
 
+import io.floci.aws.config.ProxyPeerAddresses;
+import io.floci.aws.config.ProxyPeerConnections;
 import io.floci.aws.testing.ZipFixtures;
+import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.path.json.JsonPath;
 import io.restassured.specification.RequestSpecification;
+import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
 
+import java.io.IOException;
+import java.net.Socket;
 import java.net.URI;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
@@ -36,6 +42,12 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class AmplifyIntegrationTest {
 
     private static final String ACCOUNT = "000000000000";
+
+    @TestHTTPResource("/")
+    URI baseUri;
+
+    @Inject
+    ProxyPeerAddresses peers;
 
     @Test
     void appBranchAndTagLifecycle() {
@@ -291,7 +303,7 @@ class AmplifyIntegrationTest {
     }
 
     @Test
-    void deployedSiteIsServedAtItsHost() {
+    void deployedSiteIsServedAtItsHost() throws IOException {
         String appId = appWithBranch();
         String branch = "/apps/" + appId + "/branches/main";
         String host = "main." + appId + ".amplifyapp.com";
@@ -324,6 +336,7 @@ class AmplifyIntegrationTest {
                      \\"headers\\":[{\\"key\\":\\"X-Probe\\",\\"value\\":\\"on\\"}]}]"}""")
                     .when().post("/apps/" + appId).then().statusCode(200);
             assertLogged(appId, host);
+            assertLoggedThroughTheTlsProxy(appId, host);
             visitor(host).when().get("/legacy.css").then().statusCode(301).header("Location", "/styles/main.css");
             visitor(host).when().get("/assets/main.css").then().statusCode(200)
                     .contentType(startsWith("text/css")).header("X-Probe", "on").body(equalTo("body{}"));
@@ -464,16 +477,40 @@ class AmplifyIntegrationTest {
 
     private static void assertLogged(String appId, String host) {
         visitor(host).header("User-Agent", "probe, \"1\"").when().get("/logged.css?a=1").then().statusCode(404);
-        String url = amplify().body("{\"domainName\":\"" + appId + ".amplifyapp.com\"}")
-                .when().post("/apps/" + appId + "/accesslogs").then().statusCode(200).extract().path("logUrl");
-        String csv = presigned(url).when().get(pathOf(url)).then().statusCode(200)
-                .contentType(startsWith("text/csv")).extract().asString();
+        visitor(host).when().get("/styles/main.css").then().statusCode(200).body(equalTo("body{}"));
+        // A visit is recorded once its answer is sent, which its visitor can be a moment ahead of.
+        String csv = await("the visit's log").until(() -> accessLog(appId),
+                log -> log.contains("/logged.css") && log.contains("/styles/main.css"));
         assertTrue(csv.startsWith("date,time,x-edge-location,sc-bytes,"), csv);
         assertTrue(csv.contains(",GET," + host + ",/logged.css,404,-,\"probe, \"\"1\"\"\",a=1,-,Error,"), csv);
+        assertTrue(csv.contains(",6,127.0.0.1,GET," + host + ",/styles/main.css,200,"), csv);
         assertTrue(csv.contains(",GET," + host + ",/,200,"), csv);
         assertTrue(csv.contains(",HEAD,main." + appId + ".amplifyapp.localhost.floci.io,/index.html,200,"), csv);
         amplify().body("{\"domainName\":\"example.com\"}").when().post("/apps/" + appId + "/accesslogs")
                 .then().statusCode(404);
+    }
+
+    /** A visit as Floci's TLS proxy carries it to Quarkus, from a visitor with a documentation address (RFC 5737). */
+    private void assertLoggedThroughTheTlsProxy(String appId, String host) throws IOException {
+        try (ProxyPeerConnections.Connection connection = ProxyPeerConnections.connect(peers, baseUri.getPort(),
+                "198.51.100.7"); Socket socket = connection.socket()) {
+            socket.getOutputStream().write(("GET /proxied.css HTTP/1.0\r\nHost: " + host + "\r\n\r\n")
+                    .getBytes(StandardCharsets.US_ASCII));
+            String answer = new String(socket.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+            assertTrue(answer.contains(" 404 "), answer);
+        }
+        String line = await("the visit's log").until(() -> accessLog(appId), log -> log.contains("/proxied.css"))
+                .lines().filter(visit -> visit.contains("/proxied.css")).findFirst().orElseThrow();
+        assertTrue(line.contains(",198.51.100.7,GET," + host + ",/proxied.css,404,"), line);
+        assertTrue(line.contains(",HTTP/1.0,"), line);
+        assertTrue(line.contains("," + ProxyPeerConnections.CLIENT_PORT + ","), line);
+    }
+
+    private static String accessLog(String appId) {
+        String url = amplify().body("{\"domainName\":\"" + appId + ".amplifyapp.com\"}")
+                .when().post("/apps/" + appId + "/accesslogs").then().statusCode(200).extract().path("logUrl");
+        return presigned(url).when().get(pathOf(url)).then().statusCode(200)
+                .contentType(startsWith("text/csv")).extract().asString();
     }
 
     private static RequestSpecification visitor(String host) {

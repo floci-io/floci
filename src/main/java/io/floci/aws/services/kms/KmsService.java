@@ -8,6 +8,7 @@ import io.floci.aws.core.common.AwsRequestIds;
 import io.floci.aws.core.common.Base64Url;
 import io.floci.aws.core.common.ElapsedConditionKeys;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.ParameterWindows;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.ReservedTags;
@@ -927,6 +928,24 @@ public class KmsService implements ResourceProvider {
             result.put("RetiringPrincipal", grant.getRetiringPrincipal());
         }
         return result;
+    }
+
+    /**
+     * The waiting period a ScheduleKeyDeletion uses for the {@code days} it asks for: in the range the model gives and
+     * of the days the API reference says KMS takes within it, and the days it says KMS reads when the request gives
+     * none (null). A period a CloudFormation stack declares is refused the same way.
+     */
+    public static int pendingWindowInDays(Integer days) {
+        ParameterWindows.Window window = KmsRequestShapes.window("ScheduleKeyDeletion", "PendingWindowInDays");
+        if (days == null) {
+            return Math.toIntExact(window.defaultValue());
+        }
+        KmsRequestShapes.range("ScheduleKeyDeletion", "PendingWindowInDays").require("pendingWindowInDays", days);
+        if (days < window.min() || window.max() < days) {
+            throw new AwsException("ValidationException",
+                    "PendingWindowInDays must be between " + window.min() + " and " + window.max(), 400);
+        }
+        return days;
     }
 
     public void scheduleKeyDeletion(String keyId, int pendingWindowInDays, String region) {

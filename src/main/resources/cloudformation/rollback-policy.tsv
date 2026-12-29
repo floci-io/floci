@@ -194,7 +194,7 @@ AWS::Lambda::Version	none:an update changes nothing
 AWS::Lambda::WebFunction	own
 AWS::Lambda::WebFunctionEndpoint	own
 AWS::Lambda::WebFunctionRevision	none:no property is updated in place
-AWS::Logs::LogGroup	unchecked:replaying the previous properties is not checked yet
+AWS::Logs::LogGroup	own
 AWS::Logs::LogStream	own
 AWS::Logs::MetricFilter	own
 AWS::MWAA::Environment	own
@@ -217,6 +217,7 @@ AWS::Redshift::ClusterParameterGroup	none:the update cannot clear every property
 AWS::Redshift::ClusterSecurityGroup	none:an update changes nothing
 AWS::Redshift::ClusterSubnetGroup	unchecked:replaying the previous properties is not checked yet
 AWS::Redshift::EventSubscription	own
+AWS::Redshift::Integration	own
 AWS::Redshift::ScheduledAction	own
 AWS::RedshiftServerless::Namespace	own
 AWS::RedshiftServerless::Workgroup	none:the update cannot clear every property

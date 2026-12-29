@@ -5136,7 +5136,7 @@ class IamRequestResourceEnforcementIntegrationTest {
         user.policy(allowOn("transcribe:GetTranscriptionJob",
                 "arn:aws:transcribe:" + REGION + ":" + ACCOUNT + ":transcription-job/" + job));
         send(user, "transcribe", "Transcribe.GetTranscriptionJob", "1.1", "{\"TranscriptionJobName\":\"" + job + "\"}")
-                .statusCode(400).body(containsString("NotFoundException"));
+                .statusCode(400).body(containsString("The requested job couldn't be found."));
         refusedJson(send(user, "transcribe", "Transcribe.GetTranscriptionJob", "1.1",
                 "{\"TranscriptionJobName\":\"" + job + "-other\"}"), "transcribe:GetTranscriptionJob");
     }

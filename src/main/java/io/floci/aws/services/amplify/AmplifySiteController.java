@@ -1,23 +1,21 @@
 package io.floci.aws.services.amplify;
 
-import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.common.HttpRelay;
-import io.floci.aws.core.common.RequestHost;
+import io.floci.aws.core.common.HttpMessageSize;
 import io.floci.aws.core.common.RequestScopes;
-import io.floci.aws.services.amplify.AmplifyCompute.Server;
-import io.floci.aws.services.amplify.AmplifyComputeProxy.Call;
-import io.floci.aws.services.amplify.AmplifyComputeProxy.Reply;
-import io.floci.aws.services.amplify.AmplifyComputeProxy.Unreachable;
+import io.floci.aws.core.common.RequestSourceAddress;
 import io.floci.aws.services.amplify.AmplifyService.HostedBranch;
 import io.floci.aws.services.amplify.AmplifySite.Answer;
 import io.floci.aws.services.amplify.AmplifySite.ServerCall;
 import io.floci.aws.services.amplify.AmplifySiteFilter.Visit;
 import io.floci.aws.services.amplify.AmplifyVisits.Visited;
+import io.floci.aws.services.amplify.SiteServerProxy.Call;
+import io.floci.aws.services.amplify.SiteServerProxy.Reply;
 import io.quarkus.vertx.http.runtime.CurrentVertxRequest;
 import io.smallrye.common.annotation.RunOnVirtualThread;
-import io.vertx.core.MultiMap;
 import io.vertx.core.http.HttpServerRequest;
-import io.vertx.core.http.HttpVersion;
+import io.vertx.core.http.HttpServerResponse;
+import io.vertx.core.net.SocketAddress;
+import io.vertx.ext.web.RoutingContext;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.Consumes;
 import jakarta.ws.rs.DELETE;
@@ -33,21 +31,15 @@ import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
-import jakarta.ws.rs.core.StreamingOutput;
 import org.jboss.logging.Logger;
 
-import java.io.Closeable;
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.OutputStream;
-import java.io.PushbackInputStream;
-import java.io.UncheckedIOException;
 import java.net.SocketTimeoutException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Map;
 import java.util.UUID;
-import java.util.function.LongConsumer;
 
 /**
  * Serves the sites of Amplify branches to the visitors {@link AmplifySiteFilter} routes here. On virtual threads, since
@@ -58,21 +50,21 @@ import java.util.function.LongConsumer;
 public class AmplifySiteController {
 
     private static final Logger LOG = Logger.getLogger(AmplifySiteController.class);
-    private static final String FORWARDED_FOR = "X-Forwarded-For";
-    private static final int BUFFER_BYTES = 16 * 1024;
+    // User Guide, "The .amplify-hosting/compute directory": "a maximum execution time of 15 minutes".
+    private static final Duration RESPONSE_TIMEOUT = Duration.ofMinutes(15);
     private static final String CHALLENGE = "Basic realm=\"Amplify\"";
 
     private final AmplifySite site;
     private final AmplifySiteFiles files;
     private final AmplifyVisits visits;
     private final AmplifyCompute compute;
-    private final AmplifyComputeProxy proxy;
+    private final SiteServerProxy proxy;
     private final AmplifyService amplify;
     private final CurrentVertxRequest currentVertxRequest;
 
     @Inject
     public AmplifySiteController(AmplifySite site, AmplifySiteFiles files, AmplifyVisits visits,
-                                 AmplifyCompute compute, AmplifyComputeProxy proxy, AmplifyService amplify,
+                                 AmplifyCompute compute, SiteServerProxy proxy, AmplifyService amplify,
                                  CurrentVertxRequest currentVertxRequest) {
         this.site = site;
         this.files = files;
@@ -131,23 +123,9 @@ public class AmplifySiteController {
         if (visit == null) {
             return Response.status(404).build();
         }
-        try {
-            Response response = visit.branch().map(branch -> answer(branch, visit, headers, body))
-                    .orElseGet(() -> Response.status(404).build());
-            if (response.getEntity() instanceof Relay relay) {
-                // Its size and time are known once it has gone by.
-                relay.whenDone(bytes -> record(visit, headers, response, bytes));
-            } else {
-                String length = response.getHeaderString(HttpHeaders.CONTENT_LENGTH);
-                record(visit, headers, response,
-                        response.getEntity() == null || length == null ? 0 : Long.parseLong(length));
-            }
-            return response;
-        } catch (RuntimeException e) {
-            record(visit, headers, Response.status(e instanceof AwsException refused ? refused.getHttpStatus() : 500)
-                    .build(), 0);
-            throw e;
-        }
+        recordWhenAnswered(visit, currentVertxRequest.getCurrent());
+        return visit.branch().map(branch -> answer(branch, visit, headers, body))
+                .orElseGet(() -> Response.status(404).build());
     }
 
     private Response answer(HostedBranch branch, Visit visit, HttpHeaders headers, InputStream body) {
@@ -160,16 +138,20 @@ public class AmplifySiteController {
         });
     }
 
-    private void record(Visit visit, HttpHeaders headers, Response response, long bytes) {
-        HttpServerRequest request = currentVertxRequest.getCurrent().request();
-        visits.add(visit.app().app(), new Visited(visit.at(), request.remoteAddress().hostAddress(),
-                request.remoteAddress().port(), request.method().name(), visit.app().label(), visit.host(),
-                visit.rawPath(), visit.rawQuery(),
-                response.getStatus(), headers.getHeaderString("Referer"),
-                headers.getHeaderString(HttpHeaders.USER_AGENT), headers.getHeaderString("X-Forwarded-For"),
-                request.scheme(), request.version() == HttpVersion.HTTP_2 ? "HTTP/2.0" : "HTTP/1.1",
-                response.getHeaderString(HttpHeaders.CONTENT_TYPE), bytes,
-                Duration.between(visit.at(), Instant.now()).toMillis() / 1000.0, UUID.randomUUID().toString()));
+    /** Records the visit once its answer is sent, so with the status, the size and the time of the whole of it. */
+    private void recordWhenAnswered(Visit visit, RoutingContext routing) {
+        HttpServerRequest request = routing.request();
+        // Known only while the visitor is connected.
+        SocketAddress client = RequestSourceAddress.socketAddressOf(request);
+        routing.addEndHandler(ended -> {
+            HttpServerResponse response = routing.response();
+            visits.add(visit.app().app(), new Visited(visit.at(), client.hostAddress(), client.port(),
+                    request.method().name(), visit.app().label(), visit.host(), visit.rawPath(), visit.rawQuery(),
+                    response.getStatusCode(), request.getHeader("Referer"), request.getHeader(HttpHeaders.USER_AGENT),
+                    request.getHeader("X-Forwarded-For"), request.scheme(), HttpMessageSize.protocol(request.version()),
+                    response.headers().get(HttpHeaders.CONTENT_TYPE), response.bytesWritten(),
+                    Duration.between(visit.at(), Instant.now()).toMillis() / 1000.0, UUID.randomUUID().toString()));
+        });
     }
 
     // --------------------------------------------------------------- files
@@ -205,118 +187,24 @@ public class AmplifySiteController {
 
     private Response ask(ServerCall wanted, HostedBranch branch, HttpHeaders headers, String method,
                          InputStream body) {
-        Reply reply;
         try {
-            reply = reply(wanted, branch, call(wanted, method, body));
+            Reply reply = proxy.ask(() -> compute.serverOf(wanted.job(), wanted.compute(),
+                            () -> amplify.isDeployed(branch, wanted.job())), compute::hasExited,
+                    Call.of(currentVertxRequest.getCurrent().request(), wanted.uri(), wanted.fallback() ? null : body,
+                            RESPONSE_TIMEOUT));
+            if (reply.status() == 404 && wanted.notFound().isPresent()) {
+                reply.close();
+                return respond(wanted.notFound().get(), headers, method);
+            }
+            Response.ResponseBuilder response = reply.toResponse();
+            setAll(response, wanted.headers().apply(reply.status()));
+            return response.build();
         } catch (SocketTimeoutException e) {
             LOG.warnv("The server of {0} did not answer in time", wanted.job().jobArn());
             return Response.status(504).build();
         } catch (IOException e) {
             LOG.warnv("The server of {0} did not answer: {1}", wanted.job().jobArn(), e.getMessage());
             return Response.status(500).build();
-        }
-        if (reply.status() == 404 && wanted.notFound().isPresent()) {
-            close(reply);
-            return respond(wanted.notFound().get(), headers, method);
-        }
-        Response.ResponseBuilder response = Response.status(reply.status());
-        MultiMap answered = MultiMap.caseInsensitiveMultiMap();
-        reply.headers().forEach(header -> answered.add(header.getKey(), header.getValue()));
-        HttpRelay.endToEnd(answered).remove(HttpHeaders.CONTENT_LENGTH)
-                .forEach(header -> response.header(header.getKey(), header.getValue()));
-        if (reply.length() >= 0) {
-            response.header(HttpHeaders.CONTENT_LENGTH, reply.length());
-        }
-        if (reply.body() == null) {
-            close(reply);
-        } else {
-            response.entity(new Relay(reply));
-        }
-        setAll(response, wanted.headers().apply(reply.status()));
-        return response.build();
-    }
-
-    /** Asks the server, once more when it turns out to have exited before it got the request. */
-    private Reply reply(ServerCall wanted, HostedBranch branch, Call call) throws IOException {
-        Server server = server(wanted, branch);
-        try {
-            return proxy.send(server.endpoint(), call);
-        } catch (Unreachable e) {
-            if (!compute.hasExited(server)) {
-                throw e;
-            }
-            return proxy.send(server(wanted, branch).endpoint(), call);
-        } catch (IOException e) {
-            compute.hasExited(server);
-            throw e;
-        }
-    }
-
-    private Server server(ServerCall wanted, HostedBranch branch) throws IOException {
-        return compute.serverOf(wanted.job(), wanted.compute(), () -> amplify.isDeployed(branch, wanted.job()));
-    }
-
-    private Call call(ServerCall wanted, String method, InputStream body) throws IOException {
-        HttpServerRequest request = currentVertxRequest.getCurrent().request();
-        String host = RequestHost.of(request);
-        MultiMap sent = HttpRelay.endToEnd(request.headers());
-        String visitor = request.remoteAddress().hostAddress();
-        String before = sent.get(FORWARDED_FOR);
-        sent.set(FORWARDED_FOR, before == null ? visitor : before + ", " + visitor);
-        sent.set("X-Forwarded-Proto", request.scheme());
-        sent.set("X-Forwarded-Host", host);
-        String declared = request.getHeader(HttpHeaders.CONTENT_LENGTH);
-        boolean chunked = request.getHeader("Transfer-Encoding") != null;
-        InputStream passed = body;
-        if (wanted.fallback() || declared == null && !chunked && request.version() != HttpVersion.HTTP_2) {
-            passed = null;
-        } else if (declared == null && !chunked) {
-            // Over HTTP/2 only reading tells whether there is a body.
-            PushbackInputStream unread = new PushbackInputStream(body);
-            int first = unread.read();
-            if (first >= 0) {
-                unread.unread(first);
-            }
-            passed = first >= 0 ? unread : null;
-        }
-        return new Call(method, host, wanted.uri(), sent.entries(), passed,
-                declared == null || chunked ? -1 : Long.parseLong(declared.strip()));
-    }
-
-    /** The body of a server's answer. Each part goes to the visitor as it comes, as a framework streams a page. */
-    private static final class Relay implements StreamingOutput {
-        private final Reply reply;
-        private LongConsumer done = bytes -> { };
-
-        private Relay(Reply reply) {
-            this.reply = reply;
-        }
-
-        private void whenDone(LongConsumer action) {
-            done = action;
-        }
-
-        @Override
-        public void write(OutputStream out) throws IOException {
-            long bytes = 0;
-            try (reply) {
-                byte[] buffer = new byte[BUFFER_BYTES];
-                for (int read = reply.body().read(buffer); read >= 0; read = reply.body().read(buffer)) {
-                    out.write(buffer, 0, read);
-                    out.flush();
-                    bytes += read;
-                }
-            } finally {
-                done.accept(bytes);
-            }
-        }
-    }
-
-    private static void close(Closeable read) {
-        try {
-            read.close();
-        } catch (IOException e) {
-            throw new UncheckedIOException(e);
         }
     }
 }

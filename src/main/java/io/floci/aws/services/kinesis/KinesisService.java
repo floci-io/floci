@@ -535,6 +535,10 @@ public class KinesisService implements ResourceProvider {
             // GetRecords refuses a malformed iterator itself, after the check.
             return Optional.empty();
         }
+        return streamArn(streamName, region);
+    }
+
+    Optional<String> streamArn(String streamName, String region) {
         return store.get(regionKey(region, streamName)).map(KinesisStream::getStreamArn);
     }
 

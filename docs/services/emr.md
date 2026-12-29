@@ -324,7 +324,14 @@ Zeppelin, Oozie and HiveServer2 servers, which on EMR run on the primary node, g
 with the `ssl-server.xml` and `ssl-client.xml` in `/etc/hadoop/conf` as well, where the Release Guide has a HiveServer2
 client on that node read the trust store and its password with `sed` and `awk` ("In-transit encryption in HiveServer2"),
 each property's name and value on lines of their own, as those commands take them to be; their Hadoop, Hive's included,
-takes those two files. Certificates that EMR makes itself (`EMR`) or that a Java class of the customer's provides
+takes those two files. From `emr-6.9.0` its HiveServer2 serves TLS, as the Release Guide has it from that release, on
+its Thrift port, 10000, and on 10001 where it serves HTTP, and from `emr-7.3.0` its web UI on 10002 too, as the guide's
+table lists them: its `hive-site` gets `hive.server2.use.SSL` and, from `emr-7.3.0`, `hive.server2.webui.use.ssl`
+`true`, under the cluster's own, and the server reads the primary node's key store from a `hiveserver2-ssl.xml` beside
+`ssl-server.xml`, which its own `hive-site.xml` includes. A step connects to it with the guide's JDBC URL, which adds
+`ssl=true;sslTrustStore=TRUSTSTORE_PATH;trustStorePassword=TRUSTSTORE_PASSWORD`, the trust store and its password read
+as above, and Hue's Hive editor reaches it over TLS, taking its certificate as it is, as Hue takes those of the
+cluster's other servers. Certificates that EMR makes itself (`EMR`) or that a Java class of the customer's provides
 (`Custom`) are not made, so a cluster with them has Spark's AES and no TLS. The TLS of the other endpoints certificates
 are for, Spark's own UI on port 4440 among them, is not applied; the endpoints that use SASL also need Kerberos, which
 Floci does not run.
@@ -1937,10 +1944,12 @@ holding the driver and its executors, or a command or a script. The cluster itse
   stay while the cluster does and go when it ends. Its container starts as root, to give that volume to the image's
   `hue` user, then runs Hue as that user. Its S3 browser signs with the credentials Floci writes into Hue's
   settings as Hue starts, a session of the instance profile's role or else the account's credentials, and reaches
-  Floci's S3 through Floci as its HTTP proxy. Hue reads no `hive-site.xml`, where EMR's reads the primary node's, so a
-  cluster's `hive-site` that changes HiveServer2's authentication or transport leaves Hue's Hive editor on Hive's
-  defaults. The image is built for amd64 alone, so an arm64 Docker host runs it emulated. It serves plain HTTP, and a
-  browser reaches it over HTTPS only through Floci with its TLS on.
+  Floci's S3 through Floci as its HTTP proxy. Hue reads a `hive-site.xml` with `hive.server2.use.SSL` alone, where the
+  cluster's HiveServer2 serves TLS, in the folder its `hue-ini`'s `beeswax` `hive_conf_dir` names, else
+  `/etc/hive/conf`, and none elsewhere, where EMR's reads the primary node's whole, so a cluster's `hive-site` that
+  changes HiveServer2's authentication or transport leaves Hue's Hive editor on Hive's defaults. The image is built for
+  amd64 alone, so an arm64 Docker host runs it emulated. It serves plain HTTP, and a browser reaches it over HTTPS only
+  through Floci with its TLS on.
 - **Flink runs only from AWS's EMR on EKS image, and only with `flink.enabled`.** The image is the release's own Flink,
   but a release without one, `emr-5.36.2` and the `emr-spark-*` releases, runs no Flink. Each JobManager takes a
   2048 MB YARN container and YARN gives application masters half of what its NodeManagers offer, so on a cluster of one
