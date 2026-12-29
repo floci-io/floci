@@ -757,7 +757,8 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
                 cluster.setReleaseLabel(defaultReleaseLabel);
             }
             cluster.setSecurityConfigurations(security.map(json -> encryptionConfigurations(json,
-                    cluster.getReleaseLabel(), runsYarn(cluster) && runningEngineOf(cluster) != EmrPresto.ENGINE))
+                    cluster.getReleaseLabel(), primaryHoldsCertificates(cluster)
+                            && runningEngineOf(cluster) != EmrPresto.ENGINE))
                     .orElse(null));
             cluster.setTlsCertificates(security.map(EmrService::pemCertificates).orElse(null));
             // RunJobFlow "uses the latest validated Amazon Linux release" where none is asked for, and DescribeCluster
@@ -2926,9 +2927,9 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
      * support TLS when in-transit encryption is enabled", {@code hive.metastore.port} 9083, "TLS", "emr-7.3.0+"
      * (Management Guide, "Understanding in-transit encryption"), with {@link EmrTlsCertificates#THRIFT_KEY_STORE}: the
      * setting the Release Guide's emr-7.3.0 notes have a cluster turn off for Spark under Kerberos ("setting
-     * hive.metastore.use.SSL to false"). Only on a cluster that runs YARN, whose nodes hold its certificates
-     * (ClusterStorage.Yarn#tls), so not on one with Trino alone from emr-7.14.0, and not where Floci runs the cluster's
-     * Presto, whose PrestoDB has no TLS client for a metastore.
+     * hive.metastore.use.SSL to false"). Only where the cluster's primary node holds its certificates ({@link
+     * #primaryHoldsCertificates}), and not where Floci runs the cluster's Presto, whose PrestoDB has no TLS client for
+     * a metastore.
      */
     static final String HIVE_METASTORE_SSL = "hive.metastore.use.SSL";
 
@@ -4919,10 +4920,12 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         ClusterStorage.QueryEngine queryEngine = queryEngine(cluster, accountId, region);
         boolean withHdfs = !EmrSparkSteps.trinoAlone(cluster.getReleaseLabel(), cluster.getApplications(),
                 SNAPSHOT_MAPPER);
+        // Its primary node holds the cluster's certificates with its metastore where it runs no YARN to carry them.
         ClusterStorage.HiveMetastore hiveMetastore = withHiveImage(cluster)
                 ? new ClusterStorage.HiveMetastore(instanceProfileRole(cluster, accountId),
                         EmrSparkSteps.hiveMetastoreSettings(primaryConfigurations(cluster), SNAPSHOT_MAPPER),
-                        queryEngine, withHdfs)
+                        queryEngine, withHdfs, nodeYarn == null && primaryHoldsCertificates(cluster)
+                                ? tlsOf(cluster, primaryConfigurations(cluster)) : null)
                 : null;
         SparkJobRunner.Storage onlyVolumes = volumes;
         // Flink's JobManager and TaskManagers, which a detached session keeps past its step, reach S3 with a session of
@@ -5820,12 +5823,12 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
     // Whether the nodes of a cluster's query engine, engine, serve HTTPS alone and reach each other over it, on
     // http-server.https.port 8446, as the Management Guide's in-transit table has Presto's coordinator and workers do
     // from emr-5.6.0 and Trino's from emr-6.1.0, earlier than any release Floci runs either on: its in-transit
-    // encryption has PEM certificates, it runs an engine, and it runs YARN, as the certificate files reach the nodes
-    // with it; a cluster with Trino alone from emr-7.14.0, whose nodes run no YARN, gets none, and its Trino serves
-    // HTTP. Nor where its primary node's <engine>-config, which comes after the settings that serve HTTPS, turns
-    // http-server.https.enabled off, as the coordinator then serves HTTP alone.
+    // encryption has PEM certificates, it runs an engine, and its primary node holds the certificate files, whose
+    // key stores its engine's nodes get (primaryHoldsCertificates). Nor where its primary node's <engine>-config,
+    // which comes after the settings that serve HTTPS, turns http-server.https.enabled off, as the coordinator then
+    // serves HTTP alone.
     private boolean serverTls(EmrCluster cluster, EmrQueryEngine engine) {
-        if (cluster.getTlsCertificates() == null || engine == null || !runsYarn(cluster)) {
+        if (cluster.getTlsCertificates() == null || engine == null || !primaryHoldsCertificates(cluster)) {
             return false;
         }
         String https = EmrSparkSteps.engineConfig(engine, primaryConfigurations(cluster), SNAPSHOT_MAPPER)
@@ -6187,6 +6190,19 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         return releaseImages != null && clusterStorage != null && clusterStorage.ownNetwork(dockerNetwork)
                 && (cluster.getBootstrapImage() == null || cluster.isBootstrapImageRunsYarn())
                 && !EmrSparkSteps.trinoAlone(cluster.getReleaseLabel(), cluster.getApplications(), SNAPSHOT_MAPPER);
+    }
+
+    /**
+     * Whether the certificate files of a cluster's in-transit encryption reach its primary node, as EMR's reach every
+     * node of a cluster with them: on one that runs YARN, with it ({@link ClusterStorage.Yarn#tls}), and on one with
+     * Trino alone from emr-7.14.0, which runs none ({@link EmrSparkSteps#trinoAlone}), with the metastore its primary
+     * node runs ({@link ClusterStorage.HiveMetastore#tls}), on a network of the cluster's own, as YARN runs; on no
+     * other cluster, whose HDFS takes none of its security configuration's settings either.
+     */
+    private boolean primaryHoldsCertificates(EmrCluster cluster) {
+        return runsYarn(cluster) || releaseImages != null && clusterStorage != null
+                && clusterStorage.ownNetwork(dockerNetwork)
+                && EmrSparkSteps.trinoAlone(cluster.getReleaseLabel(), cluster.getApplications(), SNAPSHOT_MAPPER);
     }
 
     /**

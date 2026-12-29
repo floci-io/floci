@@ -4,6 +4,7 @@ import io.floci.aws.services.amplifygen3.model.Gen3Environment.Variable;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.util.Map;
+import java.util.Objects;
 
 /**
  * A deployment of an uploaded zip or of a Git repository to an environment, with the environment's variables as they
@@ -20,11 +21,25 @@ public record Gen3Deployment(String accountId, String region, String appName, St
     /**
      * The branch or tag to build, and its commit, whose members are null until the repository is cloned.
      *
-     * @param owner the connected account a GitLab repository is read with, or null
+     * @param owner       the connected account a GitLab repository is read with, or null
+     * @param pullRequest the number of the pull request it is of, or null
+     * @param preview     whether a push or an open pull request started it, which gets a URL of its own
      */
     @RegisterForReflection
     public record GitSource(String ref, String repositoryUrl, String owner, String commitId, String commitMessage,
-                            String author) {
+                            String author, String pullRequest, boolean preview) {
+
+        public GitSource(String ref, String repositoryUrl, String owner) {
+            this(ref, repositoryUrl, owner, null, null, null, null, false);
+        }
+
+        public GitSource at(String commit, String message, String by) {
+            return new GitSource(ref, repositoryUrl, owner, commit, message, by, pullRequest, preview);
+        }
+
+        public GitSource withoutPreview() {
+            return new GitSource(ref, repositoryUrl, owner, commitId, commitMessage, author, pullRequest, false);
+        }
     }
 
     /** The type of a source that Amplify builds. */
@@ -53,17 +68,21 @@ public record Gen3Deployment(String accountId, String region, String appName, St
                 now, git);
     }
 
-    /** The repository is cloned, at {@code commit}. */
-    public Gen3Deployment cloned(GitSource commit) {
+    /** The repository is cloned, at {@code commit}, or the pull request of it is closed. */
+    public Gen3Deployment withGit(GitSource commit) {
         return new Gen3Deployment(accountId, region, appName, environmentName, id, arn, sourceUploadId, sourceType,
                 description, tags, variables, status, reason, reasonCode, createdAt, startedAt, endedAt, expiredAt,
                 builtAt, commit);
     }
 
-    /** Whether both wait for each other: all uploads are one source, and each branch of a repository is another. */
+    /**
+     * Whether both wait for each other: all uploads are one source, and each branch and each pull request of a
+     * repository is another.
+     */
     public boolean sameSource(Gen3Deployment other) {
         return git == null ? other.git == null : other.git != null && git.ref().equals(other.git.ref())
-                && git.repositoryUrl().equals(other.git.repositoryUrl());
+                && git.repositoryUrl().equals(other.git.repositoryUrl())
+                && Objects.equals(git.pullRequest(), other.git.pullRequest());
     }
 
     public boolean fromSource() {

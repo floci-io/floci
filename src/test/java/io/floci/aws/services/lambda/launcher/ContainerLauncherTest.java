@@ -2049,6 +2049,7 @@ class ContainerLauncherTest {
         assertNotNull(codeMount, "large code: /var/task should be a named-volume mount");
         assertEquals(MountType.VOLUME, codeMount.getType(), "/var/task should be a volume mount");
         assertTrue(Boolean.TRUE.equals(codeMount.getReadOnly()), "/var/task volume should be read-only");
+        assertTrue(Boolean.TRUE.equals(codeMount.getVolumeOptions().getNoCopy()), "the code is in the volume already");
         assertTrue(spec.binds().isEmpty(), "large code: real container should have NO bind mounts");
 
         // ...and /var/task is populated ONCE via a helper container (create -> start -> copy ->

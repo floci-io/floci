@@ -444,6 +444,18 @@ class AmplifyGen3IntegrationTest {
     }
 
     @Test
+    void onlyADeliveredCommitOfAForkCanBeAccepted() {
+        given().contentType("application/json").queryParam("t", "none").body("{}").when()
+                .post("/_floci/amplifygen3/git-webhooks").then().statusCode(404);
+        gen3().body("{\"EnvironmentName\":\"preview\",\"CommitSha\":\"" + "a".repeat(40) + "\"}").when()
+                .post("/apps/absent/fork-pr-authorizations").then().statusCode(404)
+                .header("x-amzn-errortype", containsString("ResourceNotFoundException"));
+        gen3().body("{\"EnvironmentName\":\"preview\",\"CommitSha\":\"abc\"}").when()
+                .post("/apps/absent/fork-pr-authorizations").then().statusCode(400)
+                .header("x-amzn-errortype", containsString("ValidationException"));
+    }
+
+    @Test
     void planViolationsNeedAPlan() {
         refused(gen3().when().get("/violations").then(), 400, "ValidationException",
                 "1 validation error detected: Value null at 'targetPlan' failed to satisfy constraint: "

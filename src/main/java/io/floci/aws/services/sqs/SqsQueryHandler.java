@@ -507,7 +507,7 @@ public class SqsQueryHandler {
         xml.start("BatchResultErrorEntry")
            .elem("Id", id)
            .elem("Code", e.getErrorCode())
-           .elem("Message", e.getMessage())
+           .elem("Message", SqsService.batchFailureMessage(e))
            .elem("SenderFault", "true")
            .end("BatchResultErrorEntry");
     }
