@@ -499,10 +499,8 @@ public class IotCommandService {
 
     private static <T> PaginatedResult<T> paginate(List<T> items, Function<T, String> sortKey, Integer maxResults,
                                                    String nextToken) {
-        if (maxResults != null && (maxResults < 1 || maxResults > MAX_PAGE)) {
-            throw invalid("maxResults must be between 1 and " + MAX_PAGE);
-        }
-        return Pagination.paginate(items, sortKey, maxResults == null ? MAX_PAGE : maxResults, nextToken,
+        int limit = Pagination.validatePageSize(maxResults, MAX_PAGE, MAX_PAGE, "ValidationException");
+        return Pagination.paginate(items, sortKey, limit, nextToken,
                 "iot-commands", token -> invalid("Next token is invalid."));
     }
 

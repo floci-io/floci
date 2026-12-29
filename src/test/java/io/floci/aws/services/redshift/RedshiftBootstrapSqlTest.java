@@ -65,6 +65,22 @@ class RedshiftBootstrapSqlTest {
     }
 
     @Test
+    void restrictsSvvMlModelInfoToOwnerOrSuperuser() throws IOException {
+        String sql = bootstrap();
+        int start = sql.indexOf("CREATE OR REPLACE VIEW pg_catalog.svv_ml_model_info");
+        assertTrue(start >= 0);
+        int end = sql.indexOf(';', start);
+        assertTrue(end > start);
+        String view = sql.substring(start, end);
+
+        assertTrue(view.contains("m.user_name = current_user"));
+        assertTrue(view.contains("rolname = current_user"));
+        assertFalse(view.contains("session_user"));
+        assertTrue(view.contains("rolsuper"));
+        assertFalse(view.contains("has_schema_privilege"));
+    }
+
+    @Test
     void definesEachDateAndTimeFunctionForATimestampADateAndATimestampWithTimeZone() throws IOException {
         String sql = bootstrap();
 
@@ -246,6 +262,9 @@ class RedshiftBootstrapSqlTest {
         for (String signature : List.of(
                 "pg_catalog.len(value text)",
                 "pg_catalog.len(value pg_catalog.varbyte)",
+                "pg_catalog.textlen(value pg_catalog.varbyte)",
+                "pg_catalog.char_length(value pg_catalog.varbyte)",
+                "pg_catalog.character_length(value pg_catalog.varbyte)",
                 "pg_catalog.charindex(sub text, str text)",
                 "pg_catalog.strtol(numbs text, base integer)",
                 "floci_internal.sha1_bytes(data bytea)",
@@ -257,6 +276,10 @@ class RedshiftBootstrapSqlTest {
                 "pg_catalog.sha2(value text, bits integer)",
                 "pg_catalog.func_sha1(value pg_catalog.varbyte)",
                 "pg_catalog.func_sha1(value text)",
+                "pg_catalog.sha1(value pg_catalog.varbyte)",
+                "pg_catalog.sha1(value text)",
+                "pg_catalog.sha(value pg_catalog.varbyte)",
+                "pg_catalog.sha(value text)",
                 "pg_catalog.fnv_hash(value text)",
                 "pg_catalog.fnv_hash(value text, seed bigint)",
                 "pg_catalog.fnv_hash(value character)",
@@ -303,6 +326,24 @@ class RedshiftBootstrapSqlTest {
                 "GRANT EXECUTE ON FUNCTION floci_internal.char_to_bytes(character) TO PUBLIC;",
                 "GRANT EXECUTE ON FUNCTION floci_internal.crc32c_bytes(bytea) TO PUBLIC;")) {
             assertEquals(1, count(sql, grant), grant);
+        }
+    }
+
+    @Test
+    void definesMedianForEachDocumentedTypeAndGrantsTheAggregateHelpersToPublic() throws IOException {
+        String sql = bootstrap();
+
+        for (String type : List.of("smallint", "integer", "bigint", "numeric", "double precision", "date",
+                "timestamp without time zone", "timestamp with time zone")) {
+            assertEquals(1, count(sql, "CREATE OR REPLACE AGGREGATE pg_catalog.median(" + type + ")"), type);
+        }
+        assertEquals(1, count(sql, "CREATE OR REPLACE AGGREGATE floci_internal.listagg(floci_internal.listagg_item)"));
+        for (String helper : List.of("listagg(floci_internal.listagg_item)", "listagg_key(anyelement)",
+                "listagg(text)", "listagg_key(time without time zone)", "ratio_to_report(double precision)",
+                "listagg_result(floci_internal.listagg_item[])", "ratio_to_report(double precision, double precision)",
+                "ratios(double precision[])", "median_middle(anyarray)",
+                "median_exact(anyarray)", "median_float(double precision[])", "median_date(date[])")) {
+            assertEquals(1, count(sql, "GRANT EXECUTE ON FUNCTION floci_internal." + helper + " TO PUBLIC;"), helper);
         }
     }
 

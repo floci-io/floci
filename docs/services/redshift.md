@@ -478,11 +478,11 @@ All hash helpers are implemented in SQL and PL/pgSQL inside `floci_internal`, so
 
 | Function | Result |
 |---|---|
-| `LEN(value)` | The `INTEGER` number of characters in `value` (counts trailing spaces for `VARCHAR`, excludes trailing padding for `CHAR`), or the byte length for `VARBYTE`. |
+| `LEN(value)` | The `INTEGER` number of characters in `value` (counts trailing spaces for `VARCHAR`, excludes trailing padding for `CHAR`), or the byte length for `VARBYTE`. `TEXTLEN`, `CHAR_LENGTH`, and `CHARACTER_LENGTH` are synonyms. |
 | `CHARINDEX(substring, string)` | The 1-based `INTEGER` position of `substring` in `string`, or `0` when absent. |
 | `STRTOL(num_string, base)` | Parses `num_string` in `base` (`2` through `36`) into a signed `BIGINT`. Supports optional leading sign and `0x`/`0X` prefix for base `16`. Returns `0` for an empty string or one starting with `\0`. |
 | `SHA2(value, bits)` | Lowercase hexadecimal digest for `VARCHAR` or `VARBYTE`. Accepts `bits` of `0` (treated as `256`), `224`, `256`, `384`, or `512`; other values return an empty string (`''`). |
-| `FUNC_SHA1(value)` | 40-character lowercase hexadecimal SHA-1 digest for `VARCHAR` or `VARBYTE`. |
+| `FUNC_SHA1(value)` | 40-character lowercase hexadecimal SHA-1 digest for `VARCHAR` or `VARBYTE`. `SHA1` and `SHA` are synonyms. |
 | `FNV_HASH(value [, seed])` | 64-bit FNV-1a `BIGINT` hash with optional `BIGINT` seed for chaining. Supports `CHAR`, `VARCHAR`, `VARBYTE`, `SMALLINT`, `INTEGER`, `BIGINT`, and `BOOLEAN`. Trailing spaces are not ignored, including the blank padding of `CHAR`. |
 | `CRC32(value)` | 8-character lowercase hexadecimal CRC-32C (Castagnoli) checksum for `VARCHAR` or `VARBYTE`. |
 | `IS_VALID_JSON(json_string)` | `true` when `json_string` is a valid JSON object, `false` otherwise (including arrays, scalars, and empty strings), `NULL` for `NULL`. |
@@ -510,6 +510,31 @@ The proxy rewrites Redshift's conditional expressions into PostgreSQL's `COALESC
 | `DECODE(expr, search, result, ..., [default])` | `(CASE WHEN (expr) IS NOT DISTINCT FROM (search) THEN (result) ... ELSE (default or NULL) END)` | Treats two `NULL` values as equal. Two-argument `decode(text, text)` stays PostgreSQL's built-in binary decoder. |
 
 Calls inside `CREATE PROCEDURE`, `CREATE FUNCTION`, and `DO` dollar-quoted SQL/PL/pgSQL bodies are rewritten recursively. With more than one search value, `DECODE` becomes a `CASE` over `floci_internal.decode_index(ARRAY[expr, search, ...])`, which evaluates `expr` once. Only the selected result is evaluated, but every search value is. Calls nested more than 100 levels deep are not rewritten.
+
+## Aggregate and window functions
+
+These Redshift functions work as an aggregate or with an `OVER` clause, except where noted:
+
+| Function | Behavior |
+| --- | --- |
+| `LISTAGG([DISTINCT] expr [, 'delimiter']) [WITHIN GROUP (ORDER BY ...)]` | Skips `NULL` values and empty strings. `DISTINCT` ignores trailing blanks and keeps the first value in the sort order. A result over 65,535 bytes fails with `Result size exceeds LISTAGG limit` (SQLSTATE `54000`). |
+| `MEDIAN(expr)` | Ignores `NULL` values and interpolates between the two middle values. Integers and `DECIMAL` return `DECIMAL`, `REAL` and `DOUBLE PRECISION` return `DOUBLE PRECISION`, and `DATE`, `TIMESTAMP` and `TIMESTAMPTZ` return their own type. |
+| `RATIO_TO_REPORT(expr) OVER (...)` | Window function only. Returns `DOUBLE PRECISION`, and `NULL` when the total is zero. |
+| `APPROXIMATE COUNT(DISTINCT expr)` | Aggregate only. Counts exactly, where Redshift allows a relative error of about 2%. |
+
+```sql
+SELECT buyerid, LISTAGG(salesid, ',') WITHIN GROUP (ORDER BY salesid) FROM sales GROUP BY buyerid;
+SELECT sellerid, qty, MEDIAN(qty) OVER (PARTITION BY sellerid), RATIO_TO_REPORT(qty) OVER () FROM sales;
+SELECT APPROXIMATE COUNT(DISTINCT buyerid) FROM sales;
+```
+
+Floci accepts some queries that Redshift refuses: several of these functions with different `ORDER BY` values in one
+query, together with other `DISTINCT` aggregates, or with an `ORDER BY` in their `OVER` clause. Redshift documents the
+`LISTAGG` delimiter as a string constant. Floci checks it by value: a delimiter that differs between the rows of a group
+fails with `LISTAGG delimiter must be a constant` (SQLSTATE `22023`), while a column with one value is accepted. The
+`enable_large_strings_opt_in` parameter, which raises the `LISTAGG` limit, is not supported. All of them except
+`MEDIAN` are rewritten by the proxy, which does not read the query of an `UNLOAD` or a string that a procedure runs
+with `EXECUTE`, so they fail there.
 
 ## Cross-region snapshot copy
 

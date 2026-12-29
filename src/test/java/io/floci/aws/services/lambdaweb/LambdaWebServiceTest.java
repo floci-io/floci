@@ -431,6 +431,10 @@ class LambdaWebServiceTest {
         String otherAccount = "arn:aws:lambda:us-east-1:111111111111:network-connector:nc-1:1";
         assertEquals("Cross-account pass role is not allowed.", message(() -> service.createRevision(REGION, "missing",
                 revisionConfig("arn:aws:iam::111122223333:role/web", "arn:aws:lambda:us-east-1" + connector + "0"))));
+        String badVersion = "arn:aws:lambda:us-east-1:111111111111:network-connector:nc-1:0";
+        assertEquals("The egress network connector ARN: '" + badVersion + "' is not valid. Invalid network connector"
+                + " version format - must be numeric: 0",
+                message(() -> service.createRevision(REGION, "missing", revisionConfig(missingRole, badVersion))));
         ObjectNode reserved = revisionConfig(missingRole, otherAccount);
         ((ObjectNode) reserved.get("serviceConfig")).putObject("environmentVariables").put("AWS_REGION", "x");
         AwsException denied = error(() -> service.createRevision(REGION, "missing", reserved));

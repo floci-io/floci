@@ -24,6 +24,7 @@ import java.security.SecureRandom;
 import java.security.cert.X509Certificate;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -63,6 +64,18 @@ final class EmrTlsCertificates {
     static final String TRUST_STORE = FOLDER + "/truststore.jks";
     static final String SSL_SERVER = FOLDER + "/ssl-server.xml";
     static final String SSL_CLIENT = FOLDER + "/ssl-client.xml";
+    /**
+     * A shell function, {@code ssl_server <key>}, that prints the value of the property {@code ssl.server.<key>} of the
+     * ssl-server.xml in a node's Hadoop configuration, where a run has it ({@link #writeOnRun}), its name and value on
+     * lines of their own, as {@link #siteFile} writes them, read with the Release Guide's commands for a HiveServer2
+     * client on the primary node: "TRUSTSTORE_PATH=$(sed -n '/ssl.server.truststore.location/,+2p'
+     * /etc/hadoop/conf/ssl-server.xml | awk -F "[><]" '/value/{print $3}')" ("In-transit encryption in HiveServer2").
+     */
+    static final String SSL_SERVER_READER = """
+            ssl_server() {
+              sed -n "/ssl.server.$1/,+2p" %s | awk -F "[><]" '/value/{print $3}'
+            }
+            """.formatted(EmrServerlessSparkRunner.HADOOP_CONF + "/ssl-server.xml");
     /**
      * The Spark properties a node's Spark History Server serves TLS with where it does (EmrService#SPARK_HISTORY_SSL):
      * Spark's {@code historyServer} settings of the key stores its ssl-server.xml names. They hold the stores'
@@ -217,6 +230,18 @@ final class EmrTlsCertificates {
     }
 
     /**
+     * Writes the zip file's own PEM files of {@code stores} to {@code out} as a tar archive extracted at the root of
+     * the container of a server beside a node, in PEM_FOLDER, the key root's alone, as the server reads them on EMR's
+     * node ({@link ClusterStorage.Sidecar#certificates}).
+     */
+    static void writePem(Stores stores, OutputStream out) throws IOException {
+        try (TarArchiveOutputStream tar = RetryingTarCopier.newTarStream(out)) {
+            putFolders(tar, pemFolders());
+            putPem(tar, stores);
+        }
+    }
+
+    /**
      * Writes the key store and trust store of {@code stores} to {@code out} as a tar archive extracted at the root of a
      * query engine's container, in FOLDER, as EMR's engine reads them on the node it runs on.
      */
@@ -228,19 +253,13 @@ final class EmrTlsCertificates {
 
     private static void write(Stores stores, OutputStream out, boolean onRun) throws IOException {
         try (TarArchiveOutputStream tar = RetryingTarCopier.newTarStream(out)) {
-            String pemFolder = PEM_FOLDER.substring(1);
-            putStores(tar, stores, List.of(pemFolder.substring(0, pemFolder.indexOf('/')),
-                    pemFolder.substring(0, pemFolder.lastIndexOf('/')), pemFolder),
-                    List.of(KEY_STORE, THRIFT_KEY_STORE));
+            putStores(tar, stores, pemFolders(), List.of(KEY_STORE, THRIFT_KEY_STORE));
             RetryingTarCopier.putEntry(tar, SSL_SERVER.substring(1), siteFile(stores.sslServer()), 0644);
             RetryingTarCopier.putEntry(tar, SSL_CLIENT.substring(1), siteFile(stores.sslClient()), 0644);
             RetryingTarCopier.putEntry(tar, SPARK_HISTORY.substring(1),
                     propertiesFile(sparkHistory(stores.sslServer())), 0644);
             RetryingTarCopier.putEntry(tar, HIVE.substring(1), siteFile(hive(stores)), 0644);
-            RetryingTarCopier.putEntry(tar, PEM_PRIVATE_KEY.substring(1),
-                    stores.privateKey().getBytes(StandardCharsets.UTF_8), 0600);
-            RetryingTarCopier.putEntry(tar, PEM_CERTIFICATE_CHAIN.substring(1),
-                    stores.certificateChain().getBytes(StandardCharsets.UTF_8), 0644);
+            putPem(tar, stores);
             if (onRun) {
                 String conf = EmrServerlessSparkRunner.HADOOP_CONF.substring(1);
                 RetryingTarCopier.putEntry(tar, conf + SSL_SERVER.substring(FOLDER.length()),
@@ -257,18 +276,38 @@ final class EmrTlsCertificates {
         String folder = FOLDER.substring(1);
         List<String> made = new ArrayList<>(List.of(folder.substring(0, folder.lastIndexOf('/')), folder));
         made.addAll(folders);
-        for (String name : made) {
-            TarArchiveEntry entry = new TarArchiveEntry(name + "/", TarArchiveEntry.LF_DIR);
-            entry.setMode(0755);
-            tar.putArchiveEntry(entry);
-            tar.closeArchiveEntry();
-        }
+        putFolders(tar, made);
         for (String keyStore : keyStores) {
             RetryingTarCopier.putEntry(tar, keyStore.substring(1), stores.keyStore(), 0644);
         }
         if (stores.trustStore() != null) {
             RetryingTarCopier.putEntry(tar, TRUST_STORE.substring(1), stores.trustStore(), 0644);
         }
+    }
+
+    // PEM_FOLDER and the folders above it, as a tar archive names them.
+    private static List<String> pemFolders() {
+        String pemFolder = PEM_FOLDER.substring(1);
+        return List.of(pemFolder.substring(0, pemFolder.indexOf('/')),
+                pemFolder.substring(0, pemFolder.lastIndexOf('/')), pemFolder);
+    }
+
+    // Puts folders, each a tar archive's name of one, in tar.
+    private static void putFolders(TarArchiveOutputStream tar, List<String> folders) throws IOException {
+        for (String name : folders) {
+            TarArchiveEntry entry = new TarArchiveEntry(name + "/", TarArchiveEntry.LF_DIR);
+            entry.setMode(0755);
+            tar.putArchiveEntry(entry);
+            tar.closeArchiveEntry();
+        }
+    }
+
+    // Puts the zip file's own PEM files of stores in PEM_FOLDER, the key root's alone, in tar.
+    private static void putPem(TarArchiveOutputStream tar, Stores stores) throws IOException {
+        RetryingTarCopier.putEntry(tar, PEM_PRIVATE_KEY.substring(1),
+                stores.privateKey().getBytes(StandardCharsets.UTF_8), 0600);
+        RetryingTarCopier.putEntry(tar, PEM_CERTIFICATE_CHAIN.substring(1),
+                stores.certificateChain().getBytes(StandardCharsets.UTF_8), 0644);
     }
 
     /**
@@ -348,6 +387,42 @@ final class EmrTlsCertificates {
         properties.forEach((name, value) -> file.append("<property>\n  <name>").append(XmlBuilder.escape(name))
                 .append("</name>\n  <value>").append(XmlBuilder.escape(value)).append("</value>\n</property>\n"));
         return file.append("</configuration>\n").toString().getBytes(StandardCharsets.UTF_8);
+    }
+
+    /**
+     * A placeholder, in a server's configuration file, for the value of the node's {@code ssl-server.xml} property
+     * {@code ssl.server.<key>}, which the server's command fills ({@link #sslServerFiller}).
+     */
+    static String sslServerPlaceholder(String key) {
+        return "@ssl.server." + key + "@";
+    }
+
+    /**
+     * A server's settings for HTTPS: {@code property} {@code true}, then each of {@code keyStoreSettings}, a setting of
+     * the server's by the key of the node's {@code ssl-server.xml} whose value it takes, as that key's placeholder
+     * ({@link #sslServerPlaceholder}), in that order.
+     */
+    static Map<String, String> httpsSettings(String property, Map<String, String> keyStoreSettings) {
+        Map<String, String> settings = new LinkedHashMap<>();
+        settings.put(property, "true");
+        keyStoreSettings.forEach((setting, key) -> settings.put(setting, sslServerPlaceholder(key)));
+        return Collections.unmodifiableMap(settings);
+    }
+
+    /**
+     * The lines of a server's command that fill, where the shell variable {@code tlsVariable} is set, each placeholder
+     * of {@code keys} ({@link #sslServerPlaceholder}) in the shell variable {@code variable}, a configuration file's
+     * text, with the value of the node's {@code ssl-server.xml} ({@link #SSL_SERVER_READER}), as written there, so in
+     * that file's escaping, which a configuration file in XML reads as that file does.
+     */
+    static String sslServerFiller(String variable, String tlsVariable, Collection<String> keys) {
+        return SSL_SERVER_READER + """
+                if [ -n "${%2$s:-}" ]; then
+                  for key in %3$s; do
+                    %1$s=${%1$s//"%4$s"/"$(ssl_server "$key")"}
+                  done
+                fi
+                """.formatted(variable, tlsVariable, String.join(" ", keys), sslServerPlaceholder("$key"));
     }
 
     /**

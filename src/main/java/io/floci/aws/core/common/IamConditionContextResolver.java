@@ -42,7 +42,6 @@ import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.URI;
-import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Instant;
@@ -1071,6 +1070,14 @@ public class IamConditionContextResolver {
      */
     public static Map<String, List<String>> requestTagKeys(Map<String, String> tags) {
         return tags == null || tags.isEmpty() ? Map.of() : TagOnCreate.requestTagContext(tags);
+    }
+
+    /**
+     * The keys of the tags a request removes as the key it carries them as, {@code aws:TagKeys}, as
+     * {@link #requestTagKeys} writes the keys of those it passes. Empty for no keys.
+     */
+    public static Map<String, List<String>> removedTagKeys(Collection<String> keys) {
+        return keys == null || keys.isEmpty() ? Map.of() : TagOnCreate.removedTagContext(keys);
     }
 
     /**
@@ -3361,7 +3368,8 @@ public class IamConditionContextResolver {
             ownId(variables, filling).flatMap(id -> ec2Service.get()
                             .heldAccount(filling.getOrDefault("Region", region), spec.arn(), id))
                     .ifPresent(holder -> filling.put("Account", holder));
-            String arn = filledArn(spec.arn(), variables, filling, region, accountId);
+            String arn = RequestResources.filledArn("ec2", spec.arn(), variables, filling, region, accountId,
+                    regionResolver::partitionForRegion);
             if (arn != null) {
                 result.put(key, List.of(arn));
             }
@@ -3385,29 +3393,6 @@ public class IamConditionContextResolver {
             }
         });
         return keys;
-    }
-
-    /**
-     * The ARN of EC2's type {@code type}, each of its {@code variables} taking its value in {@code filling}, the
-     * Region and account those of {@code region} and {@code accountId} it leaves out, in the partition of the Region
-     * it takes; null when it leaves out another variable, or when a Region or account it is given would move the
-     * ARN's other parts (a {@code PeerRegion} of {@code eu-west-1:111111111111:vpc/x} is no Region).
-     */
-    private String filledArn(String type, Set<String> variables, Map<String, String> filling, String region,
-                             String accountId) {
-        Map<String, String> others = new HashMap<>(filling);
-        String arnRegion = others.remove("Region");
-        String arnAccount = others.remove("Account");
-        if (!others.keySet().containsAll(variables.stream()
-                .filter(variable -> !"Region".equals(variable) && !"Account".equals(variable)).toList())) {
-            return null;
-        }
-        arnRegion = arnRegion == null ? region : arnRegion;
-        arnAccount = arnAccount == null ? accountId : arnAccount;
-        String arn = RequestResources.filledArn("ec2", type, others, regionResolver.partitionForRegion(arnRegion),
-                arnRegion, arnAccount);
-        AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
-        return parsed.region().equals(arnRegion) && parsed.accountId().equals(arnAccount) ? arn : null;
     }
 
     private void addResourceTags(Map<String, List<String>> conditions, String resourceId,
@@ -3505,7 +3490,8 @@ public class IamConditionContextResolver {
         String partition = regionResolver.partitionForRegion(region);
         keys.forEach((key, spec) -> {
             String value = spec.fill().isEmpty() ? aliasOrMemberValue(resource, spec)
-                    : structureArn(RecordMembers.member(resource, spec.member()), spec, region, account);
+                    : RequestResources.structureArn("ec2", spec, RecordMembers.member(resource, spec.member()),
+                            region, account, regionResolver::partitionForRegion);
             if (value != null && !value.isBlank()) {
                 conditions.put(key, List.of(spec.arn() == null || !spec.fill().isEmpty() ? value
                         : RequestResources.idArn("ec2", spec.arn(), value, partition, region, account)));
@@ -3513,36 +3499,10 @@ public class IamConditionContextResolver {
         });
     }
 
-    /**
-     * The ARN a structure key's {@code structure} gives, each variable of its type filled by the field the key's
-     * {@code fill} names; null when the structure is absent or leaves a field out.
-     */
-    private String structureArn(JsonNode structure, RequestResourceMembers.ResourceKey spec, String region,
-                                String accountId) {
-        if (structure == null || !structure.isObject()) {
-            return null;
-        }
-        Map<String, String> filling = new HashMap<>();
-        spec.fill().forEach((variable, field) -> {
-            String value = memberValue(structure, field);
-            if (value != null && !value.isBlank()) {
-                filling.put(variable, value);
-            }
-        });
-        return filling.size() == spec.fill().size()
-                ? filledArn(spec.arn(), spec.fill().keySet(), filling, region, accountId) : null;
-    }
-
     /** The alias the resource holds in the key's {@code alias} member, else what it holds in its {@code member}. */
     private static String aliasOrMemberValue(JsonNode resource, RequestResourceMembers.ResourceKey spec) {
-        String alias = spec.alias() == null ? null : memberValue(resource, spec.alias());
-        return alias != null && !alias.isBlank() ? alias : memberValue(resource, spec.member());
-    }
-
-    /** The scalar the resource holds in the botocore member {@code member}, its field of that name, case aside. */
-    private static String memberValue(JsonNode resource, String member) {
-        JsonNode value = RecordMembers.member(resource, member);
-        return value != null && value.isValueNode() && !value.isNull() ? JsonNodes.asText(value) : null;
+        String alias = spec.alias() == null ? null : RecordMembers.scalar(resource, spec.alias());
+        return alias != null && !alias.isBlank() ? alias : RecordMembers.scalar(resource, spec.member());
     }
 
     private void putStoredTags(Map<String, List<String>> conditions, String region, String resourceId,
@@ -3610,23 +3570,11 @@ public class IamConditionContextResolver {
         if (cached instanceof Map<?, ?> map) {
             return (Map<String, String>) map;
         }
-        MediaType mediaType = ResteasyRequests.mediaType(ctx);
         byte[] body = bufferEntity(ctx);
         if (body == null || body.length == 0) {
             return Map.of();
         }
-        Charset charset = charsetOf(mediaType);
-        Map<String, String> parameters = new LinkedHashMap<>();
-        for (String pair : new String(body, charset).split("&")) {
-            if (pair.isEmpty()) {
-                continue;
-            }
-            int eq = pair.indexOf('=');
-            String key = eq < 0 ? pair : pair.substring(0, eq);
-            String value = eq < 0 ? "" : pair.substring(eq + 1);
-            parameters.putIfAbsent(QueryFormDecoder.decode(key, charset, ctx),
-                    QueryFormDecoder.decode(value, charset, ctx));
-        }
+        Map<String, String> parameters = firstValues(QueryForm.parameters(body, ctx));
         ctx.setProperty(BUFFERED_FORM_BODY, parameters);
         return parameters;
     }
@@ -3669,18 +3617,6 @@ public class IamConditionContextResolver {
         }
         ctx.setEntityStream(new ByteArrayInputStream(body));
         return body;
-    }
-
-    private static Charset charsetOf(MediaType mediaType) {
-        String name = mediaType.getParameters().get("charset");
-        if (name == null || name.isBlank()) {
-            return StandardCharsets.UTF_8;
-        }
-        try {
-            return Charset.forName(name);
-        } catch (RuntimeException e) {
-            return StandardCharsets.UTF_8;
-        }
     }
 
     // ── DynamoDB ────────────────────────────────────────────────────────────────

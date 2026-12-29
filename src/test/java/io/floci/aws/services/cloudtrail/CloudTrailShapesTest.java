@@ -1,12 +1,11 @@
 package io.floci.aws.services.cloudtrail;
 
-import jakarta.ws.rs.core.MultivaluedHashMap;
-import jakarta.ws.rs.core.MultivaluedMap;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import tools.jackson.databind.node.ObjectNode;
 
+import static io.floci.aws.testing.QueryRequests.params;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.nullValue;
@@ -14,14 +13,6 @@ import static org.hamcrest.Matchers.nullValue;
 class CloudTrailShapesTest {
 
     private static final CloudTrailShapes SHAPES = CloudTrailShapes.of("iam");
-
-    private static MultivaluedMap<String, String> params(String... pairs) {
-        MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
-        for (int i = 0; i < pairs.length; i += 2) {
-            params.putSingle(pairs[i], pairs[i + 1]);
-        }
-        return params;
-    }
 
     @Test
     void requestParametersAreTheMembersWithALowerFirstLetterAndTheirModelTypes() {

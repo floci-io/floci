@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.EpochSeconds;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
@@ -682,10 +683,10 @@ public class MarketplaceAgreementService implements Resettable {
     }
 
     private ObjectNode page(String field, List<JsonNode> values, JsonNode request, int defaultSize) {
-        int max = request.path("maxResults").isInt() ? JsonNodes.asInt(request.path("maxResults"), 0) : defaultSize;
-        if (max < 1 || max > 50) {
-            throw validation("maxResults must be between 1 and 50.");
-        }
+        Integer requested = request.path("maxResults").isInt()
+                ? JsonNodes.asInt(request.path("maxResults"), 0) : null;
+        int max = Pagination.validatePageSize(requested, defaultSize, 50, "ValidationException",
+                "maxResults must be between 1 and 50.");
         int offset = token(JsonNodes.asText(request.path("nextToken"), null));
         if (offset > values.size()) {
             throw validation("nextToken is invalid.");

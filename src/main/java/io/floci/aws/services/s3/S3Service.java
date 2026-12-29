@@ -1172,7 +1172,17 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
 
     public S3Object putObject(String bucketName, String key, byte[] data,
                               String contentType, Map<String, String> metadata, PutObjectOptions options) {
-        return createObject(bucketName, key, data, contentType, metadata,
+        return putObject(null, bucketName, key, data, contentType, metadata, options);
+    }
+
+    /**
+     * Stores an object written by {@code writerAccount}, as
+     * {@link #postObject(String, String, String, byte[], String, Map, PutObjectOptions)} does, without changing the
+     * request scope that resolves the bucket. The request's account where null.
+     */
+    public S3Object putObject(String writerAccount, String bucketName, String key, byte[] data,
+                              String contentType, Map<String, String> metadata, PutObjectOptions options) {
+        return createObject(writerAccount, bucketName, key, data, contentType, metadata,
                 (options != null ? options : new PutObjectOptions()).withStoringOperation("PutObject"),
                 "ObjectCreated:Put");
     }
@@ -1258,9 +1268,7 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
 
     public S3Object postObject(String bucketName, String key, byte[] data,
                                String contentType, Map<String, String> metadata, PutObjectOptions options) {
-        return createObject(bucketName, key, data, contentType, metadata,
-                (options != null ? options : new PutObjectOptions())
-                        .withStoringOperation(IamAuthorizedActions.postObjectFields()), "ObjectCreated:Post");
+        return postObject(null, bucketName, key, data, contentType, metadata, options);
     }
 
     /**
@@ -1270,52 +1278,18 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
      */
     public S3Object postObject(String writerAccount, String bucketName, String key, byte[] data,
                                String contentType, Map<String, String> metadata, PutObjectOptions options) {
-        S3Object object = storeObject(bucketName, key, new BytesBody(data), contentType, metadata, null, null,
+        return createObject(writerAccount, bucketName, key, data, contentType, metadata,
                 (options != null ? options : new PutObjectOptions())
-                        .withStoringOperation(IamAuthorizedActions.postObjectFields()),
-                null, writerAccount == null ? ownerId() : writerAccount);
-        fireNotifications(bucketName, key, "ObjectCreated:Post", object);
-        return object;
+                        .withStoringOperation(IamAuthorizedActions.postObjectFields()), "ObjectCreated:Post");
     }
 
-    private S3Object createObject(String bucketName, String key, byte[] data,
+    private S3Object createObject(String writerAccount, String bucketName, String key, byte[] data,
                                   String contentType, Map<String, String> metadata,
                                   PutObjectOptions options, String eventName) {
-        S3Object object = storeObject(bucketName, key, data, contentType, metadata, null, null, options);
+        S3Object object = storeObject(bucketName, key, new BytesBody(data), contentType, metadata, null, null,
+                options, null, writerAccount == null ? ownerId() : writerAccount);
         fireNotifications(bucketName, key, eventName, object);
         return object;
-    }
-
-    /**
-     * Store object without firing notifications (used internally by completeMultipartUpload).
-     */
-    private S3Object storeObject(String bucketName, String key, byte[] data,
-                                 String contentType, Map<String, String> metadata) {
-        return storeObject(bucketName, key, data, contentType, metadata, null, null, new PutObjectOptions());
-    }
-
-    private S3Object storeObject(String bucketName, String key, byte[] data,
-                                 String contentType, Map<String, String> metadata, String storageClass,
-                                 S3Checksum checksum, List<Part> parts,
-                                 String objectLockMode, Instant retainUntilDate, String legalHoldStatus) {
-        return storeObject(bucketName, key, data, contentType, metadata, checksum, parts,
-                new PutObjectOptions()
-                        .withStorageClass(storageClass)
-                        .withObjectLockMode(objectLockMode)
-                        .withRetainUntilDate(retainUntilDate)
-                        .withLegalHoldStatus(legalHoldStatus));
-    }
-
-    private S3Object storeObject(String bucketName, String key, byte[] data,
-                                 String contentType, Map<String, String> metadata,
-                                 S3Checksum checksum, List<Part> parts, PutObjectOptions options) {
-        return storeObject(bucketName, key, data, contentType, metadata, checksum, parts, options, null);
-    }
-
-    private S3Object storeObject(String bucketName, String key, byte[] data,
-                                 String contentType, Map<String, String> metadata,
-                                 S3Checksum checksum, List<Part> parts, PutObjectOptions options, String eTag) {
-        return storeObject(bucketName, key, new BytesBody(data), contentType, metadata, checksum, parts, options, eTag);
     }
 
     private S3Object storeObject(String bucketName, String key, ObjectBody body,
@@ -3656,8 +3630,9 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
      * a denial removes nothing.
      */
     public int deleteObjectsWithPrefix(String bucketName, String prefix, Consumer<String> authorizeDelete) {
-        Bucket bucket = bucketStore.get(bucketName)
-                .orElseThrow(() -> noSuchBucket());
+        Bucket bucket = resolveBucketEntry(bucketName)
+                .orElseThrow(() -> noSuchBucket())
+                .value();
         synchronized (bucket) {
             List<String> keys = new ArrayList<>();
             String continuationToken = null;
@@ -3692,9 +3667,21 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
         if (current == null || current.isDeleteMarker()) {
             throw noSuchKey(key);
         }
-        if (!eTagMatches(ifMatch, current.getETag())) {
+        // S3 reads the header of a delete as one ETag, so a list of them matches none.
+        String expected = normalizeEntityTag(ifMatch);
+        if (!"*".equals(expected) && !expected.equals(normalizeEntityTag(current.getETag()))) {
             throw new S3PreconditionFailedException("If-Match");
         }
+    }
+
+    /** Refuses a delete that would bypass a governance lock in a bucket without Object Lock. */
+    void requireObjectLockForBypass(String bucketName) {
+        resolveBucketEntry(bucketName)
+                .map(AccountAwareStorageBackend.OwnedEntry::value)
+                .filter(bucket -> !bucket.isObjectLockEnabled())
+                .ifPresent(bucket -> {
+                    throw S3DeleteRefusals.bypassWithoutObjectLock();
+                });
     }
 
     /**

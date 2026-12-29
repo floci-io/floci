@@ -1598,6 +1598,10 @@ class EmrServiceTest {
         EmrService blank = new EmrServiceFixture().withDefaultReleaseLabel("");
         List<String> catalogue = EmrReleaseCatalog.RELEASES.stream().map(EmrReleaseCatalog.Release::label).toList();
         assertEquals(catalogue, blank.listReleaseLabels(null, null, null, null).items());
+        AwsException maxResults = assertThrows(AwsException.class,
+                () -> blank.listReleaseLabels(null, null, null, 101));
+        assertEquals("InvalidRequestException", maxResults.getErrorCode());
+        assertEquals("MaxResults must be between 1 and 100.", maxResults.getMessage());
         AwsException refused = assertThrows(AwsException.class, () -> blank.listSupportedInstanceTypes("", null));
         assertEquals("InvalidRequestException", refused.getErrorCode());
         assertEquals("The supplied release label is invalid: .", refused.getMessage());

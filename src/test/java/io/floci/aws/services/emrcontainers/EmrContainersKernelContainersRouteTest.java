@@ -1,10 +1,10 @@
 package io.floci.aws.services.emrcontainers;
 
 import io.floci.aws.core.common.ServiceConfigAccess;
+import io.floci.aws.testing.ClientAnswers;
 import io.floci.aws.testing.ParallelLocks;
 import io.vertx.core.Future;
 import io.vertx.core.Vertx;
-import io.vertx.core.buffer.Buffer;
 import io.vertx.core.http.HttpClient;
 import io.vertx.core.http.HttpMethod;
 import io.vertx.core.http.HttpServer;
@@ -114,9 +114,8 @@ class EmrContainersKernelContainersRouteTest {
             options.addHeader(EmrContainersGateways.SECRET_HEADER, secret);
         }
         return await(client.request(options)
-                .compose(request -> body == null ? request.send() : request.send(Buffer.buffer(body)))
-                .compose(response -> response.body()
-                        .map(read -> new Answer(response.statusCode(), read.toString()))));
+                .compose(request -> ClientAnswers.answer(request, body, response -> response.body()
+                        .map(read -> new Answer(response.statusCode(), read.toString())))));
     }
 
     private static <T> T await(Future<T> future) throws Exception {

@@ -73,14 +73,14 @@ final class DynamoDbLegacyWriteEntries {
         });
     }
 
-    static void requireOperands(String name, String operator, boolean present) {
+    private static void requireOperands(String name, String operator, boolean present) {
         if (!present && !List.of("NULL", "NOT_NULL").contains(operator)) {
             throw invalidParameter("Value or AttributeValueList must be used with ComparisonOperator: "
                     + operator + " for Attribute: " + name);
         }
     }
 
-    static void requireOperandCount(String operator, int count) {
+    private static void requireOperandCount(String operator, int count) {
         boolean fits = switch (operator) {
             case "NULL", "NOT_NULL" -> count == 0;
             case "BETWEEN" -> count == 2;
@@ -132,7 +132,7 @@ final class DynamoDbLegacyWriteEntries {
         return operands;
     }
 
-    private static void requireValidComparison(JsonNode condition, List<JsonNode> operands, boolean older) {
+    static void requireValidComparison(JsonNode condition, List<JsonNode> operands, boolean older) {
         if (!condition.has("ComparisonOperator")) {
             return;
         }
@@ -211,7 +211,7 @@ final class DynamoDbLegacyWriteEntries {
         return invalid("One or more parameter values were invalid: " + problem);
     }
 
-    private static AwsException invalid(String message) {
+    static AwsException invalid(String message) {
         return new AwsException("ValidationException", message, 400);
     }
 }

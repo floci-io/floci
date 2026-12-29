@@ -360,11 +360,33 @@ the cluster's certificate served the nodes would not reach each other (measured 
 on that port over HTTPS, taking the certificate as it is, and a step's `trino-cli` or `presto-cli` at
 `https://<primary node>:8446`, trusting the trust store the node's `ssl-server.xml` names, read with the Release Guide's
 commands for HiveServer2, unless the step names a trust store of its own, as the Management Guide's LDAP examples run
-`trino-cli` with no server or trust store; Trino then takes the password a step's `trino-cli` sends (see **Trino**),
-and PrestoDB still takes none (see **Presto**). Certificates that EMR makes itself (`EMR`) or that a Java class of the
-customer's provides (`Custom`) are not made, so a cluster with them has Spark's AES and no TLS. The TLS of the other
-endpoints certificates are for, Spark's own UI on port 4440 among them, is not applied; the endpoints that use SASL also
-need Kerberos, which Floci does not run.
+`trino-cli` with no server or trust store; Trino then takes the password a step's `trino-cli` sends (see **Trino**), and
+PrestoDB still takes none (see **Presto**). From `emr-7.4.0` the cluster's Livy serves HTTPS alone on its port (see
+**Livy**), as the Management Guide's table lists `livy.server.port` 8998 from that release and "Beginning with release
+7.4.0, HTTPS is enabled with Apache Livy by default" (Release Guide, "Enabling HTTPS with Apache Livy"): its `livy.conf`
+names the key store, and its passwords, that the primary node's `ssl-server.xml` names, read as the trust store above,
+as that topic's script does, before the cluster's `livy-conf`, whose own key store wins. Floci's route to it, Hue's
+Spark notebook and JupyterHub's Sparkmagic kernels reach it over HTTPS, taking its certificate as it is, as AWS
+documents no setting of Hue's or Sparkmagic's for it: Hue's `[spark]` gets `ssl_cert_ca_verify` `false` and Sparkmagic's
+`config.json` `ignore_ssl_errors` `true`, under the cluster's own `hue-ini` and `jupyter-sparkmagic-conf`. From
+`emr-7.4.0` the cluster's Hue serves HTTPS on its port too (see **Hue**), as the Management Guide's table lists Hue's
+`http_port` 8888 from that release and "By default, Hue supports TLS when in-transit encryption is enabled": the
+cluster's `hue-ini` gets `desktop` `ssl_certificate` and `ssl_private_key`, the primary node's PEM files, under its own
+`hue-ini`, and Floci's route to it reaches it over HTTPS, taking its certificate as it is. From `emr-7.3.0` the
+cluster's Zeppelin serves HTTPS alone (see **Zeppelin**), as the Management Guide's table lists
+`zeppelin.server.ssl.port` 8890 from that release and "By default, Zeppelin supports TLS when you enable in-transit
+encryption in your EMR cluster": its `zeppelin-site.xml` gets `zeppelin.ssl` `true` and the key store, its type and
+its passwords, that the primary node's `ssl-server.xml` names, read as for Livy, before the cluster's `zeppelin-site`,
+and Floci's route to it reaches it over HTTPS, taking its certificate as it is. From `emr-7.3.0` the cluster's Oozie
+serves HTTPS too (see **Oozie**), as the Management Guide's table lists `oozie.https.port` 11443 from that release:
+its `oozie-site.xml` gets `oozie.https.enabled` `true` and the key store and its password that the primary node's
+`ssl-server.xml` names, read as for Livy, before the cluster's `oozie-site`; Floci's route to it and Hue's Oozie editor
+reach it over HTTPS on that port, taking its certificate as it is, Hue's `[liboozie]` getting `ssl_cert_ca_verify`
+`false` under the cluster's own `hue-ini`, and its launchers still call it back over HTTP, as their callback URLs, "by
+default, they are over HTTP, even with In-Transit Encryption enabled" (Release Guide). Certificates
+that EMR makes itself (`EMR`) or that a Java class of the customer's provides (`Custom`) are not made, so a cluster with
+them has Spark's AES and no TLS. The TLS of the other endpoints certificates are for, Spark's own UI on port 4440 among
+them, is not applied; the endpoints that use SASL also need Kerberos, which Floci does not run.
 A cluster made with `RunJobFlow`'s uniform form, `MasterInstanceType`, `SlaveInstanceType` and `InstanceCount` in place
 of `InstanceGroups` or `InstanceFleets`, gets the instance groups that form describes: "If the value is 1, the same
 instance serves as both the master and core and task node. If the value is greater than 1, one instance is the master
@@ -1464,13 +1486,15 @@ holding the driver and its executors, or a command or a script. The cluster itse
   off the steps' network (see **Storage**), the server reaches Floci at Floci's address on the cluster's network, as the
   node's executors do. It runs on Java 8, as from `emr-7.0.0` EMR runs its applications on
   Corretto 17 "with the exception of Apache Livy". Floci starts it as the cluster becomes ready, and its `livy.conf` is
-  Floci's, YARN as its Spark's master, then the cluster's `livy-conf`, then the address and port it listens on; its
-  `livy-env.sh` takes the variables the cluster's `livy-env` exports, and its `log4j.properties` the cluster's
-  `livy-log4j` properties after Livy's own. It listens on 8998, the Management Guide's
+  Floci's, YARN as its Spark's master and, where it serves HTTPS, the key store, then the cluster's `livy-conf`, then
+  the address and port it listens on; its `livy-env.sh` takes the variables the cluster's `livy-env` exports, and its
+  `log4j.properties` the cluster's `livy-log4j` properties after Livy's own. It listens on 8998, the Management Guide's
   `http://master-public-dns-name:8998/`, or the `livy.server.port` the cluster's `livy-conf` names; a value that is not
-  a port from 1 to 65535 gives way to 8998. Livy's own YARN client, which looks its sessions' applications up, gets the
-  cluster's `yarn-site.xml` with the timeline service's client off, as Livy's Hadoop 2.7.3 client cannot make one and
-  its sessions would stay `starting` (measured on Livy 0.8.0). Clients outside the cluster reach the server at
+  a port from 1 to 65535 gives way to 8998. From `emr-7.4.0`, with a security configuration's in-transit encryption
+  whose certificates are `PEM`, it serves HTTPS alone there, as on EMR, and Floci reaches it over HTTPS, taking its
+  certificate as it is. Livy's own YARN client, which looks its sessions' applications up, gets the cluster's
+  `yarn-site.xml` with the timeline service's client off, as Livy's Hadoop 2.7.3 client cannot make one and its sessions
+  would stay `starting` (measured on Livy 0.8.0). Clients outside the cluster reach the server at
   `http://<cluster-id>.emr-livy.<floci-host>:<port>`, a REST client's `POST /sessions` or `POST /batches` included,
   which Floci's certificate covers with `*.emr-livy.localhost` and `*.emr-livy.localhost.floci.io`, as for HBase; until
   the server answers, the host answers with a `503`. A server that ends while its cluster runs, as a `livy-conf` setting
@@ -1503,7 +1527,12 @@ holding the driver and its executors, or a command or a script. The cluster itse
   later", unless the cluster's `spark-env` exports another `PYSPARK_PYTHON`, then the cluster's `zeppelin-env`, then the
   address and port it listens on. It listens on 8890, or the `ZEPPELIN_PORT` the cluster's `zeppelin-env` exports, else
   the `zeppelin.server.port` its `zeppelin-site` names; a value that is not a port from 1 to 65535 gives way to the
-  next. Clients outside the cluster reach the server at `http://<cluster-id>.emr-zeppelin.<floci-host>:<port>`, its web
+  next. From `emr-7.3.0`, with a security configuration's in-transit encryption whose certificates are `PEM`, it serves
+  HTTPS alone, as on EMR, on 8890, or the `ZEPPELIN_SSL_PORT` the cluster's `zeppelin-env` exports, else the
+  `zeppelin.server.ssl.port` its `zeppelin-site` names, and Floci reaches it over HTTPS, taking its certificate as it
+  is; a `ZEPPELIN_SSL` the cluster's `zeppelin-env` exports, else a `zeppelin.ssl` its `zeppelin-site` sets, turns
+  HTTPS on or off over that, as Zeppelin reads them (measured on Zeppelin 0.11.1). Clients outside the cluster
+  reach the server at `http://<cluster-id>.emr-zeppelin.<floci-host>:<port>`, its web
   UI, whose WebSocket Floci carries too, and its REST API, which Floci's certificate covers with
   `*.emr-zeppelin.localhost` and `*.emr-zeppelin.localhost.floci.io`, as for HBase; until the server answers, the host
   answers with a `503`. A server that ends while its cluster runs does not start again until a reconfiguration of its
@@ -1546,10 +1575,17 @@ holding the driver and its executors, or a command or a script. The cluster itse
   name, as
   `ListInstances` gives it, as on EMR: its name node `hdfs://<name>:8020`, its resource manager `<name>:8032`. It
   listens on 11000, or the `oozie.http.port` the cluster's `oozie-site` names. A step reaches its web services API at
-  `http://<name>:<port>/oozie`. Clients outside the cluster reach it, which the `oozie` command's `-oozie` URL and
+  `http://<name>:<port>/oozie`. From `emr-7.3.0`, with a security configuration's in-transit encryption whose
+  certificates are `PEM`, it serves HTTPS too, as on EMR, on 11443, or the `oozie.https.port` the cluster's `oozie-site`
+  names, with the primary node's key store, whose key it opens with the store's password, which Floci's key store
+  shares; its HTTP port then takes only its launchers' callbacks, which stay on HTTP, and answers its web services API
+  with a `403` (measured on Bigtop's Oozie 5.2.1). A step then reaches that API at `https://<name>:<port>/oozie`, and
+  Floci reaches it over HTTPS, taking its certificate as it is; an `oozie.https.enabled` the cluster's `oozie-site` sets
+  turns HTTPS on or off over that, as "you can disable SSL for Oozie by setting the oozie.https.enabled property to
+  false in cluster configuration". Clients outside the cluster reach it, which the `oozie` command's `-oozie` URL and
   `OOZIE_URL` take, at `http://<cluster-id>.emr-oozie.<floci-host>:<port>/oozie`, which Floci's certificate covers with
-  `*.emr-oozie.localhost` and `*.emr-oozie.localhost.floci.io`, as for HBase. "The Oozie native web interface is
-  not supported on Amazon EMR", and Floci's Oozie has none either.
+  `*.emr-oozie.localhost` and `*.emr-oozie.localhost.floci.io`, as for HBase. "The Oozie native web interface is not
+  supported on Amazon EMR", and Floci's Oozie has none either.
   Until the server answers, the host answers with a `503`. A server that ends while its cluster runs does not start
   again until a reconfiguration of its master group changes its settings, and the host then answers with a `403` saying
   how it ended. The server takes no credentials, and on AWS only those who reach the primary node's network reach it, so
@@ -1582,7 +1618,13 @@ holding the driver and its executors, or a command or a script. The cluster itse
   signed in (`hive.server2.proxy.user`, Hue 4.11.0's default with no `hive-site.xml` of its own to turn it off). It
   listens on 8888, or the `http_port` the cluster's `hue-ini` sets in `desktop`, and a browser reaches it at
   `http://<cluster-id>.emr-hue.<floci-host>:<port>/`, which Floci's certificate covers with `*.emr-hue.localhost` and
-  `*.emr-hue.localhost.floci.io`, as for HBase. Until its container runs, the host answers with a `503`, and starts the
+  `*.emr-hue.localhost.floci.io`, as for HBase. From `emr-7.4.0`, with a security configuration's in-transit
+  encryption whose certificates are `PEM`, Hue serves HTTPS on that port with the primary node's PEM files, which its
+  container holds, as on EMR, and Floci reaches it over HTTPS, taking its certificate as it is. Hue then takes a
+  sign-in only from a page served over HTTPS, and refuses one from a page a browser loaded over plain HTTP with its
+  CSRF error (measured on Hue 4.11.0), so a browser signs in through Floci with its TLS on, unless the cluster's
+  `hue-ini` gives `desktop` an empty `ssl_certificate`, which keeps Hue on plain HTTP.
+  Until its container runs, the host answers with a `503`, and starts the
   primary node where none runs. A request through the host waits on Hue as long as Hue itself does, whose server gives
   up a request it has sent nothing for in 900 seconds, where Floci's other hosts give up in a minute, as Hue answers the
   request that opens a Spark notebook session only once Livy has the session idle. As on EMR, whoever signs in to it
@@ -1953,9 +1995,7 @@ holding the driver and its executors, or a command or a script. The cluster itse
   release of the AWS runtime for Apache Spark, whose Spark's Scala this build is not for. Its container shares the
   primary node's network, so a step reaches it at the primary node's name and port 8998, but not at `localhost`, as a
   Floci step runs in a container of its own rather than on the node. `livy-log4j2` is not applied, as Apache's Livy logs
-  through Log4j 1, where `livy-log4j` is. The server serves plain HTTP: EMR serves it over HTTPS from `emr-7.4.0` with a
-  security configuration's in-transit encryption, which Floci does not apply, so a client reaches it over HTTPS only
-  through Floci with its TLS on.
+  through Log4j 1, where `livy-log4j` is.
 - **Zeppelin is Apache's 0.11.1 build, in a container of its own, and only with `zeppelin.enabled`.** Floci downloads
   Apache's Zeppelin 0.11.1 for every release (see **Zeppelin**), where EMR ships each release's own, and runs none on
   a release of the AWS runtime for Apache Spark, whose applications do not include Zeppelin. Its container shares the
@@ -1963,21 +2003,28 @@ holding the driver and its executors, or a command or a script. The cluster itse
   Floci step runs in a container of its own rather than on the node. Its interpreters are those of Apache's build with
   the Spark interpreter, without R, Flink and InfluxDB, so there is no `%sh`, `%jdbc`, `%livy` or `%flink`. Its
   notebooks and interpreter settings are kept in the server's container, and go when it stops, with its cluster's end or
-  Floci's. The server serves plain HTTP, so a client reaches it over HTTPS only through Floci with its TLS on. An
-  `emr-5.36.2` cluster runs none, its Spark 2.4.8 being older than Zeppelin 0.11.1 takes. Floci gives up a request the
+  Floci's. Without in-transit encryption from `emr-7.3.0` the server serves plain HTTP, as EMR's does, so a client
+  reaches it over HTTPS only through Floci with its TLS on. An `emr-5.36.2` cluster runs none, its Spark 2.4.8 being
+  older than Zeppelin 0.11.1 takes. Floci gives up a request the
   server sends nothing back to for a minute with a `502`, as for the other application interfaces it carries, so a
   paragraph run with `POST /api/notebook/run/<note>/<paragraph>`, which answers once the paragraph has ended, is cut off
   when it runs longer; `POST /api/notebook/job/<note>/<paragraph>` runs it without waiting.
-- **Oozie is Apache Bigtop's 5.2.1 build, on Java 8, in a container of its own, and only with `oozie.enabled`.**
-  Floci downloads Bigtop's Oozie for every release (see **Oozie**), where EMR ships each release's own build, and runs
-  it on Java 8, so an `oozie-env` that exports a Java 17 `JAVA_HOME`, as EMR's own runs on, stops the server. Its
-  container shares the primary node's network, so a step reaches it at the primary node's name and port 11000, but not
-  at `localhost`, as a Floci step runs in a container of its own rather than on the node. Its database is Derby in the
-  server's container, and goes with its workflows' records when the server stops, with its cluster's end or Floci's; the
-  sharelib stays in the cluster's HDFS. Its sharelib's Spark is the cluster's, which the Spark action of Bigtop's Oozie,
-  built for Spark 3.2, runs; the Hive, Hive 2, HCatalog, Pig and Sqoop actions have the cluster's jars where its image
-  has them. The server serves plain HTTP, and a client reaches it over HTTPS only through Floci with its TLS on. An
-  `emr-5.36.2` cluster runs none, its Hadoop 2.10.1 being older than Bigtop's Oozie runs on.
+- **Oozie is Apache Bigtop's 5.2.1 build, on Java 8, in a container of its own, and only with `oozie.enabled`.** Floci
+  downloads Bigtop's Oozie for every release (see **Oozie**), where EMR ships each release's own build, and runs it on
+  Java 8, so an `oozie-env` that exports a Java 17 `JAVA_HOME`, as EMR's own runs on, stops the server. Its container
+  shares the primary node's network, so a step reaches it at the primary node's name and port 11000, or 11443 over
+  HTTPS, but not at `localhost`, as a Floci step runs in a container of its own rather than on the node. Its database is
+  Derby in the server's container, and goes with its workflows' records when the server stops, with its cluster's end or
+  Floci's; the sharelib stays in the cluster's HDFS. Its sharelib's Spark is the cluster's, which the Spark action of
+  Bigtop's Oozie, built for Spark 3.2, runs; the Hive, Hive 2, HCatalog, Pig and Sqoop actions have the cluster's jars
+  where its image has them. Without in-transit encryption from `emr-7.3.0` the server serves plain HTTP, as EMR's does,
+  so a client reaches it over HTTPS only through Floci with its TLS on. Over HTTPS, Bigtop's `oozie` command has no
+  `--insecure`, which EMR's client has from `emr-7.3.0` (OOZIE-3674), so a step's `oozie` command trusts the cluster's
+  certificate through Java's own settings, an `OOZIE_CLIENT_OPTS` whose `-Djavax.net.ssl.trustStore` and
+  `-Djavax.net.ssl.trustStorePassword` name the trust store and its password the node's `ssl-client.xml` names; and the
+  server reads no `oozie.https.keystore.type` or `oozie.https.truststore.type`, which EMR's reads from that release
+  (OOZIE-3677), so a key store of the cluster's own is a JKS one. An `emr-5.36.2` cluster runs none, its Hadoop 2.10.1
+  being older than Bigtop's Oozie runs on.
 - **Hue runs from the Hue project's image, beside the primary node, and only with `hue.enabled`.** Its database is
   SQLite, in a volume of the cluster's, where EMR's is MySQL on the primary node, so its users and saved documents
   stay while the cluster does and go when it ends. Its container starts as root, to give that volume to the image's
@@ -1987,8 +2034,8 @@ holding the driver and its executors, or a command or a script. The cluster itse
   cluster's HiveServer2 serves TLS, in the folder its `hue-ini`'s `beeswax` `hive_conf_dir` names, else
   `/etc/hive/conf`, and none elsewhere, where EMR's reads the primary node's whole, so a cluster's `hive-site` that
   changes HiveServer2's authentication or transport leaves Hue's Hive editor on Hive's defaults. The image is built for
-  amd64 alone, so an arm64 Docker host runs it emulated. It serves plain HTTP, and a browser reaches it over HTTPS only
-  through Floci with its TLS on.
+  amd64 alone, so an arm64 Docker host runs it emulated. Without in-transit encryption from `emr-7.4.0` it serves
+  plain HTTP, as EMR's does, and a browser reaches it over HTTPS only through Floci with its TLS on.
 - **Flink runs only from AWS's EMR on EKS image, and only with `flink.enabled`.** The image is the release's own Flink,
   but a release without one, `emr-5.36.2` and the `emr-spark-*` releases, runs no Flink. Each JobManager takes a
   2048 MB YARN container and YARN gives application masters half of what its NodeManagers offer, so on a cluster of one

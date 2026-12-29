@@ -144,8 +144,8 @@ final class GlueErrors {
     }
 
     /**
-     * AWS was recorded only for the value {@code name}, so whether its "name" repeats the value is not known. This is
-     * the recorded sentence for every value.
+     * AWS was recorded only for GetTables with the value {@code name}, so whether its "name" repeats the value is not
+     * known. This is the recorded sentence for every value.
      */
     static AwsException attributeToGetNotValid() {
         return invalidInput("Attribute name is not a valid attribute to get.");

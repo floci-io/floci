@@ -1931,6 +1931,27 @@ class IamRequestResourceEnforcementIntegrationTest {
     }
 
     /**
+     * The EC2 User Guide's Require the use of IMDSv2 policy, {@code StringNotEquals} {@code ec2:MetadataHttpTokens}
+     * {@code required} on {@code instance/*}: "If you do not specify that the instance requires IMDSv2, you get an
+     * UnauthorizedOperation error when you call the RunInstances API." The instances a launch makes carry the tokens
+     * setting it gives them, so a launch requiring tokens goes through and one leaving them optional, or giving none,
+     * which makes instances with them optional, is refused.
+     */
+    @Test
+    void theGuidesImdsV2PolicyRefusesALaunchNotRequiringTokens() {
+        String instances = "arn:aws:ec2:*:*:instance/*";
+        User user = user("res-made-imds");
+        user.policy("{\"Effect\":\"Deny\",\"Action\":\"ec2:RunInstances\",\"Resource\":[\"" + instances + "\"],"
+                + "\"Condition\":{\"StringNotEquals\":{\"ec2:MetadataHttpTokens\":\"required\"}}},"
+                + allowOn("ec2:RunInstances", List.of("*")));
+        runInstancesDryRun(user).formParam("MetadataOptions.HttpTokens", "required").post("/").then()
+                .statusCode(412).body(containsString("DryRunOperation"));
+        refused(runInstancesDryRun(user).formParam("MetadataOptions.HttpTokens", "optional").post("/").then(),
+                "ec2:RunInstances");
+        refused(runInstancesDryRun(user).post("/").then(), "ec2:RunInstances");
+    }
+
+    /**
      * A launch from a launch template naming no instance type or EBS optimization of its own makes instances of the
      * template's, which its check reads as the launch applies them: the guide's policy allowing only t2.micro or
      * t2.small lets a launch from a t2.small template through and refuses one from a t3.micro template unless the

@@ -46,9 +46,26 @@ class SdkModelsTest {
     }
 
     @Test
+    void aRestXmlServiceGivesTheElementsOfItsBodies() {
+        JsonNode control = SdkModels.service("s3control").orElseThrow();
+        JsonNode s3 = SdkModels.service("s3").orElseThrow();
+
+        assertEquals("rest-xml", s3.path("metadata").path("protocol").stringValue());
+        assertEquals("CreateAccessPointRequest",
+                control.path("operations").path("createAccessPoint").path("locationName").stringValue());
+        assertTrue(s3.path("shapes").path("Delete").path("members").path("Objects").path("flattened").asBoolean());
+    }
+
+    @Test
+    void aServiceIsSignedForByItsEndpointPrefixUnlessTheModelNamesAnother() {
+        assertEquals("sqs", SdkModels.signingName(SdkModels.service("sqs").orElseThrow()));
+        assertEquals("s3", SdkModels.signingName(SdkModels.service("s3control").orElseThrow()));
+    }
+
+    @Test
     void aServiceWithNoModelIsEmpty() {
         assertTrue(SdkModels.service("nosuchservice").isEmpty());
         assertTrue(SdkModels.service("braket").isEmpty());
-        assertTrue(SdkModels.service("s3").isEmpty());
+        assertTrue(SdkModels.service("eventbridgev2").isEmpty());
     }
 }

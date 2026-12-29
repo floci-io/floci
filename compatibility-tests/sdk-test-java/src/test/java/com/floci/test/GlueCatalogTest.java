@@ -30,6 +30,7 @@ import software.amazon.awssdk.services.glue.model.CreatePartitionRequest;
 import software.amazon.awssdk.services.glue.model.CreateTableRequest;
 import software.amazon.awssdk.services.glue.model.CreateUserDefinedFunctionRequest;
 import software.amazon.awssdk.services.glue.model.DataCatalogEncryptionSettings;
+import software.amazon.awssdk.services.glue.model.DatabaseAttributes;
 import software.amazon.awssdk.services.glue.model.DatabaseInput;
 import software.amazon.awssdk.services.glue.model.DeleteColumnStatisticsForPartitionRequest;
 import software.amazon.awssdk.services.glue.model.DeleteColumnStatisticsForTableRequest;
@@ -185,6 +186,17 @@ class GlueCatalogTest {
         assertThat(glue.getDatabases(GetDatabasesRequest.builder().build()).databaseList())
                 .extracting(database -> database.name())
                 .contains(DATABASE_NAME);
+        assertThat(glue.getDatabases(GetDatabasesRequest.builder()
+                .attributesToGet(DatabaseAttributes.NAME)
+                .build()).databaseList())
+                .filteredOn(database -> DATABASE_NAME.equals(database.name()))
+                .singleElement()
+                .satisfies(database -> {
+                    assertThat(database.catalogId()).isNotNull();
+                    assertThat(database.description()).isNull();
+                    assertThat(database.hasCreateTableDefaultPermissions()).isTrue();
+                    assertThat(database.createTableDefaultPermissions()).isEmpty();
+                });
 
         glue.createTable(CreateTableRequest.builder()
                 .databaseName(DATABASE_NAME)

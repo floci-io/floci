@@ -1708,10 +1708,30 @@ class GlueServiceTest {
     }
 
     @Test
+    void getUserDefinedFunctionsWithoutMaxResultsReturnsAllFunctions() {
+        for (int i = 0; i < 101; i++) {
+            UserDefinedFunction function = new UserDefinedFunction();
+            function.setFunctionName("function_%03d".formatted(i));
+            glueService.createUserDefinedFunction("db1", function);
+        }
+
+        GlueService.UserDefinedFunctionPage unbounded =
+                glueService.getUserDefinedFunctions("db1", ".*", null, null, null);
+        assertEquals(101, unbounded.functions().size());
+        assertNull(unbounded.nextToken());
+
+        GlueService.UserDefinedFunctionPage bounded =
+                glueService.getUserDefinedFunctions("db1", ".*", null, 100, null);
+        assertEquals(100, bounded.functions().size());
+        assertNotNull(bounded.nextToken());
+    }
+
+    @Test
     void getUserDefinedFunctionsRejectsInvalidPagingInput() {
         AwsException maxResultsEx = assertThrows(AwsException.class,
                 () -> glueService.getUserDefinedFunctions("db1", ".*", null, 101, null));
         assertEquals("InvalidInputException", maxResultsEx.getErrorCode());
+        assertEquals("MaxResults must be between 1 and 100", maxResultsEx.getMessage());
 
         AwsException nextTokenEx = assertThrows(AwsException.class,
                 () -> glueService.getUserDefinedFunctions("db1", ".*", null, 1, "invalid"));

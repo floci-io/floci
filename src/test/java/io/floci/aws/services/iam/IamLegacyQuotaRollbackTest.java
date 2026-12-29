@@ -198,7 +198,6 @@ class IamLegacyQuotaRollbackTest {
         assertEquals(original, get("User", "first", "shared"));
         StackResource resource = resource("AWS::IAM::User", "first");
         resource.getAttributes().put("__FlociInlinePolicyNames", "shared");
-        resource.getAttributes().put("__FlociUserId", iam.getUser("first").getUserId());
         JsonNode props = mapper.readTree("{\"UserName\":\"first\",\"Policies\":[{\"PolicyName\":\"shared\",\"PolicyDocument\":"
                 + policy(2050) + "}]}");
         AwsException error = assertThrows(AwsException.class,

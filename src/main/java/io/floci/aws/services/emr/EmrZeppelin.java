@@ -15,8 +15,9 @@ import java.util.Map;
  * on the cluster, as Livy's does ({@link EmrLivy}): in a container of the cluster's image on its network, with the
  * cluster's Spark settings and its instance profile's credentials, so its Spark interpreter, a {@code spark-submit} in
  * client mode in that container, is a YARN application on the cluster. It listens on {@link #PORT}, or the port the
- * cluster's {@code zeppelin-env} or {@code zeppelin-site} names ({@link #port}), which Floci reaches and serves to
- * clients outside the cluster ({@link EmrZeppelinRoutes}).
+ * cluster's {@code zeppelin-env} or {@code zeppelin-site} names ({@link #port}), over HTTPS with the cluster's
+ * in-transit encryption from emr-7.3.0 ({@link #TLS_SITE}), which Floci reaches and serves to clients outside the
+ * cluster ({@link EmrZeppelinRoutes}).
  */
 final class EmrZeppelin {
 
@@ -37,6 +38,30 @@ final class EmrZeppelin {
     static final String PORT_ENV = "ZEPPELIN_PORT";
     /** The property of {@code zeppelin-site.xml} that sets the port. */
     static final String PORT_PROPERTY = "zeppelin.server.port";
+    /**
+     * The variable of {@code zeppelin-env.sh} and the property of {@code zeppelin-site.xml} that turn HTTPS on, the
+     * variable read ahead of the property, with which the server serves HTTPS alone, on the port of the two after them
+     * (measured on Zeppelin 0.11.1).
+     */
+    static final String SSL_ENV = "ZEPPELIN_SSL";
+    static final String SSL_PROPERTY = "zeppelin.ssl";
+    static final String SSL_PORT_ENV = "ZEPPELIN_SSL_PORT";
+    static final String SSL_PORT_PROPERTY = "zeppelin.server.ssl.port";
+    /**
+     * The properties of {@code zeppelin-site.xml} naming the key store Zeppelin serves HTTPS with, its type and its
+     * passwords, by the key of the node's {@code ssl-server.xml} whose value each takes, after {@code ssl.server.}.
+     */
+    static final Map<String, String> KEY_STORE_SETTINGS = keyStoreSettings();
+    /**
+     * Floci's properties of {@code zeppelin-site.xml} where the cluster's in-transit encryption has PEM certificates,
+     * from emr-7.3.0, ahead of the cluster's, which replace any of them: HTTPS on, as "By default, Zeppelin supports
+     * TLS when you enable in-transit encryption in your EMR cluster", {@code zeppelin.server.ssl.port} 8890 from
+     * 7.3.0 (Management Guide, the in-transit table, which points to Zeppelin's "SSL Configuration" for its
+     * settings), with the key store the node's {@code ssl-server.xml} names, each of {@link #KEY_STORE_SETTINGS} a
+     * placeholder ({@link EmrTlsCertificates#sslServerPlaceholder}), which the server's command fills with the value
+     * of that file ({@link #TLS_VARIABLE}), as Livy's command reads it ({@link EmrLivy#TLS_VARIABLE}).
+     */
+    static final Map<String, String> TLS_SITE = EmrTlsCertificates.httpsSettings(SSL_PROPERTY, KEY_STORE_SETTINGS);
     /** What Floci asks the server for to know it answers: its REST API's version. */
     static final String PROBE_PATH = "/api/version";
     /** The label of the host of a cluster's own that reaches its Zeppelin server through Floci. */
@@ -56,6 +81,17 @@ final class EmrZeppelin {
     static final String SITE_VARIABLE = "FLOCI_ZEPPELIN_SITE";
     /** The port the server listens on ({@link #port}). */
     static final String PORT_VARIABLE = "FLOCI_ZEPPELIN_PORT";
+    /**
+     * Set where the server's site holds {@link #TLS_SITE}, whose placeholders its command replaces with the values of
+     * the node's {@code ssl-server.xml} ({@link EmrTlsCertificates#SSL_SERVER_READER}).
+     */
+    static final String TLS_VARIABLE = "FLOCI_ZEPPELIN_HTTPS";
+    /**
+     * Whether the server serves HTTPS ({@link #https}), which its command exports as {@link #SSL_ENV} after the
+     * cluster's {@code zeppelin-env}, so the variables of the cluster's {@code spark-env}, which the server's process
+     * gets for its Spark interpreter, do not change it, as they do not on EMR, where they are Spark's alone.
+     */
+    static final String SSL_VARIABLE = "FLOCI_ZEPPELIN_SSL";
     /** The folder of the cluster's image holding Floci's command for the server, and its name. */
     static final String COMMAND_FOLDER = HOME + "/bin";
     static final String COMMAND_NAME = "floci-zeppelin-server";
@@ -82,21 +118,25 @@ final class EmrZeppelin {
     /**
      * Floci's command for the server, which runs after Floci's Spark and Hadoop configurations of the container's own
      * are set up, as a step's command does. It gives Zeppelin a configuration folder of its own, where Zeppelin also
-     * writes its interpreters' settings: {@code zeppelin-site.xml} as {@link #SITE_VARIABLE} holds it; {@code
-     * zeppelin-env.sh} with the image's Spark, YARN as its master, which the Spark interpreter's {@code spark.master}
-     * takes, Hadoop's configuration, Zeppelin's logs in {@link #WORK}, PySpark's Python as the image's {@code
-     * spark-env.sh} sets it, Python 3, unless the cluster's {@code spark-env} exports another, then the cluster's
-     * {@code zeppelin-env}, then the address and port Floci reaches it at, which the cluster's do not change; and
-     * Zeppelin's {@code
-     * log4j.properties}, its log on the standard output too. The server needs no Hadoop of its own, its Spark
-     * interpreter's {@code spark-submit} bringing Spark's, so its class path takes none ({@code USE_HADOOP}).
-     * Zeppelin's {@code zeppelin.sh} runs the server in the foreground, so the command runs as long as it does.
+     * writes its interpreters' settings: {@code zeppelin-site.xml} as {@link #SITE_VARIABLE} holds it, where {@link
+     * #TLS_VARIABLE} is set each placeholder of {@link #TLS_SITE} replaced with the value of the node's {@code
+     * ssl-server.xml}, as written there, so in that file's escaping; {@code zeppelin-env.sh} with the image's Spark,
+     * YARN as its master, which the Spark interpreter's {@code spark.master} takes, Hadoop's configuration, Zeppelin's
+     * logs in {@link #WORK}, PySpark's Python as the image's {@code spark-env.sh} sets it, Python 3, unless the
+     * cluster's {@code spark-env} exports another, then the cluster's {@code zeppelin-env}, then the address and port
+     * Floci reaches it at, as its HTTP port and its HTTPS one, and whether it serves HTTPS ({@link #SSL_VARIABLE}),
+     * which the cluster's do not change; and Zeppelin's {@code log4j.properties}, its log on the standard output too.
+     * The server needs no Hadoop of its own, its Spark interpreter's {@code spark-submit} bringing Spark's, so its
+     * class path takes none ({@code USE_HADOOP}). Zeppelin's {@code zeppelin.sh} runs the server in the foreground, so
+     * the command runs as long as it does.
      */
     static final String SERVER_COMMAND = """
             #!/bin/bash
             conf=%2$s/conf
             mkdir -p "$conf" %2$s/logs %2$s/run || exit
-            printf '%%s\\n' "$%4$s" > "$conf/zeppelin-site.xml" || exit
+            site=$%4$s
+            %7$s
+            printf '%%s\\n' "$site" > "$conf/zeppelin-site.xml" || exit
             cp %1$s/conf/log4j.properties %1$s/conf/log4j2.properties "$conf/" || exit
             echo 'log4j.rootLogger = INFO, stdout, dailyfile' >> "$conf/log4j.properties" || exit
             {
@@ -111,10 +151,14 @@ final class EmrZeppelin {
               [ -z "${%3$s:-}" ] || printf '%%s\\n' "$%3$s"
               echo 'export ZEPPELIN_ADDR=0.0.0.0'
               echo "export %6$s=$%5$s"
+              echo "export %8$s=$%5$s"
+              echo "export %9$s=$%10$s"
             } > "$conf/zeppelin-env.sh" || exit
             export ZEPPELIN_CONF_DIR="$conf"
             exec %1$s/bin/zeppelin.sh
-            """.formatted(HOME, WORK, ENV_VARIABLE, SITE_VARIABLE, PORT_VARIABLE, PORT_ENV);
+            """.formatted(HOME, WORK, ENV_VARIABLE, SITE_VARIABLE, PORT_VARIABLE, PORT_ENV,
+            EmrTlsCertificates.sslServerFiller("site", TLS_VARIABLE, KEY_STORE_SETTINGS.values()), SSL_PORT_ENV,
+            SSL_ENV, SSL_VARIABLE);
 
     private EmrZeppelin() {
     }
@@ -127,6 +171,16 @@ final class EmrZeppelin {
         site.put("zeppelin.interpreter.localRepo", WORK + "/local-repo");
         site.put("zeppelin.dep.localrepo", WORK + "/local-repo");
         return Collections.unmodifiableMap(site);
+    }
+
+    // KEY_STORE_SETTINGS, in the order zeppelin-site.xml lists them.
+    private static Map<String, String> keyStoreSettings() {
+        Map<String, String> settings = new LinkedHashMap<>();
+        settings.put("zeppelin.ssl.keystore.path", "keystore.location");
+        settings.put("zeppelin.ssl.keystore.type", "keystore.type");
+        settings.put("zeppelin.ssl.keystore.password", "keystore.password");
+        settings.put("zeppelin.ssl.key.manager.password", "keystore.keypassword");
+        return Collections.unmodifiableMap(settings);
     }
 
     /** Whether Floci's Zeppelin takes the Spark the release's catalog entry names; none it does not list. */
@@ -151,18 +205,38 @@ final class EmrZeppelin {
     }
 
     /**
-     * The port Zeppelin's server listens on with the cluster's {@code zeppelin-env} and {@code zeppelin-site}: the
-     * {@link #PORT_ENV} the first exports, as Zeppelin reads a variable ahead of its site's property, else the second's
-     * {@link #PORT_PROPERTY}, else {@link #PORT}; a value that names no port gives way to the next.
+     * The port Zeppelin's server listens on with the cluster's {@code zeppelin-env} and {@code zeppelin-site}, Floci's
+     * site holding {@link #TLS_SITE} where {@code tls}: over HTTPS ({@link #https}), the {@link #SSL_PORT_ENV} the
+     * first exports, else the second's {@link #SSL_PORT_PROPERTY}, else {@link #PORT}, as EMR's table gives it; over
+     * HTTP, the {@link #PORT_ENV} the first exports, else the second's {@link #PORT_PROPERTY}, else {@link #PORT}, as
+     * Zeppelin reads a variable ahead of its site's property; a value that names no port gives way to the next.
      */
-    static int port(Map<String, String> zeppelinEnvironment, Map<String, String> zeppelinSite) {
-        return EmrSparkSteps.port(zeppelinEnvironment.get(PORT_ENV),
-                EmrSparkSteps.port(zeppelinSite.get(PORT_PROPERTY), PORT));
+    static int port(boolean tls, Map<String, String> zeppelinEnvironment, Map<String, String> zeppelinSite) {
+        boolean https = https(tls, zeppelinEnvironment, zeppelinSite);
+        return EmrSparkSteps.port(zeppelinEnvironment.get(https ? SSL_PORT_ENV : PORT_ENV),
+                EmrSparkSteps.port(zeppelinSite.get(https ? SSL_PORT_PROPERTY : PORT_PROPERTY), PORT));
     }
 
-    /** The server's {@code zeppelin-site.xml}: {@link #SITE}, then the cluster's {@code zeppelin-site}. */
-    static String site(Map<String, String> zeppelinSite) {
+    /**
+     * Whether Zeppelin's server serves HTTPS with the cluster's {@code zeppelin-env} and {@code zeppelin-site}, Floci's
+     * site holding {@link #TLS_SITE} where {@code tls}: the {@link #SSL_ENV} the first exports, else the second's
+     * {@link #SSL_PROPERTY}, else Floci's, as Zeppelin reads either as a boolean.
+     */
+    static boolean https(boolean tls, Map<String, String> zeppelinEnvironment, Map<String, String> zeppelinSite) {
+        String on = zeppelinEnvironment.getOrDefault(SSL_ENV, zeppelinSite.getOrDefault(SSL_PROPERTY,
+                String.valueOf(tls)));
+        return Boolean.parseBoolean(on.strip());
+    }
+
+    /**
+     * The server's {@code zeppelin-site.xml}: {@link #SITE}, {@link #TLS_SITE} where {@code tls}, then the cluster's
+     * {@code zeppelin-site}.
+     */
+    static String site(Map<String, String> zeppelinSite, boolean tls) {
         Map<String, String> properties = new LinkedHashMap<>(SITE);
+        if (tls) {
+            properties.putAll(TLS_SITE);
+        }
         properties.putAll(zeppelinSite);
         StringBuilder xml = new StringBuilder("<?xml version=\"1.0\"?>\n<configuration>\n");
         properties.forEach((name, value) ->
@@ -173,16 +247,22 @@ final class EmrZeppelin {
     /**
      * The variables the server's command runs with ({@link #SERVER_COMMAND}): those the cluster's {@code spark-env}
      * exports, as a step's container gets them, for its Spark interpreter's {@code spark-submit}; the cluster's {@code
-     * zeppelin-env} where it exports any; the server's {@code zeppelin-site.xml}; and the port the server listens on.
+     * zeppelin-env} where it exports any; the server's {@code zeppelin-site.xml}, with {@link #TLS_SITE} where {@code
+     * tls}, and {@link #TLS_VARIABLE} then; the port the server listens on; and whether it serves HTTPS.
      */
     static Map<String, String> environment(Map<String, String> sparkEnvironment,
-                                           Map<String, String> zeppelinEnvironment, Map<String, String> zeppelinSite) {
+                                           Map<String, String> zeppelinEnvironment, Map<String, String> zeppelinSite,
+                                           boolean tls) {
         Map<String, String> variables = new LinkedHashMap<>(sparkEnvironment);
         if (!zeppelinEnvironment.isEmpty()) {
             variables.put(ENV_VARIABLE, EmrServerlessSparkRunner.exportLines(zeppelinEnvironment));
         }
-        variables.put(SITE_VARIABLE, site(zeppelinSite));
-        variables.put(PORT_VARIABLE, String.valueOf(port(zeppelinEnvironment, zeppelinSite)));
+        variables.put(SITE_VARIABLE, site(zeppelinSite, tls));
+        variables.put(PORT_VARIABLE, String.valueOf(port(tls, zeppelinEnvironment, zeppelinSite)));
+        variables.put(SSL_VARIABLE, String.valueOf(https(tls, zeppelinEnvironment, zeppelinSite)));
+        if (tls) {
+            variables.put(TLS_VARIABLE, "true");
+        }
         return variables;
     }
 }

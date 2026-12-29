@@ -64,9 +64,15 @@ public final class Pagination {
      */
     public static int validatePageSize(Integer maxResults, int defaultPageSize, int maxResultsLimit,
                                        String errorCode) {
+        return validatePageSize(maxResults, defaultPageSize, maxResultsLimit, errorCode,
+                "maxResults must be between 1 and " + maxResultsLimit);
+    }
+
+    /** Validates a page size while preserving an operation-specific wire error message. */
+    public static int validatePageSize(Integer maxResults, int defaultPageSize, int maxResultsLimit,
+                                       String errorCode, String errorMessage) {
         if (maxResults != null && (maxResults < 1 || maxResults > maxResultsLimit)) {
-            throw new AwsException(errorCode,
-                    "maxResults must be between 1 and " + maxResultsLimit, 400);
+            throw new AwsException(errorCode, errorMessage, 400);
         }
         return maxResults != null ? maxResults : defaultPageSize;
     }

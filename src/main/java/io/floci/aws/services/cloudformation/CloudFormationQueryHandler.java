@@ -49,14 +49,28 @@ public class CloudFormationQueryHandler {
     /** The caller this request signed as, which says whether a delegation caps what it creates. */
     private final RequestContext requestContext;
     private final StackSetService stackSetService;
+    /** Decides whether CloudFormation can assume the role a stack operation names. */
+    private final CloudFormationServiceRole stackRoles;
 
     @Inject
     public CloudFormationQueryHandler(CloudFormationService cfnService, StackSetService stackSetService,
-                                      IamService iamService, RequestContext requestContext) {
+                                      IamService iamService, RequestContext requestContext,
+                                      CloudFormationServiceRole stackRoles) {
         this.cfnService = cfnService;
         this.stackSetService = stackSetService;
         this.iamService = iamService;
         this.requestContext = requestContext;
+        this.stackRoles = stackRoles;
+    }
+
+    /**
+     * Refuses {@code action} naming a role CloudFormation cannot assume, before the operation changes anything
+     * ({@link CloudFormationServiceRole#requireAssumable}): the role in the member AWS's emulator refuses the operation
+     * for ({@link CfnHandlerRefusals#unassumableRoleMember}). A request naming no role there passes.
+     */
+    private void requireAssumableRole(String action, MultivaluedMap<String, String> params) {
+        CfnHandlerRefusals.unassumableRoleMember(action).map(params::getFirst)
+                .ifPresent(roleArn -> stackRoles.requireAssumable(roleArn, requestContext.getAccountId()));
     }
 
     /**
@@ -87,6 +101,7 @@ public class CloudFormationQueryHandler {
     }
 
     public Response handle(String action, MultivaluedMap<String, String> params, String region) {
+        requireAssumableRole(action, params);
         return switch (action) {
             case "DescribeStacks" -> describeStacks(params, region);
             case "CreateStack" -> createStack(params, region);
@@ -154,6 +169,7 @@ public class CloudFormationQueryHandler {
     // ── CreateStack ───────────────────────────────────────────────────────────
 
     private Response createStack(MultivaluedMap<String, String> params, String region) {
+        String roleArn = params.getFirst("RoleARN");
         String stackName = params.getFirst("StackName");
         String templateBody = params.getFirst("TemplateBody");
         String templateUrl = params.getFirst("TemplateURL");
@@ -171,6 +187,7 @@ public class CloudFormationQueryHandler {
                 terminationProtection, stackPolicy);
         cfnService.recordDelegatedRoleBoundary(initial.getStackId(), region, delegatedRoleBoundary());
         cfnService.recordOnFailure(initial.getStackId(), region, onFailure);
+        cfnService.recordChangeSetRole(initial, region, roleArn);
         try {
             cfnService.executeChangeSetWithToken(initial.getStackId(), initial.getChangeSetId(), region,
                     params.getFirst("ClientRequestToken"), callerPrincipal(), false);
@@ -217,6 +234,7 @@ public class CloudFormationQueryHandler {
     // ── UpdateStack ───────────────────────────────────────────────────────────
 
     private Response updateStack(MultivaluedMap<String, String> params, String region) {
+        String roleArn = params.getFirst("RoleARN");
         String stackName = params.getFirst("StackName");
         String templateBody = params.getFirst("TemplateBody");
         String templateUrl = params.getFirst("TemplateURL");
@@ -248,6 +266,7 @@ public class CloudFormationQueryHandler {
         // An update is managing the stack's roles, which the guide caps the same way as creating
         // them, so the cap this caller's delegation registers travels with the stack from here too.
         cfnService.recordDelegatedRoleBoundary(cs.getStackId(), region, delegatedRoleBoundary());
+        cfnService.recordChangeSetRole(cs, region, roleArn);
         cfnService.executeChangeSetWithToken(cs.getStackId(), cs.getChangeSetId(), region,
                 params.getFirst("ClientRequestToken"), callerPrincipal(), disableRollback);
 
@@ -268,7 +287,8 @@ public class CloudFormationQueryHandler {
         String stackName = params.getFirst("StackName");
         List<String> retainResources = extractList(params, "RetainResources.member.");
         try {
-            cfnService.deleteStackForRequest(stackName, retainResources, region, params.getFirst("ClientRequestToken"));
+            cfnService.deleteStackForRequest(stackName, retainResources, region, params.getFirst("ClientRequestToken"),
+                    params.getFirst("RoleARN"));
             String xml = new XmlBuilder()
                     .start("DeleteStackResponse", CF_NS)
                     .raw(AwsQueryResponse.responseMetadata())
@@ -286,12 +306,11 @@ public class CloudFormationQueryHandler {
         String stackName = params.getFirst("StackName");
         List<String> resourcesToSkip = extractList(params, "ResourcesToSkip.member.");
         boolean forceRollback = Boolean.parseBoolean(params.getFirst("ForceRollback"));
-        // RoleARN is accepted and has no effect: Floci assumes no role for stack operations.
         // ClientRequestToken goes on the status events the operation sends; a repeated one is not
         // refused, as Floci does not deduplicate retried requests.
         try {
             cfnService.continueUpdateRollback(stackName, resourcesToSkip, forceRollback, region,
-                    params.getFirst("ClientRequestToken"));
+                    params.getFirst("ClientRequestToken"), params.getFirst("RoleARN"));
         } catch (AwsException e) {
             return xmlError(e.getErrorCode(), e.getMessage(), e.getHttpStatus());
         }
@@ -310,7 +329,8 @@ public class CloudFormationQueryHandler {
         String stackId;
         try {
             stackId = cfnService.rollbackStack(params.getFirst("StackName"),
-                    booleanParam(params, "RetainExceptOnCreate"), region, params.getFirst("ClientRequestToken"));
+                    booleanParam(params, "RetainExceptOnCreate"), region, params.getFirst("ClientRequestToken"),
+                    params.getFirst("RoleARN"));
         } catch (AwsException e) {
             return xmlError(e.getErrorCode(), e.getMessage(), e.getHttpStatus());
         }
@@ -378,6 +398,7 @@ public class CloudFormationQueryHandler {
     // ── CreateChangeSet ───────────────────────────────────────────────────────
 
     private Response createChangeSet(MultivaluedMap<String, String> params, String region) {
+        String roleArn = params.getFirst("RoleARN");
         String stackName = params.getFirst("StackName");
         String changeSetName = params.getFirst("ChangeSetName");
         String changeSetType = params.getFirst("ChangeSetType");
@@ -402,6 +423,7 @@ public class CloudFormationQueryHandler {
                         parameters, capabilities, resourceTypes, tags, region)
                 : cfnService.createChangeSetForRequest(stackName, changeSetName, changeSetType,
                         templateBody, templateUrl, parameters, capabilities, resourceTypes, tags, region);
+        cfnService.recordChangeSetRole(cs, region, roleArn);
 
         String xml = new XmlBuilder()
                 .start("CreateChangeSetResponse", CF_NS)
@@ -860,6 +882,9 @@ public class CloudFormationQueryHandler {
         }
         if (reason != null) {
             xml.elem("StackStatusReason", reason);
+        }
+        if (s.getRoleArn() != null) {
+            xml.elem("RoleARN", s.getRoleArn());
         }
         xml.start("Capabilities");
         for (String cap : s.getCapabilities()) {

@@ -893,7 +893,7 @@ class ApsIamIntegrationTest {
         IamRole scraperRole = RequestScopes.callAs("000000000000",
                 () -> iam.ensureServiceLinkedRole(ApsScraperService.SCRAPER_SERVICE, suffix, null));
         cleanup.register(() -> RequestScopes.runAs("000000000000",
-                () -> iam.deleteServiceLinkedRoleIfPresent(scraperRole.getRoleName(), scraperRole.getRoleId())));
+                () -> iam.deleteServiceLinkedRoleIfPresent(scraperRole.getRoleName())));
         MskCluster cluster = RequestScopes.callAs("000000000000", () -> msk.createCluster("aps-policy-" + suffix));
         String clusterArn = cluster.getClusterArn();
         cleanup.register(() -> RequestScopes.runAs("000000000000", () -> msk.deleteCluster(clusterArn)));

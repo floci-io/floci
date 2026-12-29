@@ -17,6 +17,7 @@ import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.S3Uri;
+import io.floci.aws.core.common.Sleeper;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerFiles;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
@@ -908,6 +909,8 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
     private final S3Service s3Service;
     private final Duration hdfsStartTimeout;
     private final LongSupplier nanoTime;
+    // The wait between two looks at a starting HDFS or engine.
+    private final Sleeper sleeper;
     // The subnet of each cluster's own network, once read (see clusterSubnet).
     private final Map<String, String> subnets = new ConcurrentHashMap<>();
     // The clusters' instance metadata relays; none in a test that has no use for them.
@@ -952,6 +955,15 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
                       CurrentContainerNetworkResolver currentContainer, EmulatorConfig config, S3Service s3Service,
                       Duration hdfsStartTimeout, LongSupplier nanoTime, Executor decommissions,
                       Duration decommissionPoll, EmrMetadataRelays relays) {
+        this(lifecycleManager, containerBuilder, awsEnv, roleCredentials, currentContainer, config, s3Service,
+                hdfsStartTimeout, nanoTime, decommissions, decommissionPoll, relays, Thread::sleep);
+    }
+
+    EmrClusterStorage(ContainerLifecycleManager lifecycleManager, ContainerBuilder containerBuilder,
+                      LaunchedContainerAwsEnv awsEnv, LambdaExecutionRoleCredentials roleCredentials,
+                      CurrentContainerNetworkResolver currentContainer, EmulatorConfig config, S3Service s3Service,
+                      Duration hdfsStartTimeout, LongSupplier nanoTime, Executor decommissions,
+                      Duration decommissionPoll, EmrMetadataRelays relays, Sleeper sleeper) {
         this.relays = relays;
         this.decommissions = decommissions;
         this.decommissionPoll = decommissionPoll;
@@ -964,6 +976,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
         this.s3Service = s3Service;
         this.hdfsStartTimeout = hdfsStartTimeout;
         this.nanoTime = nanoTime;
+        this.sleeper = sleeper;
     }
 
     @Override
@@ -2210,9 +2223,15 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
         if (primaryOf != null) {
             primaryStores.put(primaryOf, stores);
         }
+        return startWithCertificates(spec, tls, out -> EmrTlsCertificates.write(stores, out));
+    }
+
+    // Creates and starts the container spec makes, with the files of the certificates tls that files writes copied in
+    // at its root first.
+    private ContainerLifecycleManager.ContainerInfo startWithCertificates(ContainerSpec spec, ClusterStorage.Tls tls,
+                                                                          RetryingTarCopier.TarWriter files) {
         return lifecycleManager.createAndStart(spec, container -> RetryingTarCopier.copyStreamed(
-                lifecycleManager.getDockerClient(), container, "/", "the certificates " + tls.location(),
-                out -> EmrTlsCertificates.write(stores, out)));
+                lifecycleManager.getDockerClient(), container, "/", "the certificates " + tls.location(), files));
     }
 
     // storage, a run on cluster clusterId holding the certificate files of its primary node where that holds the
@@ -2903,8 +2922,9 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
     // applications to allow the new configurations to take effect"; else another starts, on the cluster's volume for
     // it, which keeps what it writes while the cluster lasts, Hue's database and session signing key for one, with a
     // session of the cluster's instance profile's role, as the metastore service has, else its account's credentials,
-    // held until it goes. Nothing waits for it, as no step uses it: its host reaches it once it runs
-    // (sidecarInterface).
+    // held until it goes, and, where it serves HTTPS with them, the PEM certificate files of the primary node, which
+    // holds the cluster's, yarn's (Sidecar#certificates). Nothing waits for it, as no step uses it: its host reaches it
+    // once it runs (sidecarInterface).
     private void startSidecar(String clusterId, String accountId, String region, String primary, String host,
                               String imageId, Sidecar sidecar, Yarn yarn, String endpoint, long teardown,
                               BooleanSupplier stopped) {
@@ -2937,10 +2957,17 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
                     .withEntrypoint(sidecar.entrypoint());
             sidecar.env(new ClusterStorage.SidecarStart(host, region, endpoint, credentials, yarn))
                     .forEach(spec::withEnv);
-            lifecycleManager.createAndStart(spec
+            ContainerSpec built = spec
                     .withLogRotation()
                     .withLabels(labels(clusterId, accountId, region, kind.component()))
-                    .build());
+                    .build();
+            ClusterStorage.Tls tls = yarn.tls();
+            if (sidecar.certificates() && tls != null) {
+                EmrTlsCertificates.Stores stores = primaryStores(clusterId, accountId, region, tls);
+                startWithCertificates(built, tls, out -> EmrTlsCertificates.writePem(stores, out));
+            } else {
+                lifecycleManager.createAndStart(built);
+            }
         } catch (RuntimeException e) {
             // A start that fails leaves no session.
             releaseSession(name);
@@ -3069,7 +3096,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
                         + ENGINE_START_TIMEOUT.toSeconds() + " seconds");
             }
             try {
-                Thread.sleep(HDFS_POLL_INTERVAL.toMillis());
+                sleeper.sleep(HDFS_POLL_INTERVAL);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 throw new IllegalStateException("Stopped waiting for the " + who, e);
@@ -3848,7 +3875,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
                         + hdfsStartTimeout.toSeconds() + " seconds");
             }
             try {
-                Thread.sleep(HDFS_POLL_INTERVAL.toMillis());
+                sleeper.sleep(HDFS_POLL_INTERVAL);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 throw new IllegalStateException("Stopped waiting for the HDFS of EMR cluster " + clusterId, e);

@@ -16,8 +16,9 @@ import java.util.HexFormat;
  *
  * <p>The transaction data reaches the service already padded, because the caller pads it
  * the way the card padded it before the card enciphered it. The service enciphers it as
- * it was sent, and the padding the service applies is the one it applies to the input it
- * builds itself, which is the issuer authentication cryptogram.
+ * it was sent. What the service does pad is the input of an issuer authentication cryptogram,
+ * which it builds itself, the issuer script the EMV MAC and the PIN change MAC cover, and the
+ * PIN block of a PIN change, for Visa and where the EMV common method asks for it.
  *
  * <p>Each cipher says which one it uses: the retail MAC is single DES, and the
  * key derivations are two-key TDES, which the cipher takes as K1||K2||K1.
