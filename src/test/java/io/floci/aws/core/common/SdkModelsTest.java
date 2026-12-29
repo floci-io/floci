@@ -57,6 +57,12 @@ class SdkModelsTest {
     }
 
     @Test
+    void aServiceIsSignedForByItsEndpointPrefixUnlessTheModelNamesAnother() {
+        assertEquals("sqs", SdkModels.signingName(SdkModels.service("sqs").orElseThrow()));
+        assertEquals("s3", SdkModels.signingName(SdkModels.service("s3control").orElseThrow()));
+    }
+
+    @Test
     void aServiceWithNoModelIsEmpty() {
         assertTrue(SdkModels.service("nosuchservice").isEmpty());
         assertTrue(SdkModels.service("braket").isEmpty());

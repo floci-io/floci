@@ -3,6 +3,7 @@ package io.floci.aws.services.rum;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Base64Url;
+import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.TagHandler;
 import io.floci.aws.core.resource.ExplorerResource;
@@ -594,10 +595,8 @@ public class RumService implements ResourceProvider, TagHandler {
         }
         try {
             int parsed = Integer.parseInt(value);
-            if (parsed < 1 || parsed > MAX_RESULTS) {
-                throw validation("maxResults must be between 1 and 100.");
-            }
-            return parsed;
+            return Pagination.validatePageSize(parsed, DEFAULT_MAX_RESULTS, MAX_RESULTS,
+                    "ValidationException", "maxResults must be between 1 and 100.");
         } catch (NumberFormatException e) {
             throw validation("maxResults must be an integer between 1 and 100.");
         }

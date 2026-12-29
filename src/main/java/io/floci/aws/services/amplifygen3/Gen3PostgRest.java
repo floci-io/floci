@@ -14,6 +14,7 @@ import io.floci.aws.services.amplifygen3.model.Gen3Branch;
 import io.floci.core.docker.ContainerDetector;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.databind.JsonNode;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -61,10 +62,17 @@ public class Gen3PostgRest {
     /**
      * A PostgREST that runs.
      *
-     * @param serviceToken what a request has as its bearer token to run as {@code service_role}. PostgREST alone
-     *                     takes it, and only until it is started again.
+     * @param secret what the bearer tokens of its requests are signed with. PostgREST alone takes them, and only until
+     *               it is started again.
      */
-    record Api(EndpointInfo endpoint, String serviceToken) {
+    record Api(EndpointInfo endpoint, String secret) {
+
+        /** The bearer token that has a request run as the {@code role} of {@code claims}, and see these. */
+        String token(JsonNode claims) {
+            return CompactJws.signWithSecret("{\"alg\":\"HS256\",\"typ\":\"JWT\"}".getBytes(StandardCharsets.UTF_8),
+                    claims.toString().getBytes(StandardCharsets.UTF_8), secret.getBytes(StandardCharsets.UTF_8),
+                    "HmacSHA256");
+        }
     }
 
     /**
@@ -97,7 +105,7 @@ public class Gen3PostgRest {
         ContainerSpec built = spec.build();
         String containerId = lifecycleManager.create(built);
         try {
-            Api api = new Api(lifecycleManager.startCreated(containerId, built).getEndpoint(PORT), token(secret));
+            Api api = new Api(lifecycleManager.startCreated(containerId, built).getEndpoint(PORT), secret);
             awaitReady(api, containerId);
             return api;
         } catch (IOException | RuntimeException e) {
@@ -156,12 +164,6 @@ public class Gen3PostgRest {
                 PROBE_TIMEOUT))) {
             return reply.status();
         }
-    }
-
-    private static String token(String secret) {
-        return CompactJws.signWithSecret("{\"alg\":\"HS256\",\"typ\":\"JWT\"}".getBytes(StandardCharsets.UTF_8),
-                "{\"role\":\"service_role\"}".getBytes(StandardCharsets.UTF_8),
-                secret.getBytes(StandardCharsets.UTF_8), "HmacSHA256");
     }
 
     private String containerName(String branchId) {

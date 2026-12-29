@@ -31,7 +31,7 @@ descriptor keeps the `AdditionalLocations`, `BucketColumns`, `SortColumns`, `Ske
 |--------|-------------|
 | CreateDatabase | Creates a database in the local Glue Data Catalog. |
 | GetDatabase | Returns a stored Data Catalog database. |
-| GetDatabases | Lists databases in pages using `MaxResults` and `NextToken`. |
+| GetDatabases | Lists databases in pages using `MaxResults` and `NextToken`, cut down by [`AttributesToGet`](#database-attributes). |
 | DeleteDatabase | Deletes a database from the local Glue Data Catalog. |
 
 #### Tables
@@ -445,7 +445,7 @@ Catalog-scoped database, table, partition, version, column-statistics and user-d
 | `FLOCI_SERVICES_GLUE_ENABLED` | `true` | Enable or disable the service |
 | `FLOCI_SERVICES_GLUE_JOB_RUN_DURATION_SECONDS` | `0` | Seconds a job run stays `RUNNING` before it succeeds; `0` finishes it as soon as it starts |
 | `FLOCI_SERVICES_GLUE_RUNNER_MODE` | `immediate` | `docker` runs the script of a `glueetl` job in a container; `immediate` runs no script |
-| `FLOCI_SERVICES_GLUE_IMAGE` | `public.ecr.aws/glue/aws-glue-libs:5` | The image a `docker` job run uses |
+| `FLOCI_SERVICES_GLUE_IMAGE` | `amazon/aws-glue-libs:5` | The image a `docker` job run uses |
 | `FLOCI_SERVICES_GLUE_DOCKER_NETWORK` | | Docker network for the job containers; unset uses the global default |
 | `FLOCI_SERVICES_GLUE_CRAWLER_RUN_DURATION_SECONDS` | `0` | Seconds a crawl keeps the crawler `RUNNING` before it succeeds; `0` finishes it as soon as it starts |
 
@@ -458,6 +458,14 @@ The `Expression` of `GetTables` is a pattern for the whole table name, in its ca
 - The rest is a regular expression. `.` is one character, so `sales.*` needs at least one after `sales`, and `sales?` finds `sale` as well as `sales`.
 
 A `*` or `|` that is escaped or in a character class is literal. AWS's reading of those is not known. A malformed pattern fails with `InvalidInputException`. Floci matches with RE2, so lookarounds, backreferences and possessive quantifiers are refused, and so is an expression that compiles too large. For a [federated S3 Tables catalog](#catalogs-and-amazon-s3-tables), `Expression` is not applied.
+
+## Database attributes
+
+With `AttributesToGet` set to `["NAME"]`, `GetDatabases` returns `Name`, `CatalogId` and an empty `CreateTableDefaultPermissions` list for each database.
+
+Adding `TARGET_DATABASE` gives the same result in Floci. Floci does not model resource links, so its databases have no `TargetDatabase`. What AWS returns for `TARGET_DATABASE` is not known.
+
+An empty list, an unknown attribute and a list without `NAME` fail with `InvalidInputException`. The API reference rules out the empty list and the list without `NAME`; that AWS answers all three with the messages of `GetTables` is inferred. A `NextToken` continues the listing whatever attributes the next request asks for.
 
 ## Table attributes
 

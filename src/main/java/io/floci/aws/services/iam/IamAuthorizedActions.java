@@ -2635,6 +2635,21 @@ public final class IamAuthorizedActions {
     }
 
     /**
+     * The names a request authorized under {@code namespace} is signed or routed under ({@link #namespaceOf}): the
+     * namespace itself first, then each the file gives that namespace, in order, as CloudWatch's requests authorized
+     * under {@code cloudwatch} are signed {@code monitoring}.
+     */
+    public static List<String> scopesOf(String namespace) {
+        List<String> scopes = new ArrayList<>(List.of(namespace));
+        Holder.TABLE.scopeNamespaces().entrySet().stream()
+                .filter(entry -> entry.getValue().equals(namespace))
+                .map(Map.Entry::getKey)
+                .sorted()
+                .forEach(scopes::add);
+        return List.copyOf(scopes);
+    }
+
+    /**
      * The namespace a request of {@code operation}, served under {@code namespace} and checked as {@code action}, is
      * authorized under: the action's, when the action is the operation's own name under another namespace (the Jobs
      * data plane's StartCommandExecution, served under {@code iotjobsdata}, is {@code iot:StartCommandExecution}, on

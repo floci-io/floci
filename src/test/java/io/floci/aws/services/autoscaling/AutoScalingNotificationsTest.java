@@ -88,9 +88,10 @@ class AutoScalingNotificationsTest {
 
     @Test
     void aRefusedPutChangesNothing() {
-        notifications.put(REGION, GROUP, TOPIC, List.of(Type.LAUNCH.event()));
         String missing = "arn:aws:sns:us-east-1:000000000000:missing";
+        // Stubbed before the first put, whose test message goes to the same mock on a thread of its own.
         when(sns.topicExists(missing, REGION)).thenReturn(false);
+        notifications.put(REGION, GROUP, TOPIC, List.of(Type.LAUNCH.event()));
 
         assertEquals("\"autoscaling:NOPE\" is not a valid Notification Type.",
                 refusal(() -> notifications.put(REGION, GROUP, TOPIC, List.of("autoscaling:NOPE"))));

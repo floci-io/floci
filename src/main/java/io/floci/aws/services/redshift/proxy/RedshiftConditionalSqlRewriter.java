@@ -30,7 +30,7 @@ final class RedshiftConditionalSqlRewriter {
     private static final Set<String> CHARACTER_TYPES = Set.of(
             "varchar", "char", "character", "nvarchar", "nchar", "bpchar", "text");
 
-    private record ParsedCall(int closeParenIndex, List<String> args) {
+    record ParsedCall(int closeParenIndex, List<String> args) {
     }
 
     private RedshiftConditionalSqlRewriter() {
@@ -123,7 +123,7 @@ final class RedshiftConditionalSqlRewriter {
         return RedshiftDateSqlRewriter.applyReplacements(sql, replacements);
     }
 
-    private static boolean isObjectNamePosition(List<Token> tokens, int nameStartIndex) {
+    static boolean isObjectNamePosition(List<Token> tokens, int nameStartIndex) {
         int cursor = nameStartIndex - 1;
         if (cursor < 0) {
             return false;
@@ -145,7 +145,7 @@ final class RedshiftConditionalSqlRewriter {
                 && OBJECT_NAME_KEYWORDS.contains(RedshiftDateSqlRewriter.lower(preceding));
     }
 
-    private static ParsedCall parseCall(String sql, List<Token> tokens, int openParenIndex) {
+    static ParsedCall parseCall(String sql, List<Token> tokens, int openParenIndex) {
         List<String> args = new ArrayList<>();
         int depth = 1;
         int bracketDepth = 0;

@@ -65,6 +65,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Function;
+import java.util.function.Supplier;
 
 @ApplicationScoped
 public class CloudControlService {
@@ -72,10 +73,6 @@ public class CloudControlService {
     private static final Logger LOG = Logger.getLogger(CloudControlService.class);
     private static final String DEFAULT_ACCOUNT = "000000000000";
     private static final String CLEANUP_KEY_PREFIX = "cleanup/";
-    /** The handler error code of a call the handler's credentials may not make, as a create or a read reports it. */
-    private static final String HANDLER_ACCESS_DENIED = "AccessDenied";
-    /** The handler error code of a downstream error a handler maps to no other, a delete's refused call included. */
-    private static final String HANDLER_GENERAL_SERVICE_EXCEPTION = "GeneralServiceException";
 
     private final S3Service s3Service;
     private final Ec2Service ec2Service;
@@ -393,7 +390,9 @@ public class CloudControlService {
         ProgressEvent pending = new ProgressEvent(typeName, null, token, "CREATE", "IN_PROGRESS", null, null, accountId)
                 .at(now);
         if (refusal.isPresent()) {
-            record(region, pending.failed(HANDLER_ACCESS_DENIED, deniedCreateMessage(refusal.get())));
+            record(region, pending.failed(CloudControlHandlerRefusals.createCode(),
+                    CloudControlHandlerRefusals.deniedCreate(refusal.get().request().call(),
+                            refusal.get().request().client(), refusal.get().message())));
             return pending;
         }
         PersistedRequest request = new PersistedRequest(pending, region, named.toString(), now);
@@ -714,7 +713,8 @@ public class CloudControlService {
         if (refusal.isPresent()) {
             return record(region, new ProgressEvent(typeName, identifier, UUID.randomUUID().toString(), "DELETE",
                     "IN_PROGRESS", null, null, accountId)
-                    .failed(HANDLER_GENERAL_SERVICE_EXCEPTION, failedCallMessage(refusal.get())));
+                    .failed(CloudControlHandlerRefusals.failedCallCode(),
+                            CloudControlHandlerRefusals.failedCall(refusal.get().request().call())));
         }
         Map<String, String> attributes = state == null ? Map.of() : state.attributes();
         List<PersistedRequest> matching = partialCreates.values().stream()
@@ -760,22 +760,6 @@ public class CloudControlService {
 
     private JsonNode modelOf(CreatedResource state) {
         return state == null || state.model() == null ? null : mapper.readTree(state.model());
-    }
-
-    /**
-     * What a create handler reports of a call it was refused: the called service's own message, in the SDK client's
-     * account of the call, where the handler relays it, or else which call failed.
-     */
-    private static String deniedCreateMessage(Refusal refusal) {
-        String client = refusal.request().client();
-        return client == null ? failedCallMessage(refusal)
-                : refusal.message() + " (Service: " + client + ", Status Code: 403, Request ID: " + UUID.randomUUID()
-                        + ") (SDK Attempt Count: 1)";
-    }
-
-    private static String failedCallMessage(Refusal refusal) {
-        String call = refusal.request().call();
-        return "Error occurred during operation '" + call.substring(call.indexOf(':') + 1) + "'.";
     }
 
     /** Compatibility entry point for direct callers without request account context. */
@@ -888,10 +872,7 @@ public class CloudControlService {
                                     Function<JsonNode, Optional<Refusal>> authorization) {
         authorization.apply(modelOf(created.get(createdKey(accountId, region, typeName, identifier))))
                 .ifPresent(refusal -> {
-                    throw new AwsException("AccessDeniedException", typeName
-                            + " Handler returned status FAILED: Access denied for operation '"
-                            + refusal.request().call() + "'. (HandlerErrorCode: " + HANDLER_ACCESS_DENIED
-                            + ", RequestToken: " + UUID.randomUUID() + ")", 400);
+                    throw CloudControlHandlerRefusals.deniedRead(typeName, refusal.request().call());
                 });
         List<ResourceDescription> listed = RequestScopes.callAs(accountId,
                 () -> resourcesForType(region, typeName));
@@ -1072,6 +1053,19 @@ public class CloudControlService {
     }
 
     public List<ResourceDescription> listResources(String region, String accountId, String typeName) {
+        return listResources(region, accountId, typeName, Optional::empty);
+    }
+
+    /**
+     * {@link #listResources(String, String, String)}, with {@code authorization} deciding the call the type's list
+     * handler makes, asked before anything is listed, as AWS's emulator decides it before it enumerates.
+     */
+    List<ResourceDescription> listResources(String region, String accountId, String typeName,
+                                            Supplier<Optional<Refusal>> authorization) {
+        authorization.get().ifPresent(refusal -> {
+            throw CloudControlHandlerRefusals.deniedListing(typeName, refusal.request().call(),
+                    CloudControlHandlerRequests.account(typeName).orElse(null), refusal.message());
+        });
         List<ResourceDescription> resources = RequestScopes.callAs(accountId,
                 () -> resourcesForType(region, typeName));
         if (resources == null) {

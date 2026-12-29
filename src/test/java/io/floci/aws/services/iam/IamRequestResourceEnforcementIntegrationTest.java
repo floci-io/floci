@@ -1814,8 +1814,9 @@ class IamRequestResourceEnforcementIntegrationTest {
 
     /**
      * A grant on the volumes a launch makes conditioned on their IOPS, throughput or parent snapshot, which the Service
-     * Reference also gives a launch's volumes: each volume is checked on what it will hold, and one made with none of
-     * the key's value carries no key, so the grant refuses it.
+     * Reference also gives a launch's volumes: each volume is checked on what it will hold, its type's baseline
+     * included (the image's gp2 root holds 100 IOPS for its 8 GiB), and one made with none of the key's value (an st1
+     * volume's IOPS, a gp2 volume's throughput) carries no key, so the grant refuses it.
      */
     @Test
     void eachVolumeTheLaunchMakesIsCheckedOnItsIopsThroughputAndParentSnapshot() {
@@ -1835,7 +1836,10 @@ class IamRequestResourceEnforcementIntegrationTest {
                 .post("/").then().statusCode(412).body(containsString("DryRunOperation"));
         refused(rootDryRun(iops, Map.of("VolumeType", "io1", "Iops", "4000", "VolumeSize", "100"))
                 .post("/").then(), "ec2:RunInstances");
-        refused(runInstancesDryRun(iops).post("/").then(), "ec2:RunInstances");
+        runInstancesDryRun(iops).post("/").then().statusCode(412).body(containsString("DryRunOperation"));
+        refused(runInstancesDryRun(iops).formParam("BlockDeviceMapping.1.DeviceName", "/dev/sdf")
+                .formParam("BlockDeviceMapping.1.Ebs.VolumeType", "st1")
+                .formParam("BlockDeviceMapping.1.Ebs.VolumeSize", "125").post("/").then(), "ec2:RunInstances");
 
         User throughput = volumesOnlyIf("res-made-throughput",
                 "{\"NumericLessThanEquals\":{\"ec2:VolumeThroughput\":\"250\"}}");
@@ -1928,6 +1932,27 @@ class IamRequestResourceEnforcementIntegrationTest {
             }
             refused(runInstancesDryRun(user).post("/").then(), "ec2:RunInstances");
         }
+    }
+
+    /**
+     * The EC2 User Guide's Require the use of IMDSv2 policy, {@code StringNotEquals} {@code ec2:MetadataHttpTokens}
+     * {@code required} on {@code instance/*}: "If you do not specify that the instance requires IMDSv2, you get an
+     * UnauthorizedOperation error when you call the RunInstances API." The instances a launch makes carry the tokens
+     * setting it gives them, so a launch requiring tokens goes through and one leaving them optional, or giving none,
+     * which makes instances with them optional, is refused.
+     */
+    @Test
+    void theGuidesImdsV2PolicyRefusesALaunchNotRequiringTokens() {
+        String instances = "arn:aws:ec2:*:*:instance/*";
+        User user = user("res-made-imds");
+        user.policy("{\"Effect\":\"Deny\",\"Action\":\"ec2:RunInstances\",\"Resource\":[\"" + instances + "\"],"
+                + "\"Condition\":{\"StringNotEquals\":{\"ec2:MetadataHttpTokens\":\"required\"}}},"
+                + allowOn("ec2:RunInstances", List.of("*")));
+        runInstancesDryRun(user).formParam("MetadataOptions.HttpTokens", "required").post("/").then()
+                .statusCode(412).body(containsString("DryRunOperation"));
+        refused(runInstancesDryRun(user).formParam("MetadataOptions.HttpTokens", "optional").post("/").then(),
+                "ec2:RunInstances");
+        refused(runInstancesDryRun(user).post("/").then(), "ec2:RunInstances");
     }
 
     /**

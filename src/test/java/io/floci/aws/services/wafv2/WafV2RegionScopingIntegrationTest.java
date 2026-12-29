@@ -7,6 +7,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.UUID;
 
@@ -48,6 +49,7 @@ class WafV2RegionScopingIntegrationTest {
             waf("ListWebACLs", OTHER, "{\"Scope\":\"REGIONAL\"}").statusCode(200)
                     .body("WebACLs.Name", not(hasItem(name)));
             nonexistent(waf("GetWebACL", OTHER, byId + "}"));
+            invalidArn("GetWebACL", OTHER, arn);
             nonexistent(waf("DeleteWebACL", OTHER, byId + ",\"LockToken\":\"" + lockToken + "\"}"));
             nonexistent(waf("ListTagsForResource", OTHER, "{\"ResourceARN\":\"" + arn + "\"}"));
             nonexistent(waf("PutLoggingConfiguration", OTHER, "{\"LoggingConfiguration\":{\"ResourceArn\":\""
@@ -144,6 +146,23 @@ class WafV2RegionScopingIntegrationTest {
                     + acl.extract().path("Summary.LockToken") + "\"}");
             waf("DeleteIPSet", OTHER, deleteSet);
         }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"GetWebACL", "GetRuleGroup"})
+    void malformedArnIsRefused(String action) {
+        invalidArn(action, HOME, "not-a-waf-resource-arn");
+    }
+
+    private static void invalidArn(String action, String region, String arn) {
+        String reason = "The ARN isn't valid. A valid ARN begins with arn: and includes other information "
+                + "separated by colons or slashes.";
+        waf(action, region, "{\"ARN\":\"" + arn + "\"}").statusCode(400)
+                .body("__type", equalTo("WAFInvalidParameterException"))
+                .body("Field", equalTo("RESOURCE_ARN"))
+                .body("Parameter", equalTo(arn))
+                .body("Reason", equalTo(reason))
+                .body("message", equalTo("Error reason: " + reason + ", field: RESOURCE_ARN, parameter: " + arn));
     }
 
     private static void nonexistent(ValidatableResponse response) {

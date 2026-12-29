@@ -24,6 +24,7 @@ import java.security.SecureRandom;
 import java.security.cert.X509Certificate;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -386,6 +387,42 @@ final class EmrTlsCertificates {
         properties.forEach((name, value) -> file.append("<property>\n  <name>").append(XmlBuilder.escape(name))
                 .append("</name>\n  <value>").append(XmlBuilder.escape(value)).append("</value>\n</property>\n"));
         return file.append("</configuration>\n").toString().getBytes(StandardCharsets.UTF_8);
+    }
+
+    /**
+     * A placeholder, in a server's configuration file, for the value of the node's {@code ssl-server.xml} property
+     * {@code ssl.server.<key>}, which the server's command fills ({@link #sslServerFiller}).
+     */
+    static String sslServerPlaceholder(String key) {
+        return "@ssl.server." + key + "@";
+    }
+
+    /**
+     * A server's settings for HTTPS: {@code property} {@code true}, then each of {@code keyStoreSettings}, a setting of
+     * the server's by the key of the node's {@code ssl-server.xml} whose value it takes, as that key's placeholder
+     * ({@link #sslServerPlaceholder}), in that order.
+     */
+    static Map<String, String> httpsSettings(String property, Map<String, String> keyStoreSettings) {
+        Map<String, String> settings = new LinkedHashMap<>();
+        settings.put(property, "true");
+        keyStoreSettings.forEach((setting, key) -> settings.put(setting, sslServerPlaceholder(key)));
+        return Collections.unmodifiableMap(settings);
+    }
+
+    /**
+     * The lines of a server's command that fill, where the shell variable {@code tlsVariable} is set, each placeholder
+     * of {@code keys} ({@link #sslServerPlaceholder}) in the shell variable {@code variable}, a configuration file's
+     * text, with the value of the node's {@code ssl-server.xml} ({@link #SSL_SERVER_READER}), as written there, so in
+     * that file's escaping, which a configuration file in XML reads as that file does.
+     */
+    static String sslServerFiller(String variable, String tlsVariable, Collection<String> keys) {
+        return SSL_SERVER_READER + """
+                if [ -n "${%2$s:-}" ]; then
+                  for key in %3$s; do
+                    %1$s=${%1$s//"%4$s"/"$(ssl_server "$key")"}
+                  done
+                fi
+                """.formatted(variable, tlsVariable, String.join(" ", keys), sslServerPlaceholder("$key"));
     }
 
     /**

@@ -305,10 +305,8 @@ public class BackupService {
 
     private static <T> PaginatedResult<T> paginate(List<T> items, Function<T, String> cursorOf,
                                                    Integer maxResults, String nextToken, String namespace) {
-        if (maxResults != null && (maxResults < 1 || maxResults > 1000)) {
-            throw new AwsException("InvalidParameterValueException", "maxResults must be between 1 and 1000", 400);
-        }
-        return Pagination.paginate(items, cursorOf, maxResults == null ? 1000 : maxResults, nextToken, namespace,
+        int limit = Pagination.validatePageSize(maxResults, 1000, 1000, "InvalidParameterValueException");
+        return Pagination.paginate(items, cursorOf, limit, nextToken, namespace,
                 token -> new AwsException("InvalidParameterValueException", "Invalid nextToken.", 400));
     }
 

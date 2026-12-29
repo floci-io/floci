@@ -24,6 +24,7 @@ import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ObjectNode;
+import tools.jackson.databind.node.StringNode;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -294,8 +295,9 @@ public class Gen3Deployments implements Resettable {
             Gen3Branch branch = deployment.backend() == null ? null
                     : branches.use(deployment, name -> onBranch(deployment, name));
             Gen3Deployment running = branch == null ? deployment : bind(deployment, branch);
-            Gen3Builder.BeforeBuild migrating = folder -> {
+            Gen3Builder.BeforeBuild migrating = (folder, config, emails) -> {
                 if (branch != null) {
+                    authenticate(running, config, emails);
                     migrate(deployment, branch, folder);
                 }
             };
@@ -348,11 +350,18 @@ public class Gen3Deployments implements Resettable {
         return end.next();
     }
 
-    /** Applies the migrations of an app that is built already, and takes them out of the files to serve. */
+    /**
+     * Applies the migrations of an app that is built already, and takes them and the templates of its emails out of the
+     * files to serve.
+     */
     private static Path prebuilt(Gen3Deployment deployment, Path source, Gen3Builder.BeforeBuild migrating)
             throws IOException {
         Path migrations = Gen3Builder.migrationsIn(deployment, source);
-        migrating.run(migrations);
+        Path emails = Gen3Builder.emailsIn(deployment, source);
+        migrating.run(migrations, Gen3Builder.text(source.resolve(Gen3SiteRules.FILE)), emails);
+        if (emails != null && Files.isDirectory(emails)) {
+            FileTrees.delete(emails);
+        }
         if (migrations == null || !Files.isDirectory(migrations)) {
             return source;
         }
@@ -365,6 +374,24 @@ public class Gen3Deployments implements Resettable {
             FileTrees.delete(migrations);
         }
         return source;
+    }
+
+    /**
+     * Records the sign-in settings and the templates of its emails that the deployment sends to its branch.
+     *
+     * @throws IllegalArgumentException for settings or templates Amplify cannot use, with the reason
+     */
+    private void authenticate(Gen3Deployment deployment, Optional<String> config, Path emails) throws IOException {
+        String sent = Gen3AuthSettings.sent(config, deployment.environmentName(), deployment.backend().auth(),
+                deployment.variables());
+        Map<String, String> templates = Gen3EmailTemplates.read(emails);
+        if (sent == null && templates == null) {
+            return;
+        }
+        synchronized (gen3.lock()) {
+            find(deployment).ifPresent(current -> deployments.put(
+                    current.withAuth(sent == null ? null : StringNode.valueOf(sent), templates)));
+        }
     }
 
     /** Applies the migrations in {@code folder} to the branch. The build starts only when all are applied. */
@@ -473,6 +500,15 @@ public class Gen3Deployments implements Resettable {
     private record End(boolean recorded, Optional<Gen3Deployment> next) {
     }
 
+    /** Whether no later deployment to the same branch has succeeded, as one of another source can before this one. */
+    private boolean isLatestOnBranch(Gen3Deployment ended) {
+        return ended.backend() != null && deployments
+                .ofEnvironment(ended.region(), ended.appName(), ended.environmentName()).stream()
+                .filter(other -> Gen3Deployment.SUCCEEDED.equals(other.status()) && other.backend() != null
+                        && ended.backend().branchName().equals(other.backend().branchName()))
+                .findFirst().filter(latest -> latest.id().equals(ended.id())).isPresent();
+    }
+
     /** Records the end, and in the same step starts the deployment that waits, so that no other can come between. */
     private End end(Gen3Deployment deployment, int generation, String status, String reason, String code) {
         synchronized (gen3.lock()) {
@@ -483,6 +519,9 @@ public class Gen3Deployments implements Resettable {
             Gen3Deployment ended = current.get().ended(status, reason, code, now());
             deployments.put(ended);
             if (Gen3Deployment.SUCCEEDED.equals(status)) {
+                if (isLatestOnBranch(ended)) {
+                    branches.live(ended);
+                }
                 aliases.deployed(ended);
             }
             aliases.current(deployment.region(), deployment.appName(), deployment.environmentName());

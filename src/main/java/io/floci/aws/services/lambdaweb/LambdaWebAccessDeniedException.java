@@ -5,8 +5,10 @@ import java.util.Map;
 /** An access denial. AWS writes its message under {@code Message}, not {@code message}. */
 public final class LambdaWebAccessDeniedException extends LambdaWebErrorBodyException {
 
+    static final String CODE = "AccessDeniedException";
+
     LambdaWebAccessDeniedException(String message) {
-        super("AccessDeniedException", message, 403);
+        super(CODE, message, 403);
     }
 
     @Override

@@ -12,7 +12,7 @@ Floci emulates the AWS WAF v2 management API. Web ACLs, IP sets, regex pattern s
 | Action | Description |
 | --- | --- |
 | `CreateWebACL` | Creates a web ACL |
-| `GetWebACL` | Returns a web ACL by name/id/scope |
+| `GetWebACL` | Returns a web ACL by ARN or by name, scope and ID. ARN takes precedence. |
 | `UpdateWebACL` | Updates a web ACL (requires the current `LockToken`) |
 | `DeleteWebACL` | Deletes a web ACL |
 | `ListWebACLs` | Lists web ACLs for a scope |
@@ -27,7 +27,7 @@ Floci emulates the AWS WAF v2 management API. Web ACLs, IP sets, regex pattern s
 | `DeleteRegexPatternSet` | Deletes a regex pattern set |
 | `ListRegexPatternSets` | Lists regex pattern sets for a scope |
 | `CreateRuleGroup` | Creates a rule group |
-| `GetRuleGroup` | Returns a rule group |
+| `GetRuleGroup` | Returns a rule group by ARN or by name, scope and ID |
 | `UpdateRuleGroup` | Updates a rule group |
 | `DeleteRuleGroup` | Deletes a rule group |
 | `ListRuleGroups` | Lists rule groups for a scope |

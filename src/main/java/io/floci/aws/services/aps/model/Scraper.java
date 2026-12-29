@@ -10,8 +10,8 @@ import java.util.Map;
  * A scraper: what it collects from ({@code source}), where it writes ({@code destination}), its configuration and its
  * status. The union members AMP echoes back as they were given ({@code source}, {@code destination},
  * {@code roleConfiguration}, {@code exporters}) are kept as the JSON of the request that set them, checked by the
- * generated request shapes. The collector's address in its VPC is kept so a restart gives it back, and the id of the
- * service-linked role its create got so its delete removes that role alone, never one made since under its name.
+ * generated request shapes. The collector's address in its VPC is kept so a restart gives it back. A scraper stored
+ * before holds its role's ID too, which is not read.
  */
 @RegisterForReflection
 @JsonIgnoreProperties(ignoreUnknown = true)
@@ -21,7 +21,6 @@ public class Scraper {
     private String arn;
     private String alias;
     private String roleArn;
-    private String roleId;
     private String status;
     private String statusReason;
     private Instant createdAt;
@@ -56,8 +55,6 @@ public class Scraper {
     public String getRoleArn() { return roleArn; }
     public void setRoleArn(String roleArn) { this.roleArn = roleArn; }
 
-    public String getRoleId() { return roleId; }
-    public void setRoleId(String roleId) { this.roleId = roleId; }
 
     public String getStatus() { return status; }
     public void setStatus(String status) { this.status = status; }

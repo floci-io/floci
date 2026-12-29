@@ -42,6 +42,8 @@ import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.*;
@@ -1587,8 +1589,10 @@ class NativeDynamoDbJsonHandlerTest {
             {"VectorIndexUpdates":[{"Create":{"IndexName":"vix1","VectorAttribute":{"AttributeName":"v"},"Dimensions":3,"DistanceFunction":"COSINE","Projection":{"ProjectionType":"INCLUDE"}}}],"GlobalSecondaryIndexUpdates":[{"Create":{"IndexName":"g1x","KeySchema":[{"AttributeName":"a","KeyType":"HASH"}],"Projection":{}}}],"AttributeDefinitions":[{"AttributeName":"a","AttributeType":"S"}]} | ValidationException | OMP: Unknown ProjectionType: null
             {"VectorIndexUpdates":[{"Create":{"IndexName":"vix1","VectorAttribute":{"AttributeName":"v"},"Dimensions":3,"DistanceFunction":"COSINE","Projection":{"ProjectionType":"INCLUDE","NonKeyAttributes":["v"]}}}]} | ResourceNotFoundException | Requested resource not found: Table: Missing not found
             {"GlobalSecondaryIndexUpdates":[{"Create":{"IndexName":"g1x","KeySchema":[{"AttributeName":"a","KeyType":"HASH"}],"Projection":{"ProjectionType":"INCLUDE","NonKeyAttributes":["x","x"]}}}],"AttributeDefinitions":[{"AttributeName":"a","AttributeType":"S"},{"AttributeName":"s","AttributeType":"S"}]} | ValidationException | OMP: Duplicate element in NonKeyAttributes: x
+            {"GlobalSecondaryIndexUpdates":[{"Create":{"IndexName":"g1x","KeySchema":[{"AttributeName":"a","KeyType":"HASH"}],"Projection":{"ProjectionType":"INCLUDE","NonKeyAttributes":[null,"x","x"]}}}],"AttributeDefinitions":[{"AttributeName":"a","AttributeType":"S"},{"AttributeName":"s","AttributeType":"S"}]} | ValidationException | OMP: One element in NonKeyAttributes is null
             {"GlobalSecondaryIndexUpdates":[{"Create":{"IndexName":"g1x","KeySchema":[{"AttributeName":"a","KeyType":"HASH"}],"Projection":{"ProjectionType":"ALL","NonKeyAttributes":["x","x"]}}}],"AttributeDefinitions":[{"AttributeName":"a","AttributeType":"S"},{"AttributeName":"s","AttributeType":"S"}]} | ValidationException | OMP: ProjectionType is ALL, but NonKeyAttributes is specified
             {"VectorIndexUpdates":[{"Create":{"IndexName":"vix1","VectorAttribute":{"AttributeName":"v"},"Dimensions":3,"DistanceFunction":"COSINE","Projection":{"ProjectionType":"INCLUDE","NonKeyAttributes":["y","x","x","y"]}}}],"AttributeDefinitions":[{"AttributeName":"a","AttributeType":"S"},{"AttributeName":"s","AttributeType":"S"}]} | ValidationException | OMP: Duplicate element in NonKeyAttributes: x
+            {"VectorIndexUpdates":[{"Create":{"IndexName":"vix1","VectorAttribute":{"AttributeName":"v"},"Dimensions":3,"DistanceFunction":"COSINE","Projection":{"ProjectionType":"INCLUDE","NonKeyAttributes":[null,"x","x"]}}}],"AttributeDefinitions":[{"AttributeName":"a","AttributeType":"S"},{"AttributeName":"s","AttributeType":"S"}]} | ValidationException | OMP: One element in NonKeyAttributes is null
             {"VectorIndexUpdates":[{"Create":{"IndexName":"vix1","VectorAttribute":{"AttributeName":"v"},"Dimensions":3,"DistanceFunction":"COSINE","Projection":{"ProjectionType":"ALL"},"SearchSchema":[{"AttributeName":"q","SearchSchemaElementType":"HASH"},{"AttributeName":"q","SearchSchemaElementType":"HASH"}]}}],"AttributeDefinitions":[{"AttributeName":"a","AttributeType":"S"},{"AttributeName":"s","AttributeType":"S"}]} | ValidationException | OMP: One element in SearchSchema is not defined in attribute definitions
             {"VectorIndexUpdates":[{"Create":{"IndexName":"vix1","VectorAttribute":{"AttributeName":"v"},"Dimensions":3,"DistanceFunction":"COSINE","Projection":{"ProjectionType":"INCLUDE"},"SearchSchema":[{"AttributeName":"q","SearchSchemaElementType":"HASH"}]}}],"AttributeDefinitions":[{"AttributeName":"a","AttributeType":"S"},{"AttributeName":"s","AttributeType":"S"}]} | ValidationException | OMP: One element in SearchSchema is not defined in attribute definitions
             {"VectorIndexUpdates":[{"Create":{"IndexName":"vix1","VectorAttribute":{"AttributeName":"v"},"Dimensions":3,"DistanceFunction":"COSINE","Projection":{"ProjectionType":"INCLUDE"},"SearchSchema":[{"AttributeName":"s","SearchSchemaElementType":"HASH"},{"AttributeName":"s","SearchSchemaElementType":"HASH"}]}}],"AttributeDefinitions":[{"AttributeName":"a","AttributeType":"S"},{"AttributeName":"s","AttributeType":"S"}]} | ValidationException | OMP: SearchSchema contains a duplicate AttributeName
@@ -1609,15 +1613,27 @@ class NativeDynamoDbJsonHandlerTest {
                     + "{\"AttributeName\":\"sk\",\"KeyType\":\"RANGE\"}],",
             "\"VectorIndexes\":[{\"IndexName\":\"vec\",\"VectorAttribute\":{\"AttributeName\":\"v\"},\"Dimensions\":3,"
                     + "\"DistanceFunction\":\"COSINE\","})
-    void createTableRefusesARepeatedNonKeyAttribute(String index) {
-        assertEquals("One or more parameter values were invalid: Duplicate element in NonKeyAttributes: x",
-                expectValidationException("CreateTable", json("""
-                        {"TableName":"Tbl","BillingMode":"PAY_PER_REQUEST",
-                         "KeySchema":[{"AttributeName":"pk","KeyType":"HASH"},{"AttributeName":"sk","KeyType":"RANGE"}],
-                         "AttributeDefinitions":[{"AttributeName":"pk","AttributeType":"S"},
-                                                 {"AttributeName":"sk","AttributeType":"S"}],
-                         %s"Projection":{"ProjectionType":"INCLUDE","NonKeyAttributes":["x","x"]}}]}
-                        """.formatted(index))).getMessage());
+    void createTableAndImportTableRefuseARepeatedOrNullNonKeyAttribute(String index) {
+        assertNonKeyAttributesRefused(index, "[\"x\",\"x\",null]", "Duplicate element in NonKeyAttributes: x");
+        assertNonKeyAttributesRefused(index, "[null,\"x\",\"x\"]", "One element in NonKeyAttributes is null");
+    }
+
+    private void assertNonKeyAttributesRefused(String index, String names, String message) {
+        String table = """
+                {"TableName":"Tbl","BillingMode":"PAY_PER_REQUEST",
+                 "KeySchema":[{"AttributeName":"pk","KeyType":"HASH"},{"AttributeName":"sk","KeyType":"RANGE"}],
+                 "AttributeDefinitions":[{"AttributeName":"pk","AttributeType":"S"},
+                                         {"AttributeName":"sk","AttributeType":"S"}],
+                 %s"Projection":{"ProjectionType":"INCLUDE","NonKeyAttributes":%s}}]}
+                """.formatted(index, names);
+        String importTable = """
+                {"S3BucketSource":{"S3Bucket":"bucket"},"InputFormat":"DYNAMODB_JSON","TableCreationParameters":%s}
+                """.formatted(table);
+
+        assertEquals("One or more parameter values were invalid: " + message,
+                expectValidationException("CreateTable", json(table)).getMessage());
+        assertEquals("One or more parameter values were invalid: " + message,
+                expectValidationException("ImportTable", json(importTable)).getMessage());
     }
 
     @ParameterizedTest
@@ -2233,6 +2249,135 @@ class NativeDynamoDbJsonHandlerTest {
         assertTrue(service.findTable("Tbl", "eu-west-1").isEmpty());
     }
 
+    // namesN stands for the names n1 to nN. The table defines a, s and zz.
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+            {"Dimensions":5000,"SearchSchema":[null],"Projection":{}} | {} | Number of dimensions must be between 1 and 4096 inclusive.
+            {"SearchSchema":[null,{"AttributeName":"q","SearchSchemaElementType":"HASH"}]} | {} | One element in SearchSchema is null
+            {"SearchSchema":[{"AttributeName":"q","SearchSchemaElementType":"HASH"},null],"Projection":{}} | {} | One element in SearchSchema is not defined in attribute definitions
+            {"SearchSchema":[{"AttributeName":"s","SearchSchemaElementType":"HASH"},{"AttributeName":"s","SearchSchemaElementType":"HASH"},{"AttributeName":"q","SearchSchemaElementType":"HASH"}]} | {} | SearchSchema contains a duplicate AttributeName
+            {"SearchSchema":[{"AttributeName":"a","SearchSchemaElementType":"HASH"},{"AttributeName":"s","SearchSchemaElementType":"HASH"}],"Projection":{}} | {} | Value '2' at 'SearchSchema' failed to satisfy constraint: Member must have HASH count less than or equal to 1
+            {"SearchSchema":[{"AttributeName":"a","SearchSchemaElementType":"HASH"},{"AttributeName":"s","SearchSchemaElementType":"HASH"},null]} | {} | One element in SearchSchema is null
+            {"Projection":{}} | {"Dimensions":5000} | Unknown ProjectionType: null
+            {"Projection":{"ProjectionType":null,"NonKeyAttributes":["x"]}} | {} | Unknown ProjectionType: null
+            {"Projection":{"ProjectionType":"INCLUDE"}} | {} | ProjectionType is INCLUDE, but NonKeyAttributes is not specified
+            {"Projection":{"ProjectionType":"ALL","NonKeyAttributes":["x"]}} | {} | ProjectionType is ALL, but NonKeyAttributes is specified
+            {"Projection":{"ProjectionType":"INCLUDE","NonKeyAttributes":[null,"x","x"]}} | {} | One element in NonKeyAttributes is null
+            {"Projection":{"ProjectionType":"INCLUDE","NonKeyAttributes":["x","x",names18]}} | {} | Duplicate element in NonKeyAttributes: x
+            {"Projection":{"ProjectionType":"INCLUDE","NonKeyAttributes":[names20]}} | {"Dimensions":5000} | Number of projected attributes for a vector index exceeds limit of 20, number of projected attributes:21
+            {"Projection":{"ProjectionType":"INCLUDE","NonKeyAttributes":[names19]},"SearchSchema":[{"AttributeName":"s","SearchSchemaElementType":"INLINE_FILTER"}]} | {} | Number of projected attributes for a vector index exceeds limit of 20, number of projected attributes:21
+            {"Projection":{"ProjectionType":"INCLUDE","NonKeyAttributes":["s",names19]},"SearchSchema":[{"AttributeName":"s","SearchSchemaElementType":"HASH"}]} | {} | Number of projected attributes for a vector index exceeds limit of 20, number of projected attributes:21
+            """)
+    void createTableAndUpdateTableRefuseAnInvalidVectorIndex(String first, String second, String message) {
+        assertEquals("One or more parameter values were invalid: " + message,
+                expectValidationException("CreateTable", withVectorIndexes(first, second)).getMessage());
+        assertEquals("One or more parameter values were invalid: " + message,
+                expectValidationException("UpdateTable", vectorIndexUpdates(first, second)).getMessage());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "{\"Projection\":{\"ProjectionType\":\"INCLUDE\",\"NonKeyAttributes\":[\"v\",names19]}}",
+            "{\"Projection\":{\"ProjectionType\":\"INCLUDE\",\"NonKeyAttributes\":[names19]},"
+                    + "\"SearchSchema\":[{\"AttributeName\":\"s\",\"SearchSchemaElementType\":\"HASH\"}]}",
+            "{\"Projection\":{\"ProjectionType\":\"INCLUDE\",\"NonKeyAttributes\":[names18]},"
+                    + "\"SearchSchema\":[{\"AttributeName\":\"s\",\"SearchSchemaElementType\":\"INLINE_FILTER\"}]}"})
+    void aVectorIndexProjectsUpToTwentyAttributes(String index) {
+        assertTrue(expectValidationException("CreateTable", withVectorIndexes(index, "{}")).getMessage()
+                .startsWith("One or more parameter values were invalid: Some AttributeDefinitions are not used."));
+        assertEquals("ResourceNotFoundException", assertThrows(AwsException.class,
+                () -> handler.handle("UpdateTable", vectorIndexUpdates(index, "{}"), "eu-west-1")).getErrorCode());
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+            {"IndexName":"gix","Projection":{}} | {} | Duplicate index name: gix
+            {"IndexName":"gix","SearchSchema":[null]} | {} | One element in SearchSchema is null
+            {} | {"IndexName":"vix1","Dimensions":4} | Duplicate index name: vix1
+            {} | {"Dimensions":4,"Projection":{}} | Conflicting attribute definition for 'v'. All VectorIndexes on the same vector attribute must use the same dimensions.
+            {} | {"Dimensions":4,"SearchSchema":[null]} | One element in SearchSchema is null
+            {"VectorAttribute":{"AttributeName":"s"}} | {"Projection":{}} | Unknown ProjectionType: null
+            {"VectorAttribute":{"AttributeName":"s"}} | {"VectorAttribute":{"AttributeName":"a"}} | Conflicting attribute definition for 'a'. An attribute cannot be defined in AttributeDefinitions when used as a VectorAttribute.
+            {} | null | One of the supplied VectorIndexes is null
+            {"Dimensions":5000} | null | Number of dimensions must be between 1 and 4096 inclusive.
+            """)
+    void createTableChecksItsVectorIndexesInOrder(String first, String second, String message) {
+        assertEquals("One or more parameter values were invalid: " + message,
+                expectValidationException("CreateTable", withVectorIndexes(first, second)).getMessage());
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+            {"VectorAttribute":{"AttributeName":"s"},"Dimensions":5000} | {} | Number of dimensions must be between 1 and 4096 inclusive.
+            {"VectorAttribute":{"AttributeName":"s"},"SearchSchema":[null],"Projection":{}} | {} | Conflicting attribute definition for 's'. An attribute cannot be defined in AttributeDefinitions when used as a VectorAttribute.
+            {"VectorAttribute":{"AttributeName":"s"}} | {"Dimensions":5000} | Conflicting attribute definition for 's'. An attribute cannot be defined in AttributeDefinitions when used as a VectorAttribute.
+            """)
+    void updateTableChecksEachVectorAttributeBeforeItsSearchSchema(String first, String second, String message) {
+        assertEquals("One or more parameter values were invalid: " + message,
+                expectValidationException("UpdateTable", vectorIndexUpdates(first, second)).getMessage());
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+            {"IndexName":null} | {} | 1 validation error detected: Value null at 'vectorIndexes.1.member.indexName' failed to satisfy constraint: Member must not be null
+            {"SearchSchema":[]} | {} | 1 validation error detected: Value '[]' at 'vectorIndexes.1.member.searchSchema' failed to satisfy constraint: Member must have length greater than or equal to 1
+            {"SearchSchema":[{"AttributeName":"q"}]} | {} | 1 validation error detected: Value null at 'vectorIndexes.1.member.searchSchema.1.member.searchSchemaElementType' failed to satisfy constraint: Member must not be null
+            null | {"DistanceFunction":"X"} | 1 validation error detected: Value 'X' at 'vectorIndexes.2.member.distanceFunction' failed to satisfy constraint: Member must satisfy enum value set: [DOT_PRODUCT, COSINE, EUCLIDEAN]
+            """)
+    void createTableListsTheFaultsOfItsVectorIndexes(String first, String second, String message) {
+        assertEquals(message, expectValidationException("CreateTable", withVectorIndexes(first, second)).getMessage());
+    }
+
+    @Test
+    void createTableListsVectorIndexesBetweenThroughputAndStream() {
+        ObjectNode request = withVectorIndexes("{\"Dimensions\":0}", "{}");
+        request.set("ProvisionedThroughput", json("{\"ReadCapacityUnits\":0,\"WriteCapacityUnits\":1}"));
+        request.set("StreamSpecification", json("{\"StreamEnabled\":true,\"StreamViewType\":\"X\"}"));
+
+        assertEquals("3 validation errors detected: Value '0' at 'provisionedThroughput.readCapacityUnits' failed to "
+                        + "satisfy constraint: Member must have value greater than or equal to 1; Value '0' at "
+                        + "'vectorIndexes.1.member.dimensions' failed to satisfy constraint: Member must have value "
+                        + "greater than or equal to 1; Value 'X' at 'streamSpecification.streamViewType' failed to "
+                        + "satisfy constraint: Member must satisfy enum value set: "
+                        + "[OLD_IMAGE, KEYS_ONLY, NEW_AND_OLD_IMAGES, NEW_IMAGE]",
+                expectValidationException("CreateTable", request).getMessage());
+    }
+
+    private ObjectNode withVectorIndexes(String first, String second) {
+        ObjectNode request = (ObjectNode) json("""
+                {"TableName":"Missing","BillingMode":"PAY_PER_REQUEST",
+                 "KeySchema":[{"AttributeName":"a","KeyType":"HASH"}],
+                 "AttributeDefinitions":[{"AttributeName":"a","AttributeType":"S"},
+                     {"AttributeName":"s","AttributeType":"S"},{"AttributeName":"zz","AttributeType":"S"}],
+                 "GlobalSecondaryIndexes":[{"IndexName":"gix","KeySchema":[{"AttributeName":"a","KeyType":"HASH"}],
+                     "Projection":{"ProjectionType":"ALL"}}]}
+                """);
+        request.putArray("VectorIndexes").add(vectorIndex("vix1", first)).add(vectorIndex("vix2", second));
+        return request;
+    }
+
+    private ObjectNode vectorIndexUpdates(String first, String second) {
+        ObjectNode request = withVectorIndexes("{}", "{}").retain("TableName", "AttributeDefinitions");
+        ArrayNode updates = request.putArray("VectorIndexUpdates");
+        updates.addObject().set("Create", vectorIndex("vix1", first));
+        updates.addObject().set("Create", vectorIndex("vix2", second));
+        return request;
+    }
+
+    private JsonNode vectorIndex(String name, String members) {
+        JsonNode changes = json(Pattern.compile("names(\\d+)").matcher(members).replaceAll(names -> IntStream
+                .rangeClosed(1, Integer.parseInt(names.group(1))).mapToObj(i -> "\"n" + i + "\"")
+                .collect(Collectors.joining(","))));
+        if (changes.isNull()) {
+            return changes;
+        }
+        ObjectNode index = (ObjectNode) json("""
+                {"VectorAttribute":{"AttributeName":"v"},"Dimensions":3,"DistanceFunction":"COSINE",
+                 "Projection":{"ProjectionType":"ALL"}}
+                """);
+        return index.put("IndexName", name).setAll((ObjectNode) changes);
+    }
+
     @Test
     void createTableRefusesMoreThanAHundredProjectedAttributes() {
         ObjectNode request = (ObjectNode) json("""
@@ -2252,9 +2397,13 @@ class NativeDynamoDbJsonHandlerTest {
             indexes.add(index);
         }
 
-        assertEquals("One or more parameter values were invalid: Number of projected attributes in all indexes "
-                        + "exceeds limit of 100, number of projected attributes:102",
-                expectValidationException("CreateTable", request).getMessage());
+        String message = "One or more parameter values were invalid: Number of projected attributes in all indexes "
+                + "exceeds limit of 100, number of projected attributes:102";
+        assertEquals(message, expectValidationException("CreateTable", request).getMessage());
+        indexes.remove(5);
+        request.putArray("VectorIndexes").add(vectorIndex("vix1",
+                "{\"Projection\":{\"ProjectionType\":\"INCLUDE\",\"NonKeyAttributes\":[names16]}}"));
+        assertEquals(message, expectValidationException("CreateTable", request).getMessage());
     }
 
     @ParameterizedTest

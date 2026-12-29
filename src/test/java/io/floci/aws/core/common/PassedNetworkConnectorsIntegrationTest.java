@@ -78,6 +78,25 @@ class PassedNetworkConnectorsIntegrationTest {
     }
 
     @Test
+    void aConnectorOfAnotherAccountIsRefusedByLambdaBeforePassNetworkConnectorIsDecided() {
+        int port = baseUri.getPort();
+        String name = "connector-pass-" + Long.toString(System.nanoTime(), 36);
+        LambdaWebRoles.trustLambda(iamService, ROLE);
+        String roleArn = EnforcementFixtures.createRole(cleanup, port, ACCOUNT, "/", name,
+                policy("lambda:CreateWebFunctionRevision", ""));
+        Session session = EnforcementFixtures.assumeRole(port, ACCOUNT, roleArn);
+
+        revision(session, CONNECTOR.replace(ACCOUNT, "111122223333") + ":1").statusCode(403)
+                .header("X-Amzn-Errortype", "AccessDeniedException")
+                .body("Message", equalTo("Cross-account pass lambda-network-connector is not allowed."));
+        revision(session, CONNECTOR + ":1").statusCode(403)
+                .body("Message", equalTo("User: arn:aws:sts::" + ACCOUNT + ":assumed-role/" + name + "/"
+                        + EnforcementFixtures.SESSION_NAME + " is not authorized to perform:"
+                        + " lambda:PassNetworkConnector on resource: " + CONNECTOR + ":1 because no identity-based"
+                        + " policy allows the lambda:PassNetworkConnector action"));
+    }
+
+    @Test
     void aUserAndItsSessionTokenNameTheManagedPolicyThatDenies() {
         int port = baseUri.getPort();
         String name = "connector-pass-" + Long.toString(System.nanoTime(), 36);

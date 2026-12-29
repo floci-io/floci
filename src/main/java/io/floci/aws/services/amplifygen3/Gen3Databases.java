@@ -14,6 +14,7 @@ import org.jboss.logging.Logger;
 
 import java.io.IOException;
 import java.sql.Connection;
+import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.List;
@@ -30,6 +31,8 @@ public class Gen3Databases {
     static final String DATABASE = "amplify";
     /** The role that owns the tables of the app (Amplify User Guide, "How a PostgreSQL connection signs in"). */
     static final String ADMIN = "amplify_admin";
+    /** The role that owns the users and their sessions, which the sign-in connects with. */
+    static final String AUTH = "auth_server";
     private static final String SUPERUSER = "postgres";
     /** The class of the SQLSTATEs of a connection that was not made. */
     private static final String CONNECTION_FAILED = "08";
@@ -62,6 +65,14 @@ public class Gen3Databases {
             END
             $$;
             GRANT anon, authenticated, service_role TO data_api;
+            DO $$
+            BEGIN
+                IF NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = 'auth_server') THEN
+                    CREATE ROLE auth_server LOGIN;
+                END IF;
+            END
+            $$;
+            ALTER ROLE auth_server SET search_path = auth;
             ALTER ROLE data_api SET idle_in_transaction_session_timeout = '60s';
             ALTER ROLE anon SET statement_timeout = '3s';
             ALTER ROLE authenticated SET statement_timeout = '8s';
@@ -90,6 +101,12 @@ public class Gen3Databases {
                 "createdAt" timestamptz NOT NULL DEFAULT now(),
                 "updatedAt" timestamptz NOT NULL DEFAULT now()
             );
+            ALTER SCHEMA auth OWNER TO auth_server;
+            ALTER TABLE auth."user" OWNER TO auth_server;
+            CREATE TABLE IF NOT EXISTS amplify.auth_secret (value text NOT NULL);
+            INSERT INTO amplify.auth_secret
+                SELECT replace(gen_random_uuid()::text || gen_random_uuid()::text, '-', '')
+                WHERE NOT EXISTS (SELECT FROM amplify.auth_secret);
             GRANT SELECT (id, name, email, "emailVerified", "createdAt"), REFERENCES ON auth."user" TO amplify_admin;
             CREATE OR REPLACE FUNCTION auth.jwt() RETURNS jsonb LANGUAGE sql STABLE AS
                 $$ SELECT nullif(current_setting('request.jwt.claims', true), '')::jsonb $$;
@@ -195,6 +212,30 @@ public class Gen3Databases {
                 }
             }
             return api(branch, wanted);
+        }
+    }
+
+    /**
+     * What the sign-in of a branch works with.
+     *
+     * @param host   where containers on the network reach the database
+     * @param secret what the cookies and keys of the sign-in are protected with. It is in the database, beside them.
+     */
+    record AuthDatabase(String host, String secret) {
+    }
+
+    /** The database of the branch for its sign-in, started when it does not run. */
+    AuthDatabase authDatabase(Gen3Branch branch, BooleanSupplier wanted) throws SQLException {
+        synchronized (lock(branch.id())) {
+            requireWanted(wanted);
+            EndpointInfo endpoint = wake(branch);
+            String url = JdbcConnections.postgresUrl(endpoint.host(), endpoint.port(), DATABASE, null);
+            try (Connection connection = JdbcConnections.open(url, SUPERUSER, "");
+                 Statement statement = connection.createStatement();
+                 ResultSet secret = statement.executeQuery("SELECT value FROM amplify.auth_secret")) {
+                secret.next();
+                return new AuthDatabase(postgres.networkAddress(database(branch)), secret.getString(1));
+            }
         }
     }
 

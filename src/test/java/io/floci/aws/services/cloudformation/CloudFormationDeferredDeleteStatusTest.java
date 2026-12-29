@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.XmlParser;
+import io.floci.aws.services.cloudcontrol.CloudControlHandlerAuthorizer.HandlerPrincipal;
 import io.floci.aws.services.cloudformation.model.Stack;
 import io.floci.aws.services.cloudformation.provisioners.CfnResourceDispatcher;
 import io.floci.aws.services.s3.S3Service;
@@ -24,6 +25,7 @@ import java.util.concurrent.TimeUnit;
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -31,11 +33,13 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.when;
 
 class CloudFormationDeferredDeleteStatusTest {
 
     private static final String NAME = "deferred-delete";
     private static final String REGION = "us-east-1";
+    private static final String DELETER_ROLE = "arn:aws:iam::000000000000:role/deleter";
     private static final String TEMPLATE = """
             {
               "Conditions": {
@@ -53,6 +57,7 @@ class CloudFormationDeferredDeleteStatusTest {
             """;
 
     private final CountDownLatch release = new CountDownLatch(1);
+    private final HandlerPrincipal deleter = mock(HandlerPrincipal.class);
     private CloudFormationService service;
     private Future<?> create;
     private Stack stack;
@@ -72,8 +77,10 @@ class CloudFormationDeferredDeleteStatusTest {
         }).when(backing).put(anyString(), any(Stack.class));
         InMemoryStorageFactory storage = new InMemoryStorageFactory("000000000000")
                 .withStore("cloudformation-stacks.json", backing);
-        service = CloudFormationServiceFixture.create(
-                mock(CfnResourceDispatcher.class), mock(S3Service.class), Clock.systemUTC(), storage);
+        StackHandlerAuthorizer stackHandlers = mock(StackHandlerAuthorizer.class);
+        when(stackHandlers.acting(REGION)).thenReturn(role -> DELETER_ROLE.equals(role) ? deleter : null);
+        service = CloudFormationServiceFixture.create(mock(CfnResourceDispatcher.class), mock(S3Service.class),
+                Clock.systemUTC(), storage, null, stackHandlers);
         service.createChangeSet(NAME, "create", "CREATE", TEMPLATE, null, Map.of(), List.of(), Map.of(), REGION);
         create = service.executeChangeSet(NAME, "create", REGION);
         assertTrue(complete.await(10, TimeUnit.SECONDS), "create did not reach its final storage write");
@@ -103,8 +110,25 @@ class CloudFormationDeferredDeleteStatusTest {
         assertNull(stack.getStatusReason());
     }
 
+    // Catches: a delete accepted while the stack's execution runs giving the stack its role and principal at once, so
+    // the execution's remaining resource handler calls, its cleanup and its rollback are made as the deleter.
+    @Test
+    void deleteAcceptedWhileTheCreateRunsActsAsItsCallerOnlyOnceItBegins() throws Exception {
+        Future<?> delete = service.deleteStackForRequest(NAME, List.of(), REGION, "delete-token", DELETER_ROLE);
+        assertAll(
+                () -> assertNull(stack.getRoleArn()),
+                () -> assertNull(stack.getHandlerPrincipal()));
+        release.countDown();
+        create.get(10, TimeUnit.SECONDS);
+        delete.get(10, TimeUnit.SECONDS);
+        assertAll(
+                () -> assertEquals("DELETE_COMPLETE", service.reportedStackStatus(stack)),
+                () -> assertEquals(DELETER_ROLE, stack.getRoleArn()),
+                () -> assertSame(deleter, stack.getHandlerPrincipal()));
+    }
+
     private void assertDescribeReportsDeleteWithoutPreviousReason() {
-        CloudFormationQueryHandler handler = new CloudFormationQueryHandler(service, null, null, null);
+        CloudFormationQueryHandler handler = new CloudFormationQueryHandler(service, null, null, null, null);
         MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
         params.putSingle("StackName", stack.getStackId());
         try (Response response = handler.handle("DescribeStacks", params, REGION)) {

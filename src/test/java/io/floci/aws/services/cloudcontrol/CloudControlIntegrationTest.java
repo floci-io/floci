@@ -435,7 +435,7 @@ class CloudControlIntegrationTest {
     }
 
     @Test
-    void deleteServiceLinkedRoleUsesTheRecordedIdentityOrTheRoleName() {
+    void deleteServiceLinkedRoleGoesByTheRoleName() {
         String type = "AWS::IAM::ServiceLinkedRole";
         String ct = "application/x-amz-json-1.0";
         String suffix = UUID.randomUUID().toString().substring(0, 12);
@@ -458,9 +458,8 @@ class CloudControlIntegrationTest {
             Role external = iam.createServiceLinkedRole(r -> r.awsServiceName("autoscaling.amazonaws.com")
                     .customSuffix(suffix)).role();
             try {
-                // The first delete targets the old role ID. The next request has only the name.
-                deleteThroughCloudControl(ct, ACCOUNT_A_AUTH, type, name, "SUCCESS");
-                assertEquals(external.roleId(), iam.getRole(r -> r.roleName(name)).role().roleId());
+                // The delete is given only the name, the schema's primaryIdentifier, so it deletes the role
+                // recreated under it.
                 deleteThroughCloudControl(ct, ACCOUNT_A_AUTH, type, name, "SUCCESS");
                 assertThrows(NoSuchEntityException.class, () -> iam.getRole(r -> r.roleName(name)));
             } finally {

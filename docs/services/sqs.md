@@ -119,6 +119,11 @@ A message attribute with no `DataType`, with a `DataType` whose base type (the p
 
 A send to a FIFO queue needs a `MessageGroupId`, and a `MessageDeduplicationId` unless the queue has `ContentBasedDeduplication`. Each holds 1 to 128 letters, digits and punctuation characters. An empty `MessageDeduplicationId` is refused too, also with `ContentBasedDeduplication`. `SendMessage` refuses a missing or empty `MessageGroupId` with `MissingParameter` and the rest with `InvalidParameterValue`. In `SendMessageBatch` one such entry fails the whole request with `InvalidParameterValue`: no entry is sent, and none of its deduplication IDs counts as used. AWS was recorded doing so for a missing ID and an empty `MessageDeduplicationId`; that it also does for an ID that is too long or has other characters is inferred. Messages that other services send to a FIFO queue go through the `SendMessage` checks.
 
+For FIFO queues, the JSON error body uses these `__type` values.
+
+- When `SendMessage` omits `MessageGroupId`, the type is `com.amazon.coral.service#MissingRequiredParameterException`. The Query error code stays `MissingParameter`.
+- When `SendMessage` or a `SendMessageBatch` entry omits a required `MessageDeduplicationId`, the type is `com.amazon.coral.service#InvalidParameterValueException`. The same type applies when `SendMessage` sets `DelaySeconds` from 1 to 900 or supplies a `MessageDeduplicationId` longer than 128 characters. The Query error code stays `InvalidParameterValue`.
+
 On a standard queue, omit `MessageDeduplicationId`. Earlier Floci versions ignored it. `SendMessage` now returns
 `InvalidParameterValue`. `SendMessageBatch` puts only the entry with that ID in `Failed` and sends the valid entries.
 Floci treats an empty ID as present. This case is inferred. Messages already stored keep their IDs.

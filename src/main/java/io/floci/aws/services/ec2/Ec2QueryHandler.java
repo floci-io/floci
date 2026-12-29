@@ -443,6 +443,7 @@ public class Ec2QueryHandler {
                 // Capacity Reservations
                 case "CreateCapacityReservation" -> handleCreateCapacityReservation(params, region);
                 case "DescribeCapacityReservations" -> handleDescribeCapacityReservations(params, region);
+                case "GetCapacityReservationUsage" -> handleGetCapacityReservationUsage(params, region);
                 case "ModifyCapacityReservation" -> handleModifyCapacityReservation(params, region);
                 case "CancelCapacityReservation" -> handleCancelCapacityReservation(params, region);
                 // Dedicated Hosts
@@ -5438,6 +5439,27 @@ public class Ec2QueryHandler {
         return xmlResponse(xml.build());
     }
 
+    private Response handleGetCapacityReservationUsage(MultivaluedMap<String, String> p, String region) {
+        String id = requiredParam(p, "CapacityReservationId");
+        Integer maxResults = optionalMaxResults(p);
+        checkDryRun(p);
+        CapacityReservation reservation = service.getCapacityReservationUsage(region, id, maxResults,
+                p.getFirst("NextToken"));
+        XmlBuilder xml = new XmlBuilder()
+                .start("GetCapacityReservationUsageResponse", AwsNamespaces.EC2)
+                .elem("requestId", UUID.randomUUID().toString())
+                .elem("capacityReservationId", reservation.getCapacityReservationId())
+                .elem("instanceType", reservation.getInstanceType())
+                .elem("state", reservation.getState())
+                .elem("totalInstanceCount", reservation.getTotalInstanceCount())
+                .elem("availableInstanceCount", reservation.getAvailableInstanceCount())
+                .start("instanceUsageSet").start("item")
+                .elem("accountId", reservation.getOwnerId())
+                .elem("usedInstanceCount", reservation.getInstanceIds().size())
+                .end("item").end("instanceUsageSet").end("GetCapacityReservationUsageResponse");
+        return xmlResponse(xml.build());
+    }
+
     private Response handleModifyCapacityReservation(MultivaluedMap<String, String> p, String region) {
         service.modifyCapacityReservation(
                 region,
@@ -7622,31 +7644,15 @@ public class Ec2QueryHandler {
     }
 
     private Response handleCreateVolume(MultivaluedMap<String, String> p, String region) {
-        String availabilityZone = p.getFirst("AvailabilityZone");
-        String volumeType = p.getFirst("VolumeType");
-        String sizeStr = p.getFirst("Size");
-        // Unset is 0: a volume from a snapshot then takes the snapshot's size, as it does for an explicit 0.
-        int size = sizeStr != null ? Integer.parseInt(sizeStr) : 0;
-        String encryptedStr = p.getFirst("Encrypted");
-        // Unset is null: only an explicit false is refused for an encrypted snapshot.
-        Boolean encrypted = encryptedStr == null || encryptedStr.isBlank() ? null : "true".equalsIgnoreCase(encryptedStr);
-        String iopsStr = p.getFirst("Iops");
-        // Unset is null: an explicit 0 is refused, as AWS refuses it.
-        Integer iops = iopsStr != null ? Integer.valueOf(iopsStr) : null;
-        String throughputStr = p.getFirst("Throughput");
-        Integer throughput = null;
-        if (throughputStr != null) {
-            try {
-                throughput = Integer.parseInt(throughputStr);
-            } catch (NumberFormatException e) {
-                throw new AwsException("ValidationException", "Invalid Throughput value: " + throughputStr, 400);
-            }
-        }
+        // Read as its authorization reads them (Ec2StoredResourceArns#made), so IAM checks the volume made here.
+        Ec2CreateVolumeInputs inputs = Ec2CreateVolumeInputs.from(p);
+        String volumeType = inputs.volumeType();
+        int size = inputs.size();
+        Integer iops = inputs.iops();
+        Integer throughput = inputs.throughput();
+        String snapshotId = inputs.snapshotId();
 
-        String snapshotId = p.getFirst("SnapshotId");
-        String kmsKeyId = p.getFirst("KmsKeyId");
-
-        requireVolumeSize(sizeStr, size, snapshotId, volumeType, iops, throughput);
+        requireVolumeSize(inputs.sizeParameter(), size, snapshotId, volumeType, iops, throughput);
         List<Tag> volumeTags = parseTagsForResource(p, "volume");
         if (dryRun(p) && snapshotId != null && !snapshotId.isBlank()) {
             // A dry run naming a snapshot the Region does not hold, or making a volume outside its type's size range,
@@ -7660,8 +7666,9 @@ public class Ec2QueryHandler {
         // dry run stores no volume and creates no backing file.
         checkDryRun(p);
 
-        Volume vol = service.createVolume(region, availabilityZone, volumeType, size,
-                encrypted, kmsKeyId, iops, throughput, snapshotId, volumeTags, p.getFirst("ClientToken"));
+        Volume vol = service.createVolume(region, inputs.availabilityZone(), volumeType, size,
+                inputs.encrypted(), inputs.kmsKeyId(), iops, throughput, snapshotId, volumeTags,
+                p.getFirst("ClientToken"));
         XmlBuilder xml = new XmlBuilder()
                 .start("CreateVolumeResponse", AwsNamespaces.EC2)
                 .elem("requestId", UUID.randomUUID().toString())

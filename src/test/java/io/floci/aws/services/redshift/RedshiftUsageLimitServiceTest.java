@@ -14,6 +14,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.function.BiConsumer;
 
+import static io.floci.aws.services.redshift.RedshiftCalls.errorCode;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -49,10 +50,6 @@ class RedshiftUsageLimitServiceTest {
     private List<UsageLimit> describe(String usageLimitId, String cluster, String featureType) {
         return service.describeUsageLimits(usageLimitId, cluster, featureType, List.of(), List.of(), null, null)
                 .items();
-    }
-
-    private static String errorCode(Runnable call) {
-        return assertThrows(AwsException.class, call::run).getErrorCode();
     }
 
     @Test

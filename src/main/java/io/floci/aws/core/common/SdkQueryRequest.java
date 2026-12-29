@@ -34,7 +34,7 @@ record SdkQueryRequest(Map<String, List<String>> headers, byte[] body, String si
         return new SdkQueryRequest(
                 Map.of("content-type", List.of("application/x-www-form-urlencoded; charset=utf-8")),
                 String.join("&", form.parameters()).getBytes(StandardCharsets.UTF_8),
-                metadata.path("signingName").stringValue(metadata.path("endpointPrefix").stringValue()));
+                SdkModels.signingName(model));
     }
 
     private record Form(JsonNode shapes, boolean ec2, List<String> parameters) {
