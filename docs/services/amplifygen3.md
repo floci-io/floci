@@ -345,7 +345,7 @@ aws amplifygen3 get-branch --app-name shop --environment-name preview --branch-n
   port is open on the loopback address only. Containers on the same Docker network can connect too, so keep no data in it
   that the code you build must not see.
 - The roles `anon`, `authenticated` and `service_role` and the schemas `auth`, `amplify` and `extensions` exist from the
-  start. Migrations, API keys, the Data API and sign-in do not run yet, and deployments get no variables for them.
+  start. API keys, the Data API and sign-in do not run yet, and deployments get no variables for them.
 - `GetBranch` returns the database settings that deployments applied from the environment, with a maximum of 1 capacity
   unit until one sets it. They do not limit the container, and the `backend` block of `amplify.jsonc` is not read yet.
 - `DeleteBranch` deletes a branch, except that of `production`. `DeleteBackendFromApp` deletes those of every
@@ -356,6 +356,23 @@ aws amplifygen3 get-branch --app-name shop --environment-name preview --branch-n
 - Floci never pauses a backend, so `ResumeBackend` answers with a `ConflictException`.
 - An app with a backend cannot deploy pull requests from forks. Turn off `FORK_PULL_REQUEST` before you add one.
 - The data survives a restart of Floci when its [storage](../configuration/storage.md) does.
+
+### Migrations
+
+Each deployment applies the `.sql` files of the migrations directory that its branch does not have yet, before it builds
+the app. The directory is `migrations` in the root of the source, unless the `Backend` of the app names another.
+
+- The files run in the order of their names, each in a transaction of its own, as `amplify_admin`. They can refer to
+  `auth."user"` and `auth.uid()`.
+- A file that fails ends the deployment with `MIGRATION_FAILED`, the error of PostgreSQL and its SQLSTATE, without the
+  line. The files before it stay applied.
+- A deployment is refused when a file is not named `<14-digit timestamp>_<description>.sql`, sorts before an applied
+  one, or was changed or removed after it was applied. The table `amplify.migrations` has the applied ones.
+- `GetDeployment` lists the applied and skipped files, and the build log has a `[migrate]` line for each applied one.
+- The migrations of a `PREBUILT_ARTIFACT` are applied too, and are not served with the site.
+- `create extension` works for the extensions the PostgreSQL image has and trusts, such as `pg_trgm` and `pgcrypto`.
+  `vector`, `postgis`, `earthdistance`, `hypopg`, `hll`, `plv8` and `pltcl` need
+  `FLOCI_SERVICES_AMPLIFYGEN3_DATABASE_IMAGE` with an image that has and trusts them.
 
 ## Configuration
 

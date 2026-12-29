@@ -15,6 +15,7 @@ import io.floci.aws.services.amplifygen3.model.Gen3Alias.Stage;
 import io.floci.aws.services.amplifygen3.model.Gen3Branch;
 import io.floci.aws.services.amplifygen3.model.Gen3Deployment;
 import io.floci.aws.services.amplifygen3.model.Gen3Deployment.GitSource;
+import io.floci.aws.services.amplifygen3.model.Gen3Deployment.Migration;
 import io.floci.aws.services.amplifygen3.model.Gen3SourceUpload;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
 import io.floci.aws.services.s3.S3Service;
@@ -22,12 +23,15 @@ import io.floci.aws.testing.MutableClock;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
+import org.junit.jupiter.api.io.TempDir;
 import org.mockito.InOrder;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.SQLException;
 import java.time.Duration;
@@ -40,6 +44,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -96,6 +102,7 @@ class Gen3DeploymentsTest {
             mock(CloudWatchLogsService.class), regions, clock);
     private final Gen3Aliases aliases = new Gen3Aliases(gen3, store, clock);
     private final Gen3Branches branches = new Gen3Branches(gen3, branchStore, databases, clock);
+    private final Gen3Migrations migrations = mock(Gen3Migrations.class);
     private final AtomicInteger drawn = new AtomicInteger();
     private final Gen3Site site = new Gen3Site(gen3, aliases, store, mock(Gen3DomainStore.class), siteFiles,
             drawn::get);
@@ -173,7 +180,7 @@ class Gen3DeploymentsTest {
     void aSourceIsBuiltBeforeItIsDeployed() throws IOException {
         buildsRun();
         Gen3Deployment created = createFromSource();
-        when(builder.build(any(), any(), any(), any())).thenAnswer(call -> {
+        when(builder.build(any(), any(), any(), any(), any())).thenAnswer(call -> {
             assertEquals("IN_PROGRESS", status(created));
             clock.advance(Duration.ofSeconds(5));
             return Path.of("built");
@@ -185,14 +192,14 @@ class Gen3DeploymentsTest {
         assertTrue(done.builtAt() >= done.startedAt() + 5);
         InOrder order = inOrder(builder);
         order.verify(builder).accept(any());
-        order.verify(builder).build(any(), any(), any(), any());
+        order.verify(builder).build(any(), any(), any(), any(), any());
         order.verify(builder).forget(any());
     }
 
     @Test
     void aFailedBuildGivesItsReason() throws IOException {
         buildsRun();
-        when(builder.build(any(), any(), any(), any()))
+        when(builder.build(any(), any(), any(), any(), any()))
                 .thenThrow(new Gen3Builder.BuildException("BUILD_TIMEOUT", "Too long.", null));
         Gen3Deployment failed = createFromSource();
         workers.remove().run();
@@ -206,7 +213,7 @@ class Gen3DeploymentsTest {
     void theBuildOfADeletedAppIsStopped() throws IOException {
         buildsRun();
         Gen3Deployment created = createFromSource();
-        when(builder.build(any(), any(), any(), any())).thenAnswer(call -> {
+        when(builder.build(any(), any(), any(), any(), any())).thenAnswer(call -> {
             gen3.deleteApp("shop", REGION);
             throw new IOException("The build was stopped.");
         });
@@ -220,7 +227,7 @@ class Gen3DeploymentsTest {
     void aBranchOfTheConnectedRepositoryIsBuilt() throws IOException {
         buildsRun();
         connect("https://git.example.com/shop.git");
-        when(builder.buildRepository(any(), any(), any(), any())).thenAnswer(call -> {
+        when(builder.buildRepository(any(), any(), any(), any(), any())).thenAnswer(call -> {
             Consumer<Commit> cloned = call.getArgument(3);
             cloned.accept(new Commit("c1", 5, "Ann", "Add the page"));
             return Path.of("built");
@@ -300,9 +307,13 @@ class Gen3DeploymentsTest {
 
     /** Lets the mocked files give a build its source. */
     private void buildsRun() throws IOException {
+        buildsRun(Path.of("source"));
+    }
+
+    private void buildsRun(Path source) throws IOException {
         when(siteFiles.exists(eq(BUCKET), endsWith(".zip"))).thenReturn(true);
         doAnswer(call -> call.getArgument(6, AmplifySiteFiles.Preparation.class)
-                .siteOf(Path.of("source"), Path.of("work"))).when(siteFiles)
+                .siteOf(source, Path.of("work"))).when(siteFiles)
                 .deployZip(anyString(), anyString(), anyString(), anyInt(), anyLong(), any(), any());
         doAnswer(call -> call.getArgument(3, AmplifySiteFiles.Making.class).siteIn(Path.of("work"))).when(siteFiles)
                 .deployMade(anyString(), anyString(), any(), any());
@@ -907,6 +918,90 @@ class Gen3DeploymentsTest {
         refused("ConflictException", () -> gen3.resumeBackend("shop", REGION));
     }
 
+    @Test
+    void theMigrationsOfABuiltAppAreAppliedAndNotServed(@TempDir Path source) throws IOException, SQLException {
+        buildsRun(source);
+        addBackend();
+        Path folder = Files.createDirectory(source.resolve("migrations"));
+        Files.writeString(source.resolve("index.html"), "page");
+        when(migrations.apply(any(), eq(folder)))
+                .thenReturn(new Gen3Migrations.Outcome(List.of("b"), List.of("a"), null));
+
+        Gen3Deployment deployed = finished(create("preview"));
+
+        assertEquals("SUCCEEDED", deployed.status());
+        Migration step = deployed.backend().migration();
+        assertEquals(List.of("SUCCEEDED", List.of("b"), List.of("a")),
+                List.of(step.status(), step.applied(), step.skipped()));
+        assertFalse(Files.exists(folder));
+        assertTrue(Files.exists(source.resolve("index.html")));
+        verify(builder).logMigration(any(), eq(List.of("Applied b")));
+    }
+
+    @Test
+    void aMigrationThatFailsEndsTheDeployment(@TempDir Path source) throws IOException, SQLException {
+        buildsRun(source);
+        addBackend();
+        when(migrations.apply(any(), any())).thenReturn(new Gen3Migrations.Outcome(List.of("a"), List.of(), "no"));
+
+        Gen3Deployment failed = finished(create("preview"));
+
+        assertEquals(List.of("FAILED", "MIGRATION_FAILED", "no"),
+                List.of(failed.status(), failed.reasonCode(), failed.reason()));
+        assertEquals("FAILED", failed.backend().migration().status());
+        assertEquals(List.of("a"), failed.backend().migration().applied());
+        verify(builder).logMigration(any(), eq(List.of("Applied a", "no")));
+
+        doThrow(new SQLException("gone")).when(migrations).apply(any(), any());
+        assertEquals("INTERNAL_SERVICE_ERROR", finished(create("preview")).reasonCode());
+    }
+
+    @Test
+    void theMigrationStepEndsHoweverItFails(@TempDir Path source) throws IOException, SQLException {
+        buildsRun(source);
+        addBackend();
+        when(migrations.apply(any(), any())).thenThrow(new IOException("no access"))
+                .thenThrow(new IllegalStateException("no Docker"));
+
+        Gen3Deployment unreadable = finished(create("preview"));
+        assertEquals(List.of("MIGRATION_FAILED", "The migrations could not be read: no access"),
+                List.of(unreadable.reasonCode(), unreadable.reason()));
+        Gen3Deployment stopped = finished(create("preview"));
+        assertEquals(List.of("INTERNAL_SERVICE_ERROR", "no Docker"), List.of(stopped.reasonCode(), stopped.reason()));
+        for (Gen3Deployment failed : List.of(unreadable, stopped)) {
+            assertEquals("FAILED", failed.backend().migration().status());
+            assertNotNull(failed.backend().migration().endedAt());
+        }
+    }
+
+    @Test
+    void migrationsBesideTheSiteAreNotServedAndTheSiteStays(@TempDir Path source) throws IOException, SQLException {
+        buildsRun(source);
+        gen3.updateApp("shop", json("{\"Backend\":{\"MigrationsDirectory\":\".\"}}"), REGION);
+        Path migration = Files.writeString(source.resolve("20260101000000_notes.sql"), "select 1");
+        Files.writeString(source.resolve("index.html"), "page");
+        when(migrations.apply(any(), any())).thenReturn(new Gen3Migrations.Outcome(List.of(), List.of(), null));
+
+        assertEquals("SUCCEEDED", finished(create("preview")).status());
+
+        assertFalse(Files.exists(migration));
+        assertTrue(Files.exists(source.resolve("index.html")));
+    }
+
+    @Test
+    void aDeploymentThatSucceededBeforeMigrationsWereRecordedKeepsItsSteps() {
+        addBackend();
+        // The uploaded files are not really read here, so no migration is recorded.
+        Gen3Deployment earlier = finished(create("preview"));
+        assertNull(earlier.backend().migration());
+
+        ObjectNode steps = MAPPER.createObjectNode();
+        AmplifyGen3Controller.addSteps(steps, earlier);
+
+        assertEquals("SUCCEEDED", steps.at("/Deploy/Status").stringValue());
+        assertFalse(steps.has("Migration"));
+    }
+
     private void addBackend() {
         gen3.updateApp("shop", json("{\"Backend\":{}}"), REGION);
     }
@@ -936,8 +1031,9 @@ class Gen3DeploymentsTest {
     }
 
     private Gen3Deployments deployments() {
-        return new Gen3Deployments(gen3, store, aliases, branches, site, mock(TlsCertificateManager.class),
-                uploads, builder, containers, servers, buckets, siteFiles, regions, clock, workers::add);
+        return new Gen3Deployments(gen3, store, aliases, branches, migrations, site,
+                mock(TlsCertificateManager.class), uploads, builder, containers, servers, buckets, siteFiles,
+                regions, clock, workers::add);
     }
 
     private void createApp(String name) {

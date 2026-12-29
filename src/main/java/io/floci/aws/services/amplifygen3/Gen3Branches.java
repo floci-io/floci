@@ -114,7 +114,7 @@ public class Gen3Branches {
         }
         JsonNode own = environment.settings().path("Backend");
         return new Backend(name, settings.path("MigrationsDirectory").stringValue(null), member(own, "Auth"),
-                member(own, "Database"));
+                member(own, "Database"), null);
     }
 
     private static JsonNode member(JsonNode settings, String name) {
