@@ -790,12 +790,12 @@ public class DynamoDbService implements AccountPurgeable {
 
         List<VectorIndexCreate> vectorIndexCreates = vectorIndexes != null ? vectorIndexes : List.of();
         validateVectorIndexMembers(vectorIndexCreates);
-        validateVectorIndexes(vectorIndexCreates, List.of(), attributeDefinitions, billingMode);
 
         DynamoDbKeySchemaChecks.requireValidTable(keySchema,
                 attributeDefinitions != null ? attributeDefinitions : List.of(),
                 lsis != null ? lsis : List.of(), gsis != null ? gsis : List.of(),
                 vectorIndexCreates.stream().map(VectorIndexCreate::index).toList());
+        validateVectorIndexes(vectorIndexCreates, List.of(), attributeDefinitions, billingMode);
 
         if (tableStore.get(storageKey).isPresent()) {
             throw new AwsException("ResourceInUseException",
@@ -931,23 +931,20 @@ public class DynamoDbService implements AccountPurgeable {
             return;
         }
 
-        if (existingIndexes.size() + newIndexes.size() > MAX_VECTOR_INDEXES_PER_TABLE) {
-            throw new AwsException("ValidationException",
-                    "One or more parameter values were invalid: VectorIndex count exceeds "
-                    + "the per-table limit of " + MAX_VECTOR_INDEXES_PER_TABLE, 400);
-        }
-
         if (!"PAY_PER_REQUEST".equals(billingMode)) {
             throw new AwsException("ValidationException",
                     "One or more parameter values were invalid: Vector indexes are only supported "
                     + "for PAY_PER_REQUEST tables", 400);
         }
 
+        if (existingIndexes.size() + newIndexes.size() > MAX_VECTOR_INDEXES_PER_TABLE) {
+            throw new AwsException("ValidationException",
+                    "One or more parameter values were invalid: VectorIndex count exceeds "
+                    + "the per-table limit of " + MAX_VECTOR_INDEXES_PER_TABLE, 400);
+        }
+
         Set<String> definedAttrs = attributeDefinitions == null
-                ? Set.of()
-                : attributeDefinitions.stream()
-                        .map(AttributeDefinition::getAttributeName)
-                        .collect(Collectors.toSet());
+                ? Set.of() : DynamoDbVectorIndexChecks.namesOf(attributeDefinitions);
 
         Map<String, Long> dimensionsByVectorAttribute = new HashMap<>();
         for (VectorIndex existing : existingIndexes) {
@@ -959,14 +956,8 @@ public class DynamoDbService implements AccountPurgeable {
             Long dimensions = index.getDimensions();
             DynamoDbVectorIndexChecks.requireSupportedDimensions(dimensions);
             DynamoDbVectorIndexChecks.requireDefinedSearchSchema(index.getSearchSchemaAttributeNames(), definedAttrs);
-            String vectorAttribute = index.getVectorAttributeName();
-            Long seen = dimensionsByVectorAttribute.putIfAbsent(vectorAttribute, dimensions);
-            if (seen != null && !seen.equals(dimensions)) {
-                throw new AwsException("ValidationException",
-                        "One or more parameter values were invalid: Conflicting attribute definition "
-                        + "for '" + vectorAttribute + "'. All VectorIndexes on the same vector "
-                        + "attribute must use the same dimensions.", 400);
-            }
+            DynamoDbVectorIndexChecks.requireSameDimensions(dimensionsByVectorAttribute,
+                    index.getVectorAttributeName(), dimensions);
         }
     }
 
