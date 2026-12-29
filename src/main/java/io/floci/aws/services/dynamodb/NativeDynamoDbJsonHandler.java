@@ -518,6 +518,9 @@ public class NativeDynamoDbJsonHandler {
         }
         Set<String> names = new HashSet<>();
         for (String name : nonKeyAttributes) {
+            if (name == null) {
+                throw invalidParameterValues("One element in NonKeyAttributes is null");
+            }
             if (!names.add(name)) {
                 throw invalidParameterValues("Duplicate element in NonKeyAttributes: " + name);
             }

@@ -123,15 +123,6 @@ final class DynamoDbCreateTableChecks {
             attributes.add(JsonNodes.asText(attribute, null));
         }
         NativeDynamoDbJsonHandler.validateProjectionSpec(type, attributes);
-        Set<String> names = new HashSet<>();
-        for (String attribute : attributes) {
-            if (attribute == null) {
-                throw invalidParameter("One element in NonKeyAttributes is null");
-            }
-            if (!names.add(attribute)) {
-                throw invalidParameter("Duplicate element in NonKeyAttributes: " + attribute);
-            }
-        }
-        return names.size();
+        return attributes.size();
     }
 }
