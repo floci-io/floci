@@ -809,17 +809,15 @@ class FisCatalogTargetValidationTest {
         assertFalse(catalogEntry.path("parameters").path(parameter).path("description").asString().isBlank());
     }
 
-    private void assertValidation(ThrowingOperation operation) {
+    private AwsException assertValidation(ThrowingOperation operation) {
         AwsException exception = assertThrows(AwsException.class, operation::run);
         assertEquals("ValidationException", exception.getErrorCode());
         assertEquals(400, exception.getHttpStatus());
+        return exception;
     }
 
     private void assertValidationMessage(String message, ThrowingOperation operation) {
-        AwsException exception = assertThrows(AwsException.class, operation::run);
-        assertEquals("ValidationException", exception.getErrorCode());
-        assertEquals(400, exception.getHttpStatus());
-        assertEquals(message, exception.getMessage());
+        assertEquals(message, assertValidation(operation).getMessage());
     }
 
     private void assertQuota(ThrowingOperation operation) {
