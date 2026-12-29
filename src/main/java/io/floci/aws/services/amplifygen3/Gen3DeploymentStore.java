@@ -262,6 +262,10 @@ public class Gen3DeploymentStore {
         branches.removeAll();
     }
 
+    void afterReset() {
+        branches.afterReset();
+    }
+
     void clear() {
         aliases.clear();
         forks.clear();

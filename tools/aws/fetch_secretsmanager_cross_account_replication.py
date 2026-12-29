@@ -55,8 +55,9 @@ POLICY_NAME_RE = re.compile(r"When you create the (?P<on>[a-z]+ secret), Secrets
                             r"resource policy named `(?P<name>[a-z-]+)` to it\.")
 POLICY_RE = re.compile(r"\*\*Example system-managed resource policy on the (?P<on>[a-z]+ secret)\*\*\s+```\n"
                        r"(?P<document>.+?)\n```", re.S)
-QUALIFY_RE = re.compile(r"the caller must also have the `(?P<action>[a-z]+:[A-Za-z]+)` permission\. You can further "
-                        r"qualify the delete permission with the `(?P<key>[a-z]+:[A-Za-z]+)` condition key\.")
+QUALIFY_RE = re.compile(r"the caller needs `(?P<action>[a-z]+:[A-Za-z]+)` in addition to `[a-z]+:[A-Za-z]+`\. To limit "
+                        r"the delete permission to the managed policy, use the `(?P<key>[a-z]+:[A-Za-z]+)` condition "
+                        r"key\.")
 
 
 def one(pattern: re.Pattern, page: str, url: str) -> re.Match:

@@ -194,6 +194,45 @@ final class Gen3AuthSettings {
     }
 
     /**
+     * Whether the page may send the browser on to {@code page}, an address on the web or one of a mobile app. An entry
+     * for an app need not name a host, and then any will do.
+     */
+    static boolean trustsPage(JsonNode settings, String page) {
+        URI target = URI.create(page);
+        if (target.getScheme() == null || target.getRawPath() == null) {
+            return false;
+        }
+        if (target.getScheme().matches("(?i)https?")) {
+            return trusts(settings, RelyingParty.origin(page));
+        }
+        return JsonNodes.asTexts(settings.path("trustedOrigins")).stream().filter(entry -> !entry.contains("*"))
+                .map(URI::create).anyMatch(entry -> target.getScheme().equalsIgnoreCase(entry.getScheme())
+                        && (entry.getRawAuthority() == null
+                                || entry.getRawAuthority().equalsIgnoreCase(target.getRawAuthority()))
+                        && (target.normalize().getRawPath() + "/").startsWith(
+                                entry.getRawPath().replaceFirst("/$", "") + "/"));
+    }
+
+    static boolean servesPage(JsonNode settings) {
+        return settings.path("platform").path("hostedUi").path("enabled").asBoolean(false);
+    }
+
+    static String appName(JsonNode settings) {
+        return settings.path("appName").stringValue(APP_NAME);
+    }
+
+    /** Whether a page of the backend itself can ask for a passkey. */
+    static boolean takesPasskeysOn(JsonNode settings, String url) {
+        if (!isOn(settings, "passkey")) {
+            return false;
+        }
+        RelyingParty party = RelyingParty.of(settings, url);
+        String host = URI.create(url).getHost();
+        return party.origins().contains(RelyingParty.origin(url))
+                && (host.equals(party.rpId()) || host.endsWith("." + party.rpId()));
+    }
+
+    /**
      * The plugins of Better Auth that the settings turn on, without the providers.
      *
      * @param url that of the backend
@@ -269,7 +308,7 @@ final class Gen3AuthSettings {
      */
     static ObjectNode options(JsonNode settings, String url) {
         ObjectNode options = AmplifyGen3Service.object();
-        options.put("appName", settings.path("appName").stringValue(APP_NAME));
+        options.put("appName", appName(settings));
         for (String same : List.of("trustedOrigins", "emailAndPassword", "emailVerification", "session", "user")) {
             if (settings.has(same)) {
                 options.set(same, settings.get(same).deepCopy());
@@ -343,7 +382,7 @@ final class Gen3AuthSettings {
         boolean twoFactor = isOn(settings, "twoFactor");
         methods.putObject("twoFactor").put("totp", twoFactor).put("emailOtp", twoFactor
                 && settings.path("plugins").path("twoFactor").path("otp").path("enabled").asBoolean(false));
-        ArrayNode locales = methods.put("hostedUi", false).putArray("locales");
+        ArrayNode locales = methods.put("hostedUi", servesPage(settings)).putArray("locales");
         Gen3EmailTemplates.locales().forEach(locales::add);
         return methods;
     }

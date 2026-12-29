@@ -66,7 +66,7 @@ class RpcV2CborEnforcementIntegrationTest {
     void anRpcV2CallIsRefusedWithoutThePermissionItsOperationNeeds() throws IOException {
         String accessKeyId = userWithPolicy(allow("sns:ListTopics"));
 
-        assertAccessDenied(sqsRpcV2(accessKeyId, "sqs", "ListQueues", "{}"), "sqs:ListQueues");
+        assertAccessDenied(sqsRpcV2(accessKeyId, "sqs", "ListQueues", "{}"), "sqs:listqueues");
     }
 
     @Test
@@ -77,7 +77,7 @@ class RpcV2CborEnforcementIntegrationTest {
                   {"Effect":"Deny","Action":"sqs:ListQueues","Resource":"*"}
                 ]}""");
 
-        assertAccessDenied(sqsRpcV2(accessKeyId, "sqs", "ListQueues", "{}"), "sqs:ListQueues");
+        assertAccessDenied(sqsRpcV2(accessKeyId, "sqs", "ListQueues", "{}"), "sqs:listqueues");
     }
 
     @Test
@@ -85,7 +85,7 @@ class RpcV2CborEnforcementIntegrationTest {
         // Signed for SNS, but the path sends it to SQS, which is what runs it.
         String accessKeyId = userWithPolicy(allow("sns:*"));
 
-        assertAccessDenied(sqsRpcV2(accessKeyId, "sns", "ListQueues", "{}"), "sqs:ListQueues");
+        assertAccessDenied(sqsRpcV2(accessKeyId, "sns", "ListQueues", "{}"), "sqs:listqueues");
     }
 
     @Test
@@ -98,7 +98,7 @@ class RpcV2CborEnforcementIntegrationTest {
                 "DeleteQueue", """
                         {"QueueUrl": "%s"}
                         """.formatted(queueUrl)),
-                "sqs:DeleteQueue");
+                "sqs:deletequeue");
     }
 
     @Test
@@ -107,7 +107,7 @@ class RpcV2CborEnforcementIntegrationTest {
         String accessKeyId = userWithPolicy(allow("sns:ListTopics"));
 
         assertAccessDenied(sqsRpcV2(signed(accessKeyId, "sqs").header("smithy-protocol", "unrecognised"),
-                "ListQueues", "{}"), "sqs:ListQueues");
+                "ListQueues", "{}"), "sqs:listqueues");
     }
 
     @Test
@@ -150,7 +150,7 @@ class RpcV2CborEnforcementIntegrationTest {
         String accessKeyId = userWithPolicy(allow("sqs:SendMessageBatch"));
 
         assertAccessDenied(sqsRpcV2(accessKeyId, "sqs", "SendMessageBatch", sendBatch(queueUrl)),
-                "sqs:SendMessage");
+                "sqs:sendmessage");
     }
 
     @Test
@@ -164,7 +164,7 @@ class RpcV2CborEnforcementIntegrationTest {
 
         sqsRpcV2(accessKeyId, "sqs", "SendMessage", sendMessage(allowed))
                 .statusCode(200);
-        assertAccessDenied(sqsRpcV2(accessKeyId, "sqs", "SendMessage", sendMessage(other)), "sqs:SendMessage");
+        assertAccessDenied(sqsRpcV2(accessKeyId, "sqs", "SendMessage", sendMessage(other)), "sqs:sendmessage");
     }
 
     @Test
@@ -178,7 +178,7 @@ class RpcV2CborEnforcementIntegrationTest {
 
         assertAccessDenied(sqsRpcV2(accessKeyId, "sqs", "DeleteQueue", """
                 {"QueueUrl": "%s"}
-                """.formatted(queueUrl)), "sqs:DeleteQueue");
+                """.formatted(queueUrl)), "sqs:deletequeue");
     }
 
     @Test

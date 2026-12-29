@@ -43,6 +43,8 @@ Amplify Gen 3 hosts web apps by environment. An app starts with the environments
 | `ListSourceUploads` | Lists the uploads of the Region, in pages. |
 | `GetSourceUpload` | Returns an upload, with the size of its zip. |
 | `DeleteSourceUpload` | Deletes an upload and its zip. |
+| `GetRestoreWindow` | Returns the times that the production branch can be restored to. |
+| `RestoreBranch` | Copies the data of the production branch into a new branch. |
 | `ListApiKeys` | Lists the publishable keys of a branch without their values, in pages. |
 | `GetApiKey` | Returns a publishable key with its value. |
 | `RevokeApiKey` | Revokes a publishable key for good. |
@@ -361,6 +363,25 @@ aws amplifygen3 get-branch --app-name shop --environment-name preview --branch-n
 - An app with a backend cannot deploy pull requests from forks. Turn off `FORK_PULL_REQUEST` before you add one.
 - The data survives a restart of Floci when its [storage](../configuration/storage.md) does.
 
+### Restore production
+
+`RestoreBranch` makes the branch `production-<seconds since the epoch>` in the production environment, and leaves
+`production` and its deployments as they are. **The new branch has the data that `production` has when Floci copies it,
+which starts right after the request, not the data of `RestoreToTime`**, because Floci keeps no backups.
+
+```bash
+BRANCH=arn:aws:amplifygen3:us-east-1:000000000000:app/shop/environment/production/branch/production
+aws amplifygen3 get-restore-window --branch-arn $BRANCH
+aws amplifygen3 restore-branch --branch-arn $BRANCH --restore-to-time 2026-12-29T14:30:00Z
+```
+
+- The window starts at the first deployment to `production` that succeeded, or `BackupRetentionDays` ago (1 day unless a
+  deployment set more) if that is later. It ends now. Without such a deployment there is none, and a restore is refused.
+- `GetBranch` returns `CREATING` until the data is copied, then `READY`, or `FAILED_TO_CREATE`.
+- A restore to the same second returns the same branch. After one that failed, delete its branch first.
+- The new branch has the users, sign-in settings and database settings of `production`, but no publishable key.
+- AWS does not document the messages of the refusals, so those are Floci's own.
+
 ### Publishable keys
 
 The first deployment to a branch makes its publishable key, and later ones use the same. A deployment with
@@ -431,7 +452,6 @@ curl "$API/rest/notes" -H "apikey: $KEY" -H "Authorization: Bearer $TOKEN"
   when the deployment succeeds, and `GetBranch` returns them.
 - Settings that Amplify does not take fail the deployment with `CONFIG_RETRIEVAL_FAILED`, as does a `${env:NAME}` that
   is no secret variable of the environment. A wildcard over a public suffix such as `https://*.co.uk` is not noticed.
-- Floci does not use `platform.hostedUi` yet, and there is no admin API.
 - `plugins.passkey` and `plugins.twoFactor` work as on AWS. Without an `rpId`, `origins` or `trustedOrigins`, passkeys
   belong to the host of the backend. Browsers allow them over HTTPS and on `localhost` names only, so set
   `trustedOrigins` to the address of your dev server, such as `http://localhost:5173`.
@@ -462,6 +482,32 @@ accounts, as on AWS. Register `$API/auth/callback/<provider>` as the redirect UR
 - Any other provider is the real one, so the container needs access to the internet, and the provider has to accept the
   URL of the backend as a redirect URI. Several accept `http` for `localhost` only.
 - The secret is the value that the variable had when the deployment was created.
+
+#### Managed sign-in page
+
+`platform.hostedUi` serves a page to sign in, sign up and reset a password under `$API/auth/ui/`. Open the URL that
+`auth.hostedSignInUrl` of the client SDK returns.
+
+- It has each method that the settings turn on, in English, Spanish or Chinese.
+- The page is one of Floci's own and does not look like that of AWS, which says not to rely on its wording and HTML.
+- It offers passkeys only when the backend is served over HTTPS or on a `localhost` name, since browsers have none
+  elsewhere.
+
+#### Manage users
+
+A request to `/auth/admin/*` that is signed with AWS credentials for `amplifygen3` creates, lists, changes, bans and
+deletes users, as `createServerAdmin` of the client SDK does.
+
+```bash
+curl "$API/auth/admin/list-users?searchField=email&searchValue=ann" --user test:test \
+  --aws-sigv4 "aws:amz:us-east-1:amplifygen3"
+```
+
+- The credentials have to be of the account of the backend. As with the [Data API](#data-api), the signature is only
+  verified with `FLOCI_AUTH_VALIDATE_SIGNATURES`, and `amplifygen3:Connect` is not checked.
+- `createServerAdmin` takes a URL over HTTPS or one on a `localhost` name. Without TLS, set `FLOCI_HOSTNAME` to a name
+  that ends in `.localhost`.
+- A signed-in user with the role `admin` can also use the admin routes of Better Auth, such as `impersonate-user`.
 
 #### Emails
 

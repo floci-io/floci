@@ -26,7 +26,6 @@ public class Database {
     public Database() {}
     public Database(String name) {
         this.name = name;
-        this.createTime = Instant.now();
     }
 
     public String getName() { return name; }

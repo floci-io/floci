@@ -160,7 +160,8 @@ public class NativeDynamoDbJsonHandler {
         }
     }
 
-    public Response handle(String action, JsonNode request, String region) throws Exception {
+    public Response handle(String action, JsonNode body, String region) throws Exception {
+        JsonNode request = DynamoDbRequestShapes.withoutNullMembers(action, body);
         return switch (action) {
             case "CreateTable" -> handleCreateTable(request, region);
             case "DeleteTable" -> handleDeleteTable(request, region);
@@ -1028,7 +1029,6 @@ public class NativeDynamoDbJsonHandler {
     // DynamoDB refuses bad Base64 while it reads the request.
     private static void readLegacyEntries(JsonNode request, List<String> members) {
         attributeValues(request, List.of(), members).forEach(DynamoDbAttributeValueValidator::requireBase64);
-        members.forEach(member -> DynamoDbLegacyWriteEntries.dropNullMembers(request.path(member)));
     }
 
     private Response handlePutItem(JsonNode request, String region) {
@@ -5043,7 +5043,8 @@ public class NativeDynamoDbJsonHandler {
 
     private Response handleImportTable(JsonNode request, String region) {
         ObjectNode response = objectMapper.createObjectNode();
-        response.set("ImportTableDescription", objectMapper.valueToTree(findOrStartImport(request, region)));
+        response.set("ImportTableDescription", objectMapper.valueToTree(
+                findOrStartImport(DynamoDbRequestShapes.withKnownTableParameters(request), region)));
         return Response.ok(response).build();
     }
 

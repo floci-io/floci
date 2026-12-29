@@ -1,5 +1,6 @@
 package io.floci.aws.services.cloudformation;
 
+import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.CfnTestStack;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.extension.RegisterExtension;
@@ -73,6 +74,19 @@ class CloudFormationRdsParameterGroupIntegrationTest {
 
         stack.update(template(type, "\"max_connections\":\"200\"", ""), "UPDATE_COMPLETE");
         assertEquals(Map.of("max_connections", "200"), parameters(type));
+    }
+
+    @ParameterizedTest
+    @CsvSource({INSTANCE_GROUP + ",Description,tuned", INSTANCE_GROUP + ",Family,aurora-postgresql16",
+            CLUSTER_GROUP + ",Description,tuned", CLUSTER_GROUP + ",Family,aurora-postgresql16"})
+    void aGroupWithoutARequiredPropertyFailsTheStack(String type, String property, String value) {
+        String template = template(type, "\"max_connections\":\"200\"", "")
+                .replace("\"" + value + "\"", "{\"Ref\":\"AWS::NoValue\"}");
+
+        stack.create(template, "ROLLBACK_COMPLETE");
+
+        assertEquals("Model validation failed (#: required key [" + property + "] not found)",
+                CfnStackWaits.failedResourceReason(stack.name()));
     }
 
     private String template(String type, String parameters, String otherResources) {

@@ -54,17 +54,17 @@ is what a minimum asks for.
 same bounds and the same patterns, and what moves there is that an access key ID breaking both its
 length and its pattern is answered for both where the check it replaces stopped at the first.
 
-A pattern is read in the dialect the model writes it in rather than in Java's, which is one
-thing on one shape. `arnType`'s pattern ends in a five-digit escape, the U+10000 to U+10FFFF range,
-where Java reads a backslash-u escape as exactly four digits and takes the rest as literals:
-compiled as written, that range became the character U+1000, a literal zero, a hyphen, U+10FF and
-two literal Fs, so the class gained a range from `0` to U+10FF. It refused every supplementary
-character the model admits and admitted the C1 controls it excludes, U+0081 among them, on every
-member the shape resolves to: `RoleArn` on the three assume-role operations, `PrincipalArn` on the
-SAML one, each entry of `PolicyArns` on those three and on `GetFederationToken`, `TaskPolicyArn` on
-`AssumeRoot` and the provided-context ARN on `AssumeRole`. Each such escape is read as the code
-point it spells now, for every vendored pattern on both protocols, and `arnType` is the only shape
-in any vendored file that carries one.
+A pattern is compiled as the model writes it, which is how STS reads it. `arnType`'s pattern ends
+in the U+10000 to U+10FFFF range written as escapes of five and six hex digits, which are read as
+four digits and the rest as literals, so the class runs from `0` to U+10FF: it takes in DEL and the
+C1 controls, and holds no character above U+FFFF. AWS's evaluation suite records STS reading it so:
+an entry of `PolicyArns` ending in U+0084 passes the character check and is refused as naming no
+policy, a `TaskPolicyArn` holding DEL passes the pattern, and a `PrincipalArn` ending in DEL is
+refused as an invalid principal rather than for the pattern. That holds on every member the shape
+resolves to: `RoleArn` on the three assume-role operations, `PrincipalArn` on the SAML one, each
+entry of `PolicyArns` on those three and on `GetFederationToken`, `TaskPolicyArn` on `AssumeRoot`
+and the provided-context ARN on `AssumeRole`. `arnType` is the only shape in any vendored file that
+carries such an escape.
 
 The model says nothing about what counts as a number, so a `DurationSeconds` or a
 `MinimumSessionTokenSize` that is no number at all stays `InvalidParameterValue`, answered before
@@ -338,8 +338,31 @@ in `PolicyArns` restrict the session together with its inline `Policy`: "The res
 intersection of the role's identity-based policy and the session policies"
 ([AssumeRole](https://docs.aws.amazon.com/STS/latest/APIReference/API_AssumeRole.html)). One of the session policies
 has to allow a request, and a `Deny` in any of them refuses it. Each is a policy managed by AWS or one of the account
-of the role or user. AWS refuses an ARN that names neither; Floci makes the session, and that ARN allows it nothing,
-also once a policy is created under it.
+of the role or user: "The policies must exist in the same account as the role."
+
+What STS answers a request naming them wrongly is what AWS's evaluation suite records it answering, vendored by
+`tools/aws/fetch_sts_policy_arn_answers.py` into `sts-policy-arn-answers.json`, each refusal a `ValidationError` 400:
+
+- more ARNs than the ten botocore documents for the member, on `AssumeRole` and `AssumeRoleWithWebIdentity`: "The limit
+  of ARNs for the PolicyArns parameter was exceeded. 10 ARNs can be requested at most in an API request."
+- an ARN that the Service Reference's format for a managed policy does not describe, on `AssumeRole` and
+  `AssumeRoleWithSAML`: "At least one ARN in the request is not an IAM Managed Policy ARN."
+- a policy ARN whose path or name is longer than `CreatePolicy` lets a policy's be, 512 and 128 characters, so that no
+  policy could have it: "PolicyDescriptorType(arn=<arn>) is not a valid ARN" on `AssumeRole`, and "The specified ARN
+  in the PolicyArns parameter is not valid: <arn>." on `AssumeRoleWithSAML`.
+- an ARN of no policy, on `AssumeRole`: "At least one Policy ARN in the PolicyArns parameter does not match an existing
+  IAM Managed Policy ARN."
+
+`AssumeRoleWithSAML` answers these before it looks for its SAML provider, as the suite records it doing. Nothing else is
+recorded, in the suite's STS checks and recordings and its IAM recordings, the API reference and user guides, AWS's
+emulator's code, tests and issues, or a code search for each message, and the two operations recorded word the same
+refusal differently. So `AssumeRoleWithSAML` takes an ARN of no policy and more than ten ARNs,
+`AssumeRoleWithWebIdentity` takes any ARN within the count, and `GetFederationToken` takes all of them: each such ARN
+allows the session nothing, also once a policy is created under it. Where one request breaks several of these, which is
+answered first is not recorded either. The count is answered first, then the form of every ARN, the form of an ARN
+coming before a lookup as it does on `AssumeRoleWithSAML`. Whether a policy exists is answered last, once the role's
+trust policy allows the caller the session, so a caller the role does not trust is refused alike whatever policies its
+account holds; the suite records it of a role that trusts the caller, so this order is not recorded either.
 
 A policy is read at its default version when a request is made, so a change to it holds for a session made before, and
 one deleted since allows nothing, also once another policy is created under its ARN. That is Floci's own reading: AWS's

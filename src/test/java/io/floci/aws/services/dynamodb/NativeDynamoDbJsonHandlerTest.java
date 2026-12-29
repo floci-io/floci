@@ -1609,13 +1609,34 @@ class NativeDynamoDbJsonHandlerTest {
     @ParameterizedTest
     @ValueSource(strings = {
             "\"GlobalSecondaryIndexes\":[{\"IndexName\":\"gsi\",\"KeySchema\":[{\"AttributeName\":\"sk\",\"KeyType\":\"HASH\"}],",
-            "\"LocalSecondaryIndexes\":[{\"IndexName\":\"lsi\",\"KeySchema\":[{\"AttributeName\":\"pk\",\"KeyType\":\"HASH\"},"
-                    + "{\"AttributeName\":\"sk\",\"KeyType\":\"RANGE\"}],",
             "\"VectorIndexes\":[{\"IndexName\":\"vec\",\"VectorAttribute\":{\"AttributeName\":\"v\"},\"Dimensions\":3,"
                     + "\"DistanceFunction\":\"COSINE\","})
     void createTableAndImportTableRefuseARepeatedOrNullNonKeyAttribute(String index) {
         assertNonKeyAttributesRefused(index, "[\"x\",\"x\",null]", "Duplicate element in NonKeyAttributes: x");
         assertNonKeyAttributesRefused(index, "[null,\"x\",\"x\"]", "One element in NonKeyAttributes is null");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "{\"IndexName\":\"lsi\",\"Projection\":{\"ProjectionType\":\"ALL\"},\"KeySchema\":"
+                    + "[{\"AttributeName\":\"pk\",\"KeyType\":\"HASH\"},{\"AttributeName\":\"a\",\"KeyType\":\"RANGE\"}]}",
+            "{\"IndexName\":null}",
+            "{\"IndexName\":\"l\"}",
+            "{\"IndexName\":\"lsi\",\"Projection\":{\"ProjectionType\":\"INCLUDE\",\"NonKeyAttributes\":[null]}}"})
+    void importTableIgnoresLocalSecondaryIndexes(String index) {
+        JsonNode request = json("""
+                {"S3BucketSource":{"S3Bucket":"bucket"},"InputFormat":"DYNAMODB_JSON","TableCreationParameters":
+                 {"TableName":"Tbl","BillingMode":"PAY_PER_REQUEST",
+                  "KeySchema":[{"AttributeName":"pk","KeyType":"HASH"},{"AttributeName":"sk","KeyType":"RANGE"}],
+                  "AttributeDefinitions":[{"AttributeName":"pk","AttributeType":"S"},
+                                          {"AttributeName":"sk","AttributeType":"S"},
+                                          {"AttributeName":"a","AttributeType":"S"}],
+                  "LocalSecondaryIndexes":[%s]}}
+                """.formatted(index));
+
+        assertEquals("One or more parameter values were invalid: Number of attributes in KeySchema does not exactly "
+                        + "match number of attributes defined in AttributeDefinitions",
+                expectValidationException("ImportTable", request).getMessage());
     }
 
     private void assertNonKeyAttributesRefused(String index, String names, String message) {

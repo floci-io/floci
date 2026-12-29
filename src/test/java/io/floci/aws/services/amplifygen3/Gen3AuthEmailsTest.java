@@ -36,7 +36,7 @@ class Gen3AuthEmailsTest {
     private final Gen3Branch branch = new Gen3Branch("000000000000", "eu-west-1", "shop", "preview", "dev", "arn", "b1",
             "dev", 0, Gen3Branch.READY, null, List.of(), "{\"appName\":\"My \\\"Shop\\\"\"}",
             Map.of("emailOtp", "{{!subject: Yours}}\n{{otp}}", "emailOtp.fr", "{{!subject: Le tien}}\n{{otp}}"),
-            null);
+            null, null);
 
     @Test
     void anEmailGoesOutThroughSesAndNotToTheCaller() {

@@ -7351,9 +7351,22 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
 
     /** The policy {@code arn} names, one managed by AWS or one of the account of the session's role or user. */
     private Optional<IamPolicy> managedSessionPolicy(SessionCredential session, String arn) {
+        return managedPolicyOf(session.getRoleArn(), arn);
+    }
+
+    /**
+     * Whether {@code arn} names a policy a session of the role or user {@code ownerArn} can be given as a managed
+     * session policy: one managed by AWS, or one of that role's or user's account, "The policies must exist in the
+     * same account as the role." A null {@code ownerArn} is the caller's account.
+     */
+    boolean managedSessionPolicyExists(String ownerArn, String arn) {
+        return managedPolicyOf(ownerArn, arn).isPresent();
+    }
+
+    private Optional<IamPolicy> managedPolicyOf(String ownerArn, String arn) {
         return AwsManagedPolicies.isManagedPolicyArn(arn) ? resolvePolicy(arn)
                 : AccountAwareStorageBackend.readInAccount(policies,
-                        AwsArnUtils.accountOrDefault(session.getRoleArn(), regionResolver.getAccountId()), arn);
+                        AwsArnUtils.accountOrDefault(ownerArn, regionResolver.getAccountId()), arn);
     }
 
     /** The policy of {@link FederatedUserLimits}. */

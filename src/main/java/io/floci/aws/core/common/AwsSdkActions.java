@@ -1,10 +1,12 @@
 package io.floci.aws.core.common;
 
+import io.floci.aws.services.iam.AccessDeniedMessages;
 import tools.jackson.databind.JsonNode;
 
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 
@@ -15,8 +17,11 @@ import java.util.Optional;
  */
 public final class AwsSdkActions {
 
+    private record Denial(int status, String spelling) {
+    }
+
     private record Data(Map<String, Map<String, List<String>>> index, List<String> unsupportedPrefixes,
-                        Map<String, String> schedulerUnsupported) {
+                        Map<String, String> schedulerUnsupported, Map<String, Denial> denials) {
     }
 
     private static final Data DATA = VendoredResources.read(
@@ -49,13 +54,52 @@ public final class AwsSdkActions {
         return isRead(action) ? Optional.of(action + " API") : Optional.empty();
     }
 
+    /** {@code message}, an access denied message, writing the action as {@code service} does: {@code SNS:Publish}. */
+    public static String accessDeniedMessage(String service, String message) {
+        Denial denial = service == null ? null : DATA.denials().get(service);
+        return denial == null || denial.spelling() == null ? message
+                : AccessDeniedMessages.withAction(message, action -> action.startsWith(service + ":")
+                        ? respell(denial.spelling(), action) : action);
+    }
+
+    /**
+     * The HTTP status a JSON 1.x request signed for {@code service} is refused with. The table's status is not used when
+     * the service of that name speaks another protocol: Bedrock Data Automation Runtime is signed for {@code bedrock}.
+     */
+    static int jsonDeniedStatus(String service) {
+        Denial denial = service == null ? null : DATA.denials().get(service);
+        return denial != null && speaksJson(service) ? denial.status() : 400;
+    }
+
+    private static boolean speaksJson(String service) {
+        return SdkModels.service(service)
+                .map(model -> "json".equals(model.path("metadata").path("protocol").stringValue(null)))
+                .orElse(false);
+    }
+
+    private static String respell(String spelling, String action) {
+        return switch (spelling) {
+            case "upper-namespace" -> {
+                int colon = action.indexOf(':');
+                yield action.substring(0, colon).toUpperCase(Locale.ROOT) + action.substring(colon);
+            }
+            case "lower" -> action.toLowerCase(Locale.ROOT);
+            default -> throw new IllegalStateException("Unknown action spelling " + spelling);
+        };
+    }
+
     private static Data data(JsonNode document) {
+        Map<String, Denial> denials = new HashMap<>();
+        for (Map.Entry<String, JsonNode> denial : document.path("accessDenied").properties()) {
+            denials.put(denial.getKey(), new Denial(denial.getValue().path("status").intValue(),
+                    denial.getValue().path("spelling").stringValue(null)));
+        }
         Map<String, String> schedulerUnsupported = new HashMap<>();
         for (Map.Entry<String, JsonNode> refused : document.path("schedulerUnsupported").properties()) {
             schedulerUnsupported.put(refused.getKey(), refused.getValue().stringValue(null));
         }
         return new Data(index(document.path("services")), strings(document.path("unsupportedPrefixes")),
-                Map.copyOf(schedulerUnsupported));
+                Map.copyOf(schedulerUnsupported), Map.copyOf(denials));
     }
 
     private static List<String> strings(JsonNode array) {
