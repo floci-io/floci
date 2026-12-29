@@ -1206,6 +1206,8 @@ ACCOUNT_ID_SLOT_RE = re.compile(r"^(arn:[^:]*:[^:]*:[^:]*:)\$\{AccountId}:")
 VARIABLE_RE = re.compile(r"\$\{(\w+)}")
 # A field of each of a list's structures, `List[].Field`.
 ENTRY_FIELD_PATH_RE = re.compile(r"\w+\[]\.\w+")
+# A literal prefix an id shape's pattern begins one of its alternatives with: `i-` in `(^i-(\w{8}|\w{17})$)`.
+ID_PREFIX_RE = re.compile(r"\^([a-z][a-z0-9]*-)")
 # An API a request reaching an operation is one of: a protocol botocore gives a client's model and its API version.
 API_RE = re.compile(r"[a-z0-9-]+/\d{4}-\d{2}-\d{2}")
 # A resource-tag condition key the reference gives a type, named after the tag key it compares, which it writes as the
@@ -5932,25 +5934,60 @@ def namespace_id_prefixes(namespace: str, models: dict[str, dict],
     return id_prefixes(models, ID_TARGETS[namespace], examples)
 
 
-def patterned_id_prefixes(models: dict[str, dict], kinds: Iterable[str]) -> dict[str, str]:
-    """The id prefix of each type whose id shape in the model (`InstanceId`, `ManagedInstanceId`) has a pattern that
-    anchors a literal one, a narrower type's prefixes removed from a wider one's: SSM's `InstanceId` accepts both EC2
-    and managed-node ids, and `ManagedInstanceId` the managed nodes'. A type left with no single prefix is refused,
-    never guessed; one whose shape anchors none is not read by id."""
-    found = {}
-    for kind in kinds:
-        patterns = {model["shapes"].get(_shape_name(kind) + "Id", {}).get("pattern", "") for model in models.values()}
-        prefixes = {prefix for pattern in patterns for prefix in re.findall(r"\^([a-z][a-z0-9]*-)", pattern)}
-        if prefixes:
-            found[kind] = prefixes
+def patterned_id_prefixes(models: dict[str, dict], formats: dict[str, str],
+                          acted: dict[str, list[str]]) -> dict[str, str]:
+    """The literal prefix that tells the ids of types with one ARN variable apart, by type, from the operations of a
+    namespace, each with the types the reference lets it act on (`acted`): the pattern of the member named as the
+    variable anchors it. SSM's `managed-instance` is `managed-instance/${InstanceId}`, and `DeregisterManagedInstance`,
+    which acts on it alone, takes an `InstanceId` beginning `mi-`. Its `instance` is `instance/${InstanceId}`, too, and
+    every operation on one acts on both, taking `i-` and `mi-`, so it has the one the other type does not. A type left
+    with several is refused, never guessed; one whose members anchor none is not read by id."""
+    variables = {}
+    for kind, arn in formats.items():
+        named = set(VARIABLE_RE.findall(arn)) - KNOWN_VARIABLES
+        if len(named) == 1:
+            variables[kind] = named.pop()
+    alone: dict[str, set[str]] = {}
+    shared: dict[str, set[str]] = {}
+    for operation, types in acted.items():
+        shapes = _request_shapes(models, operation.split(":", 1)[1])
+        for variable in {variables[kind] for kind in types if kind in variables} & set(shapes):
+            kinds = [kind for kind in types if variables.get(kind) == variable]
+            for kind in kinds:
+                (alone if len(kinds) == 1 else shared).setdefault(kind, set()).update(
+                    anchored_prefixes(models, shapes[variable]))
     result = {}
-    for kind, prefixes in found.items():
-        narrower = set().union(*(other for name, other in found.items() if name != kind and other < prefixes))
-        distinct = prefixes - narrower
-        if len(distinct) != 1:
-            raise ValueError(f"{kind}: model id pattern has no unambiguous prefix")
-        result[kind] = next(iter(distinct))
+    for kind, several in shared.items():
+        prefixes = alone.get(kind) or several - set().union(
+            *(own for other, own in alone.items() if variables[other] == variables[kind]))
+        if len(prefixes) > 1:
+            raise ValueError(f"{kind}: model id patterns have no unambiguous prefix")
+        if prefixes:
+            result[kind] = prefixes.pop()
     return result
+
+
+def anchored_prefixes(models: dict[str, dict], shape: str) -> set[str]:
+    """The literal prefixes the pattern of a shape begins its alternatives with (`ID_PREFIX_RE`)."""
+    return {prefix for model in models.values()
+            for prefix in ID_PREFIX_RE.findall(model["shapes"].get(shape, {}).get("pattern", ""))}
+
+
+def type_id_prefixes(namespaces: dict[str, list[str]], formats: dict[str, dict[str, str]], acted: dict[str, list[str]],
+                     data: Path) -> dict[str, dict[str, str] | IdPrefixes]:
+    """The id prefixes of each namespace's types, by namespace: `documented_id_prefixes` of one `ID_TARGETS` reads,
+    `patterned_id_prefixes` of any other."""
+    found: dict[str, dict[str, str] | IdPrefixes] = {}
+    by_namespace: dict[str, dict[str, list[str]]] = {}
+    for operation, types in acted.items():
+        by_namespace.setdefault(namespace_of(operation), {})[operation] = types
+    for namespace, clients in namespaces.items():
+        models = load_models(data, set(clients))
+        if namespace in ID_TARGETS:
+            found[namespace] = documented_id_prefixes(namespace, models, load_examples(data, set(clients)))
+        else:
+            found[namespace] = patterned_id_prefixes(models, formats.get(namespace, {}), by_namespace.get(namespace, {}))
+    return found
 
 
 def id_targets(operation: str, types: list[str], formats: dict[str, str], models: dict[str, dict],
@@ -5960,12 +5997,12 @@ def id_targets(operation: str, types: list[str], formats: dict[str, str], models
     the action acts on, or else the request's list of whatever resources it acts on (`Resources`, of the tagging
     calls). None when the request has neither, and the ordinary rules read it. A prefix only the vendored API
     reference examples give (`documented_id_prefixes`) reads the tagging calls' generic list, never a typed list.
-    Outside `ID_TARGETS` the types are those whose id shape gives a prefix (`patterned_id_prefixes`), and a list of
+    Outside `ID_TARGETS` the types are those whose ids have a prefix (`patterned_id_prefixes`), and a list of
     their ids stands beside what else the request names (`SendCommand`'s `InstanceIds`, beside its document)."""
     if known is None:
         known = namespace_id_prefixes(namespace_of(operation), models)
     if known is None:
-        known = patterned_id_prefixes(models, formats)
+        return None
     if isinstance(known, IdPrefixes):
         typed = known.typed
         known = known.prefixes
@@ -10871,9 +10908,8 @@ def build(documents: list[dict], provenance: str, data: Path, botocore: str) -> 
                                              for action in document.get("Actions", [])}
                           for document in documents}
     operations = {}
-    prefixes = {namespace: documented_id_prefixes(namespace, load_models(data, set(namespaces[namespace])),
-                                                  load_examples(data, set(namespaces[namespace])))
-                for namespace in ID_TARGETS if namespace in namespaces}
+    prefixes = type_id_prefixes(namespaces, formats, {operation: value["types"] or []
+                                                      for operation, value in covered.items()}, data)
     for operation, value in sorted(covered.items()):
         models = told_apart(load_models(data, set(namespaces[namespace_of(operation)])), operation.split(":", 1)[1])
         if namespace_of(operation) in PERMISSION_SOURCES and namespace_of(operation) in permission_actions \
@@ -12517,9 +12553,11 @@ def derive(document: dict, data: Path) -> list[str]:
     if document.get("pathFormats", {}) != path_formats:
         problems.append(f"the file gives {json.dumps(document.get('pathFormats', {}))} as route types, the path "
                         f"sources and botocore give {json.dumps(path_formats)}")
-    prefixes = {namespace: documented_id_prefixes(namespace, load_models(data, set(document["namespaces"][namespace])),
-                                                  load_examples(data, set(document["namespaces"][namespace])))
-                for namespace in ID_TARGETS if namespace in document["namespaces"]}
+    try:
+        prefixes = type_id_prefixes(document["namespaces"], document["arnFormats"], {
+            operation: entry["types"] for operation, entry in document["operations"].items()}, data)
+    except ValueError as e:
+        return problems + [str(e)]
     authorized = routed_actions(set(document["namespaces"]))
     if authorized - set(document["operations"]):
         return problems + [f"the file has no {operation}, which the vendored routes of its endpoint authorize"

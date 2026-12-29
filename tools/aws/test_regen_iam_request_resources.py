@@ -4406,21 +4406,45 @@ def test_id_targets_reject_unknown_types_ambiguous_prefixes_and_malformed_member
         assert r.validate(invalid), (field, value)
 
 
+NODE_FORMATS = {"document": "arn:${Partition}:ssm:${Region}:${Account}:document/${DocumentName}",
+                "instance": "arn:${Partition}:ec2:${Region}:${Account}:instance/${InstanceId}",
+                "managed-instance": "arn:${Partition}:ssm:${Region}:${Account}:managed-instance/${InstanceId}"}
+NODE_ACTIONS = {"ssm:CreateAssociation": list(NODE_FORMATS), "ssm:DeregisterManagedInstance": ["managed-instance"]}
+
+
+def node_model():
+    """SSM's `InstanceId`, an EC2 instance's or a managed node's, and the one only a managed node's fits."""
+    ssm = model({"SendCommand": {"DocumentName": "String", "InstanceIds": "Strings"},
+                 "CreateAssociation": {"Name": "String", "InstanceId": "AnyNode"},
+                 "DeregisterManagedInstance": {"InstanceId": "RegisteredNode"}}, "json")
+    ssm["shapes"]["AnyNode"] = {"type": "string", "pattern": r"(^i-(\w{8}|\w{17})$)|(^mi-\w{17}$)"}
+    ssm["shapes"]["RegisteredNode"] = {"type": "string", "pattern": r"(^mi-[0-9a-f]{17}$)"}
+    return ssm
+
+
+def test_types_with_one_arn_variable_are_told_apart_by_the_ids_their_actions_take():
+    ssm = node_model()
+    assert r.patterned_id_prefixes({"ssm": ssm}, NODE_FORMATS, NODE_ACTIONS) == {
+        "instance": "i-", "managed-instance": "mi-"}
+    # Which prefix is whose only an action on one of the two says, never the name of a type or a shape.
+    with pytest.raises(ValueError, match="unambiguous"):
+        r.patterned_id_prefixes({"ssm": ssm}, NODE_FORMATS, {"ssm:CreateAssociation": list(NODE_FORMATS)})
+    # The only type with its variable needs no prefix: the member named as the variable is its own.
+    assert r.patterned_id_prefixes({"ssm": ssm}, NODE_FORMATS, {
+        "ssm:DeregisterManagedInstance": ["managed-instance"]}) == {}
+
+
 def test_mixed_json_targets_keep_the_named_document_and_derive_disjoint_prefixes():
-    ssm = model({"SendCommand": {"DocumentName": "String", "InstanceIds": "Strings"}}, "json")
-    ssm["shapes"]["InstanceId"] = {"type": "string", "pattern": r"(^i-(\w{8}|\w{17})$)|(^mi-\w{17}$)"}
-    ssm["shapes"]["ManagedInstanceId"] = {"type": "string", "pattern": r"(^mi-[0-9a-f]{17}$)"}
-    formats = {"document": "arn:${Partition}:ssm:${Region}:${Account}:document/${DocumentName}",
-               "instance": "arn:${Partition}:ec2:${Region}:${Account}:instance/${InstanceId}",
-               "managed-instance": "arn:${Partition}:ssm:${Region}:${Account}:managed-instance/${InstanceId}"}
+    ssm, formats = node_model(), NODE_FORMATS
     upstream = {"action": "ssm:SendCommand", "types": list(formats)}
-    entry = r.entry_for("ssm:SendCommand", upstream, formats, {"ssm": ssm})
+    known = r.patterned_id_prefixes({"ssm": ssm}, formats, NODE_ACTIONS)
+    entry = r.entry_for("ssm:SendCommand", upstream, formats, {"ssm": ssm}, known)
     assert entry["resources"] == [{"type": "document", "fill": {"DocumentName": "DocumentName"}}]
     assert entry["targets"] == {"member": "InstanceIds[]", "query": "InstanceIds",
                                 "prefixes": {"instance": "i-", "managed-instance": "mi-"}}
-    ssm["shapes"]["InstanceId"]["pattern"] = r"(^i-\w{17}$)|(^other-\w{17}$)"
+    ssm["shapes"]["AnyNode"]["pattern"] = r"(^i-\w{17}$)|(^other-\w{17}$)"
     with pytest.raises(ValueError, match="unambiguous"):
-        r.entry_for("ssm:SendCommand", upstream, formats, {"ssm": ssm})
+        r.patterned_id_prefixes({"ssm": ssm}, formats, NODE_ACTIONS)
 
 
 def test_send_command_checks_the_instances_it_names_beside_its_document():
@@ -4429,6 +4453,13 @@ def test_send_command_checks_the_instances_it_names_beside_its_document():
                                 "prefixes": {"instance": "i-", "managed-instance": "mi-"}}
     assert {"type": "document", "fill": {"DocumentName": "DocumentName"}, "apis": ["json/2014-11-06"]} \
         in entry["resources"]
+
+
+def test_outside_the_covered_namespaces_only_two_operations_list_resources_by_id():
+    table = json.loads(r.OUTPUT.read_text())["operations"]
+    assert [operation for operation, entry in table.items()
+            if "targets" in entry and r.namespace_of(operation) not in r.ID_TARGETS] == [
+        "ssm:DescribeInstancePatchStates", "ssm:SendCommand"]
 
 
 @pytest.mark.parametrize("operation", [

@@ -4776,8 +4776,9 @@ member read included: a launch's third interface's groups are checked past a sec
 none (an existing interface it attaches), as AWS launches on every interface the request numbers,
 though Floci's handler launches on the first alone.
 
-`ssm:SendCommand` is checked on each node its `InstanceIds` name as well as on its document. The prefixes come from
-botocore's patterns of the two ID shapes: `i-` names an EC2 instance, `mi-` a managed node.
+`ssm:SendCommand` is checked on each node its `InstanceIds` name as well as on its document. An EC2 instance's ARN and a
+managed node's both end in `${InstanceId}`. Botocore's patterns tell them apart: the `InstanceId` of an action on managed
+nodes alone, such as `DeregisterManagedInstance`, begins `mi-` or `eks_c:`, and that of an action on both `i-` or `mi-`.
 
 Nothing of this is written out in Java. The table gives each IAM operation its action, types and
 members from the Service Reference and botocore, as for any other service, and what neither says
