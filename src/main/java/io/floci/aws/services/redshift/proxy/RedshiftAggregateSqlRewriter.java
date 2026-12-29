@@ -16,10 +16,13 @@ import java.util.Set;
  * script. Each helper has the name of the function it stands for, which keeps the name of the output column.
  *
  * <ul>
- *   <li>{@code LISTAGG(...) [WITHIN GROUP (ORDER BY ...)]} becomes one call of {@code floci_internal.listagg}, which
- *       orders and deduplicates its rows itself, because PostgreSQL takes neither {@code ORDER BY} nor
- *       {@code DISTINCT} in a window aggregate. An {@code OVER} clause stays after it as written.</li>
- *   <li>{@code RATIO_TO_REPORT(x) OVER (...)} passes {@code x} and {@code SUM(x) OVER (...)}.</li>
+ *   <li>{@code LISTAGG(...) [WITHIN GROUP (ORDER BY ...)]} becomes {@code string_agg} with the same order, checked for
+ *       size by {@code floci_internal.listagg}.</li>
+ *   <li>With {@code DISTINCT} or {@code OVER} it becomes the aggregate {@code floci_internal.listagg}, which orders and
+ *       deduplicates its rows itself, because PostgreSQL takes neither {@code ORDER BY} nor {@code DISTINCT} in a
+ *       window aggregate. The {@code OVER} clause stays after it as written.</li>
+ *   <li>{@code RATIO_TO_REPORT(x) OVER (...)} passes {@code x} and {@code SUM(x) OVER (...)}, both as
+ *       {@code DOUBLE PRECISION}, since a {@code SUM} of {@code REAL} would lose small values.</li>
  *   <li>{@code APPROXIMATE COUNT(DISTINCT x)} is counted exactly.</li>
  * </ul>
  *
@@ -106,7 +109,7 @@ final class RedshiftAggregateSqlRewriter {
     private static Rewritten rewriteListagg(String sql, List<Token> tokens, int name, int bodyDepth,
                                             int expressionDepth) {
         ParsedCall call = RedshiftConditionalSqlRewriter.parseCall(sql, tokens, name + 1);
-        if (call == null || call.args().size() > 2) {
+        if (call == null || call.args().size() > 2 || isCteName(tokens, call.closeParenIndex())) {
             return null;
         }
         String value = call.args().getFirst();
@@ -120,6 +123,7 @@ final class RedshiftAggregateSqlRewriter {
         }
 
         int last = call.closeParenIndex();
+        String orderBy = "";
         List<SortKey> keys = new ArrayList<>();
         if (isWordAt(tokens, last + 1, "within") && isWordAt(tokens, last + 2, "group")
                 && isSymbolAt(tokens, last + 3, "(")) {
@@ -127,17 +131,28 @@ final class RedshiftAggregateSqlRewriter {
             if (order == null || !addSortKeys(order.args(), keys)) {
                 return null;
             }
+            orderBy = " " + rewrite(String.join(", ", order.args()), bodyDepth, expressionDepth + 1);
             last = order.closeParenIndex();
         }
 
+        String rewrittenValue = "(" + rewrite(value, bodyDepth, expressionDepth + 1) + ")";
         String delimiter = call.args().size() == 2
                 ? "(" + rewrite(call.args().get(1), bodyDepth, expressionDepth + 1) + ")" : "NULL";
+        if (!distinct && !isWordAt(tokens, last + 1, "over")) {
+            return new Rewritten(last, "floci_internal.listagg(string_agg(NULLIF(" + rewrittenValue + "::text, ''), "
+                    + delimiter + "::text" + orderBy + "))");
+        }
         List<String> expressions = keys.stream().map(key -> "floci_internal.listagg_key("
                 + rewrite(key.expression(), bodyDepth, expressionDepth + 1) + ")").toList();
         List<String> directions = keys.stream().map(key -> String.valueOf(key.descending())).toList();
-        return new Rewritten(last, "floci_internal.listagg(ROW((" + rewrite(value, bodyDepth, expressionDepth + 1)
-                + "), " + delimiter + ", " + distinct + ", " + array(expressions) + ", " + array(directions)
-                + ")::floci_internal.listagg_item)");
+        return new Rewritten(last, "floci_internal.listagg(ROW(" + rewrittenValue + ", " + delimiter + ", "
+                + distinct + ", " + array(expressions) + ", " + array(directions) + ")::floci_internal.listagg_item)");
+    }
+
+    /** Whether what looks like a call is the name and column list of a common table expression. */
+    private static boolean isCteName(List<Token> tokens, int closeParen) {
+        return isWordAt(tokens, closeParen + 1, "as") && (isSymbolAt(tokens, closeParen + 2, "(")
+                || isWordAt(tokens, closeParen + 2, "materialized") || isWordAt(tokens, closeParen + 2, "not"));
     }
 
     private static String array(List<String> elements) {
@@ -196,7 +211,7 @@ final class RedshiftAggregateSqlRewriter {
         if (last < 0) {
             return null;
         }
-        String value = rewrite(call.args().getFirst(), bodyDepth, expressionDepth + 1);
+        String value = "(" + rewrite(call.args().getFirst(), bodyDepth, expressionDepth + 1) + ")::float8";
         String window = rewrite(sql.substring(tokens.get(over).start(), tokens.get(last).end()), bodyDepth,
                 expressionDepth + 1);
         return new Rewritten(last, "floci_internal.ratio_to_report(" + value + ", SUM(" + value + ") " + window + ")");

@@ -1801,8 +1801,20 @@ $floci$;
 GRANT EXECUTE ON FUNCTION floci_internal.decode_index(anyarray) TO PUBLIC;
 
 -- 24. LISTAGG, MEDIAN and RATIO_TO_REPORT
--- PostgreSQL takes neither ORDER BY nor DISTINCT in an aggregate used as a window function, so the proxy rewrites every
--- LISTAGG into floci_internal.listagg, which collects its rows and orders them at the end.
+-- The proxy rewrites a plain LISTAGG into string_agg inside this check of the maximum VARCHAR size.
+CREATE OR REPLACE FUNCTION floci_internal.listagg(result text)
+RETURNS character varying LANGUAGE plpgsql IMMUTABLE AS $floci$
+BEGIN
+    IF octet_length(result) > 65535 THEN
+        RAISE EXCEPTION 'Result size exceeds LISTAGG limit' USING ERRCODE = 'program_limit_exceeded';
+    END IF;
+    RETURN result;
+END
+$floci$;
+
+-- PostgreSQL takes neither ORDER BY nor DISTINCT in an aggregate used as a window function, and orders DISTINCT values
+-- only by themselves, so the proxy rewrites a LISTAGG with OVER or DISTINCT into the aggregate below, which collects
+-- its rows and orders them at the end.
 DO $floci$
 BEGIN
     IF to_regtype('floci_internal.listagg_item') IS NULL THEN
@@ -1812,8 +1824,8 @@ BEGIN
 END
 $floci$;
 
--- A WITHIN GROUP expression as jsonb, which orders numbers, strings and booleans as their own types do. A point in
--- time or an interval is its number of seconds, because its text does not always sort as it does.
+-- A WITHIN GROUP expression as jsonb, which orders strings, numbers and booleans as their own types do. jsonb has no
+-- infinity or NaN, so these take a string, which sorts before every number, or a boolean, which sorts after.
 CREATE OR REPLACE FUNCTION floci_internal.listagg_key(value text)
 RETURNS jsonb LANGUAGE sql IMMUTABLE AS $floci$
     SELECT to_jsonb(value)
@@ -1824,29 +1836,61 @@ RETURNS jsonb LANGUAGE sql STABLE AS $floci$
     SELECT to_jsonb(value)
 $floci$;
 
+CREATE OR REPLACE FUNCTION floci_internal.listagg_key(value numeric)
+RETURNS jsonb LANGUAGE sql IMMUTABLE AS $floci$
+    SELECT CASE value WHEN 'NaN' THEN 'true'::jsonb WHEN 'Infinity' THEN 'false'::jsonb ELSE to_jsonb(value) END
+$floci$;
+
+CREATE OR REPLACE FUNCTION floci_internal.listagg_key(value double precision)
+RETURNS jsonb LANGUAGE sql IMMUTABLE AS $floci$
+    SELECT CASE value WHEN 'NaN' THEN 'true'::jsonb WHEN 'Infinity' THEN 'false'::jsonb ELSE to_jsonb(value) END
+$floci$;
+
+-- Without these, PostgreSQL would take an integer for a double precision and lose the low digits of a BIGINT.
+CREATE OR REPLACE FUNCTION floci_internal.listagg_key(value smallint)
+RETURNS jsonb LANGUAGE sql IMMUTABLE AS $floci$
+    SELECT to_jsonb(value)
+$floci$;
+
+CREATE OR REPLACE FUNCTION floci_internal.listagg_key(value integer)
+RETURNS jsonb LANGUAGE sql IMMUTABLE AS $floci$
+    SELECT to_jsonb(value)
+$floci$;
+
+CREATE OR REPLACE FUNCTION floci_internal.listagg_key(value bigint)
+RETURNS jsonb LANGUAGE sql IMMUTABLE AS $floci$
+    SELECT to_jsonb(value)
+$floci$;
+
+-- A point in time or an interval is its number of seconds, because its text does not always sort as it does.
 CREATE OR REPLACE FUNCTION floci_internal.listagg_key(value date)
 RETURNS jsonb LANGUAGE sql STABLE AS $floci$
-    SELECT to_jsonb(extract(epoch FROM value))
+    SELECT floci_internal.listagg_key(extract(epoch FROM value))
 $floci$;
 
 CREATE OR REPLACE FUNCTION floci_internal.listagg_key(value timestamp without time zone)
 RETURNS jsonb LANGUAGE sql STABLE AS $floci$
-    SELECT to_jsonb(extract(epoch FROM value))
+    SELECT floci_internal.listagg_key(extract(epoch FROM value))
 $floci$;
 
 CREATE OR REPLACE FUNCTION floci_internal.listagg_key(value timestamp with time zone)
 RETURNS jsonb LANGUAGE sql STABLE AS $floci$
-    SELECT to_jsonb(extract(epoch FROM value))
+    SELECT floci_internal.listagg_key(extract(epoch FROM value))
+$floci$;
+
+CREATE OR REPLACE FUNCTION floci_internal.listagg_key(value time without time zone)
+RETURNS jsonb LANGUAGE sql STABLE AS $floci$
+    SELECT floci_internal.listagg_key(extract(epoch FROM value))
 $floci$;
 
 CREATE OR REPLACE FUNCTION floci_internal.listagg_key(value time with time zone)
 RETURNS jsonb LANGUAGE sql STABLE AS $floci$
-    SELECT to_jsonb(extract(epoch FROM value))
+    SELECT floci_internal.listagg_key(extract(epoch FROM value))
 $floci$;
 
 CREATE OR REPLACE FUNCTION floci_internal.listagg_key(value interval)
 RETURNS jsonb LANGUAGE sql STABLE AS $floci$
-    SELECT to_jsonb(extract(epoch FROM value))
+    SELECT floci_internal.listagg_key(extract(epoch FROM value))
 $floci$;
 
 CREATE OR REPLACE FUNCTION floci_internal.listagg_result(items floci_internal.listagg_item[])
@@ -1855,8 +1899,12 @@ DECLARE
     result text;
 BEGIN
     WITH item AS MATERIALIZED (
-        SELECT i.* FROM unnest(items) WITH ORDINALITY AS i(value, delimiter, is_distinct, keys, descending, ord)
+        -- Equal rows of a DISTINCT list are merged before the sort, which is the slow part.
+        SELECT i.value, i.delimiter, i.is_distinct, i.keys, i.descending, min(i.ord) AS ord
+        FROM unnest(items) WITH ORDINALITY AS i(value, delimiter, is_distinct, keys, descending, ord)
         WHERE i.value <> ''
+        GROUP BY i.value, i.delimiter, i.is_distinct, i.keys, i.descending,
+                 CASE WHEN i.is_distinct THEN 0 ELSE i.ord END
     ), key_rank AS (
         SELECT item.ord, k.pos,
                dense_rank() OVER (PARTITION BY k.pos ORDER BY k.key)
@@ -1877,10 +1925,7 @@ BEGIN
     )
     SELECT string_agg(numbered.value, coalesce(numbered.delimiter, '') ORDER BY numbered.place) INTO result
     FROM numbered WHERE numbered.occurrence = 1 OR NOT numbered.is_distinct;
-    IF octet_length(result) > 65535 THEN
-        RAISE EXCEPTION 'Result size exceeds LISTAGG limit' USING ERRCODE = 'program_limit_exceeded';
-    END IF;
-    RETURN result;
+    RETURN floci_internal.listagg(result);
 END
 $floci$;
 
@@ -1973,6 +2018,13 @@ CREATE OR REPLACE AGGREGATE pg_catalog.median(timestamp with time zone) (
 GRANT USAGE ON TYPE floci_internal.listagg_item TO PUBLIC;
 GRANT EXECUTE ON FUNCTION floci_internal.listagg_key(text) TO PUBLIC;
 GRANT EXECUTE ON FUNCTION floci_internal.listagg_key(anyelement) TO PUBLIC;
+GRANT EXECUTE ON FUNCTION floci_internal.listagg(text) TO PUBLIC;
+GRANT EXECUTE ON FUNCTION floci_internal.listagg_key(numeric) TO PUBLIC;
+GRANT EXECUTE ON FUNCTION floci_internal.listagg_key(double precision) TO PUBLIC;
+GRANT EXECUTE ON FUNCTION floci_internal.listagg_key(smallint) TO PUBLIC;
+GRANT EXECUTE ON FUNCTION floci_internal.listagg_key(integer) TO PUBLIC;
+GRANT EXECUTE ON FUNCTION floci_internal.listagg_key(bigint) TO PUBLIC;
+GRANT EXECUTE ON FUNCTION floci_internal.listagg_key(time without time zone) TO PUBLIC;
 GRANT EXECUTE ON FUNCTION floci_internal.listagg_key(date) TO PUBLIC;
 GRANT EXECUTE ON FUNCTION floci_internal.listagg_key(timestamp without time zone) TO PUBLIC;
 GRANT EXECUTE ON FUNCTION floci_internal.listagg_key(timestamp with time zone) TO PUBLIC;

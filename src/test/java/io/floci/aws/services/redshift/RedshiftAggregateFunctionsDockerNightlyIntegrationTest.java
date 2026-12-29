@@ -15,6 +15,7 @@ import java.util.List;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
@@ -64,6 +65,58 @@ class RedshiftAggregateFunctionsDockerNightlyIntegrationTest extends RedshiftSql
                     + "OVER (PARTITION BY sellerid) FROM winsales WHERE sellerid = 4 ORDER BY qty"));
             assertEquals(List.of("4"), column(statement,
                     "SELECT APPROXIMATE COUNT(DISTINCT sellerid) FROM winsales"));
+        }
+    }
+
+    @Test
+    void listaggOrdersEverySortKeyTypeAsAPlainOrderByDoes() throws Exception {
+        try (Connection connection = connect("aggkeys"); Statement statement = connection.createStatement()) {
+            for (String keys : List.of(
+                    "(1, 9::smallint), (2, 10), (3, NULL)", "(1, 9223372036854775806), (2, 9223372036854775807)",
+                    "(1, 9.5), (2, 10.25)", "(1, 'NaN'::numeric), (2, 10)",
+                    "(1, 9.5::real), (2, 10)", "(1, 'NaN'::float8), (2, 'Infinity'), (3, '-Infinity'), (4, 5)",
+                    "(1, 'b'::varchar), (2, 'a')", "(1, 'b'::char(3)), (2, 'a')", "(1, true), (2, false)",
+                    "(1, '10:00'::time), (2, '09:00')", "(1, '10:00+00'::timetz), (2, '10:30+02')",
+                    "(1, '12000-01-01'::date), (2, '2024-01-01')", "(1, '2024-01-02'::timestamp), (2, 'infinity')",
+                    "(1, '2024-01-01 00:00+00'::timestamptz), (2, '2024-01-01 01:00+02')")) {
+                for (String order : List.of("k", "k DESC", "k NULLS FIRST", "k DESC NULLS LAST")) {
+                    String from = " FROM (VALUES " + keys + ") AS t(id, k)";
+                    String expected = String.join(",", column(statement, "SELECT id" + from + " ORDER BY " + order));
+                    String call = "(id, ',') WITHIN GROUP (ORDER BY " + order + ")";
+                    assertEquals(List.of(expected), column(statement, "SELECT LISTAGG" + call + from), keys + order);
+                    assertEquals(List.of(expected), column(statement, "SELECT LISTAGG(DISTINCT id, ',') "
+                            + "WITHIN GROUP (ORDER BY " + order + ")" + from), keys + order);
+                    assertEquals(expected, column(statement, "SELECT LISTAGG" + call + " OVER ()" + from).getFirst(),
+                            keys + order);
+                }
+            }
+        }
+    }
+
+    @Test
+    void ratioToReportAddsUpInDoublePrecision() throws Exception {
+        try (Connection connection = connect("aggratio"); Statement statement = connection.createStatement()) {
+            assertEquals(List.of("0.5", "0.5"), column(statement, "SELECT RATIO_TO_REPORT(v) OVER () "
+                    + "FROM (VALUES (3e38::real), (3e38::real)) AS t(v)"));
+            assertEquals(List.of("0.25", "0.75"), column(statement, "SELECT RATIO_TO_REPORT(v) OVER () "
+                    + "FROM (VALUES ('1'::varchar), ('3')) AS t(v) ORDER BY v"));
+            assertNull(column(statement, "SELECT RATIO_TO_REPORT(NULL) OVER ()").getFirst());
+        }
+    }
+
+    @Test
+    void viewsAndProceduresCanUseTheFunctions() throws Exception {
+        try (Connection connection = connect("aggviews"); Statement statement = connection.createStatement()) {
+            statement.execute("CREATE TABLE src (g int, v int)");
+            statement.execute("INSERT INTO src VALUES (1, 2), (1, 1), (2, 3)");
+            statement.execute("CREATE VIEW lists AS SELECT g, LISTAGG(DISTINCT v, ',') WITHIN GROUP (ORDER BY v) AS l, "
+                    + "MEDIAN(v) AS m FROM src GROUP BY g");
+            assertEquals(List.of("1,2/1.5", "3/3.0"), column(statement, "SELECT l || '/' || m FROM lists ORDER BY g"));
+            statement.execute("CREATE TABLE out_lists (l varchar(100))");
+            statement.execute("CREATE PROCEDURE fill() AS $$ BEGIN INSERT INTO out_lists "
+                    + "SELECT LISTAGG(v, '-') WITHIN GROUP (ORDER BY v DESC) FROM src; END; $$ LANGUAGE plpgsql");
+            statement.execute("CALL fill()");
+            assertEquals(List.of("3-2-1"), column(statement, "SELECT l FROM out_lists"));
         }
     }
 

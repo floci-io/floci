@@ -12,13 +12,20 @@ class RedshiftAggregateSqlRewriterTest {
     private static final String ITEM = ")::floci_internal.listagg_item)";
 
     @Test
-    void rewritesListaggWithoutAnOrder() {
-        assertEquals("SELECT floci_internal.listagg(ROW((a), NULL, false, '{}', '{}'" + ITEM + " FROM t",
+    void rewritesPlainListaggIntoStringAgg() {
+        assertEquals("SELECT floci_internal.listagg(string_agg(NULLIF((a)::text, ''), NULL::text)) FROM t",
                 rewrite("SELECT LISTAGG(a) FROM t"));
+        assertEquals("SELECT floci_internal.listagg(string_agg(NULLIF((a)::text, ''), (', ')::text)) FROM t",
+                rewrite("SELECT pg_catalog.listagg(ALL a, ', ') FROM t"));
+        assertEquals("SELECT floci_internal.listagg(string_agg(NULLIF((a)::text, ''), (',')::text "
+                        + "ORDER BY b DESC NULLS LAST, f(c, 1))) FROM t",
+                rewrite("SELECT LISTAGG(a, ',') WITHIN GROUP (ORDER BY b DESC NULLS LAST, f(c, 1)) FROM t"));
+    }
+
+    @Test
+    void rewritesDistinctListaggIntoTheHelperAggregate() {
         assertEquals("SELECT floci_internal.listagg(ROW((a), (', '), true, '{}', '{}'" + ITEM + " FROM t",
-                rewrite("SELECT pg_catalog.listagg(DISTINCT a, ', ') FROM t"));
-        assertEquals("SELECT floci_internal.listagg(ROW((a), NULL, false, '{}', '{}'" + ITEM + " FROM t",
-                rewrite("SELECT LISTAGG(ALL a) FROM t"));
+                rewrite("SELECT LISTAGG(DISTINCT a, ', ') FROM t"));
     }
 
     @Test
@@ -31,25 +38,27 @@ class RedshiftAggregateSqlRewriterTest {
 
     @Test
     void onlyANullPlacementThatIsNotTheDefaultGetsAKeyOfItsOwn() {
-        String plain = "SELECT floci_internal.listagg(ROW((a), NULL, false, ARRAY[floci_internal.listagg_key(b)], ARRAY[";
-        assertEquals(plain + "false]" + ITEM, rewrite("SELECT LISTAGG(a) WITHIN GROUP (ORDER BY b NULLS LAST)"));
-        assertEquals(plain + "true]" + ITEM, rewrite("SELECT LISTAGG(a) WITHIN GROUP (ORDER BY b DESC NULLS FIRST)"));
+        String plain = "SELECT floci_internal.listagg(ROW((a), NULL, true, ARRAY[floci_internal.listagg_key(b)], ARRAY[";
+        assertEquals(plain + "false]" + ITEM,
+                rewrite("SELECT LISTAGG(DISTINCT a) WITHIN GROUP (ORDER BY b NULLS LAST)"));
+        assertEquals(plain + "true]" + ITEM,
+                rewrite("SELECT LISTAGG(DISTINCT a) WITHIN GROUP (ORDER BY b DESC NULLS FIRST)"));
 
-        String placed = "SELECT floci_internal.listagg(ROW((a), NULL, false, "
+        String placed = "SELECT floci_internal.listagg(ROW((a), NULL, true, "
                 + "ARRAY[floci_internal.listagg_key((b) IS NULL), floci_internal.listagg_key(b)], ARRAY[";
         assertEquals(placed + "true, false]" + ITEM,
-                rewrite("SELECT LISTAGG(a) WITHIN GROUP (ORDER BY b NULLS FIRST)"));
+                rewrite("SELECT LISTAGG(DISTINCT a) WITHIN GROUP (ORDER BY b NULLS FIRST)"));
         assertEquals(placed + "false, true]" + ITEM,
-                rewrite("SELECT LISTAGG(a) WITHIN GROUP (ORDER BY b DESC NULLS LAST)"));
+                rewrite("SELECT LISTAGG(DISTINCT a) WITHIN GROUP (ORDER BY b DESC NULLS LAST)"));
     }
 
     @Test
     void rewritesRatioToReportWithItsWindow() {
-        assertEquals("SELECT floci_internal.ratio_to_report(q, SUM(q) OVER (PARTITION BY s)) FROM t",
+        assertEquals("SELECT floci_internal.ratio_to_report((q)::float8, SUM((q)::float8) OVER (PARTITION BY s)) FROM t",
                 rewrite("SELECT RATIO_TO_REPORT(q) OVER (PARTITION BY s) FROM t"));
-        assertEquals("SELECT floci_internal.ratio_to_report(SUM(q), SUM(SUM(q)) over()) FROM t",
+        assertEquals("SELECT floci_internal.ratio_to_report((SUM(q))::float8, SUM((SUM(q))::float8) over()) FROM t",
                 rewrite("SELECT ratio_to_report(SUM(q)) over() FROM t"));
-        assertEquals("SELECT floci_internal.ratio_to_report(q, SUM(q) OVER w) FROM t WINDOW w AS ()",
+        assertEquals("SELECT floci_internal.ratio_to_report((q)::float8, SUM((q)::float8) OVER w) FROM t WINDOW w AS ()",
                 rewrite("SELECT RATIO_TO_REPORT(q) OVER w FROM t WINDOW w AS ()"));
     }
 
@@ -61,11 +70,11 @@ class RedshiftAggregateSqlRewriterTest {
 
     @Test
     void rewritesNestedCallsAndRoutineBodies() {
-        assertEquals("SELECT COALESCE(floci_internal.listagg(ROW((COALESCE(a, b)), NULL, false, '{}', '{}'" + ITEM
-                        + ", '-')",
+        assertEquals("SELECT COALESCE(floci_internal.listagg(string_agg(NULLIF((COALESCE(a, b))::text, ''), "
+                        + "NULL::text)), '-')",
                 RedshiftSqlInterceptor.rewrite("SELECT NVL(LISTAGG(NVL(a, b)), '-')"));
-        assertEquals("SELECT floci_internal.listagg(ROW(((SELECT floci_internal.listagg(ROW((b), NULL, false, '{}', "
-                        + "'{}'" + ITEM + " FROM u)), NULL, false, '{}', '{}'" + ITEM,
+        assertEquals("SELECT floci_internal.listagg(string_agg(NULLIF(((SELECT floci_internal.listagg(string_agg("
+                        + "NULLIF((b)::text, ''), NULL::text)) FROM u))::text, ''), NULL::text))",
                 rewrite("SELECT LISTAGG((SELECT LISTAGG(b) FROM u))"));
         assertEquals("CREATE PROCEDURE p() AS $$ BEGIN PERFORM COUNT(DISTINCT a) FROM t; END; $$ LANGUAGE plpgsql",
                 rewrite("CREATE PROCEDURE p() AS $$ BEGIN PERFORM APPROXIMATE COUNT(DISTINCT a) FROM t; END; $$ "
@@ -74,7 +83,8 @@ class RedshiftAggregateSqlRewriterTest {
 
     @Test
     void aRewrittenStatementIsNotRewrittenAgain() {
-        String once = rewrite("SELECT LISTAGG(a, ',') WITHIN GROUP (ORDER BY b), RATIO_TO_REPORT(q) OVER () FROM t");
+        String once = rewrite("SELECT LISTAGG(a, ',') WITHIN GROUP (ORDER BY b), "
+                + "RATIO_TO_REPORT(q) OVER (), LISTAGG(DISTINCT a) FROM t");
         assertEquals(once, rewrite(once));
     }
 
@@ -82,6 +92,7 @@ class RedshiftAggregateSqlRewriterTest {
     @ValueSource(strings = {
             "SELECT 'LISTAGG(a)', \"listagg\"(a), s.listagg(a) -- RATIO_TO_REPORT(a) OVER ()",
             "CREATE FUNCTION listagg(a int) RETURNS int AS 'SELECT 1' LANGUAGE sql",
+            "WITH a AS (SELECT 1), listagg (z) AS (SELECT 2) SELECT z FROM listagg",
             "SELECT LISTAGG(), LISTAGG(a, b, c), LISTAGG(DISTINCT)",
             "SELECT LISTAGG(a) WITHIN GROUP (b)",
             "SELECT LISTAGG(a) WITHIN GROUP (ORDER BY DESC)",
