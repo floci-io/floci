@@ -21175,10 +21175,13 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     /**
-     * Refuses {@code Iops} in launch mappings as a launch does, with CreateVolume's check (measured with dry-run
+     * Refuses {@code Iops} and {@code Throughput} in launch mappings as a launch does, with CreateVolume's check (measured with dry-run
      * launches, from the request and from a launch template alike): io1, io2 and io2a need it, gp2, st1, sc1 and
      * standard refuse it, and a mapping naming no type is refused it as a {@code standard} one; gp3 and gp3a take it
-     * or not. The IOPS range is not checked, as a launch's dry run checks none (measured).
+     * or not. The IOPS range is not checked, as a launch's dry run checks none (measured). Then {@code Throughput} on
+     * a mapping whose type isn't gp3 or gp3a, or that names none, is refused with {@code InvalidBlockDeviceMapping},
+     * naming the device as the mapping writes it (measured from the request with dry-run launches for no type, gp2,
+     * st1, io1 and standard; gp3 takes it, and gp3a is taken to, as CreateVolume takes it).
      *
      * <p>The caller passes the request's mappings and a template's each on their own, before the merge, with the
      * template's as {@code templateMappings} for the request's. A request entry naming no type for an EBS device the
@@ -21188,15 +21191,22 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      * without {@code Iops} of its own is refused. A type unknown or not in lower case is left to
      * {@link #requireLaunchableVolumeType(String)}.
      */
-    public static void requireLaunchableIops(List<LaunchTemplateData.BlockDeviceMapping> mappings,
-                                             List<LaunchTemplateData.BlockDeviceMapping> templateMappings) {
+    public static void requireLaunchableIopsAndThroughput(List<LaunchTemplateData.BlockDeviceMapping> mappings,
+                                                          List<LaunchTemplateData.BlockDeviceMapping> templateMappings) {
         ebsDevices(mappings)
                 .filter(m -> m.getEbs().getVolumeType() != null
                         ? VOLUME_SIZE_RANGES_GIB.containsKey(m.getEbs().getVolumeType())
                         : ebsDevices(templateMappings)
                                 .noneMatch(t -> isSameDevice(t.getDeviceName(), m.getDeviceName())))
-                .forEach(m -> requireIopsCombination(m.getEbs().getVolumeType() != null
-                        ? m.getEbs().getVolumeType() : "standard", m.getEbs().getIops()));
+                .forEach(m -> {
+                    String type = m.getEbs().getVolumeType() != null ? m.getEbs().getVolumeType() : "standard";
+                    requireIopsCombination(type, m.getEbs().getIops());
+                    if (m.getEbs().getThroughput() != null && !THROUGHPUT_VOLUME_TYPES.contains(type)) {
+                        throw new AwsException("InvalidBlockDeviceMapping",
+                                "throughput cannot be specified with the volumeType of device '" + m.getDeviceName()
+                                        + "'", 400);
+                    }
+                });
     }
 
     public VolumeModification modifyVolume(String region, String volumeId, Integer size,

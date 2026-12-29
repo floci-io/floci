@@ -594,7 +594,6 @@ class Ec2LaunchBlockDeviceMappingsIntegrationTest {
     })
     void aLaunchRefusesTheMappingsAwsRefusesFromTheRequestAndFromATemplate(String volumeType, String iops,
                                                                           String code, String message) {
-        String account = account();
         List<String> mapping = new ArrayList<>(List.of("DeviceName", "/dev/sdh", "Ebs.VolumeSize", "10"));
         if (volumeType != null) {
             mapping.addAll(List.of("Ebs.VolumeType", volumeType));
@@ -602,6 +601,51 @@ class Ec2LaunchBlockDeviceMappingsIntegrationTest {
         if (iops != null) {
             mapping.addAll(List.of("Ebs.Iops", iops));
         }
+        assertLaunchAnswers(mapping, code, message);
+    }
+
+    /**
+     * Rows measured with dry-run launches on AWS from the request's own mapping: {@code Throughput} on a mapping whose
+     * type isn't gp3, or that names none, is refused naming the device as the request writes it, after the
+     * {@code Iops} check; gp3 takes it. The template's mapping gets the same check, as it gets the {@code Iops} one.
+     */
+    @ParameterizedTest(name = "{0} {1} {2} Iops {3}")
+    @CsvSource(nullValues = "-", value = {
+        "/dev/sdf, -,        10,  -,    InvalidBlockDeviceMapping,   throughput cannot be specified with the "
+                + "volumeType of device '/dev/sdf'",
+        "xvdf,     -,        10,  -,    InvalidBlockDeviceMapping,   throughput cannot be specified with the "
+                + "volumeType of device 'xvdf'",
+        "/dev/sdf, gp2,      10,  -,    InvalidBlockDeviceMapping,   throughput cannot be specified with the "
+                + "volumeType of device '/dev/sdf'",
+        "/dev/sdf, st1,      125, -,    InvalidBlockDeviceMapping,   throughput cannot be specified with the "
+                + "volumeType of device '/dev/sdf'",
+        "/dev/sdf, io1,      10,  100,  InvalidBlockDeviceMapping,   throughput cannot be specified with the "
+                + "volumeType of device '/dev/sdf'",
+        "/dev/sdf, standard, 10,  -,    InvalidBlockDeviceMapping,   throughput cannot be specified with the "
+                + "volumeType of device '/dev/sdf'",
+        "/dev/sdf, -,        10,  3000, InvalidParameterCombination, The parameter iops is not supported for "
+                + "standard volumes.",
+        "/dev/sdf, gp3,      10,  -,    DryRunOperation,             -"
+    })
+    void aLaunchRefusesThroughputOnAMappingWhoseTypeTakesNone(String device, String volumeType, String size,
+                                                              String iops, String code, String message) {
+        List<String> mapping = new ArrayList<>(List.of("DeviceName", device, "Ebs.VolumeSize", size,
+                "Ebs.Throughput", "200"));
+        if (volumeType != null) {
+            mapping.addAll(List.of("Ebs.VolumeType", volumeType));
+        }
+        if (iops != null) {
+            mapping.addAll(List.of("Ebs.Iops", iops));
+        }
+        assertLaunchAnswers(mapping, code, message);
+    }
+
+    /**
+     * Launches {@code mapping} from the request and from a launch template, as dry runs answering {@code code} and,
+     * for a refusal ({@code message} not null), as real launches that leave nothing behind.
+     */
+    private void assertLaunchAnswers(List<String> mapping, String code, String message) {
+        String account = account();
         List<String> fromRequest = new ArrayList<>();
         List<String> inTemplate = new ArrayList<>(List.of("LaunchTemplateName", "mapping-" + account,
                 "LaunchTemplateData.ImageId", "ami-0abcdef1234567890"));
