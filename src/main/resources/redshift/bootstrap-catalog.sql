@@ -1379,8 +1379,18 @@ RETURNS integer LANGUAGE sql IMMUTABLE STRICT AS $floci$
     SELECT octet_length(value)
 $floci$;
 
--- PostgreSQL's built-in textlen(text) already matches LEN for CHAR and VARCHAR.
+-- PostgreSQL's built-in textlen, char_length, and character_length already match LEN for CHAR and VARCHAR.
 CREATE OR REPLACE FUNCTION pg_catalog.textlen(value pg_catalog.varbyte)
+RETURNS integer LANGUAGE sql IMMUTABLE STRICT AS $floci$
+    SELECT pg_catalog.len(value)
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.char_length(value pg_catalog.varbyte)
+RETURNS integer LANGUAGE sql IMMUTABLE STRICT AS $floci$
+    SELECT pg_catalog.len(value)
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.character_length(value pg_catalog.varbyte)
 RETURNS integer LANGUAGE sql IMMUTABLE STRICT AS $floci$
     SELECT pg_catalog.len(value)
 $floci$;

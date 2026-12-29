@@ -1,5 +1,6 @@
 package io.floci.aws.services.iam;
 
+import io.floci.aws.testing.TestAccounts;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.Test;
@@ -22,7 +23,7 @@ import static org.hamcrest.Matchers.not;
 class IamResourceTagsInResponseTest {
 
     private static final String IAM_AUTH =
-            "AWS4-HMAC-SHA256 Credential=test/20260807/us-east-1/iam/aws4_request";
+            "AWS4-HMAC-SHA256 Credential=" + TestAccounts.randomId() + "/20260807/us-east-1/iam/aws4_request";
 
     private static final String TRUST_POLICY =
             "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
