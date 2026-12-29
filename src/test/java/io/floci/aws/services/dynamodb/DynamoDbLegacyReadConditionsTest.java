@@ -136,6 +136,9 @@ class DynamoDbLegacyReadConditionsTest {
             Query | "QueryFilter":{"a":<LT M>},"ExclusiveStartKey":{"pk":UNKNOWN} | One or more parameter values were invalid: ComparisonOperator LT is not valid for M AttributeValue type
             Query | "KeyConditions":{"pk":<EQ A B>},"QueryFilter":{"a":<LT M>},"ExclusiveStartKey":{"pk":UNKNOWN} | One or more parameter values were invalid: ComparisonOperator LT is not valid for M AttributeValue type
             Scan  | "ScanFilter":{} | Requested resource not found
+            Scan  | "ScanFilter":{"a":{"ComparisonOperator":"EQ"}} | One or more parameter values were invalid: Invalid number of argument(s) for the EQ ComparisonOperator
+            Query | "KeyConditions":{"pk":<EQ A>},"QueryFilter":{"a":{"ComparisonOperator":"IN"}} | One or more parameter values were invalid: Invalid number of argument(s) for the IN ComparisonOperator
+            Query | "KeyConditions":{"pk":{"ComparisonOperator":"BETWEEN"}} | One or more parameter values were invalid: Invalid number of argument(s) for the BETWEEN ComparisonOperator
             """)
     void conditionsAreCheckedInTheOrderOfDynamoDb(String action, String members, String message) {
         assertEquals(message.replace("OPERATORS", OPERATORS), refusal(action, "Missing", members));
