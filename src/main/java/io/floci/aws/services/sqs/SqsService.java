@@ -2237,7 +2237,7 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
                 clearFifoDeduplicationCacheOnPurge ? " (dedup cache cleared)" : "", queueUrl);
     }
 
-    public void setQueueAttributes(String queueUrl, Map<String, String> attributes, String region) {
+    public synchronized void setQueueAttributes(String queueUrl, Map<String, String> attributes, String region) {
         String storageKey = regionKey(region, queueUrl);
         Queue queue = queueStore.get(storageKey)
                 .orElseThrow(() -> new AwsException("AWS.SimpleQueueService.NonExistentQueue",
@@ -2248,6 +2248,7 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
         validatePolicy(attributes);
         String redrivePolicy = validateRedrivePolicy(attributes);
         validateFifoQueueAttribute(attributes, queue.isFifo());
+        validateFifoThroughput(queue, attributes);
         attributes = compactRedrivePolicies(attributes);
         requireDeadLetterTarget(redrivePolicy, queue.isFifo(), region);
         if (attributes != null) {
@@ -2264,6 +2265,38 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
         queueStore.put(storageKey, queue);
         getOrCreateQueue(storageKey).activity().accessed();
         LOG.infov("Updated attributes for queue: {0}", queueUrl);
+    }
+
+    private static void validateFifoThroughput(Queue queue, Map<String, String> updates) {
+        if (!queue.isFifo() || updates == null
+                || (!updates.containsKey("DeduplicationScope") && !updates.containsKey("FifoThroughputLimit"))) {
+            return;
+        }
+        // CloudFormation restores an absent setting with an empty value on rollback.
+        Map<String, String> current = queue.getAttributes();
+        String scope = updates.getOrDefault("DeduplicationScope", current.get("DeduplicationScope"));
+        if (scope != null && !scope.isEmpty() && !"queue".equals(scope) && !"messageGroup".equals(scope)) {
+            throw new InvalidFifoAttributeException("DeduplicationScope", "not a supported value.");
+        }
+        String limit = updates.getOrDefault("FifoThroughputLimit", current.get("FifoThroughputLimit"));
+        if (limit != null && !limit.isEmpty() && !"perQueue".equals(limit) && !"perMessageGroupId".equals(limit)) {
+            throw new InvalidFifoAttributeException("FifoThroughputLimit", "not a supported value.");
+        }
+        if ("perMessageGroupId".equals(limit) && !"messageGroup".equals(scope)) {
+            throw new InvalidFifoAttributeException("FifoThroughputLimit",
+                    "To set FifoThroughputLimit to perMessageGroupId, the DeduplicationScope must be messageGroup.");
+        }
+    }
+
+    private static final class InvalidFifoAttributeException extends AwsException {
+        private InvalidFifoAttributeException(String attribute, String reason) {
+            super("InvalidAttributeValue", "Invalid value for the parameter " + attribute + ". Reason: " + reason, 400);
+        }
+
+        @Override
+        public String jsonType() {
+            return "com.amazonaws.sqs#InvalidAttributeValue";
+        }
     }
 
     public List<String> listDeadLetterSourceQueues(String queueUrl, String region) {
