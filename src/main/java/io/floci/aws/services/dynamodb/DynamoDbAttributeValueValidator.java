@@ -191,7 +191,11 @@ final class DynamoDbAttributeValueValidator {
     }
 
     static void requireNoNullMember(String setType, JsonNode members) {
-        if (holdsNull(members)) {
+        members.forEach(member -> requireNotNullMember(setType, member));
+    }
+
+    static void requireNotNullMember(String setType, JsonNode member) {
+        if (member.isNull()) {
             throw validationEx(nullMemberProblem(setType));
         }
     }
@@ -200,7 +204,7 @@ final class DynamoDbAttributeValueValidator {
         return members.valueStream().anyMatch(JsonNode::isNull);
     }
 
-    static String nullMemberProblem(String setType) {
+    private static String nullMemberProblem(String setType) {
         return INVALID + switch (setType) {
             case "NS" -> "Numeric sets may not contain null";
             case "BS" -> "Binary sets may not contain null or empty values";

@@ -72,10 +72,7 @@ final class DynamoDbNumberUtils {
     static void requirePartiQLParameterNumberSet(JsonNode members) {
         Set<BigDecimal> seen = new TreeSet<>();
         for (JsonNode member : members) {
-            if (member.isNull()) {
-                throw new AwsException("ValidationException",
-                        DynamoDbAttributeValueValidator.nullMemberProblem("NS"), 400);
-            }
+            DynamoDbAttributeValueValidator.requireNotNullMember("NS", member);
             if (!seen.add(requirePartiQLParameterNumber(JsonNodes.asText(member)))) {
                 throw new AwsException("ValidationException", "Input collection contains duplicates", 400);
             }
