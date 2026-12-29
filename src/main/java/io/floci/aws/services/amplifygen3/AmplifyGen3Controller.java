@@ -18,6 +18,9 @@ import io.floci.aws.services.amplifygen3.model.Gen3Environment;
 import io.floci.aws.services.amplifygen3.model.Gen3Environment.Variable;
 import io.floci.aws.services.amplifygen3.model.Gen3IdentityProvider;
 import io.floci.aws.services.amplifygen3.model.Gen3IdentityProvider.Oidc;
+import io.floci.aws.services.amplifygen3.model.Gen3Integration;
+import io.floci.aws.services.amplifygen3.model.Gen3IntegrationConnection;
+import io.floci.aws.services.amplifygen3.model.Gen3NetworkConnector;
 import io.floci.aws.services.amplifygen3.model.Gen3SourceUpload;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.DELETE;
@@ -56,19 +59,24 @@ public class AmplifyGen3Controller {
     private final Gen3Aliases aliases;
     private final Gen3Domains domains;
     private final Gen3Access access;
+    private final Gen3NetworkConnectors connectors;
+    private final Gen3Integrations integrations;
     private final RegionResolver regionResolver;
     private final ObjectMapper objectMapper;
 
     @Inject
     public AmplifyGen3Controller(AmplifyGen3Service service, Gen3SourceUploads uploads,
                                  Gen3Deployments deployments, Gen3Aliases aliases, Gen3Domains domains,
-                                 Gen3Access access, RegionResolver regionResolver, ObjectMapper objectMapper) {
+                                 Gen3Access access, Gen3NetworkConnectors connectors, Gen3Integrations integrations,
+                                 RegionResolver regionResolver, ObjectMapper objectMapper) {
         this.service = service;
         this.uploads = uploads;
         this.deployments = deployments;
         this.aliases = aliases;
         this.domains = domains;
         this.access = access;
+        this.connectors = connectors;
+        this.integrations = integrations;
         this.regionResolver = regionResolver;
         this.objectMapper = objectMapper;
     }
@@ -470,6 +478,126 @@ public class AmplifyGen3Controller {
         return Response.accepted(object()).build();
     }
 
+    @POST
+    @Path("/network-connectors")
+    public Response createNetworkConnector(@Context HttpHeaders headers, String body) {
+        connectors.create(members(body), region(headers));
+        return ok(object().put("Status", "CREATING"));
+    }
+
+    @GET
+    @Path("/network-connectors")
+    public Response listNetworkConnectors(@Context HttpHeaders headers, @QueryParam("status") String status,
+                                          @QueryParam("maxResults") String maxResults,
+                                          @QueryParam("nextToken") String nextToken) {
+        return page("NetworkConnectors", connectors.list(status, size(maxResults), nextToken, region(headers)),
+                this::connectorSummaryNode);
+    }
+
+    @GET
+    @Path("/network-connectors/{name}")
+    public Response getNetworkConnector(@Context HttpHeaders headers, @PathParam("name") String name) {
+        return ok(connectorNode(connectors.get(name, region(headers))));
+    }
+
+    @PATCH
+    @Path("/network-connectors/{name}")
+    public Response updateNetworkConnector(@Context HttpHeaders headers, @PathParam("name") String name, String body) {
+        connectors.update(name, members(body), region(headers));
+        return ok(object().put("Status", "UPDATING"));
+    }
+
+    @DELETE
+    @Path("/network-connectors/{name}")
+    public Response deleteNetworkConnector(@Context HttpHeaders headers, @PathParam("name") String name) {
+        connectors.delete(name, region(headers));
+        return ok(object().put("Status", "DELETING"));
+    }
+
+    @GET
+    @Path("/network-connectors/{name}/environments")
+    public Response getEnvironmentsForNetworkConnector(@Context HttpHeaders headers, @PathParam("name") String name,
+                                                       @QueryParam("maxResults") String maxResults,
+                                                       @QueryParam("nextToken") String nextToken) {
+        return page("ConnectorReferences", connectors.environments(name, size(maxResults), nextToken, region(headers)),
+                this::referenceNode);
+    }
+
+    @GET
+    @Path("/integration-types")
+    public Response listIntegrationTypes(@Context HttpHeaders headers, @QueryParam("maxResults") String maxResults,
+                                         @QueryParam("nextToken") String nextToken) {
+        return page("IntegrationTypes", integrations.types(size(maxResults), nextToken), this::typeNode);
+    }
+
+    @POST
+    @Path("/integration-configurations")
+    public Response createIntegrationConfiguration(@Context HttpHeaders headers, String body) {
+        return ok(object().put("IntegrationArn", integrations.create(members(body), region(headers)).arn()));
+    }
+
+    @GET
+    @Path("/integration-configurations")
+    public Response listIntegrationConfigurations(@Context HttpHeaders headers,
+                                                  @QueryParam("maxResults") String maxResults,
+                                                  @QueryParam("nextToken") String nextToken) {
+        return page("IntegrationConfigurations", integrations.list(size(maxResults), nextToken, region(headers)),
+                this::integrationNode);
+    }
+
+    @GET
+    @Path("/integration-configurations/{name}")
+    public Response getIntegrationConfiguration(@Context HttpHeaders headers, @PathParam("name") String name) {
+        return ok(integrationNode(integrations.get(name, region(headers))));
+    }
+
+    @PATCH
+    @Path("/integration-configurations/{name}")
+    public Response updateIntegrationConfiguration(@Context HttpHeaders headers, @PathParam("name") String name,
+                                                   String body) {
+        integrations.update(name, members(body), region(headers));
+        return ok(object());
+    }
+
+    @DELETE
+    @Path("/integration-configurations/{name}")
+    public Response deleteIntegrationConfiguration(@Context HttpHeaders headers, @PathParam("name") String name) {
+        integrations.delete(name, region(headers));
+        return ok(object());
+    }
+
+    @POST
+    @Path("/integration-connections")
+    public Response createIntegrationConnection(@Context HttpHeaders headers, String body) {
+        Gen3IntegrationConnection connection = integrations.connect(members(body), region(headers));
+        return ok(object().put("ConnectionId", connection.id())
+                .put("IntegrationName", connection.integrationName()));
+    }
+
+    @GET
+    @Path("/integration-connections")
+    public Response listIntegrationConnections(@Context HttpHeaders headers,
+                                               @QueryParam("integrationArn") String integrationArn,
+                                               @QueryParam("environmentArn") String environmentArn,
+                                               @QueryParam("maxResults") String maxResults,
+                                               @QueryParam("nextToken") String nextToken) {
+        return page("IntegrationConnections", integrations.listConnections(integrationArn, environmentArn,
+                size(maxResults), nextToken, region(headers)), this::connectionNode);
+    }
+
+    @GET
+    @Path("/integration-connections/{id}")
+    public Response getIntegrationConnection(@Context HttpHeaders headers, @PathParam("id") String id) {
+        return ok(connectionNode(integrations.getConnection(id, region(headers))));
+    }
+
+    @DELETE
+    @Path("/integration-connections/{id}")
+    public Response deleteIntegrationConnection(@Context HttpHeaders headers, @PathParam("id") String id) {
+        integrations.disconnect(id, region(headers));
+        return ok(object());
+    }
+
     private ObjectNode domainSummaryNode(Gen3Domain domain) {
         ObjectNode node = object().put("DomainAssociationArn", domain.arn()).put("DomainName", domain.domainName())
                 .put("DomainStatus", domain.status());
@@ -699,6 +827,66 @@ public class AmplifyGen3Controller {
             }
         }
         return node.put("Status", Gen3AccessControl.ENABLED).put("EnabledAt", control.enabledAt());
+    }
+
+    private ObjectNode connectorSummaryNode(Gen3NetworkConnector connector) {
+        return object().put("NetworkConnectorName", connector.name()).put("NetworkConnectorArn", connector.arn())
+                .put("Status", Gen3NetworkConnector.ACTIVE);
+    }
+
+    private ObjectNode connectorNode(Gen3NetworkConnector connector) {
+        ObjectNode node = connectorSummaryNode(connector);
+        node.set("SubnetIds", objectMapper.valueToTree(connector.subnetIds()));
+        node.set("SecurityGroupIds", objectMapper.valueToTree(connector.securityGroupIds()));
+        return changedAt(node.put("NetworkConnectorRoleArn", connector.roleArn())
+                .put("CreatedAt", connector.createdAt()), connector.updatedAt());
+    }
+
+    private ObjectNode referenceNode(Gen3NetworkConnectors.Reference reference) {
+        ObjectNode node = object().put("EnvironmentName", reference.environment().name())
+                .put("EnvironmentArn", reference.environment().arn()).put("AppName", reference.app().name())
+                .put("AppArn", reference.app().arn());
+        return node.set("ConnectionTypes", objectMapper.valueToTree(reference.connectionTypes()));
+    }
+
+    private ObjectNode typeNode(Gen3Integrations.Type type) {
+        ObjectNode node = object().put("Id", type.id()).put("Name", type.title());
+        ArrayNode variables = node.putArray("EnvironmentVariables");
+        type.variables().forEach(key -> variables.addObject().put("Key", key));
+        return node;
+    }
+
+    private ObjectNode integrationNode(Gen3Integration integration) {
+        ObjectNode node = object().put("IntegrationName", integration.name())
+                .put("IntegrationArn", integration.arn()).put("IntegrationTypeId", integration.typeId());
+        if (integration.resource() != null) {
+            node.set("ResourceConfiguration", integration.resource());
+        }
+        ArrayNode variables = node.putArray("EnvironmentVariables");
+        integration.variables().forEach((key, variable) -> {
+            if (variable.value() == null) {
+                return;
+            }
+            ObjectNode entry = variables.addObject().put("Key", key);
+            if (variable.override() != null) {
+                entry.put("KeyOverride", variable.override());
+            }
+            if (!"SENSITIVE".equals(variable.type())) {
+                entry.put("Value", variable.value());
+            }
+            entry.put("Type", variable.type());
+        });
+        return changedAt(node.put("CreatedAt", integration.createdAt()), integration.updatedAt());
+    }
+
+    private ObjectNode connectionNode(Gen3IntegrationConnection connection) {
+        return object().put("ConnectionId", connection.id()).put("IntegrationName", connection.integrationName())
+                .put("IntegrationArn", connection.integrationArn())
+                .put("EnvironmentArn", connection.environmentArn()).put("CreatedAt", connection.createdAt());
+    }
+
+    private static ObjectNode changedAt(ObjectNode node, Double updatedAt) {
+        return updatedAt == null ? node : node.put("UpdatedAt", updatedAt);
     }
 
     private ObjectNode variableNode(Map.Entry<String, Variable> entry) {
