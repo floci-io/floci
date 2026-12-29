@@ -4539,8 +4539,19 @@ def record_reached(models: dict[str, dict], operation: str, types: list[str]) ->
     on the record names beside it, by an id field named after the type, or one of a structure it holds: Identity
     Store's `GroupMembership` holds its `MembershipId` beside the `GroupId` and the `MemberId.UserId` of the group and
     the user it links."""
-    request = _request_shapes(models, operation)
     found: dict[str, dict[str, set[str]]] = {}
+    for member, owner, kind, _field, _documentation in _record_fields(models, operation, types):
+        found.setdefault(member, {}).setdefault(owner, set()).add(kind)
+    return {member: {owner: sorted(kinds) for owner, kinds in sorted(by_owner.items())}
+            for member, by_owner in sorted(found.items())}
+
+
+def _record_fields(models: dict[str, dict], operation: str,
+                  types: list[str]) -> list[tuple[str, str, str, str, str | None]]:
+    """`record_reached`'s fields, each `(member, owner, kind, field, documentation)`: the record's own field naming the
+    other type, itself or the structure holding the type's id, and that field's botocore documentation."""
+    request = _request_shapes(models, operation)
+    found: list[tuple[str, str, str, str, str | None]] = []
     for model in models.values():
         shapes = model["shapes"]
         for shape_name, shape in shapes.items():
@@ -4552,19 +4563,62 @@ def record_reached(models: dict[str, dict], operation: str, types: list[str]) ->
                 if member not in fields or kind_of(member) != "id" or not related(stem(member), stem(owners[0])) \
                         or shapes[fields[member]["shape"]].get("type") != "string":
                     continue
-                reached: set[str] = set()
                 for field, spec in fields.items():
                     held = shapes[spec["shape"]]
                     names = [field] if held.get("type") == "string" else [
                         inner for inner, inner_spec in held.get("members", {}).items()
                         if shapes[inner_spec["shape"]].get("type") == "string"] if held.get("type") == "structure" \
                         else []
-                    reached |= {kind for name in names if name != member and kind_of(name) == "id"
-                                for kind in types if kind != owners[0] and stem(name) == stem(kind)}
-                if reached:
-                    found.setdefault(member, {}).setdefault(owners[0], set()).update(reached)
-    return {member: {owner: sorted(kinds) for owner, kinds in sorted(by_owner.items())}
-            for member, by_owner in sorted(found.items())}
+                    for kind in sorted({kind for name in names if name != member and kind_of(name) == "id"
+                                        for kind in types if kind != owners[0] and stem(name) == stem(kind)}):
+                        link = (member, owners[0], kind, field, spec.get("documentation"))
+                        if link not in found:
+                            found.append(link)
+    return found
+
+
+def record_described(models: dict[str, dict], operation: str, resources: list[dict],
+                     types: list[str]) -> list[dict]:
+    """The resources, a type named through a member (`with_record_through`) whose record gives it in more than one of
+    its fields taking `"described"`, the one field of them whose own words the operation's botocore documentation
+    names: the words that field's documentation leads with past those every such field's leads with, "accepter vpc"
+    of `AccepterVpcInfo` ("Information about the accepter VPC") beside "requester vpc" of `RequesterVpcInfo`, which
+    AcceptVpcPeeringConnection's names alone ("you must accept the VPC peering connection in the Region of the accepter
+    VPC"). Its service answers the resource that field of the record gives. A type the record gives in one field, or
+    whose fields the documentation names none or more than one of, stays named through the member, by every field of
+    the record naming it."""
+    said = " ".join(_lead_text(model["operations"][operation].get("documentation"))
+                    for model in models.values() if operation in model["operations"])
+    fields: dict[tuple[str, str], dict[str, str | None]] = {}
+    for member, _owner, kind, field, documentation in _record_fields(models, operation, types):
+        fields.setdefault((member, kind), {})[field] = documentation
+    result: list[dict] = []
+    for resource in resources:
+        if "through" not in resource or "described" in resource or "types" not in resource:
+            result.append(resource)
+            continue
+        by_field: dict[str | None, list[str]] = {}
+        for kind in resource["types"]:
+            by_field.setdefault(_told_apart(fields.get((resource["through"], kind), {}), said), []).append(kind)
+        result += [{**resource, "types": kinds} if field is None else {**resource, "types": kinds, "described": field}
+                   for field, kinds in by_field.items()]
+    return result
+
+
+def _told_apart(fields: dict[str, str | None], said: str) -> str | None:
+    """Of a record's fields giving one type, the one whose own words `said` names alone: the words its documentation
+    leads with past those all of theirs lead with. None for a type one field gives, or where `said` names none of the
+    fields' own words, or more than one."""
+    if len(fields) < 2:
+        return None
+    leads = {field: _lead(documentation).split() for field, documentation in fields.items()}
+    common = 0
+    while all(len(words) > common for words in leads.values()) \
+            and len({words[common] for words in leads.values()}) == 1:
+        common += 1
+    named = [field for field, words in leads.items()
+             if words[common:] and re.search(rf"(?<![\w-]){re.escape(' '.join(words[common:]))}(?![\w-])", said)]
+    return named[0] if len(named) == 1 else None
 
 
 def with_record_through(resources: list[dict], formats: dict[str, str], reached: dict[str, dict[str, list[str]]],
@@ -6264,6 +6318,7 @@ def entry_for(operation: str, upstream: dict, formats: dict[str, str], models: d
         if required:
             name = operation.split(":", 1)[1]
             resources = with_record_through(resources, formats, record_reached(models, name, types), required)
+            resources = record_described(models, name, resources, types)
             resources = with_lookup_find(resources, types, formats,
                                          {**prefixed_record_keys(models, name), **record_lookup_keys(models, name),
                                           **lookup_keys(models, name)}, required, operation)
