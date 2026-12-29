@@ -1,6 +1,5 @@
 package io.floci.aws.services.emr;
 
-import io.floci.aws.services.emrserverless.EmrServerlessSparkRunner;
 import io.floci.aws.testing.ParallelLocks;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -8,13 +7,11 @@ import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
 
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -58,14 +55,7 @@ class EmrLivyTest {
     @Test
     void overHttpsTheServersLivyConfNamesTheKeyStoreItsNodesSslServerXmlNamesBeforeTheClustersOwn(@TempDir Path folder)
             throws Exception {
-        Map<String, String> server = new LinkedHashMap<>();
-        server.put("ssl.server.keystore.type", "jks");
-        server.put("ssl.server.keystore.location", "/usr/share/aws/emr/security/conf/keystore.jks");
-        server.put("ssl.server.keystore.password", "store-password");
-        server.put("ssl.server.keystore.keypassword", "key-password");
-        server.put("ssl.server.truststore.location", "/usr/share/aws/emr/security/conf/truststore.jks");
-        server.put("ssl.server.truststore.password", "trust-password");
-        Files.write(folder.resolve("ssl-server.xml"), EmrTlsCertificates.siteFile(server));
+        ServerCommandFixture.writeSslServer(folder, "store-password");
         // The cluster's livy-conf names a key store of its own, which wins.
         Map<String, String> livyConf = Map.of("livy.keystore", "/home/hadoop/own.jks");
 
@@ -84,28 +74,11 @@ class EmrLivyTest {
     // ssl-server.xml, its own folders and a Livy whose livy-server does nothing in place of the image's.
     private static List<String> livyConf(Path folder, Map<String, String> variables)
             throws IOException, InterruptedException {
-        Path home = folder.resolve("livy");
-        Files.createDirectories(home.resolve("conf"));
-        Files.createDirectories(home.resolve("bin"));
-        Files.writeString(home.resolve("conf/log4j.properties.template"), "log4j.rootCategory=INFO, console\n");
-        Files.writeString(home.resolve("bin/livy-server"), "#!/bin/sh\n");
-        assertTrue(home.resolve("bin/livy-server").toFile().setExecutable(true));
-        String sslServer = EmrServerlessSparkRunner.HADOOP_CONF + "/ssl-server.xml";
-        assertTrue(EmrLivy.SERVER_COMMAND.contains(sslServer));
+        Path home = ServerCommandFixture.home(folder, "livy", List.of("conf/log4j.properties.template"),
+                "bin/livy-server");
         Path conf = folder.resolve("conf");
-        Path command = folder.resolve(EmrLivy.COMMAND_NAME);
-        Files.writeString(command, EmrLivy.SERVER_COMMAND.replace(sslServer, folder.resolve("ssl-server.xml")
-                .toString()).replace("/tmp/floci-livy-conf", conf.toString())
-                .replace("/tmp/floci-livy-logs", folder.resolve("logs").toString())
-                .replace(EmrLivy.HOME, home.toString()));
-        ProcessBuilder builder = new ProcessBuilder("bash", command.toString()).redirectErrorStream(true);
-        builder.environment().put("SPARK_CONF_DIR", folder.resolve("spark").toString());
-        builder.environment().put("HADOOP_CONF_DIR", folder.resolve("hadoop").toString());
-        builder.environment().putAll(variables);
-        Process process = builder.start();
-        String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
-        assertTrue(process.waitFor(30, TimeUnit.SECONDS));
-        assertEquals(0, process.exitValue(), output);
+        ServerCommandFixture.run(folder, EmrLivy.SERVER_COMMAND, Map.of("/tmp/floci-livy-conf", conf.toString(),
+                "/tmp/floci-livy-logs", folder.resolve("logs").toString(), EmrLivy.HOME, home.toString()), variables);
         return Files.readAllLines(conf.resolve("livy.conf"));
     }
 
