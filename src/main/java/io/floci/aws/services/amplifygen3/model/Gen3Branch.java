@@ -1,0 +1,61 @@
+package io.floci.aws.services.amplifygen3.model;
+
+import io.quarkus.runtime.annotations.RegisterForReflection;
+import tools.jackson.databind.JsonNode;
+
+import java.util.List;
+
+/**
+ * A branch of an environment, which has a database of its own.
+ *
+ * @param id        what the container and the data of its database are named after, unlike that of any other branch
+ * @param gitBranch the Git branch it was made for, or null
+ * @param createdAt in seconds since the epoch
+ * @param database  the database settings that the deployments applied, or null before the first has
+ * @param keys      its publishable keys in the order they were made. The last one is that of new deployments.
+ */
+@RegisterForReflection
+public record Gen3Branch(String accountId, String region, String appName, String environmentName, String name,
+                         String arn, String id, String gitBranch, double createdAt, String status, JsonNode database,
+                         List<Key> keys) {
+
+    public static final String CREATING = "CREATING";
+    public static final String READY = "READY";
+    public static final String FAILED_TO_CREATE = "FAILED_TO_CREATE";
+
+    /** A publishable key. The times are in seconds since the epoch. */
+    @RegisterForReflection
+    public record Key(String id, String value, String status, double createdAt, double updatedAt) {
+
+        public static final String ACTIVE = "ACTIVE";
+        public static final String INACTIVE = "INACTIVE";
+
+        public boolean active() {
+            return ACTIVE.equals(status);
+        }
+
+        public Key revoked(double now) {
+            return new Key(id, value, INACTIVE, createdAt, now);
+        }
+    }
+
+    public Gen3Branch {
+        // One that an earlier version stored has none.
+        keys = keys == null ? List.of() : List.copyOf(keys);
+    }
+
+    public Gen3Branch as(String changed) {
+        return new Gen3Branch(accountId, region, appName, environmentName, name, arn, id, gitBranch, createdAt, changed,
+                database, keys);
+    }
+
+    public Gen3Branch withDatabase(JsonNode changed) {
+        return new Gen3Branch(accountId, region, appName, environmentName, name, arn, id, gitBranch, createdAt, status,
+                changed, keys);
+    }
+
+    public Gen3Branch withKeys(List<Key> changed) {
+        return new Gen3Branch(accountId, region, appName, environmentName, name, arn, id, gitBranch, createdAt, status,
+                database, changed);
+    }
+}

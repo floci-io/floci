@@ -242,7 +242,8 @@ public class Gen3Aliases {
         String name = Gen3Settings.CUSTOM.equals(environment.type()) ? "env-" + environment.name()
                 : environment.name();
         return new Gen3Alias(deployment.accountId(), deployment.region(), deployment.appName(), environment.name(),
-                name, environment.arn() + "/alias/" + name, host(deployment.appName(), environment),
+                name, environment.arn() + "/alias/" + name,
+                promised(deployment, environment).orElseGet(() -> host(deployment, environment)),
                 deployment.id(), Gen3Settings.preset(environment.settings()), null, deployment.endedAt(),
                 deployment.endedAt(), null);
     }
@@ -250,8 +251,7 @@ public class Gen3Aliases {
     /** AWS documents neither name. Floci's have the branch or the number in them, as far as a host name has room. */
     private Gen3Alias created(Gen3Deployment deployment, Gen3Environment environment, Preview preview) {
         boolean branch = Preview.BRANCH.equals(preview.type());
-        String label = (branch ? preview.source() : "pr-" + preview.source()).toLowerCase(Locale.ROOT)
-                .replaceAll("[^a-z0-9]+", "-").replaceAll("^-|-$", "");
+        String label = label(branch ? preview.source() : "pr-" + preview.source());
         String name = branch ? "branch-" + shortened(label, MAX_NAME) : label;
         while (name.endsWith("-") || named(deployment.region(), deployment.appName(), environment.name(), name)
                 .isPresent()) {
@@ -267,15 +267,35 @@ public class Gen3Aliases {
                 deployment.endedAt(), deployment.endedAt(), preview);
     }
 
-    private static String shortened(String text, int length) {
+    /** What of the name of a Git branch can be part of a host name or of an ARN. */
+    static String label(String source) {
+        return source.toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9]+", "-").replaceAll("^-|-$", "");
+    }
+
+    static String shortened(String text, int length) {
         return text.length() <= length ? text : text.substring(0, length).replaceAll("-$", "");
     }
 
+    /** The host of the environment's alias, which the first deployment is built with before there is one. */
+    String hostOf(Gen3Deployment deployment, Gen3Environment environment) {
+        return current(deployment.region(), deployment.appName(), environment.name()).map(Gen3Alias::host)
+                .orElseGet(() -> host(deployment, environment));
+    }
+
+    /** The host that the first deployment was built with, unless another alias got it meanwhile. */
+    private Optional<String> promised(Gen3Deployment deployment, Gen3Environment environment) {
+        return deployment.backend() == null || Gen3Settings.PREVIEW.equals(environment.type()) ? Optional.empty()
+                : Optional.ofNullable(deployment.variables().get(Gen3ApiKeys.APP_VARIABLE))
+                        .map(variable -> variable.value().substring("https://".length()))
+                        .filter(host -> store.aliasOfHost(host).isEmpty());
+    }
+
     /** Production has the app's own name, unless an app of another Region or account has it already. */
-    private String host(String appName, Gen3Environment environment) {
+    private String host(Gen3Deployment deployment, Gen3Environment environment) {
+        String appName = deployment.appName();
         boolean production = Gen3Settings.PRODUCTION.equals(environment.type());
         String host = production ? hostOf(appName) : null;
-        while (host == null || store.aliasOfHost(host).isPresent()) {
+        while (host == null || store.aliasOfHost(host).isPresent() || store.isPromised(host, deployment)) {
             host = hostOf(production ? appName + "-" + suffix() : environment.name() + "-" + suffix() + "--" + appName);
         }
         return host;

@@ -1611,6 +1611,62 @@ def test_a_record_names_the_types_it_links_beside_the_id_a_request_names_it_by(t
     assert r.with_record_through([], MEMBERSHIP_FORMATS, reached, {"Group", "User"}) == []
 
 
+def peering_record_model(documentation):
+    string = {"shape": "String"}
+    side = {"VpcId": string, "OwnerId": string, "Region": string}
+    return {"metadata": {"protocol": "ec2", "apiVersion": "2016-11-15"},
+            "operations": {"AcceptPeering": {"input": {"shape": "AcceptPeeringIn"}, "documentation": documentation}},
+            "shapes": {
+                "String": {"type": "string"},
+                "AcceptPeeringIn": {"type": "structure", "members": {"PeeringId": string}},
+                "Peering": {"type": "structure", "members": {
+                    "PeeringId": string,
+                    "AccepterVpcInfo": {"shape": "VpcInfo",
+                                        "documentation": "<p>Information about the accepter VPC. CIDR blocks are "
+                                                         "returned once active.</p>"},
+                    "RequesterVpcInfo": {"shape": "VpcInfo",
+                                         "documentation": "<p>Information about the requester VPC.</p>"}}},
+                "VpcInfo": {"type": "structure", "members": side}}}
+
+
+PEERING_RECORD_FORMATS = {"peering": "arn:${Partition}:svc:${Region}:${Account}:peering/${PeeringId}",
+                          "vpc": "arn:${Partition}:svc:${Region}:${Account}:vpc/${VpcId}"}
+
+
+def test_a_type_a_record_gives_in_two_fields_is_the_one_the_operations_documentation_names(tmp_path):
+    types = ["peering", "vpc"]
+    named = [{"type": "peering", "fill": {"PeeringId": "PeeringId"}}]
+
+    def through(documentation):
+        data = tmp_path / str(len(list(tmp_path.iterdir())))
+        write_models(data, {"svc": peering_record_model(documentation)})
+        models = r.load_models(data, {"svc"})
+        reached = r.record_reached(models, "AcceptPeering", types)
+        assert reached == {"PeeringId": {"peering": ["vpc"]}}
+        return r.record_described(models, "AcceptPeering",
+                                  r.with_record_through(named, PEERING_RECORD_FORMATS, reached, {"vpc"}), types)
+
+    # AcceptVpcPeeringConnection's documentation names the accepter VPC, the words AccepterVpcInfo's documentation
+    # leads with past those both sides' lead with ("information about the"), and not the requester VPC.
+    assert through("<p>You must accept the connection in the Region of the accepter VPC. If the requester allows "
+                   "it, so does the accepter VPC.</p>") == named + [
+        {"types": ["vpc"], "through": "PeeringId", "described": "AccepterVpcInfo"}]
+    # Naming both sides, or neither, tells none apart, and the VPC stays named by every field giving one.
+    assert through("<p>Either the accepter VPC or the requester VPC.</p>") == named + [
+        {"types": ["vpc"], "through": "PeeringId"}]
+    assert through("<p>Accepts a peering request.</p>") == named + [{"types": ["vpc"], "through": "PeeringId"}]
+    # A type the record gives in one field needs no telling apart.
+    model = peering_record_model("<p>In the Region of the accepter VPC.</p>")
+    del model["shapes"]["Peering"]["members"]["RequesterVpcInfo"]
+    data = tmp_path / "one"
+    write_models(data, {"svc": model})
+    models = r.load_models(data, {"svc"})
+    rows = r.with_record_through(named, PEERING_RECORD_FORMATS, r.record_reached(models, "AcceptPeering", types),
+                                 {"vpc"})
+    assert r.record_described(models, "AcceptPeering", rows, types) == named + [
+        {"types": ["vpc"], "through": "PeeringId"}]
+
+
 def test_a_lookup_finds_the_type_whose_id_it_returns_by_what_its_request_names(tmp_path):
     # GetGroupMembershipId returns the id of the membership of its GroupId and MemberId.UserId.
     write_models(tmp_path, {"svc": membership_model()})
@@ -1875,9 +1931,9 @@ def test_the_vendored_table_checks_a_create_read_through_its_targets_on_what_it_
     assert flow_logs["resources"] == [{"type": "vpc-flow-log", "fill": {}, "made": True, "apis": ["ec2/2016-11-15"]}]
     assert "vpc-flow-log" not in flow_logs["targets"]["prefixes"]
     # No other operation read through its targets makes anything: a type its targets read is named. Outside
-    # `ID_TARGETS` an id list stands beside the request's named resources, which the entry keeps.
+    # EC2 an id list stands beside the request's named resources, which the entry keeps.
     makers = [operation for operation, entry in table.items() if "targets" in entry and entry["resources"]
-              and r.namespace_of(operation) in r.ID_TARGETS]
+              and r.namespace_of(operation) == "ec2"]
     assert makers == ["ec2:CreateFlowLogs"]
 
 
@@ -3423,7 +3479,7 @@ def ec2_entry(operation: str, types: list[str], formats: dict[str, str], ec2: di
     """The entry of an EC2 operation that is its own action, with the id prefixes the model's documentation gives."""
     action, models = "ec2:" + operation, {"ec2": ec2}
     return r.entry_for(action, {"action": action, "types": types}, formats, models,
-                       r.namespace_id_prefixes("ec2", models))
+                       r.namespace_id_prefixes("ec2", models, tuple(formats)))
 
 
 def test_create_vpc_reads_the_new_vpc_and_each_optional_pool():
@@ -3548,7 +3604,6 @@ def test_every_namespace_read_gives_the_keys_a_member_of_its_types_shape_names(m
             "shape": "Boolean"}}},
         "String": {"type": "string"}, "Boolean": {"type": "boolean"}}}
     monkeypatch.setattr(r, "load_models", lambda data, clients: {"ram": model})
-    monkeypatch.setattr(r, "ID_TARGETS", {"ec2": ()})
     monkeypatch.setattr(r, "RECORD_KEY_SOURCES", {})
     monkeypatch.setattr(r, "ROW_KEY_SOURCES", ())
     document = {"Name": "ram", "ConditionKeys": [], "Resources": [
@@ -3671,11 +3726,7 @@ def test_an_arn_key_no_member_names_is_the_member_botocore_documents_as_the_arn_
     expected = {"ecs": {"service-deployment": {"ecs:cluster": {"member": "clusterArn"},
                                                "ecs:PlacementGroup": {"member": "hostArn"}}}}
     assert r.resource_keys([document], Path("."), {"ecs": ["ecs"]}) == expected
-    # In a namespace STRUCTURE_KEYS opts in, the member holding the ARN goes before a structure's reading.
-    monkeypatch.setattr(r, "STRUCTURE_KEYS", ("ecs",))
-    assert r.resource_keys([document], Path("."), {"ecs": ["ecs"]}) == expected
     # Two members documented as one type's ARN name none of them.
-    monkeypatch.setattr(r, "STRUCTURE_KEYS", ())
     members = model["shapes"]["ServiceDeployment"]["members"]
     members["hostClusterArn"] = documented("The ARN of the cluster that hosts it.")
     assert r.resource_keys([document], Path("."), {"ecs": ["ecs"]}) == {
@@ -4101,11 +4152,6 @@ def test_structure_keys_fill_another_types_arn_from_the_structure_the_key_begins
         "ec2:AccepterVpc": {"member": "AccepterVpcInfo", "arn": "vpc", "fill": PEERING_FILL},
         "ec2:RequesterVpc": {"member": "RequesterVpcInfo", "arn": "vpc", "fill": PEERING_FILL},
         "ec2:VpcPeeringConnectionID": {"member": "VpcPeeringConnectionId"}}}}
-    # A namespace not opted in reads no structure.
-    monkeypatch.setattr(r, "STRUCTURE_KEYS", ())
-    assert r.resource_keys([PEERING_DOCUMENT], Path("."), {"ec2": ["ec2"]}) == {"ec2": {"vpc-peering-connection": {
-        "ec2:VpcPeeringConnectionID": {"member": "VpcPeeringConnectionId"}}}}
-    monkeypatch.setattr(r, "STRUCTURE_KEYS", ("ec2",))
     # A structure no member of which is documented as an account's id fills no ARN, and the key is left out.
     undocumented = copy.deepcopy(PEERING_SHAPES)
     del undocumented["VpcInfo"]["members"]["OwnerId"]["documentation"]
@@ -4191,7 +4237,6 @@ def test_a_ram_key_of_a_thing_with_the_specified_name_reads_the_member_documente
             "owningAccountId": with_documentation("The ID of the account that owns the resource share.", "String")}},
         "String": {"type": "string"}}}
     monkeypatch.setattr(r, "load_models", lambda data, clients: {"ram": model})
-    monkeypatch.setattr(r, "ID_TARGETS", {"ec2": ()})
     monkeypatch.setattr(r, "RECORD_KEY_SOURCES", {})
     rows = tmp_path / "ram-condition-keys.json"
     rows.write_text(json.dumps({"keys": [{"key": "ram:ResourceShareName", "thing": "resource share",
@@ -4284,9 +4329,6 @@ def test_an_arn_key_naming_another_type_with_no_structure_reads_that_types_id(mo
     assert r.resource_keys([PARENT_DOCUMENT], Path("."), {"ec2": ["ec2"]}) == {"ec2": {
         "snapshot": {"ec2:ParentVolume": {"member": "VolumeId", "arn": "volume"}},
         "volume": {"ec2:ParentSnapshot": {"member": "SnapshotId", "arn": "snapshot"}}}}
-    # A namespace not opted in reads neither.
-    monkeypatch.setattr(r, "STRUCTURE_KEYS", ())
-    assert r.resource_keys([PARENT_DOCUMENT], Path("."), {"ec2": ["ec2"]}) == {}
 
 
 def peering_create_model(request_members):
@@ -4394,8 +4436,10 @@ def test_vpc_endpoint_prefix_remains_unknown_when_botocore_has_none():
     ec2["shapes"]["VpcEndpointId"] = {"type": "string"}
     ec2["shapes"]["VpcEndpointIdList"] = {"type": "list", "member": {"shape": "VpcEndpointId"}}
     assert r.id_prefixes({"ec2": ec2}, ("vpc-endpoint",)) == {}
-    assert r.namespace_id_prefixes("ec2", {"ec2": ec2}) == {}
-    assert r.namespace_id_prefixes("other", {"ec2": ec2}) is None
+    assert r.namespace_id_prefixes("ec2", {"ec2": ec2}, ("vpc-endpoint",)) == {}
+    # A namespace whose client speaks no EC2 protocol is not read by id.
+    other = model({"DescribeVpcEndpoints": {"VpcEndpointIds": "Strings"}})
+    assert r.namespace_id_prefixes("other", {"other": other}, ("vpc-endpoint",)) is None
 
 
 def test_id_targets_reject_unknown_types_ambiguous_prefixes_and_malformed_members():
@@ -4465,7 +4509,7 @@ def test_send_command_checks_the_instances_it_names_beside_its_document():
 def test_outside_the_covered_namespaces_only_two_operations_list_resources_by_id():
     table = json.loads(r.OUTPUT.read_text())["operations"]
     assert [operation for operation, entry in table.items()
-            if "targets" in entry and r.namespace_of(operation) not in r.ID_TARGETS] == [
+            if "targets" in entry and r.namespace_of(operation) != "ec2"] == [
         "ssm:DescribeInstancePatchStates", "ssm:SendCommand"]
 
 
@@ -5350,6 +5394,37 @@ def test_ec2_query_names_follow_model_serialization_and_only_read_resource_membe
     ec2["metadata"]["protocol"] = "query"
     assert r.ec2_query_members("ec2:CreateNetworkInterface", {"ec2": ec2}, {"Groups"}) == {}
 
+
+
+def test_a_filled_member_botocore_documents_as_several_values_separated_by_commas_is_read_separated():
+    ec2 = model({"CreateFleet": {"Configs": "Configs", "SubnetId": "String", "ImageId": "String"}}, "ec2")
+    ec2["shapes"].update({
+        "Configs": {"type": "list", "member": {"shape": "Config"}},
+        "Config": {"type": "structure", "members": {"Overrides": {"shape": "Overrides"}}},
+        "Overrides": {"type": "list", "member": {"shape": "Override"}},
+        "Override": {"type": "structure", "members": {"SubnetId": {"shape": "String", "documentation": (
+            "<p>The IDs of the subnets in which to launch the instances. Separate multiple subnet IDs using commas "
+            "(for example, <code>subnet-1234abcdeexample1, subnet-0987cdef6example2</code>).</p>")}}}})
+    members = ec2["shapes"]["CreateFleetIn"]["members"]
+    members["SubnetId"]["documentation"] = ("<p>The IDs of the subnets. To specify multiple subnets, separate them "
+                                            "using commas; for example, \"subnet-1, subnet-2\".</p>")
+    members["ImageId"]["documentation"] = "<p>The ID of the AMI.</p>"
+    resources = [{"type": "subnet", "fill": {"SubnetId": "Configs[].Overrides[].SubnetId"}},
+                 {"type": "subnet", "fill": {"SubnetId": "SubnetId"}},
+                 {"type": "image", "fill": {"ImageId": "ImageId"}}]
+    assert r.separated_members("ec2:CreateFleet", {"ec2": ec2}, resources) == {
+        "Configs[].Overrides[].SubnetId": ",", "SubnetId": ","}
+    # A member no resource fills from is not read, documented so or not.
+    assert r.separated_members("ec2:CreateFleet", {"ec2": ec2}, resources[2:]) == {}
+
+
+def test_separated_members_are_paths_a_resource_of_the_operation_fills_from_with_a_comma():
+    document = good_document()
+    document["operations"]["svc:B"]["separated"] = {"Names[]": ","}
+    assert r.validate(document) == []
+    for separated in ({"Other": ","}, {"Names[]": ";"}, {}, ["Names[]"]):
+        document["operations"]["svc:B"]["separated"] = separated
+        assert any("separated" in problem for problem in r.validate(document)), separated
 
 
 def launch_model() -> dict:
@@ -7182,20 +7257,21 @@ def test_a_reference_prefix_joins_botocores_without_making_a_typed_list(monkeypa
     source.write_text(json.dumps(reference_endpoint_source()))
     monkeypatch.setattr(r, "ID_EXAMPLE_SOURCES", {"ec2": source})
     monkeypatch.setattr(r, "namespace_id_prefixes", lambda *args: {"instance": "i-"})
-    found = r.documented_id_prefixes("ec2", reference_endpoint_model())
+    found = r.documented_id_prefixes("ec2", reference_endpoint_model(), ("instance", "vpc-endpoint"))
     assert found.prefixes == {"instance": "i-", "vpc-endpoint": "vpce-"}
     assert found.typed == frozenset({"instance"})
     monkeypatch.setattr(r, "namespace_id_prefixes", lambda *args: {"vpc-endpoint": "other-"})
     with pytest.raises(ValueError, match="disagree"):
-        r.documented_id_prefixes("ec2", reference_endpoint_model())
+        r.documented_id_prefixes("ec2", reference_endpoint_model(), ("instance", "vpc-endpoint"))
 
 
 def test_the_vendored_ec2_examples_give_tag_calls_the_endpoint_prefix_and_leave_endpoint_deletion_typed():
     data, _ = r.resolve_botocore_data(None)
     models = r.load_models(data, {"ec2"})
     examples = r.load_examples(data, {"ec2"})
-    known = r.namespace_id_prefixes("ec2", models, examples)
-    merged = r.documented_id_prefixes("ec2", models, examples)
+    kinds = tuple(json.loads(r.OUTPUT.read_text(encoding="utf-8"))["arnFormats"]["ec2"])
+    known = r.namespace_id_prefixes("ec2", models, kinds, examples)
+    merged = r.documented_id_prefixes("ec2", models, kinds, examples)
     assert "vpc-endpoint" not in known
     assert merged.prefixes["vpc-endpoint"] == "vpce-"
     formats = {"vpc-endpoint": "arn:${Partition}:ec2:${Region}:${Account}:vpc-endpoint/${VpcEndpointId}"}

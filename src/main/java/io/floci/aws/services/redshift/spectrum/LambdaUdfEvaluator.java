@@ -295,13 +295,17 @@ public class LambdaUdfEvaluator {
         backend.execute(CREATE_CACHE_GUARD_TRIGGER_SQL);
         truncateCache(backend);
 
-        String user = backend.queryString(CURRENT_USER_SQL).orElse(DEFAULT_USER);
+        Optional<String> currentUser = backend.queryString(CURRENT_USER_SQL);
+        String user = currentUser.orElse(DEFAULT_USER);
+        // A role is assumed for the user running the statement, whom SET SESSION AUTHORIZATION can make another than
+        // the one that logged in; one the backend does not name leaves the session's.
+        SpectrumSession running = currentUser.map(session::withDatabaseUser).orElse(session);
         long queryId = nextQueryId.incrementAndGet();
 
         if (backend.usesSubtransactionCollect()) {
             BackendSql.RawParameters effectiveRaw = rawParameters != null ? rawParameters
                     : (parameters == null || parameters.isEmpty() ? null : textRawParameters(parameters));
-            prepareWithSubtransaction(sql, session, backend, effectiveRaw, clusterRegion, user, queryId);
+            prepareWithSubtransaction(sql, running, backend, effectiveRaw, clusterRegion, user, queryId);
             return true;
         }
 
@@ -313,7 +317,7 @@ public class LambdaUdfEvaluator {
                 backend.execute(SET_EXECUTE_MODE_SQL);
                 return true;
             }
-            invokeAndCache(pending, session, backend, clusterRegion, user, queryId);
+            invokeAndCache(pending, running, backend, clusterRegion, user, queryId);
         }
         throw new SpectrumSqlException("54001",
                 "External function evaluation exceeded maximum nesting depth (" + MAX_ROUNDS + ")");

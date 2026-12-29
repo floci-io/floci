@@ -195,7 +195,7 @@ public class SpectrumQueryPreparation {
     }
 
     private static RedshiftMlInvoker unconfiguredMlInvoker() {
-        return new RedshiftMlInvoker(null, null) {
+        return new RedshiftMlInvoker(null, null, null) {
             @Override
             public List<String> invoke(ModelBinding model, SpectrumSession session, String clusterRegion,
                                        List<List<String>> rows) {
@@ -205,7 +205,7 @@ public class SpectrumQueryPreparation {
     }
 
     private static LambdaUdfInvoker unconfiguredUdfInvoker() {
-        return new LambdaUdfInvoker(null, null, null, null, null, null) {
+        return new LambdaUdfInvoker(null, null, null, null) {
             @Override
             public List<String> invoke(ExternalFunctionBinding function, SpectrumSession session, String clusterRegion,
                                        String user, long queryId, List<List<String>> rows) {

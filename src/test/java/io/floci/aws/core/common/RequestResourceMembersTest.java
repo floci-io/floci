@@ -290,6 +290,33 @@ class RequestResourceMembersTest {
     }
 
     /**
+     * A member botocore documents as giving several values separated by commas is read with that separator on each
+     * resource filled from it; a separator other than a comma, or a member no resource fills from, is refused.
+     */
+    @Test
+    void separatedMembersAreReadOnTheResourcesFilledFromThem() throws Exception {
+        ObjectNode document = (ObjectNode) MAPPER.readTree("""
+                {
+                  "namespaces": {"ec2": ["ec2"]},
+                  "arnFormats": {"ec2": {"subnet": "arn:${Partition}:ec2:${Region}:${Account}:subnet/${SubnetId}"}},
+                  "operations": {"ec2:CreateFleet": {"resources": [
+                    {"type": "subnet", "fill": {"SubnetId": "LaunchTemplateConfigs[].Overrides[].SubnetId"}}],
+                    "separated": {"LaunchTemplateConfigs[].Overrides[].SubnetId": ","}}}
+                }
+                """);
+        Resource subnet = parse(document.toString()).operations().get("ec2:CreateFleet").getFirst();
+        assertEquals(Map.of("LaunchTemplateConfigs[].Overrides[].SubnetId", ","), subnet.separated());
+        for (String separated : List.of("{\"LaunchTemplateConfigs[].Overrides[].SubnetId\":\";\"}",
+                "{\"LaunchTemplateConfigs[].Overrides[].ImageId\":\",\"}")) {
+            ObjectNode changed = document.deepCopy();
+            ((ObjectNode) changed.path("operations").path("ec2:CreateFleet")).set("separated",
+                    MAPPER.readTree(separated));
+            IllegalStateException failure = assertThrows(IllegalStateException.class, () -> parse(changed.toString()));
+            assertTrue(failure.getMessage().contains("separated members"), failure.getMessage());
+        }
+    }
+
+    /**
      * A structure key's fill gives the field of each variable of its ARN type's format but the partition, and a
      * create's made resource keys are structure keys of the type it makes, each parameter filling one of the key's
      * variables; anything else is refused.

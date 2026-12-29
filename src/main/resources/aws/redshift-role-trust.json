@@ -4,11 +4,14 @@
       "https://docs.aws.amazon.com/redshift/latest/mgmt/authorizing-redshift-service-database-users.html",
       "https://docs.aws.amazon.com/redshift/latest/mgmt/authorizing-redshift-service-regions.html",
       "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-authentication-access-control.html",
-      "https://docs.aws.amazon.com/redshift/latest/mgmt/serverless-security-other-services.html"
+      "https://docs.aws.amazon.com/redshift/latest/mgmt/serverless-security-other-services.html",
+      "https://docs.aws.amazon.com/redshift/latest/mgmt/toc-contents.json",
+      "https://docs.aws.amazon.com/redshift/latest/dg/toc-contents.json",
+      "https://aws.amazon.com/blogs/big-data/enrich-standardize-and-translate-streaming-data-in-amazon-redshift-with-generative-ai/"
     ],
     "fetcher": "tools/aws/fetch_redshift_role_trust.py",
-    "retrieved": "2026-12-27",
-    "note": "What Amazon Redshift assumes an IAM role with, from its Management Guide: the action its trust policies allow, the request member holding the external ID, the service principal naming a Region, and, by the service of the cluster's or the workgroup's ARN, the principals a role for it trusts and the ARN of a database user its external ID is."
+    "retrieved": "2026-12-29",
+    "note": "What Amazon Redshift assumes an IAM role with, from its Management Guide: the action its trust policies allow, the request member holding the external ID, the service principal naming a Region, and, by the service of the cluster's or the workgroup's ARN, the principals a role for it trusts and the ARN of a database user its external ID is; and every paragraph of every page the Management Guide's and the Database Developer Guide's tables of contents list that names an action in code, copied as it stands with its page, section and actions; and each paragraph giving the permission a role needs for a command, with the command, the action and the resource it names; and each action a policy of AWS's posts allows before the SQL statement run with the role, with the command of the statement and the resource of the policy."
   },
   "action": "sts:AssumeRole",
   "externalIdMember": "ExternalId",
@@ -27,5 +30,3529 @@
       ],
       "externalId": "arn:aws:redshift:${region}:${account-id}:dbuser:serverless-${account-id}-${workgroup-id}/${user-name}"
     }
-  }
+  },
+  "statements": [
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/identity-center-authentication.html",
+      "section": "identity-center-auth-prerequisites",
+      "title": "Prerequisites",
+      "text": "For provisioned clusters: redshift:GetIdentityCenterAuthToken on cluster ARNs (format: arn:aws:redshift:region:account:cluster:cluster-name )",
+      "actions": [
+        "redshift:GetIdentityCenterAuthToken"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/identity-center-authentication.html",
+      "section": "identity-center-auth-prerequisites",
+      "title": "Prerequisites",
+      "text": "For serverless workgroups: redshift-serverless:GetIdentityCenterAuthToken on workgroup ARNs (format: arn:aws:redshift-serverless:region:account:workgroup/workgroup-name )",
+      "actions": [
+        "redshift-serverless:GetIdentityCenterAuthToken"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/identity-center-authentication.html",
+      "section": "identity-center-auth-iam-api-permissions",
+      "title": "API permissions",
+      "text": "redshift:GetIdentityCenterAuthToken on cluster ARNs (format: arn:aws:redshift:region:account:cluster:cluster-name )",
+      "actions": [
+        "redshift:GetIdentityCenterAuthToken"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/identity-center-authentication.html",
+      "section": "identity-center-auth-iam-api-permissions",
+      "title": "API permissions",
+      "text": "redshift-serverless:GetIdentityCenterAuthToken on workgroup ARNs (format: arn:aws:redshift-serverless:region:account:workgroup/workgroup-name )",
+      "actions": [
+        "redshift-serverless:GetIdentityCenterAuthToken"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/behavior-changes.html",
+      "section": "kms-permission-serverless-aug2026",
+      "title": "AWS KMS key permission enforcement for Amazon Redshift Serverless APIs after August 17, 2026",
+      "text": "CreateWorkgroup , RestoreFromSnapshot , RestoreFromRecoveryPoint \u2013 require kms:Encrypt , kms:GenerateDataKey , kms:CreateGrant , and kms:Decrypt .",
+      "actions": [
+        "kms:Encrypt",
+        "kms:GenerateDataKey",
+        "kms:CreateGrant",
+        "kms:Decrypt"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/behavior-changes.html",
+      "section": "kms-permission-serverless-aug2026",
+      "title": "AWS KMS key permission enforcement for Amazon Redshift Serverless APIs after August 17, 2026",
+      "text": "RestoreTableFromSnapshot , RestoreTableFromRecoveryPoint \u2013 require kms:Decrypt .",
+      "actions": [
+        "kms:Decrypt"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/document-history.html",
+      "section": "document-history",
+      "title": "Document history",
+      "text": "Updates to AmazonRedshiftServiceLinkedRolePolicy managed policy with permission lakeformation:GetDataAccess .",
+      "actions": [
+        "lakeformation:GetDataAccess"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/document-history.html",
+      "section": "document-history",
+      "title": "Document history",
+      "text": "Updates to AmazonRedshiftServiceLinkedRolePolicy managed policy with permissions glue:GetCatalog and glue:GetCatalogs .",
+      "actions": [
+        "glue:GetCatalog",
+        "glue:GetCatalogs"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/document-history.html",
+      "section": "document-history",
+      "title": "Document history",
+      "text": "Update to AmazonRedshiftServiceLinkedRolePolicy managed policy with permission servicequotas:GetServiceQuota to access AWS quotas or limits.",
+      "actions": [
+        "servicequotas:GetServiceQuota"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/document-history.html",
+      "section": "document-history",
+      "title": "Document history",
+      "text": "Updates to AmazonRedshiftQueryEditorV2FullAccess , AmazonRedshiftQueryEditorV2NoSharing , AmazonRedshiftQueryEditorV2ReadSharing , and AmazonRedshiftQueryEditorV2ReadWriteSharing managed policies with permissions redshift-serverless:ListNamespaces and redshift-serverless:ListWorkgroups .",
+      "actions": [
+        "redshift-serverless:ListNamespaces",
+        "redshift-serverless:ListWorkgroups"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/document-history.html",
+      "section": "document-history",
+      "title": "Document history",
+      "text": "Updates to AmazonRedshiftReadOnlyAccess managed policy with permission redshift:ListRecommendations to list Amazon Redshift Advisor recommendations.",
+      "actions": [
+        "redshift:ListRecommendations"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/document-history.html",
+      "section": "document-history",
+      "title": "Document history",
+      "text": "Updates to AmazonRedshiftServiceLinkedRolePolicy managed policy with permissions ec2:AssignIpv6Addresses and ec2:UnassignIpv6Addresses .",
+      "actions": [
+        "ec2:AssignIpv6Addresses",
+        "ec2:UnassignIpv6Addresses"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/document-history.html",
+      "section": "document-history",
+      "title": "Document history",
+      "text": "Updates to AmazonRedshiftQueryEditorV2NoSharing , AmazonRedshiftQueryEditorV2ReadSharing , and AmazonRedshiftQueryEditorV2ReadWriteSharing managed policies with permissions sqlworkbench:GetAutocompletionMetadata and sqlworkbench:GetAutocompletionResource .",
+      "actions": [
+        "sqlworkbench:GetAutocompletionMetadata",
+        "sqlworkbench:GetAutocompletionResource"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/document-history.html",
+      "section": "document-history",
+      "title": "Document history",
+      "text": "Updates to AmazonRedshiftDataFullAccess managed policy with permission redshift:GetClusterCredentialsWithIAM .",
+      "actions": [
+        "redshift:GetClusterCredentialsWithIAM"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/document-history.html",
+      "section": "document-history",
+      "title": "Document history",
+      "text": "Updates to AmazonRedshiftQueryEditorV2NoSharing , AmazonRedshiftQueryEditorV2ReadSharing , and AmazonRedshiftQueryEditorV2ReadWriteSharing managed policies with permission sqlworkbench:GetSchemaInference .",
+      "actions": [
+        "sqlworkbench:GetSchemaInference"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/document-history.html",
+      "section": "document-history",
+      "title": "Document history",
+      "text": "Updates to AmazonRedshiftQueryEditorV2NoSharing , AmazonRedshiftQueryEditorV2ReadSharing , and AmazonRedshiftQueryEditorV2ReadWriteSharing managed policies with permission sqlworkbench:AssociateNotebookWithTab .",
+      "actions": [
+        "sqlworkbench:AssociateNotebookWithTab"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-federated-db-roles.html",
+      "section": "redshift-iam-access-federated-db-roles-idp-principal",
+      "title": "Signing in using an identity provider",
+      "text": "sts:AssumeRoleWithSAML \u2013 Provides a mechanism for tying an enterprise identity store or directory to role-based AWS access.",
+      "actions": [
+        "sts:AssumeRoleWithSAML"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-federated-db-roles.html",
+      "section": "redshift-iam-access-federated-db-roles-idp-principal",
+      "title": "Signing in using an identity provider",
+      "text": "sts:TagSession \u2013 Permission to the tag-session action, on the identity provider principal.",
+      "actions": [
+        "sts:TagSession"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-federated-db-roles.html",
+      "section": "redshift-iam-access-federated-db-roles-iam-creds",
+      "title": "Signing in using IAM credentials",
+      "text": "tag:GetResources \u2013 Returns tagged resources associated with specified tags.",
+      "actions": [
+        "tag:GetResources"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-federated-db-roles.html",
+      "section": "redshift-iam-access-federated-db-roles-iam-creds",
+      "title": "Signing in using IAM credentials",
+      "text": "tag:GetTagKeys \u2013 Returns tag keys currently in use.",
+      "actions": [
+        "tag:GetTagKeys"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/serverless-migration.html",
+      "section": "serverless-migration-drivers-iam",
+      "title": "Connecting using IAM",
+      "text": "Ensure that your AWS identity has the correct IAM policy for the redshift-serverless:GetCredentials action. The following is an example IAM policy that grants the correct permissions to an AWS identity to connect to Amazon Redshift Serverless. For more information about IAM permissions, see Adding and removing IAM identity permissions in the IAM User Guide .",
+      "actions": [
+        "redshift-serverless:GetCredentials"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/metadata-discovery-querying.html",
+      "section": "metadata-discovery-querying-prerequisites",
+      "title": "Prerequisites",
+      "text": "Permission to find the cluster or the workgroup: redshift:DescribeClusters for provisioned clusters, or redshift-serverless:ListNamespaces and redshift-serverless:ListWorkgroups for serverless namespaces.",
+      "actions": [
+        "redshift:DescribeClusters",
+        "redshift-serverless:ListNamespaces",
+        "redshift-serverless:ListWorkgroups"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/metadata-discovery-querying.html",
+      "section": "metadata-discovery-querying-prerequisites",
+      "title": "Prerequisites",
+      "text": "Permission to run the query with the Amazon Redshift Data API: redshift-data:ExecuteStatement , redshift-data:DescribeStatement , and redshift-data:GetStatementResult , plus permission to get database credentials. For more information, see Choosing database authentication credentials when calling the Amazon Redshift Data API .",
+      "actions": [
+        "redshift-data:ExecuteStatement",
+        "redshift-data:DescribeStatement",
+        "redshift-data:GetStatementResult"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/data-api.html",
+      "section": "data-api-calling-considerations-authentication",
+      "title": "Choosing database authentication credentials when calling the Amazon Redshift Data API",
+      "text": "When connecting to a serverless workgroup, specify the workgroup name and database name. The database user name is derived from the IAM identity. For example, arn:iam::123456789012:user:foo has the database user name IAM:foo . Also, permission to call the redshift-serverless:GetCredentials operation is required.",
+      "actions": [
+        "redshift-serverless:GetCredentials"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/data-api.html",
+      "section": "data-api-calling-considerations-authentication",
+      "title": "Choosing database authentication credentials when calling the Amazon Redshift Data API",
+      "text": "When connecting to a cluster as an IAM identity, specify the cluster identifier and the database name. The database user name is derived from the IAM identity. For example, arn:iam::123456789012:user:foo has the database user name IAM:foo . Also, permission to call the redshift:GetClusterCredentialsWithIAM operation is required.",
+      "actions": [
+        "redshift:GetClusterCredentialsWithIAM"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/data-api.html",
+      "section": "data-api-calling-considerations-authentication",
+      "title": "Choosing database authentication credentials when calling the Amazon Redshift Data API",
+      "text": "When connecting to a cluster as a database user, specify the cluster identifier, the database name, and the database user name. Also, permission to call the redshift:GetClusterCredentials operation is required. For information about how to join database groups when connecting with this method, see Joining database groups when connecting to a cluster .",
+      "actions": [
+        "redshift:GetClusterCredentials"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-authentication-access-control.html",
+      "section": "cross-service-confused-deputy-prevention",
+      "title": "Cross-service confused deputy prevention",
+      "text": "We recommend using the aws:SourceArn and aws:SourceAccount global condition context keys in resource-based policies to limit the permissions that Amazon Redshift gives another service to the resource. If the aws:SourceArn value doesn't contain the account ID, such as an Amazon S3 bucket ARN, you must use both global condition context keys to limit permissions. If you use both global condition context keys and the aws:SourceArn value contains the account ID, the aws:SourceAccount value and the account in the aws:SourceArn value must use the same account ID when used in the same policy statement.",
+      "actions": [
+        "aws:SourceArn",
+        "aws:SourceAccount"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-authentication-access-control.html",
+      "section": "redshift-policy-resources.resource-permissions",
+      "title": "Amazon Redshift, Amazon Redshift Serverless, Amazon Redshift Data API, and Amazon Redshift query editor v2 access permissions",
+      "text": "You specify the actions in the policy's Action field, the resource value in the policy's Resource field, and conditions in the policy's Condition field. To specify an action for Amazon Redshift, use the redshift: prefix followed by the API operation name (for example, redshift:CreateCluster ).",
+      "actions": [
+        "redshift:CreateCluster"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-authentication-access-control.html",
+      "section": "redshift-iam-access-control-specify-actions",
+      "title": "Specifying policy elements: Actions, effects, resources, and principals",
+      "text": "Action \u2013 You use action keywords to identify resource operations that you want to allow or deny. For example, the redshift:DescribeClusters permission allows the user permissions to perform the Amazon Redshift DescribeClusters operation.",
+      "actions": [
+        "redshift:DescribeClusters"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-authentication-access-control.html",
+      "section": "redshift-policy-resources.specifying-conditions",
+      "title": "Specifying conditions in a policy",
+      "text": "To identify conditions where a permissions policy applies, include a Condition element in your IAM permissions policy. For example, you can create a policy that permits a user to create a cluster using the redshift:CreateCluster action, and you can add a Condition element to restrict that user to only create the cluster in a specific region. For details, see Using IAM policy conditions for fine-grained access control . For a list showing all of condition key values and the Amazon Redshift actions and resources that they apply to, see Amazon Redshift, Amazon Redshift Serverless, Amazon Redshift Data API, and Amazon Redshift query editor v2 access permissions .",
+      "actions": [
+        "redshift:CreateCluster"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-authentication-access-control.html",
+      "section": "redshift-policy-resources.conditions",
+      "title": "Using IAM policy conditions for fine-grained access control",
+      "text": "aws:RequestTag",
+      "actions": [
+        "aws:RequestTag"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-authentication-access-control.html",
+      "section": "redshift-policy-resources.conditions",
+      "title": "Using IAM policy conditions for fine-grained access control",
+      "text": "aws:ResourceTag",
+      "actions": [
+        "aws:ResourceTag"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-authentication-access-control.html",
+      "section": "redshift-policy-resources.conditions",
+      "title": "Using IAM policy conditions for fine-grained access control",
+      "text": "aws:TagKeys",
+      "actions": [
+        "aws:TagKeys"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-authentication-access-control.html",
+      "section": "redshift-policy-resources.conditions",
+      "title": "Using IAM policy conditions for fine-grained access control",
+      "text": "For a list of the API actions that support the redshift:RequestTag and redshift:ResourceTag condition keys, see Amazon Redshift, Amazon Redshift Serverless, Amazon Redshift Data API, and Amazon Redshift query editor v2 access permissions .",
+      "actions": [
+        "redshift:RequestTag",
+        "redshift:ResourceTag"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-authentication-access-control.html",
+      "section": "redshift-policy-resources.conditions",
+      "title": "Using IAM policy conditions for fine-grained access control",
+      "text": "redshift:DurationSeconds",
+      "actions": [
+        "redshift:DurationSeconds"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-authentication-access-control.html",
+      "section": "redshift-policy-resources.conditions",
+      "title": "Using IAM policy conditions for fine-grained access control",
+      "text": "redshift:DbName",
+      "actions": [
+        "redshift:DbName"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-authentication-access-control.html",
+      "section": "redshift-policy-resources.conditions",
+      "title": "Using IAM policy conditions for fine-grained access control",
+      "text": "redshift:DbUser",
+      "actions": [
+        "redshift:DbUser"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-authentication-access-control.html",
+      "section": "redshift-policy-resources.resource-permissions-example2",
+      "title": "Example 2: Restricting access by using the aws:RequestTag condition key",
+      "text": "Use the following IAM policy to let a user create an Amazon Redshift cluster only if the command to create the cluster includes a tag named usage and a tag value of production . The condition with aws:TagKeys and the ForAllValues modifier specifies that only the keys costcenter and usage can be specified in the request.",
+      "actions": [
+        "aws:TagKeys"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-secrets-manager-integration.html",
+      "section": "redshift-secrets-manager-integration-permissions",
+      "title": "Permissions required for AWS Secrets Manager integration",
+      "text": "secretsmanager:CreateSecret",
+      "actions": [
+        "secretsmanager:CreateSecret"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-secrets-manager-integration.html",
+      "section": "redshift-secrets-manager-integration-permissions",
+      "title": "Permissions required for AWS Secrets Manager integration",
+      "text": "secretsmanager:RotateSecret",
+      "actions": [
+        "secretsmanager:RotateSecret"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-secrets-manager-integration.html",
+      "section": "redshift-secrets-manager-integration-permissions",
+      "title": "Permissions required for AWS Secrets Manager integration",
+      "text": "secretsmanager:DescribeSecret",
+      "actions": [
+        "secretsmanager:DescribeSecret"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-secrets-manager-integration.html",
+      "section": "redshift-secrets-manager-integration-permissions",
+      "title": "Permissions required for AWS Secrets Manager integration",
+      "text": "secretsmanager:UpdateSecret",
+      "actions": [
+        "secretsmanager:UpdateSecret"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-secrets-manager-integration.html",
+      "section": "redshift-secrets-manager-integration-permissions",
+      "title": "Permissions required for AWS Secrets Manager integration",
+      "text": "secretsmanager:DeleteSecret",
+      "actions": [
+        "secretsmanager:DeleteSecret"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-secrets-manager-integration.html",
+      "section": "redshift-secrets-manager-integration-permissions",
+      "title": "Permissions required for AWS Secrets Manager integration",
+      "text": "secretsmanager:GetRandomPassword",
+      "actions": [
+        "secretsmanager:GetRandomPassword"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-secrets-manager-integration.html",
+      "section": "redshift-secrets-manager-integration-permissions",
+      "title": "Permissions required for AWS Secrets Manager integration",
+      "text": "secretsmanager:TagResource",
+      "actions": [
+        "secretsmanager:TagResource"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-secrets-manager-integration.html",
+      "section": "redshift-secrets-manager-integration-permissions",
+      "title": "Permissions required for AWS Secrets Manager integration",
+      "text": "kms:Decrypt",
+      "actions": [
+        "kms:Decrypt"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-secrets-manager-integration.html",
+      "section": "redshift-secrets-manager-integration-permissions",
+      "title": "Permissions required for AWS Secrets Manager integration",
+      "text": "kms:GenerateDataKey",
+      "actions": [
+        "kms:GenerateDataKey"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-secrets-manager-integration.html",
+      "section": "redshift-secrets-manager-integration-permissions",
+      "title": "Permissions required for AWS Secrets Manager integration",
+      "text": "kms:CreateGrant",
+      "actions": [
+        "kms:CreateGrant"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-secrets-manager-integration.html",
+      "section": "redshift-secrets-manager-integration-permissions",
+      "title": "Permissions required for AWS Secrets Manager integration",
+      "text": "kms:RetireGrant",
+      "actions": [
+        "kms:RetireGrant"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-secrets-manager-integration.html",
+      "section": "redshift-secrets-manager-integration-considerations",
+      "title": "Considerations using AWS Secrets Manager with Amazon Redshift",
+      "text": "If your cluster is paused when Amazon Redshift attempts to rotate its attached secret, the rotation will fail. In this case, Amazon Redshift stops auto-rotation and won\u2019t try to rotate it again, even after you resume the cluster. You must restart the auto-rotation schedule using the secretsmanager:RotateSecret API call to continue having AWS Secrets Manager automatically rotate your secret.",
+      "actions": [
+        "secretsmanager:RotateSecret"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-secrets-manager-integration.html",
+      "section": "redshift-secrets-manager-integration-considerations",
+      "title": "Considerations using AWS Secrets Manager with Amazon Redshift",
+      "text": "If your serverless namespace doesn\u2019t have a workgroup associated when Amazon Redshift attempts to rotate its attached secret, the rotation will fail and won\u2019t try to rotate it again, even after you attach a workgroup. You must restart the auto-rotation schedule using the secretsmanager:RotateSecret API call to continue having AWS Secrets Manager automatically rotate your secret.",
+      "actions": [
+        "secretsmanager:RotateSecret"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/managing-cluster-cross-vpc.html",
+      "section": "managing-cluster-cross-vpc-considerations",
+      "title": "Considerations when using Redshift-managed VPC endpoints",
+      "text": "To create or modify Redshift-managed VPC endpoints, you need permission ec2:CreateVpcEndpoint or ec2:ModifyVpcEndpoint in your IAM policy, in addition to other permissions specified in the AWS managed policy AmazonRedshiftFullAccess .",
+      "actions": [
+        "ec2:CreateVpcEndpoint",
+        "ec2:ModifyVpcEndpoint"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/serverless-express-activating.html",
+      "section": "serverless-express-activating",
+      "title": "Activating the express configuration",
+      "text": "Activation is per account and per AWS Region, and it is separate from the AWSServiceRoleForRedshift service-linked role. The service-linked role is account-wide, so using Amazon Redshift in other AWS Regions, or already having the service-linked role, doesn't activate the express configuration in a new AWS Region. The administrator who activates it needs the redshift-serverless:GetExpressConfiguration permission, and the iam:CreateServiceLinkedRole permission if the account doesn't already have the Amazon Redshift service-linked role. Users who only run queries don't need these permissions.",
+      "actions": [
+        "redshift-serverless:GetExpressConfiguration",
+        "iam:CreateServiceLinkedRole"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/serverless-express-connecting.html",
+      "section": "serverless-express-connecting-drivers",
+      "title": "Connecting with JDBC, ODBC, and other SQL clients",
+      "text": "These examples use the IAM connection forms that the express configuration requires. The JDBC URL uses the jdbc:redshift:iam:// scheme, the ODBC string sets IAM=1 , and both name a profile for the AWS credentials. Both set verify-full for TLS host-name verification, which matches the private connectivity example. Don't set a database user name or password in these connection strings. Your IAM identity needs redshift-serverless:GetCredentials and redshift-serverless:DbConnect on the express-default workgroup ARN. For more information about the full permissions, see Data access and permissions .",
+      "actions": [
+        "redshift-serverless:GetCredentials",
+        "redshift-serverless:DbConnect"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/serverless-express-permissions.html",
+      "section": "serverless-express-permissions",
+      "title": "Data access and permissions",
+      "text": "On the express-default workgroup ARN, arn:aws:redshift-serverless: region : account :workgroup/express/express-default , grant redshift-data:ExecuteStatement or redshift-data:BatchExecuteStatement , the metadata actions redshift-data:ListDatabases , redshift-data:ListSchemas , redshift-data:ListTables , and redshift-data:DescribeTable , and redshift-serverless:GetCredentials .",
+      "actions": [
+        "redshift-data:ExecuteStatement",
+        "redshift-data:BatchExecuteStatement",
+        "redshift-data:ListDatabases",
+        "redshift-data:ListSchemas",
+        "redshift-data:ListTables",
+        "redshift-data:DescribeTable",
+        "redshift-serverless:GetCredentials"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/serverless-express-permissions.html",
+      "section": "serverless-express-permissions",
+      "title": "Data access and permissions",
+      "text": "On \"*\" , grant redshift-data:DescribeStatement and redshift-data:GetStatementResult , because the Data API defines no resource types for them. You can limit them to the statement owner with the redshift-data:statement-owner-iam-userid condition key. For more information, see Configure an IAM policy that restricts access to SQL statement information to only the statement owner .",
+      "actions": [
+        "redshift-data:DescribeStatement",
+        "redshift-data:GetStatementResult"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/serverless-express-permissions.html",
+      "section": "serverless-express-permissions",
+      "title": "Data access and permissions",
+      "text": "query editor v2 \u2013 a query editor v2 managed policy such as AmazonRedshiftQueryEditorV2NoSharing , and redshift-serverless:GetCredentials on the express-default workgroup ARN. For more information about the managed policies, see Accessing the query editor v2 .",
+      "actions": [
+        "redshift-serverless:GetCredentials"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/serverless-express-permissions.html",
+      "section": "serverless-express-permissions",
+      "title": "Data access and permissions",
+      "text": "JDBC, ODBC, psql, and other PostgreSQL clients (public endpoint or AWS PrivateLink) \u2013 redshift-serverless:GetCredentials to get a short-lived database credential, and redshift-serverless:DbConnect to open the connection. Without DbConnect , the connection fails with Authorization failed: your IAM identity does not have permission to connect to Redshift Serverless with express configuration .",
+      "actions": [
+        "redshift-serverless:GetCredentials",
+        "redshift-serverless:DbConnect"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/serverless-express-permissions.html",
+      "section": "serverless-express-permissions",
+      "title": "Data access and permissions",
+      "text": "The following example IAM policy for the PostgreSQL endpoint allows redshift-serverless:GetCredentials and redshift-serverless:DbConnect . In the policy, replace us-east-1 with your AWS Region and 123456789012 with your AWS account ID.",
+      "actions": [
+        "redshift-serverless:GetCredentials",
+        "redshift-serverless:DbConnect"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/serverless-express-permissions.html",
+      "section": "serverless-express-permissions",
+      "title": "Data access and permissions",
+      "text": "To allow association management but prevent granting full system permissions, deny redshift-serverless:CreateRoleAssociation with the redshift-serverless:roleType condition key set to sys:operator , sys:dba , and sys:superuser .",
+      "actions": [
+        "redshift-serverless:CreateRoleAssociation"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/serverless-express-permissions.html",
+      "section": "serverless-express-permissions",
+      "title": "Data access and permissions",
+      "text": "To keep the configuration read-only while still allowing queries, deny redshift-serverless:UpdateExpressConfiguration , redshift-serverless:CreateRoleAssociation , and redshift-serverless:DeleteRoleAssociation .",
+      "actions": [
+        "redshift-serverless:UpdateExpressConfiguration",
+        "redshift-serverless:CreateRoleAssociation",
+        "redshift-serverless:DeleteRoleAssociation"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/serverless-express-permissions.html",
+      "section": "serverless-express-permissions",
+      "title": "Data access and permissions",
+      "text": "glue:GetDatabases , glue:GetTables , and glue:GetTable , plus the Amazon S3 read permissions s3:GetObject and s3:ListBucket . If the Amazon S3 location is registered with AWS Lake Formation, you need lakeformation:GetDataAccess instead of the Amazon S3 permissions, along with Lake Formation DESCRIBE and SELECT on the database and table.",
+      "actions": [
+        "glue:GetDatabases",
+        "glue:GetTables",
+        "glue:GetTable",
+        "s3:GetObject",
+        "s3:ListBucket",
+        "lakeformation:GetDataAccess"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/serverless-express-permissions.html",
+      "section": "serverless-express-permissions",
+      "title": "Data access and permissions",
+      "text": "The same AWS Glue read permissions, plus lakeformation:GetDataAccess . No Amazon S3 permissions are required.",
+      "actions": [
+        "lakeformation:GetDataAccess"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/serverless-express-privatelink.html",
+      "section": "serverless-express-privatelink",
+      "title": "Private connectivity with AWS PrivateLink",
+      "text": "The client has AWS credentials with the redshift-serverless:GetCredentials and redshift-serverless:DbConnect permissions, psql , jq , and an up-to-date trusted CA certificate bundle.",
+      "actions": [
+        "redshift-serverless:GetCredentials",
+        "redshift-serverless:DbConnect"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/serverless-express-privatelink.html",
+      "section": "serverless-express-privatelink",
+      "title": "Private connectivity with AWS PrivateLink",
+      "text": "Grant your IAM principal the redshift-serverless:GetCredentials and redshift-serverless:DbConnect permissions.",
+      "actions": [
+        "redshift-serverless:GetCredentials",
+        "redshift-serverless:DbConnect"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/serverless-iam-credentials-use-case.html",
+      "section": "serverless-iam-credentials-use-case",
+      "title": "Accessing Amazon Redshift Serverless database objects with database-role permissions",
+      "text": "tag:GetResources",
+      "actions": [
+        "tag:GetResources"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/serverless-iam-credentials-use-case.html",
+      "section": "serverless-iam-credentials-use-case",
+      "title": "Accessing Amazon Redshift Serverless database objects with database-role permissions",
+      "text": "tag:GetTagKeys",
+      "actions": [
+        "tag:GetTagKeys"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/serverless-iam-credentials-use-case.html",
+      "section": "serverless-iam-credentials-use-case",
+      "title": "Accessing Amazon Redshift Serverless database objects with database-role permissions",
+      "text": "All actions for sqlworkbench, including sqlworkbench:ListDatabases and sqlworkbench:UpdateConnection .",
+      "actions": [
+        "sqlworkbench:ListDatabases",
+        "sqlworkbench:UpdateConnection"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/terminate-queries.html",
+      "section": "terminate-queries",
+      "title": "Ending a running query",
+      "text": "The ability to terminate queries and loads in the Amazon Redshift console requires specific permission. If you want users to be able to terminate queries and loads, make sure to add the redshift:CancelQuerySession action to your AWS Identity and Access Management (IAM) policy. This requirement applies whether you select the Amazon Redshift Read Only AWS managed policy or create a custom policy in IAM. Users who have the Amazon Redshift Full Access policy already have the necessary permission to terminate queries and loads. For more information about actions in IAM policies for Amazon Redshift, see Managing access to resources .",
+      "actions": [
+        "redshift:CancelQuerySession"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/using-query-plan-profiler.html",
+      "section": "using-query-plan-profiler-prereqs-temp-iam",
+      "title": "Temporary credentials using your IAM identity",
+      "text": "This option is only available when connecting to a cluster. With this method, Query Profiler maps a user name to your IAM identity and generates a temporary password to connect to the database as your IAM identity. A user using this method to connect must be allowed IAM permission to redshift:GetClusterCredentialsWithIAM . To prevent users from using this method, modify their IAM user or role to deny this permission.",
+      "actions": [
+        "redshift:GetClusterCredentialsWithIAM"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/metrics-enhanced-query-monitoring.html",
+      "section": "metrics-enhanced-query-monitoring-permissions-temp-iam",
+      "title": "Temporary credentials using your IAM identity",
+      "text": "This option is only available when connecting to a cluster. With this method, Query and Database Monitoring maps a user name to your IAM identity and generates a temporary password to connect to the database as your IAM identity. A user using this method to connect must be allowed IAM permission to redshift:GetClusterCredentialsWithIAM . To prevent users from using this method, modify their IAM user or role to deny this permission.",
+      "actions": [
+        "redshift:GetClusterCredentialsWithIAM"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/query-editor-v2-getting-started.html",
+      "section": "query-editor-v2-kms-key",
+      "title": "Creating an AWS KMS customer managed key to use with query editor v2",
+      "text": "kms:GenerateDataKey \u2013 Generates a unique symmetric data key to encrypt your data.",
+      "actions": [
+        "kms:GenerateDataKey"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/query-editor-v2-getting-started.html",
+      "section": "query-editor-v2-kms-key",
+      "title": "Creating an AWS KMS customer managed key to use with query editor v2",
+      "text": "kms:Decrypt \u2013 Decrypts data that was encrypted with the customer managed key.",
+      "actions": [
+        "kms:Decrypt"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/query-editor-v2-getting-started.html",
+      "section": "query-editor-v2-kms-key",
+      "title": "Creating an AWS KMS customer managed key to use with query editor v2",
+      "text": "kms:DescribeKey \u2013 Provides the customer managed key details to allow the service to validate the key.",
+      "actions": [
+        "kms:DescribeKey"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/query-editor-v2-getting-started.html",
+      "section": "query-editor-v2-kms-key",
+      "title": "Creating an AWS KMS customer managed key to use with query editor v2",
+      "text": "The following is a sample AWS KMS policy for AWS account 111122223333 . In the first section, the kms:ViaService limits use of the key to the query editor v2 service (which is named sqlworkbench. region .amazonaws.com in the policy). The AWS account using the key must be 111122223333 . In the second section, the root user and key administrators of AWS account 111122223333 can access to the key.",
+      "actions": [
+        "kms:ViaService"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/query-editor-v2-getting-started.html",
+      "section": "query-editor-v2-configure",
+      "title": "Accessing the query editor v2",
+      "text": "For a principal (a user with an IAM role assigned) to connect to an Amazon Redshift cluster, they need the permissions in one of the query editor v2 managed policies. They also need one of the redshift:GetClusterCredentialsWithIAM or redshift:GetClusterCredentials permission to the cluster. To get this permission, someone with administrative permission can attach a policy to the IAM roles used to connect to the cluster by using temporary credentials. You can scope the policy to specific clusters or be more general. For more information about permission to use temporary credentials, see Create an IAM role or user with permissions to call GetClusterCredentialsWithIAM or GetClusterCredentials .",
+      "actions": [
+        "redshift:GetClusterCredentialsWithIAM",
+        "redshift:GetClusterCredentials"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/query-editor-v2-getting-started.html",
+      "section": "query-editor-v2-configure",
+      "title": "Accessing the query editor v2",
+      "text": "For a principal (typically a user with an IAM role assigned) to turn on the ability in the Account settings page for others in the account to Export result set , they need the sqlworkbench:UpdateAccountExportSettings permission attached the role. This permission is included in the AmazonRedshiftQueryEditorV2FullAccess AWS managed policy.",
+      "actions": [
+        "sqlworkbench:UpdateAccountExportSettings"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/query-editor-v2-connecting.html",
+      "section": "query-editor-v2-connecting",
+      "title": "Connecting to an Amazon Redshift database",
+      "text": "These tags are forwarded to the redshift:GetClusterCredentials API to get credentials for your cluster. For more information, see Setting up principal tags to connect a cluster or workgroup from query editor v2 .",
+      "actions": [
+        "redshift:GetClusterCredentials"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/query-editor-v2-connecting.html",
+      "section": "query-editor-v2-connecting",
+      "title": "Connecting to an Amazon Redshift database",
+      "text": "This option is only available when connecting to a cluster. With this method, query editor v2, provide a User name for the database. The query editor v2 generates a temporary password to connect to the database as your database user name. A user using this method to connect must be allowed IAM permission to redshift:GetClusterCredentials . To prevent users from using this method, modify their IAM user or role to deny this permission.",
+      "actions": [
+        "redshift:GetClusterCredentials"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/query-editor-v2-connecting.html",
+      "section": "query-editor-v2-connecting",
+      "title": "Connecting to an Amazon Redshift database",
+      "text": "A user using this method to connect must be allowed IAM permission to redshift:GetClusterCredentialsWithIAM or redshift-serverless:GetCredentials . To prevent users from using this method, modify their IAM user or role to deny this permission.",
+      "actions": [
+        "redshift:GetClusterCredentialsWithIAM",
+        "redshift-serverless:GetCredentials"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/query-editor-v2-generative-ai.html",
+      "section": "query-editor-v2-generative-ai-considerations",
+      "title": "Considerations when interacting with Amazon Q generative SQL",
+      "text": "To use Amazon Q generative SQL, you need permission sqlworkbench:GetQSqlRecommendations in your IAM policy, in addition to other permissions specified in the AWS managed policy for query editor v2. For more information about AWS managed policies, see Accessing the query editor v2 .",
+      "actions": [
+        "sqlworkbench:GetQSqlRecommendations"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/data-api-trusted-identity-propagation.html",
+      "section": "data-api-trusted-identity-propagation-idc",
+      "title": "Trusted identity propagation with IAM Identity Center",
+      "text": "For a provisioned cluster, grant redshift:GetClusterCredentialsWithIAM .",
+      "actions": [
+        "redshift:GetClusterCredentialsWithIAM"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/data-api-trusted-identity-propagation.html",
+      "section": "data-api-trusted-identity-propagation-idc",
+      "title": "Trusted identity propagation with IAM Identity Center",
+      "text": "For an Amazon Redshift Serverless workgroup, grant redshift-serverless:GetCredentials .",
+      "actions": [
+        "redshift-serverless:GetCredentials"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/data-api-kms.html",
+      "section": "data-api-kms-policy",
+      "title": "Key policies for your customer managed key",
+      "text": "kms:CreateGrant \u2013 Adds a grant to a customer managed key. Grants control access to a specified AWS KMS key, which allows access to grant operations that Amazon Redshift requires. For more information, see Using grants in AWS KMS .",
+      "actions": [
+        "kms:CreateGrant"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/db-auditing.html",
+      "section": "db-auditing-bucket-permissions",
+      "title": "Bucket permissions for Amazon Redshift audit logging",
+      "text": "s3:GetBucketAcl The service requires read permissions to the Amazon S3 bucket so it can identify the bucket owner.",
+      "actions": [
+        "s3:GetBucketAcl"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/db-auditing.html",
+      "section": "db-auditing-bucket-permissions",
+      "title": "Bucket permissions for Amazon Redshift audit logging",
+      "text": "s3:PutObject The service requires put object permissions to upload the logs. Also, the user or IAM role that turns on logging must have s3:PutObject permission to the Amazon S3 bucket. Each time logs are uploaded, the service determines whether the current bucket owner matches the bucket owner at the time logging was enabled. If these owners don't match, you receive an error.",
+      "actions": [
+        "s3:PutObject"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/system-table-s3-tables.html",
+      "section": "system-table-s3-tables-permissions",
+      "title": "Permissions",
+      "text": "redshift:EnableLogging (for provisioned clusters) or redshift-serverless:UpdateNamespace (for Redshift Serverless).",
+      "actions": [
+        "redshift:EnableLogging",
+        "redshift-serverless:UpdateNamespace"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/system-table-s3-tables.html",
+      "section": "system-table-s3-tables-permissions",
+      "title": "Permissions",
+      "text": "s3tables:CreateTableBucket",
+      "actions": [
+        "s3tables:CreateTableBucket"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/system-table-s3-tables.html",
+      "section": "system-table-s3-tables-permissions",
+      "title": "Permissions",
+      "text": "s3tables:PutTableBucketEncryption",
+      "actions": [
+        "s3tables:PutTableBucketEncryption"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/system-table-s3-tables.html",
+      "section": "system-table-s3-tables-permissions",
+      "title": "Permissions",
+      "text": "s3tables:PutTableBucketPolicy",
+      "actions": [
+        "s3tables:PutTableBucketPolicy"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/connecting-connection-CNAME-create-custom-domain.html",
+      "section": "connecting-connection-CNAME-create-custom-domain",
+      "title": "Configuring a custom domain",
+      "text": "redshift:CreateCustomDomainAssociation \u2013 You can restrict permission to a specific cluster by adding its ARN.",
+      "actions": [
+        "redshift:CreateCustomDomainAssociation"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/connecting-connection-CNAME-create-custom-domain.html",
+      "section": "connecting-connection-CNAME-create-custom-domain",
+      "title": "Configuring a custom domain",
+      "text": "acm:DescribeCertificate",
+      "actions": [
+        "acm:DescribeCertificate"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/connecting-connection-CNAME-client.html",
+      "section": "connecting-connection-CNAME-client",
+      "title": "Connecting to your Amazon Redshift provisioned cluster or Amazon Redshift Serverless workgroup",
+      "text": "To connect with a custom domain name, the following IAM permissions are required for a provisioned cluster: redshift:DescribeCustomDomainAssociations . For Amazon Redshift Serverless, you don't have to add permissions.",
+      "actions": [
+        "redshift:DescribeCustomDomainAssociations"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/connecting-connection-CNAME-rename-cluster.html",
+      "section": "connecting-connection-CNAME-rename-cluster",
+      "title": "Renaming a cluster that has a custom domain assigned",
+      "text": "In order to rename a cluster that has a custom domain name, the acm:DescribeCertificate IAM permission is required.",
+      "actions": [
+        "acm:DescribeCertificate"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/connecting-connection-CNAME-describe-api.html",
+      "section": "connecting-connection-CNAME-describe-api",
+      "title": "Describing custom domain associations",
+      "text": "For a provisioned cluster: redshift:DescribeCustomDomainAssociations",
+      "actions": [
+        "redshift:DescribeCustomDomainAssociations"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/connecting-connection-CNAME-change-api.html",
+      "section": "connecting-connection-CNAME-change-api",
+      "title": "Associating a custom domain with a different certificate",
+      "text": "redshift:ModifyCustomDomainAssociation",
+      "actions": [
+        "redshift:ModifyCustomDomainAssociation"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/connecting-connection-CNAME-change-api.html",
+      "section": "connecting-connection-CNAME-change-api",
+      "title": "Associating a custom domain with a different certificate",
+      "text": "acm:DescribeCertificate",
+      "actions": [
+        "acm:DescribeCertificate"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/connecting-connection-CNAME-delete-api.html",
+      "section": "connecting-connection-CNAME-delete-api",
+      "title": "Deleting a custom domain",
+      "text": "For a provisioned cluster: redshift:DeleteCustomDomainAssociation",
+      "actions": [
+        "redshift:DeleteCustomDomainAssociation"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/working-with-snapshot-share-snapshot.html",
+      "section": "snapshot-share-access-kms-key",
+      "title": "Security considerations for sharing encrypted snapshots",
+      "text": "When you provide access to an encrypted snapshot, Redshift requires that the AWS KMS customer managed key used to create the snapshot is shared with the account or accounts performing the restore. If the key isn't shared, attempting to restore the snapshot results in an access-denied error. The receiving account doesn't need any extra permissions to restore a shared snapshot. When you authorize snapshot access and share the key, the identity authorizing access must have kms:DescribeKey permissions on the key used to encrypt the snapshot. This permission is described in more detail in AWS KMS permissions . For more information, see DescribeKey in the Amazon Redshift API reference documentation.",
+      "actions": [
+        "kms:DescribeKey"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/working-with-snapshot-share-snapshot.html",
+      "section": "snapshot-share-access-kms-key-allowing-access",
+      "title": "Allowing access to the AWS KMS key for an encrypted snapshot",
+      "text": "Allow the kms:Decrypt action.",
+      "actions": [
+        "kms:Decrypt"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/working-with-snapshot-share-snapshot.html",
+      "section": "snapshot-share-access-kms-key-allowing-access",
+      "title": "Allowing access to the AWS KMS key for an encrypted snapshot",
+      "text": "In the following key-policy example, user 111122223333 is the owner of the KMS key, and user 444455556666 is the account that the key is shared with. This key policy gives the AWS account access to the sample KMS key by including the ARN for the root AWS account identity for user 444455556666 as a Principal for the policy, and by allowing the kms:Decrypt action.",
+      "actions": [
+        "kms:Decrypt"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/performance-metrics-loads.html",
+      "section": "performance-metrics-loads",
+      "title": "Viewing cluster metrics during load operations",
+      "text": "The ability to terminate queries and loads in the Amazon Redshift console requires specific permission. If you want users to be able to terminate queries and loads, make sure to add the redshift:CancelQuerySession action to your AWS Identity and Access Management (IAM) policy. This requirement applies whether you select the Amazon Redshift Read Only AWS-managed policy or create a custom policy in IAM. Users who have the Amazon Redshift Full Access policy already have the necessary permission to terminate queries and loads. For more information about actions in IAM policies for Amazon Redshift, see Managing access to resources .",
+      "actions": [
+        "redshift:CancelQuerySession"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/zero-etl-setting-up.create-integration-ddb.html",
+      "section": "zero-etl-setting-up.create-integration-ddb",
+      "title": "Create a zero-ETL integration for DynamoDB",
+      "text": "Ensure that the user/role (called \u201cRoleA\u201d in the example) is being used to create the integration has kms:CreateGrant and kms:DescribeKey permissions on this KMS key.",
+      "actions": [
+        "kms:CreateGrant",
+        "kms:DescribeKey"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/zero-etl-setting-up.create-integration-ddb.html",
+      "section": "zero-etl.create-encrypt",
+      "title": "Encrypting DynamoDB integrations with a customer managed key",
+      "text": "The following policy statement allows the requester account or role to add a grant to a KMS key. The kms:ViaService condition key limits use of the KMS key to requests from Amazon Redshift.",
+      "actions": [
+        "kms:ViaService"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/query-editor-v2-generative-ai-settings.html",
+      "section": "query-editor-v2-generative-ai-settings",
+      "title": "Updating generative SQL settings as an administrator",
+      "text": "A user with the right IAM permissions can view and change Generative SQL settings for other users in the same AWS account. This administrator must have permission sqlworkbench:UpdateAccountQSqlSettings in their IAM policy, in addition to other permissions specified in the AWS managed policy for query editor v2. For more information about managed policies, see Permissions required to use the query editor v2 .",
+      "actions": [
+        "sqlworkbench:UpdateAccountQSqlSettings"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/query-editor-v2-loading-data-local.html",
+      "section": "query-editor-v2-loading-data-local-setup",
+      "title": "Administrator setup to load data from a local file",
+      "text": "Required IAM permissions \u2013 the users of load from local file must have s3:ListBucket , s3:GetBucketLocation , s3:putObject , s3:getObject , and s3:deleteObject permissions. The optional-prefix can be specified to limit query editor v2 related use of this bucket to objects with this prefix. You might use this option when using this same Amazon S3 bucket for uses other than query editor v2. For more information about buckets and prefixes, see Managing user access to specific folders in the Amazon Simple Storage Service User Guide . To make sure that cross user data access is not allowed, we recommend that the query editor v2 administrator use an Amazon S3 bucket policy to restrict object access based on aws:userid . The following example allows Amazon S3 permissions to a <staging-bucket-name> with read/write access only to Amazon S3 objects with the aws:userid as a prefix.",
+      "actions": [
+        "s3:ListBucket",
+        "s3:GetBucketLocation"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/query-editor-v2-schedule-query-permissions.html",
+      "section": "query-editor-v2-schedule-query-permissions",
+      "title": "Setting up permissions to schedule a query",
+      "text": "Attach a policy that allows the sts:AssumeRole permission to the resource ARN of the IAM role you specify when you define the scheduled query. For more information about assuming roles, see Granting a user permissions to switch roles in the IAM User Guide .",
+      "actions": [
+        "sts:AssumeRole"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/query-editor-v2-schedule-query-permissions.html",
+      "section": "query-editor-v2-schedule-query-permissions",
+      "title": "Setting up permissions to schedule a query",
+      "text": "Attach the AmazonRedshiftDataFullAccess and AmazonEventBridgeFullAccess AWS managed policies to the IAM role. The AmazonRedshiftDataFullAccess managed policy only allows redshift-serverless:GetCredentials permission for Redshift Serverless workgroups that are tagged with the key RedshiftDataFullAccess .",
+      "actions": [
+        "redshift-serverless:GetCredentials"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/query-editor-v2-schedule-query-authentication.html",
+      "section": "query-editor-v2-schedule-query-authentication",
+      "title": "Authenticating a scheduled query",
+      "text": "As an alternative to tagging the workgroup, you can add an inline policy to the IAM role (that is specified with the schedule) that allows redshift-serverless:GetCredentials . For example:",
+      "actions": [
+        "redshift-serverless:GetCredentials"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/query-editor-v2-schedule-query-authentication.html",
+      "section": "query-editor-v2-schedule-query-authentication",
+      "title": "Authenticating a scheduled query",
+      "text": "When connecting to a cluster, the AmazonRedshiftDataFullAccess policy allows the database user named redshift_data_api_user permission for redshift:GetClusterCredentials . If you want to use a different database user to run the SQL statement, then add a policy to the IAM role attached to your cluster to allow redshift:GetClusterCredentials . The following example policy allows database users awsuser and myuser .",
+      "actions": [
+        "redshift:GetClusterCredentials"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/query-editor-v2-schedule-query-view-history.html",
+      "section": "query-editor-v2-schedule-query-view-history",
+      "title": "Setting up permissions to view schedule query history",
+      "text": "The following is an example of a trust policy in an IAM role that allows the IAM user myIAMusername to view schedule query history. Instead of allowing an IAM user sts:AssumeRole permission you can choose to allow an IAM role this permission.",
+      "actions": [
+        "sts:AssumeRole"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/query-editor-v2-schedule-query-troubleshooting.html",
+      "section": "query-editor-v2-schedule-query-troubleshooting",
+      "title": "Troubleshooting set up of scheduling a query",
+      "text": "Check if the IAM role used in the schedule has permission to get the temporary cluster credentials. The permission for provisioned clusters is redshift:GetClusterCredentialsWithIAM . The permission for Redshift Serverless workgroups is redshift-serverless:GetCredentials .",
+      "actions": [
+        "redshift:GetClusterCredentialsWithIAM",
+        "redshift-serverless:GetCredentials"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/data-api-iam.html",
+      "section": "data-api-iam",
+      "title": "Configuring IAM permissions",
+      "text": "If you use AWS Secrets Manager to authenticate, confirm the policy allows use of the secretsmanager:GetSecretValue action to retrieve the secret tagged with the key RedshiftDataFullAccess .",
+      "actions": [
+        "secretsmanager:GetSecretValue"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/data-api-iam.html",
+      "section": "data-api-iam",
+      "title": "Configuring IAM permissions",
+      "text": "If you use temporary credentials to authenticate to a cluster, confirm the policy allows the use of the redshift:GetClusterCredentials action to the database user name redshift_data_api_user for any database in the cluster. This user name must have already been created in your database.",
+      "actions": [
+        "redshift:GetClusterCredentials"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/data-api-iam.html",
+      "section": "data-api-iam",
+      "title": "Configuring IAM permissions",
+      "text": "If you use temporary credentials to authenticate to a serverless workgroup, confirm the policy allows the use of the redshift-serverless:GetCredentials action to retrieve the workgroup tagged with the key RedshiftDataFullAccess . The database user is mapped 1:1 to the source AWS Identity and Access Management (IAM) identity. For example, the user sample_user is mapped to database user IAM:sample_user , and IAM role sample_role is mapped to IAMR:sample_role . For more information about IAM identities, see IAM Identities (users, user groups, and roles) in the IAM User Guide.",
+      "actions": [
+        "redshift-serverless:GetCredentials"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/data-api-iam.html",
+      "section": "data-api-iam",
+      "title": "Configuring IAM permissions",
+      "text": "The IAM action redshift-data:GetStatementResult allows access to both GetStatementResult and GetStatementResultV2 API operations.",
+      "actions": [
+        "redshift-data:GetStatementResult"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/data-api-secrets.html",
+      "section": "data-api-secrets",
+      "title": "Storing database credentials in AWS Secrets Manager",
+      "text": "Tag the secret with the key RedshiftDataFullAccess . The AWS managed policy AmazonRedshiftDataFullAccess only allows the action secretsmanager:GetSecretValue for secrets tagged with the key RedshiftDataFullAccess .",
+      "actions": [
+        "secretsmanager:GetSecretValue"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/data-api-dbgroups.html",
+      "section": "data-api-dbgroups",
+      "title": "Joining database groups when connecting to a cluster",
+      "text": "You can configure a Data API caller's IAM role so that the database user specified in the call joins database groups when the Data API connects to a cluster. This capability is only supported when connecting to provisioned clusters. It's not supported when connecting to Redshift Serverless workgroups. The IAM role of the caller of the Data API must also allow the redshift:JoinGroup action.",
+      "actions": [
+        "redshift:JoinGroup"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/authorizing-kms-customer-managed-key.html",
+      "section": "authorizing-kms-cmk-required-permissions",
+      "title": "Required permissions",
+      "text": "kms:CreateGrant",
+      "actions": [
+        "kms:CreateGrant"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/authorizing-kms-customer-managed-key.html",
+      "section": "authorizing-kms-cmk-required-permissions",
+      "title": "Required permissions",
+      "text": "kms:GenerateDataKey",
+      "actions": [
+        "kms:GenerateDataKey"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/authorizing-kms-customer-managed-key.html",
+      "section": "authorizing-kms-cmk-required-permissions",
+      "title": "Required permissions",
+      "text": "kms:Encrypt",
+      "actions": [
+        "kms:Encrypt"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/authorizing-kms-customer-managed-key.html",
+      "section": "authorizing-kms-cmk-required-permissions",
+      "title": "Required permissions",
+      "text": "kms:Decrypt",
+      "actions": [
+        "kms:Decrypt"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/authorizing-kms-customer-managed-key.html",
+      "section": "authorizing-kms-cmk-required-permissions",
+      "title": "Required permissions",
+      "text": "kms:DescribeKey",
+      "actions": [
+        "kms:DescribeKey"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/authorizing-kms-customer-managed-key.html",
+      "section": "authorizing-kms-cmk-required-permissions",
+      "title": "Required permissions",
+      "text": "As a security best practice, we recommend that you provide only the permissions that are required for your use case. For example, you can scope down the kms:CreateGrant permission by using a condition key such as kms:GrantIsForAWSResource .",
+      "actions": [
+        "kms:CreateGrant",
+        "kms:GrantIsForAWSResource"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "section": "security-iam-awsmanpol-updates",
+      "title": "Amazon Redshift updates to AWS managed policies",
+      "text": "Permissions for identitystore:GetUserId , identitystore:ListGroupMembershipsForMember , identitystore:DescribeGroup , and sso:ListInstances are added, limited to IAM Identity Center instances in the same account or the same organization. The update also adds kms:Decrypt through IAM Identity Center and the identity store. These permissions let Amazon Redshift resolve an IdP user's group memberships for trusted identity propagation for IAM.",
+      "actions": [
+        "identitystore:GetUserId",
+        "identitystore:ListGroupMembershipsForMember",
+        "identitystore:DescribeGroup",
+        "sso:ListInstances",
+        "kms:Decrypt"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "section": "security-iam-awsmanpol-updates",
+      "title": "Amazon Redshift updates to AWS managed policies",
+      "text": "Permission for the action lakeformation:GetDataAccess is added to the managed policy. Adding it grants permission to get federated catalog information from AWS Lake Formation.",
+      "actions": [
+        "lakeformation:GetDataAccess"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "section": "security-iam-awsmanpol-updates",
+      "title": "Amazon Redshift updates to AWS managed policies",
+      "text": "Additional conditions for the actions glue:GetCatalog and glue:GetCatalogs are added to the managed policy.",
+      "actions": [
+        "glue:GetCatalog",
+        "glue:GetCatalogs"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "section": "security-iam-awsmanpol-updates",
+      "title": "Amazon Redshift updates to AWS managed policies",
+      "text": "Permission for the actions glue:GetCatalog and glue:GetCatalogs are added to the managed policy. Adding them grants permission to get catalog information from AWS Glue.",
+      "actions": [
+        "glue:GetCatalog",
+        "glue:GetCatalogs"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "section": "security-iam-awsmanpol-updates",
+      "title": "Amazon Redshift updates to AWS managed policies",
+      "text": "Permission for the action servicequotas:GetServiceQuota is added to the managed policy. This gives permission to access quotas or limits.",
+      "actions": [
+        "servicequotas:GetServiceQuota"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "section": "security-iam-awsmanpol-updates",
+      "title": "Amazon Redshift updates to AWS managed policies",
+      "text": "Permission for the actions redshift-serverless:ListNamespaces and redshift-serverless:ListWorkgroups are added to the managed policy. Adding them grants permission to list serverless namespaces and serverless workgroups in the Amazon Redshift data warehouse.",
+      "actions": [
+        "redshift-serverless:ListNamespaces",
+        "redshift-serverless:ListWorkgroups"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "section": "security-iam-awsmanpol-updates",
+      "title": "Amazon Redshift updates to AWS managed policies",
+      "text": "Permission for the actions redshift-serverless:ListNamespaces and redshift-serverless:ListWorkgroups are added to the managed policy. Adding them grants permission to list serverless namespaces and serverless workgroups in the Amazon Redshift data warehouse.",
+      "actions": [
+        "redshift-serverless:ListNamespaces",
+        "redshift-serverless:ListWorkgroups"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "section": "security-iam-awsmanpol-updates",
+      "title": "Amazon Redshift updates to AWS managed policies",
+      "text": "Permission for the actions redshift-serverless:ListNamespaces and redshift-serverless:ListWorkgroups are added to the managed policy. Adding them grants permission to list serverless namespaces and serverless workgroups in the Amazon Redshift data warehouse.",
+      "actions": [
+        "redshift-serverless:ListNamespaces",
+        "redshift-serverless:ListWorkgroups"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "section": "security-iam-awsmanpol-updates",
+      "title": "Amazon Redshift updates to AWS managed policies",
+      "text": "Permission for the actions redshift-serverless:ListNamespaces and redshift-serverless:ListWorkgroups are added to the managed policy. Adding them grants permission to list serverless namespaces and serverless workgroups in the Amazon Redshift data warehouse.",
+      "actions": [
+        "redshift-serverless:ListNamespaces",
+        "redshift-serverless:ListWorkgroups"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "section": "security-iam-awsmanpol-updates",
+      "title": "Amazon Redshift updates to AWS managed policies",
+      "text": "Permission for the action redshift:ListRecommendations is added to the managed policy. This grants permission to list Amazon Redshift Advisor recommendations.",
+      "actions": [
+        "redshift:ListRecommendations"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "section": "security-iam-awsmanpol-updates",
+      "title": "Amazon Redshift updates to AWS managed policies",
+      "text": "Permission for the actions ec2:AssignIpv6Addresses and ec2:UnassignIpv6Addresses are added to the managed policy. Adding them grants permission to assign and unassign IP addresses.",
+      "actions": [
+        "ec2:AssignIpv6Addresses",
+        "ec2:UnassignIpv6Addresses"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "section": "security-iam-awsmanpol-updates",
+      "title": "Amazon Redshift updates to AWS managed policies",
+      "text": "Permission for the actions sqlworkbench:GetAutocompletionMetadata and sqlworkbench:GetAutocompletionResource are added to the managed policy. Adding them grants permission to generate and retrieve database information for auto-completion of SQL while editing queries.",
+      "actions": [
+        "sqlworkbench:GetAutocompletionMetadata",
+        "sqlworkbench:GetAutocompletionResource"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "section": "security-iam-awsmanpol-updates",
+      "title": "Amazon Redshift updates to AWS managed policies",
+      "text": "Permission for the actions sqlworkbench:GetAutocompletionMetadata and sqlworkbench:GetAutocompletionResource are added to the managed policy. Adding them grants permission to generate and retrieve database information for auto-completion of SQL while editing queries.",
+      "actions": [
+        "sqlworkbench:GetAutocompletionMetadata",
+        "sqlworkbench:GetAutocompletionResource"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "section": "security-iam-awsmanpol-updates",
+      "title": "Amazon Redshift updates to AWS managed policies",
+      "text": "Permission for the actions sqlworkbench:GetAutocompletionMetadata and sqlworkbench:GetAutocompletionResource are added to the managed policy. Adding them grants permission to generate and retrieve database information for auto-completion of SQL while editing queries.",
+      "actions": [
+        "sqlworkbench:GetAutocompletionMetadata",
+        "sqlworkbench:GetAutocompletionResource"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "section": "security-iam-awsmanpol-updates",
+      "title": "Amazon Redshift updates to AWS managed policies",
+      "text": "secretsmanager:GetRandomPassword",
+      "actions": [
+        "secretsmanager:GetRandomPassword"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "section": "security-iam-awsmanpol-updates",
+      "title": "Amazon Redshift updates to AWS managed policies",
+      "text": "secretsmanager:DescribeSecret",
+      "actions": [
+        "secretsmanager:DescribeSecret"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "section": "security-iam-awsmanpol-updates",
+      "title": "Amazon Redshift updates to AWS managed policies",
+      "text": "secretsmanager:PutSecretValue",
+      "actions": [
+        "secretsmanager:PutSecretValue"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "section": "security-iam-awsmanpol-updates",
+      "title": "Amazon Redshift updates to AWS managed policies",
+      "text": "secretsmanager:UpdateSecret",
+      "actions": [
+        "secretsmanager:UpdateSecret"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "section": "security-iam-awsmanpol-updates",
+      "title": "Amazon Redshift updates to AWS managed policies",
+      "text": "secretsmanager:UpdateSecretVersionStage",
+      "actions": [
+        "secretsmanager:UpdateSecretVersionStage"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "section": "security-iam-awsmanpol-updates",
+      "title": "Amazon Redshift updates to AWS managed policies",
+      "text": "secretsmanager:RotateSecret",
+      "actions": [
+        "secretsmanager:RotateSecret"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "section": "security-iam-awsmanpol-updates",
+      "title": "Amazon Redshift updates to AWS managed policies",
+      "text": "secretsmanager:DeleteSecret",
+      "actions": [
+        "secretsmanager:DeleteSecret"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "section": "security-iam-awsmanpol-updates",
+      "title": "Amazon Redshift updates to AWS managed policies",
+      "text": "ec2:AuthorizeSecurityGroupEgress",
+      "actions": [
+        "ec2:AuthorizeSecurityGroupEgress"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "section": "security-iam-awsmanpol-updates",
+      "title": "Amazon Redshift updates to AWS managed policies",
+      "text": "ec2:AuthorizeSecurityGroupIngress",
+      "actions": [
+        "ec2:AuthorizeSecurityGroupIngress"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "section": "security-iam-awsmanpol-updates",
+      "title": "Amazon Redshift updates to AWS managed policies",
+      "text": "ec2:UpdateSecurityGroupRuleDescriptionsEgress",
+      "actions": [
+        "ec2:UpdateSecurityGroupRuleDescriptionsEgress"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "section": "security-iam-awsmanpol-updates",
+      "title": "Amazon Redshift updates to AWS managed policies",
+      "text": "ec2:ReplaceRouteTableAssociation",
+      "actions": [
+        "ec2:ReplaceRouteTableAssociation"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "section": "security-iam-awsmanpol-updates",
+      "title": "Amazon Redshift updates to AWS managed policies",
+      "text": "ec2:CreateRouteTable",
+      "actions": [
+        "ec2:CreateRouteTable"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "section": "security-iam-awsmanpol-updates",
+      "title": "Amazon Redshift updates to AWS managed policies",
+      "text": "ec2:AttachInternetGateway",
+      "actions": [
+        "ec2:AttachInternetGateway"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "section": "security-iam-awsmanpol-updates",
+      "title": "Amazon Redshift updates to AWS managed policies",
+      "text": "ec2:UpdateSecurityGroupRuleDescriptionsIngress",
+      "actions": [
+        "ec2:UpdateSecurityGroupRuleDescriptionsIngress"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "section": "security-iam-awsmanpol-updates",
+      "title": "Amazon Redshift updates to AWS managed policies",
+      "text": "ec2:AssociateRouteTable",
+      "actions": [
+        "ec2:AssociateRouteTable"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "section": "security-iam-awsmanpol-updates",
+      "title": "Amazon Redshift updates to AWS managed policies",
+      "text": "ec2:RevokeSecurityGroupIngress",
+      "actions": [
+        "ec2:RevokeSecurityGroupIngress"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "section": "security-iam-awsmanpol-updates",
+      "title": "Amazon Redshift updates to AWS managed policies",
+      "text": "ec2:CreateRoute",
+      "actions": [
+        "ec2:CreateRoute"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "section": "security-iam-awsmanpol-updates",
+      "title": "Amazon Redshift updates to AWS managed policies",
+      "text": "ec2:CreateSecurityGroup",
+      "actions": [
+        "ec2:CreateSecurityGroup"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "section": "security-iam-awsmanpol-updates",
+      "title": "Amazon Redshift updates to AWS managed policies",
+      "text": "ec2:RevokeSecurityGroupEgress",
+      "actions": [
+        "ec2:RevokeSecurityGroupEgress"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "section": "security-iam-awsmanpol-updates",
+      "title": "Amazon Redshift updates to AWS managed policies",
+      "text": "ec2:ModifyVpcAttribute",
+      "actions": [
+        "ec2:ModifyVpcAttribute"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "section": "security-iam-awsmanpol-updates",
+      "title": "Amazon Redshift updates to AWS managed policies",
+      "text": "ec2:CreateSubnet",
+      "actions": [
+        "ec2:CreateSubnet"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "section": "security-iam-awsmanpol-updates",
+      "title": "Amazon Redshift updates to AWS managed policies",
+      "text": "ec2:CreateInternetGateway",
+      "actions": [
+        "ec2:CreateInternetGateway"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "section": "security-iam-awsmanpol-updates",
+      "title": "Amazon Redshift updates to AWS managed policies",
+      "text": "ec2:CreateVpc",
+      "actions": [
+        "ec2:CreateVpc"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "section": "security-iam-awsmanpol-updates",
+      "title": "Amazon Redshift updates to AWS managed policies",
+      "text": "Permission for the action redshift:GetClusterCredentialsWithIAM is added to the managed policy. Adding it grants permission to get enhanced temporary credentials to access an Amazon Redshift database by the specified AWS account.",
+      "actions": [
+        "redshift:GetClusterCredentialsWithIAM"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "section": "security-iam-awsmanpol-updates",
+      "title": "Amazon Redshift updates to AWS managed policies",
+      "text": "Permission for the action sqlworkbench:GetSchemaInference is added to the managed policy. Adding it grants permission to get the columns and data types inferred from a file.",
+      "actions": [
+        "sqlworkbench:GetSchemaInference"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "section": "security-iam-awsmanpol-updates",
+      "title": "Amazon Redshift updates to AWS managed policies",
+      "text": "Permission for the action sqlworkbench:GetSchemaInference is added to the managed policy. Adding it grants permission to get the columns and data types inferred from a file.",
+      "actions": [
+        "sqlworkbench:GetSchemaInference"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "section": "security-iam-awsmanpol-updates",
+      "title": "Amazon Redshift updates to AWS managed policies",
+      "text": "Permission for the action sqlworkbench:GetSchemaInference is added to the managed policy. Adding it grants permission to get the columns and data types inferred from a file.",
+      "actions": [
+        "sqlworkbench:GetSchemaInference"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "section": "security-iam-awsmanpol-updates",
+      "title": "Amazon Redshift updates to AWS managed policies",
+      "text": "Permission for the action sqlworkbench:AssociateNotebookWithTab is added to the managed policy. Adding it grants permission to create and update tabs linked to a user's own notebook.",
+      "actions": [
+        "sqlworkbench:AssociateNotebookWithTab"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "section": "security-iam-awsmanpol-updates",
+      "title": "Amazon Redshift updates to AWS managed policies",
+      "text": "Permission for the action sqlworkbench:AssociateNotebookWithTab is added to the managed policy. Adding it grants permission to create and update tabs linked to a user's own notebook or to a notebook that is shared with them.",
+      "actions": [
+        "sqlworkbench:AssociateNotebookWithTab"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "section": "security-iam-awsmanpol-updates",
+      "title": "Amazon Redshift updates to AWS managed policies",
+      "text": "Permission for the action sqlworkbench:AssociateNotebookWithTab is added to the managed policy. Adding it grants permission to create and update tabs linked to a user's own notebook or to a notebook that is shared with them.",
+      "actions": [
+        "sqlworkbench:AssociateNotebookWithTab"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "section": "security-iam-awsmanpol-updates",
+      "title": "Amazon Redshift updates to AWS managed policies",
+      "text": "sqlworkbench:ListNotebooks",
+      "actions": [
+        "sqlworkbench:ListNotebooks"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "section": "security-iam-awsmanpol-updates",
+      "title": "Amazon Redshift updates to AWS managed policies",
+      "text": "sqlworkbench:CreateNotebook",
+      "actions": [
+        "sqlworkbench:CreateNotebook"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "section": "security-iam-awsmanpol-updates",
+      "title": "Amazon Redshift updates to AWS managed policies",
+      "text": "sqlworkbench:DuplicateNotebook",
+      "actions": [
+        "sqlworkbench:DuplicateNotebook"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "section": "security-iam-awsmanpol-updates",
+      "title": "Amazon Redshift updates to AWS managed policies",
+      "text": "sqlworkbench:CreateNotebookFromVersion",
+      "actions": [
+        "sqlworkbench:CreateNotebookFromVersion"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "section": "security-iam-awsmanpol-updates",
+      "title": "Amazon Redshift updates to AWS managed policies",
+      "text": "sqlworkbench:ImportNotebook",
+      "actions": [
+        "sqlworkbench:ImportNotebook"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "section": "security-iam-awsmanpol-updates",
+      "title": "Amazon Redshift updates to AWS managed policies",
+      "text": "sqlworkbench:GetNotebook",
+      "actions": [
+        "sqlworkbench:GetNotebook"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "section": "security-iam-awsmanpol-updates",
+      "title": "Amazon Redshift updates to AWS managed policies",
+      "text": "sqlworkbench:UpdateNotebook",
+      "actions": [
+        "sqlworkbench:UpdateNotebook"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "section": "security-iam-awsmanpol-updates",
+      "title": "Amazon Redshift updates to AWS managed policies",
+      "text": "sqlworkbench:DeleteNotebook",
+      "actions": [
+        "sqlworkbench:DeleteNotebook"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "section": "security-iam-awsmanpol-updates",
+      "title": "Amazon Redshift updates to AWS managed policies",
+      "text": "sqlworkbench:CreateNotebookCell",
+      "actions": [
+        "sqlworkbench:CreateNotebookCell"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "section": "security-iam-awsmanpol-updates",
+      "title": "Amazon Redshift updates to AWS managed policies",
+      "text": "sqlworkbench:DeleteNotebookCell",
+      "actions": [
+        "sqlworkbench:DeleteNotebookCell"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "section": "security-iam-awsmanpol-updates",
+      "title": "Amazon Redshift updates to AWS managed policies",
+      "text": "sqlworkbench:UpdateNotebookCellContent",
+      "actions": [
+        "sqlworkbench:UpdateNotebookCellContent"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "section": "security-iam-awsmanpol-updates",
+      "title": "Amazon Redshift updates to AWS managed policies",
+      "text": "sqlworkbench:UpdateNotebookCellLayout",
+      "actions": [
+        "sqlworkbench:UpdateNotebookCellLayout"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "section": "security-iam-awsmanpol-updates",
+      "title": "Amazon Redshift updates to AWS managed policies",
+      "text": "sqlworkbench:BatchGetNotebookCell",
+      "actions": [
+        "sqlworkbench:BatchGetNotebookCell"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "section": "security-iam-awsmanpol-updates",
+      "title": "Amazon Redshift updates to AWS managed policies",
+      "text": "sqlworkbench:ListNotebookVersions",
+      "actions": [
+        "sqlworkbench:ListNotebookVersions"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "section": "security-iam-awsmanpol-updates",
+      "title": "Amazon Redshift updates to AWS managed policies",
+      "text": "sqlworkbench:CreateNotebookVersion",
+      "actions": [
+        "sqlworkbench:CreateNotebookVersion"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "section": "security-iam-awsmanpol-updates",
+      "title": "Amazon Redshift updates to AWS managed policies",
+      "text": "sqlworkbench:GetNotebookVersion",
+      "actions": [
+        "sqlworkbench:GetNotebookVersion"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "section": "security-iam-awsmanpol-updates",
+      "title": "Amazon Redshift updates to AWS managed policies",
+      "text": "sqlworkbench:DeleteNotebookVersion",
+      "actions": [
+        "sqlworkbench:DeleteNotebookVersion"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "section": "security-iam-awsmanpol-updates",
+      "title": "Amazon Redshift updates to AWS managed policies",
+      "text": "sqlworkbench:RestoreNotebookVersion",
+      "actions": [
+        "sqlworkbench:RestoreNotebookVersion"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "section": "security-iam-awsmanpol-updates",
+      "title": "Amazon Redshift updates to AWS managed policies",
+      "text": "sqlworkbench:ExportNotebook",
+      "actions": [
+        "sqlworkbench:ExportNotebook"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "section": "security-iam-awsmanpol-updates",
+      "title": "Amazon Redshift updates to AWS managed policies",
+      "text": "sqlworkbench:ListNotebooks",
+      "actions": [
+        "sqlworkbench:ListNotebooks"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "section": "security-iam-awsmanpol-updates",
+      "title": "Amazon Redshift updates to AWS managed policies",
+      "text": "sqlworkbench:CreateNotebook",
+      "actions": [
+        "sqlworkbench:CreateNotebook"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "section": "security-iam-awsmanpol-updates",
+      "title": "Amazon Redshift updates to AWS managed policies",
+      "text": "sqlworkbench:DuplicateNotebook",
+      "actions": [
+        "sqlworkbench:DuplicateNotebook"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "section": "security-iam-awsmanpol-updates",
+      "title": "Amazon Redshift updates to AWS managed policies",
+      "text": "sqlworkbench:CreateNotebookFromVersion",
+      "actions": [
+        "sqlworkbench:CreateNotebookFromVersion"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "section": "security-iam-awsmanpol-updates",
+      "title": "Amazon Redshift updates to AWS managed policies",
+      "text": "sqlworkbench:ImportNotebook",
+      "actions": [
+        "sqlworkbench:ImportNotebook"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "section": "security-iam-awsmanpol-updates",
+      "title": "Amazon Redshift updates to AWS managed policies",
+      "text": "sqlworkbench:GetNotebook",
+      "actions": [
+        "sqlworkbench:GetNotebook"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "section": "security-iam-awsmanpol-updates",
+      "title": "Amazon Redshift updates to AWS managed policies",
+      "text": "sqlworkbench:UpdateNotebook",
+      "actions": [
+        "sqlworkbench:UpdateNotebook"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "section": "security-iam-awsmanpol-updates",
+      "title": "Amazon Redshift updates to AWS managed policies",
+      "text": "sqlworkbench:DeleteNotebook",
+      "actions": [
+        "sqlworkbench:DeleteNotebook"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "section": "security-iam-awsmanpol-updates",
+      "title": "Amazon Redshift updates to AWS managed policies",
+      "text": "sqlworkbench:CreateNotebookCell",
+      "actions": [
+        "sqlworkbench:CreateNotebookCell"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "section": "security-iam-awsmanpol-updates",
+      "title": "Amazon Redshift updates to AWS managed policies",
+      "text": "sqlworkbench:DeleteNotebookCell",
+      "actions": [
+        "sqlworkbench:DeleteNotebookCell"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "section": "security-iam-awsmanpol-updates",
+      "title": "Amazon Redshift updates to AWS managed policies",
+      "text": "sqlworkbench:UpdateNotebookCellContent",
+      "actions": [
+        "sqlworkbench:UpdateNotebookCellContent"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "section": "security-iam-awsmanpol-updates",
+      "title": "Amazon Redshift updates to AWS managed policies",
+      "text": "sqlworkbench:UpdateNotebookCellLayout",
+      "actions": [
+        "sqlworkbench:UpdateNotebookCellLayout"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "section": "security-iam-awsmanpol-updates",
+      "title": "Amazon Redshift updates to AWS managed policies",
+      "text": "sqlworkbench:BatchGetNotebookCell",
+      "actions": [
+        "sqlworkbench:BatchGetNotebookCell"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "section": "security-iam-awsmanpol-updates",
+      "title": "Amazon Redshift updates to AWS managed policies",
+      "text": "sqlworkbench:ListNotebookVersions",
+      "actions": [
+        "sqlworkbench:ListNotebookVersions"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "section": "security-iam-awsmanpol-updates",
+      "title": "Amazon Redshift updates to AWS managed policies",
+      "text": "sqlworkbench:CreateNotebookVersion",
+      "actions": [
+        "sqlworkbench:CreateNotebookVersion"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "section": "security-iam-awsmanpol-updates",
+      "title": "Amazon Redshift updates to AWS managed policies",
+      "text": "sqlworkbench:GetNotebookVersion",
+      "actions": [
+        "sqlworkbench:GetNotebookVersion"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "section": "security-iam-awsmanpol-updates",
+      "title": "Amazon Redshift updates to AWS managed policies",
+      "text": "sqlworkbench:DeleteNotebookVersion",
+      "actions": [
+        "sqlworkbench:DeleteNotebookVersion"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "section": "security-iam-awsmanpol-updates",
+      "title": "Amazon Redshift updates to AWS managed policies",
+      "text": "sqlworkbench:RestoreNotebookVersion",
+      "actions": [
+        "sqlworkbench:RestoreNotebookVersion"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "section": "security-iam-awsmanpol-updates",
+      "title": "Amazon Redshift updates to AWS managed policies",
+      "text": "sqlworkbench:ExportNotebook",
+      "actions": [
+        "sqlworkbench:ExportNotebook"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "section": "security-iam-awsmanpol-updates",
+      "title": "Amazon Redshift updates to AWS managed policies",
+      "text": "sqlworkbench:ListNotebooks",
+      "actions": [
+        "sqlworkbench:ListNotebooks"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "section": "security-iam-awsmanpol-updates",
+      "title": "Amazon Redshift updates to AWS managed policies",
+      "text": "sqlworkbench:CreateNotebook",
+      "actions": [
+        "sqlworkbench:CreateNotebook"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "section": "security-iam-awsmanpol-updates",
+      "title": "Amazon Redshift updates to AWS managed policies",
+      "text": "sqlworkbench:DuplicateNotebook",
+      "actions": [
+        "sqlworkbench:DuplicateNotebook"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "section": "security-iam-awsmanpol-updates",
+      "title": "Amazon Redshift updates to AWS managed policies",
+      "text": "sqlworkbench:CreateNotebookFromVersion",
+      "actions": [
+        "sqlworkbench:CreateNotebookFromVersion"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "section": "security-iam-awsmanpol-updates",
+      "title": "Amazon Redshift updates to AWS managed policies",
+      "text": "sqlworkbench:ImportNotebook",
+      "actions": [
+        "sqlworkbench:ImportNotebook"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "section": "security-iam-awsmanpol-updates",
+      "title": "Amazon Redshift updates to AWS managed policies",
+      "text": "sqlworkbench:GetNotebook",
+      "actions": [
+        "sqlworkbench:GetNotebook"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "section": "security-iam-awsmanpol-updates",
+      "title": "Amazon Redshift updates to AWS managed policies",
+      "text": "sqlworkbench:UpdateNotebook",
+      "actions": [
+        "sqlworkbench:UpdateNotebook"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "section": "security-iam-awsmanpol-updates",
+      "title": "Amazon Redshift updates to AWS managed policies",
+      "text": "sqlworkbench:DeleteNotebook",
+      "actions": [
+        "sqlworkbench:DeleteNotebook"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "section": "security-iam-awsmanpol-updates",
+      "title": "Amazon Redshift updates to AWS managed policies",
+      "text": "sqlworkbench:CreateNotebookCell",
+      "actions": [
+        "sqlworkbench:CreateNotebookCell"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "section": "security-iam-awsmanpol-updates",
+      "title": "Amazon Redshift updates to AWS managed policies",
+      "text": "sqlworkbench:DeleteNotebookCell",
+      "actions": [
+        "sqlworkbench:DeleteNotebookCell"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "section": "security-iam-awsmanpol-updates",
+      "title": "Amazon Redshift updates to AWS managed policies",
+      "text": "sqlworkbench:UpdateNotebookCellContent",
+      "actions": [
+        "sqlworkbench:UpdateNotebookCellContent"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "section": "security-iam-awsmanpol-updates",
+      "title": "Amazon Redshift updates to AWS managed policies",
+      "text": "sqlworkbench:UpdateNotebookCellLayout",
+      "actions": [
+        "sqlworkbench:UpdateNotebookCellLayout"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "section": "security-iam-awsmanpol-updates",
+      "title": "Amazon Redshift updates to AWS managed policies",
+      "text": "sqlworkbench:BatchGetNotebookCell",
+      "actions": [
+        "sqlworkbench:BatchGetNotebookCell"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "section": "security-iam-awsmanpol-updates",
+      "title": "Amazon Redshift updates to AWS managed policies",
+      "text": "sqlworkbench:ListNotebookVersions",
+      "actions": [
+        "sqlworkbench:ListNotebookVersions"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "section": "security-iam-awsmanpol-updates",
+      "title": "Amazon Redshift updates to AWS managed policies",
+      "text": "sqlworkbench:CreateNotebookVersion",
+      "actions": [
+        "sqlworkbench:CreateNotebookVersion"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "section": "security-iam-awsmanpol-updates",
+      "title": "Amazon Redshift updates to AWS managed policies",
+      "text": "sqlworkbench:GetNotebookVersion",
+      "actions": [
+        "sqlworkbench:GetNotebookVersion"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "section": "security-iam-awsmanpol-updates",
+      "title": "Amazon Redshift updates to AWS managed policies",
+      "text": "sqlworkbench:DeleteNotebookVersion",
+      "actions": [
+        "sqlworkbench:DeleteNotebookVersion"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "section": "security-iam-awsmanpol-updates",
+      "title": "Amazon Redshift updates to AWS managed policies",
+      "text": "sqlworkbench:RestoreNotebookVersion",
+      "actions": [
+        "sqlworkbench:RestoreNotebookVersion"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "section": "security-iam-awsmanpol-updates",
+      "title": "Amazon Redshift updates to AWS managed policies",
+      "text": "sqlworkbench:ExportNotebook",
+      "actions": [
+        "sqlworkbench:ExportNotebook"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "section": "security-iam-awsmanpol-updates",
+      "title": "Amazon Redshift updates to AWS managed policies",
+      "text": "Amazon Redshift added permission to the actions sqlworkbench:ListQueryExecutionHistory and sqlworkbench:GetQueryExecutionHistory . This grants permission to see query history.",
+      "actions": [
+        "sqlworkbench:ListQueryExecutionHistory",
+        "sqlworkbench:GetQueryExecutionHistory"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "section": "security-iam-awsmanpol-updates",
+      "title": "Amazon Redshift updates to AWS managed policies",
+      "text": "Amazon Redshift added permission to the actions sqlworkbench:ListQueryExecutionHistory and sqlworkbench:GetQueryExecutionHistory . This grants permission to see query history.",
+      "actions": [
+        "sqlworkbench:ListQueryExecutionHistory",
+        "sqlworkbench:GetQueryExecutionHistory"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "section": "security-iam-awsmanpol-updates",
+      "title": "Amazon Redshift updates to AWS managed policies",
+      "text": "Amazon Redshift added permission to the actions sqlworkbench:ListQueryExecutionHistory and sqlworkbench:GetQueryExecutionHistory . This grants permission to see query history.",
+      "actions": [
+        "sqlworkbench:ListQueryExecutionHistory",
+        "sqlworkbench:GetQueryExecutionHistory"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "section": "security-iam-awsmanpol-updates",
+      "title": "Amazon Redshift updates to AWS managed policies",
+      "text": "Amazon Redshift added permission to the action sqlworkbench:GetAccountSettings . This grants permission to get account settings.",
+      "actions": [
+        "sqlworkbench:GetAccountSettings"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "section": "security-iam-awsmanpol-updates",
+      "title": "Amazon Redshift updates to AWS managed policies",
+      "text": "Amazon Redshift added permission to the action sqlworkbench:GetAccountSettings . This grants permission to get account settings.",
+      "actions": [
+        "sqlworkbench:GetAccountSettings"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "section": "security-iam-awsmanpol-updates",
+      "title": "Amazon Redshift updates to AWS managed policies",
+      "text": "Amazon Redshift added permission to the action sqlworkbench:GetAccountSettings . This grants permission to get account settings.",
+      "actions": [
+        "sqlworkbench:GetAccountSettings"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "section": "security-iam-awsmanpol-updates",
+      "title": "Amazon Redshift updates to AWS managed policies",
+      "text": "Permissions to the action sqlworkbench:ListTaggedResources . It is scoped specifically to Amazon Redshift query editor v2 resources. This policy update gives the right to call tag:GetResources only through query editor v2.",
+      "actions": [
+        "sqlworkbench:ListTaggedResources",
+        "tag:GetResources"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "section": "security-iam-awsmanpol-updates",
+      "title": "Amazon Redshift updates to AWS managed policies",
+      "text": "Permissions to the action sqlworkbench:ListTaggedResources . It is scoped specifically to Amazon Redshift query editor v2 resources. This policy update gives the right to call tag:GetResources only through query editor v2.",
+      "actions": [
+        "sqlworkbench:ListTaggedResources",
+        "tag:GetResources"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "section": "security-iam-awsmanpol-updates",
+      "title": "Amazon Redshift updates to AWS managed policies",
+      "text": "Permissions to the action sqlworkbench:ListTaggedResources . It is scoped specifically to Amazon Redshift query editor v2 resources. This policy update gives the right to call tag:GetResources only through query editor v2.",
+      "actions": [
+        "sqlworkbench:ListTaggedResources",
+        "tag:GetResources"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "section": "security-iam-awsmanpol-updates",
+      "title": "Amazon Redshift updates to AWS managed policies",
+      "text": "Permissions to the action sqlworkbench:ListTaggedResources . It is scoped specifically to Amazon Redshift query editor v2 resources. This policy update gives the right to call tag:GetResources only through query editor v2.",
+      "actions": [
+        "sqlworkbench:ListTaggedResources",
+        "tag:GetResources"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "section": "security-iam-awsmanpol-updates",
+      "title": "Amazon Redshift updates to AWS managed policies",
+      "text": "Permission for the action sqlworkbench:AssociateQueryWithTab is added to the managed policy. Adding it allows customers to create editor tabs linked to a query that is shared with them.",
+      "actions": [
+        "sqlworkbench:AssociateQueryWithTab"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "section": "redshift-policy-managed-policies-federated-authorization",
+      "title": "AmazonRedshiftFederatedAuthorization",
+      "text": "The policy consolidates IAM actions needed to run a query against a Glue Data Catalog database with Amazon Redshift Federated Permissions. Such query goes through AWS Glue and therefore needs Get actions on catalog objects to discover the objects, and Create, Update, Rename and Delete actions to modify the objects. Note that the resources are managed by Amazon Redshift, therefore the principal will also need Redshift permissions to complete the query. glue:FederateAuthorization action allows AWS Glue to delegate authorization decisions on the catalog objects to Amazon Redshift.",
+      "actions": [
+        "glue:FederateAuthorization"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "section": "redshift-policy-resources.required-permissions.query-editor-v2",
+      "title": "Permissions required to use the query editor v2",
+      "text": "Some Amazon Redshift query editor v2 AWS managed policies use AWS tags within conditions to scope access to resources. Within query editor v2, sharing queries is based on the tag key and value \"aws:ResourceTag/sqlworkbench-team\": \"$ { aws:PrincipalTag/sqlworkbench-team}\" in the IAM policy attached to principal (the IAM role). Principals in the same AWS account with the same tag value (for example, accounting-team ), are on the same team in query editor v2. You can only be associated with one team at a time. A user with administrative permissions can set up teams in the IAM console by giving all team members the same value for the sqlworkbench-team tag. If the tag value of the sqlworkbench-team is changed for an IAM user or an IAM role, there might be a delay until the change is reflected in shared resources. If the tag value of a resource (such as a query) is changed, again there might be a delay until the change is reflected. Team members must also have the tag:GetResources permission to share.",
+      "actions": [
+        "tag:GetResources"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "section": "redshift-policy-resources.required-permissions.query-editor-v2",
+      "title": "Permissions required to use the query editor v2",
+      "text": "You can also set up teams at the session level using an Identity Provider (IdP). This allows multiple users using the same IAM role to have different team. The IAM role trust policy must allow the sts:TagSession operation. For more information, see Permissions required to add session tags in the IAM User Guide . Add the principal tag attribute to the SAML assertion provided by your IdP.",
+      "actions": [
+        "sts:TagSession"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "section": "redshift-policy-resources.required-permissions.query-editor-v2",
+      "title": "Permissions required to use the query editor v2",
+      "text": "The sqlworkbench:CreateNotebookVersion grants permission to get the current content of notebook cells and create a notebook version on your account. Meaning, at the time of version creation, the current content of the notebook is the same as the version\u2019s content. Later on, the content of the cells in the version stay the same as the current notebook is updated. The sqlworkbench:GetNotebookVersion grants permission to get a version of the notebook. A user who doesn\u2019t have sqlworkbench:BatchGetNotebookCell permission but has sqlworkbench:CreateNotebookVersion and sqlworkbench:GetNotebookVersion permissions on a notebook has access to notebook cells in the version. This user without the sqlworkbench:BatchGetNotebookCell permission is still able to retrieve the content of a notebook\u2019s cells by first creating a version and then getting this created version.",
+      "actions": [
+        "sqlworkbench:CreateNotebookVersion",
+        "sqlworkbench:GetNotebookVersion",
+        "sqlworkbench:BatchGetNotebookCell"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "section": "redshift-iam-access-control-tip-permissions",
+      "title": "Permissions required to use trusted identity propagation for IAM",
+      "text": "To change how Amazon Redshift resolves an IdP user's identity propagated through IAM, a user needs redshift:ModifyAccountAttributes to set the account's identity federation mode and system roles federation, and redshift:DescribeAccountAttributes to read them. The account setting applies to every cluster and Amazon Redshift Serverless namespace in the AWS Region that doesn't set its own override. There are no separate actions for the per-resource override: redshift:CreateCluster , redshift:ModifyCluster , and redshift:RestoreFromClusterSnapshot set it on a cluster, and redshift-serverless:CreateNamespace and redshift-serverless:UpdateNamespace set it on a namespace. A user who can modify a cluster or namespace can change its identity federation mode and system roles federation.",
+      "actions": [
+        "redshift:ModifyAccountAttributes",
+        "redshift:DescribeAccountAttributes",
+        "redshift:CreateCluster",
+        "redshift:ModifyCluster",
+        "redshift:RestoreFromClusterSnapshot",
+        "redshift-serverless:CreateNamespace",
+        "redshift-serverless:UpdateNamespace"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "section": "redshift-iam-access-control-tip-permissions",
+      "title": "Permissions required to use trusted identity propagation for IAM",
+      "text": "An IdP user needs only redshift:GetClusterCredentialsWithIAM or redshift-serverless:GetCredentials to connect. The IdP user's identity is carried by the IAM role session. No additional Amazon Redshift action is required. For more information, see Setting up trusted identity propagation for IAM .",
+      "actions": [
+        "redshift:GetClusterCredentialsWithIAM",
+        "redshift-serverless:GetCredentials"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "section": "redshift-policy-resources.getclustercredentials-resources",
+      "title": "Resource policies for GetClusterCredentials",
+      "text": "To connect to a cluster database using a JDBC or ODBC connection with IAM database credentials, or to programmatically call the GetClusterCredentials action, you need permission to call the redshift:GetClusterCredentials action with access to a dbuser resource.",
+      "actions": [
+        "redshift:GetClusterCredentials"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "section": "redshift-policy-resources.getclustercredentials-resources",
+      "title": "Resource policies for GetClusterCredentials",
+      "text": "If you use a JDBC or ODBC connection, instead of server and port you can specify cluster_id and region , but to do so your policy must permit the redshift:DescribeClusters action with access to the cluster resource.",
+      "actions": [
+        "redshift:DescribeClusters"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "section": "redshift-policy-resources.getclustercredentials-resources",
+      "title": "Resource policies for GetClusterCredentials",
+      "text": "redshift:DurationSeconds",
+      "actions": [
+        "redshift:DurationSeconds"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "section": "redshift-policy-resources.getclustercredentials-resources",
+      "title": "Resource policies for GetClusterCredentials",
+      "text": "redshift:DbName",
+      "actions": [
+        "redshift:DbName"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "section": "redshift-policy-resources.getclustercredentials-resources",
+      "title": "Resource policies for GetClusterCredentials",
+      "text": "redshift:DbUser",
+      "actions": [
+        "redshift:DbUser"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "section": "redshift-policy-example-manage-clusters-not-account-identity",
+      "title": "Example 9: Allow a user to manage a cluster but not the account's identity federation setting",
+      "text": "The second statement grants permission to read the account's identity configuration. redshift:DescribeAccountAttributes doesn't support resource-level permissions, so this statement uses \"Resource\": \"*\" .",
+      "actions": [
+        "redshift:DescribeAccountAttributes"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "section": "redshift-policy-example-manage-clusters-not-account-identity",
+      "title": "Example 9: Allow a user to manage a cluster but not the account's identity federation setting",
+      "text": "The third statement denies redshift:ModifyAccountAttributes , so the user can't change the account-level identity federation mode or system roles federation. The deny applies at the account level and doesn't prevent the user from changing the identity settings for examplecluster through redshift:ModifyCluster .",
+      "actions": [
+        "redshift:ModifyAccountAttributes",
+        "redshift:ModifyCluster"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/using-service-linked-roles.html",
+      "section": "service-linked-role-permissions",
+      "title": "Service-linked role permissions for Amazon Redshift",
+      "text": "ec2:DescribeVpcs",
+      "actions": [
+        "ec2:DescribeVpcs"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/using-service-linked-roles.html",
+      "section": "service-linked-role-permissions",
+      "title": "Service-linked role permissions for Amazon Redshift",
+      "text": "ec2:DescribeSubnets",
+      "actions": [
+        "ec2:DescribeSubnets"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/using-service-linked-roles.html",
+      "section": "service-linked-role-permissions",
+      "title": "Service-linked role permissions for Amazon Redshift",
+      "text": "ec2:DescribeNetworkInterfaces",
+      "actions": [
+        "ec2:DescribeNetworkInterfaces"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/using-service-linked-roles.html",
+      "section": "service-linked-role-permissions",
+      "title": "Service-linked role permissions for Amazon Redshift",
+      "text": "ec2:DescribeAddress",
+      "actions": [
+        "ec2:DescribeAddress"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/using-service-linked-roles.html",
+      "section": "service-linked-role-permissions",
+      "title": "Service-linked role permissions for Amazon Redshift",
+      "text": "ec2:AssociateAddress",
+      "actions": [
+        "ec2:AssociateAddress"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/using-service-linked-roles.html",
+      "section": "service-linked-role-permissions",
+      "title": "Service-linked role permissions for Amazon Redshift",
+      "text": "ec2:DisassociateAddress",
+      "actions": [
+        "ec2:DisassociateAddress"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/using-service-linked-roles.html",
+      "section": "service-linked-role-permissions",
+      "title": "Service-linked role permissions for Amazon Redshift",
+      "text": "ec2:CreateNetworkInterface",
+      "actions": [
+        "ec2:CreateNetworkInterface"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/using-service-linked-roles.html",
+      "section": "service-linked-role-permissions",
+      "title": "Service-linked role permissions for Amazon Redshift",
+      "text": "ec2:DeleteNetworkInterface",
+      "actions": [
+        "ec2:DeleteNetworkInterface"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/using-service-linked-roles.html",
+      "section": "service-linked-role-permissions",
+      "title": "Service-linked role permissions for Amazon Redshift",
+      "text": "ec2:ModifyNetworkInterfaceAttribute",
+      "actions": [
+        "ec2:ModifyNetworkInterfaceAttribute"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/using-service-linked-roles.html",
+      "section": "service-linked-role-permissions",
+      "title": "Service-linked role permissions for Amazon Redshift",
+      "text": "ec2:CreateVpcEndpoint",
+      "actions": [
+        "ec2:CreateVpcEndpoint"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/using-service-linked-roles.html",
+      "section": "service-linked-role-permissions",
+      "title": "Service-linked role permissions for Amazon Redshift",
+      "text": "ec2:DeleteVpcEndpoints",
+      "actions": [
+        "ec2:DeleteVpcEndpoints"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/using-service-linked-roles.html",
+      "section": "service-linked-role-permissions",
+      "title": "Service-linked role permissions for Amazon Redshift",
+      "text": "ec2:DescribeVpcEndpoints",
+      "actions": [
+        "ec2:DescribeVpcEndpoints"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/using-service-linked-roles.html",
+      "section": "service-linked-role-permissions",
+      "title": "Service-linked role permissions for Amazon Redshift",
+      "text": "ec2:ModifyVpcEndpoint",
+      "actions": [
+        "ec2:ModifyVpcEndpoint"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/using-service-linked-roles.html",
+      "section": "service-linked-role-permissions",
+      "title": "Service-linked role permissions for Amazon Redshift",
+      "text": "ec2:DescribeVpcAttribute",
+      "actions": [
+        "ec2:DescribeVpcAttribute"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/using-service-linked-roles.html",
+      "section": "service-linked-role-permissions",
+      "title": "Service-linked role permissions for Amazon Redshift",
+      "text": "ec2:DescribeSecurityGroups",
+      "actions": [
+        "ec2:DescribeSecurityGroups"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/using-service-linked-roles.html",
+      "section": "service-linked-role-permissions",
+      "title": "Service-linked role permissions for Amazon Redshift",
+      "text": "ec2:DescribeInternetGateways",
+      "actions": [
+        "ec2:DescribeInternetGateways"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/using-service-linked-roles.html",
+      "section": "service-linked-role-permissions",
+      "title": "Service-linked role permissions for Amazon Redshift",
+      "text": "ec2:DescribeSecurityGroupRules",
+      "actions": [
+        "ec2:DescribeSecurityGroupRules"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/using-service-linked-roles.html",
+      "section": "service-linked-role-permissions",
+      "title": "Service-linked role permissions for Amazon Redshift",
+      "text": "ec2:DescribeAvailabilityZones",
+      "actions": [
+        "ec2:DescribeAvailabilityZones"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/using-service-linked-roles.html",
+      "section": "service-linked-role-permissions",
+      "title": "Service-linked role permissions for Amazon Redshift",
+      "text": "ec2:DescribeNetworkAcls",
+      "actions": [
+        "ec2:DescribeNetworkAcls"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/using-service-linked-roles.html",
+      "section": "service-linked-role-permissions",
+      "title": "Service-linked role permissions for Amazon Redshift",
+      "text": "ec2:DescribeRouteTables",
+      "actions": [
+        "ec2:DescribeRouteTables"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/using-service-linked-roles.html",
+      "section": "service-linked-role-permissions",
+      "title": "Service-linked role permissions for Amazon Redshift",
+      "text": "ec2:AssignIpv6Addresses",
+      "actions": [
+        "ec2:AssignIpv6Addresses"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/using-service-linked-roles.html",
+      "section": "service-linked-role-permissions",
+      "title": "Service-linked role permissions for Amazon Redshift",
+      "text": "ec2:UnassignIpv6Addresses",
+      "actions": [
+        "ec2:UnassignIpv6Addresses"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/using-service-linked-roles.html",
+      "section": "service-linked-role-permissions",
+      "title": "Service-linked role permissions for Amazon Redshift",
+      "text": "ec2:CreateSecurityGroup",
+      "actions": [
+        "ec2:CreateSecurityGroup"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/using-service-linked-roles.html",
+      "section": "service-linked-role-permissions",
+      "title": "Service-linked role permissions for Amazon Redshift",
+      "text": "ec2:AuthorizeSecurityGroupEgress",
+      "actions": [
+        "ec2:AuthorizeSecurityGroupEgress"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/using-service-linked-roles.html",
+      "section": "service-linked-role-permissions",
+      "title": "Service-linked role permissions for Amazon Redshift",
+      "text": "ec2:AuthorizeSecurityGroupIngress",
+      "actions": [
+        "ec2:AuthorizeSecurityGroupIngress"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/using-service-linked-roles.html",
+      "section": "service-linked-role-permissions",
+      "title": "Service-linked role permissions for Amazon Redshift",
+      "text": "ec2:RevokeSecurityGroupEgress",
+      "actions": [
+        "ec2:RevokeSecurityGroupEgress"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/using-service-linked-roles.html",
+      "section": "service-linked-role-permissions",
+      "title": "Service-linked role permissions for Amazon Redshift",
+      "text": "ec2:RevokeSecurityGroupIngress",
+      "actions": [
+        "ec2:RevokeSecurityGroupIngress"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/using-service-linked-roles.html",
+      "section": "service-linked-role-permissions",
+      "title": "Service-linked role permissions for Amazon Redshift",
+      "text": "ec2:ModifySecurityGroupRules",
+      "actions": [
+        "ec2:ModifySecurityGroupRules"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/using-service-linked-roles.html",
+      "section": "service-linked-role-permissions",
+      "title": "Service-linked role permissions for Amazon Redshift",
+      "text": "ec2:DeleteSecurityGroup",
+      "actions": [
+        "ec2:DeleteSecurityGroup"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/using-service-linked-roles.html",
+      "section": "service-linked-role-permissions",
+      "title": "Service-linked role permissions for Amazon Redshift",
+      "text": "servicequotas:GetServiceQuota",
+      "actions": [
+        "servicequotas:GetServiceQuota"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/using-service-linked-roles.html",
+      "section": "service-linked-role-permissions",
+      "title": "Service-linked role permissions for Amazon Redshift",
+      "text": "logs:CreateLogGroup",
+      "actions": [
+        "logs:CreateLogGroup"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/using-service-linked-roles.html",
+      "section": "service-linked-role-permissions",
+      "title": "Service-linked role permissions for Amazon Redshift",
+      "text": "logs:PutRetentionPolicy",
+      "actions": [
+        "logs:PutRetentionPolicy"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/using-service-linked-roles.html",
+      "section": "service-linked-role-permissions",
+      "title": "Service-linked role permissions for Amazon Redshift",
+      "text": "logs:CreateLogStream",
+      "actions": [
+        "logs:CreateLogStream"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/using-service-linked-roles.html",
+      "section": "service-linked-role-permissions",
+      "title": "Service-linked role permissions for Amazon Redshift",
+      "text": "logs:PutLogEvents",
+      "actions": [
+        "logs:PutLogEvents"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/using-service-linked-roles.html",
+      "section": "service-linked-role-permissions",
+      "title": "Service-linked role permissions for Amazon Redshift",
+      "text": "logs:DescribeLogStreams",
+      "actions": [
+        "logs:DescribeLogStreams"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/using-service-linked-roles.html",
+      "section": "service-linked-role-permissions",
+      "title": "Service-linked role permissions for Amazon Redshift",
+      "text": "logs:GetLogEvents",
+      "actions": [
+        "logs:GetLogEvents"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/using-service-linked-roles.html",
+      "section": "service-linked-role-permissions",
+      "title": "Service-linked role permissions for Amazon Redshift",
+      "text": "The glue:GetCatalog and glue:GetCatalogs permissions have the condition glue:EnabledForRedshiftAutoDiscovery:true , which means that Amazon Redshift grants IAM access for automatically discovering catalogs. To opt-out, add an AWS Glue account-level resource policy to selectively deny service-linked role access to the catalogs. Since the service-linked role already has an explicit allow action in the policy, the opt-out policy needs to explicitly deny that action. Consider the following example, where an additional policy denies auto discovery for Amazon Redshift:",
+      "actions": [
+        "glue:GetCatalog",
+        "glue:GetCatalogs"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/using-service-linked-roles.html",
+      "section": "service-linked-role-actions-trusted-identity-propagation",
+      "title": "Actions for trusted identity propagation for IAM",
+      "text": "When a cluster or Serverless namespace uses the Federate users and groups identity federation mode, or a database user is set to FEDERATION WITH GROUPS , Redshift resolves the signed-in IdP user's AWS IAM Identity Center group memberships through the service-linked role. It uses sso:ListInstances to find the account's AWS IAM Identity Center instance, identitystore:GetUserId to find the IdP user, identitystore:ListGroupMembershipsForMember to list their groups, and identitystore:DescribeGroup to read each group's name, which is matched to an Redshift role of the same name. Two statements grant these actions: one for an instance in the same AWS account, and one for an instance owned by another account in the same AWS Organizations organization.",
+      "actions": [
+        "sso:ListInstances",
+        "identitystore:GetUserId",
+        "identitystore:ListGroupMembershipsForMember",
+        "identitystore:DescribeGroup"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/duckdb-redshift-authentication.html",
+      "section": "duckdb-redshift-authentication-permissions",
+      "title": "IAM permissions per target",
+      "text": "redshift-serverless:GetCredentials",
+      "actions": [
+        "redshift-serverless:GetCredentials"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/duckdb-redshift-authentication.html",
+      "section": "duckdb-redshift-authentication-permissions",
+      "title": "IAM permissions per target",
+      "text": "redshift-serverless:GetCredentials",
+      "actions": [
+        "redshift-serverless:GetCredentials"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/duckdb-redshift-authentication.html",
+      "section": "duckdb-redshift-authentication-permissions",
+      "title": "IAM permissions per target",
+      "text": "redshift:DescribeClusters and redshift:GetClusterCredentialsWithIAM",
+      "actions": [
+        "redshift:DescribeClusters",
+        "redshift:GetClusterCredentialsWithIAM"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/duckdb-redshift-authentication.html",
+      "section": "duckdb-redshift-authentication-permissions",
+      "title": "IAM permissions per target",
+      "text": "redshift:GetClusterCredentialsWithIAM",
+      "actions": [
+        "redshift:GetClusterCredentialsWithIAM"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/duckdb-redshift-authentication.html",
+      "section": "duckdb-redshift-authentication-permissions",
+      "title": "IAM permissions per target",
+      "text": "redshift-serverless:GetCredentials and redshift-serverless:DbConnect",
+      "actions": [
+        "redshift-serverless:GetCredentials",
+        "redshift-serverless:DbConnect"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/duckdb-redshift-authentication.html",
+      "section": "duckdb-redshift-authentication-permissions",
+      "title": "IAM permissions per target",
+      "text": "For a cluster named by CLUSTER , the driver might first call redshift:DescribeCustomDomainAssociations . If that call is denied, it continues without it, so you don't need to grant that action.",
+      "actions": [
+        "redshift:DescribeCustomDomainAssociations"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-tip-groups.html",
+      "section": "redshift-iam-access-control-tip-groups-how-it-works",
+      "title": "How it works",
+      "text": "If your cluster or workgroup has a registered AWS IAM Identity Center application, trusted identity propagation for IAM sign-ins use the same AWS IAM Identity Center users and roles as AWS IAM Identity Center sign-ins, instead of the name match described on this page. The roles are the namespaced roles for the IdP user's groups, such as awsidc:DataAnalysts . The identity federation mode and the system roles federation setting have no effect, and IAM trusted identity propagation sign-ins don't create roles, even when automatic role creation is turned on. If AWS IAM Identity Center has no user with the IdP user's user name, the sign-in fails.",
+      "actions": [
+        "awsidc:DataAnalysts"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-idp-connect-console.html",
+      "section": "redshift-iam-access-control-permissions-application",
+      "title": "Permissions required for Redshift/AWS IAM Identity Center application lifecycle management",
+      "text": "sso:PutApplicationAssignmentConfiguration \u2013 For security.",
+      "actions": [
+        "sso:PutApplicationAssignmentConfiguration"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-idp-connect-console.html",
+      "section": "redshift-iam-access-control-permissions-application",
+      "title": "Permissions required for Redshift/AWS IAM Identity Center application lifecycle management",
+      "text": "sso:CreateApplication \u2013 Used to create an AWS IAM Identity Center application.",
+      "actions": [
+        "sso:CreateApplication"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-idp-connect-console.html",
+      "section": "redshift-iam-access-control-permissions-application",
+      "title": "Permissions required for Redshift/AWS IAM Identity Center application lifecycle management",
+      "text": "sso:PutApplicationAuthenticationMethod \u2013 Grants Redshift authentication access.",
+      "actions": [
+        "sso:PutApplicationAuthenticationMethod"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-idp-connect-console.html",
+      "section": "redshift-iam-access-control-permissions-application",
+      "title": "Permissions required for Redshift/AWS IAM Identity Center application lifecycle management",
+      "text": "sso:PutApplicationGrant \u2013 Used to change the trusted token issuer information.",
+      "actions": [
+        "sso:PutApplicationGrant"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-idp-connect-console.html",
+      "section": "redshift-iam-access-control-permissions-application",
+      "title": "Permissions required for Redshift/AWS IAM Identity Center application lifecycle management",
+      "text": "sso:PutApplicationAccessScope \u2013 For Redshift AWS IAM Identity Center application setup. This includes for AWS Lake Formation and for Amazon S3 Access Grants .",
+      "actions": [
+        "sso:PutApplicationAccessScope"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-idp-connect-console.html",
+      "section": "redshift-iam-access-control-permissions-application",
+      "title": "Permissions required for Redshift/AWS IAM Identity Center application lifecycle management",
+      "text": "redshift:CreateRedshiftIdcApplication \u2013 Used to create the Redshift AWS IAM Identity Center application.",
+      "actions": [
+        "redshift:CreateRedshiftIdcApplication"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-idp-connect-console.html",
+      "section": "redshift-iam-access-control-permissions-application",
+      "title": "Permissions required for Redshift/AWS IAM Identity Center application lifecycle management",
+      "text": "sso:GetApplicationGrant \u2013 Used to list trusted token issuer information.",
+      "actions": [
+        "sso:GetApplicationGrant"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-idp-connect-console.html",
+      "section": "redshift-iam-access-control-permissions-application",
+      "title": "Permissions required for Redshift/AWS IAM Identity Center application lifecycle management",
+      "text": "sso:ListApplicationAccessScopes \u2013 For Redshift AWS IAM Identity Center application setup to list downstream integrations, such as for AWS Lake Formation and S3 Access Grants.",
+      "actions": [
+        "sso:ListApplicationAccessScopes"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-idp-connect-console.html",
+      "section": "redshift-iam-access-control-permissions-application",
+      "title": "Permissions required for Redshift/AWS IAM Identity Center application lifecycle management",
+      "text": "redshift:DescribeRedshiftIdcApplications \u2013 Used to describe existing AWS IAM Identity Center applications.",
+      "actions": [
+        "redshift:DescribeRedshiftIdcApplications"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-idp-connect-console.html",
+      "section": "redshift-iam-access-control-permissions-application",
+      "title": "Permissions required for Redshift/AWS IAM Identity Center application lifecycle management",
+      "text": "redshift:ModifyRedshiftIdcApplication \u2013 Used to change an existing Redshift application.",
+      "actions": [
+        "redshift:ModifyRedshiftIdcApplication"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-idp-connect-console.html",
+      "section": "redshift-iam-access-control-permissions-application",
+      "title": "Permissions required for Redshift/AWS IAM Identity Center application lifecycle management",
+      "text": "sso:UpdateApplication \u2013 Used to update an AWS IAM Identity Center application.",
+      "actions": [
+        "sso:UpdateApplication"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-idp-connect-console.html",
+      "section": "redshift-iam-access-control-permissions-application",
+      "title": "Permissions required for Redshift/AWS IAM Identity Center application lifecycle management",
+      "text": "sso:GetApplicationGrant \u2013 Gets the trust token issuer information.",
+      "actions": [
+        "sso:GetApplicationGrant"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-idp-connect-console.html",
+      "section": "redshift-iam-access-control-permissions-application",
+      "title": "Permissions required for Redshift/AWS IAM Identity Center application lifecycle management",
+      "text": "sso:ListApplicationAccessScopes \u2013 For Redshift AWS IAM Identity Center application setup.",
+      "actions": [
+        "sso:ListApplicationAccessScopes"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-idp-connect-console.html",
+      "section": "redshift-iam-access-control-permissions-application",
+      "title": "Permissions required for Redshift/AWS IAM Identity Center application lifecycle management",
+      "text": "sso:DeleteApplicationGrant \u2013 Deletes the trust token issuer information.",
+      "actions": [
+        "sso:DeleteApplicationGrant"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-idp-connect-console.html",
+      "section": "redshift-iam-access-control-permissions-application",
+      "title": "Permissions required for Redshift/AWS IAM Identity Center application lifecycle management",
+      "text": "sso:PutApplicationGrant \u2013 Used to change the trusted token issuer information.",
+      "actions": [
+        "sso:PutApplicationGrant"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-idp-connect-console.html",
+      "section": "redshift-iam-access-control-permissions-application",
+      "title": "Permissions required for Redshift/AWS IAM Identity Center application lifecycle management",
+      "text": "sso:PutApplicationAccessScope \u2013 For Redshift AWS IAM Identity Center application setup. This includes for AWS Lake Formation and for Amazon S3 Access Grants .",
+      "actions": [
+        "sso:PutApplicationAccessScope"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-idp-connect-console.html",
+      "section": "redshift-iam-access-control-permissions-application",
+      "title": "Permissions required for Redshift/AWS IAM Identity Center application lifecycle management",
+      "text": "sso:DeleteApplicationAccessScope \u2013 For deleting Redshift AWS IAM Identity Center application setup. This includes for AWS Lake Formation and for Amazon S3 Access Grants .",
+      "actions": [
+        "sso:DeleteApplicationAccessScope"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-idp-connect-console.html",
+      "section": "redshift-iam-access-control-permissions-application",
+      "title": "Permissions required for Redshift/AWS IAM Identity Center application lifecycle management",
+      "text": "sso:DeleteApplication \u2013 Used to delete an AWS IAM Identity Center application.",
+      "actions": [
+        "sso:DeleteApplication"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-idp-connect-console.html",
+      "section": "redshift-iam-access-control-permissions-application",
+      "title": "Permissions required for Redshift/AWS IAM Identity Center application lifecycle management",
+      "text": "redshift:DeleteRedshiftIdcApplication \u2013 Gives the ability to delete an existing Redshift AWS IAM Identity Center application.",
+      "actions": [
+        "redshift:DeleteRedshiftIdcApplication"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-idp-connect-console.html",
+      "section": "redshift-iam-access-control-permissions-application-qev2",
+      "title": "Permissions required for Redshift/query editor v2 application lifecycle management",
+      "text": "redshift:CreateQev2IdcApplication \u2013 Used to create the QEV2 application.",
+      "actions": [
+        "redshift:CreateQev2IdcApplication"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-idp-connect-console.html",
+      "section": "redshift-iam-access-control-permissions-application-qev2",
+      "title": "Permissions required for Redshift/query editor v2 application lifecycle management",
+      "text": "sso:CreateApplication \u2013 Gives the ability to create an AWS IAM Identity Center application.",
+      "actions": [
+        "sso:CreateApplication"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-idp-connect-console.html",
+      "section": "redshift-iam-access-control-permissions-application-qev2",
+      "title": "Permissions required for Redshift/query editor v2 application lifecycle management",
+      "text": "sso:PutApplicationAuthenticationMethod \u2013 Grants Redshift authentication access.",
+      "actions": [
+        "sso:PutApplicationAuthenticationMethod"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-idp-connect-console.html",
+      "section": "redshift-iam-access-control-permissions-application-qev2",
+      "title": "Permissions required for Redshift/query editor v2 application lifecycle management",
+      "text": "sso:PutApplicationGrant \u2013 Used to change the trusted token issuer information.",
+      "actions": [
+        "sso:PutApplicationGrant"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-idp-connect-console.html",
+      "section": "redshift-iam-access-control-permissions-application-qev2",
+      "title": "Permissions required for Redshift/query editor v2 application lifecycle management",
+      "text": "sso:PutApplicationAccessScope \u2013 For Redshift AWS IAM Identity Center application setup. This includes query editor v2.",
+      "actions": [
+        "sso:PutApplicationAccessScope"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-idp-connect-console.html",
+      "section": "redshift-iam-access-control-permissions-application-qev2",
+      "title": "Permissions required for Redshift/query editor v2 application lifecycle management",
+      "text": "sso:PutApplicationAssignmentConfiguration \u2013 For security.",
+      "actions": [
+        "sso:PutApplicationAssignmentConfiguration"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-idp-connect-console.html",
+      "section": "redshift-iam-access-control-permissions-application-qev2",
+      "title": "Permissions required for Redshift/query editor v2 application lifecycle management",
+      "text": "redshift:DescribeQev2IdcApplications \u2013 Used to describe the AWS IAM Identity Center QEV2 application.",
+      "actions": [
+        "redshift:DescribeQev2IdcApplications"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-idp-connect-console.html",
+      "section": "redshift-iam-access-control-permissions-application-qev2",
+      "title": "Permissions required for Redshift/query editor v2 application lifecycle management",
+      "text": "redshift:ModifyQev2IdcApplication \u2013 Used to change the AWS IAM Identity Center QEV2 application.",
+      "actions": [
+        "redshift:ModifyQev2IdcApplication"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-idp-connect-console.html",
+      "section": "redshift-iam-access-control-permissions-application-qev2",
+      "title": "Permissions required for Redshift/query editor v2 application lifecycle management",
+      "text": "sso:UpdateApplication \u2013 Used to change the AWS IAM Identity Center QEV2 application.",
+      "actions": [
+        "sso:UpdateApplication"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-idp-connect-console.html",
+      "section": "redshift-iam-access-control-permissions-application-qev2",
+      "title": "Permissions required for Redshift/query editor v2 application lifecycle management",
+      "text": "redshift:DeleteQev2IdcApplication \u2013 Used to delete the QEV2 application.",
+      "actions": [
+        "redshift:DeleteQev2IdcApplication"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-idp-connect-console.html",
+      "section": "redshift-iam-access-control-permissions-application-qev2",
+      "title": "Permissions required for Redshift/query editor v2 application lifecycle management",
+      "text": "sso:DeleteApplication \u2013 Used to delete the QEV2 application.",
+      "actions": [
+        "sso:DeleteApplication"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-idp-connect-console.html",
+      "section": "redshift-iam-access-control-permissions-application-new-resources",
+      "title": "Permissions required for the database administrator to connect new resources in the console",
+      "text": "redshift:DescribeRedshiftIdcApplications",
+      "actions": [
+        "redshift:DescribeRedshiftIdcApplications"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-idp-connect-console.html",
+      "section": "redshift-iam-access-control-permissions-application-new-resources",
+      "title": "Permissions required for the database administrator to connect new resources in the console",
+      "text": "sso:ListApplicationAccessScopes",
+      "actions": [
+        "sso:ListApplicationAccessScopes"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-idp-connect-console.html",
+      "section": "redshift-iam-access-control-permissions-application-new-resources",
+      "title": "Permissions required for the database administrator to connect new resources in the console",
+      "text": "sso:GetApplicationAccessScope",
+      "actions": [
+        "sso:GetApplicationAccessScope"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-idp-connect-console.html",
+      "section": "redshift-iam-access-control-permissions-application-new-resources",
+      "title": "Permissions required for the database administrator to connect new resources in the console",
+      "text": "sso:GetApplicationGrant",
+      "actions": [
+        "sso:GetApplicationGrant"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-idp-connect-console.html",
+      "section": "redshift-iam-access-control-idp-connect-admin-tasks",
+      "title": "Setting up Redshift as an AWS managed application with AWS IAM Identity Center",
+      "text": "sso:DescribeApplication \u2013 Required to create an identity provider (IdP) entry in the catalog.",
+      "actions": [
+        "sso:DescribeApplication"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-idp-connect-console.html",
+      "section": "redshift-iam-access-control-idp-connect-admin-tasks",
+      "title": "Setting up Redshift as an AWS managed application with AWS IAM Identity Center",
+      "text": "sso:DescribeInstance \u2013 Used to manually create IdP federated roles or users.",
+      "actions": [
+        "sso:DescribeInstance"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/generating-iam-credentials-steps.html",
+      "section": "generating-iam-credentials-role-permissions",
+      "title": "Step 3: Create an IAM role with permissions to call GetClusterCredentialsWithIAM or GetClusterCredentials",
+      "text": "Attach a permission policy with permission to call the redshift:GetClusterCredentialsWithIAM operation. The following policy sample shows options to allow the operation for specific cluster and database, any database in cluster, and any database in any cluster.",
+      "actions": [
+        "redshift:GetClusterCredentialsWithIAM"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/generating-iam-credentials-steps.html",
+      "section": "generating-iam-credentials-role-permissions",
+      "title": "Step 3: Create an IAM role with permissions to call GetClusterCredentialsWithIAM or GetClusterCredentials",
+      "text": "Attach a permission policy with permission to call the redshift:GetClusterCredentials operation. Depending on which optional parameters you specify, you can also allow or restrict additional actions and resources in your policy:",
+      "actions": [
+        "redshift:GetClusterCredentials"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/generating-iam-credentials-steps.html",
+      "section": "generating-iam-credentials-role-permissions",
+      "title": "Step 3: Create an IAM role with permissions to call GetClusterCredentialsWithIAM or GetClusterCredentials",
+      "text": "To permit your SQL client to retrieve cluster ID, AWS Region, and port, include permission to call the redshift:DescribeClusters operation with the Redshift cluster resource.",
+      "actions": [
+        "redshift:DescribeClusters"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/generating-iam-credentials-steps.html",
+      "section": "generating-iam-credentials-role-permissions",
+      "title": "Step 3: Create an IAM role with permissions to call GetClusterCredentialsWithIAM or GetClusterCredentials",
+      "text": "If you use the AutoCreate option, include permission to call redshift:CreateClusterUser with the dbuser resource. The following Amazon Resource Name (ARN) specifies the Amazon Redshift dbuser . Replace region , account-id , and cluster-name with the values for your AWS Region, account, and cluster. For dbuser-name , specify the user name to use to log in to the cluster database.",
+      "actions": [
+        "redshift:CreateClusterUser"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/generating-iam-credentials-steps.html",
+      "section": "generating-iam-credentials-role-permissions",
+      "title": "Step 3: Create an IAM role with permissions to call GetClusterCredentialsWithIAM or GetClusterCredentials",
+      "text": "If you use the DbGroups option, include permission to call the redshift:JoinGroup operation with the Amazon Redshift dbgroup resource in the following format. Replace region , account-id , and cluster-name with the values for your AWS Region, account, and cluster. For dbgroup-name , specify the name of a user group that the user joins at login.",
+      "actions": [
+        "redshift:JoinGroup"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/generating-iam-credentials-steps.html",
+      "section": "to-configure-a-jdbc-connection.title",
+      "title": "To configure a JDBC connection to use IAM credentials",
+      "text": "Add cluster-name , region , and account-id . The JDBC driver uses your IAM account information and cluster name to retrieve the cluster ID and AWS Region. To do so, your user or role must have permission to call the redshift:DescribeClusters operation with the specified cluster. If your user or role doesn't have permission to call the redshift:DescribeClusters operation, include the cluster ID, AWS Region, and port as shown in the following example. The port number is optional.",
+      "actions": [
+        "redshift:DescribeClusters"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/generating-iam-credentials-steps.html",
+      "section": "to-configure-an-odbc-connection.title",
+      "title": "To configure an ODBC connection to use IAM credentials",
+      "text": "If your user or role has permission to call the redshift:DescribeClusters operation, only Data Source Name and Database are required. Amazon Redshift uses ClusterId and Region to get the server and port by calling the DescribeCluster operation.",
+      "actions": [
+        "redshift:DescribeClusters"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/generating-iam-credentials-steps.html",
+      "section": "to-configure-an-odbc-connection.title",
+      "title": "To configure an ODBC connection to use IAM credentials",
+      "text": "If your user or role doesn't have permission to call the redshift:DescribeClusters operation, specify Server and Port .",
+      "actions": [
+        "redshift:DescribeClusters"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/authorizing-redshift-service-database-users.html",
+      "section": "identify-db-users-for-iam-role.title",
+      "title": "To identify specific database users with access to an IAM role",
+      "text": "Add a condition to the sts:AssumeRole action section of the trust relationship that limits the sts:ExternalId field to values that you specify. Include an ARN for each database user that you want to grant access to the role. The external ID can be any unique string.",
+      "actions": [
+        "sts:AssumeRole",
+        "sts:ExternalId"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/authorizing-redshift-service-chaining-roles.html",
+      "section": "authorizing-redshift-service-chaining-roles",
+      "title": "Chaining IAM roles in Amazon Redshift",
+      "text": "The first role in the chain must be a role attached to the cluster. The first role, and each subsequent role that assumes the next role in the chain, must have a policy that includes a specific statement. This statement has the Allow effect on the sts:AssumeRole action and the Amazon Resource Name (ARN) of the next role in a Resource element. In our example, RoleA has the following permission policy that allows it to assume RoleB , owned by AWS account 210987654321 .",
+      "actions": [
+        "sts:AssumeRole"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/authorization-fas-spectrum.html",
+      "section": "authorization-fas-spectrum-getting-started-iam",
+      "title": "Preparing an identity to log in with federated identity",
+      "text": "redshift:GetClusterCredentialsWithIAM (for an Amazon Redshift provisioned cluster)",
+      "actions": [
+        "redshift:GetClusterCredentialsWithIAM"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/authorization-fas-spectrum.html",
+      "section": "authorization-fas-spectrum-getting-started-iam",
+      "title": "Preparing an identity to log in with federated identity",
+      "text": "redshift-serverless:GetCredentials (for Amazon Redshift Serverless)",
+      "actions": [
+        "redshift-serverless:GetCredentials"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/copy-unload-iam-role-associating-with-clusters.html",
+      "section": "copy-unload-iam-role-associating-with-clusters-perms",
+      "title": "Permissions required to associate an IAM role with a cluster",
+      "text": "To associate an IAM role with a cluster, a user must have iam:PassRole permission for that IAM role. This permission allows an administrator to restrict which IAM roles a user can associate with Amazon Redshift clusters. As a best practice, we recommend attaching permissions policies to an IAM role and then assigning it to users and groups as needed. For more information, see Identity and access management in Amazon Redshift .",
+      "actions": [
+        "iam:PassRole"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/setup-identity-provider-azure.html",
+      "section": "setup-identity-provider-azure-trust",
+      "title": "Step 1: Set up Azure and your AWS account to trust each other",
+      "text": "The fourth section grants permission to actions the user can do on all resources. In this example JSON, it allows users to call redshift:DescribeClusters to get cluster information such as the cluster endpoint, AWS Region, and port. It also allows users to call iam:ListRoles to check which roles a user can assume.",
+      "actions": [
+        "redshift:DescribeClusters",
+        "iam:ListRoles"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/dg/loading-data-copy-job.html",
+      "section": "loading-data-copy-job-prerequisites",
+      "title": "Prerequisites to creating an S3 event integration",
+      "text": "Your target Amazon Redshift provisioned cluster or Redshift Serverless namespace must have permission to the bucket. Confirm an IAM role that is associated with your cluster or serverless namesspace has a IAM policy that allows the proper permissions. The policy must allow both s3:GetObject for a bucket resource such as amzn-s3-demo-bucket and s3:ListBucket for a bucket resource and its contents such as amzn-s3-demo-bucket /* .",
+      "actions": [
+        "s3:GetObject",
+        "s3:ListBucket"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/dg/loading-data-copy-job.html",
+      "section": "loading-data-copy-job-considerations",
+      "title": "Considerations when creating S3 event integration for auto-copy",
+      "text": "You can't have any existing event notifications for event type S3_OBJECT_CREATED that are defined on the source Amazon S3 bucket. However, after an S3 event integration is created, you can update the Amazon S3 bucket event notification with a prefix/suffix with a narrower scope. In this way, you can also configure S3_OBJECT_CREATED for another prefix/suffix to other targets and avoid a conflict with S3 event integration. If you experience problems that auto-copy was not running as expected, prepare the AWS CloudTrail log of the s3:PutBucketNotificationConfiguration action on your S3 bucket for the time frame in question when you contact AWS Support.",
+      "actions": [
+        "s3:PutBucketNotificationConfiguration"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/dg/udf-creating-a-lambda-sql-udf.html",
+      "section": "udf-lambda-create-iam",
+      "title": "Creating an IAM role for Lambda",
+      "text": "Create your own custom policy to attach to your IAM role with the lambda:InvokeFunction permission of either all resources or a particular Lambda function with the ARN of that function. For more information on how to create a policy, see Creating IAM policies in the IAM User Guide .",
+      "actions": [
+        "lambda:InvokeFunction"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/dg/federated-permissions-prereqs.html",
+      "section": "federated-permissions-prereqs-iam",
+      "title": "IAM policy requirements for Amazon Redshift federated permissions setup",
+      "text": "redshift:ModifyLakehouseConfiguration",
+      "actions": [
+        "redshift:ModifyLakehouseConfiguration"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/dg/federated-permissions-prereqs.html",
+      "section": "federated-permissions-prereqs-iam",
+      "title": "IAM policy requirements for Amazon Redshift federated permissions setup",
+      "text": "redshift:RegisterNamespace",
+      "actions": [
+        "redshift:RegisterNamespace"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/dg/federated-permissions-prereqs.html",
+      "section": "federated-permissions-prereqs-iam",
+      "title": "IAM policy requirements for Amazon Redshift federated permissions setup",
+      "text": "redshift-serverless:UpdateLakehouseConfiguration",
+      "actions": [
+        "redshift-serverless:UpdateLakehouseConfiguration"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/dg/federated-permissions-prereqs.html",
+      "section": "federated-permissions-prereqs-iam",
+      "title": "IAM policy requirements for Amazon Redshift federated permissions setup",
+      "text": "redshift:RegisterNamespace",
+      "actions": [
+        "redshift:RegisterNamespace"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/dg/federated-permissions-prereqs.html",
+      "section": "federated-permissions-prereqs-configuration",
+      "title": "IAM Identity Center application configuration for Redshift warehouse with federated permissions",
+      "text": "redshift:CreateRedshiftIdcApplication",
+      "actions": [
+        "redshift:CreateRedshiftIdcApplication"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/dg/federated-permissions-prereqs.html",
+      "section": "federated-permissions-prereqs-configuration",
+      "title": "IAM Identity Center application configuration for Redshift warehouse with federated permissions",
+      "text": "redshift:ModifyRedshiftIdcApplication",
+      "actions": [
+        "redshift:ModifyRedshiftIdcApplication"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/dg/federated-permissions-prereqs.html",
+      "section": "federated-permissions-prereqs-configuration",
+      "title": "IAM Identity Center application configuration for Redshift warehouse with federated permissions",
+      "text": "redshift:DescribeRedshiftIdcApplications",
+      "actions": [
+        "redshift:DescribeRedshiftIdcApplications"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/dg/federated-permissions-prereqs.html",
+      "section": "federated-permissions-prereqs-configuration",
+      "title": "IAM Identity Center application configuration for Redshift warehouse with federated permissions",
+      "text": "sso:DescribeApplication \u2013 Required to create an identity provider (IdP) entry in the catalog.",
+      "actions": [
+        "sso:DescribeApplication"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/dg/federated-permissions-prereqs.html",
+      "section": "federated-permissions-prereqs-configuration",
+      "title": "IAM Identity Center application configuration for Redshift warehouse with federated permissions",
+      "text": "sso:DescribeInstance \u2013 Used to manually create IdP federated roles or users.",
+      "actions": [
+        "sso:DescribeInstance"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/dg/querying-s3Tables.html",
+      "section": "querying-s3Tables-method3",
+      "title": "Method 3: Auto-mounted awsdatacatalog",
+      "text": "redshift:GetClusterCredentialsWithIAM (for provisioned clusters) or redshift-serverless:GetCredentials (for Serverless)",
+      "actions": [
+        "redshift:GetClusterCredentialsWithIAM",
+        "redshift-serverless:GetCredentials"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/dg/c-spectrum-external-tables.html",
+      "section": "c-spectrum-external-tables",
+      "title": "External tables for Redshift Spectrum",
+      "text": "To allow Amazon Redshift to view tables in the AWS Glue Data Catalog, add glue:GetTable to the Amazon Redshift IAM role. Otherwise you might get an error similar to the following.",
+      "actions": [
+        "glue:GetTable"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/dg/iceberg-integration-iam.html",
+      "section": "iceberg-integration-iam",
+      "title": "IAM policy requirements for accessing clusters and namespaces registered to the Data Catalog",
+      "text": "glue:GetCatalog",
+      "actions": [
+        "glue:GetCatalog"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/dg/iceberg-integration-iam.html",
+      "section": "iceberg-integration-iam",
+      "title": "IAM policy requirements for accessing clusters and namespaces registered to the Data Catalog",
+      "text": "glue:GetCatalogs",
+      "actions": [
+        "glue:GetCatalogs"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/dg/iceberg-integration-iam.html",
+      "section": "iceberg-integration-iam",
+      "title": "IAM policy requirements for accessing clusters and namespaces registered to the Data Catalog",
+      "text": "lakeformation:GetDataAccess",
+      "actions": [
+        "lakeformation:GetDataAccess"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/dg/access-advisor.html",
+      "section": "access-advisor",
+      "title": "Viewing Amazon Redshift Advisor recommendations",
+      "text": "You can access Amazon Redshift Advisor recommendations using the Amazon Redshift console, Amazon Redshift API, or AWS CLI. To access recommendations you must have permission redshift:ListRecommendations attached to your IAM role or identity.",
+      "actions": [
+        "redshift:ListRecommendations"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/dg/access-advisor.html",
+      "section": "access-advisor-api",
+      "title": "Viewing Amazon Redshift Advisor recommendations using Amazon Redshift API operations",
+      "text": "You can list Amazon Redshift Advisor recommendations for Amazon Redshift clusters using the Amazon Redshift API. Typically, you develop and application in your programming language of your choice to call the redshift:ListRecommendations API using an AWS SDK. For more information, see ListRecommendations in the Amazon Redshift API Reference .",
+      "actions": [
+        "redshift:ListRecommendations"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/dg/federated-permissions-prereqs-glue.html",
+      "section": "federated-permissions-prereqs-glue-iam",
+      "title": "IAM permissions for AWS Glue Data Catalog registration",
+      "text": "glue:CreateCatalog",
+      "actions": [
+        "glue:CreateCatalog"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/dg/federated-permissions-prereqs-glue.html",
+      "section": "federated-permissions-prereqs-glue-iam",
+      "title": "IAM permissions for AWS Glue Data Catalog registration",
+      "text": "glue:GetCatalog",
+      "actions": [
+        "glue:GetCatalog"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/dg/federated-permissions-prereqs-glue.html",
+      "section": "federated-permissions-prereqs-glue-iam",
+      "title": "IAM permissions for AWS Glue Data Catalog registration",
+      "text": "lakeformation:RegisterResource",
+      "actions": [
+        "lakeformation:RegisterResource"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/dg/federated-permissions-prereqs-glue.html",
+      "section": "federated-permissions-prereqs-glue-iam",
+      "title": "IAM permissions for AWS Glue Data Catalog registration",
+      "text": "lakeformation:RegisterResourceWithPrivilegedAccess",
+      "actions": [
+        "lakeformation:RegisterResourceWithPrivilegedAccess"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/dg/federated-permissions-prereqs-glue.html",
+      "section": "federated-permissions-prereqs-glue-iam",
+      "title": "IAM permissions for AWS Glue Data Catalog registration",
+      "text": "lakeformation:CreateLakeFormationIdentityCenterConfiguration",
+      "actions": [
+        "lakeformation:CreateLakeFormationIdentityCenterConfiguration"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/dg/federated-permissions-prereqs-glue.html",
+      "section": "federated-permissions-prereqs-glue-iam",
+      "title": "IAM permissions for AWS Glue Data Catalog registration",
+      "text": "lakeformation:DescribeLakeFormationIdentityCenterConfiguration",
+      "actions": [
+        "lakeformation:DescribeLakeFormationIdentityCenterConfiguration"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/dg/federated-permissions-prereqs-glue.html",
+      "section": "federated-permissions-prereqs-glue-iam",
+      "title": "IAM permissions for AWS Glue Data Catalog registration",
+      "text": "lakeformation:UpdateLakeFormationIdentityCenterConfiguration",
+      "actions": [
+        "lakeformation:UpdateLakeFormationIdentityCenterConfiguration"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/dg/federated-permisisons-offboarding-deregister-catalog.html",
+      "section": "federated-permisisons-offboarding-deregister-catalog-iam-reqs",
+      "title": "IAM Policy Requirements for Amazon Redshift Federated Permissions Deregistration",
+      "text": "redshift:ModifyLakehouseConfiguration",
+      "actions": [
+        "redshift:ModifyLakehouseConfiguration"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/dg/federated-permisisons-offboarding-deregister-catalog.html",
+      "section": "federated-permisisons-offboarding-deregister-catalog-iam-reqs",
+      "title": "IAM Policy Requirements for Amazon Redshift Federated Permissions Deregistration",
+      "text": "redshift:DeregisterNamespace",
+      "actions": [
+        "redshift:DeregisterNamespace"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/dg/federated-permisisons-offboarding-deregister-catalog.html",
+      "section": "federated-permisisons-offboarding-deregister-catalog-iam-reqs",
+      "title": "IAM Policy Requirements for Amazon Redshift Federated Permissions Deregistration",
+      "text": "redshift-serverless:UpdateLakehouseConfiguration",
+      "actions": [
+        "redshift-serverless:UpdateLakehouseConfiguration"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/dg/federated-permisisons-offboarding-deregister-catalog.html",
+      "section": "federated-permisisons-offboarding-deregister-catalog-iam-reqs",
+      "title": "IAM Policy Requirements for Amazon Redshift Federated Permissions Deregistration",
+      "text": "redshift:DeregisterNamespace",
+      "actions": [
+        "redshift:DeregisterNamespace"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/dg/federated-permisisons-offboarding-deregister-catalog.html",
+      "section": "federated-permisisons-offboarding-deregister-catalog-iam-reqs",
+      "title": "IAM Policy Requirements for Amazon Redshift Federated Permissions Deregistration",
+      "text": "glue:DeleteCatalog",
+      "actions": [
+        "glue:DeleteCatalog"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/dg/federated-permisisons-offboarding-deregister-catalog.html",
+      "section": "federated-permisisons-offboarding-deregister-catalog-iam-reqs",
+      "title": "IAM Policy Requirements for Amazon Redshift Federated Permissions Deregistration",
+      "text": "glue:GetCatalog",
+      "actions": [
+        "glue:GetCatalog"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/dg/federated-permisisons-offboarding-deregister-catalog.html",
+      "section": "federated-permisisons-offboarding-deregister-catalog-iam-reqs",
+      "title": "IAM Policy Requirements for Amazon Redshift Federated Permissions Deregistration",
+      "text": "lakeformation:DeregisterResource",
+      "actions": [
+        "lakeformation:DeregisterResource"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/dg/r_CREATE_EXTERNAL_SCHEMA.html",
+      "section": "r_CREATE_EXTERNAL_SCHEMA-parameters",
+      "title": "Parameters",
+      "text": "For streaming ingestion, the CLUSTER_ARN is the cluster identifier for the Amazon Managed Streaming for Apache Kafka cluster you're streaming from. When using CLUSTER_ARN, it requires an IAM role policy that includes the kafka:GetBootstrapBrokers permission. This option is provided for backward compatibility. Currently, we recommend using the bootstrap-broker URI option to connect to Amazon Managed Streaming for Apache Kafka clusters. For more information, see Streaming ingestion .",
+      "actions": [
+        "kafka:GetBootstrapBrokers"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/dg/r_UNLOAD.html",
+      "section": "unload-parameters",
+      "title": "Parameters",
+      "text": "You must have the s3:DeleteObject permission on the Amazon S3 bucket. For information, see Policies and Permissions in Amazon S3 in the Amazon Simple Storage Service User Guide . Files that you remove by using the CLEANPATH option are permanently deleted and can't be recovered. If the target Amazon S3 bucket has versioning enabled, UNLOAD with the CLEANPATH option does not remove previous versions of the files.",
+      "actions": [
+        "s3:DeleteObject"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/dg/materialized-view-streaming-ingestion-mtls.html",
+      "section": "materialized-view-streaming-ingestion-mtls-secrets-manager",
+      "title": "Using mTLS for streaming ingestion with AWS Secrets Manager",
+      "text": "Attach the permission policy to retrieve the secret to the IAM role that you use to manage your Amazon Redshift cluster or Amazon Redshift Serverless workgroup. This permission is secretsmanager:GetSecretValue . For more information, see Set up authentication . For more information about managing IAM policies, see Edit IAM policies . Specify the same IAM role in the next step to create the external schema.",
+      "actions": [
+        "secretsmanager:GetSecretValue"
+      ]
+    }
+  ],
+  "commandRoles": [
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/dg/udf-creating-a-lambda-sql-udf.html",
+      "command": "CREATE EXTERNAL FUNCTION",
+      "commandText": "The CREATE EXTERNAL FUNCTION command requires authorization to invoke Lambda functions in AWS Lambda. To start authorization, specify an AWS Identity and Access Management (IAM) role when you run the CREATE EXTERNAL FUNCTION command. For more information about IAM roles, see IAM roles in the IAM User Guide .",
+      "text": "Create your own custom policy to attach to your IAM role with the lambda:InvokeFunction permission of either all resources or a particular Lambda function with the ARN of that function. For more information on how to create a policy, see Creating IAM policies in the IAM User Guide .",
+      "action": "lambda:InvokeFunction",
+      "resource": "Lambda function"
+    },
+    {
+      "page": "https://aws.amazon.com/blogs/big-data/enrich-standardize-and-translate-streaming-data-in-amazon-redshift-with-generative-ai/",
+      "title": "Use Redshift ML to create a model referencing the SageMaker JumpStart LLM endpoint",
+      "command": "CREATE MODEL",
+      "commandText": "CREATE MODEL meta_llama_3_8b_instruct\nFUNCTION meta_llama_3_8b_instruct(super)\nRETURNS SUPER\nSAGEMAKER '<endpointname>'\nIAM_ROLE default;",
+      "text": "Make sure you have the following AWS Identity and Access Management (IAM) policy added to the default IAM role. Replace <endpointname> with the SageMaker JumpStart endpoint name you captured earlier:",
+      "action": "sagemaker:InvokeEndpoint",
+      "resource": "arn:aws:sagemaker:<region>:<AccountNumber>:endpoint/<endpointname>"
+    }
+  ]
 }

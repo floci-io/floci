@@ -2,6 +2,7 @@ package io.floci.aws.services.amplifygen3;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
@@ -109,6 +110,23 @@ final class Gen3Settings {
         }
         updateSource(settings, request.path("SourceConfig"), appSettings);
         updateBackend(settings, request.path("Backend"), appSettings);
+        if (appSettings.has("Backend")) {
+            refuseForks(null, settings);
+        }
+    }
+
+    /**
+     * Refuses pull requests from forks beside a backend, which their code would run against (Amplify User Guide,
+     * "Security of pull requests from forks").
+     *
+     * @param name the environment that has the settings, or null for the one of the request
+     */
+    static void refuseForks(String name, JsonNode settings) {
+        if (JsonNodes.asTexts(settings.path("SourceConfig").path("GitSource").path("DeploymentTriggerEvents"))
+                .contains("FORK_PULL_REQUEST")) {
+            throw invalid((name == null ? "An environment" : "Environment '" + name + "'") + " of an app with a "
+                    + "backend cannot deploy pull requests from forks. Turn off FORK_PULL_REQUEST first.");
+        }
     }
 
     static String preset(JsonNode settings) {

@@ -16,6 +16,11 @@ Amplify Gen 3 hosts web apps by environment. An app starts with the environments
 | `GetApp` | Returns an app. |
 | `UpdateApp` | Changes the repository, build settings or backend settings of an app. |
 | `DeleteApp` | Deletes an app and its environments. |
+| `DeleteBackendFromApp` | Deletes the backend of an app, with the data of every branch. |
+| `ResumeBackend` | Refuses the request, since Floci never pauses a backend. |
+| `ListBranches` | Lists the branches of an environment, in pages. |
+| `GetBranch` | Returns a branch, its URL and where its database answers. |
+| `DeleteBranch` | Deletes a branch and its data. |
 | `CreateEnvironment` | Creates a custom environment. |
 | `ListEnvironments` | Lists the environments of an app, in pages. |
 | `GetEnvironment` | Returns an environment. |
@@ -38,6 +43,9 @@ Amplify Gen 3 hosts web apps by environment. An app starts with the environments
 | `ListSourceUploads` | Lists the uploads of the Region, in pages. |
 | `GetSourceUpload` | Returns an upload, with the size of its zip. |
 | `DeleteSourceUpload` | Deletes an upload and its zip. |
+| `ListApiKeys` | Lists the publishable keys of a branch without their values, in pages. |
+| `GetApiKey` | Returns a publishable key with its value. |
+| `RevokeApiKey` | Revokes a publishable key for good. |
 | `CreateDeployment` | Deploys an uploaded prebuilt app to an environment. |
 | `ListDeploymentsForEnvironment` | Lists the deployments of an environment, the newest first. |
 | `ListDeploymentsForApp` | Lists the deployments of an app, the newest first. |
@@ -109,7 +117,7 @@ aws amplifygen3 get-environment --app-name shop --environment-name production
   deleted.
 - An update changes only the settings it names.
 - The value of a `SENSITIVE` variable is not returned. The variables of an environment can have 4 KB together.
-- Backend settings are stored, with no backend behind them yet, so an app reports no backend `Status`.
+- An app with a `Backend` has a [database for each branch](#backend).
 - The `Digest` of an upload is the SHA-256 of its zip in base64. The request to its URL carries it as
   `x-amz-checksum-sha256`, and another zip is refused. The URL lasts an hour, which is Floci's own choice.
 - `CreateDeployment` deploys an upload in the background. The deployment has its own copy of the zip, so the upload can
@@ -320,9 +328,110 @@ the ID of a connection.
 - An update that drops the `Backend` of an app, the `SourceConfig` of an `Environment` or the environment variables
   removes them. Another setting that is dropped keeps its value.
 
+## Backend
+
+`UpdateApp` or `CreateApp` with a `Backend` gives the app a backend. Each of its branches is a PostgreSQL 17 database in
+a container of its own, which needs Docker.
+
+```bash
+aws amplifygen3 update-app --app-name shop --backend '{}'
+# After the first deployment to preview:
+aws amplifygen3 get-branch --app-name shop --environment-name preview --branch-name source-upload
+```
+
+- The first deployment that needs a branch creates it, empty. `production` has the branch `production`. In every other
+  environment, uploads share `source-upload`, and each Git branch has one named after it, which its pull requests use
+  too. `CreateDeployment` can name another branch of the same environment with `BranchArn`.
+- A database that does not start fails the deployment with `INTERNAL_SERVICE_ERROR`, and the next one tries again.
+- `GetBranch` returns where the database answers, and starts it if it is not running, as after a restart of Floci. The
+  user `amplify_admin` owns the tables of the app. Floci does not check its password, and the connection has no TLS. The
+  port is open on the loopback address only. Containers on the same Docker network can connect too, so keep no data in it
+  that the code you build must not see.
+- The roles `anon`, `authenticated` and `service_role` and the schemas `auth`, `amplify` and `extensions` exist from the
+  start. Sign-in does not run yet.
+- `GetBranch` returns the database settings that deployments applied from the environment, with a maximum of 1 capacity
+  unit until one sets it. They do not limit the container, and the `backend` block of `amplify.jsonc` is not read yet.
+- `DeleteBranch` deletes a branch, except that of `production`. `DeleteBackendFromApp` deletes those of every
+  environment, and an app without a backend is left as it is. A new branch of the same name starts empty.
+- The Docker volume of a deleted branch goes with in-memory storage or `prune-volumes-on-delete`. Otherwise it stays, and
+  the log has the command that removes it. A directory under the
+  [host persistent path](../configuration/storage.md) always stays.
+- Floci never pauses a backend, so `ResumeBackend` answers with a `ConflictException`.
+- An app with a backend cannot deploy pull requests from forks. Turn off `FORK_PULL_REQUEST` before you add one.
+- The data survives a restart of Floci when its [storage](../configuration/storage.md) does.
+
+### Publishable keys
+
+The first deployment to a branch makes its publishable key, and later ones use the same. A deployment with
+`"PublishableKeyAction": "CREATE_NEW"`, or the next one after the newest key was revoked, makes another.
+
+```bash
+aws amplifygen3 list-api-keys \
+  --branch-arn arn:aws:amplifygen3:us-east-1:000000000000:app/shop/environment/preview/branch/source-upload
+```
+
+- `GetDeployment` returns the ID of the key it was built with, and the key itself among its `EnvironmentVariables`.
+  `GetApiKey` returns any key of the branch.
+- The build and the server get the key as `AMPLIFY_BACKEND_PUBLISHABLE_KEY`, the ARN of the branch as
+  `AMPLIFY_BACKEND_BRANCH_ARN` and the URL of the backend as `AMPLIFY_BACKEND_URL` and `AMPLIFY_BACKEND_PUBLIC_URL`.
+  Outside `preview` they also get `AMPLIFY_APP_URL`, the `amplify.app` address of the environment. The
+  `AMPLIFY_DATABASE_*` variables are not set yet.
+- A variable of the environment with one of these names fails the deployment with `BINDING_RESOLUTION_FAILED`, unless its
+  scope is `BACKEND`.
+- A branch has up to 5 active keys. A deployment that needs a sixth fails with `PUBLISHABLE_KEY_LIMIT_EXCEEDED`.
+
+### Data API
+
+`GetBranch` returns the `Url` of the backend, such as `http://<id>.amplify-backend.localhost.floci.io:4566`. Under it,
+`/rest/<table>` and `/rest/rpc/<function>` serve the `public` schema with PostgREST, in a container next to the database
+that the first request starts.
+
+```bash
+API=$(aws amplifygen3 get-branch --app-name shop --environment-name preview --branch-name source-upload \
+  --query Backend.Url --output text)
+KEY=...  # AMPLIFY_BACKEND_PUBLISHABLE_KEY of the deployment
+curl "$API/rest/products?select=id,name" -H "apikey: $KEY"
+```
+
+- A request with the publishable key runs as `anon`. One signed with AWS credentials for `amplifygen3` needs no key and
+  runs as `service_role`, for credentials of the account of the backend. Floci verifies the signature only with
+  [`FLOCI_AUTH_VALIDATE_SIGNATURES`](../configuration/multi-account.md), so without it anyone who reaches Floci can read
+  and change every row. The permission `amplifygen3:Connect` is not checked, even with IAM enforcement. A bearer token
+  is refused until sign-in runs, so nothing runs as `authenticated`.
+- Row-level security is on for every new table in `public`, and `anon` and `authenticated` cannot call a new function,
+  until a migration grants access.
+- The errors, limits and statement timeouts are those of the Amplify User Guide. AWS documents the codes but few of the
+  messages, so do not compare those. `THROTTLED` and `SERVICE_UNAVAILABLE` never occur.
+- Browsers can call it from the sites and custom domains of the environment. `trustedOrigins` is not read yet, so for
+  another origin, such as a dev server, set `FLOCI_SECURITY_EXTRA_CORS_ALLOWED_ORIGINS`.
+- The URL follows `FLOCI_HOSTNAME`, and a deployment keeps the one it was built with. AWS does not document the form of
+  its own.
+- When Floci runs in Docker, publish it on the port it listens on, as with `4566:4566`. The URL has the published port,
+  which browsers need, but builds and servers go to the container of Floci, where only its own port answers. With a
+  random port, as Testcontainers maps one, they cannot call the backend.
+
+### Migrations
+
+Each deployment applies the `.sql` files of the migrations directory that its branch does not have yet, before it builds
+the app. The directory is `migrations` in the root of the source, unless the `Backend` of the app names another.
+
+- The files run in the order of their names, each in a transaction of its own, as `amplify_admin`. They can refer to
+  `auth."user"` and `auth.uid()`.
+- A file that fails ends the deployment with `MIGRATION_FAILED`, the error of PostgreSQL and its SQLSTATE, without the
+  line. The files before it stay applied.
+- A deployment is refused when a file is not named `<14-digit timestamp>_<description>.sql`, sorts before an applied
+  one, or was changed or removed after it was applied. The table `amplify.migrations` has the applied ones.
+- `GetDeployment` lists the applied and skipped files, and the build log has a `[migrate]` line for each applied one.
+- The migrations of a `PREBUILT_ARTIFACT` are applied too, and are not served with the site.
+- `create extension` works for the extensions the PostgreSQL image has and trusts, such as `pg_trgm` and `pgcrypto`.
+  `vector`, `postgis`, `earthdistance`, `hypopg`, `hll`, `plv8` and `pltcl` need
+  `FLOCI_SERVICES_AMPLIFYGEN3_DATABASE_IMAGE` with an image that has and trusts them.
+
 ## Configuration
 
 | Variable | Default | Description |
 | --- | --- | --- |
 | `FLOCI_SERVICES_AMPLIFYGEN3_ENABLED` | `true` | Enable the service |
 | `FLOCI_SERVICES_AMPLIFYGEN3_BUILD_IMAGE` | `node:24` | Docker image the builds and servers run in |
+| `FLOCI_SERVICES_AMPLIFYGEN3_DATABASE_IMAGE` | `postgres:17-alpine` | PostgreSQL image of the databases of a backend |
+| `FLOCI_SERVICES_AMPLIFYGEN3_DATA_API_IMAGE` | `postgrest/postgrest:v14.18` | PostgREST image of the Data API of a backend |

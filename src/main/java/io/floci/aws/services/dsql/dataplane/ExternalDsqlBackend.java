@@ -107,8 +107,8 @@ public class ExternalDsqlBackend implements DsqlBackend {
         boolean createdConnect = false;
         boolean createdDatabase = false;
         String where = host() + ":" + external().port();
-        try (Connection server = DsqlDatabases.awaitConnection(() -> connect(external().database()),
-                readyTimeout, DsqlDatabases.READY_INTERVAL, true, "The external PostgreSQL server " + where)) {
+        try (Connection server = JdbcConnections.awaitConnection(() -> connect(external().database()),
+                readyTimeout, JdbcConnections.READY_INTERVAL, true, "The external PostgreSQL server " + where)) {
             requireSupportedVersion(server, where);
             // Nothing is changed unless every object already there is one Floci created for this cluster.
             Ownership owner = roleOwnership(server, names.owner(), marker);

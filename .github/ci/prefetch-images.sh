@@ -307,6 +307,11 @@ starts AmplifyBuildDockerNightlyIntegrationTest && [ -n "$AMPLIFY_BUILD_IMAGE" ]
 # AmplifyGen3BuildDockerNightlyIntegrationTest does so in that of Gen 3.
 AMPLIFYGEN3_BUILD_IMAGE="$(grep -oE '^ +build-image: *"node:[^"]+"' src/main/resources/application.yml | grep -oE '"[^"]+"' | tr -d '"')"
 starts AmplifyGen3BuildDockerNightlyIntegrationTest && [ -n "$AMPLIFYGEN3_BUILD_IMAGE" ] && pull "$AMPLIFYGEN3_BUILD_IMAGE"
+# It also starts the database of a backend.
+AMPLIFYGEN3_DATABASE_IMAGE="$(grep -oE '^ +database-image: *"postgres:[^"]+"' src/main/resources/application.yml | grep -oE '"[^"]+"' | tr -d '"')"
+starts AmplifyGen3BuildDockerNightlyIntegrationTest && [ -n "$AMPLIFYGEN3_DATABASE_IMAGE" ] && pull "$AMPLIFYGEN3_DATABASE_IMAGE"
+AMPLIFYGEN3_DATA_API_IMAGE="$(grep -oE 'data-api-image: *"[^"]+"' src/main/resources/application.yml | grep -oE '"[^"]+"' | tr -d '"')"
+starts AmplifyGen3BuildDockerNightlyIntegrationTest && [ -n "$AMPLIFYGEN3_DATA_API_IMAGE" ] && pull "$AMPLIFYGEN3_DATA_API_IMAGE"
 # RdsAwsDockerNightlyIntegrationTest is the one class that starts SQL Server (about 1.5 GB); the pin lives in
 # application.yml. The other services/rds classes mock the container layer.
 SQLSERVER_IMAGE="$(grep -oE 'default-sql-server-image: *"[^"]+"' src/main/resources/application.yml | grep -oE '"[^"]+"' | tr -d '"')"

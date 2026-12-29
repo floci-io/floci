@@ -549,8 +549,17 @@ public class RoleResourceAccessAuthorizer {
      * signed request's check of that resource has them.
      */
     public Optional<String> resourceRefusal(String roleArn, String action, String resourceArn, String requestedRegion) {
+        return resourceRefusal(roleArn, action, resourceArn, requestedRegion, Map.of());
+    }
+
+    /**
+     * As {@link #resourceRefusal(String, String, String, String)}, with {@code requestKeys}, the keys the request gives
+     * beside the resource's.
+     */
+    public Optional<String> resourceRefusal(String roleArn, String action, String resourceArn, String requestedRegion,
+                                            Map<String, List<String>> requestKeys) {
         return refusal(roleArn, action, resourceArn, requestedRegion,
-                conditionContext.withResourceContext(Map.of(), action, resourceArn));
+                conditionContext.withResourceContext(requestKeys, action, resourceArn));
     }
 
     /**

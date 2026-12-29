@@ -8,6 +8,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -118,6 +119,8 @@ final class RequestResourceMembers {
     static final Pattern API = Pattern.compile("[a-z0-9-]+/\\d{4}-\\d{2}-\\d{2}");
     /** The path of a route a row is read for, as a vendored guide gives its endpoint ({@code /v1/metrics}). */
     private static final Pattern ROUTE = Pattern.compile("(/[a-z0-9_]+)+");
+    /** The separator a member giving several values in one string ({@code separated}) holds them apart by. */
+    private static final String SEPARATOR = ",";
     /** The keys a resource found by members does not take: it is read no other way. */
     private static final List<String> FOUND_ONLY = List.of("arnOf", "fixed");
     /** The keys of a resource read from a member holding its ARN. */
@@ -145,6 +148,22 @@ final class RequestResourceMembers {
     private static final Set<String> USED_KEYS = Set.of("type", "fill", "used", "endpoint");
     /** The keys of the user who signs a request, which an operation acts on: it is read no other way. */
     private static final Set<String> SIGNER_KEYS = Set.of("types", "signer", "when");
+
+    /**
+     * {@code row}, read with the separator the table gives each member it fills from that holds several values in one
+     * string ({@code separated}), each such member's path added to {@code used}; {@code row} as it is for none.
+     */
+    private static Resource separated(Resource row, Map<String, String> separators, Set<String> used) {
+        Map<String, String> own = new LinkedHashMap<>();
+        row.fill().values().forEach(member -> {
+            String separator = separators.get(member.path());
+            if (separator != null) {
+                own.put(member.path(), separator);
+                used.add(member.path());
+            }
+        });
+        return own.isEmpty() ? row : row.withSeparated(own);
+    }
 
     /**
      * A request selector that holds a string, an array when {@code list}, or map values when {@code map}.
@@ -385,7 +404,8 @@ final class RequestResourceMembers {
                     Map<String, String> defaults, boolean partialArn, Member statement, String verb,
                     Map<String, String> names, Member path, Member renames, boolean signer, List<String> apis,
                     boolean accountOnly, Catalog catalog, boolean used, String described, String route,
-                    Map<String, List<String>> oneOf, Member region, boolean inItsAccount) {
+                    Map<String, List<String>> oneOf, Member region, boolean inItsAccount,
+                    Map<String, String> separated) {
         Resource(List<String> types, Member arn, Map<String, Member> fill, Map<String, List<String>> when,
                  Map<String, List<String>> unless, Map<String, String> arnOf, Member account,
                  Map<String, String> fixed, boolean made, List<Member> find, String endpoint, Member through,
@@ -395,7 +415,7 @@ final class RequestResourceMembers {
                  boolean accountOnly, Catalog catalog, boolean used, String described) {
             this(types, arn, fill, when, unless, arnOf, account, fixed, made, find, endpoint, through, byDefault,
                     whenDefault, unlessDefault, defaults, partialArn, statement, verb, names, path, renames, signer,
-                    apis, accountOnly, catalog, used, described, null, Map.of(), null, false);
+                    apis, accountOnly, catalog, used, described, null, Map.of(), null, false, Map.of());
         }
 
         Resource(List<String> types, Member arn, Map<String, Member> fill, Map<String, List<String>> when,
@@ -461,14 +481,14 @@ final class RequestResourceMembers {
             return new Resource(List.copyOf(kinds), arn, fill, when, unless, arnOf, account, fixed, made, find,
                     endpoint, through, byDefault, whenDefault, unlessDefault, defaults, partialArn, statement, verb,
                     names, path, renames, signer, apis, accountOnly, catalog, used, described, route, oneOf, region,
-                    inItsAccount);
+                    inItsAccount, separated);
         }
 
         /** A documented owner account names only that account's resource. */
         Resource withAccountOnly(boolean only) {
             return new Resource(types, arn, fill, when, unless, arnOf, account, fixed, made, find, endpoint, through,
                     byDefault, whenDefault, unlessDefault, defaults, partialArn, statement, verb, names, path, renames,
-                    signer, apis, only, catalog, used, described, route, oneOf, region, inItsAccount);
+                    signer, apis, only, catalog, used, described, route, oneOf, region, inItsAccount, separated);
         }
 
         /** This resource, read for those APIs alone. */
@@ -476,49 +496,64 @@ final class RequestResourceMembers {
             return new Resource(types, arn, fill, when, unless, arnOf, account, fixed, made, find, endpoint, through,
                     byDefault, whenDefault, unlessDefault, defaults, partialArn, statement, verb, names, path, renames,
                     signer, List.copyOf(read), accountOnly, catalog, used, described, route, oneOf, region,
-                    inItsAccount);
+                    inItsAccount, separated);
         }
 
         /** This resource, in the catalog that one names. */
         Resource withCatalog(Catalog in) {
             return new Resource(types, arn, fill, when, unless, arnOf, account, fixed, made, find, endpoint, through,
                     byDefault, whenDefault, unlessDefault, defaults, partialArn, statement, verb, names, path, renames,
-                    signer, apis, accountOnly, in, used, described, route, oneOf, region, inItsAccount);
+                    signer, apis, accountOnly, in, used, described, route, oneOf, region, inItsAccount, separated);
         }
 
         /** This resource, as each of its type the service uses for the request, or not. */
         Resource withUsed(boolean usedByService) {
             return new Resource(types, arn, fill, when, unless, arnOf, account, fixed, made, find, endpoint, through,
                     byDefault, whenDefault, unlessDefault, defaults, partialArn, statement, verb, names, path, renames,
-                    signer, apis, accountOnly, catalog, usedByService, described, route, oneOf, region, inItsAccount);
+                    signer, apis, accountOnly, catalog, usedByService, described, route, oneOf, region,
+                    inItsAccount, separated);
         }
 
         /** This resource, read from what the thing its {@code through} member names records in that member. */
         Resource withDescribed(String member) {
             return new Resource(types, arn, fill, when, unless, arnOf, account, fixed, made, find, endpoint, through,
                     byDefault, whenDefault, unlessDefault, defaults, partialArn, statement, verb, names, path, renames,
-                    signer, apis, accountOnly, catalog, used, member, route, oneOf, region, inItsAccount);
+                    signer, apis, accountOnly, catalog, used, member, route, oneOf, region, inItsAccount, separated);
         }
 
         /** This resource, read only for a request routed at that path. */
         Resource withRoute(String routed) {
             return new Resource(types, arn, fill, when, unless, arnOf, account, fixed, made, find, endpoint, through,
                     byDefault, whenDefault, unlessDefault, defaults, partialArn, statement, verb, names, path, renames,
-                    signer, apis, accountOnly, catalog, used, described, routed, oneOf, region, inItsAccount);
+                    signer, apis, accountOnly, catalog, used, described, routed, oneOf, region,
+                    inItsAccount, separated);
         }
 
         /** This resource, one for each of the values a variable takes. */
         Resource withOneOf(Map<String, List<String>> values) {
             return new Resource(types, arn, fill, when, unless, arnOf, account, fixed, made, find, endpoint, through,
                     byDefault, whenDefault, unlessDefault, defaults, partialArn, statement, verb, names, path, renames,
-                    signer, apis, accountOnly, catalog, used, described, route, values, region, inItsAccount);
+                    signer, apis, accountOnly, catalog, used, described, route, values, region,
+                    inItsAccount, separated);
         }
 
         /** This resource, in the Region that member gives. */
         Resource withRegion(Member in) {
             return new Resource(types, arn, fill, when, unless, arnOf, account, fixed, made, find, endpoint, through,
                     byDefault, whenDefault, unlessDefault, defaults, partialArn, statement, verb, names, path, renames,
-                    signer, apis, accountOnly, catalog, used, described, route, oneOf, in, inItsAccount);
+                    signer, apis, accountOnly, catalog, used, described, route, oneOf, in, inItsAccount, separated);
+        }
+
+        /**
+         * This resource, each value of a member it fills from naming several of the type, separated by the separator
+         * given for its path ({@code separated}): a spot fleet's subnets, "To specify multiple subnets, separate them
+         * using commas".
+         */
+        Resource withSeparated(Map<String, String> separators) {
+            return new Resource(types, arn, fill, when, unless, arnOf, account, fixed, made, find, endpoint, through,
+                    byDefault, whenDefault, unlessDefault, defaults, partialArn, statement, verb, names, path, renames,
+                    signer, apis, accountOnly, catalog, used, described, route, oneOf, region, inItsAccount,
+                    Map.copyOf(separators));
         }
 
         /**
@@ -528,7 +563,7 @@ final class RequestResourceMembers {
         Resource withInItsAccount(boolean itsAccount) {
             return new Resource(types, arn, fill, when, unless, arnOf, account, fixed, made, find, endpoint, through,
                     byDefault, whenDefault, unlessDefault, defaults, partialArn, statement, verb, names, path, renames,
-                    signer, apis, accountOnly, catalog, used, described, route, oneOf, region, itsAccount);
+                    signer, apis, accountOnly, catalog, used, described, route, oneOf, region, itsAccount, separated);
         }
 
         Resource(List<String> types, Member arn, Map<String, Member> fill, Map<String, List<String>> when,
@@ -1341,15 +1376,24 @@ final class RequestResourceMembers {
             Map<String, List<Resource>> byAction = new LinkedHashMap<>();
             operation.getValue().path("actions").propertyStream()
                     .forEach(action -> byAction.put(action.getKey(), new ArrayList<>()));
+            Map<String, String> separators = new LinkedHashMap<>();
+            operation.getValue().path("separated").properties().forEach(entry -> separators.put(entry.getKey(),
+                    JsonNodes.asText(entry.getValue(), "")));
+            Set<String> separatedUsed = new HashSet<>();
             for (JsonNode resource : operation.getValue().path("resources")) {
                 String action = JsonNodes.asText(resource.path("action"), null);
                 if (byAction.isEmpty() != (action == null) || action != null && !byAction.containsKey(action)) {
                     throw new IllegalStateException(RESOURCE_NAME + " checks a resource of " + operation.getKey()
                             + " as " + action + ", none of the actions it records for the operation");
                 }
-                (action == null ? resources : byAction.get(action)).add(readRow(operation.getKey(),
+                (action == null ? resources : byAction.get(action)).add(separated(readRow(operation.getKey(),
                         action == null ? resource : ((ObjectNode) resource.deepCopy()).without("action"),
-                        formats.getOrDefault(namespace, Map.of())));
+                        formats.getOrDefault(namespace, Map.of())), separators, separatedUsed));
+            }
+            if (!separatedUsed.containsAll(separators.keySet())
+                    || separators.values().stream().anyMatch(separator -> !SEPARATOR.equals(separator))) {
+                throw new IllegalStateException(RESOURCE_NAME + " has invalid separated members for "
+                        + operation.getKey());
             }
             entries.put(operation.getKey(), List.copyOf(resources));
             if (!byAction.isEmpty()) {

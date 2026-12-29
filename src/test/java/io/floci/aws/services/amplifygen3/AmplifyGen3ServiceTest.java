@@ -200,6 +200,21 @@ class AmplifyGen3ServiceTest {
     }
 
     @Test
+    void aBackendAndPullRequestsFromForksExcludeEachOther() {
+        create("shop", SOURCE);
+        JsonNode backend = json("{\"Backend\":{}}");
+        assertEquals("ValidationException", assertThrows(AwsException.class,
+                () -> service.updateApp("shop", backend, REGION)).getErrorCode());
+
+        String events = "{\"SourceConfig\":{\"GitSource\":{\"BranchMatchPatterns\":[\"*\"],"
+                + "\"DeploymentTriggerEvents\":[\"PUSH\",\"PULL_REQUEST\"%s]}}}";
+        service.updateEnvironment("shop", "preview", json(events.formatted("")), REGION);
+        service.updateApp("shop", backend, REGION);
+        assertEquals("ValidationException", assertThrows(AwsException.class, () -> service.updateEnvironment("shop",
+                "preview", json(events.formatted(",\"FORK_PULL_REQUEST\"")), REGION)).getErrorCode());
+    }
+
+    @Test
     void variablesAreKeptByKey() {
         create("shop", "");
         put("{\"Key\":\"B\",\"Value\":\"1\",\"Type\":\"PLAINTEXT\"},{\"Key\":\"A\",\"Value\":\"2\","

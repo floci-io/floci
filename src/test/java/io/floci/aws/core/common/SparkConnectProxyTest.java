@@ -1,5 +1,6 @@
 package io.floci.aws.core.common;
 
+import io.floci.aws.testing.ClientAnswers;
 import io.floci.aws.testing.ParallelLocks;
 import io.vertx.core.Future;
 import io.vertx.core.MultiMap;
@@ -7,6 +8,7 @@ import io.vertx.core.Vertx;
 import io.vertx.core.buffer.Buffer;
 import io.vertx.core.http.HttpClient;
 import io.vertx.core.http.HttpClientOptions;
+import io.vertx.core.http.HttpClientResponse;
 import io.vertx.core.http.HttpMethod;
 import io.vertx.core.http.HttpServer;
 import io.vertx.core.http.HttpVersion;
@@ -183,17 +185,18 @@ class SparkConnectProxyTest {
                 .compose(request -> {
                     request.setChunked(true);
                     request.write(Buffer.buffer(message));
-                    return request.end().compose(ended -> request.response());
-                })
-                .compose(response -> response.body().map(received -> new Answer(response.statusCode(),
-                        response.headers(), received.toString(), response.trailers()))));
+                    return ClientAnswers.answer(request, SparkConnectProxyTest::read);
+                }));
     }
 
     private Answer send(RequestOptions options, String body) throws Exception {
         return await(client.request(options)
-                .compose(request -> request.send(Buffer.buffer(body)))
-                .compose(response -> response.body().map(received -> new Answer(response.statusCode(),
-                        response.headers(), received.toString(), response.trailers()))));
+                .compose(request -> ClientAnswers.answer(request, body, SparkConnectProxyTest::read)));
+    }
+
+    private static Future<Answer> read(HttpClientResponse response) {
+        return response.body().map(received -> new Answer(response.statusCode(), response.headers(),
+                received.toString(), response.trailers()));
     }
 
     private static void awaitCount(AtomicInteger count, int expected) throws InterruptedException {

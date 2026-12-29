@@ -1379,6 +1379,22 @@ RETURNS integer LANGUAGE sql IMMUTABLE STRICT AS $floci$
     SELECT octet_length(value)
 $floci$;
 
+-- PostgreSQL's built-in textlen, char_length, and character_length already match LEN for CHAR and VARCHAR.
+CREATE OR REPLACE FUNCTION pg_catalog.textlen(value pg_catalog.varbyte)
+RETURNS integer LANGUAGE sql IMMUTABLE STRICT AS $floci$
+    SELECT pg_catalog.len(value)
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.char_length(value pg_catalog.varbyte)
+RETURNS integer LANGUAGE sql IMMUTABLE STRICT AS $floci$
+    SELECT pg_catalog.len(value)
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.character_length(value pg_catalog.varbyte)
+RETURNS integer LANGUAGE sql IMMUTABLE STRICT AS $floci$
+    SELECT pg_catalog.len(value)
+$floci$;
+
 CREATE OR REPLACE FUNCTION pg_catalog.charindex(sub text, str text)
 RETURNS integer LANGUAGE sql IMMUTABLE STRICT AS $floci$
     SELECT strpos(str, sub)
@@ -1619,6 +1635,26 @@ $floci$;
 CREATE OR REPLACE FUNCTION pg_catalog.func_sha1(value text)
 RETURNS text LANGUAGE sql IMMUTABLE STRICT AS $floci$
     SELECT floci_internal.sha1_bytes(convert_to(value, 'UTF8'))
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.sha1(value pg_catalog.varbyte)
+RETURNS text LANGUAGE sql IMMUTABLE STRICT AS $floci$
+    SELECT pg_catalog.func_sha1(value)
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.sha1(value text)
+RETURNS text LANGUAGE sql IMMUTABLE STRICT AS $floci$
+    SELECT pg_catalog.func_sha1(value)
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.sha(value pg_catalog.varbyte)
+RETURNS text LANGUAGE sql IMMUTABLE STRICT AS $floci$
+    SELECT pg_catalog.func_sha1(value)
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.sha(value text)
+RETURNS text LANGUAGE sql IMMUTABLE STRICT AS $floci$
+    SELECT pg_catalog.func_sha1(value)
 $floci$;
 
 CREATE OR REPLACE FUNCTION pg_catalog.fnv_hash(value text)

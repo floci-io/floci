@@ -167,6 +167,10 @@ public class AmplifyGen3CfnProvisioner implements CfnResourceProvisioner {
                     dropped -> gen3.untagResource(named.region(), arn, dropped),
                     wanted -> gen3.tagResource(named.region(), arn, wanted));
             describe(r);
+            if (APP.equals(type) && changes.dropped().contains("Backend")) {
+                // Last, since the data cannot be put back when another part of the update fails.
+                gen3.deleteBranches(named.app(), named.region());
+            }
             return arn;
         }));
     }

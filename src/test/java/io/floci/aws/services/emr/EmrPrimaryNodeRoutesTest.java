@@ -41,7 +41,7 @@ class EmrPrimaryNodeRoutesTest {
      * What a primary node runs, as {@code routes} makes its routes on the service: its host's label, its application,
      * its port and why IAM enforcement refuses it, the service's methods that look its cluster up and reach it, how
      * long a request waits on it, null for as long as Floci's proxy waits on any interface, and whether it serves
-     * HTTPS.
+     * HTTPS, as the service says of its cluster.
      */
     record NodeUi(String label, String application, int port, String refused,
                   BiFunction<EmrService, Clock, EmrClusterHostRoutes> routes,
@@ -69,10 +69,11 @@ class EmrPrimaryNodeRoutesTest {
         return List.of(
                 new NodeUi(EmrFlink.HOST_LABEL, EmrFlink.APPLICATION, EmrFlink.HISTORY_WEB_PORT, EmrFlink.UI_REFUSED,
                         EmrFlinkRoutes::new, EmrService::flinkCluster, EmrService::webInterface, null, false),
-                // As long as Hue itself waits, as a notebook's session opens.
+                // As long as Hue itself waits, as a notebook's session opens, and over HTTPS where the cluster's
+                // in-transit encryption gives it the node's certificates.
                 new NodeUi(EmrHue.HOST_LABEL, EmrHue.APPLICATION, EmrHue.DEFAULT_PORT, EmrHue.UI_REFUSED,
                         EmrHueRoutes::new, EmrService::hueCluster, EmrService::hueInterface, EmrHue.REQUEST_TIMEOUT,
-                        false),
+                        true),
                 // HTTPS, with the certificate the cluster made for itself, as on EMR.
                 new NodeUi(EmrJupyterHub.HOST_LABEL, EmrJupyterHub.APPLICATION, EmrJupyterHub.PORT,
                         EmrJupyterHub.UI_REFUSED, EmrJupyterHubRoutes::new, EmrService::jupyterHubCluster,
@@ -119,7 +120,7 @@ class EmrPrimaryNodeRoutesTest {
     void itsUiIsReachedAtItsPortOnceItAnswersAndThePrimaryNodeStartedUntilThen(NodeUi ui) {
         EmrClusterHostRoutes routes = ui.routes().apply(clusters, CLOCK);
         when(ui.cluster().apply(clusters, CLUSTER)).thenReturn(Optional.of(new EmrClusterHostRoutes.HostedCluster(
-                "123456789012", "us-east-1", CLUSTER, "WAITING", 18082, null)));
+                "123456789012", "us-east-1", CLUSTER, "WAITING", 18082, ui.tls(), null)));
         when(ui.endpoint().at(clusters, CLUSTER, 18082)).thenReturn(Optional.empty());
 
         assertEquals(String.format(EmrClusterHostRoutes.NOT_READY, CLUSTER, ui.application()),

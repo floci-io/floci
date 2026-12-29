@@ -96,7 +96,14 @@ public class NativeDynamoDbTableService {
                               List<GsiThroughputUpdate> gsiUpdates,
                               List<DynamoDbService.VectorIndexCreate> vectorCreates, List<String> vectorDeletes,
                               List<String> replicaAdds, List<String> replicaRemoves, List<String> replicaUpdates,
-                              TableSettings settings, WarmThroughput warmThroughput, boolean indexWindows) {}
+                              TableSettings settings, WarmThroughput warmThroughput, boolean indexWindows,
+                              ConsistencyChange consistency) {}
+
+    /** What an UpdateTable changes about multi-Region strong consistency, beside its replicas. */
+    record ConsistencyChange(boolean strong, String witnessAdd, String witnessRemove) {
+
+        static final ConsistencyChange NONE = new ConsistencyChange(false, null, null);
+    }
 
     /**
      * What one Enable or Disable call applied. The values are the ones the call itself wrote, not a
@@ -457,7 +464,7 @@ public class NativeDynamoDbTableService {
         TableSettings settings = new TableSettings(null, null, null, null, null, null, null, null, null);
         return updateTable(new UpdateTableRequest(tableName, throughput(change.table().capacity()), List.of(),
                 List.of(), List.of(), indexUpdates, List.of(), List.of(), List.of(), List.of(), List.of(), settings,
-                warm(change.table().warm()), false), region);
+                warm(change.table().warm()), false, ConsistencyChange.NONE), region);
     }
 
     /** The UpdateTable that turns server-side encryption on, with the checks of the API. */
@@ -477,7 +484,8 @@ public class NativeDynamoDbTableService {
     /** An UpdateTable that carries only {@code settings}. */
     private TableDefinition updateSettings(String tableName, TableSettings settings, String region) {
         return updateTable(new UpdateTableRequest(tableName, null, List.of(), List.of(), List.of(), List.of(),
-                List.of(), List.of(), List.of(), List.of(), List.of(), settings, null, false), region);
+                List.of(), List.of(), List.of(), List.of(), List.of(), settings, null, false,
+                ConsistencyChange.NONE), region);
     }
 
     private static Throughput throughput(CapacityUnits capacity) {
@@ -511,6 +519,13 @@ public class NativeDynamoDbTableService {
         if (replicaUpdates) {
             dynamoDbService.validateReplicaUpdates(
                     tableName, addRegions, removeRegions, updateRegions, region);
+            TableDefinition current = dynamoDbService.describeTable(tableName, region);
+            if (request.consistency().strong()) {
+                DynamoDbUpdateTableChecks.requireStrongConsistencyToFit(current, region,
+                        request.consistency().witnessAdd());
+            }
+            DynamoDbService.requireWholeStrongGroup(current, addRegions, removeRegions,
+                    request.consistency().witnessRemove());
         }
 
         // Validated up front, same as the replica check above: updateTable and the mutations that
@@ -604,6 +619,11 @@ public class NativeDynamoDbTableService {
                 table.setSseType(null);
                 table.setKmsMasterKeyArn(null);
             }
+        }
+
+        if (request.consistency().strong()) {
+            table.setStronglyConsistent(true);
+            table.setWitnessRegion(request.consistency().witnessAdd());
         }
 
         // Same flush as CreateTable: the stream and SSE mutations above land after updateTable's

@@ -64,7 +64,7 @@ class Gen3AppTest {
             mock(Gen3DeploymentStore.class), servers, new SiteServerProxy(), files);
     private final Gen3Deployment deployment = new Gen3Deployment("000000000000", "us-east-1", "shop", "preview", "d1",
             "arn", "up", Gen3Deployment.SOURCE_CODE, null, Map.of(), Map.of(), Gen3Deployment.SUCCEEDED, null, null,
-            0, null, null, null, null, null);
+            0, null, null, null, null, null, null);
     private final MultiMap sent = MultiMap.caseInsensitiveMultiMap().add("Host", "shop.amplify.app");
     private HttpServer server;
 

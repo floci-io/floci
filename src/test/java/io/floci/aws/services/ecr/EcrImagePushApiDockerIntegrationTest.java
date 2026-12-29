@@ -2,6 +2,7 @@ package io.floci.aws.services.ecr;
 
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.testing.AwsTestClients;
+import io.floci.aws.testing.ClientAnswers;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.floci.aws.testing.SidecarContainersProfile;
 import io.quarkus.test.junit.QuarkusTest;
@@ -526,12 +527,12 @@ class EcrImagePushApiDockerIntegrationTest {
                         request.putHeader("Accept", accept);
                     }
                     if (manifestBody != null) {
-                        return request.putHeader("Content-Type", DOCKER_MANIFEST).send(manifestBody);
+                        request.putHeader("Content-Type", DOCKER_MANIFEST);
                     }
-                    return request.send();
+                    return ClientAnswers.answer(request, manifestBody, response -> response.body()
+                            .map(body -> new Fetched(response.statusCode(),
+                                    response.getHeader("Docker-Content-Digest"), body)));
                 })
-                .compose(response -> response.body().map(body -> new Fetched(
-                        response.statusCode(), response.getHeader("Docker-Content-Digest"), body)))
                 .onComplete(ignored -> client.close())
                 .toCompletionStage().toCompletableFuture().get(30, TimeUnit.SECONDS);
     }

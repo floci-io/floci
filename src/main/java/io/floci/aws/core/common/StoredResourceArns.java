@@ -143,7 +143,8 @@ public interface StoredResourceArns {
      * The ARN of the resource the caller's thing named by {@code value} in {@code member}, as the table writes the
      * member's path, records in {@code described}, as botocore names that member of the description an operation
      * answers with of it, holding the resource's ARN or naming it (an SQS message move task, by its
-     * {@code TaskHandle}: its {@code SourceArn}, the queue it moves messages out of); empty when there is no such
+     * {@code TaskHandle}: its {@code SourceArn}, the queue it moves messages out of; an EC2 peering connection, by its
+     * {@code VpcPeeringConnectionId}: its {@code AccepterVpcInfo}, the accepter VPC); empty when there is no such
      * thing, it records nothing there, the request ({@code request}, its JSON body, null for a form) does not use it,
      * or the member is not one it reads.
      */

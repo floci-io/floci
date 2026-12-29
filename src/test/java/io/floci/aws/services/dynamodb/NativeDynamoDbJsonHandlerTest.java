@@ -1710,6 +1710,10 @@ class NativeDynamoDbJsonHandlerTest {
             {"ReplicaUpdates":[{"Update":{"RegionName":"us-east-1","TableClassOverride":"X"}}],"VectorIndexUpdates":[null]} | InternalFailure | ``
             {"ReplicaUpdates":[{"Create":{}}],"GlobalTableWitnessUpdates":[null]} | InternalFailure | ``
             {"ReplicaUpdates":[{"Update":{"RegionName":"us-east-1","TableClassOverride":"X"}}],"GlobalTableWitnessUpdates":[null]} | InternalFailure | ``
+            {"ReplicaUpdates":[{"Delete":{"RegionName":"us-east-2"}}],"GlobalTableWitnessUpdates":[{"Delete":{"RegionName":"us-west-2"}}]} | ValidationException | OMP: MultiRegionConsistency must be set as STRONG when GlobalTableWitnessUpdates parameter is present.
+            {"ReplicaUpdates":[{"Create":{"RegionName":"sa-east-1"}},{"Create":{"RegionName":"us-east-2"}}],"MultiRegionConsistency":"STRONG"} | ValidationException | Unsupported Region(s) specified for global tables with MultiRegionConsistency set to STRONG: [sa-east-1].
+            {"ReplicaUpdates":[{"Create":{"RegionName":"us-east-2"}}],"MultiRegionConsistency":"STRONG","GlobalTableWitnessUpdates":[{"Create":{"RegionName":"us-west-1"}}]} | ValidationException | Unsupported Region(s) specified for global tables with MultiRegionConsistency set to STRONG: [us-west-1].
+            {"ReplicaUpdates":[{"Delete":{"RegionName":"us-east-2"}}],"GlobalTableWitnessUpdates":[{"Delete":{"RegionName":"us-west-2"}},{"Delete":{"RegionName":"us-west-1"}}]} | ValidationException | 1 validation error detected: Value '[GlobalTableWitnessGroupUpdate(create=null, delete=DeleteGlobalTableWitnessGroupMemberAction(regionName=us-west-2)), GlobalTableWitnessGroupUpdate(create=null, delete=DeleteGlobalTableWitnessGroupMemberAction(regionName=us-west-1))]' at 'globalTableWitnessUpdates' failed to satisfy constraint: Member must have length less than or equal to 1
             """)
     void updateTableChecksReplicaUpdatesBeforeTheTable(String changes, String code, String message) {
         assertUpdateRefusedBeforeTheTable(changes, code, message);
@@ -1775,6 +1779,124 @@ class NativeDynamoDbJsonHandlerTest {
                 {"TableName":"Tbl","DisassociationProtectionEnabled":false}"""));
         assertEquals("InternalFailure", ex.getErrorCode());
         assertEquals(500, ex.getHttpStatus());
+    }
+
+    private static final String STRONG_WITH_WITNESS = """
+            {"TableName":"Tbl","MultiRegionConsistency":"STRONG","ReplicaUpdates":[{"Create":{"RegionName":"us-east-1"}}],
+             "GlobalTableWitnessUpdates":[{"Create":{"RegionName":"us-west-2"}}]}""";
+
+    @Test
+    void stronglyConsistentTableKeepsItsWitnessUntilItLeavesTheGlobalTable() throws Exception {
+        createOnDemandTable("Tbl");
+        updateTable(STRONG_WITH_WITNESS);
+
+        JsonNode table = describedTable("Tbl");
+        assertEquals("STRONG", table.get("MultiRegionConsistency").asString());
+        assertEquals(json("[{\"RegionName\":\"us-west-2\",\"WitnessStatus\":\"ACTIVE\"}]"),
+                mapper.readTree(table.get("GlobalTableWitnesses").toString()));
+        updateTable("""
+                {"TableName":"Tbl","ReplicaUpdates":[{"Delete":{"RegionName":"us-east-1"}}],
+                 "GlobalTableWitnessUpdates":[{"Delete":{"RegionName":"us-west-2"}}]}""");
+
+        table = describedTable("Tbl");
+        assertFalse(table.has("Replicas"));
+        assertFalse(table.has("MultiRegionConsistency"));
+        assertFalse(table.has("GlobalTableWitnesses"));
+    }
+
+    @Test
+    void stronglyConsistentTableWithThreeReplicasHasNoWitness() throws Exception {
+        createOnDemandTable("Tbl");
+        updateTable("""
+                {"TableName":"Tbl","MultiRegionConsistency":"STRONG","ReplicaUpdates":[
+                    {"Create":{"RegionName":"us-east-1"}},{"Create":{"RegionName":"us-west-2"}}]}""");
+
+        assertEquals("STRONG", describedTable("Tbl").get("MultiRegionConsistency").asString());
+        assertFalse(describedTable("Tbl").has("GlobalTableWitnesses"));
+        updateTable("""
+                {"TableName":"Tbl","ReplicaUpdates":[
+                    {"Delete":{"RegionName":"us-east-1"}},{"Delete":{"RegionName":"us-west-2"}}]}""");
+        assertFalse(describedTable("Tbl").has("MultiRegionConsistency"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "\"ReplicaUpdates\":[{\"Delete\":{\"RegionName\":\"us-east-1\"}}]",
+            "\"ReplicaUpdates\":[{\"Create\":{\"RegionName\":\"us-east-2\"}}]",
+            "\"ReplicaUpdates\":[{\"Delete\":{\"RegionName\":\"us-east-1\"}}],"
+                    + "\"GlobalTableWitnessUpdates\":[{\"Delete\":{\"RegionName\":\"us-east-2\"}}]",
+            "\"ReplicaUpdates\":[{\"Update\":{\"RegionName\":\"us-east-1\",\"TableClassOverride\":\"STANDARD\"}}],"
+                    + "\"GlobalTableWitnessUpdates\":[{\"Delete\":{\"RegionName\":\"us-west-2\"}}]",
+            "\"ReplicaUpdates\":[{\"Disassociate\":{\"RegionName\":\"eu-west-1\","
+                    + "\"DisassociationMode\":\"WAIT_FOR_REPLICATION\"}}]"})
+    void stronglyConsistentTableChangesOnlyAsAWhole(String change) throws Exception {
+        createOnDemandTable("Tbl");
+        updateTable(STRONG_WITH_WITNESS);
+
+        assertEquals("Unsupported replica count for global tables with MultiRegionConsistency set to STRONG.",
+                expectValidationException("UpdateTable", json("{\"TableName\":\"Tbl\"," + change + "}")).getMessage());
+        assertEquals(1, describedTable("Tbl").get("GlobalTableWitnesses").size());
+    }
+
+    @Test
+    void globalTableCannotBecomeStronglyConsistent() throws Exception {
+        createOnDemandTable("Tbl");
+        updateTable("""
+                {"TableName":"Tbl","ReplicaUpdates":[{"Create":{"RegionName":"eu-west-2"}}]}""");
+
+        assertEquals("Unsupported replica count for global tables with MultiRegionConsistency set to STRONG.",
+                expectValidationException("UpdateTable", json(STRONG_WITH_WITNESS)).getMessage());
+        assertFalse(describedTable("Tbl").has("MultiRegionConsistency"));
+    }
+
+    @Test
+    void witnessCannotBeInTheRegionOfTheTable() throws Exception {
+        JsonNode request = json(STRONG_WITH_WITNESS.replace("us-west-2", "eu-west-1"));
+        assertEquals("ResourceNotFoundException", assertThrows(AwsException.class,
+                () -> handler.handle("UpdateTable", request, "eu-west-1")).getErrorCode());
+        createOnDemandTable("Tbl");
+
+        assertEquals("Unsupported replica count for global tables with MultiRegionConsistency set to STRONG.",
+                expectValidationException("UpdateTable", request).getMessage());
+        assertFalse(describedTable("Tbl").has("Replicas"));
+    }
+
+    @Test
+    void tableWithItemsCanBecomeStronglyConsistent() throws Exception {
+        createOnDemandTable("Tbl");
+        handler.handle("PutItem", json("{\"TableName\":\"Tbl\",\"Item\":{\"pk\":{\"S\":\"a\"}}}"), "eu-west-1");
+        updateTable(STRONG_WITH_WITNESS);
+
+        assertEquals("STRONG", describedTable("Tbl").get("MultiRegionConsistency").asString());
+    }
+
+    @Test
+    void tableWithLocalIndexCannotBecomeStronglyConsistent() throws Exception {
+        handler.handle("CreateTable", json("""
+                {"TableName":"Tbl","BillingMode":"PAY_PER_REQUEST","AttributeDefinitions":[
+                    {"AttributeName":"pk","AttributeType":"S"},{"AttributeName":"sk","AttributeType":"S"},
+                    {"AttributeName":"a","AttributeType":"S"}],
+                 "KeySchema":[{"AttributeName":"pk","KeyType":"HASH"},{"AttributeName":"sk","KeyType":"RANGE"}],
+                 "LocalSecondaryIndexes":[{"IndexName":"byA","Projection":{"ProjectionType":"ALL"},
+                    "KeySchema":[{"AttributeName":"pk","KeyType":"HASH"},{"AttributeName":"a","KeyType":"RANGE"}]}]}
+                """), "eu-west-1");
+
+        assertStrongConsistencyRefused("local secondary indexes");
+    }
+
+    @Test
+    void tableWithTimeToLiveCannotBecomeStronglyConsistent() throws Exception {
+        createOnDemandTable("Tbl");
+        handler.handle("UpdateTimeToLive", json("""
+                {"TableName":"Tbl","TimeToLiveSpecification":{"AttributeName":"ttl","Enabled":true}}"""), "eu-west-1");
+
+        assertStrongConsistencyRefused("TimeToLive");
+    }
+
+    private void assertStrongConsistencyRefused(String feature) throws Exception {
+        assertEquals("Unsupported " + feature + " for global tables with MultiRegionConsistency set to STRONG.",
+                expectValidationException("UpdateTable", json(STRONG_WITH_WITNESS)).getMessage());
+        assertFalse(describedTable("Tbl").has("Replicas"));
     }
 
     private static final String DISASSOCIATE = """

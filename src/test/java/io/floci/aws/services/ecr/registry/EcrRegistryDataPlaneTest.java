@@ -3,6 +3,7 @@ package io.floci.aws.services.ecr.registry;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.ecr.EcrService;
+import io.floci.aws.testing.ClientAnswers;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testutil.FreePorts;
 import io.vertx.core.Context;
@@ -1351,13 +1352,9 @@ class EcrRegistryDataPlaneTest {
                 .compose(request -> {
                     request.putHeader("Host", host);
                     request.setChunked(true);
-                    return request.send(Buffer.buffer("{}"));
+                    return ClientAnswers.answer(request, "{}", response -> response.body()
+                            .map(body -> new ManifestResponse(response.statusCode(), body.toString())));
                 })
-                // Read the body inside the response's own future chain. A body() registered from
-                // the test thread after get() races the event loop, which may already have
-                // delivered the whole response, and then yields an empty buffer.
-                .compose(response -> response.body()
-                        .map(body -> new ManifestResponse(response.statusCode(), body.toString())))
                 .toCompletionStage().toCompletableFuture().get(2, TimeUnit.SECONDS);
     }
 
@@ -1374,11 +1371,12 @@ class EcrRegistryDataPlaneTest {
                     if (authorization != null) {
                         request.putHeader("Authorization", authorization);
                     }
-                    return request.putHeader("Host", "000000000000.dkr.ecr.us-east-1.localhost:4566").send();
+                    request.putHeader("Host", "000000000000.dkr.ecr.us-east-1.localhost:4566");
+                    return ClientAnswers.answer(request, response -> response.body()
+                            .map(body -> new RegistryResponse(response.statusCode(),
+                                    response.getHeader("Content-Type"),
+                                    response.getHeader("Docker-Distribution-API-Version"), body.toString())));
                 })
-                .compose(response -> response.body().map(body -> new RegistryResponse(response.statusCode(),
-                        response.getHeader("Content-Type"), response.getHeader("Docker-Distribution-API-Version"),
-                        body.toString())))
                 .toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
     }
 

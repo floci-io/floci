@@ -171,6 +171,7 @@ class AmplifyGen3IntegrationTest {
                     .header("Accept", "text/html").when().get("/").then().statusCode(200)
                     .cookie("amplify-deployment", id);
             given().when().get("/_amplifygen3-site").then().statusCode(404);
+            given().when().get("/_amplifygen3-backend").then().statusCode(404);
             customDomainsServeAndRedirect(name, gen3().when().get(aliases + "/preview").then().extract()
                     .path("AliasArn"));
             visitorsSignInWithAUserPool(name, host);
@@ -453,6 +454,48 @@ class AmplifyGen3IntegrationTest {
         gen3().body("{\"EnvironmentName\":\"preview\",\"CommitSha\":\"abc\"}").when()
                 .post("/apps/absent/fork-pr-authorizations").then().statusCode(400)
                 .header("x-amzn-errortype", containsString("ValidationException"));
+    }
+
+    @Test
+    void aBackendIsAddedAndRemoved() {
+        String name = "gen3-" + UUID.randomUUID().toString().substring(0, 8);
+        String app = "/apps/" + name;
+        String branches = app + "/environments/preview/branches";
+        create(name).statusCode(200);
+        try {
+            refused(gen3().when().post(app + "/backend/resume").then(), 404, "ResourceNotFoundException",
+                    "App '" + name + "' has no backend");
+            gen3().body("{\"Backend\":{}}").when().patch(app).then().statusCode(200);
+            gen3().when().get(app).then().statusCode(200).body("Backend.Status", equalTo("READY"))
+                    .body("Backend.MigrationsDirectory", equalTo("migrations"));
+            refused(gen3().when().post(app + "/backend/resume").then(), 409, "ConflictException",
+                    "The backend of app '" + name + "' is not paused.");
+
+            // The first deployment creates the first branch.
+            gen3().when().get(branches).then().statusCode(200).body("Branches", empty());
+            refused(gen3().when().get(branches + "/source-upload").then(), 404, "ResourceNotFoundException",
+                    "Branch with name 'source-upload' not found");
+            refused(gen3().when().delete(branches + "/source-upload").then(), 404, "ResourceNotFoundException",
+                    "Branch with name 'source-upload' not found");
+
+            // Its publishable keys come with it.
+            String arn = "arn:aws:amplifygen3:us-east-1:000000000000:app/" + name
+                    + "/environment/preview/branch/source-upload";
+            String missing = "Branch '" + arn + "' not found";
+            refused(gen3().queryParam("branchArn", arn).when().get("/branches/api-keys").then(), 404,
+                    "ResourceNotFoundException", missing);
+            refused(gen3().queryParam("branchArn", arn).when().get("/branches/api-keys/k").then(), 404,
+                    "ResourceNotFoundException", missing);
+            refused(gen3().body("{\"BranchArn\":\"" + arn + "\"}").when().post("/branches/api-keys/k/revoke").then(),
+                    404, "ResourceNotFoundException", missing);
+            gen3().when().get("/branches/api-keys").then().statusCode(400);
+
+            gen3().when().delete(app + "/backend").then().statusCode(200);
+            gen3().when().delete(app + "/backend").then().statusCode(200);
+            gen3().when().get(app).then().statusCode(200).body("Backend", nullValue());
+        } finally {
+            gen3().when().delete(app).then().statusCode(200);
+        }
     }
 
     @Test
