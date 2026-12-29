@@ -126,6 +126,25 @@ class RedshiftStringHashJsonFunctionsDockerNightlyIntegrationTest extends Redshi
     }
 
     @Test
+    void sha1ShaAndTextlenAreSynonyms() throws Exception {
+        try (Connection connection = connect(); Statement statement = connection.createStatement()) {
+            for (String name : new String[] {"SHA1", "SHA"}) {
+                assertEquals(sha1Hex("Amazon Redshift"), text(statement, name + "('Amazon Redshift')"), name);
+                assertEquals(sha1Hex("café"), text(statement, name + "(TO_VARBYTE('café', 'utf8'))"), name);
+                assertNull(text(statement, name + "(NULL::text)"), name);
+                assertNull(text(statement, name + "(NULL::pg_catalog.varbyte)"), name);
+            }
+
+            assertEquals("6", text(statement, "TEXTLEN('cat   ')"));
+            assertEquals("3", text(statement, "TEXTLEN('cat   '::char(6))"));
+            assertEquals("8", text(statement, "TEXTLEN('français')"));
+            assertEquals("9", text(statement, "TEXTLEN(TO_VARBYTE('français', 'utf8'))"));
+            assertNull(text(statement, "TEXTLEN(NULL::text)"));
+            assertNull(text(statement, "TEXTLEN(NULL::pg_catalog.varbyte)"));
+        }
+    }
+
+    @Test
     void fnvHashKeepsTrailingSpacesOfChar() throws Exception {
         try (Connection connection = connect(); Statement statement = connection.createStatement()) {
             String padded = text(statement, "FNV_HASH('café  '::varchar)");
