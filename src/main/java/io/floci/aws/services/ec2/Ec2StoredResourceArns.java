@@ -3,11 +3,10 @@ package io.floci.aws.services.ec2;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.RequestResources;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.services.ec2.model.LaunchTemplateData;
 import io.floci.aws.services.ec2.model.Tag;
-import io.floci.aws.services.ec2.model.VpcPeeringConnection;
-import io.floci.aws.services.ec2.model.VpcPeeringConnectionVpcInfo;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.MultivaluedHashMap;
@@ -23,8 +22,8 @@ import java.util.Optional;
 import java.util.stream.IntStream;
 
 /**
- * Resolves EC2 names, attachments, and IAM instance profile and network ACL associations, the VPC a request reaches
- * through the peering connection it names, and reads the tags of the resource an ARN names.
+ * Resolves EC2 names, attachments, and IAM instance profile and network ACL associations, the resource a record it
+ * holds gives in the member the request-resources table names, and reads the tags of the resource an ARN names.
  */
 @ApplicationScoped
 public class Ec2StoredResourceArns implements StoredResourceArns {
@@ -75,26 +74,20 @@ public class Ec2StoredResourceArns implements StoredResourceArns {
     }
 
     /**
-     * The VPC an AcceptVpcPeeringConnection request acts on through the peering connection it names
-     * ({@code VpcPeeringConnectionId}): the connection's accepter VPC, in its own Region and account, which the VPC
-     * Peering Guide's policy granting acceptance "if the VPC has the tag Purpose=Peering" reads, on {@code vpc/*} in
-     * the accepting account. None for a connection the caller does not see from the Region, which the handler refuses,
-     * and for another member.
+     * The ARN of the resource the caller's record named by {@code value} gives in its {@code described} member, filled
+     * by the structure key the request-resources table reads from that member of an EC2 type's record (a peering
+     * connection's {@code AccepterVpcInfo}, by {@code ec2:AccepterVpc}: the accepter VPC, in its own Region and
+     * account), as EC2 holds the record of that type for the caller ({@link Ec2Service#heldResources}, a read that
+     * writes nothing). Empty when no type's key reads that member, the caller holds no such record, as for a
+     * connection the caller does not see from the Region, which the handler refuses, or the structure leaves out a
+     * field the ARN needs.
      */
     @Override
-    public List<String> through(String member, String value, String region) {
-        if (!"VpcPeeringConnectionId".equals(member)) {
-            return List.of();
-        }
-        Object held = ec2.heldResources(region, "vpc-peering-connection", List.of(value)).get(value);
-        VpcPeeringConnectionVpcInfo accepter = held instanceof VpcPeeringConnection pcx
-                ? pcx.getAccepterVpcInfo() : null;
-        if (accepter == null || !isSet(accepter.getVpcId()) || !isSet(accepter.getOwnerId())
-                || !isSet(accepter.getRegion())) {
-            return List.of();
-        }
-        return List.of(AwsArnUtils.Arn.of("ec2", accepter.getRegion(), accepter.getOwnerId(),
-                "vpc/" + accepter.getVpcId()).toString());
+    public Optional<String> described(String member, String value, String described, JsonNode request,
+                                      String region) {
+        return RequestResources.describedArn(namespace(), described,
+                type -> ec2.heldResources(region, type, List.of(value)).get(value), region, ec2.callerAccountId(),
+                regionResolver::partitionForRegion);
     }
 
     @Override

@@ -5264,9 +5264,15 @@ floci populates:
   parameter fills which part of the ARN comes from AWS's sample request and response on the EC2 API
   reference's `CreateVpcPeeringConnection` page, which `tools/aws/fetch_ec2_request_samples.py` copies.
   `AcceptVpcPeeringConnection` is also checked on the `vpc` the Service Reference lists for it, which the request
-  names through the connection (`through` `VpcPeeringConnectionId`): the connection's accepter VPC, in its own Region
-  and account, so the VPC Peering Guide's policy accepting "if the VPC has the tag Purpose=Peering", on `vpc/*` in the
-  accepting account, reads that VPC's tags, and a policy granting the connection alone refuses the accept.
+  names through the connection (`through` `VpcPeeringConnectionId`). Botocore's record of the connection gives a VPC
+  in two members, `AccepterVpcInfo` ("Information about the accepter VPC") and `RequesterVpcInfo`, and the
+  operation's documentation names the accepter VPC alone ("you must accept the VPC peering connection in the Region
+  of the accepter VPC"), so the table reads the VPC from that member (`described` `AccepterVpcInfo`). EC2 answers the
+  VPC that structure gives, in its own Region and account, filled as the `ec2:AccepterVpc` key fills it. The VPC
+  Peering Guide's policy accepting "if the VPC has the tag Purpose=Peering", on `vpc/*` in the accepting account,
+  reads that VPC's tags, and a policy granting the connection alone refuses the accept. A type the record gives in
+  several members that the operation's documentation does not tell apart stays named through the member, and EC2
+  answers nothing for it.
 - What an association links: `ReplaceIamInstanceProfileAssociation` and `DisassociateIamInstanceProfile` name the
   association by its `AssociationId`, not the `instance` the Service Reference requires, and botocore answers for each
   the `IamInstanceProfileAssociation` record that id names, which holds the instance's `InstanceId`.

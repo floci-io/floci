@@ -104,6 +104,11 @@ class AmplifyGen3BuildDockerNightlyIntegrationTest {
             alter table public.notes enable row level security;
             create policy "notes_select_own" on public.notes for select
               to authenticated using ((select auth.uid()) = owner_id);
+            create table public.products (id int primary key, name text not null);
+            create policy "products_select" on public.products for select to anon using (id < 3);
+            grant select, insert on public.products to anon;
+            create function public.product_count() returns bigint language sql stable set search_path = ''
+              as $$ select count(*) from public.products $$;
             grant select, insert, update, delete on public.notes to authenticated;
             """;
 
@@ -236,6 +241,8 @@ class AmplifyGen3BuildDockerNightlyIntegrationTest {
             statement.execute("INSERT INTO notes (body) VALUES ('kept')");
         }
 
+        dataApiAnswers(gen3().when().get(branch).then().extract().path("Backend.Url"), value);
+
         ended(deploy(Map.of("amplify.jsonc", CONFIG, "build.js", BUILD, NOTES, NOTES_SQL,
                 "migrations/20260102000000_wrong.sql", "alter table public.gone add column a int;")), "FAILED")
                 .body("StatusReasonCode", equalTo("MIGRATION_FAILED"))
@@ -259,6 +266,34 @@ class AmplifyGen3BuildDockerNightlyIntegrationTest {
                 return true;
             }
         });
+    }
+
+    /** Asks by the {@code Host} header, since the name of the backend need not resolve where the test runs. */
+    private void dataApiAnswers(String url, String key) {
+        String host = URI.create(url).getAuthority();
+        given().header("Host", host).when().get("/health").then().statusCode(200).body(equalTo("ok"));
+        given().header("Host", host).when().get("/rest/products").then().statusCode(401)
+                .body("code", equalTo("invalid_credential"));
+
+        RequestSpecification signed = given().header("Host", host).header("Authorization", auth("test", "amplifygen3"))
+                .contentType("application/json");
+        signed.body("[{\"id\":1,\"name\":\"a\"},{\"id\":2,\"name\":\"b\"},{\"id\":3,\"name\":\"c\"}]").when()
+                .post("/rest/products").then().statusCode(201);
+        given().header("Host", host).header("Authorization", auth("test", "amplifygen3")).when()
+                .get("/rest/rpc/product_count").then().statusCode(200).body(equalTo("3"));
+
+        // The policy, and not the grant alone, decides what a visitor sees: RLS is on without being asked for.
+        given().header("Host", host).header("apikey", key).when().get("/rest/products?select=name&order=id.desc")
+                .then().statusCode(200).body("name", contains("b", "a"));
+        given().header("Host", host).header("apikey", key).contentType("application/json")
+                .body("{\"id\":4,\"name\":\"d\"}").when().post("/rest/products").then().statusCode(409)
+                .body("code", equalTo("WRITE_CONFLICT"));
+        given().header("Host", host).header("apikey", key).when().get("/rest/notes").then().statusCode(401)
+                .body("code", equalTo("42501"));
+        given().header("Host", host).header("apikey", key).when().get("/rest/rpc/product_count").then()
+                .statusCode(401).body("code", equalTo("42501"));
+        given().header("Host", host).header("apikey", key).when().get("/rest/v1/products").then().statusCode(404)
+                .body("code", equalTo("PGRST125"));
     }
 
     @Test

@@ -19,7 +19,7 @@ Amplify Gen 3 hosts web apps by environment. An app starts with the environments
 | `DeleteBackendFromApp` | Deletes the backend of an app, with the data of every branch. |
 | `ResumeBackend` | Refuses the request, since Floci never pauses a backend. |
 | `ListBranches` | Lists the branches of an environment, in pages. |
-| `GetBranch` | Returns a branch and where its database answers. |
+| `GetBranch` | Returns a branch, its URL and where its database answers. |
 | `DeleteBranch` | Deletes a branch and its data. |
 | `CreateEnvironment` | Creates a custom environment. |
 | `ListEnvironments` | Lists the environments of an app, in pages. |
@@ -348,7 +348,7 @@ aws amplifygen3 get-branch --app-name shop --environment-name preview --branch-n
   port is open on the loopback address only. Containers on the same Docker network can connect too, so keep no data in it
   that the code you build must not see.
 - The roles `anon`, `authenticated` and `service_role` and the schemas `auth`, `amplify` and `extensions` exist from the
-  start. The Data API and sign-in do not run yet.
+  start. Sign-in does not run yet.
 - `GetBranch` returns the database settings that deployments applied from the environment, with a maximum of 1 capacity
   unit until one sets it. They do not limit the container, and the `backend` block of `amplify.jsonc` is not read yet.
 - `DeleteBranch` deletes a branch, except that of `production`. `DeleteBackendFromApp` deletes those of every
@@ -370,13 +370,45 @@ aws amplifygen3 list-api-keys \
   --branch-arn arn:aws:amplifygen3:us-east-1:000000000000:app/shop/environment/preview/branch/source-upload
 ```
 
-- `GetDeployment` returns the ID of the key it was built with, and `GetApiKey` the key.
-- The build and the server get the key as `AMPLIFY_BACKEND_PUBLISHABLE_KEY` and the ARN of the branch as
-  `AMPLIFY_BACKEND_BRANCH_ARN`. The other backend variables of AWS, such as `AMPLIFY_BACKEND_URL`, are not set yet.
+- `GetDeployment` returns the ID of the key it was built with, and the key itself among its `EnvironmentVariables`.
+  `GetApiKey` returns any key of the branch.
+- The build and the server get the key as `AMPLIFY_BACKEND_PUBLISHABLE_KEY`, the ARN of the branch as
+  `AMPLIFY_BACKEND_BRANCH_ARN` and the URL of the backend as `AMPLIFY_BACKEND_URL` and `AMPLIFY_BACKEND_PUBLIC_URL`.
+  Outside `preview` they also get `AMPLIFY_APP_URL`, the `amplify.app` address of the environment. The
+  `AMPLIFY_DATABASE_*` variables are not set yet.
 - A variable of the environment with one of these names fails the deployment with `BINDING_RESOLUTION_FAILED`, unless its
   scope is `BACKEND`.
 - A branch has up to 5 active keys. A deployment that needs a sixth fails with `PUBLISHABLE_KEY_LIMIT_EXCEEDED`.
-- Nothing checks the key until the Data API runs.
+
+### Data API
+
+`GetBranch` returns the `Url` of the backend, such as `http://<id>.amplify-backend.localhost.floci.io:4566`. Under it,
+`/rest/<table>` and `/rest/rpc/<function>` serve the `public` schema with PostgREST, in a container next to the database
+that the first request starts.
+
+```bash
+API=$(aws amplifygen3 get-branch --app-name shop --environment-name preview --branch-name source-upload \
+  --query Backend.Url --output text)
+KEY=...  # AMPLIFY_BACKEND_PUBLISHABLE_KEY of the deployment
+curl "$API/rest/products?select=id,name" -H "apikey: $KEY"
+```
+
+- A request with the publishable key runs as `anon`. One signed with AWS credentials for `amplifygen3` needs no key and
+  runs as `service_role`, for credentials of the account of the backend. Floci verifies the signature only with
+  [`FLOCI_AUTH_VALIDATE_SIGNATURES`](../configuration/multi-account.md), so without it anyone who reaches Floci can read
+  and change every row. The permission `amplifygen3:Connect` is not checked, even with IAM enforcement. A bearer token
+  is refused until sign-in runs, so nothing runs as `authenticated`.
+- Row-level security is on for every new table in `public`, and `anon` and `authenticated` cannot call a new function,
+  until a migration grants access.
+- The errors, limits and statement timeouts are those of the Amplify User Guide. AWS documents the codes but few of the
+  messages, so do not compare those. `THROTTLED` and `SERVICE_UNAVAILABLE` never occur.
+- Browsers can call it from the sites and custom domains of the environment. `trustedOrigins` is not read yet, so for
+  another origin, such as a dev server, set `FLOCI_SECURITY_EXTRA_CORS_ALLOWED_ORIGINS`.
+- The URL follows `FLOCI_HOSTNAME`, and a deployment keeps the one it was built with. AWS does not document the form of
+  its own.
+- When Floci runs in Docker, publish it on the port it listens on, as with `4566:4566`. The URL has the published port,
+  which browsers need, but builds and servers go to the container of Floci, where only its own port answers. With a
+  random port, as Testcontainers maps one, they cannot call the backend.
 
 ### Migrations
 
@@ -402,3 +434,4 @@ the app. The directory is `migrations` in the root of the source, unless the `Ba
 | `FLOCI_SERVICES_AMPLIFYGEN3_ENABLED` | `true` | Enable the service |
 | `FLOCI_SERVICES_AMPLIFYGEN3_BUILD_IMAGE` | `node:24` | Docker image the builds and servers run in |
 | `FLOCI_SERVICES_AMPLIFYGEN3_DATABASE_IMAGE` | `postgres:17-alpine` | PostgreSQL image of the databases of a backend |
+| `FLOCI_SERVICES_AMPLIFYGEN3_DATA_API_IMAGE` | `postgrest/postgrest:v14.18` | PostgREST image of the Data API of a backend |
