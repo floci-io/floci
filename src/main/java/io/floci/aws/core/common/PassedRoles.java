@@ -172,7 +172,10 @@ final class PassedRoles {
     // A runbook parameter as a runbook's assumeRole names it, "{{ AutomationAssumeRole }}".
     private static final Pattern RUNBOOK_PARAMETER = Pattern.compile("\\{\\{\\s*([A-Za-z0-9_]+)\\s*}}");
 
-    /** A role a request passes, and the service principal it is passed to; null when AWS names none. */
+    /**
+     * A role a request passes, and the service principal it is passed to; null when AWS names none. In what
+     * {@link #values} reads, {@code roleArn} is the value the member holds, which may be no role's ARN.
+     */
     record PassedRole(String roleArn, String passedToService) {
     }
 
@@ -268,6 +271,15 @@ final class PassedRoles {
      * passes none or the request names none.
      */
     static List<PassedRole> of(String operation, ContainerRequestContext ctx, Lookups lookups) {
+        return roles(values(operation, ctx, lookups));
+    }
+
+    /**
+     * Every value the members that pass {@code operation}'s roles hold in the request, read as {@link #of} reads them,
+     * whether it is a role's ARN or not: a service may refuse a value that is none, as AWS's evaluation suite records
+     * EKS refusing one ({@link CrossAccountPassRoles}). A role given by name is still the ARN the name gives.
+     */
+    static List<PassedRole> values(String operation, ContainerRequestContext ctx, Lookups lookups) {
         List<PassedRoleMembers.Member> members = PassedRoleMembers.of(operation);
         if (members == null) {
             return List.of();
@@ -276,9 +288,21 @@ final class PassedRoles {
         if (located.isEmpty()) {
             return fromTable(operation, members, ctx, lookups);
         }
-        List<PassedRole> passed = new ArrayList<>(fromLocation(located, ctx, pathLabels(operation, located, ctx), lookups));
+        List<PassedRole> passed = new ArrayList<>(locatedValues(located, ctx, pathLabels(operation, located, ctx),
+                lookups));
         passed.addAll(fromTable(operation, members.stream().filter(member -> member.in() == null).toList(), ctx, lookups));
         return new ArrayList<>(new LinkedHashSet<>(passed));
+    }
+
+    /** The passed values that are roles' ARNs, the only resource {@code iam:PassRole} acts on. */
+    private static List<PassedRole> roles(List<PassedRole> values) {
+        List<PassedRole> roles = new ArrayList<>();
+        for (PassedRole value : values) {
+            if (ROLE_ARN.matcher(value.roleArn()).matches()) {
+                roles.add(value);
+            }
+        }
+        return roles;
     }
 
     /** The labels of the request's path, by the route it matched, where one of {@code members} is read from one. */
@@ -295,6 +319,12 @@ final class PassedRoles {
      */
     static List<PassedRole> fromLocation(List<PassedRoleMembers.Member> members, ContainerRequestContext ctx,
                                          Map<String, String> labels, Lookups lookups) {
+        return roles(locatedValues(members, ctx, labels, lookups));
+    }
+
+    /** As {@link #fromLocation}, every value the members hold, whether it is a role's ARN or not. */
+    private static List<PassedRole> locatedValues(List<PassedRoleMembers.Member> members, ContainerRequestContext ctx,
+                                                  Map<String, String> labels, Lookups lookups) {
         UnaryOperator<String> named = named(lookups);
         BiFunction<PassedRoleMembers.Member, String, List<String>> held = (member, value) -> heldRoles(lookups, member,
                 value, named);
@@ -405,11 +435,11 @@ final class PassedRoles {
             return List.of();
         }
         if (!request.form().isEmpty()) {
-            return fromTable(operation, members, request.form(), null, null, List.of(), lookups);
+            return roles(fromTable(operation, members, request.form(), null, null, List.of(), lookups));
         }
         String raw = request.body() == null ? null : request.body().toString();
-        return fromTable(operation, members, Map.of(), request.body(), raw,
-                raw == null ? List.of() : lookups.openApiDefinitions(operation, raw), lookups);
+        return roles(fromTable(operation, members, Map.of(), request.body(), raw,
+                raw == null ? List.of() : lookups.openApiDefinitions(operation, raw), lookups));
     }
 
     /**
@@ -1092,11 +1122,12 @@ final class PassedRoles {
     }
 
     /** The roles that are IAM role ARNs; anything else is left for the operation to refuse. */
-    private static List<PassedRole> passed(List<String> roleArns, String service) {
+    /** The values passed to {@code service}, roles' ARNs or not, which {@link #roles} keeps to the roles of. */
+    private static List<PassedRole> passed(List<String> values, String service) {
         List<PassedRole> passed = new ArrayList<>();
-        for (String roleArn : roleArns) {
-            if (roleArn != null && ROLE_ARN.matcher(roleArn).matches()) {
-                passed.add(new PassedRole(roleArn, service));
+        for (String value : values) {
+            if (value != null) {
+                passed.add(new PassedRole(value, service));
             }
         }
         return passed;
