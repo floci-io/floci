@@ -589,11 +589,16 @@ public class WafV2Service {
         if (resource != null) {
             return resource;
         }
-        if (!reachable(arn)) {
+        Optional<AwsArnUtils.Arn> parsed = reachableArn(arn);
+        if (parsed.isEmpty()) {
             String reason = "The ARN isn't valid. A valid ARN begins with arn: and includes other information "
                     + "separated by colons or slashes.";
             throw invalidParameter("RESOURCE_ARN", arn, reason,
                     "Error reason: " + reason + ", field: RESOURCE_ARN, parameter: " + arn);
+        }
+        if (store == webAclStore && parsed.get().accountId().equals(regionResolver.getAccountId())
+                && parsed.get().resource().matches("regional/ipset/[^/:]+/[^/:]+")) {
+            throw new AwsException("AccessDeniedException", "Invalid ARN provided for GetWebACLRequest " + arn, 400);
         }
         throw nonexistentItem();
     }
