@@ -353,6 +353,10 @@ public class EksClusterManager
      * with, so a yes holds; a no is not kept, as the server may only not be up yet.
      */
     private final Set<String> podsResolvingThroughFloci = ConcurrentHashMap.newKeySet();
+    /** Containers read and found not to, each until it is read again ({@link #POD_RESOLVER_RECHECK}). */
+    private final Map<String, Instant> podsNotResolvingThroughFlociUntil = new ConcurrentHashMap<>();
+    /** How long a container found not to hand its pods Floci's DNS goes unread, so admissions don't each read it. */
+    static final Duration POD_RESOLVER_RECHECK = Duration.ofSeconds(30);
     private final AtomicLong nodeRestartNumbers = new AtomicLong();
     /**
      * Takes a node container's exit that Floci didn't cause. {@link EksService} handles it under the cluster's
@@ -2147,6 +2151,7 @@ public class EksClusterManager
         forgetContainerStart(containerId);
         lifecycleManager.stopAndRemoveStrict(containerId, logStream, 5, true);
         podsResolvingThroughFloci.remove(containerId);
+        podsNotResolvingThroughFlociUntil.remove(containerId);
         releaseClusterVpcLease(cluster, resourceName);
         unregisterMetadataEndpoint(cluster);
         // Again once the node isn't the cluster's running one: a driver start that minted meanwhile is undone.
@@ -3027,10 +3032,19 @@ public class EksClusterManager
         if (podsResolvingThroughFloci.contains(containerId)) {
             return true;
         }
+        if (nodeDnsServerIp().isEmpty()) {
+            return false;
+        }
+        Instant unreadUntil = podsNotResolvingThroughFlociUntil.get(containerId);
+        if (unreadUntil != null && Instant.now().isBefore(unreadUntil)) {
+            return false;
+        }
         if (survivingPodsResolveThroughFloci(containerId)) {
             podsResolvingThroughFloci.add(containerId);
+            podsNotResolvingThroughFlociUntil.remove(containerId);
             return true;
         }
+        podsNotResolvingThroughFlociUntil.put(containerId, Instant.now().plus(POD_RESOLVER_RECHECK));
         return false;
     }
 

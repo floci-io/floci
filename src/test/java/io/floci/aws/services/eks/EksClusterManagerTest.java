@@ -6250,6 +6250,19 @@ class EksClusterManagerTest {
         }
 
         @Test
+        void aNodeFoundNotToHandItsPodsFlocisDnsIsNotReadAgainForEveryPod() {
+            flocisDnsServerIsUp();
+            survivingNodeStartedWith(List.of("floci-k3s", "server"), "172.18.0.2");
+            Cluster cluster = cluster();
+            cluster.setContainerId("cid-1");
+
+            assertFalse(manager.podsResolveThroughFloci(cluster));
+            assertFalse(manager.podsResolveThroughFloci(cluster));
+
+            verify(dockerClient, times(2)).inspectContainerCmd("cid-1");
+        }
+
+        @Test
         void aNodeAdoptedBeforeFlocisDnsWasUpAnswersOnceItIs() {
             survivingNodeStartedWith(
                     List.of("floci-k3s", "server", "--resolv-conf=" + EksClusterManager.POD_RESOLV_CONF_PATH),

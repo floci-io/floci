@@ -29,6 +29,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
@@ -161,6 +162,11 @@ public class EksPodIdentityWebhook {
     private final ServiceAccountReader serviceAccounts;
     private final Function<Cluster, String> regionOf;
     private final Duration lookupTimeout;
+    /**
+     * How long a pod waits for the endpoint, which may read the cluster's container: past it the pod gets its
+     * credentials without one, inside the API server's three seconds beside a service account read.
+     */
+    static final Duration ENDPOINT_LOOKUP = Duration.ofMillis(800);
     private final Map<String, KnownAccounts> knownAccounts = new ConcurrentHashMap<>();
     // A read runs apart from the admission request, so a Docker call that hangs before kubectl even starts still
     // leaves the webhook answering within lookupTimeout.
@@ -471,9 +477,27 @@ public class EksPodIdentityWebhook {
      * ({@link #usesClusterResolvers}), which needn't answer Floci's names.
      */
     private String endpointFor(Cluster cluster, Map<String, Object> pod) {
-        String endpoint = flociEndpoint.apply(cluster);
+        String endpoint = boundedEndpoint(cluster);
         if (endpoint == null || isIpEndpoint(endpoint) || usesClusterResolvers(pod)) {
             return endpoint;
+        }
+        return null;
+    }
+
+    /** The cluster's endpoint, read apart from the admission request and given up after {@link #ENDPOINT_LOOKUP}. */
+    private String boundedEndpoint(Cluster cluster) {
+        Future<String> endpoint = lookups.submit(() -> flociEndpoint.apply(cluster));
+        try {
+            return endpoint.get(ENDPOINT_LOOKUP.toMillis(), TimeUnit.MILLISECONDS);
+        } catch (TimeoutException e) {
+            endpoint.cancel(true);
+            LOG.warnv("EKS pod-identity-webhook: Floci's endpoint for cluster {0} took over {1} ms; this pod gets "
+                    + "no endpoint", cluster.getName(), ENDPOINT_LOOKUP.toMillis());
+        } catch (ExecutionException e) {
+            LOG.warnv("EKS pod-identity-webhook: Floci's endpoint for cluster {0} failed: {1}; this pod gets no "
+                    + "endpoint", cluster.getName(), String.valueOf(e.getCause()));
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
         }
         return null;
     }
