@@ -111,9 +111,15 @@ class MskTest {
                 .clusterArn(clusterArn)
                 .build());
 
-        // In mock mode it's immediate, in real mode it might be null while CREATING
-        // but our MskService handles mock=true by setting it ACTIVE immediately.
         assertThat(response.bootstrapBrokerString()).isNotNull();
+    }
+
+    @Test
+    @Order(4)
+    void getBootstrapBrokersForMissingCluster() {
+        String missingArn = clusterArn.replace(CLUSTER_NAME, TestFixtures.uniqueName("missing-msk"));
+        assertThatThrownBy(() -> kafka.getBootstrapBrokers(request -> request.clusterArn(missingArn)))
+                .isInstanceOfSatisfying(NotFoundException.class, error -> assertThat(error.statusCode()).isEqualTo(404));
     }
 
     // Exercised through the real AWS SDK, which is the point: the v2 Cluster shape nests
