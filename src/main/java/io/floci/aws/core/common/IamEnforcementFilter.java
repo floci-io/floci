@@ -1567,7 +1567,8 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         TagOnCreateMembers.Entry entry = TagOnCreateMembers.of(operation);
         List<String> sharedKeys = entry == null ? List.of() : entry.sharedKeys().getOrDefault(tagAction, List.of());
         for (TagOnCreate.TagCheck check : TagOnCreate.checks(tagging, operation, tagAction, sets, created, resources,
-                requestPartition(), region, accountId)) {
+                requestPartition(), region, accountId,
+                arnBuilder.storedResourceArns(operation.substring(0, operation.indexOf(':'))))) {
             Map<String, List<String>> context = new HashMap<>(check.context());
             for (String key : sharedKeys) {
                 List<String> values = requestContext == null ? null : requestContext.get(key);

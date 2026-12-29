@@ -96,6 +96,10 @@ checks the tagging action. Its own action is the one of the operation's name, in
 (MemoryDB's `CreateACL` is `memorydb:CreateAcl`), or else the other actions of its namespace that
 the reference lists for it (Budgets' `CreateBudget` is `budgets:ModifyBudget`).
 
+A create AWS was measured to check its tagging action on with the request's tags as the tags of the resource being made
+(`MEASURED_RESOURCE_TAGS_ON_CREATE`) is marked `resourceTagsOnCreate`, and Floci gives that check those tags as
+`aws:ResourceTag/${TagKey}` and the service's own `ResourceTag` key too.
+
 A tagging action takes some keys of the request its operation's own action takes as well: the reference gives
 `sts:TagSession` an AssumeRole's `sts:TransitiveTagKeys`. For each tagging action the reference gives keys of the
 operation's own action, besides the request's tags, its `CreateAction` key and the families of keys
@@ -331,6 +335,24 @@ MEASURED_ON_OPERATION: dict[str, tuple[str, str]] = {
         "s3tables:TagResource",
         "In us-west-2 on 2026-12-17, a bucket-only grant returned 200 and a table/*-only grant returned 403 "
         "naming the table bucket. https://github.com/floci-io/floci/issues/11031#issuecomment-7805545423",
+    ),
+}
+
+# Creates whose tagging action AWS also checks with the request's tags as the tags of the resource being made. The
+# Service Reference does not say so, and the keys change how a Deny applies too, so only measured creates are listed.
+# Each entry pairs the action with what the call returned and a link to the recording.
+MEASURED_RESOURCE_TAGS_ON_CREATE: dict[str, tuple[str, str]] = {
+    "iam:CreateRole": (
+        "iam:TagRole",
+        "CloudTrail recorded tagged CreateRole calls succeeding where the caller's only iam:TagRole grant was "
+        "conditioned on aws:ResourceTag. https://github.com/floci-io/floci/issues/12864",
+    ),
+    "secretsmanager:CreateSecret": (
+        "secretsmanager:TagResource",
+        "A tagged CreateSecret succeeded for a caller whose only usable secretsmanager:TagResource grant was "
+        "conditioned on aws:ResourceTag. CloudTrail omits tags from CreateSecret records, so they were read from "
+        "the new secret, with no TagResource call recorded for it. "
+        "https://github.com/floci-io/floci/issues/12864",
     ),
 }
 
@@ -1034,6 +1056,12 @@ def entry_for(operation: str, upstream: dict, models: dict[str, dict],
         if upstream["tagging"] != [action]:
             raise ValueError(f"{operation}: tagging actions {upstream['tagging']} differ from MEASURED_ON_OPERATION")
         head["onOperation"] = True
+    if operation in MEASURED_RESOURCE_TAGS_ON_CREATE:
+        action, _evidence = MEASURED_RESOURCE_TAGS_ON_CREATE[operation]
+        if upstream["tagging"] != [action]:
+            raise ValueError(f"{operation}: tagging actions {upstream['tagging']} differ from "
+                             f"MEASURED_RESOURCE_TAGS_ON_CREATE")
+        head["resourceTagsOnCreate"] = True
     # Which of several tagging actions checks the tags is a question only for tags the request carries.
     if len(upstream["tagging"]) > 1:
         needed, either = vendored_tagging(operation), vendored_either(operation)
@@ -1618,12 +1646,14 @@ def validate(document: dict) -> list[str]:
         return ["namespaces is missing or empty"]
     if not isinstance(operations, dict) or not operations:
         return ["operations is missing or empty"]
-    for operation, (_action, evidence) in MEASURED_ON_OPERATION.items():
-        if operation not in operations:
-            problems.append(f"MEASURED_ON_OPERATION names {operation}, missing from operations")
-        result, links = re.subn(r"\bhttps://[^/\s]+\S*", "", evidence)
-        if not links or not result.strip():
-            problems.append(f"MEASURED_ON_OPERATION needs a probe result and an https link for {operation}")
+    for table, measurements in (("MEASURED_ON_OPERATION", MEASURED_ON_OPERATION),
+                                ("MEASURED_RESOURCE_TAGS_ON_CREATE", MEASURED_RESOURCE_TAGS_ON_CREATE)):
+        for operation, (_action, evidence) in measurements.items():
+            if operation not in operations:
+                problems.append(f"{table} names {operation}, missing from operations")
+            result, links = re.subn(r"\bhttps://[^/\s]+\S*", "", evidence)
+            if not links or not result.strip():
+                problems.append(f"{table} needs a probe result and an https link for {operation}")
     if list(namespaces) != sorted(namespaces):
         problems.append("namespaces is not sorted")
     if list(operations) != sorted(operations):
@@ -1665,9 +1695,10 @@ def validate(document: dict) -> list[str]:
                             f"for tagging actions it checks")
             continue
         if (set(entry) - {"tagging", "createAction", "requestTags", "requestTagKeys", "requestTagNames", "anyResource",
-                          "anyTagging", "onOperation", "taggedThrough", "sharedKeys", *kinds}
+                          "anyTagging", "onOperation", "resourceTagsOnCreate", "taggedThrough", "sharedKeys", *kinds}
                 or entry.get("createAction", True) is not True or entry.get("requestTags", True) is not True
-                or entry.get("anyResource", True) is not True or entry.get("anyTagging", True) is not True):
+                or entry.get("anyResource", True) is not True or entry.get("anyTagging", True) is not True
+                or entry.get("resourceTagsOnCreate", True) is not True):
             problems.append(f"{operation} carries an unknown field")
             continue
         if "requestTagNames" in entry:
@@ -1689,6 +1720,10 @@ def validate(document: dict) -> list[str]:
         if (entry.get("onOperation", False) is not (measured is not None)
                 or measured is not None and (tagging != [measured[0]] or "tags" not in kinds)):
             problems.append(f"{operation} tagging scope differs from MEASURED_ON_OPERATION")
+        tagged_new = MEASURED_RESOURCE_TAGS_ON_CREATE.get(operation)
+        if (entry.get("resourceTagsOnCreate", False) is not (tagged_new is not None)
+                or tagged_new is not None and (tagging != [tagged_new[0]] or "tags" not in kinds)):
+            problems.append(f"{operation} resource tags on create differ from MEASURED_RESOURCE_TAGS_ON_CREATE")
         granted = (vendored_entry(operation) or {}).get("grantedOn") if "tags" in kinds else None
         if entry.get("anyResource", False) != (granted == "*"):
             problems.append(f"{operation} is {'' if entry.get('anyResource') else 'not '}checked on any resource, "

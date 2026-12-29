@@ -111,13 +111,13 @@ public final class RequestChecks {
         boolean anyTagging = tagging.filter(TagOnCreate.Tagging::anyTagging).isPresent();
         for (String tagAction : tagging.map(TagOnCreate.Tagging::actions).orElse(List.of())) {
             tagChecks(operation, request, tagging.get(), tagAction, tagging.get().checked(), resources, partition,
-                    region, accountId).forEach(check -> checks.add(new Check(check.action(), check.resource(),
+                    region, accountId, stored).forEach(check -> checks.add(new Check(check.action(), check.resource(),
                     check.context(), check.part(), anyTagging)));
         }
         // A member AWS checks a tagging action of its own for is checked for that action alone, as the filter does.
         for (TagOnCreate.Scoped scoped : tagging.map(TagOnCreate.Tagging::scoped).orElse(List.of())) {
             checks.addAll(tagChecks(operation, request, tagging.get(), scoped.action(), scoped.sets(), resources,
-                    partition, region, accountId));
+                    partition, region, accountId, stored));
         }
         checks.addAll(companionChecks(operation, request, contexts, resources, partition, region, accountId));
         checks.addAll(taggingApiChecks(operation, request));
@@ -317,14 +317,15 @@ public final class RequestChecks {
     /** {@code tagAction} for each of {@code sets}, on the resources each goes to. */
     private static List<Check> tagChecks(String operation, SentRequest request, TagOnCreate.Tagging tagging,
                                          String tagAction, List<TagOnCreate.TagSet> sets, List<String> resources,
-                                         String partition, String region, String accountId) {
+                                         String partition, String region, String accountId,
+                                         StoredResourceArns stored) {
         // As the filter places it: one the tags need as the tagging operation needs it, where that operation would.
         String through = tagging.through().get(tagAction);
         List<String> created = RequestResources.created(operation, through == null ? tagAction : null, request,
                 partition, region, accountId);
         List<Check> checks = new ArrayList<>();
         for (TagOnCreate.TagCheck check : TagOnCreate.checks(tagging, operation, tagAction, sets, created, resources,
-                partition, region, accountId)) {
+                partition, region, accountId, stored)) {
             (through == null ? check.resources() : RequestResources.taggedThrough(through, check.resources(),
                     partition, region, accountId)).forEach(resource -> checks.add(new Check(tagAction, resource,
                     Map.copyOf(check.context()))));

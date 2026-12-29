@@ -15,8 +15,12 @@ import java.util.TreeMap;
 import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 /** A JSON request is checked as the enforcement filter checks the same request made directly. */
 class RequestChecksTest {
@@ -26,6 +30,21 @@ class RequestChecksTest {
 
     private static List<RequestChecks.Check> checks(String operation, String body) throws Exception {
         return RequestChecks.of(operation, MAPPER.readTree(body), "aws", "us-east-1", "000000000000", null);
+    }
+
+    @Test
+    void aTaggedCreateGivesItsTagsAsResourceTagsOnlyForAResourceThatDoesNotExist() throws Exception {
+        String body = "{\"RoleName\":\"r\",\"Tags\":[{\"Key\":\"team\",\"Value\":\"blue\"}]}";
+        StoredResourceArns stored = mock(StoredResourceArns.class);
+
+        assertTrue(tagRoleContext(body, stored).containsKey("aws:ResourceTag/team"));
+        when(stored.exists(anyString())).thenReturn(true);
+        assertFalse(tagRoleContext(body, stored).containsKey("aws:ResourceTag/team"));
+    }
+
+    private static Map<String, List<String>> tagRoleContext(String body, StoredResourceArns stored) throws Exception {
+        return RequestChecks.of("iam:CreateRole", MAPPER.readTree(body), "aws", "us-east-1", "000000000000", stored)
+                .stream().filter(check -> "iam:TagRole".equals(check.action())).findFirst().orElseThrow().context();
     }
 
     @Test

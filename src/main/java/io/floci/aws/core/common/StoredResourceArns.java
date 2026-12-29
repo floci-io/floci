@@ -130,6 +130,14 @@ public interface StoredResourceArns {
     }
 
     /**
+     * Whether the service already holds the resource {@code arn} names, so that a create of it makes nothing new. By
+     * default, whether {@link #resolveStoredArn} finds it.
+     */
+    default boolean exists(String arn) {
+        return resolveStoredArn(arn).isPresent();
+    }
+
+    /**
      * The ARNs of the resources the caller's resource named by {@code value} in {@code member}, as the table writes
      * the member's path, runs on, is in or reaches in the Region, which a request naming it acts on (the cluster or
      * workgroup of a Data API session, by its {@code SessionId}; the cluster of an instance group, by its
