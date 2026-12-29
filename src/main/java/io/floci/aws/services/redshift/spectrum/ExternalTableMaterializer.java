@@ -88,7 +88,7 @@ public class ExternalTableMaterializer {
     public enum Outcome { NOT_EXTERNAL, CURRENT, LOADED }
 
     private final FlociDuckClient duckClient;
-    private final GlueService glueService;
+    private final ExternalGlueCatalog glueCatalog;
     private final S3Service s3Service;
     private final IamService iamService;
     private final EmulatorConfig config;
@@ -198,15 +198,16 @@ public class ExternalTableMaterializer {
     public ExternalTableMaterializer(FlociDuckClient duckClient, GlueService glueService, S3Service s3Service,
                                      IamService iamService, EmulatorConfig config,
                                      LakeFormationAuthorizer lakeFormation) {
-        this(duckClient, glueService, s3Service, iamService, config, lakeFormation, new ExternalCatalogLocks());
+        this(duckClient, ExternalGlueCatalog.unchecked(glueService), s3Service, iamService, config, lakeFormation,
+                new ExternalCatalogLocks());
     }
 
     @Inject
-    public ExternalTableMaterializer(FlociDuckClient duckClient, GlueService glueService, S3Service s3Service,
+    public ExternalTableMaterializer(FlociDuckClient duckClient, ExternalGlueCatalog glueCatalog, S3Service s3Service,
                                      IamService iamService, EmulatorConfig config,
                                      LakeFormationAuthorizer lakeFormation, ExternalCatalogLocks catalogLocks) {
         this.duckClient = duckClient;
-        this.glueService = glueService;
+        this.glueCatalog = glueCatalog;
         this.s3Service = s3Service;
         this.iamService = iamService;
         this.config = config;
@@ -251,7 +252,8 @@ public class ExternalTableMaterializer {
                                         String tableName, String sql, List<String> parameters) {
         Table table;
         try {
-            table = RequestScopes.callAs(session.accountId(), () -> glueService.getTable(binding.glueDatabase(), tableName));
+            // the catalog role's access is checked here, ahead of the cache, so a revoke stops the next query
+            table = glueCatalog.getTable(binding, session.roleCaller(), tableName);
         } catch (AwsException exception) {
             if ("EntityNotFoundException".equals(exception.getErrorCode())) {
                 return Outcome.NOT_EXTERNAL;
@@ -260,7 +262,7 @@ public class ExternalTableMaterializer {
         }
         String label = binding.schemaName() + "." + tableName;
         // Checked ahead of the cache probe below, so a revoke takes effect on data already loaded.
-        authorizeLakeFormation(binding, session, table.getName(), label);
+        authorizeLakeFormation(binding, table.getName(), label);
         // DuckDB reads as the account, so the bound role's access is enforced here, ahead of the read,
         // with the same signed authorization COPY uses: identity policy and bucket policy.
         RedshiftRoleAccess.RoleSession roleSession = openRoleSession(binding, session);
@@ -268,7 +270,7 @@ public class ExternalTableMaterializer {
             Location location = Location.parse(table);
             authorizeIcebergMetadata(session.accountId(), binding, roleSession, table, location);
             IcebergPin pin = authorizeIcebergManifests(session.accountId(), binding, roleSession, table, location);
-            List<Partition> partitions = partitions(session.accountId(), binding, table);
+            List<Partition> partitions = partitions(session, binding, table);
             if (holdsPartitions(table, session, backend, partitions)) {
                 return ensurePartitions(backend, session, binding, roleSession, table, location, partitions, sql,
                         parameters);
@@ -721,12 +723,11 @@ public class ExternalTableMaterializer {
         }
     }
 
-    private void authorizeLakeFormation(ExternalSchemaBinding binding, SpectrumSession session, String glueTable,
-                                        String label) {
+    private void authorizeLakeFormation(ExternalSchemaBinding binding, String glueTable, String label) {
         if (!config.services().redshift().spectrumLakeFormationEnforcement()) {
             return;
         }
-        if (!lakeFormation.canSelect(session.accountId(), binding.iamRoleArn(), binding.glueDatabase(), glueTable)) {
+        if (!lakeFormation.canSelect(binding.catalogAccountId(), binding.iamRoleArn(), binding.glueDatabase(), glueTable)) {
             throw new SpectrumSqlException(SQLSTATE_INSUFFICIENT_PRIVILEGE,
                     "Insufficient Lake Formation permission(s) on external table \"" + label + "\"");
         }
@@ -887,12 +888,11 @@ public class ExternalTableMaterializer {
         return tableKey(session.clusterKey(), session.databaseName(), binding.schemaName(), tableName);
     }
 
-    private List<Partition> partitions(String accountId, ExternalSchemaBinding binding, Table table) {
+    private List<Partition> partitions(SpectrumSession session, ExternalSchemaBinding binding, Table table) {
         if (GlueTableResolver.isIcebergTable(table)) {
             return List.of();
         }
-        List<Partition> partitions = RequestScopes.callAs(accountId,
-                () -> glueService.getPartitions(binding.glueDatabase(), table.getName()));
+        List<Partition> partitions = glueCatalog.getPartitions(binding, session.roleCaller(), table.getName());
         return partitions == null ? List.of() : partitions;
     }
 

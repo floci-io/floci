@@ -22,8 +22,9 @@ public sealed interface ExternalStatement permits ExternalStatement.CreateSchema
     record PartitionSpec(Map<String, String> values, String location) {
         public PartitionSpec { values = ordered(values); }
     }
-    record CreateSchema(String schemaName, String glueDatabase, String iamRoleArn, boolean createDatabaseIfNotExists,
-                          boolean ifNotExists) implements ExternalStatement { }
+    /** {@code catalogRoleArn} is null when the statement has no {@code CATALOG_ROLE}, which leaves it to {@code iamRoleArn}. */
+    record CreateSchema(String schemaName, String glueDatabase, String iamRoleArn, String catalogRoleArn,
+                          boolean createDatabaseIfNotExists, boolean ifNotExists) implements ExternalStatement { }
     /** {@code region} is null when the statement names none, which leaves the cluster's own Region. */
     record CreateKinesisSchema(String schemaName, String region, String iamRoleArn,
                                boolean ifNotExists) implements ExternalStatement { }

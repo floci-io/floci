@@ -35,7 +35,7 @@ public class ExternalCatalogLocks {
     }
 
     private Guard acquire(ExternalSchemaBinding binding, boolean write, boolean transactionOpen) {
-        CatalogKey key = new CatalogKey(binding.accountId(), binding.glueDatabase().toLowerCase(Locale.ROOT));
+        CatalogKey key = new CatalogKey(binding.catalogAccountId(), binding.glueDatabase().toLowerCase(Locale.ROOT));
         ReentrantReadWriteLock catalog = locks.computeIfAbsent(key, ignored -> new ReentrantReadWriteLock(true));
         Lock lock = write ? catalog.writeLock() : catalog.readLock();
         try {

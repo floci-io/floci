@@ -1,13 +1,14 @@
 package io.floci.aws.services.redshift.spectrum;
 
 import io.floci.aws.core.common.PostgresWire;
-import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.glue.GlueService;
 import io.floci.aws.services.glue.model.Column;
 import io.floci.aws.services.glue.model.Partition;
 import io.floci.aws.services.glue.model.StorageDescriptor;
 import io.floci.aws.services.glue.model.Table;
+import io.floci.aws.services.redshift.proxy.RedshiftRoleCaller;
 import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.ObjectMapper;
@@ -29,20 +30,25 @@ public class ExternalMetadataWriter {
     private static final int KINESIS_SCHEMA_KIND = 9;
     /** The {@code eskind} that SVV_EXTERNAL_SCHEMAS gives a schema over an Amazon MSK cluster. */
     private static final int MSK_SCHEMA_KIND = 10;
-    private final GlueService glueService;
+    private final ExternalGlueCatalog catalog;
     private final ObjectMapper objectMapper;
 
-    public ExternalMetadataWriter(GlueService glueService, ObjectMapper objectMapper) {
-        this.glueService = glueService;
+    @Inject
+    public ExternalMetadataWriter(ExternalGlueCatalog catalog, ObjectMapper objectMapper) {
+        this.catalog = catalog;
         this.objectMapper = objectMapper;
     }
 
-    public void refresh(BackendSql backend, String accountId, ExternalSchemaBinding binding) {
-        List<Table> tables = RequestScopes.callAs(accountId, () -> glueService.getTables(binding.glueDatabase()));
+    ExternalMetadataWriter(GlueService glueService, ObjectMapper objectMapper) {
+        this(ExternalGlueCatalog.unchecked(glueService), objectMapper);
+    }
+
+    /** Lists what the schema's role may list, so the views show no table or partition it may not. */
+    public void refresh(BackendSql backend, RedshiftRoleCaller caller, ExternalSchemaBinding binding) {
+        List<Table> tables = catalog.listableTables(binding, caller);
         Map<String, List<Partition>> partitions = new LinkedHashMap<>();
         for (Table table : tables) {
-            partitions.put(table.getName(), RequestScopes.callAs(accountId,
-                    () -> glueService.getPartitions(binding.glueDatabase(), table.getName())));
+            partitions.put(table.getName(), catalog.listablePartitions(binding, caller, table.getName()));
         }
         run(backend, refreshSql(binding, tables, partitions), false);
     }
@@ -199,6 +205,15 @@ public class ExternalMetadataWriter {
                 + literal(json(payload)) + "::jsonb)";
     }
 
+    private static Map<String, Object> dataCatalogOptions(ExternalSchemaBinding binding) {
+        Map<String, Object> options = new LinkedHashMap<>();
+        options.put("IAM_ROLE", binding.iamRoleArn());
+        if (binding.catalogRoleArn() != null) {
+            options.put("CATALOG_ROLE", binding.catalogRoleArn());
+        }
+        return options;
+    }
+
     String refreshSql(ExternalSchemaBinding binding, List<Table> tables,
                       Map<String, List<Partition>> partitionsByTable) {
         List<Map<String, Object>> tableRows = new ArrayList<>();
@@ -229,7 +244,7 @@ public class ExternalMetadataWriter {
         }
         Map<String, Object> payload = row(
                 "databasename", binding.glueDatabase(),
-                "esoptions", json(Map.of("IAM_ROLE", binding.iamRoleArn())),
+                "esoptions", json(dataCatalogOptions(binding)),
                 "tables", tableRows,
                 "columns", columnRows,
                 "partitions", partitionRows);

@@ -15,7 +15,7 @@ import java.util.regex.Pattern;
 
 @ApplicationScoped
 public class ExternalStatementParser {
-    private static final Pattern CREATE_SCHEMA = Pattern.compile("(?is)^\\s*CREATE\\s+EXTERNAL\\s+SCHEMA\\s+(IF\\s+NOT\\s+EXISTS\\s+)?(.+?)\\s+FROM\\s+DATA\\s+CATALOG\\s+DATABASE\\s+'((?:''|[^'])*)'(?:\\s+REGION\\s+'(?:''|[^'])*')?\\s+IAM_ROLE\\s+(.+?)(\\s+CREATE\\s+EXTERNAL\\s+DATABASE\\s+IF\\s+NOT\\s+EXISTS)?\\s*;?\\s*$");
+    private static final Pattern CREATE_SCHEMA = Pattern.compile("(?is)^\\s*CREATE\\s+EXTERNAL\\s+SCHEMA\\s+(IF\\s+NOT\\s+EXISTS\\s+)?(.+?)\\s+FROM\\s+DATA\\s+CATALOG\\s+DATABASE\\s+'((?:''|[^'])*)'(?:\\s+REGION\\s+'(?:''|[^'])*')?\\s+IAM_ROLE\\s+(.+?)(?:\\s+CATALOG_ROLE\\s+(.+?))?(\\s+CREATE\\s+EXTERNAL\\s+DATABASE\\s+IF\\s+NOT\\s+EXISTS)?(\\s+CATALOG_ID\\s+'(?:''|[^'])*')?\\s*;?\\s*$");
     private static final Pattern CREATE_KINESIS_SCHEMA = Pattern.compile("(?is)^\\s*CREATE\\s+EXTERNAL\\s+SCHEMA\\s+(IF\\s+NOT\\s+EXISTS\\s+)?(.+?)\\s+FROM\\s+KINESIS(?:\\s+REGION\\s+'((?:''|[^'])*)')?\\s+IAM_ROLE\\s+(.+?)\\s*;?\\s*$");
     private static final Pattern CREATE_EXTERNAL_TABLE = Pattern.compile("(?is)^\\s*CREATE\\s+EXTERNAL\\s+TABLE\\b.*");
     private static final Pattern CREATE_EXTERNAL = Pattern.compile("(?is)^\\s*CREATE\\s+EXTERNAL\\b.*");
@@ -85,9 +85,15 @@ public class ExternalStatementParser {
         String text = stripLeadingComments(sql);
         Matcher schema = CREATE_SCHEMA.matcher(text);
         if (schema.matches()) {
+            if (schema.group(7) != null) {
+                // AWS takes one only with a federated session as the catalog role
+                throw new SpectrumSqlException("0A000", "CATALOG_ID is only supported with CATALOG_ROLE 'SESSION', "
+                        + "which is not supported");
+            }
             return Optional.of(new ExternalStatement.CreateSchema(identifier(schema.group(2)),
-                    schema.group(3).replace("''", "'"), roleArn(schema.group(4)), schema.group(5) != null,
-                    schema.group(1) != null));
+                    schema.group(3).replace("''", "'"), dataCatalogRole("IAM_ROLE", schema.group(4)),
+                    schema.group(5) == null ? null : dataCatalogRole("CATALOG_ROLE", schema.group(5)),
+                    schema.group(6) != null, schema.group(1) != null));
         }
         Matcher kinesis = CREATE_KINESIS_SCHEMA.matcher(text);
         if (kinesis.matches()) {
@@ -260,17 +266,30 @@ public class ExternalStatementParser {
         return identifier(second == null ? first : second);
     }
 
+    /** The role a schema over the Data Catalog names in {@code keyword}, which may also be a federated session. */
+    private static String dataCatalogRole(String keyword, String clause) {
+        String role = roleArn(keyword, clause);
+        if (role.equalsIgnoreCase("SESSION")) {
+            throw new SpectrumSqlException("0A000", keyword + " 'SESSION' is not supported");
+        }
+        return role;
+    }
+
     private static String roleArn(String clause) {
+        return roleArn("IAM_ROLE", clause);
+    }
+
+    private static String roleArn(String keyword, String clause) {
         String role = clause.trim();
         if (role.equalsIgnoreCase("default")) {
-            throw new SpectrumSqlException("0A000", "IAM_ROLE DEFAULT is not supported");
+            throw new SpectrumSqlException("0A000", keyword + " DEFAULT is not supported");
         }
         if (!QUOTED_LITERAL.matcher(role).matches()) {
-            throw new SpectrumSqlException("42601", "IAM_ROLE must be a single quoted role ARN");
+            throw new SpectrumSqlException("42601", keyword + " must be a single quoted role ARN");
         }
         String arn = unquote(role);
         if (arn.isBlank()) {
-            throw new SpectrumSqlException("42601", "IAM_ROLE must be a single quoted role ARN");
+            throw new SpectrumSqlException("42601", keyword + " must be a single quoted role ARN");
         }
         return arn;
     }
