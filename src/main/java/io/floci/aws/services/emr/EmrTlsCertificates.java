@@ -61,6 +61,13 @@ final class EmrTlsCertificates {
      */
     static final String SPARK_HISTORY = FOLDER + "/spark-history-ssl.conf";
     /**
+     * The Hive properties a cluster's HiveServer2 serves TLS with where it does (EmrService#HIVE_SERVER2_SSL,
+     * EmrService#HIVE_SERVER2_WEB_SSL): the key store its ssl-server.xml names, for its Thrift service and its web
+     * interface, which a HiveServer2's own hive-site.xml includes ({@link EmrServerlessSparkRunner}). It holds the
+     * store's password, as ssl-server.xml does.
+     */
+    static final String HIVE_SERVER2 = EmrServerlessSparkRunner.HIVE_SERVER2_SSL_SITE;
+    /**
      * The folder where a node keeps the zip file's own PEM files, which AWS's error for a private key it cannot read
      * names (KEY_NOT_READ), for a server of the node's that reads PEM files, as Floci's Tez UI does. The key is
      * root's alone, but on a primary node whose Tez UI serves HTTPS, which makes it its daemons' user's
@@ -218,6 +225,8 @@ final class EmrTlsCertificates {
             RetryingTarCopier.putEntry(tar, SSL_CLIENT.substring(1), siteFile(stores.sslClient()), 0644);
             RetryingTarCopier.putEntry(tar, SPARK_HISTORY.substring(1),
                     propertiesFile(sparkHistory(stores.sslServer())), 0644);
+            RetryingTarCopier.putEntry(tar, HIVE_SERVER2.substring(1), siteFile(hiveServer2(stores.sslServer())),
+                    0644);
             RetryingTarCopier.putEntry(tar, PEM_PRIVATE_KEY.substring(1),
                     stores.privateKey().getBytes(StandardCharsets.UTF_8), 0600);
             RetryingTarCopier.putEntry(tar, PEM_CERTIFICATE_CHAIN.substring(1),
@@ -244,6 +253,24 @@ final class EmrTlsCertificates {
                 settings.put(setting, sslServer.get(property));
             }
         });
+        return settings;
+    }
+
+    /**
+     * HiveServer2's key store settings on a node whose ssl-server.xml has {@code sslServer}: the store it names and its
+     * password, for its Thrift service and its web interface, which serve TLS only where its hive-site turns it on.
+     * Hive opens the store and its key with the one password, as Floci's are made.
+     */
+    static Map<String, String> hiveServer2(Map<String, String> sslServer) {
+        Map<String, String> settings = new LinkedHashMap<>();
+        for (String prefix : List.of("hive.server2.", "hive.server2.webui.")) {
+            if (sslServer.containsKey("ssl.server.keystore.location")) {
+                settings.put(prefix + "keystore.path", sslServer.get("ssl.server.keystore.location"));
+            }
+            if (sslServer.containsKey("ssl.server.keystore.password")) {
+                settings.put(prefix + "keystore.password", sslServer.get("ssl.server.keystore.password"));
+            }
+        }
         return settings;
     }
 
