@@ -56,7 +56,8 @@ public class BuildContainers implements ContainerTeardown, AccountPurgeable {
 
     private static final Logger LOG = Logger.getLogger(BuildContainers.class);
     private static final String SOURCE_ARCHIVE = "source.tar";
-    private static final int MAX_READ_BYTES = 1024 * 1024;
+    // One more than a configuration may have, which tells one that is too large.
+    private static final int MAX_READ_BYTES = 1024 * 1024 + 1;
     private static final long MAX_LOG_BYTES = 64L * 1024 * 1024;
 
     private final DockerClient dockerClient;

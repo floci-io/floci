@@ -31,7 +31,6 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -226,20 +225,19 @@ class AmplifyBuilderTest {
         server.start();
         try {
             String repository = "http://127.0.0.1:" + server.getAddress().getPort() + "/site.git";
-            Map<String, String> variables = new HashMap<>(Map.of("GIT_TERMINAL_PROMPT", "0", "FLOCI_REPOSITORY",
-                    repository, "FLOCI_BRANCH", "main", "FLOCI_COMMIT", ""));
+            Map<String, String> variables = RepositoryClone.variables(repository, "main", null);
             Path clone = folder.resolve("clone");
-            bash(128, AmplifyBuilder.cloneScript(clone.toString()), variables);
+            bash(128, RepositoryClone.script(clone.toString()), variables);
 
-            variables.putAll(AmplifyBuilder.login(repository, "secret"));
-            String log = bash(0, AmplifyBuilder.cloneScript(clone.toString()), variables);
-            assertTrue(Files.readString(clone.resolve("commit")).endsWith("First\n"));
+            variables.putAll(RepositoryClone.login(repository, "secret"));
+            String log = bash(0, RepositoryClone.script(clone.toString()), variables);
+            assertTrue(Files.readString(clone.resolve("commit")).endsWith("\nt\nFirst\n"));
             assertFalse((log + Files.readString(clone.resolve("source/.git/config"))
                     + Files.readString(clone.resolve("askpass"))).contains("secret"));
 
             FileTrees.delete(clone.resolve("source"));
             variables.put("FLOCI_HOST", "other.example.com");
-            bash(128, AmplifyBuilder.cloneScript(clone.toString()), variables);
+            bash(128, RepositoryClone.script(clone.toString()), variables);
         } finally {
             server.stop(0);
         }
@@ -249,10 +247,10 @@ class AmplifyBuilderTest {
     @Test
     void onlyARepositoryAtAnHttpUrlGetsTheToken() {
         assertEquals(Map.of("FLOCI_HOST", "gitlab.com", "FLOCI_USER", "oauth2", "FLOCI_TOKEN", "t"),
-                AmplifyBuilder.login("https://user@gitlab.com/a/b", "t"));
-        assertEquals(Map.of(), AmplifyBuilder.login("git@github.com:a/b.git", "t"));
-        assertEquals(Map.of(), AmplifyBuilder.login("ssh://git@github.com/a/b.git", "t"));
-        assertEquals(Map.of(), AmplifyBuilder.login("http+other://github.com/a/b.git", "t"));
+                RepositoryClone.login("https://user@gitlab.com/a/b", "t"));
+        assertEquals(Map.of(), RepositoryClone.login("git@github.com:a/b.git", "t"));
+        assertEquals(Map.of(), RepositoryClone.login("ssh://git@github.com/a/b.git", "t"));
+        assertEquals(Map.of(), RepositoryClone.login("http+other://github.com/a/b.git", "t"));
     }
 
     @Test
