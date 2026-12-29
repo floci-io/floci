@@ -694,7 +694,7 @@ public class MskService implements ResourceProvider, Resettable {
     public String getBootstrapBrokers(String clusterArn) {
         MskCluster cluster = describeCluster(clusterArn);
         String brokers = cluster.getBootstrapBrokers();
-        if (brokers == null) {
+        if (brokers == null || cluster.getState() == ClusterState.FAILED) {
             throw new AwsException("BadRequestException",
                     "You can't get bootstrap broker nodes for a cluster in " + cluster.getState() + " state.", 400);
         }
