@@ -284,6 +284,21 @@ public final class EnforcementFixtures {
     }
 
     /**
+     * The execute-api ARN of {@code path} of the API {@code apiId}, as {@code execute-api:Invoke} and a Lambda
+     * permission's {@code SourceArn} are matched against it.
+     */
+    public static String executeApiArn(String region, String account, String apiId, String path) {
+        return "arn:aws:execute-api:" + region + ":" + account + ":" + apiId + "/" + path;
+    }
+
+    /** A policy allowing {@code execute-api:Invoke} on {@code resource} alone. */
+    public static String executeApiInvokePolicy(String resource) {
+        return """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":"execute-api:Invoke","Resource":"%s"}]}""".formatted(resource);
+    }
+
+    /**
      * A GET of {@code path} on an API Gateway execute endpoint, signed for {@code execute-api} in {@code region} by
      * {@code session} for real, with its session token.
      */
@@ -298,6 +313,16 @@ public final class EnforcementFixtures {
                                                           String region) throws Exception {
         return given().headers(executeApiHeaders("GET", host, path, null, session, region)).header("Host", host)
                 .when().get(path).then();
+    }
+
+    /**
+     * As {@link #executeApiGet}, a HEAD whose signature is computed over a {@code signedVerb} request: {@code HEAD} for
+     * one signed as what it is.
+     */
+    public static ValidatableResponse executeApiHead(int port, String path, String signedVerb, SignedSession session,
+                                                     String region) throws Exception {
+        return given().headers(executeApiHeaders(signedVerb, "localhost:" + port, path, null, session, region))
+                .when().head(path).then();
     }
 
     /** As {@link #executeApiGet}, a POST of the JSON {@code body}. */

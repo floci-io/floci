@@ -233,11 +233,6 @@ public final class WebSocketTestSupport {
                 + EnforcementFixtures.statement("Allow", action, resource) + "]}";
     }
 
-    /** The execute-api ARN a Lambda permission's {@code SourceArn} is matched against. */
-    public static String executeApiArn(String region, String account, String apiId, String path) {
-        return "arn:aws:execute-api:" + region + ":" + account + ":" + apiId + "/" + path;
-    }
-
     /** Opens a connection and sends {@code text} as one final frame, which routes it to a message integration. */
     public static WebSocket connectAndSend(URI baseUri, String apiId, String stageName,
                                            MultiMessageCapture capture, String text) throws Exception {
