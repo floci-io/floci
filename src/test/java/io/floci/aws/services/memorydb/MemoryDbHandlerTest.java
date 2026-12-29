@@ -41,7 +41,7 @@ class MemoryDbHandlerTest {
     @BeforeEach
     void setUp() {
         service = mock(MemoryDbService.class);
-        handler = new MemoryDbHandler(service, objectMapper);
+        handler = new MemoryDbHandler(service, mock(MemoryDbGroupService.class), objectMapper);
         when(service.createCluster(any(), any())).thenAnswer(inv -> {
             Cluster spec = inv.getArgument(0);
             spec.setStatus(ClusterStatus.AVAILABLE);

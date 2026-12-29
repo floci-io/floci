@@ -12,6 +12,7 @@ import software.amazon.awssdk.http.apache5.Apache5HttpClient;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.apigateway.ApiGatewayClient;
 import software.amazon.awssdk.services.apigateway.model.ConflictException;
+import software.amazon.awssdk.services.apigateway.model.CreateDocumentationVersionResponse;
 import software.amazon.awssdk.services.apigateway.model.DocumentationPartType;
 import software.amazon.awssdk.services.apigateway.model.DocumentationVersion;
 import software.amazon.awssdk.services.apigateway.model.GetDocumentationVersionResponse;
@@ -64,15 +65,16 @@ class ApiGatewayDocumentationVersionIntegrationTest {
 
     @Test
     void aVersionIsASnapshotAStageExports() {
-        assertEquals("1.0", client.createDocumentationVersion(r -> r.restApiId(apiId).documentationVersion("1.0")
-                .stageName("dev").description("released")).version());
+        CreateDocumentationVersionResponse created = client.createDocumentationVersion(r -> r.restApiId(apiId)
+                .documentationVersion("1.0").stageName("dev").description("released"));
+        assertEquals("1.0", created.version());
         assertEquals("1.0", stageVersion());
         client.updateDocumentationPart(r -> r.restApiId(apiId).documentationPartId(partId)
                 .patchOperations(replace("/properties", "{\"info\":{\"description\":\"second\"}}")));
 
         for (String type : List.of("oas30", "swagger")) {
             export(type, null).body(EXTENSION + ".version", equalTo("1.0"))
-                    .body(EXTENSION + ".createdDate", equalTo("2026-01-01T00:00:00Z"))
+                    .body(EXTENSION + ".createdDate", equalTo(created.createdDate().toString()))
                     .body(EXTENSION + ".documentationParts", hasSize(1))
                     .body(EXTENSION + ".documentationParts[0].location.type", equalTo("API"))
                     .body(EXTENSION + ".documentationParts[0].properties.info.description", equalTo("first"));

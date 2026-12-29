@@ -10,6 +10,9 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 
 import static io.floci.aws.core.common.AwsJsonController.CONTENT_TYPE_AWS_JSON_1_0;
+import static io.floci.aws.services.sqs.SqsFifoSendRefusals.MISSING_DEDUPLICATION_ID;
+import static io.floci.aws.services.sqs.SqsFifoSendRefusals.MISSING_GROUP_ID;
+import static io.floci.aws.services.sqs.SqsFifoSendRefusals.invalid;
 import static io.floci.aws.testing.RestAssuredJsonUtils.awsAction;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
@@ -23,6 +26,7 @@ class SqsSendMessageChecksIntegrationTest {
 
     private static final String FORM = "application/x-www-form-urlencoded; charset=utf-8";
     private static final String ROOT = "Root=1-5759e988-bd862e3fe1be46a994272793";
+    private static final String TOO_LONG_ID = "d".repeat(129);
     private static final String MISSING_BODY = "The request must contain the parameter MessageBody.";
     private static final String LIST_SEND = "Message attribute list values in SendMessage operation are not supported.";
     private static final String LIST_BATCH =
@@ -44,6 +48,11 @@ class SqsSendMessageChecksIntegrationTest {
 
     private static ValidatableResponse json(String action, String body) {
         return awsAction("AmazonSQS", action, body, CONTENT_TYPE_AWS_JSON_1_0).then();
+    }
+
+    private static String fifoQueue(String name) {
+        return json("CreateQueue", "{\"QueueName\":\"" + name + "\",\"Attributes\":{\"FifoQueue\":\"true\"}}").statusCode(200)
+                .extract().jsonPath().getString("QueueUrl");
     }
 
     private static String queryQueue(String name) {
@@ -343,6 +352,48 @@ class SqsSendMessageChecksIntegrationTest {
                         p + "2.Id", "b", p + "2.MessageBody", "x", p + "2.MessageAttribute.1.Name", "a",
                         p + "2.MessageAttribute.1.Value.StringListValue.1", "v")),
                 "AWS.SimpleQueueService.UnsupportedOperation", LIST_BATCH);
+    }
+
+    @Test
+    void jsonFifoSendsWithAMissingOrInvalidIdAreRefused() {
+        String url = fifoQueue("checks-json-ids.fifo");
+        String send = "{\"QueueUrl\":\"" + url + "\",\"MessageBody\":\"x\"";
+        String group = ",\"MessageGroupId\":\"g\"";
+        jsonError(json("SendMessage", send + "}"), "MissingParameter", "MissingParameter", MISSING_GROUP_ID);
+        jsonError(json("SendMessage", send + group + "}"),
+                "InvalidParameterValue", "InvalidParameterValue", MISSING_DEDUPLICATION_ID);
+        jsonError(json("SendMessage", send + group + ",\"MessageDeduplicationId\":\"" + TOO_LONG_ID + "\"}"),
+                "InvalidParameterValue", "InvalidParameterValue", invalid("MessageDeduplicationId", TOO_LONG_ID));
+        jsonError(json("SendMessageBatch", "{\"QueueUrl\":\"" + url + "\",\"Entries\":["
+                        + "{\"Id\":\"a\",\"MessageBody\":\"x\"" + group + ",\"MessageDeduplicationId\":\"d\"},"
+                        + "{\"Id\":\"b\",\"MessageBody\":\"x\"" + group + "}]}"),
+                "InvalidParameterValue", "InvalidParameterValue", MISSING_DEDUPLICATION_ID);
+        assertEmpty(url);
+    }
+
+    @Test
+    void queryFifoSendsWithAMissingOrInvalidIdAreRefused() {
+        String url = fifoQueue("checks-query-ids.fifo");
+        queryError(query("SendMessage", url, params("MessageBody", "x")), "MissingParameter", MISSING_GROUP_ID);
+        queryError(query("SendMessage", url, params("MessageBody", "x", "MessageGroupId", "g")),
+                "InvalidParameterValue", MISSING_DEDUPLICATION_ID);
+        queryError(query("SendMessage", url, params("MessageBody", "x", "MessageGroupId", "g",
+                        "MessageDeduplicationId", TOO_LONG_ID)),
+                "InvalidParameterValue", invalid("MessageDeduplicationId", TOO_LONG_ID));
+        String p = "SendMessageBatchRequestEntry.";
+        queryError(query("SendMessageBatch", url, params(
+                        p + "1.Id", "a", p + "1.MessageBody", "x", p + "1.MessageGroupId", "g",
+                        p + "1.MessageDeduplicationId", "d",
+                        p + "2.Id", "b", p + "2.MessageBody", "x", p + "2.MessageGroupId", "g")),
+                "InvalidParameterValue", MISSING_DEDUPLICATION_ID);
+        assertEmpty(url);
+    }
+
+    private static void assertEmpty(String url) {
+        json("GetQueueAttributes", "{\"QueueUrl\":\"" + url
+                + "\",\"AttributeNames\":[\"ApproximateNumberOfMessages\"]}")
+                .statusCode(200)
+                .body("Attributes.ApproximateNumberOfMessages", equalTo("0"));
     }
 
     private static String jsonBatch(String url, int valueLength) {

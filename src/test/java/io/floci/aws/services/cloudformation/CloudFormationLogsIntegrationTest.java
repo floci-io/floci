@@ -643,6 +643,36 @@ class CloudFormationLogsIntegrationTest {
         }
     }
 
+    @Test
+    void aFailedUpdatePutsTheLogGroupBack() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String logGroupName = "/cfn/restored-" + suffix;
+        String stackName = "cfn-logs-restored-" + suffix;
+        String firstKey = "arn:aws:kms:us-east-1:000000000000:key/11111111-1111-1111-1111-111111111111";
+        String secondKey = "arn:aws:kms:us-east-1:000000000000:key/22222222-2222-2222-2222-222222222222";
+
+        stackAction("CreateStack", stackName,
+                everyValueTemplate(logGroupName, 7, firstKey, true, "before", ""));
+        try {
+            CfnStackWaits.awaitStatus(stackName, "CREATE_COMPLETE", CFN_AUTH);
+
+            stackAction("UpdateStack", stackName,
+                    everyValueTemplate(logGroupName, 14, secondKey, false, "after",
+                            CfnStackWaits.failingResourceAfter("LogGroup")));
+
+            CfnStackWaits.awaitStatus(stackName, "UPDATE_ROLLBACK_COMPLETE", CFN_AUTH);
+            Map<String, Object> group = logGroup(logGroupName);
+            assertEquals(7, group.get("retentionInDays"));
+            assertEquals(firstKey, group.get("kmsKeyId"));
+            assertEquals(true, group.get("deletionProtectionEnabled"));
+            assertEquals(Map.of("before", "1"), LogsRequests.logs("ListTagsLogGroup",
+                    Map.of("logGroupName", logGroupName)).jsonPath().getMap("tags"));
+        } finally {
+            turnProtectionOff(logGroupName);
+            CfnStackWaits.deleteStack(stackName);
+        }
+    }
+
     /** Lets the stack be deleted when the test failed while its group was protected. */
     private static void turnProtectionOff(String logGroupName) {
         LogsRequests.logs("PutLogGroupDeletionProtection",
@@ -654,6 +684,26 @@ class CloudFormationLogsIntegrationTest {
         stackAction("UpdateStack", stackName, template);
         CfnStackWaits.awaitStatus(stackName, "UPDATE_COMPLETE", CFN_AUTH);
         assertEquals(expected, logGroup(logGroupName).get("deletionProtectionEnabled"));
+    }
+
+    private static String everyValueTemplate(String logGroupName, int retentionInDays, String kmsKeyId,
+                                             boolean protection, String tagKey, String laterResource) {
+        return """
+                {
+                  "Resources": {
+                    "LogGroup": {
+                      "Type": "AWS::Logs::LogGroup",
+                      "Properties": {
+                        "LogGroupName": "%s",
+                        "RetentionInDays": %d,
+                        "KmsKeyId": "%s",
+                        "DeletionProtectionEnabled": %s,
+                        "Tags": [{"Key": "%s", "Value": "1"}]
+                      }
+                    }%s
+                  }
+                }
+                """.formatted(logGroupName, retentionInDays, kmsKeyId, protection, tagKey, laterResource);
     }
 
     private static String kmsTemplate(String logGroupName, String kmsKeyId) {
