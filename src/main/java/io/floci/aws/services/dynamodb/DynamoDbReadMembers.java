@@ -24,12 +24,13 @@ final class DynamoDbReadMembers {
 
     private record Limits(int min, int max) {}
 
-    private static final Map<String, Limits> LIMITS = Map.of(
+    private static final Map<String, Limits> LENGTHS = Map.of(
             "AttributesToGet", new Limits(DynamoDbConditionKeyMembers.attributesToGetMinimum(), Integer.MAX_VALUE),
-            "IndexName", new Limits(3, 255),
+            "IndexName", new Limits(DynamoDbTableNames.MIN_NAME_LENGTH, DynamoDbTableNames.MAX_NAME_LENGTH),
+            "TableName", new Limits(1, 1024));
+    private static final Map<String, Limits> RANGES = Map.of(
             "Limit", new Limits(1, Integer.MAX_VALUE),
             "Segment", new Limits(0, MAX_TOTAL_SEGMENTS - 1),
-            "TableName", new Limits(1, 1024),
             "TotalSegments", new Limits(1, MAX_TOTAL_SEGMENTS));
 
     private DynamoDbReadMembers() {}
@@ -53,14 +54,14 @@ final class DynamoDbReadMembers {
             return null;
         }
         JsonNode value = request.get(member);
-        Limits limits = LIMITS.get(member);
-        if (value.isArray()) {
-            return wording.sizeOutOfRange(path, "[]", value.size(), limits.min(), limits.max());
+        Limits range = RANGES.get(member);
+        if (range != null) {
+            return wording.outOfRange(path, JsonNodes.asInt(value, 0), range.min(), range.max());
         }
-        if (value.isNumber()) {
-            return wording.outOfRange(path, JsonNodes.asInt(value, 0), limits.min(), limits.max());
-        }
-        return wording.lengthOutOfRange(path, JsonNodes.asText(value), limits.min(), limits.max());
+        Limits length = LENGTHS.get(member);
+        return value.isArray()
+                ? wording.sizeOutOfRange(path, "[]", value.size(), length.min(), length.max())
+                : wording.lengthOutOfRange(path, JsonNodes.asText(value), length.min(), length.max());
     }
 
     static void requireAttributeNames(JsonNode attributesToGet) {

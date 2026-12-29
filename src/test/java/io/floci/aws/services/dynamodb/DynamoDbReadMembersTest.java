@@ -2,6 +2,7 @@ package io.floci.aws.services.dynamodb;
 
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
@@ -108,5 +109,14 @@ class DynamoDbReadMembersTest {
         String body = "{\"TableName\":\"Missing\",\"AttributesToGet\":[\"" + character.repeat(count) + "\"]}";
 
         assertEquals(message, DynamoDbRefusals.messageOf("Scan", body));
+    }
+
+    // Step Functions, API Gateway and AppSync call the handler without the type check of the HTTP endpoint.
+    @ParameterizedTest
+    @ValueSource(strings = {"Query", "Scan"})
+    void aLimitThatAnotherServiceSendsAsTextIsCheckedAsANumber(String action) {
+        assertEquals("1 validation error detected: Value at 'Limit' failed to satisfy constraint: "
+                        + "Member must have value greater than or equal to 1",
+                DynamoDbRefusals.messageOf(action, "{\"TableName\":\"Missing\",\"Limit\":\"0\"}"));
     }
 }
