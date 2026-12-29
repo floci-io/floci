@@ -43,8 +43,9 @@ Amplify Gen 3 hosts web apps by environment. An app starts with the environments
 | `ListDeploymentsForApp` | Lists the deployments of an app, the newest first. |
 | `GetDeployment` | Returns a deployment. |
 | `DeleteDeployment` | Deletes a deployment and its site. |
-| `ListAliases` | Lists the alias of an environment. |
-| `GetAlias` | Returns the alias of an environment, with its last rollout. |
+| `AcceptForkPullRequestDeployment` | Accepts a commit of a pull request from a fork, and deploys it. |
+| `ListAliases` | Lists the aliases of an environment and of its branches and pull requests, in pages. |
+| `GetAlias` | Returns an alias, with its last rollout. |
 | `UpdateAliasRouting` | Routes an alias to another deployment, at once or gradually. |
 | `DeleteAlias` | Deletes an alias. The next deployment that succeeds gets a new one. |
 | `CancelGradualRollout` | Returns all traffic to the deployment before a rollout. |
@@ -73,6 +74,13 @@ Amplify Gen 3 hosts web apps by environment. An app starts with the environments
 | `ListIntegrationConnections` | Lists the connections of the Region, in pages. |
 | `GetIntegrationConnection` | Returns a connection. |
 | `DeleteIntegrationConnection` | Disconnects an integration from an environment. |
+| `StartAuthorizationFlow` | Returns the link that connects a GitHub or GitLab account. |
+| `ListGitConnections` | Lists the connected accounts of the Region, in pages. |
+| `DeleteGitConnection` | Forgets a connected account and its token. |
+| `ListRepositories` | Lists the repositories a connection can access, in pages. |
+| `ListGitBranches` | Lists the branches of a repository, in pages. |
+| `GetFile` | Returns a file of up to 1 MiB from a branch. |
+| `GetFolder` | Lists what is directly inside a folder of a branch. |
 <!-- floci:actions:end -->
 
 `TagResource`, `UntagResource` and `ListTagsForResource` work on apps, environments, deployments and domains.
@@ -92,9 +100,9 @@ aws amplifygen3 get-environment --app-name shop --environment-name production
 ## Behavior
 
 - `production` and `preview` cannot be deleted. Every other environment is a custom one.
-- With a repository, `production` tracks the production branch and `preview` every other one. The settings are stored;
-  Floci does not deploy a push to them. Disconnecting the repository stops every environment from tracking
-  branches.
+- With a repository, `production` tracks the production branch and `preview` every other one. Pushes and pull requests
+  are deployed once the provider [delivers them](#pushes-and-pull-requests). Disconnecting the repository stops every
+  environment from tracking branches.
 - The name of an app or environment has only letters, digits, hyphens and underscores.
 - `production` delivers 5 percent of its access logs to CloudWatch Logs, and other environments none until they are set
   to. The log group `/aws/amplifygen3/<app>/<environment>/access-logs` keeps them for 7 days, and stays when the app is
@@ -106,8 +114,8 @@ aws amplifygen3 get-environment --app-name shop --environment-name production
   `x-amz-checksum-sha256`, and another zip is refused. The URL lasts an hour, which is Floci's own choice.
 - `CreateDeployment` deploys an upload in the background. The deployment has its own copy of the zip, so the upload can
   be deleted. An upload can have 10,000 files of 100 MB each.
-- A `GitSource` builds a branch or tag of the repository the app is connected to. It is cloned in the build container
-  without signing in, so it must be public. A push starts no deployment, and a request without a `SourceConfig` is
+- A `GitSource` builds a branch or tag of the repository the app is connected to. It is cloned in the build container.
+  A private one needs its account [connected](#git-connections). A request without a `SourceConfig` is
   refused, since AWS does not document what it deploys.
 - The files of a `PREBUILT_ARTIFACT` are deployed as they are. `SOURCE_CODE` is built first, which needs Docker: the
   `install` and `build` commands of the `deploy` block in `amplify.jsonc`, or those stored on the app, run in a
@@ -117,7 +125,8 @@ aws amplifygen3 get-environment --app-name shop --environment-name production
   stream of the deployment's ID in the log group `/aws/amplifygen3/<app>/build`.
 - An output with a `deployment-manifest.json`, as the adapters of AWS write it, is an app with a server. One that
   cannot be applied fails the deployment with the reason, and so does a server of more than 512 MB.
-- The uploads to one environment are deployed one at a time, and so are the deployments of each branch.
+- The uploads to one environment are deployed one at a time, and so are the deployments of each branch and each
+  pull request.
   Of those that wait only the newest runs, and the older ones end as `CANCELLED`. The last 50 that succeeded are kept,
   and older ones become `EXPIRED`.
 - A build that ends after a newer deployment has succeeded gets no traffic.
@@ -245,6 +254,54 @@ aws amplifygen3 create-integration-connection --integration-arn $INTEGRATION_ARN
 - A network connector gets a network interface in each of its subnets, and is `ACTIVE` at once. The builds and servers
   of an environment still run in Floci's own network, so its connector has no effect on what they reach.
 - Floci does not check that Amplify can assume the role of a connector, only that it is one of the account.
+
+## Git connections
+
+A connection lets Amplify list and clone the private repositories of a GitHub or GitLab account. AWS has you approve its
+app at the provider. Floci is no such app, so the link of `StartAuthorizationFlow` leads to a page of Floci's that takes
+an access token, which can also be sent without a browser:
+
+```bash
+URL=$(aws amplifygen3 start-authorization-flow --provider GITHUB \
+  --redirect-url https://us-east-1.console.aws.amazon.com/amplify/home \
+  --query GitProviderAuthorizationUrl --output text)
+curl --data-urlencode "token=$TOKEN" "$URL"
+aws amplifygen3 list-repositories --provider GITHUB --owner my-user
+```
+
+- A GitHub token needs to read the contents and metadata of the repositories, and a GitLab one the scopes `read_api` and
+  `read_repository`. For a GitHub organization, send its name as `organization` too.
+- The link works once, for 10 minutes. The page then shows the webhook of the connection and links to the `RedirectUrl`,
+  which has to be a page of the AWS console.
+- Floci keeps the token in its own data and returns it nowhere. It only sends it to the provider, over HTTPS.
+- Repositories, branches, files and folders are read from the provider each time. An access it refuses is a
+  `GitConnectionDisconnectedException`.
+- `CreateApp` and `UpdateApp` refuse a repository the connected account cannot read, and fail when its provider cannot
+  be asked. Without a connection they accept any repository, where AWS asks for one, so that a public repository needs
+  no token.
+
+### Pushes and pull requests
+
+Floci is no app at the provider, so it is told of pushes and pull requests by a webhook that you add to the repository.
+The page that connects an account shows its URL, under `/_floci/amplifygen3/git-webhooks`, and its secret. A connection
+that is made again keeps both. The provider has to reach Floci at that address, which can need a tunnel and
+`FLOCI_BASE_URL`.
+
+- On GitHub choose the content type `application/json` and the events for pushes and pull requests, and on GitLab push
+  events and merge request events.
+- A push is deployed to the environments that track its branch and have `PUSH`, and a pull request to those that track
+  the branch it merges from and have `PULL_REQUEST`. `*` in a pattern stands for any text, and a branch that a pattern
+  with `!` matches is left out.
+- `[skip ci]`, `[ci skip]`, `[no ci]`, `[skip amplify]` or `[amplify skip]` in the commit message skips both, but no
+  pull request from a fork. When the provider does not give the message, the delivery fails and can be sent again.
+- A pull request from a fork needs `PULL_REQUEST` and `FORK_PULL_REQUEST`, whatever its branch. Each commit waits until
+  `AcceptForkPullRequestDeployment` accepts it, and exactly that commit is built. An app with a backend deploys none.
+- Each branch and each pull request gets an alias with a URL that follows its newest deployment. The alias of the
+  environment follows the newest deployment of all, pull requests included, unless its routing mode is `MANUAL`.
+  Names such as `branch-dev` and `pr-7` are Floci's own, since AWS does not document them.
+- The URL of a pull request stops serving when it is closed or merged. That of a branch stays when the branch is
+  deleted, until `DeleteAlias`.
+- Floci writes nothing to the provider, so a pull request gets no comment and no check.
 
 ## CloudFormation
 

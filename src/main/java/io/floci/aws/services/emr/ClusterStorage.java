@@ -139,9 +139,11 @@ public interface ClusterStorage {
      * core-site} and {@code hive-site} properties, after its own, and {@code queryEngine} beside it unless that is
      * null, as EMR installs {@code hcatalog-server} with Trino; with the cluster's HDFS unless {@code hdfs} is false,
      * as on a cluster with Trino alone from emr-7.14.0 ({@link EmrSparkSteps#trinoAlone}), whose primary node runs the
-     * metastore without it.
+     * metastore without it. {@code tls}, where not null, are the certificates of the cluster's in-transit encryption
+     * for a primary node that runs no YARN, as on that cluster, whose YARN would carry them otherwise ({@link
+     * Yarn#tls}): EMR distributes them to every node, YARN or not.
      */
-    record HiveMetastore(String role, Map<String, String> settings, QueryEngine queryEngine, boolean hdfs) {
+    record HiveMetastore(String role, Map<String, String> settings, QueryEngine queryEngine, boolean hdfs, Tls tls) {
 
         /** The metastore alone, beside the cluster's HDFS. */
         HiveMetastore(String role, Map<String, String> settings) {
@@ -152,6 +154,11 @@ public interface ClusterStorage {
         HiveMetastore(String role, Map<String, String> settings, QueryEngine queryEngine) {
             this(role, settings, queryEngine, true);
         }
+
+        /** The metastore and {@code queryEngine}, with the cluster's HDFS unless {@code hdfs} is false. */
+        HiveMetastore(String role, Map<String, String> settings, QueryEngine queryEngine, boolean hdfs) {
+            this(role, settings, queryEngine, hdfs, null);
+        }
     }
 
     /**
@@ -161,9 +168,9 @@ public interface ClusterStorage {
      * <engine>-connector-<catalog>} properties by catalog, which its catalogs get after Floci's (see {@link
      * EmrQueryEngine#catalogs}), whether the cluster's metastore serves TLS ({@code metastoreTls}), which those on it
      * reach it over, trusting the certificate chain of the cluster's certificates, whether its nodes serve HTTPS alone
-     * and reach each other over it with the primary node's key stores ({@code serverTls}, {@link EmrTrino#tls}), its
-     * {@code <engine>-config} properties, which its {@code config.properties} gets after Floci's (see {@link
-     * EmrQueryEngine#config}), its {@code <engine>-node} and {@code <engine>-log} properties, which
+     * and reach each other over it with the primary node's key stores ({@code serverTls}, {@link
+     * EmrQueryEngine#tls}), its {@code <engine>-config} properties, which its {@code config.properties} gets after
+     * Floci's (see {@link EmrQueryEngine#config}), its {@code <engine>-node} and {@code <engine>-log} properties, which
      * its {@code node.properties} and {@code log.properties} get after its image's own (see {@link
      * EmrQueryEngine#entrypoint}), the variables its {@code <engine>-env} exports, which its environment gets after
      * Floci's own, its {@code trino-exchange-manager} properties, null where it has none, which make its exchange

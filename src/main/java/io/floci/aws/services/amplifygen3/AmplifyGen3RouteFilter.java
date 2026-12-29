@@ -29,7 +29,8 @@ public class AmplifyGen3RouteFilter implements ContainerRequestFilter {
                         .or(SignedServiceRoute.under("/network-connectors"))
                         .or(SignedServiceRoute.under("/integration-types"))
                         .or(SignedServiceRoute.under("/integration-configurations"))
-                        .or(SignedServiceRoute.under("/integration-connections")));
+                        .or(SignedServiceRoute.under("/integration-connections"))
+                        .or(SignedServiceRoute.under("/git-connections")));
     }
 
     @Override

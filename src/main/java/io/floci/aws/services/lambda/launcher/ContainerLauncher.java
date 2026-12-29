@@ -378,7 +378,8 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
                 // ballooned to ~80s. A pre-populated volume mounts in ~0.2s and is shared read-only
                 // by all containers of the function — matching AWS, where /var/task is read-only.
                 reservedCodeVolume = ensureCodeVolume(fn, image);
-                specBuilder.withNamedVolume(reservedCodeVolume, TASK_DIR, true);
+                // It holds the code by now, so functions that start at once don't wait for each other's create.
+                specBuilder.withPreparedVolume(reservedCodeVolume, TASK_DIR, true);
             }
             // Small code takes the original per-container direct copy below (no volume): it's fast
             // enough that a shared volume's helper round-trip would only add cold-start latency.

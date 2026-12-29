@@ -66,6 +66,7 @@ public class AmplifyGen3Service implements Resettable, TagHandler {
     private final Gen3DomainStore domains;
     private final Gen3AccessStore access;
     private final Gen3ConnectStore connect;
+    private final Gen3GitConnections git;
     private final CloudWatchLogsService logs;
     private final RegionResolver regionResolver;
     private final Clock clock;
@@ -73,20 +74,21 @@ public class AmplifyGen3Service implements Resettable, TagHandler {
 
     @Inject
     public AmplifyGen3Service(StorageFactory storageFactory, Gen3DeploymentStore deployments, Gen3DomainStore domains,
-                              Gen3AccessStore access, Gen3ConnectStore connect, CloudWatchLogsService logs,
-                              RegionResolver regionResolver, Clock clock) {
+                              Gen3AccessStore access, Gen3ConnectStore connect, Gen3GitConnections git,
+                              CloudWatchLogsService logs, RegionResolver regionResolver, Clock clock) {
         this(storageFactory.create(SERVICE, "amplifygen3-apps.json", new TypeReference<Map<String, Gen3App>>() {}),
-                deployments, domains, access, connect, logs, regionResolver, clock);
+                deployments, domains, access, connect, git, logs, regionResolver, clock);
     }
 
     AmplifyGen3Service(AccountAwareStorageBackend<Gen3App> apps, Gen3DeploymentStore deployments,
                        Gen3DomainStore domains, Gen3AccessStore access, Gen3ConnectStore connect,
-                       CloudWatchLogsService logs, RegionResolver regionResolver, Clock clock) {
+                       Gen3GitConnections git, CloudWatchLogsService logs, RegionResolver regionResolver, Clock clock) {
         this.apps = apps;
         this.deployments = deployments;
         this.domains = domains;
         this.access = access;
         this.connect = connect;
+        this.git = git;
         this.logs = logs;
         this.regionResolver = regionResolver;
         this.clock = clock;
@@ -105,6 +107,7 @@ public class AmplifyGen3Service implements Resettable, TagHandler {
             throw Gen3Settings.invalid("DefaultEnvironmentsConfiguration needs one PRODUCTION and one PREVIEW entry.");
         }
         Map<String, String> tags = tags(request);
+        git.checkSource(request.path("SourceConfig"), region);
         synchronized (lock) {
             if (apps.get(key(region, name)).isPresent()) {
                 throw new AwsException("ConflictException", "App with name '" + name + "' already exists", 409);
@@ -151,6 +154,8 @@ public class AmplifyGen3Service implements Resettable, TagHandler {
 
     public void updateApp(String name, JsonNode request, String region) {
         AmplifyGen3RequestShapes.check("UpdateApp", with(request, "AppName", name));
+        requireApp(name, region);
+        git.checkSource(request.path("SourceConfig"), region);
         synchronized (lock) {
             Gen3App app = requireApp(name, region);
             ObjectNode settings = app.settings().deepCopy();
@@ -600,8 +605,12 @@ public class AmplifyGen3Service implements Resettable, TagHandler {
         return Pagination.paginate(sorted, name, maxResults, nextToken, MAX_PER_PAGE, AmplifyGen3RequestShapes.INVALID);
     }
 
+    static ObjectNode object() {
+        return MAPPER.createObjectNode();
+    }
+
     static ObjectNode named(String appName) {
-        return MAPPER.createObjectNode().put("AppName", appName);
+        return object().put("AppName", appName);
     }
 
     static ObjectNode named(String appName, String environmentName) {
@@ -636,5 +645,6 @@ public class AmplifyGen3Service implements Resettable, TagHandler {
         domains.clear();
         access.clear();
         connect.clear();
+        git.clear();
     }
 }

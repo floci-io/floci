@@ -2536,7 +2536,7 @@ class EmrServiceContainerStepsTest {
     }
 
     @Test
-    void aClusterWithTrinoAloneKeepsItsMetastoreOnPlainThriftAsItsNodesGetNoCertificatesWithoutYarn() {
+    void aClusterWithTrinoAloneServesItsMetastoreOverTlsWithTheCertificatesItsPrimaryNodeHoldsWithoutYarn() {
         fixture.clusterStorage.ownNetwork = true;
         EmrService withTrino = fixture.withTrino();
         withTrino.createSecurityConfiguration("pem", """
@@ -2552,15 +2552,33 @@ class EmrServiceContainerStepsTest {
         fixture.runStepThread();
         fixture.runStepThread();
 
-        // The metastore would serve TLS without the key store, and Trino reach it without the chain.
+        // EMR distributes the certificates to every node, YARN or not: the primary node holds them with the metastore
+        // it runs, which serves TLS with them, and Trino's catalogs reach it so.
         ClusterStorage.HiveMetastore metastore = fixture.clusterStorage.metastores.get(0);
         assertEquals(List.of(), fixture.clusterStorage.yarns);
-        assertNull(metastore.settings().get(EmrService.HIVE_METASTORE_SSL));
-        assertFalse(metastore.queryEngine().metastoreTls());
+        assertEquals("s3://certificates/certs.zip", metastore.tls().location());
+        assertEquals("true", metastore.settings().get(EmrService.HIVE_METASTORE_SSL));
+        assertTrue(metastore.queryEngine().metastoreTls());
+
+        // In a namespace the steps share, where no YARN runs either, the primary node holds none, as a step finds.
+        fixture.clusterStorage.ownNetwork = false;
+        EmrStep query = sparkStep("query", "CONTINUE");
+        query.setArgs(List.of("trino-cli", "--execute", "SELECT 1"));
+        EmrCluster shared = cluster("trino-shared", true, query);
+        shared.setReleaseLabel("emr-7.14.0");
+        shared.setApplications(TRINO);
+        shared.setSecurityConfiguration("pem");
+        withTrino.runJobFlow(shared, REGION);
+        while (fixture.stepThreadsWaiting() > 0) {
+            fixture.runStepThread();
+        }
+        ClusterStorage.HiveMetastore sharing = fixture.clusterStorage.metastores.getLast();
+        assertNull(sharing.tls());
+        assertNull(sharing.settings().get(EmrService.HIVE_METASTORE_SSL));
     }
 
     @Test
-    void aClustersTrinoServesHttpsOnEmrsPortWithItsPemCertificatesWhereItsNodesGetThemWithYarn() {
+    void aClustersQueryEngineServesHttpsOnEmrsPortWithItsPemCertificatesWhereItsPrimaryNodeHoldsThem() {
         fixture.clusterStorage.ownNetwork = true;
         EmrService engines = fixture.withEngines(true, true);
         engines.createSecurityConfiguration("pem", """
@@ -2568,46 +2586,54 @@ class EmrServiceContainerStepsTest {
                   "InTransitEncryptionConfiguration": {"TLSCertificateConfiguration": {
                     "CertificateProviderType": "PEM", "S3Object": "s3://certificates/certs.zip"}}}}""", REGION);
         Map<String, Boolean> serverTls = new LinkedHashMap<>();
+        Map<String, Boolean> withMetastore = new LinkedHashMap<>();
         Map<String, EmrService.QueryEngineCluster> found = new LinkedHashMap<>();
         Map<String, String> servers = new LinkedHashMap<>();
-        for (String kind : List.of("trino", "trino-alone", "presto", "no-certificates", "https-off")) {
+        for (String kind : List.of("trino", "trino-alone", "presto", "no-certificates", "https-off",
+                "presto-https-off")) {
+            boolean presto = kind.startsWith("presto");
             EmrStep query = sparkStep(kind, "CONTINUE");
-            List<String> args = List.of(kind.equals("presto") ? "presto-cli" : "trino-cli", "--execute", kind);
+            List<String> args = List.of(presto ? "presto-cli" : "trino-cli", "--execute", kind);
             query.setArgs(args);
             EmrCluster requested = cluster(kind, true, query);
-            requested.setApplications(kind.equals("presto") ? "[{\"Name\": \"Presto\"}]" : TRINO);
+            requested.setApplications(presto ? "[{\"Name\": \"Presto\"}]" : TRINO);
             requested.setReleaseLabel(kind.equals("trino-alone") ? "emr-7.14.0" : "emr-7.5.0");
             if (!kind.equals("no-certificates")) {
                 requested.setSecurityConfiguration("pem");
             }
-            if (kind.equals("https-off")) {
+            if (kind.endsWith("https-off")) {
                 requested.setConfigurations("""
-                        [{"Classification": "trino-config", "Properties": {"http-server.https.enabled": "false"}}]""");
+                        [{"Classification": "%s-config", "Properties": {"http-server.https.enabled": "false"}}]"""
+                        .formatted(presto ? "presto" : "trino"));
             }
             String id = engines.runJobFlow(requested, REGION).getId();
             while (fixture.stepThreadsWaiting() > 0) {
                 fixture.runStepThread();
             }
             serverTls.put(kind, fixture.clusterStorage.metastores.getLast().queryEngine().serverTls());
+            withMetastore.put(kind, fixture.clusterStorage.metastores.getLast().tls() != null);
             found.put(kind, engines.queryEngineCluster(id).orElseThrow());
             runner.jobs.stream().filter(job -> args.equals(job.command())).findFirst().ifPresent(job -> servers.put(
                     kind, job.environment().getOrDefault(EmrTrino.SERVER_VARIABLE,
                             job.environment().get(EmrPresto.SERVER_VARIABLE))));
         }
 
-        // Trino on a cluster with YARN, whose nodes hold the certificates: its nodes serve HTTPS on 8446, where
-        // Floci's routes and its steps' trino-cli reach it, at the primary node's name, which they are for. Not Trino
-        // alone, whose nodes get none, PrestoDB, a cluster without certificates, nor one whose own trino-config turns
-        // HTTPS off.
-        assertEquals(List.of(true, false, false, false, false), List.copyOf(serverTls.values()));
-        assertEquals(List.of(8446, 8889, 8889, 8889, 8889), found.values().stream()
+        // Trino or PrestoDB on a cluster whose primary node holds the certificates, with its YARN or, on Trino alone,
+        // which runs none, with its metastore: its nodes serve HTTPS on 8446, where Floci's routes and its steps' CLI
+        // reach it, at the primary node's name, which they are for. Not on a cluster without certificates, nor on one
+        // whose own <engine>-config turns HTTPS off.
+        assertEquals(List.of(true, true, true, false, false, false), List.copyOf(serverTls.values()));
+        assertEquals(List.of(false, true, false, false, false, false), List.copyOf(withMetastore.values()));
+        assertEquals(List.of(8446, 8446, 8446, 8889, 8889, 8889), found.values().stream()
                 .map(EmrService.QueryEngineCluster::port).toList());
-        assertEquals(List.of(true, false, false, false, false), found.values().stream()
+        assertEquals(List.of(true, true, true, false, false, false), found.values().stream()
                 .map(EmrService.QueryEngineCluster::tls).toList());
         assertEquals("https://" + fixture.clusterStorage.hdfs.get(0).get(1) + ":8446", servers.get("trino"));
+        assertEquals("https://" + fixture.clusterStorage.hdfs.get(1).get(1) + ":8446", servers.get("trino-alone"));
+        assertEquals("https://" + fixture.clusterStorage.hdfs.get(2).get(1) + ":8446", servers.get("presto"));
         assertTrue(servers.get("no-certificates").matches("http://[^/]+:8889"), servers::toString);
-        assertTrue(servers.get("presto").matches("http://[^/]+:8889"), servers::toString);
         assertTrue(servers.get("https-off").matches("http://[^/]+:8889"), servers::toString);
+        assertTrue(servers.get("presto-https-off").matches("http://[^/]+:8889"), servers::toString);
     }
 
     @Test
