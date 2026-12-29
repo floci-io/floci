@@ -18,8 +18,8 @@ import tools.jackson.databind.ObjectMapper;
  *
  * <p>It also applies {@link RestAssuredJsonUtils#configureAwsContentTypes()}, so a test class that sends or reads
  * {@code application/x-amz-json-1.0} or {@code 1.1} without calling it does not depend on one that ran before it.
- * RestAssured then reports such a response as {@code application/json} in every test, so a test of the raw
- * {@code Content-Type} header needs another client.
+ * RestAssured then reports such a response as {@code application/json} in every test. A test of the raw
+ * {@code Content-Type} header calls {@code given().noFilters()}, which leaves the header as it was sent.
  *
  * <p>Registered like {@link AwaitilityDefaults}, for plain test classes and for each Quarkus test application.
  */
