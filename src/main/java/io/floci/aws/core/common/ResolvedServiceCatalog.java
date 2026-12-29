@@ -1010,6 +1010,12 @@ public class ResolvedServiceCatalog implements StorageCatalog {
         return catalog.byCredentialScope(credentialScope);
     }
 
+    /** Whether the service the credential scope names answers in REST-XML, as Route 53 and CloudFront do. */
+    public boolean servesRestXml(String credentialScope) {
+        return credentialScope != null && byCredentialScope(credentialScope)
+                .filter(descriptor -> descriptor.supportsProtocol(ServiceProtocol.REST_XML)).isPresent();
+    }
+
     /**
      * The IAM namespace a request signed or routed under {@code credentialScope} is authorized under. IAM action
      * rules, resource ARNs and condition keys are all keyed by the namespace, and a scope that is none resolves to no

@@ -1,5 +1,6 @@
 package io.floci.aws.core.common;
 
+import io.floci.aws.services.iam.IamActionRegistry;
 import jakarta.annotation.Priority;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.container.ContainerRequestContext;
@@ -39,10 +40,12 @@ public class RepeatedHeaderFilter implements ContainerRequestFilter {
             List.of("x-amz-meta-", "x-amz-grant-", "x-amzn-dataexchange-header-");
 
     private final ProtocolClaimer claimer;
+    private final ResolvedServiceCatalog catalog;
 
     @Inject
-    public RepeatedHeaderFilter(ProtocolClaimer claimer) {
+    public RepeatedHeaderFilter(ProtocolClaimer claimer, ResolvedServiceCatalog catalog) {
         this.claimer = claimer;
+        this.catalog = catalog;
     }
 
     @Override
@@ -61,23 +64,27 @@ public class RepeatedHeaderFilter implements ContainerRequestFilter {
     }
 
     /**
-     * The refusal in the form the caller reads: S3's and EC2's own for a request signed for them, and otherwise that
-     * of the protocol the request is claimed for. One that repeats what names its protocol is answered in JSON.
+     * The refusal in the form the caller reads: S3's, S3 Control's and EC2's own for a request signed for them, the
+     * Query one for a request signed for another REST-XML service, as {@link IamEnforcementFilter} answers it, and
+     * otherwise that of the protocol the request is claimed for. One that repeats what names its protocol is answered
+     * in JSON.
      */
     private Response refusal(ContainerRequestContext ctx, boolean signature, String message) {
         ClaimSignals signals = ClaimSignals.from(ctx);
         String service = SigV4CredentialScope.serviceName(IamEnforcementFilter.requestAuthorization(
                 signals.authorization(), signals.queryParameters())).orElse(null);
         if ("s3".equals(service)) {
-            return ProtocolErrorResponses.s3Xml(signature ? "AuthorizationHeaderMalformed" : "InvalidRequest",
-                    message, null, 400);
+            String s3Code = signature ? "AuthorizationHeaderMalformed" : "InvalidRequest";
+            return IamActionRegistry.isS3ControlRequest(service, ctx)
+                    ? IamEnforcementFilter.s3ControlXmlError(s3Code, message, 400)
+                    : ProtocolErrorResponses.s3Xml(s3Code, message, null, 400);
         }
         String xmlCode = signature ? "IncompleteSignature" : "InvalidRequest";
         if ("ec2".equals(service)) {
             return Ec2ErrorResponses.of(xmlCode, message, 400);
         }
         WireProtocol protocol = claimer.claim(signals).map(ProtocolClaim::protocol).orElse(null);
-        if (protocol == WireProtocol.AWS_QUERY) {
+        if (protocol == WireProtocol.AWS_QUERY || catalog.servesRestXml(service)) {
             return ProtocolErrorResponses.queryXml(xmlCode, message, 400);
         }
         String code = signature ? "IncompleteSignatureException" : "InvalidRequest";

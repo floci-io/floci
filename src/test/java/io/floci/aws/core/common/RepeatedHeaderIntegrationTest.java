@@ -80,9 +80,12 @@ class RepeatedHeaderIntegrationTest {
 
     @ParameterizedTest
     @CsvSource({
-            "/,           sqs, <ErrorResponse><Error><Type>Sender</Type>, IncompleteSignature",
-            "/,           ec2, <Response><Errors><Error>,                 IncompleteSignature",
-            "/bucket/key, s3,  <Error>,                                   AuthorizationHeaderMalformed",
+            "/,                        sqs,        <ErrorResponse><Error><Type>Sender</Type>, IncompleteSignature",
+            "/2013-04-01/hostedzone,   route53,    <ErrorResponse><Error><Type>Sender</Type>, IncompleteSignature",
+            "/2020-05-31/distribution, cloudfront, <ErrorResponse><Error><Type>Sender</Type>, IncompleteSignature",
+            "/,                        ec2,        <Response><Errors><Error>,                 IncompleteSignature",
+            "/v20180820/jobs,          s3,         /doc/2018-08-20/\"><Error>,       AuthorizationHeaderMalformed",
+            "/bucket/key,              s3,         encoding=\"UTF-8\"?><Error>,      AuthorizationHeaderMalformed",
     })
     void anXmlCallerReadsTheRefusalInItsServicesXml(String path, String service, String envelope, String signatureCode)
             throws Exception {
