@@ -111,6 +111,8 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
     private static final String HDFS_CONF = "/tmp/floci-hdfs-conf";
     // The Hadoop configuration the primary node's metastore service reads (see HDFS_SCRIPT).
     private static final String METASTORE_CONF = "/tmp/floci-metastore-conf";
+    // The Hive configuration it reads where the node holds the TLS settings of the cluster's Hive (see HDFS_SCRIPT).
+    private static final String METASTORE_HIVE_CONF = "/tmp/floci-metastore-hive-conf";
     // Where the primary node writes ZooKeeper's zoo.cfg, with the image's logback.xml.
     private static final String ZOOKEEPER_CONF = "/tmp/floci-zookeeper-conf";
     private static final String HDFS_READY = "/tmp/floci-hdfs-ready";
@@ -620,6 +622,12 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
                     "\"$" + CORE_SITE_VARIABLE + "\"", METASTORE_CONF + "/core-site.xml") + " || exit",
             "  [ -z \"$" + HDFS_SITE_VARIABLE + "\" ] || " + EmrServerlessSparkRunner.siteFile("",
                     "\"$" + HDFS_SITE_VARIABLE + "\"", METASTORE_CONF + "/hdfs-site.xml") + " || exit",
+            // Where the node holds the TLS settings of the cluster's Hive, the metastore reads them from a copy of
+            // Hive's configuration whose hive-site.xml includes the image's, then them, as Hive's runs do; its
+            // hive-site, with hive.metastore.use.SSL, comes as --hiveconf settings, which win.
+            "  if [ -f " + EmrServerlessSparkRunner.HIVE_SSL_SITE + " ]; then",
+            EmrServerlessSparkRunner.hiveConfCopy("    ", METASTORE_HIVE_CONF, ""),
+            "  fi",
             "fi",
             "exec setpriv --reuid=hadoop --regid=hadoop --clear-groups bash -c '"
                     + "n=0; if [ -z \"$" + NO_HDFS_VARIABLE + "\" ]; then "
@@ -1259,8 +1267,12 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
             }
             // After the nodes, whose wait has the HDFS's deadline, as the engine's has its own, its workers on them.
             if (queryEngine != null) {
+                // The certificate chain its catalogs trust in its metastore, where that serves TLS with the primary
+                // node's certificates.
+                String metastoreCa = queryEngine.metastoreTls() && yarn != null && yarn.tls() != null
+                        ? primaryStores(clusterId, accountId, region, yarn).certificateChain() : null;
                 startQueryEngine(clusterId, accountId, region, containerId, host, engineImageId, hiveMetastore.role(),
-                        queryEngine, queryEngine.workers(yarn), teardown, stopped);
+                        queryEngine, metastoreCa, queryEngine.workers(yarn), teardown, stopped);
             } else {
                 stopQueryEngine(clusterId);
             }
@@ -2184,18 +2196,24 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
     }
 
     // storage, a run on cluster clusterId holding the certificate files of its primary node where its YARN, yarn, has
-    // certificates: the key stores that node was started with, or, where Floci found it running from before or it holds
-    // none, running HDFS alone in a namespace the steps share, ones made from the certificates afresh, kept for the
-    // cluster's later runs.
+    // certificates (primaryStores).
     private SparkJobRunner.Storage withCertificates(SparkJobRunner.Storage storage, String clusterId, String accountId,
                                                     String region, Yarn yarn) {
         if (yarn == null || yarn.tls() == null) {
             return storage;
         }
+        EmrTlsCertificates.Stores stores = primaryStores(clusterId, accountId, region, yarn);
+        return storage.withCertificates(out -> EmrTlsCertificates.writeOnRun(stores, out));
+    }
+
+    // The key stores of cluster clusterId's primary node, where its YARN, yarn, has certificates: those the node was
+    // started with, or, where Floci found it running from before or it holds none, running HDFS alone in a namespace
+    // the steps share, ones made from the certificates afresh, kept for the cluster's later runs.
+    private EmrTlsCertificates.Stores primaryStores(String clusterId, String accountId, String region, Yarn yarn) {
         EmrTlsCertificates.Stores kept = primaryStores.get(clusterId);
         EmrTlsCertificates.Stores stores = kept != null ? kept : certificateStores(accountId, region, yarn.tls());
         primaryStores.put(clusterId, stores);
-        return storage.withCertificates(out -> EmrTlsCertificates.writeOnRun(stores, out));
+        return stores;
     }
 
     // The key stores the certificates tls names give a node, read from Floci's S3 as the cluster's account in its
@@ -2449,8 +2467,8 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
     // coordinator and each worker have become ready they are waited for, as the step that asks runs the engine's CLI at
     // once: one an earlier step or a resize started too, which has not passed its health check yet.
     private void startQueryEngine(String clusterId, String accountId, String region, String primary, String host,
-                                  String imageId, String role, QueryEngine queryEngine, List<Node> workers,
-                                  long teardown, BooleanSupplier stopped) {
+                                  String imageId, String role, QueryEngine queryEngine, String metastoreCa,
+                                  List<Node> workers, long teardown, BooleanSupplier stopped) {
         EmrQueryEngine engine = queryEngine.engine();
         String name = engineName(clusterId, engine);
         String network = CONTAINER_NETWORK_PREFIX
@@ -2458,7 +2476,8 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
         EngineCluster running = engineClusters.get(clusterId);
         if (!engineCurrent(name, network) || running == null || !running.queryEngine().runsAs(queryEngine)) {
             removeEngine(name);
-            EngineCluster run = new EngineCluster(accountId, region, host, role, queryEngine, imageId, newSecret());
+            EngineCluster run = new EngineCluster(accountId, region, host, role, queryEngine, imageId, newSecret(),
+                    metastoreCa);
             engineClusters.put(clusterId, run);
             String endpoint = flociEndpointOn(hdfsName(clusterId));
             Optional<SessionCreds> credentials = newSession(name, role, accountId, endpoint);
@@ -2470,7 +2489,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
                         .withEnv(EmrQueryEngine.CONFIG_VARIABLE, EmrQueryEngine.properties(engine.config(
                                 queryEngine.config(), !workers.isEmpty(), run.secret())))
                         .withEnv(EmrQueryEngine.NODE_VARIABLE, EmrQueryEngine.properties(queryEngine.node()));
-                engine.catalogs(queryEngine.connectors(), "localhost", endpoint, region)
+                engine.catalogs(queryEngine.connectors(), "localhost", run.metastoreCa() != null, endpoint, region)
                         .forEach((catalog, properties) -> spec.withEnv(EmrQueryEngine.CATALOG_PREFIX + catalog,
                                 EmrQueryEngine.properties(properties)));
                 startEngine(clusterId, run, queryEngine, spec, queryEngine.bootstrapImage(), queryEngine.memoryMb(),
@@ -2602,7 +2621,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
                     spec.withLinkLocalIp(address);
                 }
             }
-            engine.catalogs(queryEngine.connectors(), run.host(), endpoint, run.region())
+            engine.catalogs(queryEngine.connectors(), run.host(), run.metastoreCa() != null, endpoint, run.region())
                     .forEach((catalog, properties) -> spec.withEnv(EmrQueryEngine.CATALOG_PREFIX + catalog,
                             EmrQueryEngine.properties(properties)));
             startEngine(clusterId, run, queryEngine, spec, workerImage(run, node), queryEngine.workerMemoryMb(),
@@ -2619,8 +2638,9 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
     // A query engine's container named so, the coordinator's or a worker's, from the cluster's engine image in network
     // with memoryMb, reaching Floci's S3 and Glue at endpoint with credentials, null where there are none, with what
     // every node of the engine has, as queryEngine, what its node runs it with, gives it: its environment, log
-    // properties, exchange manager and password authenticator. Its configuration, node properties and catalogs are
-    // its own, the caller's to add.
+    // properties, exchange manager and password authenticator; and the certificate chain its catalogs trust in the
+    // cluster's metastore, run's, where that serves TLS. Its configuration, node properties and catalogs are its own,
+    // the caller's to add.
     private ContainerBuilder.Builder engineSpec(String clusterId, EngineCluster run, QueryEngine queryEngine,
                                                 String name, String network, int memoryMb, String endpoint,
                                                 SessionCreds credentials) {
@@ -2642,6 +2662,9 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
                 .withJavaTrustStore()
                 .withLogRotation()
                 .withLabels(labels(clusterId, run.accountId(), run.region(), engine.component()));
+        if (run.metastoreCa() != null) {
+            spec.withEnv(EmrQueryEngine.METASTORE_CA_VARIABLE, run.metastoreCa());
+        }
         if (queryEngine.exchangeManager() != null) {
             // Trino's alone, the same NameNode on every node, as a worker spools to the files the coordinator names.
             String namenode = EmrTrino.namenode(run.host());
@@ -2697,7 +2720,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
     // the role its nodes reach S3 and Glue with, its engine, the image the engine runs from, and the shared secret of
     // the coordinator now running.
     private record EngineCluster(String accountId, String region, String host, String role, QueryEngine queryEngine,
-                                String imageId, String secret) {
+                                String imageId, String secret, String metastoreCa) {
     }
 
     // The files the cluster's password authenticator names, copied into container, its engine's, made and not started,

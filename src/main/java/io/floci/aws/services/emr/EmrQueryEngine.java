@@ -38,6 +38,11 @@ interface EmrQueryEngine {
     String PASSWORD_AUTHENTICATOR_VARIABLE = "FLOCI_ENGINE_PASSWORD_AUTHENTICATOR";
     /** The prefix of the variables it writes its catalogs from, one each, the rest of whose name names it. */
     String CATALOG_PREFIX = "FLOCI_ENGINE_CATALOG_";
+    /**
+     * The variable it writes the certificate chain of the cluster's certificates from, which its catalogs trust in the
+     * cluster's metastore where that serves TLS ({@link ClusterStorage.QueryEngine#metastoreTls}).
+     */
+    String METASTORE_CA_VARIABLE = "FLOCI_ENGINE_METASTORE_CA";
     /** The folder of the cluster's image that holds EMR's command for the engine's CLI ({@link #commandName}). */
     String COMMAND_FOLDER = "/usr/bin";
 
@@ -118,11 +123,12 @@ interface EmrQueryEngine {
 
     /**
      * The engine's catalogs, by name, for {@code connectors}, the cluster's {@code <engine>-connector-<catalog>}
-     * classifications' properties by catalog: their metastore on the primary node, at {@code metastoreHost}, and
-     * Floci's S3 and Glue at {@code endpoint} in {@code region}.
+     * classifications' properties by catalog: their metastore on the primary node, at {@code metastoreHost}, over TLS
+     * where it serves it ({@code metastoreTls}) and the engine reaches it so, and Floci's S3 and Glue at
+     * {@code endpoint} in {@code region}.
      */
     Map<String, Map<String, String>> catalogs(Map<String, Map<String, String>> connectors, String metastoreHost,
-                                              String endpoint, String region);
+                                              boolean metastoreTls, String endpoint, String region);
 
     /**
      * Why the engine does not run with {@code config}, the cluster's {@code <engine>-config} properties, as it would

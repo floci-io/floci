@@ -2536,6 +2536,30 @@ class EmrServiceContainerStepsTest {
     }
 
     @Test
+    void aClusterWithTrinoAloneKeepsItsMetastoreOnPlainThriftAsItsNodesGetNoCertificatesWithoutYarn() {
+        fixture.clusterStorage.ownNetwork = true;
+        EmrService withTrino = fixture.withTrino();
+        withTrino.createSecurityConfiguration("pem", """
+                {"EncryptionConfiguration": {"EnableInTransitEncryption": true, "EnableAtRestEncryption": false,
+                  "InTransitEncryptionConfiguration": {"TLSCertificateConfiguration": {
+                    "CertificateProviderType": "PEM", "S3Object": "s3://certificates/certs.zip"}}}}""", REGION);
+        EmrCluster requested = cluster("trino", true);
+        requested.setReleaseLabel("emr-7.14.0");
+        requested.setApplications(TRINO);
+        requested.setSecurityConfiguration("pem");
+
+        withTrino.runJobFlow(requested, REGION);
+        fixture.runStepThread();
+        fixture.runStepThread();
+
+        // The metastore would serve TLS without the key store, and Trino reach it without the chain.
+        ClusterStorage.HiveMetastore metastore = fixture.clusterStorage.metastores.get(0);
+        assertEquals(List.of(), fixture.clusterStorage.yarns);
+        assertNull(metastore.settings().get(EmrService.HIVE_METASTORE_SSL));
+        assertFalse(metastore.queryEngine().metastoreTls());
+    }
+
+    @Test
     void aClusterThatAddsHadoopToTrinoOrIsOfAnEarlierReleaseRunsHdfsAndYarnAsBefore() {
         fixture.clusterStorage.ownNetwork = true;
         EmrService withTrino = fixture.withTrino();
@@ -3667,6 +3691,55 @@ class EmrServiceContainerStepsTest {
         // Hue reads the hive-site.xml that says so in the folder its hue-ini names, else in Hive's.
         assertEquals(Map.of("emr-7.3.0", EmrHue.HIVE_CONF, "emr-7.2.0", EmrHue.HIVE_CONF, "own", EmrHue.HIVE_CONF,
                 "moved", "/etc/own-hive"), hueHiveConf);
+    }
+
+    @Test
+    void aClustersMetastoreServesTlsWithItsPemCertificatesFromEmr730ItsSparkReachingItSoFromEmr740() {
+        fixture.clusterStorage.ownNetwork = true;
+        EmrService engines = fixture.withEngines(true, true);
+        engines.createSecurityConfiguration("pem", """
+                {"EncryptionConfiguration": {"EnableInTransitEncryption": true, "EnableAtRestEncryption": false,
+                  "InTransitEncryptionConfiguration": {"TLSCertificateConfiguration": {
+                    "CertificateProviderType": "PEM", "S3Object": "s3://certificates/certs.zip"}}}}""", REGION);
+        Map<String, String> metastore = new LinkedHashMap<>();
+        Map<String, Map<String, String>> sparkDefaults = new LinkedHashMap<>();
+        Map<String, Boolean> engineTls = new LinkedHashMap<>();
+        for (String release : List.of("emr-7.4.0", "emr-7.3.0", "emr-7.2.0", "own", "presto", "no-certificates")) {
+            EmrCluster requested = cluster(release, true, sparkStep(release, "CONTINUE"));
+            requested.setApplications("[{\"Name\": \"Hive\"}, {\"Name\": \"Spark\"}, {\"Name\": \""
+                    + (release.equals("presto") ? "Presto" : "Trino") + "\"}]");
+            requested.setReleaseLabel(release.startsWith("emr-") ? release : "emr-7.4.0");
+            if (!release.equals("no-certificates")) {
+                requested.setSecurityConfiguration("pem");
+            }
+            if (release.equals("own")) {
+                requested.setConfigurations("""
+                        [{"Classification": "hive-site", "Properties": {"hive.metastore.use.SSL": "false"}}]""");
+            }
+            engines.runJobFlow(requested, REGION);
+            while (fixture.stepThreadsWaiting() > 0) {
+                fixture.runStepThread();
+            }
+            ClusterStorage.HiveMetastore last = fixture.clusterStorage.metastores.getLast();
+            metastore.put(release, last.settings().get(EmrService.HIVE_METASTORE_SSL));
+            engineTls.put(release, last.queryEngine().metastoreTls());
+            sparkDefaults.put(release, runner.jobs.stream().filter(job -> job.engine() == SparkJobRunner.Engine.SPARK)
+                    .reduce((first, second) -> second).orElseThrow().sparkDefaults());
+        }
+
+        // From emr-7.3.0 the metastore serves TLS, and Trino's catalogs reach it so; the cluster's own hive-site
+        // takes the configuration's place.
+        assertEquals(Arrays.asList("true", "true", null, "false", null, null), new ArrayList<>(metastore.values()));
+        assertEquals(List.of(true, true, false, false, false, false), List.copyOf(engineTls.values()));
+        // Its Spark reaches it so from emr-7.4.0, with the Release Guide's settings for emr-7.3.0, whose Spark lacks
+        // them; not where the cluster's hive-site turns the metastore's TLS off, nor where PrestoDB, which reaches no
+        // metastore over TLS, keeps it off.
+        assertEquals("true", sparkDefaults.get("emr-7.4.0").get(EmrService.SPARK_METASTORE_SSL));
+        assertEquals("/usr/share/aws/emr/security/conf/keystore-thrift.jks",
+                sparkDefaults.get("emr-7.4.0").get(EmrService.SPARK_METASTORE_TRUST_STORE));
+        for (String release : List.of("emr-7.3.0", "emr-7.2.0", "own", "presto", "no-certificates")) {
+            assertNull(sparkDefaults.get(release).get(EmrService.SPARK_METASTORE_SSL), release);
+        }
     }
 
     @Test

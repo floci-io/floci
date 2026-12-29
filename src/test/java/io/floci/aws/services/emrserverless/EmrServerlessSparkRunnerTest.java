@@ -1285,19 +1285,20 @@ class EmrServerlessSparkRunnerTest {
                 && site.endsWith("<property><name>hive.server2.thrift.port</name><value>10010</value></property>\n"
                         + "<property><name>tez.queue.name</name><value>etl</value></property>")));
         verify(spec).withEntrypoint(argThat((List<String> entrypoint) -> entrypoint.get(2).contains(String.join("\n",
-                "if [ -n \"${FLOCI_HIVE_SITE:-}\" ]; then",
+                // So does a step whose run holds the TLS settings of the cluster's Hive.
+                "if [ -n \"${FLOCI_HIVE_SITE:-}\" ] || [ -f /usr/share/aws/emr/security/conf/hive-ssl.xml ]; then",
                 "  hive_conf=\"${HIVE_CONF_DIR:-/etc/hive/conf}\"",
                 "  mkdir -p /tmp/floci-hive-conf && cp -rL \"$hive_conf/.\" /tmp/floci-hive-conf || exit",
                 // And in tez-site.xml, which its Tez reads last, over the image's, which sets EMR Serverless's own
                 // shuffle service.
                 "  for site in \"$hive_conf/hive-site.xml\" \"${TEZ_CONF_DIR:-/etc/tez/conf}/tez-site.xml\"; do",
                 "    include=; [ ! -f \"$site\" ] || include=\"<xi:include href=\\\"file://$site\\\"/>\"",
-                // Its hive-site after the image's, the key store settings of the cluster's HiveServer2 where its run
-                // holds them, before Floci's and the cluster's, so the cluster's own take their place.
+                // Its hive-site after the image's, the TLS settings of the cluster's Hive where its run holds them,
+                // before Floci's and the cluster's, so the cluster's own take their place.
                 "    tls=; [ \"$site\" != \"$hive_conf/hive-site.xml\" ]"
-                        + " || [ ! -f /usr/share/aws/emr/security/conf/hiveserver2-ssl.xml ]"
+                        + " || [ ! -f /usr/share/aws/emr/security/conf/hive-ssl.xml ]"
                         + " || tls=\"<xi:include href=\\\"file:///usr/share/aws/emr/security/conf/"
-                        + "hiveserver2-ssl.xml\\\"/>\"",
+                        + "hive-ssl.xml\\\"/>\"",
                 "    printf '%s\\n' '<configuration xmlns:xi=\"http://www.w3.org/2001/XInclude\">' \"$include\""
                         + " \"$tls\" \"$FLOCI_HIVE_SITE\" '</configuration>'"
                         + " > /tmp/floci-hive-conf/\"$(basename \"$site\")\" || exit",

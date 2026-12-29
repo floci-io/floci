@@ -675,13 +675,18 @@ class EmrClusterStorageTest {
     // The archives copied into each node's container before it starts, its certificates being the zip file of
     // EmrCertificateFixtures at s3://certificates/artifacts/certs.zip, all its containers c-1.
     private List<byte[]> certificatesCopiedBeforeStart() {
+        return certificatesCopiedBeforeStart("c-1");
+    }
+
+    // The same, each node's container started as container.
+    private List<byte[]> certificatesCopiedBeforeStart(String container) {
         S3Object certificates = new S3Object("certificates", "artifacts/certs.zip",
                 EmrCertificateFixtures.certificatesZip(), "application/zip");
         when(s3.headObject("certificates", "artifacts/certs.zip")).thenReturn(certificates);
         when(s3.getObject("certificates", "artifacts/certs.zip")).thenReturn(certificates);
         when(lifecycle.createAndStart(any(), any(Consumer.class))).thenAnswer(starting -> {
-            starting.<Consumer<String>>getArgument(1).accept("c-1");
-            return new ContainerLifecycleManager.ContainerInfo("c-1", Map.of());
+            starting.<Consumer<String>>getArgument(1).accept(container);
+            return new ContainerLifecycleManager.ContainerInfo(container, Map.of());
         });
         CopyArchiveToContainerCmd copy = mock(CopyArchiveToContainerCmd.class, RETURNS_SELF);
         List<byte[]> archives = new ArrayList<>();
@@ -689,7 +694,7 @@ class EmrClusterStorageTest {
             archives.add(streaming.<InputStream>getArgument(0).readAllBytes());
             return copy;
         });
-        when(docker.copyArchiveToContainerCmd("c-1")).thenReturn(copy);
+        when(docker.copyArchiveToContainerCmd(container)).thenReturn(copy);
         return archives;
     }
 
@@ -3412,8 +3417,7 @@ class EmrClusterStorageTest {
                 "  [ -z \"$FLOCI_HDFS_SITE\" ] || printf '%s\\n'"
                         + " '<configuration xmlns:xi=\"http://www.w3.org/2001/XInclude\">'  \"$FLOCI_HDFS_SITE\""
                         + " '</configuration>' > /tmp/floci-metastore-conf/hdfs-site.xml || exit",
-                "fi",
-                "exec setpriv "))
+                "  if [ -f /usr/share/aws/emr/security/conf/hive-ssl.xml ]; then"))
                 && entrypoint.get(2).contains(
                 "cd /tmp; LOGS_DIR=/tmp/floci-hive-logs HADOOP_CONF_DIR=/tmp/floci-metastore-conf"
                         + " hive --service metastore -p 9083"
@@ -3426,6 +3430,15 @@ class EmrClusterStorageTest {
                 && entrypoint.get(2).contains("until (exec 3<>/dev/tcp/127.0.0.1/9083) 2>/dev/null; do "
                         + "[ \"$(jobs -rp | wc -l)\" = $n ] || exit 1; sleep 0.2; done; "
                         + "fi; if [ -n \"$FLOCI_YARN_MEMORY_MB\" ]; then")));
+        // Where the node holds the TLS settings of the cluster's Hive, it reads them, after the image's hive-site.xml,
+        // from a copy of Hive's configuration of its own, as Hive's runs do, its hive-site still winning as --hiveconf
+        // settings.
+        verify(spec).withEntrypoint(argThat(entrypoint -> entrypoint.get(2).contains(String.join("\n",
+                "  if [ -f /usr/share/aws/emr/security/conf/hive-ssl.xml ]; then",
+                EmrServerlessSparkRunner.hiveConfCopy("    ", "/tmp/floci-metastore-hive-conf", ""),
+                "  fi",
+                "fi",
+                "exec setpriv "))));
 
         // A table's location in S3 is the metastore's to look at, with S3A, so it too leaves Hive one SDK first, as
         // root, which owns Hive's lib folder.
@@ -3463,7 +3476,7 @@ class EmrClusterStorageTest {
         // No trino-exchange-manager, so no exchange manager, as on EMR.
         verify(trinoSpec, never()).withEnv(eq(EmrTrino.EXCHANGE_VARIABLE), anyString());
         verify(trinoSpec).withEnv(EmrTrino.CATALOG_PREFIX + "hive", EmrQueryEngine.properties(EmrTrino.catalog("hive",
-                Map.of(), "localhost", "http://host.docker.internal:4566", "us-east-1")));
+                Map.of(), "localhost", false, "http://host.docker.internal:4566", "us-east-1")));
         verify(trinoSpec).withEntrypoint(List.of("/bin/bash", "-c", EmrTrino.ENTRYPOINT));
         verify(trinoSpec).withJavaTrustStore();
         verify(trinoSpec).withLabels(argThat(labels ->
@@ -3581,7 +3594,7 @@ class EmrClusterStorageTest {
         verify(trinoSpec).withEnv(EmrTrino.NODE_VARIABLE, "node.internal-address=" + CORE_HOST);
         verify(trinoSpec).withEnv(EmrTrino.NODE_VARIABLE, "node.internal-address=" + TASK_HOST);
         verify(trinoSpec, times(2)).withEnv(EmrTrino.CATALOG_PREFIX + "hive", EmrQueryEngine.properties(
-                EmrTrino.catalog("hive", Map.of(), HOST, "http://host.docker.internal:4566", "us-east-1")));
+                EmrTrino.catalog("hive", Map.of(), HOST, false, "http://host.docker.internal:4566", "us-east-1")));
         // Each with a session of its own for the cluster's role, and waited for as the coordinator is.
         verify(trinoSpec).withEnv(List.of("AWS_ACCESS_KEY_ID=ASIACOREWORKER"));
         assertFalse(stubs.asked().get(coreWorker).isEmpty());
@@ -3960,6 +3973,48 @@ class EmrClusterStorageTest {
     }
 
     // A cluster whose Trino runs up to maxWorkers workers, each container getting 1024 MB.
+    @Test
+    void trinosCoordinatorAndWorkersReachAMetastoreServingTlsTrustingThePrimaryNodesCertificateChain() {
+        WorkerStubs stubs = trinoAndWorkersStart(coreName, taskName);
+        certificatesCopiedBeforeStart("c-6");
+        ContainerBuilder.Builder trinoSpec = stubs.trino().spec();
+        ClusterStorage.Yarn yarn = TWO_NODES.withTls(new ClusterStorage.Tls(
+                "arn:aws:s3:::certificates/artifacts/certs.zip", Map.of(), Map.of()));
+        ClusterStorage.HiveMetastore metastore = new ClusterStorage.HiveMetastore("arn:aws:iam::123456789012:role/r",
+                Map.of(), new ClusterStorage.QueryEngine(EmrTrino.ENGINE, "trinodb/trino:446", 2048, Map.of(), true,
+                        Map.of(), Map.of(), Map.of(), Map.of(), null, Map.of(), null, 4, 1024, null));
+
+        ticking.hdfs("j-1", "123456789012", "us-east-1", HOST, IMAGE, "floci-network", metastore, () -> yarn,
+                NOT_STOPPED);
+
+        // The coordinator and each worker hold the chain of the cluster's certificates, the zip file's own, which the
+        // catalogs on the metastore trust, the coordinator's at localhost, each worker's at the primary node.
+        String chain = EmrCertificateFixtures.certificateFiles().get(EmrTlsCertificates.CERTIFICATE_CHAIN);
+        verify(trinoSpec, times(3)).withEnv(EmrQueryEngine.METASTORE_CA_VARIABLE, chain);
+        verify(trinoSpec).withEnv(EmrTrino.CATALOG_PREFIX + "hive", EmrQueryEngine.properties(EmrTrino.catalog("hive",
+                Map.of(), "localhost", true, "http://host.docker.internal:4566", "us-east-1")));
+        verify(trinoSpec, times(2)).withEnv(EmrTrino.CATALOG_PREFIX + "hive", EmrQueryEngine.properties(
+                EmrTrino.catalog("hive", Map.of(), HOST, true, "http://host.docker.internal:4566", "us-east-1")));
+    }
+
+    @Test
+    void trinoOnAClusterWithoutCertificatesReachesItsMetastoreWithoutTlsAndNamesNoChainItHasNot() {
+        TrinoStubs trino = trinoStarts(ContainerStorageHelper.dockerName(config, "emr-j-1-trino"));
+        when(lifecycle.createAndStart(any())).thenReturn(new ContainerLifecycleManager.ContainerInfo("c-6", Map.of()),
+                new ContainerLifecycleManager.ContainerInfo("t-1", Map.of()));
+        ClusterStorage.HiveMetastore metastore = new ClusterStorage.HiveMetastore("arn:aws:iam::123456789012:role/r",
+                Map.of(), new ClusterStorage.QueryEngine(EmrTrino.ENGINE, "trinodb/trino:446", 2048, Map.of(), true,
+                        Map.of(), Map.of(), Map.of(), Map.of(), null, Map.of(), null, 0, 1024, null));
+
+        ticking.hdfs("j-1", "123456789012", "us-east-1", HOST, IMAGE, "floci-network", metastore, null, NOT_STOPPED);
+
+        // Its catalogs name no certificate file the container would not hold, which Trino would not start without.
+        verify(trino.spec(), never()).withEnv(eq(EmrQueryEngine.METASTORE_CA_VARIABLE), anyString());
+        verify(trino.spec()).withEnv(EmrTrino.CATALOG_PREFIX + "hive", EmrQueryEngine.properties(
+                EmrTrino.catalog("hive", Map.of(), "localhost", false, "http://host.docker.internal:4566",
+                        "us-east-1")));
+    }
+
     private static ClusterStorage.HiveMetastore trinoWithWorkers(int maxWorkers) {
         return new ClusterStorage.HiveMetastore("arn:aws:iam::123456789012:role/r", Map.of(),
                 new ClusterStorage.QueryEngine(EmrTrino.ENGINE, "trinodb/trino:446", 2048, Map.of(), Map.of(),

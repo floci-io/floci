@@ -327,14 +327,26 @@ each property's name and value on lines of their own, as those commands take the
 takes those two files. From `emr-6.9.0` its HiveServer2 serves TLS, as the Release Guide has it from that release, on
 its Thrift port, 10000, and on 10001 where it serves HTTP, and from `emr-7.3.0` its web UI on 10002 too, as the guide's
 table lists them: its `hive-site` gets `hive.server2.use.SSL` and, from `emr-7.3.0`, `hive.server2.webui.use.ssl`
-`true`, under the cluster's own, and the server reads the primary node's key store from a `hiveserver2-ssl.xml` beside
+`true`, under the cluster's own, and the server reads the primary node's key store from a `hive-ssl.xml` beside
 `ssl-server.xml`, which its own `hive-site.xml` includes. A step connects to it with the guide's JDBC URL, which adds
 `ssl=true;sslTrustStore=TRUSTSTORE_PATH;trustStorePassword=TRUSTSTORE_PASSWORD`, the trust store and its password read
 as above, and Hue's Hive editor reaches it over TLS, taking its certificate as it is, as Hue takes those of the
-cluster's other servers. Certificates that EMR makes itself (`EMR`) or that a Java class of the customer's provides
-(`Custom`) are not made, so a cluster with them has Spark's AES and no TLS. The TLS of the other endpoints certificates
-are for, Spark's own UI on port 4440 among them, is not applied; the endpoints that use SASL also need Kerberos, which
-Floci does not run.
+cluster's other servers. From `emr-7.3.0` its Hive metastore serves TLS too, on its port, 9083, as the guide's table
+lists it from that release: its `hive-site` gets `hive.metastore.use.SSL` `true`, under the cluster's own, and the
+metastore reads, from the same `hive-ssl.xml`, which its Hive configuration includes after the image's `hive-site.xml`,
+`keystore-thrift.jks`, a copy of the key store in the same folder, the file the Release Guide has Spark trust. Its
+clients trust that copy: Hive's steps and its HiveServer2 through the same file, and from `emr-7.4.0` the cluster's
+Spark, whose steps, sessions and notebook executions get `spark.hadoop.hive.metastore.use.SSL` `true` and
+`spark.hadoop.hive.metastore.truststore.path` `/usr/share/aws/emr/security/conf/keystore-thrift.jks` in their
+`spark-defaults`, under the cluster's own, where the metastore serves TLS. On `emr-7.3.0` they do not, as the Release
+Guide's notes for that release alone have a cluster set them itself ("If you don't use Kerberos authentication, you must
+configure Spark to use SSL"), which its `spark-defaults` can do. The catalogs of the cluster's Trino on the metastore
+reach it over TLS, each Trino container trusting the zip file's `certificateChain.pem`. PrestoDB has no TLS client for a
+metastore, so on a cluster whose Presto Floci runs the metastore serves plain Thrift, as it does on a cluster with
+Trino alone from `emr-7.14.0`, whose nodes get no certificates, as it runs no YARN. Certificates that EMR makes itself
+(`EMR`) or that a Java class of the customer's provides (`Custom`) are not made, so a cluster with them has Spark's AES
+and no TLS. The TLS of the other endpoints certificates are for, Spark's own UI on port 4440 among them, is
+not applied; the endpoints that use SASL also need Kerberos, which Floci does not run.
 A cluster made with `RunJobFlow`'s uniform form, `MasterInstanceType`, `SlaveInstanceType` and `InstanceCount` in place
 of `InstanceGroups` or `InstanceFleets`, gets the instance groups that form describes: "If the value is 1, the same
 instance serves as both the master and core and task node. If the value is greater than 1, one instance is the master

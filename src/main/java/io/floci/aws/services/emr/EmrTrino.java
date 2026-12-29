@@ -91,6 +91,11 @@ final class EmrTrino implements EmrQueryEngine {
      */
     static final String EXCHANGE_HDFS_CONFIG = "/etc/trino/exchange-core-site.xml";
     /**
+     * The certificate chain of the cluster's certificates, which the entrypoint writes from the variable where the
+     * cluster's metastore serves TLS, and which the catalogs on it trust ({@link #catalog}).
+     */
+    static final String METASTORE_CA = "/etc/trino/floci-metastore-ca.pem";
+    /**
      * The property of Trino's {@code config.properties} that holds the secret its nodes sign their requests to each
      * other with, which Trino needs with authentication on and every node shares.
      */
@@ -101,7 +106,8 @@ final class EmrTrino implements EmrQueryEngine {
      * A Trino container's entrypoint, the coordinator's or a worker's: its configuration, as Floci gives it, the
      * cluster's shared secret in it ({@link #config}); the cluster's node and log properties after those of its image's
      * own files, which a property given twice takes the later of, so an image of the cluster's own keeps its settings;
-     * its exchange manager and password authenticator, where the cluster gives them; and the catalogs Floci gives it
+     * its exchange manager and password authenticator, where the cluster gives them; the certificate chain its catalogs
+     * trust in the cluster's metastore, where that serves TLS ({@link #METASTORE_CA}); and the catalogs Floci gives it
      * alone, as EMR's Trino has the catalogs the cluster configures; then Trino, as its image starts it. Where
      * {@code node.properties} gives the node no id, its image names it after its host, the node's, whose dots Trino
      * refuses in a node's id, so Floci names it with hyphens instead.
@@ -116,6 +122,8 @@ final class EmrTrino implements EmrQueryEngine {
             + EXCHANGE_HDFS_CONFIG + "; }; }"
             + " && { [ -z \"$" + PASSWORD_AUTHENTICATOR_VARIABLE + "\" ] || printf '%s\\n' \"$"
             + PASSWORD_AUTHENTICATOR_VARIABLE + "\" > /etc/trino/password-authenticator.properties; }"
+            + " && { [ -z \"$" + METASTORE_CA_VARIABLE + "\" ] || printf '%s\\n' \"$" + METASTORE_CA_VARIABLE + "\" > "
+            + METASTORE_CA + "; }"
             + " && rm -f /etc/trino/catalog/*.properties"
             + " && for catalog in ${!" + CATALOG_PREFIX + "@}; do printf '%s\\n' \"${!catalog}\""
             + " > \"/etc/trino/catalog/${catalog#" + CATALOG_PREFIX + "}.properties\" || exit; done"
@@ -327,11 +335,13 @@ final class EmrTrino implements EmrQueryEngine {
      */
     @Override
     public Map<String, Map<String, String>> catalogs(Map<String, Map<String, String>> connectors,
-                                                     String metastoreHost, String endpoint, String region) {
+                                                     String metastoreHost, boolean metastoreTls, String endpoint,
+                                                     String region) {
         Map<String, Map<String, String>> catalogs = new LinkedHashMap<>();
-        catalogs.put(HIVE, catalog(HIVE, connectors.getOrDefault(HIVE, Map.of()), metastoreHost, endpoint, region));
+        catalogs.put(HIVE, catalog(HIVE, connectors.getOrDefault(HIVE, Map.of()), metastoreHost, metastoreTls,
+                endpoint, region));
         connectors.forEach((name, classification) -> catalogs.computeIfAbsent(name,
-                catalog -> catalog(catalog, classification, metastoreHost, endpoint, region)));
+                catalog -> catalog(catalog, classification, metastoreHost, metastoreTls, endpoint, region)));
         return catalogs;
     }
 
@@ -339,7 +349,9 @@ final class EmrTrino implements EmrQueryEngine {
      * A catalog: the connector of its name, as the Release Guide's Delta Lake tutorial gives {@code delta} no
      * {@code connector.name} of its own; for {@code hive}, {@code delta}, {@code hudi} and {@code iceberg}, the
      * cluster's metastore on the primary node, at {@code metastoreHost}, {@code localhost} for the coordinator beside
-     * it and the primary node's host for a worker, or Floci's Glue where the classification says
+     * it and the primary node's host for a worker, over TLS where it serves it ({@code metastoreTls}), trusting the
+     * cluster's certificate chain ({@link #METASTORE_CA}), as Trino's Thrift client checks no host name, so
+     * {@code localhost} does, or Floci's Glue where the classification says
      * {@code glue} ({@code hive.metastore}, or Iceberg's {@code iceberg.catalog.type}), and Floci's S3 at
      * {@code endpoint} in {@code region}, by path, with the HDFS of the cluster's warehouse through Hadoop's file
      * system; for {@code delta}, writes to S3, which the tutorial makes with only a metastore configured; and the
@@ -347,7 +359,7 @@ final class EmrTrino implements EmrQueryEngine {
      * as neither file system has a setting for a session's token.
      */
     static Map<String, String> catalog(String name, Map<String, String> classification, String metastoreHost,
-                                       String endpoint, String region) {
+                                       boolean metastoreTls, String endpoint, String region) {
         Map<String, String> catalog = new LinkedHashMap<>();
         catalog.put("connector.name", CONNECTORS.getOrDefault(name, name));
         if (LAKES.contains(name)) {
@@ -359,6 +371,10 @@ final class EmrTrino implements EmrQueryEngine {
                 catalog.put("hive.metastore.glue.endpoint-url", endpoint);
             } else if (type == null || "thrift".equalsIgnoreCase(type) || "hive_metastore".equalsIgnoreCase(type)) {
                 catalog.put(METASTORE_URI, "thrift://" + metastoreHost + ":" + EmrClusterStorage.HIVE_METASTORE_PORT);
+                if (metastoreTls) {
+                    catalog.put("hive.metastore.thrift.client.ssl.enabled", "true");
+                    catalog.put("hive.metastore.thrift.client.ssl.trust-certificate", METASTORE_CA);
+                }
             }
             catalog.put("fs.native-s3.enabled", "true");
             catalog.put("fs.hadoop.enabled", "true");
