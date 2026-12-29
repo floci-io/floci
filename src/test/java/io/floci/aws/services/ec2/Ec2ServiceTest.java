@@ -61,6 +61,7 @@ import io.floci.aws.services.ec2.model.TransitGatewayVpcAttachmentOptions;
 import io.floci.aws.services.ec2.model.UserIdGroupPair;
 import io.floci.aws.services.ec2.model.Volume;
 import io.floci.aws.services.ec2.model.VolumeAttachment;
+import io.floci.aws.services.ec2.model.VolumeModification;
 import io.floci.aws.services.ec2.model.Vpc;
 import io.floci.aws.services.ec2.model.VpcCidrBlockAssociation;
 import io.floci.aws.services.ec2.model.VpcEndpoint;
@@ -1576,6 +1577,37 @@ class Ec2ServiceTest {
         assertEquals(expected, types);
     }
 
+    /**
+     * A gp2 volume holds its baseline as its IOPS, 3 per GiB between 100 and 16,000, as AWS describes one (the
+     * evaluation suite's untyped 1 and 40 GiB volumes read back with 100 and 120), at the size and type ModifyVolume
+     * gives it too.
+     */
+    @Test
+    void aGp2VolumeHoldsItsBaselineIopsAtItsSize() {
+        Ec2Service service = tagTestService(new InMemoryStorageFactory());
+
+        Volume untyped = service.createVolume("us-east-1", "us-east-1a", null, 1, false, 0, null, null, List.of());
+        Volume large = service.createVolume("us-east-1", "us-east-1a", null, 40, false, 0, null, null, List.of());
+        Volume largest = service.createVolume("us-east-1", "us-east-1a", "gp2", 6000, false, 0, null, null,
+                List.of());
+        Volume retyped = service.createVolume("us-east-1", "us-east-1a", "gp3", 50, false, 0, null, null,
+                List.of());
+        assertEquals(100, untyped.getIops());
+        assertEquals(120, large.getIops());
+        assertEquals(16000, largest.getIops());
+
+        VolumeModification grown = service.modifyVolume("us-east-1", large.getVolumeId(), 100, null, null, null,
+                null, false);
+        service.modifyVolume("us-east-1", retyped.getVolumeId(), null, "gp2", null, null, null, false);
+
+        assertEquals(120, grown.getOriginalIops());
+        assertEquals(300, grown.getTargetIops());
+        assertEquals(300, service.describeVolumes("us-east-1", List.of(large.getVolumeId()), Map.of())
+                .getFirst().getIops());
+        assertEquals(150, service.describeVolumes("us-east-1", List.of(retyped.getVolumeId()), Map.of())
+                .getFirst().getIops());
+    }
+
     /** A gp3 volume created without IOPS reports AWS's baseline, 3000 IOPS and 125 MiB/s (measured); given ones stay. */
     @Test
     void aGp3VolumeCreatedWithoutIopsReportsTheBaseline() {
@@ -1590,7 +1622,7 @@ class Ec2ServiceTest {
         assertEquals(125, baseline.getThroughput());
         assertEquals(4000, provisioned.getIops());
         assertEquals(250, provisioned.getThroughput());
-        assertEquals(0, gp2.getIops());
+        assertEquals(100, gp2.getIops());
     }
 
     @Test
