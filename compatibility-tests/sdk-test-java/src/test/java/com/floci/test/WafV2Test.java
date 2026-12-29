@@ -115,6 +115,18 @@ class WafV2Test {
     }
 
     @Test
+    @Order(4)
+    void getWebAclRejectsIpSetArn() {
+        assertThatThrownBy(() -> waf.getWebACL(r -> r.arn(ipSetArn)))
+                .isInstanceOfSatisfying(Wafv2Exception.class, error -> {
+                    assertThat(error.statusCode()).isEqualTo(400);
+                    assertThat(error.awsErrorDetails().errorCode()).isEqualTo("AccessDeniedException");
+                    assertThat(error.awsErrorDetails().errorMessage())
+                            .isEqualTo("Invalid ARN provided for GetWebACLRequest " + ipSetArn);
+                });
+    }
+
+    @Test
     void getRuleGroupByArn() {
         String name = TestFixtures.uniqueName("waf-group");
         RuleGroupSummary group = waf.createRuleGroup(r -> r.name(name).scope(Scope.REGIONAL).capacity(10L)

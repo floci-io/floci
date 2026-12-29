@@ -50,6 +50,7 @@ class WafV2RegionScopingIntegrationTest {
                     .body("WebACLs.Name", not(hasItem(name)));
             nonexistent(waf("GetWebACL", OTHER, byId + "}"));
             invalidArn("GetWebACL", OTHER, arn);
+            invalidArn("GetWebACL", OTHER, arn.replace("/webacl/", "/ipset/"));
             nonexistent(waf("DeleteWebACL", OTHER, byId + ",\"LockToken\":\"" + lockToken + "\"}"));
             nonexistent(waf("ListTagsForResource", OTHER, "{\"ResourceARN\":\"" + arn + "\"}"));
             nonexistent(waf("PutLoggingConfiguration", OTHER, "{\"LoggingConfiguration\":{\"ResourceArn\":\""
