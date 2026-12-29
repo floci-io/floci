@@ -16,6 +16,7 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
+import io.floci.aws.core.common.StripedLocks;
 import io.floci.aws.core.common.XmlCharacters;
 import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.resource.ResourceProvider;
@@ -104,6 +105,7 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
     private final StorageBackend<String, Map<String, Long>> dedupStore;
     private final StorageBackend<String, Map<String, Map<String, String>>> dedupIdentityStore;
     private final ConcurrentHashMap<String, GuardedMessageQueue> messagesByQueue = new ConcurrentHashMap<>();
+    private final StripedLocks attributeLocks = new StripedLocks(256);
     private final ConcurrentHashMap<String, AtomicLong> queueLocks = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, RedrivePolicy> redrivePolicyCache = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, ConcurrentHashMap<String, Instant>> deduplicationCache = new ConcurrentHashMap<>();
@@ -2237,8 +2239,16 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
                 clearFifoDeduplicationCacheOnPurge ? " (dedup cache cleared)" : "", queueUrl);
     }
 
-    public synchronized void setQueueAttributes(String queueUrl, Map<String, String> attributes, String region) {
+    public void setQueueAttributes(String queueUrl, Map<String, String> attributes, String region) {
         String storageKey = regionKey(region, queueUrl);
+        synchronized (attributeLocks.lockFor(storageKey)) {
+            updateQueueAttributes(storageKey, attributes, region);
+        }
+        getOrCreateQueue(storageKey).activity().accessed();
+        LOG.infov("Updated attributes for queue: {0}", queueUrl);
+    }
+
+    private void updateQueueAttributes(String storageKey, Map<String, String> attributes, String region) {
         Queue queue = queueStore.get(storageKey)
                 .orElseThrow(() -> new AwsException("AWS.SimpleQueueService.NonExistentQueue",
                         "The specified queue does not exist.", 400));
@@ -2263,8 +2273,6 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
         redrivePolicyCache.remove(storageKey);
         queue.setLastModifiedTimestamp(Instant.now());
         queueStore.put(storageKey, queue);
-        getOrCreateQueue(storageKey).activity().accessed();
-        LOG.infov("Updated attributes for queue: {0}", queueUrl);
     }
 
     private static void validateFifoThroughput(Queue queue, Map<String, String> updates) {
@@ -2272,20 +2280,26 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
                 || (!updates.containsKey("DeduplicationScope") && !updates.containsKey("FifoThroughputLimit"))) {
             return;
         }
-        // CloudFormation restores an absent setting with an empty value on rollback.
         Map<String, String> current = queue.getAttributes();
-        String scope = updates.getOrDefault("DeduplicationScope", current.get("DeduplicationScope"));
-        if (scope != null && !scope.isEmpty() && !"queue".equals(scope) && !"messageGroup".equals(scope)) {
-            throw new InvalidFifoAttributeException("DeduplicationScope", "not a supported value.");
-        }
-        String limit = updates.getOrDefault("FifoThroughputLimit", current.get("FifoThroughputLimit"));
-        if (limit != null && !limit.isEmpty() && !"perQueue".equals(limit) && !"perMessageGroupId".equals(limit)) {
-            throw new InvalidFifoAttributeException("FifoThroughputLimit", "not a supported value.");
-        }
+        String scope = fifoSetting(current, updates, "DeduplicationScope", Set.of("queue", "messageGroup"));
+        String limit = fifoSetting(current, updates, "FifoThroughputLimit", Set.of("perQueue", "perMessageGroupId"));
         if ("perMessageGroupId".equals(limit) && !"messageGroup".equals(scope)) {
             throw new InvalidFifoAttributeException("FifoThroughputLimit",
                     "To set FifoThroughputLimit to perMessageGroupId, the DeduplicationScope must be messageGroup.");
         }
+    }
+
+    private static String fifoSetting(Map<String, String> current, Map<String, String> updates,
+                                      String name, Set<String> allowed) {
+        String value = updates.getOrDefault(name, current.get(name));
+        // CloudFormation restores an absent setting with an empty value on rollback.
+        if (value == null || value.isEmpty()) {
+            return null;
+        }
+        if (!allowed.contains(value)) {
+            throw new InvalidFifoAttributeException(name, "not a supported value.");
+        }
+        return value;
     }
 
     private static final class InvalidFifoAttributeException extends AwsException {
