@@ -35,6 +35,7 @@ import java.util.zip.GZIPOutputStream;
 
 import static io.floci.aws.services.redshift.RedshiftConnections.waitForConnection;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
@@ -1000,6 +1001,213 @@ class RedshiftInterceptorDockerNightlyIntegrationTest {
             } finally {
                 s.execute("DROP FUNCTION IF EXISTS " + fnName + "(DATE)");
                 s.execute("DROP PROCEDURE IF EXISTS " + procName + "(DATE, TIMESTAMP, BIGINT)");
+            }
+        }
+    }
+
+    @Test
+    void supportsQualifyClauseInSimpleAndExtendedQuery() throws Exception {
+        for (String url : List.of(simpleQueryJdbcUrl(sharedCluster), namedPreparedJdbcUrl(sharedCluster))) {
+            try (Connection c = waitForConnection(url, "admin", "Secret123")) {
+                assertQualifyQueries(c);
+            }
+        }
+    }
+
+    private static void assertQualifyQueries(Connection c) throws Exception {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String src = "q_events_" + suffix;
+        String ctas = "q_dedup_" + suffix;
+        String ins = "q_ins_" + suffix;
+        try (Statement s = c.createStatement()) {
+            s.execute("CREATE TEMP TABLE " + src + " (id INT, grp TEXT, ts INT, amt INT)");
+            s.execute("INSERT INTO " + src + " VALUES "
+                    + "(1, 'a', 1, 10), (1, 'a', 2, 20), (2, 'a', 3, 5), "
+                    + "(3, 'b', 1, 30), (3, 'b', 4, 40), (4, 'b', 2, 15)");
+
+            try (ResultSet rs = s.executeQuery(
+                    "SELECT id, amt FROM " + src
+                            + " QUALIFY ROW_NUMBER() OVER (PARTITION BY id ORDER BY ts DESC) = 1"
+                            + " ORDER BY id")) {
+                assertEquals(2, rs.getMetaData().getColumnCount());
+                assertEquals("id", rs.getMetaData().getColumnLabel(1));
+                assertEquals("amt", rs.getMetaData().getColumnLabel(2));
+                assertTrue(rs.next());
+                assertEquals(1, rs.getInt(1));
+                assertEquals(20, rs.getInt(2));
+                assertTrue(rs.next());
+                assertEquals(2, rs.getInt(1));
+                assertEquals(5, rs.getInt(2));
+                assertTrue(rs.next());
+                assertEquals(3, rs.getInt(1));
+                assertEquals(40, rs.getInt(2));
+                assertTrue(rs.next());
+                assertEquals(4, rs.getInt(1));
+                assertEquals(15, rs.getInt(2));
+                assertFalse(rs.next());
+            }
+
+            try (ResultSet rs = s.executeQuery(
+                    "SELECT id, amt, ROW_NUMBER() OVER (PARTITION BY id ORDER BY ts DESC) AS rn FROM " + src
+                            + " QUALIFY rn = 1 ORDER BY id")) {
+                assertEquals(3, rs.getMetaData().getColumnCount());
+                assertEquals("rn", rs.getMetaData().getColumnLabel(3));
+                int count = 0;
+                while (rs.next()) {
+                    assertEquals(1, rs.getInt(3));
+                    count++;
+                }
+                assertEquals(4, count);
+            }
+
+            try (ResultSet rs = s.executeQuery(
+                    "SELECT * FROM " + src
+                            + " QUALIFY ROW_NUMBER() OVER (PARTITION BY grp ORDER BY amt DESC) = 1"
+                            + " ORDER BY grp")) {
+                assertEquals(4, rs.getMetaData().getColumnCount());
+                assertTrue(rs.next());
+                assertEquals(1, rs.getInt("id"));
+                assertEquals(20, rs.getInt("amt"));
+                assertTrue(rs.next());
+                assertEquals(3, rs.getInt("id"));
+                assertEquals(40, rs.getInt("amt"));
+                assertFalse(rs.next());
+            }
+
+            try (ResultSet rs = s.executeQuery(
+                    "SELECT id, SUM(amt) AS total FROM " + src
+                            + " WHERE ts >= 1 GROUP BY id HAVING SUM(amt) >= 15"
+                            + " QUALIFY RANK() OVER (ORDER BY SUM(amt) DESC) = 1 LIMIT 1")) {
+                assertTrue(rs.next());
+                assertEquals(3, rs.getInt(1));
+                assertEquals(70, rs.getInt(2));
+                assertFalse(rs.next());
+            }
+
+            try (ResultSet rs = s.executeQuery(
+                    "WITH ranked AS (SELECT id, amt FROM " + src
+                            + " QUALIFY ROW_NUMBER() OVER (PARTITION BY id ORDER BY ts DESC) = 1)"
+                            + " SELECT count(*) FROM ranked")) {
+                assertTrue(rs.next());
+                assertEquals(4, rs.getInt(1));
+            }
+
+            try (ResultSet rs = s.executeQuery(
+                    "SELECT count(*) FROM (SELECT id FROM " + src
+                            + " QUALIFY ROW_NUMBER() OVER (PARTITION BY grp ORDER BY ts DESC) = 1) sub")) {
+                assertTrue(rs.next());
+                assertEquals(2, rs.getInt(1));
+            }
+
+            s.execute("CREATE TEMP TABLE " + ctas + " AS SELECT id, amt FROM " + src
+                    + " QUALIFY ROW_NUMBER() OVER (PARTITION BY id ORDER BY ts DESC) = 1");
+            try (ResultSet rs = s.executeQuery("SELECT count(*) FROM " + ctas)) {
+                assertTrue(rs.next());
+                assertEquals(4, rs.getInt(1));
+            }
+
+            s.execute("CREATE TEMP TABLE " + ins + " (id INT, amt INT)");
+            s.execute("INSERT INTO " + ins + " SELECT id, amt FROM " + src
+                    + " QUALIFY ROW_NUMBER() OVER (PARTITION BY id ORDER BY ts DESC) = 1");
+            try (ResultSet rs = s.executeQuery("SELECT count(*) FROM " + ins)) {
+                assertTrue(rs.next());
+                assertEquals(4, rs.getInt(1));
+            }
+
+            try (ResultSet rs = s.executeQuery(
+                    "SELECT * FROM (SELECT id, amt FROM " + src + ") s"
+                            + " QUALIFY ROW_NUMBER() OVER (PARTITION BY s.id ORDER BY s.amt DESC) = 1"
+                            + " ORDER BY id")) {
+                assertEquals(2, rs.getMetaData().getColumnCount());
+                assertTrue(rs.next());
+                assertEquals(1, rs.getInt("id"));
+                assertEquals(20, rs.getInt("amt"));
+            }
+
+            try (ResultSet rs = s.executeQuery(
+                    "SELECT s.* FROM (SELECT id, amt FROM " + src + ") s"
+                            + " QUALIFY ROW_NUMBER() OVER (PARTITION BY s.id ORDER BY s.amt DESC) = 1"
+                            + " ORDER BY id")) {
+                assertEquals(2, rs.getMetaData().getColumnCount());
+                assertTrue(rs.next());
+                assertEquals(1, rs.getInt("id"));
+                assertEquals(20, rs.getInt("amt"));
+            }
+
+            try (ResultSet rs = s.executeQuery(
+                    "WITH c AS (SELECT id, amt FROM " + src + ") SELECT * FROM c"
+                            + " QUALIFY ROW_NUMBER() OVER (PARTITION BY id ORDER BY amt DESC) = 1")) {
+                assertEquals(2, rs.getMetaData().getColumnCount());
+                int count = 0;
+                while (rs.next()) {
+                    count++;
+                }
+                assertEquals(4, count);
+            }
+
+            try (ResultSet rs = s.executeQuery(
+                    "SELECT DISTINCT t.grp FROM " + src + " t"
+                            + " QUALIFY ROW_NUMBER() OVER (PARTITION BY t.id ORDER BY t.ts DESC) = 1"
+                            + " ORDER BY t.grp")) {
+                assertTrue(rs.next());
+                assertEquals("a", rs.getString(1));
+                assertTrue(rs.next());
+                assertEquals("b", rs.getString(1));
+                assertFalse(rs.next());
+            }
+
+            try (ResultSet rs = s.executeQuery(
+                    "SELECT DISTINCT ON (t.grp) t.grp, t.id FROM " + src + " t"
+                            + " QUALIFY ROW_NUMBER() OVER (PARTITION BY t.id ORDER BY t.ts DESC) = 1"
+                            + " ORDER BY t.grp, t.amt DESC")) {
+                assertTrue(rs.next());
+                assertEquals("a", rs.getString(1));
+                assertEquals(1, rs.getInt(2));
+                assertTrue(rs.next());
+                assertEquals("b", rs.getString(1));
+                assertEquals(3, rs.getInt(2));
+                assertFalse(rs.next());
+            }
+
+            try (ResultSet rs = s.executeQuery(
+                    "SELECT id FROM " + src
+                            + " WINDOW w AS (PARTITION BY grp ORDER BY amt DESC)"
+                            + " QUALIFY ROW_NUMBER() OVER w = 1 ORDER BY id")) {
+                assertTrue(rs.next());
+                assertEquals(1, rs.getInt(1));
+                assertTrue(rs.next());
+                assertEquals(3, rs.getInt(1));
+                assertFalse(rs.next());
+            }
+
+            try (ResultSet rs = s.executeQuery(
+                    "SELECT id FROM " + src + " WHERE grp = 'a'"
+                            + " QUALIFY ROW_NUMBER() OVER (PARTITION BY id ORDER BY ts DESC) = 1"
+                            + " UNION ALL SELECT id FROM " + src + " WHERE grp = 'b'"
+                            + " QUALIFY ROW_NUMBER() OVER (PARTITION BY id ORDER BY ts DESC) = 1"
+                            + " ORDER BY id")) {
+                int count = 0;
+                while (rs.next()) {
+                    count++;
+                }
+                assertEquals(4, count);
+            }
+
+            String view = "q_view_" + suffix;
+            s.execute("CREATE TEMP VIEW " + view + " AS SELECT id, amt FROM " + src
+                    + " QUALIFY ROW_NUMBER() OVER (PARTITION BY id ORDER BY ts DESC) = 1");
+            try (ResultSet rs = s.executeQuery("SELECT count(*) FROM " + view)) {
+                assertTrue(rs.next());
+                assertEquals(4, rs.getInt(1));
+            }
+
+            String qCol = "q_col_" + suffix;
+            s.execute("CREATE TEMP TABLE " + qCol + " (id INT, qualify INT)");
+            s.execute("INSERT INTO " + qCol + " VALUES (1, 1), (2, 0)");
+            try (ResultSet rs = s.executeQuery("SELECT id FROM " + qCol + " WHERE qualify = 1")) {
+                assertTrue(rs.next());
+                assertEquals(1, rs.getInt(1));
+                assertFalse(rs.next());
             }
         }
     }
