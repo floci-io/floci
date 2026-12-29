@@ -326,6 +326,15 @@ full compatibility with an AWS group that has an active transformer.
 See [Metric-filter contract verification](cloudwatch-metric-filters-verification.md) for the
 scenarios tagged **Verified on Live AWS**, the recorded fixtures and their evidence boundaries.
 
+### Log ingestion metrics
+
+CloudWatch Logs publishes `IncomingLogEvents` in `AWS/Logs` once a minute. Use the `Sum` statistic
+with the `LogGroupName` dimension for a single group, or omit dimensions for the account total in
+the Region. Floci counts accepted events in their ingestion minute, regardless of the timestamps
+in the messages. A minute without uploads produces no sample. Pending counts are held in memory
+until publication. Set `FLOCI_SERVICES_CLOUDWATCHLOGS_CLOUDWATCH_METRICS_ENABLED=false` to disable
+publication. [AWS metric reference](https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/CloudWatch-Logs-Monitoring-CloudWatch-Metrics.html)
+
 ### Logs Insights {#logs-insights}
 
 `StartQuery` accepts log group names and canonical log group ARNs in `logGroupIdentifiers`.
@@ -402,6 +411,7 @@ given rather than by omitting it, which is what its SDK paginators expect.
 | `FLOCI_SERVICES_CLOUDWATCHLOGS_ENABLED` | `true` | Enable or disable the CloudWatch Logs service |
 | `FLOCI_SERVICES_CLOUDWATCHLOGS_MAX_EVENTS_PER_QUERY` | `10000` | Maximum events returned per `FilterLogEvents` / `GetLogEvents` call, and the upper bound for a Logs Insights `limit` |
 | `FLOCI_SERVICES_CLOUDWATCHLOGS_QUERY_COMPLETION_DELAY_MS` | `0` | Artificial Logs Insights query delay. With `0` a query completes immediately. A positive value emulates the real asynchronous lifecycle (`Running` → `Complete` after the delay), which also makes `StopQuery` on a still-running query return `success=true` |
+| `FLOCI_SERVICES_CLOUDWATCHLOGS_CLOUDWATCH_METRICS_ENABLED` | `true` | Publish `AWS/Logs` event counts to CloudWatch once a minute |
 
 ### Storage
 
@@ -673,7 +683,7 @@ whole: about 500 bytes of JSON each in `cwmetrics.json`. Services that publish t
 fill it without a `PutMetricData` call: an active SQS queue adds 8 to 11 datapoints a minute.
 
 Floci therefore keeps at most 100,000 datapoints per account in each namespace it publishes
-itself, `AWS/SQS`, `AWS/Redshift`, `AWS/ElasticMapReduce`, `AmazonMWAA`, `AWS/MWAA` and `AWS/Prometheus`
+itself, `AWS/SQS`, `AWS/Redshift`, `AWS/ElasticMapReduce`, `AmazonMWAA`, `AWS/MWAA`, `AWS/Prometheus` and `AWS/Logs`
 (`FLOCI_SERVICES_CLOUDWATCHMETRICS_MAX_STORED_DATAPOINTS`).
 Once a minute, an account holding more than that in one of those namespaces loses its oldest
 datapoints there, by datapoint timestamp and whichever metrics they belong to, until nine tenths
