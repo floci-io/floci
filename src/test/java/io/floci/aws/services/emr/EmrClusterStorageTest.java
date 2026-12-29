@@ -2206,6 +2206,12 @@ class EmrClusterStorageTest {
             assertNotEquals(EmrClusterStorage.nodeSpec(yarn.withTls(tls), true, null),
                     EmrClusterStorage.nodeSpec(yarn.withTls(other), true, null), other::toString);
         }
+        // Those a primary node that runs no YARN holds with its metastore.
+        ClusterStorage.HiveMetastore alone = trinoAlone(0, List::of);
+        ClusterStorage.HiveMetastore holding = new ClusterStorage.HiveMetastore(alone.role(), alone.settings(),
+                alone.queryEngine(), false, tls);
+        assertNotEquals(EmrClusterStorage.primarySpec(false, alone, null),
+                EmrClusterStorage.primarySpec(false, holding, null));
         // A core node runs HBase's region server, a task node none.
         ClusterStorage.Yarn withHbase = yarn.withHbase(hbase);
         assertNotEquals(EmrClusterStorage.nodeSpec(yarn, true, null),
@@ -2243,7 +2249,8 @@ class EmrClusterStorageTest {
         assertEquals(Set.of("site", "log4j2"), components(ClusterStorage.Phoenix.class));
         assertEquals(Set.of("webPort", "environment"), components(ClusterStorage.FlinkHistory.class));
         assertEquals(Set.of("location", "sslServer", "sslClient"), components(ClusterStorage.Tls.class));
-        assertEquals(Set.of("role", "settings", "queryEngine", "hdfs"), components(ClusterStorage.HiveMetastore.class));
+        assertEquals(Set.of("role", "settings", "queryEngine", "hdfs", "tls"),
+                components(ClusterStorage.HiveMetastore.class));
     }
 
     private static Set<String> components(Class<? extends Record> type) {
@@ -4076,6 +4083,40 @@ class EmrClusterStorageTest {
         assertEquals(List.of(worker, worker), configs.getAllValues().subList(1, 3));
         // The coordinator reached at the primary node's name too, which the certificates are for.
         verify(trinoSpec).withEnv(EmrTrino.NODE_VARIABLE, "node.internal-address=" + HOST);
+    }
+
+    @Test
+    void withTrinoAloneThePrimaryNodeHoldsTheCertificatesWithItsMetastoreForItsMetastoreItsTrinoAndItsRuns()
+            throws Exception {
+        WorkerStubs stubs = trinoAndWorkersStart(coreName, taskName);
+        List<byte[]> archives = certificatesCopiedBeforeStart("c-6");
+        ContainerBuilder.Builder trinoSpec = stubs.trino().spec();
+        ClusterStorage.HiveMetastore metastore = new ClusterStorage.HiveMetastore("arn:aws:iam::123456789012:role/r",
+                Map.of(), new ClusterStorage.QueryEngine(EmrTrino.ENGINE, "trinodb/trino:446", 2048, Map.of(), true,
+                        true, Map.of(), Map.of(), Map.of(), Map.of(), null, Map.of(), null, 4, 1024,
+                        () -> List.of(CORE_NODE, TASK_NODE)), false,
+                new ClusterStorage.Tls("arn:aws:s3:::certificates/artifacts/certs.zip", Map.of(), Map.of()));
+
+        SparkJobRunner.Storage onCluster = ticking.hdfs("j-1", "123456789012", "us-east-1", HOST, IMAGE,
+                "floci-network", metastore, null, NOT_STOPPED);
+
+        // The primary node's files, the metastore's key store and the hive-site naming it among them, then the
+        // coordinator's and each worker's key stores, the primary node's.
+        Map<String, byte[]> primary = untar(archives.get(0));
+        assertTrue(primary.keySet().containsAll(List.of(KEY_STORE_ENTRY,
+                EmrTlsCertificates.THRIFT_KEY_STORE.substring(1), EmrTlsCertificates.HIVE.substring(1))),
+                primary.keySet()::toString);
+        assertEquals(4, archives.size());
+        for (byte[] archive : archives.subList(1, archives.size())) {
+            assertArrayEquals(primary.get(KEY_STORE_ENTRY), untar(archive).get(KEY_STORE_ENTRY));
+        }
+        // Its Trino serves HTTPS alone on EMR's port, its catalogs trusting the chain of the metastore's certificate.
+        verify(spec).withLoopbackPortBinding(8446, 0);
+        verify(trinoSpec, times(3)).withEnv(EmrQueryEngine.METASTORE_CA_VARIABLE,
+                EmrCertificateFixtures.certificateFiles().get(EmrTlsCertificates.CERTIFICATE_CHAIN));
+        // Its runs hold the primary node's files, the zip file read once.
+        assertArrayEquals(primary.get(KEY_STORE_ENTRY), keyStoreOf(onCluster));
+        verify(s3).getObject("certificates", "artifacts/certs.zip");
     }
 
     @Test
