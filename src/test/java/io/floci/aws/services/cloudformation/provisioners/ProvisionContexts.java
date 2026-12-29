@@ -8,7 +8,9 @@ import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
@@ -71,6 +73,15 @@ public final class ProvisionContexts {
     public static ProvisionContext standalone(String priorPhysicalId, JsonNode priorProperties) {
         return new ProvisionContext(CloudFormationTemplateEngine.standalone("000000000000", "us-east-1", "my-stack",
                 MAPPER, null), "us-east-1", "000000000000", "my-stack", priorPhysicalId, event -> {}, priorProperties);
+    }
+
+    /** Tags in the order given, as key and value pairs: {@code tags("team", "data", "stage", "prod")}. */
+    public static Map<String, String> tags(String... keysAndValues) {
+        Map<String, String> tags = new LinkedHashMap<>();
+        for (int i = 0; i < keysAndValues.length; i += 2) {
+            tags.put(keysAndValues[i], keysAndValues[i + 1]);
+        }
+        return tags;
     }
 
     /** {@code text} parsed as JSON, for template properties written into a test. */
