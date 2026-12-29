@@ -2,6 +2,7 @@ package io.floci.aws.services.amplify;
 
 import io.floci.aws.core.common.HttpRelay;
 import io.floci.aws.core.common.RequestHost;
+import io.floci.aws.core.common.RequestSourceAddress;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.EndpointInfo;
 import io.floci.aws.services.amplify.SiteServers.Server;
 import io.vertx.core.MultiMap;
@@ -43,7 +44,6 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
-import java.util.function.LongConsumer;
 import java.util.function.Predicate;
 
 /**
@@ -103,7 +103,7 @@ public class SiteServerProxy {
                 throws IOException {
             String host = RequestHost.of(request);
             MultiMap sent = HttpRelay.endToEnd(request.headers());
-            String visitor = request.remoteAddress().hostAddress();
+            String visitor = RequestSourceAddress.socketAddressOf(request).hostAddress();
             String before = sent.get(FORWARDED_FOR);
             sent.set(FORWARDED_FOR, before == null ? visitor : before + ", " + visitor);
             sent.set("X-Forwarded-Proto", request.scheme());
@@ -131,7 +131,7 @@ public class SiteServerProxy {
     public record Reply(int status, List<Map.Entry<String, String>> headers, long length, InputStream body,
                         Closeable exchange) implements Closeable {
 
-        /** The answer to the visitor, with an entity that is a {@link Relay} if it has a body. */
+        /** The answer to the visitor, whose body is passed on as it comes. */
         public Response.ResponseBuilder toResponse() throws IOException {
             Response.ResponseBuilder response = Response.status(status);
             MultiMap answered = MultiMap.caseInsensitiveMultiMap();
@@ -163,30 +163,16 @@ public class SiteServerProxy {
     }
 
     /** The body of a server's answer. Each part goes to the visitor as it comes, as a framework streams a page. */
-    static final class Relay implements StreamingOutput {
-        private final Reply reply;
-        private LongConsumer done = bytes -> { };
-
-        private Relay(Reply reply) {
-            this.reply = reply;
-        }
-
-        void whenDone(LongConsumer action) {
-            done = action;
-        }
+    private record Relay(Reply reply) implements StreamingOutput {
 
         @Override
         public void write(OutputStream out) throws IOException {
-            long bytes = 0;
             try (reply) {
                 byte[] buffer = new byte[BUFFER_BYTES];
                 for (int read = reply.body().read(buffer); read >= 0; read = reply.body().read(buffer)) {
                     out.write(buffer, 0, read);
                     out.flush();
-                    bytes += read;
                 }
-            } finally {
-                done.accept(bytes);
             }
         }
     }

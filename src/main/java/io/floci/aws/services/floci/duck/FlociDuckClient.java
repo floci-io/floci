@@ -167,7 +167,7 @@ public class FlociDuckClient {
 
     /**
      * Executes SQL via floci-duck and returns the result rows as a list of column→value maps.
-     * Used by S3 Select for formats that require DuckDB evaluation (e.g. Parquet).
+     * Used by S3 Select for the queries DuckDB runs.
      *
      * @param sql      the SQL to run (FROM clauses reference s3:// paths)
      * @param setupDdl optional DDL to run before the query

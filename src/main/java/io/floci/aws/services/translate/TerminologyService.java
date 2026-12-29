@@ -1,14 +1,12 @@
 package io.floci.aws.services.translate;
 
-import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.StorageFactory;
-import io.floci.aws.services.s3.PreSignedUrlGenerator;
-import io.floci.aws.services.s3.S3Service;
+import io.floci.aws.services.s3.ServiceFiles;
 import io.floci.aws.services.translate.model.Terminology;
 import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -38,16 +36,15 @@ public class TerminologyService {
     private static final int MAX_FILE_BYTES = 10_485_760;
     /** AWS presigns a terminology's file for 30 minutes. */
     private static final int LOCATION_EXPIRY_SECONDS = 1800;
+    private static final String FILES = "translate-terminologies";
     private static final String MULTI_DIRECTIONAL = "MULTI";
     private static final String RESOURCE_PREFIX = "terminology/";
     private static final String RESOURCE_SUFFIX = "/LATEST";
 
     private final StorageBackend<String, Terminology> terminologies;
     private final RegionResolver regionResolver;
-    private final S3Service s3Service;
-    private final PreSignedUrlGenerator presignedUrls;
+    private final ServiceFiles files;
     private final Clock clock;
-    private final String baseUrl;
     /** The files read last, by their terminology's ARN: a file can have 10 MB, and each translation needs its terms. */
     private final Map<String, Parsed> parsed = Collections.synchronizedMap(new LinkedHashMap<>(16, 0.75f, true) {
         @Override
@@ -65,21 +62,13 @@ public class TerminologyService {
     }
 
     @Inject
-    public TerminologyService(StorageFactory storageFactory, RegionResolver regionResolver, S3Service s3Service,
-                              PreSignedUrlGenerator presignedUrls, Clock clock, EmulatorConfig config) {
-        this(storageFactory.create("translate", "translate-terminologies.json",
-                        new TypeReference<Map<String, Terminology>>() {}),
-                regionResolver, s3Service, presignedUrls, clock, config.effectiveBaseUrl());
-    }
-
-    TerminologyService(StorageBackend<String, Terminology> terminologies, RegionResolver regionResolver,
-                       S3Service s3Service, PreSignedUrlGenerator presignedUrls, Clock clock, String baseUrl) {
-        this.terminologies = terminologies;
+    public TerminologyService(StorageFactory storageFactory, RegionResolver regionResolver, ServiceFiles files,
+                              Clock clock) {
+        this.terminologies = storageFactory.create("translate", "translate-terminologies.json",
+                new TypeReference<Map<String, Terminology>>() {});
         this.regionResolver = regionResolver;
-        this.s3Service = s3Service;
-        this.presignedUrls = presignedUrls;
+        this.files = files;
         this.clock = clock;
-        this.baseUrl = baseUrl;
     }
 
     /**
@@ -129,20 +118,9 @@ public class TerminologyService {
             file = parsed(terminology).glossary().write(wanted);
         }
         String account = AwsArnUtils.parse(terminology.arn()).accountId();
-        String bucket = bucket(account, terminology.region());
         String object = terminology.name() + "/" + terminology.name() + "." + wanted.toLowerCase(Locale.ROOT);
-        synchronized (this) {
-            if (!s3Service.ownsBucket(bucket)) {
-                if (s3Service.bucketExists(bucket)) {
-                    throw new AwsException("InternalServerException", "The bucket " + bucket
-                            + " for terminology files belongs to another account.", 500);
-                }
-                s3Service.createBucket(bucket, terminology.region());
-            }
-            s3Service.putObject(bucket, object, file, "application/octet-stream", Map.of());
-        }
-        return presignedUrls.generatePresignedUrl(baseUrl, bucket, object, "GET", LOCATION_EXPIRY_SECONDS,
-                terminology.region(), account);
+        return files.link(FILES, account, terminology.region(), object, file, "application/octet-stream",
+                LOCATION_EXPIRY_SECONDS, "InternalServerException");
     }
 
     PaginatedResult<Terminology> listTerminologies(Integer maxResults, String nextToken, String region) {
@@ -160,14 +138,7 @@ public class TerminologyService {
         }
         terminologies.delete(key);
         parsed.remove(arn(name, region));
-        String bucket = bucket(regionResolver.getAccountId(), region);
-        if (s3Service.ownsBucket(bucket)) {
-            s3Service.deleteObjectsWithPrefix(bucket, name + "/", object -> { });
-        }
-    }
-
-    private static String bucket(String account, String region) {
-        return "floci-" + account + "-" + region + "-translate-terminologies";
+        files.delete(FILES, regionResolver.getAccountId(), region, name + "/");
     }
 
     /** What replaces this terminology's terms in a translation between the two languages. */

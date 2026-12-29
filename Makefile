@@ -183,6 +183,8 @@
 # cross-account operations, is generated from botocore's model by tools/aws/regen_globalaccelerator_shapes.py.
 # src/main/resources/aws/cloudfront-keyvaluestore-request-shapes.json, the CloudFront KeyValueStore data plane
 # request constraints, is generated from botocore's model by tools/aws/regen_cloudfront_keyvaluestore_shapes.py.
+# src/main/resources/aws/transcribe-request-shapes.json, the Transcribe request constraints of the vocabulary and
+# vocabulary filter operations, is generated from botocore's model by tools/aws/regen_transcribe_shapes.py.
 # src/main/resources/aws/rds-ca-certificates.json, each Region's RDS certificate authorities, is
 # generated from the certificate bundles AWS publishes by tools/aws/regen_rds_ca_certificates.py.
 # src/main/resources/aws/iam-request-shapes.json, the IAM request constraints of the operations
@@ -771,6 +773,7 @@ aws-data-sync-botocore: ## Regenerate only the AWS data derived from botocore, s
 	$(PYTHON) tools/aws/regen_cognito_identity_shapes.py
 	$(PYTHON) tools/aws/regen_appconfig_shapes.py
 	$(PYTHON) tools/aws/regen_cloudfront_keyvaluestore_shapes.py
+	$(PYTHON) tools/aws/regen_transcribe_shapes.py
 	$(PYTHON) tools/aws/regen_cloudmap_shapes.py
 	$(PYTHON) tools/aws/regen_globalaccelerator_shapes.py
 	$(PYTHON) tools/aws/regen_securityhub_shapes.py
@@ -1127,6 +1130,10 @@ aws-data-check-botocore: ## The AWS data derived from botocore must match a fres
 		echo ""; \
 		echo "error: src/main/resources/aws/cloudfront-keyvaluestore-request-shapes.json is out of date."; \
 		echo "       Run 'make aws-data-sync' and commit the result."; \
+		exit 1; \
+	}
+	@$(PYTHON) tools/aws/regen_transcribe_shapes.py --check || { \
+		echo "error: Transcribe request shapes are out of date; run 'make aws-data-sync'."; \
 		exit 1; \
 	}
 	@$(PYTHON) tools/aws/regen_securityhub_shapes.py --check || { \

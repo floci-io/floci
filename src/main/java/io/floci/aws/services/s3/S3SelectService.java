@@ -19,6 +19,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
+import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -71,10 +72,10 @@ public class S3SelectService {
     /**
      * Answers a SelectObjectContent request over {@code read}, an object and an open stream over the
      * body that matches it, and takes over closing {@code read}. A query floci-duck runs (Parquet, and, while
-     * it is available, JSON, or CSV with {@code FileHeaderInfo} USE unless its {@code FieldDelimiter} is longer
-     * than one character) reads the object itself, with {@code duckCredential}, so it is answered here. Its
-     * expression must keep to S3 Select's grammar, checked before the sidecar is called or started. The others
-     * are evaluated as the returned stream is written, a record at a time, so the object is never held in memory.
+     * it is available, what {@link #canUseDuck} accepts) reads the object itself, with {@code duckCredential},
+     * so it is answered here. Its expression must keep to S3 Select's grammar, checked before the sidecar is
+     * called or started, and a GZIP object must decompress to its end. The others are evaluated as the returned
+     * stream is written, a record at a time, so the object is never held in memory.
      * A request that cannot be answered fails here, before any of the response is written; one that fails while
      * it is written, such as on a record over S3 Select's limit, ends the stream with a request-level error
      * message after the records selected so far.
@@ -86,25 +87,35 @@ public class S3SelectService {
             S3SelectSql.checkLength(expression);
             String fileHeaderInfo = XmlParser.extractFirst(requestXml, "FileHeaderInfo", "NONE");
             String inputType = detectType(requestXml, "InputSerialization");
-            String fieldDelimiter = S3SelectOutput.delimiter(requestXml, INPUT_FIELD_DELIMITER, null);
+            String fieldDelimiter = S3SelectOutput.valueAt(requestXml, INPUT_FIELD_DELIMITER, null);
             String detectedOutput = detectType(requestXml, "OutputSerialization");
             S3SelectOutput output = S3SelectOutput.of(detectedOutput != null ? detectedOutput : "CSV", requestXml);
+            S3SelectCompression compression = S3SelectCompression.of(requestXml);
 
             if (isParquet(object)) {
-                String result = selectViaDuck(object, expression, "read_parquet(" + objectPath(object) + ")",
-                        duckCredential, output);
-                return answered(read, result, output, object.getSize());
-            }
-            if (duckClient.isAvailable() && canUseDuck(inputType, fileHeaderInfo, fieldDelimiter)) {
-                String result = selectViaDuck(object, expression, reader(object, inputType, fieldDelimiter),
-                        duckCredential, output);
-                return answered(read, result, output, object.getSize());
+                // S3 Select has no whole-object compression for Parquet; what it answers for one is not documented.
+                S3SelectSql.Statement statement = duckStatement(object, expression,
+                        "read_parquet(" + objectPath(object) + ")");
+                String result = selectViaDuck(statement, duckCredential, output);
+                return answered(read, result, output, object.getSize(), object.getSize());
             }
             boolean evaluated = "CSV".equals(inputType) || "JSON".equals(inputType);
+            if (evaluated && compression != S3SelectCompression.NONE
+                    && !XmlParser.childElementNames(requestXml, "ScanRange").isEmpty()) {
+                throw S3SelectSql.error("UnsupportedScanRangeInput");
+            }
+            if (duckClient.isAvailable() && canUseDuck(inputType, fileHeaderInfo, fieldDelimiter, compression)) {
+                S3SelectSql.Statement statement = duckStatement(object, expression,
+                        reader(object, inputType, fieldDelimiter, compression));
+                long bytesProcessed = compression.checkedLength(read.body(), object.getSize());
+                String result = selectViaDuck(statement, duckCredential, output);
+                return answered(read, result, output, object.getSize(), bytesProcessed);
+            }
             S3SelectEvaluator.Query query = evaluated ? S3SelectEvaluator.parse(expression) : null;
+            CountingInputStream scanned = new CountingInputStream(read.body());
+            CountingInputStream body = new CountingInputStream(evaluated ? compression.open(scanned) : scanned);
             return out -> {
-                try (S3Service.ObjectRead source = read) {
-                    CountingInputStream body = new CountingInputStream(source.body());
+                try (S3Service.ObjectRead source = read; CountingInputStream opened = body) {
                     RecordsWriter records = new RecordsWriter(out, output.recordDelimiter());
                     try {
                         if (query == null) {
@@ -127,9 +138,12 @@ public class S3SelectService {
                         return;
                     }
                     // A LIMIT can stop the query before the end of the object; what was read is what was scanned.
-                    records.finish(body.count());
+                    records.finish(scanned.count(), body.count());
                 }
             };
+        } catch (IOException e) {
+            closeQuietly(read);
+            throw new UncheckedIOException(e);
         } catch (RuntimeException | Error e) {
             closeQuietly(read);
             throw e;
@@ -138,13 +152,13 @@ public class S3SelectService {
 
     /** A response worked out in full already; the object's stream is not needed for it. */
     private static EventStream answered(S3Service.ObjectRead read, String result, S3SelectOutput output,
-                                        long bytesScanned) {
+                                        long bytesScanned, long bytesProcessed) {
         closeQuietly(read);
         try {
             ByteArrayOutputStream events = new ByteArrayOutputStream();
             RecordsWriter records = new RecordsWriter(events, output.recordDelimiter());
             records.copy(new ByteArrayInputStream(result.getBytes(StandardCharsets.UTF_8)));
-            records.finish(bytesScanned);
+            records.finish(bytesScanned, bytesProcessed);
             byte[] encoded = events.toByteArray();
             return out -> out.write(encoded);
         } catch (IOException e) {
@@ -163,12 +177,17 @@ public class S3SelectService {
     // ── Duck delegation ────────────────────────────────────────────────────
 
     /**
-     * Duck handles CSV with USE headers (named columns) and all JSON.
+     * Duck handles JSON and CSV with USE headers (named columns), unless the object is compressed with BZIP2,
+     * which DuckDB does not read.
      * CSV NONE/IGNORE use _N positional refs that DuckDB doesn't natively support,
      * so those fall back to the Java evaluator, as does a FieldDelimiter of several characters: DuckDB
      * refuses one over 4 bytes and reads a backslash and a t as a tab.
      */
-    private static boolean canUseDuck(String inputType, String fileHeaderInfo, String fieldDelimiter) {
+    private static boolean canUseDuck(String inputType, String fileHeaderInfo, String fieldDelimiter,
+                                      S3SelectCompression compression) {
+        if (compression == S3SelectCompression.BZIP2) {
+            return false;
+        }
         if ("JSON".equals(inputType)) {
             return true;
         }
@@ -176,13 +195,19 @@ public class S3SelectService {
                 && (fieldDelimiter == null || fieldDelimiter.codePointCount(0, fieldDelimiter.length()) == 1);
     }
 
-    /** The DuckDB table function that reads {@code object}. It detects a CSV delimiter the request does not name. */
-    private static String reader(S3Object object, String inputType, String fieldDelimiter) {
+    /**
+     * The DuckDB table function that reads {@code object}. It detects a CSV delimiter the request does not name. The
+     * compression is always named, as DuckDB otherwise takes it from the key's extension.
+     */
+    private static String reader(S3Object object, String inputType, String fieldDelimiter,
+                                 S3SelectCompression compression) {
+        String compressed = ", compression="
+                + (compression == S3SelectCompression.GZIP ? "'gzip'" : "'uncompressed'");
         if ("JSON".equals(inputType)) {
-            return "read_json_auto(" + objectPath(object) + ")";
+            return "read_json_auto(" + objectPath(object) + compressed + ")";
         }
         String delimiter = fieldDelimiter == null ? "" : ", delim=" + FlociDuckClient.literal(fieldDelimiter);
-        return "read_csv(" + objectPath(object) + ", header=true, null_padding=true" + delimiter + ")";
+        return "read_csv(" + objectPath(object) + ", header=true, null_padding=true" + compressed + delimiter + ")";
     }
 
     private static String objectPath(S3Object object) {
@@ -202,13 +227,16 @@ public class S3SelectService {
         return true;
     }
 
-    private String selectViaDuck(S3Object object, String expression, String reader, DuckCredential credential,
-                                 S3SelectOutput output) {
+    private static S3SelectSql.Statement duckStatement(S3Object object, String expression, String reader) {
         S3SelectSql.Statement statement = S3SelectSql.toDuckDb(expression, reader);
         if (!duckReadsKey(object.getKey())) {
             throw new AwsException("NotImplemented", "Floci's S3 Select reads this object through DuckDB, which "
                     + "cannot read a key with a '.' or '..' segment.", 501);
         }
+        return statement;
+    }
+
+    private String selectViaDuck(S3SelectSql.Statement statement, DuckCredential credential, S3SelectOutput output) {
         String setup = statement.timestamps() ? KEYS_AS_WRITTEN + "\n" + LOAD_ICU : KEYS_AS_WRITTEN;
         List<Map<String, Object>> rows = duckClient.query(statement.sql(), setup, credential.accessKeyId(),
                 credential.secretAccessKey(), credential.sessionToken());
@@ -271,7 +299,7 @@ public class S3SelectService {
             }
         }
 
-        void finish(long bytesScanned) throws IOException {
+        void finish(long bytesScanned, long bytesProcessed) throws IOException {
             if (pending.size() > 0 || !recordsWritten) {
                 flush();
             }
@@ -282,7 +310,7 @@ public class S3SelectService {
             String statsXml = new XmlBuilder()
                     .start("Stats")
                     .elem("BytesScanned", bytesScanned)
-                    .elem("BytesProcessed", bytesScanned)
+                    .elem("BytesProcessed", bytesProcessed)
                     .elem("BytesReturned", bytesReturned)
                     .end("Stats")
                     .build();
@@ -322,7 +350,7 @@ public class S3SelectService {
         }
     }
 
-    /** Counts the bytes read from the object, so the Stats event reports what the query scanned. */
+    /** Counts the bytes read, compressed or not, so the Stats event reports what the query scanned and processed. */
     private static final class CountingInputStream extends FilterInputStream {
 
         private long count;

@@ -2,13 +2,10 @@ package io.floci.aws.services.transcribe;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.transcribe.model.TranscriptionJob;
-import io.floci.aws.services.transcribe.model.VocabularyInfo;
+import io.floci.aws.testing.InMemoryStorageFactory;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import tools.jackson.core.type.TypeReference;
 
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -16,7 +13,6 @@ import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
@@ -26,10 +22,12 @@ class TranscribeServiceTest {
 
     private static final String DEFAULT_ACCOUNT = "000000000000";
     private static final String DEFAULT_REGION = "us-east-1";
+    private static final VocabularyService.Terms PHRASES =
+            new VocabularyService.Terms(List.of("Los-Angeles"), null, null, null);
 
     private final AtomicReference<String> account = new AtomicReference<>(DEFAULT_ACCOUNT);
     private final AtomicReference<String> region = new AtomicReference<>(DEFAULT_REGION);
-    private AccountAwareStorageBackend<VocabularyInfo> vocabularyStore;
+    private VocabularyService vocabularies;
     private TranscribeService service;
 
     @BeforeEach
@@ -40,19 +38,8 @@ class TranscribeServiceTest {
         when(resolver.getDefaultAccountId()).thenReturn(DEFAULT_ACCOUNT);
         when(resolver.getDefaultRegion()).thenReturn(DEFAULT_REGION);
 
-        StorageFactory storageFactory = new StorageFactory(null, null) {
-            @Override
-            public <V> AccountAwareStorageBackend<V> create(String serviceName, String fileName,
-                                                            TypeReference<Map<String, V>> typeReference) {
-                @SuppressWarnings("unchecked")
-                AccountAwareStorageBackend<V> result =
-                        (AccountAwareStorageBackend<V>) (AccountAwareStorageBackend<?>) TranscribeServiceTest.this.vocabularyStore;
-                return result;
-            }
-        };
-        vocabularyStore = AccountAwareStorageBackend.inMemory(DEFAULT_ACCOUNT);
-        service = new TranscribeService(storageFactory, resolver);
-        service.initializeStorage();
+        vocabularies = VocabularyServiceFixture.service(new InMemoryStorageFactory(DEFAULT_ACCOUNT), resolver);
+        service = new TranscribeService(resolver, vocabularies);
     }
 
     @Test
@@ -74,63 +61,13 @@ class TranscribeServiceTest {
     }
 
     @Test
-    void sameNameVocabulariesAreIsolatedByAccountAndRegion() {
-        service.createVocabulary("shared-vocabulary", "en-US");
-
-        account.set("111111111111");
-        region.set("eu-west-1");
-        service.createVocabulary("shared-vocabulary", "de-DE");
-
-        assertEquals("de-DE", service.getVocabulary("shared-vocabulary").languageCode());
-        assertEquals(1, service.listVocabularies(null, null, null, null).vocabularies().size());
-
-        account.set(DEFAULT_ACCOUNT);
-        region.set(DEFAULT_REGION);
-        assertEquals("en-US", service.getVocabulary("shared-vocabulary").languageCode());
-    }
-
-    @Test
-    void legacyVocabularyIsVisibleOnlyInDefaultAccountAndRegion() {
-        vocabularyStore.put("legacy-vocabulary",
-                new VocabularyInfo("legacy-vocabulary", "en-US", "READY", 1L, null));
-
-        assertEquals(1, service.listVocabularies(null, null, null, null).vocabularies().size());
-        assertEquals("en-US", service.getVocabulary("legacy-vocabulary").languageCode());
-
-        account.set("111111111111");
-        region.set("eu-west-1");
-        assertThrows(AwsException.class, () -> service.getVocabulary("legacy-vocabulary"));
-        assertTrue(service.listVocabularies(null, null, null, null).vocabularies().isEmpty());
-
-        account.set(DEFAULT_ACCOUNT);
-        region.set("eu-west-1");
-        assertThrows(AwsException.class, () -> service.getVocabulary("legacy-vocabulary"));
-    }
-
-    @Test
-    void accountPrefixedLegacyVocabularyMigratesForNonDefaultAccount() {
-        vocabularyStore.putForAccount("111111111111", "legacy-vocabulary",
-                new VocabularyInfo("legacy-vocabulary", "en-US", "READY", 1L, null));
-        account.set("111111111111");
-        region.set("eu-west-1");
-
-        assertEquals("en-US", service.getVocabulary("legacy-vocabulary").languageCode());
-        assertEquals(1, service.listVocabularies(null, null, null, null).vocabularies().size());
-        assertTrue(vocabularyStore.getForAccount("111111111111", "legacy-vocabulary").isEmpty());
-        assertTrue(vocabularyStore.getForAccount("111111111111", "eu-west-1/legacy-vocabulary").isPresent());
-
-        service.deleteVocabulary("legacy-vocabulary");
-        assertThrows(AwsException.class, () -> service.getVocabulary("legacy-vocabulary"));
-    }
-
-    @Test
     void tagsGivenOnCreateAreListedAndCanBeChanged() {
         String jobArn = "arn:aws:transcribe:us-east-1:000000000000:transcription-job/tagged-job";
         String vocabularyArn = "arn:aws:transcribe:us-east-1:000000000000:vocabulary/tagged-vocabulary";
 
         TranscriptionJob job = service.startTranscriptionJob("tagged-job", "s3://bucket/one.wav", "en-US", "wav",
                 Map.of("team", "red"));
-        service.createVocabulary("tagged-vocabulary", "en-US", Map.of("team", "red"));
+        createVocabulary("tagged-vocabulary", Map.of("team", "red"));
 
         assertEquals(List.of(new TranscriptionJob.Tag("team", "red")), job.tags());
         assertEquals(Map.of("team", "red"), service.listTagsForResource(jobArn));
@@ -148,22 +85,11 @@ class TranscribeServiceTest {
     }
 
     @Test
-    void vocabularyTagsAreKeptOnItsRecordAndLeftOutOfResponses() {
-        VocabularyInfo created = service.createVocabulary("one-record", "en-US", Map.of("team", "red"));
-
-        assertNull(created.tags());
-        assertNull(service.getVocabulary("one-record").tags());
-        assertNull(service.listVocabularies(null, null, null, null).vocabularies().getFirst().tags());
-        assertEquals(Map.of("team", "red"),
-                vocabularyStore.getForAccount(DEFAULT_ACCOUNT, "us-east-1/one-record").orElseThrow().tags());
-    }
-
-    @Test
     void deletedVocabularyLosesItsTags() {
         String vocabularyArn = "arn:aws:transcribe:us-east-1:000000000000:vocabulary/recreated";
-        service.createVocabulary("recreated", "en-US", Map.of("team", "red"));
-        service.deleteVocabulary("recreated");
-        service.createVocabulary("recreated", "en-US");
+        createVocabulary("recreated", Map.of("team", "red"));
+        vocabularies.delete(VocabularyKind.VOCABULARY, "recreated");
+        createVocabulary("recreated", Map.of());
 
         assertTrue(service.listTagsForResource(vocabularyArn).isEmpty());
     }
@@ -180,8 +106,8 @@ class TranscribeServiceTest {
         AwsException otherPartition = assertThrows(AwsException.class, () -> service.listTagsForResource(
                 "arn:aws-cn:transcribe:us-east-1:000000000000:vocabulary/missing"));
 
-        assertEquals("NotFoundException", missing.getErrorCode());
-        assertEquals("NotFoundException", otherRegion.getErrorCode());
+        assertEquals("BadRequestException", missing.getErrorCode());
+        assertEquals("BadRequestException", otherRegion.getErrorCode());
         assertEquals("BadRequestException", malformed.getErrorCode());
         assertEquals("BadRequestException", noName.getErrorCode());
         assertEquals("BadRequestException", otherPartition.getErrorCode());
@@ -194,7 +120,7 @@ class TranscribeServiceTest {
         for (int index = 0; index < 50; index++) {
             fifty.put("key-" + index, "value");
         }
-        service.createVocabulary("capped", "en-US", fifty);
+        createVocabulary("capped", fifty);
 
         AwsException tooMany = assertThrows(AwsException.class,
                 () -> service.tagResource(vocabularyArn, Map.of("one-more", "value")));
@@ -215,12 +141,12 @@ class TranscribeServiceTest {
     @Test
     void tagKeysWithTheReservedAwsPrefixAreRejected() {
         String vocabularyArn = "arn:aws:transcribe:us-east-1:000000000000:vocabulary/reserved";
-        service.createVocabulary("reserved", "en-US");
+        createVocabulary("reserved", Map.of());
 
         AwsException onTag = assertThrows(AwsException.class,
                 () -> service.tagResource(vocabularyArn, Map.of("aws:team", "speech")));
         AwsException onCreateVocabulary = assertThrows(AwsException.class,
-                () -> service.createVocabulary("reserved-two", "en-US", Map.of("AWS:team", "speech")));
+                () -> createVocabulary("reserved-two", Map.of("AWS:team", "speech")));
         AwsException onStartJob = assertThrows(AwsException.class, () -> service.startTranscriptionJob(
                 "reserved-job", "s3://bucket/one.wav", "en-US", "wav", Map.of("aws:team", "speech")));
 
@@ -228,7 +154,7 @@ class TranscribeServiceTest {
         assertEquals("BadRequestException", onCreateVocabulary.getErrorCode());
         assertEquals("BadRequestException", onStartJob.getErrorCode());
         assertTrue(service.listTagsForResource(vocabularyArn).isEmpty());
-        assertThrows(AwsException.class, () -> service.getVocabulary("reserved-two"));
+        assertThrows(AwsException.class, () -> vocabularies.get(VocabularyKind.VOCABULARY, "reserved-two"));
         assertThrows(AwsException.class, () -> service.getTranscriptionJob("reserved-job"));
     }
 
@@ -237,7 +163,7 @@ class TranscribeServiceTest {
         account.set("111111111111");
         region.set("eu-west-1");
         service.startTranscriptionJob("iam-job", "s3://bucket/one.wav", "en-US", "wav", Map.of("team", "red"));
-        service.createVocabulary("iam-vocabulary", "en-US", Map.of("team", "blue"));
+        createVocabulary("iam-vocabulary", Map.of("team", "blue"));
 
         account.set(DEFAULT_ACCOUNT);
         region.set(DEFAULT_REGION);
@@ -252,12 +178,23 @@ class TranscribeServiceTest {
     }
 
     @Test
-    void nullStorageFactoryUsesAnInMemoryVocabularyStore() {
-        TranscribeService serviceWithoutFactory = new TranscribeService(null,
-                new RegionResolver(DEFAULT_REGION, DEFAULT_ACCOUNT));
-        serviceWithoutFactory.initializeStorage();
+    void theTagsOfEveryKindOfVocabularyAreItsOwn() {
+        vocabularies.create(VocabularyKind.VOCABULARY, "shared", "en-US", PHRASES, Map.of("kind", "vocabulary"));
+        vocabularies.create(VocabularyKind.FILTER, "shared", "en-US", PHRASES, Map.of("kind", "filter"));
+        String filter = "arn:aws:transcribe:us-east-1:000000000000:vocabulary-filter/shared";
+        service.tagResource(filter, Map.of("env", "dev"));
 
-        assertEquals("READY", serviceWithoutFactory.createVocabulary("memory-vocabulary", "en-US")
-                .vocabularyState());
+        assertEquals(Map.of("kind", "filter", "env", "dev"), service.listTagsForResource(filter));
+        assertEquals(Map.of("kind", "filter", "env", "dev"), service.storedTags(filter));
+        assertEquals(Map.of("kind", "vocabulary"),
+                service.listTagsForResource("arn:aws:transcribe:us-east-1:000000000000:vocabulary/shared"));
+        AwsException missing = assertThrows(AwsException.class, () -> service.listTagsForResource(
+                "arn:aws:transcribe:us-east-1:000000000000:medical-vocabulary/shared"));
+        assertEquals("The requested vocabulary couldn't be found. Check the vocabulary name and try your"
+                + " request again.", missing.getMessage());
+    }
+
+    private void createVocabulary(String name, Map<String, String> tags) {
+        vocabularies.create(VocabularyKind.VOCABULARY, name, "en-US", PHRASES, tags);
     }
 }
