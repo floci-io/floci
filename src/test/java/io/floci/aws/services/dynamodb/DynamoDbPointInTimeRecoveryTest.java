@@ -18,6 +18,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -355,6 +356,41 @@ class DynamoDbPointInTimeRecoveryTest {
         DynamoDbPointInTimeRecovery.PointInTime latest =
                 capped.itemsAtLatest(ACCOUNT, TABLE_KEY, table, live, (itemKey, read) -> read.get());
         assertEquals(secondAfter(secondWrite), latest.time());
+        assertEquals(capped.window(ACCOUNT, TABLE_KEY, table).latest(), latest.time());
+        assertEquals(List.of(item("B")), latest.items());
+    }
+
+    @Test
+    void itemsAtLatestPicksItsTimeAfterAWriteThatTrimsWhileTheLiveItemsAreCopied() {
+        table.setPointInTimeRecoveryEnabled(true);
+        table.setPointInTimeRecoveryStartDateTime(clock.instant());
+        DynamoDbPointInTimeRecovery capped = cappedRecovery(store, 2);
+        capped.recordItem(ACCOUNT, TABLE_KEY, table, "k", null);
+        clock.advance(Duration.ofSeconds(1));
+        capped.recordItem(ACCOUNT, TABLE_KEY, table, "k", item("A"));
+        clock.advance(Duration.ofSeconds(1));
+        capped.recordItem(ACCOUNT, TABLE_KEY, table, "k", item("B"));
+        clock.advance(Duration.ofSeconds(1));
+        live.put("k", item("C"));
+        Instant before = capped.window(ACCOUNT, TABLE_KEY, table).latest();
+        // The live items are copied before the history lock is taken, so this write comes between the two.
+        Map<String, JsonNode> liveWithAWrite = new HashMap<>(live) {
+            private boolean written;
+
+            @Override
+            public Set<Map.Entry<String, JsonNode>> entrySet() {
+                if (!written) {
+                    written = true;
+                    capped.recordItem(ACCOUNT, TABLE_KEY, table, "k", item("C"));
+                }
+                return super.entrySet();
+            }
+        };
+
+        DynamoDbPointInTimeRecovery.PointInTime latest =
+                capped.itemsAtLatest(ACCOUNT, TABLE_KEY, table, liveWithAWrite, (itemKey, read) -> read.get());
+
+        assertTrue(latest.time().isAfter(before), latest.time() + " after " + before);
         assertEquals(capped.window(ACCOUNT, TABLE_KEY, table).latest(), latest.time());
         assertEquals(List.of(item("B")), latest.items());
     }
