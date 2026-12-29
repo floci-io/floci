@@ -1,13 +1,16 @@
 package io.floci.aws.services.amplifygen3;
 
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.amplifygen3.model.Gen3Environment.Variable;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ObjectNode;
 import tools.jackson.databind.node.StringNode;
 
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
@@ -24,6 +27,7 @@ class Gen3AuthSettingsTest {
     private static final Map<String, Variable> VARIABLES = Map.of(
             "SECRET", new Variable("s", "SENSITIVE", "BACKEND", null),
             "PLAIN", new Variable("p", "PLAINTEXT", "BACKEND", null));
+    private static final String URL = "http://b.test:4566";
     private static final JsonNode STORED = StringNode.valueOf("{\"appName\":\"Stored\"}");
 
     @Test
@@ -64,6 +68,8 @@ class Gen3AuthSettingsTest {
         "{\"socialProviders\":{\"google\":{\"clientId\":\"a\",\"clientSecret\":\"${env:NONE}\"}}}",
         "{\"plugins\":{\"genericOAuth\":{\"providers\":[{\"providerId\":\"a\",\"clientId\":\"a\","
                 + "\"clientSecret\":\"${env:SECRET}\",\"tokenUrl\":\"https://a.test/token\"}]}}}",
+        "{\"plugins\":{\"passkey\":{\"enabled\":true,\"origins\":[\"https://a.test\",\"https://b.test\"]}}}",
+        "{\"plugins\":{\"passkey\":{\"enabled\":true,\"origins\":[\"https://*.amplify.app\"]}}}",
         "{\"plugins\":{\"genericOAuth\":{\"providers\":[" + SSO + "," + SSO + "]}}}"})
     void settingsThatCannotBeUsedAreRefused(String auth) {
         assertThrows(IllegalArgumentException.class, () -> check(auth));
@@ -86,7 +92,7 @@ class Gen3AuthSettingsTest {
         String auth = "{\"socialProviders\":{\"twitter\":{\"clientId\":\"a\",\"clientSecret\":\"${env:SECRET}\"}},"
                 + "\"plugins\":{\"genericOAuth\":{\"providers\":[" + SSO + "]}}}";
         check(auth);
-        JsonNode methods = Gen3AuthSettings.methods(Gen3AuthSettings.of(auth));
+        JsonNode methods = Gen3AuthSettings.methods(Gen3AuthSettings.of(auth), URL);
         assertEquals("[{\"id\":\"twitter\",\"name\":\"X (Twitter)\"}]", methods.path("social").toString());
         assertEquals("[{\"id\":\"acme-sso\",\"name\":\"Acme SSO\"}]", methods.path("oauth").toString());
         assertEquals(Map.of("SECRET", "s"), Gen3AuthSettings.secrets(auth, VARIABLES));
@@ -147,7 +153,7 @@ class Gen3AuthSettingsTest {
     @Test
     void aSignInScreenLearnsTheMethods() {
         JsonNode methods = Gen3AuthSettings.methods(Gen3AuthSettings.of(
-                "{\"emailAndPassword\":{\"enabled\":true,\"disableSignUp\":true,\"minPasswordLength\":12}}"));
+                "{\"emailAndPassword\":{\"enabled\":true,\"disableSignUp\":true,\"minPasswordLength\":12}}"), URL);
         assertTrue(methods.at("/emailAndPassword/enabled").booleanValue());
         assertFalse(methods.at("/emailAndPassword/signUp").booleanValue());
         assertEquals(12, methods.at("/emailAndPassword/minPasswordLength").intValue());
@@ -163,8 +169,8 @@ class Gen3AuthSettingsTest {
         assertTrue(options.at("/emailVerification/sendOnSignIn").booleanValue());
         assertTrue(options.at("/emailAndPassword/revokeSessionsOnPasswordReset").booleanValue());
         assertEquals("{\"magicLink\":{\"enabled\":true,\"expiresIn\":600}}",
-                Gen3AuthSettings.plugins(required).toString());
-        JsonNode methods = Gen3AuthSettings.methods(required);
+                Gen3AuthSettings.plugins(required, URL).toString());
+        JsonNode methods = Gen3AuthSettings.methods(required, URL);
         assertTrue(methods.at("/emailAndPassword/verificationEmailOnSignUp").booleanValue());
         assertTrue(methods.path("magicLink").booleanValue());
         assertFalse(methods.path("emailOtp").booleanValue());
@@ -172,6 +178,44 @@ class Gen3AuthSettingsTest {
 
         assertFalse(Gen3AuthSettings.options(Gen3AuthSettings.of("{}"), "http://b.test")
                 .at("/emailVerification/sendOnSignIn").booleanValue());
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', nullValues = "-", value = {
+        "{}|-|b.test|http://b.test:4566|false",
+        "{}|test|test|http://b.test:4566|true",
+        "{\"trustedOrigins\":[\"https://A.test:443/\",\"https://*.b.test\",\"shop://in\"]}"
+                + "|-|a.test|https://a.test|true",
+        "{\"trustedOrigins\":[\"https://a.test\",\"https://a.test:81\"]}"
+                + "|-|a.test|https://a.test,https://a.test:81|true",
+        "{\"trustedOrigins\":[\"https://a.c.test\",\"https://b.c.test\"]}"
+                + "|c.test|c.test|https://a.c.test,https://b.c.test|true"})
+    void aPasskeyBelongsToTheSiteOfTheSettingsOrElseToTheBackend(String auth, String rpId, String host,
+                                                                 String origins, boolean set) {
+        ObjectNode settings = Gen3AuthSettings.of(auth).deepCopy();
+        ObjectNode passkey = settings.putObject("plugins").putObject("passkey").put("enabled", true);
+        if (rpId != null) {
+            passkey.put("rpId", rpId);
+        }
+        check(settings.toString());
+        JsonNode party = Gen3AuthSettings.methods(settings, URL).path("passkeyRelyingParty");
+        assertEquals(host, party.path("rpId").stringValue());
+        assertEquals(List.of(origins.split(",")), JsonNodes.asTexts(party.path("origins")));
+        JsonNode plugin = Gen3AuthSettings.plugins(settings, URL).path("passkey");
+        assertEquals(host, plugin.path("rpId").stringValue());
+        assertEquals(set, plugin.has("origins"));
+    }
+
+    @Test
+    void theSecondStepTakesAnEmailedCodeOnlyWhenTheSettingsSaySo() {
+        assertEquals("{\"totp\":false,\"emailOtp\":false}", second("{\"otp\":{\"enabled\":true}}"));
+        assertEquals("{\"totp\":true,\"emailOtp\":false}", second("{\"enabled\":true}"));
+        assertEquals("{\"totp\":true,\"emailOtp\":true}", second("{\"enabled\":true,\"otp\":{\"enabled\":true}}"));
+    }
+
+    private static String second(String twoFactor) {
+        return Gen3AuthSettings.methods(Gen3AuthSettings.of("{\"plugins\":{\"twoFactor\":" + twoFactor + "}}"), URL)
+                .path("twoFactor").toString();
     }
 
     private static JsonNode cookies(String document, String url) {

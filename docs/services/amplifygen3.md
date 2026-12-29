@@ -431,8 +431,10 @@ curl "$API/rest/notes" -H "apikey: $KEY" -H "Authorization: Bearer $TOKEN"
   when the deployment succeeds, and `GetBranch` returns them.
 - Settings that Amplify does not take fail the deployment with `CONFIG_RETRIEVAL_FAILED`, as does a `${env:NAME}` that
   is no secret variable of the environment. A wildcard over a public suffix such as `https://*.co.uk` is not noticed.
-- Floci does not use `platform.hostedUi`, `plugins.passkey` and `plugins.twoFactor` yet: there is no sign-in with a
-  passkey, no second factor, no hosted page and no admin API.
+- Floci does not use `platform.hostedUi` yet, and there is no admin API.
+- `plugins.passkey` and `plugins.twoFactor` work as on AWS. Without an `rpId`, `origins` or `trustedOrigins`, passkeys
+  belong to the host of the backend. Browsers allow them over HTTPS and on `localhost` names only, so set
+  `trustedOrigins` to the address of your dev server, such as `http://localhost:5173`.
 - A user token lasts 15 minutes and is refused as soon as its session ends. AWS takes up to 30 seconds for that.
 - The session cookie is `__Host-amplifygen3.session_token` when Floci serves HTTPS, and `amplifygen3.session_token`
   otherwise, since browsers keep the first over HTTPS only.
