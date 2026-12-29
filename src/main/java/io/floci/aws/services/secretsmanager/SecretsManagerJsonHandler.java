@@ -91,11 +91,14 @@ public class SecretsManagerJsonHandler {
     }
 
     /**
+     * Handles {@code sent} without its nulls: a null member is one the caller left out.
+     *
      * @param authorization the caller's credential as {@link IamEnforcementFilter#requestAuthorization}
      *                      reads it, used where an operation authorizes the caller for a second
      *                      resource
      */
-    public Response handle(String action, JsonNode request, String region, String authorization) {
+    public Response handle(String action, JsonNode sent, String region, String authorization) {
+        JsonNode request = JsonNodes.withoutNulls(sent);
         Supplier<Response> served = switch (action) {
             case "CreateSecret" -> () -> handleCreateSecret(request, region);
             case "GetSecretValue" -> () -> handleGetSecretValue(request, region);

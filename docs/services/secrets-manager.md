@@ -248,6 +248,9 @@ aws secretsmanager validate-resource-policy \
 
 ## Behaviour notes
 
+- **A member sent as `null` is one left out**, in nested structures too: `UpdateSecret` with a null `SecretString` keeps
+  the value, and `PutSecretValue` with nothing but nulls for the value is refused. An empty `KmsKeyId` still returns a
+  secret to the AWS managed key, and a null in a list stays.
 - **Rotation schedules fire.** A background sweep (see the config table) rotates any secret whose
   `NextRotationDate` has passed. `AutomaticallyAfterDays`, `rate()` and `cron()` are all honoured.
 - **Redshift-owned master secrets rotate with their cluster.** `RotateSecret` and scheduled
