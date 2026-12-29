@@ -1,6 +1,7 @@
 package io.floci.aws.services.account;
 
 import io.floci.aws.core.common.JsonErrorResponseUtils;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RequestContext;
@@ -185,7 +186,7 @@ public class AccountController {
         AcceptedPrimaryEmail accepted = accountService.acceptPrimaryEmailUpdate(
                 requestContext.getAccountId(), readTree(body));
         ObjectNode response = objectMapper.createObjectNode().put("Status", accepted.status());
-        putPresent(response, "MpaSessionArn", accepted.mpaSessionArn());
+        JsonNodes.putIfPresent(response, "MpaSessionArn", accepted.mpaSessionArn());
         return Response.ok(response).build();
     }
 
@@ -207,7 +208,7 @@ public class AccountController {
     public Response putMpaConfiguration(String body) {
         MpaConfigurationRequest started = mpaConfigurations.put(requestContext.getAccountId(), readTree(body));
         ObjectNode response = objectMapper.createObjectNode();
-        putPresent(response, "CurrentTeamSessionArn", started.currentTeamSessionArn());
+        JsonNodes.putIfPresent(response, "CurrentTeamSessionArn", started.currentTeamSessionArn());
         response.put("NewTeamSessionArn", started.newTeamSessionArn());
         return Response.accepted(response).build();
     }
@@ -217,16 +218,16 @@ public class AccountController {
     public Response getMpaConfiguration(String body) {
         MpaConfiguration configuration = mpaConfigurations.get(requestContext.getAccountId(), readTree(body));
         ObjectNode response = objectMapper.createObjectNode();
-        putPresent(response, "MpaApprovalTeamArn", configuration.teamArn());
-        putPresent(response, "ProtectedActionsVersion", configuration.protectedActionsVersion());
+        JsonNodes.putIfPresent(response, "MpaApprovalTeamArn", configuration.teamArn());
+        JsonNodes.putIfPresent(response, "ProtectedActionsVersion", configuration.protectedActionsVersion());
         MpaConfigurationRequest request = configuration.request();
         if (request != null) {
             ObjectNode details = response.putObject("ConfigurationRequest");
-            putPresent(details, "CurrentTeamSessionArn", request.currentTeamSessionArn());
-            putPresent(details, "NewTeamSessionArn", request.newTeamSessionArn());
+            JsonNodes.putIfPresent(details, "CurrentTeamSessionArn", request.currentTeamSessionArn());
+            JsonNodes.putIfPresent(details, "NewTeamSessionArn", request.newTeamSessionArn());
             details.put("Operation", request.operation()).put("Status", APPROVED);
-            putPresent(details, "RequestedTeamArn", request.requestedTeamArn());
-            putPresent(details, "RequestedProtectedActionsVersion", request.requestedVersion());
+            JsonNodes.putIfPresent(details, "RequestedTeamArn", request.requestedTeamArn());
+            JsonNodes.putIfPresent(details, "RequestedProtectedActionsVersion", request.requestedVersion());
             details.put("StartedAt", request.startedAt().truncatedTo(ChronoUnit.SECONDS).toString())
                     .put("CompletedAt", request.completedAt().truncatedTo(ChronoUnit.SECONDS).toString());
         }
@@ -248,12 +249,6 @@ public class AccountController {
                 requestContext.getAccountId(), readTree(body));
         return Response.ok(objectMapper.createObjectNode().put("GovCloudAccountId", linked.accountId())
                 .put("AccountState", linked.state())).build();
-    }
-
-    private static void putPresent(ObjectNode node, String member, String value) {
-        if (value != null) {
-            node.put(member, value);
-        }
     }
 
     private ObjectNode regionNode(RegionStatus status) {

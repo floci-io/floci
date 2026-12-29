@@ -531,9 +531,9 @@ public class Route53ResolverService {
             // to pick) distinct; the stored list is normalised once at create, so it is stable.
             address.put("IpId", "rni-" + deterministicHex(id + "|" + i + "|" + canonicalKey(request), 17));
             String ip = text(interfaces.path(i), "Ip");
-            putIfSet(address, "SubnetId", text(request, "SubnetId"));
-            putIfSet(address, "Ip", ip != null ? ip : text(request, "Ip"));
-            putIfSet(address, "Ipv6", text(request, "Ipv6"));
+            JsonNodes.putIfPresent(address, "SubnetId", text(request, "SubnetId"));
+            JsonNodes.putIfPresent(address, "Ip", ip != null ? ip : text(request, "Ip"));
+            JsonNodes.putIfPresent(address, "Ipv6", text(request, "Ipv6"));
             address.put("Status", "ATTACHED");
             address.put("StatusMessage", "This IP address is operational.");
             address.set("CreationTime", endpoint.get("CreationTime"));
@@ -541,12 +541,6 @@ public class Route53ResolverService {
             addresses.add(address);
         }
         return addresses;
-    }
-
-    private static void putIfSet(ObjectNode target, String field, String value) {
-        if (value != null) {
-            target.put(field, value);
-        }
     }
 
     public ObjectNode updateResolverEndpoint(String id, JsonNode request, String region) {

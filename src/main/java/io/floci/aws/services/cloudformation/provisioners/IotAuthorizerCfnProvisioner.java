@@ -80,8 +80,8 @@ public class IotAuthorizerCfnProvisioner implements CfnResourceProvisioner {
         String explicitName = resolvePresent(props, "AuthorizerName", ctx);
         Boolean signingDisabled = ctx.resolveOptionalBoolean(props, "SigningDisabled");
         ObjectNode declared = MAPPER.createObjectNode().put("authorizerFunctionArn", functionArn);
-        putIfPresent(declared, "status", resolvePresent(props, "Status", ctx));
-        putIfPresent(declared, "tokenKeyName", resolvePresent(props, "TokenKeyName", ctx));
+        JsonNodes.putIfPresent(declared, "status", resolvePresent(props, "Status", ctx));
+        JsonNodes.putIfPresent(declared, "tokenKeyName", resolvePresent(props, "TokenKeyName", ctx));
         Boolean caching = ctx.resolveOptionalBoolean(props, "EnableCachingForHttp");
         if (caching != null) {
             declared.put("enableCachingForHttp", caching);
@@ -173,12 +173,6 @@ public class IotAuthorizerCfnProvisioner implements CfnResourceProvisioner {
         return literal || (value != null && !value.isEmpty()) ? value : null;
     }
 
-    private static void putIfPresent(ObjectNode body, String field, String value) {
-        if (value != null) {
-            body.put(field, value);
-        }
-    }
-
     /** CloudFormation names an unnamed authorizer {@code <LogicalId>_<12 chars>}, with no stack prefix. */
     private static String generatedName(String logicalId) {
         String suffix = UUID.randomUUID().toString().replace("-", "").substring(0, 12);
@@ -209,7 +203,7 @@ public class IotAuthorizerCfnProvisioner implements CfnResourceProvisioner {
                 .put("authorizerFunctionArn", current.getAuthorizerFunctionArn())
                 .put("status", current.getStatus())
                 .put("enableCachingForHttp", current.isEnableCachingForHttp());
-        putIfPresent(restore, "tokenKeyName", current.getTokenKeyName());
+        JsonNodes.putIfPresent(restore, "tokenKeyName", current.getTokenKeyName());
         // ponytail: UpdateAuthorizer merges keys by name, so a key the update added survives a rollback.
         if (current.getTokenSigningPublicKeys() != null) {
             restore.set("tokenSigningPublicKeys", MAPPER.valueToTree(current.getTokenSigningPublicKeys()));

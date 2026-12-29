@@ -1430,6 +1430,12 @@ public class BedrockService implements ResourceProvider {
         }
     }
 
+    static void requireTagsWithinLimit(String resourceArn, Map<String, String> tags) {
+        if (tags.size() > TAGS_PER_RESOURCE_MAX) {
+            throw tooManyTags(resourceArn, tags.size());
+        }
+    }
+
     private static AwsException tooManyTags(String resourceArn, int total) {
         return new AwsException("TooManyTagsException",
                 "Resource " + resourceArn + " would hold " + total + " tags, over the limit of "

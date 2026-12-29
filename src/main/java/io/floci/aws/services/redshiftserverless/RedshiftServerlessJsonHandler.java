@@ -338,34 +338,28 @@ public class RedshiftServerlessJsonHandler {
     /** {@code requestTime} has no timestamp format trait in the model, so it is epoch seconds as a JSON number. */
     private ObjectNode tableRestoreStatusNode(TableRestoreStatus status) {
         ObjectNode node = objectMapper.createObjectNode();
-        putIfPresent(node, "message", status.getMessage());
-        putIfPresent(node, "namespaceName", status.getNamespaceName());
-        putIfPresent(node, "newTableName", status.getNewTableName());
+        JsonNodes.putIfPresent(node, "message", status.getMessage());
+        JsonNodes.putIfPresent(node, "namespaceName", status.getNamespaceName());
+        JsonNodes.putIfPresent(node, "newTableName", status.getNewTableName());
         if (status.getProgressInMegaBytes() != null) {
             node.put("progressInMegaBytes", status.getProgressInMegaBytes());
         }
         if (status.getRequestTime() != null) {
             node.put("requestTime", status.getRequestTime().toEpochMilli() / 1000.0);
         }
-        putIfPresent(node, "snapshotName", status.getSnapshotIdentifier());
-        putIfPresent(node, "sourceDatabaseName", status.getSourceDatabaseName());
-        putIfPresent(node, "sourceSchemaName", status.getSourceSchemaName());
-        putIfPresent(node, "sourceTableName", status.getSourceTableName());
-        putIfPresent(node, "status", status.getStatus());
-        putIfPresent(node, "tableRestoreRequestId", status.getTableRestoreRequestId());
-        putIfPresent(node, "targetDatabaseName", status.getTargetDatabaseName());
-        putIfPresent(node, "targetSchemaName", status.getTargetSchemaName());
+        JsonNodes.putIfPresent(node, "snapshotName", status.getSnapshotIdentifier());
+        JsonNodes.putIfPresent(node, "sourceDatabaseName", status.getSourceDatabaseName());
+        JsonNodes.putIfPresent(node, "sourceSchemaName", status.getSourceSchemaName());
+        JsonNodes.putIfPresent(node, "sourceTableName", status.getSourceTableName());
+        JsonNodes.putIfPresent(node, "status", status.getStatus());
+        JsonNodes.putIfPresent(node, "tableRestoreRequestId", status.getTableRestoreRequestId());
+        JsonNodes.putIfPresent(node, "targetDatabaseName", status.getTargetDatabaseName());
+        JsonNodes.putIfPresent(node, "targetSchemaName", status.getTargetSchemaName());
         if (status.getTotalDataInMegaBytes() != null) {
             node.put("totalDataInMegaBytes", status.getTotalDataInMegaBytes());
         }
-        putIfPresent(node, "workgroupName", status.getWorkgroupName());
+        JsonNodes.putIfPresent(node, "workgroupName", status.getWorkgroupName());
         return node;
-    }
-
-    private static void putIfPresent(ObjectNode node, String field, String value) {
-        if (value != null) {
-            node.put(field, value);
-        }
     }
 
     private Response handleDeleteSnapshot(JsonNode request, String region) {
