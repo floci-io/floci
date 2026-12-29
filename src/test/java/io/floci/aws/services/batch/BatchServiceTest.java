@@ -386,6 +386,9 @@ class BatchServiceTest {
                             () -> describeResources(service, resultField, request),
                             resultField + " maxResults=" + rawValue);
                     assertEquals("ClientException", error.getErrorCode());
+                    if (List.of("0", "-1", "101").contains(rawValue)) {
+                        assertEquals("maxResults must be between 1 and 100", error.getMessage());
+                    }
                 });
             }
         }

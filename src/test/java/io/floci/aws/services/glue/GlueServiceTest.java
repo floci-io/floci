@@ -1712,6 +1712,7 @@ class GlueServiceTest {
         AwsException maxResultsEx = assertThrows(AwsException.class,
                 () -> glueService.getUserDefinedFunctions("db1", ".*", null, 101, null));
         assertEquals("InvalidInputException", maxResultsEx.getErrorCode());
+        assertEquals("MaxResults must be between 1 and 100", maxResultsEx.getMessage());
 
         AwsException nextTokenEx = assertThrows(AwsException.class,
                 () -> glueService.getUserDefinedFunctions("db1", ".*", null, 1, "invalid"));

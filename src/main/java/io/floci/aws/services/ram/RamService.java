@@ -623,14 +623,13 @@ public class RamService implements StoredResourceArns {
                                                                Function<T, String> cursorOf,
                                                                Integer maxResults, String nextToken,
                                                                Supplier<String> namespace) {
-        if (maxResults != null && (maxResults < 1 || maxResults > 500)) {
-            throw new AwsException("InvalidParameterException", "maxResults must be between 1 and 500.", 400);
-        }
+        int limit = Pagination.validatePageSize(maxResults, 100, 500, "InvalidParameterException",
+                "maxResults must be between 1 and 500.");
         if (nextToken != null && nextToken.isEmpty()) {
             throw new AwsException("InvalidNextTokenException", "Invalid nextToken.", 400);
         }
         return Pagination.paginate(items.get(), cursorOf,
-                maxResults != null ? maxResults : 100, nextToken, namespace.get(),
+                limit, nextToken, namespace.get(),
                 ignored -> new AwsException("InvalidNextTokenException", "Invalid nextToken.", 400));
     }
 

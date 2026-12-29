@@ -2256,14 +2256,13 @@ public class EventBridgeV2Service implements Resettable {
     private static <T> PaginatedResult<T> page(List<T> items, Function<T, String> cursorOf, JsonNode request,
                                                String namespace) {
         Integer maxResults = Pagination.parseMaxResults(request, "MaxResults", "InvalidInputException");
-        if (maxResults != null && (maxResults < 1 || maxResults > MAX_LIST_RESULTS)) {
-            throw invalidInput("MaxResults must be between 1 and " + MAX_LIST_RESULTS + ".");
-        }
+        int limit = Pagination.validatePageSize(maxResults, MAX_LIST_RESULTS, MAX_LIST_RESULTS,
+                "InvalidInputException", "MaxResults must be between 1 and " + MAX_LIST_RESULTS + ".");
         String nextToken = Pagination.parseNextToken(request, "NextToken", "InvalidInputException");
         if (nextToken != null && (nextToken.isEmpty() || nextToken.length() > 4096)) {
             throw invalidInput("NextToken must be 1-4096 characters.");
         }
-        return Pagination.paginate(items, cursorOf, maxResults == null ? MAX_LIST_RESULTS : maxResults, nextToken,
+        return Pagination.paginate(items, cursorOf, limit, nextToken,
                 namespace, token -> invalidInput("NextToken is not valid."));
     }
 

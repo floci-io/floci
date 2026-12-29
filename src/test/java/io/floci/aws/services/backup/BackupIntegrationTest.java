@@ -123,6 +123,22 @@ class BackupIntegrationTest {
     }
 
     @Test
+    @Order(12)
+    void listBackupVaultsRejectsOutOfRangePageSizes() {
+        for (int maxResults : new int[] {0, 1001}) {
+            given()
+                .header("Authorization", AUTH)
+                .queryParam("maxResults", maxResults)
+            .when()
+                .get("/backup-vaults/")
+            .then()
+                .statusCode(400)
+                .body("__type", equalTo("InvalidParameterValueException"))
+                .body("message", equalTo("maxResults must be between 1 and 1000"));
+        }
+    }
+
+    @Test
     @Order(13)
     void createVaultAlreadyExistsReturns400() {
         given()

@@ -147,6 +147,31 @@ class ControlTowerControlControllerIntegrationTest {
     }
 
     @Test
+    void listEnabledControlsPreservesPageSizeParsingAndErrors() {
+        String target = "arn:aws:organizations::000000000000:ou/o-example/ou-page-12345678";
+        for (String control : new String[] {
+                "arn:aws:controltower:us-east-1::control/AWS-GR_EBS_OPTIMIZED_INSTANCE",
+                "arn:aws:controltower:us-east-1::control/AWS-GR_RDS_STORAGE_ENCRYPTED"}) {
+            post("/enable-control", "{\"controlIdentifier\":\"" + control
+                    + "\",\"targetIdentifier\":\"" + target + "\"}")
+                    .then().statusCode(200);
+        }
+        String body = "{\"targetIdentifier\":\"" + target + "\"";
+        post("/list-enabled-controls", body + ",\"maxResults\":1}")
+                .then().statusCode(200).body("enabledControls", hasSize(1))
+                .body("nextToken", equalTo("1"));
+        for (String suffix : new String[] {"}", ",\"maxResults\":null}", ",\"maxResults\":100}"}) {
+            post("/list-enabled-controls", body + suffix)
+                    .then().statusCode(200).body("enabledControls", hasSize(2));
+        }
+        for (String value : new String[] {"0", "101", "\"1\""}) {
+            post("/list-enabled-controls", body + ",\"maxResults\":" + value + "}")
+                    .then().statusCode(400).body("__type", containsString("ValidationException"))
+                    .body("message", equalTo("maxResults must be between 1 and 100."));
+        }
+    }
+
+    @Test
     void validationRejectsMalformedIdentifiersAndOperationIds() {
         post("/enable-control", "{\"controlIdentifier\":\"bad\",\"targetIdentifier\":\"" + TARGET + "\"}")
                 .then().statusCode(400).body("__type", containsString("ValidationException"));

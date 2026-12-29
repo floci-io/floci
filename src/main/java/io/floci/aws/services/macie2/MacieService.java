@@ -3,6 +3,7 @@ package io.floci.aws.services.macie2;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Base64Url;
+import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -227,10 +228,8 @@ public class MacieService implements Resettable {
         }
         try {
             int parsed = Integer.parseInt(value);
-            if (parsed < 1 || parsed > 25) {
-                throw validation("maxResults must be between 1 and 25.");
-            }
-            return parsed;
+            return Pagination.validatePageSize(parsed, 25, 25, "ValidationException",
+                    "maxResults must be between 1 and 25.");
         } catch (NumberFormatException e) {
             throw validation("maxResults must be between 1 and 25.");
         }
